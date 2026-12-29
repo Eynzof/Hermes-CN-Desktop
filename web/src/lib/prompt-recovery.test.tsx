@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MessageTimeline } from "@/components/chat/message-timeline";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { promptNoticeKey, promptNoticesAtom, type SessionPromptNotice } from "@/stores/prompt-recovery";
+import { GatewayRpcError } from "./gateway-client";
+import { submitRecoverablePrompt, type PromptNotice } from "./prompt-delivery";
 import {
   classifyPromptNotice,
   dismissPromptNotice,
@@ -65,12 +67,55 @@ describe("prompt-recovery semantics", () => {
     expect(busy.busy).toBe(true);
   });
 
-  it("detects non-retryable rejection reasons accurately", () => {
+  it("P1-2: treats ECONNREFUSED / connection refused as retryable failed and honors structured rejected flag", () => {
     expect(isRejectedPromptReason("参数无效 (-32602)")).toBe(true);
     expect(isRejectedPromptReason("当前会话已归档，只读不可发送")).toBe(true);
     expect(isRejectedPromptReason("权限不足: permission_denied")).toBe(true);
     expect(isRejectedPromptReason("连接已断开，请重试")).toBe(false);
+    expect(isRejectedPromptReason("connect ECONNREFUSED 127.0.0.1:8765")).toBe(false);
+    expect(isRejectedPromptReason("connection refused")).toBe(false);
+    expect(isRejectedPromptReason("连接被拒绝，网关可能正在重启")).toBe(false);
     expect(isRejectedPromptReason("")).toBe(false);
+
+    expect(classifyPromptNotice({ status: "unsent", reason: "连接被拒绝" })).toMatchObject({
+      semantics: "failed",
+      showResend: true,
+    });
+    expect(classifyPromptNotice({ status: "unsent", reason: "任意文案", rejected: true })).toMatchObject({
+      semantics: "rejected",
+      showResend: false,
+      showEdit: true,
+    });
+    expect(classifyPromptNotice({ status: "unsent", reason: "参数无效", rejected: false })).toMatchObject({
+      semantics: "failed",
+      showResend: true,
+    });
+  });
+
+  it("P1-2: submitRecoverablePrompt propagates structured rejected=true on RPC -32602 and rejected=false on ECONNREFUSED", async () => {
+    const notices: Array<PromptNotice | null> = [];
+    submitRecoverablePrompt({
+      send: async () => { throw new GatewayRpcError(-32602, "invalid params"); },
+      wasDelivered: async () => false,
+      show: (n) => notices.push(n),
+      failed: vi.fn(),
+      recovered: vi.fn(),
+    });
+    await vi.waitFor(() => expect(notices.at(-1)?.status).toBe("unsent"));
+    expect(notices.at(-1)?.rejected).toBe(true);
+    expect(classifyPromptNotice(notices.at(-1)!).semantics).toBe("rejected");
+
+    const netNotices: Array<PromptNotice | null> = [];
+    submitRecoverablePrompt({
+      send: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:8765"); },
+      wasDelivered: async () => false,
+      show: (n) => netNotices.push(n),
+      failed: vi.fn(),
+      recovered: vi.fn(),
+    });
+    await vi.waitFor(() => expect(netNotices.at(-1)?.status).toBe("unsent"));
+    expect(netNotices.at(-1)?.rejected).toBe(false);
+    expect(classifyPromptNotice(netNotices.at(-1)!).semantics).toBe("failed");
   });
 
   it("dismissPromptNotice removes notice and unsent optimistic message bubbles", () => {
@@ -98,7 +143,7 @@ describe("prompt-recovery semantics", () => {
     expect(store.get(chatRuntimeBySessionAtom)["sess-1"]?.streamStatus).toBe("idle");
   });
 
-  it("pullPromptNoticeToComposer restores prompt text back to composer and clears the notice", () => {
+  it("P1-3: pullPromptNoticeToComposer restores prompt text and merges with any non-empty live draft instead of overwriting", () => {
     const store = createStore();
     const notice = makeNotice({ text: "把失败的消息拉回输入框" });
     store.set(promptNoticesAtom, {
@@ -106,9 +151,16 @@ describe("prompt-recovery semantics", () => {
     });
     const onPrefill = vi.fn();
 
-    pullPromptNoticeToComposer(store, notice, onPrefill);
-    expect(onPrefill).toHaveBeenCalledWith("把失败的消息拉回输入框");
+    pullPromptNoticeToComposer(store, notice, onPrefill, () => "我刚写的新草稿");
+    expect(onPrefill).toHaveBeenCalledWith("我刚写的新草稿\n\n把失败的消息拉回输入框");
     expect(Object.keys(store.get(promptNoticesAtom))).toHaveLength(0);
+
+    // Identical or empty draft does not duplicate text
+    const notice2 = makeNotice({ messageId: "live-user-101", text: "相同草稿" });
+    store.set(promptNoticesAtom, { [promptNoticeKey("default", "sess-1", notice2.messageId)]: notice2 });
+    const onPrefill2 = vi.fn();
+    pullPromptNoticeToComposer(store, notice2, onPrefill2, () => "相同草稿");
+    expect(onPrefill2).toHaveBeenCalledWith("相同草稿");
   });
 });
 

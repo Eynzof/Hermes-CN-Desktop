@@ -9,6 +9,7 @@ import {
   bindBtwTaskIdAtom,
   btwBySessionKeyAtom,
   completeBtwQuestionAtom,
+  dispatchBtwCompleteEvent,
   parseBtwCompletionPayload,
   readBtwSessionState,
   startBtwQuestionAtom,
@@ -19,7 +20,6 @@ import { GooseComposer } from "./goose-composer";
 import { useBtwSession } from "./btw-session";
 
 const mockRequest = vi.fn();
-const listeners = new Map<string, Set<(ev: { type: string; session_id?: string; payload?: unknown }) => void>>();
 
 vi.mock("@/lib/gateway-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/gateway-client")>();
@@ -27,11 +27,6 @@ vi.mock("@/lib/gateway-client", async (importOriginal) => {
     ...actual,
     getGatewayClient: () => ({
       request: mockRequest,
-      on: (type: string, cb: (ev: { type: string; session_id?: string; payload?: unknown }) => void) => {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type)!.add(cb);
-        return () => listeners.get(type)?.delete(cb);
-      },
     }),
   };
 });
@@ -39,7 +34,6 @@ vi.mock("@/lib/gateway-client", async (importOriginal) => {
 afterEach(() => {
   cleanup();
   mockRequest.mockReset();
-  listeners.clear();
   __resetBtwStoreForTests();
 });
 
@@ -56,31 +50,132 @@ describe("btw store & completion parsing", () => {
     });
   });
 
-  it("handles concurrent questions and early btw.complete arriving before task_id bind", () => {
+  it("P0-3: handles early btw.complete WITH real sessionIds without duplicate fallback card or stranded loading item, and isolates profiles", () => {
     const store = createStore();
     store.set(startBtwQuestionAtom, { profile: "default", sessionId: "s1", id: "q1", question: "问题一" });
     store.set(startBtwQuestionAtom, { profile: "default", sessionId: "s1", id: "q2", question: "问题二" });
+    store.set(startBtwQuestionAtom, { profile: "work", sessionId: "s1", id: "w1", question: "工作问题" });
 
-    // Early completion arrives before prompt.btw resolves task_id for q1.
-    store.set(completeBtwQuestionAtom, { taskId: "btw_fast", text: "快速答案", question: "问题一" });
+    // Early completion arrives WITH real sessionIds (both persistent + ephemeral) before prompt.btw resolves task_id for q1.
+    store.set(completeBtwQuestionAtom, {
+      profile: "default",
+      sessionIds: ["s1", "gw-1"],
+      taskId: "btw_fast",
+      text: "快速答案",
+      question: "问题一",
+    });
+
+    // Must NOT insert a duplicate fallback card; q1 stays loading until task_id binds and consumes buffer.
+    const midState = readBtwSessionState(store.get(btwBySessionKeyAtom), "default", ["s1", "gw-1"]);
+    expect(midState.items).toHaveLength(2);
+    expect(midState.items.find((i) => i.id === "q1")?.status).toBe("loading");
+
+    // Even when early completion arrives with ONLY an unmapped ephemeral gateway session id ("gw-1")
+    // while q2 is unbound under "s1", it buffers cleanly instead of creating a duplicate card under "gw-1".
+    store.set(completeBtwQuestionAtom, {
+      profile: "default",
+      sessionIds: ["gw-1"],
+      taskId: "btw_early_alias",
+      text: "别名早到答案",
+      question: "问题二",
+    });
+    expect(readBtwSessionState(store.get(btwBySessionKeyAtom), "default", ["gw-1"]).items).toHaveLength(0);
+
+    // Multi-profile isolation: work profile's s1 was untouched.
+    const workState = readBtwSessionState(store.get(btwBySessionKeyAtom), "work", ["s1", "gw-1"]);
+    expect(workState.items).toHaveLength(1);
+    expect(workState.items[0]?.status).toBe("loading");
+
+    // Binding task_id consumes the buffered early completions seamlessly.
     store.set(bindBtwTaskIdAtom, { profile: "default", sessionId: "s1", id: "q1", taskId: "btw_fast" });
-    store.set(bindBtwTaskIdAtom, { profile: "default", sessionId: "s1", id: "q2", taskId: "btw_slow" });
+    store.set(bindBtwTaskIdAtom, { profile: "default", sessionId: "s1", id: "q2", taskId: "btw_early_alias" });
 
-    const state = readBtwSessionState(store.get(btwBySessionKeyAtom), "default", ["s1"]);
+    const state = readBtwSessionState(store.get(btwBySessionKeyAtom), "default", ["s1", "gw-1"]);
     expect(state.items).toHaveLength(2);
     expect(state.items.find((i) => i.id === "q1")).toMatchObject({ status: "complete", answer: "快速答案" });
-    expect(state.items.find((i) => i.id === "q2")).toMatchObject({ status: "loading" });
+    expect(state.items.find((i) => i.id === "q2")).toMatchObject({ status: "complete", answer: "别名早到答案" });
 
-    store.set(completeBtwQuestionAtom, { taskId: "btw_slow", text: "慢速答案", question: "问题二" });
-    const updated = readBtwSessionState(store.get(btwBySessionKeyAtom), "default", ["s1"]);
-    expect(updated.items.find((i) => i.id === "q2")).toMatchObject({ status: "complete", answer: "慢速答案" });
+    // Start q3 and verify completion on another profile NEVER mutates default profile's q3.
+    store.set(startBtwQuestionAtom, { profile: "default", sessionId: "s1", id: "q3", question: "问题三" });
+    store.set(bindBtwTaskIdAtom, { profile: "default", sessionId: "s1", id: "q3", taskId: "btw_slow" });
+    store.set(completeBtwQuestionAtom, {
+      profile: "work",
+      sessionIds: ["s1", "gw-1"],
+      taskId: "btw_slow",
+      text: "错误档案串台",
+      question: "问题三",
+    });
+    expect(readBtwSessionState(store.get(btwBySessionKeyAtom), "default", ["s1", "gw-1"]).items.find((i) => i.id === "q3")?.status).toBe("loading");
+
+    // Matching profile completes q3 cleanly.
+    store.set(completeBtwQuestionAtom, {
+      profile: "default",
+      sessionIds: ["s1", "gw-1"],
+      taskId: "btw_slow",
+      text: "慢速答案",
+      question: "问题三",
+    });
+    expect(readBtwSessionState(store.get(btwBySessionKeyAtom), "default", ["s1", "gw-1"]).items.find((i) => i.id === "q3")).toMatchObject({
+      status: "complete",
+      answer: "慢速答案",
+    });
   });
 });
 
 describe("useBtwSession & BtwPanel", () => {
-  it("dispatches prompt.btw and updates from btw.complete events", async () => {
+  it("dispatches prompt.btw and receives global btw.complete even across unmount/remount", async () => {
     const store = createStore();
     mockRequest.mockResolvedValueOnce({ task_id: "btw_abc123" });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <Provider store={store}>{children}</Provider>
+      </MemoryRouter>
+    );
+
+    const hookOpts = {
+      ownerProfile: "default",
+      taskId: "sess-1",
+      restSessionId: "sess-1",
+      runtimeSessionId: "gw-1",
+      chatMessages: [],
+      ensureGatewaySession: async () => "gw-1",
+      branchLiveSession: vi.fn(),
+      createBranchSession: vi.fn(),
+    };
+
+    const first = renderHook(() => useBtwSession(hookOpts), { wrapper });
+    await act(async () => {
+      await first.result.current.ask("这个锁为什么不会死锁？");
+    });
+
+    expect(mockRequest).toHaveBeenCalledWith("prompt.btw", {
+      session_id: "gw-1",
+      text: "这个锁为什么不会死锁？",
+    });
+    expect(first.result.current.items[0]).toMatchObject({
+      taskId: "btw_abc123",
+      status: "loading",
+    });
+
+    // Simulate navigating away to /settings (detail route unmounted) before btw.complete arrives!
+    first.unmount();
+    dispatchBtwCompleteEvent(store, "default", {
+      type: "btw.complete",
+      session_id: "gw-1",
+      payload: { task_id: "btw_abc123", text: "因为锁按固定顺序获取。", question: "这个锁为什么不会死锁？" },
+    });
+
+    // Navigate back to detail route -> completed answer is present!
+    const remounted = renderHook(() => useBtwSession(hookOpts), { wrapper });
+    expect(remounted.result.current.items[0]).toMatchObject({
+      status: "complete",
+      answer: "因为锁按固定顺序获取。",
+    });
+  });
+
+  it("P2: retrying a failed btw item replaces it in place instead of stacking duplicate error cards", async () => {
+    const store = createStore();
+    mockRequest.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce({ task_id: "btw_retry" });
     const wrapper = ({ children }: { children: ReactNode }) => (
       <MemoryRouter>
         <Provider store={store}>{children}</Provider>
@@ -91,44 +186,25 @@ describe("useBtwSession & BtwPanel", () => {
       () =>
         useBtwSession({
           ownerProfile: "default",
-          taskId: "sess-1",
-          restSessionId: "sess-1",
-          runtimeSessionId: "gw-1",
+          taskId: "sess-r",
+          restSessionId: "sess-r",
+          runtimeSessionId: "gw-r",
           chatMessages: [],
-          ensureGatewaySession: async () => "gw-1",
+          ensureGatewaySession: async () => "gw-r",
           branchLiveSession: vi.fn(),
           createBranchSession: vi.fn(),
         }),
       { wrapper },
     );
 
-    await act(async () => {
-      await result.current.ask("这个锁为什么不会死锁？");
-    });
+    await act(async () => { await result.current.ask("为什么失败"); });
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0]?.status).toBe("error");
+    const failedId = result.current.items[0]!.id;
 
-    expect(mockRequest).toHaveBeenCalledWith("prompt.btw", {
-      session_id: "gw-1",
-      text: "这个锁为什么不会死锁？",
-    });
-    expect(result.current.items[0]).toMatchObject({
-      taskId: "btw_abc123",
-      status: "loading",
-    });
-
-    act(() => {
-      for (const cb of listeners.get("btw.complete") ?? []) {
-        cb({
-          type: "btw.complete",
-          session_id: "gw-1",
-          payload: { task_id: "btw_abc123", text: "因为锁按固定顺序获取。", question: "这个锁为什么不会死锁？" },
-        });
-      }
-    });
-
-    expect(result.current.items[0]).toMatchObject({
-      status: "complete",
-      answer: "因为锁按固定顺序获取。",
-    });
+    await act(async () => { await result.current.ask("为什么失败", failedId); });
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0]).toMatchObject({ taskId: "btw_retry", status: "loading" });
   });
 
   it("renders Copy, Dismiss, and 转为分叉对话 actions without stealing focus", async () => {

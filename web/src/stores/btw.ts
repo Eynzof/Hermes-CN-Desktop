@@ -1,4 +1,6 @@
 import { atom, getDefaultStore } from "jotai";
+import type { GatewayEvent } from "@hermes/protocol";
+import { resolvePersistentSessionId } from "@/lib/session-map";
 import { launchProfile } from "@/lib/session-profile";
 
 export type BtwItemStatus = "loading" | "complete" | "error";
@@ -28,9 +30,26 @@ interface EarlyBtwCompletion {
   receivedAt: number;
 }
 
-// Handles rare race where `btw.complete` arrives over WS before the `prompt.btw` RPC promise resolves.
-const earlyCompletionsByTaskId = new Map<string, EarlyBtwCompletion>();
+// Handles race where `btw.complete` arrives over WS before the `prompt.btw` RPC promise resolves.
+// Keyed by `[owner, taskId]` so distinct profiles never collide.
+const earlyCompletionsByKey = new Map<string, EarlyBtwCompletion>();
 const MAX_EARLY_COMPLETIONS = 32;
+
+function earlyCompletionKey(profile: string | null | undefined, taskId: string): string {
+  const owner = (profile ?? "").trim() || launchProfile();
+  return JSON.stringify([owner, taskId]);
+}
+
+function keyBelongsToProfile(storageKey: string, profile: string | null | undefined): boolean {
+  const owner = (profile ?? "").trim();
+  if (!owner) return true;
+  try {
+    const parsed = JSON.parse(storageKey) as unknown;
+    return Array.isArray(parsed) && parsed[0] === owner;
+  } catch {
+    return false;
+  }
+}
 
 export function btwSessionKey(
   profile: string | null | undefined,
@@ -86,6 +105,7 @@ export const startBtwQuestionAtom = atom(
       sessionId: string;
       id: string;
       question: string;
+      replaceItemId?: string;
       createdAt?: number;
     },
   ) => {
@@ -100,7 +120,10 @@ export const startBtwQuestionAtom = atom(
     };
     set(btwBySessionKeyAtom, (prev) => {
       const existing = prev[key] ?? EMPTY_BTW_SESSION;
-      const items = [item, ...existing.items].slice(0, MAX_BTW_ITEMS_PER_SESSION);
+      const base = input.replaceItemId
+        ? existing.items.filter((entry) => entry.id !== input.replaceItemId)
+        : existing.items;
+      const items = [item, ...base].slice(0, MAX_BTW_ITEMS_PER_SESSION);
       return { ...prev, [key]: { items, open: true } };
     });
   },
@@ -121,8 +144,9 @@ export const bindBtwTaskIdAtom = atom(
     const key = btwSessionKey(input.profile, input.sessionId);
     const taskId = input.taskId.trim();
     if (!key || !taskId) return;
-    const early = earlyCompletionsByTaskId.get(taskId);
-    if (early) earlyCompletionsByTaskId.delete(taskId);
+    const eKey = earlyCompletionKey(input.profile, taskId);
+    const early = earlyCompletionsByKey.get(eKey);
+    if (early) earlyCompletionsByKey.delete(eKey);
 
     set(btwBySessionKeyAtom, (prev) => {
       const existing = prev[key];
@@ -168,10 +192,12 @@ export const completeBtwQuestionAtom = atom(
     const completedAt = input.completedAt ?? Date.now();
     const parsed = parseBtwCompletionPayload(input.text);
     let matched = false;
+    let deferredForUnboundLoading = false;
 
     set(btwBySessionKeyAtom, (prev) => {
       const next: Record<string, BtwSessionState> = { ...prev };
       for (const [key, session] of Object.entries(prev)) {
+        if (!keyBelongsToProfile(key, input.profile)) continue;
         const idx = session.items.findIndex((item) => item.taskId === taskId);
         if (idx < 0) continue;
         matched = true;
@@ -190,9 +216,30 @@ export const completeBtwQuestionAtom = atom(
       }
 
       if (!matched && input.sessionIds?.length) {
-        const fallbackKey = input.sessionIds
+        const candidateKeys = input.sessionIds
           .map((sid) => btwSessionKey(input.profile, sid))
-          .find((k): k is string => Boolean(k));
+          .filter((k): k is string => Boolean(k));
+        const normalizedQuestion = input.question?.trim() ?? "";
+        // Early-arrival race: if this session (or a matching unbound loading entry under the same
+        // profile when an ephemeral gateway session id arrives before persistent-id mapping) is
+        // awaiting `prompt.btw`'s task_id response, buffer the completion for `bindBtwTaskIdAtom`
+        // instead of creating a duplicate fallback card and stranding the original in `loading`.
+        const hasUnboundLoading = Object.entries(prev).some(
+          ([k, session]) =>
+            keyBelongsToProfile(k, input.profile) &&
+            session.items.some(
+              (item) =>
+                item.status === "loading" &&
+                !item.taskId &&
+                (candidateKeys.includes(k) ||
+                  (Boolean(normalizedQuestion) && item.question === normalizedQuestion)),
+            ),
+        );
+        if (hasUnboundLoading) {
+          deferredForUnboundLoading = true;
+          return prev;
+        }
+        const fallbackKey = candidateKeys[0];
         if (fallbackKey && input.question?.trim()) {
           matched = true;
           const existing = prev[fallbackKey] ?? EMPTY_BTW_SESSION;
@@ -216,20 +263,46 @@ export const completeBtwQuestionAtom = atom(
       return matched ? next : prev;
     });
 
-    if (!matched) {
-      earlyCompletionsByTaskId.set(taskId, {
+    if (!matched || deferredForUnboundLoading) {
+      const eKey = earlyCompletionKey(input.profile, taskId);
+      earlyCompletionsByKey.set(eKey, {
         text: input.text,
         question: input.question,
         receivedAt: completedAt,
       });
-      while (earlyCompletionsByTaskId.size > MAX_EARLY_COMPLETIONS) {
-        const oldest = earlyCompletionsByTaskId.keys().next().value;
+      while (earlyCompletionsByKey.size > MAX_EARLY_COMPLETIONS) {
+        const oldest = earlyCompletionsByKey.keys().next().value;
         if (oldest === undefined) break;
-        earlyCompletionsByTaskId.delete(oldest);
+        earlyCompletionsByKey.delete(oldest);
       }
     }
   },
 );
+
+type JotaiStore = ReturnType<typeof getDefaultStore>;
+
+/** Global Gateway event bridge invoked by `gateway-runtime.ts` with verified profile ownership. */
+export function dispatchBtwCompleteEvent(
+  store: JotaiStore,
+  owner: string,
+  event: GatewayEvent,
+): void {
+  const payload =
+    event.payload && typeof event.payload === "object"
+      ? (event.payload as Record<string, unknown>)
+      : {};
+  const taskId = typeof payload.task_id === "string" ? payload.task_id : "";
+  if (!taskId) return;
+  const eventSid = event.session_id?.trim();
+  const persistent = eventSid ? resolvePersistentSessionId(eventSid) : undefined;
+  store.set(completeBtwQuestionAtom, {
+    taskId,
+    text: typeof payload.text === "string" ? payload.text : "",
+    question: typeof payload.question === "string" ? payload.question : null,
+    profile: owner,
+    sessionIds: [persistent, eventSid],
+  });
+}
 
 export const failBtwQuestionAtom = atom(
   null,
@@ -356,9 +429,7 @@ export const setBtwPanelOpenAtom = atom(
   },
 );
 
-type JotaiStore = ReturnType<typeof getDefaultStore>;
-
 export function __resetBtwStoreForTests(store: JotaiStore = getDefaultStore()): void {
-  earlyCompletionsByTaskId.clear();
+  earlyCompletionsByKey.clear();
   store.set(btwBySessionKeyAtom, {});
 }

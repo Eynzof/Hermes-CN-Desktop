@@ -22,6 +22,10 @@ export interface ComposerRecallKeyEvent {
   selectionEnd: number;
   isComposing: boolean;
   popupOpen: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
 }
 
 export function isOnFirstLine(text: string, selectionStart: number): boolean {
@@ -98,7 +102,7 @@ export function useComposerRecall({
 
   const handleKeyDown = useCallback(
     (event: ComposerRecallKeyEvent): RecallNavigationResult | null => {
-      if (event.isComposing || event.popupOpen) return null;
+      if (event.isComposing || event.popupOpen || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return null;
       const currentIdx = recallIndexRef.current;
       const entries = historyRef.current;
 

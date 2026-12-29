@@ -9,6 +9,7 @@ export interface PromptNoticeSemanticsInput {
   reason: string;
   /** Optional explicit semantics override (e.g. from outbox envelope or tests). */
   semantics?: Exclude<PromptRecoverySemantics, "busy">;
+  /** Structured refusal flag propagated from `prompt-delivery.ts`. */
   rejected?: boolean;
 }
 
@@ -27,8 +28,14 @@ export interface PromptRecoveryActionSet {
   showDismiss: boolean;
 }
 
+const TRANSIENT_NETWORK_PATTERNS: readonly RegExp[] = [
+  /econnrefused|connection refused|连接被拒绝|连接已断开|连接中断/i,
+  /econnreset|etimedout|ehostunreach|enetunreach|socket hang up|network error|websocket/i,
+  /超时|timeout|timed out|稍后重试|暂时不可用|service unavailable|503|502|504/i,
+];
+
 const REJECTED_REASON_PATTERNS: readonly RegExp[] = [
-  /拒绝|rejected|refused/i,
+  /(?:请求|操作|发送|消息|服务端)被拒绝|outbox_refused|request rejected|refused by/i,
   /参数(?:无效|错误)|invalid[_ ]params|-32602/i,
   /暂不支持|不支持|method not found|unsupported|-32601/i,
   /无权限|权限不足|permission[_ ]denied|forbidden|403/i,
@@ -43,6 +50,8 @@ const REJECTED_REASON_PATTERNS: readonly RegExp[] = [
 export function isRejectedPromptReason(reason: string | null | undefined): boolean {
   const text = (reason ?? "").trim();
   if (!text) return false;
+  // Network/transport refusals (e.g. ECONNREFUSED / "连接被拒绝") are transient & retryable.
+  if (TRANSIENT_NETWORK_PATTERNS.some((pattern) => pattern.test(text))) return false;
   return REJECTED_REASON_PATTERNS.some((pattern) => pattern.test(text));
 }
 
@@ -80,9 +89,9 @@ export function classifyPromptNotice(notice: PromptNoticeSemanticsInput): Prompt
   }
 
   const isRejected =
-    notice.rejected === true ||
     notice.semantics === "rejected" ||
-    (notice.semantics !== "failed" && isRejectedPromptReason(notice.reason));
+    notice.rejected === true ||
+    (notice.semantics !== "failed" && notice.rejected !== false && isRejectedPromptReason(notice.reason));
 
   if (isRejected) {
     return {
@@ -107,6 +116,18 @@ export function classifyPromptNotice(notice: PromptNoticeSemanticsInput): Prompt
     showEdit: true,
     showDismiss: true,
   };
+}
+
+/** Merge a recovered failed prompt with any non-empty draft already in the composer so edits are never silently lost. */
+export function mergeNoticeTextWithDraft(
+  noticeText: string,
+  existingDraft: string | null | undefined,
+): string {
+  const incoming = noticeText.trim();
+  const current = (existingDraft ?? "").trim();
+  if (!incoming) return existingDraft ?? "";
+  if (!current || current === incoming) return noticeText;
+  return `${existingDraft!.trimEnd()}\n\n${noticeText}`;
 }
 
 type JotaiStore = ReturnType<typeof getDefaultStore>;
@@ -173,15 +194,16 @@ export function dismissPromptNotice(store: JotaiStore, notice: SessionPromptNoti
   removeOptimisticMessageForNotice(store, notice);
 }
 
-/** Pull a failed/rejected prompt's text back into the composer draft and clear the notice. */
+/** Pull a failed/rejected prompt's text back into the composer draft (merging with existing draft) and clear the notice. */
 export function pullPromptNoticeToComposer(
   store: JotaiStore,
   notice: SessionPromptNotice,
   onPrefillComposer: (text: string) => void,
+  readCurrentDraft?: () => string | null | undefined,
 ): void {
-  const text = notice.text;
+  const merged = mergeNoticeTextWithDraft(notice.text, readCurrentDraft?.());
   dismissPromptNotice(store, notice);
-  if (text) {
-    onPrefillComposer(text);
+  if (merged) {
+    onPrefillComposer(merged);
   }
 }

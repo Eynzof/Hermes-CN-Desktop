@@ -409,4 +409,43 @@ describe("TurnNavigator", () => {
     expect(onSelectTurn).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
   });
+
+  it("P1-1: yields ⌘G when findOpen or inside [role=search], and yields ⌥⇧↑/↓ inside editable inputs/textareas", () => {
+    const onSelectTurn = vi.fn();
+    const { rerender } = render(
+      <div>
+        <div role="search">
+          <input aria-label="会话内查找" />
+        </div>
+        <textarea aria-label="编辑器" />
+        <TurnNavigator turns={[makeTurn(0), makeTurn(1), makeTurn(2)]} activeTurnId="turn-2" onSelectTurn={onSelectTurn} active findOpen />
+      </div>,
+    );
+
+    // 1. findOpen={true} -> ⌘G yields to find-in-chat
+    fireEvent.keyDown(document, { key: "g", metaKey: true });
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+
+    // 2. findOpen={false}, focus inside [role="search"] -> ⌘G still yields
+    rerender(
+      <div>
+        <div role="search">
+          <input aria-label="会话内查找" />
+        </div>
+        <textarea aria-label="编辑器" />
+        <TurnNavigator turns={[makeTurn(0), makeTurn(1), makeTurn(2)]} activeTurnId="turn-2" onSelectTurn={onSelectTurn} active findOpen={false} />
+      </div>,
+    );
+    const searchBox = screen.getByLabelText("会话内查找");
+    searchBox.focus();
+    fireEvent.keyDown(searchBox, { key: "g", metaKey: true });
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+
+    // 3. Inside <textarea> -> ⌥⇧↑/↓ yields to macOS paragraph selection!
+    const editor = screen.getByLabelText("编辑器");
+    editor.focus();
+    fireEvent.keyDown(editor, { key: "ArrowUp", altKey: true, shiftKey: true });
+    fireEvent.keyDown(editor, { key: "ArrowDown", altKey: true, shiftKey: true });
+    expect(onSelectTurn).not.toHaveBeenCalled();
+  });
 });

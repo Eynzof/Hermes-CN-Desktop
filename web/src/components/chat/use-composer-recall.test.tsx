@@ -128,4 +128,73 @@ describe("GooseComposer ArrowUp/ArrowDown history recall", () => {
     fireEvent.keyDown(textarea, { key: "ArrowUp" });
     expect(textarea.value).toBe("第一行\n第二行");
   });
+
+  it("P0-4: ignores modifier key chords (Shift/Meta/Ctrl/Alt+Shift + Arrow/Escape)", () => {
+    render(
+      <MemoryRouter>
+        <GooseComposer initial="原始草稿" recallHistory={["历史消息"]} onSend={vi.fn()} />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    textarea.setSelectionRange(0, 0);
+
+    fireEvent.keyDown(textarea, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(textarea, { key: "ArrowUp", metaKey: true });
+    fireEvent.keyDown(textarea, { key: "ArrowUp", ctrlKey: true });
+    fireEvent.keyDown(textarea, { key: "ArrowUp", altKey: true, shiftKey: true });
+    expect(textarea.value).toBe("原始草稿");
+    expect(screen.queryByTestId("composer-recall-hint")).toBeNull();
+
+    // Enter recall cleanly, then verify modified ArrowDown / Escape do not hijack
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(textarea.value).toBe("历史消息");
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    fireEvent.keyDown(textarea, { key: "ArrowDown", altKey: true, shiftKey: true });
+    fireEvent.keyDown(textarea, { key: "Escape", metaKey: true });
+    expect(textarea.value).toBe("历史消息");
+  });
+
+  it("P1-6: does not overwrite persisted draft via onDraftChange while recalling, and resets recall on external prefill", () => {
+    const onDraftChange = vi.fn();
+    const { rerender } = render(
+      <MemoryRouter>
+        <GooseComposer
+          initial="原始草稿"
+          initialNonce={0}
+          recallHistory={["历史记录一"]}
+          onDraftChange={onDraftChange}
+          onSend={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    onDraftChange.mockClear();
+
+    // Entering recall & editing recalled history must NOT overwrite persisted draft
+    textarea.setSelectionRange(0, 0);
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(textarea.value).toBe("历史记录一");
+    fireEvent.change(textarea, { target: { value: "历史记录一（临时改）" } });
+    expect(onDraftChange).not.toHaveBeenCalled();
+
+    // External prefill via initial/initialNonce resets recall mode cleanly
+    rerender(
+      <MemoryRouter>
+        <GooseComposer
+          initial="外部拉回的消息"
+          initialNonce={1}
+          recallHistory={["历史记录一"]}
+          onDraftChange={onDraftChange}
+          onSend={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(textarea.value).toBe("外部拉回的消息");
+    expect(screen.queryByTestId("composer-recall-hint")).toBeNull();
+    // Pressing Escape now must NOT revert to old snapshot
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(textarea.value).toBe("外部拉回的消息");
+  });
 });

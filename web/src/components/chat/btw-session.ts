@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
 import type { SessionBranchResult } from "@hermes/protocol";
@@ -6,14 +6,12 @@ import { composerDraftStorageKey, writeComposerDraftByKey } from "@/lib/composer
 import { getGatewayClient } from "@/lib/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { isMethodUnsupportedError } from "@/lib/message-actions";
-import { resolvePersistentSessionId } from "@/lib/session-map";
 import { sessionRoute, wireProfile } from "@/lib/session-profile";
 import type { CreatedBranchSession, CreateBranchSessionOptions } from "@/hooks/use-gateway";
 import {
   bindBtwTaskIdAtom,
   btwBySessionKeyAtom,
   clearBtwSessionAtom,
-  completeBtwQuestionAtom,
   dismissBtwItemAtom,
   failBtwQuestionAtom,
   readBtwSessionState,
@@ -66,7 +64,6 @@ export function useBtwSession({
   const btwMap = useAtomValue(btwBySessionKeyAtom);
   const startBtw = useSetAtom(startBtwQuestionAtom);
   const bindBtwTaskId = useSetAtom(bindBtwTaskIdAtom);
-  const completeBtw = useSetAtom(completeBtwQuestionAtom);
   const failBtw = useSetAtom(failBtwQuestionAtom);
   const dismissBtwItem = useSetAtom(dismissBtwItemAtom);
   const clearBtwSession = useSetAtom(clearBtwSessionAtom);
@@ -82,35 +79,11 @@ export function useBtwSession({
     [btwMap, ownerProfile, sessionIds],
   );
 
-  // Subscribe to Gateway `btw.complete` events without touching main chat history or focus.
-  useEffect(() => {
-    const client = getGatewayClient();
-    if (typeof client.on !== "function") return;
-    const unsub = client.on("btw.complete", (event) => {
-      const payload =
-        event.payload && typeof event.payload === "object"
-          ? (event.payload as Record<string, unknown>)
-          : {};
-      const taskIdStr = typeof payload.task_id === "string" ? payload.task_id : "";
-      const text = typeof payload.text === "string" ? payload.text : "";
-      const question = typeof payload.question === "string" ? payload.question : null;
-      if (!taskIdStr) return;
-
-      const eventSid = event.session_id?.trim();
-      const persistent = eventSid ? resolvePersistentSessionId(eventSid) : undefined;
-      completeBtw({
-        taskId: taskIdStr,
-        text,
-        question,
-        profile: ownerProfile,
-        sessionIds: [eventSid, persistent],
-      });
-    });
-    return unsub;
-  }, [completeBtw, ownerProfile]);
-
+  // Note: `btw.complete` events are delivered globally by `gateway-runtime.ts`
+  // via `resolveGatewayEventOwner` so switching routes or profiles never drops
+  // or cross-contaminates side-question answers.
   const ask = useCallback(
-    async (rawQuestion: string) => {
+    async (rawQuestion: string, replaceItemId?: string) => {
       const question = rawQuestion.trim();
       if (!question || !primarySessionId) return;
       const itemId = makeBtwItemId();
@@ -119,6 +92,7 @@ export function useBtwSession({
         sessionId: primarySessionId,
         id: itemId,
         question,
+        replaceItemId,
       });
 
       try {

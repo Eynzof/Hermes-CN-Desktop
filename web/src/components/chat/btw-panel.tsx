@@ -13,7 +13,7 @@ export interface BtwPanelProps {
   onSetOpen: (open: boolean) => void;
   onDismiss: (id: string) => void;
   onClearAll?: () => void;
-  onRetry?: (question: string) => void | Promise<void>;
+  onRetry?: (question: string, replaceItemId?: string) => void | Promise<void>;
   onFork?: (item: BtwItem) => void | Promise<void>;
 }
 
@@ -160,7 +160,7 @@ export function BtwPanel({
                     <button
                       type="button"
                       className={s.actionBtn}
-                      onClick={() => void onRetry(item.question)}
+                      onClick={() => void onRetry(item.question, item.id)}
                     >
                       重试
                     </button>

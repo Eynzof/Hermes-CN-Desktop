@@ -173,4 +173,84 @@ describe("GooseComposer voice polish", () => {
     expect(mockStop).not.toHaveBeenCalled();
     expect(mockTranscribe).not.toHaveBeenCalled();
   });
+
+  it("P0-5: cancels cleanly during pending async micRecorder.start() and does not swallow the next click after drag-up cancel", async () => {
+    vi.useFakeTimers();
+    let resolveStart!: () => void;
+    mockStart.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveStart = resolve; }),
+    );
+
+    render(
+      <MemoryRouter>
+        <GooseComposer voiceConfig={VOICE_CONFIG} />
+      </MemoryRouter>,
+    );
+
+    const micBtn = screen.getByRole("button", { name: /语音输入/ });
+    const pd = new MouseEvent("pointerdown", { bubbles: true, button: 0, clientY: 200 });
+    Object.defineProperty(pd, "pointerId", { value: 2 });
+    fireEvent(micBtn, pd);
+
+    await act(async () => { vi.advanceTimersByTime(VOICE_HOLD_MS + 20); });
+    expect(mockStart).toHaveBeenCalledTimes(1);
+
+    // Drag up & release BEFORE micRecorder.start() resolves (and NO synthetic click fires off-button!)
+    const pm = new MouseEvent("pointermove", { bubbles: true, clientY: 200 - VOICE_CANCEL_DRAG_PX - 12 });
+    Object.defineProperty(pm, "pointerId", { value: 2 });
+    fireEvent(micBtn, pm);
+    const pu = new MouseEvent("pointerup", { bubbles: true, clientY: 110 });
+    Object.defineProperty(pu, "pointerId", { value: 2 });
+    fireEvent(micBtn, pu);
+
+    // Now async micRecorder.start() resolves -> MUST immediately cancel and stay idle (not stuck recording!)
+    await act(async () => {
+      resolveStart();
+      await Promise.resolve();
+    });
+    expect(mockCancel).toHaveBeenCalled();
+    expect(screen.queryByTestId("voice-recording-capsule")).toBeNull();
+
+    // Flush the 0ms timer that clears suppressNextClickRef -> next normal click MUST work!
+    await act(async () => { vi.advanceTimersByTime(10); });
+    mockStart.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      fireEvent.click(micBtn);
+      await Promise.resolve();
+    });
+    expect(mockStart).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("voice-recording-capsule")).toBeTruthy();
+  });
+
+  it("P2: Escape does not cancel recording while a modal dialog is open, and blank transcript preserves selection", async () => {
+    mockStart.mockResolvedValue(undefined);
+    mockStop.mockResolvedValue({ audio: new Blob(["wav"]), durationMs: 500, heardSpeech: false });
+    mockTranscribe.mockResolvedValue({ transcript: "   " });
+
+    render(
+      <MemoryRouter>
+        <GooseComposer initial="保留这段选中文本" voiceConfig={VOICE_CONFIG} />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    textarea.setSelectionRange(0, 4);
+
+    fireEvent.click(screen.getByRole("button", { name: /语音输入/ }));
+    await waitFor(() => expect(screen.getByTestId("voice-recording-capsule")).toBeTruthy());
+
+    // Open a top-level aria-modal -> Escape must NOT cancel voice recording
+    const modal = document.createElement("div");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(mockCancel).not.toHaveBeenCalled();
+    expect(screen.getByTestId("voice-recording-capsule")).toBeTruthy();
+    modal.remove();
+
+    // Finish recording with whitespace-only transcript -> selected text is NOT deleted
+    fireEvent.click(screen.getByRole("button", { name: "完成录音" }));
+    await waitFor(() => expect(mockTranscribe).toHaveBeenCalledOnce());
+    expect(textarea.value).toBe("保留这段选中文本");
+  });
 });

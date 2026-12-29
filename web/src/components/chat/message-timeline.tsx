@@ -783,6 +783,7 @@ export function MessageTimeline({
         onJumpToLatest={handleJumpToLatest}
         scrollMode={mode}
         active={active}
+        findOpen={effectiveFindOpen}
       />
     </div>
     </MediaProfileContext.Provider>

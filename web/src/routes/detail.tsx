@@ -1062,14 +1062,14 @@ export function DetailRoute() {
   const sessionReasoningEffort = useMemo(() => reasoningEffortFromSession(session), [session]);
   const reasoningEffort = pickedEfforts[runtimeSessionId ?? ""] ?? pickedEfforts[taskId ?? ""]
     ?? sessionReasoningEffort ?? configReasoningEffort;
-  const { pendingReasoningEffort, onReasoningEffortSelect, onCancelPendingReasoning, onCancelPendingRoute } =
+  const { pendingReasoningEffort, canCancelPendingRoute, onReasoningEffortSelect, onCancelPendingReasoning, onCancelPendingRoute } =
     useMidTurnRouteControls({
       ownerProfile, taskId, restSessionId, runtimeSessionId, queueKey, runtimeIsBusy,
       authoritativeRoute, activeReasoningEffort: reasoningEffort, ensureGatewaySession,
       setSessionModel, clearModelConfirmToken: gateway.clearModelConfirmToken,
       setSessionReasoningEffort, setPickedEffort, appendNotice,
     });
-  const onEditDeliveryNotice = useCallback((n: (typeof deliveryNotices)[number]) => pullPromptNoticeToComposer(store, n, prefillComposerText), [prefillComposerText, store]);
+  const onEditDeliveryNotice = useCallback((n: (typeof deliveryNotices)[number]) => pullPromptNoticeToComposer(store, n, prefillComposerText, () => readLiveDraft()?.text ?? storedComposerDraft), [prefillComposerText, readLiveDraft, store, storedComposerDraft]);
   const onDismissDeliveryNotice = useCallback((n: (typeof deliveryNotices)[number]) => dismissPromptNotice(store, n), [store]);
 
   const onStop = useCallback(async () => {
@@ -1345,7 +1345,7 @@ export function DetailRoute() {
               {h232.imSurfaceDock}
               {!h232.composerLocked && <GooseComposer
                 draftScopeKey={routeDraftKey ?? taskId ?? ""} draftControllerRef={draftControllerRef}
-                recallHistory={recallHistory} onCancelPendingRoute={onCancelPendingRoute}
+                recallHistory={recallHistory} onCancelPendingRoute={canCancelPendingRoute ? onCancelPendingRoute : undefined}
                 pendingReasoningEffort={pendingReasoningEffort} onCancelPendingReasoning={onCancelPendingReasoning}
                 transitionSessionId={taskId} flushBottom sessionWorkspacePath={sessionWorkspace}
                 sessionWorkspaceMissing={sessionWorkspaceMissing}

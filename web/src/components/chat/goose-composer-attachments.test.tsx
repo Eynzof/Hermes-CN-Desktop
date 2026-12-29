@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ComposerAttachment } from "./composer-types";
+import type { ComposerAttachment, ComposerDraftController } from "./composer-types";
 import { GooseComposer } from "./goose-composer";
 import {
   AttachmentTray,
@@ -105,6 +106,62 @@ describe("GooseComposer long-text paste card", () => {
     expect(screen.getByTestId("pasted-text-card")).toBeTruthy();
     expect((screen.getByRole("button", { name: "添加附件" }) as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it("P1-5: includes folded pastedTexts in draftControllerRef.readDraft() and clears them in clearDraftIfVersion()", () => {
+    const controllerRef = createRef<ComposerDraftController | null>();
+    render(
+      <MemoryRouter>
+        <GooseComposer initial="前置说明" draftControllerRef={controllerRef} />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" });
+    const longLog = Array.from({ length: 40 }, (_, i) => `log-${i}`).join("\n");
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/plain"],
+        getData: (type: string) => (type === "text/plain" ? longLog : ""),
+      },
+    });
+
+    const draft = controllerRef.current!.readDraft();
+    expect(draft.text).toBe(`前置说明\n\n${longLog}`);
+    expect(screen.getByTestId("pasted-text-card")).toBeTruthy();
+
+    act(() => {
+      controllerRef.current!.clearDraftIfVersion(draft.version);
+    });
+    expect(controllerRef.current!.readDraft().text).toBe("");
+    expect(screen.queryByTestId("pasted-text-card")).toBeNull();
+  });
+
+  it("P1-6: allows submitting /btw even while another non-queue submission is in flight", async () => {
+    let resolveFirst!: () => void;
+    const onSend = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(undefined);
+
+    render(
+      <MemoryRouter>
+        <GooseComposer submitShortcut="enter" onSend={onSend} />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "主消息" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+
+    // First send is still pending; user types /btw <q> and sends immediately
+    fireEvent.change(textarea, { target: { value: "/btw 侧边问题" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1]?.[0]).toMatchObject({ text: "/btw 侧边问题" });
+
+    resolveFirst();
+  });
 });
 
 describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () => {
@@ -159,6 +216,29 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
     expect(screen.getByTestId("attachment-lightbox")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("attachment-lightbox")).toBeNull();
+  });
+
+  it("P1-4: closes lightbox immediately when its image attachment is removed and never ghost-reopens", () => {
+    const imageAtt: ComposerAttachment = {
+      id: "att-img-1",
+      source: "browser",
+      name: "diagram.png",
+      kind: "image",
+      status: "ready",
+      previewUrl: "blob:diagram-1",
+    };
+
+    const { rerender } = render(<AttachmentTray attachments={[imageAtt]} onRemove={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "预览图片 diagram.png" }));
+    expect(screen.getByTestId("attachment-lightbox")).toBeTruthy();
+
+    // Remove attachment while lightbox is open -> closes immediately
+    rerender(<AttachmentTray attachments={[]} onRemove={vi.fn()} />);
+    expect(screen.queryByTestId("attachment-lightbox")).toBeNull();
+
+    // Re-adding an attachment with the same id must NOT ghost-reopen lightbox
+    rerender(<AttachmentTray attachments={[{ ...imageAtt, previewUrl: "blob:diagram-2" }]} onRemove={vi.fn()} />);
     expect(screen.queryByTestId("attachment-lightbox")).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { CtrlArrowDownIcon, CtrlCloseIcon, DocListIcon } from "@hermes/icons";
+import { isEditableTarget, registerGlobalShortcut } from "@/lib/shortcut-registry";
 import type { ChatMessage } from "./chat-types";
 import s from "./turn-navigator.module.css";
 
@@ -49,7 +50,7 @@ interface TurnNavigatorProps {
   onJumpToLatest?: () => void;
   scrollMode?: TurnNavigatorScrollMode;
   /** False for hidden keep-alive pooled timelines so global hotkeys only bind to the active chat. */
-  active?: boolean;
+  active?: boolean; findOpen?: boolean;
 }
 
 const MAX_SUMMARY_LENGTH = 240;
@@ -228,11 +229,7 @@ export function formatTurnDayGroup(timestamp: number, now: Date = new Date()): s
   return date.getFullYear() === now.getFullYear() ? md : `${date.getFullYear()}年${md}`;
 }
 
-export interface TurnDayGroup {
-  key: string;
-  label: string;
-  turns: TurnNavigatorItem[];
-}
+export interface TurnDayGroup { key: string; label: string; turns: TurnNavigatorItem[]; }
 
 export function groupTurnsByDay(turns: readonly TurnNavigatorItem[], now: Date = new Date()): TurnDayGroup[] {
   const groups: TurnDayGroup[] = [];
@@ -292,7 +289,7 @@ interface InteractionState {
 }
 
 export const TurnNavigator = memo(function TurnNavigator({
-  turns, activeTurnId = null, activeTurnStore, onSelectTurn, onJumpToLatest, scrollMode, active = true,
+  turns, activeTurnId = null, activeTurnStore, onSelectTurn, onJumpToLatest, scrollMode, active = true, findOpen = false,
 }: TurnNavigatorProps) {
   const subscribedTurnId = useSyncExternalStore(
     activeTurnStore ? activeTurnStore.subscribe : noopSubscribe,
@@ -309,10 +306,9 @@ export const TurnNavigator = memo(function TurnNavigator({
   const tickRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const tickLineRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const directoryItemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const turnsRef = useRef(turns);
-  turnsRef.current = turns;
-  const activeTurnIdRef = useRef(resolvedActiveTurnId);
-  activeTurnIdRef.current = resolvedActiveTurnId;
+  const turnsRef = useRef(turns); turnsRef.current = turns;
+  const activeTurnIdRef = useRef(resolvedActiveTurnId); activeTurnIdRef.current = resolvedActiveTurnId;
+  const findOpenRef = useRef(findOpen); findOpenRef.current = findOpen;
 
   const [popoverMode, setPopoverMode] = useState<PopoverMode>("closed");
   const [searchQuery, setSearchQuery] = useState("");
@@ -455,29 +451,34 @@ export const TurnNavigator = memo(function TurnNavigator({
 
   useEffect(() => {
     if (!active || !hasMultipleTurns) return;
-    const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
-      const activeEl = document.activeElement as HTMLElement | null;
-      if (activeEl?.closest('[aria-modal="true"]') && !rootRef.current?.contains(activeEl)) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "g") {
-        if (activeEl?.closest('[data-part="find-bar"]')) return;
-        event.preventDefault();
-        clearHoverTimers();
-        ix.current.highlightSource = "init";
-        setHighlightedTurnId(activeTurnIdRef.current ?? turnsRef.current[0]?.id ?? null);
-        setPopoverMode("pinned");
-        window.requestAnimationFrame(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
-        return;
-      }
-      if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-        const targetId = stepTurnId(turnsRef.current, activeTurnIdRef.current, event.key === "ArrowUp" ? -1 : 1);
-        if (!targetId) return;
-        event.preventDefault();
-        onSelectTurn(targetId);
-      }
-    };
-    document.addEventListener("keydown", handleGlobalKeyDown);
-    return () => document.removeEventListener("keydown", handleGlobalKeyDown);
+    return registerGlobalShortcut({
+      id: "turn-navigator.hotkeys",
+      priority: 10,
+      allowInEditable: true,
+      handler: (event) => {
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl?.closest('[aria-modal="true"]') && !rootRef.current?.contains(activeEl)) return false;
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "g") {
+          if (findOpenRef.current || activeEl?.closest('[role="search"]')) return false;
+          event.preventDefault();
+          clearHoverTimers();
+          ix.current.highlightSource = "init";
+          setHighlightedTurnId(activeTurnIdRef.current ?? turnsRef.current[0]?.id ?? null);
+          setPopoverMode("pinned");
+          window.requestAnimationFrame(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
+          return true;
+        }
+        if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+          if (isEditableTarget(event.target)) return false;
+          const targetId = stepTurnId(turnsRef.current, activeTurnIdRef.current, event.key === "ArrowUp" ? -1 : 1);
+          if (!targetId) return false;
+          event.preventDefault();
+          onSelectTurn(targetId);
+          return true;
+        }
+        return false;
+      },
+    });
   }, [active, clearHoverTimers, hasMultipleTurns, onSelectTurn]);
 
   useEffect(() => {
@@ -733,28 +734,18 @@ export const TurnNavigator = memo(function TurnNavigator({
           </div>
           <div className={s.directorySearchWrap}>
             <input
-              ref={searchInputRef}
-              type="search"
-              className={s.directorySearch}
-              placeholder="查找消息"
-              aria-label="查找消息"
-              value={searchQuery}
+              ref={searchInputRef} type="search" className={s.directorySearch}
+              placeholder="查找消息" aria-label="查找消息" value={searchQuery}
               onFocus={() => setSearchFocused(true)}
               onBlur={() => {
                 setSearchFocused(false);
-                if (!ix.current.hoveringTrack && !ix.current.hoveringPopover && !ix.current.searchQuery.trim()) {
-                  scheduleHoverClose();
-                }
+                if (!ix.current.hoveringTrack && !ix.current.hoveringPopover && !ix.current.searchQuery.trim()) scheduleHoverClose();
               }}
               onChange={(event) => { setSearchQuery(event.target.value); ix.current.highlightSource = "init"; }}
             />
             {searchQuery ? (
-              <button
-                type="button"
-                className={s.directorySearchClear}
-                aria-label="清空搜索"
-                onClick={() => { setSearchQuery(""); ix.current.highlightSource = "init"; searchInputRef.current?.focus(); }}
-              >
+              <button type="button" className={s.directorySearchClear} aria-label="清空搜索"
+                onClick={() => { setSearchQuery(""); ix.current.highlightSource = "init"; searchInputRef.current?.focus(); }}>
                 <CtrlCloseIcon size={12} aria-hidden="true" />
               </button>
             ) : null}

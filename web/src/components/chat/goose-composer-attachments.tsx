@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { PendingRouteView } from "@hermes/protocol";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
@@ -82,6 +82,61 @@ export function assemblePromptWithPastedTexts(
     if (item.text) parts.push(item.text);
   }
   return parts.join("\n\n");
+}
+
+/** Cohesive state + synchronized ref for folded long-paste attachment cards. */
+export function usePastedTextAttachments(draftRevision: MutableRefObject<number>) {
+  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
+  const pastedTextsRef = useRef<PastedTextAttachment[]>([]);
+  pastedTextsRef.current = pastedTexts;
+
+  const clear = useCallback(() => {
+    pastedTextsRef.current = [];
+    setPastedTexts([]);
+  }, []);
+
+  const fold = useCallback((rawText: string): boolean => {
+    if (!shouldFoldPastedText(rawText)) return false;
+    setPastedTexts((current) => {
+      draftRevision.current += 1;
+      const next = [...current, createPastedTextAttachment(rawText, current.length)];
+      pastedTextsRef.current = next;
+      return next;
+    });
+    return true;
+  }, [draftRevision]);
+
+  const take = useCallback((id: string): PastedTextAttachment | null => {
+    const target = pastedTextsRef.current.find((item) => item.id === id) ?? null;
+    if (!target) return null;
+    setPastedTexts((current) => {
+      const next = current.filter((item) => item.id !== id);
+      pastedTextsRef.current = next;
+      return next;
+    });
+    return target;
+  }, []);
+
+  const remove = useCallback((id: string) => {
+    setPastedTexts((current) => {
+      if (!current.some((item) => item.id === id)) return current;
+      draftRevision.current += 1;
+      const next = current.filter((item) => item.id !== id);
+      pastedTextsRef.current = next;
+      return next;
+    });
+  }, [draftRevision]);
+
+  const removeIds = useCallback((ids: ReadonlySet<string>) => {
+    if (!ids.size) return;
+    setPastedTexts((current) => {
+      const next = current.filter((item) => !ids.has(item.id));
+      pastedTextsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  return { items: pastedTexts, ref: pastedTextsRef, clear, fold, take, remove, removeIds };
 }
 
 function normalizeDroppedPath(value: string): string | null {
@@ -211,14 +266,21 @@ export function AttachmentTray({
   onExpandPastedText?: (id: string) => void;
   onRemovePastedText?: (id: string) => void;
 }) {
-  const [lightbox, setLightbox] = useState<ComposerAttachment | null>(null);
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
+  const lightbox = lightboxId
+    ? attachments.find((item) => item.id === lightboxId && item.kind === "image" && Boolean(item.previewUrl)) ?? null
+    : null;
+
+  useEffect(() => {
+    if (lightboxId && !lightbox) setLightboxId(null);
+  }, [lightbox, lightboxId]);
 
   useEffect(() => {
     if (!lightbox) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      setLightbox(null);
+      setLightboxId(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -245,7 +307,7 @@ export function AttachmentTray({
                 <button
                   type="button"
                   className={a.previewButton}
-                  onClick={() => setLightbox(attachment)}
+                  onClick={() => setLightboxId(attachment.id)}
                   aria-label={`预览图片 ${attachment.name}`}
                   title={`点击放大预览 ${attachment.name}`}
                 >
@@ -356,7 +418,7 @@ export function AttachmentTray({
           aria-modal="true"
           aria-label={`预览 ${lightbox.name}`}
           data-testid="attachment-lightbox"
-          onClick={() => setLightbox(null)}
+          onClick={() => setLightboxId(null)}
         >
           <div className={a.lightboxDialog} onClick={(event) => event.stopPropagation()}>
             <div className={a.lightboxHeader}>
@@ -364,7 +426,7 @@ export function AttachmentTray({
               <button
                 type="button"
                 className={a.removeButton}
-                onClick={() => setLightbox(null)}
+                onClick={() => setLightboxId(null)}
                 aria-label="关闭图片预览"
               >
                 ×
@@ -446,10 +508,11 @@ export function PendingRoutePills({
       ? `待确认切换为 ${pendingRoute.model}`
       : `下轮将切换为 ${pendingRoute.model}`
     : "";
+  const routeTitle = onCancelPendingRoute ? routeLabel : `${routeLabel}（可在模型选择器中改选）`;
   return (
     <>
       {pendingRoute ? (
-        <span className={a.pendingPill} data-testid="composer-pending-route" title={routeLabel}>
+        <span className={a.pendingPill} data-testid="composer-pending-route" title={routeTitle}>
           <span className={a.pendingPillText}>{routeLabel}</span>
           {onCancelPendingRoute ? (
             <button

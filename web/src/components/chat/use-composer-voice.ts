@@ -41,18 +41,19 @@ export async function runWithComposerFocusRestore<T>(
   };
   document.addEventListener("pointerdown", trackClick, true);
   try {
-    return await action();
-  } finally {
-    document.removeEventListener("pointerdown", trackClick, true);
+    const result = await action();
     if (!clickedElsewhere) {
       window.requestAnimationFrame(() => {
         if (!textareaEl || textareaEl.disabled) return;
+        if (document.querySelector('[aria-modal="true"]')) return;
         const activeEl = document.activeElement as HTMLElement | null;
-        if (activeEl?.closest('[aria-modal="true"]')) return;
         if (activeEl && activeEl !== document.body && !composerBoxEl?.contains(activeEl)) return;
         textareaEl.focus({ preventScroll: true });
       });
     }
+    return result;
+  } finally {
+    document.removeEventListener("pointerdown", trackClick, true);
   }
 }
 
@@ -131,6 +132,8 @@ export function useComposerVoice({
   const voiceProfileRef = useRef(voiceProfile);
   voiceProfileRef.current = voiceProfile;
   const micRecordingActiveRef = useRef(false);
+  const voiceStartingRef = useRef(false);
+  const stopOnStartRef = useRef(false);
 
   // Hold-to-talk gesture state
   const holdTimerRef = useRef<number | null>(null);
@@ -139,6 +142,22 @@ export function useComposerVoice({
   const holdOriginYRef = useRef(0);
   const cancelArmedRef = useRef(false);
   const suppressNextClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+
+  const clearSuppressClickTimer = useCallback(() => {
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSuppressClickReset = useCallback(() => {
+    clearSuppressClickTimer();
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressClickTimerRef.current = null;
+      suppressNextClickRef.current = false;
+    }, 0);
+  }, [clearSuppressClickTimer]);
 
   const clearHoldGesture = useCallback(() => {
     if (holdTimerRef.current !== null) {
@@ -169,6 +188,10 @@ export function useComposerVoice({
 
   const resetForScopeChange = useCallback(() => {
     voiceSessionRef.current += 1;
+    voiceStartingRef.current = false;
+    stopOnStartRef.current = false;
+    suppressNextClickRef.current = false;
+    clearSuppressClickTimer();
     clearHoldGesture();
     if (voiceStatusRef.current !== "idle") {
       voiceStatusRef.current = "idle";
@@ -176,11 +199,14 @@ export function useComposerVoice({
       setVoiceElapsedSeconds(0);
       setVoiceWaveSamples(emptyWaveSamples());
     }
-  }, [clearHoldGesture]);
+  }, [clearHoldGesture, clearSuppressClickTimer]);
 
   const cancelVoiceRecording = useCallback(() => {
     clearHoldGesture();
-    if (voiceStatusRef.current === "idle") return;
+    const wasStarting = voiceStartingRef.current;
+    voiceStartingRef.current = false;
+    stopOnStartRef.current = false;
+    if (voiceStatusRef.current === "idle" && !wasStarting) return;
     voiceSessionRef.current += 1;
     clearVoiceTimers();
     micRecordingActiveRef.current = false;
@@ -194,7 +220,10 @@ export function useComposerVoice({
 
   const stopVoiceRecording = useCallback(async () => {
     clearHoldGesture();
-    if (voiceStatusRef.current !== "recording") return;
+    if (voiceStatusRef.current !== "recording") {
+      if (voiceStartingRef.current) stopOnStartRef.current = true;
+      return;
+    }
     const startedEpoch = draftScopeEpochRef.current;
     const startedScopeKey = draftScopeKeyRef.current;
     const startedVoiceSession = voiceSessionRef.current;
@@ -240,7 +269,7 @@ export function useComposerVoice({
   }, [clearHoldGesture, clearVoiceTimers, draftScopeEpochRef, draftScopeKeyRef, insertTranscript, micRecorder, setSubmitError]);
 
   const startVoiceRecording = useCallback(async () => {
-    if (controlsDisabled || voiceStatusRef.current !== "idle") return;
+    if (controlsDisabled || voiceStatusRef.current !== "idle" || voiceStartingRef.current) return;
     if (!sttEnabled) {
       setSubmitError("语音识别已关闭，请先在“语音”页开启。");
       return;
@@ -254,6 +283,8 @@ export function useComposerVoice({
       draftScopeKeyRef.current !== startedScopeKey ||
       voiceSessionRef.current !== startedVoiceSession;
 
+    voiceStartingRef.current = true;
+    stopOnStartRef.current = false;
     setSubmitError("");
     try {
       await micRecorder.start({
@@ -266,7 +297,14 @@ export function useComposerVoice({
         micRecorder.cancel();
         return;
       }
+      voiceStartingRef.current = false;
       micRecordingActiveRef.current = true;
+      if (stopOnStartRef.current) {
+        stopOnStartRef.current = false;
+        voiceStatusRef.current = "recording";
+        void stopVoiceRecording();
+        return;
+      }
       voiceStartedAtRef.current = Date.now();
       setVoiceElapsedSeconds(0);
       setVoiceWaveSamples(emptyWaveSamples());
@@ -287,6 +325,8 @@ export function useComposerVoice({
       }, maxRecordingSeconds * 1000);
     } catch (error) {
       if (isStaleVoice()) return;
+      voiceStartingRef.current = false;
+      stopOnStartRef.current = false;
       clearVoiceTimers();
       clearHoldGesture();
       micRecordingActiveRef.current = false;
@@ -363,6 +403,7 @@ export function useComposerVoice({
       const wasHolding = holdActiveRef.current;
       const shouldCancel = cancelArmedRef.current;
       clearHoldGesture();
+      if (suppressNextClickRef.current) scheduleSuppressClickReset();
       if (!wasHolding) return;
       if (shouldCancel) {
         cancelVoiceRecording();
@@ -370,7 +411,7 @@ export function useComposerVoice({
         void stopVoiceRecording();
       }
     },
-    [cancelVoiceRecording, clearHoldGesture, stopVoiceRecording],
+    [cancelVoiceRecording, clearHoldGesture, scheduleSuppressClickReset, stopVoiceRecording],
   );
 
   const onMicPointerCancel = useCallback(
@@ -379,54 +420,63 @@ export function useComposerVoice({
       if (holdPointerIdRef.current !== pointerId) return;
       const wasHolding = holdActiveRef.current;
       clearHoldGesture();
+      if (suppressNextClickRef.current) scheduleSuppressClickReset();
       if (wasHolding) cancelVoiceRecording();
     },
-    [cancelVoiceRecording, clearHoldGesture],
+    [cancelVoiceRecording, clearHoldGesture, scheduleSuppressClickReset],
   );
 
   const onMicClick = useCallback(() => {
     if (suppressNextClickRef.current) {
+      clearSuppressClickTimer();
       suppressNextClickRef.current = false;
       return;
     }
     toggleVoiceRecording();
-  }, [toggleVoiceRecording]);
+  }, [clearSuppressClickTimer, toggleVoiceRecording]);
 
   useEffect(() => {
     voiceStatusRef.current = voiceStatus;
   }, [voiceStatus]);
 
-  // Escape cancels active recording anywhere in the window without calling STT.
+  // Escape cancels active recording anywhere in the window without calling STT,
+  // unless a top-level modal dialog is open and owns Escape.
   useEffect(() => {
-    if (voiceStatus !== "recording") return;
+    if (voiceStatus !== "recording" && !voiceHolding) return;
     const handleWindowKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
       cancelVoiceRecording();
     };
     window.addEventListener("keydown", handleWindowKeyDown, true);
     return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
-  }, [cancelVoiceRecording, voiceStatus]);
+  }, [cancelVoiceRecording, voiceHolding, voiceStatus]);
 
   const prevEffectDraftScopeRef = useRef(draftScopeKey);
   useEffect(() => {
     if (prevEffectDraftScopeRef.current === draftScopeKey) return;
     prevEffectDraftScopeRef.current = draftScopeKey;
+    voiceStartingRef.current = false;
+    stopOnStartRef.current = false;
+    suppressNextClickRef.current = false;
+    clearSuppressClickTimer();
     clearVoiceTimers();
     clearHoldGesture();
     if (micRecordingActiveRef.current) {
       micRecordingActiveRef.current = false;
       micRecorder.cancel();
     }
-  }, [clearHoldGesture, clearVoiceTimers, draftScopeKey, micRecorder]);
+  }, [clearHoldGesture, clearSuppressClickTimer, clearVoiceTimers, draftScopeKey, micRecorder]);
 
   useEffect(
     () => () => {
+      clearSuppressClickTimer();
       clearVoiceTimers();
       clearHoldGesture();
     },
-    [clearHoldGesture, clearVoiceTimers],
+    [clearHoldGesture, clearSuppressClickTimer, clearVoiceTimers],
   );
 
   return {

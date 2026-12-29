@@ -97,16 +97,14 @@ import {
   ComposerErrorMessage,
   ComposerRecallHint,
   createFileAttachment,
-  createPastedTextAttachment,
   createPathAttachment,
   isAttachmentBusy,
   MAX_ATTACHMENT_BYTES,
   PendingRoutePills,
   revokeAttachmentPreview,
-  shouldFoldPastedText,
   uniquePaths,
+  usePastedTextAttachments,
   VoiceRecordingCapsule,
-  type PastedTextAttachment,
 } from "./goose-composer-attachments";
 export { ComposerErrorMessage };
 import { freeSelectionProblem } from "@/lib/opencode-free-selection";
@@ -306,7 +304,8 @@ export function GooseComposer({
     setDraftValue(text);
   }, []);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
+  const pasted = usePastedTextAttachments(draftRevision);
+  const pastedTexts = pasted.items;
   const [selectionStart, setSelectionStart] = useState(initial.length);
   const [selectionEnd, setSelectionEnd] = useState(initial.length);
   const [selectedWorkspace, setWorkspacePath] = useState(
@@ -367,6 +366,7 @@ export function GooseComposer({
   }, []);
 
   const insertTranscript = useCallback((transcript: string) => {
+    if (!transcript.trim()) return;
     const current = valueRef.current;
     const textarea = textareaRef.current;
     const rawStart = textarea?.selectionStart ?? selectionStart;
@@ -404,6 +404,8 @@ export function GooseComposer({
   });
 
   const recall = useComposerRecall({ history: recallHistory, draftScopeKey });
+  const isRecallingRef = useRef(false);
+  isRecallingRef.current = recall.isRecalling;
 
   // 切换会话时原地同步草稿状态，避免卸载重挂整棵 Composer 组件树。
   // 同步递增 draftRevision / draftScopeEpoch / voiceSession，使切换前在途的
@@ -419,7 +421,7 @@ export function GooseComposer({
     setSelectionStart(initial.length);
     setSelectionEnd(initial.length);
     setAttachments([]);
-    setPastedTexts([]);
+    pasted.clear();
     setSubmitError("");
     setWorkspaceError("");
     setWorkspacePickerOpen(false);
@@ -609,6 +611,8 @@ export function GooseComposer({
   // effect after mount. We focus the textarea on non-empty external pushes so
   // the user can keep typing without an extra click.
   useEffect(() => {
+    recall.resetRecall();
+    isRecallingRef.current = false;
     setValue(initial);
     setSelectedSkill(null);
     setSelectionStart(initial.length);
@@ -640,7 +644,7 @@ export function GooseComposer({
 
   useEffect(() => {
     valueRef.current = value;
-    onDraftChange?.(value);
+    if (!isRecallingRef.current) onDraftChange?.(value);
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = "auto";
@@ -657,7 +661,7 @@ export function GooseComposer({
     if (!draftControllerRef) return;
     draftControllerRef.current = {
       readDraft: () => ({
-        text: valueRef.current,
+        text: assemblePromptWithPastedTexts(valueRef.current, pasted.ref.current),
         attachments: [...attachmentsRef.current],
         version: draftRevision.current,
       }),
@@ -669,6 +673,7 @@ export function GooseComposer({
         setSelectionStart(0);
         setSelectionEnd(0);
         setSubmitError("");
+        pasted.clear();
         setAttachments((current) => {
           current.forEach(revokeAttachmentPreview);
           return [];
@@ -679,7 +684,7 @@ export function GooseComposer({
     return () => {
       draftControllerRef.current = null;
     };
-  }, [draftControllerRef]);
+  }, [draftControllerRef, pasted.clear, pasted.ref]);
 
   useEffect(() => {
     selectedModelRef.current = modelPicker?.selected ?? null;
@@ -993,9 +998,8 @@ export function GooseComposer({
   };
 
   const expandPastedText = (id: string) => {
-    const target = pastedTexts.find((item) => item.id === id);
+    const target = pasted.take(id);
     if (!target) return;
-    setPastedTexts((current) => current.filter((item) => item.id !== id));
     const current = valueRef.current;
     const textarea = textareaRef.current;
     const start = Math.max(0, Math.min(textarea?.selectionStart ?? selectionStart, current.length));
@@ -1005,14 +1009,7 @@ export function GooseComposer({
     setValue(next.text);
     focusTextareaAt(next.cursor);
   };
-
-  const removePastedText = (id: string) => {
-    setPastedTexts((current) => {
-      if (!current.some((item) => item.id === id)) return current;
-      draftRevision.current += 1;
-      return current.filter((item) => item.id !== id);
-    });
-  };
+  const removePastedText = pasted.remove;
 
   const markAttachmentsProcessing = (ids: ReadonlySet<string>) => {
     setAttachments((current) =>
@@ -1124,7 +1121,7 @@ export function GooseComposer({
       if (problem) return; // The resolved route is shown beside the composer.
     }
     const pending = pendingSubmissions.current;
-    if (pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
+    if (pending.has(submittedRevision) || (pending.size > 0 && !queueing && !isBtwReady)) return;
     const submittedIds = new Set(availableAttachments.map((item) => item.id));
     const submittedPastedIds = new Set(pastedTexts.map((item) => item.id));
     pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
@@ -1150,6 +1147,7 @@ export function GooseComposer({
       // Edits made during handoff belong to the next message, even if the text is identical.
       if (draftRevision.current === submittedRevision) {
         const restoredDraft = recall.consumeRestoredDraftAfterSend();
+        isRecallingRef.current = false;
         if (restoredDraft) {
           valueRef.current = restoredDraft.text;
           onDraftChange?.(restoredDraft.text);
@@ -1165,9 +1163,7 @@ export function GooseComposer({
         setDismissedSlashToken("");
       }
       setSelectedSkill((current) => current === selectedSkill ? null : current);
-      if (submittedPastedIds.size) {
-        setPastedTexts((current) => current.filter((item) => !submittedPastedIds.has(item.id)));
-      }
+      pasted.removeIds(submittedPastedIds);
       if (submittedIds.size) {
         setAttachments((current) => current.filter((item) => {
           if (!submittedIds.has(item.id)) return true;
@@ -1290,9 +1286,11 @@ export function GooseComposer({
       selectionEnd: textareaRef.current?.selectionEnd ?? selectionEnd,
       isComposing,
       popupOpen: mentionPanelOpen || skillPanelOpen,
+      shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
     });
     if (recalled) {
       event.preventDefault();
+      isRecallingRef.current = recalled.active;
       valueRef.current = recalled.text;
       setValue(recalled.text);
       setDismissedSlashToken("");
@@ -1331,14 +1329,7 @@ export function GooseComposer({
     const expectedValue = textarea?.value ?? value;
     const text = event.clipboardData?.getData("text/plain") ?? "";
 
-    const foldLongText = (rawText: string): boolean => {
-      if (!shouldFoldPastedText(rawText)) return false;
-      setPastedTexts((current) => {
-        draftRevision.current += 1;
-        return [...current, createPastedTextAttachment(rawText, current.length)];
-      });
-      return true;
-    };
+    const foldLongText = pasted.fold;
 
     const restoreFallbackText = (rawText: string) => {
       if (mentionPicker && !mentionPicker.disabled && isSingleUrl(rawText)) {

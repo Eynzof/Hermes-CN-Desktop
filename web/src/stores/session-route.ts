@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { atom, getDefaultStore, useAtomValue, useSetAtom } from "jotai";
 import type { ConfigSetResult, RouteView } from "@hermes/protocol";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
+import { getGatewayClient } from "@/lib/gateway-client";
+import { humanizeGatewayError } from "@/lib/gateway-result";
 import { requestConfigSet } from "@/lib/gateway-rpc";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import { launchProfile, sessionProfileOf } from "@/lib/session-profile";
@@ -594,94 +596,126 @@ export function useMidTurnRouteControls({
     announcedTransitionSeqRef.current = routeTransition.seq;
     const sid = runtimeSessionId ?? taskId;
     const text = formatRouteChangeNotice(routeTransition.fromModel, routeTransition.toModel);
-    if (sid && text) {
-      appendNotice({ sessionId: sid, text, level: "system" });
-    }
+    if (sid && text) appendNotice({ sessionId: sid, text, level: "system" });
   }, [appendNotice, routeTransition, runtimeSessionId, taskId]);
 
-  // Promote deferred next-turn reasoning effort cleanly once the busy turn settles.
-  const wasBusyRef = useRef(runtimeIsBusy);
+  // Promote deferred next-turn reasoning effort per (ownerProfile, sessionKey) whenever idle,
+  // including when returning to a session that settled while the user was viewing another chat.
+  const sessionKey = sessionRouteKey(ownerProfile, restSessionId ?? taskId ?? runtimeSessionId) ?? "";
+  const wasBusyByKeyRef = useRef<Map<string, boolean>>(new Map());
+  const promotingKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const settled = wasBusyRef.current && !runtimeIsBusy;
-    wasBusyRef.current = runtimeIsBusy;
-    if (!settled || !pendingReasoning) return;
-    const { effort: targetEffort, deferredOnServer: alreadyOnServer, previousEffort } = pendingReasoning;
+    if (!sessionKey) return;
+    wasBusyByKeyRef.current.set(sessionKey, runtimeIsBusy);
+    if (runtimeIsBusy || !pendingReasoning || promotingKeysRef.current.has(sessionKey)) return;
+    promotingKeysRef.current.add(sessionKey);
+    const { effort: targetEffort, deferredOnServer, previousEffort } = pendingReasoning;
     setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
     setPickedEffort([runtimeSessionId, taskId], targetEffort);
-    if (!alreadyOnServer) {
+    if (!deferredOnServer) {
       void ensureGatewaySession()
         .then((sid) => setSessionReasoningEffort(sid, targetEffort, ownerProfile))
-        .catch(() => setPickedEffort([runtimeSessionId, taskId], previousEffort));
+        .catch(() => setPickedEffort([runtimeSessionId, taskId], previousEffort))
+        .finally(() => { promotingKeysRef.current.delete(sessionKey); });
+    } else {
+      promotingKeysRef.current.delete(sessionKey);
     }
-  }, [ensureGatewaySession, ownerProfile, pendingReasoning, runtimeIsBusy, runtimeSessionId, sessionIds, setPendingReasoning, setPickedEffort, setSessionReasoningEffort, taskId]);
-
-  const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort) => {
-    if (runtimeIsBusy) {
-      if (effort === activeReasoningEffort) {
-        setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
-        return;
-      }
-      const previousEffort = pendingReasoning?.previousEffort ?? activeReasoningEffort;
-      let deferredOnServer = false;
-      try {
-        const sid = await ensureGatewaySession();
-        const result = await requestConfigSet({
-          session_id: sid,
-          key: "reasoning",
-          value: effort,
-          ...(ownerProfile ? { profile: ownerProfile } : {}),
-        });
-        deferredOnServer = Boolean(result.deferred || result.status === "deferred");
-      } catch {
-        // Legacy Core or busy refusal: retain client-side pending slot and apply on settle.
-      }
-      setPendingReasoning({ profile: ownerProfile, sessionIds, record: { effort, previousEffort, deferredOnServer } });
-      return;
-    }
-
-    setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
-    setPickedEffort([runtimeSessionId, taskId], effort);
-    try {
-      const gatewaySessionId = await ensureGatewaySession();
-      await setSessionReasoningEffort(gatewaySessionId, effort, ownerProfile);
-    } catch (error) {
-      setPickedEffort([runtimeSessionId, taskId], null);
-      console.error("设置思考强度失败：", error);
-    }
-  }, [activeReasoningEffort, ensureGatewaySession, ownerProfile, pendingReasoning?.previousEffort, runtimeIsBusy, runtimeSessionId, sessionIds, setPendingReasoning, setPickedEffort, setSessionReasoningEffort, taskId]);
+  }, [ensureGatewaySession, ownerProfile, pendingReasoning, runtimeIsBusy, runtimeSessionId, sessionIds, sessionKey, setPendingReasoning, setPickedEffort, setSessionReasoningEffort, taskId]);
 
   const onCancelPendingReasoning = useCallback(async () => {
     if (!pendingReasoning) return;
     const { previousEffort: prev, deferredOnServer } = pendingReasoning;
-    setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
-    if (deferredOnServer && prev) {
+    if (!deferredOnServer) {
+      setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+      return;
+    }
+    try {
+      const sid = await ensureGatewaySession();
+      // Empty string maps to `{ effort: null }` on canonical Core (`unpin_reasoning`), restoring profile default.
+      await requestConfigSet({ session_id: sid, key: "reasoning", value: prev ?? "", ...(ownerProfile ? { profile: ownerProfile } : {}) });
+      setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+    } catch (error) {
+      const sid = runtimeSessionId ?? taskId;
+      if (sid) appendNotice({ sessionId: sid, text: `取消下轮思考深度切换失败：${humanizeGatewayError(error)}`, level: "error" });
+    }
+  }, [appendNotice, ensureGatewaySession, ownerProfile, pendingReasoning, runtimeSessionId, sessionIds, setPendingReasoning, taskId]);
+
+  const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort) => {
+    if (runtimeIsBusy) {
+      if (effort === activeReasoningEffort) {
+        if (pendingReasoning?.deferredOnServer) await onCancelPendingReasoning();
+        else setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+        return;
+      }
+      const previousEffort = pendingReasoning?.previousEffort ?? activeReasoningEffort;
+      // Legacy non-canonical tui_gateway applies reasoning immediately mid-turn; keep strictly client-deferred until idle.
+      if (!getGatewayClient().isCanonicalGateway) {
+        setPendingReasoning({ profile: ownerProfile, sessionIds, record: { effort, previousEffort, deferredOnServer: false } });
+        return;
+      }
+      let deferredOnServer = false;
       try {
         const sid = await ensureGatewaySession();
-        await requestConfigSet({ session_id: sid, key: "reasoning", value: prev, ...(ownerProfile ? { profile: ownerProfile } : {}) });
-      } catch {}
+        const result = await requestConfigSet({ session_id: sid, key: "reasoning", value: effort, ...(ownerProfile ? { profile: ownerProfile } : {}) });
+        deferredOnServer = Boolean(result.deferred || result.status === "deferred");
+      } catch {
+        // Retain client-side pending slot and apply once the turn settles.
+      }
+      setPendingReasoning({ profile: ownerProfile, sessionIds, record: { effort, previousEffort, deferredOnServer } });
+      return;
     }
-  }, [ensureGatewaySession, ownerProfile, pendingReasoning, sessionIds, setPendingReasoning]);
+    setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+    setPickedEffort([runtimeSessionId, taskId], effort);
+    try {
+      const sid = await ensureGatewaySession();
+      await setSessionReasoningEffort(sid, effort, ownerProfile);
+    } catch (error) {
+      setPickedEffort([runtimeSessionId, taskId], null);
+      console.error("设置思考强度失败：", error);
+    }
+  }, [activeReasoningEffort, ensureGatewaySession, onCancelPendingReasoning, ownerProfile, pendingReasoning?.deferredOnServer, pendingReasoning?.previousEffort, runtimeIsBusy, runtimeSessionId, sessionIds, setPendingReasoning, setPickedEffort, setSessionReasoningEffort, taskId]);
+
+  // Core's canonical `DEFERRED_PICK_PREFIX` has no side-effect-free cancel RPC (re-picking committedModel
+  // still evicts cache on settle or can hit confirm_required / 4009). Expose cancel only when safe.
+  const canCancelPendingRoute = Boolean(
+    authoritativeRoute?.pending && !getGatewayClient().isCanonicalGateway,
+  );
 
   const onCancelPendingRoute = useCallback(async () => {
     if (!authoritativeRoute?.pending) return;
     const committedModel = authoritativeRoute.model?.trim();
     const committedProvider = authoritativeRoute.provider?.trim() || undefined;
-    clearPendingRoute({ profile: ownerProfile, sessionIds });
-    if (queueKey && committedModel) {
-      rebindQueuedPromptsRoute(queueKey, { token: authoritativeRoute.token || undefined, model: committedModel, provider: committedProvider });
+    const fallbackSid = runtimeSessionId ?? taskId;
+    if (!committedModel) {
+      if (fallbackSid) appendNotice({ sessionId: fallbackSid, text: "无法确定当前生效模型，已保留下轮模型切换预约。", level: "warning" });
+      return;
     }
     try {
       const sid = await ensureGatewaySession();
-      clearModelConfirmToken?.(sid, ownerProfile);
-      if (committedModel) {
-        await setSessionModel(sid, committedModel, committedProvider, false, ownerProfile);
-        clearPendingRoute({ profile: ownerProfile, sessionIds: [...sessionIds, sid] });
+      const result = await setSessionModel(sid, committedModel, committedProvider, false, ownerProfile);
+      const blocked = result.confirm_required === true || result.status === "confirmation_required" || result.status === "refused";
+      if (blocked) {
+        appendNotice({ sessionId: sid, text: result.confirm_message || result.warning || "取消下轮模型切换需要确认或已被拒绝，已保留原预约。", level: "warning" });
+        return;
       }
-    } catch {}
-  }, [authoritativeRoute, clearModelConfirmToken, clearPendingRoute, ensureGatewaySession, ownerProfile, queueKey, sessionIds, setSessionModel]);
+      const nextWireRoute = parseRouteView(result.route);
+      if (nextWireRoute?.pending) {
+        appendNotice({ sessionId: sid, text: "服务端仍保留延迟模型切换，请改选目标模型覆盖。", level: "warning" });
+        return;
+      }
+      clearModelConfirmToken?.(sid, ownerProfile);
+      clearPendingRoute({ profile: ownerProfile, sessionIds: [...sessionIds, sid] });
+      if (queueKey) {
+        rebindQueuedPromptsRoute(queueKey, { token: nextWireRoute?.token ?? (authoritativeRoute.token || undefined), model: committedModel, provider: committedProvider });
+      }
+    } catch (error) {
+      if (fallbackSid) appendNotice({ sessionId: fallbackSid, text: `取消下轮模型切换失败：${humanizeGatewayError(error)}`, level: "error" });
+    }
+  }, [appendNotice, authoritativeRoute, clearModelConfirmToken, clearPendingRoute, ensureGatewaySession, ownerProfile, queueKey, runtimeSessionId, sessionIds, setSessionModel, taskId]);
 
   return {
     pendingReasoningEffort: pendingReasoning?.effort ?? null,
+    canCancelPendingRoute,
     onReasoningEffortSelect,
     onCancelPendingReasoning,
     onCancelPendingRoute,
