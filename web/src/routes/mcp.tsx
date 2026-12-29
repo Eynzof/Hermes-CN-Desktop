@@ -96,6 +96,7 @@ function McpRouteInner({ profile }: { profile: string }) {
   const [testingName, setTestingName] = useState<string | null>(null);
   const [togglingName, setTogglingName] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
+  const reloadSeqRef = useRef(0);
 
   const servers = serversQuery.data ?? [];
   const existingNames = useMemo(() => servers.map((srv) => srv.name), [servers]);
@@ -124,13 +125,23 @@ function McpRouteInner({ profile }: { profile: string }) {
         : "—";
 
   // 增删改后调用官方 reload.mcp 让改动即时生效；失败不阻断操作，仅降级提示。
+  // 批量导入时先立即展示导入结果摘要，再异步触发 reload 并更新状态，避免死 stdio
+  // 命令阻塞结果通知 60–90 秒（LOW-01）。
   const runReload = useCallback(
-    async (okText: string, okTone: "ok" | "warn" = "ok") => {
+    async (
+      okText: string,
+      okTone: "ok" | "warn" = "ok",
+      options?: { showImmediate?: boolean },
+    ) => {
       const startGen = getProfileSwitchGeneration();
+      const seq = ++reloadSeqRef.current;
+      if (options?.showImmediate) {
+        setNotice({ tone: okTone, text: `${okText}。正在后台重新载入 MCP 服务…` });
+      }
       setReloading(true);
       try {
         const r = await reloadMcp(profile);
-        if (!isScopeActive(startGen)) return;
+        if (!isScopeActive(startGen) || reloadSeqRef.current !== seq) return;
         // 正常返回 { status: "reloaded" }；若服务端开了确认门则返回
         // confirm_required（理论上 confirm:true 已跳过）。其余已解析的返回都按成功处理。
         if (r?.status === "confirm_required") {
@@ -142,13 +153,15 @@ function McpRouteInner({ profile }: { profile: string }) {
           setNotice({ tone: okTone, text: okText });
         }
       } catch {
-        if (!isScopeActive(startGen)) return;
+        if (!isScopeActive(startGen) || reloadSeqRef.current !== seq) return;
         setNotice({
           tone: "warn",
           text: `${okText}。配置已保存，但没能立即生效，重启内核或开始新对话后会生效。`,
         });
       } finally {
-        if (isScopeActive(startGen)) setReloading(false);
+        if (isScopeActive(startGen) && reloadSeqRef.current === seq) {
+          setReloading(false);
+        }
       }
     },
     [isScopeActive, profile],
@@ -352,7 +365,7 @@ function McpRouteInner({ profile }: { profile: string }) {
           onImported={(summary) => {
             setDiscoveryDismissed(true);
             const { tone, text } = formatImportNotice(summary);
-            void runReload(text, tone);
+            void runReload(text, tone, { showImmediate: true });
           }}
         />
       )}

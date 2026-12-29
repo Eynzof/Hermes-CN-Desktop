@@ -8,6 +8,9 @@ import {
   getNotificationDndRemainingMs,
   isNotificationDndActive,
   isNotificationPrivacyMode,
+  NOTIFICATION_CONTROLS_STORAGE_KEY,
+  NOTIFY_DND_UNTIL_UI_KEY,
+  NOTIFY_PRIVACY_UI_KEY,
   readNotificationControls,
   redactNotificationCopy,
   setNotificationDndPreset,
@@ -15,6 +18,17 @@ import {
   subscribeNotificationControls,
   writeNotificationControls,
 } from "./notification-dnd";
+import {
+  __resetUiStoreForTests,
+  enterDemoUiStore,
+  exitDemoUiStore,
+  initUiStore,
+  readUiValue,
+} from "./ui-store";
+import {
+  installDemoStorageSandbox,
+  uninstallDemoStorageSandbox,
+} from "@/demo/storage-sandbox";
 
 const FIXED_BASE = new Date(2026, 11, 30, 10, 0, 0, 0).getTime();
 
@@ -27,6 +41,8 @@ beforeEach(() => {
 
 afterEach(() => {
   localStorage.clear();
+  delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop;
+  __resetUiStoreForTests({}, { initialized: false });
   __resetNotificationControlsForTests();
   vi.useRealTimers();
 });
@@ -141,5 +157,82 @@ describe("notification-dnd (Monoid 1.13 controls)", () => {
     const recovered = readNotificationControls();
     expect(recovered.dndUntil).toBeNull();
     expect(recovered.privacyMode).toBe(false);
+  });
+
+  it("BLK-02: syncs DND deadline & privacy mode into ui_store SQLite on write/clear/init and respects Demo Mode sandbox", async () => {
+    const uiStoreSetKv = vi.fn().mockResolvedValue(true);
+    const uiStoreSnapshot = vi.fn().mockResolvedValue({
+      kv: {
+        [NOTIFY_DND_UNTIL_UI_KEY]: FIXED_BASE + 45 * 60_000,
+        [NOTIFY_PRIVACY_UI_KEY]: true,
+      },
+      profile: "default",
+    });
+    (window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      uiStoreSnapshot,
+      uiStoreSetKv,
+    };
+
+    __resetUiStoreForTests({}, { initialized: false });
+    await initUiStore();
+
+    // Hydrates cleanly from ui_store SQLite even when localStorage started empty!
+    expect(isNotificationDndActive(FIXED_BASE)).toBe(true);
+    expect(isNotificationPrivacyMode()).toBe(true);
+    expect(readNotificationControls(FIXED_BASE).dndUntil).toBe(FIXED_BASE + 45 * 60_000);
+
+    uiStoreSetKv.mockClear();
+
+    // Setting a new DND preset syncs dedicated & combined keys to ui_store SQLite
+    setNotificationDndPreset("30m", FIXED_BASE);
+    expect(readUiValue(NOTIFY_DND_UNTIL_UI_KEY, 0)).toBe(FIXED_BASE + 30 * 60_000);
+    expect(readUiValue(NOTIFY_PRIVACY_UI_KEY, false)).toBe(true);
+    expect(uiStoreSetKv).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: NOTIFY_DND_UNTIL_UI_KEY,
+        value: FIXED_BASE + 30 * 60_000,
+      }),
+    );
+    expect(uiStoreSetKv).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: NOTIFICATION_CONTROLS_STORAGE_KEY,
+        value: expect.objectContaining({
+          dndUntil: FIXED_BASE + 30 * 60_000,
+          dndPreset: "30m",
+          privacyMode: true,
+        }),
+      }),
+    );
+
+    // Clearing DND & turning privacy off writes explicit 0 / false to ui_store SQLite
+    uiStoreSetKv.mockClear();
+    clearNotificationDnd(FIXED_BASE);
+    setNotificationPrivacyMode(false, FIXED_BASE);
+    expect(readUiValue(NOTIFY_DND_UNTIL_UI_KEY, -1)).toBe(0);
+    expect(readUiValue(NOTIFY_PRIVACY_UI_KEY, true)).toBe(false);
+    expect(uiStoreSetKv).toHaveBeenCalledWith(
+      expect.objectContaining({ key: NOTIFY_DND_UNTIL_UI_KEY, value: 0 }),
+    );
+    expect(uiStoreSetKv).toHaveBeenCalledWith(
+      expect.objectContaining({ key: NOTIFY_PRIVACY_UI_KEY, value: false }),
+    );
+
+    // Demo Mode sandbox isolates both localStorage & ui-store so ZERO real uiStoreSetKv IPC calls happen
+    uiStoreSetKv.mockClear();
+    installDemoStorageSandbox();
+    enterDemoUiStore({});
+    setNotificationDndPreset("1h", FIXED_BASE);
+    setNotificationPrivacyMode(true, FIXED_BASE);
+    expect(readUiValue(NOTIFY_DND_UNTIL_UI_KEY, 0)).toBe(FIXED_BASE + 60 * 60_000);
+    expect(readUiValue(NOTIFY_PRIVACY_UI_KEY, false)).toBe(true);
+    expect(uiStoreSetKv).not.toHaveBeenCalled();
+
+    uninstallDemoStorageSandbox();
+    exitDemoUiStore();
+    expect(readUiValue(NOTIFY_DND_UNTIL_UI_KEY, -1)).toBe(0);
+    expect(readUiValue(NOTIFY_PRIVACY_UI_KEY, true)).toBe(false);
+    expect(isNotificationDndActive(FIXED_BASE)).toBe(false);
+    expect(isNotificationPrivacyMode()).toBe(false);
+    expect(uiStoreSetKv).not.toHaveBeenCalled();
   });
 });

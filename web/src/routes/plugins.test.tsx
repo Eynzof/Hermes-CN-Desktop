@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider as JotaiProvider } from "jotai";
@@ -8,7 +10,9 @@ import type {
   PluginCatalogEntry,
   PluginsCatalogResponse,
   PluginsHubResponse,
+  RuntimeInfo,
 } from "@hermes/protocol";
+import { BUNDLED_ONLY_NOTICE_TEXT, isBundledOnlyPluginMode } from "@/components/plugins";
 import { activeProfileAtom } from "@/stores/ui";
 import { PluginsRoute } from "./plugins";
 
@@ -253,6 +257,8 @@ describe("PluginsRoute (/plugins Plugin Management Center)", () => {
 
   afterEach(() => {
     cleanup();
+    delete (window as unknown as { __HERMES_RUNTIME__?: unknown }).__HERMES_RUNTIME__;
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop;
     vi.clearAllMocks();
   });
 
@@ -994,5 +1000,217 @@ describe("PluginsRoute (/plugins Plugin Management Center)", () => {
         "注意事项：Security scan: reviewed finding at line 10",
       );
     });
+  });
+
+  it("BLK-06a: never shows 已安装 for community Chronos when installed_sha is null across card, drawer, and Installed filter", async () => {
+    const catalogWithUnverifiedChronos: PluginsCatalogResponse = {
+      entries: [
+        {
+          ...SAMPLE_CATALOG.entries[1],
+          name: "chronos",
+          title: "Chronos",
+          description: "Community git-worktree Chronos plugin",
+          tier: "community",
+          maintainer: "Shikhyy",
+          installed: true,
+          installed_sha: null,
+          update_available: false,
+          runtime_status: "enabled",
+        },
+        SAMPLE_CATALOG.entries[0],
+      ],
+      removed: [],
+      generated_at: "2026-12-30T00:00:00Z",
+    };
+
+    setupDefaultGetMocks({ catalog: catalogWithUnverifiedChronos });
+    renderPlugins();
+
+    fireEvent.click(await screen.findByRole("tab", { name: /插件目录/ }));
+    const chronosCard = await screen.findByTestId("catalog-card-chronos");
+    expect(chronosCard.textContent).not.toContain("已安装");
+    expect(screen.getByRole("button", { name: "安装 Chronos" })).toBeTruthy();
+
+    // Opening catalog detail drawer for Chronos MUST NOT claim 已安装
+    fireEvent.click(chronosCard);
+    const drawer = await screen.findByTestId("plugin-detail-drawer");
+    expect(drawer.textContent).not.toContain("当前已安装此插件");
+    expect(drawer.textContent).not.toContain("已安装");
+    expect(screen.getByRole("button", { name: "安装插件" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "关闭插件详情" }));
+
+    // Filtering catalog by「已安装」only includes verified entries (Firecrawl), NEVER community Chronos
+    fireEvent.click(screen.getByRole("button", { name: "已安装" }));
+    expect(screen.getByTestId("catalog-card-firecrawl-plugin")).toBeTruthy();
+    expect(screen.queryByTestId("catalog-card-chronos")).toBeNull();
+
+    // Filtering catalog by「未安装」includes community Chronos
+    fireEvent.click(screen.getByRole("button", { name: "未安装" }));
+    expect(screen.getByTestId("catalog-card-chronos")).toBeTruthy();
+  });
+
+  it("BLK-06b: packaged frozen cn.17 mode shows calm notice, suppresses install/update triggers, and keeps bundled toggle + catalog browse working", async () => {
+    const frozenHub: PluginsHubResponse = {
+      plugins: [
+        {
+          name: "chronos",
+          version: "1.0.0",
+          description: "内置定时调度器",
+          source: "bundled",
+          runtime_status: "disabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "/Applications/Hermes/_internal/plugins/cron_providers/chronos",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+      ],
+      orphan_dashboard_plugins: [],
+    };
+    const frozenCatalog: PluginsCatalogResponse = {
+      entries: [
+        {
+          ...SAMPLE_CATALOG.entries[1],
+          name: "0bull",
+          title: "0bull",
+          description: "Community analytics plugin",
+          installed: false,
+          installed_sha: null,
+        },
+      ],
+      removed: [],
+      generated_at: "2026-12-30T00:00:00Z",
+    };
+
+    setupDefaultGetMocks({ hub: frozenHub, catalog: frozenCatalog });
+    transportMocks.postJSON.mockResolvedValueOnce({
+      ok: true,
+      name: "chronos",
+      restart_required: false,
+    });
+
+    renderPlugins();
+    const banner = await screen.findByTestId("plugins-bundled-only-banner");
+    expect(banner.textContent).toBe(BUNDLED_ONLY_NOTICE_TEXT);
+
+    // Header hides 「从链接安装」 & 「自动更新」, keeps 「重新扫描」
+    expect(screen.queryByRole("button", { name: "从链接安装" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "插件自动更新" })).toBeNull();
+    expect(screen.getByRole("button", { name: "重新扫描" })).toBeTruthy();
+
+    // Bundled plugin toggle still works 100%
+    fireEvent.click(screen.getByRole("switch", { name: "启用 chronos" }));
+    await waitFor(() => {
+      expect(transportMocks.postJSON).toHaveBeenCalledWith(
+        "/api/dashboard/agent-plugins/chronos/enable",
+        {},
+        expect.any(Object),
+      );
+    });
+
+    // Catalog tab shows calm read-only 「后续版本开放」 instead of a clickable 400 「安装」 button
+    fireEvent.click(screen.getByRole("tab", { name: /插件目录/ }));
+    const bullCard = await screen.findByTestId("catalog-card-0bull");
+    expect(bullCard.textContent).toContain("后续版本开放");
+    expect(screen.queryByRole("button", { name: "安装 0bull" })).toBeNull();
+
+    // Detail drawer shows calm hint & Close button without Install button
+    fireEvent.click(bullCard);
+    const drawer = await screen.findByTestId("plugin-detail-drawer");
+    expect(drawer.textContent).toContain("外部插件安装将在后续版本开放");
+    expect(screen.queryByRole("button", { name: "安装插件" })).toBeNull();
+  });
+
+  it("BLK-06b: handles runtime detection matrix (packaged vs dev-source vs external vs demo) and HTTP 400 refusal fallback", async () => {
+    const packagedInfo = {
+      mode: "managed",
+      packaged: false,
+      platform: "darwin",
+      arch: "arm64",
+      current: {
+        schemaVersion: 1,
+        runtimeVersion: "1.0.3-cn.17",
+        kernelVersion: "1.0.3",
+        runtimeFlavor: "cn",
+        runtimeRevision: 17,
+        platform: "darwin",
+        arch: "arm64",
+        path: "/rt",
+        executablePath: "/rt/hermes",
+        source: "bundled",
+        installedAt: "2026-12-30T00:00:00Z",
+      },
+      runtimeRoot: "/rt",
+      currentRecordPath: "/rt/current.json",
+      versionsDir: "/rt/v",
+      downloadsDir: "/rt/d",
+      gatewayRuntimeDir: "/rt/g",
+      updatesConfigured: true,
+    } as unknown as RuntimeInfo;
+    const devSourceInfo = {
+      ...packagedInfo,
+      current: {
+        ...packagedInfo.current!,
+        runtimeFlavor: "cn-local",
+        source: "local-source",
+        sourceRepo: "/Users/dev/Hermes-CN-Core",
+      },
+    } as unknown as RuntimeInfo;
+
+    expect(
+      isBundledOnlyPluginMode({
+        demoMode: false,
+        platform: "tauri",
+        managedConnection: true,
+        runtimeInfo: packagedInfo,
+      }),
+    ).toBe(true);
+    expect(
+      isBundledOnlyPluginMode({
+        demoMode: true,
+        platform: "tauri",
+        managedConnection: true,
+        runtimeInfo: packagedInfo,
+      }),
+    ).toBe(false);
+    expect(
+      isBundledOnlyPluginMode({
+        demoMode: false,
+        platform: "tauri",
+        managedConnection: true,
+        runtimeInfo: devSourceInfo,
+      }),
+    ).toBe(false);
+    expect(
+      isBundledOnlyPluginMode({
+        demoMode: false,
+        platform: "tauri",
+        managedConnection: false,
+        runtimeInfo: packagedInfo,
+      }),
+    ).toBe(false);
+
+    // External frozen runtime returning HTTP 400 degrades gracefully into bundled-only mode
+    transportMocks.postJSON.mockRejectedValueOnce(
+      new Error('HTTP 400: {"detail":"当前版本只支持预装插件，其他插件的安装会在后续版本开放。"}'),
+    );
+    renderPlugins();
+    fireEvent.click(await screen.findByRole("tab", { name: /插件目录/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "安装 Honcho Memory" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("plugins-bundled-only-banner").textContent).toBe(
+        BUNDLED_ONLY_NOTICE_TEXT,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "安装 Honcho Memory" })).toBeNull();
+  });
+
+  it("BLK-06c: search box input CSS outranks shared-ui .control[data-size] specificity so magnifying glass never overlaps text", () => {
+    const css = readFileSync(resolve(__dirname, "./plugins.module.css"), "utf8");
+    expect(css).toMatch(/\.searchBox\s+\.searchInput\[data-size\][\s\S]*?padding-left:\s*36px/);
   });
 });

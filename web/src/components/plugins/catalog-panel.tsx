@@ -16,6 +16,7 @@ import {
   categoryLabel,
   countCatalogCategories,
   filterCatalogEntries,
+  isCatalogEntryInstalled,
   tierLabel,
   type CatalogTierFilter,
 } from "./plugin-model";
@@ -26,6 +27,7 @@ export interface CatalogPanelProps {
   isLoading: boolean;
   isError: boolean;
   unsupported: boolean;
+  bundledOnly?: boolean;
   errorText: string;
   busyCatalogName: string | null;
   onRetry: () => void;
@@ -46,6 +48,7 @@ export function CatalogPanel({
   isLoading,
   isError,
   unsupported,
+  bundledOnly = false,
   errorText,
   busyCatalogName,
   onRetry,
@@ -259,6 +262,7 @@ export function CatalogPanel({
             {visibleEntries.map((entry) => {
               const isBusy = busyCatalogName === entry.name;
               const displayTitle = entry.title || entry.name;
+              const entryInstalled = isCatalogEntryInstalled(entry);
               return (
                 <article
                   key={entry.name}
@@ -286,8 +290,8 @@ export function CatalogPanel({
                       className={s.catalogCardAction}
                       onClick={(event) => event.stopPropagation()}
                     >
-                      {entry.installed ? (
-                        entry.update_available ? (
+                      {entryInstalled ? (
+                        entry.update_available && !bundledOnly ? (
                           <Button
                             variant="soft"
                             tone="accent"
@@ -304,6 +308,10 @@ export function CatalogPanel({
                             已安装
                           </Badge>
                         )
+                      ) : bundledOnly ? (
+                        <Badge size="md" tone="neutral" variant="soft">
+                          后续版本开放
+                        </Badge>
                       ) : (
                         <Button
                           variant="outline"

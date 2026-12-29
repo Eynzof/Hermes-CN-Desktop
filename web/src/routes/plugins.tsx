@@ -21,6 +21,7 @@ import {
 } from "@hermes/icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
+  BUNDLED_ONLY_NOTICE_TEXT,
   CatalogPanel,
   InstallUrlDialog,
   PluginCard,
@@ -127,11 +128,13 @@ function PluginsRouteInner({ profile }: { profile: string }) {
           <>
             <div className={s.actionBar}>
               <p className={s.actionLead}>
-                管理已安装的 Agent 与界面插件，或从官方目录与自定义仓库按需扩展能力。
+                {ctrl.bundledOnly
+                  ? "管理桌面版内置预装插件的启停状态，也可浏览官方插件目录了解社区扩展生态。"
+                  : "管理已安装的 Agent 与界面插件，或从官方目录与自定义仓库按需扩展能力。"}
               </p>
 
               <div className={s.actionControls}>
-                {installedSummary.updatableCount > 0 ? (
+                {!ctrl.bundledOnly && installedSummary.updatableCount > 0 ? (
                   <Button
                     variant="solid"
                     tone="accent"
@@ -144,16 +147,18 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                   </Button>
                 ) : null}
 
-                <Button
-                  variant="outline"
-                  size="md"
-                  leadingIcon={<CtrlPlusIcon size={16} />}
-                  onClick={ctrl.openInstallUrl}
-                >
-                  从链接安装
-                </Button>
+                {!ctrl.bundledOnly ? (
+                  <Button
+                    variant="outline"
+                    size="md"
+                    leadingIcon={<CtrlPlusIcon size={16} />}
+                    onClick={ctrl.openInstallUrl}
+                  >
+                    从链接安装
+                  </Button>
+                ) : null}
 
-                {!ctrl.autoUpdateUnsupported && ctrl.autoUpdateQuery.data ? (
+                {!ctrl.bundledOnly && !ctrl.autoUpdateUnsupported && ctrl.autoUpdateQuery.data ? (
                   <div
                     className={s.autoUpdateControl}
                     title={`每 ${ctrl.autoUpdateQuery.data.check_hours} 小时自动检查并应用无新增权限的更新`}
@@ -180,6 +185,17 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                 </Button>
               </div>
             </div>
+
+            {ctrl.bundledOnly ? (
+              <Alert
+                tone="info"
+                size="sm"
+                icon={<SysInfoIcon size={16} />}
+                data-testid="plugins-bundled-only-banner"
+              >
+                {BUNDLED_ONLY_NOTICE_TEXT}
+              </Alert>
+            ) : null}
 
             {profile !== "default" ? (
               <Alert tone="info" size="sm" icon={<SysInfoIcon size={16} />}>
@@ -286,7 +302,11 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                     <EmptyState
                       icon={<DocBundleIcon size={24} />}
                       title="还没有安装任何插件"
-                      description="浏览官方插件目录一键安装，或点击右上角「从链接安装」添加自定义插件仓库。"
+                      description={
+                        ctrl.bundledOnly
+                          ? "点击右上角「重新扫描」检查预装插件，或浏览官方插件目录了解社区扩展。"
+                          : "浏览官方插件目录一键安装，或点击右上角「从链接安装」添加自定义插件仓库。"
+                      }
                       actions={
                         <Button
                           variant="solid"
@@ -323,6 +343,7 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                         <PluginCard
                           key={plugin.id}
                           plugin={plugin}
+                          bundledOnly={ctrl.bundledOnly}
                           toggling={ctrl.togglingId === plugin.id}
                           updating={ctrl.updatingId === plugin.id}
                           deleting={ctrl.deletingId === plugin.id}
@@ -342,6 +363,7 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                 isLoading={ctrl.catalogQuery.isLoading}
                 isError={ctrl.catalogQuery.isError}
                 unsupported={ctrl.catalogUnsupported}
+                bundledOnly={ctrl.bundledOnly}
                 errorText={ctrl.catalogQuery.isError ? formatPluginError(ctrl.catalogQuery.error) : ""}
                 busyCatalogName={ctrl.installingKey || ctrl.updatingId}
                 onRetry={() => void ctrl.catalogQuery.refetch()}
@@ -357,6 +379,7 @@ function PluginsRouteInner({ profile }: { profile: string }) {
       <PluginDetailDrawer
         target={ctrl.drawerTarget}
         busyName={ctrl.drawerBusyName}
+        bundledOnly={ctrl.bundledOnly}
         onClose={ctrl.closeDrawer}
         onToggleInstalled={(plugin, next) => void ctrl.handleToggle(plugin, next)}
         onUpdateInstalled={ctrl.handleUpdateInstalled}

@@ -8,8 +8,75 @@ import type {
   PluginScanFinding,
   PluginsCatalogResponse,
   PluginsHubResponse,
+  RuntimeInfo,
 } from "@hermes/protocol";
 import { extractPluginErrorDetail } from "@/hooks/use-plugins";
+import type { RuntimePlatform } from "@/lib/runtime";
+
+export const BUNDLED_ONLY_NOTICE_TEXT =
+  "当前桌面版内置预装插件可直接使用，外部插件安装与独立更新将在后续版本开放。";
+
+const FROZEN_INTERNAL_PLUGINS_RE = /(?:^|[\\/])_internal[\\/]plugins(?:[\\/]|$)/i;
+const BUNDLED_ONLY_REFUSAL_RE = /只支持预装插件|随当前版本预装|单独更新插件会在后续版本开放/;
+
+/**
+ * True ONLY when a catalog entry is proven to be installed from the catalog
+ * (Core `cn.17` `installed_catalog_state` falls back to manifest name matching,
+ * which falsely flags community entries like `chronos` that collide with a
+ * bundled plugin and therefore have `installed_sha: null`).
+ */
+export function isCatalogEntryInstalled(
+  entry: Pick<PluginCatalogEntry, "installed" | "installed_sha">,
+): boolean {
+  return Boolean(entry.installed && entry.installed_sha);
+}
+
+export function hasFrozenBundledPluginPaths(hub: PluginsHubResponse | undefined): boolean {
+  if (!hub?.plugins?.length) return false;
+  return hub.plugins.some(
+    (row) => row.source === "bundled" && FROZEN_INTERNAL_PLUGINS_RE.test(row.path),
+  );
+}
+
+export function isBundledOnlyRefusalText(message: string): boolean {
+  return BUNDLED_ONLY_REFUSAL_RE.test(message);
+}
+
+/**
+ * True when connected to Desktop's packaged frozen Core (`cn.17`, where
+ * `cn_bundled_only.py` refuses non-bundled installs & standalone updates).
+ *
+ * Preserves full interactive behavior in Demo Mode, local dev-source Tauri runs
+ * (`cn-local` / `local-source`), and external source-installed Cores.
+ */
+export function isBundledOnlyPluginMode(input: {
+  demoMode: boolean;
+  platform: RuntimePlatform;
+  managedConnection: boolean;
+  runtimeInfo?: RuntimeInfo | null;
+  hub?: PluginsHubResponse;
+  serverRefusedBundledOnly?: boolean;
+}): boolean {
+  if (input.demoMode) return false;
+  if (input.serverRefusedBundledOnly) return true;
+  if (hasFrozenBundledPluginPaths(input.hub)) return true;
+  if (input.platform === "tauri" && input.managedConnection && input.runtimeInfo) {
+    const info = input.runtimeInfo;
+    if (info.packaged) return true;
+    const cur = info.current;
+    if (cur) {
+      const isDevSource =
+        cur.source === "local-source" ||
+        cur.runtimeFlavor === "cn-local" ||
+        Boolean(cur.sourceRepo) ||
+        Boolean(info.source?.repo);
+      if (!isDevSource && cur.runtimeFlavor === "cn") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export type PluginProvenance = "bundled" | "catalog" | "custom";
 export type InstalledFilter = "all" | "enabled" | "disabled" | "updatable";
@@ -397,7 +464,7 @@ export function buildInstalledPlugins(
   const verifiedInstalledCatalogEntries: PluginCatalogEntry[] = [];
   for (const entry of catalogEntries) {
     catalogByName.set(entry.name, entry);
-    if (entry.installed && Boolean(entry.installed_sha)) {
+    if (isCatalogEntryInstalled(entry)) {
       verifiedInstalledCatalogEntries.push(entry);
     }
   }
@@ -542,8 +609,8 @@ export function filterCatalogEntries(
     if (tierFilter === "curated" && entry.tier !== "official" && entry.tier !== "verified") {
       continue;
     }
-    if (tierFilter === "not_installed" && entry.installed) continue;
-    if (tierFilter === "installed" && !entry.installed) continue;
+    if (tierFilter === "not_installed" && isCatalogEntryInstalled(entry)) continue;
+    if (tierFilter === "installed" && !isCatalogEntryInstalled(entry)) continue;
     if (q) {
       const hit =
         entry.name.toLowerCase().includes(q) ||

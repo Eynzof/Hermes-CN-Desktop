@@ -194,8 +194,14 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
     // Group chat RPC schemas
     GroupsCapabilitiesResult.parse(await gateway.request("groups.capabilities"));
     const rooms = GroupsListResult.parse(await gateway.request("groups.list"));
-    expect(rooms.rooms.some((r) => r.room_id === "demo-room-launch")).toBe(true);
-    GroupsStateResult.parse(await gateway.request("groups.state", { room_id: "demo-room-launch" }));
+    const launchRoom = rooms.rooms.find((r) => r.room_id === "demo-room-launch");
+    expect(launchRoom).toBeDefined();
+    // LOW-02: stop mapping `product-pm` to `visual-advisor`
+    expect(launchRoom!.members.some((m) => m.handle === "product-pm")).toBe(false);
+    expect(launchRoom!.members.some((m) => m.profile === "visual-advisor")).toBe(false);
+    expect(launchRoom!.members.find((m) => m.profile === "default")?.handle).toBe("hermes");
+    const launchState = GroupsStateResult.parse(await gateway.request("groups.state", { room_id: "demo-room-launch" }));
+    expect(launchState.context?.lead_member_id).toBe("default");
     const log = GroupsLogResult.parse(await gateway.request("groups.log", { room_id: "demo-room-launch" }));
     expect(log.events.length).toBeGreaterThanOrEqual(4);
     GroupsSendResult.parse(
