@@ -1,0 +1,104 @@
+/* Structured syntax-colored diff view for edit/patch tool calls.
+   Strict 4px spatial grid, soft-radius tokens, zero hardcoded colors. */
+
+.diffScroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 240px;
+  padding: 4px 0 8px;
+  background: var(--h-bg-code);
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.diffScroll[data-unclamped="true"] {
+  max-height: none;
+  overflow-y: visible;
+}
+
+.diffLines {
+  display: flex;
+  flex-direction: column;
+  min-width: max-content;
+}
+
+.diffLine {
+  display: flex;
+  align-items: baseline;
+  min-width: max-content;
+  padding: 0 12px 0 8px;
+  border-left: 2px solid transparent;
+  color: var(--h-text-2);
+  white-space: pre;
+}
+
+.diffLine[data-diff-kind="remove"] {
+  background: var(--h-color-danger-bg);
+  border-left-color: var(--h-status-danger);
+  color: var(--h-color-danger-fg);
+}
+
+.diffLine[data-diff-kind="add"] {
+  background: var(--h-color-success-bg);
+  border-left-color: var(--h-status-success);
+  color: var(--h-color-success-fg);
+}
+
+.diffLine[data-diff-kind="hunk"] {
+  background: var(--h-bg-soft);
+  border-left-color: var(--h-line-strong);
+  color: var(--h-text-3);
+  font-weight: 500;
+}
+
+.diffLine[data-diff-kind="meta"] {
+  color: var(--h-text-4);
+}
+
+.diffGutter {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 8px;
+  margin-right: 12px;
+  color: var(--h-text-4);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.diffLineNum {
+  display: inline-block;
+  min-width: 24px;
+  text-align: right;
+}
+
+.diffCode {
+  font-family: inherit;
+  white-space: pre;
+}
+
+.diffStats {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.diffStatAdd {
+  color: var(--h-color-success-fg);
+  font-weight: 600;
+}
+
+.diffStatRemove {
+  color: var(--h-color-danger-fg);
+  font-weight: 600;
+}
+
+:global(#root) .diffCode {
+  -webkit-user-select: text;
+  user-select: text;
+}

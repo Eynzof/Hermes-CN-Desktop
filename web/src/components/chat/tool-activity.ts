@@ -4,6 +4,8 @@ import {
   lookupToolCatalog,
   toolDisplayLabel,
 } from "./tool-catalog";
+import { formatToolRowSummary } from "./tool-detail";
+import type { SteadyActivityInput } from "./use-steady-activity";
 
 export type ToolActivityStatus = ChatToolItem["status"];
 
@@ -15,9 +17,26 @@ export interface ToolActivitySummary {
   /** 所有失败工具的「名称 + 错误」，折叠时也要露出来。 */
   errors: { name: string; error: string }[];
   elapsedMs?: number;
+  /** Live step descriptor for `useSteadyActivity` while the batch is running. */
+  activeStep?: SteadyActivityInput;
 }
 
 const MAX_SUMMARY_PARTS = 3;
+const BACKGROUND_JOB_TOOL_RE = /^(?:process|cronjob|schedule_cronjob|remove_cronjob|cron_|background_)/;
+
+/**
+ * Whether a tool call is considered "important" (file edits/writes/patches, subagent
+ * spawns, background jobs) and therefore guaranteed a full dwell beat in the collapsed
+ * steady-state summary row so it never flashes away invisibly.
+ */
+export function isImportantToolCall(tool: ChatToolItem): boolean {
+  const entry = lookupToolCatalog(tool.name);
+  if (entry.kind === "edit" || entry.kind === "agent") return true;
+  const normalized = tool.name.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (BACKGROUND_JOB_TOOL_RE.test(normalized)) return true;
+  if (tool.arguments?.background === true) return true;
+  return false;
+}
 
 function summarizeCounts(tools: readonly ChatToolItem[]): string | undefined {
   const counts = new Map<string, { count: number; label: (count: number) => string }>();
@@ -119,18 +138,32 @@ export function summarizeToolActivity(
   const runningTool = status === "running"
     ? [...tools].reverse().find((tool) => tool.status === "running")
     : undefined;
-  const runningMeta = runningTool && tools.length > 1
-    ? runningTool.context?.trim() || toolDisplayLabel(runningTool.name)
+  const runningMeta = runningTool
+    ? formatToolRowSummary(runningTool) || (tools.length > 1 ? toolDisplayLabel(runningTool.name) : undefined)
+    : undefined;
+  const singleMeta = singleTool ? formatToolRowSummary(singleTool) : undefined;
+  const label = activityLabel(tools, status, errorCount);
+  const meta =
+    runningMeta || singleMeta || (terminalOnly ? undefined : summarizeCounts(tools));
+
+  const activeStep: SteadyActivityInput | undefined = runningTool
+    ? {
+        key: runningTool.tool_id || `${runningTool.name}:${tools.length}`,
+        label,
+        meta,
+        important: isImportantToolCall(runningTool),
+      }
     : undefined;
 
   return {
     status,
-    label: activityLabel(tools, status, errorCount),
-    meta: runningMeta || singleTool?.context?.trim() || (terminalOnly ? undefined : summarizeCounts(tools)),
+    label,
+    meta,
     error: failedTool?.error,
     errors: tools
       .filter((tool) => tool.status === "error")
       .map((tool) => ({ name: toolDisplayLabel(tool.name), error: tool.error?.trim() || "执行失败" })),
     elapsedMs: activityElapsedMs(tools, status, now),
+    activeStep,
   };
 }

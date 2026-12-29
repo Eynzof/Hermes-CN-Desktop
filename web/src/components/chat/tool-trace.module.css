@@ -246,8 +246,30 @@
 
 .toolItem {
   --disclosure-progress: 0;
+  position: relative;
   width: 100%;
   max-width: 100%;
+}
+
+/* 1px vertical step rail aligned with .toolIconWrap center (12px chevron + 8px gap + 8px half-icon = 28px). */
+.activityDetails > .toolItem:not(:last-child)::before,
+.toolItem[data-expanded="true"]::before {
+  content: "";
+  position: absolute;
+  left: 28px;
+  top: 20px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--h-line);
+  pointer-events: none;
+}
+
+.activityDetails > .toolItem:last-child[data-expanded="true"]::before {
+  bottom: 8px;
+}
+
+.toolItem[data-status="error"]::before {
+  background: var(--h-err);
 }
 
 .toolRow {
@@ -339,7 +361,7 @@
 /* ── 展开详情卡片（干净代码/输出块 + 复制按钮）──────────────────── */
 
 .detailCard {
-  margin: 4px 0 8px 24px;
+  margin: 4px 0 8px 40px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
@@ -505,6 +527,27 @@
   color: var(--h-text);
 }
 
+.detailReaderBtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.detailReaderBtn:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
 .detailErrorBar {
   padding: 8px 12px;
   border-top: 1px solid color-mix(in srgb, var(--h-err) 22%, var(--h-line-soft));
@@ -562,6 +605,6 @@
   }
 
   .detailCard {
-    margin-left: 16px;
+    margin-left: 36px;
   }
 }

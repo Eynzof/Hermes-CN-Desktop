@@ -125,4 +125,32 @@ describe("summarizeToolActivity", () => {
     expect(summary.error).toBe("permission denied");
     expect(summary.errors).toEqual([{ name: "读取文件", error: "permission denied" }]);
   });
+
+  it("P2-1: denoises running command boilerplate and suppresses opaque IDs in collapsed summary meta", () => {
+    const noisyTerminal = summarizeToolActivity([
+      tool({
+        tool_id: "t-1",
+        name: "terminal",
+        status: "running",
+        completedAt: undefined,
+        arguments: {
+          workdir: "/Users/enzo/repo",
+          command: "cd /Users/enzo/repo && export NODE_ENV=test && pnpm test /Users/enzo/repo/src/a.test.ts",
+        },
+      }),
+    ]);
+    expect(noisyTerminal.meta).toBe("pnpm test src/a.test.ts");
+
+    const opaqueAgent = summarizeToolActivity([
+      tool({ tool_id: "t-1", name: "read_file", context: "a.ts" }),
+      tool({
+        tool_id: "t-2",
+        name: "delegate_task",
+        status: "running",
+        completedAt: undefined,
+        context: "550e8400-e29b-41d4-a716-446655440000",
+      }),
+    ]);
+    expect(opaqueAgent.meta).toBe("委派子任务");
+  });
 });

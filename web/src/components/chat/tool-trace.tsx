@@ -6,6 +6,7 @@ import {
   AiTerminalIcon,
   AiToolsIcon,
   ChatEditIcon,
+  ChatExpandIcon,
   ChatSearchIcon,
   CtrlChevronRightIcon,
   DocChecklistIcon,
@@ -29,6 +30,9 @@ import {
   type ToolDetailBlock,
   type ToolSemanticKind,
 } from "./tool-detail";
+import { ToolDiffStatsBadge, ToolDiffView } from "./tool-diff-view";
+import { ToolReaderDialog } from "./tool-reader-dialog";
+import { useSteadyActivity } from "./use-steady-activity";
 import s from "./tool-trace.module.css";
 
 const MAX_COLLAPSED_ERRORS = 3;
@@ -167,12 +171,17 @@ function DetailCodeSection({
   statusDot?: "running" | "error";
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [readerOpen, setReaderOpen] = useState(false);
   const sectionRef = useRef<HTMLDivElement>(null);
   const expandTriggerRef = useRef<HTMLButtonElement>(null);
   const lineCount = useMemo(() => block.text.split("\n").length, [block.text]);
+  const isDiff = block.kind === "diff" && Boolean(block.diffLines?.length);
   const isLong = lineCount > LONG_OUTPUT_LINE_LIMIT || block.text.length > LONG_OUTPUT_CHAR_LIMIT;
+  const readerTitle = contextLabel ? `${block.label} · ${contextLabel}` : block.label;
 
-  const preNode = (
+  const contentNode = isDiff ? (
+    <ToolDiffView lines={block.diffLines!} unclamped={isLong || expanded} />
+  ) : (
     <pre
       className={s.detailPre}
       data-mono={block.mono === false ? "false" : "true"}
@@ -196,6 +205,7 @@ function DetailCodeSection({
           ) : (
             <span className={s.detailHeadLabel}>{block.label}</span>
           )}
+          {isDiff && block.diffStats ? <ToolDiffStatsBadge stats={block.diffStats} /> : null}
         </span>
         <span className={s.detailHeadActions}>
           {isLong ? (
@@ -211,6 +221,16 @@ function DetailCodeSection({
               <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
             </button>
           ) : null}
+          <button
+            type="button"
+            className={s.detailReaderBtn}
+            data-testid="tool-detail-reader-btn"
+            aria-label="放大查看"
+            title="放大查看"
+            onClick={() => setReaderOpen(true)}
+          >
+            <ChatExpandIcon size={12} aria-hidden="true" />
+          </button>
           {block.copyText ? (
             <CopyButton
               text={block.copyText}
@@ -230,11 +250,19 @@ function DetailCodeSection({
           progressTargetRef={sectionRef}
           anchorRef={expandTriggerRef}
         >
-          {preNode}
+          {contentNode}
         </SmoothCollapse>
       ) : (
-        preNode
+        contentNode
       )}
+      {readerOpen ? (
+        <ToolReaderDialog
+          open={readerOpen}
+          onOpenChange={setReaderOpen}
+          title={readerTitle}
+          block={block}
+        />
+      ) : null}
     </div>
   );
 }
@@ -277,7 +305,12 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
   const showSubagentEntry = semantic.kind === "agent" && Boolean(subagentChat);
 
   return (
-    <div ref={rootRef} className={s.toolItem} data-status={tool.status}>
+    <div
+      ref={rootRef}
+      className={s.toolItem}
+      data-status={tool.status}
+      data-expanded={open ? "true" : undefined}
+    >
       <div className={s.toolRowLine}>
         <button
           ref={triggerRef}
@@ -377,7 +410,12 @@ function ToolGroupRow({ tools }: { tools: ChatToolItem[] }) {
   const elapsedLabel = formatToolElapsed(groupElapsedMs(tools));
 
   return (
-    <div ref={rootRef} className={s.toolItem} data-status="done">
+    <div
+      ref={rootRef}
+      className={s.toolItem}
+      data-status="done"
+      data-expanded={open ? "true" : undefined}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -477,6 +515,9 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
   }, [hasRunning]);
 
   const summary = useMemo(() => summarizeToolActivity(tools, now), [now, tools]);
+  const steadyStep = useSteadyActivity(summary.activeStep ?? null, summary.status === "running");
+  const displayLabel = summary.status === "running" ? (steadyStep?.label ?? summary.label) : summary.label;
+  const displayMeta = summary.status === "running" ? (steadyStep?.meta ?? summary.meta) : summary.meta;
   const elapsedLabel = formatToolElapsed(summary.elapsedMs);
   const shownErrors = summary.errors.slice(0, MAX_COLLAPSED_ERRORS);
   const hiddenErrorCount = summary.errors.length - shownErrors.length;
@@ -499,11 +540,11 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
             aria-hidden="true"
           />
           {showDot ? <span className={s.statusMicroDot} data-status={summary.status} /> : null}
-          <span className={s.activityLabel}>{summary.label}</span>
-          {summary.meta ? (
+          <span className={s.activityLabel}>{displayLabel}</span>
+          {displayMeta ? (
             <>
               <span className={s.sep} aria-hidden="true">·</span>
-              <span className={s.activityMeta}>{summary.meta}</span>
+              <span className={s.activityMeta}>{displayMeta}</span>
             </>
           ) : null}
           {elapsedLabel ? (

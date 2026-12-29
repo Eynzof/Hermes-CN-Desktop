@@ -354,9 +354,131 @@ export const flattenSubagents = (nodes: readonly SubagentNode[]): SubagentNode[]
 export const activeSubagentCount = (items: readonly SubagentProgress[]) =>
   items.filter((item) => item.status === "queued" || item.status === "running").length;
 
+/** Default number of latest completed subagents shown directly when no active/failed items exist. */
+export const COMPLETED_SUBAGENT_VISIBLE_LIMIT = 3;
+
+function nodeSeverityRank(node: SubagentNode): number {
+  let rank =
+    node.status === "failed" || node.status === "interrupted"
+      ? 0
+      : node.status === "queued"
+        ? 1
+        : node.status === "running"
+          ? 2
+          : 3;
+  for (const child of node.children) {
+    rank = Math.min(rank, nodeSeverityRank(child));
+  }
+  return rank;
+}
+
+export function isSubagentNodeCompleted(node: SubagentNode): boolean {
+  return node.status === "completed" && node.children.every(isSubagentNodeCompleted);
+}
+
+/**
+ * Triage root subagents for display:
+ * - Active / failed / queued items rise to top sorted by severity (`failed > waiting > running`)
+ * - Completed items sort newest-first for clean folding / recent-3 slicing
+ */
+export function triageSubagentRoots(roots: readonly SubagentNode[]): {
+  attention: SubagentNode[];
+  completed: SubagentNode[];
+  ordered: SubagentNode[];
+} {
+  const attention: SubagentNode[] = [];
+  const completed: SubagentNode[] = [];
+  for (const node of roots) {
+    if (isSubagentNodeCompleted(node)) completed.push(node);
+    else attention.push(node);
+  }
+  attention.sort(
+    (a, b) =>
+      nodeSeverityRank(a) - nodeSeverityRank(b) ||
+      a.startedAt - b.startedAt ||
+      a.taskIndex - b.taskIndex,
+  );
+  completed.sort(
+    (a, b) =>
+      b.updatedAt - a.updatedAt ||
+      b.startedAt - a.startedAt ||
+      b.taskIndex - a.taskIndex,
+  );
+  return { attention, completed, ordered: [...attention, ...completed] };
+}
+
+/** Highest-severity aggregate status tone across subagents (`failed > waiting > running > idle`). */
+export type SubagentAggregateTone = "failed" | "waiting" | "running" | "idle";
+
+export function computeSubagentAggregateTone(
+  items: readonly Pick<SubagentProgress, "status">[],
+  cliStatuses?: readonly string[],
+): SubagentAggregateTone {
+  let hasWaiting = false;
+  let hasRunning = false;
+
+  for (const item of items) {
+    if (item.status === "failed" || item.status === "interrupted") return "failed";
+    if (item.status === "queued") hasWaiting = true;
+    else if (item.status === "running") hasRunning = true;
+  }
+
+  if (cliStatuses) {
+    for (const status of cliStatuses) {
+      if (status === "failed" || status === "killed" || status === "lost") return "failed";
+      if (status === "running") hasRunning = true;
+    }
+  }
+
+  if (hasWaiting) return "waiting";
+  if (hasRunning) return "running";
+  return "idle";
+}
+
 // ── Jotai state + gateway routing ───────────────────────────────────────────
 
 export const subagentsBySessionAtom = atom<Record<string, SubagentProgress[]>>({});
+
+/** Derived Jotai selector mapping each session id to its highest-severity aggregate tone (`failed > waiting > running > idle`). */
+export const subagentAggregateToneBySessionAtom = atom<Record<string, SubagentAggregateTone>>(
+  (get) => {
+    const bySession = get(subagentsBySessionAtom);
+    const out: Record<string, SubagentAggregateTone> = {};
+    for (const [sid, list] of Object.entries(bySession)) {
+      out[sid] = computeSubagentAggregateTone(list);
+    }
+    return out;
+  },
+);
+
+/** Derived Jotai selector computing the workspace-wide highest-severity subagent tone (`failed > waiting > running > idle`). */
+export const subagentAggregateToneAtom = atom<SubagentAggregateTone>((get) => {
+  const bySession = get(subagentsBySessionAtom);
+  let hasWaiting = false;
+  let hasRunning = false;
+  for (const list of Object.values(bySession)) {
+    const tone = computeSubagentAggregateTone(list);
+    if (tone === "failed") return "failed";
+    if (tone === "waiting") hasWaiting = true;
+    else if (tone === "running") hasRunning = true;
+  }
+  if (hasWaiting) return "waiting";
+  if (hasRunning) return "running";
+  return "idle";
+});
+
+/** Create a derived Jotai selector resolving the highest-severity tone across candidate session IDs. */
+export function createSessionSubagentToneAtom(candidates: readonly (string | undefined)[]) {
+  return atom<SubagentAggregateTone>((get) => {
+    const bySession = get(subagentsBySessionAtom);
+    for (const id of candidates) {
+      if (id && bySession[id]?.length) {
+        return computeSubagentAggregateTone(bySession[id]!);
+      }
+    }
+    return "idle";
+  });
+}
 
 // Renderer-global singleton: sessions that have emitted native subagent.* events.
 // Once a session goes native we prune synthetic delegate-tool fallback rows and
