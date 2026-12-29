@@ -1,7 +1,10 @@
 //! Shared desktop startup and Tauri command registration.
 
 mod startup;
+#[cfg(test)]
+pub(crate) use startup::curated_skills_tests::assert_curated_republished;
 use startup::*;
+pub(crate) use startup::{seed_managed_homes, seed_managed_profile};
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -351,6 +354,10 @@ pub fn run_with_extensions(
                 return Ok(());
             }
 
+            // Never wait on disk hashes or another process's ledger lock, even
+            // when the caller explicitly requested synchronous gateway startup.
+            seed_curated_skills_on_startup(app.handle(), &backend, hermes_home_base);
+
             // --- Default path: connect to the managed gateway in the background. ---
             if async_bootstrap {
                 let app_handle = app.handle().clone();
@@ -612,6 +619,14 @@ pub fn run_with_extensions(
             commands::background::take_pending_tray_route,
             commands::yolo::get_yolo_mode,
             commands::yolo::set_yolo_mode,
+            commands::external_memory::external_memory_discover,
+            commands::external_memory::external_memory_files,
+            commands::external_memory::external_memory_preview,
+            commands::external_memory::external_memory_connect,
+            commands::external_memory::external_memory_refresh,
+            commands::external_memory::external_memory_remove,
+            commands::external_memory::external_memory_disconnect,
+            commands::external_memory::inspect_workspace_git_handoff,
             commands::memory::read_memory,
             commands::memory::add_memory_entry,
             commands::memory::update_memory_entry,

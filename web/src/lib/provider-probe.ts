@@ -17,6 +17,10 @@ export function buildChatCompletionsUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
 }
 
+export function buildResponsesUrl(baseUrl: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/responses`;
+}
+
 /**
  * Anthropic Messages 端点。镜像 Anthropic SDK 的拼接规则（SDK 自动追加
  * /v1/messages，所以 Claude Code 中转的 baseUrl 通常不带 /v1）；已带 /v1
@@ -181,6 +185,24 @@ export function probeAnthropicMessagesProvider(input: DirectProbeInput): Promise
       model,
       max_tokens: 1,
       messages: [{ role: "user", content: "ping" }],
+    }),
+  );
+}
+
+/**
+ * OpenAI Responses API（`codex_responses`）最小连通探测：POST /responses + Bearer 鉴权。
+ */
+export function probeResponsesProvider(input: DirectProbeInput): Promise<ProviderProbeResult> {
+  return probeWithMinimalRequest(
+    input,
+    buildResponsesUrl,
+    "codex_responses",
+    (model) => ({
+      model,
+      input: "ping",
+      max_output_tokens: 16,
+      stream: false,
+      store: false,
     }),
   );
 }

@@ -24,6 +24,7 @@ import { KanbanRuntime } from "@/components/kanban/runtime";
 import { NotificationActivationListener } from "@/components/notification-activation-listener";
 import { TrayNavigationListener } from "@/components/tray-navigation-listener";
 import { QuitConfirmDialog } from "@/components/quit-confirm-dialog";
+import { MemoryBridgeSync } from "@/components/memory/memory-bridge-hint";
 import { PendingMemoryDialogHost } from "@/components/memory/pending-memory-dialog";
 import { runtime } from "@/lib/runtime";
 import {
@@ -76,6 +77,7 @@ const McpRoute = lazy(() => routeLoaders.mcp().then((m) => ({ default: m.McpRout
 const ProfilesRoute = lazy(() => routeLoaders.profiles().then((m) => ({ default: m.ProfilesRoute })));
 const ProfileBuilderRoute = lazy(() => routeLoaders.profileBuilder().then((m) => ({ default: m.ProfileBuilderRoute })));
 const MemoryRoute = lazy(() => routeLoaders.memory().then((m) => ({ default: m.MemoryRoute })));
+const MemoryBridgeRoute = lazy(() => routeLoaders.memoryBridge().then((m) => ({ default: m.MemoryBridgeRoute })));
 const ExternalMemoryRoute = lazy(() => routeLoaders.externalMemory().then((m) => ({ default: m.ExternalMemoryRoute })));
 const SoulRoute = lazy(() => routeLoaders.soul().then((m) => ({ default: m.SoulRoute })));
 const CronRoute = lazy(() => routeLoaders.cron().then((m) => ({ default: m.CronRoute })));
@@ -156,6 +158,7 @@ function BackendApp() {
               <Route path="/profiles" element={bound(<ProfilesRoute />)} />
               <Route path="/profiles/new" element={bound(<ProfileBuilderRoute />)} />
               <Route path="/memory" element={bound(<MemoryRoute />)} />
+              <Route path="/memory/bridge" element={bound(<MemoryBridgeRoute />)} />
               <Route path="/memconfig" element={bound(<ExternalMemoryRoute page="config" />)} />
               <Route path="/openviking" element={bound(<ExternalMemoryRoute page="openviking" />)} />
               <Route path="/hindsight" element={bound(<ExternalMemoryRoute page="hindsight" />)} />
@@ -207,6 +210,7 @@ function BackendApp() {
       <NotificationActivationListener />
       <TrayNavigationListener />
       <CronResultNotifier />
+      <MemoryBridgeSync />
       <GatewayRuntime />
       <KanbanRuntime />
     </>

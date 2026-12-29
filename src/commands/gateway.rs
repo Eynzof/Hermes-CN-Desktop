@@ -76,7 +76,7 @@ pub async fn start_managed_gateway(
 pub(crate) async fn start_group_gateway(
     state: &AppState,
 ) -> Result<StartManagedGatewayResult, AppError> {
-    let (home, recover) = {
+    let (home, base, recover) = {
         let inner = state.inner.lock()?;
         if inner.connection_mode != crate::connection::ConnectionMode::Managed {
             return Ok(StartManagedGatewayResult { handled: false });
@@ -86,6 +86,7 @@ pub(crate) async fn start_group_gateway(
         }
         (
             inner.hermes_home.clone(),
+            inner.hermes_home_base.clone(),
             inner.dashboard_handle.is_none() || crate::supervisor::is_paused(),
         )
     };
@@ -96,6 +97,7 @@ pub(crate) async fn start_group_gateway(
         if let Some(app) = state.desktop.get() {
             use tauri::Emitter;
             crate::supervisor::ensure_managed_background_tasks_started(app);
+            crate::app::seed_managed_homes(app, base.into());
             let _ = app.emit("managed-runtime-changed", ());
             crate::tray::sync_menu_from_runtime(app);
         }

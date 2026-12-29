@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   OfficialSkillInstallResponse,
   OfficialSkillsCatalogResponse,
+  SkillContentResponse,
+  SkillContentUpdateRequest,
   SkillDeleteResponse,
   SkillInfo,
+  SkillLockRequest,
+  SkillLockResponse,
+  SkillWriteResponse,
   SkillsResponse,
 } from "./skills";
 
@@ -99,5 +104,61 @@ describe("Skills protocol schemas (Core P-215 / #334)", () => {
     });
     expect(deleted.ok).toBe(true);
     expect(deleted.provenance).toBe("hub");
+  });
+
+  it("parses PUT /api/skills/lock and PUT /api/skills/content contracts (Core cn.16)", () => {
+    expect(
+      SkillLockRequest.parse({
+        name: "my-agent",
+        locked: true,
+        profile: "work",
+      }),
+    ).toEqual({
+      name: "my-agent",
+      locked: true,
+      profile: "work",
+    });
+
+    expect(
+      SkillLockResponse.parse({
+        ok: true,
+        name: "my-agent",
+        locked: true,
+      }),
+    ).toEqual({
+      ok: true,
+      name: "my-agent",
+      locked: true,
+    });
+
+    expect(
+      SkillContentUpdateRequest.parse({
+        name: "my-agent",
+        content: "---\nname: my-agent\ndescription: Updated.\n---\n# Body\n",
+      }),
+    ).toMatchObject({
+      name: "my-agent",
+    });
+
+    expect(
+      SkillContentResponse.parse({
+        name: "my-agent",
+        content: "---\nname: my-agent\ndescription: Demo.\n---\n# Demo\n",
+        path: "/Users/test/.hermes/skills/my-agent/SKILL.md",
+      }),
+    ).toMatchObject({
+      name: "my-agent",
+      path: "/Users/test/.hermes/skills/my-agent/SKILL.md",
+    });
+
+    const writeResult = SkillWriteResponse.parse({
+      success: true,
+      message: "Skill 'my-agent' updated (full rewrite).",
+      path: "/Users/test/.hermes/skills/my-agent",
+      _change: { description: "Updated." },
+      system_prompt_preview: 'System prompt will show: "Updated."',
+    });
+    expect(writeResult.success).toBe(true);
+    expect(writeResult.system_prompt_preview).toContain("Updated.");
   });
 });

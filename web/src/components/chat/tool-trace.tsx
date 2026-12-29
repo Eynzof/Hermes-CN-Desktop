@@ -15,7 +15,7 @@ import {
 } from "@hermes/icons";
 import { Collapsible } from "@/components/ui/collapsible";
 import { CopyButton } from "@/components/ui/copy-button";
-import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
+import { useThinkingHeadline } from "@/lib/thinking-headline";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import type { ChatToolItem } from "./chat-types";
 import { groupConsecutiveTools, groupElapsedMs } from "./group-tools";
@@ -34,7 +34,6 @@ import s from "./tool-trace.module.css";
 const MAX_COLLAPSED_ERRORS = 3;
 const LONG_OUTPUT_LINE_LIMIT = 14;
 const LONG_OUTPUT_CHAR_LIMIT = 1200;
-const REASONING_PREVIEW_MAX = 60;
 
 /** 折叠摘要里的一项：工具调用或中间推理，按出现顺序展开。 */
 export type ActivityEntry =
@@ -82,7 +81,7 @@ export function SmoothCollapse({ open, children }: { open: boolean; children: Re
   return <Collapsible open={open} speed="fast">{children}</Collapsible>;
 }
 
-/** 轻量思考过程：默认收起为 1 行 `--h-text-3`，展开为克制低对比缩进正文。 */
+/** 轻量思考过程：默认收起为 1 行 `--h-text-3`，展示零成本规则打分提炼的智能标题。 */
 export function ReasoningBlock({
   text,
   streaming,
@@ -93,7 +92,7 @@ export function ReasoningBlock({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const preview = useMemo(() => stripMarkdownPreview(text, REASONING_PREVIEW_MAX), [text]);
+  const headline = useThinkingHeadline(text, Boolean(streaming));
 
   return (
     <div className={className ? `${s.reasoning} ${className}` : s.reasoning}>
@@ -107,10 +106,10 @@ export function ReasoningBlock({
         <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
         <AiReasoningIcon className={s.reasoningIcon} size={12} aria-hidden="true" />
         <span className={s.reasoningTitle}>{streaming ? "正在思考" : "思考"}</span>
-        {preview ? (
+        {headline ? (
           <>
             <span className={s.sep} aria-hidden="true">·</span>
-            <span className={s.reasoningPreview}>{preview}</span>
+            <span className={s.reasoningPreview} title={headline}>{headline}</span>
           </>
         ) : null}
       </button>

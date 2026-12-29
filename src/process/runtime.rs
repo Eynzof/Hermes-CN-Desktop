@@ -38,6 +38,8 @@ const MANIFEST_SCHEMA_VERSION: u32 = 2;
 const DASHBOARD_RESOURCE_DIR: &str = "dashboard";
 const DASHBOARD_WEB_DIST_DIR: &str = "web_dist";
 const BUNDLED_SKILLS_RESOURCE_DIR: &str = "bundled-skills";
+const CURATED_SKILLS_RESOURCE_DIR: &str = "bundled-curated-skills";
+const CURATED_SKILLS_OVERRIDE: &str = "HERMES_DESKTOP_BUNDLED_CURATED_SKILLS_DIR";
 const BUNDLED_SKILLS_DIR: &str = "skills";
 const BUNDLED_PLUGINS_RESOURCE_DIR: &str = "bundled-plugins";
 const BUNDLED_PLUGINS_DIR: &str = "plugins";
@@ -1245,14 +1247,44 @@ fn bundled_dashboard_web_dist_dir(resource_dir: Option<&Path>) -> Option<PathBuf
 }
 
 fn bundled_skills_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Ok(override_path) = std::env::var("HERMES_DESKTOP_BUNDLED_SKILLS_DIR") {
-        let trimmed = override_path.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+    let packaged = resource_dir.map(|dir| dir.join(BUNDLED_SKILLS_RESOURCE_DIR));
+    let Some(source) = runtime_root_override("HERMES_DESKTOP_BUNDLED_SKILLS_DIR") else {
+        return packaged;
+    };
+    // A misconfigured development override must not turn the entire resource
+    // directory (or a symlink to the ledger bundle) into a Core skills source.
+    let reserved = resource_dir.map(|dir| dir.join(CURATED_SKILLS_RESOURCE_DIR));
+    for curated in [reserved, runtime_root_override(CURATED_SKILLS_OVERRIDE)]
+        .into_iter()
+        .flatten()
+    {
+        if let (Ok(core), Ok(bundle)) = (source.canonicalize(), curated.canonicalize()) {
+            if core.starts_with(&bundle) || bundle.starts_with(&core) {
+                log::warn!(
+                    "Ignoring Core skills override overlapping curated skills: {}",
+                    source.display()
+                );
+                return packaged;
+            }
         }
     }
+    Some(source)
+}
 
-    resource_dir.map(|dir| dir.join(BUNDLED_SKILLS_RESOURCE_DIR))
+/// Desktop ledger input only. Never sync this tree into the runtime's
+/// _internal/skills: Core recursively seeds everything exported from there.
+pub fn bundled_curated_skills_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let source = runtime_root_override(CURATED_SKILLS_OVERRIDE)
+        .or_else(|| resource_dir.map(|dir| dir.join(CURATED_SKILLS_RESOURCE_DIR)))?;
+    let manifest = source.join(MANIFEST_FILE);
+    match fs::symlink_metadata(&manifest) {
+        Ok(meta) if meta.is_file() => Some(source),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        _ => {
+            log::warn!("Cannot use curated skills manifest {}", manifest.display());
+            None
+        }
+    }
 }
 
 fn bundled_plugins_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
@@ -5082,6 +5114,62 @@ mod tests {
     }
 
     // -------- sync_bundled_skills_from_resource --------
+
+    #[test]
+    #[serial]
+    fn curated_skills_require_a_manifest_and_never_reach_core() {
+        let dir = TempDir::new().unwrap();
+        let resource = dir.path().join("resources");
+        let curated = resource.join(CURATED_SKILLS_RESOURCE_DIR);
+        let core = resource.join(BUNDLED_SKILLS_RESOURCE_DIR);
+        let runtime = dir.path().join("runtime");
+        for (root, name) in [(&core, "official"), (&curated, "community")] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("SKILL.md"), name).unwrap();
+        }
+        let previous = [
+            RUNTIME_ROOT_ENV,
+            CURATED_SKILLS_OVERRIDE,
+            "HERMES_DESKTOP_BUNDLED_SKILLS_DIR",
+        ]
+        .map(|key| (key, std::env::var_os(key)));
+        std::env::set_var(RUNTIME_ROOT_ENV, dir.path());
+        std::env::remove_var(CURATED_SKILLS_OVERRIDE);
+        std::env::remove_var("HERMES_DESKTOP_BUNDLED_SKILLS_DIR");
+        assert_eq!(bundled_curated_skills_dir(Some(&resource)), None);
+        fs::write(curated.join(MANIFEST_FILE), "{}").unwrap();
+        assert_eq!(
+            bundled_curated_skills_dir(Some(&resource)).as_ref(),
+            Some(&curated)
+        );
+        std::env::set_var(CURATED_SKILLS_OVERRIDE, &curated);
+        assert_eq!(bundled_curated_skills_dir(None).as_ref(), Some(&curated));
+        for invalid in [&curated, &resource] {
+            std::env::set_var("HERMES_DESKTOP_BUNDLED_SKILLS_DIR", invalid);
+            assert_eq!(bundled_skills_dir(Some(&resource)).as_ref(), Some(&core));
+        }
+
+        let synced = sync_bundled_skills_from_resource(Some(&resource), &runtime).unwrap();
+        let exe = runtime.join("hermes.exe");
+        fs::write(&exe, b"").unwrap();
+        write_test_current_record(&exe);
+        let exported = crate::process::managed_env::bundled_env()
+            .find(|(key, _)| *key == "HERMES_BUNDLED_SKILLS")
+            .and_then(|(_, path)| path);
+        for (key, value) in previous {
+            if let Some(value) = value {
+                std::env::set_var(key, value);
+            } else {
+                std::env::remove_var(key);
+            }
+        }
+        assert_eq!(exported, synced);
+        let path = exported.unwrap();
+        assert_eq!(path, runtime.join("_internal/skills"));
+        assert!(path.join("official/SKILL.md").is_file());
+        assert!(!path.join("community").exists());
+        assert!(!path.join(MANIFEST_FILE).exists());
+    }
 
     #[test]
     fn sync_bundled_skills_from_resource_copies_tree() {

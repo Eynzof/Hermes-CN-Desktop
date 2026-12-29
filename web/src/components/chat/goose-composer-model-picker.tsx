@@ -32,6 +32,7 @@ import {
 import type { ModelOptionsResult, PendingRouteView } from "@hermes/protocol";
 import { getProviderEntry } from "@/lib/provider-catalog";
 import {
+  forgetModelUsage,
   modelUsageKey,
   readModelUsageLog,
   subscribeModelUsage,
@@ -214,6 +215,9 @@ function ModelPickerBody({
   const defaultModelModifier = detectHostOS() === "macos" ? "⌘" : "Ctrl";
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
+  const fallbackSearchRef = useRef<HTMLInputElement>(null);
+  const resolvedSearchRef = searchInputRef ?? fallbackSearchRef;
+  const pendingFocusAfterRemoveRef = useRef<{ preferredOptionId: string | null; fallbackIndex: number } | null>(null);
   const [highlight, setHighlight] = useState<string>();
   const [usageEntries, setUsageEntries] = useState<ModelUsageEntry[]>(() => {
     if (typeof window === "undefined") return [];
@@ -414,6 +418,27 @@ function ModelPickerBody({
   }
 
   useLayoutEffect(() => {
+    const pending = pendingFocusAfterRemoveRef.current;
+    if (pending) {
+      pendingFocusAfterRemoveRef.current = null;
+      const list = listRef.current;
+      const rows = Array.from(
+        list?.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled') ?? [],
+      );
+      const targetRow =
+        (pending.preferredOptionId
+          ? rows.find((row) => row.id === pending.preferredOptionId)
+          : undefined) ?? rows[Math.min(Math.max(0, pending.fallbackIndex), rows.length - 1)];
+      if (list && targetRow) {
+        setHighlight(targetRow.id);
+        list.focus();
+        targetRow.scrollIntoView?.({ block: "nearest" });
+      } else {
+        setHighlight(undefined);
+        (resolvedSearchRef.current ?? list)?.focus();
+      }
+      return;
+    }
     if (highlight && !listRef.current?.contains(document.getElementById(highlight))) setHighlight(undefined);
   });
 
@@ -492,6 +517,36 @@ function ModelPickerBody({
             {!isCurrent && <CtrlArrowRightIcon aria-hidden="true" />}
           </span>
         </button>
+        {group === "recent" && (
+          <button
+            type="button"
+            className={s.mpRemoveRecent}
+            aria-label={`从最近用过移除 ${candidate.providerName} 的 ${candidate.model}`}
+            title="从最近用过移除"
+            onClick={(event) => {
+              event.stopPropagation();
+              const recentIdx = visible.recent.findIndex((item) => item.key === candidate.key);
+              const remainingRecent = visible.recent.filter((item) => item.key !== candidate.key);
+              const nextRecent =
+                remainingRecent.length > 0
+                  ? remainingRecent[Math.min(Math.max(0, recentIdx), remainingRecent.length - 1)]
+                  : undefined;
+              const allRows = Array.from(
+                listRef.current?.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled') ?? [],
+              );
+              const currentListIndex = allRows.findIndex((row) => row.id === rowId);
+              pendingFocusAfterRemoveRef.current = {
+                preferredOptionId: nextRecent
+                  ? listId + "-recent-" + encodeURIComponent(nextRecent.key)
+                  : null,
+                fallbackIndex: currentListIndex >= 0 ? currentListIndex : 0,
+              };
+              forgetModelUsage(usage?.key ?? modelUsageKey(candidate.providerSlug, candidate.model));
+            }}
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+          </button>
+        )}
         {!candidate.routeConflict && (
           <button
             type="button"
@@ -594,7 +649,7 @@ function ModelPickerBody({
         <div className={s.mpSearchBox}>
           <ChatSearchIcon aria-hidden="true" />
           <input
-            ref={searchInputRef}
+            ref={resolvedSearchRef}
             value={modelSearch}
             role="combobox"
             aria-autocomplete="list"

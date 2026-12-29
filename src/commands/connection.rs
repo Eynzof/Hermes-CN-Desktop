@@ -1108,6 +1108,7 @@ pub(crate) async fn apply_managed(
     if already_managed {
         crate::desktop_control::commit_explicit_switch()?;
         crate::supervisor::ensure_managed_background_tasks_started(app);
+        crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
         crate::supervisor::resume_after_manual_restart();
         return Ok(ApplyConnectionResult {
             ok: true,
@@ -1129,6 +1130,7 @@ pub(crate) async fn apply_managed(
     }
     log::info!("Connection switched back to desktop managed runtime");
     crate::supervisor::ensure_managed_background_tasks_started(app);
+    crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
     crate::supervisor::resume_after_manual_restart();
     Ok(result)
 }

@@ -1,0 +1,75 @@
+.pathButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-code);
+  color: var(--h-accent);
+  font-family: var(--h-font-mono);
+  font-size: 0.9em;
+  line-height: 1.45;
+  text-align: left;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.pathButton[data-variant="link"] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.pathButton[data-variant="text"] {
+  background: color-mix(in srgb, var(--h-accent-soft) 55%, transparent);
+}
+
+.pathButton:hover {
+  border-color: var(--h-accent-border);
+  background: var(--h-accent-soft);
+  text-decoration: underline;
+}
+
+.pathButton[data-variant="link"]:hover {
+  background: transparent;
+}
+
+.pathButton:focus-visible {
+  border-color: var(--h-accent-border);
+  background: var(--h-accent-soft);
+  text-decoration: underline;
+}
+
+.pathText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pathIcon {
+  flex: 0 0 auto;
+  opacity: 0.8;
+}
+
+.pathBadge {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 10px;
+  line-height: 1.5;
+  text-decoration: none;
+}
+
+.pathBadge[data-tone="error"] {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}

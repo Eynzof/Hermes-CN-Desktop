@@ -171,6 +171,17 @@ export function findCatalogProvider(
     ?? BUILTIN_PROVIDER_CATALOG.providers.find((item) => item.id === id);
 }
 
+export function isCatalogModelAvailable(
+  providers: readonly ProviderPreset[] | undefined,
+  providerId: string,
+  modelId: string,
+): boolean {
+  const trimmedModel = modelId.trim();
+  if (!providerId.trim() || !trimmedModel) return false;
+  const preset = findCatalogProvider(providers, providerId);
+  return Boolean(preset?.models.some((item) => item.id === trimmedModel));
+}
+
 export function formatFriendlyModelLabel(modelId: string, explicitLabel?: string): string {
   if (explicitLabel?.trim()) return explicitLabel.trim();
   return MODEL_DISPLAY_LABELS[modelId] ?? modelId;

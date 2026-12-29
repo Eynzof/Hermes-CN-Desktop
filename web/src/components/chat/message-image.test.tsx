@@ -1,13 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaProfileContext, MessageImage } from "./message-image";
 import { resetVersionCheck } from "@/lib/version-check";
 import { EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
 
+const PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+  0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+  0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+const PNG_DATA_URL = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString("base64")}`;
+
 afterEach(() => {
   cleanup();
   resetVersionCheck();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   delete window.__HERMES_RUNTIME__;
   delete window.hermesDesktop;
   delete window.__TAURI_INTERNALS__;
@@ -57,4 +69,48 @@ it("rebinds the same uploaded path on profile change and ignores the previous re
   await old;
   expect(image.getAttribute("src")).toBe("data:image/png;base64,VFdP");
   expect(readFileDataUrl).not.toHaveBeenCalled();
+});
+
+describe("MessageImage original image copy", () => {
+  it("renders a 复制原图 button and copies the full original image Blob to clipboard", async () => {
+    const writtenItems: unknown[] = [];
+    const write = vi.fn(async (items: unknown[]) => {
+      writtenItems.push(...items);
+    });
+    class FakeClipboardItem {
+      data: Record<string, Blob>;
+      constructor(data: Record<string, Blob>) {
+        this.data = data;
+      }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write },
+    });
+
+    render(<MessageImage image={{ url: PNG_DATA_URL, alt: "架构图" }} />);
+
+    const copyBtn = screen.getByTestId("message-image-copy-btn");
+    expect(copyBtn.textContent).toContain("复制原图");
+
+    fireEvent.click(copyBtn);
+
+    await waitFor(() => {
+      expect(write).toHaveBeenCalledTimes(1);
+    });
+    const item = writtenItems[0] as FakeClipboardItem;
+    const blob = await Promise.resolve(item.data["image/png"]!);
+    expect(blob).toBeInstanceOf(Blob);
+    const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+      reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+      reader.readAsArrayBuffer(blob);
+    });
+    expect(bytes).toEqual(PNG_BYTES);
+    await waitFor(() => {
+      expect(copyBtn.textContent).toContain("已复制原图");
+    });
+  });
 });

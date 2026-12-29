@@ -51,6 +51,12 @@ import { editorLanguageLabel } from "@/components/chat/code-editor/language-meta
 import { readWrapPreference, writeWrapPreference } from "@/components/chat/code-editor/wrap-preference";
 import type { CodeEditorApi } from "@/components/chat/code-editor/code-editor";
 import { previewEditorDirtyAtom } from "@/stores/preview-rail";
+import {
+  FileBrowserEntryRow,
+  FileBrowserFeedbackBar,
+  FileEntryContextMenu,
+  useFileEntryActions,
+} from "./file-entry-menu";
 import s from "./preview-rail.module.css";
 
 // Lazy-load the CodeMirror 6 editor chunk so opening chat detail without the
@@ -108,6 +114,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
   }, [workspaceRoot]);
 
   const list = useFsList(dir, { enabled: Boolean(dir) });
+  const entryActions = useFileEntryActions({ workspaceRoot });
   const entries = useMemo(() => {
     const items = list.data?.entries ?? [];
     return [...items].sort((a, b) => {
@@ -291,13 +298,15 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
             ..
           </button>
         ) : null}
+        <FileBrowserFeedbackBar feedback={entryActions.feedback} />
         {list.isLoading ? <LoadingState variant="inline" label="正在加载目录…" /> : null}
         {entries.map((entry) => (
-          <button
+          <FileBrowserEntryRow
             key={entry.path}
-            type="button"
-            className={s.fileEntry}
-            data-active={entry.path === filePath ? "true" : undefined}
+            entry={entry}
+            active={entry.path === filePath}
+            menuOpen={entryActions.menu?.entry.path === entry.path}
+            onOpenMenu={entryActions.openMenuAt}
             onClick={() => {
               if (entry.is_dir) {
                 setDir(entry.path);
@@ -312,16 +321,17 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
               }
               onSelectFile(entry.path);
             }}
-            title={entry.path}
-          >
-            {entry.is_dir ? (
-              <DocFolderIcon size={16} className={s.fileEntryIcon} aria-hidden />
-            ) : (
-              <DocFileIcon size={16} className={s.fileEntryIcon} aria-hidden />
-            )}
-            {entry.name}
-          </button>
+          />
         ))}
+        <FileEntryContextMenu
+          menu={entryActions.menu}
+          localFsAvailable={entryActions.canLocalFs}
+          canReveal={entryActions.menu ? entryActions.canRevealEntry(entryActions.menu.entry) : false}
+          onClose={entryActions.closeMenu}
+          onReveal={(entry) => void entryActions.handleReveal(entry)}
+          onCopyPath={(entry) => void entryActions.handleCopyPath(entry)}
+          onCopyName={(entry) => void entryActions.handleCopyName(entry)}
+        />
         {list.isError || list.data?.error ? (
           <div className={s.crumb}>{fsListErrorText(list.data?.error)}</div>
         ) : !list.isLoading && entries.length === 0 ? (

@@ -234,7 +234,7 @@ jobs:
           LOCAL_ARTIFACT: ${{ steps.core_artifact.outputs.archive }}
         run: |
           set -euo pipefail
-          node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source
+          node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source --curated-out static/bundled-curated-skills
           node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source
           stage_args=(
             --repo Eynzof/Hermes-CN-Core

@@ -379,7 +379,10 @@ test("every install replaces the bundled resource directories as a whole", () =>
     .filter((target) => target.endsWith("/"))
     .map((target) => target.slice(0, -1))
     .sort();
-  assert.deepEqual(declared, ["bundled-plugins", "bundled-runtime", "bundled-skills", "dashboard", "webapp-dist"]);
+  assert.deepEqual(declared, [
+    "bundled-curated-skills", "bundled-plugins", "bundled-runtime", "bundled-skills", "dashboard", "webapp-dist",
+  ]);
+  assert.equal(config.bundle.resources["static/bundled-curated-skills/"], "bundled-curated-skills/");
 
   assert.equal(config.bundle.resources["static/webapp-dist/"], "webapp-dist/");
   const hooks = read("../installer/nsis/hooks.nsh");

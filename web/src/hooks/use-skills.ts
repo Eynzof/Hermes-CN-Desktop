@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { ensureBackendCompatible } from "@/lib/version-check";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
@@ -10,12 +11,31 @@ import {
 import { explicitProfile, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { hasBoundaryWhitespace } from "@/lib/skill-origin";
 import {
+  acquireSkillSaveSlot,
+  clearSkillSaveUnverified404ByKey,
+  consumeSkillSaveToken,
+  currentCoreConnectionKey,
+  isLatestSkillSaveSeq,
+  markSkillSaveUnverified404ByKey,
+  releaseSkillSaveSlot,
+  resolveOwnedSkillSaveSlot,
+} from "@/lib/skill-save-guard";
+import {
+  assertLiveSkillTargetConsistent,
+  consumeSkillVerifyContext,
+  SkillTargetConflictError,
+  verifySkillMutationTargetSync,
+  type SkillMutationVerifyContext,
+} from "@/lib/skill-target-verify";
+import { parseSkillHttpError } from "@/components/skills/skill-errors";
+import {
   BundledSkillsStatus,
   MutationOkResponse,
   OfficialSkillInstallResponse,
   OfficialSkillsCatalogResponse,
   SkillContentResponse,
   SkillDeleteResponse,
+  SkillLockResponse,
   SkillWriteResponse,
   SkillsHubSearchResponse,
   SkillsResponse,
@@ -30,6 +50,7 @@ export interface CopyBuiltinSkillInput {
   sourceName: string;
   name: string;
   category?: string | null;
+  profile?: string;
 }
 
 export interface OfficialOfflineCatalogState {
@@ -45,6 +66,20 @@ export interface InstallOfficialSkillInput {
 export interface DeleteSkillInput {
   name: string;
   profile?: string;
+}
+
+export interface LockSkillInput {
+  name: string;
+  locked: boolean;
+  profile?: string;
+  verifyContext?: SkillMutationVerifyContext;
+}
+
+export interface UpdateSkillContentInput {
+  name: string;
+  content: string;
+  profile?: string;
+  verifyContext?: SkillMutationVerifyContext;
 }
 
 // Per-QueryClient last request start timestamps (includes mounts, manual refetches,
@@ -123,6 +158,23 @@ export async function fetchSkillsFresh(
     explicitProfilePath("/api/skills", profile),
     { signal },
     SkillsResponse,
+  );
+}
+
+/**
+ * Non-cached fresh `GET /api/skills/content?name=<name>` fetch used before
+ * writing (`PUT /api/skills/content`) or locking (`PUT /api/skills/lock`) to
+ * verify Core's `_find_skill` target directory matches the list item path.
+ */
+export async function fetchSkillContentFresh(
+  name: string,
+  profile: string,
+  signal?: AbortSignal,
+): Promise<SkillContentResponse> {
+  return fetchJSON(
+    withProfileQuery(`/api/skills/content?name=${encodeURIComponent(name)}`, profile),
+    { signal },
+    SkillContentResponse,
   );
 }
 
@@ -225,6 +277,196 @@ export function useToggleSkill(profileOverride?: string | null) {
     onSuccess: () => {
       invalidateCommandsCatalogCache();
       return qc.invalidateQueries({ queryKey: ["skills"] });
+    },
+  });
+}
+
+async function runGuardedSkillPut<T>(
+  qc: QueryClient,
+  verifyContext: SkillMutationVerifyContext | undefined,
+  path: string,
+  body: unknown,
+  parser: { parse(value: unknown): T },
+): Promise<T> {
+  if (!verifyContext) {
+    return putJSON(path, body, parser);
+  }
+
+  // Wait out any pending /api/version check BEFORE validating so /api/version
+  // network latency never creates a post-verification race window (R5/R6 P0).
+  await ensureBackendCompatible();
+  assertLiveSkillTargetConsistent({ ...verifyContext, queryClient: qc });
+
+  // Guard the dispatch boundary inside transport.fetchJSON via an enumerable `init.signal`
+  // getter (both native `init?.signal` and browser `{ ...init }` read it synchronously right
+  // after `await ensureBackendCompatible()` and BEFORE calling IPC / `globalThis.fetch`).
+  // Disarms synchronously at dispatch time so later background refreshes never abort an
+  // already-dispatched in-flight PUT (R6 P0/P1/P2).
+  let armed = true;
+  let recordedConflict: SkillTargetConflictError | null = null;
+  let cleaned = false;
+
+  const unsubCache = qc.getQueryCache().subscribe((event) => {
+    if (!armed || recordedConflict) return;
+    const qk = event.query.queryKey;
+    if (
+      (qk[0] === "skills" && qk[1] === verifyContext.targetProfile) ||
+      (qk[0] === "skill-markdown" &&
+        qk[1] === verifyContext.targetProfile &&
+        qk[2] === verifyContext.skillName)
+    ) {
+      const res = verifySkillMutationTargetSync({ ...verifyContext, queryClient: qc });
+      if (!res.ok) {
+        recordedConflict = new SkillTargetConflictError(res.reason, res.message, res.shouldRefetch);
+      }
+    }
+  });
+
+  const cleanupListeners = () => {
+    if (cleaned) return;
+    cleaned = true;
+    armed = false;
+    unsubCache();
+  };
+
+  const init: RequestInit = {
+    method: "PUT",
+    body: JSON.stringify(body),
+  };
+  Object.defineProperty(init, "signal", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (armed) {
+        armed = false;
+        cleanupListeners();
+        assertLiveSkillTargetConsistent({ ...verifyContext, queryClient: qc });
+        if (recordedConflict) throw recordedConflict;
+      }
+      return undefined;
+    },
+  });
+
+  try {
+    return await fetchJSON(path, init, parser);
+  } finally {
+    cleanupListeners();
+  }
+}
+
+/** 锁定/解锁技能以防助手自动改写（Core cn.16：`PUT /api/skills/lock`）。 */
+export function useLockSkill(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = profileOverride || active;
+  return useMutation<SkillLockResponse, Error, LockSkillInput>({
+    mutationFn: async (input) => {
+      const { name, locked, profile } = input;
+      const verifyContext = input.verifyContext ?? consumeSkillVerifyContext(input);
+      const targetProfile = profile || eff;
+      const wired = wireProfile(targetProfile);
+      return runGuardedSkillPut(
+        qc,
+        verifyContext,
+        withProfileQuery("/api/skills/lock", targetProfile),
+        wired ? { name, locked, profile: wired } : { name, locked },
+        SkillLockResponse,
+      );
+    },
+    onSuccess: (_result, input) => {
+      const targetProfile = input.profile || eff;
+      return qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true });
+    },
+  });
+}
+
+/** 页内保存 SKILL.md 原文（Core cn.16：`PUT /api/skills/content`）。 */
+export function useUpdateSkillContent(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = profileOverride || active;
+  return useMutation<SkillWriteResponse, Error, UpdateSkillContentInput>({
+    mutationFn: async (input) => {
+      const { name, content, profile } = input;
+      const saveToken = consumeSkillSaveToken(input);
+      const verifyContext = input.verifyContext ?? consumeSkillVerifyContext(input);
+      const targetProfile = profile || eff;
+      let ownedLocally = false;
+      let slotKey: string;
+      let seq: number;
+      let token: symbol;
+
+      if (saveToken) {
+        const owned = resolveOwnedSkillSaveSlot(targetProfile, name, saveToken);
+        if (!owned) {
+          throw new Error("该技能上一次保存尚未完成，请等待完成后再保存。");
+        }
+        slotKey = owned.key;
+        seq = owned.seq;
+        token = saveToken;
+      } else {
+        const acquired = acquireSkillSaveSlot(targetProfile, name);
+        if (!acquired) {
+          throw new Error("该技能上一次保存尚未完成，请等待完成后再保存。");
+        }
+        ownedLocally = true;
+        slotKey = acquired.key;
+        seq = acquired.seq;
+        token = acquired.token;
+      }
+
+      const wired = wireProfile(targetProfile);
+      const startConnectionKey = currentCoreConnectionKey();
+      try {
+        const result = await runGuardedSkillPut(
+          qc,
+          verifyContext,
+          withProfileQuery("/api/skills/content", targetProfile),
+          wired ? { name, content, profile: wired } : { name, content },
+          SkillWriteResponse,
+        );
+        clearSkillSaveUnverified404ByKey(slotKey);
+        // Drop stale cache mutations if a newer save sequence superseded this one
+        // or if the REST backend target changed mid-flight.
+        if (
+          isLatestSkillSaveSeq(slotKey, seq) &&
+          currentCoreConnectionKey() === startConnectionKey
+        ) {
+          qc.setQueryData<SkillContentResponse | undefined>(
+            ["skill-markdown", targetProfile, name],
+            (prev) => (prev ? { ...prev, name, content } : prev),
+          );
+          invalidateCommandsCatalogForProfile(targetProfile);
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true }),
+            qc.invalidateQueries({
+              queryKey: ["skill-markdown", targetProfile, name],
+              exact: true,
+            }),
+          ]);
+        }
+        return result;
+      } catch (err) {
+        // Persist 404 save-lock and invalidate the owning profile's skills cache at the
+        // mutation layer so unmounting / switching away mid-PUT never loses protection (R4 P1-1).
+        const { status } = parseSkillHttpError(err);
+        if (status === 404) {
+          const skillsState = qc.getQueryState<SkillInfo[]>(["skills", targetProfile]);
+          markSkillSaveUnverified404ByKey(
+            slotKey,
+            skillsState?.dataUpdatedAt ?? 0,
+            skillsState ? skillsState.dataUpdateCount : null,
+          );
+          if (currentCoreConnectionKey() === startConnectionKey) {
+            void qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true });
+          }
+        }
+        throw err;
+      } finally {
+        if (ownedLocally) {
+          releaseSkillSaveSlot(slotKey, token);
+        }
+      }
     },
   });
 }
@@ -399,15 +641,16 @@ export function useCopyBuiltinSkill(profileOverride?: string | null) {
   const active = useActiveProfileName();
   const effectiveProfile = profileOverride || active;
   return useMutation({
-    mutationFn: async ({ sourceName, name, category }: CopyBuiltinSkillInput) => {
+    mutationFn: async ({ sourceName, name, category, profile }: CopyBuiltinSkillInput) => {
+      const targetProfile = profile || effectiveProfile;
       const source = await fetchJSON(
-        scopedPath(`/api/skills/content?name=${encodeURIComponent(sourceName)}`, effectiveProfile, profileOverride),
+        withProfileQuery(`/api/skills/content?name=${encodeURIComponent(sourceName)}`, targetProfile),
         undefined,
         SkillContentResponse,
       );
-      const wired = wireProfile(effectiveProfile);
+      const wired = wireProfile(targetProfile);
       return postJSON(
-        withProfileQuery("/api/skills", effectiveProfile),
+        withProfileQuery("/api/skills", targetProfile),
         {
           name,
           content: replaceSkillFrontmatterName(source.content, name),
@@ -418,10 +661,14 @@ export function useCopyBuiltinSkill(profileOverride?: string | null) {
       );
     },
     onSuccess: (_result, input) => {
-      invalidateCommandsCatalogCache();
+      const targetProfile = input.profile || effectiveProfile;
+      invalidateCommandsCatalogForProfile(targetProfile);
       return Promise.all([
-        qc.invalidateQueries({ queryKey: ["skills", effectiveProfile] }),
-        qc.invalidateQueries({ queryKey: ["skill-markdown", effectiveProfile, input.name] }),
+        qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true }),
+        qc.invalidateQueries({
+          queryKey: ["skill-markdown", targetProfile, input.name],
+          exact: true,
+        }),
       ]);
     },
   });

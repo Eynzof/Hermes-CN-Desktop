@@ -25,6 +25,8 @@ vi.mock("@/hooks/use-skills", () => ({
     refetch: vi.fn(),
   }),
   useToggleSkill: () => ({ mutate: mockToggleMutate, isPending: false }),
+  useLockSkill: () => ({ mutateAsync: vi.fn(), isPending: false, reset: vi.fn() }),
+  useUpdateSkillContent: () => ({ mutateAsync: vi.fn(), isPending: false, reset: vi.fn() }),
   useBundledSkills: () => ({ data: mockSkillsState.bundled }),
   useSwitchBundledSkills: () => ({ mutate: mockSwitchBundledMutate, isPending: false, error: null }),
   useCopyBuiltinSkill: () => ({
@@ -36,6 +38,7 @@ vi.mock("@/hooks/use-skills", () => ({
   }),
   useDeleteSkill: () => ({ mutateAsync: vi.fn(), isPending: false }),
   fetchSkillsFresh: vi.fn(async () => mockSkillsState.skills),
+  fetchSkillContentFresh: vi.fn(async () => ({ name: "", content: "", path: "" })),
   useOfficialOfflineSkills: () => ({
     data: { supported: true, skills: [] },
     isLoading: false,

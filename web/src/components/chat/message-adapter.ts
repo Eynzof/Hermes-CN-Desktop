@@ -21,11 +21,13 @@ import type { AssistantTurnBlock } from "@/stores/chat";
 import { foldTurns, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
 import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatToolItem } from "./chat-types";
 import {
+  assistantTextFromParts,
   imagePartToEntry,
   imagesFromParts,
   mergeAssistantMessages,
   mergeParts,
   moaReferencePartToBlock,
+  normalizeAssistantText,
   normalizeContent,
   noticeTextFromParts,
   reasoningFromParts,
@@ -245,6 +247,61 @@ export function steerRowText(msg: Pick<SessionMessage, "role" | "content"> & { d
   return text || undefined;
 }
 
+const KNOWN_LEGACY_TEXT_PART_TYPES = new Set(["text", "output_text", "input_text"]);
+const KNOWN_LEGACY_IMAGE_PART_TYPES = new Set(["image", "image_url", "input_image", "output_image"]);
+const KNOWN_LEGACY_NON_PROSE_PART_TYPES = new Set([
+  "reasoning",
+  "thinking",
+  "moa_reference",
+  "tool",
+  "tool_use",
+  "tool_call",
+  "tool_result",
+  "progress",
+  "steer",
+]);
+
+function isKnownLegacyPartObject(item: unknown): item is Record<string, unknown> {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const type = (item as Record<string, unknown>).type;
+  if (typeof type !== "string") return false;
+  const lower = type.toLowerCase();
+  return (
+    KNOWN_LEGACY_TEXT_PART_TYPES.has(lower) ||
+    KNOWN_LEGACY_IMAGE_PART_TYPES.has(lower) ||
+    KNOWN_LEGACY_NON_PROSE_PART_TYPES.has(lower)
+  );
+}
+
+/**
+ * 兼容旧版结构化 JSON 助手历史：
+ * - 仅当解析结果严格为已知的「结构化 part 信封」（非空数组且每项均带已知 part `type` 字段）时才按类型过滤；
+ * - 普通 JSON 助手回复（如 `{"answer":42}`、`[1,2,3]` 等）一律原样保留，绝不误吞；
+ * - 过滤后不对助手正文做整段 `.trim()`，完整保留段首全角空格 `U+3000` / `U+00A0` 与代码块连续空行。
+ */
+function extractAssistantLegacyStructuredText(
+  content: string | null | undefined,
+  fallbackText: string | undefined,
+): string | undefined {
+  const parsed = parseJsonContent(content);
+  if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every(isKnownLegacyPartObject)) {
+    return typeof content === "string" ? content : fallbackText;
+  }
+
+  const textParts: string[] = [];
+  for (const record of parsed) {
+    const partType = String(record.type).toLowerCase();
+    if (!KNOWN_LEGACY_TEXT_PART_TYPES.has(partType)) continue;
+    if (typeof record.text === "string") {
+      textParts.push(record.text);
+    } else if (typeof record.content === "string") {
+      textParts.push(record.content);
+    }
+  }
+  if (textParts.length === 0) return undefined;
+  return textParts.join("\n");
+}
+
 export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): HermesUIMessage | null {
   const createdAt = msg.timestamp ? msg.timestamp * 1000 : Date.now();
 
@@ -285,8 +342,16 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
     };
   }
 
-  const content = textAndImagesFromStructuredContent(msg.content);
-  const rawNormalizedText = normalizeContent(content.text);
+  const rawContent = textAndImagesFromStructuredContent(msg.content);
+  const content = msg.role === "assistant"
+    ? {
+        text: extractAssistantLegacyStructuredText(msg.content, rawContent.text),
+        images: rawContent.images,
+      }
+    : rawContent;
+  const rawNormalizedText = msg.role === "assistant"
+    ? normalizeAssistantText(content.text)
+    : normalizeContent(content.text);
   const isInterruptPlaceholder = isInterruptPlaceholderText(rawNormalizedText);
   const text = isInterruptPlaceholder
     ? undefined
@@ -528,7 +593,7 @@ function partsToBlocks(
   const blocks: AssistantTurnBlock[] = [];
   for (const part of message.parts) {
     if (part.type === "text") {
-      const normalized = normalizeContent(part.text);
+      const normalized = normalizeAssistantText(part.text);
       if (normalized && !isInterruptPlaceholderText(normalized)) {
         blocks.push({ type: "text", text: localizeReplyInlineSuffix(normalized) });
       }
@@ -685,7 +750,9 @@ export function hermesUIMessageToChatMessage(
   const includeProgress = msg.status === "streaming" && !isInterruptedActiveAssistant(msg, options);
   const rawText = msg.role === "system"
     ? noticeTextFromParts(msg.parts) ?? textFromParts(msg.parts)
-    : textFromParts(msg.parts);
+    : msg.role === "assistant"
+      ? assistantTextFromParts(msg.parts)
+      : textFromParts(msg.parts);
   const cleanedRawText =
     rawText && !isInterruptPlaceholderText(rawText)
       ? localizeReplyInlineSuffix(rawText)

@@ -5,6 +5,7 @@ import {
   CHIEF_OF_STAFF_WELCOME_SUBTITLE,
 } from "@/lib/bots/default-chief-of-staff";
 import type { Agent } from "@/lib/bots/roster";
+import { MemoryBridgeHint } from "@/components/memory/memory-bridge-hint";
 import { AgentAvatar } from "./agent-avatar";
 import s from "./bots.module.css";
 
@@ -40,6 +41,8 @@ export function ChiefOfStaffWelcome({ agent, onSelectPrompt }: ChiefOfStaffWelco
           <p key={line}>{line}</p>
         ))}
       </div>
+
+      <MemoryBridgeHint />
 
       <div className={s.cosIcebreakerGrid}>
         {CHIEF_OF_STAFF_ICEBREAKERS.map((item) => (

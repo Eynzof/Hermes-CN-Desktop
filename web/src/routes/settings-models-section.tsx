@@ -73,6 +73,7 @@ import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { ModelCombobox } from "@/components/settings/model-combobox";
 import { ModelDiagnosticsPanel } from "@/components/settings/model-diagnostics-panel";
+import { FallbackChainPanel } from "@/components/settings/fallback-chain-panel";
 import { isCleanModelUrl } from "@/lib/model-diagnostics";
 import { translateEnvCategory, translateEnvVar } from "@/lib/env-translations";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
@@ -2142,6 +2143,15 @@ function ModelsSectionInner({ profile }: { profile: string }) {
               </div>
             )}
           </div>
+
+          <FallbackChainPanel
+            profile={profile}
+            config={config}
+            providers={orderedProviders}
+            envVars={resolvedEnvVars}
+            currentProviderId={currentProviderId}
+            onSave={(patch) => saveConfig.mutateAsync(patch)}
+          />
 
           <div className={split.envLinkStrip}>
             <span>非模型密钥（工具、消息平台、服务凭证与全量 .env 环境变量）已独立管理。</span>

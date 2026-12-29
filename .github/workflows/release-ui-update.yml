@@ -85,9 +85,11 @@ jobs:
             exit 1
           fi
           mirror="${MIRROR_ORIGIN%/}"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "mirror=$mirror" >> "$GITHUB_OUTPUT"
-          echo "artifact_base_url=$mirror/$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "mirror=$mirror"
+            echo "artifact_base_url=$mirror/$tag"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
