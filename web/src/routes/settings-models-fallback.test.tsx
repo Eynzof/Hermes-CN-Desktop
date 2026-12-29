@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
@@ -82,9 +82,8 @@ function makeEnv(redacted = "sk-***1234"): EnvVarInfo {
   };
 }
 
-function renderModels() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+function renderModels(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  const view = render(
     <JotaiProvider store={createStore()}>
       <QueryClientProvider client={qc}>
         <MemoryRouter initialEntries={["/models"]}>
@@ -95,6 +94,7 @@ function renderModels() {
       </QueryClientProvider>
     </JotaiProvider>,
   );
+  return { ...view, qc };
 }
 
 beforeEach(() => {
@@ -364,6 +364,164 @@ describe("ModelsSection fallback model chain (#622)", () => {
     const section = screen.getByTestId("fallback-chain-section");
     await waitFor(() => expect(within(section).getByText(/无法读取未展开的原始配置/)).toBeTruthy());
     const saveBtn = within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(saveBtn);
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("renders zero fallback rows and leaks no expanded base_url while raw config is loading or failed, then masks on retry (R3 P1-1)", async () => {
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: [
+        {
+          provider: "custom:relay-a",
+          model: "gpt-6.3-astra",
+          base_url: "https://relay.invalid/secret-path-sentinel/v1",
+          key_env: "KEY_A",
+        },
+        {
+          provider: "custom:relay-b",
+          model: "gpt-6.3-astra",
+          base_url: "https://private-host.invalid/full-url-sentinel",
+          key_env: "KEY_B",
+        },
+      ],
+    };
+
+    let rejectFirst!: (err: Error) => void;
+    let callCount = 0;
+    mocks.fetchJSON.mockReset().mockImplementation((url: string) => {
+      if (typeof url === "string" && url.includes("include_defaults=false")) {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<Record<string, unknown>>((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve({
+          model: { provider: "deepseek", default: "deepseek-v4-flash" },
+          fallback_model: [
+            {
+              provider: "custom:relay-a",
+              model: "gpt-6.3-astra",
+              base_url: "https://relay.invalid/${SECRET_PATH_VAR}/v1",
+              key_env: "KEY_A",
+            },
+            {
+              provider: "custom:relay-b",
+              model: "gpt-6.3-astra",
+              base_url: "${FULL_URL_VAR}",
+              key_env: "KEY_B",
+            },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderModels();
+    const section = screen.getByTestId("fallback-chain-section");
+
+    // 1. While raw config is loading: 0 rows rendered and zero expanded secrets anywhere in DOM.
+    expect(within(section).queryAllByTestId("fallback-chain-row")).toHaveLength(0);
+    expect(section.innerHTML).not.toContain("secret-path-sentinel");
+    expect(section.innerHTML).not.toContain("full-url-sentinel");
+    expect((within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // 2. When raw config fails: still 0 rows rendered, zero expanded secrets, retry button available.
+    await act(async () => {
+      rejectFirst(new Error("raw config fetch failed"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(within(section).getByText(/无法读取未展开的原始配置/)).toBeTruthy());
+    expect(within(section).queryAllByTestId("fallback-chain-row")).toHaveLength(0);
+    expect(section.innerHTML).not.toContain("secret-path-sentinel");
+    expect(section.innerHTML).not.toContain("full-url-sentinel");
+    expect((within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // 3. Retry succeeds with unexpanded raw config: masked URLs rendered, save blocked.
+    fireEvent.click(within(section).getByRole("button", { name: /重试/ }));
+    await waitFor(() => expect(within(section).getAllByTestId("fallback-chain-row")).toHaveLength(2));
+    expect(section.innerHTML).not.toContain("secret-path-sentinel");
+    expect(section.innerHTML).not.toContain("full-url-sentinel");
+    expect(section.innerHTML).not.toContain("SECRET_PATH_VAR");
+    expect(section.innerHTML).not.toContain("FULL_URL_VAR");
+    expect(section.textContent).toContain("https://relay.invalid/***/v1");
+    expect((within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("locks editing and save while raw config is refetching after invalidation and blocks stale migration once ${B} arrives (R3 P1-2)", async () => {
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        api_key: "sk-expanded-a",
+        key_env: "KEY_A",
+      },
+    };
+
+    let resolveSecondRaw!: (data: Record<string, unknown>) => void;
+    let rawCalls = 0;
+    mocks.fetchJSON.mockReset().mockImplementation((url: string) => {
+      if (typeof url === "string" && url.includes("include_defaults=false")) {
+        rawCalls += 1;
+        if (rawCalls === 1) {
+          return Promise.resolve({
+            model: { provider: "deepseek", default: "deepseek-v4-flash" },
+            fallback_model: {
+              provider: "openrouter",
+              model: "google/gemini-2.5-pro",
+              api_key: "${KEY_A}",
+              key_env: "KEY_A",
+            },
+          });
+        }
+        return new Promise<Record<string, unknown>>((resolve) => {
+          resolveSecondRaw = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const { qc } = renderModels();
+    const section = screen.getByTestId("fallback-chain-section");
+    const saveBtn = within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement;
+    await waitFor(() => expect(saveBtn.disabled).toBe(false));
+
+    // Another save mutates fallback_model.api_key to ${KEY_B} and invalidates ["config"], triggering raw refetch.
+    await act(async () => {
+      void qc.invalidateQueries({ queryKey: ["config"] });
+      await Promise.resolve();
+    });
+
+    // While raw refetch is in flight: save and editing MUST be locked with zero PUTs.
+    await waitFor(() => expect(rawCalls).toBe(2));
+    expect(saveBtn.disabled).toBe(true);
+    expect((within(section).getByRole("button", { name: "添加回退项" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(section).getByLabelText("回退模型 1") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(saveBtn);
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+
+    // Release raw refetch with mismatched ${KEY_B} + key_env: KEY_A -> panel must block migration.
+    await act(async () => {
+      resolveSecondRaw({
+        model: { provider: "deepseek", default: "deepseek-v4-flash" },
+        fallback_model: {
+          provider: "openrouter",
+          model: "google/gemini-2.5-pro",
+          api_key: "${KEY_B}",
+          key_env: "KEY_A",
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(within(section).getAllByText(/含高级\/旧版凭据字段/).length).toBeGreaterThan(0),
+    );
     expect(saveBtn.disabled).toBe(true);
     fireEvent.click(saveBtn);
     expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();

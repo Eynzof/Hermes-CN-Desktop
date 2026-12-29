@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChatDeleteIcon,
   CtrlArrowDownIcon,
@@ -25,7 +25,6 @@ import {
   fallbackChainFingerprint,
   fallbackModelOptionsForProvider,
   findProviderPresetForFallback,
-  hasExistingFallbackEntries,
   hasLegacyFallbackModel,
   readFallbackChain,
   redactFallbackBaseUrl,
@@ -43,6 +42,12 @@ interface FallbackChainPanelProps {
   envVars: EnvVarPreviewMap;
   currentProviderId: string;
   onSave: (patch: Record<string, unknown>) => Promise<unknown>;
+}
+
+interface RawSyncToken {
+  rawData: Record<string, unknown> | undefined;
+  updatedAt: number;
+  syncKey: string;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -67,9 +72,11 @@ export function FallbackChainPanel({
   onSave,
 }: FallbackChainPanelProps) {
   const baseDatalistId = useId();
+  const queryClient = useQueryClient();
+  const rawConfigQueryKey = useMemo(() => ["config", profile, "raw"] as const, [profile]);
   const shouldFetchRaw = rawConfigProp === undefined && Boolean(profile) && runtime.isBackendReady();
   const rawConfigQuery = useQuery<Record<string, unknown>>({
-    queryKey: ["config", profile, "raw"],
+    queryKey: rawConfigQueryKey,
     queryFn: ({ signal }) =>
       fetchJSON(
         withProfileQuery("/api/config?include_defaults=false", profile),
@@ -83,52 +90,93 @@ export function FallbackChainPanel({
     retry: false,
   });
 
+  // Never fall back to the expanded `config` for fallback rows: wait strictly for
+  // unexpanded `/api/config?include_defaults=false` so expanded secrets cannot render.
   const resolvedRawConfig = useMemo(() => {
     if (rawConfigProp !== undefined) return rawConfigProp;
-    if (rawConfigQuery.isSuccess && isPlainRecord(rawConfigQuery.data)) {
+    if (rawConfigQuery.isSuccess && !rawConfigQuery.isError && isPlainRecord(rawConfigQuery.data)) {
       return rawConfigQuery.data;
     }
     return undefined;
-  }, [rawConfigProp, rawConfigQuery.data, rawConfigQuery.isSuccess]);
+  }, [rawConfigProp, rawConfigQuery.data, rawConfigQuery.isError, rawConfigQuery.isSuccess]);
 
   const rawConfigReady = resolvedRawConfig !== undefined;
-  const rawConfigPending = shouldFetchRaw && rawConfigQuery.isPending;
+  const rawConfigRefreshing = shouldFetchRaw && rawConfigQuery.isFetching;
   const rawConfigError =
     rawConfigProp === undefined &&
     (rawConfigQuery.isError || (rawConfigQuery.isSuccess && !isPlainRecord(rawConfigQuery.data)));
-  const rawConfigBlocked = !rawConfigReady;
+  const rawVersion =
+    rawConfigProp !== undefined ? 1 : rawConfigQuery.isSuccess ? rawConfigQuery.dataUpdatedAt : -1;
 
-  const sourceConfig = resolvedRawConfig ?? config;
-  const existingFallbackPresent = useMemo(
-    () => hasExistingFallbackEntries(sourceConfig) || hasExistingFallbackEntries(config),
-    [config, sourceConfig],
+  const savedItems = useMemo(
+    () => (resolvedRawConfig ? readFallbackChain(resolvedRawConfig) : []),
+    [resolvedRawConfig],
   );
-  const savedItems = useMemo(() => readFallbackChain(sourceConfig), [sourceConfig]);
   const savedFingerprint = useMemo(() => fallbackChainFingerprint(savedItems), [savedItems]);
-  const legacyPresent = useMemo(() => hasLegacyFallbackModel(sourceConfig), [sourceConfig]);
+  const legacyPresent = useMemo(
+    () => (resolvedRawConfig ? hasLegacyFallbackModel(resolvedRawConfig) : false),
+    [resolvedRawConfig],
+  );
   const serverSyncKey = useMemo(
     () =>
       `${rawConfigReady ? 1 : 0}|${savedFingerprint}|${legacyPresent ? 1 : 0}|${savedItems.some((item) => item.strippedInlineSecret) ? 1 : 0}|${savedItems.some((item) => item.unsafeMigration) ? 1 : 0}`,
     [legacyPresent, rawConfigReady, savedFingerprint, savedItems],
   );
 
-  const [items, setItems] = useState<FallbackChainItem[]>(savedItems);
+  const [items, setItems] = useState<FallbackChainItem[]>(() =>
+    rawConfigProp !== undefined ? savedItems : [],
+  );
+  const [syncedToken, setSyncedToken] = useState<RawSyncToken>(() => ({
+    rawData: rawConfigProp,
+    updatedAt: rawConfigProp !== undefined ? 1 : -1,
+    syncKey: rawConfigProp !== undefined ? serverSyncKey : "",
+  }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [savedNotice, setSavedNotice] = useState(false);
-  const lastServerSyncKeyRef = useRef(serverSyncKey);
+  const syncedTokenRef = useRef<RawSyncToken>(syncedToken);
+  syncedTokenRef.current = syncedToken;
 
-  // Resync from server config whenever the persisted raw config or migration flags change.
+  const isSyncedToLatestRaw =
+    rawConfigReady &&
+    !rawConfigRefreshing &&
+    syncedToken.rawData === resolvedRawConfig &&
+    syncedToken.updatedAt === rawVersion &&
+    syncedToken.syncKey === serverSyncKey;
+
+  const rawConfigBlocked = !rawConfigReady || rawConfigRefreshing || !isSyncedToLatestRaw;
+
   const currentFingerprint = useMemo(() => fallbackChainFingerprint(items), [items]);
-  const isDirty = currentFingerprint !== savedFingerprint;
+  const isDirty = rawConfigReady && currentFingerprint !== savedFingerprint;
 
   useEffect(() => {
-    if (lastServerSyncKeyRef.current !== serverSyncKey) {
-      lastServerSyncKeyRef.current = serverSyncKey;
+    if (!rawConfigReady) {
+      if (syncedTokenRef.current.rawData !== undefined || syncedTokenRef.current.updatedAt !== -1) {
+        const cleared: RawSyncToken = { rawData: undefined, updatedAt: -1, syncKey: "" };
+        syncedTokenRef.current = cleared;
+        setSyncedToken(cleared);
+        setItems([]);
+        setError("");
+      }
+      return;
+    }
+    if (rawConfigRefreshing) return;
+    if (
+      syncedTokenRef.current.rawData !== resolvedRawConfig ||
+      syncedTokenRef.current.updatedAt !== rawVersion ||
+      syncedTokenRef.current.syncKey !== serverSyncKey
+    ) {
+      const next: RawSyncToken = {
+        rawData: resolvedRawConfig,
+        updatedAt: rawVersion,
+        syncKey: serverSyncKey,
+      };
+      syncedTokenRef.current = next;
+      setSyncedToken(next);
       setItems(savedItems);
       setError("");
     }
-  }, [savedItems, serverSyncKey]);
+  }, [rawConfigReady, rawConfigRefreshing, rawVersion, resolvedRawConfig, savedItems, serverSyncKey]);
 
   const { configuredProviders, otherProviders } = useMemo(() => {
     const configured: ProviderPreset[] = [];
@@ -157,7 +205,21 @@ export function FallbackChainPanel({
     [items],
   );
 
+  const isRawFreshForSave = () => {
+    if (rawConfigProp !== undefined) return true;
+    const liveState = queryClient.getQueryState<Record<string, unknown>>(rawConfigQueryKey);
+    if (!liveState) return false;
+    if (liveState.status !== "success" || liveState.fetchStatus === "fetching" || liveState.isInvalidated) {
+      return false;
+    }
+    return (
+      liveState.data === syncedTokenRef.current.rawData &&
+      liveState.dataUpdatedAt === syncedTokenRef.current.updatedAt
+    );
+  };
+
   const handleAddItem = () => {
+    if (rawConfigBlocked || !resolvedRawConfig) return;
     setError("");
     setSavedNotice(false);
     const used = new Set(items.map((item) => item.provider.trim().toLowerCase()));
@@ -174,10 +236,10 @@ export function FallbackChainPanel({
 
     const providerId = pick ? desktopRuntimeProvider(pick.id) : "";
     const resolved = providerId
-      ? resolveFallbackProviderFields(providerId, sourceConfig, providers)
+      ? resolveFallbackProviderFields(providerId, resolvedRawConfig, providers)
       : { provider: "" };
     const defaultModel = providerId
-      ? defaultModelForFallbackProvider(providerId, sourceConfig, providers)
+      ? defaultModelForFallbackProvider(providerId, resolvedRawConfig, providers)
       : "";
 
     setItems((prev) => [
@@ -191,11 +253,12 @@ export function FallbackChainPanel({
   };
 
   const handleProviderChange = (index: number, nextProviderId: string) => {
+    if (rawConfigBlocked || !resolvedRawConfig) return;
     setError("");
     setSavedNotice(false);
-    const resolved = resolveFallbackProviderFields(nextProviderId, sourceConfig, providers);
-    const modelOptions = fallbackModelOptionsForProvider(nextProviderId, sourceConfig, providers, "");
-    const nextDefault = defaultModelForFallbackProvider(nextProviderId, sourceConfig, providers);
+    const resolved = resolveFallbackProviderFields(nextProviderId, resolvedRawConfig, providers);
+    const modelOptions = fallbackModelOptionsForProvider(nextProviderId, resolvedRawConfig, providers, "");
+    const nextDefault = defaultModelForFallbackProvider(nextProviderId, resolvedRawConfig, providers);
 
     setItems((prev) =>
       prev.map((item, idx) => {
@@ -211,6 +274,7 @@ export function FallbackChainPanel({
   };
 
   const handleModelChange = (index: number, nextModel: string) => {
+    if (rawConfigBlocked) return;
     setError("");
     setSavedNotice(false);
     setItems((prev) =>
@@ -219,6 +283,7 @@ export function FallbackChainPanel({
   };
 
   const handleMove = (index: number, delta: -1 | 1) => {
+    if (rawConfigBlocked) return;
     const target = index + delta;
     if (target < 0 || target >= items.length) return;
     setError("");
@@ -232,25 +297,28 @@ export function FallbackChainPanel({
   };
 
   const handleDelete = (index: number) => {
+    if (rawConfigBlocked) return;
     setError("");
     setSavedNotice(false);
     setItems((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleClear = () => {
+    if (rawConfigBlocked) return;
     setError("");
     setSavedNotice(false);
     setItems([]);
   };
 
   const handleReset = () => {
+    if (rawConfigBlocked) return;
     setError("");
     setSavedNotice(false);
     setItems(savedItems);
   };
 
   const handleSave = async () => {
-    if (rawConfigBlocked) return;
+    if (rawConfigBlocked || !isRawFreshForSave()) return;
     setError("");
     setSavedNotice(false);
     let patch: Record<string, unknown>;
@@ -272,6 +340,14 @@ export function FallbackChainPanel({
     }
   };
 
+  const badgeText = rawConfigError
+    ? "读取失败"
+    : !rawConfigReady
+      ? "校验中"
+      : items.length > 0
+        ? `已配置 ${items.length} 项`
+        : "未配置";
+
   return (
     <section
       className={s.panel}
@@ -282,8 +358,11 @@ export function FallbackChainPanel({
         <div className={s.headerMain}>
           <div className={s.titleRow}>
             <h3 className={s.title}>回退模型链</h3>
-            <span className={s.countBadge} data-active={items.length > 0 ? "true" : undefined}>
-              {items.length > 0 ? `已配置 ${items.length} 项` : "未配置"}
+            <span
+              className={s.countBadge}
+              data-active={rawConfigReady && items.length > 0 ? "true" : undefined}
+            >
+              {badgeText}
             </span>
           </div>
           <p className={s.desc}>
@@ -304,31 +383,50 @@ export function FallbackChainPanel({
 
       {rawConfigError && (
         <Alert tone="warning" size="sm">
-          无法读取未展开的原始配置，为防止展开密钥落盘或误迁移，已锁定回退链保存。请稍后重试或在 <code>config.yaml</code> 中手动调整。
+          无法读取未展开的原始配置，为防止展开密钥落盘或误迁移，已锁定回退链展示与保存。请重试或在 <code>config.yaml</code> 中手动调整。
         </Alert>
       )}
-      {rawConfigPending && existingFallbackPresent && (
+      {rawConfigReady && rawConfigRefreshing && (
         <Alert tone="neutral" size="sm">
-          正在校验未展开的原始配置（<code>config.yaml</code>）…
+          正在刷新最新原始配置（<code>config.yaml</code>），刷新完成前暂时锁定编辑与保存…
         </Alert>
       )}
-      {rawConfigReady && legacyPresent && !hasUnsafeMigration && (
+      {rawConfigReady && !rawConfigRefreshing && legacyPresent && !hasUnsafeMigration && (
         <Alert tone="neutral" size="sm">
           检测到旧版 <code>fallback_model</code> 配置，已自动合并到下方列表；保存后将统一写入 <code>fallback_providers</code>。
         </Alert>
       )}
-      {hasUnsafeMigration && (
+      {rawConfigReady && hasUnsafeMigration && (
         <Alert tone="warning" size="sm">
           检测到回退配置{UNSAFE_FALLBACK_MIGRATION_MESSAGE}。为避免展开后的密钥写入配置或丢失原有凭据引用，已拦截直接迁移保存。
         </Alert>
       )}
-      {rawConfigReady && hasStrippedInlineSecret && !hasUnsafeMigration && (
+      {rawConfigReady && !rawConfigRefreshing && hasStrippedInlineSecret && !hasUnsafeMigration && (
         <Alert tone="warning" size="sm">
           检测到手写配置中含有与 <code>key_env</code> 等价的冗余内联引用。保存时将移除冗余 <code>api_key</code>，仅保留 <code>key_env</code> 环境变量引用。
         </Alert>
       )}
 
-      {items.length === 0 ? (
+      {!rawConfigReady ? (
+        rawConfigError ? (
+          <div className={s.empty} role="status">
+            <span>未能获取未展开的原始配置，已隐藏现有条目以防展开密钥暴露。</span>{" "}
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={rawConfigRefreshing}
+              onClick={() => void rawConfigQuery.refetch()}
+            >
+              重试
+            </Button>
+          </div>
+        ) : (
+          <div className={s.empty} role="status">
+            正在读取并校验未展开的原始配置（<code>config.yaml</code>）…
+          </div>
+        )
+      ) : items.length === 0 ? (
         <div className={s.empty}>
           尚未配置回退模型。点击右上角「添加回退项」，按优先级添加 1 个或多个备用模型即可在主模型不可用时自动接管。
         </div>
@@ -348,7 +446,7 @@ export function FallbackChainPanel({
               : true;
             const modelOptions = fallbackModelOptionsForProvider(
               item.provider,
-              sourceConfig,
+              resolvedRawConfig,
               providers,
               item.model,
             );
@@ -499,13 +597,13 @@ export function FallbackChainPanel({
               type="button"
               variant="outline"
               size="sm"
-              disabled={saving}
+              disabled={saving || rawConfigBlocked}
               onClick={handleReset}
             >
               还原
             </Button>
           )}
-          {items.length > 0 && (
+          {rawConfigReady && items.length > 0 && (
             <Button
               type="button"
               variant="outline"
