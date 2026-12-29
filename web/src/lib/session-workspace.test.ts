@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CanonicalSessionTracker } from "./gateway-canonical";
-import { executeCanonicalRequest } from "./gateway-canonical-rpc";
+import { SessionBindings, executeSessionAction } from "@hermes/gateway-client";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import {
   CWD_BUSY_MESSAGE,
@@ -228,14 +227,14 @@ describe("停止回复后马上改工作目录", () => {
 
 describe("Canonical workspace", () => {
   function canonicalWorkspace(generation: number | null = 3) {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     const { calls, request: send } = fakeRequest((method, params) => {
       if (method === "session.active_list") return { sessions: [] };
       if (method === "session.resume") return { session_id: params.session_id, revision: 7, execution_generation: generation };
       if (params.session_id === "busy") throw new GatewayRpcError(4001, "session_busy", { reason: "session_busy" });
       return { cwd: "/real", branch: "main" };
     });
-    const request: GatewayRequest = (method, params) => executeCanonicalRequest(method, params ?? {}, tracker, {
+    const request: GatewayRequest = (method, params) => executeSessionAction(method, params ?? {}, tracker, {
       send, replayOpenRequests: vi.fn(), isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
     });
     return { request, calls };
@@ -262,7 +261,7 @@ describe("Canonical workspace", () => {
   });
 
   it.each(["none", "inline", "resume"])("uses the resumed logical owner of a rotated tip (conflict: %s)", async (conflict) => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.resume", "L", { revision: 42, execution_generation: 6 }, "other");
     let writes = 0;
     const { calls, request: send } = fakeRequest((method) => {
@@ -274,7 +273,7 @@ describe("Canonical workspace", () => {
       }
       return { revision: 9, execution_generation: 5, cwd: "/real" };
     });
-    const request: GatewayRequest = (method, params) => executeCanonicalRequest(method, params ?? {}, tracker, {
+    const request: GatewayRequest = (method, params) => executeSessionAction(method, params ?? {}, tracker, {
       send, replayOpenRequests: vi.fn(), isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
     });
     await expect(moveStoredSessionWorkspace(request, { sessionKey: "T", profile: "work", cwd: "/dir" }))

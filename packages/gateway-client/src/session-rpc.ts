@@ -102,27 +102,67 @@ async function executeCanonicalMutation(
     meta = await hydrateFences();
   }
 
-  if (
-    action.operation === "workspace" &&
-    (meta?.revision === undefined || meta.executionGeneration === undefined)
-  ) {
-    throw new Error("无法确认当前对话的状态，请重新打开对话后再更改工作目录。");
-  }
-
   const makeRequestId = () =>
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `mut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-  const raw = await bridge.send("session.mutate", {
-    session_id: resolvedId,
-    request_id: makeRequestId(),
-    expected_revision: meta?.revision ?? 0,
-    ...(action.needsGeneration ? { expected_generation: meta?.executionGeneration } : {}),
-    operation: action.operation,
-    payload: action.payload,
-    ...(action.profile ? { profile: action.profile } : {}),
-  });
-  tracker.noteSessionResult("session.mutate", resolvedId, raw, action.profile);
-  return raw;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (
+      action.operation === "workspace" &&
+      (meta?.revision === undefined || meta.executionGeneration === undefined)
+    ) {
+      throw new Error("无法确认当前对话的状态，请重新打开对话后再更改工作目录。");
+    }
+    const mutateParams: Record<string, unknown> = {
+      session_id: resolvedId,
+      request_id: makeRequestId(),
+      expected_revision: meta?.revision ?? 0,
+      ...(action.needsGeneration && meta?.executionGeneration !== undefined
+        ? { expected_generation: meta.executionGeneration }
+        : {}),
+      operation: action.operation,
+      payload: action.payload,
+      ...(action.profile ? { profile: action.profile } : {}),
+    };
+
+    try {
+      const raw = await bridge.send("session.mutate", mutateParams);
+      tracker.noteSessionResult("session.mutate", resolvedId, raw, action.profile);
+      return raw;
+    } catch (error) {
+      const isFenceConflict =
+        bridge.isRpcError(error) &&
+        (error.message.includes("revision_conflict") ||
+          error.message.includes("generation_conflict") ||
+          error.data?.code === "revision_conflict" ||
+          error.data?.code === "generation_conflict");
+      if (attempt === 0 && isFenceConflict) {
+        const freshRev =
+          typeof error.data?.revision === "number" ? error.data.revision : undefined;
+        const freshGen =
+          typeof error.data?.execution_generation === "number"
+            ? error.data.execution_generation
+            : undefined;
+        if (freshRev !== undefined && (!action.needsGeneration || freshGen !== undefined)) {
+          tracker.noteSessionResult(
+            "session.mutate",
+            resolvedId,
+            {
+              session_id: resolvedId,
+              revision: freshRev,
+              ...(freshGen !== undefined ? { execution_generation: freshGen } : {}),
+            },
+            action.profile,
+          );
+          meta = tracker.getSession(resolvedId, action.profile);
+        } else {
+          meta = await hydrateFences();
+        }
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("session.mutate retry exhausted");
 }
