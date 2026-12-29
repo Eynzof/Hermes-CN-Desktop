@@ -354,6 +354,10 @@
     align-items: stretch;
   }
 
+  .categorySelect > span {
+    width: 100%;
+  }
+
   .categorySelect select {
     width: 100%;
   }

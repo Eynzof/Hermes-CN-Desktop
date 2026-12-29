@@ -94,30 +94,51 @@ export function SoulEditorPanel({
   });
 
   const guardDirty = (title: string, confirmLabel: string, action: () => Promise<unknown>) => {
-    if (!dirty) {
+    if (!dirty && !pendingDraft) {
       void action().catch(() => undefined);
       return;
     }
-    setConfirm({ title, description: DISCARD_EDITS_WARNING, confirmLabel, onConfirm: action });
+    const description = pendingDraft
+      ? "当前有一份未处理草稿或未保存改动，继续操作会丢弃它们。"
+      : DISCARD_EDITS_WARNING;
+    setConfirm({ title, description, confirmLabel, onConfirm: action });
   };
 
   const switchPreset = (preset: SoulPresetMeta) => {
-    guardDirty(`切换到「${preset.name}」？`, "丢弃改动并切换", async () => {
+    const hadPendingDraft = Boolean(pendingDraft);
+    guardDirty(`切换到「${preset.name}」？`, "丢弃并切换", async () => {
       const content = await store.readPreset(preset.id);
       if (content === null) {
         setNotice({ tone: "error", text: "找不到该预设内容，可能已被删除。" });
         return;
       }
-      await editor.applyContent(content, "preset", preset.name, `已切换到预设「${preset.name}」。`);
-      setViewing(null);
+      const saved = await editor.applyContent(
+        content,
+        "preset",
+        preset.name,
+        `已切换到预设「${preset.name}」。`,
+      );
+      if (saved) {
+        if (hadPendingDraft) editor.discardDraft();
+        setViewing(null);
+      }
     });
   };
 
   const restoreVersion = (version: SoulVersionMeta, content: string) => {
     const when = formatSoulTime(version.createdAt);
-    guardDirty("恢复这个版本？", "丢弃改动并恢复", async () => {
-      await editor.applyContent(content, "restore", `恢复自 ${when} 的版本`, `已恢复 ${when} 的版本。`);
-      setViewing(null);
+    const hadPendingDraft = Boolean(pendingDraft);
+    guardDirty("恢复这个版本？", "丢弃并恢复", async () => {
+      const saved = await editor.applyContent(
+        content,
+        "restore",
+        `恢复自 ${when} 的版本`,
+        `已恢复 ${when} 的版本。`,
+      );
+      if (saved) {
+        if (hadPendingDraft) editor.discardDraft();
+        setViewing(null);
+      }
     });
   };
 

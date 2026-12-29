@@ -19,6 +19,7 @@ import {
   orderedPersonaCategories,
   sortPersonaMarketItems,
 } from "@/lib/soul-persona-icons";
+import { hashSoul } from "@/lib/soul-store";
 import { PersonaPreviewDrawer } from "./persona-preview-drawer";
 import s from "./persona-catalog-panel.module.css";
 
@@ -26,18 +27,20 @@ const PAGE_SIZE = 24;
 
 interface PersonaCatalogPanelProps {
   profileLabel: string;
+  currentHash: string | null;
   currentSoul: string;
   dirty: boolean;
   applying: boolean;
   activePersonaId: string | null;
   presetPersonaIds: ReadonlySet<string>;
-  onApply(prompt: string, persona: PersonaMarketItem): Promise<void>;
-  onApplyAndEdit(prompt: string, persona: PersonaMarketItem): Promise<void>;
+  onApply(prompt: string, persona: PersonaMarketItem): Promise<boolean>;
+  onApplyAndEdit(prompt: string, persona: PersonaMarketItem): Promise<boolean>;
   onSaveAsPreset(prompt: string, persona: PersonaMarketItem): Promise<void>;
 }
 
 export function PersonaCatalogPanel({
   profileLabel,
+  currentHash,
   currentSoul,
   dirty,
   applying,
@@ -54,8 +57,14 @@ export function PersonaCatalogPanel({
   const [prompt, setPrompt] = useState("");
   const [loadingPrompt, setLoadingPrompt] = useState(false);
   const [promptError, setPromptError] = useState<string | null>(null);
-  const [appliedId, setAppliedId] = useState<string | null>(null);
+  const [applied, setApplied] = useState<{ id: string; hash: string } | null>(null);
   const [savedPresetIds, setSavedPresetIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (applied && currentHash !== applied.hash) {
+      setApplied(null);
+    }
+  }, [applied, currentHash]);
 
   const categories = useMemo(
     () => orderedPersonaCategories(personaMarketCategories, personaMarketItems),
@@ -266,16 +275,26 @@ export function PersonaCatalogPanel({
           selected !== null &&
           (presetPersonaIds.has(selected.id) || savedPresetIds.has(selected.id))
         }
-        isApplied={selected !== null && (appliedId === selected.id || activePersonaId === selected.id)}
+        isApplied={
+          selected !== null &&
+          (activePersonaId === selected.id ||
+            (applied?.id === selected.id && applied.hash === currentHash))
+        }
         onClose={() => setSelected(null)}
         onApply={async (nextPrompt, persona) => {
-          await onApply(nextPrompt, persona);
-          setAppliedId(persona.id);
+          const ok = await onApply(nextPrompt, persona);
+          if (ok) {
+            setApplied({ id: persona.id, hash: hashSoul(nextPrompt) });
+          }
+          return ok;
         }}
         onApplyAndEdit={async (nextPrompt, persona) => {
-          await onApplyAndEdit(nextPrompt, persona);
-          setAppliedId(persona.id);
-          setSelected(null);
+          const ok = await onApplyAndEdit(nextPrompt, persona);
+          if (ok) {
+            setApplied({ id: persona.id, hash: hashSoul(nextPrompt) });
+            setSelected(null);
+          }
+          return ok;
         }}
         onSaveAsPreset={async (nextPrompt, persona) => {
           await onSaveAsPreset(nextPrompt, persona);

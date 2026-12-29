@@ -31,8 +31,8 @@ interface PersonaPreviewDrawerProps {
   isPresetSaved: boolean;
   isApplied: boolean;
   onClose(): void;
-  onApply(prompt: string, persona: PersonaMarketItem): Promise<void>;
-  onApplyAndEdit(prompt: string, persona: PersonaMarketItem): Promise<void>;
+  onApply(prompt: string, persona: PersonaMarketItem): Promise<boolean>;
+  onApplyAndEdit(prompt: string, persona: PersonaMarketItem): Promise<boolean>;
   onSaveAsPreset(prompt: string, persona: PersonaMarketItem): Promise<void>;
 }
 
@@ -85,14 +85,16 @@ export function PersonaPreviewDrawer({
     if (!persona || !prompt || applying) return;
     setLocalError(null);
     try {
-      if (mode === "apply-and-edit") {
-        await onApplyAndEdit(prompt, persona);
-      } else {
-        await onApply(prompt, persona);
+      const ok =
+        mode === "apply-and-edit"
+          ? await onApplyAndEdit(prompt, persona)
+          : await onApply(prompt, persona);
+      if (mode === "apply" && ok) {
         setLastFeedback("applied");
       }
       setPendingAction(null);
     } catch (err) {
+      setPendingAction(null);
       setLocalError(sanitizeSoulCopy(err instanceof Error ? err.message : String(err)));
     }
   };
@@ -137,7 +139,6 @@ export function PersonaPreviewDrawer({
             side="right"
             size="lg"
             className={s.drawer}
-            aria-describedby="soul-persona-drawer-desc"
           >
             {persona && (
               <>
@@ -152,7 +153,7 @@ export function PersonaPreviewDrawer({
                       <span className={s.metaChars}>{formatChars(persona.characterCount)}</span>
                     </div>
                     <Drawer.Title className={s.title}>{persona.name}</Drawer.Title>
-                    <Drawer.Description id="soul-persona-drawer-desc" className={s.description}>
+                    <Drawer.Description className={s.description}>
                       {persona.description}
                     </Drawer.Description>
                   </div>
@@ -288,14 +289,13 @@ export function PersonaPreviewDrawer({
           <Dialog.Overlay />
           <Dialog.Content
             className={s.confirmDialog}
-            aria-describedby="soul-overwrite-description"
             data-testid="persona-overwrite-dialog"
           >
             <div className={s.confirmIcon} aria-hidden="true">
               <SysWarnIcon size={20} />
             </div>
             <Dialog.Title className={s.confirmTitle}>{PERSONA_OVERWRITE_DIALOG_TITLE}</Dialog.Title>
-            <Dialog.Description id="soul-overwrite-description" className={s.confirmDesc}>
+            <Dialog.Description className={s.confirmDesc}>
               {PERSONA_OVERWRITE_DIALOG_DESCRIPTION}
             </Dialog.Description>
             <div className={s.confirmContext}>
@@ -303,7 +303,7 @@ export function PersonaPreviewDrawer({
               <strong>{persona?.name ?? "所选人格"}</strong>
               <small>
                 目标档案：{profileLabel}
-                {dirty ? " · 有未保存改动" : ""}
+                {dirty ? " · 有未保存改动或草稿" : ""}
               </small>
             </div>
             <div className={s.confirmActions}>

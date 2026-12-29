@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { fetchJSON, putJSON } from "@/lib/transport";
 import { flushPageState } from "@/lib/exit-flush-host";
 import {
@@ -446,5 +446,241 @@ describe("/soul editor view", () => {
       expect.anything(),
       expect.anything(),
     );
+  });
+});
+
+describe("H238 PR #1017 review regressions", () => {
+  it("P1-1: guards unrestored pendingDraft on apply-and-edit and unlocks editor after confirming", async () => {
+    disk = { content: "", exists: false };
+    const store = new SoulStore("default", { backend });
+    await store.writeDraft({
+      content: "# 未恢复的草稿",
+      baseHash: hashSoul(""),
+      updatedAt: Date.now() - 60_000,
+    });
+
+    renderRoute(["/soul"]);
+    const bar = await screen.findByTestId("active-persona-bar");
+    expect(bar.textContent).toContain("有草稿");
+
+    const pillGroup = screen.getByRole("group", { name: "领域筛选" });
+    fireEvent.click(within(pillGroup).getByRole("button", { name: /安全合规/ }));
+    fireEvent.change(screen.getByLabelText("搜索人格"), { target: { value: "合规审计师" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "人格列表" })).getByRole("listitem"));
+
+    const drawer = await screen.findByRole("dialog", { name: "合规审计师" });
+    await waitFor(() =>
+      expect(within(drawer).getByRole("button", { name: "应用并编辑" }).hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(within(drawer).getByRole("button", { name: "应用并编辑" }));
+
+    const confirm = await screen.findByTestId("persona-overwrite-dialog");
+    expect(confirm.textContent).toContain("有未保存改动或草稿");
+    fireEvent.click(within(confirm).getByRole("button", { name: "替换并编辑" }));
+
+    await screen.findByTestId("soul-editor-view");
+    expect(textarea().readOnly).toBe(false);
+    expect(textarea().value).toContain("合规审计师");
+    expect(screen.queryByText(/有一份未保存草稿/)).toBeNull();
+    await waitFor(async () => expect(await store.readDraft()).toBeNull());
+  });
+
+  it("P1-1: guards unrestored pendingDraft on ActivePersonaBar preset switch and clears draft", async () => {
+    disk = { content: "", exists: false };
+    const store = new SoulStore("default", { backend });
+    await store.writeDraft({
+      content: "# 未恢复的草稿",
+      baseHash: hashSoul(""),
+      updatedAt: Date.now() - 60_000,
+    });
+    await store.createPreset({ name: "代码审阅模式", content: "# 代码审阅\n关注边界条件。" });
+
+    renderRoute(["/soul"]);
+    const bar = await screen.findByTestId("active-persona-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: "预设 1" }));
+    fireEvent.click(await screen.findByRole("button", { name: /代码审阅模式/ }));
+
+    const confirm = await screen.findByRole("dialog", { name: "切换到「代码审阅模式」？" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "丢弃并切换" }));
+
+    await waitFor(() => expect(disk.content).toBe("# 代码审阅\n关注边界条件。"));
+    await waitFor(async () => expect(await store.readDraft()).toBeNull());
+    fireEvent.click(within(screen.getByTestId("active-persona-bar")).getByRole("button", { name: "编辑人格" }));
+    await screen.findByTestId("soul-editor-view");
+    expect(textarea().readOnly).toBe(false);
+  });
+
+  it("P1-1: guards unrestored pendingDraft in editor preset switch and clears draft", async () => {
+    const store = new SoulStore("default", { backend });
+    await store.writeDraft({
+      content: "# 未恢复的草稿",
+      baseHash: hashSoul(disk.content),
+      updatedAt: Date.now() - 60_000,
+    });
+    await store.createPreset({ name: "写作搭档", content: "# 写作" });
+
+    renderRoute(["/soul?tab=custom"]);
+    await screen.findByText(/有一份未保存草稿/);
+    expect(textarea().readOnly).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "切换" }));
+    const confirm = await screen.findByRole("dialog", { name: "切换到「写作搭档」？" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "丢弃并切换" }));
+
+    await waitFor(() => expect(disk.content).toBe("# 写作"));
+    expect(textarea().readOnly).toBe(false);
+    expect(screen.queryByText(/有一份未保存草稿/)).toBeNull();
+  });
+
+  it("P1-2: renders editor.notice and draft alert with 继续编辑 in catalog view", async () => {
+    const store = new SoulStore("default", { backend });
+    const preset = await store.createPreset({ name: "缺失预设", content: "# 临时" });
+    await store.writeDraft({
+      content: "# 未处理草稿",
+      baseHash: hashSoul(disk.content),
+      updatedAt: Date.now() - 60_000,
+    });
+    // 删除预设内容以触发切换失败 notice
+    await backend.remove("default", `presets/${preset.id}.md`);
+
+    renderRoute(["/soul"]);
+    const bar = await screen.findByTestId("active-persona-bar");
+    expect(screen.getByText(/有一份未保存草稿/)).toBeTruthy();
+
+    fireEvent.click(within(bar).getByRole("button", { name: "预设 1" }));
+    fireEvent.click(await screen.findByRole("button", { name: /缺失预设/ }));
+    const confirm = await screen.findByRole("dialog", { name: "切换到「缺失预设」？" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "丢弃并切换" }));
+
+    await screen.findByText("找不到该预设内容，可能已被删除。");
+    fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+    expect(screen.queryByText("找不到该预设内容，可能已被删除。")).toBeNull();
+  });
+
+  it("P1-3: resets appliedId when switching preset and resets local catalog state when switching profile", async () => {
+    const profileDisk: Record<string, { content: string; exists: boolean }> = {
+      default: { content: "# 默认人格", exists: true },
+      archivist: { content: "# 档案官人格", exists: true },
+    };
+    mockFetch.mockImplementation(async (path: string) => {
+      const m = /^\/api\/profiles\/([^/]+)\/soul$/.exec(String(path));
+      if (m) return { ...profileDisk[decodeURIComponent(m[1]!)] } as never;
+      if (String(path).startsWith("/api/profiles")) return { profiles: [] } as never;
+      throw new Error(`unexpected fetch ${path}`);
+    });
+    mockPut.mockImplementation(async (path: string, body: unknown) => {
+      const m = /^\/api\/profiles\/([^/]+)\/soul$/.exec(String(path));
+      if (m) {
+        profileDisk[decodeURIComponent(m[1]!)] = {
+          content: (body as { content: string }).content,
+          exists: true,
+        };
+        return { ok: true } as never;
+      }
+      throw new Error(`unexpected put ${path}`);
+    });
+
+    const store = new SoulStore("default", { backend });
+    await store.createPreset({ name: "代码审阅模式", content: "# 代码审阅" });
+
+    function Switcher() {
+      const nav = useNavigate();
+      return (
+        <button type="button" onClick={() => nav("/soul?profile=archivist")}>
+          切到档案官
+        </button>
+      );
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/soul"]}>
+          <Switcher />
+          <SoulRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("list", { name: "人格列表" });
+    fireEvent.click(within(screen.getByRole("group", { name: "领域筛选" })).getByRole("button", { name: /安全合规/ }));
+    fireEvent.change(screen.getByLabelText("搜索人格"), { target: { value: "合规审计师" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "人格列表" })).getByRole("listitem"));
+
+    const drawer = await screen.findByRole("dialog", { name: "合规审计师" });
+    await waitFor(() =>
+      expect(within(drawer).getByRole("button", { name: "设为当前人格" }).hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(within(drawer).getByRole("button", { name: "设为当前人格" }));
+    fireEvent.click(within(await screen.findByTestId("persona-overwrite-dialog")).getByRole("button", { name: "确认替换" }));
+    await waitFor(() => expect(drawer.textContent).toContain("已设为「默认档案」的当前人格"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "存为预设" }));
+    await waitFor(() => expect(drawer.textContent).toContain("已存为预设"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "关闭人格详情" }));
+
+    // 切换预设后，再打开合规审计师不应残留“已设为当前人格 / 再次应用”
+    const bar = await screen.findByTestId("active-persona-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: /预设 / }));
+    fireEvent.click(await screen.findByRole("button", { name: /代码审阅模式/ }));
+    await waitFor(() => expect(profileDisk.default?.content).toBe("# 代码审阅"));
+
+    fireEvent.click(within(screen.getByRole("list", { name: "人格列表" })).getByRole("listitem"));
+    const reopened = await screen.findByRole("dialog", { name: "合规审计师" });
+    await waitFor(() =>
+      expect(within(reopened).getByRole("button", { name: "设为当前人格" })).toBeTruthy(),
+    );
+    expect(reopened.textContent).not.toContain("已设为「默认档案」的当前人格");
+    fireEvent.click(within(reopened).getByRole("button", { name: "关闭人格详情" }));
+
+    // 切换到 archivist 后，PersonaCatalogPanel 重挂载，不应残留 default 的 savedPresetIds 或筛选项
+    fireEvent.click(screen.getByRole("button", { name: "切到档案官" }));
+    await waitFor(() => expect(screen.getByTestId("active-persona-bar").textContent).toContain("档案官人格"));
+    expect((screen.getByLabelText("搜索人格") as HTMLInputElement).value).toBe("");
+    fireEvent.click(within(screen.getByRole("group", { name: "领域筛选" })).getByRole("button", { name: /安全合规/ }));
+    fireEvent.change(screen.getByLabelText("搜索人格"), { target: { value: "合规审计师" } });
+    const archivistCard = within(screen.getByRole("list", { name: "人格列表" })).getByRole("listitem");
+    expect(archivistCard.textContent).not.toContain("已存预设");
+  });
+
+  it("P1-4: closes overwrite confirmation dialog on apply failure so error Alert is visible in Drawer", async () => {
+    mockPut.mockRejectedValueOnce(new Error("磁盘写入失败"));
+
+    renderRoute(["/soul"]);
+    await screen.findByRole("list", { name: "人格列表" });
+    fireEvent.click(within(screen.getByRole("group", { name: "领域筛选" })).getByRole("button", { name: /安全合规/ }));
+    fireEvent.change(screen.getByLabelText("搜索人格"), { target: { value: "合规审计师" } });
+    fireEvent.click(within(screen.getByRole("list", { name: "人格列表" })).getByRole("listitem"));
+
+    const drawer = await screen.findByRole("dialog", { name: "合规审计师" });
+    await waitFor(() =>
+      expect(within(drawer).getByRole("button", { name: "设为当前人格" }).hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(within(drawer).getByRole("button", { name: "设为当前人格" }));
+    fireEvent.click(within(await screen.findByTestId("persona-overwrite-dialog")).getByRole("button", { name: "确认替换" }));
+
+    await waitFor(() => expect(screen.queryByTestId("persona-overwrite-dialog")).toBeNull());
+    await waitFor(() => expect(drawer.textContent).toContain("磁盘写入失败"));
+  });
+
+  it("P2: clears ?tab=custom from URL when returning to catalog while preserving ?profile=", async () => {
+    function LocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="loc-search">{loc.search}</div>;
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/soul?tab=custom&profile=archivist"]}>
+          <LocationProbe />
+          <SoulRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByTestId("soul-editor-view");
+    fireEvent.click(screen.getByRole("button", { name: "返回人格库" }));
+    await screen.findByTestId("active-persona-bar");
+    expect(screen.getByTestId("loc-search").textContent).toBe("?profile=archivist");
   });
 });

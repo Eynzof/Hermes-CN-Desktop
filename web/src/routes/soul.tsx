@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ImRefreshIcon } from "@hermes/icons";
+import { CtrlCloseIcon, ImRefreshIcon } from "@hermes/icons";
 import { Alert, Button, LoadingState } from "@hermes/shared-ui";
 import { ProfilesPersonaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SoulConfirmDialog, type ConfirmRequest } from "@/components/persona/soul-dialogs";
@@ -25,7 +25,7 @@ import s from "./soul.module.css";
 export function SoulRoute() {
   const activeProfile = useActiveProfileName();
   const profileDisplay = useProfileDisplayResolver();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedProfile = searchParams.get("profile")?.trim() || "";
   const profile =
     requestedProfile && isValidProfileSlug(requestedProfile)
@@ -49,6 +49,10 @@ export function SoulRoute() {
     else if (tabParam === "market") setView("catalog");
   }, [tabParam]);
 
+  useEffect(() => {
+    setConfirm(null);
+  }, [profile]);
+
   const error = soulQuery.error;
   const rawError = error instanceof Error ? error.message : error ? String(error) : null;
   const errorMessage = rawError ? sanitizeSoulCopy(rawError) : null;
@@ -56,6 +60,7 @@ export function SoulRoute() {
   const presets = editor.index?.presets ?? [];
   const versions = editor.index?.versions ?? [];
   const currentHash = editor.baseline?.hash ?? null;
+  const hasUnsavedWork = Boolean(editor.dirty || editor.pendingDraft);
 
   const activePersona = useMemo(
     () =>
@@ -87,23 +92,57 @@ export function SoulRoute() {
         ? `${profileLabel} · 未设置人格`
         : `${profileLabel} · 当前：${activePersona.title}`;
 
+  const noticeTone =
+    editor.notice?.tone === "ok"
+      ? "success"
+      : editor.notice?.tone === "warn"
+        ? "warning"
+        : editor.notice?.tone === "error"
+          ? "danger"
+          : "info";
+
+  const openEditor = (sideTab: SoulEditorSideTab = "presets") => {
+    setEditorSideTab(sideTab);
+    setView("custom");
+  };
+
+  const returnToCatalog = () => {
+    setView("catalog");
+    if (searchParams.has("tab")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("tab");
+      setSearchParams(next, { replace: true });
+    }
+  };
+
   const switchPresetFromBar = (preset: SoulPresetMeta) => {
+    const hadPendingDraft = Boolean(editor.pendingDraft);
     const execute = async () => {
       const content = await editor.store.readPreset(preset.id);
       if (content === null) {
         editor.setNotice({ tone: "error", text: "找不到该预设内容，可能已被删除。" });
         return;
       }
-      await editor.applyContent(content, "preset", preset.name, `已切换到预设「${preset.name}」。`);
+      const saved = await editor.applyContent(
+        content,
+        "preset",
+        preset.name,
+        `已切换到预设「${preset.name}」。`,
+      );
+      if (saved && hadPendingDraft) {
+        editor.discardDraft();
+      }
     };
-    if (!editor.dirty) {
+    if (!hasUnsavedWork) {
       void execute().catch(() => undefined);
       return;
     }
     setConfirm({
       title: `切换到「${preset.name}」？`,
-      description: "编辑器里还有未保存改动，继续切换会丢弃这些改动。",
-      confirmLabel: "丢弃改动并切换",
+      description: hadPendingDraft
+        ? "当前有一份未处理草稿或未保存改动，继续切换会丢弃它们。"
+        : "编辑器里还有未保存改动，继续切换会丢弃这些改动。",
+      confirmLabel: "丢弃并切换",
       onConfirm: execute,
     });
   };
@@ -172,34 +211,86 @@ export function SoulRoute() {
                 versionCount={versions.length}
                 currentHash={currentHash}
                 busy={editor.busy !== null}
-                hasUnsavedWork={Boolean(editor.dirty || editor.pendingDraft)}
-                onEdit={() => {
-                  setEditorSideTab("presets");
-                  setView("custom");
-                }}
-                onOpenHistory={() => {
-                  setEditorSideTab("history");
-                  setView("custom");
-                }}
+                hasUnsavedWork={hasUnsavedWork}
+                onEdit={() => openEditor("presets")}
+                onOpenHistory={() => openEditor("history")}
                 onSwitchPreset={switchPresetFromBar}
               />
 
+              {editor.conflict && (
+                <Alert
+                  tone="warning"
+                  size="sm"
+                  layout="inline"
+                  actions={
+                    <Button type="button" variant="outline" size="xs" onClick={() => openEditor("presets")}>
+                      继续编辑
+                    </Button>
+                  }
+                >
+                  当前人格在外部被修改，已暂停保存以避免覆盖。
+                </Alert>
+              )}
+
+              {!editor.conflict && editor.pendingDraft && (
+                <Alert
+                  tone="info"
+                  size="sm"
+                  layout="inline"
+                  actions={
+                    <Button type="button" variant="outline" size="xs" onClick={() => openEditor("presets")}>
+                      继续编辑
+                    </Button>
+                  }
+                >
+                  有一份未保存草稿，可进入编辑页恢复或丢弃。
+                </Alert>
+              )}
+
+              {editor.notice && (
+                <Alert
+                  tone={noticeTone}
+                  size="sm"
+                  layout="inline"
+                  actions={
+                    <button
+                      type="button"
+                      className={s.noticeClose}
+                      aria-label="关闭提示"
+                      onClick={() => editor.setNotice(null)}
+                    >
+                      <CtrlCloseIcon size={16} />
+                    </button>
+                  }
+                >
+                  {sanitizeSoulCopy(editor.notice.text)}
+                </Alert>
+              )}
+
               <PersonaCatalogPanel
+                key={profile}
                 profileLabel={profileLabel}
+                currentHash={currentHash}
                 currentSoul={editor.text}
-                dirty={editor.dirty}
+                dirty={hasUnsavedWork}
                 applying={editor.busy === "apply"}
                 activePersonaId={activePersona.marketPersonaId}
                 presetPersonaIds={presetPersonaIds}
                 onApply={async (prompt, persona) => {
-                  await editor.applyContent(
+                  const hadPendingDraft = Boolean(editor.pendingDraft);
+                  const saved = await editor.applyContent(
                     prompt,
                     "market",
                     persona.name,
                     `已设为「${profileLabel}」的当前人格。`,
                   );
+                  if (saved && hadPendingDraft) {
+                    editor.discardDraft();
+                  }
+                  return saved;
                 }}
                 onApplyAndEdit={async (prompt, persona) => {
+                  const hadPendingDraft = Boolean(editor.pendingDraft);
                   const saved = await editor.applyContent(
                     prompt,
                     "market",
@@ -207,9 +298,10 @@ export function SoulRoute() {
                     `已设为「${profileLabel}」的当前人格。`,
                   );
                   if (saved) {
-                    setEditorSideTab("presets");
-                    setView("custom");
+                    if (hadPendingDraft) editor.discardDraft();
+                    openEditor("presets");
                   }
+                  return saved;
                 }}
                 onSaveAsPreset={async (prompt, persona) => {
                   await editor.createPreset(persona.name, prompt, {
@@ -222,10 +314,11 @@ export function SoulRoute() {
             </>
           ) : editor.ready ? (
             <SoulEditorPanel
+              key={profile}
               editor={editor}
               personaTitle={activePersona.title}
               initialSideTab={editorSideTab}
-              onBack={() => setView("catalog")}
+              onBack={returnToCatalog}
             />
           ) : null}
 

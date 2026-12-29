@@ -296,12 +296,12 @@ export function SoulDiffDialog({
     <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay />
-        <Dialog.Content className={s.contentDialog} aria-describedby="soul-diff-meta">
+        <Dialog.Content className={s.contentDialog}>
           <header className={s.contentHead}>
             <div>
               <span className={s.eyebrow}>{eyebrow}</span>
               <Dialog.Title>{title}</Dialog.Title>
-              <Dialog.Description id="soul-diff-meta" asChild>
+              <Dialog.Description asChild>
                 <div className={s.contentMeta}>{meta}</div>
               </Dialog.Description>
             </div>

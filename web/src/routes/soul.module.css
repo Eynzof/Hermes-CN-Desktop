@@ -27,3 +27,21 @@
 .inlineLink:hover {
   color: var(--h-accent);
 }
+
+.noticeClose {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.noticeClose:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
