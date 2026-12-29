@@ -4,197 +4,44 @@
   flex-direction: column;
   gap: 16px;
   max-width: var(--h-page-content-max-width);
+  min-width: 0;
+  overflow-x: hidden;
 }
 
-.inlineLink {
-  color: var(--h-accent);
-  text-decoration: none;
-  font-weight: 600;
-}
-
-.inlineLink:hover {
-  text-decoration: underline;
-}
-
-.tabsBar {
-  display: flex;
+.scopeActions {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
 }
 
-.pageTabs {
-  width: fit-content;
-  display: inline-flex;
-  gap: 4px;
-  padding: 4px;
-  border: none;
-  border-radius: var(--h-radius-sm);
-  background: var(--h-fill-subtle);
+.inlineLink {
+  color: var(--h-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
 }
 
-.pageTabs button {
+.inlineLink:hover {
+  color: var(--h-accent);
+}
+
+.noticeClose {
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 16px;
+  justify-content: center;
   border: 0;
   border-radius: var(--h-radius-xs);
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--h-text-3);
   cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
 }
 
-.pageTabs button:hover {
+.noticeClose:hover {
+  background: var(--h-fill-subtle);
   color: var(--h-text);
-}
-
-.pageTabs button[data-active="true"] {
-  background: var(--h-bg-thumb);
-  color: var(--h-text);
-  font-weight: 600;
-  box-shadow: var(--h-shadow-thumb);
-}
-
-/* ── panel ─────────────────────────────────────────────────── */
-.panel {
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-md);
-  background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-rest);
-  box-shadow: var(--h-shadow-rest);
-  overflow: hidden;
-}
-
-.panelHead {
-  min-height: 52px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-bg-pane);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.panelHead > div:first-child {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.panelHead strong {
-  color: var(--h-text);
-  font-size: 14px;
-}
-
-.panelHead span {
-  color: var(--h-text-3);
-  font-size: 12px;
-}
-
-.headActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.saved {
-  color: var(--h-ok);
-  font-weight: 650;
-  font-size: 12px;
-}
-
-/* ── editor mode ───────────────────────────────────────────── */
-.editMode {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 12px;
-  border-radius: var(--h-radius-md);
-  color: var(--h-text-2);
-  background: var(--h-bg-soft);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-/* ── editor body ───────────────────────────────────────────── */
-.editorBody {
-  padding: 16px 16px;
-}
-
-.textarea {
-  width: 100%;
-  min-height: 340px;
-  resize: vertical;
-  background: var(--h-bg-input);
-  color: var(--h-text);
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  padding: 12px 16px;
-  outline: none;
-  line-height: 1.7;
-  font-size: 13px;
-  font-family: var(--h-font-mono);
-}
-
-.textarea:focus {
-  border-color: var(--h-accent-border);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
-}
-
-/* ── footer ────────────────────────────────────────────────── */
-.footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--h-line-soft);
-}
-
-.count {
-  margin-right: auto;
-  color: var(--h-text-3);
-  font-family: var(--h-font-mono);
-  font-size: 11px;
-}
-
-.count[data-over="true"] {
-  color: var(--h-warn);
-}
-
-/* ── states ────────────────────────────────────────────────── */
-.emptyState,
-.errorState {
-  margin: 0;
-  padding: 28px 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: var(--h-text-3);
-  font-size: 13px;
-  border-radius: var(--h-radius-md);
-}
-
-.errorState {
-  justify-content: flex-start;
-  padding: 12px 16px;
-  color: var(--h-err);
-  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
-  border: 1px solid color-mix(in srgb, var(--h-err) 24%, var(--h-line));
-}
-
-.tabDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--h-warn);
 }
