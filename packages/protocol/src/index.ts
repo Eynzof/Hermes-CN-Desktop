@@ -1,6 +1,7 @@
 export * from "./hermes-api";
 export * from "./rollback";
 export * from "./channels";
+export * from "./home-channel";
 export * from "./session-log";
 export * from "./group-chat";
 export * from "./context-inventory";

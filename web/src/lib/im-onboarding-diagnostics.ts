@@ -163,6 +163,87 @@ export function feishuCredentialsConfigured(
   return undefined;
 }
 
+function isDefaultProfileName(profile?: string | null): boolean {
+  const trimmed = typeof profile === "string" ? profile.trim() : "";
+  return trimmed === "" || trimmed === "default";
+}
+
+function isLiveFeishuConnectedOnDefaultProfile(input: {
+  platform: ImPlatform;
+  currentProfile?: string | null;
+  statusData?: StatusResponse;
+  platformInfo?: MessagingPlatformInfo | null;
+  testResult?: MessagingPlatformTestResponse | null;
+}): boolean {
+  if (input.platform !== "feishu") return false;
+  if (!isDefaultProfileName(input.currentProfile)) return false;
+  if (input.statusData?.gateway_running !== true) return false;
+  if (input.platformInfo?.gateway_running === false) return false;
+
+  const gatewayState = input.statusData.gateway_state?.trim().toLowerCase();
+  if (gatewayState && gatewayState !== "running") return false;
+
+  const statusPlatform = input.statusData.gateway_platforms?.feishu as
+    | (Record<string, unknown> & { state?: string | null })
+    | undefined;
+  if (statusPlatform?.state !== "connected") return false;
+
+  // Reject stale records left by an earlier gateway process when writer_pid contradicts gateway_pid.
+  const writerPid = statusPlatform.writer_pid;
+  if (
+    typeof writerPid === "number" &&
+    typeof input.statusData.gateway_pid === "number" &&
+    writerPid !== input.statusData.gateway_pid
+  ) {
+    return false;
+  }
+
+  // Respect explicit disable signals (relay takeover, explicit flag, test verdict, or explicit error).
+  const rawPlatform = input.platformInfo as (MessagingPlatformInfo & {
+    disabled_by_relay?: boolean;
+    explicitly_disabled?: boolean;
+  }) | null | undefined;
+  if (rawPlatform?.disabled_by_relay === true || rawPlatform?.explicitly_disabled === true) {
+    return false;
+  }
+  if (rawPlatform?.error_code || rawPlatform?.error_message) {
+    return false;
+  }
+  if (input.testResult?.state === "disabled") {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Desktop `#471` guard for legacy Core `cn.16`: when the default profile's gateway is live and
+ * reports `feishu: connected`, preserve online status instead of overwriting it with `disabled`
+ * from an unscoped `/api/messaging/platforms` payload whose plugin catalog had not loaded yet.
+ * Never fakes online state when the gateway is stopped, explicitly disabled, on a non-default
+ * profile, or holding a stale predecessor PID record.
+ */
+export function reconcileFeishuPlatformInfo(input: {
+  platform: ImPlatform;
+  currentProfile?: string | null;
+  statusData?: StatusResponse;
+  platformInfo?: MessagingPlatformInfo | null;
+  testResult?: MessagingPlatformTestResponse | null;
+}): MessagingPlatformInfo | null | undefined {
+  if (
+    input.platformInfo?.state === "disabled" &&
+    isLiveFeishuConnectedOnDefaultProfile(input)
+  ) {
+    return {
+      ...input.platformInfo,
+      enabled: true,
+      configured: true,
+      state: "connected",
+    };
+  }
+  return input.platformInfo;
+}
+
 export function platformStateLabel(state?: string | null): string {
   switch (state) {
     case "connected": return "已连接";
@@ -515,9 +596,16 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   ].filter(Boolean) as string[];
   const issues: ImDiagnosticIssue[] = [];
 
+  const effectivePlatformInfo = reconcileFeishuPlatformInfo({
+    platform: input.platform,
+    currentProfile: input.currentProfile,
+    statusData: input.statusData,
+    platformInfo: input.platformInfo,
+    testResult: input.testResult,
+  });
   const envCredentialsSet = DIAGNOSTIC_REQUIRED_KEYS[input.platform].every((key) => isConfigured(configured, key));
   const hasRequiredCredential = input.platform === "feishu"
-    ? feishuCredentialsConfigured(input.platformInfo, configured)
+    ? feishuCredentialsConfigured(effectivePlatformInfo, configured)
     : envCredentialsSet;
   if (hasRequiredCredential === false) {
     addIssue(issues, {
@@ -547,14 +635,14 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     });
   }
 
-  const officialState = input.platformInfo?.state ?? statusPlatform?.state ?? null;
+  const officialState = effectivePlatformInfo?.state ?? statusPlatform?.state ?? null;
   const officialProblem = officialState !== "connected"
     ? input.platform === "dingtalk"
-      ? explainDingtalkFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
+      ? explainDingtalkFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
       : input.platform === "wecom"
-        ? explainWecomFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
+        ? explainWecomFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
         : input.platform === "qqbot"
-          ? explainQqFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
+          ? explainQqFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
           : null
     : null;
   addIssue(issues, officialProblem);
@@ -575,7 +663,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
         : input.platform === "feishu" && hasRequiredCredential && officialState !== "not_configured" && officialState !== "disabled"
           ? "点击“检测飞书连接”，查看网关报告的原因。"
           : `按本页的${platformLabel}接入步骤补齐配置，再重新检测。`,
-      evidence: input.platformInfo?.error_message ?? statusPlatform?.error_message ?? officialState,
+      evidence: effectivePlatformInfo?.error_message ?? statusPlatform?.error_message ?? officialState,
     });
   }
 

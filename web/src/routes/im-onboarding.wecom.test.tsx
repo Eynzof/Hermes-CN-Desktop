@@ -18,6 +18,7 @@ import {
   explainWecomFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { fetchJSON, postJSON } from "@/lib/transport";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import {
   ImOnboardingRoute,
   localizeWecomPlatform,
@@ -103,6 +104,7 @@ beforeEach(() => {
   platforms = async () => ({ platforms: [dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn14)] });
   vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
     if (path === "/api/messaging/platforms") return (await platforms()) as never;
+    if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing" || path.startsWith("/api/pairing?")) return pairingPayload as never;
     throw new Error(`unexpected ${path}`);
@@ -136,9 +138,11 @@ function open(path = "/im/wecom", store = createStore()) {
   const view = render(
     <Provider store={store}>
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
-        </MemoryRouter>
+        <ConfirmProvider>
+          <MemoryRouter initialEntries={[path]}>
+            <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
+          </MemoryRouter>
+        </ConfirmProvider>
       </QueryClientProvider>
     </Provider>,
   );

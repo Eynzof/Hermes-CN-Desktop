@@ -1021,6 +1021,9 @@ export function PlatformOpenNotice({
   );
 }
 
+export { HomeChannelCard } from "@/components/messaging/home-channel-card";
+export { DisconnectPlatformSection } from "@/components/messaging/disconnect-platform-section";
+
 /** 保存成功但重启失败时，观测网关 PID 变化以判断是否已由别处启动并生效。 */
 export function resolveRecoveredSave(
   save: QrImSave,

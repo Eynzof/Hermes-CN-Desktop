@@ -22,6 +22,7 @@ import {
   useTestMessagingPlatform,
 } from "@/hooks/use-im-onboarding";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
+import { PairingRequests } from "@/components/pairing/pairing-requests";
 import { buildImDiagnosticBundle, buildImDiagnosticPrompt } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -34,9 +35,11 @@ import {
   ApplyResult,
   compactList,
   DiagnosticAssistant,
+  DisconnectPlatformSection,
   Field,
   FlowSteps,
   Hero,
+  HomeChannelCard,
   isSet,
   last,
   MessagingTestGuide,
@@ -401,6 +404,8 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
           <ReviewTable rows={rows} />
           <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : canApplySaved ? "保存设置并重启网关" : "重新启动网关"}</button></div>
           <ApplyResult result={result} />
+          <PairingRequests platform="weixin" platformLabel="微信" />
+          <HomeChannelCard platform="weixin" platformLabel="微信" />
           <SectionTitle num="[ STEP 05 ]" title="发一条消息试试" meta="私聊微信机器人，确认真的能回复" />
           <MessagingTestGuide
             result={result}
@@ -419,6 +424,20 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             onAskHermes={askHermesToDiagnose}
             asking={diagnosticPending}
             askError={diagnosticError}
+          />
+          <DisconnectPlatformSection
+            platform="weixin"
+            platformLabel="微信"
+            platformInfo={messagingPlatformQuery.data}
+            hasSavedCredentials={canApplySaved}
+            onDisconnected={() => {
+              setFlow(null);
+              setPollResult(null);
+              setResult(null);
+              setAccountId("");
+              setToken("");
+              testPlatform.reset();
+            }}
           />
           {(begin.error || poll.error || apply.error || stateQuery.error) && <div className={s.errorBox}><SysFailIcon size={16} />{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</div>}
         </main>

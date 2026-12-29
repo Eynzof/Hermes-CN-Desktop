@@ -8,6 +8,7 @@ import { MessagingPlatformInfo, StatusResponse, type ImOnboardingApplyResult, ty
 import { kernelSupportsDingtalk } from "@/hooks/use-im-onboarding";
 import { buildImDiagnosticBundle, explainDingtalkFailure, explainMessagingFailure } from "@/lib/im-onboarding-diagnostics";
 import { fetchJSON } from "@/lib/transport";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import { ImOnboardingRoute, localizeDingtalkPlatform, localizeDingtalkTest } from "./im-onboarding";
 
 vi.mock("@/lib/transport", async (original) => ({
@@ -50,6 +51,7 @@ beforeEach(() => {
   platforms = async () => ({ platforms: [platform(cn5)] });
   vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
     if (path === "/api/messaging/platforms") return (await platforms()) as never;
+    if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing") return { pending: [], approved: [] } as never;
     throw new Error(`unexpected ${path}`);
@@ -74,9 +76,11 @@ function open(path = "/im/dingtalk", store = createStore()) {
   const view = render(
     <Provider store={store}>
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
-        </MemoryRouter>
+        <ConfirmProvider>
+          <MemoryRouter initialEntries={[path]}>
+            <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
+          </MemoryRouter>
+        </ConfirmProvider>
       </QueryClientProvider>
     </Provider>,
   );

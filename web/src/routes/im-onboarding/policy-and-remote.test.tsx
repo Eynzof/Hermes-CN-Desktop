@@ -9,6 +9,7 @@ import type {
   ImOnboardingBeginResult,
   ImOnboardingPollResult,
 } from "@hermes/protocol";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import { FeishuRoute } from "./feishu";
 import { WeixinRoute } from "./weixin";
 
@@ -26,7 +27,11 @@ vi.mock("@/hooks/use-visible-interval", () => ({
 }));
 vi.mock("@/lib/transport", async (original) => ({
   ...(await original<typeof import("@/lib/transport")>()),
-  fetchJSON: vi.fn(async () => ({ platforms: [] })),
+  fetchJSON: vi.fn(async (path: string) => {
+    if (path.startsWith("/api/pairing")) return { pending: [], approved: [] };
+    if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] };
+    return { platforms: [] };
+  }),
   postJSON: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -94,9 +99,11 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     render(
       <Provider store={createStore()}>
         <QueryClientProvider client={qc}>
-          <MemoryRouter>
-            <WeixinRoute />
-          </MemoryRouter>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
         </QueryClientProvider>
       </Provider>,
     );
@@ -174,9 +181,11 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     render(
       <Provider store={createStore()}>
         <QueryClientProvider client={qc}>
-          <MemoryRouter>
-            <FeishuRoute />
-          </MemoryRouter>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <FeishuRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
         </QueryClientProvider>
       </Provider>,
     );
@@ -229,9 +238,11 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     render(
       <Provider store={createStore()}>
         <QueryClientProvider client={qc}>
-          <MemoryRouter>
-            <FeishuRoute />
-          </MemoryRouter>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <FeishuRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
         </QueryClientProvider>
       </Provider>,
     );
@@ -245,5 +256,124 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     expect(qrBtn.disabled).toBe(true);
     expect(imOnboardingBegin).not.toHaveBeenCalled();
     expect(imOnboardingApply).not.toHaveBeenCalled();
+  });
+
+  it("#471 Feishu: allows saving access policy changes directly with saved credentials without re-scanning", async () => {
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "feishu",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {
+        FEISHU_APP_ID: { isSet: true, redactedValue: "cli_••saved", fingerprint: "sha256:1" },
+        FEISHU_APP_SECRET: { isSet: true, redactedValue: "••••sec", fingerprint: "sha256:2" },
+        FEISHU_DOMAIN: { isSet: true, redactedValue: "••lark", value: "lark" },
+        FEISHU_CONNECTION_MODE: { isSet: true, redactedValue: "••ebhook", value: "webhook" },
+        FEISHU_ALLOW_ALL_USERS: { isSet: true, redactedValue: "••alse", value: "false" },
+        FEISHU_ALLOWED_USERS: { isSet: true, redactedValue: "ou_••owner" },
+      },
+      feishuGroupPolicy: "disabled",
+    }));
+    const imOnboardingApply = vi.fn(async (_input: ImOnboardingApplyInput) => ({
+      ok: true,
+      platform: "feishu",
+      currentProfile: "default",
+      envPath: "/fake/home/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <FeishuRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+
+    // Open advanced panel and enable group chat without scanning a QR code.
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    const groupToggle = screen.getByRole("checkbox", { name: /允许在群聊里/ });
+    fireEvent.click(groupToggle);
+
+    const saveBtn = screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
+    const payload = imOnboardingApply.mock.calls[0]![0];
+    expect(payload.flowId).toBeUndefined();
+    expect(payload.expectedHermesHome).toBe("/fake/home");
+    expect(payload.settings).toMatchObject({
+      FEISHU_ALLOW_ALL_USERS: "false",
+      FEISHU_GROUP_POLICY: "open",
+    });
+    // Must not overwrite saved lark domain / webhook mode or wipe saved allowlist when left untouched.
+    expect(payload.settings).not.toHaveProperty("FEISHU_DOMAIN");
+    expect(payload.settings).not.toHaveProperty("FEISHU_CONNECTION_MODE");
+    expect(payload.settings).not.toHaveProperty("FEISHU_ALLOWED_USERS");
+  });
+
+  it("T2-1 Feishu & Weixin: mounts PairingRequests panel for pairing approval", async () => {
+    const imOnboardingState = vi.fn(async ({ platform }: { platform: string }) => ({
+      platform,
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {},
+      feishuGroupPolicy: "disabled",
+    }));
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply: vi.fn(),
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc1}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <FeishuRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(screen.getByRole("region", { name: "飞书使用申请" })).toBeTruthy();
+    unmount();
+
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc2}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(screen.getByRole("region", { name: "微信使用申请" })).toBeTruthy();
   });
 });
