@@ -71,7 +71,7 @@ export function AssistantProfileCard({ trigger, model }: AssistantProfileCardPro
             </button>
             <div className={s.headText}>
               <div className={s.name}>{displayName}</div>
-              <div className={s.sub}>爱为何物?</div>
+              <div className={s.sub}>AI 助手</div>
             </div>
           </div>
 

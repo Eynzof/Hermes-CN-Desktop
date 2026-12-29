@@ -22,13 +22,13 @@ describe("skill-errors formatting", () => {
     });
   });
 
-  it("formats offline official install errors across 404/405/501, 409, and 422", () => {
+  it("formats official skill enable errors across 404/405/501, 409, and 422", () => {
     expect(
       formatOfficialSkillInstallError("demo", new Error('HTTP 404: {"detail":"Not Found"}')),
-    ).toContain("Core cn.17");
+    ).toContain("升级内核");
     expect(
       formatOfficialSkillInstallError("demo", new Error("HTTP 405: Method Not Allowed")),
-    ).toContain("Core cn.17");
+    ).toContain("升级内核");
     expect(
       formatOfficialSkillInstallError("demo", new Error('HTTP 409: {"detail":"Already exists"}')),
     ).toContain("Already exists");
@@ -39,11 +39,11 @@ describe("skill-errors formatting", () => {
 
   it("formats skill delete errors across 405/501 older Core, 404 gone, 403 protected, and 409 conflict", () => {
     expect(formatSkillDeleteError("demo", new Error('HTTP 405: {"detail":"Method Not Allowed"}'))).toEqual({
-      message: expect.stringContaining("Core cn.17"),
+      message: expect.stringContaining("升级内核"),
       shouldRefetch: false,
     });
     expect(formatSkillDeleteError("demo", new Error('HTTP 404: {"detail":"Not Found"}'))).toEqual({
-      message: expect.stringContaining("Core cn.17"),
+      message: expect.stringContaining("升级内核"),
       shouldRefetch: false,
     });
     expect(formatSkillDeleteError("demo", new Error('HTTP 404: {"detail":"Skill \'demo\' not found."}'))).toEqual({

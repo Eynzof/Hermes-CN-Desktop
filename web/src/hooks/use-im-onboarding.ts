@@ -33,7 +33,7 @@ function requireDesktop() {
 }
 
 const REMOTE_IM_BLOCKED_MSG =
-  "当前已连接远程 Hermes，桌面端消息接入向导仅管理本机配置，不会写入本机 .env 或修改远程服务器。请直接在远程主机操作，或切回本机内置内核。";
+  "当前连接的是远程 Hermes，桌面端消息接入向导仅管理本机配置。请直接在远程主机操作，或切回本机内置内核。";
 
 export function useImOnboardingState(platform: ImPlatform) {
   const profile = useActiveProfileName();
@@ -95,8 +95,8 @@ export async function resolveManagedRestartDecision(
   let shouldRestart = true;
   if ((activeTurns === null || activeTurns > 0) && typeof window.confirm === "function") {
     const prompt = activeTurns === null
-      ? "无法确认是否有进行中的桌面、浏览器或 IM 任务。点击「确定」立即保存并重启托管网关，点击「取消」仅保存配置（稍后手动重启）。"
-      : `当前有 ${activeTurns} 个活跃对话或 IM 任务正在执行，立即重启托管网关会中断当前回复。点击「确定」保存并重启，点击「取消」仅保存配置（稍后手动重启）。`;
+      ? "无法确认是否有进行中的桌面、浏览器或消息平台任务。点击「确定」立即保存并重启网关，点击「取消」仅保存配置（稍后手动重启）。"
+      : `当前有 ${activeTurns} 个活跃对话或消息平台任务正在执行，立即重启网关会中断当前回复。点击「确定」保存并重启，点击「取消」仅保存配置（稍后手动重启）。`;
     if (!window.confirm(prompt)) {
       shouldRestart = false;
     }
@@ -285,7 +285,7 @@ export function useTestMessagingPlatform(platform: ImPlatform) {
         return MessagingPlatformTestResponse.parse({
           ok: false,
           state: null,
-          message: `当前内核暂不支持官方检测：${messageFromError(error)}`,
+          message: `当前内核暂不支持连接检测：${messageFromError(error)}`,
         });
       }
     },

@@ -63,7 +63,7 @@ export function QuitConfirmDialog() {
           </div>
 
           <div className={s.hintBox}>
-            提示：关闭主窗口时默认只会转入状态栏后台常驻，不会中断 IM 消息回复或定时任务。
+            提示：关闭窗口时默认转入后台常驻，不会中断消息平台回复或定时任务。
           </div>
 
           <label className={s.checkboxRow}>
@@ -83,7 +83,7 @@ export function QuitConfirmDialog() {
               disabled={submitting}
               onClick={handleStayInBackground}
             >
-              继续留在后台（推荐）
+              留在后台（推荐）
             </Button>
             <Button
               variant="outline"
@@ -91,7 +91,7 @@ export function QuitConfirmDialog() {
               disabled={submitting}
               onClick={() => void handleConfirmQuit()}
             >
-              {submitting ? "正在停止后台服务…" : "停止后台并完全退出"}
+              {submitting ? "正在停止后台服务…" : "完全退出"}
             </Button>
           </div>
         </Dialog.Content>

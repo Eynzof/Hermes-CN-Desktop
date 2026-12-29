@@ -207,7 +207,7 @@ describe("订阅深链与模型页解耦", () => {
     oauthProviders.push({ id: "google-ai-ultra", name: "Google AI Ultra", flow: "pkce", status: { logged_in: true } });
     window.history.replaceState(null, "", "/index.html#/models");
     renderDesktopRoutes();
-    expect(await screen.findByText(/前往「订阅」/)).toBeTruthy();
+    expect(await screen.findByText(/前往「账号订阅」/)).toBeTruthy();
     expect(screen.queryByText("OAuth 登录")).toBeNull();
     expect(document.getElementById("provider-nous")).toBeNull();
     expect(screen.getByText("按月套餐（API Key）")).toBeTruthy();

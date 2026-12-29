@@ -344,10 +344,9 @@ function AuxiliarySlotEditorInner({
           <div className={s.rowText}>
             <div className={s.rowLabel}>
               <span>自动后台复盘</span>
-              <code className={s.mono}>auxiliary.{taskId}.enabled</code>
             </div>
             <div className={s.rowSub}>
-              关闭后不再在回合结束时自动派发后台复盘（手动 /refine 仍可用）。
+              关闭后不再在对话结束后自动进行后台复盘（手动使用 /refine 仍可用）。
             </div>
           </div>
           <button
@@ -403,7 +402,7 @@ function AuxiliarySlotEditorInner({
         </Field>
 
         {def.supportsApiMode ? (
-          <Field label="接口协议（api_mode）">
+          <Field label="接口协议">
             <Select
               aria-label={`${def.name}接口协议`}
               value={form.apiMode ?? ""}
@@ -437,27 +436,23 @@ function AuxiliarySlotEditorInner({
 
       <details className={s.collapse}>
         <summary className={s.collapseSummary}>
-          <span>
-            高级设置（自定义 Base URL / 内联 API Key
-            {taskId === "vision" ? " / 图片下载超时" : ""}
-            {supportsExtraBody ? " / extra_body" : ""}）
-          </span>
+          <span>高级设置</span>
           <span>展开</span>
         </summary>
         <div className={s.collapseBody}>
           <div className={taskId === "vision" ? s.formGrid3 : s.formGrid2}>
-            <Field label="自定义 Base URL">
+            <Field label="自定义接口地址">
               <Input
                 value={form.baseUrl}
                 placeholder="可选，OpenAI 兼容地址"
                 onChange={(event) => update({ baseUrl: event.target.value })}
               />
             </Field>
-            <Field label="内联 API Key">
+            <Field label="独立 API Key">
               <Input
                 type="password"
                 value={form.apiKey}
-                placeholder={hasInlineKey ? "已保存内联密钥（留空不变）" : "可选，留空走服务商密钥"}
+                placeholder={hasInlineKey ? "已保存独立密钥（留空不变）" : "可选，留空沿用服务商密钥"}
                 onChange={(event) => update({ apiKey: event.target.value })}
               />
             </Field>
@@ -472,7 +467,7 @@ function AuxiliarySlotEditorInner({
             ) : null}
           </div>
           {supportsExtraBody ? (
-            <Field label="extra_body（JSON 对象，可选）">
+            <Field label="额外请求参数（JSON，可选）">
               <Textarea
                 rows={3}
                 value={form.extraBody}

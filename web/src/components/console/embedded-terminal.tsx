@@ -137,9 +137,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
 
       if (showBanner) {
         term.writeln("\x1b[38;5;214mHermes\x1b[0m \x1b[38;5;81mConsole\x1b[0m");
-        term.writeln(
-          "这是一个真实的终端，可以直接输入 Hermes 命令，也可以点右侧的常用操作自动填入。建议先运行 hermes。",
-        );
+        term.writeln("可直接输入命令（如 hermes）。");
         if (purpose === "gatewaySetup") {
           term.writeln("正在打开消息平台接入向导\r\n");
         } else if (purpose === "gatewayStatus") {

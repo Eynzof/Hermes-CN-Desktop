@@ -119,7 +119,8 @@ describe("fanout & preset slot validation", () => {
     expect(areMoaPresetsEqual(base, { ...base })).toBe(true);
     expect(areMoaPresetsEqual(base, { ...base, fanout: "per_iteration" })).toBe(false);
     expect(formatMoaAdvancedSummary(base)).toContain("300s");
-    expect(formatMoaAdvancedSummary(base)).toContain("silent");
+    expect(formatMoaAdvancedSummary(base)).toContain("静默降级");
+    expect(formatMoaAdvancedSummary(base)).toContain("每轮用户消息");
     expect(formatMoaAdvancedSummary(base)).toContain("0.2");
   });
 

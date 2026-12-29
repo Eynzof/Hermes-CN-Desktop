@@ -231,9 +231,9 @@ describe("MoaPanel Master-Detail workbench", () => {
     fireEvent.click(screen.getByTestId("moa-ref-enabled-0"));
     fireEvent.click(screen.getByTestId("moa-advanced-toggle"));
 
-    fireEvent.change(screen.getByLabelText("触发频次（fanout）"), { target: { value: "per_iteration" } });
+    fireEvent.change(screen.getByLabelText("触发频次"), { target: { value: "per_iteration" } });
     fireEvent.change(screen.getByLabelText("参考超时（秒）"), { target: { value: "240" } });
-    fireEvent.change(screen.getByLabelText("失败降级策略（degraded_reference_policy）"), {
+    fireEvent.change(screen.getByLabelText("失败降级策略"), {
       target: { value: "silent" },
     });
     fireEvent.change(screen.getByLabelText("参考模型温度"), { target: { value: "0.3" } });

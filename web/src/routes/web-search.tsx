@@ -14,32 +14,78 @@ import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
 
 const WEB_PROVIDER_NOTES: Record<string, string> = {
-  exa: "语义检索 + 原文提取；提供匿名免费额度，填写 EXA_API_KEY 可解除限速。",
-  tavily: "AI 搜索与正文抽取；选定后支持免 Key，填写 TAVILY_API_KEY 提额。",
-  firecrawl: "完整搜索与网页抓取；与云浏览器共享 FIRECRAWL_API_KEY。",
-  parallel: "高并行搜索与网页提取，提供匿名免费层与 SDK 密钥层。",
+  exa: "语义检索与正文提取，支持高精准网页搜索。",
+  tavily: "面向 AI 的网页搜索与正文抽取服务。",
+  firecrawl: "完整网页搜索与正文抓取，与云浏览器共享同一密钥。",
+  parallel: "高并行网页搜索与正文提取服务。",
   keenable: "面向 AI 应用的独立网页索引与正文抓取。",
-  perplexity: "Perplexity Search API，支持高质量网页检索与内容提取。",
-  "firecrawl-self-hosted": "自建 Docker Firecrawl 实例（如 http://localhost:3002）。",
-  "brave-free": "免费层每月 2,000 次搜索；不含正文提取，需搭配其他正文后端。",
-  brave: "Brave Search API 独立索引；不含正文提取，需搭配其他正文后端。",
-  ddgs: "通过 ddgs Python 包免费搜索，无需 API Key。",
-  searxng: "隐私友好的自托管元搜索引擎，填写实例 URL 即可。",
-  "openai-native": "走 Codex Responses 原生服务端搜索，需要已登录 ChatGPT / Codex。",
-  xai: "通过 Grok 代理式网页检索，支持 xAI OAuth 或 XAI_API_KEY。",
+  perplexity: "Perplexity 网页搜索接口，支持高质量检索与内容提取。",
+  "firecrawl-self-hosted": "自建本地或内网 Firecrawl 实例（如 http://localhost:3002）。",
+  "brave-free": "免费层每月 2,000 次搜索；不含正文提取，需搭配其他正文提取服务。",
+  brave: "Brave 独立网页索引；不含正文提取，需搭配其他正文提取服务。",
+  ddgs: "免费网页搜索，无需 API Key。",
+  searxng: "隐私友好的自托管元搜索引擎，填写实例地址即可。",
+  "openai-native": "走 OpenAI 原生服务端搜索，需要已登录 ChatGPT / Codex 账号。",
+  xai: "通过 Grok 网页检索，支持 xAI 账号或 API Key。",
 };
+
+function isKeylessWebRow(row: ToolsetProviderRow): boolean {
+  const raw = `${row.name} ${row.badge} ${row.tag}`.toLowerCase();
+  return (
+    raw.includes("free") ||
+    raw.includes("no key") ||
+    raw.includes("keyless") ||
+    raw.includes("key optional")
+  );
+}
+
+function formatWebProviderName(row: ToolsetProviderRow): string {
+  const raw = row.name.trim();
+  const lower = raw.toLowerCase();
+  if (row.managed_nous_feature) return "Firecrawl（Nous 托管）";
+  if (lower.includes("firecrawl") && lower.includes("self-host")) return "Firecrawl（自托管）";
+  const keyless = isKeylessWebRow(row);
+  if (lower.startsWith("exa")) return keyless ? "Exa（免费免密钥）" : "Exa（API Key）";
+  if (lower.startsWith("tavily")) return keyless ? "Tavily（免费免密钥）" : "Tavily（API Key）";
+  if (lower.startsWith("parallel")) return keyless ? "Parallel（免费免密钥）" : "Parallel（API Key）";
+  if (lower.startsWith("keenable")) return keyless ? "Keenable（免费免密钥）" : "Keenable（API Key）";
+  if (lower.startsWith("brave")) return keyless ? "Brave（免费层）" : "Brave（API Key）";
+  if (lower.includes("duckduckgo") || lower === "ddgs") return "DuckDuckGo（免密钥）";
+  return raw;
+}
 
 function webProviderNote(row: ToolsetProviderRow): string {
   if (row.managed_nous_feature) {
-    return "走 Nous 工具网关托管 Firecrawl，免自备 Key（需登录 Nous 订阅）。";
+    return "通过 Nous 订阅托管网页搜索与正文提取，无需自备 API Key。";
   }
   const backend = (row.web_backend ?? "").toLowerCase();
+  const keyless = isKeylessWebRow(row);
+  if (backend === "exa") {
+    return keyless
+      ? "语义检索与正文提取，无需填写 API Key 即可试用（有频率限制）。"
+      : "语义检索与正文提取，填写个人 API Key 可获更高额度与稳定速率。";
+  }
+  if (backend === "tavily") {
+    return keyless
+      ? "AI 搜索与正文抽取，免密钥即开即用（适合轻度查询）。"
+      : "AI 搜索与正文抽取，填写个人 API Key 享更高额度与稳定并发。";
+  }
+  if (backend === "parallel") {
+    return keyless
+      ? "高并行搜索与正文提取，匿名免费试用，无需 API Key。"
+      : "高并行搜索与正文提取，填写 API Key 解锁完整配额。";
+  }
+  if (backend === "keenable") {
+    return keyless
+      ? "面向 AI 的独立网页索引与正文抓取，无需 API Key 即可免费试用。"
+      : "面向 AI 的独立网页索引与正文抓取，填写 API Key 享更高额度与稳定速率。";
+  }
   if (backend && WEB_PROVIDER_NOTES[backend]) return WEB_PROVIDER_NOTES[backend];
   const lower = row.name.toLowerCase();
   if (lower.includes("brave")) return WEB_PROVIDER_NOTES["brave-free"];
   if (lower.includes("self-host")) return WEB_PROVIDER_NOTES["firecrawl-self-hosted"];
-  if (lower.includes("nous")) return "走 Nous 工具网关托管网页搜索与正文提取。";
-  return row.tag || row.badge || "网页检索与抓取后端";
+  if (lower.includes("nous")) return "通过 Nous 订阅托管网页搜索与正文提取。";
+  return row.tag || row.badge || "网页检索与正文提取服务";
 }
 
 function matchesWebBackend(rowBackend: string | null | undefined, activeBackend: string): boolean {
@@ -92,10 +138,10 @@ function capabilityBadge(row: ToolsetProviderRow): string {
   const raw = `${row.badge} ${row.tag}`.toLowerCase();
   let tier = "";
   if (raw.includes("self-host")) tier = "自托管";
-  else if (raw.includes("no key") || raw.includes("keyless") || raw.includes("key optional")) tier = "免Key";
+  else if (raw.includes("no key") || raw.includes("keyless") || raw.includes("key optional")) tier = "免密钥";
   else if (raw.includes("free")) tier = "免费";
   else if (raw.includes("native") || raw.includes("codex")) tier = "Codex";
-  else if (raw.includes("paid")) tier = "需Key";
+  else if (raw.includes("paid")) tier = "需密钥";
   return [capPrefix, tier].filter(Boolean).join(" · ") || "可选";
 }
 
@@ -220,8 +266,7 @@ export function WebSearchRoute() {
             <div className={s.row}>
               <div className={s.rowText}>
                 <div className={s.rowLabel}>
-                  <span>启用联网检索工具集</span>
-                  <code className={s.mono}>web</code>
+                  <span>启用联网检索</span>
                 </div>
                 <div className={s.rowSub}>分别选择搜索与正文提取通道，并在当前页完成密钥配置。</div>
               </div>
@@ -249,11 +294,11 @@ export function WebSearchRoute() {
               layout="inline"
               actions={(
                 <Button type="button" variant="solid" tone="accent" size="xs" onClick={() => navigate("/subscriptions")}>
-                  前往「模型 → 账号订阅」
+                  前往「账号订阅」
                 </Button>
               )}
             >
-              <p>所选托管通道需要登录 Nous 订阅（<code>needs_nous_auth</code>）后方可生效。</p>
+              <p>所选托管通道需要先登录 Nous 订阅后才能生效。</p>
             </Alert>
           ) : null}
 
@@ -317,7 +362,7 @@ export function WebSearchRoute() {
                     <div className={s.choiceHead}>
                       <span className={s.choiceBrand}>
                         <CapabilityBrandIcon brand={brand} fallback="network" />
-                        <span className={s.choiceName} title={row.name}>{row.name}</span>
+                        <span className={s.choiceName} title={row.name}>{formatWebProviderName(row)}</span>
                       </span>
                       <span className={s.badge} data-tone={row.status === "ready" ? "ok" : undefined}>
                         {capabilityBadge(row)}
@@ -360,7 +405,7 @@ export function WebSearchRoute() {
                     <div className={s.choiceHead}>
                       <span className={s.choiceBrand}>
                         <CapabilityBrandIcon brand={brand} fallback="network" />
-                        <span className={s.choiceName} title={row.name}>{row.name}</span>
+                        <span className={s.choiceName} title={row.name}>{formatWebProviderName(row)}</span>
                       </span>
                       <span className={s.badge} data-tone={row.status === "ready" ? "ok" : undefined}>
                         {capabilityBadge(row)}
@@ -378,7 +423,7 @@ export function WebSearchRoute() {
               <div className={s.cardHead}>
                 <div className={s.cardHeadMeta}>
                   <h3 className={s.cardTitle}>当前通道所需凭证</h3>
-                  <p className={s.cardSub}>保存在当前档案的 <code>.env</code> 文件中，保存后立即同步能力状态。</p>
+                  <p className={s.cardSub}>密钥保存在当前档案中，保存后立即生效。</p>
                 </div>
               </div>
               {activeEnvItems.map((env) => (
@@ -397,7 +442,7 @@ export function WebSearchRoute() {
 
           <details className={s.collapse}>
             <summary className={s.collapseSummary}>
-              <span>高级网页参数（免密钥通道 / 正文字符上限 / 缓存策略）</span>
+              <span>高级网页参数</span>
               <span>展开</span>
             </summary>
             <div className={s.collapseBody}>
@@ -405,9 +450,8 @@ export function WebSearchRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>启用免密钥备用通道</span>
-                    <code className={s.mono}>web.keyless_fallback</code>
                   </div>
-                  <div className={s.rowSub}>未配置付费 API Key 时允许走免密钥搜索/提取通道。</div>
+                  <div className={s.rowSub}>未配置付费 API Key 时允许走免密钥搜索或正文提取通道。</div>
                 </div>
                 <button
                   type="button"
@@ -422,7 +466,6 @@ export function WebSearchRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>调用失败时尝试免密钥通道</span>
-                    <code className={s.mono}>web.keyless_rescue</code>
                   </div>
                   <div className={s.rowSub}>主通道限速或报错时自动兜底重试。</div>
                 </div>
@@ -439,7 +482,6 @@ export function WebSearchRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>每页正文提取字符上限</span>
-                    <code className={s.mono}>web.extract_char_limit</code>
                   </div>
                   <div className={s.rowSub}>单次正文提取返回给模型的最大字符数。</div>
                 </div>
@@ -478,7 +520,6 @@ export function WebSearchRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>启用网页缓存</span>
-                    <code className={s.mono}>web.cache_enabled</code>
                   </div>
                   <div className={s.rowSub}>减少重复抓取相同链接的耗时与额度消耗。</div>
                 </div>

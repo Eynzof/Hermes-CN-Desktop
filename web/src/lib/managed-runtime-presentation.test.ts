@@ -76,4 +76,36 @@ describe("resolveManagedRuntimePresentation", () => {
       showUninstall: false,
     });
   });
+
+  it("uses local bundled enable/restore copy and non-download icon when bundled runtime is available", () => {
+    expect(
+      resolveManagedRuntimePresentation({
+        installed: false,
+        running: false,
+        attached: false,
+        lifecycleState: "uninstalled",
+        desiredState: "stopped",
+        bundledAvailable: true,
+      }),
+    ).toMatchObject({
+      installLabel: "启用内置内核",
+      useBundledIcon: true,
+      showInstall: true,
+    });
+
+    expect(
+      resolveManagedRuntimePresentation({
+        installed: false,
+        running: false,
+        attached: false,
+        lifecycleState: "uninstalled",
+        desiredState: "uninstalled",
+        bundledAvailable: true,
+      }),
+    ).toMatchObject({
+      installLabel: "恢复内置内核",
+      useBundledIcon: true,
+      showInstall: true,
+    });
+  });
 });

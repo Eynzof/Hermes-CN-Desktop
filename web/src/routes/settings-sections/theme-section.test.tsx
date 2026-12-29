@@ -56,9 +56,9 @@ describe("ThemeSection — two community themes only", () => {
     expect(radios[0]?.textContent).toContain("社区浅色");
     expect(radios[1]?.textContent).toContain("社区深色");
 
-    expect(screen.getByText("在社区浅色与社区深色之间切换界面外观。")).toBeTruthy();
+    expect(screen.getByText("切换浅色或深色界面外观。")).toBeTruthy();
     expect(
-      screen.getByText("提供「社区浅色」与「社区深色」两套主题，统一作用于主界面与预览区。"),
+      screen.getByText("提供「社区浅色」与「社区深色」两套主题。"),
     ).toBeTruthy();
 
     const text = container.textContent ?? "";

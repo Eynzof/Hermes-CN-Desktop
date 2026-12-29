@@ -218,7 +218,7 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                 </p>
               </div>
               <span className={s.badge} data-tone="ok">
-                当前引擎：{engine === DEFAULT_CONTEXT_ENGINE ? "内置压缩器（compressor）" : engine}
+                当前引擎：{engine === DEFAULT_CONTEXT_ENGINE ? "内置压缩引擎" : engine}
               </span>
             </div>
 
@@ -226,8 +226,7 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
               <div className={s.row}>
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
-                    <span>模型上下文窗口（token）</span>
-                    <code className={s.mono}>model.context_length</code>
+                    <span>模型上下文窗口（Token）</span>
                   </div>
                   <div className={s.rowSub}>
                     留空或填 0 使用自动探测；本地或自建模型探测不准时可在此显式指定，压缩阈值会按此窗口计算。
@@ -279,9 +278,8 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>启用自动上下文压缩</span>
-                    <code className={s.mono}>compression.enabled</code>
                   </div>
-                  <div className={s.rowSub}>对话接近上下文窗口阈值时自动执行摘要压缩（Core 默认开启）。</div>
+                  <div className={s.rowSub}>对话接近上下文窗口上限时自动摘要压缩（默认开启）。</div>
                 </div>
                 <button
                   type="button"
@@ -302,9 +300,8 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>上下文压缩引擎</span>
-                    <code className={s.mono}>context.engine</code>
                   </div>
-                  <div className={s.rowSub}>控制长对话达到阈值时负责摘要与压缩的引擎实现（Core 默认 compressor）。</div>
+                  <div className={s.rowSub}>长对话达到阈值时负责生成摘要与压缩的引擎（默认使用内置压缩引擎）。</div>
                 </div>
                 <div className={s.rowActions}>
                   <Select
@@ -331,10 +328,9 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>自动压缩阈值</span>
-                    <code className={s.mono}>compression.threshold</code>
                   </div>
                   <div className={s.rowSub}>
-                    对话占用达到有效上下文窗口该比例时触发摘要压缩（Core 默认 {DEFAULT_COMPRESSION_THRESHOLD_PCT}%；小于 512K 的窗口内核会自动抬升下限至 75%）。
+                    对话占用达到上下文窗口该比例时触发摘要压缩（默认 {DEFAULT_COMPRESSION_THRESHOLD_PCT}%；小于 512K 的窗口会自动抬升下限至 75%）。
                   </div>
                 </div>
                 <div className={s.rowActions}>
@@ -359,9 +355,8 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>保护最近消息数</span>
-                    <code className={s.mono}>compression.protect_last_n</code>
                   </div>
-                  <div className={s.rowSub}>压缩时原样保留最近 N 条消息不参与折叠（Core 默认 {DEFAULT_PROTECT_LAST_N}）。</div>
+                  <div className={s.rowSub}>压缩时原样保留最近 N 条消息不参与折叠（默认 {DEFAULT_PROTECT_LAST_N}）。</div>
                 </div>
                 <div className={s.rowActions}>
                   <Input
@@ -407,9 +402,7 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
           <section className={s.card}>
             <div className={s.cardHead}>
               <div className={s.cardHeadMeta}>
-                <h3 className={s.cardTitle}>
-                  压缩摘要模型 <code className={s.mono}>auxiliary.compression</code>
-                </h3>
+                <h3 className={s.cardTitle}>压缩摘要模型</h3>
                 <p className={s.cardSub}>长对话压缩时生成摘要的模型，推荐长上下文、低成本型号。</p>
               </div>
               <span className={s.badge}>{describeAuxiliarySlot(config, "compression")}</span>

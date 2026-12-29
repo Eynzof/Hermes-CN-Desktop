@@ -36,7 +36,7 @@ export function ImSurfaceDock({
         <div className={s.bannerLead}>
           <SysInfoIcon size={16} className={s.infoIcon} aria-hidden="true" />
           <span className={s.bannerText}>
-            原 IM 聊天已切换至其他会话。你可以直接在此继续对话，回复仅保留在桌面端，不会发回原 IM。
+            原消息平台聊天已切换到其他对话。你可以直接在这里继续，回复仅保留在桌面端，不会发回原平台。
           </span>
         </div>
         <div className={s.actions}>
@@ -49,7 +49,7 @@ export function ImSurfaceDock({
               onClick={onFork}
             >
               <AiGitBranchIcon size={16} aria-hidden="true" />
-              <span>{forking ? "正在创建分支…" : "另开桌面分支"}</span>
+              <span>{forking ? "正在创建分支…" : "另开桌面对话"}</span>
             </button>
           ) : null}
         </div>
@@ -68,8 +68,8 @@ export function ImSurfaceDock({
         <div className={s.bannerLead}>
           <SysInfoIcon size={16} className={s.infoIcon} aria-hidden="true" />
           <div className={s.copyGroup}>
-            <div className={s.title}>只读历史会话</div>
-            <div className={s.desc}>当前会话没有可继续的交互路由，输入区已锁定。</div>
+            <div className={s.title}>只读历史对话</div>
+            <div className={s.desc}>这条对话不能继续回复，仅可查看记录。</div>
           </div>
         </div>
       </div>
@@ -78,14 +78,14 @@ export function ImSurfaceDock({
 
   // mode === "live_im"
   return (
-    <div className={s.lockedDock} data-testid="im-live-mirror-dock" role="region" aria-label="实时 IM 会话镜像">
+    <div className={s.lockedDock} data-testid="im-live-mirror-dock" role="region" aria-label="消息平台实时同步">
       <div className={s.dockHeader}>
         <div className={s.bannerLead}>
           <span className={s.liveDot} data-busy={busy ? "true" : undefined} aria-hidden="true" />
           <div className={s.copyGroup}>
-            <div className={s.title}>实时 IM 会话镜像</div>
+            <div className={s.title}>消息平台实时同步</div>
             <div className={s.desc}>
-              输入区已锁定以避免干扰原聊天。此处实时同步正文与工具状态，可直接处理审批、澄清或停止当前回合。
+              为避免打断原聊天，此处仅同步显示对话进度；你可以直接审批工具请求或停止当前回复。
             </div>
           </div>
         </div>
@@ -100,7 +100,7 @@ export function ImSurfaceDock({
               onClick={onStop}
             >
               <ChatStopIcon size={16} aria-hidden="true" />
-              <span>{stopping ? "正在停止…" : "停止当前回合"}</span>
+              <span>{stopping ? "正在停止…" : "停止当前回复"}</span>
             </button>
           ) : null}
 
@@ -113,7 +113,7 @@ export function ImSurfaceDock({
               onClick={onFork}
             >
               <AiGitBranchIcon size={16} aria-hidden="true" />
-              <span>{forking ? "正在创建分支…" : "在桌面分支继续"}</span>
+              <span>{forking ? "正在创建分支…" : "在桌面端继续"}</span>
             </button>
           ) : null}
         </div>
@@ -121,7 +121,7 @@ export function ImSurfaceDock({
 
       {forkUnsupported ? (
         <div className={s.hintLine} data-testid="im-fork-unsupported-hint">
-          当前内核版本暂不支持「在桌面分支继续」，升级运行时后可用。
+          当前内核版本暂不支持「在桌面端继续」，升级内核后可用。
         </div>
       ) : null}
 

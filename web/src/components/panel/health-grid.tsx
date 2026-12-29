@@ -8,7 +8,6 @@ import {
   DocFolderOpenIcon,
   ImGatewayIcon,
   ImRefreshIcon,
-  SysActivityIcon,
   SysFailIcon,
   SysShieldOkIcon,
   SysSuccessIcon,
@@ -347,7 +346,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
       {
         id: "gateway",
         group: "runtime",
-        label: "Dashboard / Gateway",
+        label: "内核与网关",
         tone: statusQuery.isError ? "err" : dashboardReachable ? "ok" : "warn",
         value: dashboardOrigin,
         sub: statusQuery.isError
@@ -358,15 +357,15 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
               : "内核就绪"
             : "正在连接",
         detail: dashboardReachable
-          ? "对话直接经由内核传输，消息网关停止不影响使用。"
-          : "如果一直显示“正在连接”，请确认内核已启动，或在底部状态栏重启网关。",
+          ? "对话服务运行正常。"
+          : "如果一直显示“正在连接”，请确认内核已启动，或前往「内核管理」重启网关。",
         mono: true,
-        title: `dashboardReachable=${dashboardReachable}; gateway_state=${gatewayState}. /api/ws 在 dashboard 进程内 dispatch，gateway_state=stopped 是预期值。`,
+        title: dashboardReachable ? "内核连接正常" : "内核未连接",
       },
       {
         id: "home",
         group: "runtime",
-        label: "Hermes Home",
+        label: "数据目录",
         tone: status?.hermes_home ? "ok" : "warn",
         value: status?.hermes_home || "—",
         sub: status?.hermes_home ? "已找到数据目录" : "正在读取数据目录…",
@@ -427,17 +426,17 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         sub: currentOAuthLoggedIn
           ? `${currentProviderId} 已通过 OAuth 登录`
           : invalidProviders.length > 0
-          ? `api_key 填成了网址：${invalidProviders.join("、")}`
+          ? `API Key 填成了网址：${invalidProviders.join("、")}`
           : providerTotal === 0
             ? "还没有服务商配置"
-            : "api_key 格式正常",
+            : "API Key 格式正常",
         detail: currentOAuthLoggedIn
-          ? "当前服务商通过 OAuth 登录，不需要 api_key。"
+          ? "当前服务商通过 OAuth 登录，不需要 API Key。"
           : invalidProviders.length > 0
-          ? "这些服务商的 api_key 填成了网址，请求时会被当作密钥发出，通常会返回 401。请到“模型”页改正。"
+          ? "这些服务商的 API Key 填成了网址，请求时会导致认证失败。请到「主模型」页修改。"
           : providerTotal === 0
-            ? "在“模型”页选好服务商并保存后，会自动生成配置。"
-            : "这里只检查格式，额度和连通性请到“模型”页测试。",
+            ? "在「主模型」页选好服务商并保存后，会自动生成配置。"
+            : "这里只检查格式，额度和连通性请到「主模型」页测试。",
         actionTo: providersOk ? undefined : "/models",
         actionLabel: "修正配置",
       },
@@ -573,7 +572,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
               disabled={!status?.hermes_home || !window.hermesDesktop?.openWorkspacePath}
               leadingIcon={<DocFolderOpenIcon size={12} aria-hidden="true" />}
             >
-              打开 HERMES_HOME
+              打开数据目录
             </Button>
           </div>
         </div>
@@ -637,16 +636,6 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
                   <span>没有需要处理的问题，可以直接开始对话。</span>
                 </div>
               )}
-            </div>
-
-            <div className={s.asideCard}>
-              <div className={s.asideHead}>
-                <SysActivityIcon size={16} aria-hidden="true" />
-                <span>刷新节奏</span>
-              </div>
-              <p className={s.asideText}>
-                运行状态会自动刷新，其他项目在打开页面或点击刷新时更新。详情默认全部展开，方便排查。
-              </p>
             </div>
           </aside>
         </div>

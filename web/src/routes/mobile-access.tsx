@@ -243,7 +243,7 @@ export function MobileAccessRoute({
     if (isOffline) {
       setFeedback({
         tone: "info",
-        text: "当前 Core 内核离线，请先在「内核」或「连接」恢复运行并启用远程网页访问，再在手机浏览器打开中文网页版。",
+        text: "内置内核当前未运行，请先在「内核管理」或「连接」启动并启用远程网页访问，再在手机浏览器打开中文网页版。",
       });
       return;
     }
@@ -296,10 +296,10 @@ export function MobileAccessRoute({
               <div className={s.cardTitleGroup}>
                 <h2 id="mobile-offline-heading" className={s.cardTitle}>
                   <SysOfflineIcon size={16} aria-hidden="true" />
-                  本机 Core 内核当前离线
+                  内置内核当前未运行
                 </h2>
                 <p className={s.cardSub}>
-                  内核尚未启动或已停止，暂无法读取远程访问地址或执行实时诊断；你仍可直接浏览下方内置 4 步离线中文图文连接教程。
+                  内核尚未启动或已停止，暂无法读取远程访问地址或执行实时诊断；你仍可直接浏览下方 4 步中文图文连接教程。
                 </p>
               </div>
               <Badge tone="warning" size="sm">
@@ -321,7 +321,7 @@ export function MobileAccessRoute({
                     连接状态与地址
                   </h2>
                   <p className={s.cardSub}>
-                    本页只读复用现有远程网页访问状态，不会自动开放公网端口，也不会修改消息 Relay 配置或展示可复用认证票据。
+                    使用「远程网页访问」的当前配置进行检测，不会自动开放公网端口或改动现有网络设置。
                   </p>
                 </div>
                 <div className={s.actions}>
@@ -494,10 +494,10 @@ export function MobileAccessRoute({
                 <div className={s.cardTitleGroup}>
                   <h3 id="mobile-diagnostics-heading" className={s.cardTitle}>
                     <SysShieldOkIcon size={16} aria-hidden="true" />
-                    实时只读诊断清单
+                    连接环境诊断
                   </h3>
                   <p className={s.cardSub}>
-                    以下检测读取本机 Core 实时接口，用于确认电脑侧前提是否就绪；通过本机检测不等于手机网络一定可达。
+                    检查电脑侧各项准备条件；通过本机检测后，请在手机上实测收发消息。
                   </p>
                 </div>
               </div>
@@ -557,10 +557,10 @@ export function MobileAccessRoute({
             <div className={s.cardTitleGroup}>
               <h3 id="mobile-security-heading" className={s.cardTitle}>
                 <SysLockIcon size={16} aria-hidden="true" />
-                退出登录与安全边界说明
+                退出登录与安全说明
               </h3>
               <p className={s.cardSub}>
-                以下边界均经真机实测确认，避免误把界面开关当成权限撤销或远程擦除。
+                说明退出登录、关闭档案与网络代理的实际影响范围。
               </p>
             </div>
           </div>
@@ -572,7 +572,7 @@ export function MobileAccessRoute({
                 退出登录的实际作用范围
               </h4>
               <p className={s.metaText}>
-                在「远程网页访问」点击退出登录 / 强制全部设备下线，会立即结束网页浏览器会话以及使用 Password 直连的官方手机 App 会话；但不会清除手机本地已缓存的历史标题。若设备曾通过原生浏览器 PKCE 方式登录，其令牌与网页退出相互独立，仍可能继续有效。
+                在「远程网页访问」点击退出登录 / 强制全部设备下线，会立即结束网页浏览器会话以及使用 Password 直连的官方手机 App 会话；但不会清除手机本地已缓存的历史标题。若设备曾通过浏览器授权方式登录，需在对应设备单独退出。
               </p>
             </div>
 
@@ -592,7 +592,7 @@ export function MobileAccessRoute({
                 推送、代理与二维码说明
               </h4>
               <p className={s.metaText}>
-                网页访问二维码仅用于手机浏览器打开中文网页版，不是 App 自动配对码；手机开启代理或 VPN（tun0）时可能阻断局域网 HTTP，优先使用 Tailscale Serve 或受信任的 HTTPS 反向代理。
+                网页访问二维码仅用于手机浏览器打开中文网页版，不是 App 自动配对码；手机开启代理或 VPN 时可能阻断局域网 HTTP，优先使用 Tailscale Serve 或受信任的 HTTPS 反向代理。
               </p>
             </div>
           </div>

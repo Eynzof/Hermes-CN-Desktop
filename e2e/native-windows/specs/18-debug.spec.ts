@@ -11,9 +11,9 @@ test('OBS-004 真实事件筛选、详情、暂停清空、JSON 与原生 Debug 
   await app.getByRole('button', { name: '导出 JSON', exact: true }).click();
   const events = JSON.parse((await native({ action: 'clipboard' })).text);
   expect(events.some((e: any) => JSON.stringify(e).includes(id))).toBe(true);
-  await app.getByRole('button', { name: 'Gateway', exact: true }).click();
+  await app.getByRole('button', { name: '网关', exact: true }).click();
   await app.getByPlaceholder('搜索摘要…').fill('message');
-  const event = app.getByRole('button').filter({ hasText: /\[gateway\]message/ }).first();
+  const event = app.getByRole('button').filter({ hasText: /\[网关\]message/ }).first();
   await expect(event).toBeVisible();
   await event.click();
   await expect(app.getByRole('main').locator('pre').first()).toBeVisible();
@@ -21,7 +21,7 @@ test('OBS-004 真实事件筛选、详情、暂停清空、JSON 与原生 Debug 
   await expect(app.getByText('没有匹配的记录', { exact: true })).toBeVisible();
   await app.getByPlaceholder('搜索摘要…').fill('');
   await app.getByRole('button', { name: '全部', exact: true }).first().click();
-  for (const level of ['error', 'warn', 'info']) {
+  for (const level of ['错误', '警告', '信息']) {
     await app.getByRole('button', { name: level, exact: true }).click();
     await expect(app.getByRole('button', { name: level, exact: true })).toHaveAttribute('data-active', 'true');
   }

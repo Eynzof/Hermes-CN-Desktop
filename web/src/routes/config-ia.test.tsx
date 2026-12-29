@@ -272,7 +272,7 @@ describe("Config & Capability IA integration and guardrails", () => {
     expect(openExternalUrlMock).toHaveBeenCalledWith(AGENTKEY_REFERRAL_URL);
 
     // Brave (search-only) appears as 1 choice card (Search), while Perplexity (search+extract) appears as 2 (Search + Extract).
-    expect(screen.getAllByRole("button", { name: /Brave Search \(Free\)/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Brave（免费层）/ })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: /Perplexity/ })).toHaveLength(2);
   });
 

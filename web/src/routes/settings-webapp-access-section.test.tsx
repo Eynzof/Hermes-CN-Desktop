@@ -428,11 +428,11 @@ describe("WebappAccessSection", () => {
 
     await screen.findByTestId("webapp-access-live-panel");
 
-    // Honest sign-out copy clarifies web + Password mobile sessions, cached titles, PKCE, and Choose Agents.
+    // Honest sign-out copy clarifies web + Password mobile sessions, cached titles, browser auth, and Choose Agents.
     const honesty = screen.getByTestId("webapp-access-signout-honesty").textContent ?? "";
     expect(honesty).toContain("Password");
     expect(honesty).toContain("不会清除手机本地缓存的历史标题");
-    expect(honesty).toContain("PKCE");
+    expect(honesty).toContain("单独退出");
     expect(honesty).toContain("Choose Agents");
 
     // QR caption never pretends to be an App auto-pairing code.

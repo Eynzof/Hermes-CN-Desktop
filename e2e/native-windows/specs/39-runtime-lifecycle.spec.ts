@@ -84,7 +84,7 @@ for (const [id, title, operation] of [
     expect(existsSync(path.join(root, 'runtime', 'current.json'))).toBe(false);
     expect(existsSync(path.join(root, 'runtime', 'versions'))).toBe(false);
     await checkpoint('uninstalled-data-preserved');
-    await app.getByRole('button', { name: '重新安装内核', exact: true }).click();
+    await app.getByRole('button', { name: /^(?:恢复内置内核|重新安装内核)$/ }).click();
     await expect(app.getByRole('button', { name: '启动内核', exact: true })).toBeEnabled({ timeout: 120_000 });
     expect((await control()).running).toBe(false);
     const installedReload = app.waitForEvent('load', { timeout: 120_000 });

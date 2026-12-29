@@ -70,10 +70,9 @@ export function DisconnectPlatformSection({
       title: `停用${label}并清除凭证？`,
       body: (
         <>
-          将停用档案「{displayProfile}」下的 {label} 接入，清除本集成保存的凭据密钥与受支持的相关配置项，并在当前内核支持时清空
-          Home 频道绑定。此操作不会影响或删除历史对话记录。
+          将停用档案「{displayProfile}」下的 {label} 接入，清除已保存的账号凭证与相关配置，并清空默认通知频道绑定。此操作不会删除历史对话记录。
           {platform === "weixin"
-            ? "（注意：本机 weixin/accounts/*.json 或手动写入 config.yaml 的旧 token 不会经由该接口删除，但停用状态下不会自动重连。）"
+            ? "（如之前曾手动配置过本地文件，停用后不会自动重连。）"
             : null}
         </>
       ),
@@ -102,22 +101,22 @@ export function DisconnectPlatformSection({
       const hotApplied = Boolean(outcome.updateResult.hot_served || outcome.updateResult.live?.applied);
       const weixinScopeNote =
         platform === "weixin"
-          ? "（本机 weixin/accounts/*.json 或手动写入 YAML 的 token 若存在仍会保留，但停用状态下不会自动重连。）"
+          ? "（如之前曾手动配置过本地文件，停用后不会自动重连。）"
           : "";
       if (!outcome.homeChannelCleared) {
         setFeedback({
           tone: "warn",
-          text: `已停用${label}并清除本集成受支持的凭据配置项，但未能清空 Home 频道绑定：${outcome.homeChannelWarning ?? "未知原因"}${weixinScopeNote}`,
+          text: `已停用${label}并清除已保存的凭证配置，但未能清空默认通知频道绑定：${outcome.homeChannelWarning ?? "未知原因"}${weixinScopeNote}`,
         });
       } else if (hotApplied) {
         setFeedback({
           tone: platform === "weixin" ? "warn" : "ok",
-          text: `已停用${label}、清除本集成受支持的凭据配置项并清空 Home 频道绑定，并已通知运行中的网关生效。${weixinScopeNote}`,
+          text: `已停用${label}、清除凭证配置并清空默认通知频道绑定，新设置已生效。${weixinScopeNote}`,
         });
       } else {
         setFeedback({
           tone: "warn",
-          text: `已停用${label}、清除本集成受支持的凭据配置项并清空 Home 频道绑定；若网关正在运行，重启网关后将彻底断开。${weixinScopeNote}`,
+          text: `已停用${label}、清除凭证配置并清空默认通知频道绑定；若网关正在运行，重启网关后将彻底断开。${weixinScopeNote}`,
         });
       }
     } catch (error) {
@@ -138,8 +137,7 @@ export function DisconnectPlatformSection({
         <div className={s.copy}>
           <h3>停用并清除{label}凭证</h3>
           <p>
-            停用档案「{displayProfile}」下的 {label} 机器人，清除本集成保存的凭据密钥与受支持的相关配置项，并在当前内核支持时清空
-            Home 频道绑定，不影响历史对话记录。
+            停用档案「{displayProfile}」下的 {label} 机器人，清除已保存的账号凭证与相关配置，并清空默认通知频道绑定，不影响历史对话记录。
           </p>
         </div>
         <button

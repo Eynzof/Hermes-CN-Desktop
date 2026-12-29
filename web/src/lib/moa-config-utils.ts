@@ -2,27 +2,27 @@ import type { MoaConfigResponse, MoaModelSlot, MoaPresetConfig } from "@hermes/p
 
 export const MOA_SLOT_REASONING_OPTIONS = [
   { value: "", label: "默认" },
-  { value: "none", label: "关闭 (none)" },
-  { value: "minimal", label: "minimal" },
-  { value: "low", label: "low" },
-  { value: "medium", label: "medium" },
-  { value: "high", label: "high" },
-  { value: "xhigh", label: "xhigh" },
-  { value: "max", label: "max" },
-  { value: "ultra", label: "ultra" },
+  { value: "none", label: "关闭" },
+  { value: "minimal", label: "极简" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "xhigh", label: "极高" },
+  { value: "max", label: "最高" },
+  { value: "ultra", label: "极限" },
 ] as const;
 
 export const MOA_FANOUT_MODES = [
   { value: "user_turn", label: "每轮用户消息（推荐，省 Token）" },
-  { value: "per_iteration", label: "每次工具循环（per_iteration）" },
-  { value: "every_n", label: "每 N 步工具循环（every_n）" },
+  { value: "per_iteration", label: "每次工具循环" },
+  { value: "every_n", label: "每 N 步工具循环" },
 ] as const;
 
 export type MoaFanoutMode = (typeof MOA_FANOUT_MODES)[number]["value"];
 
 export const MOA_DEGRADED_POLICIES = [
-  { value: "loud", label: "loud（显式告知汇总席）" },
-  { value: "silent", label: "silent（静默降级）" },
+  { value: "loud", label: "显式告知汇总席" },
+  { value: "silent", label: "静默降级" },
 ] as const;
 
 export function cloneMoaSlot(slot: MoaModelSlot): MoaModelSlot {
@@ -151,15 +151,22 @@ export function serializeMoaFanout(mode: MoaFanoutMode, everyN: number): string 
   return "user_turn";
 }
 
+export function formatMoaFanoutLabel(value: string | undefined): string {
+  const parsed = parseMoaFanout(value);
+  if (parsed.mode === "per_iteration") return "每次工具循环";
+  if (parsed.mode === "every_n") return `每 ${parsed.everyN} 步工具循环`;
+  return "每轮用户消息";
+}
+
 export function formatMoaAdvancedSummary(preset: MoaPresetConfig): string {
-  const fanout = preset.fanout?.trim() || "user_turn";
+  const fanout = formatMoaFanoutLabel(preset.fanout);
   const timeout =
     typeof preset.reference_timeout === "number" && Number.isFinite(preset.reference_timeout)
       ? `${preset.reference_timeout}s`
-      : "继承 900s";
+      : "默认 900s";
   const policy = preset.degraded_reference_policy?.trim() === "silent"
-    ? "silent（静默降级）"
-    : "loud（显式提示）";
+    ? "静默降级"
+    : "显式提示";
   const refTemp = preset.reference_temperature;
   const aggTemp = preset.aggregator_temperature;
   const temp =

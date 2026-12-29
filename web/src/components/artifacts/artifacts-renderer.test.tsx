@@ -584,7 +584,7 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
 
     expect(screen.getByRole("tab", { name: /预览/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /源码/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /回到原会话/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /回到原对话/ })).toBeTruthy();
   });
 
   it("resets uncontrolled view tab back to 预览 when switching artifact prop", async () => {
@@ -1154,7 +1154,7 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
       expect(screen.getAllByRole("button", { name: /在浏览器打开/ })).toHaveLength(1);
     });
     expect(screen.getAllByRole("button", { name: "另存为" })).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: "在访达显示" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "打开所在文件夹" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /系统打开/ })).toBeNull();
     expect(screen.queryByText(/PDF · Range 流式预览/)).toBeNull();
 
