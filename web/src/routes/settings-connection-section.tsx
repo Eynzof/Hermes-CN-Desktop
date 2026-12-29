@@ -20,7 +20,7 @@ import type {
 } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingIndicator } from "@hermes/shared-ui";
 import { notifyConnectionAuthRestored } from "@/lib/connection-auth-events";
-import { beginConnectionTransition, endConnectionTransition } from "@/lib/connection-fence";
+import { runVerifiedConnectionSwitch } from "@/lib/connection-fence";
 import { runtime } from "@/lib/runtime";
 import { SettingsHero } from "./settings-hero";
 import { ManagedKernelStrip } from "./managed-kernel-strip";
@@ -346,24 +346,28 @@ export function ConnectionSection({
         remoteAuthMode: mode === "remote" ? (gated ? ("oauth" as const) : ("token" as const)) : undefined,
       };
       if (apply) {
-        let switched = false;
-        beginConnectionTransition();
-        try {
-          const result = await desktop!.applyConnectionConfig!(payload);
-          if (result.ok) {
-            switched = true;
-            setMessage({ tone: "ok", text: "已切换，正在重新加载界面…" });
-            if (onApplied) {
-              await onApplied(mode);
-              return;
-            }
-            window.setTimeout(() => window.location.reload(), 600);
-            return;
-          }
-          setMessage(withLocalDashboardHint({ tone: "error", text: result.error ?? "切换失败" }, mode));
-        } finally {
-          endConnectionTransition(switched && !onApplied);
+        const targetUrl = mode === "remote" ? trimmedRemoteUrl : mode === "local" ? trimmedLocalUrl : undefined;
+        const outcome = await runVerifiedConnectionSwitch({
+          targetMode: mode,
+          targetUrl,
+          keepLockedOnSuccess: !onApplied,
+          apply: () => desktop!.applyConnectionConfig!(payload),
+          getConnectionConfig: desktop?.getConnectionConfig?.bind(desktop),
+        });
+        if (outcome.outcome === "switched") {
+          setMessage({ tone: "ok", text: "已切换，正在重新加载界面…" });
+          if (onApplied) { await onApplied(mode); return; }
+          window.setTimeout(() => window.location.reload(), 600);
+          return;
         }
+        if (outcome.outcome === "ambiguous_reload") {
+          const detail = outcome.error instanceof Error ? outcome.error.message : outcome.result?.error;
+          setMessage({ tone: "error", text: detail ? `${detail}（底层连接可能已切换，正在重新加载…）` : "底层连接状态已变更，正在重新加载界面…" });
+          window.setTimeout(() => window.location.reload(), 350);
+          return;
+        }
+        if (outcome.error !== undefined) throw outcome.error;
+        setMessage(withLocalDashboardHint({ tone: "error", text: outcome.result?.error ?? "切换失败" }, mode));
       } else {
         const view = await desktop!.saveConnectionConfig!(payload);
         setConfig(view);

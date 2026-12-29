@@ -37,6 +37,7 @@ import {
   type SessionVisualState,
 } from "@/lib/session-activity";
 import {
+  isLegacyBareKeyOwner,
   isSessionPinned,
   readPinnedSessionIds,
   readSessionTitleOverrides,
@@ -235,14 +236,18 @@ export function WorkbenchSidebar({
         scopedSessionKey({ id: session.id, profile: session.profile ?? sessionProfileOf(session.id) ?? profile, connection: conn }),
       ),
     );
+    const allowLegacyBare = isLegacyBareKeyOwner(undefined);
     const staleEntries = Array.from(pinnedSessionIds).filter((entry) => {
       const parsed = parseScopedSessionKey(entry);
-      if (parsed) {
-        return parsed.connection === conn && !liveKeys.has(entry);
-      }
-      return !liveIds.has(entry);
+      if (parsed) return parsed.connection === conn && !liveKeys.has(entry);
+      return allowLegacyBare && !liveIds.has(entry);
     });
-    if (staleEntries.length > 0) setPinnedSessionIds(unpinSessions(staleEntries));
+    if (staleEntries.length > 0) {
+      const next = unpinSessions(staleEntries);
+      setPinnedSessionIds((prev) =>
+        prev.size === next.size && Array.from(prev).every((k) => next.has(k)) ? prev : next,
+      );
+    }
   }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, mergedSessions, profile]);
 
   const visualStateByKey = useMemo(() => {

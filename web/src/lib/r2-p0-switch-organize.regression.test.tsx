@@ -157,6 +157,7 @@ describe("R2 P0-1 & P0-3 regressions: shared connection transition lock across /
 
   it("P0-1 (/settings): blocks NEW delete/archive/organize operations while switch is pending and during post-ok reload window, and recovers if switch fails", async () => {
     const applySwitch = deferred<{ ok: boolean; error?: string }>();
+    const applyMock = vi.fn(() => applySwitch.promise);
     setRuntime(
       { connectionMode: "remote", apiBaseUrl: "https://remote-a.example" },
       {
@@ -166,8 +167,9 @@ describe("R2 P0-1 & P0-3 regressions: shared connection transition lock across /
           remoteUrl: "https://remote-b.example",
           remoteTokenSet: true,
           remoteAuthMode: "token",
+          effectiveMode: "remote",
         }),
-        applyConnectionConfig: vi.fn(() => applySwitch.promise),
+        applyConnectionConfig: applyMock,
       },
     );
 
@@ -180,8 +182,14 @@ describe("R2 P0-1 & P0-3 regressions: shared connection transition lock across /
       </QueryClientProvider>,
     );
 
-    const applyBtn = await screen.findByRole("button", { name: /保存并连接远程 Hermes/ });
+    const applyBtn = (await screen.findByRole("button", { name: /保存并连接远程 Hermes/ })) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(applyBtn.disabled).toBe(false);
+    });
     fireEvent.click(applyBtn);
+    await waitFor(() => {
+      expect(applyMock).toHaveBeenCalledTimes(1);
+    });
 
     // While switch is in flight, a NEWLY started batch delete MUST abort immediately with zero HTTP calls
     const duringDel = await deleteSessionsInBatches([{ id: "new-1", profile: "default" }]);

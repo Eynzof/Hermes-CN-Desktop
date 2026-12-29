@@ -1,6 +1,6 @@
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { resolveSessionIdAliases } from "@/lib/session-map";
-import { scopedSessionKey } from "@/lib/session-key";
+import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { isSharedSessionId } from "@/lib/session-profile";
 import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 import { runtime } from "@/lib/runtime";
@@ -615,13 +615,47 @@ export function moveSessionWorkspaces(
   rememberWorkspaceProject(normalizedPath);
 }
 
-/** 记录在这个文件夹下的对话 id（含别名）。 */
-export function sessionIdsInWorkspace(path: string): string[] {
+export interface WorkspaceSessionEntry {
+  sessionId: string;
+  profile?: string;
+  /** True when decoded from a composite `(connection, profile, sessionId)` storage key. */
+  scoped: boolean;
+}
+
+/**
+ * Decode stored workspace mappings for `path` scoped to the current connection,
+ * returning bare `sessionId` + optional owner `profile` (never serialized storage keys).
+ */
+export function sessionRefsInWorkspace(path: string): WorkspaceSessionEntry[] {
   const normalized = normalizeWorkspacePath(path);
   if (!normalized) return [];
-  return Object.entries(readRawSessionWorkspaceMap())
-    .filter(([, workspacePath]) => workspacePath === normalized)
-    .map(([sessionId]) => sessionId);
+  const conn = currentConnectionScope();
+  const allowBare = isLegacyBareKeyOwner(undefined);
+  const seen = new Set<string>();
+  const out: WorkspaceSessionEntry[] = [];
+  for (const [rawKey, workspacePath] of Object.entries(readRawSessionWorkspaceMap())) {
+    if (workspacePath !== normalized) continue;
+    const parsed = parseScopedSessionKey(rawKey);
+    if (parsed) {
+      if (parsed.connection !== conn) continue;
+      const dedupe = `${parsed.profile}\0${parsed.sessionId}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      out.push({ sessionId: parsed.sessionId, profile: parsed.profile, scoped: true });
+      continue;
+    }
+    if (!allowBare) continue;
+    const dedupe = `\0${rawKey}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    out.push({ sessionId: rawKey, scoped: false });
+  }
+  return out;
+}
+
+/** 记录在这个文件夹下的对话 id（已解码复合键，不再返回序列化存储键）。 */
+export function sessionIdsInWorkspace(path: string): string[] {
+  return Array.from(new Set(sessionRefsInWorkspace(path).map((entry) => entry.sessionId)));
 }
 
 /**

@@ -23,7 +23,7 @@ import {
   projectForWorkspace,
   readWorkspaceProjects,
   replaceWorkspaceProjectFolder,
-  sessionIdsInWorkspace,
+  sessionRefsInWorkspace,
   type WorkspaceProject,
 } from "@/lib/workspaces";
 import { folderStatusFromListing } from "@/hooks/use-folder-status";
@@ -208,32 +208,64 @@ export function useWorkspaceActions() {
   ): Promise<RelocateResult> => {
     const from = normalizeWorkspacePath(fromPath);
     const to = await verifyFolder(toPath, profile);
-    const rows = new Map(knownSessions.map((session) => [session.id, session]));
-    // 本地记录过的对话（网关 id 换成存档 id），加上会话列表里内核记的 cwd 就是旧文件夹的对话。
-    const targets = new Map<string, RelocateSessionTarget>();
-    for (const key of sessionIdsInWorkspace(from)) {
-      const stored = persistentSessionIdOf(key);
-      const row = rows.get(stored);
+    const rowsByScoped = new Map<string, SessionSummary>();
+    const rowsByBare = new Map<string, SessionSummary | null>();
+    for (const session of knownSessions) {
+      const owner = explicitProfile(session.profile ?? profile);
+      rowsByScoped.set(`${owner}\0${session.id}`, session);
+      rowsByBare.set(session.id, rowsByBare.has(session.id) ? null : session);
+    }
+    const lookupRow = (id: string, owner?: string): SessionSummary | undefined => {
+      if (owner) {
+        const exact = rowsByScoped.get(`${explicitProfile(owner)}\0${id}`);
+        if (exact) return exact;
+      }
+      return rowsByBare.get(id) ?? undefined;
+    };
+
+    // 本地记录过的对话（已解码复合键，网关 id 换成存档 id），加上会话列表里内核记的 cwd 就是旧文件夹的对话。
+    const targets = new Map<string, { target: RelocateSessionTarget; owner?: string }>();
+    for (const entry of sessionRefsInWorkspace(from)) {
+      const stored = persistentSessionIdOf(entry.sessionId);
+      const row = lookupRow(stored, entry.profile);
       const kernelCwd = normalizeWorkspacePath(row?.cwd);
       // 内核里已经在别处（被别的客户端改过）的不动；被内核“修”成上级目录的照样迁。
       if (kernelCwd && kernelCwd !== from && !isWorkspaceAncestor(kernelCwd, from)) continue;
-      const known = Boolean(row) || stored !== key || STORED_SESSION_ID.test(stored);
-      targets.set(stored, {
-        sessionKey: stored,
-        profile: wireProfile(row?.profile ?? profile ?? sessionProfileOf(stored)),
-        alias: !known,
+      const owner = entry.profile ?? row?.profile ?? profile ?? sessionProfileOf(stored) ?? undefined;
+      const targetKey = `${explicitProfile(owner)}\0${stored}`;
+      const known =
+        Boolean(row) ||
+        stored !== entry.sessionId ||
+        STORED_SESSION_ID.test(stored) ||
+        (entry.scoped && !/^gw[-_]/i.test(stored));
+      const existing = targets.get(targetKey);
+      if (existing && !existing.target.alias) continue;
+      targets.set(targetKey, {
+        owner,
+        target: {
+          sessionKey: stored,
+          profile: wireProfile(owner),
+          alias: !known,
+        },
       });
     }
     for (const session of knownSessions) {
-      if (normalizeWorkspacePath(session.cwd) === from && !targets.has(session.id)) {
-        targets.set(session.id, {
-          sessionKey: session.id,
-          profile: wireProfile(session.profile ?? profile ?? sessionProfileOf(session.id)),
+      if (normalizeWorkspacePath(session.cwd) !== from) continue;
+      const owner = session.profile ?? profile ?? sessionProfileOf(session.id) ?? undefined;
+      const targetKey = `${explicitProfile(owner)}\0${session.id}`;
+      if (!targets.has(targetKey)) {
+        targets.set(targetKey, {
+          owner,
+          target: {
+            sessionKey: session.id,
+            profile: wireProfile(owner),
+          },
         });
       }
     }
-    const outcome = targets.size > 0
-      ? await relocateSessionWorkspaces(request, Array.from(targets.values()), to)
+    const targetEntries = Array.from(targets.values());
+    const outcome = targetEntries.length > 0
+      ? await relocateSessionWorkspaces(request, targetEntries.map((e) => e.target), to)
       : { moved: [], busy: [], notFound: [], failed: [], cwd: to };
     const keptOldFolder = outcome.busy.length > 0 || outcome.failed.length > 0;
     if (keptOldFolder) {
@@ -241,15 +273,25 @@ export function useWorkspaceActions() {
     } else {
       replaceWorkspaceProjectFolder(project.id, from, outcome.cwd);
     }
+    const movedSet = new Set(outcome.moved);
+    const notMovedSet = new Set([
+      ...outcome.busy,
+      ...outcome.notFound,
+      ...outcome.failed.map((f) => f.sessionKey),
+    ]);
     const movedByOwner = new Map<string, string[]>();
-    for (const id of outcome.moved) {
-      const owner = rows.get(id)?.profile ?? profile ?? sessionProfileOf(id) ?? "";
-      movedByOwner.set(owner, [...(movedByOwner.get(owner) ?? []), id]);
+    for (const { target, owner } of targetEntries) {
+      if (!movedSet.has(target.sessionKey) || notMovedSet.has(target.sessionKey)) continue;
+      const ownerKey = owner?.trim() ?? "";
+      movedByOwner.set(ownerKey, [...(movedByOwner.get(ownerKey) ?? []), target.sessionKey]);
     }
-    for (const [owner, ownerIds] of movedByOwner) {
-      moveSessionWorkspaces(ownerIds, outcome.cwd, owner || undefined);
+    for (const [ownerKey, ownerIds] of movedByOwner) {
+      moveSessionWorkspaces(ownerIds, outcome.cwd, ownerKey || undefined);
+      refresh([from, outcome.cwd], { ids: ownerIds, cwd: outcome.cwd, profile: ownerKey || profile });
     }
-    refresh([from, outcome.cwd], { ids: outcome.moved, cwd: outcome.cwd, profile });
+    if (movedByOwner.size === 0) {
+      refresh([from, outcome.cwd]);
+    }
     return { ...outcome, keptOldFolder };
   }, [refresh, request, verifyFolder]);
 

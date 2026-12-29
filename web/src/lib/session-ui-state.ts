@@ -166,6 +166,11 @@ export function unpinSessions(sessionIds: Iterable<string>): Set<string> {
   for (const sessionId of sessionIds) {
     const cleanSessionId = sessionId.trim();
     if (!cleanSessionId) continue;
+    // Already-serialized composite keys are removed verbatim (never double-wrapped).
+    if (parseScopedSessionKey(cleanSessionId)) {
+      if (ids.delete(cleanSessionId)) changed = true;
+      continue;
+    }
     if (allowBare && ids.delete(cleanSessionId)) changed = true;
     const defaultScoped = scopedSessionKey({ id: cleanSessionId });
     if (ids.delete(defaultScoped)) changed = true;

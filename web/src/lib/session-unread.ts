@@ -4,6 +4,9 @@ import {
   captureConnectionFence,
   isConnectionFenceValid,
   isConnectionSwitchedError,
+  isConnectionTransitioning,
+  isSameBackendHost,
+  onConnectionTransitionRecovered,
 } from "@/lib/connection-fence";
 import { scopedSessionKey } from "@/lib/session-key";
 import { patchSessionFenced, type SessionRef } from "@/lib/session-mutations";
@@ -190,9 +193,9 @@ export async function markSessionRead(
     }
   }
 
-  const rollback = (invalidate: boolean) => {
-    // Never mutate a newly switched connection's cache.
-    if (!isConnectionFenceValid(fence)) return;
+  const applySurgicalRollback = (shouldInvalidate: boolean) => {
+    // Never mutate a newly switched host's cache; safe on the same retained host.
+    if (!isSameBackendHost(fence)) return;
     for (const [queryKey, backup] of listBackups) {
       queryClient.setQueryData<SessionsResponse>(queryKey, (page) => {
         if (!page?.sessions.some(matches)) return page;
@@ -212,10 +215,20 @@ export async function markSessionRead(
         detail && matches(detail) ? revertReadStateOnRow(detail, backup) : detail,
       );
     }
-    if (invalidate) {
+    if (shouldInvalidate) {
       void queryClient.invalidateQueries({ queryKey: ["sessions", owner] });
       void queryClient.invalidateQueries({ queryKey: ["session", owner, id], exact: true });
     }
+  };
+
+  const rollback = (invalidate: boolean) => {
+    if (isConnectionTransitioning()) {
+      // Defer cleanup until switch outcome settles: if it fails and retains this
+      // host, surgically revert unread + invalidate; if it succeeds, discard.
+      onConnectionTransitionRecovered(fence, () => applySurgicalRollback(true));
+      return;
+    }
+    applySurgicalRollback(invalidate);
   };
 
   const run = (async () => {
