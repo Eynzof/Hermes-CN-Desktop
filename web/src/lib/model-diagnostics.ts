@@ -47,25 +47,34 @@ function parseJson(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return undefined; }
 }
 
-export function isCleanModelUrl(value: string): boolean {
+function parseModelUrl(value: string, apiKey?: string): URL | null {
   try {
     const url = new URL(value);
-    return /^https?:\/\/[^/]/i.test(value) && !/[?#\\\s]/.test(value) && !url.username && !url.password
-      && !/(?:^|\/)(?:sk[-_]|AIza|gh[pousr]_|github_pat_|AKIA|eyJ)[\w-]{12,}/i.test(decodeURIComponent(url.pathname));
+    if (!/^https?:\/\/[^/]/i.test(value) || /[?#\\\s]/.test(value) || url.username || url.password) return null;
+    // Split before decoding so an escaped slash inside a key stays in its segment.
+    const segments = url.pathname.split("/").map(decodeURIComponent);
+    const path = segments.join("/");
+    if (/(?:^|\/)(?:sk[-_]|AIza|gh[pousr]_|github_pat_|AKIA|eyJ)[\w-]{12,}/i.test(path)) return null;
+    if (apiKey && (segments.includes(apiKey) || path.split("/").includes(apiKey)
+      || (apiKey.length >= 8 && (value.includes(apiKey) || path.includes(apiKey))))) return null;
+    return url;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isCleanModelUrl(value: string): boolean {
+  return parseModelUrl(value) !== null;
 }
 
 function diagnosticProtocol(input: ModelDiagnosticInput): ProbeProtocol | null {
   const { baseUrl, apiMode, providerId, apiKey } = input;
-  if (!isCleanModelUrl(baseUrl)) return null;
-  const { hostname, protocol, pathname } = new URL(baseUrl);
+  const url = parseModelUrl(baseUrl, apiKey);
+  if (!url) return null;
+  const { hostname, protocol, pathname } = url;
   // Match the desktop external_request restriction, including in a browser.
   const local = /^(?:(?:.*\.)?localhost\.?|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::\])$/.test(hostname);
   if (protocol === "http:" && !local) return null;
-  if (apiKey && (pathname.split("/").includes(encodeURIComponent(apiKey)) ||
-    (apiKey.length >= 8 && baseUrl.includes(apiKey)))) return null;
   if (apiMode === "chat_completions" && (providerId === "gemini" ||
     (hostname === "generativelanguage.googleapis.com" && !pathname.endsWith("/openai")))) return "gemini";
   return apiMode;
@@ -87,15 +96,23 @@ function safeRequestId(value: unknown, secrets: unknown[]): value is string {
     const secret = text(raw).toLowerCase().replace(/^bearer\s+/, "");
     if (!secret) return false;
     const compact = secret.replace(/[^a-z0-9]/g, "");
-    return id.includes(secret) || secret.includes(id) || (compact.length >= 6 && compactId.includes(compact));
+    if (id.includes(secret) || secret.includes(id) ||
+      (compact.length >= 6 && compactId.includes(compact)) ||
+      (compactId.length >= 6 && compact.includes(compactId))) return true;
+    // Check shared fragments from the bounded ID side, including when a relay strips a key prefix.
+    if (compact.length >= 8 && compactId.length >= 8) {
+      for (let i = 0; i <= compactId.length - 8; i++) {
+        if (compact.includes(compactId.slice(i, i + 8))) return true;
+      }
+    }
+    return false;
   });
 }
 
-function requestId(headers: Record<string, string>, data: JsonObject, apiKey: string) {
-  const normalized = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
+function requestId(headers: ReadonlyMap<string, string>, data: JsonObject, apiKey: string) {
   const error = object(data.error);
   const candidates = [
-    ...ID_HEADERS.map(name => normalized.get(name)),
+    ...ID_HEADERS.map(name => headers.get(name)),
     data.request_id, data.requestId, data["request-id"], error.request_id, error.requestId, error["request-id"],
   ];
   const secrets = [apiKey, runtime.getSessionToken(), ...[data, error].flatMap(obj =>
@@ -159,14 +176,19 @@ function classifyError(stage: Stage, status: number, data: JsonObject, raw: stri
   if (status === 0 || status === 407) return "network";
   if (status === 408 || status === 504) return "timeout";
   const error = object(data.error);
-  const detail = [error.code, error.type, error.status, error.message, data.error, data.message, data.code]
+  const detail = [
+    error.code, error.type, error.status, error.message, data.error, data.message, data.code,
+    data.msg, data.error_msg, data.error_code, data.detail,
+  ]
     .map(text).join(" ").trim() || raw.slice(0, 2048);
+  const envelopeCode = typeof data.error_code === "number" ? data.error_code : Number(text(data.error_code));
+  const code = status >= 200 && status < 300 ? envelopeCode : status;
   if (/content[_ -]?(?:policy|filter|moderation)|policy[_ -]?(?:violation|block)|safety[_ -]?(?:filter|policy)|risk[_ -]?control|内容审查|内容安全|风控|策略拦截/i.test(detail)) return "policy";
-  if (status === 402 || /insufficient[_ -]?(?:quota|balance|credits)|billing[_ -]?hard[_ -]?limit|quota[_ -]?(?:exceeded|exhausted)|exceeded your (?:current )?quota|余额不足|额度(?:不足|耗尽)/i.test(detail)) return "quota";
-  if (status === 429 || /rate[_ -]?limit|too many requests|请求过于频繁/i.test(detail)) return "rateLimit";
-  if (status === 401 || status === 403 || /unauthori[sz]ed|invalid[_ -]?api[_ -]?key|authentication[_ -]?error|api_key_invalid/i.test(detail)) return "auth";
+  if (code === 402 || /insufficient[_ -]?(?:quota|balance|credits)|billing[_ -]?hard[_ -]?limit|quota[_ -]?(?:exceeded|exhausted)|exceeded your (?:current )?quota|余额不足|额度(?:不足|耗尽)/i.test(detail)) return "quota";
+  if (code === 429 || /rate[_ -]?limit|too many requests|请求过于频繁/i.test(detail)) return "rateLimit";
+  if (code === 401 || code === 403 || /unauthori[sz]ed|invalid[_ -]?api[_ -]?key|authentication[_ -]?error|api_key_invalid/i.test(detail)) return "auth";
   if (stage === "models" && (status === 404 || status === 405)) return "listUnavailable";
-  if (stage === "tools" && [200, 400, 422].includes(status)) {
+  if (stage === "tools" && [200, 400, 422, 501].includes(status)) {
     if (/tool[_ -]?choice|functionCallingConfig|forced tool/i.test(detail)) return "toolChoice";
     if (/\btools?\b|tool_call|function[_ -]?call|input_schema|工具调用/i.test(detail)) return "toolsUnsupported";
   }
@@ -194,6 +216,7 @@ function classifyGeneration(data: JsonObject, protocol: ProbeProtocol, stage: St
   const message = object(choice?.message);
   const candidate = items(data.candidates)[0];
   const finish = [choice?.finish_reason, candidate?.finishReason, data.stop_reason].map(text);
+  if (protocol === "codex_responses") finish.push(text(object(data.incomplete_details).reason));
   if (object(data.promptFeedback).blockReason || text(message.refusal) ||
     finish.some(reason => /^(content_filter|safety|blocklist|prohibited_content|refusal|recitation)$/i.test(reason))) return "policy";
 
@@ -262,18 +285,20 @@ function classifyGeneration(data: JsonObject, protocol: ProbeProtocol, stage: St
 type ProbeResponse = Awaited<ReturnType<typeof fetchExternalProbe>>;
 
 function inspect(response: ProbeResponse, protocol: ProbeProtocol, stage: Stage, apiKey: string): DiagnosticResult {
-  const { status, headers, body } = response;
+  const { status, body } = response;
+  const headers = new Map(Object.entries(response.headers).map(([key, value]) => [key.toLowerCase(), value]));
   const raw = body.trim();
   const parsed = parseJson(raw);
   const data = object(parsed);
   const id = requestId(headers, data, apiKey);
   const result = (kind: Kind) => ({ stage, kind, status, ...(id && { requestId: id }) });
-  if (status < 200 || status >= 300 || data.error || data.type === "error") {
+  if (status < 200 || status >= 300 || data.error || data.type === "error" || data.success === false ||
+    data.ok === false || data.status === "error" || data.status === "failed" || data.error_code) {
     return result(classifyError(stage, status, data, raw));
   }
   if (!raw || parsed === null) return result("empty");
-  if ((parsed === undefined && /<(?:!doctype\s+html|html|head|body|form|title|script)\b/i.test(raw.slice(0, 2048)))
-    || /text\/html/i.test(headers["content-type"])) return result("html");
+  if ((parsed === undefined && /<(?:!doctype\s+html|html|head|body|form|title|script|meta|noscript|iframe)\b/i.test(raw.slice(0, 2048)))
+    || /text\/html|application\/xhtml\+xml/i.test(headers.get("content-type") ?? "")) return result("html");
   if (parsed === undefined) return result("nonJson");
   return result(stage === "models" ? classifyList(data, protocol) : classifyGeneration(data, protocol, stage));
 }
@@ -299,7 +324,8 @@ async function probeStage(
       signal,
     });
   } catch (error) {
-    return { stage, kind: error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network" };
+    const timeout = (error instanceof DOMException || error instanceof Error) && error.name === "TimeoutError";
+    return { stage, kind: timeout ? "timeout" : "network" };
   }
   return inspect(response, protocol, stage, apiKey);
 }

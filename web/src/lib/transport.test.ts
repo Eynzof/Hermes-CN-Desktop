@@ -3,6 +3,8 @@ import { debugBus } from "./debug-bus";
 import {
   downloadExternalImageFile,
   fetchExternalJSON,
+  fetchExternalProbe,
+  fetchExternalText,
   fetchJSON,
   fetchMediaDataUrl,
   uploadAttachmentFile,
@@ -32,6 +34,95 @@ afterAll(() => {
   if (windowStubbed) {
     delete (globalThis as { window?: unknown }).window;
   }
+});
+
+describe("browser external request cancellation on older WebKit", () => {
+  const url = "https://relay.test/v1/models";
+  const requests = [
+    { name: "probe", run: (signal: AbortSignal) => fetchExternalProbe(url, { method: "GET", headers: {}, signal }) },
+    { name: "JSON", run: (signal: AbortSignal) => fetchExternalJSON(url, { signal }) },
+    { name: "text", run: (signal: AbortSignal) => fetchExternalText(url, { signal }) },
+  ];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("AbortSignal", class LegacyAbortSignal {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    debugBus.clear();
+  });
+
+  it.each(requests)("$name works without AbortSignal.timeout/any and releases the timer and listener", async ({ run }) => {
+    const parent = new AbortController();
+    const remove = vi.spyOn(parent.signal, "removeEventListener");
+    let signal!: AbortSignal;
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+      signal = init.signal;
+      return new Response("{}");
+    }));
+    await run(parent.signal);
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+    parent.abort();
+    expect(signal.aborted).toBe(false);
+  });
+
+  it.each(requests)("$name forwards caller cancellation when only AbortSignal.any is missing", async ({ run }) => {
+    vi.stubGlobal("AbortSignal", { timeout: () => new AbortController().signal });
+    const parent = new AbortController();
+    let signal!: AbortSignal;
+    vi.stubGlobal("fetch", vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      signal = init.signal;
+      signal.addEventListener("abort", () => reject(signal.reason));
+    })));
+    const result = run(parent.signal).catch(error => error);
+    parent.abort();
+    expect(signal.aborted).toBe(true);
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(requests)("$name does not start a pre-cancelled request", async ({ run }) => {
+    const parent = new AbortController();
+    parent.abort();
+    vi.stubGlobal("fetch", vi.fn());
+    await expect(run(parent.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(requests)("$name times out a stalled body even when the browser loses the abort reason", async ({ name, run }) => {
+    const parent = new AbortController();
+    const remove = vi.spyOn(parent.signal, "removeEventListener");
+    let signal!: AbortSignal;
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+      signal = init.signal;
+      const read = () => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      });
+      return { ok: true, status: 200, headers: new Headers(), text: read, json: read };
+    }));
+    const result = run(parent.signal).catch(error => error);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.reason).toMatchObject({ name: "TimeoutError" });
+    const error = await result;
+    if (name === "JSON") expect(error).toMatchObject({ message: expect.stringContaining("超时") });
+    else expect(error).toMatchObject({ name: "TimeoutError" });
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cleans up the timeout for external image downloads too", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("image", { headers: { "content-type": "image/png" } })));
+    expect((await downloadExternalImageFile("https://relay.test/p.png")).type).toBe("image/png");
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe("transport · debug-bus integration", () => {

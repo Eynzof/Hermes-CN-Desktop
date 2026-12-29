@@ -56,6 +56,26 @@ describe("ModelDiagnosticsPanel", () => {
     expect(screen.queryByRole("button", { name: "复制请求编号" })).toBeNull();
   });
 
+  it("never renders or copies a request number containing a fragment of a key", async () => {
+    send.mockResolvedValueOnce(response({ request_id: "req_example-key-9384" }, 401));
+    render(<ModelDiagnosticsPanel {...props} apiKey="sk-example-key-9384" />);
+    start();
+    expect(await screen.findByText(/401/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("example-key-9384");
+    expect(screen.queryByRole("button", { name: "复制请求编号" })).toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("explains the probe's small output budget for reasoning-only replies", async () => {
+    send.mockResolvedValueOnce(response(list)).mockResolvedValueOnce(response({
+      choices: [{ message: { reasoning_content: "internal reasoning" } }],
+    }));
+    render(<ModelDiagnosticsPanel {...props} />);
+    start();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/诊断请求.*输出.*思考.*正文/);
+    expect(document.body.textContent).not.toContain("internal reasoning");
+  });
+
   it.each([
     { providerId: "custom:other" }, { baseUrl: "https://other.test" },
     { model: "other" }, { apiMode: "anthropic_messages" as const }, { apiKey: "another" },
@@ -89,13 +109,22 @@ describe("ModelDiagnosticsPanel", () => {
     expect(screen.queryByText(/stale-secret/)).toBeNull();
   });
 
-  it("allows explicit cancellation without running further stages", async () => {
-    send.mockResolvedValueOnce(response(list)).mockReturnValueOnce(new Promise(() => {}));
+  it.each([1, 2])("retains %i completed steps on stop and clears them on restart", async completed => {
+    send.mockResolvedValueOnce(response({ ...list, request_id: "req_78cc" }));
+    if (completed === 2) send.mockResolvedValueOnce(response(chat));
+    send.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(response({}, 403));
     render(<ModelDiagnosticsPanel {...props} />);
     start();
-    expect(await screen.findByText("通过")).toBeTruthy();
+    expect(await screen.findByText("req_78cc")).toBeTruthy();
+    expect(screen.getAllByText("通过")).toHaveLength(completed);
     fireEvent.click(screen.getByRole("button", { name: "停止诊断" }));
     expect(screen.getByRole("button", { name: "开始诊断" })).toBeTruthy();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(completed + 1);
+    expect(screen.getAllByText("通过")).toHaveLength(completed);
+    expect(screen.getAllByText("未执行")).toHaveLength(3 - completed);
+    expect(screen.getByText("req_78cc")).toBeTruthy();
+    start();
+    expect(screen.queryByText("req_78cc")).toBeNull();
+    expect(await screen.findByText(/403/)).toBeTruthy();
   });
 });

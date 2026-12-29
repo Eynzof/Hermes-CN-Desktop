@@ -203,13 +203,42 @@ export async function readFileDataUrl(path: string): Promise<string | null> {
 
 const EXTERNAL_FETCH_TIMEOUT_MS = 15_000;
 
-function timeoutSignal(parent?: AbortSignal): AbortSignal {
-  // AbortSignal.timeout is widely supported (Chrome 103+/Safari 16+/Electron
-  // recent), but we still combine with caller's signal if provided.
-  const own = AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS);
-  if (!parent) return own;
-  if (typeof AbortSignal.any === "function") return AbortSignal.any([own, parent]);
-  return own;
+// Safari 15 has AbortController, but lacks AbortSignal.timeout and AbortSignal.any.
+function timeoutSignal(parent?: AbortSignal | null) {
+  throwIfAborted(parent);
+  const controller = new AbortController();
+  const cancel = () => controller.abort(parent?.reason);
+  parent?.addEventListener("abort", cancel, { once: true });
+  let timeoutError: DOMException | undefined;
+  const timer = setTimeout(() => {
+    if (controller.signal.aborted) return;
+    timeoutError = new DOMException("Request timed out", "TimeoutError");
+    controller.abort(timeoutError);
+  }, EXTERNAL_FETCH_TIMEOUT_MS);
+  return {
+    signal: controller.signal,
+    get timeoutError() { return timeoutError; },
+    cleanup() {
+      clearTimeout(timer);
+      parent?.removeEventListener("abort", cancel);
+    },
+  };
+}
+
+async function fetchExternalBrowser<T>(
+  url: string, init: RequestInit, read: (response: Response) => Promise<T>,
+): Promise<T> {
+  const timeout = timeoutSignal(init.signal);
+  try {
+    const response = await fetch(url, { ...init, signal: timeout.signal });
+    // Keep cancellation live while the response body is still being read.
+    return await read(response);
+  } catch (error) {
+    // Older WebKit may report AbortError even if abort() was given a TimeoutError.
+    throw timeout.timeoutError ?? error;
+  } finally {
+    timeout.cleanup();
+  }
 }
 
 export interface ExternalRequestInit extends RequestInit {
@@ -229,11 +258,12 @@ export async function fetchExternalProbe(
     const result = await raceAbort(externalRequest({ path, method, headers, body: body ?? null }), signal);
     return { status: result.status, headers: result.headers, body: result.body };
   }
-  const response = await fetch(path, {
-    method, headers, body, signal: timeoutSignal(signal),
+  return fetchExternalBrowser(path, {
+    method, headers, body, signal,
     credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
-  });
-  return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() };
+  }, async response => ({
+    status: response.status, headers: Object.fromEntries(response.headers), body: await response.text(),
+  }));
 }
 
 function sanitizeTransportText(text: string, redactSecrets?: readonly string[]): string {
@@ -286,30 +316,31 @@ export async function fetchExternalJSON<T>(
     const data = result.body ? JSON.parse(result.body) : null;
     return parser ? parser.parse(data) : data as T;
   }
-  let res: Response;
+  let receivedResponse = false;
   try {
-    res = await fetch(url, { ...fetchInit, headers, signal: timeoutSignal(fetchInit.signal ?? undefined) });
+    return await fetchExternalBrowser(url, { ...fetchInit, headers }, async res => {
+      receivedResponse = true;
+      if (!res.ok) {
+        const safeBody = sanitizeErrorBody(await res.text(), { redactSecrets, omitErrorBody });
+        reportRestFailure(fetchInit.method ?? "GET", safeUrl, res.status, safeBody);
+        throw new Error(`HTTP ${res.status}: ${safeBody}`);
+      }
+      const data = await res.json();
+      return parser ? parser.parse(data) : data as T;
+    });
   } catch (error) {
-    if (error instanceof DOMException && error.name === "TimeoutError") {
+    const name = error instanceof DOMException || error instanceof Error ? error.name : "";
+    if (name === "TimeoutError") {
       reportRestFailure(fetchInit.method ?? "GET", safeUrl, 0, "request timed out");
       throw new Error(`请求 ${safeUrl} 超时（超过 ${EXTERNAL_FETCH_TIMEOUT_MS / 1000} 秒）`);
     }
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw error;
-    }
+    // Do not log parser failures or report an HTTP error again as a network error.
+    if (receivedResponse || name === "AbortError" || fetchInit.signal?.aborted) throw error;
     const rawMessage = error instanceof Error ? error.message : String(error);
     const safeMessage = sanitizeErrorBody(rawMessage, { redactSecrets, omitErrorBody });
     reportRestFailure(fetchInit.method ?? "GET", safeUrl, 0, safeMessage);
     throw safeMessage === rawMessage ? error : new Error(safeMessage);
   }
-  if (!res.ok) {
-    const body = await res.text();
-    const safeBody = sanitizeErrorBody(body, { redactSecrets, omitErrorBody });
-    reportRestFailure(fetchInit.method ?? "GET", safeUrl, res.status, safeBody);
-    throw new Error(`HTTP ${res.status}: ${safeBody}`);
-  }
-  const data = await res.json();
-  return parser ? parser.parse(data) : data as T;
 }
 
 /**
@@ -331,9 +362,10 @@ export async function fetchExternalText(url: string, init?: RequestInit): Promis
     if (!result.ok) throw new Error(`HTTP ${result.status}: ${result.body}`);
     return result.body ?? "";
   }
-  const res = await fetch(url, { ...init, headers, signal: timeoutSignal(init?.signal ?? undefined) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.text();
+  return fetchExternalBrowser(url, { ...init, headers }, async res => {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.text();
+  });
 }
 
 function base64ToArrayBuffer(value: string): ArrayBuffer {
@@ -374,12 +406,12 @@ export async function downloadExternalImageFile(url: string): Promise<File> {
     return new File([data], result.filename, { type: result.mimeType });
   }
 
-  const res = await fetch(url, {
+  const blob = await fetchExternalBrowser(url, {
     headers: { Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.3" },
-    signal: timeoutSignal(),
+  }, async res => {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.blob();
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const blob = await res.blob();
   if (!blob.type.startsWith("image/")) {
     throw new Error("URL 返回的不是图片内容");
   }

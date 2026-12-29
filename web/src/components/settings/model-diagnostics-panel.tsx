@@ -30,7 +30,7 @@ const REASONS: Record<DiagnosticResult["kind"], string> = {
   nonJson: "响应不是 JSON，请检查 API 地址和代理。",
   notList: "响应不是模型列表，请检查接口格式和地址。",
   empty: "响应为空，请检查模型和中转服务。",
-  reasoningOnly: "只收到思考内容，没有正文。请检查推理设置和输出上限。",
+  reasoningOnly: "诊断请求的输出上限较低，本次只收到思考内容，没有正文。",
   protocol: "响应与所选协议不符，请核对接口格式、地址和模型名。",
   toolsUnsupported: "服务拒绝了工具调用格式，请检查模型和中转是否支持。",
   toolChoice: "服务拒绝指定工具调用方式，尚未验证自动调用能力。",
@@ -77,13 +77,13 @@ export function ModelDiagnosticsPanel({
   }, [providerId, model, baseUrl, apiMode, apiKey, supportsModelListing, disabled]);
 
   async function toggle() {
-    setRows([]);
     if (active.current) {
       active.current.abort();
       active.current = null;
       setRunning(false);
       return;
     }
+    setRows([]);
     const controller = new AbortController();
     active.current = controller;
     const generation = getProfileSwitchGeneration();

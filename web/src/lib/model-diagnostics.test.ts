@@ -124,6 +124,18 @@ describe("model diagnostics · protocols", () => {
 
 describe("model diagnostics · failures", () => {
   it.each([
+    ["opaque-98765", "prefix-%6Fpaque-98%3765-suffix"],
+    ["a+b/c.1234", "prefix-a%2bb%2fc%2E1234"],
+    ["A123", "%41123"],
+    ["a/b", "a%2fb"],
+    ["random", "%E0%A4%A"],
+  ])("blocks URL-encoded keys and malformed paths before I/O (%#)", async (apiKey, path) => {
+    const rows = await runModelDiagnostics({ ...input, apiKey, baseUrl: input.baseUrl + path });
+    expect(rows).toEqual([{ stage: "models", kind: "invalidUrl" }]);
+    expect(external).not.toHaveBeenCalled();
+  });
+
+  it.each([
     "https://alice:password@relay.test/v1", "https://alice@relay.test",
     "https://relay.test/v1?key=secret", "https://relay.test/v1?", "https://relay.test/#token",
     "file:///bad", "malformed", "http://public.test/v1", "https://relay.test/v1/" + input.apiKey,
@@ -140,11 +152,59 @@ describe("model diagnostics · failures", () => {
     [{ data: "not an array" }, "notList"], [{ models: [{ name: "models/demo" }] }, "notList"],
     [{ object: "list", data: [{ object: "user", id: "123" }] }, "notList"],
     [{ data: [] }, "empty"], ["<!-- login -->\n<html>redirect</html>", "html"],
+    ['<META http-equiv="refresh" content="0; url=/login">', "html"],
+    ["<noscript>Enable JS</noscript>", "html"], ["<iframe src='/auth'></iframe>", "html"],
     [{ error: { code: "invalid_api_key" } }, "auth"],
   ])("rejects a false 200 before any paid test (%#)", async (body, kind) => {
     enqueue(body);
     expect(await runModelDiagnostics(input)).toEqual([{ stage: "models", kind, status: 200 }]);
     expect(external).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["Content-Type", "TEXT/HTML; charset=utf-8"],
+    ["CoNtEnT-TyPe", "application/xhtml+xml"],
+  ])("treats %s %s as an interstitial even when the body looks valid", async (header, value) => {
+    external.mockResolvedValueOnce(response(list, 200, { [header]: value, "X-Request-Id": "req_5630" }));
+    expect(await runModelDiagnostics(input)).toEqual([
+      { stage: "models", kind: "html", status: 200, requestId: "req_5630" },
+    ]);
+    expect(external).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [{ success: false, msg: "invalid_api_key" }, "auth"],
+    [{ ok: false, error_msg: "insufficient_quota" }, "quota"],
+    [{ status: "error", detail: "content policy" }, "policy"],
+    [{ status: "failed" }, "http"],
+    [{ error_code: "rate_limit_exceeded" }, "rateLimit"],
+    [{ error_code: 401 }, "auth"],
+  ])("stops on a 200 failure envelope despite a valid model list (%#)", async (error, kind) => {
+    enqueue({ ...list, ...error, message: "request failed", request_id: "req_1478" });
+    expect(await runModelDiagnostics(input)).toEqual([
+      { stage: "models", kind, status: 200, requestId: "req_1478" },
+    ]);
+    expect(external).toHaveBeenCalledOnce();
+  });
+
+  it("rejects failed 200 chat replies before billing a tool request", async () => {
+    enqueue(list, { ...chat, success: false, msg: "insufficient_quota" });
+    expect((await runModelDiagnostics(input)).at(-1)).toEqual({ stage: "chat", kind: "quota", status: 200 });
+    expect(external).toHaveBeenCalledTimes(2);
+  });
+
+  it("detects Responses policy filtering in incomplete_details", async () => {
+    enqueue(list, { status: "incomplete", incomplete_details: { reason: "content_filter" }, output: [] });
+    expect((await runModelDiagnostics({ ...input, apiMode: "codex_responses" })).at(-1))
+      .toEqual({ stage: "chat", kind: "policy", status: 200 });
+    expect(external).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes a WebKit DOMException that does not inherit from Error", async () => {
+    class WebKitException { name = "TimeoutError"; }
+    vi.stubGlobal("DOMException", WebKitException);
+    external.mockRejectedValueOnce(new WebKitException());
+    expect(await runModelDiagnostics(input)).toEqual([{ stage: "models", kind: "timeout" }]);
   });
 
   it.each([
@@ -204,6 +264,8 @@ describe("model diagnostics · failures", () => {
     [message({ tool_calls: [{ ...call, function: { name: "ping_echo", arguments: "{" } }] }), 200, "toolInvalid"],
     [message({ tool_calls: [{ ...call, id: "" }] }), 200, "toolInvalid"],
     [{ error: { message: "unsupported tools schema" } }, 400, "toolsUnsupported"],
+    [{ error: { message: "tools not implemented" } }, 501, "toolsUnsupported"],
+    [{ ...tools, ok: false, error_msg: "unsupported tools schema" }, 200, "toolsUnsupported"],
     [{ error: { message: "tool_choice is unsupported" } }, 400, "toolChoice"],
     [{ error: { message: "unsupported function_call" } }, 400, "toolsUnsupported"],
     [{ error: { message: "bad model" } }, 400, "http"],
@@ -217,6 +279,24 @@ describe("model diagnostics · failures", () => {
 });
 
 describe("model diagnostics · request IDs and cancellation", () => {
+  it.each([
+    [input.apiKey, "req_example-key-9384"],
+    [input.apiKey, "example-key-9384-1"],
+    [input.apiKey, "req_SKEXAMPLEKEY938"],
+    [input.apiKey, "K-EY9_38"],
+    ["a1b2c3d4.e5f6g7h8", "req_a1b2c3d4"],
+    ["a1b2c3d4.e5f6g7h8", "e5_f6_g7_h8_1"],
+    ["a1b2c3d4.e5f6g7h8", "req_c3d4-e5f6"],
+  ])("rejects partial keys in headers and JSON after normalization (%#)", async (apiKey, value) => {
+    external.mockResolvedValueOnce(response({ error: { request_id: value } }, 403, { "x-request-id": value }));
+    expect(await runModelDiagnostics({ ...input, apiKey })).toEqual([{ stage: "models", kind: "auth", status: 403 }]);
+  });
+
+  it("can still use a safe body ID after discarding a credential fragment in a header", async () => {
+    external.mockResolvedValueOnce(response({ request_id: "req_2498ef" }, 401, { "Request-ID": "req_examplekey938" }));
+    expect((await runModelDiagnostics(input))[0].requestId).toBe("req_2498ef");
+  });
+
   it.each(["X-Request-ID", "Request-Id", "anthropic-request-id", "x-amzn-requestid", "CF-Ray", "x-goog-request-id"])(
     "preserves only the validated %s", async header => {
       external.mockResolvedValueOnce(response("opaque secret", 403, { [header]: "982e7521be37a900-SJC" }));
