@@ -2,7 +2,11 @@
 import { useRef } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useTimelineScroll } from "./use-timeline-scroll";
+import {
+  CAP_AT_TOP_MARGIN_PX,
+  resolveFollowRole,
+  useTimelineScroll,
+} from "./use-timeline-scroll";
 import type { ChatMessage } from "./chat-types";
 
 class RecordingResizeObserver {
@@ -580,5 +584,136 @@ describe("useTimelineScroll bottom inset resilience", () => {
 
     unmount();
     expect(viewport.dataset.timelineStreaming).toBeUndefined();
+  });
+});
+
+function CapAtTopHarness({
+  latest,
+  onHandle,
+}: {
+  latest?: ChatMessage;
+  onHandle: (handle: { pinToBottom: () => void; jumpToLatest: () => void }) => void;
+}) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const { mode, followRole, streamingCapped, pinToBottom, jumpToLatest, onScroll, onWheel } =
+    useTimelineScroll(viewportRef, contentRef, latest);
+  onHandle({ pinToBottom, jumpToLatest });
+
+  return (
+    <div
+      data-mode={mode}
+      data-follow-role={followRole}
+      data-streaming-capped={streamingCapped ? "true" : "false"}
+    >
+      <div ref={viewportRef} data-testid="viewport" onScroll={onScroll} onWheel={onWheel}>
+        <div ref={contentRef} data-testid="content">
+          {latest ? (
+            <div
+              data-testid="latest-item"
+              data-part="timeline-item"
+              data-message-id={latest.id}
+              data-streaming={latest.status === "streaming" ? "true" : undefined}
+            />
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+describe("useTimelineScroll CapAtTop vs ToFoot (H250 1.1)", () => {
+  it("classifies user messages as ToFoot and streaming assistant replies as CapAtTop", () => {
+    expect(resolveFollowRole({ id: "u1", role: "user", createdAt: 1, text: "hi" })).toBe("ToFoot");
+    expect(
+      resolveFollowRole({ id: "a1", role: "assistant", createdAt: 2, status: "streaming", text: "..." }),
+    ).toBe("CapAtTop");
+    expect(
+      resolveFollowRole({ id: "a1", role: "assistant", createdAt: 2, status: "complete", text: "done" }),
+    ).toBe("ToFoot");
+  });
+
+  it("stops scrolling once a long streaming assistant reply reaches top margin, exposes streamingCapped, keeps position on finish, and uncappped jumps on demand", () => {
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+
+    let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
+    const { getByTestId, container, rerender } = render(
+      <CapAtTopHarness
+        latest={{ id: "a-long", role: "assistant", createdAt: 2, status: "streaming", text: "intro" }}
+        onHandle={(next) => { handle = next; }}
+      />,
+    );
+
+    const viewport = getByTestId("viewport");
+    const bubbleItem = getByTestId("latest-item");
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1100,
+      clientHeight: 600,
+      scrollTop: 500,
+    });
+    // Assistant reply begins at scroll offset 900 -> CapAtTop ceiling is 900 - 24 = 876.
+    Object.defineProperty(bubbleItem, "offsetTop", { configurable: true, get: () => 900 });
+    const observer = RecordingResizeObserver.instances[0]!;
+
+    // Short growth (maxScrollTop = 800 <= 876): follows bottom normally without capping.
+    metrics.setScrollHeight(1400);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBe(800);
+    expect(container.firstElementChild?.getAttribute("data-streaming-capped")).toBe("false");
+
+    // Long growth (maxScrollTop = 1500 > 876): stops at cap (876) so opening lines stay in view!
+    metrics.setScrollHeight(2100);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBe(900 - CAP_AT_TOP_MARGIN_PX);
+    expect(container.firstElementChild?.getAttribute("data-streaming-capped")).toBe("true");
+
+    // Further growth to 3000px MUST NOT push opening lines off-screen.
+    metrics.setScrollHeight(3000);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBe(900 - CAP_AT_TOP_MARGIN_PX);
+    expect(container.firstElementChild?.getAttribute("data-streaming-capped")).toBe("true");
+
+    // When streaming completes while capped, viewport stays anchored at opening lines (never catapulted to 2400).
+    rerender(
+      <CapAtTopHarness
+        latest={{ id: "a-long", role: "assistant", createdAt: 2, status: "complete", text: "full reply" }}
+        onHandle={(next) => { handle = next; }}
+      />,
+    );
+    expect(metrics.getScrollTop()).toBe(900 - CAP_AT_TOP_MARGIN_PX);
+    expect(container.firstElementChild?.getAttribute("data-streaming-capped")).toBe("false");
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
+
+    // Clicking jumpToLatest explicitly jumps to the actual bottom.
+    act(() => {
+      handle!.jumpToLatest();
+    });
+    expect(metrics.getScrollTop()).toBe(2400);
+
+    // Sending a new user message (`ToFoot`) always pins to bottom.
+    metrics.setScrollHeight(3200);
+    rerender(
+      <CapAtTopHarness
+        latest={{ id: "u-next", role: "user", createdAt: 3, status: "complete", text: "follow up" }}
+        onHandle={(next) => { handle = next; }}
+      />,
+    );
+    expect(metrics.getScrollTop()).toBe(2600);
+    expect(container.firstElementChild?.getAttribute("data-follow-role")).toBe("ToFoot");
   });
 });

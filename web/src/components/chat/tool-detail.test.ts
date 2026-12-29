@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ChatToolItem } from "./chat-types";
 import {
+  cleanCommand,
   formatToolCallDetail,
   formatToolRowSummary,
+  isOpaqueId,
+  summaryCommand,
   toolSemanticMeta,
 } from "./tool-detail";
 
@@ -205,5 +208,76 @@ describe("formatToolCallDetail", () => {
     expect(detail.meta).toContainEqual({ label: "id", value: "abc" });
     expect(detail.input?.text).toContain('"foo": 1');
     expect(detail.output?.text).toContain('"alpha": 1');
+  });
+});
+
+describe("command denoising, opaque ID filtering, and structured diff blocks (H250 1.9 / 1.10)", () => {
+  it("strips leading cd, export, set -euo pipefail, comments, and redundant workspace prefixes", () => {
+    const noisy = [
+      "# Run tests in repo",
+      "set -euo pipefail",
+      "cd /Users/enzo/repo && export NODE_ENV=test && pnpm test /Users/enzo/repo/src/app.test.ts",
+    ].join("\n");
+
+    expect(cleanCommand(noisy, "/Users/enzo/repo")).toBe("pnpm test src/app.test.ts");
+    expect(summaryCommand(noisy, "/Users/enzo/repo")).toBe("pnpm test src/app.test.ts");
+
+    const sessionPrefixed =
+      "cd /Users/enzo/.stillfail/sessions/chat/c-abc12345/workspace && rg TODO /Users/enzo/.stillfail/sessions/chat/c-abc12345/workspace/web/src/app.tsx";
+    expect(summaryCommand(sessionPrefixed)).toBe("rg TODO web/src/app.tsx");
+  });
+
+  it("filters opaque UUIDs, hex hashes, and prefixed subagent IDs from row summaries", () => {
+    expect(isOpaqueId("550e8400-e29b-41d4-a716-446655440000")).toBe(true);
+    expect(isOpaqueId("deadbeef12345678")).toBe(true);
+    expect(isOpaqueId("subagent-a1b2c3d4")).toBe(true);
+    expect(isOpaqueId("docs-reviewer")).toBe(false);
+
+    // Agent tool with opaque UUID target + human goal picks human goal, never UUID.
+    expect(
+      formatToolRowSummary(
+        makeTool({
+          name: "delegate_task",
+          arguments: {
+            to: "550e8400-e29b-41d4-a716-446655440000",
+            goal: "检查滚动锚点单测",
+          },
+        }),
+      ),
+    ).toBe("检查滚动锚点单测");
+
+    // Tool whose only context is an opaque hex ID suppresses it instead of showing garbage.
+    expect(
+      formatToolRowSummary(
+        makeTool({
+          name: "send_message",
+          arguments: { to: "subagent_9f8e7d6c5b" },
+          context: "a1b2c3d4e5f60708",
+        }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("produces structured kind='diff' blocks with surrounding context lines for patch/edit tools", () => {
+    const detail = formatToolCallDetail(
+      makeTool({
+        name: "patch",
+        arguments: {
+          path: "web/src/app.ts",
+          old_string: "const a = 1;\nconst b = 2;\nconst c = 3;",
+          new_string: "const a = 1;\nconst b = 42;\nconst c = 3;",
+        },
+        summary: JSON.stringify({ success: true }),
+      }),
+    );
+
+    expect(detail.input?.kind).toBe("diff");
+    expect(detail.input?.diffStats).toEqual({ added: 1, removed: 1 });
+    expect(detail.input?.diffLines?.map((l) => l.kind)).toEqual([
+      "context",
+      "remove",
+      "add",
+      "context",
+    ]);
   });
 });

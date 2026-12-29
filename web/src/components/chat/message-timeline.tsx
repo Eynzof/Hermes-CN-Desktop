@@ -29,7 +29,9 @@ import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { classifyPromptNotice } from "@/lib/prompt-recovery";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
+import { buildReadAnchorKey, hasRestorableOpenPlacement, useTimelineReadAnchor } from "@/lib/read-anchor";
 import { getReadableText, type RetryNowResult } from "./timeline/message-blocks";
+import { NoticeGroup, StreamingCappedPill, UnreadDivider, partitionTimelineNotices } from "./timeline/notice-group";
 import type { RetryWaitState } from "@/stores/chat-runtime/types";
 import { MessageBubble, type TimelineMessageActionsProps } from "./timeline/message-bubble";
 import {
@@ -122,6 +124,8 @@ export interface MessageTimelineProps {
   isLoadingOlderFromServer?: boolean;
   /** 上滑触顶或点击加载更早历史时向服务端拉取上一页。 */
   onLoadOlderFromServer?: () => Promise<boolean> | void;
+  /** 可选显式未读分割线锚点消息 ID（优先于持久化记录，常用于单测与直达定位）。 */
+  unreadDividerMessageId?: string | null;
 }
 
 const DAY_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
@@ -152,6 +156,7 @@ export function MessageTimeline({
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE, windowStep = TIMELINE_WINDOW_EXPAND_STEP,
   active = true, sessionKey, sessionId, profile,
   hasMoreOlderFromServer = false, isLoadingOlderFromServer = false, onLoadOlderFromServer,
+  unreadDividerMessageId: explicitUnreadDividerMessageId,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -183,33 +188,20 @@ export function MessageTimeline({
   const effectiveFindActiveIndex = findExternal ? findExternal.activeIndex : findActiveIndex;
   const { controls: speechControls, play: playSpeech } = useSpeechPlayback(ownerProfile);
   const visibleMessages = useMemo(
-    () =>
-      messages.filter(
-        (message) =>
-          message.text ||
-          message.reasoning ||
-          message.images?.length ||
-          message.tools?.length ||
-          message.blocks?.length ||
-          message.moa,
-      ),
+    () => messages.filter((m) => m.text || m.reasoning || m.images?.length || m.tools?.length || m.blocks?.length || m.moa),
     [messages],
   );
 
   // 长对话渐进尾窗口：换会话（或从空态首次加载出消息）时同步锚定到尾部，
   // 同会话追加或服务端前插更早历史时保持当前阅读窗口不重置。
   const sessionWindowKey = sessionKey || computeSessionWindowKey(visibleMessages);
-  const effectiveWindowSize = active
-    ? windowInitialSize
-    : Math.min(windowInitialSize, TIMELINE_POOL_HIDDEN_TRIM_SIZE);
+  const effectiveWindowSize = active ? windowInitialSize : Math.min(windowInitialSize, TIMELINE_POOL_HIDDEN_TRIM_SIZE);
   const [windowState, setWindowState] = useState(() => ({
     key: sessionWindowKey,
     initialized: visibleMessages.length > 0,
     start: computeInitialWindowStart(visibleMessages.length, effectiveWindowSize),
   }));
-  const needsInitialTailAnchor =
-    windowState.key !== sessionWindowKey ||
-    (!windowState.initialized && visibleMessages.length > 0);
+  const needsInitialTailAnchor = windowState.key !== sessionWindowKey || (!windowState.initialized && visibleMessages.length > 0);
   const rawWindowStart = needsInitialTailAnchor
     ? computeInitialWindowStart(visibleMessages.length, effectiveWindowSize)
     : windowState.start;
@@ -228,10 +220,7 @@ export function MessageTimeline({
         : -1,
     [active, clampedWindowStart, effectiveFindOpen, effectiveFindQuery, visibleMessages],
   );
-  const mountedWindowStart = hiddenFindMatchIndex >= 0
-    ? Math.min(clampedWindowStart, hiddenFindMatchIndex)
-    : clampedWindowStart;
-
+  const mountedWindowStart = hiddenFindMatchIndex >= 0 ? Math.min(clampedWindowStart, hiddenFindMatchIndex) : clampedWindowStart;
   const mountedMessages = useMemo(
     () => (mountedWindowStart > 0 ? visibleMessages.slice(mountedWindowStart) : visibleMessages),
     [mountedWindowStart, visibleMessages],
@@ -242,13 +231,7 @@ export function MessageTimeline({
 
   useEffect(() => {
     const initialized = visibleMessages.length > 0;
-    if (
-      windowState.key === sessionWindowKey &&
-      windowState.initialized === initialized &&
-      windowState.start === mountedWindowStart
-    ) {
-      return;
-    }
+    if (windowState.key === sessionWindowKey && windowState.initialized === initialized && windowState.start === mountedWindowStart) return;
     setWindowState({ key: sessionWindowKey, initialized, start: mountedWindowStart });
   }, [mountedWindowStart, sessionWindowKey, visibleMessages.length, windowState.initialized, windowState.key, windowState.start]);
 
@@ -265,9 +248,7 @@ export function MessageTimeline({
     if (!active) return "";
     const ids: string[] = [];
     for (const message of mountedMessages) {
-      if (message.role === "user" && !isSkillInvocationText(message.text)) {
-        ids.push(message.id);
-      }
+      if (message.role === "user" && !isSkillInvocationText(message.text)) ids.push(message.id);
     }
     return ids.join("\0");
   }, [active, mountedMessages]);
@@ -286,12 +267,26 @@ export function MessageTimeline({
     return nextPlans;
   }, [active, messageActions, visibleMessages]);
 
-  useEffect(() => {
-    if (messageActions?.busy) setEditingMessageId(null);
-  }, [messageActions?.busy]);
+  useEffect(() => { if (messageActions?.busy) setEditingMessageId(null); }, [messageActions?.busy]);
 
-  const { mode, current: scrollMode, navigationTarget, pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel } =
-    useTimelineScroll(containerRef, messagesRef, messages.at(-1), false, !active);
+  const anchorKey = buildReadAnchorKey(profile ?? ownerProfile, sessionId, sessionKey);
+  const skipInitialPin = hasRestorableOpenPlacement(anchorKey, explicitUnreadDividerMessageId);
+  const {
+    mode, streamingCapped, current: scrollMode, navigationTarget,
+    pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel,
+  } = useTimelineScroll(containerRef, messagesRef, messages.at(-1), false, !active, { skipInitialPin });
+
+  const expandWindowForAnchor = useCallback((targetIndex: number) => {
+    setWindowState((prev) => {
+      const nextStart = expandWindowToIncludeIndex(prev.start, targetIndex);
+      return nextStart === prev.start ? prev : { key: sessionWindowKey, initialized: true, start: nextStart };
+    });
+  }, [sessionWindowKey]);
+
+  const readAnchor = useTimelineReadAnchor({
+    anchorKey, active, loading, visibleMessages, mountedWindowStart, containerRef, messagesRef,
+    syncScrollTop, onExpandWindowToIndex: expandWindowForAnchor, explicitUnreadMessageId: explicitUnreadDividerMessageId,
+  });
 
   // 顶部扩窗或服务端前插更早历史后，在绘制前按新增高度差精确回补 scrollTop，避免画面跳动。
   useIsomorphicLayoutEffect(() => {
@@ -364,8 +359,9 @@ export function MessageTimeline({
       });
     }
     jumpToLatest();
+    readAnchor.dismissUnreadDivider();
     activeTurnStore.set(lastTurnId);
-  }, [activeTurnStore, effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
+  }, [activeTurnStore, effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, readAnchor, sessionWindowKey, visibleMessages.length, windowInitialSize]);
 
   useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
   useImperativeHandle(pinRef, () => pinToBottom, [pinToBottom]);
@@ -582,37 +578,22 @@ export function MessageTimeline({
     scrollFindMarkToCenter(activeMark, containerRef.current, scrollToPosition);
   }, [effectiveFindActiveIndex, effectiveFindOpen, effectiveFindQuery, findMatchCount, scrollToPosition]);
 
-  const handleFindQueryChange = useCallback((next: string) => {
-    setFindQuery(next);
-    setFindActiveIndex(0);
-  }, []);
-
-  const handleFindNext = useCallback(() => {
-    setFindActiveIndex((current) => stepFindIndex(current, findMatchCount, "next"));
-  }, [findMatchCount]);
-
-  const handleFindPrevious = useCallback(() => {
-    setFindActiveIndex((current) => stepFindIndex(current, findMatchCount, "previous"));
-  }, [findMatchCount]);
-
+  const handleFindQueryChange = useCallback((next: string) => { setFindQuery(next); setFindActiveIndex(0); }, []);
+  const handleFindNext = useCallback(() => { setFindActiveIndex((cur) => stepFindIndex(cur, findMatchCount, "next")); }, [findMatchCount]);
+  const handleFindPrevious = useCallback(() => { setFindActiveIndex((cur) => stepFindIndex(cur, findMatchCount, "previous")); }, [findMatchCount]);
   const handleCloseFind = useCallback(() => {
     clearFindMarks(messagesRef.current);
     findMarksRef.current = [];
     setFindMatchCount(0);
     onCloseFind?.();
   }, [onCloseFind]);
-
-  const handleStartEdit = useCallback((messageId: string) => {
-    setEditingMessageId(messageId);
-  }, []);
-
-  const handleCancelEdit = useCallback((messageId: string) => {
-    setEditingMessageId((current) => (current === messageId ? null : current));
-  }, []);
+  const handleStartEdit = useCallback((messageId: string) => { setEditingMessageId(messageId); }, []);
+  const handleCancelEdit = useCallback((messageId: string) => { setEditingMessageId((cur) => (cur === messageId ? null : cur)); }, []);
 
   const handleContainerScroll = useCallback(() => {
     if (!active) return;
     onScroll();
+    readAnchor.recordScrollAnchor();
     const container = containerRef.current;
     if (
       container &&
@@ -622,7 +603,7 @@ export function MessageTimeline({
     ) {
       loadEarlierMessages(false);
     }
-  }, [active, earlierError, loadEarlierMessages, onScroll, scrollMode, showLoadEarlierBar]);
+  }, [active, earlierError, loadEarlierMessages, onScroll, readAnchor, scrollMode, showLoadEarlierBar]);
 
   return (
     <MediaProfileContext.Provider value={ownerProfile}>
@@ -708,58 +689,76 @@ export function MessageTimeline({
               }
             }
             const hasStreamingAssistant = streamingAssistantIndex >= mountedWindowStart;
-            const liveStatusMessage = hasStreamingAssistant
-              ? statusMessage?.trim() || undefined
-              : undefined;
+            const liveStatusMessage = hasStreamingAssistant ? statusMessage?.trim() || undefined : undefined;
+            const segments = partitionTimelineNotices(mountedMessages, mountedWindowStart, {
+              getDayKey: formatDay,
+              unreadDividerMessageId: readAnchor.unreadDividerMessageId,
+            });
+            const activeFindQuery = effectiveFindOpen ? effectiveFindQuery : "";
+
+            const renderMessageItem = (message: ChatMessage, index: number, suppressLeadingMeta = false) => {
+              const previous = visibleMessages[index - 1];
+              const showDate = !suppressLeadingMeta && (!previous || formatDay(previous.createdAt) !== formatDay(message.createdAt));
+              const showUnread = !suppressLeadingMeta && readAnchor.unreadDividerMessageId === message.id;
+              const isLast = index === visibleMessages.length - 1;
+              const isStreamingTarget = index === streamingAssistantIndex;
+              const isLatestAssistant = index === latestAssistantIndex;
+              const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
+              const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
+              const isStreaming = message.status === "streaming";
+              const isEditing = editingMessageId === message.id;
+              return (
+                <div
+                  key={message.id}
+                  className={s.timelineItem}
+                  data-part="timeline-item"
+                  data-message-id={message.id}
+                  data-turn-anchor={isUserTurn ? "true" : undefined}
+                  data-turn-id={isUserTurn ? message.id : undefined}
+                  data-streaming={isStreaming ? "true" : undefined}
+                  data-editing={isEditing ? "true" : undefined}
+                >
+                  {showDate ? <div className={s.dateSeparator} data-part="date-separator">{formatDay(message.createdAt)}</div> : null}
+                  {showUnread ? <UnreadDivider /> : null}
+                  <MessageBubble
+                    sessionId={sessionId} profile={profile} message={message} messageIndex={index}
+                    isLatestAssistant={isLatestAssistant}
+                    turnStartedAt={isLast || isStreamingTarget ? turnStartedAt : undefined}
+                    sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
+                    progressModel={isLast || isStreamingTarget ? progressModel : undefined}
+                    liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
+                    retryWait={isStreamingTarget ? retryWait : undefined}
+                    onRetryNow={isStreamingTarget ? onRetryNow : undefined}
+                    speech={speechControls} onRetry={retry} actionPlan={actionPlans?.get(message.id)}
+                    actions={messageActions} editing={isEditing} onStartEdit={handleStartEdit} onCancelEdit={handleCancelEdit}
+                  />
+                  {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
+                    <PromptActions key={notice.messageId} notice={notice} onEdit={onEditDeliveryNotice} onDismiss={onDismissDeliveryNotice} />
+                  ))}
+                </div>
+              );
+            };
 
             return (
               <>
-                {mountedMessages.map((message, localIndex) => {
-                  const index = mountedWindowStart + localIndex;
-                  const previous = visibleMessages[index - 1];
-                  const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
-                  const isLast = index === visibleMessages.length - 1;
-                  const isStreamingTarget = index === streamingAssistantIndex;
-                  const isLatestAssistant = index === latestAssistantIndex;
-                  // 只有最后一条错误给「重试」：更早的错误之后已经有新的回合了。
-                  const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
-                  const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
-                  const isStreaming = message.status === "streaming";
-                  const isEditing = editingMessageId === message.id;
+                {segments.map((segment) => {
+                  if (segment.kind === "message") {
+                    return renderMessageItem(segment.message, segment.index);
+                  }
+                  const firstMessage = visibleMessages[segment.firstIndex]!;
+                  const prevBeforeGroup = visibleMessages[segment.firstIndex - 1];
+                  const showGroupDate = !prevBeforeGroup || formatDay(prevBeforeGroup.createdAt) !== formatDay(firstMessage.createdAt);
+                  const showGroupUnread = readAnchor.unreadDividerMessageId === firstMessage.id;
                   return (
-                    <div
-                      key={message.id}
-                      className={s.timelineItem}
-                      data-part="timeline-item"
-                      data-turn-anchor={isUserTurn ? "true" : undefined}
-                      data-turn-id={isUserTurn ? message.id : undefined}
-                      data-streaming={isStreaming ? "true" : undefined}
-                      data-editing={isEditing ? "true" : undefined}
-                    >
-                      {showDate ? <div className={s.dateSeparator} data-part="date-separator">{formatDay(message.createdAt)}</div> : null}
-                      <MessageBubble
-                        sessionId={sessionId}
-                        profile={profile}
-                        message={message}
-                        messageIndex={index}
-                        isLatestAssistant={isLatestAssistant}
-                        turnStartedAt={isLast || isStreamingTarget ? turnStartedAt : undefined}
-                        sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
-                        progressModel={isLast || isStreamingTarget ? progressModel : undefined}
-                        liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
-                        retryWait={isStreamingTarget ? retryWait : undefined}
-                        onRetryNow={isStreamingTarget ? onRetryNow : undefined}
-                        speech={speechControls}
-                        onRetry={retry}
-                        actionPlan={actionPlans?.get(message.id)}
-                        actions={messageActions}
-                        editing={isEditing}
-                        onStartEdit={handleStartEdit}
-                        onCancelEdit={handleCancelEdit}
+                    <div key={segment.key} data-part="timeline-notice-group">
+                      {showGroupDate ? <div className={s.dateSeparator} data-part="date-separator">{formatDay(firstMessage.createdAt)}</div> : null}
+                      {showGroupUnread ? <UnreadDivider /> : null}
+                      <NoticeGroup
+                        older={segment.older}
+                        recent={segment.recent}
+                        findQuery={activeFindQuery}
+                        renderNotice={(entry) => renderMessageItem(entry.message, entry.index, true)}
                       />
-                      {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
-                        <PromptActions key={notice.messageId} notice={notice} onEdit={onEditDeliveryNotice} onDismiss={onDismissDeliveryNotice} />
-                      ))}
                     </div>
                   );
                 })}
@@ -776,6 +775,7 @@ export function MessageTimeline({
           {pendingApproval}
         </div>
       </div>
+      {streamingCapped && active ? <StreamingCappedPill onJumpToLatest={handleJumpToLatest} /> : null}
       <TurnNavigator
         turns={turnAnchors}
         activeTurnStore={activeTurnStore}

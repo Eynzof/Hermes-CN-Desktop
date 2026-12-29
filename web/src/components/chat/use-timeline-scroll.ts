@@ -13,7 +13,89 @@ const SMOOTH_FOLLOW_TAU_MS = 45;
 const MIN_SCROLL_DT_MS = 4;
 const MAX_SCROLL_DT_MS = 50;
 
-type ScrollMode = "following" | "reading" | "unread";
+/** Comfortable top breathing room kept above a streaming assistant reply when CapAtTop engages. */
+export const CAP_AT_TOP_MARGIN_PX = 24;
+
+export type ScrollMode = "following" | "reading" | "unread";
+export type FollowRole = "ToFoot" | "CapAtTop";
+
+export interface UseTimelineScrollOptions {
+  /** Skip automatic initial pinToBottom on mount/reactivation so saved anchor / unread divider can place scroll. */
+  skipInitialPin?: boolean;
+  /** Minimum top margin (px) preserved when CapAtTop stops following a long streaming assistant reply. */
+  capAtTopMarginPx?: number;
+}
+
+export function resolveFollowRole(latest: ChatMessage | undefined): FollowRole {
+  if (latest?.role === "assistant" && latest.status === "streaming") {
+    return "CapAtTop";
+  }
+  return "ToFoot";
+}
+
+function escapeSelectorAttr(value: string): string {
+  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(value)
+    : value.replace(/["\\]/g, "\\$&");
+}
+
+function findStreamingAssistantAnchor(
+  contentEl: HTMLElement | null,
+  latestId: string | undefined,
+): HTMLElement | null {
+  if (!contentEl) return null;
+  if (latestId) {
+    const escaped = escapeSelectorAttr(latestId);
+    const byId = contentEl.querySelector<HTMLElement>(
+      `[data-part="timeline-item"][data-message-id="${escaped}"][data-streaming="true"], [data-part="message-row"][data-message-id="${escaped}"][data-role="assistant"]`,
+    );
+    if (byId) return byId;
+  }
+  const nodes = contentEl.querySelectorAll<HTMLElement>(
+    '[data-part="timeline-item"][data-streaming="true"], [data-part="message-bubble"][data-role="assistant"][data-streaming="true"]',
+  );
+  return nodes.length > 0 ? nodes[nodes.length - 1]! : null;
+}
+
+/**
+ * Compute the maximum `scrollTop` allowed while CapAtTop follows a streaming assistant reply so
+ * its opening lines stay below the viewport's top edge (+ frosted header inset / margin).
+ * Returns `null` when no measurable streaming bubble exists in the DOM.
+ */
+export function computeCapScrollTop(
+  viewport: HTMLElement,
+  content: HTMLElement | null,
+  latestId: string | undefined,
+  marginPx = CAP_AT_TOP_MARGIN_PX,
+): number | null {
+  const target = findStreamingAssistantAnchor(content, latestId);
+  if (!target) return null;
+
+  const viewportRect = viewport.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const hasRectGeometry =
+    viewportRect.height > 0 ||
+    targetRect.height > 0 ||
+    targetRect.top !== 0 ||
+    viewportRect.top !== 0;
+
+  let anchorTopInScroll: number;
+  if (hasRectGeometry) {
+    anchorTopInScroll = viewport.scrollTop + (targetRect.top - viewportRect.top);
+  } else if (target.offsetTop > 0) {
+    anchorTopInScroll = target.offsetTop;
+  } else {
+    return null;
+  }
+
+  let scrollPaddingTop = 0;
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    const parsed = Number.parseFloat(window.getComputedStyle(viewport).scrollPaddingTop);
+    if (Number.isFinite(parsed) && parsed > 0) scrollPaddingTop = parsed;
+  }
+  const topMargin = Math.max(marginPx, scrollPaddingTop > 0 ? scrollPaddingTop + 12 : marginPx);
+  return Math.max(0, Math.floor(anchorTopInScroll - topMargin));
+}
 
 export function modeAfterScroll(mode: ScrollMode, distance: number, movement: number): ScrollMode {
   if (movement <= -UPWARD_DRAG_EPSILON_PX && distance > bottomTolerance) {
@@ -29,17 +111,37 @@ export function useTimelineScroll(
   latest: ChatMessage | undefined,
   readingHistory = false,
   suspended = false,
+  options?: UseTimelineScrollOptions,
 ) {
+  const skipInitialPin = options?.skipInitialPin ?? false;
+  const capMarginPx = options?.capAtTopMarginPx ?? CAP_AT_TOP_MARGIN_PX;
+
   const [mode, setMode] = useState<ScrollMode>("following");
+  const [streamingCapped, setStreamingCapped] = useState(false);
   const current = useRef<ScrollMode>("following");
+  const streamingCappedRef = useRef(false);
+  const cappedMessageIdRef = useRef<string | null>(null);
+  const uncappedMessageIdRef = useRef<string | null>(null);
   const lastTop = useRef(0);
   const lastAppliedTopRef = useRef<number | null>(null);
   const navigationTarget = useRef<number | null>(null);
   const isStreaming = latest?.status === "streaming";
+  const followRole = resolveFollowRole(latest);
   const isStreamingRef = useRef(isStreaming);
   isStreamingRef.current = isStreaming;
+  const latestIdRef = useRef<string | undefined>(latest?.id);
+  const latestRoleRef = useRef<ChatMessage["role"] | undefined>(latest?.role);
+  const prevLatestIdRef = useRef<string | undefined>(latest?.id);
+  latestIdRef.current = latest?.id;
+  latestRoleRef.current = latest?.role;
   const smoothRafRef = useRef<number | null>(null);
   const smoothLastTsRef = useRef(0);
+
+  const setStreamingCappedState = useCallback((next: boolean) => {
+    if (streamingCappedRef.current === next) return;
+    streamingCappedRef.current = next;
+    setStreamingCapped(next);
+  }, []);
 
   // Mirror streaming status onto `[data-part="timeline-scroll"]` so `Collapsible`'s
   // `press_stays` anchor immediately yields to streaming auto-follow instead of pulling
@@ -70,12 +172,42 @@ export function useTimelineScroll(
       if (next !== "following") {
         cancelSmoothFollow();
         lastAppliedTopRef.current = null;
+        setStreamingCappedState(false);
       }
       if (next === current.current) return;
       current.current = next;
       setMode(next);
     },
-    [cancelSmoothFollow],
+    [cancelSmoothFollow, setStreamingCappedState],
+  );
+
+  const resolveTargetScrollTop = useCallback(
+    (el: HTMLElement): { target: number; capped: boolean; maxScrollTop: number } => {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const shouldCap =
+        isStreamingRef.current &&
+        latestRoleRef.current === "assistant" &&
+        latestIdRef.current !== undefined &&
+        uncappedMessageIdRef.current !== latestIdRef.current;
+
+      if (!shouldCap) {
+        return { target: maxScrollTop, capped: false, maxScrollTop };
+      }
+
+      const capTop = computeCapScrollTop(el, content.current, latestIdRef.current, capMarginPx);
+      if (capTop === null || maxScrollTop <= capTop) {
+        return { target: maxScrollTop, capped: false, maxScrollTop };
+      }
+
+      const clampedTarget = Math.min(maxScrollTop, Math.max(el.scrollTop, capTop));
+      const hasOverflowBelow = maxScrollTop - clampedTarget > bottomTolerance;
+      return {
+        target: clampedTarget,
+        capped: hasOverflowBelow,
+        maxScrollTop,
+      };
+    },
+    [capMarginPx, content],
   );
 
   const pinToBottom = useCallback(() => {
@@ -86,6 +218,20 @@ export function useTimelineScroll(
     lastTop.current = el.scrollTop;
     lastAppliedTopRef.current = el.scrollTop;
   }, [cancelSmoothFollow, viewport]);
+
+  const pinToFollowTarget = useCallback(() => {
+    cancelSmoothFollow();
+    const el = viewport.current;
+    if (!el || current.current !== "following") return;
+    const { target, capped } = resolveTargetScrollTop(el);
+    if (capped && latestIdRef.current) {
+      cappedMessageIdRef.current = latestIdRef.current;
+    }
+    setStreamingCappedState(capped);
+    el.scrollTop = target;
+    lastTop.current = el.scrollTop;
+    lastAppliedTopRef.current = el.scrollTop;
+  }, [cancelSmoothFollow, resolveTargetScrollTop, setStreamingCappedState, viewport]);
 
   const followBottomOnResize = useCallback(() => {
     const el = viewport.current;
@@ -105,16 +251,21 @@ export function useTimelineScroll(
       typeof window.requestAnimationFrame === "function";
 
     if (!canAnimate) {
-      pinToBottom();
+      pinToFollowTarget();
       return;
     }
 
-    const target = Math.max(0, el.scrollHeight - el.clientHeight);
+    const { target, capped, maxScrollTop } = resolveTargetScrollTop(el);
+    if (capped && latestIdRef.current) {
+      cappedMessageIdRef.current = latestIdRef.current;
+    }
+    setStreamingCappedState(capped);
+
     const applied = lastAppliedTopRef.current;
     if (
       applied !== null &&
       el.scrollTop <= applied - UPWARD_DRAG_EPSILON_PX &&
-      target - el.scrollTop > bottomTolerance
+      maxScrollTop - el.scrollTop > bottomTolerance
     ) {
       lastTop.current = el.scrollTop;
       changeMode("reading");
@@ -128,7 +279,7 @@ export function useTimelineScroll(
       return;
     }
     if (gap <= SMOOTH_FOLLOW_SNAP_EPSILON_PX || gap > SMOOTH_FOLLOW_LARGE_JUMP_PX) {
-      pinToBottom();
+      pinToFollowTarget();
       return;
     }
     if (smoothRafRef.current !== null) return;
@@ -141,14 +292,20 @@ export function useTimelineScroll(
         return;
       }
 
-      const nextTarget = Math.max(0, node.scrollHeight - node.clientHeight);
+      const nextResolved = resolveTargetScrollTop(node);
+      if (nextResolved.capped && latestIdRef.current) {
+        cappedMessageIdRef.current = latestIdRef.current;
+      }
+      setStreamingCappedState(nextResolved.capped);
+
+      const nextTarget = nextResolved.target;
       const prevApplied = lastAppliedTopRef.current;
       // If user dragged the scrollbar upward by even 0.5-1px since our last
       // programmatic write, abort immediately and yield control to reading mode.
       if (
         prevApplied !== null &&
         node.scrollTop <= prevApplied - UPWARD_DRAG_EPSILON_PX &&
-        nextTarget - node.scrollTop > bottomTolerance
+        nextResolved.maxScrollTop - node.scrollTop > bottomTolerance
       ) {
         smoothLastTsRef.current = 0;
         lastTop.current = node.scrollTop;
@@ -157,9 +314,9 @@ export function useTimelineScroll(
       }
 
       // If reduced-motion or tab hide activates mid-glide while still following,
-      // snap cleanly to the exact bottom instead of stranding a partial gap.
+      // snap cleanly to the target (bottom or CapAtTop ceiling) instead of stranding a gap.
       if (prefersReducedMotion() || (typeof document !== "undefined" && document.hidden)) {
-        pinToBottom();
+        pinToFollowTarget();
         return;
       }
 
@@ -195,7 +352,14 @@ export function useTimelineScroll(
     };
 
     smoothRafRef.current = window.requestAnimationFrame(stepFollow);
-  }, [cancelSmoothFollow, changeMode, pinToBottom, viewport]);
+  }, [
+    cancelSmoothFollow,
+    changeMode,
+    pinToFollowTarget,
+    resolveTargetScrollTop,
+    setStreamingCappedState,
+    viewport,
+  ]);
 
   const syncScrollTop = useCallback(
     (nextTop: number, detach = false) => {
@@ -212,9 +376,14 @@ export function useTimelineScroll(
 
   const jumpToLatest = useCallback(() => {
     navigationTarget.current = null;
+    if (latestIdRef.current) {
+      uncappedMessageIdRef.current = latestIdRef.current;
+    }
+    cappedMessageIdRef.current = null;
+    setStreamingCappedState(false);
     changeMode("following");
     pinToBottom();
-  }, [changeMode, pinToBottom]);
+  }, [changeMode, pinToBottom, setStreamingCappedState]);
 
   const scrollToPosition = useCallback(
     (top: number, behavior: ScrollBehavior, historical: boolean) => {
@@ -244,9 +413,16 @@ export function useTimelineScroll(
       if (current.current === "following") changeMode("reading");
       return;
     }
-    if (readingHistory || current.current === "following") return;
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
     const remaining = el.scrollHeight - el.clientHeight - el.scrollTop - event.deltaY * unit;
+    // User manually scrolling down to the foot while CapAtTop is active explicitly opts back into foot-following.
+    if (streamingCappedRef.current && remaining <= downwardTolerance) {
+      if (latestIdRef.current) uncappedMessageIdRef.current = latestIdRef.current;
+      cappedMessageIdRef.current = null;
+      setStreamingCappedState(false);
+      return;
+    }
+    if (readingHistory || current.current === "following") return;
     // Only re-enter follow mode — never snap `el.scrollTop = el.scrollHeight`
     // during wheel/scroll so native inertia (or discrete wheel smoothing) glides
     // cleanly to the bottom without an abrupt jump.
@@ -274,10 +450,30 @@ export function useTimelineScroll(
       }
       return;
     }
+    if (streamingCappedRef.current && movement > 0 && distance <= downwardTolerance) {
+      if (latestIdRef.current) uncappedMessageIdRef.current = latestIdRef.current;
+      cappedMessageIdRef.current = null;
+      setStreamingCappedState(false);
+    }
     if (readingHistory) return;
     const next = modeAfterScroll(current.current, distance, movement);
     changeMode(next);
   };
+
+  // Reset CapAtTop tracking when a new message arrives; user-sent messages always ToFoot.
+  useLayout(() => {
+    if (suspended) return;
+    if (latest?.id !== prevLatestIdRef.current) {
+      prevLatestIdRef.current = latest?.id;
+      cappedMessageIdRef.current = null;
+      uncappedMessageIdRef.current = null;
+      setStreamingCappedState(false);
+      if (latest?.role === "user" && !readingHistory) {
+        changeMode("following");
+        pinToBottom();
+      }
+    }
+  }, [changeMode, latest?.id, latest?.role, pinToBottom, readingHistory, setStreamingCappedState, suspended]);
 
   // Only a changed message marks new content. Resizing a window or wrapping text does not.
   const lastBlock = latest?.blocks?.at(-1);
@@ -303,8 +499,10 @@ export function useTimelineScroll(
     suspended,
   ]);
 
-  // Whenever streaming ends while following (regardless of whether a rAF frame
-  // is currently pending), snap unconditionally so zero trailing gap remains.
+  // Whenever streaming ends while following:
+  // - If CapAtTop held the viewport at the opening paragraphs of a long reply, stay put
+  //   (switch cleanly to reading mode so the opening paragraphs are NEVER yanked off-screen).
+  // - Otherwise snap unconditionally to exact bottom so zero trailing gap remains.
   useEffect(() => {
     if (
       latest?.status !== "streaming" &&
@@ -312,9 +510,16 @@ export function useTimelineScroll(
       !readingHistory &&
       !suspended
     ) {
+      if (cappedMessageIdRef.current && cappedMessageIdRef.current === latest?.id) {
+        cappedMessageIdRef.current = null;
+        setStreamingCappedState(false);
+        changeMode("reading");
+        return;
+      }
+      setStreamingCappedState(false);
       pinToBottom();
     }
-  }, [latest?.status, pinToBottom, readingHistory, suspended]);
+  }, [changeMode, latest?.id, latest?.status, pinToBottom, readingHistory, setStreamingCappedState, suspended]);
 
   useLayout(() => {
     const el = viewport.current;
@@ -323,7 +528,9 @@ export function useTimelineScroll(
       cancelSmoothFollow();
       return;
     }
-    pinToBottom();
+    if (!skipInitialPin) {
+      pinToFollowTarget();
+    }
 
     const handleTouchStart = () => {
       if (smoothRafRef.current !== null) cancelSmoothFollow();
@@ -364,7 +571,7 @@ export function useTimelineScroll(
         current.current === "following" &&
         (prefersReducedMotion() || (typeof document !== "undefined" && document.hidden))
       ) {
-        pinToBottom();
+        pinToFollowTarget();
       }
     };
 
@@ -413,13 +620,16 @@ export function useTimelineScroll(
     content,
     followBottomOnResize,
     viewport,
-    pinToBottom,
+    pinToFollowTarget,
     readingHistory,
+    skipInitialPin,
     suspended,
   ]);
 
   return {
     mode,
+    followRole,
+    streamingCapped,
     current,
     navigationTarget,
     pinToBottom,

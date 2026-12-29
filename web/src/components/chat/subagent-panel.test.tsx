@@ -16,7 +16,7 @@ vi.mock("@/hooks/use-gateway", () => ({
   }),
 }));
 
-import { CliDelegationDetails, SubagentPanelContent } from "./subagent-panel";
+import { CliDelegationDetails, SubagentPanel, SubagentPanelContent } from "./subagent-panel";
 
 afterEach(() => {
   cleanup();
@@ -384,5 +384,107 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(container.querySelector('[data-error="true"]')?.textContent).toContain(
       "sandbox terminated with exit code 137",
     );
+  });
+
+  it("displays highest-severity aggregate tone badge, folds completed subagents when active items exist, and slices latest 3 when all completed", () => {
+    const now = Date.now();
+    // Case A: Active + failed + completed -> badge is 'failed', completed folded under '已完成（2）'.
+    render(
+      <SubagentPanel
+        sessionId="sess-triage"
+        onClose={() => {}}
+        subagents={[
+          subagent({ id: "done-1", goal: "已完成任务 1", status: "completed", updatedAt: now - 5_000 }),
+          subagent({ id: "done-2", goal: "已完成任务 2", status: "completed", updatedAt: now - 4_000 }),
+          subagent({ id: "run-1", goal: "正在运行任务", status: "running", updatedAt: now - 2_000 }),
+          subagent({ id: "fail-1", goal: "失败任务", status: "failed", updatedAt: now - 1_000 }),
+        ]}
+      />,
+    );
+
+    const badges = screen.getAllByTestId("subagent-aggregate-tone");
+    expect(badges.every((el) => el.getAttribute("data-tone") === "failed")).toBe(true);
+    expect(screen.getByText("失败任务")).toBeTruthy();
+    expect(screen.getByText("正在运行任务")).toBeTruthy();
+    // Completed subagents are folded away while active/failed items exist.
+    expect(screen.queryByText("已完成任务 1")).toBeNull();
+    const foldToggle = screen.getByTestId("subagent-completed-toggle");
+    expect(foldToggle.textContent).toContain("已完成（2）");
+
+    fireEvent.click(foldToggle);
+    expect(screen.getByText("已完成任务 1")).toBeTruthy();
+    expect(screen.getByText("已完成任务 2")).toBeTruthy();
+    cleanup();
+
+    // Case B: 5 completed subagents (no active/failed) -> shows latest 3 + '展开其余 2 条'.
+    render(
+      <SubagentPanelContent
+        sessionId="sess-all-done"
+        subagents={Array.from({ length: 5 }, (_, i) =>
+          subagent({
+            id: `c-${i + 1}`,
+            goal: `历史任务 ${i + 1}`,
+            status: "completed",
+            startedAt: now - (10 - i) * 1_000,
+            updatedAt: now - (10 - i) * 1_000,
+          }),
+        )}
+      />,
+    );
+
+    // Latest 3 (c-5, c-4, c-3) shown directly; older 2 folded.
+    expect(screen.getByText("历史任务 5")).toBeTruthy();
+    expect(screen.getByText("历史任务 4")).toBeTruthy();
+    expect(screen.getByText("历史任务 3")).toBeTruthy();
+    expect(screen.queryByText("历史任务 2")).toBeNull();
+    expect(screen.queryByText("历史任务 1")).toBeNull();
+
+    const moreBtn = screen.getByTestId("subagent-completed-toggle");
+    expect(moreBtn.textContent).toContain("展开其余 2 条");
+    fireEvent.click(moreBtn);
+    expect(screen.getByText("历史任务 2")).toBeTruthy();
+    expect(screen.getByText("历史任务 1")).toBeTruthy();
+  });
+
+  it("provides 上一条 / 下一条 (2 / 5) sibling stepper controls when inspecting an expanded subagent card", () => {
+    const now = Date.now();
+    const siblings = Array.from({ length: 5 }, (_, i) =>
+      subagent({
+        id: `sib-${i + 1}`,
+        goal: `并行子任务 ${i + 1}`,
+        status: i < 2 ? "running" : "completed",
+        taskCount: 5,
+        taskIndex: i,
+        startedAt: now - (10 - i) * 1_000,
+        updatedAt: now - (10 - i) * 1_000,
+        stream: [{ at: i + 1, kind: "tool", text: `Read File("file-${i + 1}.ts")` }],
+      }),
+    );
+
+    render(<SubagentPanelContent sessionId="sess-step" subagents={siblings} />);
+
+    // Expand the first running card (1 / 5).
+    const firstCard = document.querySelector<HTMLElement>('[data-subagent-id="sib-1"]')!;
+    fireEvent.click(firstCard.querySelector<HTMLButtonElement>('[data-testid="subagent-trace-toggle"]')!);
+
+    expect(screen.getByTestId("subagent-sibling-position").textContent).toBe("1 / 5");
+    expect(screen.getByText("file-1.ts")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "上一条" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Step forward -> 2 / 5 (sib-2 expands in place, sib-1 collapses).
+    fireEvent.click(screen.getByRole("button", { name: "下一条" }));
+    expect(screen.getByTestId("subagent-sibling-position").textContent).toBe("2 / 5");
+    expect(screen.getByText("file-2.ts")).toBeTruthy();
+    expect(screen.queryByText("file-1.ts")).toBeNull();
+
+    // Step forward into completed slice (3 / 5) -> automatically unfolds completed group and inspects sib-5 (newest completed)!
+    fireEvent.click(screen.getByRole("button", { name: "下一条" }));
+    expect(screen.getByTestId("subagent-sibling-position").textContent).toBe("3 / 5");
+    expect(screen.getByText("file-5.ts")).toBeTruthy();
+
+    // Step backward -> returns to 2 / 5.
+    fireEvent.click(screen.getByRole("button", { name: "上一条" }));
+    expect(screen.getByTestId("subagent-sibling-position").textContent).toBe("2 / 5");
+    expect(screen.getByText("file-2.ts")).toBeTruthy();
   });
 });

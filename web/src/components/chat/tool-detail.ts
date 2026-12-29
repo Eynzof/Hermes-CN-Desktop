@@ -6,8 +6,15 @@ import {
   type ToolSemanticKind,
   type ToolSemanticMeta,
 } from "./tool-catalog";
+import {
+  buildToolDiffFromStrings,
+  parseUnifiedToolDiff,
+  type ToolDiffLine,
+  type ToolDiffStats,
+} from "./tool-diff-view";
 
 export { toolSemanticMeta, type ToolSemanticKind, type ToolSemanticMeta };
+export type { ToolDiffLine, ToolDiffStats };
 
 export interface ToolDetailMetaItem {
   label: string;
@@ -20,6 +27,9 @@ export interface ToolDetailBlock {
   copyText?: string;
   mono?: boolean;
   isError?: boolean;
+  kind?: "text" | "diff";
+  diffLines?: ToolDiffLine[];
+  diffStats?: ToolDiffStats;
 }
 
 export interface FormattedToolDetail {
@@ -75,52 +85,21 @@ function tryParseJson(raw: string | undefined): unknown | undefined {
  * （例如 `{"output": "SOUL.md\naudio_cache\n...`）。这里做安全兜底解包。
  */
 function decodeJsonStringEscapes(raw: string): string {
+  const SIMPLE: Record<string, string> = { n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\", "/": "/" };
   let out = "";
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]!;
-    if (ch !== "\\" || i + 1 >= raw.length) {
-      out += ch;
-      continue;
-    }
+    if (ch !== "\\" || i + 1 >= raw.length) { out += ch; continue; }
     const next = raw[i + 1]!;
-    switch (next) {
-      case "n":
-        out += "\n";
-        i += 1;
-        break;
-      case "r":
-        out += "\r";
-        i += 1;
-        break;
-      case "t":
-        out += "\t";
-        i += 1;
-        break;
-      case '"':
-        out += '"';
-        i += 1;
-        break;
-      case "\\":
-        out += "\\";
-        i += 1;
-        break;
-      case "/":
-        out += "/";
-        i += 1;
-        break;
-      case "u": {
-        const hex = raw.slice(i + 2, i + 6);
-        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-          out += String.fromCharCode(parseInt(hex, 16));
-          i += 5;
-        } else {
-          out += ch;
-        }
-        break;
-      }
-      default:
-        out += ch;
-        break;
+    if (next in SIMPLE) {
+      out += SIMPLE[next];
+      i += 1;
+    } else if (next === "u") {
+      const hex = raw.slice(i + 2, i + 6);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) { out += String.fromCharCode(parseInt(hex, 16)); i += 5; }
+      else out += ch;
+    } else {
+      out += ch;
     }
   }
   return out;
@@ -169,10 +148,121 @@ function collapseOneLine(text: string): string {
   return text.replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
 }
 
+const HEX_ID_RE = /^[0-9a-f]{8,}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PREFIXED_OPAQUE_ID_RE = /^(?:agent|task|subagent|proc|call|toolu|msg|req|sess|session|run|r|s|c)[-_][0-9a-f0-9-]{6,}$/i;
+const CHAT_KEY_RE = /\/chats\/c-[0-9a-f]{8,}/i;
+
+/** Whether `value` is an opaque internal identifier (UUID, hex hash, subagent/call ID) rather than a human name. */
+export function isOpaqueId(value: string | undefined): boolean {
+  const v = value?.trim();
+  if (!v) return false;
+  return HEX_ID_RE.test(v) || UUID_RE.test(v) || PREFIXED_OPAQUE_ID_RE.test(v) || CHAT_KEY_RE.test(v);
+}
+
+const SHELL_VAL = `(?:"[^"]*"|'[^']*'|[^\\s;&|]+)`;
+const LEADING_CD_RE = new RegExp(`^cd\\s+(?:"[~/][^"]*"|'[~/][^']*'|[~/][^\\s;&|]*)\\s*(?:&&|;)\\s*([\\s\\S]+)$`);
+const LEADING_EXPORT_CHAIN_RE = new RegExp(`^export\\s+[A-Za-z_][A-Za-z0-9_]*=${SHELL_VAL}\\s*(?:&&|;)\\s*`);
+const LEADING_ENV_ASSIGN_RE = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+(?!&&|;))+/;
+const LEADING_SET_CHAIN_RE = /^set\s+-[euo]+(?:\s+-o\s+pipefail|\s+pipefail)?\s*(?:&&|;)\s*/;
+const LEADING_CD_ANY_CHAIN_RE = /^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*/;
+const LEADING_SOURCE_CHAIN_RE = /^(?:\.|source)\s+[^\s;&|]*env\.sh\s*(?:&&|;)\s*/;
+const SETUP_ONLY_LINE_RE = new RegExp(
+  `^(?:export\\s+[A-Za-z_][A-Za-z0-9_]*=${SHELL_VAL}|cd\\s+(?:"[^"]*"|'[^']*'|[^\\s;&|]+)|set\\s+-[euo]+(?:\\s+-o\\s+pipefail|\\s+pipefail)?)$`,
+);
+const SCRIPT_INVOCATION_RE = /(?:-[ec]\s+['"]|<<-?\s*['"]?[A-Za-z0-9_]+['"]?)$/;
+const SESSION_WORKSPACE_PREFIX_RE =
+  /(?:\/Users\/[^/\s"']+|\/home\/[^/\s"']+|~)\/\.(?:stillfail|ember|hermes)\/(?:sessions\/[^/\s"']+\/[^/\s"']+\/workspace(?:\/stillfail)?|workspaces\/[^/\s"']+|repos)\/?/g;
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function stripWorkspacePrefix(text: string, workspaceRoot?: string): string {
+  let out = text.replace(SESSION_WORKSPACE_PREFIX_RE, "");
+  const root = workspaceRoot?.trim().replace(/\/+$/, "");
+  if (root && root.startsWith("/")) {
+    out = out.replace(new RegExp(`${escapeRegexLiteral(root)}/?`, "g"), "");
+  }
+  return out;
+}
+
+function stripLeadingShellBoilerplate(line: string): string {
+  let current = line.trim();
+  const patterns = [
+    LEADING_SET_CHAIN_RE,
+    LEADING_EXPORT_CHAIN_RE,
+    LEADING_CD_ANY_CHAIN_RE,
+    LEADING_SOURCE_CHAIN_RE,
+    LEADING_ENV_ASSIGN_RE,
+  ];
+  for (let i = 0; i < 12; i += 1) {
+    let next = current;
+    for (const pattern of patterns) {
+      const stripped = next.replace(pattern, "").trim();
+      if (stripped !== next) {
+        next = stripped;
+        break;
+      }
+    }
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Strip leading boilerplate (`cd /abs/path &&`, `export FOO=... &&`, `set -euo pipefail`,
+ * comment lines, redundant workspace root prefixes) from a shell command.
+ */
+export function cleanCommand(cmd: string, workspaceRoot?: string): string {
+  const normalized = cmd.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  const cdMatch = normalized.startsWith("cd") ? normalized.match(LEADING_CD_RE) : null;
+  let body = cdMatch?.[1]?.trim() || normalized;
+
+  const keptLines: string[] = [];
+  let inLeadingSetup = true;
+  for (const rawLine of body.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (inLeadingSetup) {
+      const stripped = stripLeadingShellBoilerplate(trimmed);
+      if (!stripped || SETUP_ONLY_LINE_RE.test(stripped)) continue;
+      inLeadingSetup = false;
+      keptLines.push(stripped);
+    } else {
+      keptLines.push(trimmed);
+    }
+  }
+
+  body = keptLines.length > 0 ? keptLines.join("\n") : body;
+  return stripWorkspacePrefix(body, workspaceRoot).trim();
+}
+
+/**
+ * Produce a clean single-line summary for a shell command, skipping leading
+ * `cd` / `export` / `set -euo pipefail` / comment boilerplate and redundant workspace paths.
+ */
+export function summaryCommand(cmd: string, workspaceRoot?: string): string {
+  const cleaned = cleanCommand(cmd, workspaceRoot);
+  if (!cleaned) return "";
+  const lines = cleaned.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return "";
+  const first = lines[0]!;
+  if (lines.length > 1 && SCRIPT_INVOCATION_RE.test(first)) {
+    const bodyLine = lines.slice(1).find(
+      (l) => !/^(?:import\s|from\s+\S+\s+import\s|['"]use strict['"]|[)}'"`]+$)/.test(l),
+    );
+    return bodyLine ? `${first} ${bodyLine}` : first;
+  }
+  return collapseOneLine(lines.join(" "));
+}
+
 function shortBasenameOrPath(rawPath: string): string {
   const clean = rawPath.trim();
   if (!clean) return "";
-  return clean;
+  return stripWorkspacePrefix(clean);
 }
 
 const MEMORY_ACTION_LABELS: Record<string, string> = {
@@ -189,17 +279,22 @@ const MEMORY_TARGET_LABELS: Record<string, string> = {
   user: "用户画像",
 };
 
-/** 为单条工具行生成人类可读的一行摘要（无 JSON 壳、无换行）。 */
+/** 为单条工具行生成人类可读的一行摘要（无 JSON 壳、无换行、已去噪）。 */
 export function formatToolRowSummary(tool: ChatToolItem): string | undefined {
   const { kind } = toolSemanticMeta(tool.name);
   const args = tool.arguments;
 
   if (kind === "terminal") {
     const cmd = firstStringFromRecord(args, ["command", "cmd", "code", "raw"]);
-    if (cmd) return collapseOneLine(cmd);
+    const workdir = firstStringFromRecord(args, ["workdir", "cwd", "directory"]);
+    if (cmd) {
+      const summarized = summaryCommand(cmd, workdir);
+      if (summarized) return summarized;
+    }
   } else if (kind === "read" || kind === "edit") {
-    const path = firstStringFromRecord(args, ["path", "file_path", "file", "directory", "target_file"]);
-    if (path) {
+    const rawPath = firstStringFromRecord(args, ["path", "file_path", "file", "directory", "target_file"]);
+    if (rawPath) {
+      const path = shortBasenameOrPath(rawPath);
       const start = asNumber(args?.offset ?? args?.start_line);
       const limit = asNumber(args?.limit);
       const end = asNumber(args?.end_line);
@@ -210,7 +305,7 @@ export function formatToolRowSummary(tool: ChatToolItem): string | undefined {
   } else if (kind === "search") {
     const query = firstStringFromRecord(args, ["query", "pattern", "q", "text", "regex"]);
     const scope = firstStringFromRecord(args, ["path", "target", "file_glob", "directory"]);
-    if (query && scope) return `${collapseOneLine(query)} · ${scope}`;
+    if (query && scope) return `${collapseOneLine(query)} · ${shortBasenameOrPath(scope)}`;
     if (query) return collapseOneLine(query);
   } else if (kind === "memory") {
     const rawAction = firstStringFromRecord(args, ["action", "op"]);
@@ -231,17 +326,22 @@ export function formatToolRowSummary(tool: ChatToolItem): string | undefined {
         : args.urls[0];
     }
     const text = firstStringFromRecord(args, ["text", "selector", "query", "ref"]);
-    if (text) return collapseOneLine(text);
+    if (text && !isOpaqueId(text)) return collapseOneLine(text);
   } else if (kind === "skill") {
     const skillName = firstStringFromRecord(args, ["name", "skill", "category"]);
     if (skillName) return collapseOneLine(skillName);
   } else if (kind === "agent") {
-    const target = firstStringFromRecord(args, ["to", "target", "agent", "handle", "goal", "task"]);
-    if (target) return collapseOneLine(target);
+    for (const field of ["goal", "task", "handle", "agent", "to", "target"]) {
+      const candidate = asString(args?.[field]);
+      if (candidate && !isOpaqueId(candidate)) return collapseOneLine(candidate);
+    }
   }
 
   if (tool.context?.trim()) {
-    return collapseOneLine(tool.context);
+    const ctx = collapseOneLine(tool.context);
+    if (!isOpaqueId(ctx)) {
+      return kind === "terminal" ? summaryCommand(ctx) : stripWorkspacePrefix(ctx);
+    }
   }
 
   return undefined;
@@ -302,6 +402,7 @@ function unwrapStructuredOutput(
   error?: string;
   meta: ToolDetailMetaItem[];
   mono: boolean;
+  isDiff?: boolean;
 } {
   if (!raw || !raw.trim()) return { meta: [], mono: true };
 
@@ -380,7 +481,7 @@ function unwrapStructuredOutput(
     if (kind === "edit") {
       const diff = asRawString(record.inline_diff) ?? asRawString(record.diff) ?? asRawString(record.patch);
       if (diff !== undefined && diff.trim()) {
-        return { text: normalizeOutputText(diff), error, meta, mono: true };
+        return { text: normalizeOutputText(diff), error, meta, mono: true, isDiff: true };
       }
       const bytes = asNumber(record.bytes ?? record.bytes_written);
       const lines = asNumber(record.lines ?? record.lines_written);
@@ -479,33 +580,32 @@ function unwrapStructuredOutput(
 function formatPatchArgs(args: Record<string, unknown>): ToolDetailBlock | undefined {
   const patch = asString(args.patch) ?? asString(args.diff);
   if (patch) {
-    return { label: "变更内容", text: normalizeOutputText(patch), copyText: patch, mono: true };
+    const normalized = normalizeOutputText(patch);
+    const parsed = parseUnifiedToolDiff(normalized);
+    return {
+      label: "变更内容",
+      text: normalized,
+      copyText: patch,
+      mono: true,
+      kind: "diff",
+      diffLines: parsed.lines,
+      diffStats: parsed.stats,
+    };
   }
   const oldStr = asRawString(args.old_string ?? args.old_text);
   const newStr = asRawString(args.new_string ?? args.new_text);
   if (oldStr !== undefined || newStr !== undefined) {
-    const parts: string[] = [];
-    if (oldStr) {
-      parts.push(
-        oldStr
-          .replace(/\r\n?/g, "\n")
-          .split("\n")
-          .map((line) => `- ${line}`)
-          .join("\n"),
-      );
-    }
-    if (newStr) {
-      parts.push(
-        newStr
-          .replace(/\r\n?/g, "\n")
-          .split("\n")
-          .map((line) => `+ ${line}`)
-          .join("\n"),
-      );
-    }
-    const text = parts.join("\n");
-    if (text) {
-      return { label: "替换内容", text, copyText: newStr ?? text, mono: true };
+    const built = buildToolDiffFromStrings(oldStr, newStr);
+    if (built.text) {
+      return {
+        label: "替换内容",
+        text: built.text,
+        copyText: newStr ?? built.text,
+        mono: true,
+        kind: "diff",
+        diffLines: built.lines,
+        diffStats: built.stats,
+      };
     }
   }
   const content = asRawString(args.content ?? args.text);
@@ -581,8 +681,16 @@ export function formatToolCallDetail(tool: ChatToolItem): FormattedToolDetail {
     const content = firstStringFromRecord(args, ["content", "text"]);
     const oldText = firstStringFromRecord(args, ["old_text"]);
     if (oldText && content) {
-      const diffText = `- ${oldText}\n+ ${content}`;
-      input = { label: "记忆变更", text: diffText, copyText: content, mono: false };
+      const built = buildToolDiffFromStrings(oldText, content);
+      input = {
+        label: "记忆变更",
+        text: built.text,
+        copyText: content,
+        mono: false,
+        kind: "diff",
+        diffLines: built.lines,
+        diffStats: built.stats,
+      };
     } else if (content) {
       input = { label: "记忆内容", text: normalizeOutputText(content), copyText: content, mono: false };
     } else if (oldText) {
@@ -638,12 +746,16 @@ export function formatToolCallDetail(tool: ChatToolItem): FormattedToolDetail {
 
   let output: ToolDetailBlock | undefined;
   if (parsedOutput.text) {
+    const parsedDiff = parsedOutput.isDiff ? parseUnifiedToolDiff(parsedOutput.text) : null;
     output = {
       label: kind === "terminal" ? "输出" : "结果",
       text: parsedOutput.text,
       copyText: parsedOutput.text,
       mono: parsedOutput.mono,
       isError: tool.status === "error" || (exitCode !== undefined && exitCode !== 0),
+      ...(parsedDiff
+        ? { kind: "diff" as const, diffLines: parsedDiff.lines, diffStats: parsedDiff.stats }
+        : {}),
     };
   }
 

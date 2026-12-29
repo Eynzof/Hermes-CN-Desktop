@@ -193,90 +193,20 @@
   transition: border-color 0.14s ease;
 }
 
-.card:hover {
-  border-color: var(--h-line);
-}
-
-.card[data-running="true"] {
-  border-color: var(--h-line);
-}
-
-.card[data-status="failed"],
-.card[data-status="interrupted"] {
-  border-color: color-mix(in srgb, var(--h-err) 28%, var(--h-line-soft));
-}
-
-.cardNested {
-  margin-left: 12px;
-}
-
-.cardHeadWrap {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.cardHead {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
-.statusIconWrap {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 20px;
-}
-
-.statusIcon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.statusIcon[data-tone="run"] {
-  color: var(--h-session-status-running);
-}
-
-.statusIcon[data-tone="ok"] {
-  color: var(--h-ok);
-}
-
-.statusIcon[data-tone="err"] {
-  color: var(--h-err);
-}
-
-.statusIcon[data-tone="muted"] {
-  color: var(--h-text-3);
-}
-
-.headMain {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.goalBlock {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 0;
-}
-
-.goalViewport {
-  width: 100%;
-  overflow: hidden;
-  transition: height 100ms cubic-bezier(0.22, 1, 0.36, 1);
-}
+.card:hover, .card[data-running="true"] { border-color: var(--h-line); }
+.card[data-status="failed"], .card[data-status="interrupted"] { border-color: color-mix(in srgb, var(--h-err) 28%, var(--h-line-soft)); }
+.cardNested { margin-left: 12px; }
+.cardHeadWrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cardHead { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.statusIconWrap { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 20px; }
+.statusIcon { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+.statusIcon[data-tone="run"] { color: var(--h-session-status-running); }
+.statusIcon[data-tone="ok"] { color: var(--h-ok); }
+.statusIcon[data-tone="err"] { color: var(--h-err); }
+.statusIcon[data-tone="muted"] { color: var(--h-text-3); }
+.headMain { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.goalBlock { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.goalViewport { width: 100%; overflow: hidden; transition: height 100ms cubic-bezier(0.22, 1, 0.36, 1); }
 
 .goal {
   display: block;
@@ -788,3 +718,75 @@
   font-size: 11px;
   line-height: 1.5;
 }
+
+/* ── Aggregate severity tone, completed fold & sibling stepper ─────────────── */
+
+.summaryLead { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.toneBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+.toneBadge[data-tone="failed"] { background: var(--h-err-soft); color: var(--h-err); }
+.toneBadge[data-tone="waiting"] { background: var(--h-warn-soft); color: var(--h-warn); }
+.toneBadge[data-tone="running"] { background: var(--h-info-soft); color: var(--h-session-status-running-text); }
+.toneDot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.toneDot[data-tone="failed"] { background: var(--h-status-danger-dot); }
+.toneDot[data-tone="waiting"] { background: var(--h-status-warning-dot); }
+.toneDot[data-tone="running"] { background: var(--h-session-status-running); }
+
+.completedToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.completedToggle:hover { border-color: var(--h-line); color: var(--h-text); }
+
+.stepperBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+}
+.stepperBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+.stepperBtn:hover:not(:disabled) { background: var(--h-fill-subtle); color: var(--h-text); }
+.stepperBtn:disabled { opacity: 0.4; cursor: default; }
+.stepperCount { color: var(--h-text-3); font-family: var(--h-font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }

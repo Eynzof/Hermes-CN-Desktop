@@ -7,6 +7,7 @@ import { EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
 import { buildAssistantRichCopySource, copyRichContentToClipboard } from "@/lib/rich-copy";
 import { resetVersionCheck } from "@/lib/version-check";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
+import { gwConnectionAtom } from "@/stores/chat";
 import { activeProfileAtom, showReasoningAtom } from "@/stores/ui";
 import { sessionBranchMessages } from "@/lib/session-branch";
 import type { ChatMessage } from "../chat-types";
@@ -14,6 +15,11 @@ import { hermesUIMessageToChatMessage, storedMessageToChatMessage } from "../mes
 import { MediaProfileContext } from "../message-image";
 import {
   LONG_THINKING_THRESHOLD_S,
+  STEP_DUAL_CLOCK_THRESHOLD_S,
+  STUCK_MODEL_THRESHOLD_S,
+  STUCK_TOOL_THRESHOLD_S,
+  evaluateProgressClock,
+  formatClockHHMM,
   getCopyableText,
   localizeProgressLabel,
   MessageBlocks,
@@ -803,5 +809,111 @@ describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () =
       expect(out[0]!.html).not.toContain(leak);
       expect(out[0]!.plain).not.toContain(leak);
     }
+  });
+});
+
+describe("ProgressBlock dual-threshold stuck detection, dual clock, and offline frozen timestamp (H250 1.9)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 29, 14, 30, 0));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("uses 5m (300s) threshold for model silence and 15m (900s) threshold for active tool execution", () => {
+    expect(STUCK_MODEL_THRESHOLD_S).toBe(300);
+    expect(STUCK_TOOL_THRESHOLD_S).toBe(900);
+    expect(STEP_DUAL_CLOCK_THRESHOLD_S).toBe(60);
+
+    const now = Date.now();
+    // 4m59s model silence -> NOT stuck yet.
+    expect(
+      evaluateProgressClock({ turnStartedAt: now - 299_000, hasRunningTool: false, nowMs: now }).isStuck,
+    ).toBe(false);
+    // 5m00s model silence -> STUCK!
+    const modelStuck = evaluateProgressClock({
+      turnStartedAt: now - 300_000,
+      hasRunningTool: false,
+      nowMs: now,
+    });
+    expect(modelStuck.isStuck).toBe(true);
+    expect(modelStuck.stuckMinutes).toBe(5);
+
+    // 10m active tool execution -> NOT stuck (under 15m tool threshold).
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 600_000}
+        stepStartedAt={now - 600_000}
+        hasRunningTool
+        progressText="正在运行终端命令"
+      />,
+    );
+    const toolStatus = screen.getByRole("status");
+    expect(toolStatus.getAttribute("data-stuck")).toBeNull();
+    expect(toolStatus.textContent).not.toContain("可能已卡住");
+    cleanup();
+
+    // 15m active tool execution -> STUCK!
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 900_000}
+        stepStartedAt={now - 900_000}
+        hasRunningTool
+        progressText="正在运行终端命令"
+      />,
+    );
+    const stuckToolStatus = screen.getByRole("status");
+    expect(stuckToolStatus.getAttribute("data-stuck")).toBe("true");
+    expect(stuckToolStatus.textContent).toContain("可能已卡住（已 15 分钟无进展）");
+  });
+
+  it("displays dual clock (step / turn) when a single step exceeds 60s", () => {
+    const now = Date.now();
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 185_000} // 3:05 total
+        stepStartedAt={now - 75_000} // 1:15 step
+        hasRunningTool
+        progressText="正在构建"
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("1:15 / 3:05");
+    expect(status.querySelector('[data-dual-clock="true"]')?.getAttribute("title")).toBe(
+      "当前步骤耗时 / 本轮总耗时",
+    );
+  });
+
+  it("freezes the stopwatch and shows '上次进展 HH:MM' when gateway is disconnected/offline", () => {
+    const now = Date.now();
+    const lastProgress = new Date(2026, 11, 29, 14, 22, 0).getTime();
+    const expectedHHMM = formatClockHHMM(lastProgress);
+
+    const store = createStore();
+    store.set(gwConnectionAtom, "closed");
+
+    render(
+      <Provider store={store}>
+        <ProgressBlock
+          turnStartedAt={now - 120_000}
+          lastProgressAt={lastProgress}
+          progressText="正在运行"
+        />
+      </Provider>,
+    );
+
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("data-clock-state")).toBe("offline");
+    expect(status.textContent).toContain(`上次进展 ${expectedHHMM}`);
+    expect(status.textContent).not.toContain("2:00");
+
+    // Advancing wall clock while offline MUST NOT tick the frozen timestamp.
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(status.textContent).toContain(`上次进展 ${expectedHHMM}`);
   });
 });

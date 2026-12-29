@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionDetail, SessionSummary } from "@hermes/protocol";
 import { MobileOriginBadge } from "@/components/session-origin-badge";
+import { buildReadAnchorKey, recordUnreadVisit } from "@/lib/read-anchor";
 import {
   hasMobilePendingClient,
   isMobileSession,
@@ -20,9 +21,12 @@ export interface UseDetailOriginAndReadInput {
 }
 
 /**
- * H220 phase 2 detail-page helper:
+ * H220 phase 2 + H250 detail-page helper:
  * - Resolves the 「手机端」 header badge from Core `initiated_client_kind` /
  *   `last_client_kind` or live `pending[].client` (degrading cleanly on old Core).
+ * - Snapshots an in-visit unread marker (`recordUnreadVisit`) BEFORE clearing the
+ *   server unread flag so the timeline can display and land on `"以下为新消息"`
+ *   during the current visit until the user scrolls past the latest message or sends.
  * - Clears unread state via `PATCH /api/sessions/{id}?profile=... { unread: false }`
  *   whenever an unread session is opened directly in the detail route.
  */
@@ -45,6 +49,7 @@ export function useDetailOriginAndRead({
     sessionData?.started_at ??
     sessionSummary?.started_at ??
     0;
+  const lastReadAt = sessionData?.last_read_at ?? sessionSummary?.last_read_at ?? null;
 
   // Abort in-flight read clears ONLY on real unmount or navigation to a different
   // (profile, sessionId) — never because our own optimistic `unread: false` re-rendered.
@@ -67,6 +72,10 @@ export function useDetailOriginAndRead({
     const key = `${profile}\0${sessionId}\0${activityStamp}`;
     if (lastClearedKeyRef.current === key) return;
     lastClearedKeyRef.current = key;
+    recordUnreadVisit(buildReadAnchorKey(profile, sessionId), {
+      lastReadAt,
+      activityStamp,
+    });
     void markSessionRead(
       queryClient,
       { id: sessionId, profile },
@@ -76,7 +85,7 @@ export function useDetailOriginAndRead({
         lastClearedKeyRef.current = null;
       }
     });
-  }, [activityStamp, profile, queryClient, sessionId, unread]);
+  }, [activityStamp, lastReadAt, profile, queryClient, sessionId, unread]);
 
   if (hidden) return undefined;
 
