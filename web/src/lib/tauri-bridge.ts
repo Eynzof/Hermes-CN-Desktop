@@ -147,7 +147,7 @@ export {
 export type { BootstrapOverlayTone, TauriIpcError };
 
 const tauriBridge = {
-  ...(detectHostOS() === "windows" && window.location.origin === "http://hermesui.localhost" ? {
+  ...(detectHostOS() === "windows" && window.location.origin === __DESKTOP_IDENTITY__.windowsOrigin ? {
     getMicrophoneBlocked: () => invokeCommand<boolean>("windows_microphone_permission", { reset: false }),
     resetMicrophonePermission: async () => {
       await invokeCommand<boolean>("windows_microphone_permission", { reset: true });

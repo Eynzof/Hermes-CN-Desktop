@@ -57,7 +57,7 @@ impl LifecycleLock {
 
     async fn at(home: PathBuf, host: PathBuf) -> Result<Self, AppError> {
         fs::create_dir_all(&host).map_err(io_error)?;
-        // fs2 uses flock on Unix and LockFileEx (whole file) on Windows.
+        // NSIS locks this same inode in the edition-specific host directory.
         // Keep this inode even across uninstall. Waiting is cancellable.
         let file = OpenOptions::new()
             .read(true)

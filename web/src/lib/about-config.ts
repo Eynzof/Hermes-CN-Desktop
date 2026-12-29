@@ -12,7 +12,7 @@ import { fetchExternalJSON } from "./transport";
  * `BUNDLED_ABOUT_CONFIG` is the instant offline fallback; any malformed field,
  * missing file, or network error falls back silently without surfacing errors.
  */
-export const ABOUT_CONFIG_URL = "https://desktop.hermesagent.org.cn/config/about.json";
+export const ABOUT_CONFIG_URL = __DESKTOP_IDENTITY__.aboutUrl;
 export const ABOUT_CONFIG_CACHE_KEY = "hermes.about-config.v1";
 
 const MAX_SERVICES = 6;
@@ -347,6 +347,7 @@ export function parseAboutConfig(raw: unknown): AboutConfig | null {
 }
 
 export async function fetchAboutConfig(url = ABOUT_CONFIG_URL): Promise<AboutConfig> {
+  if (!url) return BUNDLED_ABOUT_CONFIG;
   const raw = await fetchExternalJSON<unknown>(url, { headers: { Accept: "application/json" } });
   const parsed = parseAboutConfig(raw);
   if (!parsed) throw new Error("关于页云端配置格式无效");

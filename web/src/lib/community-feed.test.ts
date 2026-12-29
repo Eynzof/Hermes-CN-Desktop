@@ -76,3 +76,10 @@ it("缓存只保存内联图片，损坏的缓存被忽略", () => {
   localStorage.setItem("hermes.community-feed.v1", "{broken");
   expect(readCachedCommunityFeed()).toBeNull();
 });
+
+it("空 feed 地址时直接回退内置快照且不发任何网络请求", async () => {
+  const feed = await fetchCommunityFeed("");
+  expect(feed).toEqual(BUNDLED_COMMUNITY_FEED);
+  expect(transport.fetchExternalJSON).not.toHaveBeenCalled();
+  expect(transport.downloadExternalImageFile).not.toHaveBeenCalled();
+});

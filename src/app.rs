@@ -18,6 +18,7 @@ use crate::commands;
 use crate::commands::profiles::read_active_profile_sticky;
 use crate::connection::{self, ConnectionBackend, ConnectionMode};
 use crate::desktop_control;
+use crate::identity::APP_IDENTITY;
 use crate::process::{instance, runtime};
 use crate::state::AppState;
 use crate::system_resume;
@@ -134,7 +135,7 @@ pub fn run_with_extensions(
         // `ui/versions/<v>/` tree (signed `appVersionFloor` gate + path-traversal
         // guard, embedded frontendDist fallback, dev bypass) so the React UI can
         // update without touching the kernel or the shell binary.
-        .register_asynchronous_uri_scheme_protocol("hermesui", |ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol(APP_IDENTITY.ui_scheme, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let path = request.uri().path().to_string();
             tauri::async_runtime::spawn(async move {
@@ -156,13 +157,13 @@ pub fn run_with_extensions(
                     dev_url.parse().expect("valid dev URL"),
                 ),
                 None => tauri::WebviewUrl::CustomProtocol(
-                    "hermesui://localhost/index.html"
+                    APP_IDENTITY.ui_url()
                         .parse()
-                        .expect("valid hermesui URL"),
+                        .expect("valid internal UI URL"),
                 ),
             };
             let window_builder = tauri::WebviewWindowBuilder::new(app, tray::MAIN_WINDOW_LABEL, window_url)
-                .title("Hermes Agent 中文社区桌面版")
+                .title(APP_IDENTITY.window_title)
                 .inner_size(1240.0, 820.0)
                 .min_inner_size(960.0, 680.0)
                 // 收到托盘后页面还要发通知、刷新状态；系统默认几分钟后会把隐藏的页面整个暂停。

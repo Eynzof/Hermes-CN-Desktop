@@ -5,3 +5,16 @@ interface ImportMetaEnv {
   readonly VITE_HERMES_DESKTOP_VERSION?: string;
   readonly VITE_HERMES_DASHBOARD_ORIGIN?: string;
 }
+
+declare const __DESKTOP_IDENTITY__: {
+  readonly releaseManifestUrl: string;
+  readonly runtimeBaseUrl: string;
+  readonly downloadUrl: string;
+  readonly controlHosts: readonly string[];
+  readonly windowsOrigin: string;
+  readonly aboutUrl: string;
+  readonly changelogUrl: string;
+  readonly providerCatalogUrl: string;
+  readonly communityFeedUrl: string;
+  readonly telemetryUrl: string;
+};

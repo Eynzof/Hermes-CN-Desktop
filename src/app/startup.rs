@@ -41,7 +41,7 @@ const MACOS_MENU_PREFERENCES: &str = "hermes-app-preferences";
 pub(super) fn configure_macos_titlebar(window: &tauri::WebviewWindow) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowToolbarStyle};
-    use objc2_foundation::ns_string;
+    use objc2_foundation::NSString;
 
     let Some(mtm) = MainThreadMarker::new() else {
         log::warn!("Skipping macOS titlebar configuration off main thread");
@@ -65,7 +65,7 @@ pub(super) fn configure_macos_titlebar(window: &tauri::WebviewWindow) {
         let ns_window = &*(ns_window_ptr as *const NSWindow);
         let toolbar = NSToolbar::initWithIdentifier(
             mtm.alloc(),
-            ns_string!("cn.org.hermesagent.desktop.titlebar"),
+            &NSString::from_str(crate::identity::APP_IDENTITY.toolbar_id),
         );
         ns_window.setToolbar(Some(&toolbar));
         ns_window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);

@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { community, resolveAppIdentity, webIdentity } from "./app-identity.mjs";
+import { devRuntimeRoot, runtimeRootEnv } from "./dev-runtime-root.mjs";
+
+const example = { HERMES_DESKTOP_APP_IDENTIFIER: "org.example.reader" };
+const sources = ["site_base_url", "shell_update_endpoint", "release_manifest_url", "runtime_base_url", "ui_base_url",
+  "download_url", "control_hosts", "download_hosts", "update_repository", "updater_pubkey",
+  "runtime_public_key_pem", "ui_public_key_pem"];
+
+test("one identifier isolates every OS namespace, including dev and inherited overrides", () => {
+  assert.deepEqual(resolveAppIdentity({}), community);
+  assert.equal(runtimeRootEnv({ HERMES_DESKTOP_RUNTIME_ROOT_ENV: "" }), community.runtime_root_env);
+  const app = resolveAppIdentity(example);
+  const next = resolveAppIdentity({ HERMES_DESKTOP_APP_IDENTIFIER: "org.example.other" });
+  for (const key of Object.keys(community).filter((key) => !sources.includes(key))) {
+    assert.notEqual(app[key], community[key], key);
+    assert.notEqual(app[key], next[key], key);
+  }
+  assert.notEqual(devRuntimeRoot(example), devRuntimeRoot({}));
+  assert.equal(devRuntimeRoot({ ...example, HERMES_DESKTOP_RUNTIME_ROOT: "other" }), devRuntimeRoot(example));
+  assert.equal(app.app_identifier, "org.example.reader");
+  assert.equal(app.autostart_label, "org.example.reader.autostart");
+  assert.equal(app.toolbar_id, "org.example.reader.titlebar");
+  assert.equal(app.keyring_service_prefix, "org.example.reader");
+  assert.equal(app.runtime_dir_name, "org.example.reader");
+  for (const field of sources) assert.equal(app[field], "", field);
+});
+
+test("partial or legacy host overrides cannot reactivate an unrelated channel", () => {
+  for (const [name, field] of [
+    ["HERMES_DESKTOP_RELEASE_MANIFEST_URL", "release_manifest_url"],
+    ["HERMES_RUNTIME_UPDATE_BASE_URL_DEFAULT", "runtime_base_url"],
+    ["HERMES_UI_UPDATE_BASE_URL_DEFAULT", "ui_base_url"],
+    ["HERMES_BAKED_SHELL_UPDATE_ENDPOINT", "shell_update_endpoint"],
+  ]) {
+    const endpoint = "https://updates.example.test/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}";
+    for (const input of [{}, example]) {
+      const app = resolveAppIdentity({ ...input, [name]: endpoint });
+      assert.equal(app[field], endpoint);
+      for (const key of sources) {
+        assert.doesNotMatch(app[key], /hermesagent\.org\.cn|Eynzof/);
+        if (key !== field && key !== "control_hosts") assert.equal(app[key], "");
+      }
+    }
+  }
+  const staging = community.shell_update_endpoint.replace("hot-update.", "hot-update-staging.");
+  assert.equal(resolveAppIdentity({ HERMES_BAKED_SHELL_UPDATE_ENDPOINT: staging }).ui_base_url, community.ui_base_url);
+});
+
+test("the renderer sends no implicit requests to the Community distribution host", () => {
+  const standard = webIdentity(community);
+  assert.equal(standard.aboutUrl, "https://desktop.hermesagent.org.cn/config/about.json");
+  assert.equal(standard.changelogUrl, "https://desktop.hermesagent.org.cn/config/changelog.json");
+  assert.equal(standard.providerCatalogUrl, "https://desktop.hermesagent.org.cn/api/provider-catalog.json");
+  assert.equal(standard.communityFeedUrl, "https://hermesagent.org.cn/api/community.json");
+  assert.equal(standard.telemetryUrl, "https://desktop.hermesagent.org.cn/api/telemetry");
+  for (const env of [example, { HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui" }]) {
+    const web = webIdentity(resolveAppIdentity(env));
+    assert.doesNotMatch(JSON.stringify(web), /hermesagent\.org\.cn/);
+    assert.equal(web.communityFeedUrl, "");
+    assert.equal(web.telemetryUrl, "");
+    assert.equal(web.changelogUrl, "");
+  }
+  const site = webIdentity(resolveAppIdentity({ ...example, HERMES_DESKTOP_SITE_BASE_URL: "https://example.test/" }));
+  assert.equal(site.changelogUrl, "https://example.test/config/changelog.json");
+  assert.equal(site.communityFeedUrl, "");
+  assert.equal(site.telemetryUrl, "");
+});
+
+test("explicit build choices reach their own channels and OS integrations", () => {
+  const app = resolveAppIdentity({
+    ...example,
+    HERMES_DESKTOP_WINDOWS_MUTEX_PREFIX: "ReaderApp",
+    HERMES_DESKTOP_KEYRING_SERVICE_PREFIX: "org.example.credentials",
+    HERMES_DESKTOP_AUTOSTART_LABEL: "org.example.start",
+    HERMES_DESKTOP_TOOLBAR_ID: "org.example.toolbar",
+    HERMES_DESKTOP_RELEASE_MANIFEST_URL: "https://cdn.example.test/latest.json",
+    HERMES_DESKTOP_RUNTIME_BASE_URL: "https://cdn.example.test/kernel",
+    HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/web",
+    HERMES_DESKTOP_SHELL_UPDATE_ENDPOINT: "https://control.example.test/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}",
+    HERMES_DESKTOP_DOWNLOAD_HOSTS: "cdn.example.test",
+    HERMES_DESKTOP_UPDATE_REPOSITORY: "example/reader",
+    HERMES_DESKTOP_UPDATER_PUBKEY: "test-key",
+    HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT: "test-runtime-key",
+    HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT: "test-ui-key",
+  });
+  assert.equal(app.windows_mutex_prefix, "ReaderApp");
+  assert.equal(app.keyring_service_prefix, "org.example.credentials");
+  assert.equal(app.autostart_label, "org.example.start");
+  assert.equal(app.toolbar_id, "org.example.toolbar");
+  assert.equal(app.release_manifest_url, "https://cdn.example.test/latest.json");
+  assert.equal(app.runtime_base_url, "https://cdn.example.test/kernel");
+  assert.equal(app.ui_base_url, "https://cdn.example.test/web");
+  assert.equal(app.control_hosts, "control.example.test");
+  assert.equal(app.download_hosts, "cdn.example.test");
+  assert.equal(app.update_repository, "example/reader");
+  assert.equal(app.updater_pubkey, "test-key");
+  assert.equal(app.runtime_public_key_pem, "test-runtime-key");
+  assert.equal(app.ui_public_key_pem, "test-ui-key");
+});
+
+test("reject colliding names and unsafe path, scheme and script substitutions", () => {
+  for (const [key, value] of [
+    ["PRODUCT_NAME", community.product_name.toLowerCase()],
+    ["RUNTIME_DIR_NAME", community.runtime_dir_name.toUpperCase()],
+    ["RUNTIME_ROOT_ENV", community.runtime_root_env],
+    ["RUNTIME_ROOT_ENV", "ROOT; exit"],
+    ["INSTALL_DATA_DIR", "data"],
+    ["RUNTIME_DIR_NAME", "..\\other"],
+    ["WINDOWS_RUN_VALUE", "entry\" $0"],
+    ["UI_SCHEME", "https"],
+    ["UI_SCHEME", "blob"],
+    ["UI_SCHEME", "about"],
+    ["UI_SCHEME", "ws"],
+    ["UI_SCHEME", "wss"],
+    ["UI_SCHEME", "vbscript"],
+    ["UI_SCHEME", "ftp"],
+    ["UI_SCHEME", "mailto"],
+    ["UI_SCHEME", "app; script-src"],
+    ["UI_BASE_URL", "http://example.test"],
+    ["UI_BASE_URL", "https://example.test/\u0000bad"],
+    ["SITE_BASE_URL", "https://example.test/\u2028bad"],
+    ["WINDOW_TITLE", "Bad\u0000Title"],
+    ["WINDOW_TITLE", "Bad\u2028Title"],
+    ["UPDATER_PUBKEY", "line1\nline2"],
+    ["UPDATER_PUBKEY", "key\u0000bad"],
+    ["RUNTIME_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\r\nAAAA\r\n-----END PUBLIC KEY-----"],
+    ["UI_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\u0000\n-----END PUBLIC KEY-----"],
+    ["UPDATE_REPOSITORY", "../.."],
+    ["UPDATE_REPOSITORY", "./repo"],
+    ["UPDATE_REPOSITORY", "org/.."],
+    ["SHELL_UPDATE_ENDPOINT", "https://user:pass@example.test/check"],
+  ]) {
+    assert.throws(() => resolveAppIdentity({ ...example, ["HERMES_DESKTOP_" + key]: value }), /Invalid desktop identity/);
+  }
+});

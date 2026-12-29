@@ -216,14 +216,12 @@ async fn run_hot_update(
     let mut cmd = Command::new("node");
     cmd.arg(&script)
         .env("HERMES_DESKTOP_STAGE_RECORD", record)
-        .env(runtime::RUNTIME_ROOT_ENV, runtime::runtime_root())
         .kill_on_drop(true);
-    // The installer runs outside Cargo. Pin it to this binary's build setting.
-    if option_env!("HERMES_DESKTOP_RUNTIME_ROOT_ENV").is_some() {
-        cmd.env("HERMES_DESKTOP_RUNTIME_ROOT_ENV", runtime::RUNTIME_ROOT_ENV);
-    } else {
-        cmd.env_remove("HERMES_DESKTOP_RUNTIME_ROOT_ENV");
-    }
+    configure_hot_update_identity_env(
+        &mut cmd,
+        &crate::identity::APP_IDENTITY,
+        &runtime::runtime_root(),
+    );
     cmd.arg("--source").arg(&source_root);
     if input.skip_git.unwrap_or(false) {
         cmd.arg("--skip-git");
@@ -334,6 +332,26 @@ async fn run_hot_update(
     }
 }
 
+/// Pin the Node installer subprocess to this binary's compiled identity and
+/// runtime root so stray host `HERMES_DESKTOP_*` variables cannot redirect or
+/// break `scripts/dev-runtime-root.mjs`.
+fn configure_hot_update_identity_env(
+    cmd: &mut Command,
+    identity: &crate::identity::AppIdentity,
+    runtime_root: &std::path::Path,
+) {
+    for key in crate::identity::IDENTITY_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    if identity.app_identifier != crate::identity::COMMUNITY_APP_IDENTIFIER {
+        cmd.env("HERMES_DESKTOP_APP_IDENTIFIER", identity.app_identifier);
+    }
+    if identity.runtime_root_env != crate::identity::COMMUNITY_RUNTIME_ROOT_ENV {
+        cmd.env("HERMES_DESKTOP_RUNTIME_ROOT_ENV", identity.runtime_root_env);
+    }
+    cmd.env(identity.runtime_root_env, runtime_root);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +421,67 @@ mod tests {
         let error = guard_error(&inner).unwrap();
         assert!(error.contains("外部 Hermes"), "{}", error);
         std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
+    }
+
+    #[test]
+    fn configure_hot_update_identity_env_pins_derived_and_default_roots() {
+        use std::collections::HashMap;
+        use std::ffi::OsStr;
+
+        let root = PathBuf::from("/tmp/example-dev-runtime");
+
+        // 1. Default Community identity removes override vars and sets Community root env.
+        let community = crate::identity::AppIdentity {
+            app_identifier: crate::identity::COMMUNITY_APP_IDENTIFIER,
+            runtime_root_env: crate::identity::COMMUNITY_RUNTIME_ROOT_ENV,
+            ..crate::identity::APP_IDENTITY
+        };
+        let mut community_cmd = Command::new("node");
+        configure_hot_update_identity_env(&mut community_cmd, &community, &root);
+        let community_envs: HashMap<_, _> = community_cmd.as_std().get_envs().collect();
+        assert_eq!(
+            community_envs.get(OsStr::new("HERMES_DESKTOP_APP_IDENTIFIER")),
+            Some(&None)
+        );
+        assert_eq!(
+            community_envs.get(OsStr::new("HERMES_DESKTOP_RUNTIME_ROOT_ENV")),
+            Some(&None)
+        );
+        assert_eq!(
+            community_envs.get(OsStr::new("HERMES_DESKTOP_PRODUCT_NAME")),
+            Some(&None)
+        );
+        assert_eq!(
+            community_envs.get(OsStr::new("HERMES_DESKTOP_RUNTIME_ROOT")),
+            Some(&Some(root.as_os_str()))
+        );
+
+        // 2. Custom bundle ID with derived runtime_root_env pins both vars even
+        //    when HERMES_DESKTOP_RUNTIME_ROOT_ENV was not explicitly set at compile time.
+        let derived = crate::identity::AppIdentity {
+            app_identifier: "org.example.reader",
+            runtime_root_env: "DESKTOP_DEADBEEF01234567_RUNTIME_ROOT",
+            ..crate::identity::APP_IDENTITY
+        };
+        let mut custom_cmd = Command::new("node");
+        configure_hot_update_identity_env(&mut custom_cmd, &derived, &root);
+        let custom_envs: HashMap<_, _> = custom_cmd.as_std().get_envs().collect();
+        assert_eq!(
+            custom_envs.get(OsStr::new("HERMES_DESKTOP_APP_IDENTIFIER")),
+            Some(&Some(OsStr::new("org.example.reader")))
+        );
+        assert_eq!(
+            custom_envs.get(OsStr::new("HERMES_DESKTOP_RUNTIME_ROOT_ENV")),
+            Some(&Some(OsStr::new("DESKTOP_DEADBEEF01234567_RUNTIME_ROOT")))
+        );
+        assert_eq!(
+            custom_envs.get(OsStr::new("DESKTOP_DEADBEEF01234567_RUNTIME_ROOT")),
+            Some(&Some(root.as_os_str()))
+        );
+        assert_eq!(
+            custom_envs.get(OsStr::new("HERMES_DESKTOP_PRODUCT_NAME")),
+            Some(&None)
+        );
     }
 
     fn test_inner() -> AppStateInner {

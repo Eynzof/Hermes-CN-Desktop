@@ -244,13 +244,15 @@ jobs:
             --arch "${{ matrix.runtime_arch }}"
           )
           if [[ -n "${LOCAL_MANIFEST:-}" && -n "${LOCAL_ARTIFACT:-}" ]]; then
-            # Reuse the baked public key from src/process/runtime.rs for local Ed25519 verification.
+            # Reuse the baked public key from src/identity/defaults.json for local Ed25519 verification.
             pub_pem="$(node -e '
               const fs = require("node:fs");
-              const src = fs.readFileSync("src/process/runtime.rs", "utf8");
-              const m = src.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/);
-              if (!m) throw new Error("baked public key not found");
-              process.stdout.write(m[0] + "\n");
+              const defaults = JSON.parse(fs.readFileSync("src/identity/defaults.json", "utf8"));
+              const pem = typeof defaults.runtime_public_key_pem === "string" ? defaults.runtime_public_key_pem.trim() : "";
+              if (!pem.includes("-----BEGIN PUBLIC KEY-----") || !pem.includes("-----END PUBLIC KEY-----")) {
+                throw new Error("baked public key not found");
+              }
+              process.stdout.write(pem + "\n");
             ')"
             export HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT="$pub_pem"
             stage_args+=(--local-manifest "$LOCAL_MANIFEST" --local-artifact "$LOCAL_ARTIFACT")

@@ -25,29 +25,24 @@
 //!      `configError` surfaced via `get_update_config`, never blocks startup)
 //!   2. Runtime env `HERMES_UPDATE_*` (new, aligned with the existing
 //!      `HERMES_RUNTIME_UPDATE_*` overrides)
-//!   3. Compile-time baked defaults
-//!   4. Hardcoded fallbacks in [`UpdateConfig::default`]
+//!   3. Build-time AppIdentity defaults
 
+use crate::identity::APP_IDENTITY;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 pub const UPDATE_CONFIG_SCHEMA_VERSION: u32 = 2;
-pub const DEFAULT_RELEASE_MANIFEST_URL: &str = "https://desktop.hermesagent.org.cn/latest.json";
-pub const DEFAULT_RUNTIME_BASE_URL: &str = "https://desktop.hermesagent.org.cn/runtime";
-pub const DEFAULT_SHELL_UPDATE_ENDPOINT: &str = "https://hot-update.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}";
+pub const DEFAULT_RELEASE_MANIFEST_URL: &str = APP_IDENTITY.release_manifest_url;
+pub const DEFAULT_RUNTIME_BASE_URL: &str = APP_IDENTITY.runtime_base_url;
+pub const DEFAULT_SHELL_UPDATE_ENDPOINT: &str = APP_IDENTITY.shell_update_endpoint;
 pub const DEFAULT_CHANNEL: &str = "stable";
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 10;
 const UPDATE_CONFIG_FILE: &str = "update-config.json";
 const ALLOWED_CHANNELS: &[&str] = &["stable", "beta", "canary", "prototype"];
 const MIN_TIMEOUT_SECONDS: u64 = 1;
 const MAX_TIMEOUT_SECONDS: u64 = 300;
-const UPDATE_TOKEN_SERVICE: &str = "cn.org.hermesagent.desktop.hot-update";
-const UPDATE_CONTROL_HOSTS: &[&str] = &[
-    "hot-update-staging.hermesagent.org.cn",
-    "hot-update.hermesagent.org.cn",
-];
 
 /// A mirror entry shown in the settings UI. Only the two URL fields are
 /// functionally used today; mirrors exist so users can flip the whole source
@@ -92,7 +87,9 @@ impl Default for UpdateConfig {
             .filter(|channel| ALLOWED_CHANNELS.contains(channel))
             .unwrap_or(DEFAULT_CHANNEL);
         let baked_shell_endpoint = default_shell_update_endpoint(
-            option_env!("HERMES_BAKED_SHELL_UPDATE_ENDPOINT"),
+            option_env!("HERMES_DESKTOP_SHELL_UPDATE_ENDPOINT")
+                .filter(|endpoint| !endpoint.trim().is_empty())
+                .or(option_env!("HERMES_BAKED_SHELL_UPDATE_ENDPOINT")),
             cfg!(debug_assertions),
         );
         Self {
@@ -323,7 +320,7 @@ pub fn validate_shell_updater_endpoint(value: &str) -> Result<(), String> {
         .map(|items| items.collect::<Vec<_>>())
         .unwrap_or_default();
     if endpoint.scheme() != "https"
-        || !UPDATE_CONTROL_HOSTS.contains(&endpoint.host_str().unwrap_or_default())
+        || !APP_IDENTITY.allows_control_host(endpoint.host_str().unwrap_or_default())
         || !endpoint.username().is_empty()
         || endpoint.password().is_some()
         || endpoint.query().is_some()
@@ -445,7 +442,7 @@ pub struct UpdateCredentialStatus {
 }
 
 fn credential_entry(device_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(UPDATE_TOKEN_SERVICE, device_id)
+    keyring::Entry::new(&APP_IDENTITY.update_token_service(), device_id)
         .map_err(|error| format!("系统凭据库不可用：{error}"))
 }
 

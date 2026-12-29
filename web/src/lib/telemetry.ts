@@ -26,7 +26,7 @@ import { DESKTOP_VERSION } from "./build-info";
 import { BUILTIN_PROVIDER_CATALOG_VERSION } from "./provider-catalog";
 import { normalizeModelName, telemetryLocale, telemetryProvider } from "./telemetry-dimensions";
 
-const DEFAULT_TELEMETRY_URL = "https://desktop.hermesagent.org.cn/api/telemetry";
+const DEFAULT_TELEMETRY_URL = __DESKTOP_IDENTITY__.telemetryUrl;
 
 /** 上报格式版本。看板只统计 >= 2 的数据（2 起 Token 是单轮用量，不再是会话累计）。 */
 export const TELEMETRY_SCHEMA_VERSION = 2;
@@ -94,6 +94,7 @@ function telemetryUrl(): string {
 }
 
 export function isTelemetryEnabled(): boolean {
+  if (!telemetryUrl()) return false;
   const explicit = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined);
   if (typeof explicit === "boolean") return explicit;
   // 读盘失败或存储尚未就绪时 fail-closed，绝不默认上报。

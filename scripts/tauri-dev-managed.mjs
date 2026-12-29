@@ -3,6 +3,7 @@ import { spawnSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { prepareTauriConfig } from "./app-identity.mjs";
 import { devRuntimeRoot, runtimeRootEnv } from "./dev-runtime-root.mjs";
 import { prepareLocalDevResources } from "./prepare-local-dev-resources.mjs";
 
@@ -59,13 +60,10 @@ function envDefault(name, fallback) {
 }
 
 const rootKey = runtimeRootEnv();
-const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-const child = spawn(pnpm, ["exec", "tauri", "dev"], {
+const cli = fileURLToPath(import.meta.resolve("@tauri-apps/cli/tauri.js"));
+const child = spawn(process.execPath, [cli, "dev", ...prepareTauriConfig()], {
   cwd: repoRoot,
   stdio: "inherit",
-  // Windows cannot execute .cmd files directly through CreateProcess; without
-  // a command shell Node reports spawn EINVAL before Tauri starts.
-  shell: process.platform === "win32",
   env: {
     ...process.env,
     // Dev kernels live under dev-runtime/ so they never overwrite the packaged

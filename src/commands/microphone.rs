@@ -12,7 +12,7 @@ use webview2_com::{
 };
 use windows_core::{Interface, HSTRING, PWSTR};
 
-const APP_ORIGIN: &str = "http://hermesui.localhost";
+const APP_ORIGIN: &str = concat!("http://", env!("DESKTOP_UI_SCHEME"), ".localhost");
 
 fn is_blocked(
     settings: &ICoreWebView2PermissionSettingCollectionView,

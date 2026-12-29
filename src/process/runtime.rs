@@ -307,14 +307,7 @@ fn runtime_binary_names() -> Vec<String> {
 
 /// Build with `HERMES_DESKTOP_RUNTIME_ROOT_ENV` to select a different variable
 /// for the runtime root. At launch only that variable is consulted.
-pub const RUNTIME_ROOT_ENV: &str = runtime_root_env(option_env!("HERMES_DESKTOP_RUNTIME_ROOT_ENV"));
-
-const fn runtime_root_env(configured: Option<&'static str>) -> &'static str {
-    match configured {
-        Some(name) if !name.is_empty() => name,
-        _ => "HERMES_DESKTOP_RUNTIME_ROOT",
-    }
-}
+pub const RUNTIME_ROOT_ENV: &str = crate::identity::APP_IDENTITY.runtime_root_env;
 
 fn runtime_root_override(name: &str) -> Option<PathBuf> {
     let value = std::env::var(name).ok()?;
@@ -331,7 +324,7 @@ fn runtime_root_override(name: &str) -> Option<PathBuf> {
 /// subdirectories are intentionally not independently overridable.
 ///
 /// On a fresh Windows release install the root is anchored under the
-/// user-chosen install directory (`<install dir>\data`) so that picking another
+/// user-chosen install directory (`data` for Community) so that picking another
 /// drive (e.g. D:\) at install time actually keeps the growing data off C:.
 /// Existing installs (whose data already lives under the legacy AppData root)
 /// and every non-Windows / debug build keep the legacy `dirs::data_dir()`
@@ -383,7 +376,7 @@ fn portable_anchor_dir_from_exe(exe: &Path) -> Option<PathBuf> {
     exe.parent().map(Path::to_path_buf)
 }
 
-/// The historical anchor: `<OS data dir>/cn.org.hermesagent.desktop/<runtime>`.
+/// The historical anchor: `<OS data dir>/<runtime_dir_name>/<runtime>`.
 /// Used for existing Windows installs, all non-Windows platforms, and dev.
 fn legacy_appdata_runtime_root() -> PathBuf {
     let base =
@@ -393,8 +386,7 @@ fn legacy_appdata_runtime_root() -> PathBuf {
                 请设置环境变量 {RUNTIME_ROOT_ENV} 指向一个可写目录后重试。: {err:?}"
             )
         });
-    base.join("cn.org.hermesagent.desktop")
-        .join(runtime_subdir_name())
+    crate::identity::APP_IDENTITY.runtime_path(&base, runtime_subdir_name())
 }
 
 /// Gather the real inputs (legacy root, install dir, writability) and delegate
@@ -407,8 +399,9 @@ fn resolve_non_override_runtime_root(win_release: bool) -> PathBuf {
     // whole tree to `<unzip dir>/data` on every platform, debug builds
     // included, so a portable unzip never touches the installed copy's data.
     // Without the marker this is zero-side-effect.
-    let portable_data_root: Option<PathBuf> =
-        PORTABLE_ANCHOR.as_deref().map(|anchor| anchor.join("data"));
+    let portable_data_root: Option<PathBuf> = PORTABLE_ANCHOR
+        .as_deref()
+        .map(|anchor| crate::identity::APP_IDENTITY.install_data_path(anchor));
     let portable_writable = portable_data_root
         .as_deref()
         .map(dir_is_writable)
@@ -442,7 +435,7 @@ fn resolve_non_override_runtime_root(win_release: bool) -> PathBuf {
         .ok()
         .as_deref()
         .and_then(Path::parent)
-        .map(|install_dir| install_dir.join("data"));
+        .map(|install_dir| crate::identity::APP_IDENTITY.install_data_path(install_dir));
     let install_writable = install_data_root
         .as_deref()
         .map(dir_is_writable)
@@ -591,7 +584,8 @@ pub fn managed_host_state_dir() -> PathBuf {
     gateway_runtime_dir().join("host-state")
 }
 
-/// Token locks must be visible to both the managed runtime and a source CLI.
+/// IM credentials can only have one consumer per host. All desktop editions and
+/// the source CLI must use this same directory, independent of AppIdentity.
 /// Match Core gateway.status._get_lock_dir; process ownership files remain
 /// under the Desktop runtime directory.
 pub fn gateway_lock_dir() -> PathBuf {
@@ -932,25 +926,9 @@ pub fn read_current_record() -> Option<RuntimeInstallRecord> {
     Some(record)
 }
 
-// Compile-time defaults — populated by setting the matching env vars in
-// the build environment. Cascade (highest first):
-//   1. Runtime env (HERMES_RUNTIME_UPDATE_*)
-//   2. Compile-time env override (HERMES_RUNTIME_UPDATE_*_DEFAULT)
-//   3. Shared software-update defaults (source/channel), and the community
-//      Ed25519 public key below.
-// Forks rebuilding the desktop should set the compile-time env override
-// to point at their own release pipeline + key (or edit the constants
-// below).
-const BAKED_MANIFEST_BASE_URL: Option<&str> = option_env!("HERMES_RUNTIME_UPDATE_BASE_URL_DEFAULT");
+// Identity supplies the build-time base URL and trust key. Runtime env
+// overrides and the user-selected manifest retain their existing priority.
 const BAKED_MANIFEST_CHANNEL: Option<&str> = option_env!("HERMES_RUNTIME_UPDATE_CHANNEL_DEFAULT");
-const BAKED_PUBLIC_KEY_PEM: Option<&str> =
-    option_env!("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT");
-
-const FALLBACK_PUBLIC_KEY_PEM: &str = concat!(
-    "-----BEGIN PUBLIC KEY-----\n",
-    "MCowBQYDK2VwAyEAqPkLQ4o67G2GMTgkQQQZXWwDBZM/4hqq5thSZSNhoC0=\n",
-    "-----END PUBLIC KEY-----\n"
-);
 
 /// Runtime manifest URL from the user-editable `update-config.json` layer.
 /// Two forms, highest first:
@@ -1016,7 +994,6 @@ pub(crate) fn configured_manifest_url() -> Option<String> {
     let base = std::env::var("HERMES_RUNTIME_UPDATE_BASE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| BAKED_MANIFEST_BASE_URL.map(|s| s.to_string()))
         .unwrap_or(defaults.runtime_base_url);
     let base = base.trim();
     if base.is_empty() {
@@ -1072,15 +1049,8 @@ pub(crate) fn configured_public_key() -> Option<String> {
             return fs::read_to_string(&file).ok();
         }
     }
-    // 3. Compile-time embedded PEM (baked into release builds via CI)
-    if let Some(baked) = BAKED_PUBLIC_KEY_PEM {
-        let pem = baked.trim().replace("\\n", "\n");
-        if !pem.is_empty() {
-            return Some(pem);
-        }
-    }
-    // 4. Hardcoded fallback — the Eynzof/Hermes-CN-Core production key.
-    Some(FALLBACK_PUBLIC_KEY_PEM.to_string())
+    let key = crate::identity::APP_IDENTITY.runtime_public_key_pem;
+    (!key.is_empty()).then(|| key.replace("\\n", "\n"))
 }
 
 /// Get current runtime information.
@@ -3334,11 +3304,8 @@ mod tests {
     #[test]
     #[serial]
     fn runtime_root_override_reads_only_the_selected_key() {
-        let default = runtime_root_env(None);
-        let custom = runtime_root_env(Some("TEST_DESKTOP_RUNTIME_ROOT"));
-        assert_eq!(default, "HERMES_DESKTOP_RUNTIME_ROOT");
-        assert_eq!(runtime_root_env(Some("")), default);
-        assert_eq!(custom, "TEST_DESKTOP_RUNTIME_ROOT");
+        let default = RUNTIME_ROOT_ENV;
+        let custom = "TEST_DESKTOP_RUNTIME_ROOT";
 
         let previous = [default, custom].map(|key| (key, std::env::var_os(key)));
         let first = TempDir::new().unwrap();
