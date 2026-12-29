@@ -22,7 +22,9 @@ export const categoryTranslations: Record<string, string> = {
   blockchain: "区块链",
   communication: "通讯协作",
   creative: "创意制作",
+  curated: "精选技能",
   "data-science": "数据科学",
+  databases: "数据库",
   desktop: "桌面操控",
   devops: "运维 / DevOps",
   dogfood: "产品自测",
@@ -569,6 +571,112 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     description: "网页抓取遇到 403/429、付费墙、WAF 或人机验证时，从缓存与存档渠道恢复页面内容。",
   },
 
+  // —— curated: 第一方元技能与社区精选研发技能 ——
+  "evidence-gate": {
+    displayName: "完成前证据门禁",
+    description: "宣称完成、修复或已验证前，强制提供本轮亲眼看到的退出码、返回结果或截图证据。",
+  },
+  "lesson-capture": {
+    displayName: "教训沉淀（自动记忆）",
+    description: "从对话与历史记录中提取用户反复纠偏，写入当前档案 MEMORY.md，同类 3 次升级硬检查。",
+  },
+  "consolidate-memory": {
+    displayName: "记忆整理与去重",
+    description: "在字符预算上限内合并重复记忆、核实过期条目并压缩 MEMORY.md 与 USER.md。",
+  },
+  "explain-usage": {
+    displayName: "上下文与 Token 拆解",
+    description: "分析当前会话的上下文占用结构、绘制条形图并给出压缩或交接瘦身建议。",
+  },
+  "fewer-permission-prompts": {
+    displayName: "只读命令白名单建议",
+    description: "扫描项目脚本与近期会话，仅推荐安全的纯只读 command_allowlist 放行规则。",
+  },
+  "app-scripting": {
+    displayName: "桌面软件原生脚本操控",
+    description: "操作桌面软件时优先走无头 CLI、系统脚本或 Electron CDP 调试端口，避免盲点像素。",
+  },
+  "code-map": {
+    displayName: "防漏改代码地图",
+    description: "按代码路径维护一起改、踩过的雷、拍板决策与验证命令，防止高风险模块漏改。",
+  },
+  "vercel-react-best-practices": {
+    displayName: "React / Next.js 性能规范",
+    description: "Vercel 工程团队整理的 React 与 Next.js 性能优化规则，涵盖数据获取、渲染与包体积。",
+  },
+  shadcn: {
+    displayName: "shadcn/ui 组件规范",
+    description: "基于 shadcn CLI 检索、安装与定制组件，遵循语义色、内置变体与表单组合规范。",
+  },
+  "playwright-best-practices": {
+    displayName: "Playwright 测试最佳实践",
+    description: "编写与修复 Playwright 自动化测试：稳定定位器、等待策略、夹具、接口模拟与 CI 运行。",
+  },
+  "webapp-testing": {
+    displayName: "本地 Web 应用测试",
+    description: "用 Playwright 启动并验证本地 Web 应用交互、截取页面状态并排查浏览器控制台日志。",
+  },
+  "supabase-postgres-best-practices": {
+    displayName: "PostgreSQL 建表与调优规范",
+    description: "PostgreSQL 表结构设计、索引优化、迁移安全、RLS 权限与慢查询连接池排查指南。",
+  },
+  mysql: {
+    displayName: "MySQL / InnoDB 调优规范",
+    description: "MySQL 与 InnoDB 建表改表、索引设计、事务锁等待、慢查询及迁移复制排查指南。",
+  },
+  "redis-core": {
+    displayName: "Redis 数据建模规范",
+    description: "按缓存、计数器、排行榜与会话场景选择 Redis 数据结构、键命名及 Hash/JSON 方案。",
+  },
+  fastapi: {
+    displayName: "FastAPI 接口开发规范",
+    description: "使用 Pydantic 模型、依赖注入、路径操作与流式 SSE 编写现代 FastAPI 后端服务。",
+  },
+  architecture: {
+    displayName: "架构决策与评审（ADR）",
+    description: "面向技术选型与设计评审：枚举候选方案、分析取舍并产出结构化架构决策记录。",
+  },
+  "system-design": {
+    displayName: "系统与服务架构设计",
+    description: "系统性梳理需求与非功能指标、模块边界、API、数据模型、缓存队列与高可用扩展。",
+  },
+  "ci-cd-and-automation": {
+    displayName: "CI/CD 流水线与自动化",
+    description: "搭建与优化 CI/CD 流水线：自动执行检查测试构建、质量门禁与发布部署策略。",
+  },
+  "git-commit": {
+    displayName: "Git 规范提交",
+    description: "按改动 diff 判定提交类型与范围、精准暂存文件并生成 Conventional Commits 提交说明。",
+  },
+  "gh-fix-ci": {
+    displayName: "GitHub Actions 失败排查",
+    description: "通过 gh CLI 拉取 PR 检查状态与失败日志、定位根因并在确认后实施修复。",
+  },
+  handoff: {
+    displayName: "会话交接文档生成",
+    description: "将当前长会话压缩整理为结构化交接简报，便于新会话或其他智能体无缝接手。",
+  },
+  "writing-for-agents": {
+    displayName: "智能体文档编写规范",
+    description: "编写高信噪比的 SKILL.md、AGENTS.md 与指令文档，减少上下文噪音与理解偏差。",
+  },
+  "resolving-merge-conflicts": {
+    displayName: "Git 合并冲突解决",
+    description: "系统性排查进行中的 git merge 与 rebase 冲突，厘清双方改动意图后安全合入验证。",
+  },
+  "domain-modeling": {
+    displayName: "领域建模与术语沉淀",
+    description: "统一项目代码术语表、维护 CONTEXT.md 与核心领域边界模型。",
+  },
+  "codebase-design": {
+    displayName: "深模块代码架构设计",
+    description: "设计边界清晰、接口简洁且易于测试与智能体理解的深模块代码结构。",
+  },
+  wizard: {
+    displayName: "交互式人工操作向导",
+    description: "生成分步交互式终端向导，引导用户完成开通资源、配置密钥等只能本人执行的步骤。",
+  },
+
   // —— other ——
   dogfood: {
     displayName: "产品自测（Dogfood）",
@@ -583,6 +691,32 @@ export const skillTranslations: Record<string, SkillTranslation> = {
 /** 部分顶层内置技能在内核未按目录归类（category 为空）；按其语义归入对应分组，避免落入「其他」。 */
 export const SKILL_CATEGORY_FALLBACK: Readonly<Record<string, string>> = {
   artifacts: "productivity",
+  "evidence-gate": "software-development",
+  "lesson-capture": "productivity",
+  "consolidate-memory": "productivity",
+  "explain-usage": "productivity",
+  "fewer-permission-prompts": "productivity",
+  "app-scripting": "desktop",
+  "code-map": "software-development",
+  "vercel-react-best-practices": "web-development",
+  shadcn: "web-development",
+  "playwright-best-practices": "testing",
+  "webapp-testing": "testing",
+  "supabase-postgres-best-practices": "databases",
+  mysql: "databases",
+  "redis-core": "databases",
+  fastapi: "software-development",
+  architecture: "software-development",
+  "system-design": "software-development",
+  "ci-cd-and-automation": "devops",
+  "git-commit": "software-development",
+  "gh-fix-ci": "github",
+  handoff: "productivity",
+  "writing-for-agents": "productivity",
+  "resolving-merge-conflicts": "software-development",
+  "domain-modeling": "software-development",
+  "codebase-design": "software-development",
+  wizard: "software-development",
 };
 
 /** 计算技能的有效分组键：后端已有明确非 other 分类时优先保留，否则回退内置映射或 other。 */

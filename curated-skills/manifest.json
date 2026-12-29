@@ -1,0 +1,1753 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "name": "app-scripting",
+      "repo": "hermes-cn",
+      "commit": "local",
+      "dir": "app-scripting",
+      "category": "desktop",
+      "url": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "在桌面软件里做多步精确操作前读：优先走无头 CLI、系统脚本或本地 Electron CDP，而非盲点像素",
+      "local": true,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1085,
+          "sha256": "f98314efe237f82e36976b0a85f15d953da25abe1adde7d75ae44592b27b24b9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 4426,
+          "sha256": "170cd4f08b4a081d9edcf12b69c24368c243fc206cb9d40f054dd89a11a3efc8"
+        }
+      ],
+      "hash": "7033fba79ebab58c7fbf66cbe8c35fa63f2d027b6cbfa81b834c5cd5968a76b1"
+    },
+    {
+      "name": "architecture",
+      "repo": "anthropics/knowledge-work-plugins",
+      "commit": "da38ec1ee89d41e5380e652a97382695003396e7",
+      "dir": "engineering/skills/architecture",
+      "category": "software-development",
+      "url": "https://github.com/anthropics/knowledge-work-plugins/tree/da38ec1ee89d41e5380e652a97382695003396e7/engineering/skills/architecture",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE",
+      "hint": "技术选型与架构决策（如消息队列/存储对比）：列候选方案、分析权衡、产出架构决策记录（ADR）或评审设计",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 11607,
+          "sha256": "a6946284993aeec75c7d75906064b66210c46051e562077efb30eb6dcfe72e26"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 2410,
+          "sha256": "de7db3170a3ae1a894c70ef6cb555fe15618ed9b9674d20895eda3d2a0a5f9a2"
+        }
+      ],
+      "hash": "b5ff5553f211d80ab8a0c6f01102eb4f050219bd090dd6acd823aa5ad876e686"
+    },
+    {
+      "name": "ci-cd-and-automation",
+      "repo": "addyosmani/agent-skills",
+      "commit": "2686b620fc1fed2e8f60c704839c766b8594c6b6",
+      "dir": "skills/ci-cd-and-automation",
+      "category": "devops",
+      "url": "https://github.com/addyosmani/agent-skills/tree/2686b620fc1fed2e8f60c704839c766b8594c6b6/skills/ci-cd-and-automation",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "搭建或优化 CI/CD 流水线：自动执行 lint、测试与构建，配置质量门禁及灰度发布部署策略",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "6f202f8bd568cd730dbb2b0d1f8e243bc74c2fa1f64dbce9b2c7ea08bd5c9fd7"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 11332,
+          "sha256": "a6ed8ed56456b01ff8314c44eefc69897d9905ae4e06bb2b7036286efb79b5f0"
+        }
+      ],
+      "hash": "c33478cf111580b583765b2c634893b4ab440d1d8bf64446d6f7a6a598a410a5"
+    },
+    {
+      "name": "code-map",
+      "repo": "hermes-cn",
+      "commit": "local",
+      "dir": "code-map",
+      "category": "software-development",
+      "url": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "改高风险模块前或修完隐蔽 Bug 后读：按代码位置维护一起改、踩过的雷、拍板决策与验证命令地图",
+      "local": true,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1085,
+          "sha256": "f98314efe237f82e36976b0a85f15d953da25abe1adde7d75ae44592b27b24b9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3718,
+          "sha256": "95ecbf3696392aba637b7a9e6a08fef81484026ed54da6be888caf0e2376ef9c"
+        }
+      ],
+      "hash": "0981b88c261dd305fa5b5db16b6e199c01ec0820e794dcc35657535e1b5144ed"
+    },
+    {
+      "name": "codebase-design",
+      "repo": "mattpocock/skills",
+      "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60",
+      "dir": "skills/engineering/codebase-design",
+      "category": "software-development",
+      "url": "https://github.com/mattpocock/skills/tree/d81f3a183412e71a5b1e84ca21bc1a35eea03a60/skills/engineering/codebase-design",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "设计深模块接口与边界：寻找加深机会、划分可测试接缝、让代码更易读易测且便于智能体协作时用",
+      "files": [
+        {
+          "path": "DEEPENING.md",
+          "bytes": 2553,
+          "sha256": "f3dd099ce99289bd213914d8ee3e2429b78309c3957ca4583f7659551b1d53c1"
+        },
+        {
+          "path": "DESIGN-IT-TWICE.md",
+          "bytes": 2665,
+          "sha256": "52b52e75655a27aea59c6966b410bac82448968ad46ef1ebb9f07c274e3ae010"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 6446,
+          "sha256": "2c20617f87ec8af6a434859f381b2f061a69b530444e74eb39e78bb016a6d1e2"
+        },
+        {
+          "path": "agents/openai.yaml",
+          "bytes": 102,
+          "sha256": "edebc9e4fcfe102114012575eaa9600b9b5fd08c311664f389c36e7bc717740f"
+        }
+      ],
+      "hash": "2869cca85931a1936864f66c6e80ed2ef0af4d41a42eaa2689bf469276aa049b"
+    },
+    {
+      "name": "consolidate-memory",
+      "repo": "hermes-cn",
+      "commit": "local",
+      "dir": "consolidate-memory",
+      "category": "productivity",
+      "url": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "整理、去重或清理记忆时读：在字符上限内合并重复项、核实过期条目并压缩 MEMORY.md 与 USER.md",
+      "local": true,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1085,
+          "sha256": "f98314efe237f82e36976b0a85f15d953da25abe1adde7d75ae44592b27b24b9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3408,
+          "sha256": "10a283215cccf76648bde6195bc8ddef390196e2523b193439dce72edb28e4fc"
+        }
+      ],
+      "hash": "df5cd80c50f3b75bf7305ad1b9103b37aae5ea3affd9442181df99e48070a900"
+    },
+    {
+      "name": "domain-modeling",
+      "repo": "mattpocock/skills",
+      "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60",
+      "dir": "skills/engineering/domain-modeling",
+      "category": "software-development",
+      "url": "https://github.com/mattpocock/skills/tree/d81f3a183412e71a5b1e84ca21bc1a35eea03a60/skills/engineering/domain-modeling",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "建立与打磨项目领域模型：统一代码术语表、撰写 CONTEXT.md 或沉淀架构决策记录（ADR）时用",
+      "files": [
+        {
+          "path": "ADR-FORMAT.md",
+          "bytes": 2733,
+          "sha256": "944c92aa790e8fbdc9199640b170979abb8a34ba8d0fe18c2a01a63bce140ca0"
+        },
+        {
+          "path": "GLOSSARY-FORMAT.md",
+          "bytes": 2300,
+          "sha256": "21dcc40cdec8e151a829b98ab1517c1867bc444e3665134a98c6983411996801"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3346,
+          "sha256": "7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3"
+        },
+        {
+          "path": "agents/openai.yaml",
+          "bytes": 101,
+          "sha256": "f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b"
+        }
+      ],
+      "hash": "370e8d39789582afe04ca60449240431ca11e57ec2bb18ef245ee984a671e525"
+    },
+    {
+      "name": "evidence-gate",
+      "repo": "hermes-cn",
+      "commit": "local",
+      "dir": "evidence-gate",
+      "category": "software-development",
+      "url": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "说完成、修好、已验证之前读：必须有本轮亲眼看到的退出码、真实返回或截图证据，没跑就明说没跑",
+      "local": true,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1085,
+          "sha256": "f98314efe237f82e36976b0a85f15d953da25abe1adde7d75ae44592b27b24b9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3193,
+          "sha256": "cc4fbd1af41dcd57f71787fd2000beb0024d8e8962c6fa4d90510695766b3032"
+        }
+      ],
+      "hash": "bc7382ee206a12922af8359764d4ccbc6fbbc0fb90eefbb6286451804a24defa"
+    },
+    {
+      "name": "explain-usage",
+      "repo": "hermes-cn",
+      "commit": "local",
+      "dir": "explain-usage",
+      "category": "productivity",
+      "url": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "用户问 Token 去哪了、上下文为什么涨或变慢时读：拆解会话占用占比、画条形图并给出瘦身建议",
+      "local": true,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1085,
+          "sha256": "f98314efe237f82e36976b0a85f15d953da25abe1adde7d75ae44592b27b24b9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3645,
+          "sha256": "87d8a3953f0f79f33e70ad9d0695c4cd31aca03843c3ebedcf239b13f2047239"
+        }
+      ],
+      "hash": "358adddd0ca598c2d67422fa5d831cbb5583d4dcf5966d789d7596b0d896306d"
+    },
+    {
+      "name": "fastapi",
+      "repo": "fastapi/fastapi",
+      "commit": "33d411dbc3236275dd64d200bfe18d5d60a49b2e",
+      "dir": "fastapi/.agents/skills/fastapi",
+      "category": "software-development",
+      "url": "https://github.com/fastapi/fastapi/tree/33d411dbc3236275dd64d200bfe18d5d60a49b2e/fastapi/.agents/skills/fastapi",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "FastAPI 后端接口开发：Pydantic 模型、依赖注入、路径操作、流式响应与 SSE、静态前端托管",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1086,
+          "sha256": "4ec89ffc81485b97fec584b2d4a961032eeffe834453894fd9c1274906cc744e"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 10803,
+          "sha256": "0fc817d25584b48981bfb3e9a4ad96dde0e4ce7396f15e91a0ba30cbece243f7"
+        },
+        {
+          "path": "references/dependencies.md",
+          "bytes": 3268,
+          "sha256": "8b6b71a03fa14680905a81f53f1883b90c2ab7ac65eefa77c2664c2d038de469"
+        },
+        {
+          "path": "references/other-tools.md",
+          "bytes": 1566,
+          "sha256": "2daf0c09ec6f77d90d9c0dcfec448b4133b05302dc3a574dafce0216bf4d6339"
+        },
+        {
+          "path": "references/path-operations.md",
+          "bytes": 1583,
+          "sha256": "ed8d2a21123bcf63dd1e9aa61cc8e4e33a878cbbf1d09498a556a420302995ca"
+        },
+        {
+          "path": "references/pydantic.md",
+          "bytes": 1844,
+          "sha256": "840ab962739861aed2ea77805dc46979c9a96abd8fc0043f197b3bd5d638e84b"
+        },
+        {
+          "path": "references/responses.md",
+          "bytes": 1856,
+          "sha256": "7c921508bbd093697301ca9612038976cfb5b65bdc2dc42a0c02e2809d3652a7"
+        },
+        {
+          "path": "references/streaming.md",
+          "bytes": 2581,
+          "sha256": "6c76882a7c1b4e477b4d45509bfbb16a9527025106e2b76f00b57d9280f9ca92"
+        }
+      ],
+      "hash": "320e66a2f629cd0de767a1a87bf7fe24a14b2d61bcf18a6c85662269997a5d57"
+    },
+    {
+      "name": "fewer-permission-prompts",
+      "repo": "hermes-cn",
+      "commit": "local",
+      "dir": "fewer-permission-prompts",
+      "category": "productivity",
+      "url": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "用户嫌命令审批弹窗太多时读：扫描项目脚本与历史，只推荐纯本地只读的 command_allowlist 规则",
+      "local": true,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1085,
+          "sha256": "f98314efe237f82e36976b0a85f15d953da25abe1adde7d75ae44592b27b24b9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3519,
+          "sha256": "88e50397a6f20f4f2ed3560cd3bc1c21377d2a44af93c6eb1404493a8161bc55"
+        }
+      ],
+      "hash": "0e13212b14bb6257135901632b122e8bcf2022f3488a424cb36718e371179952"
+    },
+    {
+      "name": "gh-fix-ci",
+      "repo": "openai/skills",
+      "commit": "49f948faa9258a0c61caceaf225e179651397431",
+      "dir": "skills/.curated/gh-fix-ci",
+      "category": "github",
+      "url": "https://github.com/openai/skills/tree/49f948faa9258a0c61caceaf225e179651397431/skills/.curated/gh-fix-ci",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE.txt",
+      "hint": "PR 的 GitHub Actions 检查失败时用：用 gh 拉取检查结果与失败日志、定位根因并给出修复方案，确认后再修改",
+      "include": [
+        "SKILL.md",
+        "scripts/",
+        "LICENSE.txt"
+      ],
+      "files": [
+        {
+          "path": "LICENSE.txt",
+          "bytes": 10776,
+          "sha256": "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3651,
+          "sha256": "7b326b4a2f0f5f85122144628ec02077e48841e0e0e82efce88b3415bcfb7c26"
+        },
+        {
+          "path": "scripts/inspect_pr_checks.py",
+          "bytes": 15222,
+          "sha256": "9459e5b03f86785d184a83e5cd8d621b832e918ec04158a2962d867785812c6c"
+        }
+      ],
+      "hash": "67a9eabc358bb3fc6a77a52071952336aa8829eb8353e329f5ae0c9523825ec6"
+    },
+    {
+      "name": "git-commit",
+      "repo": "github/awesome-copilot",
+      "commit": "d6131471b85fbb4799e64175ebc42c9309ecc28a",
+      "dir": "skills/git-commit",
+      "category": "software-development",
+      "url": "https://github.com/github/awesome-copilot/tree/d6131471b85fbb4799e64175ebc42c9309ecc28a/skills/git-commit",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "提交改动时用：按 diff 判定类型与范围、只暂存相关文件、写 Conventional Commits 提交说明，不改配置不强推",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1059,
+          "sha256": "e32449d23085399adc1222f7a17408b730550258e51627c153cb108ca9955823"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3198,
+          "sha256": "554d1a3c6d95f15bc1170160659ecdc9a9958b64f377f3988941b672c249b13f"
+        }
+      ],
+      "hash": "f8e47ee241efaccced47b0369eb32d86a96691d07c64cf8d8c5ef7d07da900a0"
+    },
+    {
+      "name": "handoff",
+      "repo": "mattpocock/skills",
+      "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60",
+      "dir": "skills/productivity/handoff",
+      "category": "productivity",
+      "url": "https://github.com/mattpocock/skills/tree/d81f3a183412e71a5b1e84ca21bc1a35eea03a60/skills/productivity/handoff",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "把当前对话压缩整理成结构化交接文档，交给新会话或其他智能体无缝接手时用",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 894,
+          "sha256": "7c62de979fdc7ac32fb5ddb2146156c917f80ee070d30fadc9d40343c4b6ed25"
+        },
+        {
+          "path": "agents/openai.yaml",
+          "bytes": 141,
+          "sha256": "5c479fd562c691851690e8b18c8501045bef0943c10743d636b2fae26add1d28"
+        }
+      ],
+      "hash": "2e1d0a4d0f86c924bb780290c3bbfdab72071409a945e3051a2e6dceeb100aee"
+    },
+    {
+      "name": "lesson-capture",
+      "repo": "hermes-cn",
+      "commit": "local",
+      "dir": "lesson-capture",
+      "category": "productivity",
+      "url": "",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "用户反复纠偏或复盘教训时读：提取真实纠正沉淀进当前档案 MEMORY.md，同类 3 次升级为硬检查",
+      "local": true,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1085,
+          "sha256": "f98314efe237f82e36976b0a85f15d953da25abe1adde7d75ae44592b27b24b9"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3771,
+          "sha256": "360cd48a2d2728871319743f7344126c7f308ef9bdc1af9ea610f631ec37e60d"
+        }
+      ],
+      "hash": "973222f29a5168caeefaa9c870f0eb9456337bc93b2a9fa1fb7d211699c01ee5"
+    },
+    {
+      "name": "mysql",
+      "repo": "planetscale/database-skills",
+      "commit": "73b20b7eb64716d8c7100c054f0677c0c6e77e30",
+      "dir": "skills/mysql",
+      "category": "databases",
+      "url": "https://github.com/planetscale/database-skills/tree/73b20b7eb64716d8c7100c054f0677c0c6e77e30/skills/mysql",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "MySQL / InnoDB 建表改表、索引设计、慢查询与锁等待排查、事务、迁移、复制与连接问题",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "13990a7ef816ecccad065c66f3ecd66cff7ec9da3b7aa49124dd78bacd3fee66"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 5630,
+          "sha256": "e4ea38add289809904805cc9e078a9b84a8fd8184da277466717aee8c51dc110"
+        },
+        {
+          "path": "references/character-sets.md",
+          "bytes": 2382,
+          "sha256": "b70988fc8178ab397ff483405b84abf508696905d25ec29a7091973a7ba46249"
+        },
+        {
+          "path": "references/composite-indexes.md",
+          "bytes": 2719,
+          "sha256": "7fe7a078620cdbf6a9ea37fde7dd72b9696549dd9892c0cd661bc972bdb3e6b4"
+        },
+        {
+          "path": "references/connection-management.md",
+          "bytes": 4096,
+          "sha256": "7d1ae65f30e7273e6527207c44160a30239600a7535f042801dc7023a59ae20c"
+        },
+        {
+          "path": "references/covering-indexes.md",
+          "bytes": 2000,
+          "sha256": "a0e228d797def5e9a5dd573e64c9ee1e73456dac7cfda2a8974204c011f9e0c6"
+        },
+        {
+          "path": "references/data-types.md",
+          "bytes": 2389,
+          "sha256": "a2f1979eaacc1b7c9e988db36c0c400a132ccb73e5d12d67564bdab25cdd1a86"
+        },
+        {
+          "path": "references/deadlocks.md",
+          "bytes": 3355,
+          "sha256": "93889236cf5f5c8adf82f71e6761f106d17d690d32221e28d29de2827a92df25"
+        },
+        {
+          "path": "references/explain-analysis.md",
+          "bytes": 2887,
+          "sha256": "c19881c0fc49eb717fe4c9c27d97131f644463748a1119176c9181055ff3c0cf"
+        },
+        {
+          "path": "references/fulltext-indexes.md",
+          "bytes": 1649,
+          "sha256": "562ed3ff620381bf79f3db5bcf26e6fe11427caf88bac05352fe85664b2fd50b"
+        },
+        {
+          "path": "references/index-maintenance.md",
+          "bytes": 3809,
+          "sha256": "15b18fbae4dbed69b63769673be75b9c01bd4fda79b3cf17414c8ea3bfee4e59"
+        },
+        {
+          "path": "references/isolation-levels.md",
+          "bytes": 3242,
+          "sha256": "f6ecc50d16cf801934bea281f9c33e9ddd8b886902025714caf0bbbcc1ed7f43"
+        },
+        {
+          "path": "references/json-column-patterns.md",
+          "bytes": 3192,
+          "sha256": "22367dfff76fb00436e922f99a75b6793315b953f9a2a0986b48bcab7f492595"
+        },
+        {
+          "path": "references/n-plus-one.md",
+          "bytes": 2935,
+          "sha256": "b7291bfe39dc01320c8198db4b8540c0a4b4df70363505e7a1bc58b8677aa7ef"
+        },
+        {
+          "path": "references/online-ddl.md",
+          "bytes": 2584,
+          "sha256": "3323025f273458c2163770eb803906c320dbcecdb50382bef13e48a99da7e187"
+        },
+        {
+          "path": "references/partitioning.md",
+          "bytes": 3605,
+          "sha256": "0661f59c3d3505033396e45e5d589e3a01e580f956e00c94b32b22daea54ffdd"
+        },
+        {
+          "path": "references/primary-keys.md",
+          "bytes": 3573,
+          "sha256": "f5f57d8c77f317abbade87ea9fa64d2393c315271f3f44c66cfb8686df546c0e"
+        },
+        {
+          "path": "references/query-optimization-pitfalls.md",
+          "bytes": 3841,
+          "sha256": "71582f0ec1ba30684f43f1351578213242d5310cc4e0150494cca31ff5e61c44"
+        },
+        {
+          "path": "references/replication-lag.md",
+          "bytes": 2909,
+          "sha256": "3e47cab20a2142d3b39a5b798c1b3203e8ea985d8bcb97387b90ef6798b33c80"
+        },
+        {
+          "path": "references/row-locking-gotchas.md",
+          "bytes": 3198,
+          "sha256": "62a6157522c1f8d800f34a33bcde0be220c43a0d978f725b7b32bac10e4da873"
+        }
+      ],
+      "hash": "2c36d20c6701101dfbd3080328749aaec51a629360f46ce896f088c975bc6b5c"
+    },
+    {
+      "name": "playwright-best-practices",
+      "repo": "currents-dev/playwright-best-practices-skill",
+      "commit": "283d5cbc5d11aac1abda058b16ad22c317d54dc0",
+      "dir": "playwright-best-practices",
+      "category": "testing",
+      "url": "https://github.com/currents-dev/playwright-best-practices-skill/tree/283d5cbc5d11aac1abda058b16ad22c317d54dc0/playwright-best-practices",
+      "license": "MIT",
+      "licenseFile": "LICENSE.md",
+      "hint": "编写与修复 Playwright 自动化测试：定位器、等待、夹具、登录态、接口模拟、不稳定用例排查与 CI 配置",
+      "files": [
+        {
+          "path": "LICENSE.md",
+          "bytes": 1073,
+          "sha256": "2b98cdd2800845a1230f2ad4b310901e3c9ae9364ddebb01e90a2ebe6d953d82"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 26306,
+          "sha256": "42684b93abd595551d6f4b6949b951645503baa445aefa76aa2f0d52ddda2bf7"
+        },
+        {
+          "path": "advanced/authentication-flows.md",
+          "bytes": 10871,
+          "sha256": "b6549421bf78de9304638480ee3e9eb8f65031ea2fba54aa7c69be7afb7001a0"
+        },
+        {
+          "path": "advanced/authentication.md",
+          "bytes": 30857,
+          "sha256": "058c3afa13ccc609f130ed9c7fd007b2f88dd9477d715b83ea132eb46deba755"
+        },
+        {
+          "path": "advanced/clock-mocking.md",
+          "bytes": 9872,
+          "sha256": "de7e78df2f8576e4e1ffe0a4993b8d5832cbbd63477daf511837872cd89afd9c"
+        },
+        {
+          "path": "advanced/mobile-testing.md",
+          "bytes": 10993,
+          "sha256": "2c1cadd409279925bf048475f2d1da0de9a704da21a367a98a3c24bac95f1921"
+        },
+        {
+          "path": "advanced/multi-context.md",
+          "bytes": 8570,
+          "sha256": "abe87f8f8d49fbf4b7a240105a51db7cbcd5622c86a8df31f481450903da4be2"
+        },
+        {
+          "path": "advanced/multi-user.md",
+          "bytes": 11490,
+          "sha256": "fe102fd66a7c3f866dd6fe3fba638c71f9690971676ee2244f1cb43b53d07417"
+        },
+        {
+          "path": "advanced/network-advanced.md",
+          "bytes": 11106,
+          "sha256": "49e5ec7411b5d388d700b36450fc54ab185a3f538088661fbd9a628df85073c0"
+        },
+        {
+          "path": "advanced/third-party.md",
+          "bytes": 12163,
+          "sha256": "d9d07130ecb13e5e2548a59f9ed1fd76dfc58426fd5ab3de3d4589c8567313ee"
+        },
+        {
+          "path": "architecture/pom-vs-fixtures.md",
+          "bytes": 11261,
+          "sha256": "6619745a7ddad8c3734433325b9a09825a539a695f532aeea62e112fd8d74699"
+        },
+        {
+          "path": "architecture/test-architecture.md",
+          "bytes": 14839,
+          "sha256": "9f3b7e45ecbc3cadf21aaaaf3e0ce8feb0bd0a8b110f46fff1285b614f770ba2"
+        },
+        {
+          "path": "architecture/when-to-mock.md",
+          "bytes": 11346,
+          "sha256": "919f5b8c07a477b446988734809f109a404d008e9a4bfd7744bd0d521693f84f"
+        },
+        {
+          "path": "browser-apis/browser-apis.md",
+          "bytes": 10717,
+          "sha256": "c8eb673179ddee87566ad2bed11bc3060e00d72463a7554b9cd35c12551f65b4"
+        },
+        {
+          "path": "browser-apis/iframes.md",
+          "bytes": 11634,
+          "sha256": "1cf746991a1431a5f1b42ce6dc89530d534a1d04d302c8bf2211130a4e3bb817"
+        },
+        {
+          "path": "browser-apis/service-workers.md",
+          "bytes": 13813,
+          "sha256": "c771ba9b5d26f18f1555fca583f365b9ecc2cdd26394bdbafe7e5bf0be0a635f"
+        },
+        {
+          "path": "browser-apis/websockets.md",
+          "bytes": 10597,
+          "sha256": "ed8a75b08e89720ea2c77d3adb4504530f9dfab2c140de423e29ae68a80f36c2"
+        },
+        {
+          "path": "core/annotations.md",
+          "bytes": 10864,
+          "sha256": "f1aac6ca31db4b485a55b80fb69073ba5bb3a994c14868f25d87056e6bebbab6"
+        },
+        {
+          "path": "core/assertions-waiting.md",
+          "bytes": 9459,
+          "sha256": "8cdc5673d148aa3a187544aae13973996c690c8c125bd770a243c0ba5c6744cd"
+        },
+        {
+          "path": "core/configuration.md",
+          "bytes": 12611,
+          "sha256": "d375dbb84d133a70cae42c660302323b0330346614986e5f50c190dc3da0d2d8"
+        },
+        {
+          "path": "core/fixtures-hooks.md",
+          "bytes": 11802,
+          "sha256": "057018bd070b01e9ac1e469a80ff0df8de3e9a1ac2148be3e7c0fcb2256988e6"
+        },
+        {
+          "path": "core/global-setup.md",
+          "bytes": 12885,
+          "sha256": "d59548fb70ee60f9270d4a1a2d68e89ae4cadffd0ec55b4c41a651e9ac70ed72"
+        },
+        {
+          "path": "core/locators.md",
+          "bytes": 6528,
+          "sha256": "888e6c2562aa28fe1a9efb36775c8cf0e77fdcc75b197c0fb66c4f0eda402378"
+        },
+        {
+          "path": "core/page-object-model.md",
+          "bytes": 8110,
+          "sha256": "b1ceaba7a8ce019f4ec4bfe41b9c94b452ae93f87312a78c0ae71b4e1787357e"
+        },
+        {
+          "path": "core/projects-dependencies.md",
+          "bytes": 8949,
+          "sha256": "d04ec97f78e1d4767c1ae20fdeab8f4407f574d182c3a313fb43a26146b05f19"
+        },
+        {
+          "path": "core/test-data.md",
+          "bytes": 12082,
+          "sha256": "a3ca72e9583de070bdc6808e0a59502601cb1455d180fdfe418ac9150fd7b62f"
+        },
+        {
+          "path": "core/test-suite-structure.md",
+          "bytes": 9550,
+          "sha256": "638a72c8d01826a842096ca2a90bd6108d27a31a0d28d209833d14379abac9ee"
+        },
+        {
+          "path": "core/test-tags.md",
+          "bytes": 7080,
+          "sha256": "affc1e8550bfad113557670c97e050864ca5837df4fcebc322dd0b8ac6af5853"
+        },
+        {
+          "path": "debugging/console-errors.md",
+          "bytes": 10093,
+          "sha256": "7332c92af9af3217516d012360621709750c1c191ecd588eaa77ecf1fd3c1450"
+        },
+        {
+          "path": "debugging/debugging.md",
+          "bytes": 15097,
+          "sha256": "ca751fe90673d51f7fdb28b3cab827bb7a76d745d006df21f6d7220ff5e4b112"
+        },
+        {
+          "path": "debugging/error-testing.md",
+          "bytes": 9694,
+          "sha256": "3ad834d850816d9b5bffb456175a41fd88bd399fa2d7b098a4cb1bc12914d940"
+        },
+        {
+          "path": "debugging/flaky-tests.md",
+          "bytes": 15094,
+          "sha256": "027dfe989ef2abf9fb8d1ab1e8b0602ee0c5026c93bb3ee69c3b2ffbbcd559f8"
+        },
+        {
+          "path": "frameworks/angular.md",
+          "bytes": 18606,
+          "sha256": "4acd7095d3556dd09a486c7ef30e0a6af1bab1cbfe2645739cca32914ef93009"
+        },
+        {
+          "path": "frameworks/nextjs.md",
+          "bytes": 13273,
+          "sha256": "1a6370ebb6f9b871e59027673e641fc968d24943d37ec73caad6e6b8463d7a4b"
+        },
+        {
+          "path": "frameworks/react.md",
+          "bytes": 17650,
+          "sha256": "67f248dfafd356c37354a9bc65c6306e9e48343f983c0352b78ffbc67a7d8391"
+        },
+        {
+          "path": "frameworks/vue.md",
+          "bytes": 17005,
+          "sha256": "b35f8d561dd9b5ebe8b86be7408ff4dbf03e189649714d790943ce763abb6718"
+        },
+        {
+          "path": "infrastructure-ci-cd/ci-cd.md",
+          "bytes": 10006,
+          "sha256": "a6951b34dbfc4eabaad53cc5ff63edea3ca7eb35c455a1b34a73992e9572757a"
+        },
+        {
+          "path": "infrastructure-ci-cd/docker.md",
+          "bytes": 6262,
+          "sha256": "ba0318c1060fe7d2235899e03ab998e588581becc0da49c3562a78fdd71b6526"
+        },
+        {
+          "path": "infrastructure-ci-cd/github-actions.md",
+          "bytes": 13383,
+          "sha256": "1f243a1b43c3a25fd29484a3789f65e38a1725588149b88e9996b37e0e7c608f"
+        },
+        {
+          "path": "infrastructure-ci-cd/gitlab.md",
+          "bytes": 10647,
+          "sha256": "91d73a21bfa8f238a719a04700390f01866f1de9dc70a064e09705ebc60f8b72"
+        },
+        {
+          "path": "infrastructure-ci-cd/other-providers.md",
+          "bytes": 13732,
+          "sha256": "6aca1c5e00cb179853ee85b8f340481d59c2c938a49eea412f1d13a5e04a230a"
+        },
+        {
+          "path": "infrastructure-ci-cd/parallel-sharding.md",
+          "bytes": 11579,
+          "sha256": "81837bf4cc6e034053a0cbc00d9e7347f5cd573ceef61db49b0587ddbeba7a23"
+        },
+        {
+          "path": "infrastructure-ci-cd/performance.md",
+          "bytes": 11867,
+          "sha256": "01073c6bc622a7e2d347dbbea066dd8b05cb394c7717e2b2a8b26ea6f1e6e838"
+        },
+        {
+          "path": "infrastructure-ci-cd/reporting.md",
+          "bytes": 10492,
+          "sha256": "e7bd41103689230d3fe3d5f7019f95048548e5a1b8d70da7617cc3897236efd7"
+        },
+        {
+          "path": "infrastructure-ci-cd/test-coverage.md",
+          "bytes": 12725,
+          "sha256": "b70eb2fa03e5cf3d4d7b98d4b342083fee1ea9092023d2c0c0cb685bfd8aa303"
+        },
+        {
+          "path": "testing-patterns/accessibility.md",
+          "bytes": 9176,
+          "sha256": "a52a8d1590c841f8470ee6bea8ea73c052010a36ae9a6afed7939d12bdbf800a"
+        },
+        {
+          "path": "testing-patterns/api-testing.md",
+          "bytes": 24927,
+          "sha256": "b7b94a9015655e4d8f1826b440d5270fc8a7d969466d80aad4e7196faf60079f"
+        },
+        {
+          "path": "testing-patterns/browser-extensions.md",
+          "bytes": 13826,
+          "sha256": "2f05f8f62f02ced311802c44e96198db3ceade61d2224501939ded091e952ee2"
+        },
+        {
+          "path": "testing-patterns/canvas-webgl.md",
+          "bytes": 13183,
+          "sha256": "39d62688c1e74a2e5af44efa03204be268fb2f4f62661d58aeffedfd3385998f"
+        },
+        {
+          "path": "testing-patterns/component-testing.md",
+          "bytes": 11701,
+          "sha256": "2fb0d0d5053ccc0353022337beba2fa76b68389c6461b363cafacc32e8fa0c68"
+        },
+        {
+          "path": "testing-patterns/drag-drop.md",
+          "bytes": 18124,
+          "sha256": "14c470974e736566e1c7a1c7f10c9d5d8b66085ec5c8179a6b3c33002252541d"
+        },
+        {
+          "path": "testing-patterns/electron.md",
+          "bytes": 13512,
+          "sha256": "093d00d665b96befa45d63385f32de34065785ef87f992526a333be91f83478c"
+        },
+        {
+          "path": "testing-patterns/file-operations.md",
+          "bytes": 10447,
+          "sha256": "50f3818af9a2c5a9d1e83c832c7324c7bc94c0c93899c9cedb40d534e4335f60"
+        },
+        {
+          "path": "testing-patterns/file-upload-download.md",
+          "bytes": 17233,
+          "sha256": "2aa6a50f0f3e8703f08f4365065d6e79350f1ef7ae4646662ab67d66e8e1d3c7"
+        },
+        {
+          "path": "testing-patterns/forms-validation.md",
+          "bytes": 22177,
+          "sha256": "124cc991bd22106d202f6c0d7e15c79edb3dc4ca683b2fedfa700b6512df647a"
+        },
+        {
+          "path": "testing-patterns/graphql-testing.md",
+          "bytes": 8714,
+          "sha256": "25706e8c8133a86ae01a7579fab4d17000d01d4e5d2c67c174da6bcd9dbf1a36"
+        },
+        {
+          "path": "testing-patterns/i18n.md",
+          "bytes": 13134,
+          "sha256": "348fd0817e83ce9ac1318ad2ff87f9ac5b52de6c21aecdbd99690538214c87f1"
+        },
+        {
+          "path": "testing-patterns/performance-testing.md",
+          "bytes": 12566,
+          "sha256": "0faccd5ec785b4c66466f194ce9c8d1b9e257674e5be5c1ef5dd8864538bde5b"
+        },
+        {
+          "path": "testing-patterns/security-testing.md",
+          "bytes": 12145,
+          "sha256": "c03fe6ead5ec78bfe20af45e05ab587d054f77f8e1a6d26dd7791f06be7cabd7"
+        },
+        {
+          "path": "testing-patterns/visual-regression.md",
+          "bytes": 17765,
+          "sha256": "b58d614c2d34f6b63df6a6aaa9d255a90dd4e4e5475db8227b6ea43c8a079a33"
+        }
+      ],
+      "hash": "9ec3c8d1a8479d6d71d7545892b29ce6b73d16e3c09c16cfc487f435018d2eae"
+    },
+    {
+      "name": "redis-core",
+      "repo": "redis/agent-skills",
+      "commit": "a84871d065f398fed55e1633f66b66f731eb4e2b",
+      "dir": "skills/redis-core",
+      "category": "databases",
+      "url": "https://github.com/redis/agent-skills/tree/a84871d065f398fed55e1633f66b66f731eb4e2b/skills/redis-core",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "Redis 数据建模：按场景选数据结构（缓存、计数器、排行榜、会话）、冒号分隔键命名及 Hash / JSON 取舍",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "77f38ee68488a9cdb7261e89e8cb2f22e074bb6d802727e5f3a685b9478a4da2"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3040,
+          "sha256": "7ab1000e7a1548c4f82179ea1d5a57ced43851e6a924ac647cecd822015b81a7"
+        },
+        {
+          "path": "references/choose-data-structure.md",
+          "bytes": 2330,
+          "sha256": "6fc700db240d40cf07412c6a1915a144792b58ab606b2737877066ad0e015b9e"
+        },
+        {
+          "path": "references/key-naming.md",
+          "bytes": 1516,
+          "sha256": "17d96bbb0892be65a2fe658db7e8d1038c08a7f1d75c06c169d8e7d847c93ac6"
+        }
+      ],
+      "hash": "45cb7a31d242cf90526af9adb37feef5a5afc20c9ce8eb42c21fd7aa3e7137c1"
+    },
+    {
+      "name": "resolving-merge-conflicts",
+      "repo": "mattpocock/skills",
+      "commit": "153fc1b93de6584562765cdce299324e1ff9e661",
+      "dir": "skills/engineering/resolving-merge-conflicts",
+      "category": "software-development",
+      "url": "https://github.com/mattpocock/skills/tree/153fc1b93de6584562765cdce299324e1ff9e661/skills/engineering/resolving-merge-conflicts",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "解决进行中的 git merge 或 git rebase 合并冲突时用，先理清双方意图再合入并验证",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 918,
+          "sha256": "9d8114f8ef0b31f535a265fc05c364bd8cf2e2895a830040e06c22acb11f54b0"
+        },
+        {
+          "path": "agents/openai.yaml",
+          "bytes": 113,
+          "sha256": "a1f4f96838f2ed6282eb28abbbf99029cb8fadce552baf53da90a025b8bffddf"
+        }
+      ],
+      "hash": "39dbbfb48e912e8f06d50290590cd5b5a61878a2f439f0d616ca2016e729ccac"
+    },
+    {
+      "name": "shadcn",
+      "repo": "shadcn-ui/ui",
+      "commit": "d75a96ab781f3d659be1ad287347d5887ce9f2fc",
+      "dir": "skills/shadcn",
+      "category": "web-development",
+      "url": "https://github.com/shadcn-ui/ui/tree/d75a96ab781f3d659be1ad287347d5887ce9f2fc/skills/shadcn",
+      "license": "MIT",
+      "licenseFile": "LICENSE.md",
+      "hint": "shadcn/ui 组件与项目：用 shadcn CLI 检索、添加与定制组件，遵循语义色与内置变体规则；项目有 components.json 时用",
+      "include": [
+        "SKILL.md",
+        "cli.md",
+        "customization.md",
+        "mcp.md",
+        "registry.md",
+        "rules/"
+      ],
+      "files": [
+        {
+          "path": "LICENSE.md",
+          "bytes": 1063,
+          "sha256": "1564074e13439397221ffd522e2e504d56561994a23d371aa5e3ad43e4f5423f"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 19527,
+          "sha256": "deba6c5152d9835892fa7dffeb1fedbb689ddac7e59e14e57ec5eaf9463309e4"
+        },
+        {
+          "path": "cli.md",
+          "bytes": 17304,
+          "sha256": "a381e35bf36fe7bb851952c13707e01e82434fd7a4a4e53f6df26c6370838904"
+        },
+        {
+          "path": "customization.md",
+          "bytes": 6074,
+          "sha256": "84c1d47168c4b8adb5840e4af30a4e373ae3377c1110478c8974f398dd63f5ba"
+        },
+        {
+          "path": "mcp.md",
+          "bytes": 3510,
+          "sha256": "8d696b4e45b7d0e337367248513bd9acebe8f3bcfd7b748c775e5a337c8f38c8"
+        },
+        {
+          "path": "registry.md",
+          "bytes": 8817,
+          "sha256": "4f239be36bd2b58e17047db1ca80ab7da00e15a8b73242e5e4d50d113c4caa05"
+        },
+        {
+          "path": "rules/base-vs-radix.md",
+          "bytes": 6954,
+          "sha256": "2b2deb47d004285220c1fc6b38bb2edc2d0ccbcdafd031b0b189d5d8ed0d1ba8"
+        },
+        {
+          "path": "rules/chat.md",
+          "bytes": 8018,
+          "sha256": "de29c12524a27578a59ecf8c95ea939278c1a3572a3706bfc99f6f92cb770b7b"
+        },
+        {
+          "path": "rules/composition.md",
+          "bytes": 4892,
+          "sha256": "f282df828d83a91132a846ddb62eea149a7c7c94822e9ca88cfddf85af01aa41"
+        },
+        {
+          "path": "rules/forms.md",
+          "bytes": 4857,
+          "sha256": "29593e14381e34626f8e0e9c15c59f3394b92a0623af6a6ec94585400123853c"
+        },
+        {
+          "path": "rules/icons.md",
+          "bytes": 1958,
+          "sha256": "d4a58266648872d9ee07d0c2368843a1cb88b8253b7f528dd7bda9d68b6c2535"
+        },
+        {
+          "path": "rules/styling.md",
+          "bytes": 4675,
+          "sha256": "f88fbd72dff862805b786dc7d7e4c74c83030fc278c5b97c993e4e665001798c"
+        }
+      ],
+      "hash": "f98b06372083fb69f8aa6036441ffba19b3291b05aa5d6f82534e47a7807e160"
+    },
+    {
+      "name": "supabase-postgres-best-practices",
+      "repo": "supabase/agent-skills",
+      "commit": "544bfc56c89afe2b87b20017a59b2c6e9502a1fb",
+      "dir": "skills/supabase-postgres-best-practices",
+      "category": "databases",
+      "url": "https://github.com/supabase/agent-skills/tree/544bfc56c89afe2b87b20017a59b2c6e9502a1fb/skills/supabase-postgres-best-practices",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "PostgreSQL 建表改表、数据类型、索引、迁移、RLS、慢查询与连接池调优（不限托管方）；动 Postgres 前先读",
+      "include": [
+        "SKILL.md",
+        "references/"
+      ],
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1065,
+          "sha256": "b65e575eb4f04a13c187d64e958321298e2ab84d67aa8428819f362056ba292c"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3231,
+          "sha256": "ad65e776f45e761bafc609d3f506c77c1032225aa65e0c4c02f241b8071e5855"
+        },
+        {
+          "path": "references/_contributing.md",
+          "bytes": 4113,
+          "sha256": "191e039e7d94764e6073410b513b559f9a594e0fdf0252a30c2a2986df2ab3bc"
+        },
+        {
+          "path": "references/_sections.md",
+          "bytes": 1682,
+          "sha256": "c9e992612b422c7122de0b7542ebc2450db283edaab08cfe86c6d657fcccccd5"
+        },
+        {
+          "path": "references/_template.md",
+          "bytes": 1040,
+          "sha256": "6299954250f212caabe339d752c3e5313a8e07d1a182a4e4b425baee91df1bd2"
+        },
+        {
+          "path": "references/advanced-full-text-search.md",
+          "bytes": 1468,
+          "sha256": "40c2606bbb4c4dce31308f201b24cc7f58c7df05b1d9c6856fe2b888d3b7cf28"
+        },
+        {
+          "path": "references/advanced-jsonb-indexing.md",
+          "bytes": 1444,
+          "sha256": "24cacf6a8bc35901dd566d24502ce8e57f810a5c196b897e61d52726e521d106"
+        },
+        {
+          "path": "references/conn-idle-timeout.md",
+          "bytes": 1282,
+          "sha256": "630588902c00fcec59a5988cc5d042f76dcf2c923a535abfd8c47dca205eaed5"
+        },
+        {
+          "path": "references/conn-limits.md",
+          "bytes": 1325,
+          "sha256": "11b2a67a7c7679cbbc5d807bbb17e69c98484a581d0c8b929c03408f412b81b2"
+        },
+        {
+          "path": "references/conn-pooling.md",
+          "bytes": 1382,
+          "sha256": "88cf086bf98ba865d2e9d0579974e1366b14157619d6a93e7da77be91084e4a5"
+        },
+        {
+          "path": "references/conn-prepared-statements.md",
+          "bytes": 1529,
+          "sha256": "174e9332fe3dda5c99b2b00159fb1915ae36c00bab3a7882c14e73e4344e946e"
+        },
+        {
+          "path": "references/data-batch-inserts.md",
+          "bytes": 1287,
+          "sha256": "531933b82d6a622d0fae29e0ea80be6fe5d78655adf2804c271ea84a1930de37"
+        },
+        {
+          "path": "references/data-n-plus-one.md",
+          "bytes": 1361,
+          "sha256": "21a44905e5b16a42741892ec34bb1bfef124d049b140a76934a9acd0f46f5fc2"
+        },
+        {
+          "path": "references/data-pagination.md",
+          "bytes": 1358,
+          "sha256": "73c9fa10a3d439bedea0e11b640bd25bf30dd50f0d9006cf85baf7c3151543fa"
+        },
+        {
+          "path": "references/data-upsert.md",
+          "bytes": 1390,
+          "sha256": "2612af83b20a2701dde30ef1f8d7efd26b7e9eef84717226b8f038a2d2150ff7"
+        },
+        {
+          "path": "references/lock-advisory.md",
+          "bytes": 1531,
+          "sha256": "c88d259dbf81c3771438f59a165f7eab8acd09999dd370bdf807521c73f35aab"
+        },
+        {
+          "path": "references/lock-deadlock-prevention.md",
+          "bytes": 1855,
+          "sha256": "09aee46f51d7178c8e55fe056cd5a94a64ba2c122fe418e6900cd99f297b2347"
+        },
+        {
+          "path": "references/lock-short-transactions.md",
+          "bytes": 1350,
+          "sha256": "5aa7f61095916986d39644b446cdbcd2bacca7ef698a3bb50b3f82dd60207602"
+        },
+        {
+          "path": "references/lock-skip-locked.md",
+          "bytes": 1353,
+          "sha256": "6c45077f430f29cd9cd8f448c94d578e827e7bd023fcdaf717a756acb116fa4b"
+        },
+        {
+          "path": "references/monitor-explain-analyze.md",
+          "bytes": 1441,
+          "sha256": "4cb67ffbf8e57f2e5b380b0beb4242528b513723ce314a2c2ffcf083bd4203d7"
+        },
+        {
+          "path": "references/monitor-pg-stat-statements.md",
+          "bytes": 1418,
+          "sha256": "89dca99d4e894fcbdcac136be7ad9fbc03d1342904f065c1b198dc9cf495f098"
+        },
+        {
+          "path": "references/monitor-vacuum-analyze.md",
+          "bytes": 1506,
+          "sha256": "2892272011710eb49b3f185ec12f15ce9ce4c365792c672f6e2a9c90da426a1a"
+        },
+        {
+          "path": "references/query-composite-indexes.md",
+          "bytes": 1454,
+          "sha256": "73e42424e671f0266e74fdb220db3196790f69fb43e2b19c7b9483eb4971b554"
+        },
+        {
+          "path": "references/query-covering-indexes.md",
+          "bytes": 1287,
+          "sha256": "daf2a7f0477fb7357b62b5fb5b185b1995a77a186347e45cb780e25e7a7589b6"
+        },
+        {
+          "path": "references/query-index-types.md",
+          "bytes": 1521,
+          "sha256": "472a74f22c2df203bd0154999b3a5a0187cca2ab3d9a3978e305bb7c32f1a282"
+        },
+        {
+          "path": "references/query-missing-indexes.md",
+          "bytes": 1218,
+          "sha256": "91ad8b0ff4365704b4830a7f077c6f140f7140fd5d3ce5cd0b92b160cf9e25f1"
+        },
+        {
+          "path": "references/query-partial-indexes.md",
+          "bytes": 1347,
+          "sha256": "6448982bc8558c6555284958edc331b29239c6a0130e6b4501dd6d4da607a6dd"
+        },
+        {
+          "path": "references/schema-constraints.md",
+          "bytes": 1880,
+          "sha256": "90e8efda3e9e81095e642911ad4aae2809d160f29414338fa997253238f510f8"
+        },
+        {
+          "path": "references/schema-data-types.md",
+          "bytes": 1453,
+          "sha256": "e01b58c14c7f3f65d8ead580b9a4fcf70b83baaab0f9a5f83c569c9fd113e8c8"
+        },
+        {
+          "path": "references/schema-foreign-key-indexes.md",
+          "bytes": 1679,
+          "sha256": "7587713d12a65a212365459b3d39e4717d8a79e4073b10bd62f1054d8192c0dd"
+        },
+        {
+          "path": "references/schema-lowercase-identifiers.md",
+          "bytes": 1728,
+          "sha256": "4bc80f70865f2390872591f326c8a6be6456a0aeb5a7e5a2475d7cd9d43059ab"
+        },
+        {
+          "path": "references/schema-partitioning.md",
+          "bytes": 1548,
+          "sha256": "541e13fbeaf4bb1485c9059d4c9417dbdb766cf16f4237cd63a04ada7ec45b90"
+        },
+        {
+          "path": "references/schema-primary-keys.md",
+          "bytes": 1821,
+          "sha256": "3c8beabef82066f9a0838b926da0885117fd2d9a263aaf84cb5ca9e5f0d400e9"
+        },
+        {
+          "path": "references/security-privileges.md",
+          "bytes": 1566,
+          "sha256": "095909274a4fb43df785d7144cf674eeb40284d2d45628f14af4108737b93663"
+        },
+        {
+          "path": "references/security-rls-basics.md",
+          "bytes": 1372,
+          "sha256": "e04dd1a3a382aafdaaa73fe9f7976352acdde6e90c2a2470d281b94d4f44b096"
+        },
+        {
+          "path": "references/security-rls-performance.md",
+          "bytes": 2103,
+          "sha256": "2e1faeca7d5746e246b1c78f9492fe2a9cfa41c4d7fa1e23c402d58fa18ea014"
+        }
+      ],
+      "hash": "26feab12048cbc26430cb0205125d5ddb901088c55cd2afd441a609dcad02186"
+    },
+    {
+      "name": "system-design",
+      "repo": "anthropics/knowledge-work-plugins",
+      "commit": "da38ec1ee89d41e5380e652a97382695003396e7",
+      "dir": "engineering/skills/system-design",
+      "category": "software-development",
+      "url": "https://github.com/anthropics/knowledge-work-plugins/tree/da38ec1ee89d41e5380e652a97382695003396e7/engineering/skills/system-design",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE",
+      "hint": "设计新系统或核心服务：拆解需求与非功能指标、模块与数据流、API 与数据模型、缓存队列及扩展可靠性",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 11607,
+          "sha256": "a6946284993aeec75c7d75906064b66210c46051e562077efb30eb6dcfe72e26"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 1310,
+          "sha256": "8f28eca99f2208872fc2483fcc93326b628f4f73116e91309a95e05da86a0ab5"
+        }
+      ],
+      "hash": "d0f8c829a7ddd21e437ee822614f474c9461cd9d3151143f54b3001f9f4b6684"
+    },
+    {
+      "name": "vercel-react-best-practices",
+      "repo": "vercel-labs/agent-skills",
+      "commit": "063bee94c3f4df8453406c830b0a7df0f2860278",
+      "dir": "skills/react-best-practices",
+      "category": "web-development",
+      "url": "https://github.com/vercel-labs/agent-skills/tree/063bee94c3f4df8453406c830b0a7df0f2860278/skills/react-best-practices",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "React / Next.js 性能优化规范（Vercel 工程团队）：写、审、重构 React 组件、数据获取与包体积优化时用",
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "bytes": 108261,
+          "sha256": "fc93e7421177bbf869cce892bc60a6c83a4517d974bc3bf65c4e2c1e58a6ccf6"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 1640,
+          "sha256": "ad5e11b3c0f5c38ccd154194e1e58ca2cc156bee1cd189a23e094578dde826d5"
+        },
+        {
+          "path": "README.md",
+          "bytes": 3360,
+          "sha256": "9eafb2123d3b8b2aef41fba0db2648a3f4f49996f8c7c8bb2c86263befd8b48a"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 7251,
+          "sha256": "71ed7794962fa6e803ee83030517b5b93a9f70fbfeb431ec4535c5480a8d8355"
+        },
+        {
+          "path": "metadata.json",
+          "bytes": 921,
+          "sha256": "c4e18bac3290fbe1b471a605867d4df68b03144ea26b8befdbe8f9d8fd124354"
+        },
+        {
+          "path": "rules/_sections.md",
+          "bytes": 1554,
+          "sha256": "01c59969e4e867f0708c8f8ef9c6d87fab9a07d0586244f429ff84013db8a115"
+        },
+        {
+          "path": "rules/_template.md",
+          "bytes": 631,
+          "sha256": "99df2a3ea088c6c22de2484ddc7e964d0e9923846f44c63380343ecc64455442"
+        },
+        {
+          "path": "rules/advanced-effect-event-deps.md",
+          "bytes": 1802,
+          "sha256": "55ed8f9f27a1bff803d6fa55828176207714b02123cbb97ddb8a90d88024a723"
+        },
+        {
+          "path": "rules/advanced-event-handler-refs.md",
+          "bytes": 1483,
+          "sha256": "a3097edeecfb2ff6851cd66ed8cdf0617c3c88180504bee824aa6e75a215bbbc"
+        },
+        {
+          "path": "rules/advanced-init-once.md",
+          "bytes": 958,
+          "sha256": "3e4dc22173eb0e2b6dcf583e3babd862b8696328f8f59aee7c4d746c5bc05f6c"
+        },
+        {
+          "path": "rules/advanced-use-latest.md",
+          "bytes": 1072,
+          "sha256": "8a3f64dfe5a77d1564248faf17fe662ae75b55d497a243cb30b38eb07ccbbf9a"
+        },
+        {
+          "path": "rules/async-api-routes.md",
+          "bytes": 1125,
+          "sha256": "523338540d73427dc14c0cbb19f2741ebccdf8b105a7b2c1b33d2905cf237a42"
+        },
+        {
+          "path": "rules/async-cheap-condition-before-await.md",
+          "bytes": 1220,
+          "sha256": "03107c1f70a293cd58a8abc5474c5548e20ea4efdf01b6d45aae7ad0ac1cb32c"
+        },
+        {
+          "path": "rules/async-defer-await.md",
+          "bytes": 2208,
+          "sha256": "f3c142d090615abdcc99d31c123be37b31f0f1ed8d9ec9f7789a3bc6883ae0fb"
+        },
+        {
+          "path": "rules/async-dependencies.md",
+          "bytes": 1293,
+          "sha256": "16ef469f877e30c6b8e1e1b4bc3e527312fa3c6318cb785a4eca186ea236131a"
+        },
+        {
+          "path": "rules/async-parallel.md",
+          "bytes": 654,
+          "sha256": "6d2f841896279e976dfcdc1ac89e70771ac188baadfd43c096b5706cb838b961"
+        },
+        {
+          "path": "rules/async-suspense-boundaries.md",
+          "bytes": 2510,
+          "sha256": "de05fedac2eb7ae563b887b5a424464ec3dfaf84e5b7797467ebe2a796ac8afc"
+        },
+        {
+          "path": "rules/bundle-analyzable-paths.md",
+          "bytes": 2382,
+          "sha256": "62090b5c815fd71bf1133dce754f51abc16a9456d0ccd025fd627de27726e92a"
+        },
+        {
+          "path": "rules/bundle-barrel-imports.md",
+          "bytes": 2795,
+          "sha256": "e648f6d54525f07a691357040ca5bff6ea3424788a91ff63812adb29622a671b"
+        },
+        {
+          "path": "rules/bundle-conditional.md",
+          "bytes": 949,
+          "sha256": "09c8259c3efb04fc0abb8e412ccbda217c222ae8118516283e571c995fe3a7d4"
+        },
+        {
+          "path": "rules/bundle-defer-third-party.md",
+          "bytes": 920,
+          "sha256": "3719fb47b191e8db4fe22686ec88448ad5af9e6838585425abbe103d0b642e37"
+        },
+        {
+          "path": "rules/bundle-dynamic-imports.md",
+          "bytes": 791,
+          "sha256": "401817a7369f315fc5a68a1095742ff7d53d0461906880dc9d64a41495ee1986"
+        },
+        {
+          "path": "rules/bundle-preload.md",
+          "bytes": 1149,
+          "sha256": "d1f7cc28da7cd5ab249acd287edc5b761afcfb194e9cb62cd44c5f3543db2de2"
+        },
+        {
+          "path": "rules/client-event-listeners.md",
+          "bytes": 1969,
+          "sha256": "242a873349febc1ce685e85617994784dbab92c2eaa68aed7fed5a83e7680e93"
+        },
+        {
+          "path": "rules/client-localstorage-schema.md",
+          "bytes": 1950,
+          "sha256": "0fb7cdf9dc93fdf22f87e3669f953fb9d4ac9b0be42eec4a29fe9a2560610b88"
+        },
+        {
+          "path": "rules/client-passive-event-listeners.md",
+          "bytes": 1644,
+          "sha256": "1f35016f9053de69e884ee9be00654e37979c2ca85f5e57764dc2626ff7acb4b"
+        },
+        {
+          "path": "rules/client-swr-dedup.md",
+          "bytes": 1159,
+          "sha256": "644652c39c6cc00de8d1c77a7273612e868dc3f7edda30764164c12ec0f764a3"
+        },
+        {
+          "path": "rules/js-batch-dom-css.md",
+          "bytes": 3266,
+          "sha256": "480b891b9eaf96e929dc1e964274a4828e3a78009b7d00ccd965a0d425215959"
+        },
+        {
+          "path": "rules/js-cache-function-results.md",
+          "bytes": 1949,
+          "sha256": "3daaa11d24f4295cb6be8bc6f407f2ce83cc7b5bd1f0e68891ea8ab835721dc7"
+        },
+        {
+          "path": "rules/js-cache-property-access.md",
+          "bytes": 532,
+          "sha256": "73e47431e74878a927061bf0ddc7cd91a7556cb35d2573f3421e82300d9ae311"
+        },
+        {
+          "path": "rules/js-cache-storage.md",
+          "bytes": 1651,
+          "sha256": "11b826b0433898c1ece2d3547010d8e77db9fb240185748c45db91493de9b6cc"
+        },
+        {
+          "path": "rules/js-combine-iterations.md",
+          "bytes": 753,
+          "sha256": "71add08aeeb43091d4ff4c0b2842cce8b4bdef8ad3e732cc034bb5a84827e746"
+        },
+        {
+          "path": "rules/js-early-exit.md",
+          "bytes": 1133,
+          "sha256": "925ce5ce87f3347186ca62212f29cc6baa2b8c85a96d2720ad07c3d0abf781c0"
+        },
+        {
+          "path": "rules/js-flatmap-filter.md",
+          "bytes": 1411,
+          "sha256": "9e5b166a41914d975bef7635467f8fb32cd98b5c3126c0bc6f163490812fb5f0"
+        },
+        {
+          "path": "rules/js-hoist-regexp.md",
+          "bytes": 1028,
+          "sha256": "f9e9aef2f7c2307dd7310f283df85dcada45fc43e9bb941b0c3aa414dec21ec4"
+        },
+        {
+          "path": "rules/js-index-maps.md",
+          "bytes": 837,
+          "sha256": "5df1bdc2cfabb2c98abd55d26762e5c18189535c2e686184f426082e62920391"
+        },
+        {
+          "path": "rules/js-length-check-first.md",
+          "bytes": 1747,
+          "sha256": "8b54a311c826b299272f29187fc58bc55772a04c4a72eeb29456ee96dc9fc624"
+        },
+        {
+          "path": "rules/js-min-max-loop.md",
+          "bytes": 2290,
+          "sha256": "87dfb67e2f39df6ad8bcfb5b78c5fb364d3c07554ad188a202408d99f3763421"
+        },
+        {
+          "path": "rules/js-request-idle-callback.md",
+          "bytes": 2647,
+          "sha256": "ee08f83905b4011abbc33d594033157d77561b5bbd9b36b04f0f409581ffec32"
+        },
+        {
+          "path": "rules/js-set-map-lookups.md",
+          "bytes": 532,
+          "sha256": "a7fd781a6ba9ad49065961b6f9a90ef486bf6b648390e1a08704025f98e1642b"
+        },
+        {
+          "path": "rules/js-tosorted-immutable.md",
+          "bytes": 1782,
+          "sha256": "d0a5e1b0fec48a0a81397957e2f068e224329f7c42cb5feeed8aae6fa64025e8"
+        },
+        {
+          "path": "rules/rendering-activity.md",
+          "bytes": 564,
+          "sha256": "1e5e7eaf3555e61d6a2e900089c676527d26259501db5594f59544b6c664f85a"
+        },
+        {
+          "path": "rules/rendering-animate-svg-wrapper.md",
+          "bytes": 1185,
+          "sha256": "9c6ae0ca7a51434e803887c64cded760956579a1452ccb80a461a03f9c937c77"
+        },
+        {
+          "path": "rules/rendering-conditional-render.md",
+          "bytes": 980,
+          "sha256": "2ec2fa23c4148285144687050c52369adba3da2fbe3d486f8d3e0aad8f06f2bc"
+        },
+        {
+          "path": "rules/rendering-content-visibility.md",
+          "bytes": 815,
+          "sha256": "64eee6d5b916fe74df33363994b27fc7f71bea3bcedc7ee04bda23107ca3e6e4"
+        },
+        {
+          "path": "rules/rendering-hoist-jsx.md",
+          "bytes": 1039,
+          "sha256": "93b229560fae92005ed9a2a829064607b39b2e984e92d221d05b2d41df2b7c0e"
+        },
+        {
+          "path": "rules/rendering-hydration-no-flicker.md",
+          "bytes": 2308,
+          "sha256": "dc7ab358c67c177bca6e6f360fbc935ebe4efa928c0ba3ebd3f9f3d9e2000ca3"
+        },
+        {
+          "path": "rules/rendering-hydration-suppress-warning.md",
+          "bytes": 872,
+          "sha256": "915bacb934e2927d84b37a3f3d225a47b309ac8f9e494ed2bcb66ce07c5676a2"
+        },
+        {
+          "path": "rules/rendering-resource-hints.md",
+          "bytes": 2549,
+          "sha256": "351b1095d641717b930f1b2253282b7120af3023bc74e06c17675168d4286864"
+        },
+        {
+          "path": "rules/rendering-script-defer-async.md",
+          "bytes": 1868,
+          "sha256": "4cea07b7875ba7fc2c7465ff23b63a2bb334f90aaf2d9293d38d67b05fdb32ab"
+        },
+        {
+          "path": "rules/rendering-svg-precision.md",
+          "bytes": 588,
+          "sha256": "ed468533f6e95f622859c884b122cf21f9f593ed6bb3d500a54de4b9f9bcb9fb"
+        },
+        {
+          "path": "rules/rendering-usetransition-loading.md",
+          "bytes": 2074,
+          "sha256": "3a1249c3f13026b6f54ab5712c388df219d6af01b12aa542749acd99a46f4bc1"
+        },
+        {
+          "path": "rules/rerender-defer-reads.md",
+          "bytes": 973,
+          "sha256": "234050a77faf50cb306be10a9e15bd4421134ab5907e75f13e6d78e2bd262dc9"
+        },
+        {
+          "path": "rules/rerender-dependencies.md",
+          "bytes": 824,
+          "sha256": "17eb5830956fb56486fd3cfc7431f5849d39751730c05ad9e77dd4f0c27169c5"
+        },
+        {
+          "path": "rules/rerender-derived-state-no-effect.md",
+          "bytes": 1201,
+          "sha256": "cb11ec76f50aa7b6847269f02d79b120c889a30d9ecd2c1d578f75144419c77a"
+        },
+        {
+          "path": "rules/rerender-derived-state.md",
+          "bytes": 728,
+          "sha256": "1c326bb67b01fb084eb00c8911b0a7cff54681c2315b629f88e49b64eaa6481d"
+        },
+        {
+          "path": "rules/rerender-functional-setstate.md",
+          "bytes": 2968,
+          "sha256": "5e68df6b2ae8058e67f476ff1ac67bde159f5a9d18df439e46eabcdeb7b52e58"
+        },
+        {
+          "path": "rules/rerender-lazy-state-init.md",
+          "bytes": 2016,
+          "sha256": "4ae844740f266fc8cbf050701230286624a2440ec5be67b9a63d9edc3c580573"
+        },
+        {
+          "path": "rules/rerender-memo-with-default-value.md",
+          "bytes": 1173,
+          "sha256": "81c47476564ad8a79fc68fc442734255ca7d6829424359464503fda0a9f9a0dd"
+        },
+        {
+          "path": "rules/rerender-memo.md",
+          "bytes": 1148,
+          "sha256": "1f258990c2f27ff6256b3cc5c43300631bb3f0d81f749aed08d07fcdcc131dd1"
+        },
+        {
+          "path": "rules/rerender-move-effect-to-event.md",
+          "bytes": 1268,
+          "sha256": "abc2cbf167bee056743023351e96806a411d3398da8802093620aecf0721f029"
+        },
+        {
+          "path": "rules/rerender-no-inline-components.md",
+          "bytes": 2135,
+          "sha256": "1cc32907a770272524ba682eef9e7efdd8ad4533b6f89b718a1fcd7d1d0eb6a3"
+        },
+        {
+          "path": "rules/rerender-simple-expression-in-memo.md",
+          "bytes": 1018,
+          "sha256": "5bdcf2d1558ba5204e643c887b7b4060f89630969425651eb68e96427d97f800"
+        },
+        {
+          "path": "rules/rerender-split-combined-hooks.md",
+          "bytes": 1844,
+          "sha256": "6f45d703343484ef9acef9388397f3642966ae6a5a258899a0cf1f9977cfbf6c"
+        },
+        {
+          "path": "rules/rerender-transitions.md",
+          "bytes": 1055,
+          "sha256": "60f4033909a62df5e5b8c601494f9e50a562e2f8c1c2d81eac24f38142265f1c"
+        },
+        {
+          "path": "rules/rerender-use-deferred-value.md",
+          "bytes": 1846,
+          "sha256": "8c3579576a61a949884167745dcfaf1d5426ba305cc61fd0a79602d70fda4909"
+        },
+        {
+          "path": "rules/rerender-use-ref-transient-values.md",
+          "bytes": 1742,
+          "sha256": "f1a649af9d1d0b5c762f6c9c4c1c70c90d7df82aa10296ee87aadb78c1b76c54"
+        },
+        {
+          "path": "rules/server-after-nonblocking.md",
+          "bytes": 2012,
+          "sha256": "d0b8d24a3db9f0f65f9e2bddbf230b0e03a5f60e1229d93a4a18f5e7a991c7c2"
+        },
+        {
+          "path": "rules/server-auth-actions.md",
+          "bytes": 2649,
+          "sha256": "a2ca8aa102839251c7971ec784560fab943c20b36fe6f80365d4110c13260c23"
+        },
+        {
+          "path": "rules/server-cache-lru.md",
+          "bytes": 1353,
+          "sha256": "1924b64561841923b88a657085097a0aeba3e0ba2d5470b9f5c15cc10d6ae70f"
+        },
+        {
+          "path": "rules/server-cache-react.md",
+          "bytes": 2228,
+          "sha256": "fddeea6c870bb3da4134b61d54b7d09b83d2603f929b7547cd3dc1dc269edd5c"
+        },
+        {
+          "path": "rules/server-dedup-props.md",
+          "bytes": 2060,
+          "sha256": "c2747424cdac46be62f835f245a0aa887b0090b416d28e2ac8676702645eeb37"
+        },
+        {
+          "path": "rules/server-hoist-static-io.md",
+          "bytes": 4423,
+          "sha256": "5abea4dd882b13661bd5f7dfb93f9e547d5f08176c61c448ade91b210ed5d49f"
+        },
+        {
+          "path": "rules/server-no-shared-module-state.md",
+          "bytes": 1766,
+          "sha256": "4d869bf1cd2f1632e5ca4c0e64b1cf0e71c5f5a0f940bc8a22174d205e735ed7"
+        },
+        {
+          "path": "rules/server-parallel-fetching.md",
+          "bytes": 1554,
+          "sha256": "569a2e9fc04f9606686cd75c5894ef8781b502786a7fffe241396846c7733472"
+        },
+        {
+          "path": "rules/server-parallel-nested-fetching.md",
+          "bytes": 992,
+          "sha256": "ad5d9656984d4a959997a2367bf59cc6632297b4634a1dd13a087939d83f30b3"
+        },
+        {
+          "path": "rules/server-serialization.md",
+          "bytes": 996,
+          "sha256": "f4c7d68b29c82381baad059c4a7f09e868e71ec9c3115a26ad3ae7d24c0dfe1f"
+        }
+      ],
+      "hash": "2e900a7682af6d797ec6c16f21dc9ccc9a96401da949fd1143ae73605151da11"
+    },
+    {
+      "name": "webapp-testing",
+      "repo": "anthropics/skills",
+      "commit": "8a1541c4a3ffa5a20a5a91de0dcf3f0bab1d1ef4",
+      "dir": "skills/webapp-testing",
+      "category": "testing",
+      "url": "https://github.com/anthropics/skills/tree/8a1541c4a3ffa5a20a5a91de0dcf3f0bab1d1ef4/skills/webapp-testing",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE.txt",
+      "hint": "用 Playwright 测本地 Web 应用：起服务、验证前端交互、截图取证、查控制台日志（可与 playwright-best-practices 配合）",
+      "files": [
+        {
+          "path": "LICENSE.txt",
+          "bytes": 11345,
+          "sha256": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 3913,
+          "sha256": "51b7349e77ec63b7744a6f63647e7566a0b4d2e301121cc10e8c2113af6556a2"
+        },
+        {
+          "path": "examples/console_logging.py",
+          "bytes": 1027,
+          "sha256": "ea46877289acb82da7e7ce59d0bc37c8977cd57e2a006d0c88d7a1c625bf95da"
+        },
+        {
+          "path": "examples/element_discovery.py",
+          "bytes": 1463,
+          "sha256": "d63c89604a22f8845d724e95dda45db49b1bf57c25ce0a83afbb7b8da3d402f0"
+        },
+        {
+          "path": "examples/static_html_automation.py",
+          "bytes": 953,
+          "sha256": "9d533aafb875ee3ab8b8ebf8f5b9003ac8d999da3d09b285cce252e623140064"
+        },
+        {
+          "path": "scripts/with_server.py",
+          "bytes": 3693,
+          "sha256": "b0dcf4918935b795f4eda9821579b9902119235ff4447f687a30286e7d0925fd"
+        }
+      ],
+      "hash": "48cd9a742a59250edec6db89cf081ef5465f365e2133f6d6c5e29c380b754b7d"
+    },
+    {
+      "name": "wizard",
+      "repo": "mattpocock/skills",
+      "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60",
+      "dir": "skills/engineering/wizard",
+      "category": "software-development",
+      "url": "https://github.com/mattpocock/skills/tree/d81f3a183412e71a5b1e84ca21bc1a35eea03a60/skills/engineering/wizard",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "生成交互式终端向导，引导用户分步完成只能本人操作的开通、配密钥或一次性迁移（智能体能直接做的不用）",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 4123,
+          "sha256": "bdf31d48211ea559878f95a4f344aeabf8d85897488ba564382bab0b000daac1"
+        },
+        {
+          "path": "agents/openai.yaml",
+          "bytes": 96,
+          "sha256": "98f44d682d58e262f160dc59a8befc365e0aa65820dd0261864af26aa8e59d83"
+        },
+        {
+          "path": "template.sh",
+          "bytes": 8567,
+          "sha256": "33cbe9dfb1d0e9185b60248a52aabed14bc64785a00cac695e302e739dd6c153"
+        }
+      ],
+      "hash": "877327a65b81a94a05d2928c7eb9fb91599482761bb2a340179d4e0ef0dc289e"
+    },
+    {
+      "name": "writing-for-agents",
+      "repo": "mattpocock/skills",
+      "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60",
+      "dir": "skills/productivity/writing-for-agents",
+      "category": "productivity",
+      "url": "https://github.com/mattpocock/skills/tree/d81f3a183412e71a5b1e84ca21bc1a35eea03a60/skills/productivity/writing-for-agents",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "hint": "给智能体写高信噪比文档的规矩：新建或改写 SKILL.md、AGENTS.md、CLAUDE.md 时用",
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 1068,
+          "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+        },
+        {
+          "path": "SKILL-MECHANICS.md",
+          "bytes": 2629,
+          "sha256": "c768e6307c7c10728c401c213f2c4ba71c542127eeb7ad2956aabd15a0fa0059"
+        },
+        {
+          "path": "SKILL.md",
+          "bytes": 10886,
+          "sha256": "551adca942227b44192edba88acd4e8db911f0121ce58ad16944ccf6a896a74a"
+        },
+        {
+          "path": "agents/openai.yaml",
+          "bytes": 102,
+          "sha256": "eacb24b2a618cfb81dacb0416f4fdd75ddf3a8060f8ddb99aae1b1e301907e4b"
+        }
+      ],
+      "hash": "8679b3639f3454004434f4b76118dfc599cdee09a62519bee8e37e29b4e2a4a9"
+    }
+  ]
+}
