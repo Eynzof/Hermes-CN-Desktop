@@ -77,6 +77,7 @@ import { useSessionTurnStats } from "@/hooks/use-session-turn-stats";
 import { buildComposerContextUsage } from "@/lib/context-usage";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { pickedEffortsAtom, reasoningEffortFromConfig, reasoningEffortFromSession, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { sessionOwnerKey } from "@/lib/connection-scope";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   readSessionTitleOverrides,
@@ -1090,6 +1091,9 @@ export function DetailRoute() {
   }, [ownerProfile, retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
 
   const homeSendEnter = useHomeSendChromeEnter(taskId);
+  const liveTitle = runtime.sessionTitle && runtime.sessionTitle.id === restSessionId &&
+    runtime.sessionTitle.ownerKey === sessionOwnerKey(ownerProfile, restSessionId)
+    ? runtime.sessionTitle.title : undefined;
   const title = chatAgent
     ? chatAgent.label
     : sessionData || sessionSummary
@@ -1100,10 +1104,10 @@ export function DetailRoute() {
           sessionTitleOverrides[sessionSummary?.id ?? ""] ??
           sessionTitleOverrides[restSessionId ?? ""] ??
           sessionData?.title ??
-          sessionSummary?.title,
+          sessionSummary?.title ?? liveTitle,
         preview: sessionData?.preview ?? sessionSummary?.preview,
       })
-    : homeSendEnter.optimisticTitle || "对话详情";
+    : liveTitle || homeSendEnter.optimisticTitle || "对话详情";
   const selectedContextMax = useMemo(
     () => resolveModelContextWindow(config, contextSelection),
     [config, contextSelection],
@@ -1285,7 +1289,7 @@ export function DetailRoute() {
                       sessionUsage: runtimeIsBusy ? sessionUsage : undefined,
                       progressModel: runtimeIsBusy ? model || undefined : undefined,
                       autoTts,
-                      voiceProfile: ownerProfile,
+                      ownerProfile,
                       onRetryError: runtimeIsBusy ? undefined : retryLastPrompt,
                       findExternal: find.timelineFindExternal,
                       messageActions: timelineMessageActions,

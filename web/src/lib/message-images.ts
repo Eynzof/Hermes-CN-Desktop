@@ -85,7 +85,8 @@ export function isLikelyLocalFilePath(value: string): boolean {
     // POSIX-style Windows drive path (/D:/foo) — produced by the markdown
     // harden pass so Windows absolute paths survive rehype-harden.
     /^\/[A-Za-z]:\//.test(trimmed) ||
-    /^\/(?:Applications|Library|System|Users|Volumes|bin|dev|etc|home|opt|private|sbin|tmp|usr|var)(?:\/|$)/.test(trimmed)
+    /^\/(?!api\/)(?:[^/]+\/)*uploads\//i.test(trimmed) ||
+    /^\/(?:Applications|Library|System|Users|Volumes|bin|dev|etc|home|mnt|opt|private|root|sbin|srv|tmp|usr|var)(?:\/|$)/.test(trimmed)
   );
 }
 
@@ -114,13 +115,21 @@ export function isImageReference(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   if (/^data:image\//i.test(trimmed)) return true;
-  if (isImagePath(trimmed)) return true;
+  if (isImagePath(mediaImagePath(trimmed) ?? trimmed)) return true;
   try {
     const parsed = new URL(trimmed, "http://hermes.local");
     return isImagePath(parsed.pathname);
   } catch {
     return false;
   }
+}
+
+/** Rebuild only Core media requests. A message cannot choose the owner
+ * profile, headers or an arbitrary authenticated REST endpoint. */
+export function mediaImagePath(source: string): string | undefined {
+  if (!/^\/api\/media(?:\/file)?\?/u.test(source)) return undefined;
+  const path = new URL(source, "https://hermes.local").searchParams.get("path");
+  return path && !/[\u0000-\u001f\u007f]/u.test(path) ? path : undefined;
 }
 
 export function safeImageSrc(value: string | undefined): string | undefined {
@@ -132,7 +141,7 @@ export function safeImageSrc(value: string | undefined): string | undefined {
   if (/^(?:https?|blob):/i.test(trimmed)) return trimmed;
   if (/^(?:javascript|vbscript|file|data):/i.test(trimmed)) return undefined;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/i.test(trimmed)) return undefined;
-  if (isLikelyLocalFilePath(trimmed)) return undefined;
+  if (/^\/api(?:\/|[?#]|$)/u.test(trimmed) || isLikelyLocalFilePath(trimmed)) return undefined;
 
   return trimmed;
 }
@@ -214,7 +223,7 @@ export function extractMarkdownImageParts(text: string): HermesImagePart[] {
 function extractBareImageParts(text: string): HermesImagePart[] {
   // Fast linear pre-check: skip regex scanning on long text/tool outputs that
   // contain neither an inline data:image URI nor a supported image extension.
-  if (!text.includes("data:image/") && !IMAGE_EXT_HINT_RE.test(text)) {
+  if (!text.includes("data:image/") && !text.includes("/api/media") && !IMAGE_EXT_HINT_RE.test(text)) {
     return [];
   }
 
@@ -238,7 +247,7 @@ function extractBareImageParts(text: string): HermesImagePart[] {
   // (base64, minified code, hashes) that previously froze WKWebView during switch.
   for (const match of text.matchAll(BARE_TOKEN_RE)) {
     const raw = match[0];
-    if (!raw || !BARE_IMAGE_TOKEN_RE.test(raw)) continue;
+    if (!raw || (!raw.startsWith("/api/media") && !BARE_IMAGE_TOKEN_RE.test(raw))) continue;
     const start = match.index ?? -1;
     const end = start + raw.length;
     if (coveredByLocalMatch(start, end)) continue;

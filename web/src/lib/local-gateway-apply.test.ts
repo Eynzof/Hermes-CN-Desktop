@@ -43,7 +43,9 @@ describe("buildLocalGatewayConfigUpdate", () => {
       ],
     };
 
-    const plan = buildLocalGatewayConfigUpdate({}, magpie, BUILTIN_PROVIDER_CATALOG.providers);
+    expect(() => buildLocalGatewayConfigUpdate({}, magpie, BUILTIN_PROVIDER_CATALOG.providers, undefined))
+      .toThrow(/环境变量/);
+    const plan = buildLocalGatewayConfigUpdate({}, magpie, BUILTIN_PROVIDER_CATALOG.providers, {});
     expect(plan).not.toBeNull();
     expect(plan!.routeCount).toBe(3);
     expect(plan!.primaryProviderId).toBe("custom:magpie-anthropic");
@@ -52,7 +54,10 @@ describe("buildLocalGatewayConfigUpdate", () => {
     const providers = (plan!.nextConfig.providers ?? {}) as Record<string, Record<string, unknown>>;
     expect(providers["custom:magpie-anthropic"]?.api_mode).toBe("anthropic_messages");
     expect(providers["custom:magpie-anthropic"]?.base_url).toBe("http://127.0.0.1:3425");
-    expect(providers["custom:magpie-anthropic"]?.api_key).toBe("magpie-local");
+    const key = providers["custom:magpie-anthropic"]?.key_env;
+    expect(key).toBe("HERMES_CUSTOM_MAGPIE_ANTHROPIC_API_KEY");
+    expect(plan!.envUpdates).toContainEqual({ key, value: "magpie-local" });
+    expect(JSON.stringify(plan!.nextConfig)).not.toContain("magpie-local");
     expect(providers["custom:magpie-responses"]?.api_mode).toBe("codex_responses");
     expect(providers["custom:magpie-responses"]?.base_url).toBe("http://127.0.0.1:3425/v1");
     expect(providers["custom:magpie-chat"]?.api_mode).toBe("chat_completions");
@@ -63,13 +68,13 @@ describe("buildLocalGatewayConfigUpdate", () => {
     expect(plan!.nextConfig.model_context_length).toBe(200_000);
   });
 
-  it("保留已保存的自定义 api_key，不覆盖用户原值", () => {
+  it.each(["api_key", "apiKey"])("保留已保存的自定义 %s，不覆盖用户原值", field => {
     const existingConfig = {
       providers: {
         "custom:magpie-anthropic": {
           name: "Magpie (Anthropic)",
           base_url: "http://127.0.0.1:3425",
-          api_key: "user-custom-local-token",
+          [field]: "user-custom-local-token",
         },
       },
     };
@@ -96,9 +101,13 @@ describe("buildLocalGatewayConfigUpdate", () => {
       existingConfig,
       magpie,
       BUILTIN_PROVIDER_CATALOG.providers,
+      {},
     );
     const providers = (plan!.nextConfig.providers ?? {}) as Record<string, Record<string, unknown>>;
-    expect(providers["custom:magpie-anthropic"]?.api_key).toBe("user-custom-local-token");
+    const key = providers["custom:magpie-anthropic"]?.key_env;
+    expect(key).toBe("HERMES_CUSTOM_MAGPIE_ANTHROPIC_API_KEY");
+    expect(plan!.envUpdates).toContainEqual({ key, value: "user-custom-local-token" });
+    expect(JSON.stringify(plan!.nextConfig)).not.toContain("user-custom-local-token");
   });
 
   it("没有可用模型路由时返回 null（例如 Ollama 上下文不足或 CC Switch 未启动）", () => {
@@ -128,7 +137,7 @@ describe("resolveEnvKeyTargetPreset & buildEnvKeyConfigUpdate", () => {
     const preset = resolveEnvKeyTargetPreset(envKey, BUILTIN_PROVIDER_CATALOG.providers);
     expect(preset?.id).toBe("gemini");
 
-    const plan = buildEnvKeyConfigUpdate({}, preset!, "test-env-key-123");
+    const plan = buildEnvKeyConfigUpdate({}, preset!, "test-env-key-123", BUILTIN_PROVIDER_CATALOG.providers, {});
     expect(plan.providerId).toBe("gemini");
     expect(plan.envKeyToWrite).toBe("GEMINI_API_KEY");
     const model = (plan.nextConfig.model ?? {}) as Record<string, unknown>;

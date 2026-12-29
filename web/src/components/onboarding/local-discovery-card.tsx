@@ -16,7 +16,7 @@ import type {
 import { Alert, Button } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useConfig, useSaveConfig } from "@/hooks/use-config";
-import { useSetEnv } from "@/hooks/use-env";
+import { useEnvVars, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
 import { useLocalGatewaysDiscovery } from "@/hooks/use-local-gateways";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
@@ -26,7 +26,8 @@ import {
   buildLocalGatewayConfigUpdate,
   resolveEnvKeyTargetPreset,
 } from "@/lib/local-gateway-apply";
-import { isWritableEnvKey } from "./onboarding-presets";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { writeProviderEnv } from "@/lib/provider-settings-write";
 import s from "./local-discovery-card.module.css";
 
 export interface LocalDiscoveryConnectedSummary {
@@ -55,25 +56,30 @@ const API_MODE_SHORT_LABELS: Record<string, string> = {
   chat_completions: "OpenAI",
 };
 
-export function LocalDiscoveryCard({
+export function LocalDiscoveryCard(props: LocalDiscoveryCardProps) {
+  const discovery = useLocalGatewaysDiscovery(true);
+  if (!discovery.hasBridge) return null;
+  return <LocalDiscoveryContent {...props} discovery={discovery} />;
+}
+
+function LocalDiscoveryContent({
+  discovery: { data, isFetching, refetch },
   backendReady,
   variant,
   onConnected,
   onPrefillCustomEndpoint,
-}: LocalDiscoveryCardProps) {
-  const { data, isFetching, refetch, hasBridge } = useLocalGatewaysDiscovery(true);
+}: LocalDiscoveryCardProps & { discovery: ReturnType<typeof useLocalGatewaysDiscovery> }) {
   const { catalog } = useProviderCatalog();
   const { data: config } = useConfig(backendReady);
   const saveConfig = useSaveConfig();
   const setEnv = useSetEnv();
+  const { data: envVars } = useEnvVars();
   const { setRuntimeModel } = useGateway();
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "success" | "danger"; message: string } | null>(
     null,
   );
-
-  if (!hasBridge) return null;
 
   const gateways = data?.gateways ?? [];
   const envKeys = data?.envKeys ?? [];
@@ -93,15 +99,18 @@ export function LocalDiscoveryCard({
       return;
     }
 
-    const plan = buildLocalGatewayConfigUpdate(config, gateway, catalog.providers);
-    if (!plan) {
-      setFeedback({ tone: "danger", message: `${gateway.label} 暂未返回可用模型，请改用「填入接口地址」。` });
-      return;
-    }
-
+    const gen = getProfileSwitchGeneration();
     setBusyKey(`gw:${gateway.id}`);
     try {
+      if (!envVars) throw new Error("环境变量尚未读取成功，请刷新后重试。");
+      const plan = buildLocalGatewayConfigUpdate(config, gateway, catalog.providers, envVars);
+      if (!plan) {
+        setFeedback({ tone: "danger", message: `${gateway.label} 暂未返回可用模型，请改用「填入接口地址」。` });
+        return;
+      }
+      if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isCurrentProfileGeneration(gen))) return;
       await saveConfig.mutateAsync(plan.nextConfig);
+      if (!isCurrentProfileGeneration(gen)) return;
       rememberLastUsedModel({
         model: plan.primaryModel,
         provider: plan.primaryProviderId,
@@ -153,16 +162,16 @@ export function LocalDiscoveryCard({
 
     setBusyKey(`env:${item.envVar}`);
     try {
+      const gen = getProfileSwitchGeneration();
       const imported = await reader(item.envVar);
       if (!imported || !imported.trim()) {
         setFeedback({ tone: "danger", message: `环境变量 ${item.envVar} 当前为空，未能导入。` });
         return;
       }
-      const plan = buildEnvKeyConfigUpdate(config, preset, imported);
-      if (isWritableEnvKey(plan.envKeyToWrite)) {
-        await setEnv.mutateAsync({ key: plan.envKeyToWrite, value: imported.trim() });
-      }
+      const plan = buildEnvKeyConfigUpdate(config, preset, imported, catalog.providers, envVars);
+      if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isCurrentProfileGeneration(gen))) return;
       await saveConfig.mutateAsync(plan.nextConfig);
+      if (!isCurrentProfileGeneration(gen)) return;
       rememberLastUsedModel({
         model: plan.model,
         provider: plan.runtimeProviderId,

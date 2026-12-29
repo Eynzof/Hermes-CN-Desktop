@@ -1,3 +1,4 @@
+import { sessionOwnerKey } from "@/lib/connection-scope";
 import { atom } from "jotai";
 import type { HermesMessagePart, HermesUIMessage, SessionSummary } from "@hermes/protocol";
 import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
@@ -367,6 +368,8 @@ export function mergeLiveRuntimeSessions(
 }
 
 export interface ChatSessionSummary {
+  ownerProfile?: string;
+  sessionTitle?: ChatSessionRuntime["sessionTitle"];
   running: boolean;
   streamStatus: StreamStatus;
   pendingApprovalCount: number;
@@ -420,6 +423,8 @@ function buildChatSessionSummary(runtime: ChatSessionRuntime): ChatSessionSummar
   const statusMessage = runtime.statusMessage?.trim() || undefined;
   return {
     running,
+    ownerProfile: runtime.ownerProfile,
+    sessionTitle: runtime.sessionTitle,
     streamStatus: runtime.streamStatus,
     pendingApprovalCount: runtime.pendingApprovals.filter((item) => !item.expired).length,
     pendingClarificationCount: runtime.pendingClarifications?.length ?? 0,
@@ -442,6 +447,8 @@ function sameChatSessionSummary(a: ChatSessionSummary | undefined, b: ChatSessio
   return Boolean(
     a &&
       a.running === b.running &&
+      a.ownerProfile === b.ownerProfile &&
+      a.sessionTitle === b.sessionTitle &&
       a.streamStatus === b.streamStatus &&
       a.pendingApprovalCount === b.pendingApprovalCount &&
       a.pendingClarificationCount === b.pendingClarificationCount &&
@@ -528,16 +535,20 @@ export function mergeLiveRuntimeSummaries(
 
   for (const [runtimeSessionId, summary] of Object.entries(summaryBySession)) {
     if (!summary.running) continue;
-    if (merged.some((session) => sessionMatchesRuntimeId(session, runtimeSessionId))) {
+    const { sessionTitle, ownerProfile } = summary;
+    if (sessionTitle && (!ownerProfile || sessionTitle.ownerKey !== sessionOwnerKey(ownerProfile, sessionTitle.id))) continue;
+    if (merged.some((session) => (!ownerProfile || !session.profile || session.profile === ownerProfile) &&
+      sessionMatchesRuntimeId(session, runtimeSessionId))) {
       continue;
     }
     const persistentSessionId = resolvePersistentSessionId(runtimeSessionId) ?? runtimeSessionId;
     synthetic.push({
-      id: persistentSessionId,
+      id: sessionTitle?.id ?? persistentSessionId,
+      profile: ownerProfile,
       source: "gateway",
       user_id: null,
       model: summary.model,
-      title: null,
+      title: sessionTitle?.title ?? null,
       preview: summary.preview,
       started_at: summary.startedAt,
       ended_at: null,

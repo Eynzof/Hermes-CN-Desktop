@@ -14,12 +14,14 @@ import { ModelsSection } from "./settings-models-section";
 
 const mocks = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
-  envVars: {} as Record<string, EnvVarInfo>,
+  envVars: {} as Record<string, EnvVarInfo> | undefined,
   modelInfo: { model: "gemini-4-neon", provider: "gemini", effective_context_length: 1_000_000 },
   saveConfigMutate: vi.fn(),
   saveConfigMutateAsync: vi.fn(),
   setEnvMutateAsync: vi.fn(),
   revealEnv: vi.fn(),
+  deleteEnv: vi.fn(),
+  listModels: vi.fn(),
   probeProvider: vi.fn(),
   probeGemini: vi.fn(),
   probeAnthropic: vi.fn(),
@@ -40,22 +42,17 @@ vi.mock("@/hooks/use-config", () => ({
 vi.mock("@/hooks/use-env", () => ({
   useEnvVars: () => ({ data: mocks.envVars, isLoading: false, isError: false, refetch: vi.fn() }),
   useSetEnv: () => ({ mutate: vi.fn(), mutateAsync: mocks.setEnvMutateAsync }),
-  useDeleteEnv: () => ({ mutate: vi.fn() }),
+  useDeleteEnv: () => ({ mutate: vi.fn(), mutateAsync: mocks.deleteEnv }),
   useRevealEnv: () => ({ mutateAsync: mocks.revealEnv }),
 }));
 
 vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({
     probeProvider: mocks.probeProvider,
-    listProviderModels: vi.fn(),
+    listProviderModels: mocks.listModels,
     setRuntimeModel: vi.fn(),
     getModelOptions: vi.fn(),
   }),
-}));
-
-vi.mock("@/hooks/use-provider-models", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/hooks/use-provider-models")>(),
-  useProviderModels: () => ({}),
 }));
 
 vi.mock("@/hooks/use-provider-catalog", () => ({
@@ -123,7 +120,9 @@ beforeEach(() => {
   mocks.setEnvMutateAsync.mockReset().mockResolvedValue({ ok: true });
   mocks.revealEnv.mockReset();
   __resetSessionProfilesForTests();
-  mocks.probeProvider.mockReset();
+  mocks.probeProvider.mockReset().mockResolvedValue({ ok: true, model_count: 1, sample_models: ["m"] });
+  mocks.deleteEnv.mockReset().mockResolvedValue({ ok: true });
+  mocks.listModels.mockReset().mockResolvedValue({ ok: true, models: ["m"] });
   mocks.probeGemini.mockReset().mockResolvedValue({
     ok: true,
     latency_ms: 88,
@@ -420,5 +419,162 @@ describe("ModelsSection .env probe, modal errors & profile isolation (T1-1 / T1-
         baseUrl: "https://custom-gemini-proxy.example/v1beta",
       }),
     );
+  });
+});
+
+it("keeps the custom provider draft through an outside click and IME Escape", async () => {
+  renderModels();
+  fireEvent.click(screen.getByTitle(/添加自定义服务商/));
+  const name = screen.getByRole("dialog", { name: "添加自定义服务商" }).querySelector<HTMLInputElement>('input[aria-label="名称"]')!;
+  fireEvent.change(name, { target: { value: "Relay" } });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  fireEvent.pointerDown(document.body, { pointerType: "mouse", button: 0 });
+  fireEvent.click(document.body);
+  expect(name.isConnected).toBe(true);
+  fireEvent.keyDown(name, { key: "Escape", isComposing: true, keyCode: 229 });
+  expect(name.isConnected).toBe(true);
+  expect(name.value).toBe("Relay");
+  fireEvent.click(within(screen.getByRole("dialog", { name: "添加自定义服务商" })).getByRole("button", { name: "取消" }));
+  expect(screen.queryByRole("dialog", { name: "添加自定义服务商" })).toBeNull();
+});
+
+describe("provider credential persistence", () => {
+  const url = "https://relay.example/v1";
+  const legacy = { name: "relay", base_url: url, model: "m", api_key: "old-inline" };
+  const key = "HERMES_CUSTOM_RELAY_API_KEY";
+
+  it("moves only the submitted providers block into .env before writing the active model", async () => {
+    mocks.config = {
+      providers: { gemini: { api_key: "old-gemini" }, "custom:relay": legacy },
+      custom_providers: [{ ...legacy, name: "untouched" }],
+      auxiliary: { vision: { api_key: "unrelated" } },
+      model: { provider: "gemini", api_key: "old-gemini" },
+    };
+    renderModels();
+    fireEvent.change(screen.getByLabelText("GEMINI_API_KEY"), { target: { value: "replacement" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(mocks.saveConfigMutateAsync).toHaveBeenCalledOnce());
+    expect(mocks.setEnvMutateAsync).toHaveBeenCalledWith({ key: "GEMINI_API_KEY", value: "replacement" });
+    expect(mocks.setEnvMutateAsync).toHaveBeenCalledWith({ key, value: "old-inline" });
+    const patch = mocks.saveConfigMutateAsync.mock.calls[0][0];
+    expect(patch).toMatchObject({
+      providers: { gemini: { key_env: "GEMINI_API_KEY" }, "custom:relay": { key_env: key } },
+      model: { api_key: null, key_env: "GEMINI_API_KEY" },
+    });
+    expect(JSON.stringify(patch)).not.toMatch(/old-inline|old-gemini|replacement|untouched|unrelated/);
+  });
+
+  it("aborts the config PUT if any sibling migration fails", async () => {
+    mocks.config = { providers: { "custom:relay": legacy } };
+    mocks.setEnvMutateAsync.mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error("env failure"));
+    renderModels();
+    fireEvent.change(screen.getByLabelText("GEMINI_API_KEY"), { target: { value: "replacement" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    expect(await screen.findByText(/env failure/)).toBeTruthy();
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("allocates a free custom key and does not send the draft secret in the config payload", async () => {
+    mocks.envVars = { HERMES_CUSTOM_RELAY_EXAMPLE_API_KEY: makeEnv() };
+    renderModels();
+    fireEvent.click(screen.getByTitle(/添加自定义服务商/));
+    const dialog = within(screen.getByRole("dialog", { name: "添加自定义服务商" }));
+    fireEvent.change(dialog.getByLabelText("名称"), { target: { value: "Friendly name" } });
+    fireEvent.change(dialog.getByLabelText("Base URL"), { target: { value: url } });
+    fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "new-custom" } });
+    fireEvent.change(dialog.getByRole("combobox"), { target: { value: "m" } });
+    fireEvent.keyDown(dialog.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(dialog.getByRole("button", { name: "添加并使用" }));
+    await waitFor(() => expect(mocks.saveConfigMutate).toHaveBeenCalledOnce());
+    const patch = mocks.saveConfigMutate.mock.calls[0][0];
+    const name = patch.providers["custom:relay-example"].key_env;
+    expect(name).toMatch(/^HERMES_CUSTOM_RELAY_EXAMPLE_2_API_KEY$/);
+    expect(mocks.setEnvMutateAsync).toHaveBeenCalledWith({ key: name, value: "new-custom" });
+    expect(patch.model).toMatchObject({ provider: "custom:relay-example", key_env: name, api_key: null });
+    expect(JSON.stringify(patch)).not.toContain("new-custom");
+  });
+
+  it("uses a saved key for custom probes and lists, and never sends it to a changed URL", async () => {
+    mocks.config = { custom_providers: [{ ...legacy, api_key: undefined, api_key_env: key }] };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "custom:relay", model: "m" };
+    mocks.envVars = { [key]: makeEnv() };
+    mocks.revealEnv.mockResolvedValue({ value: "scoped-key" });
+    renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ base_url: url, api_key: "scoped-key" })));
+    fireEvent.click(screen.getByTitle(`从 ${url}/models 获取`));
+    await waitFor(() => expect(mocks.listModels).toHaveBeenCalledWith(
+      expect.objectContaining({ base_url: url, api_key: "scoped-key" })));
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://other.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    fireEvent.click(screen.getByTitle("从 https://other.test/models 获取"));
+    await waitFor(() => expect(mocks.listModels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ base_url: "https://other.test", api_key: undefined })));
+    expect(mocks.probeProvider).toHaveBeenCalledOnce();
+    expect(mocks.revealEnv).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await act(async () => {});
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("clears an exclusive legacy key and the active model's merged credential fields", async () => {
+    mocks.config = { custom_providers: [{ ...legacy, api_key_env: key }], model: "m" };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "custom:relay", model: "m" };
+    mocks.envVars = { [key]: makeEnv() };
+    renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "清除已保存密钥" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认清除" }));
+    await waitFor(() => expect(mocks.deleteEnv).toHaveBeenCalledWith(key));
+    const patch = mocks.saveConfigMutateAsync.mock.calls[0][0];
+    expect(patch.custom_providers).toEqual([{ name: "relay", base_url: url, model: "m" }]);
+    expect(patch.model).toMatchObject({ api_key: null, key_env: null, api_key_env: null });
+    expect(mocks.saveConfigMutateAsync.mock.invocationCallOrder[0]).toBeLessThan(mocks.deleteEnv.mock.invocationCallOrder[0]);
+  });
+});
+
+describe("provider request and credential boundaries", () => {
+  it.each(["http://relay.local/v1", "http://127.0.0.1:9999/v1"])(
+    "does not let Core inject the builtin key when probing %s", async baseUrl => {
+      mocks.envVars = { DEEPSEEK_API_KEY: makeEnv() };
+      mocks.modelInfo = { ...mocks.modelInfo, provider: "deepseek", model: "deepseek-flash" };
+      renderModels();
+      fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: baseUrl } });
+      fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+      await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledOnce());
+      expect(mocks.probeProvider).toHaveBeenCalledWith(expect.objectContaining({
+        provider: "custom-draft", base_url: baseUrl, api_key: undefined,
+      }));
+      expect(mocks.revealEnv).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not submit either PUT while env metadata is unavailable", async () => {
+    mocks.envVars = undefined;
+    mocks.config = { providers: { deepseek: { api_key: "old" } } };
+    renderModels();
+    fireEvent.change(screen.getByLabelText("GEMINI_API_KEY"), { target: { value: "new" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await act(async () => {});
+    expect(mocks.setEnvMutateAsync).not.toHaveBeenCalled();
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(/环境变量尚未读取成功/)).toBeTruthy();
+  });
+
+  it("clears the active bare custom route, model binding and exclusive environment variable together", async () => {
+    const key = "HERMES_CUSTOM_RELAY_API_KEY";
+    const relay = { base_url: "https://relay.test/v1", model: "m" };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "relay", model: "m" };
+    mocks.config = { providers: { relay: { ...relay, key_env: key } }, model: { provider: "relay", key_env: key } };
+    mocks.envVars = { [key]: makeEnv() };
+    renderModels();
+    expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe(relay.base_url);
+    fireEvent.click(screen.getByRole("button", { name: "清除已保存密钥" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认清除" }));
+    await waitFor(() => expect(mocks.saveConfigMutateAsync).toHaveBeenCalledOnce());
+    expect(mocks.saveConfigMutateAsync.mock.calls[0][0]).toEqual({
+      providers: { relay }, model: { api_key: null, api_key_env: null, key_env: null },
+    });
+    expect(mocks.deleteEnv).toHaveBeenCalledWith(key);
   });
 });

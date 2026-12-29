@@ -45,7 +45,7 @@ describe("save path semantics for the workbench default model", () => {
       input,
     );
     expect(config.providers["kimi-for-coding"]).toMatchObject({
-      api_key: "kimi-key",
+      key_env: "KIMI_API_KEY",
       model: "kimi-k2.6",
     });
     expect(config.model).toEqual({ provider: "deepseek", default: "deepseek-v4-flash" });
@@ -54,7 +54,7 @@ describe("save path semantics for the workbench default model", () => {
   it("首次保存（无默认模型）用 buildProviderConfigUpdate 写入 model.*（provider + default）", () => {
     const config = buildProviderConfigUpdate({}, preset!, input);
     expect(config.providers["kimi-for-coding"]).toMatchObject({
-      api_key: "kimi-key",
+      key_env: "KIMI_API_KEY",
       model: "kimi-k2.6",
     });
     expect(config.model).toMatchObject({
@@ -62,7 +62,7 @@ describe("save path semantics for the workbench default model", () => {
       default: "kimi-k2.6",
       base_url: "https://api.moonshot.cn/v1",
       api_mode: "chat_completions",
-      api_key: "kimi-key",
+      key_env: "KIMI_API_KEY",
     });
   });
 });

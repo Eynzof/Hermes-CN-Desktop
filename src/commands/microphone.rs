@@ -12,7 +12,8 @@ use webview2_com::{
 };
 use windows_core::{Interface, HSTRING, PWSTR};
 
-const APP_ORIGIN: &str = concat!("http://", env!("DESKTOP_UI_SCHEME"), ".localhost");
+mod origin;
+use origin::{is_app_origin, APP_ORIGIN};
 
 fn is_blocked(
     settings: &ICoreWebView2PermissionSettingCollectionView,
@@ -29,7 +30,7 @@ fn is_blocked(
             }
             let mut origin = PWSTR::null();
             entry.PermissionOrigin(&mut origin)?;
-            if take_pwstr(origin).trim_end_matches('/') == APP_ORIGIN {
+            if is_app_origin(&take_pwstr(origin)) {
                 let mut state = Default::default();
                 entry.PermissionState(&mut state)?;
                 return Ok(state == COREWEBVIEW2_PERMISSION_STATE_DENY);

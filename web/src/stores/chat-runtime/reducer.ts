@@ -7,6 +7,7 @@ import {
 } from "@hermes/protocol";
 import { approvalChoices, promptRequestId } from "@hermes/gateway-client";
 import { asGeneration } from "@hermes/gateway-client";
+import { sessionOwnerKey } from "@/lib/connection-scope";
 import { matchesActiveProgress } from "./resume-turn";
 import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import {
@@ -169,6 +170,14 @@ function reduceGatewayEventInner(
   let runtime = incoming;
   const payload = payloadOf(event);
   const sessionId = sessionIdFor(runtime, event);
+
+  // Titles are session metadata, independent of an interrupted or settled turn.
+  if (event.type === "session.title") {
+    const id = typeof payload.session_id === "string" ? payload.session_id.trim() : "";
+    const title = typeof payload.title === "string" ? payload.title.trim() : "";
+    if (!id || !title || !runtime.ownerProfile) return runtime;
+    return { ...runtime, sessionTitle: { id, title, ownerKey: sessionOwnerKey(runtime.ownerProfile, id) } };
+  }
 
   // A stopped turn can still have an approval on screen until Core settles it.
   // session.info can establish that a different generation has already started.

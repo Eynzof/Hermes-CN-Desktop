@@ -8,6 +8,7 @@ import {
   type ProfileCreateRequest,
 } from "@hermes/protocol";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { planProviderWrite, putProviderEnv, readProviderEnv, writeProviderEnv, type EnvVars } from "@/lib/provider-settings-write";
 import { groupGatewayPhaseKey } from "@/lib/group-chat/gateway-phase-key";
 import {
   readOnboardingState,
@@ -15,6 +16,8 @@ import {
   type DefaultAgentSeedState,
 } from "@/lib/onboarding-state";
 import {
+  getProfileSwitchGeneration,
+  isCurrentProfileGeneration,
   rememberSessionProfile,
   rememberSessionProfiles,
   sessionRoute,
@@ -436,6 +439,7 @@ export interface SyncDefaultModelInput {
 
 export interface SyncDefaultModelDeps {
   fetchRoster?: () => Promise<RosterProfile[]>;
+  fetchProfileEnv?: (profile: string) => Promise<EnvVars>;
   fetchProfileConfig?: (profile: string) => Promise<Record<string, any>>;
   putProfileConfig?: (profile: string, config: Record<string, any>) => Promise<void>;
   putProfileEnv?: (profile: string, vars: { key: string; value: string }) => Promise<void>;
@@ -447,66 +451,6 @@ export interface SyncDefaultModelResult {
   skippedEnvKeys: string[];
 }
 
-function resolveProviderKeysToCopy(
-  sourceConfig: Record<string, any>,
-  providerId?: string,
-): string[] {
-  const candidates = new Set<string>();
-  if (providerId?.trim()) candidates.add(providerId.trim());
-  const modelProvider = isRecord(sourceConfig.model) && typeof sourceConfig.model.provider === "string"
-    ? sourceConfig.model.provider.trim()
-    : "";
-  if (modelProvider) candidates.add(modelProvider);
-  const providers = isRecord(sourceConfig.providers) ? sourceConfig.providers : {};
-  const keys: string[] = [];
-  for (const id of candidates) {
-    if (Object.prototype.hasOwnProperty.call(providers, id)) {
-      keys.push(id);
-    } else if (id.startsWith("custom:")) {
-      const stripped = id.slice("custom:".length);
-      if (Object.prototype.hasOwnProperty.call(providers, stripped)) {
-        keys.push(stripped);
-      }
-    }
-  }
-  return keys;
-}
-
-function buildTargetConfigPatch(
-  sourceConfig: Record<string, any>,
-  targetConfig: Record<string, any>,
-  providerId: string | undefined,
-  modelChanged: boolean,
-): Record<string, any> | null {
-  const patch: Record<string, any> = {};
-
-  if (modelChanged && isRecord(sourceConfig.model)) {
-    patch.model = { ...sourceConfig.model };
-    if (typeof sourceConfig.model_context_length === "number") {
-      patch.model_context_length = sourceConfig.model_context_length;
-    }
-  }
-
-  const providerKeys = resolveProviderKeysToCopy(sourceConfig, providerId);
-  if (providerKeys.length > 0 && isRecord(sourceConfig.providers)) {
-    // Core's PUT /api/config uses `replace_keys={"providers"}` — merge into target's
-    // existing providers map so unrelated providers on the target profile are preserved.
-    const mergedProviders: Record<string, any> = {
-      ...(isRecord(targetConfig.providers) ? targetConfig.providers : {}),
-    };
-    for (const key of providerKeys) {
-      mergedProviders[key] = sourceConfig.providers[key];
-    }
-    patch.providers = mergedProviders;
-  }
-
-  if (Array.isArray(sourceConfig.custom_providers) && sourceConfig.custom_providers.length > 0) {
-    patch.custom_providers = sourceConfig.custom_providers;
-  }
-
-  return Object.keys(patch).length > 0 ? patch : null;
-}
-
 /**
  * Non-blocking sync of `default`'s main model and non-IM provider API keys to
  * agents whose `ui_meta['hermes-bots'].followDefaultModel === true`.
@@ -515,6 +459,8 @@ export async function syncDefaultModelToFollowingAgents(
   input: SyncDefaultModelInput,
   deps: SyncDefaultModelDeps = {},
 ): Promise<SyncDefaultModelResult> {
+  const generation = getProfileSwitchGeneration();
+  const active = () => isCurrentProfileGeneration(generation);
   const getRoster = deps.fetchRoster ?? fetchRoster;
   const fetchProfileConfig =
     deps.fetchProfileConfig ??
@@ -523,13 +469,11 @@ export async function syncDefaultModelToFollowingAgents(
   const putProfileConfig =
     deps.putProfileConfig ??
     (async (profile: string, config: Record<string, any>) => {
-      await putJSON(withProfileQuery("/api/config", profile), { config }, MutationOkResponse);
+      const result = await putJSON(withProfileQuery("/api/config", profile), { config }, MutationOkResponse);
+      if (result.ok === false) throw new Error("目标档案配置未保存。");
     });
-  const putProfileEnv =
-    deps.putProfileEnv ??
-    (async (profile: string, vars: { key: string; value: string }) => {
-      await putJSON(withProfileQuery("/api/env", profile), vars, MutationOkResponse);
-    });
+  const fetchProfileEnv = deps.fetchProfileEnv ?? readProviderEnv;
+  const putProfileEnv = deps.putProfileEnv ?? putProviderEnv;
   const warn = deps.warn ?? ((message: string, error?: unknown) => console.warn(message, error));
 
   const validEnvUpdates: Array<{ key: string; value: string }> = [];
@@ -569,27 +513,22 @@ export async function syncDefaultModelToFollowingAgents(
 
   const syncedProfiles: string[] = [];
   for (const agent of followers) {
+    if (!active()) break;
     try {
-      for (const envVar of validEnvUpdates) {
-        await putProfileEnv(agent.name, envVar);
-      }
+      let plan = { patch: {} as Record<string, unknown>, envUpdates: validEnvUpdates };
       if (hasConfigWork && input.config) {
-        let targetConfig: Record<string, any> = {};
-        try {
-          targetConfig = await fetchProfileConfig(agent.name);
-        } catch {
-          targetConfig = {};
-        }
-        const patch = buildTargetConfigPatch(
-          input.config,
-          targetConfig,
-          input.providerId,
-          Boolean(input.modelChanged),
-        );
-        if (patch) {
-          await putProfileConfig(agent.name, patch);
-        }
+        // Both snapshots belong to the target. An unreadable target must
+        // never turn a replace_keys write into an empty provider map.
+        const target = await fetchProfileConfig(agent.name);
+        if (!isRecord(target)) throw new Error("目标档案配置读取失败。");
+        const env = await fetchProfileEnv(agent.name);
+        const providerId = input.providerId?.trim() || String(input.config.model?.provider || "");
+        plan = planProviderWrite(target, [], env, {
+          follow: { source: input.config, providerId, modelChanged: Boolean(input.modelChanged), envUpdates: validEnvUpdates },
+        });
       }
+      if (!await writeProviderEnv(plan, update => putProfileEnv(agent.name, update), active)) break;
+      if (Object.keys(plan.patch).length) await putProfileConfig(agent.name, plan.patch);
       syncedProfiles.push(agent.name);
     } catch (error) {
       warn(`同步默认模型/密钥到智能体 ${agent.name} 失败（不影响主模型保存）`, error);

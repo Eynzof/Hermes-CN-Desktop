@@ -1,14 +1,13 @@
+import { planProviderWrite, type ProviderWrite } from "./provider-settings-write";
+import { inlineProviderApiKey, providerKeyEnv } from "./provider-catalog-parts/config-updates";
 import type {
+  EnvVarInfo,
   DiscoveredEnvKey,
   DiscoveredGatewayApiMode,
   DiscoveredGatewayRoute,
   DiscoveredLocalGateway,
 } from "@hermes/protocol";
 import {
-  buildCurrentModelConfigUpdate,
-  buildProviderConfigUpdate,
-  buildProviderOrderUpdate,
-  buildProviderSettingsUpdate,
   customProviderPresetsFromConfig,
   desktopRuntimeProvider,
   getProviderEntry,
@@ -22,6 +21,7 @@ const MIN_RECOMMENDED_CONTEXT_WINDOW = 64_000;
 
 export interface AppliedLocalGatewayPlan {
   nextConfig: Record<string, unknown>;
+  envUpdates: ProviderWrite["envUpdates"];
   primaryProviderId: string;
   primaryProviderName: string;
   primaryModel: string;
@@ -31,6 +31,7 @@ export interface AppliedLocalGatewayPlan {
 
 export interface AppliedEnvKeyPlan {
   nextConfig: Record<string, unknown>;
+  envUpdates: ProviderWrite["envUpdates"];
   providerId: string;
   runtimeProviderId: string;
   providerName: string;
@@ -95,6 +96,7 @@ export function buildLocalGatewayConfigUpdate(
   config: Record<string, unknown>,
   gateway: DiscoveredLocalGateway,
   catalogProviders: ProviderPreset[],
+  env?: Record<string, EnvVarInfo>,
 ): AppliedLocalGatewayPlan | null {
   const usableRoutes = gateway.routes.filter(
     (route) => route.baseUrl.trim() && route.models.length > 0 && route.models[0].id.trim(),
@@ -102,26 +104,7 @@ export function buildLocalGatewayConfigUpdate(
   if (usableRoutes.length === 0) return null;
 
   const placeholderKey = placeholderApiKeyForGateway(gateway.kind);
-  let nextConfig: Record<string, unknown> = config;
-  const routePresets: ProviderPreset[] = [];
-  const routeKeys: string[] = [];
-
-  for (const route of usableRoutes) {
-    const preset = routeToProviderPreset(route);
-    const existingEntry = getProviderEntry(nextConfig, preset.id);
-    const hasExistingKey =
-      typeof existingEntry.api_key === "string" && existingEntry.api_key.trim().length > 0;
-    const apiKeyInput = hasExistingKey ? "" : placeholderKey;
-
-    nextConfig = buildProviderSettingsUpdate(nextConfig, preset, {
-      apiKey: apiKeyInput,
-      baseUrl: preset.baseUrl,
-      model: preset.defaultModel,
-    });
-    routePresets.push(preset);
-    routeKeys.push(apiKeyInput);
-  }
-
+  const routePresets = usableRoutes.map(routeToProviderPreset);
   const primaryPreset = routePresets[0];
   const primaryRoute = usableRoutes[0];
   const primaryModel = primaryRoute.models[0];
@@ -130,13 +113,6 @@ export function buildLocalGatewayConfigUpdate(
     primaryModel.contextLength >= MIN_RECOMMENDED_CONTEXT_WINDOW
       ? String(primaryModel.contextLength)
       : "";
-
-  nextConfig = buildCurrentModelConfigUpdate(nextConfig, primaryPreset, {
-    apiKey: routeKeys[0],
-    baseUrl: primaryPreset.baseUrl,
-    model: primaryModel.id,
-    contextWindow,
-  });
 
   const existingCustom = customProviderPresetsFromConfig(config, catalogProviders);
   const existingOrderedIds = sortProvidersForModelsPage(
@@ -149,10 +125,20 @@ export function buildLocalGatewayConfigUpdate(
     ...savedProviderIds,
     ...existingOrderedIds.filter((id) => !savedSet.has(id)),
   ];
-  nextConfig = buildProviderOrderUpdate(nextConfig, nextOrder);
+  const plan = planProviderWrite(config, catalogProviders, env, {
+    order: nextOrder,
+    changes: routePresets.map((preset, index) => {
+      const entry = getProviderEntry(config, preset.id);
+      const apiKey = inlineProviderApiKey(entry) || providerKeyEnv(entry) ? "" : placeholderKey;
+      return { preset, current: index === 0, input: {
+        apiKey, baseUrl: preset.baseUrl, model: preset.defaultModel, contextWindow,
+      } };
+    }),
+  });
 
   return {
-    nextConfig,
+    nextConfig: plan.patch,
+    envUpdates: plan.envUpdates,
     primaryProviderId: primaryPreset.id,
     primaryProviderName: primaryPreset.name,
     primaryModel: primaryModel.id,
@@ -180,15 +166,17 @@ export function buildEnvKeyConfigUpdate(
   config: Record<string, unknown>,
   preset: ProviderPreset,
   importedApiKey: string,
+  catalog: ProviderPreset[] = [preset],
+  env?: Record<string, EnvVarInfo>,
 ): AppliedEnvKeyPlan {
-  const trimmedKey = importedApiKey.trim();
-  const nextConfig = buildProviderConfigUpdate(config, preset, {
-    apiKey: trimmedKey,
-    baseUrl: preset.baseUrl,
-    model: preset.defaultModel,
+  const plan = planProviderWrite(config, catalog, env, {
+    changes: [{ preset, current: true, input: {
+      apiKey: importedApiKey, baseUrl: preset.baseUrl, model: preset.defaultModel,
+    } }],
   });
   return {
-    nextConfig,
+    nextConfig: plan.patch,
+    envUpdates: plan.envUpdates,
     providerId: preset.id,
     runtimeProviderId: desktopRuntimeProvider(preset.id),
     providerName: preset.name,

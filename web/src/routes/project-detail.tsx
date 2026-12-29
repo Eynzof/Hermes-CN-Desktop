@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSetAtom } from "jotai";
+import { newChatProfileAtom } from "@/lib/session-profile";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, IconButton, LoadingState, Popover } from "@hermes/shared-ui";
 import {
@@ -151,10 +153,13 @@ export function ProjectDetailRoute() {
 
   const desktopAvailable = typeof window !== "undefined" && !!window.hermesDesktop && !runtime.isRemote();
 
-  const goNewTask = useCallback(() => {
-    if (!workspacePath) return;
-    navigate(`/?workspace=${encodeURIComponent(workspacePath)}`);
-  }, [navigate, workspacePath]);
+  const setRecipient = useSetAtom(newChatProfileAtom);
+  const goNewTask = useCallback((path: string) => {
+    if (!path) return;
+    // A previous Home conversation may have targeted another profile.
+    setRecipient(null);
+    navigate(`/?workspace=${encodeURIComponent(path)}`);
+  }, [navigate, setRecipient]);
 
   const handleOpenInFinder = useCallback(async () => {
     setMenuOpen(false);
@@ -262,7 +267,7 @@ export function ProjectDetailRoute() {
               tone="accent"
               size="md"
               leadingIcon={<NavNewChatIcon size={16} />}
-              onClick={goNewTask}
+              onClick={() => goNewTask(workspacePath)}
               disabled={!project.path}
               title={project.path ? undefined : "先给项目添加一个文件夹"}
             >
@@ -326,7 +331,7 @@ export function ProjectDetailRoute() {
             {runtime.isRemote() ? (
               <div className={s.emptyHint}>连接远程 Hermes 时无法使用 Worktree 面板，因为它依赖本机的 Git 和文件系统。</div>
             ) : (
-              <WorktreePanel repoPath={project.path} />
+              <WorktreePanel key={project.path} repoPath={project.path} onNewChat={goNewTask} />
             )}
           </section>
         ) : null}

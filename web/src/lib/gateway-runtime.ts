@@ -22,7 +22,7 @@ import { eventReplayEpoch, type SessionOwner, type Frame } from "@hermes/gateway
 import { pausedDeliveriesAtom } from "@/stores/paused-deliveries";
 import { sessionOwnerKey } from "@/lib/connection-scope";
 import { attachedSessionOwner, getProfileSwitchGeneration, rememberSessionProfiles, wireProfile } from "@/lib/session-profile";
-import { gatewayEventChangesSessionList, invalidateSessionListQueries } from "@/lib/session-query-sync";
+import { gatewayEventChangesSessionList, invalidateSessionListQueries, syncSessionTitle } from "@/lib/session-query-sync";
 import { installVisibleResync } from "@/lib/visible-resync";
 import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
 import {
@@ -119,6 +119,19 @@ function applyGatewayEventAndSync(
   ));
   const priorOwner = sid && store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile;
   if (priorOwner && priorOwner !== owner) return;
+  if (event.type === "session.title") {
+    if (!owner || !sid || staleRoute) return;
+    const binding = sessionAttachment(sid, owner);
+    const payload = event.payload as { session_id?: unknown; title?: unknown } | undefined;
+    const last = store.get(chatRuntimeBySessionAtom)[sid]?.lastEventSeq;
+    const seq = eventSeq(event);
+    // A profile inferred from the launch profile alone cannot authenticate
+    // a rename. Require this connection's live -> stored binding as well.
+    if (!binding || binding.persistentId !== payload?.session_id ||
+        typeof payload.title !== "string" || !payload.title.trim() ||
+        (seq !== undefined && last !== undefined && seq <= last)) return;
+    syncSessionTitle(queryClient, owner, binding.persistentId, payload.title.trim());
+  }
   if (owner && syncRouteFromGatewayEvent(event, store, owner, staleRoute) === "duplicate") return;
   store.set(applyGatewayEventAtom, event, staleRoute, owner);
   if (event.type === "session.replay_gap" && sid && owner) {

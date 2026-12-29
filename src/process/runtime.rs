@@ -556,19 +556,131 @@ pub(crate) fn downloads_root() -> PathBuf {
     runtime_root().join("downloads")
 }
 
-fn create_runtime_staging_dir() -> Result<tempfile::TempDir, String> {
+const RUNTIME_STAGING_PREFIX: &str = ".installing-";
+const STAGING_SUFFIX_LEN: usize = 6;
+
+// Payload, smoke-test home and rollback quarantine can coexist. Each owns
+// a shared lock until its TempDir drops. Only a process with exclusive
+// access can reclaim leftovers, including after an unclean shutdown.
+pub(super) struct StagingDir {
+    dir: tempfile::TempDir,
+    _lease: fs::File,
+}
+
+impl StagingDir {
+    pub(super) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub(super) fn create(versions: &Path, prefix: &str) -> Result<Self, String> {
+        let lease = staging_lock(versions)?;
+        reap_orphans(&lease, versions, prefix);
+        fs2::FileExt::lock_shared(&lease).map_err(|e| e.to_string())?;
+        let dir = tempfile::Builder::new()
+            .prefix(prefix)
+            .rand_bytes(STAGING_SUFFIX_LEN)
+            .tempdir_in(versions)
+            .map_err(|e| {
+                format!(
+                    "Failed to create staging dir in {}: {e}",
+                    versions.display()
+                )
+            })?;
+        Ok(Self { dir, _lease: lease })
+    }
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Also exclude directory junctions and other reparse points.
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn staging_lock(versions: &Path) -> Result<fs::File, String> {
+    let root = runtime_root();
+    if fs::symlink_metadata(&root).is_ok_and(|metadata| is_link(&metadata)) {
+        return Err(format!("Unsafe staging root: {}", root.display()));
+    }
+    let lock_path = versions.join(".staging.lock");
+    let relative = lock_path.strip_prefix(&root).map_err(|e| e.to_string())?;
+    let mut path = root;
+    for component in relative.components() {
+        path.push(component);
+        match fs::symlink_metadata(&path) {
+            Ok(m) if is_link(&m) || (path == lock_path && !m.is_file()) => {
+                return Err(format!("Unsafe staging path: {}", path.display()));
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|e| e.to_string())
+}
+
+fn reap_orphans(lease: &fs::File, versions: &Path, prefix: &str) {
+    if fs2::FileExt::try_lock_exclusive(lease).is_err() {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(versions) {
+        for entry in entries.flatten() {
+            // Only tempfile's random suffix, never a version, a file or
+            // the other installer's namespace.
+            let name = entry.file_name();
+            let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(prefix)) else {
+                continue;
+            };
+            if suffix.len() != STAGING_SUFFIX_LEN
+                || !suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                continue;
+            }
+            let path = entry.path();
+            // A failed swap may have intentionally kept the only copy of
+            // the previous runtime for manual recovery.
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link(&m))
+                && matches!(fs::symlink_metadata(path.join("previous")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                if let Err(e) = fs::remove_dir_all(&path) {
+                    log::warn!(
+                        "Failed to remove orphan staging dir {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    let _ = fs2::FileExt::unlock(lease);
+}
+
+pub(crate) fn cleanup_staging_dirs() {
+    for (versions, prefix) in [
+        (versions_root(), RUNTIME_STAGING_PREFIX),
+        (
+            super::ui_update::ui_versions_root(),
+            super::ui_update::UI_STAGING_PREFIX,
+        ),
+    ] {
+        if let Ok(lease) = staging_lock(&versions) {
+            reap_orphans(&lease, &versions, prefix);
+        }
+    }
+}
+
+fn create_runtime_staging_dir() -> Result<StagingDir, String> {
     let versions = versions_root();
     ensure_managed_subdir(&versions, "versions")?;
-    tempfile::Builder::new()
-        .prefix(".installing-")
-        .tempdir_in(&versions)
-        .map_err(|e| {
-            format!(
-                "Failed to create staging dir in {}: {}",
-                versions.display(),
-                e
-            )
-        })
+    StagingDir::create(&versions, RUNTIME_STAGING_PREFIX)
 }
 
 pub fn gateway_runtime_dir() -> PathBuf {
@@ -2146,7 +2258,7 @@ fn install_record_from_manifest(
 /// Fully extracted, smoke-tested candidate. Until publish(), current.json
 /// and the active version (including same-version reinstalls) are untouched.
 pub(crate) struct StagedRuntime {
-    staging: tempfile::TempDir,
+    staging: StagingDir,
     target: PathBuf,
     executable: PathBuf,
     manifest: RuntimeUpdateManifest,
@@ -2240,7 +2352,7 @@ impl StagedRuntime {
                 let _ = fs::rename(&self.target, self.staging.path());
             }
             if replaced && fs::rename(&backup, &self.target).is_err() {
-                let saved = quarantine.keep();
+                let saved = quarantine.dir.keep();
                 return Err(format!("{error}；原版本保留于 {}", saved.display()));
             }
             return Err(error);
@@ -4338,6 +4450,95 @@ mod tests {
             launches, 2,
             "kernel launch added or moved: check HERMES_HOME"
         );
+    }
+
+    #[test]
+    #[serial]
+    fn runtime_staging_reaps_only_orphans_and_protects_nested_installs() {
+        let temp = TempDir::new().unwrap();
+        let old = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, temp.path());
+        let versions = versions_root();
+        let stale = versions.join(".installing-aa23Bb");
+        let version = versions.join("1.0.3-cn.16");
+        let other = versions.join(".installing-ui-aa23Bb");
+        let file = versions.join(".installing-123456");
+        for dir in [&stale, &version, &other] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(&file, "keep").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&version, versions.join(".installing-link12")).unwrap();
+            std::os::unix::fs::symlink(&version, stale.join("inner")).unwrap();
+        }
+        let active = create_runtime_staging_dir().unwrap();
+        let nested = create_runtime_staging_dir().unwrap();
+        if let Some(old) = old {
+            std::env::set_var(RUNTIME_ROOT_ENV, old);
+        } else {
+            std::env::remove_var(RUNTIME_ROOT_ENV);
+        }
+        assert!(!stale.exists());
+        assert!(active.path().is_dir() && nested.path().is_dir());
+        assert!(version.is_dir() && other.is_dir() && file.is_file());
+        #[cfg(unix)]
+        assert!(versions.join(".installing-link12").is_symlink());
+    }
+
+    #[test]
+    #[serial]
+    fn startup_reaps_both_trees_but_preserves_active_ui_and_recovery_backup() {
+        let temp = TempDir::new().unwrap();
+        let old = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, temp.path());
+        let ui = temp.path().join("ui/versions");
+        let backup = versions_root().join(".installing-old123/previous");
+        let stale = versions_root().join(".installing-bad123");
+        fs::create_dir_all(&backup).unwrap();
+        fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&ui).unwrap();
+        let active = StagingDir::create(&ui, ".installing-ui-").unwrap();
+        let ui_stale = ui.join(".installing-ui-123abc");
+        fs::create_dir_all(&ui_stale).unwrap();
+        cleanup_staging_dirs();
+        let protected = active.path().exists() && ui_stale.exists();
+        drop(active);
+        cleanup_staging_dirs();
+        if let Some(old) = old {
+            std::env::set_var(RUNTIME_ROOT_ENV, old);
+        } else {
+            std::env::remove_var(RUNTIME_ROOT_ENV);
+        }
+        assert!(protected);
+        assert!(!stale.exists() && !ui_stale.exists());
+        assert!(backup.exists());
+    }
+
+    #[test]
+    #[serial]
+    #[cfg(unix)]
+    fn startup_skips_symlinked_versions_and_ui_roots() {
+        let temp = TempDir::new().unwrap();
+        let old = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, temp.path());
+        let outside = TempDir::new().unwrap();
+        let stale = outside.path().join("versions/.installing-ABC123");
+        let ui_stale = outside.path().join("versions/.installing-ui-ABC123");
+        fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&ui_stale).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("versions"), versions_root()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), temp.path().join("ui")).unwrap();
+        cleanup_staging_dirs();
+        std::env::set_var(RUNTIME_ROOT_ENV, temp.path().join("ui"));
+        cleanup_staging_dirs();
+        if let Some(old) = old {
+            std::env::set_var(RUNTIME_ROOT_ENV, old);
+        } else {
+            std::env::remove_var(RUNTIME_ROOT_ENV);
+        }
+        assert!(stale.is_dir() && ui_stale.is_dir());
+        assert!(!outside.path().join("versions/.staging.lock").exists());
     }
 
     #[test]
