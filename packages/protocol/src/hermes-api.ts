@@ -1409,8 +1409,8 @@ export const CronDeliveryTargetsResponse = z.object({
     id: z.string().min(1),
     name: z.string(),
     home_target_set: z.boolean(),
-    home_env_var: z.string().nullable(),
-  })),
+    home_env_var: z.string().nullish(),
+  }).passthrough()),
 });
 export type CronDeliveryTargetsResponse = z.infer<typeof CronDeliveryTargetsResponse>;
 

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   AiCronIcon,
   AiTurboIcon,
@@ -28,13 +27,14 @@ import {
   useCronJobs,
   useCronRuns,
   useDeleteCronJob,
+  usePendingCronActions,
   useRefreshActiveCronJob,
 } from "@/hooks/use-cron";
 import { useUnseenCronJobs } from "@/hooks/use-cron-results";
 import { cronJobKey } from "@/lib/cron-results";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
-import { activeCronRun, formatTime, relativeTime } from "@/components/cron/cron-display";
+import { activeCronRun, canScheduleCronJob, formatTime, relativeTime } from "@/components/cron/cron-display";
 import { RunHistory } from "@/components/cron/run-history";
 import { deliveryLabel, DeliveryTarget } from "@/components/cron/delivery-target";
 import { SectionShell } from "./section-shell";
@@ -79,12 +79,14 @@ function scheduleDisplay(job: CronJob): string {
 }
 
 function jobState(job: CronJob): string {
+  if (job.state === "running" && !activeCronRun(job, [])) return job.enabled ? "scheduled" : "paused";
   if (!job.enabled && job.state === "scheduled") return "paused";
   return text(job.state) || (job.enabled ? "scheduled" : "paused");
 }
 
 function isPaused(job: CronJob): boolean {
-  return !job.enabled || jobState(job) === "paused";
+  const state = jobState(job);
+  return state === "paused" || (!job.enabled && state !== "completed" && state !== "error");
 }
 
 function statusLabel(job: CronJob): string {
@@ -136,8 +138,7 @@ export function CronRoute() {
   const createJob = useCreateCronJob();
   const updateJob = useUpdateCronJob();
   const deleteJob = useDeleteCronJob();
-  const cronAction = useCronAction();
-  const queryClient = useQueryClient();
+  const cronAction = useCronAction({ followUp: true });
   const { confirm } = useConfirm();
 
   const [query, setQuery] = useState("");
@@ -157,7 +158,9 @@ export function CronRoute() {
   const [newPrompt, setNewPrompt] = useState("");
   const [newDeliver, setNewDeliver] = useState("local");
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const refreshTimersRef = useRef<number[]>([]);
+  const [receipts, setReceipts] = useState<Record<string, Feedback | undefined>>({});
+  const visibleFeedback = feedback ?? (!showCreate && selectedKey ? receipts[selectedKey] : undefined);
+  const latestRequests = useRef(new Map<string, Promise<CronJob>>());
 
   const jobs = jobsQuery.data ?? [];
   const profiles = profilesQuery.data ?? [];
@@ -215,28 +218,10 @@ export function CronRoute() {
   }, [markSeen, selectedJob]);
 
   const runsQuery = useCronRuns(selectedJob, 30);
-  const clearQueuedRefreshes = useCallback(() => {
-    refreshTimersRef.current.forEach((id) => window.clearTimeout(id));
-    refreshTimersRef.current = [];
-  }, []);
-
   const refetchCronData = useCallback(() => {
     void jobsQuery.refetch();
     if (selectedJob) void runsQuery.refetch();
   }, [jobsQuery, runsQuery, selectedJob]);
-
-  const queueFollowUpRefreshes = useCallback((job: CronJob) => {
-    clearQueuedRefreshes();
-    const profile = cronJobProfile(job);
-    refreshTimersRef.current = [2_000, 8_000, 30_000, 65_000].map((delay) =>
-      window.setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ["cron-jobs"] });
-        void queryClient.invalidateQueries({ queryKey: ["cron-runs", profile, job.id] });
-      }, delay),
-    );
-  }, [clearQueuedRefreshes, queryClient]);
-
-  useEffect(() => clearQueuedRefreshes, [clearQueuedRefreshes]);
 
   const openCreate = () => {
     setEditingJob(null);
@@ -300,29 +285,34 @@ export function CronRoute() {
     }
   };
 
-  const handleAction = (job: CronJob, action: "pause" | "resume" | "trigger") => {
-    cronAction.mutate(
-      { id: job.id, profile: cronJobProfile(job), action },
-      {
-        onSuccess: (updated) => {
-          if (action === "trigger") {
-            setFeedback({
-              tone: "info",
-              message: isPaused(job)
-                ? `已恢复后续计划，并已触发「${titleOf(job)}」立即运行。`
-                : `已触发「${titleOf(job)}」立即运行，运行历史会自动刷新。`,
-            });
-            queueFollowUpRefreshes(job);
-            return;
-          }
-          setFeedback({ tone: "ok", message: `${action === "pause" ? "已暂停" : "已恢复"}「${titleOf(updated)}」的后续计划。` });
-        },
-        onError: (err) => {
-          const actionLabel = action === "pause" ? "暂停" : action === "resume" ? "恢复" : "运行";
-          setFeedback({ tone: "error", message: `${actionLabel}定时任务失败：${actionError(err)}` });
-        },
-      },
-    );
+  const handleAction = async (job: CronJob, action: "pause" | "resume" | "trigger") => {
+    const key = cronJobKey(job);
+    // mutate callbacks only follow the last submission. Keep a receipt for
+    // each job, without letting a slow trigger overwrite a subsequent pause.
+    const request = cronAction.mutateAsync({ id: job.id, profile: cronJobProfile(job), action });
+    latestRequests.current.set(key, request);
+    setFeedback(null);
+    setReceipts(current => ({ ...current, [key]: undefined }));
+    let receipt: Feedback;
+    try {
+      const updated = await request;
+      if (action === "trigger") {
+        receipt = {
+          tone: "info",
+          message: isPaused(job)
+            ? `已恢复后续计划，并已触发「${titleOf(job)}」立即运行。`
+            : `已触发「${titleOf(job)}」立即运行，运行历史会自动刷新。`,
+        };
+      } else {
+        receipt = { tone: "ok", message: `${action === "pause" ? "已暂停" : "已恢复"}「${titleOf(updated)}」的后续计划。` };
+      }
+    } catch (err) {
+      const label = action === "pause" ? "暂停" : action === "resume" ? "恢复" : "运行";
+      receipt = { tone: "error", message: `${label}定时任务失败：${actionError(err)}` };
+    }
+    if (latestRequests.current.get(key) !== request) return;
+    latestRequests.current.delete(key);
+    setReceipts(current => ({ ...current, [key]: receipt }));
   };
 
   const handleDelete = async (job: CronJob) => {
@@ -338,7 +328,7 @@ export function CronRoute() {
       {
         onSuccess: () => {
           setFeedback({ tone: "ok", message: `已删除定时任务「${titleOf(job)}」。` });
-          setSelectedKey(null);
+          setSelectedKey(key => key === cronJobKey(job) ? null : key);
         },
         onError: (err) => setFeedback({ tone: "error", message: `删除定时任务失败：${actionError(err)}` }),
       },
@@ -421,7 +411,9 @@ export function CronRoute() {
         </aside>
 
         <main className={s.detailPane} aria-label="定时任务详情">
-          {feedback ? <div className={s.feedback} data-tone={feedback.tone}>{feedback.message}</div> : null}
+          {visibleFeedback && (
+            <div className={s.feedback} data-tone={visibleFeedback.tone}>{visibleFeedback.message}</div>
+          )}
 
           {showCreate ? (
             <CreateJobPanel
@@ -455,9 +447,6 @@ export function CronRoute() {
               key={cronJobKey(selectedJob)}
               job={selectedJob}
               active={activeCronRun(selectedJob, runsQuery.data ?? [])}
-              triggering={cronAction.isPending && cronAction.variables?.action === "trigger"
-                && cronAction.variables.id === selectedJob.id && cronAction.variables.profile === cronJobProfile(selectedJob)}
-              busy={cronAction.isPending || deleteJob.isPending}
               onPauseResume={() => handleAction(selectedJob, isPaused(selectedJob) ? "resume" : "pause")}
               onTrigger={() => handleAction(selectedJob, "trigger")}
               onDelete={() => handleDelete(selectedJob)}
@@ -475,6 +464,7 @@ export function CronRoute() {
 
         <RunHistory
           key={linkedJob ? `notification:${linkedJob}` : selectedKey}
+          job={selectedJob}
           jobTitle={selectedJob ? titleOf(selectedJob) : undefined}
           query={runsQuery}
         />
@@ -564,16 +554,17 @@ function CreateJobPanel(props: CreateJobPanelProps) {
 interface JobDetailProps {
   job: CronJob;
   active: ReturnType<typeof activeCronRun>;
-  triggering: boolean;
-  busy: boolean;
   onPauseResume: () => void;
   onTrigger: () => void;
   onDelete: () => void;
   onEdit: () => void;
 }
 
-function JobDetail({ job, active, triggering, busy, onPauseResume, onTrigger, onDelete, onEdit }: JobDetailProps) {
+function JobDetail({ job, active, onPauseResume, onTrigger, onDelete, onEdit }: JobDetailProps) {
   const paused = isPaused(job);
+  const schedulable = canScheduleCronJob(job);
+  const { triggering, changingSchedule, deleting } = usePendingCronActions(job);
+  const busy = triggering || changingSchedule || deleting;
   const cancel = useCancelCronRun(job, active);
   useRefreshActiveCronJob(job, triggering || Boolean(active));
   return (
@@ -586,16 +577,18 @@ function JobDetail({ job, active, triggering, busy, onPauseResume, onTrigger, on
               {active ? "执行中" : statusLabel(job)}
             </span>
             <button type="button" className={s.secondaryButton} onClick={onEdit} disabled={busy}>编辑</button>
-            <button type="button" className={s.secondaryButton} onClick={onPauseResume} disabled={busy}
-              title={paused ? "只恢复后续计划，不立即运行" : "暂停后续计划，不停止本次运行"}>
-              {paused ? <ChatPlayIcon size={16} /> : <ChatPauseIcon size={16} />}{paused ? "恢复" : active ? "暂停后续计划" : "暂停"}
-            </button>
+            {schedulable && (
+              <button type="button" className={s.secondaryButton} onClick={onPauseResume} disabled={changingSchedule || deleting}
+                title={paused ? "只恢复后续计划，不立即运行" : "暂停后续计划，不停止本次运行"}>
+                {paused ? <ChatPlayIcon size={16} /> : <ChatPauseIcon size={16} />}{paused ? "恢复" : active || triggering ? "暂停后续计划" : "暂停"}
+              </button>
+            )}
             {active ? (
               <button type="button" className={s.secondaryButton} title="只停止这次执行，后续计划不变"
                 onClick={cancel.stop} disabled={cancel.disabled}>
                 <ChatStopIcon size={16} />停止本次
               </button>
-            ) : (
+            ) : schedulable && (
               <button type="button" className={s.primaryButton} disabled={busy}
                 onClick={() => { cancel.reset(); onTrigger(); }}>
                 <AiTurboIcon size={16} />{paused ? "恢复并立即运行" : "立即运行"}
@@ -607,7 +600,7 @@ function JobDetail({ job, active, triggering, busy, onPauseResume, onTrigger, on
         {cancel.message && (
           <div role="status" className={s.feedback} data-tone={cancel.error ? "error" : "info"}>{cancel.message}</div>
         )}
-        {(paused || text(job.paused_reason)) && (
+        {schedulable && (paused || text(job.paused_reason)) && (
           <div className={s.feedback}>
             {text(job.paused_reason) && <strong>暂停原因：{job.paused_reason}</strong>}
             {paused && <div>触发已暂停任务会同时恢复后续计划。只想恢复计划，请点「恢复」。</div>}

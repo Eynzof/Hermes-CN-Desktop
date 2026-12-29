@@ -45,4 +45,16 @@ describe("Cron Core contracts", () => {
     expect(CronDeliveryTargetsResponse.safeParse(targets).success).toBe(false);
     expect(CronDeliveryTargetsResponse.safeParse({ targets: [{ ...targets[0], home_target_set: "true" }] }).success).toBe(false);
   });
+
+  it("accepts a delivery target without a home environment key", () => {
+    const targets = [{ id: "bot:ops", name: "Bot Chat (ops)", home_target_set: true }];
+    expect(CronDeliveryTargetsResponse.parse({ targets })).toEqual({ targets });
+    expect(CronDeliveryTargetsResponse.safeParse({ targets: [{ ...targets[0], home_env_var: false }] }).success).toBe(false);
+  });
+
+  it("preserves plugin-specific fields on delivery targets", () => {
+    const targets = [{ id: "custom", name: "工作群", home_target_set: true, home_env_var: null,
+      capabilities: { attachments: true }, channel_kind: "group" }];
+    expect(CronDeliveryTargetsResponse.parse({ targets })).toEqual({ targets });
+  });
 });

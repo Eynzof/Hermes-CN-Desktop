@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON, deleteJSON } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
 import { sessionStorageKey } from "@/lib/connection-scope";
@@ -176,10 +176,39 @@ export function useUpdateCronJob() {
   });
 }
 
+interface CronJobTarget {
+  id: string;
+  profile?: string;
+}
+
+interface CronAction extends CronJobTarget {
+  action: "pause" | "resume" | "trigger";
+}
+
+const jobMutationKey = () => ["cron-job-action", sessionStorageKey(cronEnvironment())];
+
+// A mutation observer only sees its last call. Keep earlier triggers visible
+// across concurrent actions and when the user leaves and reopens a job.
+export function usePendingCronActions(job: CronJob) {
+  const pending = useMutationState({
+    filters: { mutationKey: jobMutationKey(), status: "pending" },
+    select: ({ state }) => state.variables as CronAction | CronJobTarget,
+  });
+  const actions = pending
+    .filter(({ id, profile = "default" }) => id === job.id && profile === cronJobProfile(job))
+    .map(vars => "action" in vars ? vars.action : "delete");
+  return {
+    triggering: actions.includes("trigger"),
+    changingSchedule: actions.includes("pause") || actions.includes("resume"),
+    deleting: actions.includes("delete"),
+  };
+}
+
 export function useDeleteCronJob() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, profile = "default" }: { id: string; profile?: string }) =>
+    mutationKey: jobMutationKey(),
+    mutationFn: ({ id, profile = "default" }: CronJobTarget) =>
       deleteJSON(`/api/cron/jobs/${encodePart(id)}?profile=${encodePart(profile)}`, undefined, MutationOkResponse),
     onSuccess: (_result, vars) => {
       qc.invalidateQueries({ queryKey: ["cron-jobs"] });
@@ -188,14 +217,40 @@ export function useDeleteCronJob() {
   });
 }
 
-export function useCronAction() {
+export function useCronAction({ followUp = false } = {}) {
   const qc = useQueryClient();
+  const refreshTimers = useRef<Set<number> | null>(null);
+  useEffect(() => {
+    if (!followUp) return;
+    const timers = new Set<number>();
+    refreshTimers.current = timers;
+    return () => {
+      timers.forEach(id => window.clearTimeout(id));
+      refreshTimers.current = null;
+    };
+  }, [followUp]);
+
   return useMutation({
-    mutationFn: ({ id, profile = "default", action }: { id: string; profile?: string; action: "pause" | "resume" | "trigger" }) =>
+    mutationKey: jobMutationKey(),
+    mutationFn: ({ id, profile = "default", action }: CronAction) =>
       postJSON(`/api/cron/jobs/${encodePart(id)}/${action}?profile=${encodePart(profile)}`, {}, CronJobSchema),
     onSuccess: (_job, vars) => {
-      qc.invalidateQueries({ queryKey: ["cron-jobs"] });
-      qc.invalidateQueries({ queryKey: ["cron-runs", vars.profile ?? "default", vars.id] });
+      const refresh = () => {
+        void qc.invalidateQueries({ queryKey: ["cron-jobs"] });
+        void qc.invalidateQueries({ queryKey: ["cron-runs", vars.profile ?? "default", vars.id] });
+      };
+      refresh();
+      // Every trigger needs its own follow-up, including one that finished
+      // after a pause or a request for another job.
+      const timers = refreshTimers.current;
+      if (vars.action !== "trigger" || !timers) return;
+      for (const delay of [2_000, 8_000, 30_000, 65_000]) {
+        const timer = window.setTimeout(() => {
+          timers.delete(timer);
+          refresh();
+        }, delay);
+        timers.add(timer);
+      }
     },
   });
 }
@@ -258,6 +313,17 @@ export function useRefreshActiveCronJob(job: CronJob | null, active: boolean) {
   }, [qc, profile, id, active]);
 }
 
+const terminalExecutionStates = new Set(["completed", "failed", "cancelled", "unknown", "missed"]);
+
+// The jobs response can settle before /runs. An explicit null owner also
+// invalidates a stale claim, but gives us no verdict for that execution.
+export function inactiveCronExecution(job: CronJob, id?: string | null) {
+  const latest = job.latest_execution;
+  if (!id || latest?.id !== id) return null;
+  if (terminalExecutionStates.has(latest.status)) return latest;
+  return job.live_execution === null ? { ...latest, status: "unknown" } : null;
+}
+
 export function useCancelCronRun(job: CronJob, active: { id?: string | null } | null) {
   const qc = useQueryClient();
   const submitting = useRef(false);
@@ -280,8 +346,7 @@ export function useCancelCronRun(job: CronJob, active: { id?: string | null } | 
   const { data, error } = mutation;
   // A new execution under the same job must have its own Stop button.
   const requestedId = data?.execution_id ?? mutation.variables?.executionId;
-  const latest = job.latest_execution;
-  const finished = latest && latest.id === requestedId && ["completed", "failed", "cancelled"].includes(latest.status);
+  const finished = inactiveCronExecution(job, requestedId);
   const stopping = data?.cancelled && !finished && active && (!active.id || !requestedId || active.id === requestedId);
   const disabled = mutation.isPending || Boolean(stopping);
   const stop = () => {

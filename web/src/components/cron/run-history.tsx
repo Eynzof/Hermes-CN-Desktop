@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DocMarkdownIcon, SysClockIcon } from "@hermes/icons";
+import type { CronJob } from "@hermes/protocol";
 import { LoadingState, StatusDot } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { isMissingCronEndpoint, useCronRunDetail, type CronHistoryRun, type useCronRuns } from "@/hooks/use-cron";
@@ -9,6 +10,7 @@ import { describeRun, formatFullTime, relativeTime } from "./cron-display";
 import s from "@/routes/cron.module.css";
 
 interface RunHistoryProps {
+  job: CronJob | null;
   jobTitle?: string;
   query: ReturnType<typeof useCronRuns>;
 }
@@ -18,7 +20,7 @@ function rowKey(run: CronHistoryRun) {
   return `${run.kind}:${run.id}:${run.started_at}`;
 }
 
-export function RunHistory({ jobTitle, query }: RunHistoryProps) {
+export function RunHistory({ job, jobTitle, query }: RunHistoryProps) {
   const [selectedKey, select] = useState<string | null>(null);
   const runs = query.data ?? [];
   const selected = runs.find(run => rowKey(run) === selectedKey) ?? runs[0];
@@ -41,7 +43,7 @@ export function RunHistory({ jobTitle, query }: RunHistoryProps) {
       {jobTitle && query.isSuccess && runs.length === 0 ? <div className={s.empty}>还没有运行记录。</div> : null}
       <div className={s.runList}>
         {runs.map(run => {
-          const { label, tone, title } = describeRun(run);
+          const { label, tone, title } = describeRun(run, job);
           return (
             <button
               key={rowKey(run)}
@@ -63,13 +65,13 @@ export function RunHistory({ jobTitle, query }: RunHistoryProps) {
           );
         })}
       </div>
-      {selected && <RunDetail key={rowKey(selected)} run={selected} />}
+      {selected && <RunDetail key={rowKey(selected)} run={selected} job={job} />}
     </aside>
   );
 }
 
-function RunDetail({ run }: { run: CronHistoryRun }) {
-  const { label, title, preview } = describeRun(run);
+function RunDetail({ run, job }: { run: CronHistoryRun; job: CronJob | null }) {
+  const { label, title, preview } = describeRun(run, job);
   return (
     <div className={s.runDetailBox}>
       <div className={s.runDetailHeader}>

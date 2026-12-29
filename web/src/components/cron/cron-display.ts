@@ -1,5 +1,5 @@
 import type { CronCoreRun, CronJob } from "@hermes/protocol";
-import type { CronHistoryRun } from "@/hooks/use-cron";
+import { inactiveCronExecution, type CronHistoryRun } from "@/hooks/use-cron";
 
 function parseTime(value: string | number | null | undefined): Date | null {
   if (value == null) return null;
@@ -58,15 +58,27 @@ function isOwned(run: CronCoreRun) {
   return run.source === "cron" && run.ended_at == null && run.scheduler_owned === true && !run.execution_outcome;
 }
 
+// Core allows another claim on a recurring schedule after a next-run
+// calculation error. Completed schedules have no remaining occurrences.
+export function canScheduleCronJob(job: CronJob) {
+  if (job.state !== "error") return job.state !== "completed";
+  const kind = typeof job.schedule === "object" ? job.schedule?.kind : undefined;
+  return kind === "cron" || kind === "interval";
+}
+
 // is_active is only a 300s activity window. A live attempt can also be
 // hidden behind a more recent, rejected trigger in latest_execution.
 export function activeCronRun(job: CronJob, runs: CronHistoryRun[]) {
   const execution = job.live_execution === undefined ? job.latest_execution : job.live_execution;
-  if (execution?.status === "running" || execution?.status === "claimed") return { id: execution.id };
-  for (const run of runs) {
-    if (run.kind === "core" && isOwned(run)) return { id: run.cron_execution_id };
+  if ((execution?.status === "running" || execution?.status === "claimed") && !inactiveCronExecution(job, execution.id)) {
+    return { id: execution.id };
   }
-  return job.state === "running" ? { id: null } : null;
+  for (const run of runs) {
+    if (run.kind === "core" && isOwned(run) && !inactiveCronExecution(job, run.cron_execution_id)) {
+      return { id: run.cron_execution_id };
+    }
+  }
+  return job.state === "running" && job.live_execution === undefined && !job.latest_execution ? { id: null } : null;
 }
 
 // Core stamps ledger-only and script rows with a status prefix. Never infer
@@ -93,14 +105,15 @@ function coreVerdict(run: CronCoreRun): keyof typeof verdicts {
   }
 }
 
-export function describeRun(run: CronHistoryRun) {
+export function describeRun(run: CronHistoryRun, job: CronJob | null) {
   if (run.kind === "disk") {
     const [label, tone] = verdicts[run.status];
     return { label, tone, title: run.summary, preview: "" };
   }
-  const status = coreVerdict(run);
+  const settled = job && isOwned(run) ? inactiveCronExecution(job, run.cron_execution_id) : null;
+  const status = coreVerdict(settled ? { ...run, execution_outcome: settled } : run);
   const [result, tone] = verdicts[status];
-  const delivery = run.execution_outcome?.delivery_outcome;
+  const delivery = (settled ?? run.execution_outcome)?.delivery_outcome;
   const extra = delivery && deliveryLabels.get(delivery);
   const raw = run.title?.trim() ?? "";
   const title = run.source === "cron_output" || status === "cancelled" ? raw.replace(outputPrefix, "") : raw;
