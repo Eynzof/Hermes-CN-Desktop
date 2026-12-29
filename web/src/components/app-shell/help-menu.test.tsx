@@ -3,12 +3,36 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUNDLED_ABOUT_CONFIG, type AboutConfig } from "@/lib/about-config";
+import type { DemoModeSnapshot } from "@/demo/flag";
 
 const mocks = vi.hoisted(() => ({
   openExternalUrl: vi.fn(async (_url: string) => undefined),
   openCommandPalette: vi.fn(),
+  enterDemoMode: vi.fn(async (_options?: unknown) => undefined),
+  exitDemoMode: vi.fn(async (_options?: unknown) => undefined),
+  demoActive: false,
   aboutConfig: null as AboutConfig | null,
 }));
+
+vi.mock("@/demo/flag", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/demo/flag")>();
+  return {
+    ...actual,
+    isDemoMode: () => mocks.demoActive,
+    useDemoModeSnapshot: (): DemoModeSnapshot => ({
+      active: mocks.demoActive,
+      entering: false,
+      exitingTargetPath: null,
+      resetEpoch: 0,
+      entryContext: null,
+      tourOpen: true,
+      activeProfile: "default",
+      notice: null,
+    }),
+    enterDemoMode: (options?: unknown) => mocks.enterDemoMode(options),
+    exitDemoMode: (options?: unknown) => mocks.exitDemoMode(options),
+  };
+});
 
 vi.mock("@/lib/external-links", () => ({
   openExternalUrl: (url: string) => mocks.openExternalUrl(url),
@@ -39,8 +63,11 @@ function openMenu() {
 describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
   beforeEach(() => {
     mocks.aboutConfig = null;
+    mocks.demoActive = false;
     mocks.openExternalUrl.mockClear();
     mocks.openCommandPalette.mockClear();
+    mocks.enterDemoMode.mockClear();
+    mocks.exitDemoMode.mockClear();
   });
 
   afterEach(() => {
@@ -94,5 +121,50 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
     expect(mocks.openExternalUrl).toHaveBeenCalledWith(
       "https://hermes.feishu.cn/share/base/form/shrcnTest",
     );
+  });
+
+  it("renders 体验演示模式 right after 重温 3 步新手指南 when inactive and passes returnPath + navigate", () => {
+    render(
+      <MemoryRouter initialEntries={["/projects?tab=all#top"]}>
+        <HelpMenu />
+      </MemoryRouter>,
+    );
+
+    openMenu();
+    const enterItem = screen.getByTestId("help-menu-enter-demo");
+    expect(enterItem.textContent).toContain("体验演示模式");
+    expect(screen.queryByTestId("help-menu-exit-demo")).toBeNull();
+
+    const items = Array.from(screen.getByTestId("topbar-help-menu").querySelectorAll('[role="menuitem"]'));
+    const guideIndex = items.findIndex((el) => el.textContent?.includes("重温 3 步新手指南"));
+    expect(guideIndex).toBeGreaterThanOrEqual(0);
+    expect(items[guideIndex + 1]).toBe(enterItem);
+
+    fireEvent.click(enterItem);
+    expect(mocks.enterDemoMode).toHaveBeenCalledTimes(1);
+    expect(mocks.enterDemoMode).toHaveBeenCalledWith({
+      returnPath: "/projects?tab=all#top",
+      navigate: expect.any(Function),
+    });
+  });
+
+  it("renders 退出演示模式 when active and calls exitDemoMode with navigate", () => {
+    mocks.demoActive = true;
+    render(
+      <MemoryRouter initialEntries={["/tasks/demo-dev-feature?panel=artifacts"]}>
+        <HelpMenu />
+      </MemoryRouter>,
+    );
+
+    openMenu();
+    const exitItem = screen.getByTestId("help-menu-exit-demo");
+    expect(exitItem.textContent).toContain("退出演示模式");
+    expect(screen.queryByTestId("help-menu-enter-demo")).toBeNull();
+
+    fireEvent.click(exitItem);
+    expect(mocks.exitDemoMode).toHaveBeenCalledTimes(1);
+    expect(mocks.exitDemoMode).toHaveBeenCalledWith({
+      navigate: expect.any(Function),
+    });
   });
 });

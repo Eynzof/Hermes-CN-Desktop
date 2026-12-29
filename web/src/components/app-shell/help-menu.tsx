@@ -1,6 +1,8 @@
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
+  ChatPlayIcon,
   ChatSearchIcon,
+  CtrlCloseIcon,
   DocChecklistIcon,
   ImChatTextIcon,
   NavExternalIcon,
@@ -10,6 +12,7 @@ import {
 } from "@hermes/icons";
 import { DropdownMenu } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
+import { enterDemoMode, exitDemoMode, useDemoModeSnapshot } from "@/demo/flag";
 import { useAboutConfig } from "@/hooks/use-about-config";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { resolveBugFeedbackUrl } from "@/lib/about-config";
@@ -27,6 +30,8 @@ export interface HelpMenuProps {
 
 export function HelpMenu({ triggerClassName }: HelpMenuProps) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const demoSnapshot = useDemoModeSnapshot();
   const { openCommandPalette } = useCommandPalette();
   const community = useCommunityFeed();
   const aboutConfig = useAboutConfig();
@@ -65,6 +70,31 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
             <NavGuideIcon size={16} aria-hidden="true" />
             <span className={s.menuItemLabel}>重温 3 步新手指南</span>
           </DropdownMenu.Item>
+
+          {demoSnapshot.active ? (
+            <DropdownMenu.Item
+              className={s.menuItem}
+              data-testid="help-menu-exit-demo"
+              onSelect={() => void exitDemoMode({ navigate })}
+            >
+              <CtrlCloseIcon size={16} aria-hidden="true" />
+              <span className={s.menuItemLabel}>退出演示模式</span>
+            </DropdownMenu.Item>
+          ) : (
+            <DropdownMenu.Item
+              className={s.menuItem}
+              data-testid="help-menu-enter-demo"
+              onSelect={() =>
+                void enterDemoMode({
+                  returnPath: `${location.pathname}${location.search}${location.hash}`,
+                  navigate,
+                })
+              }
+            >
+              <ChatPlayIcon size={16} aria-hidden="true" />
+              <span className={s.menuItemLabel}>体验演示模式</span>
+            </DropdownMenu.Item>
+          )}
 
           <DropdownMenu.Item
             className={s.menuItem}

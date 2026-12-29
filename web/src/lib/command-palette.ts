@@ -1,5 +1,9 @@
 import type { ArtifactSummary, FsEntry, SessionSummary, SkillInfo } from "@hermes/protocol";
-import { CAPABILITY_PALETTE_COMMANDS, SYSTEM_PALETTE_COMMANDS } from "./command-palette-capability-commands";
+import {
+  buildDemoModeCommand,
+  CAPABILITY_PALETTE_COMMANDS,
+  SYSTEM_PALETTE_COMMANDS,
+} from "./command-palette-capability-commands";
 import { resolveSkillOrigin } from "@/lib/skill-origin";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
@@ -33,6 +37,8 @@ export type CommandPaletteIconKey =
   | "console"
   | "cron"
   | "debug"
+  | "demo"
+  | "demoExit"
   | "env"
   | "externalMemory"
   | "file"
@@ -67,7 +73,7 @@ export type CommandPaletteIconKey =
 export type CommandPaletteAction =
   | { type: "navigate"; to: string }
   | { type: "open-path"; path: string; fallbackTo?: string }
-  | { type: "action"; actionId: "restart-gateway" };
+  | { type: "action"; actionId: "restart-gateway" | "enter-demo-mode" | "exit-demo-mode" };
 
 export interface CommandPaletteItem {
   id: string;
@@ -119,6 +125,7 @@ interface BuildCommandPaletteItemsInput {
   skills?: readonly SkillInfo[] | null;
   files?: readonly CommandPaletteFileCandidate[] | null;
   artifacts?: readonly ArtifactSummary[] | null;
+  demoActive?: boolean;
 }
 
 interface FilterOptions {
@@ -149,6 +156,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     defaultVisible: true,
     priority: 0,
   },
+  buildDemoModeCommand(false),
   {
     id: "command-new-session",
     group: "commands",
@@ -584,9 +592,15 @@ export function buildCommandPaletteItems({
   skills,
   files,
   artifacts,
+  demoActive,
 }: BuildCommandPaletteItemsInput): CommandPaletteItem[] {
+  const commands = demoActive
+    ? COMMAND_PALETTE_COMMANDS.map((item) =>
+        item.id === "command-demo-mode" ? buildDemoModeCommand(true) : item,
+      )
+    : COMMAND_PALETTE_COMMANDS;
   return [
-    ...COMMAND_PALETTE_COMMANDS,
+    ...commands,
     ...buildArtifactItems(artifacts ?? []),
     ...buildSessionItems(sessions ?? [], activeProfile, resolveProfileLabel),
     ...buildFolderItems(folders ?? []),

@@ -1,56 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useAtom, useSetAtom } from "jotai";
 import { useQueries } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Command } from "cmdk";
 import { Dialog } from "@hermes/shared-ui";
 import {
-  AiBackupIcon,
-  AiCodingAgentIcon,
-  AiCronIcon,
-  AiMcpIcon,
-  AiMemoryExtIcon,
-  AiMemoryIcon,
-  AiMigrationIcon,
-  AiModelIcon,
-  AiProfilesIcon,
-  AiSkillsIcon,
-  AiSoulIcon,
-  AiTerminalIcon,
-  AiVoiceIcon,
-  ChatSearchIcon,
-  DocFileConfigIcon,
-  DocFolderIcon,
-  DocMarkdownIcon,
-  ImConnectIcon,
-  ImDriveIcon,
-  ImGatewayIcon,
-  ImMobileIcon,
-  ImResetIcon,
-  NavAgentIcon,
-  NavArtifactsIcon,
-  NavGroupsIcon,
-  NavGuideIcon,
-  NavHistoryIcon,
-  NavKanbanIcon,
-  NavMarketplaceIcon,
-  NavNewChatIcon,
-  NavProjectIcon,
-  NavUserIcon,
-  SysAnalyticsIcon,
-  SysDebugIcon,
-  SysEnvIcon,
-  SysHealthIcon,
-  SysInfoIcon,
-  SysLogsIcon,
-  SysShieldOkIcon,
-  UiBellIcon,
-  UiPaletteIcon,
-  UiSettingsIcon,
-  UiUpdateIcon,
-  type HermesIconComponent,
+  AiBackupIcon, AiCodingAgentIcon, AiCronIcon, AiMcpIcon, AiMemoryExtIcon, AiMemoryIcon,
+  AiMigrationIcon, AiModelIcon, AiProfilesIcon, AiSkillsIcon, AiSoulIcon, AiTerminalIcon,
+  AiVoiceIcon, ChatPlayIcon, ChatSearchIcon, CtrlCloseIcon, DocFileConfigIcon, DocFolderIcon,
+  DocMarkdownIcon, ImConnectIcon, ImDriveIcon, ImGatewayIcon, ImMobileIcon, ImResetIcon,
+  NavAgentIcon, NavArtifactsIcon, NavGroupsIcon, NavGuideIcon, NavHistoryIcon, NavKanbanIcon,
+  NavMarketplaceIcon, NavNewChatIcon, NavProjectIcon, NavUserIcon, SysAnalyticsIcon, SysDebugIcon,
+  SysEnvIcon, SysHealthIcon, SysInfoIcon, SysLogsIcon, SysShieldOkIcon, UiBellIcon,
+  UiPaletteIcon, UiSettingsIcon, UiUpdateIcon, type HermesIconComponent,
 } from "@hermes/icons";
 import { FsListResponse, type SearchResult } from "@hermes/protocol";
+import { enterDemoMode, exitDemoMode, useDemoModeSnapshot } from "@/demo/flag";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useAllProfilesSessions, useSessionSearch } from "@/hooks/use-sessions";
@@ -114,6 +79,8 @@ const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
   console: AiTerminalIcon,
   cron: AiCronIcon,
   debug: SysDebugIcon,
+  demo: ChatPlayIcon,
+  demoExit: CtrlCloseIcon,
   env: SysEnvIcon,
   externalMemory: AiMemoryExtIcon,
   file: DocMarkdownIcon,
@@ -316,6 +283,8 @@ function CommandPaletteBody({
   const lastSeenFtsSigRef = useRef("");
 
   const navigate = useNavigate();
+  const location = useLocation();
+  const demoSnapshot = useDemoModeSnapshot();
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
   const activeProfile = useActiveProfileName();
   const profileDisplay = useProfileDisplayResolver();
@@ -365,6 +334,7 @@ function CommandPaletteBody({
       skills: skillsQuery.data,
       files,
       artifacts: artifactCapabilities.artifactsSupported ? artifactsQuery.data?.items : undefined,
+      demoActive: demoSnapshot.active,
     });
     return canRestartGateway
       ? built
@@ -374,6 +344,7 @@ function CommandPaletteBody({
     artifactCapabilities.artifactsSupported,
     artifactsQuery.data?.items,
     canRestartGateway,
+    demoSnapshot.active,
     files,
     folders,
     profileDisplay,
@@ -542,6 +513,13 @@ function CommandPaletteBody({
     if (action.type === "action") {
       if (action.actionId === "restart-gateway") {
         void onRestartGateway();
+      } else if (action.actionId === "enter-demo-mode") {
+        void enterDemoMode({
+          returnPath: `${location.pathname}${location.search}${location.hash}`,
+          navigate,
+        });
+      } else if (action.actionId === "exit-demo-mode") {
+        void exitDemoMode({ navigate });
       }
       return;
     }
