@@ -644,3 +644,55 @@ describe("H248 — grapheme-safe truncation, Markdown stripping & localized erro
     expect(action?.body).toBe("请求太频繁，被模型服务限流了");
   });
 });
+
+describe("H244 P0-2 — temporary DND & screen-share privacy redaction in OS desktopNotify", () => {
+  it("suppresses OS notification and chime while temporary DND is active", async () => {
+    const { notifyFromGatewayEvent } = await loadNotifications();
+    const dnd = await import("./notification-dnd");
+    dnd.__resetNotificationControlsForTests();
+    dnd.setNotificationDndPreset("30m");
+
+    const desktopNotify = vi
+      .fn()
+      .mockResolvedValue({ delivered: true, focused: false, attentionRequested: true });
+    (globalThis as any).window = { hermesDesktop: { desktopNotify } };
+
+    notifyFromGatewayEvent(approvalEvent({ request_id: "r-dnd", command: "rm -rf /secret" }), runtimeWith());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(desktopNotify).not.toHaveBeenCalled();
+
+    dnd.clearNotificationDnd();
+  });
+
+  it("redacts title, session name, and command body when screen-share privacy mode is enabled", async () => {
+    const { notifyFromGatewayEvent, queryClient } = await loadNotifications();
+    const dnd = await import("./notification-dnd");
+    dnd.__resetNotificationControlsForTests();
+    dnd.setNotificationPrivacyMode(true);
+
+    queryClient.setQueryData(["sessions", "default"], {
+      sessions: [{ id: "s1", title: "机密薪资库核对" }],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    const desktopNotify = vi
+      .fn()
+      .mockResolvedValue({ delivered: true, focused: false, attentionRequested: true });
+    (globalThis as any).window = { hermesDesktop: { desktopNotify } };
+
+    notifyFromGatewayEvent(
+      approvalEvent({ request_id: "r-priv", command: "psql -c 'DROP TABLE payroll'" }),
+      runtimeWith(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(desktopNotify).toHaveBeenCalledTimes(1);
+    const payload = desktopNotify.mock.calls[0]?.[0];
+    expect(payload.title).toBe("有待处理操作");
+    expect(payload.body).not.toContain("机密薪资库核对");
+    expect(payload.body).not.toContain("DROP TABLE payroll");
+
+    dnd.setNotificationPrivacyMode(false);
+  });
+});

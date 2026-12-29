@@ -4,6 +4,7 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
+import { NotificationInboxHost } from "@/components/notifications/notification-inbox-host";
 import { AppSidebar } from "./app-sidebar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
 import { WorkbenchBannerSlots } from "./workbench-extension-slots";
@@ -24,7 +25,7 @@ interface AppShellProps {
 function AppShellLayout({ children }: AppShellProps) {
   const queryClient = useContext(QueryClientContext);
   const activeProfile = useActiveProfileName();
-  const [toolbarWidth, setToolbarWidth] = useState<number>(220);
+  const [toolbarWidth, setToolbarWidth] = useState<number>(248);
   const {
     paneWidth,
     sidebarWidth,
@@ -85,6 +86,7 @@ function AppShellLayout({ children }: AppShellProps) {
 
       <div className={s.mainSlot} style={mainStyle}>
         <ShellFloatingToolbar onWidthChange={handleToolbarWidth} />
+        <NotificationInboxHost />
         <ConnectionTargetNotice />
         <WorkbenchBannerSlots />
         {children}
