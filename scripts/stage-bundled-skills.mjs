@@ -82,8 +82,9 @@ function isDirectory(path) {
 function lstatOrNull(path) {
   try {
     return lstatSync(path);
-  } catch {
-    return null;
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
   }
 }
 
@@ -94,13 +95,14 @@ function isSymlink(path) {
 
 function assertMissingOrRealDirectory(path, label) {
   const st = lstatOrNull(path);
-  if (!st) return;
+  if (!st) return null;
   if (st.isSymbolicLink()) {
     throw new Error(`${label} must not be a symlink: ${path}`);
   }
   if (!st.isDirectory()) {
     throw new Error(`${label} exists and is not a directory: ${path}`);
   }
+  return st;
 }
 
 function inodeKey(path) {
@@ -245,12 +247,12 @@ function copyFilteredDir(srcDir, dstDir) {
   cpSync(srcDir, dstDir, {
     recursive: true,
     filter: (src) => {
-      if (isSymlink(src)) {
+      const st = lstatSync(src);
+      if (st.isSymbolicLink()) {
         throw new Error(`refusing to stage symlink: ${src}`);
       }
       const leaf = src.split(/[\\/]/).pop();
       if (!leaf) return true;
-      const st = lstatSync(src);
       if (st.isFile() && JUNK_FILES.has(leaf)) return false;
       if (st.isDirectory() && JUNK_DIRS.has(leaf)) return false;
       return true;
@@ -262,7 +264,8 @@ function copyCoreNoSymlinks(srcDir, dstDir) {
   cpSync(srcDir, dstDir, {
     recursive: true,
     filter: (src) => {
-      if (isSymlink(src)) {
+      const st = lstatSync(src);
+      if (st.isSymbolicLink()) {
         throw new Error(`refusing to stage symlink in core skills source: ${src}`);
       }
       return true;
@@ -278,8 +281,8 @@ function writeExclusiveGeneratedFile(path, content, rootDir) {
 }
 
 function swapDirAtomic(stagedDir, outDir, backupDir) {
-  assertMissingOrRealDirectory(outDir, "output directory");
-  if (lstatOrNull(outDir) !== null) {
+  const outStat = assertMissingOrRealDirectory(outDir, "output directory");
+  if (outStat !== null) {
     renameSync(outDir, backupDir);
     try {
       renameSync(stagedDir, outDir);

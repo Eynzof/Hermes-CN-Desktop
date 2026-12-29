@@ -499,7 +499,12 @@ export function readSources(options = {}) {
     const isLocalSource = parseOptionalBool(s.local, `sources.json source "${s.repo || "<unknown>"}"`);
     for (const k of s.skills || []) {
       if (k.local !== undefined) {
-        parseOptionalBool(k.local, `sources.json skill "${k.name || "<unknown>"}"`);
+        const isLocalSkill = parseOptionalBool(k.local, `sources.json skill "${k.name || "<unknown>"}"`);
+        if (isLocalSkill !== isLocalSource) {
+          throw new Error(
+            `sources.json skill "${k.name || "<unknown>"}": skill.local (${isLocalSkill}) disagrees with source.local (${isLocalSource})`,
+          );
+        }
       }
       skills.push({
         repo: s.repo,
@@ -1239,8 +1244,13 @@ export function syncLocalBundle(options = {}) {
   assertNoSymlinkPath(entriesDir);
   assertNoSymlinkPath(vendorDir);
 
-  const prevManifestRaw = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : null;
-  const manifest = prevManifestRaw !== null
+  const manifestStat = assertNotSymlink(manifestPath, manifestPath);
+  if (manifestStat && !manifestStat.isFile()) {
+    throw new Error(`manifest.json exists and is not a regular file: ${manifestPath}`);
+  }
+  const manifestExistedBefore = manifestStat !== null;
+  const prevManifestRaw = manifestExistedBefore ? readFileSync(manifestPath, "utf8") : null;
+  const manifest = manifestExistedBefore
     ? parseManifestStrict(manifestPath)
     : { version: MANIFEST_VERSION, skills: [] };
   const byName = new Map(manifest.skills.map((s) => [s.name, s]));
@@ -1272,6 +1282,8 @@ export function syncLocalBundle(options = {}) {
   mkdirSync(vendorDir, { recursive: true });
   const txnRoot = mkdtempSync(join(curatedDir, ".vendor-sync-"));
   let preserveTxnRoot = false;
+  let createdManifestThisTxn = false;
+  let wroteManifestRaw = null;
   const appliedSwaps = [];
 
   try {
@@ -1417,6 +1429,10 @@ export function syncLocalBundle(options = {}) {
     const nextManifestRaw = `${JSON.stringify(manifest, null, 2)}\n`;
     if (prevManifestRaw !== nextManifestRaw) {
       writeManifestFn(manifestPath, nextManifestRaw);
+      wroteManifestRaw = nextManifestRaw;
+      if (!manifestExistedBefore) {
+        createdManifestThisTxn = true;
+      }
     }
 
     const problems = checkBundle({ curatedDir, maxFileBytes, maxTotalBytes });
@@ -1432,19 +1448,33 @@ export function syncLocalBundle(options = {}) {
         preserveTxnRoot = true;
       }
     }
-    if (prevManifestRaw !== null) {
-      if (existsSync(manifestPath)) {
+    if (manifestExistedBefore) {
+      if (wroteManifestRaw !== null) {
         try {
-          if (readFileSync(manifestPath, "utf8") !== prevManifestRaw) {
+          const curStat = lstatOrNull(manifestPath);
+          if (
+            curStat &&
+            !curStat.isSymbolicLink() &&
+            curStat.isFile() &&
+            readFileSync(manifestPath, "utf8") !== prevManifestRaw
+          ) {
             writeFileAtomicExclusive(manifestPath, prevManifestRaw);
           }
         } catch {
           preserveTxnRoot = true;
         }
       }
-    } else if (lstatOrNull(manifestPath) !== null) {
+    } else if (createdManifestThisTxn && wroteManifestRaw !== null) {
       try {
-        rmSync(manifestPath, { force: true });
+        const curStat = lstatOrNull(manifestPath);
+        if (
+          curStat &&
+          !curStat.isSymbolicLink() &&
+          curStat.isFile() &&
+          readFileSync(manifestPath, "utf8") === wroteManifestRaw
+        ) {
+          rmSync(manifestPath, { force: true });
+        }
       } catch {
         preserveTxnRoot = true;
       }

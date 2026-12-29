@@ -7,9 +7,10 @@
 mod bundled_skills_ledger;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Barrier};
+use std::process::Command;
+use std::sync::{Arc, Barrier};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use bundled_skills_ledger::{
     content_hash, ensure_seeded_from_dir, hash_dir, load_bundle_from_dir, read_ledger, seed_at,
@@ -527,11 +528,22 @@ fn r3_p1_4_backup_recovery_handles_dot_old_skill_names_and_preserves_uncommitted
         Some("partial-dest")
     );
 
-    // Case 3: Crash AFTER swap (dest already holds v3 + meta) and BEFORE ledger commit (ledger still v2).
+    // Case 3: Crash AFTER swap (dest already holds v3 + matching v3 meta) and BEFORE ledger commit (ledger still v2).
     // Payload matches `expectedHash` (complete v2 with SKILL.md + LICENSE) -> advances ledger and cleans backup.
     std::fs::remove_dir_all(&mismatch_backup).unwrap();
     let v3_ready = make_skill("demo.old", &[("SKILL.md", "v3"), ("LICENSE", "MIT")]);
     std::fs::write(sb.skills_root().join("demo.old/SKILL.md"), "v3").unwrap();
+    std::fs::write(
+        sb.skills_root().join("demo.old").join(META_FILE),
+        serde_json::json!({
+            "source": "bundled",
+            "name": "demo.old",
+            "repo": "hermes-cn",
+            "bundledHash": v3_ready.hash
+        })
+        .to_string(),
+    )
+    .unwrap();
     let post_swap_backup = backups_dir.join("upgrade-post-swap");
     std::fs::create_dir_all(post_swap_backup.join("payload")).unwrap();
     std::fs::write(post_swap_backup.join("payload/SKILL.md"), "v2").unwrap();
@@ -542,7 +554,8 @@ fn r3_p1_4_backup_recovery_handles_dot_old_skill_names_and_preserves_uncommitted
             "kind": "upgrade",
             "skill": "demo.old",
             "expectedHash": v2.hash,
-            "newHash": v3_ready.hash
+            "newHash": v3_ready.hash,
+            "repo": "hermes-cn"
         })
         .to_string(),
     )
@@ -633,11 +646,27 @@ fn r3_p1_5_interrupted_retirement_intent_finalizes_without_writing_deleted_tombs
 
 #[test]
 fn r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock() {
-    let sb = Sandbox::new();
-    let v1 = make_skill("code-map", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    // R5 P2 #4: Real OS child-process entrypoint triggered via env vars to verify true cross-process
+    // kernel file locking on `<state_dir>/.skills-bundled.lock` without scheduler-guesswork sleeps.
+    if let Ok(child_state) = std::env::var("HERMES_LEDGER_LOCK_CHILD_STATE_DIR") {
+        let state_dir = PathBuf::from(child_state);
+        let skills_root = state_dir.join("skills");
+        let ready_file = PathBuf::from(
+            std::env::var("HERMES_LEDGER_LOCK_CHILD_READY_FILE").expect("ready file env"),
+        );
+        std::fs::write(&ready_file, b"ready").expect("signal ready");
+        let v1 = make_skill("code-map", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+        let report = seed_at(&skills_root, &state_dir, &[v1], 100);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.installed, vec!["code-map".to_string()]);
+        return;
+    }
 
-    // Hold the cross-process lock externally on `.skills-bundled.lock` via an independent FD.
+    let sb = Sandbox::new();
     let lock_path = sb.state_dir().join(LOCK_FILE);
+    let ready_file = sb.state_dir().join("child-ready.flag");
+
+    // Hold the OS exclusive lock in the parent process.
     let ext_lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -647,47 +676,43 @@ fn r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock() {
         .unwrap();
     ext_lock.lock_exclusive().unwrap();
 
-    // Verify independent FD observes kernel lock contention immediately (non-blocking probe).
-    let probe_fd = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .unwrap();
-    assert!(
-        probe_fd.try_lock_exclusive().is_err(),
-        "second file handle must contend on fs2 exclusive lock"
-    );
-    drop(probe_fd);
+    // Spawn a real separate OS child process that runs `seed_at` against the same `state_dir`.
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut child = Command::new(exe)
+        .arg("--exact")
+        .arg("r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock")
+        .arg("--nocapture")
+        .env("HERMES_LEDGER_LOCK_CHILD_STATE_DIR", sb.state_dir())
+        .env("HERMES_LEDGER_LOCK_CHILD_READY_FILE", &ready_file)
+        .spawn()
+        .expect("spawn child process");
 
-    let (started_tx, started_rx) = mpsc::channel();
-    let finished = Arc::new(AtomicBool::new(false));
-    let finished_clone = finished.clone();
-    let skills_root = sb.skills_root();
-    let state_dir = sb.state_dir().to_path_buf();
-    let skill_clone = v1.clone();
-    let handle = thread::spawn(move || {
-        started_tx.send(()).unwrap();
-        let report = seed_at(&skills_root, &state_dir, &[skill_clone], 100);
-        finished_clone.store(true, Ordering::SeqCst);
-        report
-    });
-
-    started_rx.recv().unwrap();
-    for _ in 0..8 {
-        thread::yield_now();
+    // Wait deterministically until child signals it is right at `seed_at`.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready_file.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "child did not signal ready before timeout"
+        );
+        thread::sleep(Duration::from_millis(10));
     }
-    assert!(!finished.load(Ordering::SeqCst));
+    // Give the child a brief window to reach `lock_exclusive()`, then confirm it stays blocked.
+    thread::sleep(Duration::from_millis(80));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "child process must remain blocked on OS fs2 lock while parent holds it"
+    );
     assert!(!sb.skills_root().join("code-map/SKILL.md").exists());
 
-    // Release external lock -> `seed_at` acquires lock, installs cleanly, and signals completion.
+    // Release parent lock -> child acquires lock, completes `seed_at`, and exits 0.
     ext_lock.unlock().unwrap();
     drop(ext_lock);
 
-    let report = handle.join().unwrap();
-    assert!(finished.load(Ordering::SeqCst));
-    assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert_eq!(report.installed, vec!["code-map".to_string()]);
+    let status = child.wait().expect("wait child");
+    assert!(status.success(), "child process failed: {status}");
     assert!(sb.skills_root().join("code-map/SKILL.md").is_file());
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger.skills["code-map"].state, "managed");
 }
 
 #[test]
@@ -860,7 +885,14 @@ fn r3_p1_9_and_p2_reject_skill_md_as_license_file_junk_paths_and_oversized_files
 fn r4_p1_4_unattributable_recovery_error_aborts_round_and_legacy_meta_json_does_not_confuse_parser()
 {
     let sb = Sandbox::new();
-    let v1 = make_skill("alpha", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    let v1 = make_skill(
+        "alpha",
+        &[
+            ("SKILL.md", "v1"),
+            ("LICENSE", "MIT"),
+            ("meta.json", "skill-own-meta"),
+        ],
+    );
     let v2 = make_skill("beta", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
     sb.seed(&[v1.clone(), v2.clone()], 100);
 
@@ -884,12 +916,13 @@ fn r4_p1_4_unattributable_recovery_error_aborts_round_and_legacy_meta_json_does_
     std::fs::remove_dir_all(&corrupt).unwrap();
 
     // Case 2: Legacy backup `<skill>.old.<token>` that contains its own `meta.json` inside the skill
-    // MUST still be parsed by filename as legacy (NOT structured container) and recover cleanly.
+    // MUST still be parsed by filename as legacy (NOT structured container) and recover cleanly when
+    // its payload hash matches the current ledger `managed.hash`.
     let legacy = backups_dir.join("alpha.old.999");
     std::fs::create_dir_all(&legacy).unwrap();
     std::fs::write(legacy.join("SKILL.md"), "v1").unwrap();
     std::fs::write(legacy.join("LICENSE"), "MIT").unwrap();
-    std::fs::write(legacy.join("meta.json"), "not-a-backup-meta").unwrap();
+    std::fs::write(legacy.join("meta.json"), "skill-own-meta").unwrap();
 
     let r_legacy = sb.seed(&[v1, v2], 300);
     assert!(r_legacy.errors.is_empty(), "{:?}", r_legacy.errors);
@@ -1108,13 +1141,25 @@ fn r4_p2_4_empty_txn_shells_clean_silently_and_lost_ledger_reclaim_upgrade_recov
     assert!(!backups_dir.join("upgrade-meta-only-2").exists());
 
     // Lost-ledger reclaim upgrade crash AFTER swap before ledger commit:
-    // Ledger is deleted, dest holds v2, backup records `reclaimed: true` -> recovery commits managed(v2)!
+    // Ledger is deleted, dest holds v2 WITH genuine v2 bundled provenance meta, and backup records
+    // `reclaimed: true` -> recovery verifies full bundled metadata and commits managed(v2)!
     std::fs::remove_file(sb.state_dir().join(LEDGER_FILE)).unwrap();
     let reclaim_backup = backups_dir.join("upgrade-reclaim-3");
     std::fs::create_dir_all(reclaim_backup.join("payload")).unwrap();
     std::fs::write(reclaim_backup.join("payload/SKILL.md"), "v1").unwrap();
     std::fs::write(reclaim_backup.join("payload/LICENSE"), "MIT").unwrap();
     std::fs::write(sb.skills_root().join("handoff/SKILL.md"), "v2").unwrap();
+    std::fs::write(
+        sb.skills_root().join("handoff").join(META_FILE),
+        serde_json::json!({
+            "source": "bundled",
+            "name": "handoff",
+            "repo": "hermes-cn",
+            "bundledHash": v2.hash
+        })
+        .to_string(),
+    )
+    .unwrap();
     std::fs::write(
         reclaim_backup.join("meta.json"),
         serde_json::json!({
@@ -1135,6 +1180,297 @@ fn r4_p2_4_empty_txn_shells_clean_silently_and_lost_ledger_reclaim_upgrade_recov
     let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
     assert_eq!(ledger.skills["handoff"].state, "managed");
     assert_eq!(ledger.skills["handoff"].hash, v2.hash);
+
+    // R5 P2 #1: Lost-ledger reclaim crash where `dest/.hermes-bundled-skill.json` has mismatched
+    // provenance (wrong repo/hash) MUST refuse to finalize and preserve the backup!
+    std::fs::remove_file(sb.state_dir().join(LEDGER_FILE)).unwrap();
+    let bad_meta_backup = backups_dir.join("upgrade-reclaim-badmeta");
+    std::fs::create_dir_all(bad_meta_backup.join("payload")).unwrap();
+    std::fs::write(bad_meta_backup.join("payload/SKILL.md"), "v1").unwrap();
+    std::fs::write(bad_meta_backup.join("payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        sb.skills_root().join("handoff").join(META_FILE),
+        serde_json::json!({
+            "source": "bundled",
+            "name": "handoff",
+            "repo": "other-org/other-repo",
+            "bundledHash": v2.hash
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        bad_meta_backup.join("meta.json"),
+        serde_json::json!({
+            "kind": "upgrade",
+            "skill": "handoff",
+            "expectedHash": v1.hash,
+            "newHash": v2.hash,
+            "repo": "hermes-cn",
+            "reclaimed": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_bad_meta = sb.seed(&[v2], 250);
+    assert!(!r_bad_meta.errors.is_empty());
+    assert!(
+        bad_meta_backup.join("payload/SKILL.md").is_file(),
+        "mismatched provenance metadata must preserve backup instead of finalizing reclaim"
+    );
+}
+
+#[test]
+fn r5_p1_3_retire_intent_refuses_mismatched_or_polluted_linked_backup_container() {
+    let sb = Sandbox::new();
+    let v_a = make_skill("skill-a", &[("SKILL.md", "a v1"), ("LICENSE", "MIT")]);
+    let v_b = make_skill("skill-b", &[("SKILL.md", "b v1"), ("LICENSE", "MIT")]);
+    sb.seed(&[v_a.clone(), v_b.clone()], 100);
+
+    let trash_a = sb.state_dir().join(TRASH_DIR).join("skill-a-500");
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let intents_dir = sb.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(sb.state_dir().join(TRASH_DIR)).unwrap();
+    std::fs::create_dir_all(&intents_dir).unwrap();
+    std::fs::rename(sb.skills_root().join("skill-a"), &trash_a).unwrap();
+
+    // `skill-b`'s backup container sits under `retire-b-tok`
+    let b_backup = backups_dir.join("retire-b-tok");
+    std::fs::create_dir_all(b_backup.join("payload")).unwrap();
+    std::fs::write(b_backup.join("payload/SKILL.md"), "b v1").unwrap();
+    std::fs::write(b_backup.join("payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        b_backup.join("meta.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "skill-b",
+            "expectedHash": v_b.hash,
+            "txnToken": "b-tok"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Forged/stale intent for `skill-a` points its `backupDir` at `skill-b`'s backup!
+    let intent_a = intents_dir.join("retire-a-tok.json");
+    std::fs::write(
+        &intent_a,
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "skill-a",
+            "expectedHash": v_a.hash,
+            "trashPath": trash_a.to_string_lossy(),
+            "backupDir": "retire-b-tok",
+            "txnToken": "a-tok"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let report = sb.seed(&[v_b], 600);
+    assert!(!report.errors.is_empty());
+    assert!(
+        b_backup.join("payload/SKILL.md").is_file(),
+        "Phase 1 must NEVER delete or move another skill's backup container"
+    );
+    assert!(intent_a.is_file(), "mismatched intent must be preserved");
+}
+
+#[test]
+fn r5_p1_4_stale_retire_intent_never_wipes_reinstalled_newer_version() {
+    let sb = Sandbox::new();
+    let v1 = make_skill("mysql", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    let v2 = make_skill("mysql", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
+    sb.seed(std::slice::from_ref(&v2), 100);
+
+    // Suppose a stale retire intent for old `v1` still exists alongside `.trash/mysql-old`,
+    // and `mysql` dir happens to be missing (or checked). Phase 1 MUST NOT remove `managed(v2)`!
+    let trash_v1 = sb.state_dir().join(TRASH_DIR).join("mysql-50");
+    std::fs::create_dir_all(&trash_v1).unwrap();
+    std::fs::write(trash_v1.join("SKILL.md"), "v1").unwrap();
+    std::fs::write(trash_v1.join("LICENSE"), "MIT").unwrap();
+
+    let intents_dir = sb.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(&intents_dir).unwrap();
+    let stale_intent = intents_dir.join("retire-old-v1.json");
+    std::fs::write(
+        &stale_intent,
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": trash_v1.to_string_lossy()
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Case A: `mysql` v2 is installed at `dest` -> stale intent cleared cleanly, `managed(v2)` intact!
+    let r_present = sb.seed(std::slice::from_ref(&v2), 200);
+    assert!(r_present.errors.is_empty(), "{:?}", r_present.errors);
+    assert!(!stale_intent.exists());
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger.skills["mysql"].state, "managed");
+    assert_eq!(ledger.skills["mysql"].hash, v2.hash);
+
+    // Case B: Even if `dest` is missing when stale v1 intent runs, ledger `managed(v2)` is NOT
+    // erased as a v1 retirement (only `managed(v1)` would be removed).
+    std::fs::remove_dir_all(sb.skills_root().join("mysql")).unwrap();
+    std::fs::write(
+        &stale_intent,
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": trash_v1.to_string_lossy()
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let r_missing = sb.seed(&[v2], 300);
+    assert!(r_missing.trashed.is_empty(), "must not claim v1 retired v2");
+    let ledger2 = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger2.skills["mysql"].state, "deleted");
+}
+
+#[test]
+fn r5_p1_5_missing_trash_copy_with_and_without_linked_quarantine_payload() {
+    // Case 1: Missing `.trash` copy WITH NO linked quarantine payload (user emptied `.trash`
+    // before restart after crash pre-ledger-write) -> preserve intent, mark unresolved, NEVER write `deleted`!
+    let sb1 = Sandbox::new();
+    let v1 = make_skill("mysql", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb1.seed(std::slice::from_ref(&v1), 100);
+    std::fs::remove_dir_all(sb1.skills_root().join("mysql")).unwrap();
+
+    let intents_dir1 = sb1.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(&intents_dir1).unwrap();
+    let intent1 = intents_dir1.join("retire-emptied.json");
+    std::fs::write(
+        &intent1,
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": sb1.state_dir().join(TRASH_DIR).join("mysql-500").to_string_lossy(),
+            "backupDir": "retire-emptied",
+            "txnToken": "emptied"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_emptied = sb1.seed(&[], 600);
+    assert!(!r_emptied.errors.is_empty());
+    assert!(
+        r_emptied.kept_deleted.is_empty(),
+        "emptied .trash after retire crash must NOT record permanent deleted tombstone"
+    );
+    assert!(
+        intent1.is_file(),
+        "intent must be preserved when unresolved"
+    );
+    let ledger1 = read_ledger(&sb1.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger1.skills["mysql"].state, "managed");
+
+    // Case 2: Missing `.trash` copy WITH intact linked quarantine payload (crashed before trash move)
+    // -> clears pre-trash intent and Phase 2 restores live skill from quarantine!
+    let sb2 = Sandbox::new();
+    sb2.seed(std::slice::from_ref(&v1), 100);
+    let backups_dir2 = sb2.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let intents_dir2 = sb2.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(backups_dir2.join("retire-pretrash")).unwrap();
+    std::fs::create_dir_all(&intents_dir2).unwrap();
+    std::fs::rename(
+        sb2.skills_root().join("mysql"),
+        backups_dir2.join("retire-pretrash/payload"),
+    )
+    .unwrap();
+    std::fs::write(
+        backups_dir2.join("retire-pretrash/meta.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "txnToken": "pretrash"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let intent2 = intents_dir2.join("retire-pretrash.json");
+    std::fs::write(
+        &intent2,
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": sb2.state_dir().join(TRASH_DIR).join("mysql-500").to_string_lossy(),
+            "backupDir": "retire-pretrash",
+            "txnToken": "pretrash"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_pretrash = sb2.seed(std::slice::from_ref(&v1), 600);
+    assert!(r_pretrash.errors.is_empty(), "{:?}", r_pretrash.errors);
+    assert_eq!(r_pretrash.recovered, vec!["mysql".to_string()]);
+    assert!(!intent2.exists());
+    assert!(sb2.skills_root().join("mysql/SKILL.md").is_file());
+}
+
+#[test]
+fn r5_p1_6_rejects_empty_expected_hash_and_never_restores_wrong_version_from_legacy_backup() {
+    let sb = Sandbox::new();
+    let v1 = make_skill("alpha", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    let v2 = make_skill("alpha", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
+    sb.seed(std::slice::from_ref(&v1), 100);
+    sb.seed(std::slice::from_ref(&v2), 200);
+
+    // Case 1: Structured backup with missing/empty `expectedHash` MUST be rejected (no wildcard!)
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let bad_empty_hash = backups_dir.join("upgrade-empty-hash");
+    std::fs::create_dir_all(bad_empty_hash.join("payload")).unwrap();
+    std::fs::write(bad_empty_hash.join("payload/SKILL.md"), "v1").unwrap();
+    std::fs::write(bad_empty_hash.join("payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        bad_empty_hash.join("meta.json"),
+        serde_json::json!({
+            "kind": "upgrade",
+            "skill": "alpha",
+            "expectedHash": ""
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(sb.skills_root().join("alpha")).unwrap();
+
+    let r_reject = sb.seed(std::slice::from_ref(&v2), 300);
+    assert!(!r_reject.errors.is_empty());
+    assert!(!sb.skills_root().join("alpha").exists());
+    assert!(r_reject.kept_deleted.is_empty());
+    std::fs::remove_dir_all(&bad_empty_hash).unwrap();
+
+    // Case 2: Legacy `<skill>.old.<token>` backup holds stale `v1` while ledger is `managed(v2)`
+    // and `dest` is missing -> MUST NOT restore stale v1 into `skills/`; preserves v1 in `.trash`!
+    let legacy_v1 = backups_dir.join("alpha.old.stale1");
+    std::fs::create_dir_all(&legacy_v1).unwrap();
+    std::fs::write(legacy_v1.join("SKILL.md"), "v1").unwrap();
+    std::fs::write(legacy_v1.join("LICENSE"), "MIT").unwrap();
+
+    let r_legacy_stale = sb.seed(&[v2], 400);
+    assert!(
+        r_legacy_stale.errors.is_empty(),
+        "{:?}",
+        r_legacy_stale.errors
+    );
+    assert!(!sb.skills_root().join("alpha").exists());
+    assert_eq!(r_legacy_stale.kept_deleted, vec!["alpha".to_string()]);
+    let preserved = sb.state_dir().join(TRASH_DIR).join("alpha-recovered-400");
+    assert_eq!(
+        std::fs::read_to_string(preserved.join("SKILL.md")).unwrap(),
+        "v1"
+    );
 }
 
 #[cfg(unix)]

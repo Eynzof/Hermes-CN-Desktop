@@ -151,7 +151,6 @@ pub struct LedgerEntry {
 struct BackupMeta {
     kind: String,
     skill: String,
-    #[serde(default)]
     expected_hash: String,
     #[serde(default)]
     new_hash: String,
@@ -159,6 +158,8 @@ struct BackupMeta {
     repo: String,
     #[serde(default)]
     reclaimed: bool,
+    #[serde(default)]
+    txn_token: String,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -170,6 +171,8 @@ struct RetireIntent {
     trash_path: String,
     #[serde(default)]
     backup_dir: String,
+    #[serde(default)]
+    txn_token: String,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1066,11 +1069,16 @@ enum BundledMetaMatch {
 }
 
 /// Checks whether `dest` carries valid `.hermes-bundled-skill.json` proving it was originally
-/// installed by us for THIS exact `(name, repo)` and matches `disk_hash`.
+/// installed by us for THIS exact `(expected_name, expected_repo)` and matches `disk_hash`.
 ///
 /// Distinguishes transient I/O errors from genuine absence/mismatch so an unreadable metadata
 /// file defers reconciliation rather than permanently marking a managed skill `released`.
-fn check_bundled_meta(dest: &Path, skill: &BundledSkill, disk_hash: &str) -> BundledMetaMatch {
+fn check_bundled_meta_fields(
+    dest: &Path,
+    expected_name: &str,
+    expected_repo: &str,
+    disk_hash: &str,
+) -> BundledMetaMatch {
     let meta_path = dest.join(META_FILE);
     let meta_stat = match std::fs::symlink_metadata(&meta_path) {
         Ok(st) => st,
@@ -1099,14 +1107,19 @@ fn check_bundled_meta(dest: &Path, skill: &BundledSkill, disk_hash: &str) -> Bun
         return BundledMetaMatch::Foreign;
     };
     if meta.get("source").and_then(|v| v.as_str()) == Some("bundled")
-        && meta.get("name").and_then(|v| v.as_str()) == Some(skill.name.as_str())
-        && meta.get("repo").and_then(|v| v.as_str()) == Some(skill.repo.as_str())
+        && meta.get("name").and_then(|v| v.as_str()) == Some(expected_name)
+        && !expected_repo.is_empty()
+        && meta.get("repo").and_then(|v| v.as_str()) == Some(expected_repo)
         && meta.get("bundledHash").and_then(|v| v.as_str()) == Some(disk_hash)
     {
         BundledMetaMatch::Matched
     } else {
         BundledMetaMatch::Foreign
     }
+}
+
+fn check_bundled_meta(dest: &Path, skill: &BundledSkill, disk_hash: &str) -> BundledMetaMatch {
+    check_bundled_meta_fields(dest, &skill.name, &skill.repo, disk_hash)
 }
 
 fn refresh_meta_if_stale(
@@ -1166,14 +1179,96 @@ enum BackupEntryKind {
         new_hash: String,
         repo: String,
         reclaimed: bool,
+        txn_token: String,
+        is_legacy: bool,
         payload_path: PathBuf,
         container_path: PathBuf,
     },
 }
 
+/// Removes a structured backup container in strict crash-safe order:
+/// 1) remove verified `payload/` (if present),
+/// 2) remove `meta.json` / `.tmp-*` metadata files ONLY after `payload/` is gone,
+/// 3) remove the now-empty container directory (non-recursive `remove_dir`).
+///
+/// Guarantees a mid-deletion failure can never erase `meta.json` while leaving an orphaned
+/// `payload/` that would abort subsequent startups.
+fn remove_structured_container_ordered(
+    container_path: &Path,
+    payload_path: &Path,
+) -> Result<(), String> {
+    if container_path == payload_path {
+        std::fs::remove_dir_all(payload_path).map_err(|e| {
+            format!(
+                "failed to remove legacy backup {}: {e}",
+                payload_path.display()
+            )
+        })?;
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(payload_path) {
+        Ok(_) => {
+            std::fs::remove_dir_all(payload_path).map_err(|e| {
+                format!(
+                    "failed to remove backup payload {}: {e}",
+                    payload_path.display()
+                )
+            })?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!(
+                "failed to inspect backup payload {}: {err}",
+                payload_path.display()
+            ));
+        }
+    }
+    let rd = match std::fs::read_dir(container_path) {
+        Ok(r) => r,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(format!(
+                "failed to inspect backup container {}: {err}",
+                container_path.display()
+            ));
+        }
+    };
+    for item in rd {
+        let entry = item.map_err(|e| {
+            format!(
+                "failed to list backup container {}: {e}",
+                container_path.display()
+            )
+        })?;
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        if fname == "meta.json" || fname.starts_with(".tmp-") {
+            std::fs::remove_file(entry.path()).map_err(|e| {
+                format!(
+                    "failed to remove backup metadata {}: {e}",
+                    entry.path().display()
+                )
+            })?;
+        } else {
+            return Err(format!(
+                "refusing to delete unexpected entry {} inside backup container {}",
+                fname,
+                container_path.display()
+            ));
+        }
+    }
+    std::fs::remove_dir(container_path).map_err(|e| {
+        format!(
+            "failed to remove empty backup container {}: {e}",
+            container_path.display()
+        )
+    })?;
+    Ok(())
+}
+
 /// Parses an entry under `<txn_root>/backups/` by filename convention first so a legacy
 /// `<skill>.old.<token>` directory containing its own `meta.json` is never misparsed as a
-/// structured transaction container, and empty/unstarted transaction shells are cleaned safely.
+/// structured transaction container. Enforces non-empty 64-hex `expectedHash` on all structured
+/// containers and rejects unexpected entries inside structured containers.
 fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
     assert_not_symlink(entry_path)?;
     let fname = entry_path
@@ -1196,18 +1291,24 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
             new_hash: String::new(),
             repo: String::new(),
             reclaimed: false,
+            txn_token: String::new(),
+            is_legacy: true,
             payload_path: entry_path.to_path_buf(),
             container_path: entry_path.to_path_buf(),
         });
     }
 
     // 2. Structured `<backups_root>/{upgrade,retire}-<token>/`.
-    if !fname.starts_with("upgrade-") && !fname.starts_with("retire-") {
+    let expected_kind = if fname.starts_with("upgrade-") {
+        "upgrade"
+    } else if fname.starts_with("retire-") {
+        "retire"
+    } else {
         return Err(format!(
             "unrecognized backup entry {}; preserving untouched",
             entry_path.display()
         ));
-    }
+    };
     if !entry_path.is_dir() {
         return Err(format!(
             "backup entry {} is not a directory; preserving untouched",
@@ -1229,6 +1330,17 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
         return Ok(BackupEntryKind::EmptyShell(entry_path.to_path_buf()));
     }
 
+    // Structured container may contain ONLY `meta.json`, optional `payload`, and `.tmp-*` scratch.
+    for name in &child_names {
+        if name != "meta.json" && name != "payload" && !name.starts_with(".tmp-") {
+            return Err(format!(
+                "backup container {} contains unexpected entry '{}'; preserving untouched",
+                entry_path.display(),
+                name
+            ));
+        }
+    }
+
     let meta_path = entry_path.join("meta.json");
     let payload_path = entry_path.join("payload");
     assert_not_symlink(&meta_path)?;
@@ -1236,15 +1348,21 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
         .map_err(|e| format!("failed to read backup meta {}: {e}", meta_path.display()))?;
     let parsed: BackupMeta = serde_json::from_str(&raw)
         .map_err(|e| format!("invalid backup meta {}: {e}", meta_path.display()))?;
-    if (parsed.kind != "upgrade" && parsed.kind != "retire") || !valid_skill_name(&parsed.skill) {
+    if parsed.kind != expected_kind
+        || !valid_skill_name(&parsed.skill)
+        || !is_valid_hex(&parsed.expected_hash, 64)
+    {
         return Err(format!(
-            "invalid backup metadata in {}; preserving untouched",
+            "invalid backup metadata in {} (kind/skill/expectedHash); preserving untouched",
             entry_path.display()
         ));
     }
 
     // Metadata-only shell (crashed right before quarantine rename or right after payload moved away).
-    if child_names.len() == 1 && child_names[0] == "meta.json" {
+    if child_names
+        .iter()
+        .all(|n| n == "meta.json" || n.starts_with(".tmp-"))
+    {
         return Ok(BackupEntryKind::EmptyShell(entry_path.to_path_buf()));
     }
 
@@ -1263,6 +1381,8 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
         new_hash: parsed.new_hash,
         repo: parsed.repo,
         reclaimed: parsed.reclaimed,
+        txn_token: parsed.txn_token,
+        is_legacy: false,
         payload_path,
         container_path: entry_path.to_path_buf(),
     })
@@ -1270,10 +1390,10 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
 
 /// Safely disposes of an obsolete backup container.
 ///
-/// Invariant: NEVER calls `remove_dir_all` on a backup payload unless `hash_dir(payload)` still
-/// equals `expected_hash` at disposal time. Any payload whose content differs (e.g. a late write
-/// via an open file descriptor) or is unreadable is preserved under
-/// `<state_dir>/.trash/<skill>-recovered-<ts>` instead of being discarded.
+/// Invariant: NEVER removes a backup payload unless `hash_dir(payload)` still equals a valid
+/// 64-hex `expected_hash` at disposal time, and always removes `payload/` BEFORE `meta.json`
+/// before removing the container directory. Any payload whose content differs or is unreadable
+/// is preserved under `<state_dir>/.trash/<skill>-recovered-<ts>`.
 fn dispose_backup_safely(
     cleanup: &PendingBackupCleanup,
     state_dir: &Path,
@@ -1281,15 +1401,11 @@ fn dispose_backup_safely(
 ) -> Result<(), String> {
     match std::fs::symlink_metadata(&cleanup.payload_path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if cleanup.container_path != cleanup.payload_path
-                && std::fs::symlink_metadata(&cleanup.container_path).is_ok()
-            {
-                std::fs::remove_dir_all(&cleanup.container_path).map_err(|e| {
-                    format!(
-                        "failed to clean empty backup container {}: {e}",
-                        cleanup.container_path.display()
-                    )
-                })?;
+            if cleanup.container_path != cleanup.payload_path {
+                remove_structured_container_ordered(
+                    &cleanup.container_path,
+                    &cleanup.payload_path,
+                )?;
             }
             Ok(())
         }
@@ -1304,12 +1420,10 @@ fn dispose_backup_safely(
                 && hash_dir(&cleanup.payload_path).as_deref()
                     == Some(cleanup.expected_hash.as_str());
             if matches_expected {
-                std::fs::remove_dir_all(&cleanup.container_path).map_err(|e| {
-                    format!(
-                        "failed to remove verified backup {}: {e}",
-                        cleanup.container_path.display()
-                    )
-                })?;
+                remove_structured_container_ordered(
+                    &cleanup.container_path,
+                    &cleanup.payload_path,
+                )?;
                 return Ok(());
             }
 
@@ -1323,47 +1437,105 @@ fn dispose_backup_safely(
                 candidate.display()
             );
             if cleanup.container_path != cleanup.payload_path {
-                let _ = std::fs::remove_dir_all(&cleanup.container_path);
+                remove_structured_container_ordered(
+                    &cleanup.container_path,
+                    &cleanup.payload_path,
+                )?;
             }
             Ok(())
         }
     }
 }
 
+/// Cross-device copy-verify-recheck helper: copies `src` into `candidate` under `trash_root`,
+/// verifies BOTH the copied destination hash AND a final re-hash of `src` immediately before
+/// deleting `src`. Refuses to delete `src` if `src` changed or became unreadable after copy.
+fn copy_verify_and_remove_cross_device_with_hook<F: FnOnce()>(
+    src: &Path,
+    candidate: &Path,
+    tmp_prefix: &str,
+    required_hash: Option<&str>,
+    before_final_recheck: F,
+) -> Result<(), TrashMoveError> {
+    let trash_root = candidate.parent().ok_or_else(|| {
+        TrashMoveError::PreCommit(format!("invalid trash destination {}", candidate.display()))
+    })?;
+    verify_tree_has_no_special_or_symlinks(src).map_err(TrashMoveError::PreCommit)?;
+    let expected_hash = match required_hash {
+        Some(h) => h.to_string(),
+        None => hash_dir(src).ok_or_else(|| {
+            TrashMoveError::PreCommit(format!(
+                "source {} unreadable before cross-device copy",
+                src.display()
+            ))
+        })?,
+    };
+    let tmp_copy = create_unique_dir(trash_root, tmp_prefix).map_err(TrashMoveError::PreCommit)?;
+    if let Err(copy_err) = copy_dir_regular_files(src, &tmp_copy) {
+        let _ = std::fs::remove_dir_all(&tmp_copy);
+        return Err(TrashMoveError::PreCommit(format!(
+            "cross-device copy failed: {copy_err}"
+        )));
+    }
+    if hash_dir(&tmp_copy).as_deref() != Some(expected_hash.as_str()) {
+        let _ = std::fs::remove_dir_all(&tmp_copy);
+        return Err(TrashMoveError::PreCommit(
+            "cross-device copy hash verification mismatch".to_string(),
+        ));
+    }
+    if let Err(ren_err) = std::fs::rename(&tmp_copy, candidate) {
+        let _ = std::fs::remove_dir_all(&tmp_copy);
+        return Err(TrashMoveError::PreCommit(format!(
+            "failed to finalize cross-device copy {}: {ren_err}",
+            candidate.display()
+        )));
+    }
+    before_final_recheck();
+    // Re-hash `src` IMMEDIATELY before deleting it so a late write via an open fd is never lost.
+    match hash_dir(src) {
+        Some(final_src_hash) if final_src_hash == expected_hash => {}
+        Some(_) => {
+            return Err(TrashMoveError::PostCommitCleanup(format!(
+                "source {} changed after cross-device copy to {}; preserving source untouched",
+                src.display(),
+                candidate.display()
+            )));
+        }
+        None => {
+            return Err(TrashMoveError::PostCommitCleanup(format!(
+                "source {} unreadable before post-copy delete (copied to {}); preserving source untouched",
+                src.display(),
+                candidate.display()
+            )));
+        }
+    }
+    std::fs::remove_dir_all(src).map_err(|e| {
+        TrashMoveError::PostCommitCleanup(format!(
+            "copied to {} but failed to remove source {}: {e}",
+            candidate.display(),
+            src.display()
+        ))
+    })?;
+    Ok(())
+}
+
+fn copy_verify_and_remove_cross_device(
+    src: &Path,
+    candidate: &Path,
+    tmp_prefix: &str,
+    required_hash: Option<&str>,
+) -> Result<(), TrashMoveError> {
+    copy_verify_and_remove_cross_device_with_hook(src, candidate, tmp_prefix, required_hash, || {})
+}
+
 fn preserve_payload_to_trash(payload_path: &Path, candidate: &Path) -> Result<(), String> {
-    let trash_root = candidate
-        .parent()
-        .ok_or_else(|| format!("invalid trash destination {}", candidate.display()))?;
     match std::fs::rename(payload_path, candidate) {
         Ok(()) => Ok(()),
         Err(err) if is_cross_device_error(&err) => {
-            verify_tree_has_no_special_or_symlinks(payload_path)?;
-            let src_hash = hash_dir(payload_path);
-            let tmp_copy = create_unique_dir(trash_root, ".copy-recover")?;
-            if let Err(copy_err) = copy_dir_regular_files(payload_path, &tmp_copy) {
-                let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err(format!(
-                    "cross-device backup preserve copy failed: {copy_err}"
-                ));
-            }
-            if src_hash.is_some() && hash_dir(&tmp_copy) != src_hash {
-                let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err("cross-device backup preserve hash mismatch".to_string());
-            }
-            if let Err(ren_err) = std::fs::rename(&tmp_copy, candidate) {
-                let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err(format!(
-                    "failed to finalize preserved backup {}: {ren_err}",
-                    candidate.display()
-                ));
-            }
-            std::fs::remove_dir_all(payload_path).map_err(|e| {
-                format!(
-                    "preserved backup at {} but failed to remove quarantine: {e}",
-                    candidate.display()
-                )
-            })?;
-            Ok(())
+            copy_verify_and_remove_cross_device(payload_path, candidate, ".copy-recover", None)
+                .map_err(|e| match e {
+                    TrashMoveError::PreCommit(msg) | TrashMoveError::PostCommitCleanup(msg) => msg,
+                })
         }
         Err(err) => Err(format!(
             "failed to preserve backup payload {} into {}: {err}",
@@ -1519,6 +1691,22 @@ fn recover_pending_transactions(
             }
             intent_paths.sort();
 
+            match assert_not_symlink(&trash_root) {
+                Ok(Some(m)) if m.is_dir() => {}
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    report.errors.push(format!(
+                        "trash root {} is not a directory; aborting round",
+                        trash_root.display()
+                    ));
+                    return RecoveryOutcome::AbortRound;
+                }
+                Err(err) => {
+                    report.errors.push(format!("{err}; aborting round"));
+                    return RecoveryOutcome::AbortRound;
+                }
+            }
+
             for intent_path in intent_paths {
                 let raw = match std::fs::read_to_string(&intent_path) {
                     Ok(s) => s,
@@ -1566,14 +1754,20 @@ fn recover_pending_transactions(
                         continue;
                     }
                 };
-                let linked_backup = if !intent.backup_dir.is_empty()
-                    && !intent.backup_dir.contains('/')
+                let linked_backup = if intent.backup_dir.is_empty() {
+                    None
+                } else if !intent.backup_dir.contains('/')
                     && !intent.backup_dir.contains('\\')
                     && intent.backup_dir.starts_with("retire-")
                 {
                     Some(backups_root.join(&intent.backup_dir))
                 } else {
-                    None
+                    report.errors.push(format!(
+                        "{}: retire intent has invalid backupDir '{}'; preserving intent",
+                        intent.skill, intent.backup_dir
+                    ));
+                    unresolved.insert(intent.skill);
+                    continue;
                 };
 
                 match (dest_kind, trash_state) {
@@ -1590,46 +1784,167 @@ fn recover_pending_transactions(
                             continue;
                         }
 
-                        // If a linked quarantine copy survived (e.g. crashed after cross-device
-                        // publish before removing quarantine), clean it safely now so Phase 2
-                        // never resurrects the retired skill.
+                        // If a linked quarantine container exists, parse and strictly verify it
+                        // belongs to THIS exact `(retire, skill, expected_hash, txn_token)` before
+                        // disposing it; propagate every symlink/IO/unexpected-entry error.
                         if let Some(ref backup_container) = linked_backup {
-                            if std::fs::symlink_metadata(backup_container).is_ok() {
-                                let cleanup = PendingBackupCleanup {
-                                    skill: intent.skill.clone(),
-                                    expected_hash: intent.expected_hash.clone(),
-                                    payload_path: backup_container.join("payload"),
-                                    container_path: backup_container.clone(),
-                                };
-                                if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms)
-                                {
+                            match assert_not_symlink(backup_container) {
+                                Ok(None) => {}
+                                Err(err) => {
                                     report.errors.push(format!("{}: {err}", intent.skill));
                                     unresolved.insert(intent.skill);
                                     continue;
                                 }
-                                handled_backups.insert(backup_container.clone());
+                                Ok(Some(_)) => match parse_backup_entry(backup_container) {
+                                    Ok(BackupEntryKind::EmptyShell(shell)) => {
+                                        if let Err(err) = remove_structured_container_ordered(
+                                            &shell,
+                                            &shell.join("payload"),
+                                        ) {
+                                            report.errors.push(format!("{}: {err}", intent.skill));
+                                            unresolved.insert(intent.skill);
+                                            continue;
+                                        }
+                                        handled_backups.insert(backup_container.clone());
+                                    }
+                                    Ok(BackupEntryKind::Payload {
+                                        kind,
+                                        skill,
+                                        expected_hash,
+                                        txn_token,
+                                        is_legacy,
+                                        payload_path,
+                                        container_path,
+                                        ..
+                                    }) => {
+                                        let token_ok = intent.txn_token.is_empty()
+                                            || txn_token.is_empty()
+                                            || intent.txn_token == txn_token;
+                                        if is_legacy
+                                            || kind != "retire"
+                                            || skill != intent.skill
+                                            || expected_hash != intent.expected_hash
+                                            || !token_ok
+                                        {
+                                            report.errors.push(format!(
+                                                "{}: linked backup {} metadata mismatch (kind={kind}, skill={skill}); refusing to touch backup",
+                                                intent.skill,
+                                                backup_container.display()
+                                            ));
+                                            unresolved.insert(intent.skill.clone());
+                                            if valid_skill_name(&skill) {
+                                                unresolved.insert(skill);
+                                            }
+                                            continue;
+                                        }
+                                        let cleanup = PendingBackupCleanup {
+                                            skill: intent.skill.clone(),
+                                            expected_hash: intent.expected_hash.clone(),
+                                            payload_path,
+                                            container_path,
+                                        };
+                                        if let Err(err) =
+                                            dispose_backup_safely(&cleanup, state_dir, now_ms)
+                                        {
+                                            report.errors.push(format!("{}: {err}", intent.skill));
+                                            unresolved.insert(intent.skill);
+                                            continue;
+                                        }
+                                        handled_backups.insert(backup_container.clone());
+                                    }
+                                    Err(err) => {
+                                        report.errors.push(format!("{}: {err}", intent.skill));
+                                        unresolved.insert(intent.skill);
+                                        continue;
+                                    }
+                                },
                             }
                         }
 
+                        // Remove ledger entry ONLY if it still holds the exact retired managed hash
+                        // (so a stale intent can never wipe out a newer re-installed version).
                         if ledger
                             .skills
                             .get(&intent.skill)
-                            .is_some_and(|e| e.state == "managed")
+                            .is_some_and(|e| e.state == "managed" && e.hash == intent.expected_hash)
                         {
                             ledger.skills.remove(&intent.skill);
                             report.trashed.push(intent.skill.clone());
+                            completed_retire_intents.push(intent_path);
+                            // Defer any same-name reinstall to a subsequent round after ledger
+                            // commit and reliable removal of `intent_path`.
+                            unresolved.insert(intent.skill);
+                        } else if let Err(err) = std::fs::remove_file(&intent_path) {
+                            report.errors.push(format!(
+                                "{}: failed to remove stale retire intent {}: {err}",
+                                intent.skill,
+                                intent_path.display()
+                            ));
+                            unresolved.insert(intent.skill);
                         }
-                        completed_retire_intents.push(intent_path);
                     }
                     (TargetKind::Dir | TargetKind::NonDir, _) => {
-                        // Skill is still present at `dest`; remove stale intent file.
-                        let _ = std::fs::remove_file(&intent_path);
+                        // Skill is present at `dest`; remove stale intent and surface any unlink error
+                        // so re-install/classification never proceeds with an undeletable stale intent.
+                        if let Err(err) = std::fs::remove_file(&intent_path) {
+                            report.errors.push(format!(
+                                "{}: failed to remove stale retire intent {}: {err}",
+                                intent.skill,
+                                intent_path.display()
+                            ));
+                            unresolved.insert(intent.skill);
+                        }
                     }
                     (TargetKind::Missing, TrashCheck::Missing) => {
-                        // Crashed before trash move completed: if linked backup payload exists and
-                        // ledger is still `managed(expected_hash)`, Phase 2 restores it; remove
-                        // stale intent so it doesn't linger.
-                        let _ = std::fs::remove_file(&intent_path);
+                        // Check if a verified linked quarantine payload exists (crashed BEFORE
+                        // moving to .trash -> Phase 2 can safely restore it). If `.trash` was
+                        // emptied AND no quarantine payload exists, preserve the intent and mark
+                        // `unresolved` so the main loop NEVER writes a false permanent `deleted`!
+                        let has_recoverable_quarantine = match linked_backup {
+                            Some(ref backup_container) => {
+                                match assert_not_symlink(backup_container) {
+                                    Ok(Some(_)) => match parse_backup_entry(backup_container) {
+                                        Ok(BackupEntryKind::Payload {
+                                            kind,
+                                            skill,
+                                            expected_hash,
+                                            txn_token,
+                                            is_legacy,
+                                            ..
+                                        }) => {
+                                            let token_ok = intent.txn_token.is_empty()
+                                                || txn_token.is_empty()
+                                                || intent.txn_token == txn_token;
+                                            !is_legacy
+                                                && kind == "retire"
+                                                && skill == intent.skill
+                                                && expected_hash == intent.expected_hash
+                                                && token_ok
+                                        }
+                                        _ => false,
+                                    },
+                                    _ => false,
+                                }
+                            }
+                            None => false,
+                        };
+                        if has_recoverable_quarantine {
+                            if let Err(err) = std::fs::remove_file(&intent_path) {
+                                report.errors.push(format!(
+                                    "{}: failed to clear pre-trash retire intent {}: {err}",
+                                    intent.skill,
+                                    intent_path.display()
+                                ));
+                                unresolved.insert(intent.skill);
+                            }
+                        } else {
+                            report.errors.push(format!(
+                                "{}: retire intent {} has missing trash copy and no recoverable quarantine backup; preserving intent",
+                                intent.skill,
+                                intent_path.display()
+                            ));
+                            unresolved.insert(intent.skill);
+                        }
                     }
                     (_, TrashCheck::Invalid) => {
                         report.errors.push(format!(
@@ -1714,7 +2029,9 @@ fn recover_pending_transactions(
     for item in backups {
         match item {
             BackupEntryKind::EmptyShell(shell) => {
-                if let Err(err) = std::fs::remove_dir_all(&shell) {
+                if let Err(err) =
+                    remove_structured_container_ordered(&shell, &shell.join("payload"))
+                {
                     report.errors.push(format!(
                         "failed to clean empty backup shell {}: {err}",
                         shell.display()
@@ -1728,8 +2045,10 @@ fn recover_pending_transactions(
                 new_hash,
                 repo,
                 reclaimed,
+                is_legacy,
                 payload_path,
                 container_path,
+                ..
             } => {
                 payloads.push((
                     kind,
@@ -1738,13 +2057,14 @@ fn recover_pending_transactions(
                     new_hash,
                     repo,
                     reclaimed,
+                    is_legacy,
                     payload_path,
                     container_path,
                 ));
             }
         }
     }
-    payloads.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.7.cmp(&b.7)));
+    payloads.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.8.cmp(&b.8)));
 
     for (
         kind,
@@ -1753,6 +2073,7 @@ fn recover_pending_transactions(
         new_hash,
         repo,
         reclaimed,
+        is_legacy,
         payload_path,
         container_path,
     ) in payloads
@@ -1771,15 +2092,27 @@ fn recover_pending_transactions(
 
         match inspect_target(&dest) {
             Ok(TargetKind::Missing) => {
-                // Only restore to `skills_root` if the ledger proves this transaction was still
-                // active on `expected_hash` (or an unrecorded lost-ledger reclaim upgrade).
-                // Never resurrect skills that are `deleted`, `released`, retired, or already upgraded!
-                let may_restore = match &ledger_entry {
-                    Some(e) if e.state == "managed" => {
-                        expected_hash.is_empty() || e.hash == expected_hash
+                // Only restore to `skills_root` when the backup provably matches the exact active
+                // transaction version (no empty-hash wildcards):
+                // - Legacy `<skill>.old.<token>`: payload hash (or its bundled metadata) MUST match
+                //   the current ledger `managed.hash`; otherwise preserve in `.trash`, never restore.
+                // - Structured container: `expected_hash` is verified 64-hex and MUST equal
+                //   `ledger.managed.hash` (or be an unrecorded lost-ledger `reclaimed` upgrade).
+                let may_restore = if is_legacy {
+                    match &ledger_entry {
+                        Some(e) if e.state == "managed" => {
+                            hash_dir(&payload_path).as_deref() == Some(e.hash.as_str())
+                        }
+                        _ => false,
                     }
-                    None if reclaimed => true,
-                    _ => false,
+                } else {
+                    match &ledger_entry {
+                        Some(e) if e.state == "managed" => {
+                            is_valid_hex(&expected_hash, 64) && e.hash == expected_hash
+                        }
+                        None if reclaimed => is_valid_hex(&expected_hash, 64),
+                        _ => false,
+                    }
                 };
                 if !may_restore {
                     if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
@@ -1791,7 +2124,8 @@ fn recover_pending_transactions(
                 match std::fs::rename(&payload_path, &dest) {
                     Ok(()) => {
                         if container_path != payload_path {
-                            let _ = std::fs::remove_dir_all(&container_path);
+                            let _ =
+                                remove_structured_container_ordered(&container_path, &payload_path);
                         }
                         report.recovered.push(skill_name);
                     }
@@ -1825,33 +2159,55 @@ fn recover_pending_transactions(
 
                 // Case B: Upgrade swap placed `new_hash` into `dest` right before ledger commit
                 // (covering both managed upgrades and lost-ledger reclaim upgrades).
-                let can_finalize_upgrade = kind == "upgrade"
+                // Requires strict `expected_hash` match AND full `.hermes-bundled-skill.json`
+                // provenance match (`source`/`name`/`repo`/`bundledHash`).
+                let effective_repo = ledger_entry
+                    .as_ref()
+                    .map(|e| e.repo.clone())
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(repo);
+                let eligible_for_finalize = !is_legacy
+                    && kind == "upgrade"
+                    && is_valid_hex(&expected_hash, 64)
                     && is_valid_hex(&new_hash, 64)
                     && dest_hash.as_deref() == Some(new_hash.as_str())
-                    && dest.join(META_FILE).is_file()
                     && match &ledger_entry {
-                        Some(e) if e.state == "managed" => {
-                            expected_hash.is_empty() || e.hash == expected_hash
-                        }
+                        Some(e) if e.state == "managed" => e.hash == expected_hash,
                         None if reclaimed => true,
                         _ => false,
                     };
-                if can_finalize_upgrade {
-                    let effective_repo = ledger_entry
-                        .as_ref()
-                        .map(|e| e.repo.clone())
-                        .filter(|r| !r.is_empty())
-                        .unwrap_or(repo);
-                    ledger.skills.insert(
-                        skill_name.clone(),
-                        LedgerEntry {
-                            state: "managed".into(),
-                            hash: new_hash,
-                            repo: effective_repo,
-                        },
-                    );
-                    completed_upgrade_backups.push(cleanup);
-                    continue;
+                if eligible_for_finalize {
+                    match check_bundled_meta_fields(&dest, &skill_name, &effective_repo, &new_hash)
+                    {
+                        BundledMetaMatch::Matched => {
+                            ledger.skills.insert(
+                                skill_name.clone(),
+                                LedgerEntry {
+                                    state: "managed".into(),
+                                    hash: new_hash,
+                                    repo: effective_repo,
+                                },
+                            );
+                            completed_upgrade_backups.push(cleanup);
+                            continue;
+                        }
+                        BundledMetaMatch::IoError(err) => {
+                            report
+                                .errors
+                                .push(format!("{skill_name}: {err}; preserving backup"));
+                            unresolved.insert(skill_name);
+                            continue;
+                        }
+                        BundledMetaMatch::Foreign => {
+                            report.errors.push(format!(
+                                "{skill_name}: destination {} metadata does not prove bundled provenance for {}; preserving backup",
+                                dest.display(),
+                                container_path.display()
+                            ));
+                            unresolved.insert(skill_name);
+                            continue;
+                        }
+                    }
                 }
 
                 // Case C: Ledger marks skill `deleted`, `removed`, `released`, or already retired ->
@@ -1956,6 +2312,10 @@ fn install_atomic(
             new_hash: skill.hash.clone(),
             repo: skill.repo.clone(),
             reclaimed,
+            txn_token: backup_container
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         };
         let meta_bytes = serde_json::to_vec_pretty(&backup_meta).map_err(|e| e.to_string())?;
         if let Err(err) = write_file_atomic_exclusive(&backup_meta_path, &meta_bytes) {
@@ -2132,6 +2492,7 @@ fn pick_trash_destination(state_dir: &Path, name: &str, now_ms: u64) -> Result<P
     Ok(candidate)
 }
 
+#[derive(Debug)]
 enum TrashMoveError {
     /// Failed before `candidate` was finalized in `.trash`; caller may safely restore quarantine.
     PreCommit(String),
@@ -2143,51 +2504,21 @@ enum TrashMoveError {
 /// Moves a static quarantined directory into `candidate` under `<state_dir>/.trash/`.
 ///
 /// Copy-and-delete fallback runs ONLY on true cross-device errors (`EXDEV` / `ERROR_NOT_SAME_DEVICE`)
-/// against the already-quarantined static copy after verifying no symlinks/special files and
-/// checking `hash_dir` equality before deleting the quarantined copy.
+/// against the already-quarantined static copy after verifying no symlinks/special files, verifying
+/// destination hash equality, and re-verifying source hash immediately before deleting source.
 fn move_quarantined_to_trash(
     quarantined_payload: &Path,
     candidate: &Path,
     expected_hash: &str,
 ) -> Result<(), TrashMoveError> {
-    let trash_root = candidate.parent().ok_or_else(|| {
-        TrashMoveError::PreCommit(format!("invalid trash candidate {}", candidate.display()))
-    })?;
     match std::fs::rename(quarantined_payload, candidate) {
         Ok(()) => Ok(()),
-        Err(err) if is_cross_device_error(&err) => {
-            verify_tree_has_no_special_or_symlinks(quarantined_payload)
-                .map_err(TrashMoveError::PreCommit)?;
-            let tmp_copy =
-                create_unique_dir(trash_root, ".copy-retire").map_err(TrashMoveError::PreCommit)?;
-            if let Err(copy_err) = copy_dir_regular_files(quarantined_payload, &tmp_copy) {
-                let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err(TrashMoveError::PreCommit(format!(
-                    "cross-device trash copy failed: {copy_err}"
-                )));
-            }
-            if hash_dir(&tmp_copy).as_deref() != Some(expected_hash) {
-                let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err(TrashMoveError::PreCommit(
-                    "cross-device trash copy hash verification mismatch".to_string(),
-                ));
-            }
-            if let Err(ren_err) = std::fs::rename(&tmp_copy, candidate) {
-                let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err(TrashMoveError::PreCommit(format!(
-                    "failed to finalize cross-device trash {}: {ren_err}",
-                    candidate.display()
-                )));
-            }
-            std::fs::remove_dir_all(quarantined_payload).map_err(|e| {
-                TrashMoveError::PostCommitCleanup(format!(
-                    "copied to {} but failed to remove quarantine {}: {e}",
-                    candidate.display(),
-                    quarantined_payload.display()
-                ))
-            })?;
-            Ok(())
-        }
+        Err(err) if is_cross_device_error(&err) => copy_verify_and_remove_cross_device(
+            quarantined_payload,
+            candidate,
+            ".copy-retire",
+            Some(expected_hash),
+        ),
         Err(err) => Err(TrashMoveError::PreCommit(format!(
             "failed to move retired copy to trash {}: {err}",
             candidate.display()
@@ -2202,7 +2533,8 @@ enum RetireOutcome {
 
 /// Quarantines a retired `managed` skill on the same volume, re-hashes the static copy against
 /// `expected_hash` (restoring immediately if modified late), writes a durable intent record bound
-/// to the backup container, and moves the static copy into `<state_dir>/.trash/<name>-<ts>`.
+/// to the backup container by shared transaction token, and moves the static copy into
+/// `<state_dir>/.trash/<name>-<ts>`.
 #[allow(clippy::too_many_arguments)]
 fn retire_managed_atomic(
     dest: &Path,
@@ -2231,6 +2563,10 @@ fn retire_managed_atomic(
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let txn_token = backup_dir_name
+        .strip_prefix("retire-")
+        .unwrap_or(&backup_dir_name)
+        .to_string();
     let backup_meta_path = backup_container.join("meta.json");
     let backup_payload = backup_container.join("payload");
     let backup_meta = BackupMeta {
@@ -2240,15 +2576,16 @@ fn retire_managed_atomic(
         new_hash: String::new(),
         repo: repo.to_string(),
         reclaimed: false,
+        txn_token: txn_token.clone(),
     };
     let meta_bytes = serde_json::to_vec_pretty(&backup_meta).map_err(|e| e.to_string())?;
     if let Err(err) = write_file_atomic_exclusive(&backup_meta_path, &meta_bytes) {
-        let _ = std::fs::remove_dir_all(&backup_container);
+        let _ = remove_structured_container_ordered(&backup_container, &backup_payload);
         return Err(err);
     }
 
     if let Err(err) = std::fs::rename(dest, &backup_payload) {
-        let _ = std::fs::remove_dir_all(&backup_container);
+        let _ = remove_structured_container_ordered(&backup_container, &backup_payload);
         return Err(format!("failed to quarantine retired {name}: {err}"));
     }
 
@@ -2262,7 +2599,7 @@ fn retire_managed_atomic(
                     backup_container.display()
                 ));
             }
-            let _ = std::fs::remove_dir_all(&backup_container);
+            let _ = remove_structured_container_ordered(&backup_container, &backup_payload);
             return Ok(RetireOutcome::UserModifiedLate);
         }
         None => {
@@ -2272,21 +2609,22 @@ fn retire_managed_atomic(
                     backup_container.display()
                 ));
             }
-            let _ = std::fs::remove_dir_all(&backup_container);
+            let _ = remove_structured_container_ordered(&backup_container, &backup_payload);
             return Err(format!(
                 "{name}: quarantined retired directory unreadable; restored original"
             ));
         }
     }
 
-    // Persist durable retirement intent bound to `backup_dir_name` BEFORE moving into .trash.
-    let intent_path = intents_root.join(format!("retire-{}.json", next_unique_token()));
+    // Persist durable retirement intent bound to `backup_dir_name` + `txn_token` BEFORE moving into .trash.
+    let intent_path = intents_root.join(format!("retire-{txn_token}.json"));
     let intent = RetireIntent {
         kind: "retire".to_string(),
         skill: name.to_string(),
         expected_hash: expected_hash.to_string(),
         trash_path: candidate.to_string_lossy().into_owned(),
         backup_dir: backup_dir_name,
+        txn_token,
     };
     let intent_bytes = serde_json::to_vec_pretty(&intent).map_err(|e| e.to_string())?;
     if let Err(err) = write_file_atomic_exclusive(&intent_path, &intent_bytes) {
@@ -2296,13 +2634,13 @@ fn retire_managed_atomic(
                 backup_container.display()
             ));
         }
-        let _ = std::fs::remove_dir_all(&backup_container);
+        let _ = remove_structured_container_ordered(&backup_container, &backup_payload);
         return Err(err);
     }
 
     match move_quarantined_to_trash(&backup_payload, &candidate, expected_hash) {
         Ok(()) => {
-            let _ = std::fs::remove_dir_all(&backup_container);
+            let _ = remove_structured_container_ordered(&backup_container, &backup_payload);
             Ok(RetireOutcome::Trashed { intent_path })
         }
         Err(TrashMoveError::PreCommit(err)) => {
@@ -2313,7 +2651,7 @@ fn retire_managed_atomic(
                     backup_container.display()
                 ));
             }
-            let _ = std::fs::remove_dir_all(&backup_container);
+            let _ = remove_structured_container_ordered(&backup_container, &backup_payload);
             Err(err)
         }
         Err(TrashMoveError::PostCommitCleanup(err)) => {
@@ -2472,7 +2810,14 @@ pub fn seed_at(
                     report.errors.push(err);
                 } else {
                     for intent_path in completed_retire_intents {
-                        let _ = std::fs::remove_file(intent_path);
+                        if let Err(err) = std::fs::remove_file(&intent_path) {
+                            if err.kind() != std::io::ErrorKind::NotFound {
+                                report.errors.push(format!(
+                                    "failed to remove completed retire intent {}: {err}",
+                                    intent_path.display()
+                                ));
+                            }
+                        }
                     }
                     for cleanup in completed_upgrade_backups {
                         if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
@@ -2834,7 +3179,14 @@ pub fn seed_at(
     // Remove retirement intents & safely dispose upgrade backups ONLY after ledger commits cleanly.
     if ledger_commit_ok {
         for intent_path in completed_retire_intents {
-            let _ = std::fs::remove_file(intent_path);
+            if let Err(err) = std::fs::remove_file(&intent_path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    report.errors.push(format!(
+                        "failed to remove completed retire intent {}: {err}",
+                        intent_path.display()
+                    ));
+                }
+            }
         }
         for cleanup in completed_upgrade_backups {
             if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
@@ -2946,4 +3298,98 @@ pub fn ensure_seeded_from_dir(
         );
     }
     Some(report)
+}
+
+#[cfg(test)]
+mod r5_internal_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn r5_p1_7_cross_device_helper_rechecks_source_hash_before_deleting_source() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("quarantine-src");
+        let trash_root = tmp.path().join(".trash");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&trash_root).unwrap();
+        std::fs::write(src.join("SKILL.md"), "v1").unwrap();
+        std::fs::write(src.join("LICENSE"), "MIT").unwrap();
+        let h_v1 = hash_dir(&src).unwrap();
+
+        // Happy path: source matches required_hash -> copied, verified, source removed.
+        let cand_ok = trash_root.join("ok-1");
+        copy_verify_and_remove_cross_device(&src, &cand_ok, ".copy-test", Some(&h_v1)).unwrap();
+        assert!(cand_ok.join("SKILL.md").is_file());
+        assert!(!src.exists());
+
+        // Preservation path with `required_hash = None`: computes source hash, verifies destination,
+        // re-checks source hash, and removes source only when both readable and equal.
+        let src2 = tmp.path().join("quarantine-src2");
+        std::fs::create_dir_all(&src2).unwrap();
+        std::fs::write(src2.join("SKILL.md"), "edited").unwrap();
+        std::fs::write(src2.join("LICENSE"), "MIT").unwrap();
+        let cand_ok2 = trash_root.join("ok-2");
+        copy_verify_and_remove_cross_device(&src2, &cand_ok2, ".copy-test", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cand_ok2.join("SKILL.md")).unwrap(),
+            "edited"
+        );
+        assert!(!src2.exists());
+
+        // Mismatch path: wrong required_hash rejects before finalizing candidate and keeps source intact.
+        let src3 = tmp.path().join("quarantine-src3");
+        std::fs::create_dir_all(&src3).unwrap();
+        std::fs::write(src3.join("SKILL.md"), "modified-late").unwrap();
+        let cand_bad = trash_root.join("bad-3");
+        let err = copy_verify_and_remove_cross_device(&src3, &cand_bad, ".copy-test", Some(&h_v1));
+        assert!(err.is_err());
+        // Post-copy late-edit path: if source changes AFTER copy to trash and BEFORE delete,
+        // `PostCommitCleanup` is returned and source is NOT deleted!
+        let src4 = tmp.path().join("quarantine-src4");
+        std::fs::create_dir_all(&src4).unwrap();
+        std::fs::write(src4.join("SKILL.md"), "before-late-edit").unwrap();
+        std::fs::write(src4.join("LICENSE"), "MIT").unwrap();
+        let cand_late = trash_root.join("late-4");
+        let late_res = copy_verify_and_remove_cross_device_with_hook(
+            &src4,
+            &cand_late,
+            ".copy-test",
+            None,
+            || {
+                std::fs::write(src4.join("SKILL.md"), "flushed-after-copy").unwrap();
+            },
+        );
+        assert!(matches!(
+            late_res,
+            Err(TrashMoveError::PostCommitCleanup(_))
+        ));
+        assert!(cand_late.join("SKILL.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(src4.join("SKILL.md")).unwrap(),
+            "flushed-after-copy",
+            "source modified after EXDEV copy must never be deleted"
+        );
+    }
+
+    #[test]
+    fn r5_p2_2_ordered_container_removal_refuses_unexpected_entries_and_cleans_payload_first() {
+        let tmp = TempDir::new().unwrap();
+        let container = tmp.path().join("upgrade-1");
+        let payload = container.join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("SKILL.md"), "v1").unwrap();
+        std::fs::write(container.join("meta.json"), "{}").unwrap();
+        std::fs::write(container.join("stray.txt"), "keep me").unwrap();
+
+        // Removes payload first, refuses to delete unexpected `stray.txt` or container!
+        let err = remove_structured_container_ordered(&container, &payload);
+        assert!(err.is_err());
+        assert!(!payload.exists());
+        assert!(container.join("stray.txt").is_file());
+
+        // Once stray file is gone, ordered removal removes meta.json and empty container cleanly.
+        std::fs::remove_file(container.join("stray.txt")).unwrap();
+        remove_structured_container_ordered(&container, &payload).unwrap();
+        assert!(!container.exists());
+    }
 }

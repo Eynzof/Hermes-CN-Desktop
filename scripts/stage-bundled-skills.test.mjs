@@ -406,4 +406,17 @@ test("R4 P1 #1 & #2 regression: rejects Core symlinks, exclusive-write collision
     /exists and is not a directory/,
   );
   assert.equal(readFileSync(regularFileOut, "utf8"), "precious user file\n");
+
+  // R5 P1 #1: non-ENOENT lstat error (e.g. ENOTDIR when parent component is a regular file) must throw loudly
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core-clean"),
+        sourceSkills: cleanCore,
+        outDir: join(regularFileOut, "nested-child"),
+        quiet: true,
+      }),
+    /ENOTDIR|not a directory/,
+  );
+  assert.equal(readFileSync(regularFileOut, "utf8"), "precious user file\n");
 });

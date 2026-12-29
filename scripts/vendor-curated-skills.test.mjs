@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -806,7 +807,87 @@ test("R4 P1 #3 & P2 #1/#3 regressions: --check rejects 0-byte required files, st
   assert.throws(() => syncLocalBundle({ curatedDir: freshDir }), /remote skill not yet vendored/);
   assert.equal(existsSync(join(freshDir, "manifest.json")), false);
 
-  // Also test post-write failure when manifest did NOT exist before syncLocalBundle
+  // R5 P2 #3: explicit skill.local disagreeing with source.local must be rejected (never silently dropped)
+  const disagreeDir = join(dir, "local-disagree");
+  writeFiles(disagreeDir, {
+    "entries/a/SKILL.md": "---\nname: a\n---\n# A\n",
+    "entries/LICENSE": "MIT\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "a", name: "a", category: "productivity", hint: "x", local: false }],
+        },
+      ],
+    }),
+  });
+  assert.throws(
+    () => readSources({ curatedDir: disagreeDir }),
+    /skill\.local \(false\) disagrees with source\.local \(true\)/,
+  );
+
+  // R5 P1 #2a: dangling symlink at manifest.json must be rejected and NEVER deleted by rollback
+  const danglingDir = join(dir, "dangling-manifest");
+  writeFiles(danglingDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/loc/SKILL.md": "---\nname: loc\n---\n# Loc\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "loc", name: "loc", category: "productivity", hint: "loc" }],
+        },
+      ],
+    }),
+  });
+  const danglingManifest = join(danglingDir, "manifest.json");
+  symlinkSync(join(danglingDir, "nonexistent-target.json"), danglingManifest);
+  assert.throws(() => syncLocalBundle({ curatedDir: danglingDir }), /symlink/);
+  // Confirm dangling symlink is still present on disk (lstat succeeds)
+  assert.equal(lstatSync(danglingManifest).isSymbolicLink(), true);
+
+  // R5 P1 #2b: pre-write failure does NOT delete a concurrent writer's manifest.json
+  const concurrentDir = join(dir, "concurrent-manifest");
+  writeFiles(concurrentDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/loc/SKILL.md": "---\nname: loc\n---\n# Loc\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "loc", name: "loc", category: "productivity", hint: "loc" }],
+        },
+      ],
+    }),
+  });
+  assert.throws(
+    () =>
+      syncLocalBundle({
+        curatedDir: concurrentDir,
+        writeManifest: (p) => {
+          // Simulate another writer racing in before our writeManifest succeeds
+          writeFileSync(p, '{"version":1,"skills":[],"concurrentOwner":true}\n');
+          throw new Error("simulated write failure before commit");
+        },
+      }),
+    /simulated write failure before commit/,
+  );
+  assert.equal(
+    readFileSync(join(concurrentDir, "manifest.json"), "utf8"),
+    '{"version":1,"skills":[],"concurrentOwner":true}\n',
+  );
+
+  // P2 #3 & R5 P1 #2c: when THIS transaction commits manifest.json and post-write checkBundle fails,
+  // rollback cleans ONLY the manifest this transaction created AND rolls back vendor/.
   const freshLocalOnly = join(dir, "fresh-local-fail");
   writeFiles(freshLocalOnly, {
     "entries/LICENSE": "MIT\n",
@@ -827,12 +908,13 @@ test("R4 P1 #3 & P2 #1/#3 regressions: --check rejects 0-byte required files, st
     () =>
       syncLocalBundle({
         curatedDir: freshLocalOnly,
-        writeManifest: (p) => {
-          writeFileSync(p, "{corrupt-partial");
-          throw new Error("simulated crash mid-manifest");
+        writeManifest: (p, data) => {
+          writeFileSync(p, data);
+          // Corrupt vendor file right after manifest write so post-write checkBundle fails
+          writeFileSync(join(freshLocalOnly, "vendor/loc/SKILL.md"), "# tampered-after-write\n");
         },
       }),
-    /simulated crash mid-manifest/,
+    /sha256 mismatch/,
   );
   assert.equal(existsSync(join(freshLocalOnly, "manifest.json")), false);
   assert.equal(existsSync(join(freshLocalOnly, "vendor/loc")), false);
