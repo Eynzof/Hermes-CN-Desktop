@@ -4,7 +4,8 @@ export const MAX_ASSET_BYTES = 480 * 1024 * 1024;
 const VERSION_TTL = 30 * 24 * 60 * 60;
 const LATEST_TTL = 5 * 60;
 const REDIRECT_TTL = 5 * 60;
-const CNB_PROBE_TIMEOUT_MS = 3000;
+const CNB_PROBE_TIMEOUT_MS = 5000;
+const CNB_NEGATIVE_TTL = 60;
 const ASSET_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$/;
 const VERSION_TAG = /^(?:runtime-|ui-)?v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const SAFE_CNB_REPO = /^[0-9A-Za-z][0-9A-Za-z._-]*(?:\/[0-9A-Za-z][0-9A-Za-z._-]*)+$/;
@@ -97,42 +98,86 @@ export function stagingFaultResponse(env, route) {
   return response;
 }
 
-export async function probeCnbRedirect(route, env) {
+function cnbRedirectResponse(targetUrl) {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: targetUrl,
+      "cache-control": `public, max-age=${REDIRECT_TTL}, s-maxage=${REDIRECT_TTL}`,
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "Location, Content-Length, X-Mirror-Upstream",
+      "x-content-type-options": "nosniff",
+      "x-mirror-upstream": "cnb",
+    },
+  });
+}
+
+function isTrustedCnbFinalUrl(finalUrl, originHost) {
+  if (!finalUrl) return true;
+  try {
+    const parsed = new URL(finalUrl);
+    if (parsed.protocol !== "https:") return false;
+    return parsed.hostname === originHost || parsed.hostname.endsWith(`.${originHost}`);
+  } catch {
+    return false;
+  }
+}
+
+export async function probeCnbRedirect(route, env, ctx) {
   if (!isBinaryAsset(route.asset)) return null;
   const targetUrl = cnbAssetUrl(route, env);
   if (!targetUrl) return null;
+  const originHost = new URL(targetUrl).hostname;
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const probeCacheKey = cache
+    ? new Request(`https://cnb-probe.hermesagent.invalid/?u=${encodeURIComponent(targetUrl)}`, { method: "GET" })
+    : null;
+  if (cache && probeCacheKey) {
+    try {
+      const cached = await cache.match(probeCacheKey);
+      if (cached) {
+        return cached.status === 200 ? cnbRedirectResponse(targetUrl) : null;
+      }
+    } catch {
+      // Fall through to live probe if edge Cache API is unavailable.
+    }
+  }
   try {
-    // Public CNB Release HEAD returns 200 + Content-Length when present and 404
-    // when absent (GET returns 302 even for missing assets, so always probe with HEAD).
+    // From Cloudflare Workers, HEAD subrequests to cnb.cool are redirected to
+    // asset.cnb.cool where HEAD returns 404 even for existing objects. Probe
+    // with a 1-byte Range GET (without cf.cacheEverything so CF never pulls the
+    // full archive), then cancel the body immediately.
+    const headers = upstreamHeaders();
+    headers.set("range", "bytes=0-0");
     const probe = await fetch(targetUrl, {
-      method: "HEAD",
-      headers: upstreamHeaders(),
-      redirect: "manual",
+      method: "GET",
+      headers,
+      redirect: "follow",
       signal: AbortSignal.timeout(CNB_PROBE_TIMEOUT_MS),
-      cf: {
-        cacheEverything: true,
-        cacheTtl: REDIRECT_TTL,
-        cacheTtlByStatus: {
-          "200-299": REDIRECT_TTL,
-          "404": 60,
-          "500-599": 0,
-        },
-      },
     });
-    if (probe.status !== 200) return null;
+    probe.body?.cancel?.();
+    if (probe.status === 404) {
+      if (cache && probeCacheKey) {
+        const miss = new Response(null, {
+          status: 404,
+          headers: { "cache-control": `public, max-age=${CNB_NEGATIVE_TTL}` },
+        });
+        ctx?.waitUntil?.(cache.put(probeCacheKey, miss).catch(() => {}));
+      }
+      return null;
+    }
+    if (probe.status !== 206 && probe.status !== 200) return null;
+    if (!isTrustedCnbFinalUrl(probe.url, originHost)) return null;
     const size = responseSize(probe.headers);
     if (!Number.isFinite(size) || size <= 0 || size > MAX_ASSET_BYTES) return null;
-    return new Response(null, {
-      status: 302,
-      headers: {
-        location: targetUrl,
-        "cache-control": `public, max-age=${REDIRECT_TTL}, s-maxage=${REDIRECT_TTL}`,
-        "access-control-allow-origin": "*",
-        "access-control-expose-headers": "Location, Content-Length, X-Mirror-Upstream",
-        "x-content-type-options": "nosniff",
-        "x-mirror-upstream": "cnb",
-      },
-    });
+    if (cache && probeCacheKey) {
+      const hit = new Response(null, {
+        status: 200,
+        headers: { "cache-control": `public, max-age=${REDIRECT_TTL}` },
+      });
+      ctx?.waitUntil?.(cache.put(probeCacheKey, hit).catch(() => {}));
+    }
+    return cnbRedirectResponse(targetUrl);
   } catch {
     return null;
   }
@@ -232,7 +277,7 @@ async function proxyAsset(request, route, options = {}) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
       return json({
@@ -268,7 +313,7 @@ export default {
       isBinaryAsset(route.asset) &&
       cnbAssetUrl(route, env) !== null;
     if (cnbEligible) {
-      const cnbRedirect = await probeCnbRedirect(route, env);
+      const cnbRedirect = await probeCnbRedirect(route, env, ctx);
       if (cnbRedirect) return cnbRedirect;
     }
     return proxyAsset(request, route, { cnbFallback: cnbEligible });
