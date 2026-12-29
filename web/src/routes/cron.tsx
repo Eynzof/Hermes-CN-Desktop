@@ -8,31 +8,35 @@ import {
   ChatPauseIcon,
   ChatPlayIcon,
   ChatSearchIcon,
+  ChatStopIcon,
   CtrlPlusIcon,
-  DocMarkdownIcon,
   ImRefreshIcon,
   SysClockIcon,
   SysSuccessIcon,
   SysWarnIcon,
 } from "@hermes/icons";
-import type { CronJob, CronRun } from "@hermes/protocol";
+import type { CronJob } from "@hermes/protocol";
 import { Button, IconButton, LoadingState, Select, StatusDot } from "@hermes/shared-ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import {
+  cronEnvironment,
   cronJobProfile,
+  useCancelCronRun,
   useCreateCronJob,
   useUpdateCronJob,
   useCronAction,
   useCronJobs,
-  useCronRunDetail,
   useCronRuns,
   useDeleteCronJob,
+  useRefreshActiveCronJob,
 } from "@/hooks/use-cron";
 import { useUnseenCronJobs } from "@/hooks/use-cron-results";
-import { cronJobKey, cronRunResponse } from "@/lib/cron-results";
+import { cronJobKey } from "@/lib/cron-results";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
-import { MarkdownText } from "@/components/chat/markdown-renderer";
+import { activeCronRun, formatTime, relativeTime } from "@/components/cron/cron-display";
+import { RunHistory } from "@/components/cron/run-history";
+import { deliveryLabel, DeliveryTarget } from "@/components/cron/delivery-target";
 import { SectionShell } from "./section-shell";
 import s from "./cron.module.css";
 
@@ -44,24 +48,9 @@ interface Feedback {
   message: string;
 }
 
-// 仅展示桌面端实际可接入的投递渠道（IM 接入当前支持飞书/微信，见
-// src/commands/im_onboarding.rs）。后端合法平台列表见
-// Hermes-CN-Core cron/scheduler.py 的 _KNOWN_DELIVERY_PLATFORMS。
-const DELIVERY_OPTIONS = [
-  { value: "local", label: "本地" },
-  { value: "feishu", label: "飞书" },
-  { value: "weixin", label: "微信" },
-  { value: "email", label: "Email" },
-];
-
-function deliveryLabel(value: string): string {
-  if (!value) return "本地";
-  return DELIVERY_OPTIONS.find((item) => item.value === value)?.label ?? value;
-}
-
 const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "全部" },
-  { value: "active", label: "运行中" },
+  { value: "active", label: "已启用" },
   { value: "paused", label: "已暂停" },
   { value: "error", label: "出错" },
   { value: "completed", label: "已完成" },
@@ -90,6 +79,7 @@ function scheduleDisplay(job: CronJob): string {
 }
 
 function jobState(job: CronJob): string {
+  if (!job.enabled && job.state === "scheduled") return "paused";
   return text(job.state) || (job.enabled ? "scheduled" : "paused");
 }
 
@@ -116,62 +106,12 @@ function statusTone(job: CronJob): "ok" | "warn" | "err" | "neutral" | "live" {
   return "neutral";
 }
 
-function runTone(status: CronRun["status"]): "ok" | "warn" | "err" | "neutral" | "live" {
-  if (status === "success") return "ok";
-  if (status === "error" || status === "blocked") return "err";
-  if (status === "silent") return "warn";
-  return "neutral";
-}
-
-function runStatusLabel(status: CronRun["status"]): string {
-  if (status === "success") return "成功";
-  if (status === "error") return "失败";
-  if (status === "blocked") return "被拦截";
-  if (status === "silent") return "无需汇报";
-  return "未知";
-}
-
-function parseTime(value: string | number | null | undefined): Date | null {
-  if (value == null) return null;
-  const date = typeof value === "number"
-    ? new Date(value < 1_000_000_000_000 ? value * 1000 : value)
-    : new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function formatTime(value: string | number | null | undefined): string {
-  const date = parseTime(value);
-  if (!date) return "—";
-  return date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-}
-
-function formatFullTime(value: string | number | null | undefined): string {
-  const date = parseTime(value);
-  if (!date) return "—";
-  return date.toLocaleString("zh-CN");
-}
-
-function relativeTime(value: string | number | null | undefined): string {
-  const date = parseTime(value);
-  if (!date) return "—";
-  const diffMs = Date.now() - date.getTime();
-  const future = diffMs < 0;
-  const abs = Math.abs(diffMs);
-  const mins = Math.round(abs / 60_000);
-  if (mins < 1) return future ? "马上" : "刚刚";
-  if (mins < 60) return future ? `${mins} 分钟后` : `${mins} 分钟前`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return future ? `${hours} 小时后` : `${hours} 小时前`;
-  const days = Math.round(hours / 24);
-  if (days < 7) return future ? `${days} 天后` : `${days} 天前`;
-  const weeks = Math.round(days / 7);
-  return future ? `${weeks} 周后` : `${weeks} 周前`;
-}
-
 function resultLine(job: CronJob): string {
   const status = text(job.last_status);
   if (!status) return "还没有运行过";
   if (status === "ok") return "上次运行成功";
+  if (status === "blocked_config") return "上次运行被配置检查拦截";
+  if (status === "cancelled") return "上次运行已取消";
   if (status === "error") return `上次运行失败${text(job.last_error) ? `：${text(job.last_error)}` : ""}`;
   return `上次运行：${status}`;
 }
@@ -187,14 +127,6 @@ function matchesStatus(job: CronJob, filter: StatusFilter): boolean {
   if (filter === "paused") return isPaused(job);
   if (filter === "error") return state === "error" || text(job.last_status) === "error";
   return state === "completed";
-}
-
-function buildRunErrorMessage(error: unknown): string {
-  const raw = actionError(error);
-  if (raw.includes("HTTP 404") || raw.includes("__hermes_cron_runs")) {
-    return "网页版无法读取运行历史，请在桌面端查看。";
-  }
-  return `运行历史加载失败：${raw}`;
 }
 
 export function CronRoute() {
@@ -215,7 +147,6 @@ export function CronRoute() {
   const linkedJob = searchParams.get("job");
   const [selectedKey, setSelectedKey] = useState<string | null>(linkedJob);
   const { unseen, markSeen } = useUnseenCronJobs();
-  const [selectedRunFilename, setSelectedRunFilename] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [editingJob, setEditingJob] = useState<CronJob | null>(null);
   const [newContinuity, setNewContinuity] = useState(false);
@@ -256,7 +187,6 @@ export function CronRoute() {
     setProfileFilter("all");
     setStatusFilter("all");
     setSelectedKey(linkedJob);
-    setSelectedRunFilename(null);
     setSearchParams({}, { replace: true });
   }, [linkedJob, setSearchParams]);
 
@@ -285,28 +215,6 @@ export function CronRoute() {
   }, [markSeen, selectedJob]);
 
   const runsQuery = useCronRuns(selectedJob, 30);
-  const runs = runsQuery.data ?? [];
-
-  useEffect(() => {
-    setSelectedRunFilename(null);
-  }, [selectedJob?.id, selectedJob ? cronJobProfile(selectedJob) : ""]);
-
-  useEffect(() => {
-    if (runs.length === 0) {
-      setSelectedRunFilename(null);
-      return;
-    }
-    if (!selectedRunFilename || !runs.some((run) => run.filename === selectedRunFilename)) {
-      setSelectedRunFilename(runs[0]?.filename ?? null);
-    }
-  }, [runs, selectedRunFilename]);
-
-  const selectedRun = useMemo(() => {
-    if (!selectedRunFilename) return runs[0] ?? null;
-    return runs.find((run) => run.filename === selectedRunFilename) ?? runs[0] ?? null;
-  }, [runs, selectedRunFilename]);
-  const runDetailQuery = useCronRunDetail(selectedRun);
-
   const clearQueuedRefreshes = useCallback(() => {
     refreshTimersRef.current.forEach((id) => window.clearTimeout(id));
     refreshTimersRef.current = [];
@@ -314,8 +222,8 @@ export function CronRoute() {
 
   const refetchCronData = useCallback(() => {
     void jobsQuery.refetch();
-    void runsQuery.refetch();
-  }, [jobsQuery, runsQuery]);
+    if (selectedJob) void runsQuery.refetch();
+  }, [jobsQuery, runsQuery, selectedJob]);
 
   const queueFollowUpRefreshes = useCallback((job: CronJob) => {
     clearQueuedRefreshes();
@@ -324,10 +232,9 @@ export function CronRoute() {
       window.setTimeout(() => {
         void queryClient.invalidateQueries({ queryKey: ["cron-jobs"] });
         void queryClient.invalidateQueries({ queryKey: ["cron-runs", profile, job.id] });
-        refetchCronData();
       }, delay),
     );
-  }, [clearQueuedRefreshes, queryClient, refetchCronData]);
+  }, [clearQueuedRefreshes, queryClient]);
 
   useEffect(() => clearQueuedRefreshes, [clearQueuedRefreshes]);
 
@@ -349,7 +256,7 @@ export function CronRoute() {
     setNewName(job.name ?? "");
     setNewSchedule(scheduleDisplay(job));
     setNewPrompt(job.prompt ?? "");
-    setNewDeliver(job.deliver ?? "local");
+    setNewDeliver(job.deliver || "local");
     setNewContinuity((job.context_from ?? []).some((ref) => ref.toLowerCase() === "self"));
     setNewMonitorUrl(job.monitor_url ?? "");
     setShowCreate(true);
@@ -398,16 +305,17 @@ export function CronRoute() {
       { id: job.id, profile: cronJobProfile(job), action },
       {
         onSuccess: (updated) => {
-          setSelectedKey(cronJobKey(updated));
           if (action === "trigger") {
             setFeedback({
               tone: "info",
-              message: `已开始运行「${titleOf(updated)}」，结果出来后运行历史会自动刷新。`,
+              message: isPaused(job)
+                ? `已恢复后续计划，并已触发「${titleOf(job)}」立即运行。`
+                : `已触发「${titleOf(job)}」立即运行，运行历史会自动刷新。`,
             });
-            queueFollowUpRefreshes(updated);
+            queueFollowUpRefreshes(job);
             return;
           }
-          setFeedback({ tone: "ok", message: `${action === "pause" ? "已暂停" : "已恢复"}「${titleOf(updated)}」。` });
+          setFeedback({ tone: "ok", message: `${action === "pause" ? "已暂停" : "已恢复"}「${titleOf(updated)}」的后续计划。` });
         },
         onError: (err) => {
           const actionLabel = action === "pause" ? "暂停" : action === "resume" ? "恢复" : "运行";
@@ -442,7 +350,7 @@ export function CronRoute() {
   const showEmptyPrimary = jobs.length === 0 && !showCreate && !selectedJob;
 
   return (
-    <SectionShell title="定时任务" sub={jobsQuery.isError ? "加载定时任务失败" : `${jobs.length} 个任务 · ${activeCount} 个运行中${errorCount ? ` · ${errorCount} 个出错` : ""}`}>
+    <SectionShell title="定时任务" sub={jobsQuery.isError ? "加载定时任务失败" : `${jobs.length} 个任务 · ${activeCount} 个已启用${errorCount ? ` · ${errorCount} 个出错` : ""}`}>
       <div className={s.pageGrid}>
         <aside className={s.listPane} aria-label="定时任务列表">
           <div className={s.panelHeader}>
@@ -531,7 +439,10 @@ export function CronRoute() {
               onContinuity={setNewContinuity}
               onMonitorUrl={setNewMonitorUrl}
               creating={createJob.isPending || updateJob.isPending}
-              onProfile={setNewProfile}
+              onProfile={(profile) => {
+                setNewProfile(profile);
+                setNewDeliver("local");
+              }}
               onName={setNewName}
               onSchedule={setNewSchedule}
               onPrompt={setNewPrompt}
@@ -541,7 +452,11 @@ export function CronRoute() {
             />
           ) : selectedJob ? (
             <JobDetail
+              key={cronJobKey(selectedJob)}
               job={selectedJob}
+              active={activeCronRun(selectedJob, runsQuery.data ?? [])}
+              triggering={cronAction.isPending && cronAction.variables?.action === "trigger"
+                && cronAction.variables.id === selectedJob.id && cronAction.variables.profile === cronJobProfile(selectedJob)}
               busy={cronAction.isPending || deleteJob.isPending}
               onPauseResume={() => handleAction(selectedJob, isPaused(selectedJob) ? "resume" : "pause")}
               onTrigger={() => handleAction(selectedJob, "trigger")}
@@ -558,84 +473,13 @@ export function CronRoute() {
           )}
         </main>
 
-        <aside className={s.historyPane} aria-label="运行历史记录">
-          <div className={s.panelHeader}>
-            <div className={s.panelHeaderMeta}>
-              <div className={s.panelTitle}>运行历史记录</div>
-              <div className={s.panelSub}>{selectedJob ? `${titleOf(selectedJob).slice(0, 28)} · 最近 30 次` : "选中任务后可查看"}</div>
-            </div>
-            <SysClockIcon size={16} />
-          </div>
-
-          {!selectedJob ? <div className={s.empty}>还没有选中任务。</div> : null}
-          {selectedJob && runsQuery.isLoading ? <LoadingState variant="block" label="正在加载运行历史…" /> : null}
-          {selectedJob && runsQuery.isError ? (
-            <div className={s.errorState}>{buildRunErrorMessage(runsQuery.error)}</div>
-          ) : null}
-          {selectedJob && !runsQuery.isLoading && !runsQuery.isError && runs.length === 0 ? (
-            <div className={s.empty}>还没有运行记录。点“立即运行”试一次，记录就会出现在这里。</div>
-          ) : null}
-
-          <div className={s.runList}>
-            {runs.map((run) => (
-              <button
-                key={run.filename}
-                type="button"
-                className={s.runRow}
-                data-selected={selectedRun?.filename === run.filename ? "true" : undefined}
-                onClick={() => setSelectedRunFilename(run.filename)}
-              >
-                <StatusDot tone={runTone(run.status)} />
-                <span className={s.runMain}>
-                  <span className={s.runTitle}>{runStatusLabel(run.status)} · {stripMarkdownPreview(run.summary) || run.summary}</span>
-                  <span className={s.runMeta}>{formatFullTime(run.started_at)} · {Math.ceil(run.size_bytes / 1024)} KB</span>
-                </span>
-                <span className={s.runAgo}>{relativeTime(run.started_at)}</span>
-              </button>
-            ))}
-          </div>
-
-          {selectedRun ? (
-            <div className={s.runDetailBox}>
-              <div className={s.runDetailHeader}>
-                <span><DocMarkdownIcon size={12} /> 输出详情</span>
-                <span>{runStatusLabel(selectedRun.status)}</span>
-              </div>
-              {runDetailQuery.isLoading ? <LoadingState variant="block" label="正在读取输出…" /> : null}
-              {runDetailQuery.isError ? <div className={s.errorState}>读取输出失败：{actionError(runDetailQuery.error)}</div> : null}
-              {runDetailQuery.data ? (
-                <>
-                  {runDetailQuery.data.truncated ? <div className={s.truncated}>输出超过 2 MiB，只显示了前面一部分。</div> : null}
-                  <RunOutput key={selectedRun.filename} content={runDetailQuery.data.content} />
-                </>
-              ) : null}
-            </div>
-          ) : null}
-        </aside>
+        <RunHistory
+          key={linkedJob ? `notification:${linkedJob}` : selectedKey}
+          jobTitle={selectedJob ? titleOf(selectedJob) : undefined}
+          query={runsQuery}
+        />
       </div>
     </SectionShell>
-  );
-}
-
-/** 先只显示回答（Markdown 渲染）；整段记录（含内核拼的提示词）收在后面，需要排查时再展开。 */
-function RunOutput({ content }: { content: string }) {
-  const [showAll, setShowAll] = useState(false);
-  const response = cronRunResponse(content);
-  return (
-    <>
-      {!showAll && response ? (
-        <div className={s.outputMarkdown}>
-          <MarkdownText text={response} />
-        </div>
-      ) : (
-        <pre className={s.outputPre}>{content || "（没有输出）"}</pre>
-      )}
-      {response ? (
-        <button type="button" className={s.outputToggle} onClick={() => setShowAll(!showAll)}>
-          {showAll ? "只看结果" : "查看完整记录"}
-        </button>
-      ) : null}
-    </>
   );
 }
 
@@ -664,7 +508,7 @@ interface CreateJobPanelProps {
 }
 
 function CreateJobPanel(props: CreateJobPanelProps) {
-  const profileOptions = props.profiles.length > 0 ? props.profiles : [props.activeProfile || "default"];
+  const profileOptions = [...new Set([...props.profiles, props.profile || props.activeProfile])];
   return (
     <section className={s.card}>
       <div className={s.cardHeader}>
@@ -680,12 +524,7 @@ function CreateJobPanel(props: CreateJobPanelProps) {
             {profileOptions.map((profile) => <option key={profile} value={profile}>{profile}</option>)}
           </Select>
         </label>
-        <label className={s.field}>
-          <span>发送目标</span>
-          <Select value={props.deliver} onChange={(event) => props.onDeliver(event.target.value)}>
-            {DELIVERY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </Select>
-        </label>
+        <DeliveryTarget profile={props.profile} value={props.deliver} onChange={props.onDeliver} />
         <label className={s.field}>
           <span>名称（可选）</span>
           <input value={props.name} onChange={(event) => props.onName(event.target.value)} placeholder="例如：每日 SEO 巡检" />
@@ -724,6 +563,8 @@ function CreateJobPanel(props: CreateJobPanelProps) {
 
 interface JobDetailProps {
   job: CronJob;
+  active: ReturnType<typeof activeCronRun>;
+  triggering: boolean;
   busy: boolean;
   onPauseResume: () => void;
   onTrigger: () => void;
@@ -731,23 +572,47 @@ interface JobDetailProps {
   onEdit: () => void;
 }
 
-function JobDetail({ job, busy, onPauseResume, onTrigger, onDelete, onEdit }: JobDetailProps) {
+function JobDetail({ job, active, triggering, busy, onPauseResume, onTrigger, onDelete, onEdit }: JobDetailProps) {
   const paused = isPaused(job);
+  const cancel = useCancelCronRun(job, active);
+  useRefreshActiveCronJob(job, triggering || Boolean(active));
   return (
     <section className={s.card}>
       <div className={s.cardHeader}>
         <div className={s.cardHeaderTop}>
           <div className={s.breadcrumb}>自动化 / {cronJobProfile(job)}</div>
           <div className={s.detailActions}>
-            <span className={s.statusBadge} data-tone={statusTone(job)}>{statusLabel(job)}</span>
+            <span className={s.statusBadge} data-tone={active ? "live" : statusTone(job)}>
+              {active ? "执行中" : statusLabel(job)}
+            </span>
             <button type="button" className={s.secondaryButton} onClick={onEdit} disabled={busy}>编辑</button>
-            <button type="button" className={s.secondaryButton} onClick={onPauseResume} disabled={busy}>
-              {paused ? <ChatPlayIcon size={16} /> : <ChatPauseIcon size={16} />}{paused ? "恢复" : "暂停"}
+            <button type="button" className={s.secondaryButton} onClick={onPauseResume} disabled={busy}
+              title={paused ? "只恢复后续计划，不立即运行" : "暂停后续计划，不停止本次运行"}>
+              {paused ? <ChatPlayIcon size={16} /> : <ChatPauseIcon size={16} />}{paused ? "恢复" : active ? "暂停后续计划" : "暂停"}
             </button>
-            <button type="button" className={s.primaryButton} onClick={onTrigger} disabled={busy}><AiTurboIcon size={16} /> 立即运行</button>
+            {active ? (
+              <button type="button" className={s.secondaryButton} title="只停止这次执行，后续计划不变"
+                onClick={cancel.stop} disabled={cancel.disabled}>
+                <ChatStopIcon size={16} />停止本次
+              </button>
+            ) : (
+              <button type="button" className={s.primaryButton} disabled={busy}
+                onClick={() => { cancel.reset(); onTrigger(); }}>
+                <AiTurboIcon size={16} />{paused ? "恢复并立即运行" : "立即运行"}
+              </button>
+            )}
             <button type="button" className={s.dangerButton} onClick={onDelete} disabled={busy}><ChatDeleteIcon size={16} /> 删除</button>
           </div>
         </div>
+        {cancel.message && (
+          <div role="status" className={s.feedback} data-tone={cancel.error ? "error" : "info"}>{cancel.message}</div>
+        )}
+        {(paused || text(job.paused_reason)) && (
+          <div className={s.feedback}>
+            {text(job.paused_reason) && <strong>暂停原因：{job.paused_reason}</strong>}
+            {paused && <div>触发已暂停任务会同时恢复后续计划。只想恢复计划，请点「恢复」。</div>}
+          </div>
+        )}
         <div className={s.titleBlock}>
           <h1>{titleOf(job)}</h1>
           <p>{stripMarkdownPreview(promptPreview(job), 180)}</p>
@@ -762,7 +627,7 @@ function JobDetail({ job, busy, onPauseResume, onTrigger, onDelete, onEdit }: Jo
       </div>
 
       <div className={s.detailGrid}>
-        <div className={s.detailItem}><span>运行环境</span><strong>本地</strong></div>
+        <div className={s.detailItem}><span>运行环境</span><strong>{cronEnvironment()}</strong></div>
         <div className={s.detailItem}><span>档案</span><strong>{cronJobProfile(job)}</strong></div>
         <div className={s.detailItem}><span>发送目标</span><strong>{deliveryLabel(text(job.deliver))}</strong></div>
         <div className={s.detailItem}><span>任务 ID</span><strong>{job.id}</strong></div>

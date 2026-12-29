@@ -192,6 +192,7 @@
 }
 
 .feedback {
+  overflow-wrap: anywhere;
   margin-bottom: 12px;
   padding: 12px 12px;
   border: 1px solid var(--h-line);
@@ -390,6 +391,11 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.detailItem strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .lastError,
@@ -647,6 +653,7 @@
 }
 
 .outputMarkdown {
+  overflow-wrap: anywhere;
   max-height: 360px;
   overflow: auto;
   padding: 12px 16px;

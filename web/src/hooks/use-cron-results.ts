@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
-import { CronRunsResponse, type CronJob } from "@hermes/protocol";
-import { cronJobProfile, useCronJobs } from "@/hooks/use-cron";
+import type { CronJob } from "@hermes/protocol";
+import { cronJobProfile, fetchCronRuns, useCronJobs } from "@/hooks/use-cron";
 import {
   cronJobKey,
   cronNotificationText,
@@ -15,7 +15,6 @@ import {
 } from "@/lib/cron-results";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { playChime, shouldPlayFallbackSound } from "@/lib/notifications";
-import { fetchJSON } from "@/lib/transport";
 import { cronSeenAtom, readNotificationSettings } from "@/stores/ui";
 
 /** 没看过的定时任务结果，和「标为看过」。 */
@@ -39,11 +38,7 @@ async function notifyCronResult(job: CronJob): Promise<void> {
   if (typeof notify !== "function" || !settings.onCron || (!settings.system && !settings.sound)) return;
   const profile = cronJobProfile(job);
   // 摘要取不到（例如连的是别处的内核）也要提醒，只是正文简单些。
-  const run = await fetchJSON(
-    `/__hermes_cron_runs/${encodeURIComponent(profile)}/${encodeURIComponent(job.id)}?limit=1`,
-    undefined,
-    CronRunsResponse,
-  ).then((result) => result.runs[0], () => undefined);
+  const run = await fetchCronRuns(profile, job.id, 1).then(runs => runs[0], () => undefined);
   const result = await notify({
     kind: "cron",
     ...cronNotificationText(job, run),
