@@ -41,8 +41,9 @@ export interface HighlightSegment {
 
 /**
  * Safely splits an FTS5 snippet into highlighted and plain text spans without
- * using HTML injection. Supports `<mark>...</mark>` and `<b>...</b>` tags from
- * SQLite FTS5, falling back to case-insensitive substring highlighting of query tokens.
+ * using HTML injection. Supports Hermes-CN-Core's `>>>...<<<` delimiters as well
+ * as `<mark>...</mark>` and `<b>...</b>` tags from SQLite FTS5, falling back to
+ * case-insensitive substring highlighting of query tokens.
  */
 export function tokenizeHighlightedSnippet(
   rawSnippet: string,
@@ -51,7 +52,7 @@ export function tokenizeHighlightedSnippet(
   const cleaned = rawSnippet.replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
 
-  const tagPattern = /<(mark|b)>([\s\S]*?)<\/\1>/gi;
+  const tagPattern = />>>([\s\S]*?)<<<|<(mark|b)>([\s\S]*?)<\/\2>/gi;
   const tagSegments: HighlightSegment[] = [];
   let cursor = 0;
   let sawTag = false;
@@ -60,9 +61,10 @@ export function tokenizeHighlightedSnippet(
     sawTag = true;
     const index = match.index ?? 0;
     if (index > cursor) {
-      tagSegments.push({ text: cleaned.slice(cursor, index), hit: false });
+      const plain = cleaned.slice(cursor, index).replace(/>>>|<<<|<\/?(?:mark|b)>/gi, "");
+      if (plain) tagSegments.push({ text: plain, hit: false });
     }
-    const inner = match[2] ?? "";
+    const inner = (match[1] ?? match[3] ?? "").replace(/>>>|<<<|<\/?(?:mark|b)>/gi, "");
     if (inner) {
       tagSegments.push({ text: inner, hit: true });
     }
@@ -71,17 +73,21 @@ export function tokenizeHighlightedSnippet(
 
   if (sawTag) {
     if (cursor < cleaned.length) {
-      tagSegments.push({ text: cleaned.slice(cursor), hit: false });
+      const tail = cleaned.slice(cursor).replace(/>>>|<<<|<\/?(?:mark|b)>/gi, "");
+      if (tail) tagSegments.push({ text: tail, hit: false });
     }
     return tagSegments.filter((seg) => seg.text.length > 0);
   }
+
+  const plainFallback = cleaned.replace(/>>>|<<<|<\/?(?:mark|b)>/gi, "");
+  if (!plainFallback) return [];
 
   const terms = query
     .trim()
     .split(/\s+/)
     .map((term) => term.trim())
     .filter((term) => term.length > 0);
-  if (terms.length === 0) return [{ text: cleaned, hit: false }];
+  if (terms.length === 0) return [{ text: plainFallback, hit: false }];
 
   const escaped = terms
     .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -89,28 +95,32 @@ export function tokenizeHighlightedSnippet(
   const re = new RegExp(`(${escaped.join("|")})`, "gi");
   const segments: HighlightSegment[] = [];
   let offset = 0;
-  for (const match of cleaned.matchAll(re)) {
+  for (const match of plainFallback.matchAll(re)) {
     const idx = match.index ?? 0;
     if (idx > offset) {
-      segments.push({ text: cleaned.slice(offset, idx), hit: false });
+      segments.push({ text: plainFallback.slice(offset, idx), hit: false });
     }
     if (match[0]) {
       segments.push({ text: match[0], hit: true });
     }
     offset = idx + match[0].length;
   }
-  if (offset < cleaned.length) {
-    segments.push({ text: cleaned.slice(offset), hit: false });
+  if (offset < plainFallback.length) {
+    segments.push({ text: plainFallback.slice(offset), hit: false });
   }
-  return segments.length > 0 ? segments : [{ text: cleaned, hit: false }];
+  return segments.length > 0 ? segments : [{ text: plainFallback, hit: false }];
 }
 
 export function stripHighlightTags(rawSnippet: string | null | undefined): string {
   if (!rawSnippet) return "";
   return rawSnippet
-    .replace(/<\/?(?:mark|b)>/gi, "")
+    .replace(/>>>|<<<|<\/?(?:mark|b)>/gi, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function sessionProfileKey(profile: string | null | undefined, sessionId: string): string {
+  return `${(profile ?? "").trim()}::${sessionId}`;
 }
 
 export function buildSessionFindRoute(
@@ -143,9 +153,14 @@ export function buildFtsSessionItems({
   const trimmedQuery = query.trim();
   if (!trimmedQuery || results.length === 0) return [];
 
+  const normalizedActiveProfile = activeProfile?.trim() || "";
   const sessionMap = new Map<string, SessionSummary>();
   for (const session of localSessions ?? []) {
-    if (!sessionMap.has(session.id) || (activeProfile && session.profile === activeProfile)) {
+    const sessionProfile = session.profile?.trim() || normalizedActiveProfile;
+    if (normalizedActiveProfile && sessionProfile !== normalizedActiveProfile) {
+      continue;
+    }
+    if (!sessionMap.has(session.id)) {
       sessionMap.set(session.id, session);
     }
   }
@@ -169,8 +184,8 @@ export function buildFtsSessionItems({
   let index = 0;
   for (const [sessionId, entry] of grouped.entries()) {
     const local = sessionMap.get(sessionId);
-    const owner = local?.profile?.trim() || activeProfile || "";
-    const crossProfile = Boolean(owner && activeProfile && owner !== activeProfile);
+    const owner = local?.profile?.trim() || normalizedActiveProfile;
+    const crossProfile = Boolean(owner && normalizedActiveProfile && owner !== normalizedActiveProfile);
     const profileLabel = crossProfile
       ? (resolveProfileLabel ? resolveProfileLabel(owner) : owner)
       : "";
@@ -194,8 +209,9 @@ export function buildFtsSessionItems({
     ].filter(Boolean);
 
     items.push({
-      id: `fts-session-${sessionId}`,
+      id: owner ? `fts-session-${owner}:${sessionId}` : `fts-session-${sessionId}`,
       sessionId,
+      sessionProfile: owner || undefined,
       ftsHitSessionId: sessionId,
       isFtsHit: true,
       ftsSnippet: rawSnippet || undefined,
@@ -208,7 +224,7 @@ export function buildFtsSessionItems({
       icon: "history",
       action: {
         type: "navigate",
-        to: buildSessionFindRoute(sessionId, local?.profile, trimmedQuery),
+        to: buildSessionFindRoute(sessionId, owner || undefined, trimmedQuery),
       },
       priority: 1000 + index,
     });
@@ -229,10 +245,12 @@ export function mergeGroupsWithFtsHits(
 ): CommandPaletteGroup[] {
   if (ftsItems.length === 0) return [...localGroups];
 
-  const ftsBySessionId = new Map<string, CommandPaletteItem>();
+  const ftsByKey = new Map<string, CommandPaletteItem>();
   for (const item of ftsItems) {
-    if (item.sessionId && !ftsBySessionId.has(item.sessionId)) {
-      ftsBySessionId.set(item.sessionId, item);
+    if (!item.sessionId) continue;
+    const key = sessionProfileKey(item.sessionProfile, item.sessionId);
+    if (!ftsByKey.has(key)) {
+      ftsByKey.set(key, item);
     }
   }
 
@@ -244,9 +262,10 @@ export function mergeGroupsWithFtsHits(
     sawSessionGroup = true;
     const upgraded = group.items.map((item) => {
       if (!item.sessionId) return item;
-      const fts = ftsBySessionId.get(item.sessionId);
+      const key = sessionProfileKey(item.sessionProfile, item.sessionId);
+      const fts = ftsByKey.get(key);
       if (!fts) return item;
-      consumed.add(item.sessionId);
+      consumed.add(key);
       return {
         ...item,
         ftsHitSessionId: item.sessionId,
@@ -257,7 +276,9 @@ export function mergeGroupsWithFtsHits(
         action: fts.action,
       };
     });
-    const extra = ftsItems.filter((item) => item.sessionId && !consumed.has(item.sessionId));
+    const extra = ftsItems.filter(
+      (item) => item.sessionId && !consumed.has(sessionProfileKey(item.sessionProfile, item.sessionId)),
+    );
     return {
       ...group,
       items: [...upgraded, ...extra].slice(0, maxSessionItems),
@@ -282,16 +303,18 @@ export function countNewFtsHits(
   currentGroups: readonly CommandPaletteGroup[],
   candidateFtsItems: readonly CommandPaletteItem[],
 ): number {
-  const existingIds = new Set<string>();
+  const existingKeys = new Set<string>();
   for (const group of currentGroups) {
     if (group.id !== "sessions") continue;
     for (const item of group.items) {
-      if (item.sessionId) existingIds.add(item.sessionId);
+      if (item.sessionId) {
+        existingKeys.add(sessionProfileKey(item.sessionProfile, item.sessionId));
+      }
     }
   }
   let added = 0;
   for (const item of candidateFtsItems) {
-    if (item.sessionId && !existingIds.has(item.sessionId)) {
+    if (item.sessionId && !existingKeys.has(sessionProfileKey(item.sessionProfile, item.sessionId))) {
       added += 1;
     }
   }

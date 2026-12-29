@@ -346,4 +346,121 @@ describe("CommandPalette H243 overhaul + Monoid 0.3 FTS5", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() => expect(store.get(commandPaletteOpenAtom)).toBe(false));
   });
+
+  it("P1-1: parses Core FTS5 >>>...<<< highlight delimiters into <mark> without leaking >>> or <<< into snippet or fallback title", () => {
+    vi.useFakeTimers();
+    state.ftsResults = [
+      {
+        session_id: "s-core-fts",
+        snippet: "... 定位 >>>连接池超时<<< 与 >>>慢查询<<< 根因 ...",
+        role: "assistant",
+        source: "web",
+        model: "gpt-6.3-astra",
+        session_started: 200,
+        archived: false,
+      },
+    ];
+
+    renderPalette();
+    const input = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(input, { target: { value: "连接池超时" } });
+
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+
+    const ftsHit = screen.getByTestId("cmdk-fts-hit-s-core-fts");
+    const marks = Array.from(ftsHit.querySelectorAll("mark")).map((el) => el.textContent);
+    expect(marks).toEqual(["连接池超时", "慢查询"]);
+    expect(ftsHit.textContent).not.toContain(">>>");
+    expect(ftsHit.textContent).not.toContain("<<<");
+  });
+
+  it("P1-2: preserves cross-profile session route and subtitle when activeProfile FTS5 hit shares the same sessionId", () => {
+    vi.useFakeTimers();
+    state.sessions = [
+      {
+        id: "shared-id-1",
+        title: "工作档案排障",
+        preview: "包含 postgres 关键词",
+        source: "web",
+        model: "claude-opus",
+        started_at: 100,
+        ended_at: null,
+        last_active: 300,
+        message_count: 5,
+        input_tokens: 0,
+        output_tokens: 0,
+        estimated_cost_usd: null,
+        profile: "work",
+      },
+    ];
+    state.ftsResults = [
+      {
+        session_id: "shared-id-1",
+        snippet: "默认档案里的 >>>postgres<<< 命中",
+        role: "assistant",
+        source: "web",
+        model: "gpt-6.3-astra",
+        session_started: 200,
+        archived: false,
+      },
+    ];
+
+    renderPalette();
+    const input = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(input, { target: { value: "postgres" } });
+
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+
+    // Cross-profile work session must NOT be overwritten by default-profile FTS5 hit
+    const workItem = screen.getByText("工作档案排障").closest('[role="option"]') as HTMLElement;
+    expect(workItem).toBeTruthy();
+    expect(workItem.textContent).toContain("工作档案");
+    expect(workItem.getAttribute("data-testid")).toBeNull();
+
+    // Default-profile FTS5 hit appears separately without taking work session's title
+    const ftsHit = screen.getByTestId("cmdk-fts-hit-shared-id-1");
+    expect(ftsHit.textContent).toContain("默认档案里的");
+    expect(ftsHit.textContent).not.toContain("工作档案排障");
+
+    // Clicking the work session keeps its ?profile=work route
+    fireEvent.click(workItem);
+    expect(screen.getByTestId("palette-location").textContent).toBe("/tasks/shared-id-1?profile=work");
+  });
+
+  it("P1-3: ignores Escape during native IME composition (isComposing / keyCode 229) without clearing query or closing dialog", () => {
+    renderPalette();
+    const input = screen.getByPlaceholderText(/搜索/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "nihao" } });
+    expect(input.value).toBe("nihao");
+
+    // Native KeyboardEvent with isComposing: true hits Radix capture-phase useEscapeKeydown listener
+    const composingEsc = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(composingEsc, "isComposing", { value: true });
+    act(() => {
+      input.dispatchEvent(composingEsc);
+    });
+    expect(input.value).toBe("nihao");
+    expect(store.get(commandPaletteOpenAtom)).toBe(true);
+
+    // Legacy WebKit/Chromium keyCode 229 during IME composition must also be ignored
+    const legacyImeEsc = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(legacyImeEsc, "keyCode", { value: 229 });
+    act(() => {
+      input.dispatchEvent(legacyImeEsc);
+    });
+    expect(input.value).toBe("nihao");
+    expect(store.get(commandPaletteOpenAtom)).toBe(true);
+  });
 });

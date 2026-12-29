@@ -7,6 +7,13 @@ import {
   filterCommandPaletteGroups,
   shouldLoadCommandPaletteFiles,
 } from "./command-palette";
+import {
+  buildFtsSessionItems,
+  mergeGroupsWithFtsHits,
+  stripHighlightTags,
+  tokenizeHighlightedSnippet,
+} from "./command-palette-fts";
+import { __resetSessionProfilesForTests, rememberSessionProfiles } from "./session-profile";
 import type { WorkspaceProject } from "./workspaces";
 
 function session(id: string, title: string, preview = ""): SessionSummary {
@@ -323,5 +330,84 @@ describe("command palette item building and filtering", () => {
     for (const cmd of COMMAND_PALETTE_COMMANDS) {
       expect(cmd.subtitle ?? "").not.toMatch(/^\/[a-z0-9/_-]+(?:\?[a-z0-9=&_-]+)?\s*·/i);
     }
+  });
+
+  it("parses and strips Hermes-CN-Core FTS5 >>>...<<< delimiters alongside <mark>/<b> tags", () => {
+    expect(tokenizeHighlightedSnippet("前缀 >>>连接池<<< 中间 >>>超时<<< 后缀", "连接池")).toEqual([
+      { text: "前缀 ", hit: false },
+      { text: "连接池", hit: true },
+      { text: " 中间 ", hit: false },
+      { text: "超时", hit: true },
+      { text: " 后缀", hit: false },
+    ]);
+    expect(tokenizeHighlightedSnippet("混合 <mark>alpha</mark> 与 <b>beta</b>", "alpha")).toEqual([
+      { text: "混合 ", hit: false },
+      { text: "alpha", hit: true },
+      { text: " 与 ", hit: false },
+      { text: "beta", hit: true },
+    ]);
+    expect(stripHighlightTags("... >>>关键错误<<< 与 <mark>详情</mark> ...")).toBe(
+      "... 关键错误 与 详情 ...",
+    );
+  });
+
+  it("isolates cross-profile same-ID sessions during FTS5 item build and merge, falling back to activeProfile", () => {
+    __resetSessionProfilesForTests();
+    rememberSessionProfiles([
+      ["dup-1", "work"],
+      ["dup-1", "default"],
+    ]);
+
+    const workSession: SessionSummary = {
+      ...session("dup-1", "工作档案对话", "含 postgres 关键词"),
+      profile: "work",
+    };
+    const localItems = buildCommandPaletteItems({
+      sessions: [workSession],
+      activeProfile: "default",
+    });
+    const localGroups = filterCommandPaletteGroups(localItems, "postgres");
+    const ftsItems = buildFtsSessionItems({
+      results: [
+        {
+          session_id: "dup-1",
+          snippet: "默认档案 >>>postgres<<< 片段",
+          role: "assistant",
+          source: "web",
+          model: "gpt-6.3-astra",
+          session_started: 100,
+        },
+      ],
+      query: "postgres",
+      localSessions: [workSession],
+      activeProfile: "default",
+    });
+
+    // FTS item must belong to activeProfile ("default"), never adopt workSession's title or route
+    expect(ftsItems).toHaveLength(1);
+    expect(ftsItems[0]?.sessionProfile).toBe("default");
+    expect(ftsItems[0]?.label).not.toContain("工作档案对话");
+    expect(ftsItems[0]?.label).not.toContain(">>>");
+    expect(ftsItems[0]?.action).toEqual({
+      type: "navigate",
+      to: "/tasks/dup-1?profile=default&find=postgres",
+    });
+
+    // Merging must keep the work session untouched alongside the default FTS5 hit
+    const merged = mergeGroupsWithFtsHits(localGroups, ftsItems, 8);
+    const sessionGroup = merged.find((g) => g.id === "sessions")!;
+    expect(sessionGroup.items).toHaveLength(2);
+    expect(sessionGroup.items[0]).toMatchObject({
+      label: "工作档案对话",
+      sessionProfile: "work",
+      action: { type: "navigate", to: "/tasks/dup-1?profile=work" },
+    });
+    expect(sessionGroup.items[1]).toMatchObject({
+      sessionProfile: "default",
+      isFtsHit: true,
+      action: { type: "navigate", to: "/tasks/dup-1?profile=default&find=postgres" },
+    });
+
+    __resetSessionProfilesForTests();
   });
 });

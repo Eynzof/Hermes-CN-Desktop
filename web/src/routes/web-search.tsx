@@ -48,6 +48,7 @@ function formatWebProviderName(row: ToolsetProviderRow): string {
   if (lower.startsWith("exa")) return keyless ? "Exa（免费免密钥）" : "Exa（API Key）";
   if (lower.startsWith("tavily")) return keyless ? "Tavily（免费免密钥）" : "Tavily（API Key）";
   if (lower.startsWith("parallel")) return keyless ? "Parallel（免费免密钥）" : "Parallel（API Key）";
+  if (lower.startsWith("keenable")) return keyless ? "Keenable（免费免密钥）" : "Keenable（API Key）";
   if (lower.startsWith("brave")) return keyless ? "Brave（免费层）" : "Brave（API Key）";
   if (lower.includes("duckduckgo") || lower === "ddgs") return "DuckDuckGo（免密钥）";
   return raw;
@@ -73,6 +74,11 @@ function webProviderNote(row: ToolsetProviderRow): string {
     return keyless
       ? "高并行搜索与正文提取，匿名免费试用，无需 API Key。"
       : "高并行搜索与正文提取，填写 API Key 解锁完整配额。";
+  }
+  if (backend === "keenable") {
+    return keyless
+      ? "面向 AI 的独立网页索引与正文抓取，无需 API Key 即可免费试用。"
+      : "面向 AI 的独立网页索引与正文抓取，填写 API Key 享更高额度与稳定速率。";
   }
   if (backend && WEB_PROVIDER_NOTES[backend]) return WEB_PROVIDER_NOTES[backend];
   const lower = row.name.toLowerCase();

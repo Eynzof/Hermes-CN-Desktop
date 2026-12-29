@@ -79,6 +79,8 @@ export interface CommandPaletteItem {
   action: CommandPaletteAction;
   /** Session ID when navigating to a conversation (syncs activeSessionIdAtom). */
   sessionId?: string;
+  /** Owning profile slug for session items (prevents cross-profile same-ID collisions). */
+  sessionProfile?: string;
   /** Backend FTS5 match metadata for highlighted snippets and in-page find deep-linking. */
   ftsHitSessionId?: string;
   isFtsHit?: boolean;
@@ -422,6 +424,7 @@ function buildSessionItems(
       return makeNavigateItem({
         id: `session-${key}`,
         sessionId: session.id,
+        sessionProfile: owner || undefined,
         group: "sessions",
         label: title,
         subtitle: [

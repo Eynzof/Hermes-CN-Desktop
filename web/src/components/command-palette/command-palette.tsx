@@ -80,7 +80,7 @@ import {
 } from "@/lib/command-palette-fts";
 import { isCommandPaletteShortcut } from "@/lib/command-palette-shortcut";
 import { detectHostOS, runtime } from "@/lib/runtime";
-import { registerGlobalShortcut } from "@/lib/shortcut-registry";
+import { isImeComposingEvent, registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { fetchJSON } from "@/lib/transport";
 import {
   readSessionGroupingState,
@@ -582,6 +582,8 @@ function CommandPaletteBody({
           aria-describedby={undefined}
           onEscapeKeyDown={(event) => {
             event.preventDefault();
+            if (isImeComposingEvent(event)) return;
+            event.stopPropagation();
             handleStepEscape();
           }}
           onOpenAutoFocus={(event) => {
@@ -597,7 +599,7 @@ function CommandPaletteBody({
             shouldFilter={false}
             loop
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
+              if (isImeComposingEvent(event.nativeEvent)) return;
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 lockPointerHover();
                 return;
@@ -617,7 +619,7 @@ function CommandPaletteBody({
                 value={search}
                 onValueChange={handleSearchChange}
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
+                  if (isImeComposingEvent(event.nativeEvent)) return;
                   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     lockPointerHover();
                     return;

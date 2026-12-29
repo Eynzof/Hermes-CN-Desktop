@@ -155,8 +155,17 @@ export function SkillsRoute() {
   const urlTab = parseSkillTabParam(searchParams.get("tab"));
   const [tab, setTab] = useState<Tab>(() => urlTab ?? "builtin");
   useEffect(() => {
-    if (urlTab) setTab(urlTab);
-  }, [urlTab]);
+    if (!urlTab) return;
+    setTab(urlTab);
+    setSelectedName(null);
+    if (urlTab !== "user") setUserActionMessage(null);
+    setSearchParams((prev) => {
+      if (!prev.has("tab")) return prev;
+      const next = new URLSearchParams(prev);
+      next.delete("tab");
+      return next;
+    }, { replace: true });
+  }, [setSearchParams, urlTab]);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);

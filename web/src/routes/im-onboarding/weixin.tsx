@@ -495,7 +495,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                     <span>保存时会把完整用户 ID 写入允许列表，界面上只显示部分字符 <code>{last(scannedUserId)}</code>。</span>
                   </div>
                 ) : null}
-                <Field label="额外允许用户" desc="可选。多个微信用户 ID 用英文逗号分隔；不确定就留空。" meta="WEIXIN_ALLOWED_USERS"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="wxid_xxx,wxid_yyy" /></Field>
+                <Field label="额外允许用户" desc="可选。多个微信用户 ID 用英文逗号分隔；不确定就留空。"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="wxid_xxx,wxid_yyy" /></Field>
               </>
             )}
             <Field label="默认通知对象" desc="可选，留空不改动当前默认通知频道（推荐在下方统一管理）。"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder="留空不改动，或填 wxid_xxx / filehelper" /></Field>

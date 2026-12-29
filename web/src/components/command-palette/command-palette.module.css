@@ -98,6 +98,7 @@
 .list {
   min-height: 120px;
   max-height: min(440px, calc(100vh - 260px));
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 8px;
   scroll-padding: 8px;

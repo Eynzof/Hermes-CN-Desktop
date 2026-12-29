@@ -269,7 +269,7 @@ export function WorkbenchGroupsPane() {
     const ok = confirmApi
       ? await confirmApi.confirm({
           title: `解散「${room.name}」？`,
-          body: "解散后将停止协作并归档标记，群聊不能恢复；本机历史记录按 Core 策略保留最长 90 天后清理。成员身份本身不受影响。",
+          body: "解散后将停止协作，群聊不能恢复；本地历史记录最多保留 90 天后自动清理。成员身份本身不受影响。",
           confirmLabel: "解散",
           danger: true,
         })

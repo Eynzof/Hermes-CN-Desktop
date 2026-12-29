@@ -58,13 +58,13 @@ import {
 
 function formatCommunityLinkText(text: string): string {
   const normalized = text.trim();
-  if (/^github\.com\/Eynzof\/hermes-agent-cn-desktop$/i.test(normalized)) {
+  if (/^(?:https?:\/\/)?github\.com\/Eynzof\/(?:hermes-agent-cn-desktop|Hermes-CN-Desktop)$/i.test(normalized)) {
     return "Eynzof/Hermes-CN-Desktop";
   }
-  if (/^github\.com\/Eynzof\/hermes-agent-cn$/i.test(normalized)) {
+  if (/^(?:https?:\/\/)?github\.com\/Eynzof\/(?:hermes-agent-cn|Hermes-CN-Core)$/i.test(normalized)) {
     return "Eynzof/Hermes-CN-Core";
   }
-  return normalized.replace(/^https?:\/\/github\.com\//i, "");
+  return normalized.replace(/^(?:https?:\/\/)?github\.com\//i, "");
 }
 
 export function KernelSection({ showHeading = true }: SettingsSectionProps) {
