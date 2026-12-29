@@ -8,7 +8,8 @@ import {
 } from "@hermes/protocol";
 import { ImRefreshIcon, SysFailIcon, SysInfoIcon } from "@hermes/icons";
 import {
-  getHomeChannelConnectionScope,
+  captureHomeChannelWriteFence,
+  isWriteFenceValid,
   useClearHomeChannel,
   useMessagingChannels,
   useSetHomeChannel,
@@ -28,10 +29,7 @@ import {
   type ParsedHomeChannelError,
 } from "@/lib/home-channel";
 import { IM_PLATFORM_LABELS } from "@/lib/im-onboarding-diagnostics";
-import {
-  getProfileSwitchGeneration,
-  isCurrentProfileGeneration,
-} from "@/lib/session-profile";
+import { runtime } from "@/lib/runtime";
 import { useConfirm } from "@/lib/use-confirm";
 import s from "./home-channel-card.module.css";
 
@@ -94,7 +92,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
   const channelsQuery = useMessagingChannels({ platform, profile });
   const setHome = useSetHomeChannel({ profile });
   const clearHome = useClearHomeChannel({ profile });
-  const explicitOverride = Boolean(profile?.trim());
+  const isRemote = runtime.isRemote();
 
   const scopeKey = `${channelsQuery.connectionScope}:${channelsQuery.targetProfile}:${platform}`;
   const [selectedKey, setSelectedKey] = useState<string>("");
@@ -155,42 +153,34 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
 
   const busy = setHome.isPending || clearHome.isPending;
   const canSaveSelected =
+    !isRemote &&
     Boolean(selectedCandidate) &&
     hasAnyReachableCapability(selectedCandidate!.reachability) &&
     !busy;
   const displayProfile = profileDisplay.format(channelsQuery.targetProfile);
 
   const handleSave = async () => {
-    if (!selectedCandidate) return;
-    const originGen = getProfileSwitchGeneration();
-    const originConn = getHomeChannelConnectionScope();
+    if (isRemote || !selectedCandidate) return;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
     const originProfile = channelsQuery.targetProfile;
     setActionError(null);
     setFeedback(null);
     try {
+      // Omit optional `name` for unedited candidates so Core safely falls back without
+      // rejecting long (>256-char) or `${...}` interpolation-like channel names (HTTP 422).
       const response = await setHome.mutateAsync({
         platform,
         chat_id: selectedCandidate.chat_id,
         thread_id: selectedCandidate.thread_id,
-        name: selectedCandidate.name,
         profile: originProfile,
-        expectedGeneration: originGen,
-        expectedConnectionScope: originConn,
+        fence: originFence,
       });
-      if (
-        !mountedRef.current ||
-        getHomeChannelConnectionScope() !== originConn ||
-        (!explicitOverride && !isCurrentProfileGeneration(originGen))
-      ) {
+      if (!isWriteFenceValid(originFence)) {
         return;
       }
       setFeedback(formatHomeChannelLiveStatus(response, "save"));
     } catch (error) {
-      if (
-        !mountedRef.current ||
-        getHomeChannelConnectionScope() !== originConn ||
-        (!explicitOverride && !isCurrentProfileGeneration(originGen))
-      ) {
+      if (!isWriteFenceValid(originFence)) {
         return;
       }
       setActionError(parseHomeChannelError(error));
@@ -198,9 +188,8 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
   };
 
   const handleClear = async () => {
-    if (!currentHome) return;
-    const originGen = getProfileSwitchGeneration();
-    const originConn = getHomeChannelConnectionScope();
+    if (isRemote || !currentHome) return;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
     const originProfile = channelsQuery.targetProfile;
     const ok = await confirm({
       title: `清空${label} Home 频道？`,
@@ -214,12 +203,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
       cancelLabel: "取消",
       danger: true,
     });
-    if (
-      !ok ||
-      !mountedRef.current ||
-      getHomeChannelConnectionScope() !== originConn ||
-      (!explicitOverride && !isCurrentProfileGeneration(originGen))
-    ) {
+    if (!ok || !isWriteFenceValid(originFence)) {
       return;
     }
     setActionError(null);
@@ -228,23 +212,14 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
       const response = await clearHome.mutateAsync({
         platform,
         profile: originProfile,
-        expectedGeneration: originGen,
-        expectedConnectionScope: originConn,
+        fence: originFence,
       });
-      if (
-        !mountedRef.current ||
-        getHomeChannelConnectionScope() !== originConn ||
-        (!explicitOverride && !isCurrentProfileGeneration(originGen))
-      ) {
+      if (!isWriteFenceValid(originFence)) {
         return;
       }
       setFeedback(formatHomeChannelLiveStatus(response, "clear"));
     } catch (error) {
-      if (
-        !mountedRef.current ||
-        getHomeChannelConnectionScope() !== originConn ||
-        (!explicitOverride && !isCurrentProfileGeneration(originGen))
-      ) {
+      if (!isWriteFenceValid(originFence)) {
         return;
       }
       setActionError(parseHomeChannelError(error));
@@ -293,6 +268,14 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
         </div>
       ) : (
         <>
+          {isRemote ? (
+            <div className={s.notice} data-tone="info" role="status" data-testid="home-channel-remote-readonly">
+              <SysInfoIcon size={16} aria-hidden="true" />
+              <span>
+                当前已连接远程 Hermes，本页为只读状态，不会修改远程主机的 Home 频道配置；如需修改请在远程主机或已鉴权的网页端操作。
+              </span>
+            </div>
+          ) : null}
           <div className={s.currentBox}>
             {currentHome ? (
               <>
@@ -307,7 +290,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                     type="button"
                     className={`${s.btn} ${s.danger}`}
                     onClick={() => void handleClear()}
-                    disabled={busy}
+                    disabled={isRemote || busy}
                   >
                     {clearHome.isPending ? "正在清空…" : "清空 Home 频道"}
                   </button>
@@ -362,7 +345,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                       setSelectedKey(event.target.value);
                       setActionError(null);
                     }}
-                    disabled={busy}
+                    disabled={isRemote || busy}
                   >
                     {candidates.map((candidate) => {
                       const key = homeChannelTargetKey(

@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ImPlatform, MessagingPlatformInfo } from "@hermes/protocol";
 import { SysFailIcon, SysSuccessIcon } from "@hermes/icons";
 import {
-  getHomeChannelConnectionScope,
+  captureHomeChannelWriteFence,
+  isWriteFenceValid,
   useDisconnectMessagingPlatform,
   useHomeChannelConnectionScope,
 } from "@/hooks/use-home-channel";
@@ -10,10 +11,6 @@ import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { IM_PLATFORM_LABELS } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
-import {
-  getProfileSwitchGeneration,
-  isCurrentProfileGeneration,
-} from "@/lib/session-profile";
 import { useConfirm } from "@/lib/use-confirm";
 import s from "./disconnect-platform-section.module.css";
 
@@ -65,16 +62,19 @@ export function DisconnectPlatformSection({
   const displayProfile = profileDisplay.format(activeProfile);
 
   const handleDisconnect = async () => {
-    const originGen = getProfileSwitchGeneration();
-    const originConn = getHomeChannelConnectionScope();
+    if (isRemote) return;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
     const originProfile = activeProfile;
 
     const ok = await confirm({
       title: `停用${label}并清除凭证？`,
       body: (
         <>
-          将停用档案「{displayProfile}」下的 {label} 接入，清除本档案保存的机器人密钥、凭据与 Home
-          频道绑定。此操作不会影响或删除历史对话记录。
+          将停用档案「{displayProfile}」下的 {label} 接入，清除本档案的平台环境变量并尝试清空
+          Home 频道绑定。此操作不会影响或删除历史对话记录。
+          {platform === "weixin"
+            ? "（注意：本机 weixin/accounts/*.json 或手动写入 config.yaml 的旧 token 不会经由环境变量接口删除，但停用状态下不会自动重连。）"
+            : null}
         </>
       ),
       confirmLabel: "停用并清除",
@@ -83,12 +83,7 @@ export function DisconnectPlatformSection({
       focusMessage: true,
     });
 
-    if (
-      !ok ||
-      !mountedRef.current ||
-      !isCurrentProfileGeneration(originGen) ||
-      getHomeChannelConnectionScope() !== originConn
-    ) {
+    if (!ok || !isWriteFenceValid(originFence)) {
       return;
     }
 
@@ -98,40 +93,35 @@ export function DisconnectPlatformSection({
       const outcome = await disconnect.mutateAsync({
         platformInfo,
         profile: originProfile,
-        expectedGeneration: originGen,
-        expectedConnectionScope: originConn,
+        fence: originFence,
       });
-      if (
-        !mountedRef.current ||
-        !isCurrentProfileGeneration(originGen) ||
-        getHomeChannelConnectionScope() !== originConn
-      ) {
+      if (!isWriteFenceValid(originFence)) {
         return;
       }
       onDisconnected?.();
       const hotApplied = Boolean(outcome.updateResult.hot_served || outcome.updateResult.live?.applied);
-      if (outcome.homeChannelWarning) {
+      const weixinScopeNote =
+        platform === "weixin"
+          ? "（本机 weixin/accounts/*.json 或手动写入 YAML 的 token 若存在仍会保留，但停用状态下不会自动重连。）"
+          : "";
+      if (!outcome.homeChannelCleared) {
         setFeedback({
           tone: "warn",
-          text: `${label}已停用并清除本档案凭证，但清空 Home 频道绑定未完成：${outcome.homeChannelWarning}`,
+          text: `已停用${label}并清除本档案的平台环境变量，但未能清空 Home 频道绑定：${outcome.homeChannelWarning ?? "未知原因"}${weixinScopeNote}`,
         });
       } else if (hotApplied) {
         setFeedback({
-          tone: "ok",
-          text: `已停用${label}、清除本档案凭证与 Home 频道绑定，并已通知运行中的网关生效。`,
+          tone: platform === "weixin" ? "warn" : "ok",
+          text: `已停用${label}、清除本档案的平台环境变量并清空 Home 频道绑定，并已通知运行中的网关生效。${weixinScopeNote}`,
         });
       } else {
         setFeedback({
           tone: "warn",
-          text: `已停用${label}、清除本档案凭证与 Home 频道绑定；若网关正在运行，重启网关后将彻底断开。`,
+          text: `已停用${label}、清除本档案的平台环境变量并清空 Home 频道绑定；若网关正在运行，重启网关后将彻底断开。${weixinScopeNote}`,
         });
       }
     } catch (error) {
-      if (
-        !mountedRef.current ||
-        !isCurrentProfileGeneration(originGen) ||
-        getHomeChannelConnectionScope() !== originConn
-      ) {
+      if (!isWriteFenceValid(originFence)) {
         return;
       }
       setErrorText(error instanceof Error ? error.message : String(error || "停用失败，请稍后重试。"));

@@ -17,7 +17,7 @@ import {
   explainMessagingFailure,
   explainWecomFailure,
 } from "@/lib/im-onboarding-diagnostics";
-import { fetchJSON, postJSON } from "@/lib/transport";
+import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import {
   ImOnboardingRoute,
@@ -31,6 +31,7 @@ vi.mock("@/lib/transport", async (original) => ({
   ...(await original<typeof import("@/lib/transport")>()),
   fetchJSON: vi.fn(),
   postJSON: vi.fn(),
+  putJSON: vi.fn(async () => ({ ok: true, platform: "wecom", hot_served: true, live: { applied: true } })),
 }));
 
 const wecomCn13 = [
@@ -476,5 +477,41 @@ describe("企业微信诊断错误映射与侧栏检查", () => {
     expect(wecomRailCopy).toContain("wecom_auth_failed");
     expect(wecomRailCopy).toContain("wecom_ws_disconnected");
     expect(wecomRailCopy).toContain("wecom_kicked");
+  });
+
+  it("P1-4: 手动重新接入企业微信恢复 enabled:true，仅切换群聊策略不擅自重新启用", async () => {
+    desktop.imOnboardingState.mockResolvedValue({
+      platform: "wecom",
+      currentProfile: "default",
+      hermesHome: "/tmp/hh",
+      envPath: "/tmp/hh/.env",
+      configured: {
+        WECOM_BOT_ID: { isSet: true, redactedValue: "bot_••old" },
+        WECOM_SECRET: { isSet: true, redactedValue: "••••old" },
+      },
+      openToAll: false,
+      wecomGroupPolicy: "pairing",
+    });
+    vi.mocked(putJSON).mockClear();
+
+    open();
+    // 1. Policy-only toggle (saveSettings) must NOT send PUT { enabled: true }.
+    const groupCheckbox = await screen.findByRole("checkbox", { name: /允许在群聊中/ });
+    fireEvent.click(groupCheckbox);
+    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+
+    // 2. Deliberate manual credential save MUST restore enabled:true.
+    fireEvent.click(screen.getByRole("button", { name: /已有智能机器人？手动填写/ }));
+    fireEvent.change(screen.getByLabelText(/Bot ID/), { target: { value: "bot_reconnected" } });
+    fireEvent.change(screen.getByLabelText(/Secret/), { target: { value: "sec_reconnected" } });
+    fireEvent.click(screen.getByRole("button", { name: "验证并保存" }));
+    await waitFor(() =>
+      expect(vi.mocked(putJSON)).toHaveBeenCalledWith(
+        "/api/messaging/platforms/wecom?profile=default",
+        { enabled: true },
+        expect.anything(),
+      ),
+    );
   });
 });

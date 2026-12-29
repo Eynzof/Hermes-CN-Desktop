@@ -22,7 +22,15 @@ import {
   useTestMessagingPlatform,
 } from "@/hooks/use-im-onboarding";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
+import {
+  captureHomeChannelWriteFence,
+  isFenceAbortError,
+  isWriteFenceValid,
+  useClearHomeChannel,
+  useEnableMessagingPlatform,
+} from "@/hooks/use-home-channel";
 import { PairingRequests } from "@/components/pairing/pairing-requests";
+import { isHomeChannelUnsupportedError, parseHomeChannelError } from "@/lib/home-channel";
 import { buildImDiagnosticBundle, buildImDiagnosticPrompt } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -82,12 +90,15 @@ export function WeixinRoute() {
 }
 
 function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | undefined) => void }) {
+  const activeProfile = useActiveProfileName();
   const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("weixin");
   const statusQuery = useStatus();
   const begin = useBeginImOnboarding();
   const poll = usePollImOnboarding();
   const apply = useApplyImOnboarding("weixin");
+  const enablePlatform = useEnableMessagingPlatform("weixin");
+  const clearHome = useClearHomeChannel();
   const messagingPlatformQuery = useMessagingPlatform("weixin");
   const testPlatform = useTestMessagingPlatform("weixin");
   const createAndSendSession = useCreateAndSendSession();
@@ -104,6 +115,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
   const [pollResult, setPollResult] = useState<ImOnboardingPollResult | null>(null);
   const [result, setResult] = useState<ImOnboardingApplyResult | null>(null);
+  const [botSwitchHomeWarning, setBotSwitchHomeWarning] = useState<string | null>(null);
   const [diagnosticPending, setDiagnosticPending] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
@@ -126,8 +138,12 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const scannedUserId = isSet(credential?.userId) ? credential.userId : null;
   const isRemote = runtime.isRemote();
   const busy = isRemote || begin.isPending || poll.isPending || apply.isPending;
+  const trimmedAccountId = accountId.trim();
+  const trimmedToken = token.trim();
   const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
-  const canApplyManual = Boolean(accountId.trim() && token.trim());
+  const canApplyManual = Boolean(trimmedAccountId && trimmedToken);
+  const hasPartialManualCredentials =
+    !canApplyQr && Boolean(trimmedAccountId || trimmedToken) && !canApplyManual;
   const canApplySaved = Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
   const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
@@ -196,7 +212,6 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     }
   }, [pollResult?.status, scannedUserId?.fingerprint, dmPolicy]);
 
-  const shouldAutoWeixinHomeChannel = Boolean(scannedUserId) && !homeChannel.trim();
   const useScannedUserId = Boolean(scannedUserId) && dmPolicy === "allowlist";
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
   const allowPolicyReady = dmPolicy === "open" || dmPolicy === "pairing" || Boolean(useScannedUserId || manualAllowedCount > 0);
@@ -224,23 +239,78 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     } else {
       patch.WEIXIN_ALLOWED_USERS = "";
     }
-    if (shouldAutoWeixinHomeChannel || homeChannel.trim()) {
-      patch.WEIXIN_HOME_CHANNEL = shouldAutoWeixinHomeChannel ? WEIXIN_SCANNED_USER_ID_TOKEN : homeChannel.trim();
+    // Never rewrite WEIXIN_HOME_CHANNEL from the scanned user ID; only forward an explicit
+    // manual override so clearing Home via <HomeChannelCard /> stays clear on subsequent saves.
+    if (homeChannel.trim()) {
+      patch.WEIXIN_HOME_CHANNEL = homeChannel.trim();
     }
     return patch;
   };
   const save = () => {
-    const useSavedCredentials = !canApplyQr && !canApplyManual && canApplySaved;
+    if (hasPartialManualCredentials) return;
+    const isNewCredentialSave = canApplyQr || canApplyManual;
+    const useSavedCredentials = !isNewCredentialSave && canApplySaved;
+    const hadSavedAccount = Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet);
+    const previousAccountFingerprint = configured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
+    const previousAccountRedacted = configured.WEIXIN_ACCOUNT_ID?.redactedValue ?? null;
+    const qrAccountFingerprint = canApplyQr ? credential?.accountId?.fingerprint ?? null : null;
+    const qrAccountRedacted = canApplyQr ? credential?.accountId?.redactedValue ?? null : null;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
+    const originProfile = stateQuery.data?.currentProfile ?? activeProfile;
+    setBotSwitchHomeWarning(null);
+
     apply.mutate({
       platform: "weixin",
       flowId: canApplyQr ? flow?.flowId : undefined,
-      manualCredentials: canApplyQr || useSavedCredentials ? undefined : { accountId, token, baseUrl },
+      manualCredentials: canApplyQr || useSavedCredentials
+        ? undefined
+        : { accountId: trimmedAccountId, token: trimmedToken, baseUrl },
       settings: settings({ useSavedCredentials }),
       restartGateway: true,
       expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
     }, {
       onSuccess: (next) => {
         if (mountedRef.current) setResult(next);
+        if (!isNewCredentialSave) return;
+
+        const nextAccountFingerprint =
+          next.written?.WEIXIN_ACCOUNT_ID?.fingerprint ?? qrAccountFingerprint;
+        const nextAccountRedacted =
+          next.written?.WEIXIN_ACCOUNT_ID?.redactedValue ?? qrAccountRedacted;
+        const switchedBot =
+          hadSavedAccount &&
+          (previousAccountFingerprint && nextAccountFingerprint
+            ? nextAccountFingerprint !== previousAccountFingerprint
+            : previousAccountRedacted && nextAccountRedacted
+              ? nextAccountRedacted !== previousAccountRedacted
+              : false);
+
+        void (async () => {
+          try {
+            await enablePlatform.mutateAsync({ profile: originProfile, fence: originFence });
+          } catch (error) {
+            if (isFenceAbortError(error)) return;
+          }
+          if (!switchedBot || !isWriteFenceValid(originFence)) return;
+          try {
+            await clearHome.mutateAsync({
+              platform: "weixin",
+              profile: originProfile,
+              fence: originFence,
+            });
+          } catch (error) {
+            if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+            if (isHomeChannelUnsupportedError(error)) {
+              setBotSwitchHomeWarning(
+                "已切换到新微信机器人，但当前内核暂不支持通过接口自动清空旧机器人的 YAML Home 频道绑定，升级内核后可一键清空。",
+              );
+            } else {
+              setBotSwitchHomeWarning(
+                `已切换到新微信机器人，但清空旧机器人 Home 频道绑定失败：${parseHomeChannelError(error).message}`,
+              );
+            }
+          }
+        })();
       },
     });
   };
@@ -252,14 +322,14 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
         ...(useScannedUserId ? [`扫码用户 ${last(scannedUserId)}`] : []),
         ...(manualAllowedCount > 0 ? [`手动 ${manualAllowedCount} 个`] : []),
       ]) || "缺少用户 ID";
-  const homeChannelReview = shouldAutoWeixinHomeChannel ? `扫码用户 ${last(scannedUserId)}` : homeChannel.trim() || "保持原配置";
+  const homeChannelReview = homeChannel.trim() || "保持原配置";
   const rows: Array<[string, string, string]> = [
     ["账号 ID", `WEIXIN_ACCOUNT_ID=${credential?.accountId?.redactedValue ?? accountId}`, credential ? "扫码返回" : "手动"],
     ["认证 Token", `WEIXIN_TOKEN=${credential?.token?.redactedValue ?? (token ? "••••" : "")}`, "敏感"],
     ["私聊策略", `WEIXIN_DM_POLICY=${dmPolicyValue}`, dmPolicy === "open" ? "试用开放" : dmPolicy === "pairing" ? "需要确认" : "只允许白名单"],
     ["允许用户", `WEIXIN_ALLOWED_USERS=${allowedUsersReview}`, dmPolicy === "pairing" ? "无需预填" : allowPolicyReady ? "可保存" : "缺少用户 ID"],
     ["允许所有用户", `WEIXIN_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, "安全默认"],
-    ["默认通知对象", `WEIXIN_HOME_CHANNEL=${homeChannelReview}`, shouldAutoWeixinHomeChannel ? "自动设置" : homeChannel.trim() ? "已填写" : "不改动"],
+    ["默认通知对象", `WEIXIN_HOME_CHANNEL=${homeChannelReview}`, homeChannel.trim() ? "已填写" : "不改动"],
   ];
   const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
     platform: "weixin",
@@ -354,7 +424,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             {credential ? (
               <div className={s.identityNote}>
                 <b>已拿到微信扫码信息</b>
-                <span>账号 <code>{last(credential.accountId)}</code> 和口令会自动保存；如果扫码返回了用户 ID，桌面端会自动写入 <code>WEIXIN_ALLOWED_USERS</code> 和 <code>WEIXIN_HOME_CHANNEL</code>。</span>
+                <span>账号 <code>{last(credential.accountId)}</code> 和口令会自动保存；如果扫码返回了用户 ID，桌面端会自动写入 <code>WEIXIN_ALLOWED_USERS</code>。默认通知对象请在下方 Home 频道卡片配置，或由首条获准私聊自动设置。</span>
               </div>
             ) : (
               <div className={s.identityNote}>
@@ -374,6 +444,12 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                 <div className={s.advancedBody}>
                   <Field label="微信接入账号" desc="扫码成功后自动带出；恢复旧配置时才需要手动填。" meta="WEIXIN_ACCOUNT_ID"><input value={accountId} onChange={(e) => setAccountId(e.target.value)} placeholder={last(credential?.accountId)} /></Field>
                   <Field label="微信接入口令" desc="敏感信息，只保存在当前档案。" meta="WEIXIN_TOKEN"><input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={last(credential?.token)} /></Field>
+                  {hasPartialManualCredentials ? (
+                    <div className={s.errorBox} role="alert" data-testid="weixin-partial-manual-error">
+                      <SysFailIcon size={16} />
+                      <span>切换或手动填写微信账号时，必须同时填写新的微信接入账号和接入口令；仅修改访问策略请将这两栏留空。</span>
+                    </div>
+                  ) : null}
                   <Field label="消息接口地址" desc="保持默认即可，不确定就别改。" meta="WEIXIN_BASE_URL"><input value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setBaseUrlEdited(true); }} /></Field>
                   <Field label="媒体接口地址" desc="用于图片、文件等媒体内容，默认即可。" meta="WEIXIN_CDN_BASE_URL"><input value={cdnBaseUrl} onChange={(e) => { setCdnBaseUrl(e.target.value); setCdnBaseUrlEdited(true); }} /></Field>
                 </div>
@@ -398,12 +474,20 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                 <Field label="额外允许用户" desc="可选。多个微信用户 ID 用英文逗号分隔；不确定就留空。" meta="WEIXIN_ALLOWED_USERS"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="wxid_xxx,wxid_yyy" /></Field>
               </>
             )}
-            <Field label="默认通知对象" desc={scannedUserId ? "留空会自动使用本次扫码用户；也可以手动指定 filehelper 或微信 user_id。" : "用于定时任务和通知；扫码成功后可自动填，也可以手动填。"} meta="WEIXIN_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedUserId ? "留空自动使用扫码用户" : "wxid_xxx / filehelper / user_id"} /></Field>
+            <Field label="默认通知对象" desc="可选，留空不改动当前 Home 频道（推荐在下方 Home 频道卡片中统一管理）。" meta="WEIXIN_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder="留空不改动，或填 wxid_xxx / filehelper" /></Field>
           </section>
           <SectionTitle title="保存前看一眼" meta="口令会自动隐藏" />
           <ReviewTable rows={rows} />
-          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : canApplySaved ? "保存设置并重启网关" : "重新启动网关"}</button></div>
+          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || hasPartialManualCredentials || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : canApplySaved ? "保存设置并重启网关" : "重新启动网关"}</button></div>
           <ApplyResult result={result} />
+          {botSwitchHomeWarning ? (
+            <div className={s.actionFeedback} data-tone="info" role="status">
+              <div>
+                <b>旧机器人 Home 频道清理提示</b>
+                <span>{botSwitchHomeWarning}</span>
+              </div>
+            </div>
+          ) : null}
           <PairingRequests platform="weixin" platformLabel="微信" />
           <HomeChannelCard platform="weixin" platformLabel="微信" />
           <SectionTitle num="[ STEP 05 ]" title="发一条消息试试" meta="私聊微信机器人，确认真的能回复" />

@@ -210,4 +210,67 @@ describe("resolvePlatformClearEnvKeys", () => {
       "WEIXIN_TOKEN",
     ]);
   });
+
+  it("P1-2: restricts clear_env to platform-owned allowlist and never deletes wecom_callback or QQ_STT_API_KEY", () => {
+    const wecomInfo = MessagingPlatformInfo.parse({
+      id: "wecom",
+      name: "WeCom",
+      env_vars: [
+        { key: "WECOM_BOT_ID", required: true },
+        { key: "WECOM_SECRET", required: true, is_password: true },
+        { key: "WECOM_ALLOWED_USERS", required: false },
+        { key: "WECOM_ALLOW_ALL_USERS", required: false },
+        { key: "WECOM_GROUP_ALLOWED_USERS", required: false },
+        { key: "WECOM_HOME_CHANNEL", required: false },
+        // Core prefix-discovery merges sibling wecom_callback fields into wecom's env_vars row:
+        { key: "WECOM_CALLBACK_CORP_ID", required: false },
+        { key: "WECOM_CALLBACK_CORP_SECRET", required: false, is_password: true },
+        { key: "WECOM_CALLBACK_TOKEN", required: false, is_password: true },
+        { key: "WECOM_CALLBACK_ENCODING_AES_KEY", required: false, is_password: true },
+        { key: "WECOM_CALLBACK_ALLOWED_USERS", required: false },
+      ],
+    });
+    const wecomKeys = resolvePlatformClearEnvKeys("wecom", wecomInfo);
+    expect(wecomKeys).toEqual(
+      expect.arrayContaining([
+        "WECOM_BOT_ID",
+        "WECOM_SECRET",
+        "WECOM_ALLOWED_USERS",
+        "WECOM_ALLOW_ALL_USERS",
+        "WECOM_GROUP_ALLOWED_USERS",
+        "WECOM_HOME_CHANNEL",
+      ]),
+    );
+    expect(wecomKeys).not.toContain("WECOM_CALLBACK_CORP_ID");
+    expect(wecomKeys).not.toContain("WECOM_CALLBACK_CORP_SECRET");
+    expect(wecomKeys).not.toContain("WECOM_CALLBACK_TOKEN");
+    expect(wecomKeys).not.toContain("WECOM_CALLBACK_ENCODING_AES_KEY");
+    expect(wecomKeys).not.toContain("WECOM_CALLBACK_ALLOWED_USERS");
+
+    const qqInfo = MessagingPlatformInfo.parse({
+      id: "qqbot",
+      name: "QQ Bot",
+      env_vars: [
+        { key: "QQ_APP_ID", required: true },
+        { key: "QQ_CLIENT_SECRET", required: true, is_password: true },
+        { key: "QQ_ALLOWED_USERS", required: false },
+        { key: "QQ_GROUP_ALLOWED_USERS", required: false },
+        { key: "QQ_ALLOW_ALL_USERS", required: false },
+        { key: "QQ_HOME_CHANNEL", required: false },
+        { key: "QQ_STT_API_KEY", required: false, is_password: true },
+      ],
+    });
+    const qqKeys = resolvePlatformClearEnvKeys("qqbot", qqInfo);
+    expect(qqKeys).toEqual(
+      expect.arrayContaining([
+        "QQ_APP_ID",
+        "QQ_CLIENT_SECRET",
+        "QQ_ALLOWED_USERS",
+        "QQ_GROUP_ALLOWED_USERS",
+        "QQ_ALLOW_ALL_USERS",
+        "QQ_HOME_CHANNEL",
+      ]),
+    );
+    expect(qqKeys).not.toContain("QQ_STT_API_KEY");
+  });
 });

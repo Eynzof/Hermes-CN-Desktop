@@ -410,17 +410,22 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
 }
 
 /**
- * Canonical credential, allowlist, and legacy Home env keys to clear when
- * disabling/disconnecting a platform via `PUT /api/messaging/platforms/{platform}`.
+ * Strict per-platform allowlist of credential, allowlist, and legacy Home env keys
+ * owned exclusively by each integration.
+ *
+ * Core's `/api/messaging/platforms` catalog merges prefix-discovered fields from sibling
+ * integrations (e.g. `WECOM_CALLBACK_*` under `wecom`, `QQ_STT_API_KEY` under `qqbot`).
+ * Intersecting this explicit allowlist against `platformInfo.env_vars` guarantees we
+ * never send HTTP 400 undeclared keys AND never delete another integration's secrets.
  */
-const PLATFORM_CLEAR_ENV_CANDIDATES: Record<ImPlatform, readonly string[]> = {
+const PLATFORM_CLEAR_ENV_ALLOWLIST: Record<ImPlatform, readonly string[]> = {
   feishu: [
     "FEISHU_APP_ID",
     "FEISHU_APP_SECRET",
     "FEISHU_ENCRYPT_KEY",
     "FEISHU_VERIFICATION_TOKEN",
-    "FEISHU_ALLOWED_USERS",
     "FEISHU_ALLOW_ALL_USERS",
+    "FEISHU_ALLOWED_USERS",
     "FEISHU_HOME_CHANNEL",
     "FEISHU_HOME_CHANNEL_NAME",
     "FEISHU_HOME_CHANNEL_THREAD_ID",
@@ -430,8 +435,9 @@ const PLATFORM_CLEAR_ENV_CANDIDATES: Record<ImPlatform, readonly string[]> = {
     "WEIXIN_TOKEN",
     "WEIXIN_BASE_URL",
     "WEIXIN_CDN_BASE_URL",
-    "WEIXIN_ALLOWED_USERS",
     "WEIXIN_ALLOW_ALL_USERS",
+    "WEIXIN_ALLOWED_USERS",
+    "WEIXIN_GROUP_ALLOWED_USERS",
     "WEIXIN_HOME_CHANNEL",
     "WEIXIN_HOME_CHANNEL_NAME",
     "WEIXIN_HOME_CHANNEL_THREAD_ID",
@@ -439,8 +445,8 @@ const PLATFORM_CLEAR_ENV_CANDIDATES: Record<ImPlatform, readonly string[]> = {
   dingtalk: [
     "DINGTALK_CLIENT_ID",
     "DINGTALK_CLIENT_SECRET",
-    "DINGTALK_ALLOWED_USERS",
     "DINGTALK_ALLOW_ALL_USERS",
+    "DINGTALK_ALLOWED_USERS",
     "DINGTALK_HOME_CHANNEL",
     "DINGTALK_HOME_CHANNEL_NAME",
     "DINGTALK_HOME_CHANNEL_THREAD_ID",
@@ -448,8 +454,9 @@ const PLATFORM_CLEAR_ENV_CANDIDATES: Record<ImPlatform, readonly string[]> = {
   wecom: [
     "WECOM_BOT_ID",
     "WECOM_SECRET",
-    "WECOM_ALLOWED_USERS",
     "WECOM_ALLOW_ALL_USERS",
+    "WECOM_ALLOWED_USERS",
+    "WECOM_GROUP_ALLOWED_USERS",
     "WECOM_HOME_CHANNEL",
     "WECOM_HOME_CHANNEL_NAME",
     "WECOM_HOME_CHANNEL_THREAD_ID",
@@ -457,15 +464,15 @@ const PLATFORM_CLEAR_ENV_CANDIDATES: Record<ImPlatform, readonly string[]> = {
   qqbot: [
     "QQ_APP_ID",
     "QQ_CLIENT_SECRET",
+    "QQ_ALLOW_ALL_USERS",
     "QQ_ALLOWED_USERS",
     "QQ_GROUP_ALLOWED_USERS",
-    "QQ_ALLOW_ALL_USERS",
-    "QQBOT_HOME_CHANNEL",
-    "QQBOT_HOME_CHANNEL_NAME",
-    "QQBOT_HOME_CHANNEL_THREAD_ID",
     "QQ_HOME_CHANNEL",
     "QQ_HOME_CHANNEL_NAME",
     "QQ_HOME_CHANNEL_THREAD_ID",
+    "QQBOT_HOME_CHANNEL",
+    "QQBOT_HOME_CHANNEL_NAME",
+    "QQBOT_HOME_CHANNEL_THREAD_ID",
   ],
 };
 
@@ -480,34 +487,18 @@ const PLATFORM_MINIMAL_REQUIRED_KEYS: Record<ImPlatform, readonly string[]> = {
 /**
  * Computes the safe `clear_env` list for `PUT /api/messaging/platforms/{platform}`.
  *
- * Core rejects any `clear_env` key outside `entry["env_vars"]` with HTTP 400.
- * When `platformInfo.env_vars` is available, we intersect our clear candidates
- * (plus any required/password/home key the running Core exposes) against the
- * server's declared `env_vars`, guaranteeing compatibility across both `cn.16`
- * and `v1.0.9` (`8807c94c866`).
+ * Strictly intersects the platform's own explicit allowlist with `platformInfo.env_vars`
+ * (never auto-sweeping unknown `required` / `is_password` fields from sibling integrations).
  */
 export function resolvePlatformClearEnvKeys(
   platform: ImPlatform,
   platformInfo?: MessagingPlatformInfo | null,
 ): string[] {
-  const candidates = PLATFORM_CLEAR_ENV_CANDIDATES[platform];
+  const allowlist = PLATFORM_CLEAR_ENV_ALLOWLIST[platform];
   const declared = platformInfo?.env_vars ?? [];
   if (declared.length === 0) {
     return [...PLATFORM_MINIMAL_REQUIRED_KEYS[platform]];
   }
   const declaredKeys = new Set(declared.map((item) => item.key));
-  const out = new Set<string>();
-  for (const key of candidates) {
-    if (declaredKeys.has(key)) out.add(key);
-  }
-  for (const item of declared) {
-    if (
-      item.required ||
-      item.is_password ||
-      /_HOME_CHANNEL(?:_NAME|_THREAD_ID)?$/.test(item.key)
-    ) {
-      out.add(item.key);
-    }
-  }
-  return Array.from(out);
+  return allowlist.filter((key) => declaredKeys.has(key));
 }

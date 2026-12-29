@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MutationOkResponse, PairingListResponse } from "@hermes/protocol";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { GatewayRpcError, getGatewayClient } from "@/lib/gateway-client";
+import { runtime } from "@/lib/runtime";
 import { isExplicitProfileRouting, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON } from "@/lib/transport";
 
@@ -9,6 +10,9 @@ const PAIRING_POLL_MS = 5_000;
 
 /** 内核明确拒绝重读配置（不是断线）。连着别处启动的 Hermes 时会这样，重试没有用。 */
 export class ReloadRefusedError extends Error {}
+
+/** 桌面端远程模式下禁止修改远程主机上的配对名单。 */
+export class RemotePairingBlockedError extends Error {}
 
 /** 某个消息平台的使用申请：谁在等允许、谁已经被允许。 */
 export function usePairing(platform: string) {
@@ -30,6 +34,11 @@ export function useApprovePairing(platform: string) {
   const profile = useActiveProfileName();
   return useMutation<unknown, Error, string>({
     mutationFn: async (requestId) => {
+      if (runtime.isRemote()) {
+        throw new RemotePairingBlockedError(
+          "远程模式下不支持从桌面端批准配对申请。请直接在远程主机或已鉴权的网页端操作。",
+        );
+      }
       const wired = wireProfile(profile);
       // 旧版单档案 dashboard 批准前需重读 .env；规范多档案网关拒绝无 session_id 的 reload.env，
       // 且其 PairingStore 直接按档案读写磁盘（每个回合亦独立加载 .env 密钥作用域），无需此 RPC。

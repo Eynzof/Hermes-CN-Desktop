@@ -12,6 +12,12 @@ import {
   useImOnboardingState,
   usePollImOnboarding,
 } from "@/hooks/use-im-onboarding";
+import {
+  captureHomeChannelWriteFence,
+  isFenceAbortError,
+  useEnableMessagingPlatform,
+} from "@/hooks/use-home-channel";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 
@@ -101,10 +107,12 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
   platform: QrImPlatform,
   options?: UseQrImOnboardingOptions,
 ) {
+  const activeProfile = useActiveProfileName();
   const stateQuery = useImOnboardingState(platform);
   const begin = useBeginImOnboarding();
   const poll = usePollImOnboarding();
   const apply = useApplyImOnboarding(platform);
+  const enablePlatform = useEnableMessagingPlatform(platform);
   const statusQuery = useStatus();
   const sessionAtom = useMemo(() => PLATFORM_SESSION_ATOMS[platform], [platform]);
   const [stored, setStored] = useAtom(sessionAtom);
@@ -179,8 +187,10 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
     if (saveInFlight.current) return;
     saveInFlight.current = true;
     try {
+      const originFence = captureHomeChannelWriteFence();
       const target = await resolveHome();
       if (!target) return;
+      const originProfile = stateQuery.data?.currentProfile ?? activeProfile;
       const update = (next: QrImSave) =>
         setStored((prev) => {
           const base =
@@ -206,6 +216,7 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
           ? (before.data.gateway_pid ?? undefined)
           : null
         : undefined;
+      let appliedOk = false;
       await apply
         .mutateAsync({
           platform,
@@ -216,9 +227,23 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
           expectedHermesHome: target,
         })
         .then(
-          (result) => update({ state: "saved", result, error: null, gatewayBefore }),
+          (result) => {
+            appliedOk = true;
+            update({ state: "saved", result, error: null, gatewayBefore });
+          },
           (error) => update({ state: "failed", result: null, error: errorText(error) }),
         );
+      // Deliberate scan/manual reconnect restores enabled:true in config.yaml.
+      // Policy-only saves (`kind === "settings"`) must never re-enable an explicitly disabled platform.
+      if (appliedOk && (kind === "scan" || kind === "manual")) {
+        await enablePlatform
+          .mutateAsync({ profile: originProfile, fence: originFence })
+          .catch((error) => {
+            if (!isFenceAbortError(error)) {
+              // Best-effort when gateway HTTP API is offline; .env save already succeeded.
+            }
+          });
+      }
     } finally {
       saveInFlight.current = false;
     }

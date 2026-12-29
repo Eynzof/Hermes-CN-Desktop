@@ -95,3 +95,27 @@ it("读不到申请时说明正在重试", async () => {
   show();
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("自动重试"));
 });
+
+it("P1-1 远程模式下禁用允许按钮并拦截配对批准请求", async () => {
+  const prevRuntime = window.__HERMES_RUNTIME__;
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    apiBaseUrl: "https://remote.example.test",
+    gatewayUrl: "wss://remote.example.test/api/ws",
+    connectionMode: "remote",
+    currentProfile: "default",
+  };
+  try {
+    show();
+    await screen.findByText("小王");
+    const allowBtn = screen.getByRole("button", { name: "允许 小王" }) as HTMLButtonElement;
+    expect(allowBtn.disabled).toBe(true);
+    expect(screen.getByTestId("pairing-remote-readonly")).toBeTruthy();
+    fireEvent.click(allowBtn);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(request).not.toHaveBeenCalled();
+    expect(postMock).not.toHaveBeenCalled();
+  } finally {
+    window.__HERMES_RUNTIME__ = prevRuntime;
+  }
+});

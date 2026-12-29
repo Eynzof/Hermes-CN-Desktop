@@ -124,7 +124,7 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(putJSON)).toHaveBeenCalledWith(
       "/api/messaging/home-channel?profile=research",
-      { platform: "qqbot", chat_id: "500", thread_id: null, name: "科研日报群" },
+      { platform: "qqbot", chat_id: "500", thread_id: null },
       expect.anything(),
     );
     expect(await screen.findByText(/未收到网关热生效确认/)).toBeTruthy();
@@ -201,7 +201,7 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(putJSON)).toHaveBeenCalledWith(
       "/api/messaging/home-channel?profile=default",
-      { platform: "feishu", chat_id: "oc_group", thread_id: "omt_2", name: "研发群" },
+      { platform: "feishu", chat_id: "oc_group", thread_id: "omt_2" },
       expect.anything(),
     );
     expect(await screen.findByText(/网关正在处理热更新（连接中/)).toBeTruthy();
@@ -303,5 +303,139 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
       undefined,
       expect.anything(),
     );
+  });
+
+  it("P1-1: disables all Home mutations in Remote mode while keeping authenticated Webapp writable", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "https://remote.example.test",
+      gatewayUrl: "wss://remote.example.test/api/ws",
+      connectionMode: "remote",
+      currentProfile: "default",
+    };
+    vi.mocked(fetchJSON).mockResolvedValue({
+      profile: "default",
+      platforms: [
+        {
+          platform: "feishu",
+          name: "Feishu",
+          home_channel: { chat_id: "oc_old", name: "旧群", thread_id: null, source: "explicit" },
+          reachability: { cron: true, send_message: true, notices: true },
+          reasons: {},
+          candidates: [
+            {
+              chat_id: "oc_new",
+              thread_id: null,
+              name: "新群",
+              chat_type: "group",
+              session_id: "s1",
+              reachability: { cron: true, send_message: true, notices: true },
+              reasons: {},
+            },
+          ],
+        },
+      ],
+    } as never);
+
+    renderCard("feishu", "default");
+    expect(await screen.findByTestId("home-channel-remote-readonly")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "设为 Home 频道" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "清空 Home 频道" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("combobox", { name: "飞书 Home 频道候选目标" }) as HTMLSelectElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "设为 Home 频道" }));
+    fireEvent.click(screen.getByRole("button", { name: "清空 Home 频道" }));
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+
+    // Authenticated Webapp surface stays writable:
+    cleanup();
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "managed",
+      currentProfile: "default",
+    };
+    window.__HERMES_UI_SURFACE__ = "webapp";
+    try {
+      renderCard("feishu", "default");
+      expect(await screen.findByText("旧群")).toBeTruthy();
+      expect(screen.queryByTestId("home-channel-remote-readonly")).toBeNull();
+      expect((screen.getByRole("button", { name: "设为 Home 频道" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByRole("button", { name: "清空 Home 频道" }) as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      delete window.__HERMES_UI_SURFACE__;
+    }
+  });
+
+  it("P2-2: omits optional name when saving unedited candidate with >256-char or ${...} interpolation-like display name", async () => {
+    const longName = "超长频道名称".repeat(50);
+    expect(longName.length).toBeGreaterThan(256);
+    vi.mocked(fetchJSON).mockResolvedValue({
+      profile: "default",
+      platforms: [
+        {
+          platform: "feishu",
+          name: "Feishu",
+          home_channel: null,
+          reachability: { cron: false, send_message: false, notices: false },
+          reasons: { cron: "home_unset", send_message: "home_unset", notices: "home_unset" },
+          candidates: [
+            {
+              chat_id: "oc_long",
+              thread_id: null,
+              name: longName,
+              chat_type: "group",
+              session_id: "s1",
+              reachability: { cron: true, send_message: true, notices: true },
+              reasons: {},
+            },
+            {
+              chat_id: "oc_interp",
+              thread_id: "omt_1",
+              name: "Alerts ${SECRET_TOKEN}",
+              chat_type: "group",
+              session_id: "s2",
+              reachability: { cron: true, send_message: true, notices: true },
+              reasons: {},
+            },
+          ],
+        },
+      ],
+    } as never);
+    vi.mocked(putJSON).mockResolvedValue({
+      ok: true,
+      profile: "default",
+      platform: "feishu",
+      home_channel: { chat_id: "oc_long", name: "oc_long", thread_id: null, source: "explicit" },
+      reachability: { cron: true, send_message: true, notices: true },
+      reasons: {},
+      hot_served: true,
+      live: { applied: true },
+    } as never);
+
+    renderCard("feishu", "default");
+    const select = (await screen.findByRole("combobox", {
+      name: "飞书 Home 频道候选目标",
+    })) as HTMLSelectElement;
+
+    // 1. Save >256-char candidate -> body must omit `name`.
+    fireEvent.click(screen.getByRole("button", { name: "设为 Home 频道" }));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(putJSON).mock.calls[0]?.[1]).toEqual({
+      platform: "feishu",
+      chat_id: "oc_long",
+      thread_id: null,
+    });
+    expect("name" in (vi.mocked(putJSON).mock.calls[0]?.[1] as Record<string, unknown>)).toBe(false);
+
+    // 2. Save ${SECRET_TOKEN} candidate -> body must omit `name`.
+    fireEvent.change(select, { target: { value: select.options[1]!.value } });
+    fireEvent.click(screen.getByRole("button", { name: "设为 Home 频道" }));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(putJSON).mock.calls[1]?.[1]).toEqual({
+      platform: "feishu",
+      chat_id: "oc_interp",
+      thread_id: "omt_1",
+    });
+    expect("name" in (vi.mocked(putJSON).mock.calls[1]?.[1] as Record<string, unknown>)).toBe(false);
   });
 });

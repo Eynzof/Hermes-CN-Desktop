@@ -22,6 +22,11 @@ import {
   useTestMessagingPlatform,
 } from "@/hooks/use-im-onboarding";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
+import {
+  captureHomeChannelWriteFence,
+  isFenceAbortError,
+  useEnableMessagingPlatform,
+} from "@/hooks/use-home-channel";
 import { PairingRequests } from "@/components/pairing/pairing-requests";
 import {
   buildImDiagnosticBundle,
@@ -183,12 +188,14 @@ export function FeishuRoute() {
 }
 
 function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | undefined) => void }) {
+  const activeProfile = useActiveProfileName();
   const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("feishu");
   const statusQuery = useStatus();
   const begin = useBeginImOnboarding();
   const poll = usePollImOnboarding();
   const apply = useApplyImOnboarding("feishu");
+  const enablePlatform = useEnableMessagingPlatform("feishu");
   const messagingPlatformQuery = useMessagingPlatform("feishu");
   const testPlatform = useTestMessagingPlatform("feishu");
   const createAndSendSession = useCreateAndSendSession();
@@ -207,6 +214,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
   const flowHomeRef = useRef<string | undefined>(undefined);
+  const lastStatusReconcileAtRef = useRef<number>(0);
   const mountedRef = useRef(true);
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -288,14 +296,43 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     }
   }, [pollResult?.status, scannedOpenId?.fingerprint, dmPolicyDraft, setDmPolicy]);
 
+  // If /api/messaging/platforms refreshed more recently with `disabled` while /api/status
+  // still holds a 60s-cached `connected` snapshot, refresh /api/status immediately so a
+  // fresh external disable cannot linger as falsely online.
+  useEffect(() => {
+    const platformDataAt = messagingPlatformQuery.dataUpdatedAt ?? 0;
+    const statusDataAt = statusQuery.dataUpdatedAt ?? 0;
+    if (
+      messagingPlatformQuery.data?.state === "disabled" &&
+      statusQuery.data?.gateway_platforms?.feishu?.state === "connected" &&
+      platformDataAt > statusDataAt + 2_000 &&
+      lastStatusReconcileAtRef.current !== platformDataAt
+    ) {
+      lastStatusReconcileAtRef.current = platformDataAt;
+      void statusQuery.refetch?.();
+    }
+  }, [
+    messagingPlatformQuery.data?.state,
+    messagingPlatformQuery.dataUpdatedAt,
+    statusQuery,
+    statusQuery.data?.gateway_platforms?.feishu?.state,
+    statusQuery.dataUpdatedAt,
+  ]);
+
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
   const useScannedOpenId = Boolean(scannedOpenId) && (dmPolicy === "scanned" || (dmPolicy === "allowlist" && includeScannedOpenId));
-  const keepSavedAllowlist =
+  const dmPolicyTouched = Boolean(
+    (dmPolicyDraft && (dmPolicyDraft.home === undefined || dmPolicyDraft.home === stateQuery.data?.hermesHome)) ||
+    manualAllowedCount > 0 ||
+    useScannedOpenId,
+  );
+  const preserveSavedAllowlist =
     useSavedCredentials &&
-    dmPolicy === "allowlist" &&
     Boolean(configured.FEISHU_ALLOWED_USERS?.isSet) &&
+    !useScannedOpenId &&
     manualAllowedCount === 0 &&
-    !useScannedOpenId;
+    (!dmPolicyTouched || dmPolicy === "allowlist");
+  const keepSavedAllowlist = preserveSavedAllowlist && dmPolicy === "allowlist";
   const shouldAutoHomeChannel = Boolean(scannedOpenId) && !homeChannel.trim();
   const settings = () => {
     const allowAll = dmPolicy === "open" ? "true" : "false";
@@ -316,7 +353,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       patch.FEISHU_DOMAIN = domain;
       patch.FEISHU_CONNECTION_MODE = connectionMode;
     }
-    if (!keepSavedAllowlist) {
+    if (!preserveSavedAllowlist) {
       patch.FEISHU_ALLOWED_USERS = allowedList;
     }
     if (shouldAutoHomeChannel || homeChannel.trim()) {
@@ -325,6 +362,9 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     return patch;
   };
   const save = () => {
+    const isNewCredentialSave = canApplyQr;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
+    const originProfile = stateQuery.data?.currentProfile ?? activeProfile;
     apply.mutate({
       platform: "feishu",
       flowId: canApplyQr ? flow?.flowId : undefined,
@@ -335,6 +375,16 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     }, {
       onSuccess: (next) => {
         if (mountedRef.current) setResult(next);
+        // Deliberate QR reconnect restores enabled:true in config.yaml (never on policy-only save).
+        if (isNewCredentialSave) {
+          void enablePlatform
+            .mutateAsync({ profile: originProfile, fence: originFence })
+            .catch((error) => {
+              if (!isFenceAbortError(error)) {
+                // Best-effort when gateway HTTP API is offline; .env save already succeeded.
+              }
+            });
+        }
       },
     });
   };

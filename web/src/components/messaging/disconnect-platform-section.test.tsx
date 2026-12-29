@@ -124,7 +124,7 @@ describe("<DisconnectPlatformSection /> (Loop C T2-1)", () => {
       expect.anything(),
     );
     expect(onDisconnected).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/已停用飞书、清除本档案凭证与 Home 频道绑定/)).toBeTruthy();
+    expect(await screen.findByText(/已停用飞书、清除本档案的平台环境变量并清空 Home 频道绑定/)).toBeTruthy();
   });
 
   it("aborts without sending any request if profile or connection switches while confirmation dialog is open", async () => {
@@ -174,5 +174,82 @@ describe("<DisconnectPlatformSection /> (Loop C T2-1)", () => {
       await Promise.resolve();
     });
     expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+  });
+
+  it("P1-3: reports honest warning when cn.16 returns 405 on Home DELETE and notes Weixin local file boundary", async () => {
+    vi.mocked(putJSON).mockResolvedValue({
+      ok: true,
+      platform: "weixin",
+      hot_served: true,
+      live: { applied: true, state: "disabled" },
+    } as never);
+    vi.mocked(deleteJSON).mockRejectedValue(new Error('HTTP 405: {"detail":"Method Not Allowed"}'));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <DisconnectPlatformSection
+              platform="weixin"
+              hasSavedCredentials={true}
+            />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "停用并清除凭证" }));
+    expect(await screen.findByText("停用微信并清除凭证？")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "停用并清除" }));
+
+    const status = await screen.findByRole("status");
+    expect(status.getAttribute("data-tone")).toBe("warn");
+    expect(status.textContent).toContain("环境变量");
+    expect(status.textContent).toContain("升级内核");
+    expect(status.textContent).toContain("account");
+  });
+
+  it("P0: unmounting while disconnect step 1 PUT is in flight aborts step 2 DELETE", async () => {
+    let resolvePut!: (value: unknown) => void;
+    vi.mocked(putJSON).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePut = resolve;
+        }) as never,
+    );
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+
+    const { unmount } = render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <DisconnectPlatformSection
+              platform="feishu"
+              hasSavedCredentials={true}
+            />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "停用并清除凭证" }));
+    expect(await screen.findByText("停用飞书并清除凭证？")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "停用并清除" }));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
+
+    unmount();
+    resolvePut({ ok: true, platform: "feishu", hot_served: true, live: { applied: true } });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
   });
 });

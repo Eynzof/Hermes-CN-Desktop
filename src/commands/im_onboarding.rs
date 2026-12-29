@@ -1556,32 +1556,34 @@ fn apply_patch_from_input_with_existing(
             }
             if patch
                 .get("FEISHU_DOMAIN")
-                .map(|v| v.trim().is_empty())
+                .map(|v| unquoted(dotenv_value(v)).trim().is_empty())
                 .unwrap_or(true)
             {
                 let fallback = existing_env
                     .and_then(|env| env.get("FEISHU_DOMAIN"))
-                    .filter(|v| !v.trim().is_empty())
-                    .cloned()
+                    .map(|v| unquoted(dotenv_value(v)).trim().to_string())
+                    .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "feishu".to_string());
                 patch.insert("FEISHU_DOMAIN".to_string(), fallback);
             }
             if patch
                 .get("FEISHU_CONNECTION_MODE")
-                .map(|v| v.trim().is_empty())
+                .map(|v| unquoted(dotenv_value(v)).trim().is_empty())
                 .unwrap_or(true)
             {
                 let fallback = existing_env
                     .and_then(|env| env.get("FEISHU_CONNECTION_MODE"))
-                    .filter(|v| !v.trim().is_empty())
-                    .cloned()
+                    .map(|v| unquoted(dotenv_value(v)).trim().to_string())
+                    .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "websocket".to_string());
                 patch.insert("FEISHU_CONNECTION_MODE".to_string(), fallback);
             }
             if let Some(connection_mode) = patch.get("FEISHU_CONNECTION_MODE").cloned() {
                 patch.insert(
                     "FEISHU_CONNECTION_MODE".to_string(),
-                    connection_mode.trim().to_lowercase(),
+                    unquoted(dotenv_value(&connection_mode))
+                        .trim()
+                        .to_lowercase(),
                 );
             }
             if let Some(allowed_users) = patch.get("FEISHU_ALLOWED_USERS").cloned() {
@@ -1616,16 +1618,23 @@ fn apply_patch_from_input_with_existing(
             } else {
                 None
             };
+            let settings_account_id = input
+                .settings
+                .get("WEIXIN_ACCOUNT_ID")
+                .map(|value| unquoted(dotenv_value(value)).trim().to_string())
+                .filter(|value| !value.is_empty());
             let incoming_account_id = if let Some(ref credential) = credential {
                 Some(credential.account_id.trim().to_string())
+            } else if let Some(manual_id) = input
+                .manual_credentials
+                .as_ref()
+                .and_then(|manual| manual.account_id.as_deref())
+                .map(|v| unquoted(dotenv_value(v)).trim())
+                .filter(|v| !v.is_empty())
+            {
+                Some(manual_id.to_string())
             } else {
-                input
-                    .manual_credentials
-                    .as_ref()
-                    .and_then(|manual| manual.account_id.as_deref())
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(ToString::to_string)
+                settings_account_id
             };
             let new_bot = incoming_account_id
                 .as_deref()
@@ -1706,7 +1715,7 @@ fn apply_patch_from_input_with_existing(
             if let Some(dm_policy) = patch.get("WEIXIN_DM_POLICY").cloned() {
                 patch.insert(
                     "WEIXIN_DM_POLICY".to_string(),
-                    dm_policy.trim().to_lowercase(),
+                    unquoted(dotenv_value(&dm_policy)).trim().to_lowercase(),
                 );
             }
             if let Some(allowed_users) = patch.get("WEIXIN_ALLOWED_USERS").cloned() {
@@ -1744,9 +1753,16 @@ fn apply_patch_from_input_with_existing(
     if matches!(input.platform, ImPlatform::Feishu) {
         merge_existing_platform_values(input.platform, &mut patch, existing_env);
     }
-    // Scanned and previously saved IDs must match the account filename too.
-    if let Some(id) = patch.get_mut("WEIXIN_ACCOUNT_ID") {
-        *id = id.trim().to_owned();
+    // Scanned and previously saved IDs must match the account filename too (strip legal dotenv quotes).
+    for key in [
+        "WEIXIN_ACCOUNT_ID",
+        "WEIXIN_TOKEN",
+        "WEIXIN_BASE_URL",
+        "WEIXIN_CDN_BASE_URL",
+    ] {
+        if let Some(value) = patch.get_mut(key) {
+            *value = unquoted(dotenv_value(value)).trim().to_owned();
+        }
     }
     validate_required(input.platform, &patch)?;
     Ok(patch)
@@ -1795,11 +1811,11 @@ fn validate_required(
         ImPlatform::Feishu => {
             if patch
                 .get("FEISHU_APP_ID")
-                .map(|v| v.trim().is_empty())
+                .map(|v| unquoted(dotenv_value(v)).trim().is_empty())
                 .unwrap_or(true)
                 || patch
                     .get("FEISHU_APP_SECRET")
-                    .map(|v| v.trim().is_empty())
+                    .map(|v| unquoted(dotenv_value(v)).trim().is_empty())
                     .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
@@ -1808,7 +1824,7 @@ fn validate_required(
             }
             let mode = patch
                 .get("FEISHU_CONNECTION_MODE")
-                .map(|v| v.trim().to_lowercase())
+                .map(|v| unquoted(dotenv_value(v)).trim().to_lowercase())
                 .unwrap_or_else(|| "websocket".to_string());
             if !matches!(mode.as_str(), "websocket" | "webhook") {
                 return Err(AppError::InvalidRequest(
@@ -1818,11 +1834,11 @@ fn validate_required(
             if mode == "webhook" {
                 let has_verification_token = patch
                     .get("FEISHU_VERIFICATION_TOKEN")
-                    .map(|v| !v.trim().is_empty())
+                    .map(|v| !unquoted(dotenv_value(v)).trim().is_empty())
                     .unwrap_or(false);
                 let has_encrypt_key = patch
                     .get("FEISHU_ENCRYPT_KEY")
-                    .map(|v| !v.trim().is_empty())
+                    .map(|v| !unquoted(dotenv_value(v)).trim().is_empty())
                     .unwrap_or(false);
                 if !has_verification_token && !has_encrypt_key {
                     return Err(AppError::InvalidRequest(
@@ -1835,11 +1851,11 @@ fn validate_required(
         ImPlatform::Weixin => {
             if patch
                 .get("WEIXIN_ACCOUNT_ID")
-                .map(|v| v.trim().is_empty())
+                .map(|v| unquoted(dotenv_value(v)).trim().is_empty())
                 .unwrap_or(true)
                 || patch
                     .get("WEIXIN_TOKEN")
-                    .map(|v| v.trim().is_empty())
+                    .map(|v| unquoted(dotenv_value(v)).trim().is_empty())
                     .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
@@ -1848,7 +1864,7 @@ fn validate_required(
             }
             let dm_policy = patch
                 .get("WEIXIN_DM_POLICY")
-                .map(|v| v.trim().to_lowercase())
+                .map(|v| unquoted(dotenv_value(v)).trim().to_lowercase())
                 .unwrap_or_else(|| "open".to_string());
             if !matches!(
                 dm_policy.as_str(),
@@ -2237,7 +2253,7 @@ where
         .transpose()?;
     let backup = write_env_patch(&path, input.platform, &patch)?;
     if let Some((pending, target)) = account {
-        if pending.persist(target).is_err() {
+        if pending.persist(&target).is_err() {
             match &backup {
                 Some(original) => fs::rename(original, &path),
                 None => fs::remove_file(&path),
@@ -2248,6 +2264,8 @@ where
             return Err(AppError::FileError("微信账号保存失败，已还原 .env".into()));
         }
         // Best-effort cleanup of the previous bot's account file after switching Weixin bots.
+        // Skip deletion on case-insensitive / same-file aliases (e.g. APFS/NTFS `Bot -> bot`)
+        // so we never remove the newly persisted account file.
         if let (Some(old_id), Some(new_id)) = (
             existing_env
                 .get("WEIXIN_ACCOUNT_ID")
@@ -2255,16 +2273,35 @@ where
                 .filter(|v| !v.is_empty()),
             patch
                 .get("WEIXIN_ACCOUNT_ID")
-                .map(|v| v.trim())
+                .map(|v| unquoted(dotenv_value(v)).trim())
                 .filter(|v| !v.is_empty()),
         ) {
-            if old_id != new_id {
+            if old_id != new_id && !old_id.eq_ignore_ascii_case(new_id) {
                 if let Ok(segment) = validate_path_segment(old_id, "WEIXIN_ACCOUNT_ID") {
                     let old_path = Path::new(hermes_home)
                         .join("weixin")
                         .join("accounts")
                         .join(format!("{segment}.json"));
-                    let _ = fs::remove_file(old_path);
+                    let same_file = match (fs::canonicalize(&old_path), fs::canonicalize(&target)) {
+                        (Ok(a), Ok(b)) => a == b,
+                        _ => false,
+                    } || {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::MetadataExt;
+                            match (fs::metadata(&old_path), fs::metadata(&target)) {
+                                (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+                                _ => false,
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            false
+                        }
+                    };
+                    if !same_file {
+                        let _ = fs::remove_file(old_path);
+                    }
                 }
             }
         }
@@ -3509,6 +3546,181 @@ mod tests {
             // Preview remains redacted, proving why frontend must read `.value`.
             assert_ne!(entry.redacted_value.as_deref(), Some(mode));
         }
+    }
+
+    #[tokio::test]
+    async fn weixin_settings_only_account_change_cannot_inherit_old_token() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        fs::write(
+            tmp.path().join(".env"),
+            "WEIXIN_ACCOUNT_ID=wx_old_bot\nWEIXIN_TOKEN=tok-old-secret\nWEIXIN_DM_POLICY=pairing\n",
+        )
+        .unwrap();
+
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: None,
+            settings: BTreeMap::from([("WEIXIN_ACCOUNT_ID".to_string(), "wx_new_bot".to_string())]),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home.to_string()),
+        };
+
+        let err = verify_and_apply_env_patch(&input, home, "", None, || Ok(home.to_string()))
+            .await
+            .expect_err(
+                "changing WEIXIN_ACCOUNT_ID via settings alone must never inherit old token",
+            );
+        assert!(err.to_string().contains("WEIXIN_TOKEN"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn weixin_quoted_account_id_preserves_canonical_file_on_policy_save() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        fs::write(
+            tmp.path().join(".env"),
+            "WEIXIN_ACCOUNT_ID=\"wx_quoted_bot\"\nWEIXIN_TOKEN=\"tok-quoted\"\nWEIXIN_DM_POLICY=\"allowlist\"\n",
+        )
+        .unwrap();
+        let accounts_dir = tmp.path().join("weixin/accounts");
+        fs::create_dir_all(&accounts_dir).unwrap();
+        fs::write(
+            accounts_dir.join("wx_quoted_bot.json"),
+            serde_json::json!({
+                "token": "tok-quoted",
+                "base_url": WEIXIN_BASE_URL,
+                "user_id": "wxid_quoted_owner",
+                "saved_at": "1",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: None,
+            settings: BTreeMap::from([
+                ("WEIXIN_DM_POLICY".to_string(), "pairing".to_string()),
+                ("WEIXIN_ALLOW_ALL_USERS".to_string(), "false".to_string()),
+                ("WEIXIN_ALLOWED_USERS".to_string(), "".to_string()),
+            ]),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home.to_string()),
+        };
+
+        verify_and_apply_env_patch(&input, home, "", None, || Ok(home.to_string()))
+            .await
+            .unwrap();
+
+        assert!(
+            accounts_dir.join("wx_quoted_bot.json").exists(),
+            "canonical wx_quoted_bot.json must remain on disk"
+        );
+        assert!(
+            !accounts_dir.join("\"wx_quoted_bot\".json").exists(),
+            "must never write literal-quote filename"
+        );
+        let account: Value =
+            serde_json::from_slice(&fs::read(accounts_dir.join("wx_quoted_bot.json")).unwrap())
+                .unwrap();
+        assert_eq!(account["user_id"], "wxid_quoted_owner");
+        assert_eq!(account["token"], "tok-quoted");
+    }
+
+    #[tokio::test]
+    async fn weixin_case_only_account_switch_preserves_newly_written_account_file() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        fs::write(
+            tmp.path().join(".env"),
+            "WEIXIN_ACCOUNT_ID=Bot\nWEIXIN_TOKEN=tok-old\n",
+        )
+        .unwrap();
+        let accounts_dir = tmp.path().join("weixin/accounts");
+        fs::create_dir_all(&accounts_dir).unwrap();
+        fs::write(
+            accounts_dir.join("Bot.json"),
+            serde_json::json!({
+                "token": "tok-old",
+                "base_url": WEIXIN_BASE_URL,
+                "user_id": "wxid_old",
+                "saved_at": "1",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: Some(ImManualCredentials {
+                account_id: Some("bot".to_string()),
+                token: Some("tok-new".to_string()),
+                user_id: Some("wxid_new".to_string()),
+                ..Default::default()
+            }),
+            settings: BTreeMap::from([("WEIXIN_DM_POLICY".to_string(), "pairing".to_string())]),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home.to_string()),
+        };
+
+        verify_and_apply_env_patch(&input, home, "", None, || Ok(home.to_string()))
+            .await
+            .unwrap();
+
+        let new_file = accounts_dir.join("bot.json");
+        assert!(
+            new_file.exists(),
+            "case-only switch Bot -> bot must not delete newly persisted account file"
+        );
+        let account: Value = serde_json::from_slice(&fs::read(&new_file).unwrap()).unwrap();
+        assert_eq!(account["token"], "tok-new");
+        assert_eq!(account["user_id"], "wxid_new");
+    }
+
+    #[tokio::test]
+    async fn feishu_accepts_quoted_connection_mode_on_saved_policy_update() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        fs::write(
+            tmp.path().join(".env"),
+            concat!(
+                "FEISHU_APP_ID=\"cli_quoted_1\"\n",
+                "FEISHU_APP_SECRET=\"sec_quoted_1\"\n",
+                "FEISHU_CONNECTION_MODE=\"webhook\"\n",
+                "FEISHU_VERIFICATION_TOKEN=\"vt_quoted_1\"\n",
+                "FEISHU_GROUP_POLICY=\"disabled\"\n",
+            ),
+        )
+        .unwrap();
+
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Feishu,
+            flow_id: None,
+            manual_credentials: None,
+            settings: BTreeMap::from([
+                ("FEISHU_ALLOW_ALL_USERS".to_string(), "false".to_string()),
+                ("FEISHU_GROUP_POLICY".to_string(), "open".to_string()),
+            ]),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home.to_string()),
+        };
+
+        let (_, _, patch) =
+            verify_and_apply_env_patch(&input, home, "", None, || Ok(home.to_string()))
+                .await
+                .expect("quoted FEISHU_CONNECTION_MODE=\"webhook\" must be accepted");
+        assert_eq!(
+            patch.get("FEISHU_CONNECTION_MODE").map(String::as_str),
+            Some("webhook")
+        );
+        assert_eq!(
+            patch.get("FEISHU_GROUP_POLICY").map(String::as_str),
+            Some("open")
+        );
     }
 }
 

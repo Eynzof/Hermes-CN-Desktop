@@ -241,7 +241,149 @@ describe("use-home-channel hooks (explicit ?profile=, fences, and cn.16 fallback
       undefined,
       expect.anything(),
     );
-    expect(outcome?.homeChannelCleared).toBe(true);
-    expect(outcome?.homeChannelWarning).toBeNull();
+    expect(outcome?.homeChannelCleared).toBe(false);
+    expect(outcome?.homeChannelWarning).toContain("升级内核");
+  });
+
+  it("P0: aborts disconnect step 2 DELETE when connection, profile, or mount state changes while step 1 PUT is in flight", async () => {
+    let resolvePut!: (value: unknown) => void;
+    vi.mocked(putJSON).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePut = resolve;
+        }) as never,
+    );
+
+    const { wrapper } = createWrapper("default");
+    const { result } = renderHook(() => useDisconnectMessagingPlatform("feishu"), { wrapper });
+
+    let alive = true;
+    let caught: unknown;
+    const promise = result.current
+      .mutateAsync({
+        isAlive: () => alive,
+      })
+      .catch((err) => {
+        caught = err;
+      });
+
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
+
+    // Switch connection & unmount while step 1 PUT is still pending.
+    alive = false;
+    window.__HERMES_RUNTIME__ = {
+      ...window.__HERMES_RUNTIME__,
+      connectionMode: "local",
+      apiBaseUrl: "http://127.0.0.1:9120",
+    };
+    window.dispatchEvent(new Event("hermes-runtime-changed"));
+    advanceProfileSwitchGeneration();
+
+    await act(async () => {
+      resolvePut({ ok: true, platform: "feishu", hot_served: true, live: { applied: true } });
+      await promise;
+    });
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+  });
+
+  it("P0: explicit input.profile must never bypass generation fence on set/clear Home mutations", async () => {
+    const { wrapper } = createWrapper("alice");
+    const { result } = renderHook(
+      () => ({
+        setHome: useSetHomeChannel(),
+        clearHome: useClearHomeChannel(),
+      }),
+      { wrapper },
+    );
+
+    const staleGen = getProfileSwitchGeneration();
+    advanceProfileSwitchGeneration();
+
+    let setErr: unknown;
+    await act(async () => {
+      try {
+        await result.current.setHome.mutateAsync({
+          platform: "feishu",
+          chat_id: "oc_alice",
+          profile: "alice",
+          expectedGeneration: staleGen,
+        });
+      } catch (err) {
+        setErr = err;
+      }
+    });
+    expect(setErr).toBeInstanceOf(Error);
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+
+    let clearErr: unknown;
+    await act(async () => {
+      try {
+        await result.current.clearHome.mutateAsync({
+          platform: "feishu",
+          profile: "alice",
+          expectedGeneration: staleGen,
+        });
+      } catch (err) {
+        clearErr = err;
+      }
+    });
+    expect(clearErr).toBeInstanceOf(Error);
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+  });
+
+  it("P1-1: blocks Home PUT/DELETE in Remote mode while keeping authenticated Webapp writable", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "https://remote.example.test",
+      gatewayUrl: "wss://remote.example.test/api/ws",
+      connectionMode: "remote",
+      currentProfile: "default",
+    };
+
+    const { wrapper } = createWrapper("default");
+    const { result } = renderHook(
+      () => ({
+        setHome: useSetHomeChannel(),
+        clearHome: useClearHomeChannel(),
+      }),
+      { wrapper },
+    );
+
+    await expect(
+      result.current.setHome.mutateAsync({ platform: "feishu", chat_id: "oc_1" }),
+    ).rejects.toThrow(/远程模式/);
+    await expect(
+      result.current.clearHome.mutateAsync({ platform: "feishu" }),
+    ).rejects.toThrow(/远程模式/);
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+
+    // Authenticated Webapp surface (not desktop remote) stays writable:
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "managed",
+      currentProfile: "default",
+    };
+    window.__HERMES_UI_SURFACE__ = "webapp";
+    vi.mocked(putJSON).mockResolvedValue({
+      ok: true,
+      profile: "default",
+      platform: "feishu",
+      home_channel: { chat_id: "oc_1", name: "Webapp群", thread_id: null, source: "explicit" },
+      reachability: { cron: true, send_message: true, notices: true },
+      reasons: {},
+      hot_served: true,
+      live: { applied: true },
+    } as never);
+    try {
+      await act(async () => {
+        await result.current.setHome.mutateAsync({ platform: "feishu", chat_id: "oc_1" });
+      });
+      expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1);
+    } finally {
+      delete window.__HERMES_UI_SURFACE__;
+    }
   });
 });

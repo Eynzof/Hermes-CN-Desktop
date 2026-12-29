@@ -7,6 +7,12 @@ import type {
   MessagingPlatformTestResponse,
   StatusResponse,
 } from "@hermes/protocol";
+import {
+  feishuCredentialsConfigured,
+  reconcileFeishuPlatformInfo,
+} from "./feishu-platform-reconcile";
+
+export { feishuCredentialsConfigured, reconcileFeishuPlatformInfo };
 
 const FEISHU_RECEIVE_EVENT = "im.message.receive_v1";
 
@@ -152,96 +158,6 @@ const MISSING_CREDENTIAL_COPY: Record<ImPlatform, Pick<ImDiagnosticIssue, "detai
 function textFromUnknownError(error: unknown): string | null {
   if (!error) return null;
   return error instanceof Error ? error.message : String(error);
-}
-
-export function feishuCredentialsConfigured(
-  platform: Pick<MessagingPlatformInfo, "configured"> | null | undefined,
-  configured: Record<string, ImRedactedValue>,
-): boolean | undefined {
-  if (platform) return platform.configured;
-  if (configured.FEISHU_APP_ID?.isSet && configured.FEISHU_APP_SECRET?.isSet) return true;
-  return undefined;
-}
-
-function isDefaultProfileName(profile?: string | null): boolean {
-  const trimmed = typeof profile === "string" ? profile.trim() : "";
-  return trimmed === "" || trimmed === "default";
-}
-
-function isLiveFeishuConnectedOnDefaultProfile(input: {
-  platform: ImPlatform;
-  currentProfile?: string | null;
-  statusData?: StatusResponse;
-  platformInfo?: MessagingPlatformInfo | null;
-  testResult?: MessagingPlatformTestResponse | null;
-}): boolean {
-  if (input.platform !== "feishu") return false;
-  if (!isDefaultProfileName(input.currentProfile)) return false;
-  if (input.statusData?.gateway_running !== true) return false;
-  if (input.platformInfo?.gateway_running === false) return false;
-
-  const gatewayState = input.statusData.gateway_state?.trim().toLowerCase();
-  if (gatewayState && gatewayState !== "running") return false;
-
-  const statusPlatform = input.statusData.gateway_platforms?.feishu as
-    | (Record<string, unknown> & { state?: string | null })
-    | undefined;
-  if (statusPlatform?.state !== "connected") return false;
-
-  // Reject stale records left by an earlier gateway process when writer_pid contradicts gateway_pid.
-  const writerPid = statusPlatform.writer_pid;
-  if (
-    typeof writerPid === "number" &&
-    typeof input.statusData.gateway_pid === "number" &&
-    writerPid !== input.statusData.gateway_pid
-  ) {
-    return false;
-  }
-
-  // Respect explicit disable signals (relay takeover, explicit flag, test verdict, or explicit error).
-  const rawPlatform = input.platformInfo as (MessagingPlatformInfo & {
-    disabled_by_relay?: boolean;
-    explicitly_disabled?: boolean;
-  }) | null | undefined;
-  if (rawPlatform?.disabled_by_relay === true || rawPlatform?.explicitly_disabled === true) {
-    return false;
-  }
-  if (rawPlatform?.error_code || rawPlatform?.error_message) {
-    return false;
-  }
-  if (input.testResult?.state === "disabled") {
-    return false;
-  }
-
-  return true;
-}
-
-/**
- * Desktop `#471` guard for legacy Core `cn.16`: when the default profile's gateway is live and
- * reports `feishu: connected`, preserve online status instead of overwriting it with `disabled`
- * from an unscoped `/api/messaging/platforms` payload whose plugin catalog had not loaded yet.
- * Never fakes online state when the gateway is stopped, explicitly disabled, on a non-default
- * profile, or holding a stale predecessor PID record.
- */
-export function reconcileFeishuPlatformInfo(input: {
-  platform: ImPlatform;
-  currentProfile?: string | null;
-  statusData?: StatusResponse;
-  platformInfo?: MessagingPlatformInfo | null;
-  testResult?: MessagingPlatformTestResponse | null;
-}): MessagingPlatformInfo | null | undefined {
-  if (
-    input.platformInfo?.state === "disabled" &&
-    isLiveFeishuConnectedOnDefaultProfile(input)
-  ) {
-    return {
-      ...input.platformInfo,
-      enabled: true,
-      configured: true,
-      state: "connected",
-    };
-  }
-  return input.platformInfo;
 }
 
 export function platformStateLabel(state?: string | null): string {

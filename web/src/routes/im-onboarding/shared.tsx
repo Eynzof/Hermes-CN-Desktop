@@ -327,8 +327,8 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
   /** Start the gateway from the saved settings, without scanning again. */
   gatewayStart?: GatewayStartControl;
 }) {
-  const preferOfficialPlatform = platform === "dingtalk" || platform === "wecom" || platform === "qqbot";
-  // /api/status 只列内核启动时就配好的平台，刚接入的钉钉、企业微信和 QQ 不在里面，要看消息平台接口。
+  const preferOfficialPlatform = platform === "feishu" || platform === "dingtalk" || platform === "wecom" || platform === "qqbot";
+  // /api/status 只列内核启动时就配好的平台；飞书（经对账）、钉钉、企业微信和 QQ 统一看消息平台接口。
   const platformRuntime = preferOfficialPlatform && platformInfo ? platformInfo : platformState(statusData, platform);
   const mode = (
     configured.FEISHU_CONNECTION_MODE?.value
