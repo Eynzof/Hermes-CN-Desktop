@@ -103,11 +103,15 @@ describe("computeNextRuns", () => {
     const leap = computeNextRuns("0 9 29 2 *", {
       now: new Date("2026-01-01T00:00:00.000Z"),
       timeZone: "UTC",
-      count: 1,
+      count: 3,
     });
     expect(leap.valid).toBe(true);
     if (!leap.valid) return;
-    expect(leap.nextRuns[0]?.toISOString()).toBe("2028-02-29T09:00:00.000Z");
+    expect(leap.nextRuns.map((d) => d.toISOString())).toEqual([
+      "2028-02-29T09:00:00.000Z",
+      "2032-02-29T09:00:00.000Z",
+      "2036-02-29T09:00:00.000Z",
+    ]);
 
     expect(summarizeCronExpression("@hourly")).toBe("每小时");
     expect(summarizeCronExpression("0 9 * * 1,3,5")).toBe("每周一、三、五 09:00");
@@ -136,12 +140,61 @@ describe("computeNextRuns", () => {
     expect(badDate.valid).toBe(false);
   });
 
-  it("returns explicit validation errors for invalid expressions", () => {
-    for (const invalid of ["", "every 0m", "99 99 * * *", "0 9 * *", "0 9 5-2 * *", "not-a-schedule"]) {
+  it("returns explicit validation errors for invalid and Core-rejected expressions", () => {
+    for (const invalid of [
+      "",
+      "every 0m",
+      "every 30s",
+      "every 1w",
+      "every 1.5h",
+      "@daily",
+      "@hourly",
+      "@weekly",
+      "once at 2026-12-30 09:00",
+      "99 99 * * *",
+      "0 9 * *",
+      "0 9 5-2 * *",
+      "0 9 31 2 *",
+      "0 9 31 4 *",
+      "not-a-schedule",
+    ]) {
       const res = computeNextRuns(invalid, { now, timeZone: "Asia/Shanghai" });
       expect(res.valid, invalid).toBe(false);
       if (!res.valid) expect(res.error.length).toBeGreaterThan(0);
     }
+
+    for (const bare of ["every minute", "every hour", "every day"]) {
+      const res = computeNextRuns(bare, { now, timeZone: "Asia/Shanghai", count: 3 });
+      expect(res.valid, bare).toBe(true);
+    }
+  });
+
+  it("skips duplicate wall-clock minute on DST fall-back and stays stable on spring-forward", () => {
+    const fallBack = computeNextRuns("30 1 * * *", {
+      now: new Date("2026-10-31T12:00:00.000Z"),
+      timeZone: "America/New_York",
+      count: 3,
+    });
+    expect(fallBack.valid).toBe(true);
+    if (!fallBack.valid) return;
+    expect(fallBack.nextRuns.map((d) => formatPreviewRunTime(d, "America/New_York"))).toEqual([
+      "2026-11-01 01:30 周日",
+      "2026-11-02 01:30 周一",
+      "2026-11-03 01:30 周二",
+    ]);
+
+    const springForward = computeNextRuns("30 2 * * *", {
+      now: new Date("2026-03-07T12:00:00.000Z"),
+      timeZone: "America/New_York",
+      count: 3,
+    });
+    expect(springForward.valid).toBe(true);
+    if (!springForward.valid) return;
+    expect(springForward.nextRuns.map((d) => formatPreviewRunTime(d, "America/New_York"))).toEqual([
+      "2026-03-09 02:30 周一",
+      "2026-03-10 02:30 周二",
+      "2026-03-11 02:30 周三",
+    ]);
   });
 
   it("uses Vixie OR semantics when both DOM and DOW are restricted", () => {

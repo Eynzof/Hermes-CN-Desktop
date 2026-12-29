@@ -55,7 +55,7 @@ export function CronJobRow({
   const summary = stripMarkdownPreview(promptPreview(job), 120);
   const nextRunRaw = job.next_run_at ?? job.next_run;
   const nextRun = formatTime(nextRunRaw);
-  const nextCountdown = !paused && nextRunRaw != null && nextRunRaw !== "" ? relativeTime(nextRunRaw) : "";
+  const nextCountdown = schedulable && !paused && nextRunRaw != null && nextRunRaw !== "" ? relativeTime(nextRunRaw) : "";
   const lastBadge = lastStatusBadge(job);
   const lastText = lastBadge ? `上次${lastBadge.label}` : "未运行";
   const nextSub = nextCountdown && nextCountdown !== "—" ? `${nextCountdown} · ${lastText}` : lastText;

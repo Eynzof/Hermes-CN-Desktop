@@ -101,24 +101,19 @@ const CRON_KEYWORDS: Record<string, string> = {
 };
 
 const ONCE_PREFIX_RE = /^once\s+at\s+/i;
-const INTERVAL_RE = /^(?:every\s+)?(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)$/i;
-const SIMPLE_INTERVAL_RE = /^(?:every\s+)?(\d+)\s*(m|h|d)$/i;
+const INTERVAL_RE = /^(?:every\s+)?(\d*)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/i;
 const ISO_PARTS_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?)?$/;
 
 const UNIT_MS: Record<string, number> = {
-  s: 1_000,
   m: 60_000,
   h: 3_600_000,
   d: 86_400_000,
-  w: 7 * 86_400_000,
 };
 
 const UNIT_LABEL: Record<string, { singular: string; plural: string }> = {
-  s: { singular: "每秒", plural: "秒" },
   m: { singular: "每分钟", plural: "分钟" },
   h: { singular: "每小时", plural: "小时" },
   d: { singular: "每天", plural: "天" },
-  w: { singular: "每周", plural: "周" },
 };
 
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -261,8 +256,9 @@ function zonedWallClockToDate(
   return new Date(guess);
 }
 
-function parseIsoOneShot(raw: string, timeZone: string): Date | null | "invalid" {
-  const stripped = raw.trim().replace(ONCE_PREFIX_RE, "").trim();
+function parseIsoOneShot(raw: string, timeZone: string, allowOncePrefix = false): Date | null | "invalid" {
+  const trimmed = raw.trim();
+  const stripped = allowOncePrefix ? trimmed.replace(ONCE_PREFIX_RE, "").trim() : trimmed;
   const match = stripped.match(ISO_PARTS_RE);
   if (!match) return null;
   const year = Number(match[1]);
@@ -356,9 +352,9 @@ interface CompiledCron {
   normalizedParts: [string, string, string, string, string];
 }
 
-function compileCron(expr: string): CompiledCron | null {
+function compileCron(expr: string, allowKeywords = false): CompiledCron | null {
   const trimmed = expr.trim();
-  const expanded = CRON_KEYWORDS[trimmed.toLowerCase()] ?? trimmed;
+  const expanded = allowKeywords ? (CRON_KEYWORDS[trimmed.toLowerCase()] ?? trimmed) : trimmed;
   const parts = expanded.split(/\s+/);
   if (parts.length !== 5) return null;
   const [minP, hourP, domP, monP, dowP] = parts as [string, string, string, string, string];
@@ -389,8 +385,9 @@ function matchesDay(spec: CompiledCron, day: number, dow: number): boolean {
 
 function findNextCronRuns(spec: CompiledCron, now: Date, timeZone: string, count: number): Date[] {
   const results: Date[] = [];
+  const seenWallClocks = new Set<string>();
   let ts = Math.floor(now.getTime() / 60_000) * 60_000 + 60_000;
-  const maxTs = ts + 4 * 366 * 86_400_000;
+  const maxTs = ts + 13 * 366 * 86_400_000;
   let steps = 0;
 
   while (results.length < count && ts <= maxTs && steps < 120_000) {
@@ -422,7 +419,12 @@ function findNextCronRuns(spec: CompiledCron, now: Date, timeZone: string, count
       ts += 60_000;
       continue;
     }
-    results.push(new Date(ts));
+    // Match Core's naive wall-clock croniter semantics: skip the repeated autumn DST minute.
+    const wallKey = `${p.year}-${p.month}-${p.day}-${p.hour}-${p.minute}`;
+    if (!seenWallClocks.has(wallKey)) {
+      seenWallClocks.add(wallKey);
+      results.push(new Date(ts));
+    }
     ts += 60_000;
   }
   return results;
@@ -453,20 +455,20 @@ export function summarizeCronExpression(expr: string, timeZone?: string | null):
 
   const interval = trimmed.match(INTERVAL_RE);
   if (interval) {
-    const amount = Number(interval[1]);
+    const amount = interval[1] ? Number(interval[1]) : 1;
     const unit = UNIT_LABEL[interval[2]!.charAt(0).toLowerCase()];
-    if (Number.isFinite(amount) && amount > 0 && unit) {
-      return amount === 1 ? unit.singular : `每 ${interval[1]} ${unit.plural}`;
+    if (Number.isInteger(amount) && amount > 0 && unit) {
+      return amount === 1 ? unit.singular : `每 ${amount} ${unit.plural}`;
     }
   }
 
-  const onceDate = parseIsoOneShot(trimmed, tz);
+  const onceDate = parseIsoOneShot(trimmed, tz, true);
   if (onceDate instanceof Date) {
     const p = getZonedParts(onceDate, tz);
     return `单次 · ${pad2(p.month)}/${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}`;
   }
 
-  const compiled = compileCron(trimmed);
+  const compiled = compileCron(trimmed, true);
   if (!compiled) return trimmed;
   const [minP, hourP, domP, monP, dowP] = compiled.normalizedParts;
   if (monP !== "*") return trimmed;
@@ -538,10 +540,10 @@ export function computeNextRuns(
 
   const interval = trimmed.match(INTERVAL_RE);
   if (interval) {
-    const amount = Number(interval[1]);
+    const amount = interval[1] ? Number(interval[1]) : 1;
     const unitMs = UNIT_MS[interval[2]!.charAt(0).toLowerCase()];
-    if (!Number.isFinite(amount) || amount <= 0 || !unitMs) {
-      return { valid: false, error: "间隔时间必须是大于 0 的数字。", timezone, timezoneLabel };
+    if (!Number.isInteger(amount) || amount <= 0 || !unitMs) {
+      return { valid: false, error: "间隔时间必须是大于 0 的整数。", timezone, timezoneLabel };
     }
     const stepMs = amount * unitMs;
     const nextRuns = Array.from({ length: count }, (_, idx) => new Date(now.getTime() + stepMs * (idx + 1)));
@@ -555,7 +557,7 @@ export function computeNextRuns(
     };
   }
 
-  const onceResult = parseIsoOneShot(trimmed, timezone);
+  const onceResult = parseIsoOneShot(trimmed, timezone, false);
   if (onceResult === "invalid") {
     return { valid: false, error: "单次执行时间无效，请检查日期、时间和时区偏移。", timezone, timezoneLabel };
   }
@@ -571,11 +573,11 @@ export function computeNextRuns(
     };
   }
 
-  const compiled = compileCron(trimmed);
+  const compiled = compileCron(trimmed, false);
   if (!compiled) {
     return {
       valid: false,
-      error: "无效的表达式：请使用 5 段 Cron（分 时 日 月 周）、every 30m 间隔或 ISO 时间。",
+      error: "无效的表达式：请使用 5 段 Cron（分 时 日 月 周）、整数 every 间隔（m/h/d）或 ISO 时间。",
       timezone,
       timezoneLabel,
     };
@@ -585,7 +587,7 @@ export function computeNextRuns(
   if (nextRuns.length === 0) {
     return {
       valid: false,
-      error: "未来 4 年内没有符合该规则的执行时间。",
+      error: "未来 13 年内没有符合该规则的执行时间。",
       timezone,
       timezoneLabel,
     };
@@ -657,17 +659,17 @@ export function parseScheduleForBuilder(expr: string, timeZone?: string | null):
   const trimmed = expr.trim();
   if (!trimmed || trimmed === "未设置") return { mode: "custom", expr: "" };
 
-  const simpleInterval = trimmed.match(SIMPLE_INTERVAL_RE);
-  if (simpleInterval) {
-    const value = Number(simpleInterval[1]);
-    const unit = simpleInterval[2]!.toLowerCase() as IntervalUnit;
+  const intervalMatch = trimmed.match(INTERVAL_RE);
+  if (intervalMatch) {
+    const value = intervalMatch[1] ? Number(intervalMatch[1]) : 1;
+    const unit = intervalMatch[2]!.charAt(0).toLowerCase() as IntervalUnit;
     if (Number.isInteger(value) && value > 0) {
       return { mode: "interval", value, unit };
     }
   }
 
   const tz = resolveActiveTimezone(timeZone);
-  const onceDate = parseIsoOneShot(trimmed, tz);
+  const onceDate = parseIsoOneShot(trimmed, tz, false);
   if (onceDate instanceof Date) {
     const p = getZonedParts(onceDate, tz);
     return {

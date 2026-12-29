@@ -98,4 +98,66 @@ describe("RunHistory missed ×N rendering", () => {
     expect(screen.getByText("这是调度器的合并补跑记账，不是任务崩溃或运行报错。")).toBeTruthy();
     expect(screen.getByText("missed ×2 (collapsed into one catch-up run)")).toBeTruthy();
   });
+
+  it("handles capped collapsed catch-up rows and switching among completed, failed, and missed rows without bleed", () => {
+    const runs: CronHistoryRun[] = [
+      {
+        kind: "core",
+        id: "local-ok",
+        source: "cron",
+        title: "正常完成汇总",
+        preview: "一切正常",
+        summary: "一切正常",
+        started_at: 1767060000,
+        ended_at: 1767060010,
+        is_active: false,
+        execution_outcome: { status: "completed", delivery_outcome: "delivered" },
+      },
+      {
+        kind: "core",
+        id: "cron_output:j1:exec:collapsed-cap",
+        source: "cron_output",
+        title: "MISSED · missed ×1000 (collapsed into one catch-up run; counting stopped at 1000)",
+        preview: "missed ×1000 (collapsed into one catch-up run; counting stopped at 1000)",
+        summary: "missed ×1000 (collapsed into one catch-up run; counting stopped at 1000)",
+        started_at: 1767050000,
+        ended_at: 1767050000,
+        is_active: false,
+      },
+      {
+        kind: "core",
+        id: "local-fail",
+        source: "cron",
+        title: "网络超时",
+        preview: "连接被重置",
+        summary: "连接被重置",
+        started_at: 1767040000,
+        ended_at: 1767040005,
+        is_active: false,
+        execution_outcome: { status: "failed", delivery_outcome: null },
+      },
+    ];
+
+    const { container } = render(
+      <RunHistory job={{ id: "j1", enabled: true }} query={makeQuery(runs)} />,
+    );
+
+    expect(screen.getByText("一切正常")).toBeTruthy();
+    expect(screen.getByText("错过 ×1000+")).toBeTruthy();
+    expect(screen.getByText("已合并补跑")).toBeTruthy();
+    expect(screen.queryByText("调度漏跑记录")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /错过 ×1000\+/ }));
+    expect(screen.getByText("调度漏跑记录")).toBeTruthy();
+    expect(screen.getAllByText("离线期间至少错过 1000 次，已合并为一次补跑。")).toHaveLength(2);
+    expect(container.querySelectorAll('[data-tone="danger"], [data-tone="err"]').length).toBe(1); // Only the failed row's dot.
+
+    fireEvent.click(screen.getByRole("button", { name: /失败.*网络超时/ }));
+    expect(screen.queryByText("调度漏跑记录")).toBeNull();
+    expect(screen.getByText("连接被重置")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /成功.*正常完成汇总/ }));
+    expect(screen.getByText("一切正常")).toBeTruthy();
+    expect(screen.queryByText("连接被重置")).toBeNull();
+  });
 });

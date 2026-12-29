@@ -59,6 +59,9 @@ export function CronScheduleBuilder({
   const [intervalValue, setIntervalValue] = useState<number>(
     initialParsed.mode === "interval" ? initialParsed.value : 1,
   );
+  const [intervalDraft, setIntervalDraft] = useState<string>(
+    String(initialParsed.mode === "interval" ? initialParsed.value : 1),
+  );
   const [intervalUnit, setIntervalUnit] = useState<IntervalUnit>(
     initialParsed.mode === "interval" ? initialParsed.unit : "h",
   );
@@ -90,22 +93,67 @@ export function CronScheduleBuilder({
 
   const handleModeChange = (nextMode: ScheduleBuilderMode) => {
     setMode(nextMode);
+    const reparsed = mode === "custom" ? parseScheduleForBuilder(schedule, activeTimezone) : null;
     if (nextMode === "interval") {
-      onScheduleChange(buildIntervalExpr(intervalValue, intervalUnit));
+      if (reparsed?.mode === "interval") {
+        setIntervalValue(reparsed.value);
+        setIntervalDraft(String(reparsed.value));
+        setIntervalUnit(reparsed.unit);
+        onScheduleChange(buildIntervalExpr(reparsed.value, reparsed.unit));
+      } else {
+        setIntervalDraft(String(intervalValue));
+        onScheduleChange(buildIntervalExpr(intervalValue, intervalUnit));
+      }
     } else if (nextMode === "daily") {
-      onScheduleChange(buildDailyExpr(timeOfDay));
+      if (reparsed?.mode === "daily") {
+        setTimeOfDay(reparsed.time);
+        onScheduleChange(buildDailyExpr(reparsed.time));
+      } else {
+        onScheduleChange(buildDailyExpr(timeOfDay));
+      }
     } else if (nextMode === "weekly") {
-      onScheduleChange(buildWeeklyExpr(weekdays, timeOfDay));
+      if (reparsed?.mode === "weekly") {
+        setWeekdays(reparsed.weekdays);
+        setTimeOfDay(reparsed.time);
+        onScheduleChange(buildWeeklyExpr(reparsed.weekdays, reparsed.time));
+      } else {
+        onScheduleChange(buildWeeklyExpr(weekdays, timeOfDay));
+      }
     } else if (nextMode === "once") {
-      onScheduleChange(buildOnceExpr(onceDate, onceTime, activeTimezone));
+      if (reparsed?.mode === "once") {
+        setOnceDate(reparsed.date);
+        setOnceTime(reparsed.time);
+        onScheduleChange(buildOnceExpr(reparsed.date, reparsed.time, activeTimezone));
+      } else {
+        onScheduleChange(buildOnceExpr(onceDate, onceTime, activeTimezone));
+      }
     }
   };
 
   const handleIntervalChange = (nextVal: number, nextUnit: IntervalUnit) => {
     const safeVal = Number.isFinite(nextVal) && nextVal >= 1 ? Math.floor(nextVal) : 1;
     setIntervalValue(safeVal);
+    setIntervalDraft(String(safeVal));
     setIntervalUnit(nextUnit);
     onScheduleChange(buildIntervalExpr(safeVal, nextUnit));
+  };
+
+  const handleIntervalDraftChange = (raw: string) => {
+    setIntervalDraft(raw);
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isInteger(parsed) && parsed >= 1) {
+        setIntervalValue(parsed);
+        onScheduleChange(buildIntervalExpr(parsed, intervalUnit));
+      }
+    }
+  };
+
+  const handleIntervalDraftBlur = () => {
+    const trimmed = intervalDraft.trim();
+    const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+    setIntervalDraft(Number.isInteger(parsed) && parsed >= 1 ? String(parsed) : String(intervalValue));
   };
 
   const handleDailyTimeChange = (nextTime: string) => {
@@ -186,11 +234,9 @@ export function CronScheduleBuilder({
                 step={1}
                 aria-label="间隔数值"
                 className={b.numberInput}
-                value={String(intervalValue)}
-                onChange={(event) => {
-                  const parsed = Number(event.target.value);
-                  handleIntervalChange(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1, intervalUnit);
-                }}
+                value={intervalDraft}
+                onChange={(event) => handleIntervalDraftChange(event.target.value)}
+                onBlur={handleIntervalDraftBlur}
               />
               <Select
                 aria-label="间隔单位"
@@ -309,7 +355,7 @@ export function CronScheduleBuilder({
               <span className={b.previewMeta}>时区：{preview.timezoneLabel}</span>
             </div>
             {preview.nextRuns.length > 0 ? (
-              <ol className={b.previewRuns} aria-label="未来 3 次预计执行时间">
+              <ol className={b.previewRuns} aria-label={`未来 ${preview.nextRuns.length} 次预计执行时间`}>
                 {preview.nextRuns.map((runDate, index) => (
                   <li key={`${runDate.getTime()}:${index}`} className={b.previewRunItem}>
                     <span>

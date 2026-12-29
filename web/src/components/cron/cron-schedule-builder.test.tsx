@@ -78,6 +78,53 @@ describe("CronScheduleBuilder", () => {
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "运行频率" })).getByRole("radio", { name: "自定义 Cron" }));
     fireEvent.change(screen.getByLabelText("运行计划"), { target: { value: "99 99 * * *" } });
     expect(screen.getByRole("alert").textContent).toContain("无效的表达式");
-    expect(screen.queryByRole("list", { name: "未来 3 次预计执行时间" })).toBeNull();
+    expect(screen.queryByRole("list", { name: /次预计执行时间/ })).toBeNull();
+  });
+
+  it("lets users clear and retype interval values without snapping back to 1", () => {
+    render(<Harness initialSchedule="every 30m" initialTimezone="UTC" />);
+    const input = screen.getByLabelText("间隔数值") as HTMLInputElement;
+    expect(input.value).toBe("30");
+
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input.value).toBe("");
+    expect(screen.getByTestId("expr").textContent).toBe("every 30m");
+
+    fireEvent.change(input, { target: { value: "15" } });
+    expect(input.value).toBe("15");
+    expect(screen.getByTestId("expr").textContent).toBe("every 15m");
+
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    expect(input.value).toBe("15");
+  });
+
+  it("updates daily time input, preserves parsed value when leaving custom mode, and uses accurate one-shot aria-label", () => {
+    render(<Harness initialSchedule="30 14 * * *" initialTimezone="Asia/Shanghai" />);
+    expect(within(screen.getByRole("radiogroup", { name: "运行频率" }))
+      .getByRole("radio", { name: "每天" }).getAttribute("aria-checked")).toBe("true");
+    const timeInput = screen.getByLabelText("执行时间") as HTMLInputElement;
+    expect(timeInput.value).toBe("14:30");
+    fireEvent.change(timeInput, { target: { value: "16:45" } });
+    expect(screen.getByTestId("expr").textContent).toBe("45 16 * * *");
+
+    // Switching custom -> daily preserves parsed time instead of resetting to 09:00.
+    const freq = screen.getByRole("radiogroup", { name: "运行频率" });
+    fireEvent.click(within(freq).getByRole("radio", { name: "自定义 Cron" }));
+    fireEvent.change(screen.getByLabelText("运行计划"), { target: { value: "20 18 * * *" } });
+    fireEvent.click(within(freq).getByRole("radio", { name: "每天" }));
+    expect((screen.getByLabelText("执行时间") as HTMLInputElement).value).toBe("18:20");
+    expect(screen.getByTestId("expr").textContent).toBe("20 18 * * *");
+
+    // Switching custom -> interval preserves parsed interval.
+    fireEvent.click(within(freq).getByRole("radio", { name: "自定义 Cron" }));
+    fireEvent.change(screen.getByLabelText("运行计划"), { target: { value: "every 45m" } });
+    fireEvent.click(within(freq).getByRole("radio", { name: "间隔重复" }));
+    expect((screen.getByLabelText("间隔数值") as HTMLInputElement).value).toBe("45");
+    expect((screen.getByLabelText("间隔单位") as HTMLSelectElement).value).toBe("m");
+
+    // One-shot list announces exact count (1, not 3).
+    fireEvent.click(within(freq).getByRole("radio", { name: "单次执行" }));
+    expect(screen.getByRole("list", { name: "未来 1 次预计执行时间" })).toBeTruthy();
   });
 });

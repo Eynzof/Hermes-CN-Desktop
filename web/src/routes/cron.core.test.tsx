@@ -946,4 +946,99 @@ describe("H249 schedule builder, catch_up policy, and missed ×N history", () =>
       catch_up: false,
     })));
   });
+
+  it("resets dirty state to false when reverting catch_up, timezone, and schedule back to original values", async () => {
+    job = {
+      ...job,
+      schedule: "0 9 * * *",
+      timezone: "Asia/Shanghai",
+      catch_up: true,
+    };
+    setup();
+    await openJob();
+    fireEvent.click(drawerButton("编辑"));
+    await screen.findByRole("dialog", { name: "编辑定时任务" });
+
+    fireEvent.change(drawer().getByLabelText("错过执行策略"), { target: { value: "false" } });
+    fireEvent.change(drawer().getByLabelText("任务时区"), { target: { value: "Asia/Tokyo" } });
+    fireEvent.change(drawer().getByLabelText("执行时间"), { target: { value: "10:30" } });
+
+    // Revert every field back to its initial value.
+    fireEvent.change(drawer().getByLabelText("错过执行策略"), { target: { value: "true" } });
+    fireEvent.change(drawer().getByLabelText("任务时区"), { target: { value: "Asia/Shanghai" } });
+    fireEvent.change(drawer().getByLabelText("执行时间"), { target: { value: "09:00" } });
+
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "放弃未保存的修改" })).toBeNull();
+  });
+
+  it("omits schedule from PUT when editing only name/prompt of a complex cron job", async () => {
+    job = {
+      ...job,
+      schedule: { kind: "cron", expr: "0 9-17/2 * 1,6 *", display: "0 9-17/2 * 1,6 *" },
+      schedule_display: "0 9-17/2 * 1,6 *",
+    };
+    api.put.mockResolvedValue({ ...job, name: "已改名" });
+    setup();
+    await openJob();
+    fireEvent.click(drawerButton("编辑"));
+    await screen.findByRole("dialog", { name: "编辑定时任务" });
+    expect(within(drawer().getByRole("radiogroup", { name: "运行频率" }))
+      .getByRole("radio", { name: "自定义 Cron" }).getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.change(drawer().getByLabelText("名称（可选）"), { target: { value: "已改名" } });
+    fireEvent.click(drawerButton("保存修改"));
+    await waitFor(() => expect(api.put).toHaveBeenCalledOnce());
+    const [, body] = api.put.mock.calls[0] as [string, { updates: Record<string, unknown> }];
+    expect(body.updates.name).toBe("已改名");
+    expect("schedule" in body.updates).toBe(false);
+  });
+
+  it("round-trips Core real once (run_at + schedule_display) cleanly without dropping offset", async () => {
+    job = {
+      ...job,
+      schedule: { kind: "once", run_at: "2026-12-30T11:00:00+09:00", display: "once at 2026-12-30 11:00" },
+      schedule_display: "once at 2026-12-30 11:00",
+      timezone: "Asia/Tokyo",
+    };
+    api.put.mockResolvedValue(job);
+    setup();
+    await openJob();
+    fireEvent.click(drawerButton("编辑"));
+    await screen.findByRole("dialog", { name: "编辑定时任务" });
+    expect(within(drawer().getByRole("radiogroup", { name: "运行频率" }))
+      .getByRole("radio", { name: "单次执行" }).getAttribute("aria-checked")).toBe("true");
+    expect(drawer().queryByRole("alert")).toBeNull();
+    expect(drawer().getByText("2026-12-30T11:00:00+09:00")).toBeTruthy();
+
+    // Switching timezone and switching back keeps dirty === false (closes with no discard dialog).
+    fireEvent.change(drawer().getByLabelText("任务时区"), { target: { value: "Asia/Shanghai" } });
+    fireEvent.change(drawer().getByLabelText("任务时区"), { target: { value: "Asia/Tokyo" } });
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("round-trips Core natural-phrase cron (expr + schedule_display) cleanly without rewriting schedule", async () => {
+    job = {
+      ...job,
+      schedule: { kind: "cron", expr: "0 9 * * 1" },
+      schedule_display: "every monday 9am",
+      timezone: null,
+    };
+    api.put.mockResolvedValue({ ...job, prompt: "更新提示词" });
+    setup();
+    await openJob();
+    fireEvent.click(drawerButton("编辑"));
+    await screen.findByRole("dialog", { name: "编辑定时任务" });
+    expect(within(drawer().getByRole("radiogroup", { name: "运行频率" }))
+      .getByRole("radio", { name: "每周" }).getAttribute("aria-checked")).toBe("true");
+    expect(drawer().queryByRole("alert")).toBeNull();
+    expect(drawer().getByText("0 9 * * 1")).toBeTruthy();
+    fireEvent.change(drawer().getByLabelText("任务内容"), { target: { value: "更新提示词" } });
+    fireEvent.click(drawerButton("保存修改"));
+    await waitFor(() => expect(api.put).toHaveBeenCalledOnce());
+    const [, body] = api.put.mock.calls[0] as [string, { updates: Record<string, unknown> }];
+    expect("schedule" in body.updates).toBe(false);
+  });
 });

@@ -97,6 +97,18 @@ describe("humanizeSchedule", () => {
     expect(rawScheduleExpr(job)).toBe("0 8 * * *");
     expect(humanizeSchedule(job)).toEqual({ label: "每天 08:00", raw: "0 8 * * *" });
     expect(rawScheduleExpr(makeJob({ schedule: null }))).toBe("未设置");
+
+    const onceWithDisplay = makeJob({
+      schedule: { kind: "once", run_at: "2026-12-30T11:00:00+09:00", display: "once at 2026-12-30 11:00" },
+      schedule_display: "once at 2026-12-30 11:00",
+    });
+    expect(rawScheduleExpr(onceWithDisplay)).toBe("2026-12-30T11:00:00+09:00");
+
+    const naturalPhraseCron = makeJob({
+      schedule: { kind: "cron", expr: "0 9 * * 1" },
+      schedule_display: "every monday 9am",
+    });
+    expect(rawScheduleExpr(naturalPhraseCron)).toBe("0 9 * * 1");
   });
 });
 

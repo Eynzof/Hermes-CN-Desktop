@@ -78,21 +78,25 @@ export function isContinuityEnabled(job: CronJob): boolean {
  * defaults, dirty checks, and PUT payloads — never send humanized labels back.
  */
 export function rawScheduleExpr(job: CronJob): string {
-  const display = text(job.schedule_display);
-  if (display) return display;
   const schedule = job.schedule;
-  if (typeof schedule === "string") return text(schedule) || "未设置";
   if (schedule && typeof schedule === "object") {
-    const raw = text(schedule.display) || text(schedule.expr) || text(schedule.value);
-    if (raw) return raw;
     const runAt = text((schedule as { run_at?: unknown }).run_at);
     if (schedule.kind === "once" && runAt) return runAt;
+    const expr = text(schedule.expr);
+    if (schedule.kind === "cron" && expr) return expr;
+    const display = text(job.schedule_display);
+    if (display) return display;
+    const fallbackRaw = text(schedule.display) || expr || text(schedule.value);
+    if (fallbackRaw) return fallbackRaw;
     const obj = schedule as { every_minutes?: unknown; minutes?: unknown };
     const minutes = obj.every_minutes ?? obj.minutes;
     if (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0) {
       return `every ${minutes}m`;
     }
   }
+  const display = text(job.schedule_display);
+  if (display) return display;
+  if (typeof schedule === "string") return text(schedule) || "未设置";
   return "未设置";
 }
 
