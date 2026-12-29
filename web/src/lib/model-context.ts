@@ -107,6 +107,14 @@ function modelContextFromConfiguredProviders(
   return undefined;
 }
 
+const LEGACY_BUILTIN_MODEL_ALIASES: Record<string, Record<string, string>> = {
+  deepseek: {
+    "deepseek-v4-flash": "deepseek-flash",
+    "deepseek-v4.1-flash": "deepseek-flash",
+    "deepseek-v4-flash-vision-exp": "deepseek-flash",
+  },
+};
+
 function modelContextFromBuiltinCatalog(selection: ModelContextSelection): number | undefined {
   for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
     if (
@@ -117,7 +125,12 @@ function modelContextFromBuiltinCatalog(selection: ModelContextSelection): numbe
       continue;
     }
 
-    const model = provider.models.find((item) => item.id === selection.model);
+    const canonicalModelId =
+      LEGACY_BUILTIN_MODEL_ALIASES[normalizeProviderId(provider.id)]?.[selection.model]
+      ?? selection.model;
+    const model = provider.models.find(
+      (item) => item.id === selection.model || item.id === canonicalModelId,
+    );
     if (model?.contextWindow) return model.contextWindow;
   }
   return undefined;

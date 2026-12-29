@@ -1,7 +1,7 @@
 import type { ProviderPreset } from "./types";
 
 const CLAUDE_DEFAULT_MODEL = "claude-opus-5-6";
-const OPENAI_DEFAULT_MODEL = "gpt-6.2-sol";
+const OPENAI_DEFAULT_MODEL = "gpt-6.3-astra";
 
 /** Claude Code 中转合作商的预设型号；每次返回新对象，互不共享引用。 */
 function claudePartnerModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
@@ -24,14 +24,15 @@ function claudePartnerModels(): Pick<ProviderPreset, "defaultModel" | "models"> 
 
 /** OpenAI 系合作商的预设型号；每次返回新对象，互不共享引用。 */
 function openaiPartnerModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
-  const gpt6 = { contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true };
+  const gpt6 = { contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true };
   return {
     defaultModel: OPENAI_DEFAULT_MODEL,
     models: [
-      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", ...gpt6 },
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", ...gpt6, supportsAudio: true },
+      { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", ...gpt6 },
       { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", ...gpt6 },
-      { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", ...gpt6 },
       { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", ...gpt6 },
+      { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", ...gpt6 },
       { id: "gpt-6-luna", label: "GPT-6 Luna", ...gpt6 },
       { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", ...gpt6 },
       { id: "gpt-5.5", label: "GPT-5.5", ...gpt6 },
@@ -55,10 +56,11 @@ export const BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS: ProviderPreset[] = [
     docsUrl: "https://ai.google.dev/gemini-api/docs/text-generation",
     defaultModel: "gemini-4-neon",
     models: [
-      // 2026-12-27 核对官方 API 型号和能力：https://aistudio.google.com/docs/models
+      // 2026-12-29 核对官方 API 型号和能力：ai.google.dev/gemini-api/docs/models 与 models.dev google
       { id: "gemini-4-neon", label: "Gemini 4 Neon", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
-      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+      { id: "gemini-helium", label: "Gemini Helium", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
       { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
       { id: "gemini-4-argon", label: "Gemini 4 Argon", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
       { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
       { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
@@ -84,19 +86,20 @@ export const BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS: ProviderPreset[] = [
     docsUrl: "https://developers.openai.com/api/docs/models",
     defaultModel: OPENAI_DEFAULT_MODEL,
     models: [
-      // 2026-12-27 核对官方 API 型号：https://developers.openai.com/api/docs/models
-      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-6-astra", label: "GPT-6 Astra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-6-sol", label: "GPT-6 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-6-luna", label: "GPT-6 Luna", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-5.6-terra", label: "GPT-5.6 Terra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-5.5", label: "GPT-5.5", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "gpt-5.5-pro", label: "GPT-5.5 Pro", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      // 2026-12-29 核对官方 API 型号：developers.openai.com/api/docs/models 与 models.dev openai
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsReasoning: true },
+      { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-6-astra", label: "GPT-6 Astra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-6-sol", label: "GPT-6 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-6-luna", label: "GPT-6 Luna", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-5.6-terra", label: "GPT-5.6 Terra", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-5.5", label: "GPT-5.5", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "gpt-5.5-pro", label: "GPT-5.5 Pro", contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
       { id: "gpt-5.4-mini", label: "GPT-5.4 Mini", contextWindow: 400_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
     ],
   },
@@ -115,7 +118,7 @@ export const BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS: ProviderPreset[] = [
     docsUrl: "https://platform.claude.com/docs/en/about-claude/models/overview",
     defaultModel: CLAUDE_DEFAULT_MODEL,
     models: [
-      // 2026-12-27 核对官方 API 型号和能力：https://platform.claude.com/docs/en/about-claude/models/overview
+      // 2026-12-29 核对官方 API 型号和能力：models.dev anthropic 与 platform.claude.com
       { id: "claude-opus-5-6", label: "Claude Opus 5.6", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
       { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
       { id: "claude-opus-5-5", label: "Claude Opus 5.5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
@@ -160,13 +163,13 @@ export const BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS: ProviderPreset[] = [
     icon: "xai",
     websiteUrl: "https://console.x.ai/",
     docsUrl: "https://docs.x.ai/developers/models",
-    defaultModel: "grok-4.6",
+    defaultModel: "grok-4.7",
     models: [
-      { id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "grok-4.6", label: "Grok 4.6", contextWindow: 500_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "grok-4.6", label: "Grok 4.6", contextWindow: 500_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
       { id: "grok-build-0.1", label: "Grok Build 0.1", contextWindow: 256_000, supportsTools: true, supportsReasoning: true },
-      { id: "grok-4.5", label: "Grok 4.5", contextWindow: 500_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "grok-4.3", label: "Grok 4.3", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "grok-4.5", label: "Grok 4.5", contextWindow: 500_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "grok-4.3", label: "Grok 4.3", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
       { id: "grok-4.20-0309-reasoning", label: "Grok 4.20 Reasoning", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "grok-4.20-0309-non-reasoning", label: "Grok 4.20 Non-Reasoning", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "grok-4.20-multi-agent-0309", label: "Grok 4.20 Multi-Agent", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
@@ -232,19 +235,26 @@ export const BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS: ProviderPreset[] = [
     apiKeyLabel: "OPENCODE_GO_API_KEY",
     icon: "opencode-go",
     websiteUrl: "https://opencode.ai/go",
-    defaultModel: "glm-5.3",
+    defaultModel: "glm-5.4",
+    // 2026-12-29 核对在线 opencode.ai/zen/go/v1/models 与 models.dev opencode-go
     models: [
-      { id: "kimi-k3", label: "Kimi K3", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3", label: "GLM 5.3", contextWindow: 1_310_720, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3-flash", label: "GLM 5.3 Flash", contextWindow: 1_310_720, supportsTools: true, supportsReasoning: true },
-      { id: "minimax-m3", label: "MiniMax M3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
-      { id: "qwen3.8-max", label: "Qwen3.8 Max", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.2", label: "GLM 5.2", contextWindow: 204800, supportsTools: true },
-      { id: "glm-5.1", label: "GLM 5.1", contextWindow: 204800, supportsTools: true },
-      { id: "kimi-k2.7-code", label: "Kimi K2.7 Code", contextWindow: 262144, supportsTools: true },
-      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", supportsTools: true },
-      { id: "deepseek-v4-flash", label: "DeepSeek V4 Flash", supportsTools: true },
-      { id: "mimo-v2.5-pro", label: "MiMo V2.5 Pro", contextWindow: 1048576, supportsTools: true },
+      { id: "kimi-k3.2-flash", label: "Kimi K3.2 Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "glm-5.4", label: "GLM 5.4", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+      { id: "minimax-m4", label: "MiniMax M4", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen4-max", label: "Qwen4 Max", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "step-5", label: "Step 5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "mimo-v2.6-pro", label: "MiMo V2.6 Pro", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+      { id: "mimo-v2.6-flash", label: "MiMo V2.6 Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+      { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "kimi-k3", label: "Kimi K3", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "glm-5.3", label: "GLM 5.3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flash", label: "GLM 5.3 Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "minimax-m3", label: "MiniMax M3", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.8-max", label: "Qwen3.8 Max", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
     ],
   },
   {

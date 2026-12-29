@@ -47,10 +47,27 @@ describe("resolveModelContextWindow", () => {
     })).toBe(128_000);
   });
 
-  it("falls back to the built-in MiniMax-M3 catalog context", () => {
+  it("falls back to the built-in MiniMax-M3 and MiniMax-M4 catalog context", () => {
     expect(resolveModelContextWindow(undefined, {
       provider: "minimax-cn",
       model: "MiniMax-M3",
+    })).toBe(1_000_000);
+    expect(resolveModelContextWindow(undefined, {
+      provider: "minimax-cn",
+      model: "MiniMax-M4",
+    })).toBe(1_000_000);
+  });
+
+  it("resolves canonical and legacy DeepSeek Flash IDs plus Kimi K3.2 Flash to 1M context", () => {
+    for (const model of ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash"]) {
+      expect(resolveModelContextWindow(undefined, {
+        provider: "deepseek",
+        model,
+      })).toBe(1_000_000);
+    }
+    expect(resolveModelContextWindow(undefined, {
+      provider: "kimi-for-coding",
+      model: "kimi-k3.2-flash",
     })).toBe(1_000_000);
   });
 });

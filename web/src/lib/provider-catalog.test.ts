@@ -48,7 +48,7 @@ beforeEach(() => {
 describe("builtin provider catalog", () => {
   it("keeps current direct API presets and version when a client receives an older catalog", () => {
     for (const [id, models] of [
-      ["gemini", ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"]],
+      ["gemini", ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"]],
       ["anthropic", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]],
     ] as const) {
       const preset = BUILTIN_PROVIDER_CATALOG.providers.find(p => p.id === id)!;
@@ -82,7 +82,7 @@ describe("builtin provider catalog", () => {
     const catalog = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.11.22.1", providers: [remote] });
     const merged = catalog.providers.find(provider => provider.id === id)!;
     expect(merged.defaultModel).toBe("mimo-v2.6-pro");
-    expect(merged.models.map(model => model.id)).toEqual(["mimo-v2.6-pro", "mimo-v2.6-flash"]);
+    expect(merged.models.map(model => model.id)).toEqual(["mimo-v2.6-pro", "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed"]);
     const input = { model: oldModel, baseUrl: "", apiKey: "", contextWindow: "" };
     expect(buildProviderConfigUpdate({}, merged, input).model.default).toBe(oldModel);
     expect(modelLifecycleNotice(id, oldModel)).toContain("V2.6 Pro");
@@ -92,19 +92,27 @@ describe("builtin provider catalog", () => {
 
   it("小米两个入口型号一致，但不共用同一个对象", () => {
     const [payg, tokenPlan] = ["xiaomi", "xiaomi-token-plan"].map((id) => BUILTIN_PROVIDER_CATALOG.providers.find((p) => p.id === id)!);
-    const capabilities = { supportsTools: true, supportsVision: true, supportsReasoning: true };
+    const capabilities = {
+      contextWindow: 1_048_576,
+      supportsTools: true,
+      supportsVision: true,
+      supportsAudio: true,
+      supportsVideo: true,
+      supportsReasoning: true,
+    };
     expect(payg.defaultModel).toBe("mimo-v2.6-pro");
     expect(payg.models).toEqual([
       { id: "mimo-v2.6-pro", label: "MiMo v2.6 Pro", ...capabilities },
       { id: "mimo-v2.6-flash", label: "MiMo v2.6 Flash", ...capabilities },
+      { id: "mimo-v2.6-pro-ultraspeed", label: "MiMo v2.6 Pro UltraSpeed", ...capabilities },
     ]);
     expect(tokenPlan).toMatchObject({ defaultModel: payg.defaultModel, models: payg.models });
     expect(tokenPlan.models).not.toBe(payg.models);
     tokenPlan.models.forEach((model, index) => expect(model).not.toBe(payg.models[index]));
   });
 
-  it("ships the current Kimi, SiliconFlow, DeepSeek, Alibaba, GLM, Claude, and OpenAI models", () => {
-    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.27.1");
+  it("ships the current Kimi, SiliconFlow, DeepSeek, Alibaba, GLM, Claude, OpenAI, and OpenCode Go models", () => {
+    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.29.1");
 
     for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
       expect(provider.defaultModel, `${provider.id} must define defaultModel`).toBeTruthy();
@@ -118,8 +126,16 @@ describe("builtin provider catalog", () => {
 
     const kimi = byId.get("kimi-for-coding");
     expect(kimi).toMatchObject({
-      defaultModel: "kimi-k3",
+      defaultModel: "kimi-k3.2-flash",
       models: expect.arrayContaining([
+        expect.objectContaining({
+          id: "kimi-k3.2-flash",
+          label: "Kimi K3.2 Flash",
+          contextWindow: 1_000_000,
+          supportsTools: true,
+          supportsReasoning: true,
+          supportsVision: true,
+        }),
         expect.objectContaining({
           id: "kimi-k3.1-pro",
           contextWindow: 1_000_000,
@@ -143,10 +159,18 @@ describe("builtin provider catalog", () => {
         }),
       ]),
     });
+    expect(kimi!.models.slice(0, 2).map((m) => m.id)).toEqual(["kimi-k3.2-flash", "kimi-k3.1-pro"]);
 
     const siliconflow = byId.get("siliconflow");
     expect(siliconflow?.models).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({
+          id: "zai-org/GLM-5.3-Flash",
+          contextWindow: 1_048_576,
+          supportsTools: true,
+          supportsVision: true,
+          supportsReasoning: true,
+        }),
         expect.objectContaining({
           id: "zai-org/GLM-5.3",
           contextWindow: 1_048_576,
@@ -171,28 +195,47 @@ describe("builtin provider catalog", () => {
 
     const deepseek = byId.get("deepseek");
     expect(deepseek).toMatchObject({
-      defaultModel: "deepseek-v4-flash",
-      models: expect.arrayContaining([
-        expect.objectContaining({ id: "deepseek-v4-flash", contextWindow: 1_000_000, supportsVision: true }),
-        expect.objectContaining({ id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsVision: true }),
-        expect.objectContaining({ id: "deepseek-flash", contextWindow: 1_000_000, supportsVision: true }),
-        expect.objectContaining({ id: "deepseek-v4-pro", contextWindow: 1_000_000 }),
-      ]),
+      defaultModel: "deepseek-flash",
+      models: [
+        {
+          id: "deepseek-flash",
+          label: "DeepSeek Flash",
+          contextWindow: 1_000_000,
+          supportsTools: true,
+          supportsVision: true,
+          supportsReasoning: true,
+        },
+        {
+          id: "deepseek-v4-pro",
+          label: "DeepSeek Pro",
+          contextWindow: 1_000_000,
+          supportsTools: true,
+          supportsReasoning: true,
+        },
+      ],
     });
+    expect(deepseek!.models.map((m) => m.id)).not.toContain("deepseek-v4-flash");
+    expect(deepseek!.models.map((m) => m.id)).not.toContain("deepseek-v4.1-flash");
 
-    for (const id of ["alibaba", "alibaba-coding-cn"]) {
-      const preset = byId.get(id)!;
-      expect(preset.defaultModel).toBe("qwen3.8-max");
-      expect(preset.models.map((m) => m.id)).toEqual(
-        expect.arrayContaining(["qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus"]),
-      );
-    }
+    const alibaba = byId.get("alibaba")!;
+    expect(alibaba.defaultModel).toBe("qwen4-max");
+    expect(alibaba.models.map((m) => m.id)).toEqual(
+      expect.arrayContaining(["qwen4-max", "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus"]),
+    );
+
+    const alibabaCoding = byId.get("alibaba-coding-cn")!;
+    expect(alibabaCoding.defaultModel).toBe("qwen3.7-plus");
+    expect(alibabaCoding.models.map((m) => m.id)).toEqual(
+      expect.arrayContaining(["qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus", "kimi-k2.5", "glm-5", "MiniMax-M2.5"]),
+    );
+    expect(alibabaCoding.models.map((m) => m.id)).not.toContain("qwen4-max");
+    expect(alibabaCoding.models.map((m) => m.id)).not.toContain("qwen3.8-max");
 
     for (const id of ["zai", "zai-global"]) {
       const preset = byId.get(id)!;
       expect(preset.defaultModel).toBe("glm-5.4");
       expect(preset.models.map((m) => m.id)).toEqual(
-        expect.arrayContaining(["glm-5.4", "glm-5.3", "glm-5.3-flash"]),
+        expect.arrayContaining(["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"]),
       );
     }
 
@@ -225,12 +268,23 @@ describe("builtin provider catalog", () => {
 
     for (const id of ["openai-api", "ccsub", "nekocode"]) {
       const preset = byId.get(id)!;
-      expect(preset.defaultModel).toBe("gpt-6.2-sol");
+      expect(preset.defaultModel).toBe("gpt-6.3-astra");
       expect(preset.models.map((m) => m.id)).toEqual(
-        expect.arrayContaining(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]),
+        expect.arrayContaining(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]),
       );
     }
     expect(byId.get("ccsub")!.models).not.toBe(byId.get("nekocode")!.models);
+
+    const opencodeGo = byId.get("opencode-go")!;
+    expect(opencodeGo.defaultModel).toBe("glm-5.4");
+    expect(opencodeGo.models.map((m) => m.id)).toEqual(
+      expect.arrayContaining(["kimi-k3.2-flash", "glm-5.4", "minimax-m4", "deepseek-v4.1-flash", "qwen4-max", "step-5", "mimo-v2.6-pro"]),
+    );
+
+    const volcCoding = byId.get("volcengine-ark-coding")!;
+    expect(volcCoding.models.map((m) => m.id)).toEqual(
+      expect.arrayContaining(["ark-code-latest", "doubao-seed-2.2-turbo", "kimi-k3.2-flash"]),
+    );
   });
 });
 
@@ -569,10 +623,10 @@ describe("provider catalog config updates", () => {
 
   it.each([
     ["gemini", "https://generativelanguage.googleapis.com/v1beta", "chat_completions", "openai_chat", "GEMINI_API_KEY", "gemini-4-neon", "gemini"],
-    ["openai-api", "https://api.openai.com/v1", "codex_responses", "codex_responses", "OPENAI_API_KEY", "gpt-6.2-sol", "openai"],
+    ["openai-api", "https://api.openai.com/v1", "codex_responses", "codex_responses", "OPENAI_API_KEY", "gpt-6.3-astra", "openai"],
     ["anthropic", "https://api.anthropic.com", "anthropic_messages", "anthropic_messages", "ANTHROPIC_API_KEY", "claude-opus-5-6", "anthropic"],
     ["agnes", "https://apihub.agnes-ai.com/v1", "chat_completions", "openai_chat", "AGNES_API_KEY", "agnes-2.0-flash", "agnes"],
-    ["xai", "https://api.x.ai/v1", "codex_responses", "codex_responses", "XAI_API_KEY", "grok-4.6", "xai"],
+    ["xai", "https://api.x.ai/v1", "codex_responses", "codex_responses", "XAI_API_KEY", "grok-4.7", "xai"],
   ])("ships global first-party provider %s with Core-compatible wire settings", (
     id,
     baseUrl,
@@ -649,7 +703,7 @@ describe("provider catalog config updates", () => {
     expect(byId.get("alibaba-coding-cn")).toMatchObject({
       name: "阿里云百炼 · Coding Plan",
       baseUrl: "https://coding.dashscope.aliyuncs.com/v1",
-      defaultModel: "qwen3.8-max",
+      defaultModel: "qwen3.7-plus",
       supportsModelListing: false,
     });
 
@@ -698,11 +752,12 @@ describe("provider catalog config updates", () => {
     expect(byId.get("stepfun")).toMatchObject({
       name: "阶跃星辰 · API 按量付费",
       baseUrl: "https://api.stepfun.com/v1",
+      defaultModel: "step-5",
     });
     expect(byId.get("stepfun-step-plan")).toMatchObject({
       name: "阶跃星辰 · Step Plan",
       baseUrl: "https://api.stepfun.ai/step_plan/v1",
-      defaultModel: "step-3.7-flash",
+      defaultModel: "step-5",
       supportsModelListing: false,
     });
 
@@ -711,22 +766,25 @@ describe("provider catalog config updates", () => {
       baseUrl: "https://api.minimaxi.com/anthropic",
       apiMode: "anthropic_messages",
       transport: "anthropic_messages",
-      defaultModel: "MiniMax-M3",
+      defaultModel: "MiniMax-M4",
       supportsModelListing: false,
     });
   });
 
-  it("ships MiniMax-M3 in the Token Plan preset with a 1M context window", () => {
+  it("ships MiniMax-M4 (default), MiniMax-M4-Highspeed, MiniMax-M3.1-Flash, and MiniMax-M3 with 1M context", () => {
     const preset = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "minimax-cn");
     expect(preset).toBeTruthy();
 
-    const m3 = preset!.models.find((model) => model.id === "MiniMax-M3");
-    expect(m3).toMatchObject({
-      contextWindow: 1_000_000,
-      supportsTools: true,
-      supportsReasoning: true,
-    });
-    expect(preset!.models[0]?.id).toBe("MiniMax-M3");
+    for (const modelId of ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "MiniMax-M3"]) {
+      const model = preset!.models.find((item) => item.id === modelId);
+      expect(model, `minimax-cn should include ${modelId}`).toMatchObject({
+        contextWindow: 1_000_000,
+        supportsTools: true,
+        supportsVision: true,
+        supportsReasoning: true,
+      });
+    }
+    expect(preset!.models[0]?.id).toBe("MiniMax-M4");
 
     const config = buildProviderSettingsUpdate(
       {},
@@ -734,13 +792,14 @@ describe("provider catalog config updates", () => {
       {
         apiKey: "minimax-key",
         baseUrl: "",
-        model: "MiniMax-M3",
+        model: "MiniMax-M4",
       },
     );
 
-    expect(config.providers["minimax-cn"].models["MiniMax-M3"]).toMatchObject({
+    expect(config.providers["minimax-cn"].models["MiniMax-M4"]).toMatchObject({
       context_length: 1_000_000,
       supports_tools: true,
+      supports_vision: true,
       supports_reasoning: true,
     });
   });

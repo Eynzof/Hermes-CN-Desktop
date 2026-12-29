@@ -4,12 +4,20 @@ const MIMO_DEFAULT_MODEL = "mimo-v2.6-pro";
 
 /** 小米两个入口的型号相同；每次返回新对象，改一个入口不会影响另一个。 */
 function xiaomiMimoModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
-  const capabilities = { supportsTools: true, supportsVision: true, supportsReasoning: true };
+  const capabilities = {
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsVision: true,
+    supportsAudio: true,
+    supportsVideo: true,
+    supportsReasoning: true,
+  };
   return {
     defaultModel: MIMO_DEFAULT_MODEL,
     models: [
       { id: MIMO_DEFAULT_MODEL, label: "MiMo v2.6 Pro", ...capabilities },
       { id: "mimo-v2.6-flash", label: "MiMo v2.6 Flash", ...capabilities },
+      { id: "mimo-v2.6-pro-ultraspeed", label: "MiMo v2.6 Pro UltraSpeed", ...capabilities },
     ],
   };
 }
@@ -22,7 +30,7 @@ function glmPaygModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
       { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.3", contextWindow: 1_310_720, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.3-flash", contextWindow: 1_310_720, supportsVision: true, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3-flashx", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flashx", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.2", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
       { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
@@ -81,8 +89,10 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "bailian",
     websiteUrl: "https://bailian.console.aliyun.com",
     docsUrl: "https://help.aliyun.com/zh/model-studio/",
-    defaultModel: "qwen3.8-max",
+    defaultModel: "qwen4-max",
     models: [
+      { id: "qwen4-max", label: "Qwen4 Max", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsVideo: true, supportsReasoning: true },
+      { id: "qwen4-35b-a3b", label: "Qwen4 35B-A3B", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsVideo: true, supportsReasoning: true },
       { id: "qwen3.8-max", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "qwen3.8-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "qwen3.7-max", supportsTools: true, supportsReasoning: true },
@@ -106,19 +116,20 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "bailian",
     websiteUrl: "https://bailian.console.aliyun.com",
     docsUrl: "https://qwenlm.github.io/qwen-code-docs/zh/users/configuration/auth/",
-    defaultModel: "qwen3.8-max",
+    // 2026-12-29 核对官方 Coding Plan 列表（help.aliyun.com/zh/model-studio/coding-plan）：
+    // Coding Plan（旧版）仅包含 qwen3.7-plus / qwen3.6-plus / qwen3.5-plus / kimi-k2.5 / glm-5 / MiniMax-M2.5
+    // 及历史编码套餐型号，不包含 qwen4-max / qwen3.8-max（后者仅在按量付费与 Token Plan 可用）。
+    defaultModel: "qwen3.7-plus",
     models: [
-      { id: "qwen3.8-max", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "qwen3.8-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "qwen3.7-max", supportsTools: true, supportsReasoning: true },
-      { id: "qwen3.7-plus", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.7-plus", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.6-plus", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.5-plus", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "kimi-k2.5", contextWindow: 262_144, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "glm-5", contextWindow: 202_752, supportsTools: true, supportsReasoning: true },
+      { id: "MiniMax-M2.5", contextWindow: 196_608, supportsTools: true, supportsReasoning: true },
       { id: "qwen3-coder-plus", contextWindow: 1_000_000, supportsTools: true },
       { id: "qwen3-coder-next", supportsTools: true },
-      { id: "qwen3.5-plus", supportsTools: true, supportsReasoning: true },
-      { id: "qwen3-max", supportsTools: true, supportsReasoning: true },
-      { id: "glm-5", supportsTools: true, supportsReasoning: true },
       { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
-      { id: "kimi-k2.5", supportsTools: true },
     ],
     supportsModelListing: false,
   },
@@ -134,12 +145,13 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "deepseek",
     websiteUrl: "https://platform.deepseek.com",
     docsUrl: "https://api-docs.deepseek.com/",
-    defaultModel: "deepseek-v4-flash",
+    // 2026-12-29 核对 api-docs.deepseek.com/quick_start/pricing 与 /api/list-models：
+    // 官方有效 ID 仅为 deepseek-flash（底层 DeepSeek-V4.1-Flash-1214，旧名 deepseek-v4-flash 由服务端自动路由）
+    // 与 deepseek-v4-pro（底层 DeepSeek-V4-Pro-0813）。
+    defaultModel: "deepseek-flash",
     models: [
-      { id: "deepseek-v4-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "deepseek-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "deepseek-v4-pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-flash", label: "DeepSeek Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-v4-pro", label: "DeepSeek Pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
     ],
   },
   {
@@ -192,9 +204,9 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     // FlashX is exposed on some live lists but is not a documented plan entitlement.
     models: [
       { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3", supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3-flash", supportsVision: true, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3-flashx", supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flash", contextWindow: 1_000_000, supportsVision: true, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flashx", contextWindow: 1_000_000, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
       { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
       { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
@@ -217,11 +229,11 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     websiteUrl: "https://z.ai/subscribe",
     docsUrl: "https://docs.z.ai/devpack/overview",
     defaultModel: "glm-5.4",
-    // 2026-12-03: docs.z.ai/devpack/overview + docs.z.ai/guides/llm/glm-5.4
+    // 2026-12-29: docs.z.ai/devpack/overview + models.dev zai-coding-plan
     models: [
       { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3", supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3-flash", supportsVision: true, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flash", contextWindow: 1_000_000, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
       { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
       { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
@@ -240,11 +252,13 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "kimi",
     websiteUrl: "https://www.kimi.com/code",
     docsUrl: "https://platform.moonshot.cn/docs",
-    defaultModel: "kimi-k3",
+    // api.moonshot.cn/v1 使用带 kimi- 前缀的公有模型 ID（2026-12-29 核对 models.dev moonshotai-cn）
+    defaultModel: "kimi-k3.2-flash",
     models: [
-      { id: "kimi-k3.1-pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
-      { id: "kimi-k3.1-pro-highspeed", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
-      { id: "kimi-k3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3.2-flash", label: "Kimi K3.2 Flash", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3.1-pro-highspeed", label: "Kimi K3.1 Pro Highspeed", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3", label: "Kimi K3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.7-code-highspeed", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.7-code", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.6", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
@@ -266,11 +280,11 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "stepfun",
     websiteUrl: "https://platform.stepfun.com",
     docsUrl: "https://platform.stepfun.com/docs/zh/guides/developer/openai",
-    defaultModel: "step-3.7-flash",
+    defaultModel: "step-5",
     models: [
-      { id: "step-3.7-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "step-5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "step-3.5-flash", supportsTools: true, supportsReasoning: true },
+      { id: "step-5", label: "Step 5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "step-3.7-flash", label: "Step 3.7 Flash", contextWindow: 256_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "step-3.5-flash", label: "Step 3.5 Flash", contextWindow: 256_000, supportsTools: true, supportsReasoning: true },
     ],
   },
   {
@@ -285,11 +299,11 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "stepfun",
     websiteUrl: "https://platform.stepfun.com",
     docsUrl: "https://platform.stepfun.ai/docs/en/step-plan/quick-start",
-    defaultModel: "step-3.7-flash",
+    defaultModel: "step-5",
     models: [
-      { id: "step-3.7-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "step-5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "step-3.5-flash", supportsTools: true, supportsReasoning: true },
+      { id: "step-5", label: "Step 5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "step-3.7-flash", label: "Step 3.7 Flash", contextWindow: 256_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "step-3.5-flash", label: "Step 3.5 Flash", contextWindow: 256_000, supportsTools: true, supportsReasoning: true },
     ],
     supportsModelListing: false,
   },
@@ -307,6 +321,9 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     docsUrl: "https://www.volcengine.com/docs/82379/1554709",
     defaultModel: "doubao-seed-2-0-lite-260428",
     models: [
+      { id: "doubao-seed-2-2-turbo-261215", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsAudio: true, supportsVideo: true, supportsPdf: true, supportsReasoning: true },
+      { id: "doubao-seed-2-1-pro-260915", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsVideo: true, supportsPdf: true, supportsReasoning: true },
+      { id: "doubao-seed-2-1-lite-260915", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsAudio: true, supportsVideo: true, supportsPdf: true, supportsReasoning: true },
       { id: "doubao-seed-2-0-lite-260428", supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-2-0-mini-260428", supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-2-0-pro-260215", supportsTools: true, supportsVision: true, supportsReasoning: true },
@@ -315,6 +332,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
       { id: "doubao-seed-1-6-251015", supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-1-6-flash-250828", supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-1-5-pro-32k-250115", supportsTools: true },
+      { id: "deepseek-v4-1-flash-261214", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "deepseek-v4-pro-260425", supportsTools: true, supportsReasoning: true },
       { id: "deepseek-v4-flash-260425", supportsTools: true, supportsReasoning: true },
       { id: "deepseek-v3-2-251201", supportsTools: true, supportsReasoning: true },
@@ -336,6 +354,8 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     defaultModel: "ark-code-latest",
     models: [
       { id: "ark-code-latest", supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "doubao-seed-2.2-turbo", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+      { id: "kimi-k3.2-flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-2.1-pro", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-2.1-lite", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
@@ -365,11 +385,12 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "minimax",
     websiteUrl: "https://platform.minimaxi.com",
     docsUrl: "https://platform.minimaxi.com/document",
-    defaultModel: "MiniMax-M3",
+    defaultModel: "MiniMax-M4",
     models: [
-      { id: "MiniMax-M3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
       { id: "MiniMax-M4", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "MiniMax-M4-Highspeed", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "MiniMax-M3.1-Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "MiniMax-M3", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "MiniMax-M2.7", contextWindow: 204_800, supportsTools: true, supportsReasoning: true },
       { id: "MiniMax-M2.7-highspeed", contextWindow: 204_800, supportsTools: true, supportsReasoning: true },
       { id: "MiniMax-M2.5", contextWindow: 204_800, supportsTools: true },
@@ -463,6 +484,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     defaultModel: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
     models: [
       { id: "Qwen/Qwen3-Coder-480B-A35B-Instruct", supportsTools: true },
+      { id: "zai-org/GLM-5.3-Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.3", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.2", supportsTools: true, supportsReasoning: true },
       { id: "deepseek-ai/DeepSeek-V4-Pro", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
