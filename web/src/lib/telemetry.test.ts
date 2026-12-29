@@ -657,6 +657,19 @@ describe("usage window and consent", () => {
     }
   });
 
+  it("never serializes account numbers, IPs or project names in model dimensions", async () => {
+    writeUiValue(floorKey, start);
+    const samples = ["gpt-5-847263519", "gpt-10.23.45.67", "vendor/gpt-Project-Acme-20261101", "qwen3-coder-next"];
+    mockedGetTurnStatsWindow.mockResolvedValue(samples.map((model, i) => ({ ...row, model, id: String(i) })));
+    expect(await sendTokenUsageTelemetryIfDue(end)).toBe(true);
+    const body = String(mockedFetch.mock.calls[0]![1]?.body);
+    expect(body).not.toMatch(/847263519|10\.23\.45\.67|acme/i);
+    expect(JSON.parse(body).models).toEqual([
+      expect.objectContaining({ model: "gpt", turns: 3 }),
+      expect.objectContaining({ model: "qwen3-coder-next", turns: 1 }),
+    ]);
+  });
+
   it("sends the public partner id for AgentKey clicks", () => {
     reportPromoClick("agentkey");
     expect(JSON.parse(String(mockedFetch.mock.calls[0]?.[1]?.body))).toMatchObject({ provider_id: "agentkey" });

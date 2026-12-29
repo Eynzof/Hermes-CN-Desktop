@@ -103,9 +103,15 @@ const MODEL_FAMILIES = [
   "agnes",
 ];
 
-const MAX_MODEL_LENGTH = 64;
-
-const RELEASE_PART = /^(?:[vrmk]?\d+|\d+[bk]|4o|pro|flash|lite|mini|nano|max|plus|turbo|ultra|opus|sonnet|haiku|chat|reasoner|coder|coding|preview|thinking|instruct|exp|high|low|medium|fast|air|omni|vision|audio|realtime|latest|free|neon|helium|carbon|hydrogen|astra|codex|instant|spark|long|base|small|large|xl)$/;
+// Reviewed Core and historical releases no longer in the bundled catalog.
+// Never infer a public SKU from its shape. Even a numeric suffix could be an
+// account number or an internal address.
+const HISTORICAL_PUBLIC_MODELS = [
+  "gpt-4o", "gpt-4o-mini", "gpt-5", "gpt-5.2", "gpt-5.3-codex",
+  "claude-3-5-sonnet", "claude-sonnet-4", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929-thinking",
+  "gemini-2.5-flash", "gemini-2.5-pro", "deepseek-chat", "deepseek-reasoner",
+  "qwen3-coder", "qwen3-coder-next",
+];
 
 function modelSlug(raw: string | undefined | null): string {
   let value = (raw ?? "").trim().toLowerCase();
@@ -119,22 +125,25 @@ function modelSlug(raw: string | undefined | null): string {
   return value;
 }
 
-const publicModels = new Set(BUILTIN_PROVIDER_CATALOG.providers.flatMap((provider) =>
-  [provider.defaultModel, ...provider.models.map((model) => model.id)].map(modelSlug),
-));
+let reviewedModels: ReadonlySet<string> | undefined;
+
+function publicModelIds(): ReadonlySet<string> {
+  if (!reviewedModels) {
+    const ids = new Set(HISTORICAL_PUBLIC_MODELS);
+    for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
+      ids.add(modelSlug(provider.defaultModel));
+      for (const model of provider.models) ids.add(modelSlug(model.id));
+    }
+    reviewedModels = ids;
+  }
+  return reviewedModels;
+}
 
 export function normalizeModelName(raw: string | undefined | null): string {
   const value = modelSlug(raw);
   if (!value) return raw?.trim() ? "other" : "unknown";
-  if (publicModels.has(value)) return value.slice(0, MAX_MODEL_LENGTH);
-  const family = MODEL_FAMILIES.find((prefix) => value.startsWith(prefix));
-  if (!family) return "other";
-  const suffix = value.slice(family.length);
-  // qwen3-coder and llama3.1 have no separator before the major version.
-  const parts = suffix.replace(/^[-.]/, "").split(/[-.]/);
-  const versioned = /^[-.]/.test(suffix) || (/^(qwen|llama)$/.test(family) && /^\d/.test(suffix));
-  return value.length <= MAX_MODEL_LENGTH && versioned && parts.every((part) => RELEASE_PART.test(part))
-    ? value : family;
+  if (publicModelIds().has(value)) return value;
+  return MODEL_FAMILIES.find((prefix) => value.startsWith(prefix)) ?? "other";
 }
 
 /** 语言只报「语言-地区」两段（如 zh-CN），不报扩展子标签。 */
