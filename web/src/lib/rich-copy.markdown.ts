@@ -5,7 +5,6 @@ import { isImageReference, isLikelyLocalFilePath } from "@/lib/message-images";
 
 const SAFE_LINK_HREF_RE = /^(?:https?:|mailto:)/i;
 const WINDOWS_PATH_PREFIX_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
-const WINDOWS_BACKSLASH_PATH_RE = /(?:[A-Za-z]:\\|\\\\)/;
 const ASCII_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 const WIN_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 const CONTAINER_PREFIX_ONLY_RE = /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*[ \t]*$/;
@@ -134,6 +133,20 @@ function parseRawMdast(markdown: string): MdastRoot {
   }
 }
 
+function hasWindowsBackslashDest(rawFragment: string): boolean {
+  const trimmed = rawFragment.trim().replace(CONTAINER_PREFIX_HEAD_RE, "");
+  if (!trimmed) return false;
+  let dest = trimmed;
+  if (trimmed.startsWith("<")) {
+    const closeGt = findAngleDestEnd(trimmed, 0);
+    if (closeGt <= 1) return false;
+    dest = trimmed.slice(1, closeGt);
+  } else {
+    dest = trimmed.slice(0, findDestinationEndBeforeTitle(trimmed)).trim();
+  }
+  return WINDOWS_PATH_PREFIX_RE.test(dest) && dest.includes("\\");
+}
+
 function collectProtectedSpans(root: MdastRoot, src: string): {
   codeSpans: OffsetRange[];
   validDestSpans: OffsetRange[];
@@ -144,24 +157,20 @@ function collectProtectedSpans(root: MdastRoot, src: string): {
     const start = node.position?.start?.offset;
     const end = node.position?.end?.offset;
     const hasPos = typeof start === "number" && typeof end === "number" && end > start;
-
     if (node.type === "code" || node.type === "inlineCode") {
       if (hasPos) codeSpans.push({ start, end });
       return;
     }
     if (node.type === "definition" && hasPos) {
-      // Phase 1 已正确解析的非 Windows 反斜杠定义直接受保护，严禁 Phase 2 改写。
-      if (!WINDOWS_BACKSLASH_PATH_RE.test(src.slice(start, end))) {
-        validDestSpans.push({ start, end });
-      }
+      const closeBr = findBalancedBracketEnd(src, start);
+      const afterColon = closeBr !== -1 && src[closeBr + 1] === ":" ? src.slice(closeBr + 2, end) : "";
+      if (!hasWindowsBackslashDest(afterColon)) validDestSpans.push({ start, end });
       return;
     }
     if (node.type === "image" && hasPos) {
-      // 仅保护 `(...)` 目的地区间，保留对 alt 内嵌套含空格本地图的扫描能力。
       const closeBracket = findBalancedBracketEnd(src, start + 1);
       if (closeBracket !== -1 && closeBracket + 1 < end && src[closeBracket + 1] === "(") {
-        const destPart = src.slice(closeBracket + 1, end);
-        if (!WINDOWS_BACKSLASH_PATH_RE.test(destPart)) {
+        if (!hasWindowsBackslashDest(src.slice(closeBracket + 2, end - 1))) {
           validDestSpans.push({ start: closeBracket + 1, end });
         }
       }

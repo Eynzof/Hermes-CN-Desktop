@@ -2027,4 +2027,106 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
       expect(out[0]!.plain, c.name).not.toContain("C:/");
     }
   });
+
+  it("R9 P1: normalizes mixed-slash C:/...\\... Windows paths across bare, angle-bracket, linked, spaced, and reference definitions", async () => {
+    const cases: Array<{ name: string; md: string; expectedPath: string; seed: number }> = [
+      {
+        name: "bare mixed-slash with \\_ underscore",
+        md: String.raw`![a](C:/Users/me\_draft.png)`,
+        expectedPath: "C:/Users/me/_draft.png",
+        seed: 101,
+      },
+      {
+        name: "angle-bracket mixed-slash with \\_ underscore",
+        md: String.raw`![a](<C:/Users/me\_draft.png>)`,
+        expectedPath: "C:/Users/me/_draft.png",
+        seed: 102,
+      },
+      {
+        name: "linked angle-bracket mixed-slash with \\_ underscore",
+        md: String.raw`[![a](<C:/Users/me\_draft.png>)](https://example.com)`,
+        expectedPath: "C:/Users/me/_draft.png",
+        seed: 103,
+      },
+      {
+        name: "angle-bracket mixed-slash with \\(new) dir and space",
+        md: String.raw`![a](<C:/Users/me\(new)\demo file.png>)`,
+        expectedPath: "C:/Users/me/(new)/demo file.png",
+        seed: 104,
+      },
+      {
+        name: "bare mixed-slash with \\- hyphen",
+        md: String.raw`![a](C:/Users/me\-draft.png)`,
+        expectedPath: "C:/Users/me/-draft.png",
+        seed: 105,
+      },
+      {
+        name: "bare mixed-slash with \\. dot",
+        md: String.raw`![a](C:/Users/me\.preview.png)`,
+        expectedPath: "C:/Users/me/.preview.png",
+        seed: 106,
+      },
+      {
+        name: "bare mixed-slash with \\_ and space",
+        md: String.raw`![a](C:/Users/me\_draft copy.png)`,
+        expectedPath: "C:/Users/me/_draft copy.png",
+        seed: 107,
+      },
+      {
+        name: "bare mixed-slash with non-punct \\d",
+        md: String.raw`![a](C:/Users/me\draft.png)`,
+        expectedPath: "C:/Users/me/draft.png",
+        seed: 108,
+      },
+      {
+        name: "reference definition mixed-slash with \\_ underscore",
+        md: String.raw`![a][pic]` + "\n\n" + String.raw`[pic]: C:/Users/me\_draft.png`,
+        expectedPath: "C:/Users/me/_draft.png",
+        seed: 109,
+      },
+      {
+        name: "mixed-slash with escaped-quote title keeps title out of path",
+        md: String.raw`![a](C:/Users/me\_draft.png "say \"yes\"")`,
+        expectedPath: "C:/Users/me/_draft.png",
+        seed: 110,
+      },
+    ];
+
+    for (const c of cases) {
+      const uniqueUrl = makeUniquePngDataUrl(c.seed);
+      const fetched: string[] = [];
+      const out: Array<{ html: string; plain: string }> = [];
+      const built = buildAssistantRichCopySource({
+        id: `r9-${c.seed}`,
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [{ type: "text", text: c.md }],
+      });
+
+      const res = await copyRichContentToClipboard({
+        html: built.html,
+        plainText: built.plainText,
+        allowLocalFilePaths: true,
+        isTauri: false,
+        fetchLocalDataUrl: async (path) => {
+          fetched.push(path);
+          if (path !== c.expectedPath) {
+            throw new Error(`Unexpected path for [${c.name}]: got ${path}, expected ${c.expectedPath}`);
+          }
+          return uniqueUrl;
+        },
+        writeWebRich: async (html, plain) => {
+          out.push({ html, plain });
+        },
+      });
+
+      expect(res.ok, c.name).toBe(true);
+      expect(res.missingImages, c.name).toBe(0);
+      expect(fetched, c.name).toEqual([c.expectedPath]);
+      expect(out[0]!.html, c.name).toContain(uniqueUrl);
+      expect(out[0]!.plain, c.name).not.toContain("C:/Users/");
+      expect(out[0]!.plain, c.name).not.toContain("C:\\");
+    }
+  });
 });
