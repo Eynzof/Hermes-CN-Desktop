@@ -44,21 +44,36 @@ export function useSessionSwarmMode({
   const [notice, setNotice] = useState<string | null>(null);
   const [optimisticMode, setOptimisticMode] = useState<SessionSwarmMode | null>(null);
   const generationRef = useRef(0);
+  const prevSessionIdRef = useRef(runtimeSessionId);
+  const activeSessionIdRef = useRef(runtimeSessionId);
+  activeSessionIdRef.current = runtimeSessionId;
+  const coldEnsureInFlightRef = useRef(false);
   const pendingCreatedSidRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (runtimeSessionId && pendingCreatedSidRef.current === runtimeSessionId) {
+    return () => {
+      generationRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prev = prevSessionIdRef.current;
+    prevSessionIdRef.current = runtimeSessionId;
+    if (prev === runtimeSessionId) return;
+    if (
+      prev === undefined &&
+      runtimeSessionId &&
+      (coldEnsureInFlightRef.current || pendingCreatedSidRef.current === runtimeSessionId)
+    ) {
       pendingCreatedSidRef.current = null;
       return;
     }
     pendingCreatedSidRef.current = null;
+    coldEnsureInFlightRef.current = false;
     generationRef.current += 1;
     setBusy(false);
     setOptimisticMode(null);
     setNotice((current) => (current === UNSUPPORTED_NOTICE ? current : null));
-    return () => {
-      generationRef.current += 1;
-    };
   }, [runtimeSessionId]);
 
   const mode: SessionSwarmMode = optimisticMode ?? runtimeSessionSwarmMode ?? "off";
@@ -74,15 +89,25 @@ export function useSessionSwarmMode({
       }
       const reqGen = ++generationRef.current;
       const targetSessionId = runtimeSessionId;
+      let ensuredSid: string | null = null;
       pendingCreatedSidRef.current = null;
+      coldEnsureInFlightRef.current = targetSessionId === undefined;
       setBusy(true);
       setNotice(null);
       setOptimisticMode(nextMode);
       try {
         const sid = targetSessionId ?? (await ensureGatewaySession());
         if (generationRef.current !== reqGen) return;
-        if (!targetSessionId) {
+        if (targetSessionId === undefined) {
+          ensuredSid = sid;
+          coldEnsureInFlightRef.current = false;
+          if (activeSessionIdRef.current !== undefined && activeSessionIdRef.current !== sid) {
+            setOptimisticMode(null);
+            return;
+          }
           pendingCreatedSidRef.current = sid;
+        } else if (activeSessionIdRef.current !== targetSessionId) {
+          return;
         }
         await setSessionSwarmMode(sid, nextMode, { scope: "session", profile: ownerProfile });
         if (generationRef.current !== reqGen) return;
@@ -90,7 +115,16 @@ export function useSessionSwarmMode({
         setOptimisticMode(null);
       } catch (error) {
         if (generationRef.current !== reqGen) return;
+        coldEnsureInFlightRef.current = false;
         pendingCreatedSidRef.current = null;
+        const effectiveTarget = targetSessionId ?? ensuredSid;
+        if (
+          activeSessionIdRef.current !== undefined &&
+          effectiveTarget !== activeSessionIdRef.current
+        ) {
+          setOptimisticMode(null);
+          return;
+        }
         setOptimisticMode(null);
         if (isSessionSwarmModeUnsupportedError(error)) {
           setUnsupported(true);
@@ -101,6 +135,7 @@ export function useSessionSwarmMode({
         }
       } finally {
         if (generationRef.current === reqGen) {
+          coldEnsureInFlightRef.current = false;
           setBusy(false);
         }
       }

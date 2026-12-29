@@ -189,6 +189,117 @@ describe("useSessionSwarmMode", () => {
     expect(result.current.notice).toBeNull();
   });
 
+  it("completes setSessionSwarmMode when cold draft binds runtimeSessionId during ensureGatewaySession", async () => {
+    let resolveEnsure!: (sid: string) => void;
+    let resolveSet!: (res: { key: "swarm_mode"; value: SessionSwarmMode; scope: string }) => void;
+    const ensureGatewaySession = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveEnsure = resolve;
+        }),
+    );
+    const setSessionSwarmMode = vi.fn(
+      () =>
+        new Promise<{ key: "swarm_mode"; value: SessionSwarmMode; scope: string }>((resolve) => {
+          resolveSet = resolve;
+        }),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ sid, mode }: { sid?: string; mode: SessionSwarmMode }) =>
+        useSessionSwarmMode({
+          runtimeSessionId: sid,
+          runtimeSessionSwarmMode: mode,
+          ownerProfile: "work",
+          ensureGatewaySession,
+          gateway: { setSessionSwarmMode },
+        }),
+      { initialProps: { sid: undefined as string | undefined, mode: "off" as SessionSwarmMode } },
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.setMode("swarm");
+    });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.mode).toBe("swarm");
+
+    // DetailRoute updates runtimeSessionId before ensureGatewaySession resolves.
+    rerender({ sid: "gw-new", mode: "off" });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.mode).toBe("swarm");
+
+    await act(async () => {
+      resolveEnsure("gw-new");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(setSessionSwarmMode).toHaveBeenCalledWith("gw-new", "swarm", {
+      scope: "session",
+      profile: "work",
+    });
+    expect(result.current.busy).toBe(true);
+
+    await act(async () => {
+      resolveSet({ key: "swarm_mode", value: "swarm", scope: "session" });
+      await pending;
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(result.current.mode).toBe("off");
+    rerender({ sid: "gw-new", mode: "swarm" });
+    expect(result.current.mode).toBe("swarm");
+  });
+
+  it("completes setSessionSwarmMode when cold draft binds runtimeSessionId while setSessionSwarmMode is in flight", async () => {
+    let resolveSet!: (res: { key: "swarm_mode"; value: SessionSwarmMode; scope: string }) => void;
+    const ensureGatewaySession = vi.fn().mockResolvedValue("gw-new");
+    const setSessionSwarmMode = vi.fn(
+      () =>
+        new Promise<{ key: "swarm_mode"; value: SessionSwarmMode; scope: string }>((resolve) => {
+          resolveSet = resolve;
+        }),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ sid, mode }: { sid?: string; mode: SessionSwarmMode }) =>
+        useSessionSwarmMode({
+          runtimeSessionId: sid,
+          runtimeSessionSwarmMode: mode,
+          ensureGatewaySession,
+          gateway: { setSessionSwarmMode },
+        }),
+      { initialProps: { sid: undefined as string | undefined, mode: "off" as SessionSwarmMode } },
+    );
+
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = result.current.setMode("zerg");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(setSessionSwarmMode).toHaveBeenCalledWith("gw-new", "zerg", {
+      scope: "session",
+      profile: undefined,
+    });
+
+    rerender({ sid: "gw-new", mode: "off" });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.mode).toBe("zerg");
+
+    await act(async () => {
+      resolveSet({ key: "swarm_mode", value: "zerg", scope: "session" });
+      await pending;
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(result.current.mode).toBe("off");
+    rerender({ sid: "gw-new", mode: "zerg" });
+    expect(result.current.mode).toBe("zerg");
+  });
+
   it("detects unsupported errors cleanly", () => {
     expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(-32601, "Method not found"))).toBe(true);
     expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(4002, "bad key"))).toBe(true);
