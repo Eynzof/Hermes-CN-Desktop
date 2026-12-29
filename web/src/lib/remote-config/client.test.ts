@@ -1198,4 +1198,204 @@ describe("unified remote-config client", () => {
     expect(persisted.manifestVerified).toBe(false);
     expect(Object.keys(persisted.modules)).toEqual([]);
   });
+
+  it("ignores tampered outer cache.revision on both rollback bypass (A vs signed B) and future-revision lockout (2099.12.31.99) (R4 P1-1)", async () => {
+    // ── Direction A: Rollback bypass prevention ──
+    // Signed manifest B is cached, but outer `cache.revision` is tampered to older revision A.
+    const fixtureA = await buildSignedTestFixture({
+      revision: "2026.12.31.1",
+      providersVersion: "2026.12.31.1",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+      includeSignature: true,
+    });
+    const fixtureB = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      providersVersion: "2026.12.31.2",
+      extraRemoteProvider: false,
+      includeVoiceApplyPreset: false,
+      criticalAnnouncement: false,
+      includeSignature: true,
+    });
+
+    wireProbeResponses(fixtureB, {
+      etag: '"rev-B"',
+      verifyResult: { verified: true, configured: true },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "updated", revision: "2026.12.31.2", verified: true });
+
+    // Tamper outer cache.revision down to A while manifest stays signed B, simulating process restart
+    const cachedB = readRemoteConfigLkgCache()!;
+    cachedB.revision = "2026.12.31.1";
+    writeRemoteConfigLkgCache(cachedB);
+    __resetRemoteConfigClientForTests();
+
+    // 304 on B MUST repair outer cache.revision back to B!
+    wireProbeResponses(fixtureB, {
+      etag: '"rev-B"',
+      verifyResult: { verified: true, configured: true },
+    });
+    const on304 = await refreshRemoteConfig();
+    expect(on304).toMatchObject({ status: "not-modified", revision: "2026.12.31.2", verified: true });
+    expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.31.2");
+
+    // Subsequent delivery of a legitimately signed older manifest A MUST be rejected as rollback!
+    wireProbeResponses(fixtureA, {
+      etag: '"rev-A-replay"',
+      verifyResult: { verified: true, configured: true },
+    });
+    const rollbackRes = await refreshRemoteConfig({ force: true });
+    expect(rollbackRes).toMatchObject({ status: "error", reason: "manifest_revision_rollback" });
+    expect(getRemoteConfigState().revision).toBe("2026.12.31.2");
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+
+    // ── Direction B: Future outer cache.revision + rejected signature MUST NOT permanently lock out updates ──
+    clearRemoteConfigLkgCache();
+    __resetRemoteConfigClientForTests();
+
+    writeRemoteConfigLkgCache({
+      schemaVersion: 1,
+      channel: "stable",
+      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+      etag: '"bad-future-1"',
+      fetchedAt: Date.now(),
+      revision: "2099.12.31.99",
+      manifest: fixtureB.manifest as any,
+      manifestVerified: true,
+      modules: {},
+    });
+
+    // 304 hits invalid-signature cached manifest -> MUST clear untrusted revision, manifest, etag, modules
+    wireProbeResponses(fixtureB, {
+      etag: '"bad-future-1"',
+      verifyResult: { verified: false, configured: true, reason: "signature_verification_failed" },
+    });
+    const rejected304 = await refreshRemoteConfig();
+    expect(rejected304).toMatchObject({ status: "not-modified", revision: null, verified: false });
+    const clearedDisk = readRemoteConfigLkgCache()!;
+    expect(clearedDisk.revision).toBeUndefined();
+    expect(clearedDisk.manifest).toBeUndefined();
+    expect(clearedDisk.etag).toBeUndefined();
+    expect(Object.keys(clearedDisk.modules)).toEqual([]);
+
+    // Normal refresh, forced refresh, AND post-restart refresh ALL recover cleanly with a valid signed manifest!
+    wireProbeResponses(fixtureB, {
+      etag: '"valid-recovery-1"',
+      verifyResult: { verified: true, configured: true },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.2",
+      verified: true,
+    });
+    expect(await refreshRemoteConfig({ force: true })).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.2",
+      verified: true,
+    });
+
+    // Even if disk STILL has tampered future outer revision + invalid manifest on cold restart (without 304 first),
+    // a direct 200 valid signed manifest MUST NOT be blocked by the untrusted future revision!
+    __resetRemoteConfigClientForTests();
+    writeRemoteConfigLkgCache({
+      schemaVersion: 1,
+      channel: "stable",
+      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+      etag: '"stale-etag"',
+      fetchedAt: Date.now(),
+      revision: "2099.12.31.99",
+      manifest: { ...(fixtureB.manifest as any), revision: "2099.12.31.99" },
+      manifestVerified: true,
+      modules: {},
+    });
+    wireProbeResponses(fixtureB, {
+      etag: '"valid-recovery-2"',
+      verifyImpl: async () => {
+        // Incoming fixtureB has revision 2026.12.31.2 (valid); cached manifest has 2099.12.31.99 (invalid!)
+        return { verified: true, configured: true };
+      },
+    });
+    // Explicitly distinguish incoming valid manifest vs rejected cached manifest in verifier mock
+    (window as any).hermesDesktop.verifyRemoteConfigManifest = vi.fn().mockImplementation(
+      async (input: { revision: string }) =>
+        input.revision === "2026.12.31.2"
+          ? { verified: true, configured: true }
+          : { verified: false, configured: true, reason: "signature_verification_failed" },
+    );
+    const recoveredDirect = await refreshRemoteConfig({ force: true });
+    expect(recoveredDirect).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.2",
+      verified: true,
+    });
+    expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.31.2");
+  });
+
+  it("drops cached fallback module on 304 when sourceManifestRevision equals current revision or digest fields conflict (R4 P2-2)", async () => {
+    const fixture = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      includeSignature: true,
+    });
+    wireProbeResponses(fixture, {
+      etag: '"rev-2"',
+      verifyResult: { verified: true, configured: true },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "updated", verified: true });
+
+    // Construct a rogue about module claiming `sourceManifestRevision === manifest.revision`
+    // while `sha256` and `verifiedSha256` conflict (and rawBase64 matches verifiedSha256, NOT manifest!)
+    const rogueAboutObj = {
+      ...BUNDLED_ABOUT_CONFIG,
+      updatedAt: "2026-12-31",
+      brand: { ...BUNDLED_ABOUT_CONFIG.brand, title: "冲突元数据伪装的兜底标题" },
+    };
+    const rogueBody = JSON.stringify(rogueAboutObj);
+    const rogueBytes = new TextEncoder().encode(rogueBody);
+    const rogueSha = await sha256HexBytes(rogueBytes);
+
+    const cached = readRemoteConfigLkgCache()!;
+    cached.modules.about = {
+      sha256: (fixture.manifest.modules as any).about.sha256,
+      bytes: (fixture.manifest.modules as any).about.bytes,
+      verifiedSha256: rogueSha,
+      verifiedBytes: rogueBytes.byteLength,
+      sourceManifestRevision: "2026.12.31.2", // claims CURRENT revision!
+      version: "2026.12.31.2",
+      rawBase64: bytesToBase64(rogueBytes),
+      verified: false,
+      data: rogueAboutObj,
+    };
+    writeRemoteConfigLkgCache(cached);
+
+    const on304 = await refreshRemoteConfig();
+    expect(on304).toMatchObject({ status: "not-modified", verified: false });
+    expect(getRemoteConfigState().about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
+    expect(readRemoteConfigLkgCache()?.modules.about).toBeUndefined();
+    expect(readRemoteConfigLkgCache()?.etag).toBeUndefined();
+
+    // Also test non-conflicting pair where `sourceManifestRevision === manifest.revision` (NOT strictly older):
+    // MUST STILL be dropped instead of treated as a historical 503 carryover!
+    const cachedSameRev = readRemoteConfigLkgCache()!;
+    cachedSameRev.etag = '"rev-2"';
+    cachedSameRev.modules.about = {
+      sha256: rogueSha,
+      bytes: rogueBytes.byteLength,
+      verifiedSha256: rogueSha,
+      verifiedBytes: rogueBytes.byteLength,
+      sourceManifestRevision: "2026.12.31.2", // same as current manifest revision -> invalid carryover!
+      version: "2026.12.31.2",
+      rawBase64: bytesToBase64(rogueBytes),
+      verified: false,
+      data: rogueAboutObj,
+    };
+    writeRemoteConfigLkgCache(cachedSameRev);
+
+    const on304SameRev = await refreshRemoteConfig();
+    expect(on304SameRev).toMatchObject({ status: "not-modified", verified: false });
+    expect(getRemoteConfigState().about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
+    expect(readRemoteConfigLkgCache()?.modules.about).toBeUndefined();
+    expect(readRemoteConfigLkgCache()?.etag).toBeUndefined();
+  });
 });

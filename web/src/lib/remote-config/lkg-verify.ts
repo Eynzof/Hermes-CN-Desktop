@@ -16,7 +16,7 @@ import {
 } from "@/lib/community-feed";
 import { normalizeRemoteProviderCatalogPayload } from "@/lib/provider-catalog";
 import { downloadExternalImageFile } from "@/lib/transport";
-import type { CachedRemoteModuleEntry, RemoteConfigLkgCache } from "./cache";
+import { compareVersionStamps, type CachedRemoteModuleEntry, type RemoteConfigLkgCache } from "./cache";
 import type { RemoteConfigChannel } from "./identity";
 import {
   isCachedModuleDataStructurallyValid,
@@ -169,6 +169,8 @@ export async function reverifyCachedModuleBytes(
     !cachedMod ||
     cachedMod.sha256 !== modMeta.sha256 ||
     cachedMod.bytes !== modMeta.bytes ||
+    (cachedMod.verifiedSha256 !== undefined && cachedMod.verifiedSha256 !== cachedMod.sha256) ||
+    (cachedMod.verifiedBytes !== undefined && cachedMod.verifiedBytes !== cachedMod.bytes) ||
     typeof cachedMod.rawBase64 !== "string" ||
     cachedMod.rawBase64.length === 0
   ) {
@@ -188,21 +190,37 @@ export async function reverifyCachedModuleBytes(
 }
 
 /**
- * Re-verifies a carried-over module from a previous manifest revision (e.g. preserved
+ * Re-verifies a carried-over module from an earlier manifest revision (e.g. preserved
  * after a newer manifest hit 503 on this module) against its OWN recorded wire digest
- * `(verifiedSha256 ?? sha256, verifiedBytes ?? bytes)` for Tier 2 read-only fallback ONLY.
- * NEVER grants Tier 1 and NEVER trusts `cached.data` without matching `rawBase64`!
+ * for Tier 2 read-only fallback ONLY.
+ *
+ * Strict R4 P2-2 invariants:
+ * - If both `sha256`/`verifiedSha256` or `bytes`/`verifiedBytes` are present, they MUST match.
+ * - `sourceManifestRevision` MUST be present and strictly older than `currentManifestRevision`.
+ * - NEVER grants Tier 1 and NEVER trusts `cached.data` without matching `rawBase64`.
  */
 export async function reverifyCarriedOverModuleBytes(
   name: RemoteConfigModuleName,
   cachedMod: CachedRemoteModuleEntry | undefined,
+  currentManifestRevision: string,
 ): Promise<{
   data: unknown;
   rawBase64: string;
   verifiedSha256: string;
   verifiedBytes: number;
+  sourceManifestRevision: string;
 } | null> {
   if (!cachedMod || typeof cachedMod.rawBase64 !== "string" || cachedMod.rawBase64.length === 0) {
+    return null;
+  }
+  if (cachedMod.verifiedSha256 !== undefined && cachedMod.verifiedSha256 !== cachedMod.sha256) {
+    return null;
+  }
+  if (cachedMod.verifiedBytes !== undefined && cachedMod.verifiedBytes !== cachedMod.bytes) {
+    return null;
+  }
+  const sourceRev = cachedMod.sourceManifestRevision?.trim();
+  if (!sourceRev || compareVersionStamps(sourceRev, currentManifestRevision) >= 0) {
     return null;
   }
   const ownSha = cachedMod.verifiedSha256 ?? cachedMod.sha256;
@@ -223,6 +241,7 @@ export async function reverifyCarriedOverModuleBytes(
       rawBase64: cachedMod.rawBase64,
       verifiedSha256: ownSha,
       verifiedBytes: ownBytes,
+      sourceManifestRevision: sourceRev,
     };
   } catch {
     return null;
@@ -234,22 +253,19 @@ export interface EvaluatedLkgCache {
   sanitizedLkg: RemoteConfigLkgCache;
   dropEtag: boolean;
   mutatedCache: boolean;
+  /** Cryptographically Ed25519-verified manifest revision (used as anti-rollback floor). */
+  verifiedManifestRevision?: string;
 }
 
 /**
  * Re-verifies and sanitizes a cached LKG snapshot across BOTH signed (Tier 1) and
  * unsigned (Tier 2) manifests:
  * - If manifest signature verification is REJECTED (or manifest schema/channel/URL is
- *   invalid), drops ALL unverified module entries (`modules: {}`) and clears ETag so
- *   tampered `localStorage` data can NEVER be displayed or persisted (R3 P1-3).
- * - Otherwise, re-parses EVERY module strictly from its digest-verified `rawBase64`:
- *   - Modules matching the current manifest's `(sha256, bytes)` contribute toward Tier 1
- *     (Tier 1 activates ONLY when `manifestVerified === true` AND all 6 modules match).
- *   - Modules carried over from an earlier revision after a partial 503 failure are
- *     verified against their own recorded `(verifiedSha256, verifiedBytes)` and preserved
- *     as Tier 2 read-only offline fallback (overall trust still downgrades to Tier 2 and
- *     ETag stays cleared for clean retry) (R3 P1-2).
- *   - Any module with missing/mismatched `rawBase64` or invalid schema is dropped.
+ *   invalid), clears ALL unverified fields (`revision: undefined`, `manifest: undefined`,
+ *   `etag: undefined`, `modules: {}`) so tampered `localStorage` data or future revisions
+ *   can NEVER be displayed, persisted, or lock out future updates (R3 P1-3, R4 P1-1).
+ * - Otherwise, synchronizes outer `sanitizedLkg.revision = manifest.revision` (single source
+ *   of truth) and re-parses EVERY module strictly from its digest-verified `rawBase64`.
  */
 export async function evaluateLkgCacheForSync(
   lkg: RemoteConfigLkgCache,
@@ -261,6 +277,8 @@ export async function evaluateLkgCacheForSync(
     sanitizedLkg: {
       ...lkg,
       etag: undefined,
+      revision: undefined,
+      manifest: undefined,
       manifestVerified: false,
       modules: {},
     },
@@ -284,6 +302,7 @@ export async function evaluateLkgCacheForSync(
   }
 
   const manifestVerified = verification.verified;
+  const outerRevisionMismatched = lkg.revision !== manifest.revision;
   const refreshedModules: Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> = {};
   const verifiedModules = new Set<RemoteConfigModuleName>();
   const verifiedData: Partial<Record<RemoteConfigModuleName, unknown>> = {};
@@ -319,18 +338,25 @@ export async function evaluateLkgCacheForSync(
 
     anyModuleFailedCurrentManifest = true;
 
-    // R3 P1-2: Check if this entry is a valid carried-over offline fallback module from a
-    // prior revision (different digest from current manifest after a partial 503 failure).
+    // R3 P1-2 + R4 P2-2: Only keep a carried-over offline fallback module if its digest
+    // metadata is self-consistent, differs from current manifest, AND its recorded
+    // `sourceManifestRevision` is strictly older than `manifest.revision`.
+    const hasConflictingDigestPair = Boolean(
+      cachedMod &&
+        ((cachedMod.verifiedSha256 !== undefined && cachedMod.verifiedSha256 !== cachedMod.sha256) ||
+          (cachedMod.verifiedBytes !== undefined && cachedMod.verifiedBytes !== cachedMod.bytes)),
+    );
     const ownSha = cachedMod?.verifiedSha256 ?? cachedMod?.sha256;
     const ownBytes = cachedMod?.verifiedBytes ?? cachedMod?.bytes;
     const isCarriedOverFromPriorDigest = Boolean(
       cachedMod &&
+        !hasConflictingDigestPair &&
         ownSha &&
         typeof ownBytes === "number" &&
         (ownSha !== modMeta.sha256 || ownBytes !== modMeta.bytes),
     );
     if (isCarriedOverFromPriorDigest) {
-      const carriedOver = await reverifyCarriedOverModuleBytes(name, cachedMod);
+      const carriedOver = await reverifyCarriedOverModuleBytes(name, cachedMod, manifest.revision);
       if (carriedOver) {
         refreshedModules[name] = {
           sha256: carriedOver.verifiedSha256,
@@ -339,9 +365,7 @@ export async function evaluateLkgCacheForSync(
           rawBase64: carriedOver.rawBase64,
           verifiedSha256: carriedOver.verifiedSha256,
           verifiedBytes: carriedOver.verifiedBytes,
-          ...(cachedMod!.sourceManifestRevision
-            ? { sourceManifestRevision: cachedMod!.sourceManifestRevision }
-            : {}),
+          sourceManifestRevision: carriedOver.sourceManifestRevision,
           verified: false,
           data: carriedOver.data,
         };
@@ -350,7 +374,7 @@ export async function evaluateLkgCacheForSync(
       }
     }
 
-    // Missing/tampered rawBase64 or invalid schema -> drop module entry completely.
+    // Missing/tampered rawBase64, conflicting digest metadata, or invalid schema -> drop completely.
     anyModuleDroppedOrHealed = true;
   }
 
@@ -379,6 +403,8 @@ export async function evaluateLkgCacheForSync(
     trust,
     sanitizedLkg: {
       ...lkg,
+      // Single source of truth: always repair outer `revision` to the accepted manifest revision.
+      revision: manifest.revision,
       etag: dropEtag ? undefined : lkg.etag,
       manifestVerified: effectiveVerified,
       modules: refreshedModules,
@@ -386,8 +412,10 @@ export async function evaluateLkgCacheForSync(
     dropEtag,
     mutatedCache:
       dropEtag ||
+      outerRevisionMismatched ||
       anyCorruptDataDetected ||
       anyModuleDroppedOrHealed ||
       (lkg.manifestVerified && !effectiveVerified),
+    verifiedManifestRevision: manifestVerified ? manifest.revision : undefined,
   };
 }

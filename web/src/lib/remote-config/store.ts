@@ -1,5 +1,6 @@
 import { atom } from "jotai";
 import {
+  RemoteConfigManifestSchema,
   RemoteProvidersV2Schema,
   RemoteRecommendationsFeedSchema,
   type RemoteConfigModuleName,
@@ -385,10 +386,16 @@ export function buildStateFromLkgCache(
     }
   }
 
+  const parsedManifest = lkg.manifest ? RemoteConfigManifestSchema.safeParse(lkg.manifest) : null;
+  const derivedRevision =
+    parsedManifest?.success && parsedManifest.data.channel === expected.channel
+      ? parsedManifest.data.revision
+      : null;
+
   return {
     ...base,
     channel: lkg.channel,
-    revision: lkg.revision ?? null,
+    revision: derivedRevision,
     manifestVerified,
     announcementsLoaded,
     announcementsVerified,

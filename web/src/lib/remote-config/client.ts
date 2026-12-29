@@ -67,6 +67,57 @@ let pollerCleanup: (() => void) | null = null;
 /** Monotonic epoch incremented on every committed snapshot (200/304/disabled/reset) to block stale async hydration rollbacks. */
 let appliedSnapshotEpoch = 0;
 let resetEpoch = 0;
+/** Per-(channel, manifestUrl) highest cryptographically Ed25519-verified revision seen in this process. */
+const verifiedRevisionFloorByScope = new Map<string, string>();
+
+function scopeFloorKey(channel: RemoteConfigChannel, manifestUrl: string): string {
+  return `${channel}\0${manifestUrl}`;
+}
+
+function recordVerifiedRevisionFloor(
+  channel: RemoteConfigChannel,
+  manifestUrl: string,
+  revision: string | undefined,
+): void {
+  if (!revision?.trim()) return;
+  const key = scopeFloorKey(channel, manifestUrl);
+  const existing = verifiedRevisionFloorByScope.get(key);
+  if (!existing || compareVersionStamps(revision, existing) > 0) {
+    verifiedRevisionFloorByScope.set(key, revision);
+  }
+}
+
+/**
+ * Derives the anti-rollback floor EXCLUSIVELY from cryptographically Ed25519-verified
+ * manifests for `(channel, manifestUrl)` — NEVER trusting outer `lkg.revision` (R4 P1-1).
+ */
+async function resolveCachedManifestProvenance(
+  sameChannelLkg: RemoteConfigLkgCache | null,
+  channel: RemoteConfigChannel,
+  manifestUrl: string,
+): Promise<{ trustedFloor?: string; acceptedCachedRevision?: string }> {
+  const key = scopeFloorKey(channel, manifestUrl);
+  let trustedFloor = verifiedRevisionFloorByScope.get(key);
+  let acceptedCachedRevision: string | undefined;
+
+  if (sameChannelLkg?.manifest) {
+    const parsed = RemoteConfigManifestSchema.safeParse(sameChannelLkg.manifest);
+    if (parsed.success && parsed.data.channel === channel && parsed.data.minClientSchemaVersion <= 1) {
+      const check = await verifyManifestWithRust(parsed.data);
+      if (check.action === "accept") {
+        acceptedCachedRevision = parsed.data.revision;
+        if (check.verified) {
+          recordVerifiedRevisionFloor(channel, manifestUrl, parsed.data.revision);
+          if (!trustedFloor || compareVersionStamps(parsed.data.revision, trustedFloor) > 0) {
+            trustedFloor = parsed.data.revision;
+          }
+        }
+      }
+    }
+  }
+
+  return { trustedFloor, acceptedCachedRevision };
+}
 
 /**
  * Cryptographically re-verifies a cached LKG snapshot against `(channel, manifestUrl)`,
@@ -130,6 +181,9 @@ async function runRefresh(
         if (resetEpoch !== startResetEpoch) {
           return { status: "error", reason: "aborted_by_reset" };
         }
+        if (evaluated.verifiedManifestRevision) {
+          recordVerifiedRevisionFloor(channel, manifestUrl, evaluated.verifiedManifestRevision);
+        }
         const updatedLkg: RemoteConfigLkgCache = {
           ...evaluated.sanitizedLkg,
           etag: evaluated.dropEtag ? undefined : (manifestResponse.etag ?? evaluated.sanitizedLkg.etag),
@@ -150,7 +204,7 @@ async function runRefresh(
         });
         return {
           status: "not-modified",
-          revision: updatedLkg.revision ?? null,
+          revision: hydrated.revision,
           verified: evaluated.trust.manifestVerified,
         };
       }
@@ -177,18 +231,25 @@ async function runRefresh(
       throw new Error(`manifest_channel_mismatch:${manifest.channel}`);
     }
 
-    if (
-      sameChannelLkg?.revision &&
-      compareVersionStamps(manifest.revision, sameChannelLkg.revision) < 0
-    ) {
-      throw new Error("manifest_revision_rollback");
-    }
-
     const verification = await verifyManifestWithRust(manifest);
     if (verification.action === "reject") {
       throw new Error(`manifest_signature_rejected:${verification.reason}`);
     }
     const manifestVerified = verification.verified;
+
+    // R4 P1-1: Anti-rollback floor MUST come exclusively from a cryptographically verified
+    // manifest for this `(channel, manifestUrl)` — NEVER from untrusted outer `cache.revision`.
+    const { trustedFloor, acceptedCachedRevision } = await resolveCachedManifestProvenance(
+      sameChannelLkg,
+      channel,
+      manifestUrl,
+    );
+    if (trustedFloor && compareVersionStamps(manifest.revision, trustedFloor) < 0) {
+      throw new Error("manifest_revision_rollback");
+    }
+    if (manifestVerified) {
+      recordVerifiedRevisionFloor(channel, manifestUrl, manifest.revision);
+    }
 
     const nextModules: Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> = {};
     const fetchedModules: RemoteConfigModuleName[] = [];
@@ -201,8 +262,13 @@ async function runRefresh(
 
     const carryOverPriorModule = async (name: RemoteConfigModuleName) => {
       const prevMod = sameChannelLkg?.modules[name];
-      const carried = await reverifyCarriedOverModuleBytes(name, prevMod);
-      if (carried && prevMod) {
+      if (!prevMod) return;
+      const candidate: CachedRemoteModuleEntry = {
+        ...prevMod,
+        sourceManifestRevision: prevMod.sourceManifestRevision ?? acceptedCachedRevision,
+      };
+      const carried = await reverifyCarriedOverModuleBytes(name, candidate, manifest.revision);
+      if (carried) {
         nextModules[name] = {
           sha256: carried.verifiedSha256,
           version: prevMod.version,
@@ -210,7 +276,7 @@ async function runRefresh(
           rawBase64: carried.rawBase64,
           verifiedSha256: carried.verifiedSha256,
           verifiedBytes: carried.verifiedBytes,
-          sourceManifestRevision: prevMod.sourceManifestRevision ?? sameChannelLkg?.revision,
+          sourceManifestRevision: carried.sourceManifestRevision,
           verified: false,
           data: carried.data,
         };
@@ -448,6 +514,9 @@ export async function hydrateVerifiedRemoteConfigFromLkg(
     return false;
   }
 
+  if (evaluated.verifiedManifestRevision) {
+    recordVerifiedRevisionFloor(channel, manifestUrl, evaluated.verifiedManifestRevision);
+  }
   if (evaluated.mutatedCache) {
     writeRemoteConfigLkgCache(evaluated.sanitizedLkg);
   }
@@ -598,5 +667,6 @@ export function __resetRemoteConfigClientForTests(): void {
   lastFailed = false;
   resetEpoch += 1;
   appliedSnapshotEpoch += 1;
+  verifiedRevisionFloorByScope.clear();
   setRemoteConfigState(buildBundledRemoteConfigState());
 }
