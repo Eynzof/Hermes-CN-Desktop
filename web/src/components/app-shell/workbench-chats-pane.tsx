@@ -36,6 +36,8 @@ import type {
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
 import type {
+  WorkbenchChannelOption,
+  WorkbenchOriginFilter,
   WorkbenchSessionTypeFilter,
   WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
@@ -83,6 +85,13 @@ export interface WorkbenchChatsPaneProps {
   onStatusFilterChange: (next: WorkbenchStatusFilter) => void;
   sessionTypeFilter?: WorkbenchSessionTypeFilter;
   onSessionTypeFilterChange?: (next: WorkbenchSessionTypeFilter) => void;
+  showOriginFilter?: boolean;
+  originFilter?: WorkbenchOriginFilter;
+  onOriginFilterChange?: (next: WorkbenchOriginFilter) => void;
+  channelFilter?: string | null;
+  onChannelFilterChange?: (next: string | null) => void;
+  availableChannels?: readonly WorkbenchChannelOption[];
+  onResetFilters?: () => void;
   displayMode: WorkbenchDisplayMode;
   onDisplayModeChange: (mode: WorkbenchDisplayMode) => void;
   sortMode: WorkbenchSortMode;
@@ -130,6 +139,13 @@ export function WorkbenchChatsPane({
   onStatusFilterChange,
   sessionTypeFilter,
   onSessionTypeFilterChange,
+  showOriginFilter,
+  originFilter,
+  onOriginFilterChange,
+  channelFilter,
+  onChannelFilterChange,
+  availableChannels,
+  onResetFilters,
   displayMode,
   onDisplayModeChange,
   sortMode,
@@ -389,6 +405,12 @@ export function WorkbenchChatsPane({
         onStatusFilterChange={onStatusFilterChange}
         sessionTypeFilter={sessionTypeFilter}
         onSessionTypeFilterChange={onSessionTypeFilterChange}
+        showOriginFilter={showOriginFilter}
+        originFilter={originFilter}
+        onOriginFilterChange={onOriginFilterChange}
+        channelFilter={channelFilter}
+        onChannelFilterChange={onChannelFilterChange}
+        availableChannels={availableChannels}
         displayMode={displayMode}
         onDisplayModeChange={onDisplayModeChange}
         sortMode={sortMode}
@@ -422,9 +444,13 @@ export function WorkbenchChatsPane({
                   type="button"
                   className={s.sectionAction}
                   onClick={() => {
-                    onSearchQueryChange("");
-                    onStatusFilterChange("all");
-                    onSessionTypeFilterChange?.("all");
+                    if (onResetFilters) {
+                      onResetFilters();
+                    } else {
+                      onSearchQueryChange("");
+                      onStatusFilterChange("all");
+                      onSessionTypeFilterChange?.("all");
+                    }
                   }}
                 >
                   重置

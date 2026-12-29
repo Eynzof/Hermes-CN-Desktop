@@ -27,6 +27,8 @@ import { BlobAvatar, type BlobMotionState } from "@/components/bots/blob-avatar"
 import { TeammateCard } from "@/components/bots/teammate-card";
 import { parseTeammateIncoming, parseTeammateReply } from "@/lib/bots/teammate-messages";
 import { CopyButton } from "@/components/ui/copy-button";
+import { MobileOriginBadge } from "@/components/session-origin-badge";
+import { isMobileClientKind } from "@/lib/source-meta";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import type { ChatMessage } from "../chat-types";
@@ -664,6 +666,13 @@ export const MessageBubble = memo(function MessageBubble({
               </span>
             ) : null}
             <span>{formatTime(message.createdAt)}</span>
+            {isUser && isMobileClientKind(message.clientKind) ? (
+              <MobileOriginBadge
+                variant="corner"
+                testId="user-message-mobile-badge"
+                tooltip="从手机端发送"
+              />
+            ) : null}
             {copyable ? (
               <CopyButton text={copyable} showStatusIcon={false}>
                 复制

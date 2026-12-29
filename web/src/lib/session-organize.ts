@@ -1,6 +1,7 @@
 import type { SessionSummary } from "@hermes/protocol";
 import { fetchJSON } from "@/lib/transport";
 import type { SessionFolder } from "@/lib/session-folders";
+import { groupByProfile, scopedSessionKey } from "@/lib/session-key";
 import { sessionDisplayTitle } from "@/lib/session-title";
 
 export const MAX_ORGANIZE_REQUEST_SESSIONS = 60;
@@ -18,6 +19,8 @@ export interface OrganizeProposedFolder {
 export interface OrganizeProposedMove {
   sessionId: string;
   profile: string;
+  /** P0-6 composite key `(connection, profile, session_id)` preventing cross-profile collisions. */
+  sessionKey: string;
   title: string;
   /** Existing folder ID when moving into an already-present folder. */
   folderId: string | null;
@@ -272,9 +275,11 @@ function sanitizeApiPlan(
     if (!folderId && !newFolderKey) continue;
     seenSessionIds.add(sid);
     if (newFolderKey) usedNewKeys.add(newFolderKey);
+    const owner = ownerOf(sess);
     moves.push({
       sessionId: sid,
-      profile: ownerOf(sess),
+      profile: owner,
+      sessionKey: scopedSessionKey({ id: sid, profile: owner }),
       title: sessionDisplayTitle(sess),
       folderId,
       newFolderKey,
@@ -349,9 +354,11 @@ export function buildLocalHeuristicOrganizePlan(
     }
 
     if (matchedFolder) {
+      const owner = ownerOf(sess);
       moves.push({
         sessionId: sess.id,
-        profile: ownerOf(sess),
+        profile: owner,
+        sessionKey: scopedSessionKey({ id: sess.id, profile: owner }),
         title,
         folderId: matchedFolder.id,
         newFolderKey: null,
@@ -391,9 +398,11 @@ export function buildLocalHeuristicOrganizePlan(
     const existing = existingByLower.get(lowerKey);
     if (existing) {
       for (const sess of group) {
+        const owner = ownerOf(sess);
         moves.push({
           sessionId: sess.id,
-          profile: ownerOf(sess),
+          profile: owner,
+          sessionKey: scopedSessionKey({ id: sess.id, profile: owner }),
           title: sessionDisplayTitle(sess),
           folderId: existing.id,
           newFolderKey: null,
@@ -408,9 +417,11 @@ export function buildLocalHeuristicOrganizePlan(
       description: `按工作目录「${label}」自动聚合`,
     });
     for (const sess of group) {
+      const owner = ownerOf(sess);
       moves.push({
         sessionId: sess.id,
-        profile: ownerOf(sess),
+        profile: owner,
+        sessionKey: scopedSessionKey({ id: sess.id, profile: owner }),
         title: sessionDisplayTitle(sess),
         folderId: null,
         newFolderKey: label,
@@ -443,9 +454,11 @@ export function buildLocalHeuristicOrganizePlan(
       description: `按关键词「${label}」自动聚合`,
     });
     for (const sess of bucket.sessions) {
+      const owner = ownerOf(sess);
       moves.push({
         sessionId: sess.id,
-        profile: ownerOf(sess),
+        profile: owner,
+        sessionKey: scopedSessionKey({ id: sess.id, profile: owner }),
         title: sessionDisplayTitle(sess),
         folderId: null,
         newFolderKey: label,
@@ -462,22 +475,25 @@ export function buildLocalHeuristicOrganizePlan(
   };
 }
 
-export async function requestSessionOrganizePlan(
-  input: RequestOrganizeInput,
+async function requestSingleProfileOrganizePlan(
+  folders: readonly SessionFolder[],
+  sessions: readonly SessionSummary[],
+  ownerOf: (sess: SessionSummary) => string,
+  locale: string,
+  requestProfile: string | undefined,
+  signal: AbortSignal | undefined,
 ): Promise<OrganizePlan> {
-  const folders = input.folders.slice(0, MAX_ORGANIZE_REQUEST_FOLDERS);
-  const sessions = input.sessions.slice(0, MAX_ORGANIZE_REQUEST_SESSIONS);
-  if (sessions.length === 0) {
+  const bounded = sessions.slice(0, MAX_ORGANIZE_REQUEST_SESSIONS);
+  if (bounded.length === 0) {
     return { newFolders: [], moves: [], model: null, source: "ai" };
   }
-
   const payload = {
     folders: folders.map((folder) => ({
       id: folder.id,
       name: folder.name,
       ...(folder.defaultCwd ? { description: clipText(folder.defaultCwd, 160) } : {}),
     })),
-    sessions: sessions.map((sess) => {
+    sessions: bounded.map((sess) => {
       const preview = clipText(sess.preview, 200);
       const cwd = clipText(sess.cwd, 200);
       return {
@@ -487,27 +503,126 @@ export async function requestSessionOrganizePlan(
         ...(cwd ? { cwd } : {}),
       };
     }),
-    locale: input.locale ?? "zh-CN",
-    ...(input.profile ? { profile: input.profile } : {}),
+    locale,
+    ...(requestProfile ? { profile: requestProfile } : {}),
   };
 
   try {
     const raw = await fetchJSON<RawOrganizeApiResponse>("/api/sessions/organize", {
       method: "POST",
       body: JSON.stringify(payload),
-      signal: input.signal,
+      signal,
     });
-    return sanitizeApiPlan(raw ?? {}, folders, sessions, input.ownerOf);
+    return sanitizeApiPlan(raw ?? {}, folders, bounded, ownerOf);
   } catch (error) {
     if (isAbortError(error)) {
       throw error;
     }
     const status = extractHttpStatus(error);
     if (status === 404 || status === 405 || status === 501) {
-      return buildLocalHeuristicOrganizePlan(folders, sessions, input.ownerOf);
+      return buildLocalHeuristicOrganizePlan(folders, bounded, ownerOf);
     }
     throw error;
   }
+}
+
+function mergePerProfileOrganizePlans(plans: readonly OrganizePlan[]): OrganizePlan {
+  if (plans.length === 0) {
+    return { newFolders: [], moves: [], model: null, source: "ai" };
+  }
+  if (plans.length === 1) return plans[0]!;
+
+  const newFolders: OrganizeProposedFolder[] = [];
+  const keyByLowerName = new Map<string, string>();
+  const moves: OrganizeProposedMove[] = [];
+  const seenMoveKeys = new Set<string>();
+  let model: string | null = null;
+  let allLocalFallback = true;
+  let fallbackNotice: string | undefined;
+
+  for (const plan of plans) {
+    if (!model && plan.model) model = plan.model;
+    if (plan.source === "ai") allLocalFallback = false;
+    if (!fallbackNotice && plan.fallbackNotice) fallbackNotice = plan.fallbackNotice;
+
+    const remapKey = new Map<string, string>();
+    for (const folder of plan.newFolders) {
+      const lowered = folder.name.trim().toLowerCase();
+      const canonical = keyByLowerName.get(lowered);
+      if (canonical) {
+        remapKey.set(folder.key, canonical);
+      } else if (newFolders.length < MAX_ORGANIZE_NEW_FOLDERS) {
+        keyByLowerName.set(lowered, folder.key);
+        remapKey.set(folder.key, folder.key);
+        newFolders.push(folder);
+      }
+    }
+
+    for (const move of plan.moves) {
+      if (seenMoveKeys.has(move.sessionKey)) continue;
+      const mappedNewKey = move.newFolderKey ? (remapKey.get(move.newFolderKey) ?? null) : null;
+      if (!move.folderId && !mappedNewKey) continue;
+      seenMoveKeys.add(move.sessionKey);
+      moves.push({
+        ...move,
+        newFolderKey: mappedNewKey,
+      });
+    }
+  }
+
+  const usedNewKeys = new Set(
+    moves.map((m) => m.newFolderKey).filter((k): k is string => Boolean(k)),
+  );
+  return {
+    newFolders: newFolders.filter((f) => usedNewKeys.has(f.key)),
+    moves,
+    model,
+    source: allLocalFallback ? "local_fallback" : "ai",
+    ...(fallbackNotice ? { fallbackNotice } : {}),
+  };
+}
+
+/**
+ * P0-6 profile-isolated organize planner: partitions sessions strictly by their
+ * owning profile before calling `POST /api/sessions/organize` so two profiles'
+ * sessions are never mixed in a single request or LLM context.
+ */
+export async function requestSessionOrganizePlan(
+  input: RequestOrganizeInput,
+): Promise<OrganizePlan> {
+  const folders = input.folders.slice(0, MAX_ORGANIZE_REQUEST_FOLDERS);
+  if (input.sessions.length === 0) {
+    return { newFolders: [], moves: [], model: null, source: "ai" };
+  }
+
+  const locale = input.locale ?? "zh-CN";
+  const buckets = groupByProfile(input.sessions, input.ownerOf);
+  const entries = Array.from(buckets.entries());
+  if (entries.length === 1) {
+    const [onlyProfile, onlySessions] = entries[0]!;
+    return requestSingleProfileOrganizePlan(
+      folders,
+      onlySessions,
+      () => onlyProfile,
+      locale,
+      input.profile ?? onlyProfile,
+      input.signal,
+    );
+  }
+
+  const plans: OrganizePlan[] = [];
+  for (const [bucketProfile, bucketSessions] of entries) {
+    const plan = await requestSingleProfileOrganizePlan(
+      folders,
+      bucketSessions,
+      () => bucketProfile,
+      locale,
+      bucketProfile,
+      input.signal,
+    );
+    plans.push(plan);
+  }
+  return mergePerProfileOrganizePlans(plans);
 }
 
 /**
@@ -529,11 +644,20 @@ export function computeEffectiveOrganizeSelection(
     resolvedNameByKey.set(folder.key, edited || folder.name);
   }
 
+  const idCounts = new Map<string, number>();
+  for (const move of plan.moves) {
+    idCounts.set(move.sessionId, (idCounts.get(move.sessionId) ?? 0) + 1);
+  }
+
   const moves: EffectiveOrganizeSelection["moves"] = [];
   const activeNewFolderNames = new Set<string>();
 
   for (const move of plan.moves) {
-    if (draft.uncheckedSessionIds.has(move.sessionId)) continue;
+    const moveKey = move.sessionKey || scopedSessionKey({ id: move.sessionId, profile: move.profile });
+    const isUnchecked =
+      draft.uncheckedSessionIds.has(moveKey) ||
+      ((idCounts.get(move.sessionId) ?? 0) === 1 && draft.uncheckedSessionIds.has(move.sessionId));
+    if (isUnchecked) continue;
     if (move.newFolderKey) {
       if (draft.excludedFolderKeys.has(move.newFolderKey)) continue;
       const targetName = resolvedNameByKey.get(move.newFolderKey) ?? move.newFolderKey;

@@ -26,10 +26,21 @@ vi.mock("@/hooks/use-sessions", () => ({
       isError: false,
     };
   },
+  useAllProfilesSessions: () => {
+    const list = Object.values(state.sessionsByProfile).flat();
+    return {
+      data: { sessions: list, total: list.length, limit: 200, offset: 0 },
+      isLoading: false,
+      isError: false,
+      complete: true,
+    };
+  },
   prefetchSessionMessages: (...args: unknown[]) => state.prefetchSpy(...args),
   useArchiveSession: () => ({ mutate: vi.fn() }),
   useUnarchiveSession: () => ({ mutate: vi.fn() }),
+  useBulkArchiveSessions: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteSessions: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  describeArchiveFailure: () => null,
 }));
 vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({ setSessionTitle: vi.fn(), resumeSession: vi.fn() }),

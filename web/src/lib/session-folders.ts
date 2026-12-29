@@ -787,3 +787,5 @@ export function toggleBookmarkedWorkspace(path: string): string[] {
 export function writeSessionGroupingState(state: SessionGroupingStateV1): SessionGroupingStateV1 {
   return writeState(state);
 }
+
+export { pruneDeletedScopedSessionsFromFolders } from "@/lib/session-folders-organize";

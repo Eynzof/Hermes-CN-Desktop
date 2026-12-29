@@ -1,4 +1,4 @@
-import { deleteJSON, fetchJSON } from "@/lib/transport";
+import { deleteJSON, fetchJSON, patchJSON } from "@/lib/transport";
 import { sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 
 /**
@@ -158,11 +158,13 @@ const sharedMutate = createSessionMutationClient();
 export interface SessionMutationTransport {
   fetchJSON: <T>(path: string) => Promise<T>;
   deleteJSON: <T>(path: string) => Promise<T>;
+  patchJSON?: <T>(path: string, body: unknown) => Promise<T>;
 }
 
 const defaultTransport: SessionMutationTransport = {
   fetchJSON: (path) => fetchJSON(path),
   deleteJSON: (path) => deleteJSON(path),
+  patchJSON: (path, body) => patchJSON(path, body),
 };
 
 export interface DeleteSessionResult {
@@ -254,6 +256,43 @@ async function deleteSessionOnce(
   if (result === SESSION_ABSENT) return { ok: true, already_absent: true };
   if (!result || result.ok !== true) throw new Error("delete_not_acknowledged");
   return result;
+}
+
+export interface PatchSessionFields {
+  title?: string;
+  archived?: boolean;
+  hidden?: boolean;
+  pinned?: boolean;
+  unread?: boolean;
+}
+
+/**
+ * Fenced `PATCH /api/sessions/{id}` (used for unread watermark clear, etc.):
+ * reads mutation-snapshot first, then sends `{ ...identity, ...fields, profile }`
+ * with `?profile=` query aligned for proxy/auth routing.
+ */
+export async function patchSessionFenced(
+  target: string | SessionRef,
+  fields: PatchSessionFields,
+  transport: SessionMutationTransport = defaultTransport,
+  mutate: SessionMutate = sharedMutate,
+): Promise<{ ok?: boolean; already_absent?: boolean }> {
+  const { id, profile: owner } = refOf(target);
+  const path = withProfileQuery(sessionPath(id), owner);
+  const wired = wireProfile(owner);
+  const sendPatch = transport.patchJSON ?? patchJSON;
+  const result = await mutate(
+    JSON.stringify(wired ? [id, "PATCH", wired, fields] : [id, "PATCH", fields]),
+    () => fetchSessionMutationSnapshot(id, transport, owner),
+    (identity) =>
+      sendPatch<{ ok?: boolean }>(path, {
+        ...identity,
+        ...fields,
+        ...(wired ? { profile: wired } : {}),
+      }),
+  );
+  if (result === SESSION_ABSENT) return { ok: true, already_absent: true };
+  return result ?? { ok: true };
 }
 
 const ERROR_TEXT: Array<[RegExp, string]> = [

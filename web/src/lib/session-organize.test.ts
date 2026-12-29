@@ -185,4 +185,70 @@ describe("session-organize & session-folders-organize", () => {
     expect(formatOrganizeErrorMessage(new Error("HTTP 503: no provider"))).toContain("没有可用于整理");
     expect(formatOrganizeErrorMessage(new Error("HTTP 502: bad json"))).toContain("整理方案生成失败");
   });
+
+  it("P0-6 一键整理按档案拆分独立请求，严禁把两档会话混发同一接口，并按复合键独立勾选同名 session_id", async () => {
+    const fExisting = createSessionFolder({ name: "已有项目" })!;
+    const sessions = [
+      makeSession("dup-1", "Alpha 机密项目复盘", { profile: "alpha" }),
+      makeSession("a-2", "Alpha 架构讨论", { profile: "alpha" }),
+      makeSession("dup-1", "Beta 独立测试", { profile: "beta" }),
+    ];
+
+    const seenPayloads: Array<{ profile?: string; sessionIds: string[] }> = [];
+    transportMocks.fetchJSON.mockImplementation(async (_path: string, init?: { body?: string }) => {
+      const parsed = JSON.parse(init?.body ?? "{}") as {
+        profile?: string;
+        sessions?: Array<{ id: string }>;
+      };
+      seenPayloads.push({
+        profile: parsed.profile,
+        sessionIds: (parsed.sessions ?? []).map((item) => item.id),
+      });
+      if (parsed.profile === "alpha") {
+        return {
+          new_folders: [{ name: "Alpha 专项", description: "" }],
+          moves: [
+            { session_id: "dup-1", folder_id: null, new_folder_name: "Alpha 专项" },
+            { session_id: "a-2", folder_id: fExisting.id, new_folder_name: null },
+          ],
+          model: "gemini-flash",
+        };
+      }
+      return {
+        new_folders: [{ name: "Beta 专项", description: "" }],
+        moves: [{ session_id: "dup-1", folder_id: null, new_folder_name: "Beta 专项" }],
+        model: "gemini-flash",
+      };
+    });
+
+    const plan = await requestSessionOrganizePlan({
+      folders: [fExisting],
+      sessions,
+      ownerOf: (sess) => sess.profile ?? "default",
+      profile: "alpha",
+    });
+
+    // Two strictly isolated API calls — alpha never sees beta's sessions and vice versa
+    expect(seenPayloads).toEqual([
+      { profile: "alpha", sessionIds: ["dup-1", "a-2"] },
+      { profile: "beta", sessionIds: ["dup-1"] },
+    ]);
+    expect(plan.moves).toHaveLength(3);
+    const alphaDup = plan.moves.find((m) => m.sessionId === "dup-1" && m.profile === "alpha")!;
+    const betaDup = plan.moves.find((m) => m.sessionId === "dup-1" && m.profile === "beta")!;
+    expect(alphaDup).toBeTruthy();
+    expect(betaDup).toBeTruthy();
+    expect(alphaDup.sessionKey).not.toBe(betaDup.sessionKey);
+
+    // Unchecking alpha/dup-1 via composite key keeps beta/dup-1 checked!
+    const effective = computeEffectiveOrganizeSelection(plan, [fExisting], {
+      renamedFolders: {},
+      excludedFolderKeys: new Set(),
+      uncheckedSessionIds: new Set([alphaDup.sessionKey]),
+    });
+    expect(effective.moves.map((m) => `${m.profile}:${m.sessionId}`)).toEqual([
+      "alpha:a-2",
+      "beta:dup-1",
+    ]);
+  });
 });

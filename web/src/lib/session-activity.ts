@@ -1,8 +1,10 @@
 import { sessionOwnerKey } from "@/lib/connection-scope";
+import { scopedSessionKey } from "@/lib/session-key";
 import { atom } from "jotai";
 import type { HermesMessagePart, HermesUIMessage, SessionSummary } from "@hermes/protocol";
 import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
+import type { GatewayRemoteSessionStatus } from "@/stores/gateway-active-sessions";
 import {
   chatRuntimeBySessionAtom,
   type ChatRuntimeBySession,
@@ -30,6 +32,8 @@ export interface SessionVisualStatusInput {
   summaryBySession?: ChatSessionSummaryMap;
   subagentsBySession?: Readonly<Record<string, readonly SubagentProgress[]>>;
   cliDelegationsBySession?: Readonly<Record<string, readonly CliDelegationEntry[]>>;
+  /** Live remote/IM statuses from `session.active_list`, keyed by P0-6 `(connection, profile, session_id)`. */
+  remoteActiveByKey?: Readonly<Record<string, GatewayRemoteSessionStatus>>;
 }
 
 export interface SessionVisualState {
@@ -80,8 +84,10 @@ export function hasRunningTool(runtime: ChatSessionRuntime): boolean {
 function findRuntimeForSession(
   sessionId: string,
   runtimeBySession: ChatRuntimeBySession,
+  ownerProfile?: string,
 ): ChatSessionRuntime | undefined {
   for (const [runtimeSessionId, runtime] of Object.entries(runtimeBySession)) {
+    if (ownerProfile && runtime.ownerProfile && runtime.ownerProfile !== ownerProfile) continue;
     if (
       runtimeSessionId === sessionId ||
       resolvePersistentSessionId(runtimeSessionId) === sessionId
@@ -132,13 +138,17 @@ export function deriveSessionVisualState(
   session: SessionSummary,
   input: SessionVisualStatusInput = {},
 ): SessionVisualState {
+  const owner = session.profile?.trim() || undefined;
   const runtime = input.runtimeBySession
-    ? findRuntimeForSession(session.id, input.runtimeBySession)
+    ? findRuntimeForSession(session.id, input.runtimeBySession, owner)
     : undefined;
   const summary =
     !runtime && input.summaryBySession
-      ? findSummaryForSession(session.id, input.summaryBySession)
+      ? findSummaryForSession(session.id, input.summaryBySession, owner)
       : undefined;
+  const remoteStatus = input.remoteActiveByKey
+    ? input.remoteActiveByKey[scopedSessionKey({ id: session.id, profile: owner })]
+    : undefined;
 
   const streamStatus: StreamStatus | undefined = runtime?.streamStatus ?? summary?.streamStatus;
   const isTerminalRuntime = streamStatus === "complete" || streamStatus === "error";
@@ -181,11 +191,11 @@ export function deriveSessionVisualState(
   const firstTurnActiveFallback =
     !hasLiveRecord && session.is_active === true && session.message_count === 0;
 
-  // P1: Needs human confirmation (non-expired approvals, clarifications, secret prompts)
-  if (pendingHumanCount > 0) {
+  // P1: Needs human confirmation (non-expired approvals, clarifications, secret prompts, or remote waiting)
+  if (pendingHumanCount > 0 || remoteStatus === "waiting") {
     return {
       status: "needs_human",
-      pendingHumanCount,
+      pendingHumanCount: pendingHumanCount > 0 ? pendingHumanCount : 1,
       pendingApprovalCount,
       waitingTaskCount,
       waitingKind,
@@ -193,14 +203,15 @@ export function deriveSessionVisualState(
     };
   }
 
-  // P2: Actively running (connecting/streaming, running tool, or first-turn fallback).
+  // P2: Actively running (connecting/streaming, running tool, remote active_list working/starting, or first-turn fallback).
   // When the backend explicitly signals a provider/MoA wait statusKind during a
   // live stream without an active tool, yield to P3 waiting so those wait phases
   // remain observable instead of being permanently shadowed by streamStatus="streaming".
   const isProviderWaiting = Boolean(
     waitingKind && !runningTool && streamStatus !== "connecting",
   );
-  if ((streamActive && !isProviderWaiting) || runningTool || firstTurnActiveFallback) {
+  const remoteRunning = remoteStatus === "working" || remoteStatus === "starting";
+  if ((streamActive && !isProviderWaiting) || runningTool || remoteRunning || firstTurnActiveFallback) {
     return {
       status: "running",
       pendingHumanCount: 0,
@@ -506,10 +517,14 @@ export const chatSessionSummaryMapAtom = atom<ChatSessionSummaryMap>((get) => {
 export function findSummaryForSession(
   sessionId: string,
   summaryBySession: ChatSessionSummaryMap,
+  ownerProfile?: string,
 ): ChatSessionSummary | undefined {
   const direct = summaryBySession[sessionId];
-  if (direct) return direct;
+  if (direct && (!ownerProfile || !direct.ownerProfile || direct.ownerProfile === ownerProfile)) {
+    return direct;
+  }
   for (const [runtimeSessionId, summary] of Object.entries(summaryBySession)) {
+    if (ownerProfile && summary.ownerProfile && summary.ownerProfile !== ownerProfile) continue;
     if (resolvePersistentSessionId(runtimeSessionId) === sessionId) {
       return summary;
     }

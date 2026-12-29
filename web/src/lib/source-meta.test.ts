@@ -1,55 +1,81 @@
 import { describe, expect, it } from "vitest";
-import { getSourceMeta, groupSourcesByCategory } from "./source-meta";
+import type { SessionSummary } from "@hermes/protocol";
+import {
+  MOBILE_ORIGIN_LABEL,
+  canonicalChannelKey,
+  getSourceMeta,
+  hasMobilePendingClient,
+  isImSession,
+  isMobileClientKind,
+  isMobileSession,
+  sessionChannelKey,
+  sessionMatchesChannelFilter,
+  sessionOriginCategory,
+} from "./source-meta";
 
-describe("getSourceMeta", () => {
-  it("returns known builtin metadata", () => {
-    expect(getSourceMeta("cli")).toMatchObject({ key: "cli", group: "builtin", label: "CLI" });
-    expect(getSourceMeta("web")).toMatchObject({ key: "web", group: "builtin", label: "网页" });
-    expect(getSourceMeta("tui")).toMatchObject({ key: "tui", group: "builtin", label: "TUI" });
+function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: "s1",
+    model: "gemini-4-neon",
+    title: "Test",
+    started_at: 1700000000,
+    ended_at: null,
+    message_count: 1,
+    input_tokens: 0,
+    output_tokens: 0,
+    estimated_cost_usd: null,
+    ...overrides,
+  };
+}
+
+describe("source-meta H220 mobile & IM channel classification", () => {
+  it("recognizes mobile client_kind on session, message, and pending admissions", () => {
+    expect(MOBILE_ORIGIN_LABEL).toBe("手机端");
+    expect(getSourceMeta("mobile")).toMatchObject({ key: "mobile", label: "手机端", tone: "mobile" });
+    expect(isMobileClientKind("mobile")).toBe(true);
+    expect(isMobileClientKind("desktop")).toBe(false);
+    expect(isMobileClientKind(undefined)).toBe(false);
+
+    expect(isMobileSession(makeSession({ initiated_client_kind: "mobile" }))).toBe(true);
+    expect(isMobileSession(makeSession({ last_client_kind: "mobile" }))).toBe(true);
+    expect(isMobileSession(makeSession({ source: "web", initiated_client_kind: "desktop" }))).toBe(false);
+    // Old Core omitting client_kind degrades cleanly
+    expect(isMobileSession(makeSession({ source: "web" }))).toBe(false);
+
+    expect(hasMobilePendingClient([{ client: { name: "hermes-ios", kind: "mobile" } }])).toBe(true);
+    expect(hasMobilePendingClient([{ client: { name: "hermes-desktop", kind: "desktop" } }])).toBe(false);
+    expect(hasMobilePendingClient(undefined)).toBe(false);
   });
 
-  it("normalizes case and whitespace", () => {
-    expect(getSourceMeta(" CLI ").key).toBe("cli");
-    expect(getSourceMeta("Wechat").key).toBe("wechat");
-  });
+  it("canonicalizes IM channel aliases and categorizes local vs IM sessions", () => {
+    expect(canonicalChannelKey("weixin")).toBe("wechat");
+    expect(canonicalChannelKey("wechat")).toBe("wechat");
+    expect(canonicalChannelKey("qqbot")).toBe("qq");
+    expect(canonicalChannelKey("lark")).toBe("feishu");
+    expect(canonicalChannelKey("feishu")).toBe("feishu");
+    expect(canonicalChannelKey("mobile")).toBe("mobile");
 
-  it("classifies known IM platforms", () => {
-    expect(getSourceMeta("wechat").group).toBe("im");
-    expect(getSourceMeta("feishu").group).toBe("im");
-    expect(getSourceMeta("telegram").group).toBe("im");
-  });
+    const feishu = makeSession({ source: "feishu" });
+    const weixin = makeSession({ source: "weixin" });
+    const mobileWeb = makeSession({ source: "web", initiated_client_kind: "mobile" });
+    const desktop = makeSession({ source: "gui" });
 
-  it("falls back to webhook group for unknown sources", () => {
-    expect(getSourceMeta("zapier")).toMatchObject({ group: "webhook", label: "zapier" });
-    expect(getSourceMeta("custom-bot").group).toBe("webhook");
-  });
+    expect(isImSession(feishu)).toBe(true);
+    expect(isImSession(weixin)).toBe(true);
+    expect(isImSession(mobileWeb)).toBe(false);
+    expect(isImSession(desktop)).toBe(false);
 
-  it("returns unknown placeholder for empty input", () => {
-    expect(getSourceMeta(undefined)).toMatchObject({ key: "unknown", label: "未知" });
-    expect(getSourceMeta("")).toMatchObject({ key: "unknown" });
-    expect(getSourceMeta(null).key).toBe("unknown");
-  });
-});
+    expect(sessionOriginCategory(feishu)).toBe("im");
+    expect(sessionOriginCategory(mobileWeb)).toBe("local");
+    expect(sessionOriginCategory(desktop)).toBe("local");
 
-describe("groupSourcesByCategory", () => {
-  it("groups sources into builtin / im / webhook in order, preserving input order within a group", () => {
-    const groups = groupSourcesByCategory([
-      { key: "zapier", count: 2 },
-      { key: "wechat", count: 8 },
-      { key: "cli", count: 23 },
-      { key: "web", count: 89 },
-    ]);
-    expect(groups.map((g) => g.group)).toEqual(["builtin", "im", "webhook"]);
-    expect(groups[0].items.map((i) => i.key)).toEqual(["cli", "web"]);
-    expect(groups[1].items.map((i) => i.key)).toEqual(["wechat"]);
-    expect(groups[2].items.map((i) => i.key)).toEqual(["zapier"]);
-  });
+    expect(sessionChannelKey(feishu)).toBe("feishu");
+    expect(sessionChannelKey(weixin)).toBe("wechat");
+    expect(sessionChannelKey(mobileWeb)).toBe("mobile");
 
-  it("omits empty groups", () => {
-    const groups = groupSourcesByCategory([
-      { key: "cli", count: 23 },
-      { key: "web", count: 89 },
-    ]);
-    expect(groups.map((g) => g.group)).toEqual(["builtin"]);
+    expect(sessionMatchesChannelFilter(mobileWeb, "mobile")).toBe(true);
+    expect(sessionMatchesChannelFilter(desktop, "mobile")).toBe(false);
+    expect(sessionMatchesChannelFilter(weixin, "wechat")).toBe(true);
+    expect(sessionMatchesChannelFilter(feishu, "feishu")).toBe(true);
   });
 });

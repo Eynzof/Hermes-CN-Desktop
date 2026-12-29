@@ -104,6 +104,7 @@ import {
   resolveDetailTimelineStatus,
 } from "./detail-status";
 import { useDetailFindController } from "./use-detail-find-controller";
+import { useDetailOriginAndRead } from "./use-detail-origin-and-read";
 import { useDetailSendQueue } from "./use-detail-send-queue";
 import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
 import { QueuePanel } from "@/components/composer/queue-panel";
@@ -1195,13 +1196,8 @@ export function DetailRoute() {
   );
 
   const setActiveArtifact = useSetAtom(activeArtifactSelectionAtom);
-  const openChatArtifact = useCallback((selection: ActiveArtifactSelection) => {
-    setActiveArtifact(selection);
-    preview.select("artifacts");
-  }, [preview, setActiveArtifact]);
-  const openSubagentPanel = useCallback(() => {
-    preview.select("subagents");
-  }, [preview]);
+  const openChatArtifact = useCallback((selection: ActiveArtifactSelection) => { setActiveArtifact(selection); preview.select("artifacts"); }, [preview, setActiveArtifact]);
+  const openSubagentPanel = useCallback(() => preview.select("subagents"), [preview]);
   const openTraceForMessage = useCallback(
     (target: { messageId?: string; turnIndex?: number }) => {
       setTraceFocus((prev) => ({ messageId: target.messageId, turnIndex: target.turnIndex, nonce: (prev?.nonce ?? 0) + 1 }));
@@ -1225,6 +1221,7 @@ export function DetailRoute() {
   });
 
   const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
+  const detailOriginBadge = useDetailOriginAndRead({ sessionId: restSessionId ?? taskId, profile: ownerProfile, sessionData, sessionSummary, pendingAdmissions: runtime.pendingAdmissions, hidden: Boolean(chatAgent) });
   const previewToggleTitle = formatPreviewToggleTitle(detectHostOS() === "macos", subagentActive);
 
   return (
@@ -1235,6 +1232,7 @@ export function DetailRoute() {
             title={title}
             sub={topBarSub}
             botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} motionState={chatBlobState} /> : undefined}
+            sourceIdentity={detailOriginBadge}
             moaIdentity={!chatAgent ? <SessionMoaHeaderPill selection={contextSelection} /> : undefined}
             previewOpen={Boolean(preview.panel)}
             previewToggleTitle={previewToggleTitle}

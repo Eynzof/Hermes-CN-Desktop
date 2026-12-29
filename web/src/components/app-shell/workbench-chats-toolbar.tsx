@@ -4,6 +4,7 @@ import {
   ChatArchiveIcon,
   ChatSearchIcon,
   CtrlCloseIcon,
+  NavHistoryIcon,
   NavNewChatIcon,
 } from "@hermes/icons";
 import type {
@@ -11,11 +12,22 @@ import type {
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
 import type {
+  WorkbenchChannelOption,
+  WorkbenchOriginFilter,
   WorkbenchSessionTypeFilter,
   WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
 import { WorkbenchFilterPopover } from "./workbench-filter-popover";
 import t from "./workbench-chats-toolbar.module.css";
+
+const ORIGIN_OPTIONS: ReadonlyArray<{
+  id: WorkbenchOriginFilter;
+  label: string;
+}> = [
+  { id: "all", label: "全部" },
+  { id: "local", label: "本地" },
+  { id: "im", label: "IM" },
+];
 
 export interface WorkbenchChatsToolbarProps {
   searchQuery: string;
@@ -24,6 +36,12 @@ export interface WorkbenchChatsToolbarProps {
   onStatusFilterChange: (next: WorkbenchStatusFilter) => void;
   sessionTypeFilter?: WorkbenchSessionTypeFilter;
   onSessionTypeFilterChange?: (next: WorkbenchSessionTypeFilter) => void;
+  showOriginFilter?: boolean;
+  originFilter?: WorkbenchOriginFilter;
+  onOriginFilterChange?: (next: WorkbenchOriginFilter) => void;
+  channelFilter?: string | null;
+  onChannelFilterChange?: (next: string | null) => void;
+  availableChannels?: readonly WorkbenchChannelOption[];
   displayMode: WorkbenchDisplayMode;
   onDisplayModeChange: (mode: WorkbenchDisplayMode) => void;
   sortMode: WorkbenchSortMode;
@@ -38,6 +56,12 @@ export function WorkbenchChatsToolbar({
   onStatusFilterChange,
   sessionTypeFilter,
   onSessionTypeFilterChange,
+  showOriginFilter = false,
+  originFilter = "all",
+  onOriginFilterChange,
+  channelFilter = null,
+  onChannelFilterChange,
+  availableChannels,
   displayMode,
   onDisplayModeChange,
   sortMode,
@@ -82,6 +106,17 @@ export function WorkbenchChatsToolbar({
           <button
             type="button"
             className={t.toolbarIconBtn}
+            data-testid="workbench-history-btn"
+            aria-label="全部历史"
+            title="全部历史"
+            onClick={() => navigate("/history")}
+          >
+            <NavHistoryIcon size={16} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className={t.toolbarIconBtn}
             data-testid="workbench-search-toggle"
             data-active={isSearchVisible ? "true" : undefined}
             aria-label="搜索对话"
@@ -101,10 +136,37 @@ export function WorkbenchChatsToolbar({
             onStatusFilterChange={onStatusFilterChange}
             sessionTypeFilter={sessionTypeFilter}
             onSessionTypeFilterChange={onSessionTypeFilterChange}
+            channelFilter={channelFilter}
+            onChannelFilterChange={onChannelFilterChange}
+            availableChannels={availableChannels}
             liveCounts={liveCounts}
           />
         </div>
       </div>
+
+      {showOriginFilter && onOriginFilterChange ? (
+        <div className={t.originFilterWrap} data-testid="workbench-origin-filter">
+          <div className={t.originSegmented} role="radiogroup" aria-label="来源分类">
+            {ORIGIN_OPTIONS.map((option) => {
+              const active = originFilter === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={t.originSegBtn}
+                  data-origin-filter={option.id}
+                  data-active={active ? "true" : undefined}
+                  onClick={() => onOriginFilterChange(option.id)}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {isSearchVisible ? (
         <div className={t.inlineSearchWrap}>

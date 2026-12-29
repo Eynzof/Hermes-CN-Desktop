@@ -17,6 +17,10 @@ import { sessionDisplayTitle } from "@/lib/session-title";
 import { resolveWorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
 import type { WorkbenchDisplayMode } from "@/lib/workbench-view-prefs";
 import type { PendingArchiveEntry } from "./use-pending-archive-queue";
+import {
+  SessionPlatformOriginIndicator,
+  SessionUnreadDot,
+} from "@/components/session-origin-badge";
 import { compactModelBadge } from "./workbench-chat-helpers";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
 import r from "./workbench-session-row.module.css";
@@ -39,6 +43,8 @@ export interface WorkbenchSessionRowProps {
   /** When this row represents a Bot canonical chat, display its avatar, label and「常驻」badge. */
   botAgent?: Agent;
   pinned: boolean;
+  /** True when this session has unread external/IM activity (and is not currently open). */
+  unread?: boolean;
   /** Enables the hover-revealed 1-click archive button on Row 1 right. */
   allowQuickArchive?: boolean;
   actionsDisabled?: boolean;
@@ -69,6 +75,7 @@ function WorkbenchSessionRowInner({
   profileSlug,
   botAgent,
   pinned,
+  unread = false,
   allowQuickArchive = false,
   actionsDisabled = false,
   contextMenuOpen = false,
@@ -349,10 +356,13 @@ function WorkbenchSessionRowInner({
                 trackRef={rowRef}
               />
             </span>
-          ) : null}
+          ) : (
+            <SessionPlatformOriginIndicator session={session} showLocalIcon={false} />
+          )}
           <span className={r.title} title={title}>
             {title}
           </span>
+          {unread && !active ? <SessionUnreadDot /> : null}
           {folderName && groupedUnderFolder ? (
             <span className={r.srOnly}>{folderName}</span>
           ) : null}
@@ -407,7 +417,7 @@ function WorkbenchSessionRowInner({
         onMouseEnter={handleHover}
         onFocus={handleHover}
       >
-        {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
+        {/* Row 1: Left-aligned title + platform/mobile badge + unread dot / 1-click archive button (hover) */}
         <div className={r.topLine}>
           {botAgent ? (
             <span className={r.botAvatarSlot} aria-hidden="true">
@@ -419,10 +429,13 @@ function WorkbenchSessionRowInner({
                 trackRef={rowRef}
               />
             </span>
-          ) : null}
+          ) : (
+            <SessionPlatformOriginIndicator session={session} showLocalIcon />
+          )}
           <span className={r.title} title={title}>
             {title}
           </span>
+          {unread && !active ? <SessionUnreadDot /> : null}
 
           {hasRestTopMeta ? (
             <span
@@ -543,6 +556,7 @@ function areWorkbenchSessionRowPropsEqual(
     prev.profileSlug === next.profileSlug &&
     prev.botAgent === next.botAgent &&
     prev.pinned === next.pinned &&
+    prev.unread === next.unread &&
     prev.allowQuickArchive === next.allowQuickArchive &&
     prev.actionsDisabled === next.actionsDisabled &&
     prev.contextMenuOpen === next.contextMenuOpen &&

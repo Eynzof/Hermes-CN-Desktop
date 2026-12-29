@@ -112,11 +112,11 @@ export function OrganizeSessionsModal({
     });
   };
 
-  const toggleSessionChecked = (sessionId: string) => {
+  const toggleSessionChecked = (moveKey: string) => {
     setUncheckedSessionIds((prev) => {
       const next = new Set(prev);
-      if (next.has(sessionId)) next.delete(sessionId);
-      else next.add(sessionId);
+      if (next.has(moveKey)) next.delete(moveKey);
+      else next.add(moveKey);
       return next;
     });
   };
@@ -166,7 +166,7 @@ export function OrganizeSessionsModal({
             {groups.map((group) => {
               const excluded = group.isNew && excludedFolderKeys.has(group.id);
               const checkedCount = group.moves.filter(
-                (m) => !uncheckedSessionIds.has(m.sessionId),
+                (m) => !uncheckedSessionIds.has(m.sessionKey) && !uncheckedSessionIds.has(m.sessionId),
               ).length;
 
               return (
@@ -233,17 +233,18 @@ export function OrganizeSessionsModal({
 
                       <div className={s.sessionList}>
                         {group.moves.map((move) => {
-                          const checked = !uncheckedSessionIds.has(move.sessionId);
+                          const checked = !uncheckedSessionIds.has(move.sessionKey);
                           return (
                             <button
-                              key={move.sessionId}
+                              key={move.sessionKey}
                               type="button"
                               role="checkbox"
                               aria-checked={checked}
                               className={s.sessionItem}
                               data-checked={checked ? "true" : "false"}
+                              data-session-key={move.sessionKey}
                               data-testid={`organize-session-check-${move.sessionId}`}
-                              onClick={() => toggleSessionChecked(move.sessionId)}
+                              onClick={() => toggleSessionChecked(move.sessionKey)}
                             >
                               <span
                                 className={s.checkbox}

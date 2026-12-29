@@ -6,23 +6,29 @@ import { Button, EmptyState, LoadingState, Popover } from "@hermes/shared-ui";
 import {
   ChatArchiveIcon,
   ChatDeleteIcon,
-  ChatMoreIcon,
-  ChatPinIcon,
   ChatSearchIcon,
   CtrlChevronDownIcon,
   NavHistoryIcon,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
+import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { runtime } from "@/lib/runtime";
 import { sessionRoute } from "@/lib/session-profile";
+import { scopedSessionKey } from "@/lib/session-key";
+import { isSessionUnread, markSessionRead } from "@/lib/session-unread";
 import {
+  describeArchiveFailure,
   prefetchSessionMessages,
+  useAllProfilesSessions,
   useArchiveSession,
+  useBulkArchiveSessions,
   useDeleteSessions,
+  type ArchiveSessionsResult,
   type DeleteSessionsResult,
   useSessions,
   useUnarchiveSession,
@@ -38,7 +44,6 @@ import {
   type SessionVisualStatus,
 } from "@/lib/session-activity";
 import { SessionStatusIcon } from "@/components/session-status-icon";
-import { sessionDisplayTitle } from "@/lib/session-title";
 import { lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
   dayKey,
@@ -63,7 +68,13 @@ import {
   subscribeWorkspaceChanges,
   workspaceNameFromPath,
 } from "@/lib/workspaces";
-import { getSourceMeta } from "@/lib/source-meta";
+import {
+  MOBILE_CHANNEL_KEY,
+  getSourceMeta,
+  isMobileSession,
+  sessionChannelKey,
+  sessionMatchesChannelFilter,
+} from "@/lib/source-meta";
 import {
   readPinnedSources,
   subscribePinnedSourcesChange,
@@ -77,15 +88,16 @@ import {
   SessionBranchErrorModal,
   SessionExportErrorModal,
   SessionRenameModal,
-  SessionRowMenu,
 } from "@/components/session-actions";
 import { TopBar } from "@/components/top-bar/top-bar";
-import { HistoryModelCell, HistorySourceBadge } from "./history-badges";
+import { HistoryBulkBar } from "./history-bulk-bar";
+import { HistorySessionRow } from "./history-row";
 import { SourcePopover } from "./history-source-popover";
 import s from "./history.module.css";
 
 const PAGE_SIZE = 200;
 const INLINE_SOURCE_LIMIT = 4;
+const ALL_PROFILES_SCOPE = "__all__";
 
 type StatusFilter = "all" | "running" | "done" | "failed";
 
@@ -135,16 +147,18 @@ export function HistoryRoute() {
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
   const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
+  const remoteActiveByKey = useAtomValue(gatewayActiveSessionsAtom);
   const visualInput = useMemo(
-    () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession }),
-    [cliDelegationsBySession, subagentsBySession, summaryBySession],
+    () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession, remoteActiveByKey }),
+    [cliDelegationsBySession, remoteActiveByKey, subagentsBySession, summaryBySession],
   );
   // Always fetch with archived sessions included (annotated `archived: true` by
   // the Rust proxy) so both scopes share one query and their counts are always
   // known; we split client-side by `archived`. The sidebar keeps the default
   // active-only query, so archived sessions never leak there.
-  // 看哪个档案的对话：默认当前档案；有多个档案时可以切换着看，不用切换当前档案。
+  // 看哪个档案的对话：默认当前档案；有多个档案时可切「全部档案」或任一单档。
   const activeProfile = useActiveProfileName();
+  const profileDisplay = useProfileDisplayResolver();
   const profilesQuery = useProfiles();
   const profileNames = useMemo(
     () => (profilesQuery.data ?? []).map((profile) => profile.name).filter(Boolean),
@@ -152,31 +166,55 @@ export function HistoryRoute() {
   );
   const [pickedListProfile, setPickedListProfile] = useState<string | null>(null);
   const canPickProfile = runtime.isManaged() && profileNames.length > 1;
-  const listProfile = canPickProfile && pickedListProfile && profileNames.includes(pickedListProfile)
-    ? pickedListProfile
-    : activeProfile;
-  const { data, isLoading, isError } = useSessions(PAGE_SIZE, 0, { includeArchived: true, profile: listProfile });
+  const isAllProfiles = canPickProfile && pickedListProfile === ALL_PROFILES_SCOPE;
+  const listProfile = isAllProfiles
+    ? ALL_PROFILES_SCOPE
+    : canPickProfile && pickedListProfile && profileNames.includes(pickedListProfile)
+      ? pickedListProfile
+      : activeProfile;
+  const singleProfileQuery = useSessions(PAGE_SIZE, 0, {
+    includeArchived: true,
+    profile: isAllProfiles ? activeProfile : listProfile,
+    enabled: !isAllProfiles,
+  });
+  const allProfilesQuery = useAllProfilesSessions(PAGE_SIZE, {
+    includeArchived: true,
+    enabled: isAllProfiles,
+  });
+  const { data, isLoading, isError } = isAllProfiles ? allProfilesQuery : singleProfileQuery;
   const archiveSession = useArchiveSession();
   const unarchiveSession = useUnarchiveSession();
+  const bulkArchiveSessions = useBulkArchiveSessions();
   const deleteSessions = useDeleteSessions();
   const { setSessionTitle, resumeSession } = useGateway();
   const sessionBranch = useSessionBranch();
+
+  const ownerOf = useCallback(
+    (session: SessionSummary) => session.profile?.trim() || (isAllProfiles ? activeProfile : listProfile),
+    [activeProfile, isAllProfiles, listProfile],
+  );
+  const rowKeyOf = useCallback(
+    (session: SessionSummary) => scopedSessionKey({ id: session.id, profile: ownerOf(session) }),
+    [ownerOf],
+  );
 
   const [archiveScope, setArchiveScope] = useState<ArchiveScope>("active");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const [renamingSession, setRenamingSession] = useState<SessionSummary | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameError, setRenameError] = useState("");
   const [renameSaving, setRenameSaving] = useState(false);
-  const [bulkDeleteMode, setBulkDeleteMode] = useState(false);
-  const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedSessionKeys, setSelectedSessionKeys] = useState<Set<string>>(() => new Set());
   const [deleteTargets, setDeleteTargets] = useState<SessionSummary[] | null>(null);
-  const [deleteFeedback, setDeleteFeedback] = useState<string | null>(null);
+  const [bulkFeedback, setBulkFeedback] = useState<string | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
   const [exportError, setExportError] = useState("");
+  const bulkBusy = deleteSessions.isPending || bulkArchiveSessions.isPending;
 
   const [titleOverrides, setTitleOverrides] = useState(readSessionTitleOverrides);
   const [projects, setProjects] = useState(readWorkspaceProjects);
@@ -237,44 +275,47 @@ export function HistoryRoute() {
   // (e.g. Chief of Staff Bot Chat). Deleted sessions are explicitly unpinned in
   // `confirmDelete`, and full-scope reconciliation lives in the sidebar.
 
-  const visualStateById = useMemo(() => {
+  const visualStateByKey = useMemo(() => {
     const map = new Map<string, SessionVisualState>();
     for (const session of scopedSessions) {
-      map.set(session.id, deriveSessionVisualState(session, visualInput));
+      map.set(rowKeyOf(session), deriveSessionVisualState(session, visualInput));
     }
     return map;
-  }, [scopedSessions, visualInput]);
+  }, [rowKeyOf, scopedSessions, visualInput]);
 
   // status counts (across all sessions, ignoring source/search filters)
   const statusCounts = useMemo(() => {
     const counts: Record<StatusFilter, number> = { all: 0, running: 0, done: 0, failed: 0 };
     for (const session of scopedSessions) {
       counts.all += 1;
-      const visualState = visualStateById.get(session.id) ?? deriveSessionVisualState(session, visualInput);
+      const visualState = visualStateByKey.get(rowKeyOf(session)) ?? deriveSessionVisualState(session, visualInput);
       const status = classifyVisualState(visualState).kind;
       counts[status] += 1;
     }
     return counts;
-  }, [scopedSessions, visualInput, visualStateById]);
+  }, [rowKeyOf, scopedSessions, visualInput, visualStateByKey]);
 
   // source counts (across sessions matching status + search, ignoring source filter)
   const sourceCounts = useMemo(() => {
     const counts = new Map<string, number>();
     const q = searchQuery.trim().toLowerCase();
     for (const session of scopedSessions) {
-      const visualState = visualStateById.get(session.id) ?? deriveSessionVisualState(session, visualInput);
+      const visualState = visualStateByKey.get(rowKeyOf(session)) ?? deriveSessionVisualState(session, visualInput);
       const status = classifyVisualState(visualState).kind;
       if (statusFilter !== "all" && status !== statusFilter) continue;
       if (q) {
         const haystack =
-          `${session.title ?? ""} ${session.preview ?? ""} ${session.id}`.toLowerCase();
+          `${session.title ?? ""} ${session.preview ?? ""} ${session.id} ${ownerOf(session)}`.toLowerCase();
         if (!haystack.includes(q)) continue;
       }
-      const key = getSourceMeta(session.source).key;
+      const key = sessionChannelKey(session);
       counts.set(key, (counts.get(key) ?? 0) + 1);
+      if (key !== MOBILE_CHANNEL_KEY && isMobileSession(session)) {
+        counts.set(MOBILE_CHANNEL_KEY, (counts.get(MOBILE_CHANNEL_KEY) ?? 0) + 1);
+      }
     }
     return counts;
-  }, [scopedSessions, searchQuery, statusFilter, visualInput, visualStateById]);
+  }, [ownerOf, rowKeyOf, scopedSessions, searchQuery, statusFilter, visualInput, visualStateByKey]);
 
   // inline sources: pinned first (sorted by count), then top remaining by count, capped to INLINE_SOURCE_LIMIT
   const inlineSourceKeys = useMemo(() => {
@@ -296,23 +337,20 @@ export function HistoryRoute() {
     const q = searchQuery.trim().toLowerCase();
     const matches: SessionSummary[] = [];
     for (const session of scopedSessions) {
-      const visualState = visualStateById.get(session.id) ?? deriveSessionVisualState(session, visualInput);
+      const visualState = visualStateByKey.get(rowKeyOf(session)) ?? deriveSessionVisualState(session, visualInput);
       const status = classifyVisualState(visualState).kind;
       if (statusFilter !== "all" && status !== statusFilter) continue;
-      if (selectedSource) {
-        const sourceKey = getSourceMeta(session.source).key;
-        if (sourceKey !== selectedSource) continue;
-      }
+      if (selectedSource && !sessionMatchesChannelFilter(session, selectedSource)) continue;
       if (q) {
         const haystack =
-          `${session.title ?? ""} ${session.preview ?? ""} ${session.id}`.toLowerCase();
+          `${session.title ?? ""} ${session.preview ?? ""} ${session.id} ${ownerOf(session)}`.toLowerCase();
         if (!haystack.includes(q)) continue;
       }
       matches.push(session);
     }
     matches.sort((a, b) => lastActivitySec(b) - lastActivitySec(a));
     return matches;
-  }, [scopedSessions, searchQuery, selectedSource, statusFilter, visualInput, visualStateById]);
+  }, [ownerOf, rowKeyOf, scopedSessions, searchQuery, selectedSource, statusFilter, visualInput, visualStateByKey]);
 
   const dayGroups = useMemo(() => {
     const groups = new Map<string, { label: string; sessions: SessionSummary[]; sortKey: number }>();
@@ -329,21 +367,21 @@ export function HistoryRoute() {
     return Array.from(groups.values()).sort((a, b) => b.sortKey - a.sortKey);
   }, [filtered]);
 
-  const visibleSessionIds = useMemo(() => filtered.map((session) => session.id), [filtered]);
-  const visibleSessionIdSet = useMemo(() => new Set(visibleSessionIds), [visibleSessionIds]);
+  const visibleSessionKeys = useMemo(() => filtered.map(rowKeyOf), [filtered, rowKeyOf]);
+  const visibleSessionKeySet = useMemo(() => new Set(visibleSessionKeys), [visibleSessionKeys]);
   const selectedSessions = useMemo(
-    () => filtered.filter((session) => selectedSessionIds.has(session.id)),
-    [filtered, selectedSessionIds],
+    () => filtered.filter((session) => selectedSessionKeys.has(rowKeyOf(session))),
+    [filtered, rowKeyOf, selectedSessionKeys],
   );
-  const allVisibleSelected = visibleSessionIds.length > 0 && visibleSessionIds.every((id) => selectedSessionIds.has(id));
+  const allVisibleSelected = visibleSessionKeys.length > 0 && visibleSessionKeys.every((key) => selectedSessionKeys.has(key));
 
   useEffect(() => {
-    if (!bulkDeleteMode) return;
-    setSelectedSessionIds((prev) => {
-      const next = new Set(Array.from(prev).filter((id) => visibleSessionIdSet.has(id)));
+    if (!bulkMode) return;
+    setSelectedSessionKeys((prev) => {
+      const next = new Set(Array.from(prev).filter((key) => visibleSessionKeySet.has(key)));
       return next.size === prev.size ? prev : next;
     });
-  }, [bulkDeleteMode, visibleSessionIdSet]);
+  }, [bulkMode, visibleSessionKeySet]);
 
   const onTogglePinSource = useCallback((key: string) => {
     setPinnedSources(togglePinnedSource(key));
@@ -353,36 +391,33 @@ export function HistoryRoute() {
     setPinnedSessionIds(togglePinnedSession(sessionId));
   }, []);
 
-  const toggleSelectedSession = useCallback((sessionId: string, checked: boolean) => {
-    setSelectedSessionIds((prev) => {
+  const toggleSelectedSession = useCallback((sessionKey: string, checked: boolean) => {
+    setSelectedSessionKeys((prev) => {
       const next = new Set(prev);
-      if (checked) next.add(sessionId);
-      else next.delete(sessionId);
+      if (checked) next.add(sessionKey);
+      else next.delete(sessionKey);
       return next;
     });
   }, []);
 
-  const clearSelectedSessions = useCallback(() => {
-    setSelectedSessionIds(new Set());
+  const clearSelectedSessions = useCallback(() => setSelectedSessionKeys(new Set()), []);
+  const selectVisibleSessions = useCallback(() => setSelectedSessionKeys(new Set(visibleSessionKeys)), [visibleSessionKeys]);
+
+  const startBulkMode = useCallback(() => {
+    setOpenMenuKey(null);
+    setBulkFeedback(null);
+    setBulkProgress(null);
+    setSelectedSessionKeys(new Set());
+    setBulkMode(true);
   }, []);
 
-  const selectVisibleSessions = useCallback(() => {
-    setSelectedSessionIds(new Set(visibleSessionIds));
-  }, [visibleSessionIds]);
-
-  const startBulkDeleteMode = useCallback(() => {
-    setOpenMenuId(null);
-    setDeleteFeedback(null);
-    setSelectedSessionIds(new Set());
-    setBulkDeleteMode(true);
-  }, []);
-
-  const stopBulkDeleteMode = useCallback(() => {
-    if (deleteSessions.isPending) return;
-    setBulkDeleteMode(false);
-    setSelectedSessionIds(new Set());
-    setDeleteFeedback(null);
-  }, [deleteSessions.isPending]);
+  const stopBulkMode = useCallback(() => {
+    if (bulkBusy) return;
+    setBulkMode(false);
+    setSelectedSessionKeys(new Set());
+    setBulkFeedback(null);
+    setBulkProgress(null);
+  }, [bulkBusy]);
 
   const activeSessionId = useAtomValue(activeSessionIdAtom);
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
@@ -400,32 +435,37 @@ export function HistoryRoute() {
   const hoverSession = useCallback(
     (session: SessionSummary) => {
       cancelHoverSession();
-      const profile = session.profile ?? listProfile;
+      const profile = ownerOf(session);
       const id = session.id;
       hoverTimerRef.current = window.setTimeout(() => {
         hoverTimerRef.current = null;
         prefetchSessionMessages(queryClient, profile, id);
       }, 120);
     },
-    [cancelHoverSession, listProfile, queryClient],
+    [cancelHoverSession, ownerOf, queryClient],
   );
   const goSession = useCallback(
     (session: SessionSummary) => {
-      if (bulkDeleteMode) {
-        toggleSelectedSession(session.id, !selectedSessionIds.has(session.id));
+      const key = rowKeyOf(session);
+      if (bulkMode) {
+        toggleSelectedSession(key, !selectedSessionKeys.has(key));
         return;
+      }
+      const owner = ownerOf(session);
+      if (isSessionUnread(session)) {
+        void markSessionRead(queryClient, { id: session.id, profile: owner });
       }
       // Atom is the source of truth (#53). Set synchronously *before*
       // navigate so any async work that mounts as part of the detail
       // route reads the post-click value, not the previous one.
       setActiveSessionId(session.id);
-      navigate(sessionRoute(session.id, session.profile ?? listProfile));
+      navigate(sessionRoute(session.id, owner));
     },
-    [bulkDeleteMode, listProfile, navigate, selectedSessionIds, setActiveSessionId, toggleSelectedSession],
+    [bulkMode, navigate, ownerOf, queryClient, rowKeyOf, selectedSessionKeys, setActiveSessionId, toggleSelectedSession],
   );
 
   const startRename = useCallback((session: SessionSummary) => {
-    setOpenMenuId(null);
+    setOpenMenuKey(null);
     setRenamingSession(session);
     setRenameValue((session.title || session.preview || session.id).replace(/\s+/g, " ").trim());
     setRenameError("");
@@ -449,77 +489,129 @@ export function HistoryRoute() {
     setRenameError("");
     try {
       // 和删除一样用这一行的档案：同一个 id 可能在几个档案里（导入备份）。
-      await renameSession(session.id, title, { setSessionTitle, resumeSession }, session.profile ?? listProfile);
+      await renameSession(session.id, title, { setSessionTitle, resumeSession }, ownerOf(session));
       closeRename();
     } catch (error) {
       setRenameError(error instanceof Error ? error.message : "重命名失败");
     } finally {
       setRenameSaving(false);
     }
-  }, [closeRename, listProfile, renameValue, renamingSession, resumeSession, setSessionTitle]);
+  }, [closeRename, ownerOf, renameValue, renamingSession, resumeSession, setSessionTitle]);
 
   const handleArchive = useCallback(
     (session: SessionSummary) => {
-      setOpenMenuId(null);
-      archiveSession.mutate({ id: session.id, profile: session.profile?.trim() || listProfile, cacheProfile: listProfile });
+      setOpenMenuKey(null);
+      const owner = ownerOf(session);
+      archiveSession.mutate({ id: session.id, profile: owner, cacheProfile: isAllProfiles ? owner : listProfile });
     },
-    [archiveSession, listProfile],
+    [archiveSession, isAllProfiles, listProfile, ownerOf],
   );
 
   const handleExport = useCallback(
     async (session: SessionSummary) => {
-      setOpenMenuId(null);
+      setOpenMenuKey(null);
       setExportError("");
       try {
-        await exportSessionJson(session.id, session.profile ?? activeProfile);
+        await exportSessionJson(session.id, ownerOf(session));
       } catch (error) {
         setExportError(error instanceof Error ? error.message : "导出对话失败");
       }
     },
-    [activeProfile],
+    [ownerOf],
   );
 
   const handleUnarchive = useCallback(
     (session: SessionSummary) => {
-      setOpenMenuId(null);
-      unarchiveSession.mutate({ id: session.id, profile: session.profile?.trim() || listProfile, cacheProfile: listProfile });
+      setOpenMenuKey(null);
+      const owner = ownerOf(session);
+      unarchiveSession.mutate({ id: session.id, profile: owner, cacheProfile: isAllProfiles ? owner : listProfile });
     },
-    [unarchiveSession, listProfile],
+    [isAllProfiles, listProfile, ownerOf, unarchiveSession],
+  );
+
+  const handleBulkArchiveAction = useCallback(
+    async (archived: boolean) => {
+      if (selectedSessions.length === 0 || bulkBusy) return;
+      const targets = selectedSessions.map((session) => ({ id: session.id, profile: ownerOf(session) }));
+      const actionVerb = archived ? "归档" : "取消归档";
+      setBulkFeedback(null);
+      setBulkProgress(`正在${actionVerb} 0/${targets.length}…`);
+      let result: ArchiveSessionsResult;
+      try {
+        result = await bulkArchiveSessions.mutateAsync({
+          targets,
+          archived,
+          onProgress: (completed, total) => setBulkProgress(`正在${actionVerb} ${completed}/${total}…`),
+        });
+      } catch (error) {
+        setBulkProgress(null);
+        setBulkFeedback(`批量${actionVerb}失败：${describeSessionMutationError(error)}`);
+        return;
+      }
+      setBulkProgress(null);
+      const succeededKeys = result.succeededTargets.map((item) => item.key);
+      if (succeededKeys.length > 0) {
+        setSelectedSessionKeys((prev) => {
+          const next = new Set(prev);
+          for (const key of succeededKeys) next.delete(key);
+          return next;
+        });
+      }
+      const failure = describeArchiveFailure(result);
+      if (failure) {
+        const failedKeys = new Set(result.failed.map((item) => item.key));
+        setSelectedSessionKeys(failedKeys);
+        setBulkFeedback(failure);
+        return;
+      }
+      setBulkFeedback(null);
+      setBulkMode(false);
+      setSelectedSessionKeys(new Set());
+    },
+    [bulkArchiveSessions, bulkBusy, ownerOf, selectedSessions],
   );
 
   const openDeleteDialog = useCallback((targets: SessionSummary[]) => {
-    const uniqueTargets = Array.from(new Map(targets.map((session) => [session.id, session])).values());
+    const uniqueTargets = Array.from(new Map(targets.map((session) => [rowKeyOf(session), session])).values());
     if (uniqueTargets.length === 0) return;
-    setOpenMenuId(null);
-    setDeleteFeedback(null);
+    setOpenMenuKey(null);
+    setBulkFeedback(null);
     setDeleteTargets(uniqueTargets);
-  }, []);
+  }, [rowKeyOf]);
 
   const closeDeleteDialog = useCallback(() => {
     if (deleteSessions.isPending) return;
     setDeleteTargets(null);
     // 批量模式下失败原因留在批量栏里；单条删除关掉对话框就不再需要它。
-    if (!bulkDeleteMode) setDeleteFeedback(null);
-  }, [bulkDeleteMode, deleteSessions.isPending]);
+    if (!bulkMode) setBulkFeedback(null);
+  }, [bulkMode, deleteSessions.isPending]);
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTargets?.length) return;
     // 连档案一起给：同一个 id 可能在几个档案里（导入备份），删的是列表里这一行。
-    const targets = deleteTargets.map((session) => ({ id: session.id, profile: session.profile ?? listProfile }));
-    setDeleteFeedback(null);
+    const targets = deleteTargets.map((session) => ({ id: session.id, profile: ownerOf(session) }));
+    setBulkFeedback(null);
     let result: DeleteSessionsResult;
     try {
       result = await deleteSessions.mutateAsync(targets);
     } catch (error) {
-      setDeleteFeedback(`删除失败：${describeSessionMutationError(error)}`);
+      setBulkFeedback(`删除失败：${describeSessionMutationError(error)}`);
       return;
     }
-    if (result.succeededIds.length > 0) {
-      unpinSessions(result.succeededIds);
-      setPinnedSessionIds(readPinnedSessionIds());
-      setSelectedSessionIds((prev) => {
+    const succeededKeys = result.succeededTargets.map((item) => item.key);
+    if (succeededKeys.length > 0) {
+      const deletedKeySet = new Set(succeededKeys);
+      const survivingIds = new Set(
+        sessions.filter((sRow) => !deletedKeySet.has(rowKeyOf(sRow))).map((sRow) => sRow.id),
+      );
+      const safeUnpinIds = result.succeededIds.filter((id) => !survivingIds.has(id));
+      if (safeUnpinIds.length > 0) {
+        unpinSessions(safeUnpinIds);
+        setPinnedSessionIds(readPinnedSessionIds());
+      }
+      setSelectedSessionKeys((prev) => {
         const next = new Set(prev);
-        for (const id of result.succeededIds) next.delete(id);
+        for (const key of succeededKeys) next.delete(key);
         return next;
       });
       // activeSessionId 可能是运行时 id，删除结果是持久 id，按别名比对。
@@ -531,16 +623,18 @@ export function HistoryRoute() {
     if (failure) {
       // 以前这里只把原因写进批量栏，单条删除时批量栏不显示，用户什么也看不到（F-01）。
       // 现在对话框不关，只留下失败的对话，原因显示在对话框里，可以直接重试。
-      const failedIds = new Set(result.failed.map((item) => item.id));
-      setDeleteFeedback(failure);
-      setDeleteTargets(deleteTargets.filter((session) => failedIds.has(session.id)));
+      const failedKeys = new Set(
+        result.failed.map((item) => item.key ?? scopedSessionKey({ id: item.id, profile: item.profile })),
+      );
+      setBulkFeedback(failure);
+      setDeleteTargets(deleteTargets.filter((session) => failedKeys.has(rowKeyOf(session))));
       return;
     }
-    setDeleteFeedback(null);
-    setBulkDeleteMode(false);
-    setSelectedSessionIds(new Set());
+    setBulkFeedback(null);
+    setBulkMode(false);
+    setSelectedSessionKeys(new Set());
     setDeleteTargets(null);
-  }, [activeSessionId, deleteSessions, deleteTargets, listProfile, setActiveSessionId]);
+  }, [activeSessionId, deleteSessions, deleteTargets, ownerOf, rowKeyOf, sessions, setActiveSessionId]);
 
   const totalTokens = useMemo(
     () =>
@@ -680,10 +774,10 @@ export function HistoryRoute() {
               variant="outline"
               size="sm"
               leadingIcon={<ChatDeleteIcon size={12} />}
-              onClick={startBulkDeleteMode}
-              disabled={bulkDeleteMode || deleteSessions.isPending || filtered.length === 0}
+              onClick={startBulkMode}
+              disabled={bulkMode || bulkBusy || filtered.length === 0}
             >
-              批量删除
+              批量操作
             </Button>
           </div>
           </div>
@@ -731,19 +825,34 @@ export function HistoryRoute() {
           )}
           {canPickProfile ? (
             <div className={s.seg} role="tablist" aria-label="档案筛选">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isAllProfiles}
+                className={s.segItem}
+                data-active={isAllProfiles ? "true" : undefined}
+                title="查看全部档案的对话历史"
+                onClick={() => {
+                  setPickedListProfile(ALL_PROFILES_SCOPE);
+                  setOpenMenuKey(null);
+                  setSelectedSessionKeys(new Set());
+                }}
+              >
+                全部档案
+              </button>
               {profileNames.map((name) => (
                 <button
                   key={name}
                   type="button"
                   role="tab"
-                  aria-selected={listProfile === name}
+                  aria-selected={!isAllProfiles && listProfile === name}
                   className={s.segItem}
-                  data-active={listProfile === name ? "true" : undefined}
+                  data-active={!isAllProfiles && listProfile === name ? "true" : undefined}
                   title={name === activeProfile ? `当前档案 ${name}` : `档案 ${name} 的对话`}
                   onClick={() => {
                     setPickedListProfile(name === activeProfile ? null : name);
-                    setOpenMenuId(null);
-                    setSelectedSessionIds(new Set());
+                    setOpenMenuKey(null);
+                    setSelectedSessionKeys(new Set());
                   }}
                 >
                   {name}
@@ -754,32 +863,22 @@ export function HistoryRoute() {
         </div>
       </div>
 
-      {bulkDeleteMode ? (
-        <div className={s.bulkBar} data-active={selectedSessionIds.size > 0 ? "true" : undefined}>
-          {deleteFeedback ? <span className={s.bulkFeedback}>{deleteFeedback}</span> : null}
-          <span>
-            已选 {selectedSessionIds.size} 个对话
-            {filtered.length > 0 ? ` · 当前筛选 ${filtered.length} 个` : ""}
-          </span>
-          <button type="button" onClick={selectVisibleSessions} disabled={visibleSessionIds.length === 0 || allVisibleSelected || deleteSessions.isPending}>
-            全选筛选结果
-          </button>
-          <button type="button" onClick={clearSelectedSessions} disabled={selectedSessionIds.size === 0 || deleteSessions.isPending}>
-            清空选择
-          </button>
-          <button
-            type="button"
-            className={s.bulkDanger}
-            onClick={() => openDeleteDialog(selectedSessions)}
-            disabled={selectedSessions.length === 0 || deleteSessions.isPending}
-          >
-            <ChatDeleteIcon size={12} />
-            删除所选
-          </button>
-          <button type="button" onClick={stopBulkDeleteMode} disabled={deleteSessions.isPending}>
-            退出批量删除
-          </button>
-        </div>
+      {bulkMode ? (
+        <HistoryBulkBar
+          archiveScope={archiveScope}
+          selectedCount={selectedSessionKeys.size}
+          visibleCount={filtered.length}
+          allVisibleSelected={allVisibleSelected}
+          busy={bulkBusy}
+          progressLabel={bulkProgress}
+          feedback={bulkFeedback}
+          onSelectVisible={selectVisibleSessions}
+          onClear={clearSelectedSessions}
+          onBulkArchive={() => void handleBulkArchiveAction(true)}
+          onBulkUnarchive={() => void handleBulkArchiveAction(false)}
+          onBulkDelete={() => openDeleteDialog(selectedSessions)}
+          onExit={stopBulkMode}
+        />
       ) : null}
 
       <div className={s.scroll}>
@@ -792,18 +891,18 @@ export function HistoryRoute() {
             <EmptyState
               icon={<NavHistoryIcon size={24} />}
               title={
-                canPickProfile && listProfile !== activeProfile
+                canPickProfile && !isAllProfiles && listProfile !== activeProfile
                   ? `档案「${listProfile}」还没有对话`
                   : "还没有对话"
               }
               description={
-                canPickProfile && listProfile !== activeProfile
+                canPickProfile && !isAllProfiles && listProfile !== activeProfile
                   ? `可在上方继续切换其他档案，或返回当前档案「${activeProfile}」查看对话历史。`
                   : "开始一次新对话后，历史记录会按时间归档在这里，支持按状态、来源和关键词快速检索。"
               }
               actions={
                 <>
-                  {canPickProfile && listProfile !== activeProfile ? (
+                  {canPickProfile && !isAllProfiles && listProfile !== activeProfile ? (
                     <Button variant="outline" onClick={() => setPickedListProfile(null)}>
                       返回「{activeProfile}」
                     </Button>
@@ -832,8 +931,8 @@ export function HistoryRoute() {
                 </div>
 
                 {groupIdx === 0 ? (
-                  <div className={s.colHead} data-bulk={bulkDeleteMode ? "true" : undefined} aria-hidden="true">
-                    {bulkDeleteMode ? <span /> : null}
+                  <div className={s.colHead} data-bulk={bulkMode ? "true" : undefined} aria-hidden="true">
+                    {bulkMode ? <span /> : null}
                     <span>标题</span>
                     <span>来源</span>
                     <span>模型</span>
@@ -844,20 +943,15 @@ export function HistoryRoute() {
                 ) : null}
 
                 {group.sessions.map((session) => {
+                  const rowKey = rowKeyOf(session);
+                  const owner = ownerOf(session);
                   const visualState =
-                    visualStateById.get(session.id) ??
+                    visualStateByKey.get(rowKey) ??
                     deriveSessionVisualState(session, visualInput);
                   const live = isSessionActiveStatus(visualState.status);
                   const status = classifyVisualState(visualState);
-                  const meta = getSourceMeta(session.source);
-                  const selected = selectedSessionIds.has(session.id);
-                  const pinned = pinnedSessionIds.has(session.id);
-                  const menuDisabled = live || deleteSessions.isPending;
-                  const menuOpen = !menuDisabled && openMenuId === session.id;
                   const workspacePath = normalizeWorkspacePath(workspaceMap[session.id] ?? session.cwd);
-                  const workspaceName = workspacePath
-                    ? workspaceNameFromPath(workspacePath)
-                    : "";
+                  const workspaceName = workspacePath ? workspaceNameFromPath(workspacePath) : "";
                   const ts = lastActivitySec(session);
                   const updatedDisplay =
                     isToday(ts) && visualState.status === "running"
@@ -866,107 +960,40 @@ export function HistoryRoute() {
                         ? timeOfDay(ts)
                         : relativeTime(ts);
                   return (
-                    <div
-                      key={session.id}
-                      className={s.convRow}
-                      data-status={status.kind}
-                      data-visual-status={visualState.status}
-                      data-selected={selected ? "true" : undefined}
-                      data-bulk={bulkDeleteMode ? "true" : undefined}
-                      onClick={() => goSession(session)}
-                      onMouseEnter={() => hoverSession(session)}
-                      onMouseLeave={cancelHoverSession}
-                    >
-                      {bulkDeleteMode ? (
-                        <span className={s.cellSelect}>
-                          <input
-                            type="checkbox"
-                            checked={selected}
-                            disabled={deleteSessions.isPending}
-                            aria-label={`选择对话 ${sessionDisplayTitle(session)}`}
-                            onChange={(event) => toggleSelectedSession(session.id, event.currentTarget.checked)}
-                            onClick={(event) => event.stopPropagation()}
-                          />
-                        </span>
-                      ) : null}
-                      <span className={s.cellTitle}>
-                        <SessionStatusIcon
-                          status={visualState.status}
-                          pinnedCompleted={pinned && visualState.status === "completed"}
-                        />
-                        {pinned && visualState.status !== "completed" ? (
-                          <ChatPinIcon size={12} className={s.titlePin} aria-hidden="true" />
-                        ) : null}
-                        <span className={s.titleText}>{sessionDisplayTitle(session)}</span>
-                        {visualState.status === "needs_human" ? (
-                          <span className={s.statusTag} data-tone="needs_human">
-                            {visualState.pendingApprovalCount > 0
-                              ? `待确认 · ${visualState.pendingApprovalCount}`
-                              : "待确认"}
-                          </span>
-                        ) : visualState.status === "waiting" ? (
-                          <span className={s.statusTag} data-tone="waiting">
-                            {visualState.waitingTaskCount > 0
-                              ? `等待中 · ${visualState.waitingTaskCount}`
-                              : "等待中"}
-                          </span>
-                        ) : null}
-                      </span>
-                      <HistorySourceBadge meta={meta} />
-                      <HistoryModelCell model={session.model} />
-                      <span className={s.cellMono} title={workspacePath || undefined}>
-                        {workspaceName || "—"}
-                      </span>
-                      <span className={s.cellTimestamp}>{updatedDisplay}</span>
-                      {menuOpen ? (
-                        <Popover.Root
-                          open
-                          onOpenChange={(open) => {
-                            if (!open) setOpenMenuId(null);
-                          }}
-                        >
-                          <Popover.Trigger asChild>
-                            <button
-                              type="button"
-                              className={s.cellMore}
-                              aria-label="对话操作"
-                              title="对话操作"
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              <ChatMoreIcon size={16} />
-                            </button>
-                          </Popover.Trigger>
-                          <SessionRowMenu
-                            pinned={pinned}
-                            disabled={sessionBranch.branchingSessionId === session.id}
-                            archived={archiveScope === "archived"}
-                            onTogglePin={() => onTogglePinSession(session.id)}
-                            onRename={() => startRename(session)}
-                            onBranch={() => void sessionBranch.branchSession(session)}
-                            onExport={() => void handleExport(session)}
-                            onArchive={() => handleArchive(session)}
-                            onUnarchive={() => handleUnarchive(session)}
-                            onDelete={() => openDeleteDialog([session])}
-                          />
-                        </Popover.Root>
-                      ) : (
-                        <button
-                          type="button"
-                          className={s.cellMore}
-                          aria-label="对话操作"
-                          aria-haspopup="menu"
-                          aria-expanded="false"
-                          title={live ? "对话进行中，暂时无法操作" : "对话操作"}
-                          disabled={menuDisabled}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            if (!menuDisabled) setOpenMenuId(session.id);
-                          }}
-                        >
-                          <ChatMoreIcon size={16} />
-                        </button>
-                      )}
-                    </div>
+                    <HistorySessionRow
+                      key={rowKey}
+                      session={session}
+                      rowKey={rowKey}
+                      owner={owner}
+                      ownerLabel={isAllProfiles ? profileDisplay.resolve(owner).label : undefined}
+                      visualState={visualState}
+                      statusKind={status.kind}
+                      bulkMode={bulkMode}
+                      bulkBusy={bulkBusy}
+                      selected={selectedSessionKeys.has(rowKey)}
+                      pinned={pinnedSessionIds.has(session.id)}
+                      unread={isSessionUnread(session)}
+                      live={live}
+                      menuOpen={!(live || bulkBusy) && openMenuKey === rowKey}
+                      branching={sessionBranch.branchingSessionId === session.id}
+                      archivedScope={archiveScope === "archived"}
+                      workspacePath={workspacePath}
+                      workspaceName={workspaceName}
+                      updatedDisplay={updatedDisplay}
+                      onSelect={goSession}
+                      onToggleSelected={toggleSelectedSession}
+                      onHover={hoverSession}
+                      onLeave={cancelHoverSession}
+                      onOpenMenu={setOpenMenuKey}
+                      onCloseMenu={() => setOpenMenuKey(null)}
+                      onTogglePin={onTogglePinSession}
+                      onRename={startRename}
+                      onBranch={(row) => void sessionBranch.branchSession(row)}
+                      onExport={(row) => void handleExport(row)}
+                      onArchive={handleArchive}
+                      onUnarchive={handleUnarchive}
+                      onDelete={(row) => openDeleteDialog([row])}
+                    />
                   );
                 })}
               </section>
@@ -1003,7 +1030,7 @@ export function HistoryRoute() {
         <SessionDeleteModal
           sessions={deleteTargets}
           deleting={deleteSessions.isPending}
-          error={deleteFeedback}
+          error={bulkFeedback}
           onClose={closeDeleteDialog}
           onConfirm={confirmDelete}
         />

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useAtom } from "jotai";
+import { useAtom, useSetAtom } from "jotai";
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Command } from "cmdk";
@@ -49,7 +49,9 @@ import {
   type HermesIconComponent,
 } from "@hermes/icons";
 import { FsListResponse } from "@hermes/protocol";
-import { useSessions } from "@/hooks/use-sessions";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { useAllProfilesSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
 import { useArtifactCapabilities, useArtifactsList } from "@/hooks/use-artifacts";
 import {
@@ -73,7 +75,7 @@ import {
   subscribeWorkspaceChanges,
   type WorkspaceProject,
 } from "@/lib/workspaces";
-import { commandPaletteOpenAtom } from "@/stores/ui";
+import { activeSessionIdAtom, commandPaletteOpenAtom } from "@/stores/ui";
 import s from "./command-palette.module.css";
 
 const FILE_PROJECT_LIMIT = 5;
@@ -230,7 +232,10 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
   const [search, setSearch] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const sessionsQuery = useSessions(200, 0);
+  const setActiveSessionId = useSetAtom(activeSessionIdAtom);
+  const activeProfile = useActiveProfileName();
+  const profileDisplay = useProfileDisplayResolver();
+  const sessionsQuery = useAllProfilesSessions(200, { includeArchived: false });
   const skillsQuery = useSkills();
   const artifactCapabilities = useArtifactCapabilities();
   const artifactsQuery = useArtifactsList(
@@ -249,6 +254,8 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
   const items = useMemo(
     () => buildCommandPaletteItems({
       sessions: sessionsQuery.data?.sessions,
+      activeProfile,
+      resolveProfileLabel: (slug) => profileDisplay.resolve(slug).label,
       folders,
       projects,
       skills: skillsQuery.data,
@@ -256,10 +263,12 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
       artifacts: artifactCapabilities.artifactsSupported ? artifactsQuery.data?.items : undefined,
     }),
     [
+      activeProfile,
       artifactCapabilities.artifactsSupported,
       artifactsQuery.data?.items,
       files,
       folders,
+      profileDisplay,
       projects,
       sessionsQuery.data?.sessions,
       skillsQuery.data,
@@ -277,6 +286,7 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
     close();
     const action = item.action;
     if (action.type === "navigate") {
+      if (item.sessionId) setActiveSessionId(item.sessionId);
       navigate(action.to);
       return;
     }

@@ -21,6 +21,8 @@ export interface ChatFrostedHeaderProps {
   botIdentity?: ReactNode;
   /** Optional lightweight MoA preset identity pill rendered next to the conversation title. */
   moaIdentity?: ReactNode;
+  /** Optional session origin badge (e.g. H220 「手机端」) rendered beside the title. */
+  sourceIdentity?: ReactNode;
   /** When true, PreviewRail occupies the right edge so the floating global toolbar sits above it. */
   previewOpen: boolean;
   previewToggleTitle: string;
@@ -45,6 +47,7 @@ export function ChatFrostedHeader({
   sub,
   botIdentity,
   moaIdentity,
+  sourceIdentity,
   previewOpen,
   previewToggleTitle,
   subagentActive,
@@ -170,6 +173,7 @@ export function ChatFrostedHeader({
               <h1 className={s.title} title={title}>
                 {title}
               </h1>
+              {sourceIdentity}
               {moaIdentity}
               {sub ? (
                 <span className={s.sub} title={sub}>
