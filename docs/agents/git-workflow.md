@@ -19,7 +19,7 @@ Hermes CN 的需求与 bug 修复通常**同时横跨 Desktop 与 Core 两个仓
 ## 2. 收尾流程（本地优先 + 分层 CI）
 
 1. **Push 前**：在本机运行 `pnpm verify`（自动校验 typecheck + 全量单测 + 涉及 Rust 时的 fmt/clippy/nextest）。
-2. **合并前**：需要 E2E 保障的改动，在本机运行 `pnpm verify -- --e2e`（或在 commit 后运行 `pnpm verify -- --e2e --record-status` 回写 `hermes/local-e2e` tree 状态，合并进 `main` 后云端自动跳过重复 E2E），或给 PR 打上 `ci:e2e` 标签在云端跑单作业 E2E。
+2. **合并前（涉及 `web/` 或 `packages/shared-ui/` 的 UI 改动必做）**：先基于最新 `origin/main` rebase 并 `git push`，然后在本机运行 `pnpm verify:merge`（或已跑过 `pnpm verify` 时运行 `pnpm verify -- --e2e-only --record-status`）。脚本会自动从独立 worktree 定位并复用与 `.github/workflows/web-e2e.yml` 锁定版本一致的 Core 缓存（`~/.cache/hermes-e2e-core/<ref>`）跑 2 分片隔离 E2E，并在通过后回写 `hermes/local-e2e` tree 状态，合并进 `main` 后云端 `web-e2e` 自动 10 秒秒退跳过重复执行；或给 PR 打上 `ci:e2e` 标签在云端跑单作业 E2E。
 3. **Commit → Push → 开 PR → 盯已触发的 PR 检查全绿**（`web-test.yml`，以及涉及 Rust/Windows 改动时触发的 `rust-test.yml` / `rust-test-windows.yml`），没过就回去修，别把任务当完成。
 
 ## 3. Commit 风格

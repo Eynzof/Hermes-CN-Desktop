@@ -6,6 +6,7 @@ import {
   type ArtifactThemeMode,
 } from "@hermes/protocol";
 import { runtime } from "@/lib/runtime";
+import { withProfileQuery } from "@/lib/session-profile";
 
 export const ARTIFACT_KIND_LABELS: Record<ArtifactKind, string> = {
   page: "页面",
@@ -58,7 +59,12 @@ export function countForCategory(
   countsByKind: Record<string, number> | undefined,
   total: number,
 ): number {
-  if (tab.id === "all") return total;
+  if (tab.id === "all") {
+    if (!countsByKind) return total;
+    const values = Object.values(countsByKind);
+    if (values.length === 0) return total;
+    return values.reduce((sum, count) => sum + (Number.isFinite(count) ? count : 0), 0);
+  }
   if (!countsByKind) return 0;
   return tab.kinds.reduce((sum, kind) => sum + (countsByKind[kind] ?? 0), 0);
 }
@@ -77,6 +83,7 @@ export function resolveArtifactFileUrl(
     path: string;
     mode?: ArtifactThemeMode;
     theme?: string;
+    profile?: string | null;
   },
 ): string {
   if (sandboxInfo) {
@@ -87,7 +94,10 @@ export function resolveArtifactFileUrl(
     .map((segment) => encodeURIComponent(segment))
     .join("/");
   return runtime.getApiUrl(
-    `/api/artifacts/${encodeURIComponent(options.slug)}/versions/${options.version}/files/${encodedPath}`,
+    withProfileQuery(
+      `/api/artifacts/${encodeURIComponent(options.slug)}/versions/${options.version}/files/${encodedPath}`,
+      options.profile,
+    ),
   );
 }
 

@@ -1,18 +1,46 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { Button, Input, LoadingState, Select } from "@hermes/shared-ui";
 import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { useConfig, useConfigSchema, usePatchConfig } from "@/hooks/use-config";
 import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { describeAuxiliarySlot } from "@/lib/auxiliary-config";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
 
+const DEFAULT_PROTECT_LAST_N = 20;
+
 export function ModelsContextRoute() {
+  const profile = useActiveProfileName();
+  return <ModelsContextRouteInner key={profile} profile={profile} />;
+}
+
+function ModelsContextRouteInner({ profile }: { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+
   const { sub, counts } = useModelsHubMeta();
-  const { data: config, isLoading } = useConfig();
+  const { data: config, isLoading } = useConfig(true, profile);
   const { data: schema } = useConfigSchema();
-  const patchConfig = usePatchConfig();
+  const patchConfig = usePatchConfig(profile);
 
   const savedEngine =
     typeof config?.context?.engine === "string" && config.context.engine.trim()
@@ -26,7 +54,7 @@ export function ModelsContextRoute() {
   const savedProtectLastN =
     typeof config?.compression?.protect_last_n === "number"
       ? String(config.compression.protect_last_n)
-      : "12";
+      : String(DEFAULT_PROTECT_LAST_N);
 
   const [engine, setEngine] = useState(savedEngine);
   const [thresholdPct, setThresholdPct] = useState(savedThresholdPct);
@@ -46,22 +74,30 @@ export function ModelsContextRoute() {
 
   const savePolicy = async () => {
     setFeedback(null);
-    const parsedProtect = Number(protectLastN);
-    if (!Number.isFinite(parsedProtect) || parsedProtect < 0) {
-      setFeedback({ tone: "err", text: "保护最近轮数必须是非负整数。" });
+    const trimmedProtect = protectLastN.trim();
+    if (!trimmedProtect) {
+      setFeedback({ tone: "err", text: `请填写保护最近消息数（非负整数，默认 ${DEFAULT_PROTECT_LAST_N}）。` });
+      return;
+    }
+    const parsedProtect = Number(trimmedProtect);
+    if (!Number.isInteger(parsedProtect) || parsedProtect < 0) {
+      setFeedback({ tone: "err", text: "保护最近消息数必须是非负整数。" });
       return;
     }
     const clampedPct = Math.min(95, Math.max(20, Math.round(thresholdPct)));
+    const startGen = getProfileSwitchGeneration();
     try {
       await patchConfig.mutateAsync({
         context: { engine },
         compression: {
           threshold: Number((clampedPct / 100).toFixed(2)),
-          protect_last_n: Math.trunc(parsedProtect),
+          protect_last_n: parsedProtect,
         },
       });
+      if (!isScopeActive(startGen)) return;
       setFeedback({ tone: "ok", text: "上下文压缩策略已保存。" });
     } catch (err) {
+      if (!isScopeActive(startGen)) return;
       setFeedback({ tone: "err", text: err instanceof Error ? err.message : "保存失败" });
     }
   };
@@ -149,6 +185,7 @@ export function ModelsContextRoute() {
                   min={0}
                   max={100}
                   aria-label="保护最近消息数"
+                  placeholder={String(DEFAULT_PROTECT_LAST_N)}
                   value={protectLastN}
                   onChange={(event) => {
                     setProtectLastN(event.target.value);
@@ -160,7 +197,10 @@ export function ModelsContextRoute() {
             </div>
 
             {feedback ? (
-              <div className={feedback.tone === "ok" ? s.feedbackOk : s.feedbackErr}>
+              <div
+                className={feedback.tone === "ok" ? s.feedbackOk : s.feedbackErr}
+                role={feedback.tone === "err" ? "alert" : "status"}
+              >
                 {feedback.text}
               </div>
             ) : null}

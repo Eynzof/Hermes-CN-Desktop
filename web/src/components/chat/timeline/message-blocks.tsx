@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useAtomValue } from "jotai";
+import { atom, useAtomValue } from "jotai";
 import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
-import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
+import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import type { RetryWaitState } from "@/stores/chat-runtime/types";
 import {
   formatRetryWaitLabel,
@@ -347,6 +347,8 @@ function SteerBubble({ text }: { text: string }) {
 }
 
 export interface MessageBlocksProps {
+  sessionId?: string;
+  profile?: string;
   message: ChatMessage;
   streaming: boolean;
   turnStartedAt?: number;
@@ -358,6 +360,7 @@ export interface MessageBlocksProps {
 }
 
 export function MessageBlocks({
+  sessionId, profile = "default",
   message,
   streaming,
   turnStartedAt,
@@ -368,7 +371,10 @@ export function MessageBlocks({
   onRetryNow,
 }: MessageBlocksProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
-  const cliDelegations = useAtomValue(cliDelegationsByToolIdAtom);
+  const sessionDelegations = useMemo(() => atom((get) =>
+    sessionId ? get(cliDelegationsBySessionAtom)[sessionId] : undefined,
+  ), [sessionId]);
+  const cliDelegations = useAtomValue(sessionDelegations);
   const blocks = message.blocks ?? [];
   const items: ReactNode[] = [];
   // 一段连续的工具调用 + 中间推理。正文、图片、委派卡、中途补充都会切断它。
@@ -455,7 +461,10 @@ export function MessageBlocks({
       // 优先（P-047 事件或旧内核回退），历史重载走渲染时按需重建。委派卡
       // 不进折叠摘要——它是多 Agent 协作的一等公民，不该被折叠进
       // "运行了 N 个工具"。
-      const delegation = cliDelegations.get(block.tool.tool_id) ?? entryFromChatTool(block.tool);
+      const delegation = block.tool.name === "terminal"
+        ? cliDelegations?.find((entry) => (entry.profile ?? "default") === profile && entry.id === block.tool.tool_id)
+          ?? entryFromChatTool(block.tool)
+        : null;
       if (delegation) {
         flushActivity(`tools-${index}`);
         items.push(<CliDelegationCard key={`cli-delegation-${index}`} entry={delegation} />);

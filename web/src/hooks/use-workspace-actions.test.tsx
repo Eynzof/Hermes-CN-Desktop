@@ -74,6 +74,17 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("useWorkspaceActions：项目文件夹换位置", () => {
+  it("uses the captured project profile for rows without an owner and respects explicit row owners", async () => {
+    const project = createWorkspaceProject("P", ["/old"]);
+    rememberSessionWorkspace(S1, "/old");
+    await act(() => api.relocateProjectFolder(project, "/old", "/new", [
+      row(S1, "/old"), row(S2, "/old"), { ...row(S3, "/old"), profile: "other" },
+    ], "work"));
+    expect(moveCalls().map(({ session_key, profile }) => [session_key, profile])).toEqual([
+      [S1, "work"], [S2, "work"], [S3, "other"],
+    ]);
+  });
+
   it("全部迁过去：旧文件夹换成新的，对话本地记录跟着改；别处的、找不到的别名不算失败", async () => {
     const project = createWorkspaceProject("P", ["/old/proj"]);
     rememberSessionWorkspace(S1, "/old/proj");

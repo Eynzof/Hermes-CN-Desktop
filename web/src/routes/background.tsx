@@ -43,11 +43,14 @@ import {
   wakeReasonLabel,
   watchdogPhaseLabel,
 } from "@/lib/background-service";
-import { boardKey, boardsKey, fetchBoard, fetchBoards, useKanbanScope } from "@/lib/kanban/api";
+import { boardKey, boardsKey, fetchBoards, kanbanRest, useKanbanScope } from "@/lib/kanban/api";
+import type { KanbanBoard } from "@/lib/kanban/types";
 import type { CloseWindowBehavior } from "@/lib/runtime";
 import { detectHostOS, runtime } from "@/lib/runtime";
 import { chatSessionSummaryMapAtom } from "@/lib/session-activity";
 import s from "./background.module.css";
+
+const DEFAULT_BOARD = "default";
 
 function ToggleChoice({
   value,
@@ -121,10 +124,11 @@ export function BackgroundRoute() {
     staleTime: 30_000,
     retry: false,
   });
-  const hasKanbanTasks = (boardsQuery.data?.boards.some((b) => (b.total ?? 0) > 0)) ?? false;
+  const hasKanbanTasks = boardsQuery.data?.boards.some((b) => b.slug === DEFAULT_BOARD && (b.total ?? 0) > 0) ?? false;
+  // The empty slug follows the kernel's current board, which can differ from the default.
   const boardQuery = useQuery({
-    queryKey: boardKey(kanbanScope, "", false),
-    queryFn: () => fetchBoard(false),
+    queryKey: boardKey(kanbanScope, DEFAULT_BOARD, false),
+    queryFn: () => kanbanRest<KanbanBoard>(`/board?board=${DEFAULT_BOARD}`),
     enabled: hasKanbanTasks,
     staleTime: 20_000,
     retry: false,

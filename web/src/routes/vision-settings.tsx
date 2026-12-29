@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, LoadingState, Select } from "@hermes/shared-ui";
 import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
@@ -22,6 +22,24 @@ export function VisionSettingsRoute() {
   const toggleToolset = useToggleToolset(profile);
   const patchConfig = usePatchConfig(profile);
   const [modeSaved, setModeSaved] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  const [savingMode, setSavingMode] = useState(false);
+  const [togglingVision, setTogglingVision] = useState(false);
+  const profileGenRef = useRef(0);
+  const lastMutationGenRef = useRef({ toggle: -1, mode: -1 });
+
+  useEffect(() => {
+    profileGenRef.current += 1;
+    setModeSaved(false);
+    setModeError(null);
+    setToggleError(null);
+    setSavingMode(false);
+    setTogglingVision(false);
+    patchConfig.reset?.();
+    toggleToolset.reset?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile]);
 
   const visionEnabled = toolsets?.find((item) => item.name === "vision")?.enabled ?? true;
   const rawMode = config?.agent?.image_input_mode;
@@ -31,11 +49,75 @@ export function VisionSettingsRoute() {
     (typeof config?.model === "object" ? config?.model?.supports_vision : undefined) ??
     modelInfo?.capabilities?.supports_vision;
 
-  const handleModeChange = async (next: ImageInputMode) => {
-    setModeSaved(false);
-    await patchConfig.mutateAsync({ agent: { image_input_mode: next } });
-    setModeSaved(true);
+  const toggleMutationMatchesGen =
+    lastMutationGenRef.current.toggle === -1 ||
+    lastMutationGenRef.current.toggle === profileGenRef.current;
+  const modeMutationMatchesGen =
+    lastMutationGenRef.current.mode === -1 ||
+    lastMutationGenRef.current.mode === profileGenRef.current;
+  const isTogglePending = togglingVision || (toggleMutationMatchesGen && toggleToolset.isPending);
+  const isModePending = savingMode || (modeMutationMatchesGen && patchConfig.isPending);
+
+  const handleToggleVision = () => {
+    if (isTogglePending) return;
+    const gen = profileGenRef.current;
+    lastMutationGenRef.current.toggle = gen;
+    setToggleError(null);
+    setTogglingVision(true);
+    const clearPending = () => {
+      if (profileGenRef.current === gen) setTogglingVision(false);
+    };
+    toggleToolset.mutate(
+      { name: "vision", enabled: !visionEnabled },
+      {
+        onSuccess: clearPending,
+        onError: (error) => {
+          clearPending();
+          if (profileGenRef.current !== gen) return;
+          setToggleError(
+            error instanceof Error ? error.message : String(error || "切换图片理解工具集失败"),
+          );
+        },
+        onSettled: clearPending,
+      },
+    );
   };
+
+  const handleModeChange = async (next: ImageInputMode) => {
+    if (isModePending) return;
+    const gen = profileGenRef.current;
+    lastMutationGenRef.current.mode = gen;
+    setModeSaved(false);
+    setModeError(null);
+    setSavingMode(true);
+    try {
+      await patchConfig.mutateAsync({ agent: { image_input_mode: next } });
+      if (profileGenRef.current !== gen) return;
+      setModeSaved(true);
+    } catch (error) {
+      if (profileGenRef.current !== gen) return;
+      setModeError(
+        error instanceof Error ? error.message : String(error || "保存图片输入模式失败"),
+      );
+    } finally {
+      if (profileGenRef.current === gen) setSavingMode(false);
+    }
+  };
+
+  const effectiveToggleError =
+    toggleError ??
+    (toggleMutationMatchesGen && toggleToolset.isError
+      ? toggleToolset.error instanceof Error
+        ? toggleToolset.error.message
+        : "切换图片理解工具集失败"
+      : null);
+  const effectiveModeError =
+    modeError ??
+    (modeMutationMatchesGen && patchConfig.isError
+      ? patchConfig.error instanceof Error
+        ? patchConfig.error.message
+        : "保存图片输入模式失败"
+      : null);
 
   return (
     <SectionShell
@@ -84,10 +166,16 @@ export function VisionSettingsRoute() {
                   className={s.toggle}
                   aria-label="启用图片理解工具集"
                   data-on={visionEnabled ? "true" : undefined}
-                  disabled={toggleToolset.isPending}
-                  onClick={() => toggleToolset.mutate({ name: "vision", enabled: !visionEnabled })}
+                  disabled={isTogglePending}
+                  aria-busy={isTogglePending || undefined}
+                  onClick={handleToggleVision}
                 />
               </div>
+              {effectiveToggleError ? (
+                <div className={s.feedbackErr} role="alert" style={{ marginTop: 8 }}>
+                  切换图片理解工具集失败：{effectiveToggleError}
+                </div>
+              ) : null}
 
               <div className={s.row}>
                 <div className={s.rowText}>
@@ -101,7 +189,7 @@ export function VisionSettingsRoute() {
                   <Select
                     aria-label="图片输入模式"
                     value={imageInputMode}
-                    disabled={patchConfig.isPending}
+                    disabled={isModePending}
                     onChange={(event) => void handleModeChange(event.target.value as ImageInputMode)}
                     style={{ width: 320 }}
                   >
@@ -111,7 +199,16 @@ export function VisionSettingsRoute() {
                   </Select>
                 </div>
               </div>
-              {modeSaved ? <div className={s.feedbackOk} style={{ marginTop: 8 }}>✓ 图片输入模式已保存</div> : null}
+              {modeSaved ? (
+                <div className={s.feedbackOk} role="status" style={{ marginTop: 8 }}>
+                  ✓ 图片输入模式已保存
+                </div>
+              ) : null}
+              {effectiveModeError ? (
+                <div className={s.feedbackErr} role="alert" style={{ marginTop: 8 }}>
+                  保存图片输入模式失败：{effectiveModeError}
+                </div>
+              ) : null}
             </div>
           </section>
 

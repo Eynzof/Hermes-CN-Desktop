@@ -146,10 +146,12 @@ export function useCreateAndSendSession() {
     }
 
     adoptCreatedSession(sessionId);
+    let opened = false;
     const openSession = () => {
       options?.onBeforeOpen?.(sessionId, { title });
       setActiveSessionId(sessionId);
       navigate(sessionRoute(sessionId, options?.profile));
+      opened = true;
       console.debug(
         `[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`,
       );
@@ -216,7 +218,7 @@ export function useCreateAndSendSession() {
         controls,
       );
     } catch (error) {
-      if (error instanceof ModelSelectionCancelled) {
+      if (!opened) {
         await closeSession(sessionId, ownerProfile).catch(() => {});
       }
       throw error;

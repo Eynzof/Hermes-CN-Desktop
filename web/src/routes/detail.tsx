@@ -153,7 +153,7 @@ import { settleStoppingTurn } from "@/lib/session-workspace";
 import { readSessionTurnState } from "@/stores/session-turn-state";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { useComposerBottomInset } from "@/hooks/use-composer-bottom-inset";
-import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
+import { activeCliDelegationCount, clearFinishedCliDelegationsAtom, delegationsForProfile } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import {
   chatMessageProjectionOptionsFromRuntime,
@@ -270,20 +270,17 @@ export function DetailRoute() {
     taskId,
   ]);
   // 外部 CLI 委派（Claude Code / Codex，P-047）与内部子代理同面板展示。
-  const cliDelegations = useSessionCliDelegations([
-    runtimeSessionId,
-    activeMappedGatewaySessionId,
-    usageGatewaySessionId,
-    taskId,
-  ]);
+  const cliRows = useSessionCliDelegations([runtimeSessionId, activeMappedGatewaySessionId, usageGatewaySessionId, taskId]);
+  const cliDelegations = useMemo(() => delegationsForProfile(cliRows, ownerProfile), [cliRows, ownerProfile]);
   const subagentActive = activeSubagentCount(subagents) + activeCliDelegationCount(cliDelegations);
   const clearFinishedSubagents = useSetAtom(clearFinishedSubagentsAtom);
   const clearFinishedCliDelegations = useSetAtom(clearFinishedCliDelegationsAtom);
   const clearFinishedDelegationRows = useCallback(() => {
     const candidates = [runtimeSessionId, activeMappedGatewaySessionId, usageGatewaySessionId, taskId];
     clearFinishedSubagents(candidates);
-    clearFinishedCliDelegations(candidates);
+    clearFinishedCliDelegations(candidates, ownerProfile);
   }, [
+    ownerProfile,
     activeMappedGatewaySessionId,
     clearFinishedCliDelegations,
     clearFinishedSubagents,
@@ -1268,6 +1265,8 @@ export function DetailRoute() {
                       jumpRef: timelineRef,
                       pinRef: timelinePinRef,
                       messages: chatMessages,
+                      sessionId: runtimeSessionId ?? taskId,
+                      profile: ownerProfile,
                       deliveryNotices,
                       loading: isLoading && chatMessages.length === 0 && runtime.messages.length === 0,
                       statusMessage: timelineStatus,

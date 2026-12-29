@@ -19,8 +19,8 @@ export interface UseSessionRowActionsOptions {
   /** Gateway rename deps, typically destructured from `useGateway()`. */
   setSessionTitle: RenameDeps["setSessionTitle"];
   resumeSession: RenameDeps["resumeSession"];
-  /** Archive a single session, typically `useArchiveSession().mutate`. */
-  archive: (id: string) => void;
+  /** Keep the row owner through the sidebar undo countdown. */
+  archive: (session: SessionSummary) => void;
   profile?: string | null;
   /** Side effect after a successful delete (e.g. clear active session / route). */
   onDeleted?: (succeededIds: string[]) => void;
@@ -132,7 +132,7 @@ export function useSessionRowActions({
   const handleArchive = useCallback(
     (session: SessionSummary) => {
       setOpenMenuId(null);
-      archive(session.id);
+      archive(session);
     },
     [archive],
   );

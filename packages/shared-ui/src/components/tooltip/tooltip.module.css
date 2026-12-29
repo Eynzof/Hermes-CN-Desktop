@@ -14,7 +14,7 @@
     background: var(--h-bg-elevated);
     color: var(--h-text);
     border: 1px solid var(--h-line-strong);
-    box-shadow: var(--h-shadow-popover, var(--h-shadow-modal));
+    box-shadow: var(--h-shadow-modal);
     font-family: var(--h-font-ui);
     font-size: 11.5px;
     line-height: 1.4;

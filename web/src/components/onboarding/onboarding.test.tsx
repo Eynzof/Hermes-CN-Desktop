@@ -18,10 +18,12 @@ import { GuideRoute } from "@/routes/guide";
 const mocks = vi.hoisted(() => ({
   hostOs: "macos" as HostOS,
   backendReady: true,
-  config: {} as Record<string, unknown>,
+  config: {} as Record<string, unknown> | undefined,
+  envVars: {} as Record<string, { is_set: boolean; redacted_value?: string }>,
   modelInfo: { model: "", provider: "", effective_context_length: 0 },
   saveConfig: vi.fn().mockResolvedValue({ ok: true }),
   setEnv: vi.fn().mockResolvedValue({ ok: true }),
+  revealEnv: vi.fn().mockResolvedValue({ value: "" }),
   probeProvider: vi.fn(),
   setRuntimeModel: vi.fn().mockResolvedValue({ ok: true }),
   createSession: vi.fn().mockResolvedValue("sess-cos-new"),
@@ -30,7 +32,9 @@ const mocks = vi.hoisted(() => ({
   syncDefaultModel: vi.fn().mockResolvedValue({ syncedProfiles: [], skippedEnvKeys: [] }),
   probeChatCompletions: vi.fn(),
   probeAnthropic: vi.fn(),
-  useOAuthProviders: vi.fn((_enabled?: boolean) => ({ data: [], isLoading: false })),
+  probeGemini: vi.fn(),
+  fetchJSON: vi.fn(),
+  useOAuthProviders: vi.fn((_enabled?: boolean) => ({ data: [] as Array<{ id: string; name: string; flow: string; status: { logged_in: boolean } }>, isLoading: false })),
   oauthExcludeProviders: undefined as readonly string[] | undefined,
   localDiscovery: {
     hasBridge: false,
@@ -60,8 +64,9 @@ vi.mock("@/hooks/use-config", () => ({
 }));
 
 vi.mock("@/hooks/use-env", () => ({
-  useEnvVars: () => ({ data: {}, isLoading: false }),
+  useEnvVars: () => ({ data: mocks.envVars, isLoading: false }),
   useSetEnv: () => ({ mutateAsync: mocks.setEnv }),
+  useRevealEnv: () => ({ mutateAsync: mocks.revealEnv }),
 }));
 
 vi.mock("@/hooks/use-gateway", () => ({
@@ -109,9 +114,19 @@ vi.mock("@/routes/settings-connection-section", () => ({
   ),
 }));
 
-vi.mock("@/lib/provider-probe", () => ({
-  probeChatCompletionsProvider: mocks.probeChatCompletions,
-  probeAnthropicMessagesProvider: mocks.probeAnthropic,
+vi.mock("@/lib/provider-probe", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/provider-probe")>();
+  return {
+    ...actual,
+    probeChatCompletionsProvider: mocks.probeChatCompletions,
+    probeAnthropicMessagesProvider: mocks.probeAnthropic,
+    probeGeminiProvider: mocks.probeGemini,
+  };
+});
+
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  fetchJSON: (...args: unknown[]) => mocks.fetchJSON(...args),
 }));
 
 function wrap(node: React.ReactNode, initialEntry = "/guide") {
@@ -134,12 +149,16 @@ beforeEach(() => {
   mocks.hostOs = "macos";
   mocks.backendReady = true;
   mocks.config = {};
+  mocks.envVars = {};
   mocks.modelInfo = { model: "", provider: "", effective_context_length: 0 };
   mocks.saveConfig.mockClear();
   mocks.setEnv.mockClear();
+  mocks.revealEnv.mockReset().mockResolvedValue({ value: "" });
   mocks.probeProvider.mockReset();
   mocks.probeChatCompletions.mockReset();
   mocks.probeAnthropic.mockReset();
+  mocks.probeGemini.mockReset();
+  mocks.fetchJSON.mockReset().mockRejectedValue(new Error("unmocked fetchJSON"));
   mocks.setRuntimeModel.mockClear();
   mocks.createSession.mockClear();
   mocks.setSessionTitle.mockClear();
@@ -399,6 +418,295 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
     expect(mocks.useOAuthProviders).toHaveBeenCalledWith(true);
     expect(mocks.oauthExcludeProviders).toEqual(["claude-code", "anthropic"]);
+  });
+
+  it("Step 2 probes .env-backed saved credentials without sending an empty API key", async () => {
+    mocks.envVars = {
+      DEEPSEEK_API_KEY: { is_set: true, redacted_value: "sk-***9999" },
+    };
+    mocks.revealEnv.mockResolvedValueOnce({ value: "sk-real-env-deepseek" });
+    mocks.probeProvider.mockResolvedValueOnce({
+      ok: true,
+      latency_ms: 120,
+      model_count: 2,
+      sample_models: ["deepseek-v4-flash"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    });
+
+    wrap(
+      <StepModelSetup
+        backendReady={true}
+        replay={false}
+        onBack={vi.fn()}
+        onSkip={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测试连通" }));
+    await waitFor(() => expect(mocks.revealEnv).toHaveBeenCalledWith("DEEPSEEK_API_KEY"));
+    expect(mocks.probeProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ api_key: "sk-real-env-deepseek" }),
+    );
+  });
+
+  it("Step 2 activates newly logged-in OAuth provider and persists Coding Plan switches, and never skips when config is unloaded in replay", async () => {
+    const onSaved = vi.fn();
+    mocks.useOAuthProviders.mockImplementation((enabled?: boolean) => ({
+      data: enabled
+        ? [{ id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } }]
+        : [],
+      isLoading: false,
+    }));
+
+    wrap(
+      <StepModelSetup
+        backendReady={true}
+        replay={false}
+        onBack={vi.fn()}
+        onSkip={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ provider: "openai-codex", default: "gpt-6.3-astra" }),
+      }),
+    );
+
+    cleanup();
+    onSaved.mockClear();
+    mocks.saveConfig.mockClear();
+    mocks.useOAuthProviders.mockReturnValue({ data: [], isLoading: false });
+    mocks.modelInfo = { model: "deepseek-v4-flash", provider: "deepseek", effective_context_length: 128000 };
+    mocks.envVars = { DASHSCOPE_CODING_API_KEY: { is_set: true, redacted_value: "sk-***plan" } };
+
+    wrap(
+      <StepModelSetup
+        backendReady={true}
+        replay={false}
+        onBack={vi.fn()}
+        onSkip={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+    fireEvent.click(screen.getByRole("button", { name: /通义百炼 Coding Plan/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ provider: "alibaba-coding-cn" }),
+      }),
+    );
+
+    // !config && replay must NOT silently skip saving.
+    cleanup();
+    onSaved.mockClear();
+    mocks.saveConfig.mockClear();
+    mocks.config = undefined;
+    mocks.modelInfo = { model: "", provider: "", effective_context_length: 0 };
+
+    wrap(
+      <StepModelSetup
+        backendReady={true}
+        replay={true}
+        onBack={vi.fn()}
+        onSkip={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("2. 粘贴 API Key"), { target: { value: "sk-replay-test" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    expect(await screen.findByText(/本地引擎正在完成最后准备/)).toBeTruthy();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("Step 2 lets a newly completed Codex OAuth login override an earlier Alibaba Coding Plan click, blocks empty OAuth recommended models (xai-oauth), and redacts reflected probe keys (P1-4 / P1-5)", async () => {
+    // 1. P1-4: non-401 probe error echoing .env secret must NEVER leak the key into DOM.
+    mocks.envVars = { DEEPSEEK_API_KEY: { is_set: true, redacted_value: "sk-***env" } };
+    mocks.revealEnv.mockResolvedValueOnce({ value: "sk-onboarding-secret-echo" });
+    mocks.probeProvider.mockResolvedValueOnce({
+      ok: false,
+      latency_ms: 90,
+      model_count: 0,
+      sample_models: [],
+      status_code: 500,
+      error: "upstream rejected token sk-onboarding-secret-echo unexpectedly",
+      error_kind: "http",
+    });
+
+    const onSaved = vi.fn();
+    let oauthData: Array<{ id: string; name: string; flow: string; status: { logged_in: boolean } }> = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: false } },
+      { id: "xai-oauth", name: "xAI OAuth", flow: "device_code", status: { logged_in: false } },
+    ];
+    mocks.useOAuthProviders.mockImplementation((enabled?: boolean) => ({
+      data: enabled ? oauthData : [],
+      isLoading: false,
+    }));
+    mocks.envVars.DASHSCOPE_CODING_API_KEY = { is_set: true, redacted_value: "sk-***ali" };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>
+          <StepModelSetup
+            backendReady={true}
+            replay={false}
+            onBack={vi.fn()}
+            onSkip={vi.fn()}
+            onSaved={onSaved}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测试连通" }));
+    expect(await screen.findByText(/\[REDACTED\]/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("sk-onboarding-secret-echo");
+
+    // 2. P1-5a: click saved Alibaba Coding Plan FIRST, then complete Codex OAuth login — Save must persist Codex!
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+    fireEvent.click(screen.getByRole("button", { name: /通义百炼 Coding Plan/ }));
+
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+      { id: "xai-oauth", name: "xAI OAuth", flow: "device_code", status: { logged_in: false } },
+    ];
+    mocks.fetchJSON.mockResolvedValueOnce({ model: "gpt-6.3-astra" });
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>
+          <StepModelSetup
+            backendReady={true}
+            replay={false}
+            onBack={vi.fn()}
+            onSkip={vi.fn()}
+            onSaved={onSaved}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ provider: "openai-codex", default: "gpt-6.3-astra" }),
+      }),
+    );
+
+    // 3. P1-5b: completing xai-oauth when recommended-default returns empty model must fail validation and never save empty model.default!
+    onSaved.mockClear();
+    mocks.saveConfig.mockClear();
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+      { id: "xai-oauth", name: "xAI OAuth", flow: "device_code", status: { logged_in: true } },
+    ];
+    mocks.fetchJSON.mockResolvedValueOnce({ model: "" });
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>
+          <StepModelSetup
+            backendReady={true}
+            replay={false}
+            onBack={vi.fn()}
+            onSkip={vi.fn()}
+            onSaved={onSaved}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    expect(await screen.findByText(/未能获取「xAI OAuth」的可用默认模型/)).toBeTruthy();
+    expect(mocks.saveConfig).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("Step 2 detects re-login after logging out Codex so Logout Codex -> click Alibaba -> Re-login Codex persists Codex (P1-3)", async () => {
+    const onSaved = vi.fn();
+    mocks.envVars = { DASHSCOPE_CODING_API_KEY: { is_set: true, redacted_value: "sk-***ali" } };
+    let oauthData: Array<{ id: string; name: string; flow: string; status: { logged_in: boolean } }> = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+    ];
+    mocks.useOAuthProviders.mockImplementation((enabled?: boolean) => ({
+      data: enabled ? oauthData : [],
+      isLoading: false,
+    }));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderStep = (ui: React.ReactNode) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>{ui}</MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(
+      renderStep(
+        <StepModelSetup
+          backendReady={true}
+          replay={false}
+          onBack={vi.fn()}
+          onSkip={vi.fn()}
+          onSaved={onSaved}
+        />,
+      ),
+    );
+
+    // 1. Open Subscription tab while Codex is initially logged in.
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+
+    // 2. Log out of Codex.
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: false } },
+    ];
+    rerender(
+      renderStep(
+        <StepModelSetup
+          backendReady={true}
+          replay={false}
+          onBack={vi.fn()}
+          onSkip={vi.fn()}
+          onSaved={onSaved}
+        />,
+      ),
+    );
+
+    // 3. Click saved Alibaba Coding Plan.
+    fireEvent.click(screen.getByRole("button", { name: /通义百炼 Coding Plan/ }));
+
+    // 4. Re-login Codex — must be recognized as a new login overriding Alibaba!
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+    ];
+    mocks.fetchJSON.mockResolvedValueOnce({ model: "gpt-6.3-astra" });
+    rerender(
+      renderStep(
+        <StepModelSetup
+          backendReady={true}
+          replay={false}
+          onBack={vi.fn()}
+          onSkip={vi.fn()}
+          onSaved={onSaved}
+        />,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ provider: "openai-codex", default: "gpt-6.3-astra" }),
+      }),
+    );
   });
 
   it("LocalDiscoveryCard supports Magpie one-click multi-wire connect, rejects Ollama <64K, and imports env keys only on click", async () => {

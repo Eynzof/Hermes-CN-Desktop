@@ -15,8 +15,15 @@ import {
   __resetRuntimeTransitionForTests,
   getRuntimeTransitionSnapshot,
 } from "@/lib/runtime-transition";
-import { PROFILE_AWARE_QUERY_KEYS, useSetActiveProfile } from "./use-profiles";
+import { agentRosterKey } from "@/hooks/use-agents";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
+import { deleteJSON } from "@/lib/transport";
+import { PROFILE_AWARE_QUERY_KEYS, useDeleteProfile, useSetActiveProfile } from "./use-profiles";
+
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  deleteJSON: vi.fn(async () => ({ ok: true })),
+}));
 
 vi.mock("@/lib/gateway-client", () => ({
   forceExistingGatewayReconnect: vi.fn(),
@@ -137,17 +144,19 @@ describe("useSetActiveProfile", () => {
     expect(getRuntimeTransitionSnapshot().status).toBe("idle");
   });
 
-  it("registers and invalidates oauth-providers, moa-config, model-options, and messaging-platforms on profile switch", async () => {
+  it("registers and invalidates oauth-providers, moa-config, model-options, messaging-platforms, and artifacts on profile switch", async () => {
     expect(PROFILE_AWARE_QUERY_KEYS).toContain("oauth-providers");
     expect(PROFILE_AWARE_QUERY_KEYS).toContain("moa-config");
     expect(PROFILE_AWARE_QUERY_KEYS).toContain("model-options");
     expect(PROFILE_AWARE_QUERY_KEYS).toContain("messaging-platforms");
+    expect(PROFILE_AWARE_QUERY_KEYS).toContain("artifacts");
 
     const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
     qc.setQueryData(["oauth-providers", "default"], []);
     qc.setQueryData(["moa-config", "default"], { presets: {} });
     qc.setQueryData(["model-options", "managed:http%3A%2F%2F127.0.0.1%3A9120:default", "default"], { providers: [] });
     qc.setQueryData(["messaging-platforms", "default"], []);
+    qc.setQueryData(["artifacts", "default"], []);
 
     window.hermesDesktop = {
       windowType: "tauri",
@@ -170,5 +179,23 @@ describe("useSetActiveProfile", () => {
     expect(invalidatedRoots).toContain("moa-config");
     expect(invalidatedRoots).toContain("model-options");
     expect(invalidatedRoots).toContain("messaging-platforms");
+    expect(invalidatedRoots).toContain("artifacts");
+  });
+
+  it("invalidates agentRosterKey when deleting a profile to prevent ghost sidebar entries", async () => {
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const { result } = renderHook(() => useDeleteProfile(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync("work");
+    });
+
+    expect(vi.mocked(deleteJSON)).toHaveBeenCalledWith(
+      "/api/profiles/work",
+      undefined,
+      expect.anything(),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["profiles"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: agentRosterKey });
   });
 });

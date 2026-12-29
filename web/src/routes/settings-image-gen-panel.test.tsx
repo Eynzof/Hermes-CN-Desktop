@@ -95,9 +95,11 @@ describe("ImageGenPanel", () => {
     expect((screen.getByRole("button", { name: "保存生图服务" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("warns when the official API is chosen without OPENAI_API_KEY", () => {
+  it("warns when the official API is chosen without OPENAI_API_KEY and points to /env-vars", () => {
     render(<ImageGenPanel config={{}} customProviders={[]} envVars={{}} />);
     fireEvent.change(screen.getByLabelText("生图服务"), { target: { value: "openai" } });
     expect(screen.getByText(/还没有设置 OPENAI_API_KEY/)).toBeTruthy();
+    expect(screen.getByText(/\/env-vars/)).toBeTruthy();
+    expect(screen.queryByText(/主模型 → 高级环境变量/)).toBeNull();
   });
 });

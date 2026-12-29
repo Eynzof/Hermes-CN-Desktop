@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
@@ -43,6 +43,7 @@ vi.mock("@/hooks/use-profiles", () => ({
 }));
 
 import { runtime as desktopRuntime } from "@/lib/runtime";
+import { addWorkspaceProjectFolder, rememberSessionWorkspace, rememberWorkspaceProject } from "@/lib/workspaces";
 import { HistoryRoute } from "./history";
 
 function session(id: string, title: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -64,10 +65,15 @@ function session(id: string, title: string, overrides: Partial<SessionSummary> =
   };
 }
 
-function renderHistory() {
+function CurrentSearch() {
+  return <output data-testid="search">{useLocation().search}</output>;
+}
+
+function renderHistory(entry = "/history") {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={["/history"]}>
+      <MemoryRouter initialEntries={[entry]}>
+        <CurrentSearch />
         <HistoryRoute />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -87,6 +93,36 @@ describe("HistoryRoute 5-state semantic icons", () => {
     state.profiles = [{ name: "default" }];
     state.prefetchSpy.mockReset();
     __resetUiStoreForTests();
+  });
+
+  it("按项目的所有文件夹筛选，清除工作区后保留其他查询参数", () => {
+    const path = "/文档/A+B 100%";
+    const project = rememberWorkspaceProject(path)!;
+    addWorkspaceProjectFolder(project.id, "/src/other");
+    rememberSessionWorkspace("one", path);
+    rememberSessionWorkspace("two", "/src/other");
+    rememberSessionWorkspace("three", "/outside");
+    state.sessionsByProfile.default = [
+      session("one", "主目录任务"), session("two", "关联目录任务"), session("three", "无关任务"),
+    ];
+    renderHistory(`/history?keep=yes&workspace=${encodeURIComponent(path + "/")}`);
+    expect(screen.getByText("主目录任务")).toBeTruthy();
+    expect(screen.getByText("关联目录任务")).toBeTruthy();
+    expect(screen.queryByText("无关任务")).toBeNull();
+    expect(screen.queryByText(/显示前.*条/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /清除工作区筛选/ }));
+    expect(screen.getByText("无关任务")).toBeTruthy();
+    expect(screen.getByTestId("search").textContent).toBe("?keep=yes");
+  });
+
+  it("keeps an empty workspace filter removable", () => {
+    state.sessionsByProfile.default = [session("outside", "其他项目")];
+    renderHistory("/history?workspace=%2Fempty");
+    expect(screen.queryByText("其他项目")).toBeNull();
+    expect(screen.getByText("没有符合筛选条件的对话")).toBeTruthy();
+    expect(screen.queryByText("还没有对话")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /清除工作区筛选/ }));
+    expect(screen.getByText("其他项目")).toBeTruthy();
   });
 
   it("renders unified 5-state icons, legend pills, no ID/daily-token clutter, and preserves exact [data-status] row count", () => {

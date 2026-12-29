@@ -446,7 +446,9 @@ export const ProfileDetailWorkbench = forwardRef<
               hint={
                 profile.is_default
                   ? "仅修改界面展示名称，底层目录标识保持 default。"
-                  : `界面展示名称（底层目录标识：${profile.name}）。`
+                  : isActive
+                    ? `界面展示名称（底层目录标识：${profile.name}）。正在使用的档案不能修改目录标识，请先切换到其他档案。`
+                    : `界面展示名称（底层目录标识：${profile.name}）。`
               }
             >
               <div className={s.nameInputRow}>
@@ -467,6 +469,12 @@ export const ProfileDetailWorkbench = forwardRef<
                     variant="ghost"
                     size="sm"
                     leadingIcon={<ChatEditIcon size={12} />}
+                    disabled={isActive || savingAll}
+                    title={
+                      isActive
+                        ? "正在使用的档案不能修改目录标识，请先切换到其他档案"
+                        : undefined
+                    }
                     onClick={onOpenRenameSlug}
                   >
                     修改目录标识

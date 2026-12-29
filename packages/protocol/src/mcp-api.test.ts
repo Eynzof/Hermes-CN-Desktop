@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ConfigUpdateRequest,
   McpEnabledResponse,
   McpServer,
   McpServerCreate,
@@ -59,6 +60,23 @@ describe("McpServersFullResponse (GET /api/mcp/servers)", () => {
     });
     expect(added.command).toBe("uvx");
   });
+
+  it("preserves plugin source metadata from Core _mcp_server_summary", () => {
+    const parsed = McpServersFullResponse.parse({
+      servers: [
+        {
+          name: "plugin-mcp",
+          transport: "stdio",
+          command: "npx",
+          enabled: true,
+          source: "plugin",
+          plugin: "acme-tools",
+        },
+      ],
+    });
+    expect(parsed.servers[0].source).toBe("plugin");
+    expect(parsed.servers[0].plugin).toBe("acme-tools");
+  });
 });
 
 describe("McpTestResult (POST /api/mcp/servers/{name}/test)", () => {
@@ -101,5 +119,22 @@ describe("McpServerCreate (request body)", () => {
       }),
     ).not.toThrow();
     expect(() => McpServerCreate.parse({ name: "remote", url: "https://x/mcp" })).not.toThrow();
+  });
+});
+
+describe("ConfigUpdateRequest (PUT /api/config)", () => {
+  it("accepts config with optional unset path segments matching Core web_models.ConfigUpdate", () => {
+    expect(ConfigUpdateRequest.parse({ config: { auxiliary: {} } })).toEqual({
+      config: { auxiliary: {} },
+    });
+    expect(
+      ConfigUpdateRequest.parse({
+        config: {},
+        unset: [["personalities", "poet"]],
+      }),
+    ).toEqual({
+      config: {},
+      unset: [["personalities", "poet"]],
+    });
   });
 });

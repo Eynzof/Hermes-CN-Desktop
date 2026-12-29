@@ -82,22 +82,31 @@ async function executeCanonicalMutation(
   tracker: SessionBindings,
   bridge: SessionRpcBridge,
 ): Promise<unknown> {
+  let resolvedId = action.sessionId;
   const hydrateFences = async () => {
     const snap = await bridge.send<Record<string, unknown>>("session.resume", {
-      session_id: action.sessionId,
+      session_id: resolvedId,
       omit_messages: true,
       ...(action.profile ? { profile: action.profile } : {}),
     });
-    tracker.noteSessionResult("session.resume", action.sessionId, snap, action.profile);
-    return tracker.getSession(action.sessionId, action.profile);
+    if (typeof snap?.session_id === "string") resolvedId = snap.session_id.trim() || resolvedId;
+    tracker.noteSessionResult("session.resume", resolvedId, snap, action.profile);
+    return tracker.getSession(resolvedId, action.profile);
   };
 
-  let meta = tracker.getSession(action.sessionId, action.profile);
+  let meta = tracker.getSession(resolvedId, action.profile);
   if (
     meta?.revision === undefined ||
     (action.needsGeneration && meta.executionGeneration === undefined)
   ) {
     meta = await hydrateFences();
+  }
+
+  if (
+    action.operation === "workspace" &&
+    (meta?.revision === undefined || meta.executionGeneration === undefined)
+  ) {
+    throw new Error("无法确认当前对话的状态，请重新打开对话后再更改工作目录。");
   }
 
   const makeRequestId = () =>
@@ -106,7 +115,7 @@ async function executeCanonicalMutation(
       : `mut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
   const raw = await bridge.send("session.mutate", {
-    session_id: action.sessionId,
+    session_id: resolvedId,
     request_id: makeRequestId(),
     expected_revision: meta?.revision ?? 0,
     ...(action.needsGeneration ? { expected_generation: meta?.executionGeneration } : {}),
@@ -114,6 +123,6 @@ async function executeCanonicalMutation(
     payload: action.payload,
     ...(action.profile ? { profile: action.profile } : {}),
   });
-  tracker.noteSessionResult("session.mutate", action.sessionId, raw, action.profile);
+  tracker.noteSessionResult("session.mutate", resolvedId, raw, action.profile);
   return raw;
 }

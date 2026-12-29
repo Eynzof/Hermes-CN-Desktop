@@ -415,7 +415,8 @@ function ConfigMigrationAssistantRoute() {
 
 export function ConfigMigrationRoute() {
   const [searchParams] = useSearchParams();
-  if (runtime.isAttached()) {
+  const webapp = runtime.isGatewayWebapp();
+  if (webapp || runtime.isAttached()) {
     return (
       <SectionShell
         title="备份与迁移"
@@ -423,7 +424,9 @@ export function ConfigMigrationRoute() {
         tabs={<BackupMigrationHubTabs active="migration" />}
       >
         <Alert tone="info" size="sm">
-          当前正在使用外部 Hermes，桌面端不会把本机配置复制过去。请在那台 Hermes 上自行迁移，或先切回内置内核。
+          {webapp
+            ? "配置迁移仅在桌面端可用。请在桌面应用中打开“备份与迁移”。"
+            : "当前正在使用外部 Hermes，桌面端不会把本机配置复制过去。请在那台 Hermes 上自行迁移，或先切回内置内核。"}
         </Alert>
       </SectionShell>
     );

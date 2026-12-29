@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -18,7 +18,7 @@ import {
   useDeleteSessions,
   useUnarchiveSession,
 } from "@/hooks/use-sessions";
-import { sessionProfileOf, sessionRoute } from "@/lib/session-profile";
+import { explicitProfile, sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
 import { preloadRoute } from "@/lib/route-preload";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
@@ -188,8 +188,7 @@ export function WorkbenchSidebar({
   const activeSessionId = location.pathname.startsWith("/tasks/")
     ? decodeURIComponent(location.pathname.slice("/tasks/".length))
     : null;
-  const activeSessionIdRef = useRef<string | null>(activeSessionId);
-  activeSessionIdRef.current = activeSessionId;
+  const activeOwner = new URLSearchParams(location.search).get("profile") || profile;
 
   const { sessions: mergedSessions, botAgentBySessionId, botVisualStateBySessionId } = useMemo(
     () =>
@@ -441,35 +440,35 @@ export function WorkbenchSidebar({
     [showFeedbackToast],
   );
 
-  const liveUnarchivedSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const sess of sessions) {
-      if (!sess.archived) ids.add(sess.id);
+  const archiveTargets = useMemo(() => {
+    const targets = new Map<string, { id: string; profile: string }>();
+    for (const row of sessions) {
+      if (!row.archived) targets.set(sessionRowKey(row), { id: row.id, profile: explicitProfile(row.profile) });
     }
-    return ids;
-  }, [sessions]);
+    return targets;
+  }, [sessions, profile]);
 
   const handleCommitPendingArchive = useCallback(
-    (sessionId: string, meta: PendingArchiveCommitMeta) => {
-      archiveSession.mutate(sessionId);
-      if (!meta.fromFlush && sessionIdMatches(activeSessionIdRef.current, sessionId)) {
+    (key: string, meta: PendingArchiveCommitMeta) => {
+      const target = archiveTargets.get(key);
+      if (!target) return;
+      archiveSession.mutate(target);
+      if (!meta.fromFlush && target.profile === activeOwner && sessionIdMatches(activeSessionId, target.id)) {
         setActiveId(null);
         navigate("/");
       }
     },
-    [archiveSession, navigate, setActiveId],
+    [activeOwner, activeSessionId, archiveSession, archiveTargets, navigate, setActiveId],
   );
 
+  const liveSessionIds = useMemo(() => new Set(archiveTargets.keys()), [archiveTargets]);
   const {
     pendingById: pendingArchiveById,
     pendingIds: pendingArchiveIds,
     scheduleArchive,
     cancelArchive,
     cancelLatestArchive,
-  } = usePendingArchiveQueue({
-    onCommit: handleCommitPendingArchive,
-    liveSessionIds: liveUnarchivedSessionIds,
-  });
+  } = usePendingArchiveQueue({ onCommit: handleCommitPendingArchive, liveSessionIds });
 
   // Allow ⌘Z / Ctrl+Z to cancel the most recent in-place pending archive while outside editable inputs.
   const hasPendingArchive = pendingArchiveIds.size > 0;
@@ -486,11 +485,11 @@ export function WorkbenchSidebar({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [cancelLatestArchive, hasPendingArchive]);
 
+  const handleScheduleArchive = useCallback(
+    (row: SessionSummary) => scheduleArchive(sessionRowKey(row)), [scheduleArchive],
+  );
   const handleCancelPendingArchive = useCallback(
-    (sess: SessionSummary) => {
-      cancelArchive(sess.id);
-    },
-    [cancelArchive],
+    (row: SessionSummary) => cancelArchive(sessionRowKey(row)), [cancelArchive],
   );
 
   const onSessionsDeleted = useCallback(
@@ -508,7 +507,7 @@ export function WorkbenchSidebar({
     isDeleting: deleteSessions.isPending,
     setSessionTitle,
     resumeSession,
-    archive: scheduleArchive,
+    archive: handleScheduleArchive,
     profile,
     onDeleted: onSessionsDeleted,
   });
@@ -613,9 +612,9 @@ export function WorkbenchSidebar({
 
   const handleUnarchiveSession = useCallback(
     (sess: SessionSummary) => {
-      void unarchiveSession.mutateAsync(sess.id);
+      unarchiveSession.mutate({ id: sess.id, profile: explicitProfile(sess.profile) });
     },
-    [unarchiveSession.mutateAsync],
+    [profile, unarchiveSession.mutate],
   );
 
   const renderRow = (sess: SessionSummary, opts: RenderRowOptions = {}) => {
@@ -630,7 +629,7 @@ export function WorkbenchSidebar({
         key={`${owner}:${sess.id}`}
         session={sess}
         visualState={visualState}
-        active={sessionIdMatches(sess.id, activeSessionId)}
+        active={owner === activeOwner && sessionIdMatches(sess.id, activeSessionId)}
         summary={summaryOf(sess)}
         displayMode={displayMode}
         folderName={folderNameOf(sess)}
@@ -643,8 +642,8 @@ export function WorkbenchSidebar({
         actionsDisabled={
           isActive || rowActions.isDeleting || sessionBranch.branchingSessionId === sess.id
         }
-        contextMenuOpen={sessionContextMenu?.session.id === sess.id}
-        pendingArchive={pendingArchiveById.get(sess.id) ?? null}
+        contextMenuOpen={!!sessionContextMenu && sessionRowKey(sessionContextMenu.session) === sessionRowKey(sess)}
+        pendingArchive={pendingArchiveById.get(sessionRowKey(sess)) ?? null}
         moaPresetNames={moaPresetNames}
         onClick={handleSelectSession}
         onHover={handleHoverSession}
@@ -774,7 +773,7 @@ export function WorkbenchSidebar({
         onClearBranchError={sessionBranch.clearError}
         onBranchSession={(sess) => void sessionBranch.branchSession(sess)}
         onCopySessionId={handleCopySessionId}
-        onUnarchiveSession={(id) => void unarchiveSession.mutateAsync(id)}
+        onUnarchiveSession={handleUnarchiveSession}
         onMoveSessionToFolder={handleMoveSessionToFolder}
         onCloseSessionContextMenu={() => setSessionContextMenu(null)}
         folderMenuAnchor={folderMenuAnchor}

@@ -1,10 +1,11 @@
 import { createStore } from "jotai";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
+import { applyGatewayEventAtom } from "./chat";
+import { classifyCliDelegation, tokenizeShellCommand } from "../lib/cli-delegation";
 import type { GatewayEvent } from "@hermes/protocol";
 
 import {
-  __resetNativeCliSessions,
   activeCliDelegationCount,
   clearFinishedCliDelegationsAtom,
   cliDelegationsBySessionAtom,
@@ -27,10 +28,6 @@ function makeStore() {
   const list = () => store.get(cliDelegationsBySessionAtom)[SID] ?? [];
   return { route, list };
 }
-
-afterEach(() => {
-  __resetNativeCliSessions();
-});
 
 describe("事件源路径（新内核 delegation.cli.*）", () => {
   it("started → output → completed 全链路", () => {
@@ -509,5 +506,76 @@ describe("历史重载恢复", () => {
       status: "failed",
       exitCode: 41,
     });
+  });
+});
+
+it("clears completed delegations only in the selected profile", () => {
+  const store = createStore();
+  for (const profile of ["work", "other"]) {
+    const payload = { delegation_id: "shared", agent: "codex" };
+    for (const kind of ["started", "completed"]) {
+      store.set(routeCliDelegationGatewayEventAtom, { ...ev(`delegation.cli.${kind}`, payload), profile });
+    }
+  }
+  store.set(clearFinishedCliDelegationsAtom, [SID], "work");
+  expect(store.get(cliDelegationsBySessionAtom)[SID]).toMatchObject([
+    { id: "shared", profile: "other", status: "completed" },
+  ]);
+});
+
+describe("Windows CLI launchers", () => {
+  it.each([
+    "\\\\server\\share\\codex.cmd", "\\tools\\codex.cmd", "node_modules\\.bin\\codex.cmd",
+  ])("keeps unquoted Windows separators in %s and preserves prompt escapes", (path) => {
+    const command = path + ' exec "fix \\"it\\""';
+    expect(tokenizeShellCommand(command)).toEqual([path, "exec", 'fix "it"']);
+    expect(classifyCliDelegation(command)).toMatchObject({ agent: "codex", promptExcerpt: 'fix "it"' });
+    expect(classifyCliDelegation(path + " login")).toBeNull();
+  });
+
+  it("retains POSIX escaping for unquoted and quoted arguments", () => {
+    expect(tokenizeShellCommand('codex exec foo\\ bar\\|x \\"hi\\" "say \\"hi\\""')).toEqual([
+      "codex", "exec", "foo bar|x", '"hi"', 'say "hi"',
+    ]);
+  });
+
+  it("keeps a launcher fallback live after a native delegation on the same unlabelled stream", () => {
+    const store = createStore();
+    const send = (event: GatewayEvent) => store.set(applyGatewayEventAtom, event, false, "work");
+    send(ev("delegation.cli.started", { delegation_id: "native", agent: "codex" }));
+    send(ev("tool.start", { name: "terminal", tool_id: "win", context: "Running codex.cmd exec demo" }));
+    expect(store.get(cliDelegationsBySessionAtom)[SID]).toMatchObject([
+      { id: "native", profile: "work", origin: "events" },
+      { id: "win", profile: "work", origin: "fallback", status: "running" },
+    ]);
+    send(ev("delegation.cli.started", { delegation_id: "win", agent: "codex" }));
+    expect(store.get(cliDelegationsBySessionAtom)[SID]).toHaveLength(2);
+    expect(store.get(cliDelegationsBySessionAtom)[SID]?.[1]?.origin).toBe("events");
+  });
+
+  it.each([
+    ["claude", "CLAUDE.EXE", "-p test", "auth status"],
+    ["codex", "codex.cmd", "exec test", "login"],
+    ["dsh", "dsh.exe", "headless test", "headless --help"],
+    ["gemini", "GeMiNi.CmD", "-p test", "--version"],
+  ])("recognizes %s in start, completion, and history without accepting maintenance commands", (base, exe, args, maintenance) => {
+    const command = `${exe} ${args}`;
+    const spec = classifyCliDelegation(`${base} ${args}`);
+    expect(spec).not.toBeNull();
+    expect(classifyCliDelegation(command)).toEqual(spec);
+    expect(classifyCliDelegation(`"C:\\Program Files\\${exe}" ${args}`)).toEqual(spec);
+    expect(classifyCliDelegation(`C:\\tools\\${exe} ${args}`)).toEqual(spec);
+    expect(classifyCliDelegation(`${exe} ${maintenance}`)).toBeNull();
+    expect(classifyCliDelegation(`${exe}.bak ${args}`)).toBeNull();
+
+    const { route, list } = makeStore();
+    const tool = { name: "terminal", tool_id: "win" };
+    route(ev("tool.start", { ...tool, context: `Running ${command}` }));
+    expect(list()[0]).toMatchObject({ agent: spec!.agent, status: "running" });
+    route(ev("tool.complete", { ...tool, args: { command }, result: { output: "done", exit_code: 0 } }));
+    expect(list()[0]).toMatchObject({ agent: spec!.agent, status: "completed", command });
+    const part = { name: "terminal", toolCallId: "win", state: "done" };
+    expect(entryFromHistoryToolPart({ ...part, input: { command } })).toMatchObject({ agent: spec!.agent, command });
+    expect(entryFromHistoryToolPart({ ...part, input: { command: `${exe} ${maintenance}` } })).toBeNull();
   });
 });

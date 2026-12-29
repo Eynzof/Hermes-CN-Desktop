@@ -16,6 +16,7 @@
  * - `approval.respond`, `clarify.respond`: require exact `{ session_id, execution_generation, prompt_id, choice|answer }`.
  * - `session.close` -> `session.detach({ session_id, subscription_id, end_reason })`.
  * - `session.usage` -> `session.stats`.
+ * - `session.cwd.set` / `session.workspace.move` -> `session.mutate(workspace)`.
  * - `session.title` (write), `session.compress`, `config.set(model|reasoning)` -> `session.mutate`.
  *
  * This module stays pure (no Jotai/React imports) so every translation rule is
@@ -67,7 +68,7 @@ export type CanonicalAction =
   | {
       kind: "mutate";
       sessionId: string;
-      operation: "rename" | "model" | "reasoning" | "compress";
+      operation: "rename" | "model" | "reasoning" | "compress" | "workspace";
       payload: Record<string, unknown>;
       profile?: string;
       needsGeneration: boolean;
@@ -115,7 +116,7 @@ export function translateCanonicalRequest(
   tracker: SessionBindings,
   idGen: () => string = newSubmissionId,
 ): CanonicalAction {
-  const sessionId = asNonEmptyString(params.session_id);
+  const sessionId = asNonEmptyString(method === "session.workspace.move" ? params.session_key : params.session_id);
   const profile = asNonEmptyString(params.profile);
   if (sessionId && !profile && tracker.hasAmbiguousProfile(sessionId)) {
     throw new Error("存在同名跨档案会话，缺少明确的 profile 参数，已拒绝请求。");
@@ -365,6 +366,20 @@ export function translateCanonicalRequest(
       };
     }
 
+    case "session.cwd.set":
+    case "session.workspace.move": {
+      const cwd = asNonEmptyString(params.cwd);
+      if (!sessionId || !cwd) throw new Error("更改工作目录需要对话 ID 和文件夹路径。");
+      return {
+        kind: "mutate",
+        sessionId,
+        operation: "workspace",
+        payload: { cwd },
+        profile: effectiveProfile,
+        needsGeneration: true,
+      };
+    }
+
     case "session.compress": {
       if (!sessionId) return { kind: "passthrough" };
       const focus = asNonEmptyString(params.focus_topic);
@@ -457,6 +472,23 @@ export function normalizeCanonicalResult(
       ...(prompts && { pending_prompts: prompts }),
       ...(pendingClarify !== undefined ? { pending_clarify: pendingClarify } : {}),
     };
+  }
+
+  if (originalMethod === "session.usage" || originalMethod === "session.stats") {
+    // session.stats is flat. Keep RouteView and counters intact, including
+    // zero compressions, and omit a cold runtime's null context_length.
+    return {
+      ...rec,
+      context_used: rec.context_used ?? asInt(rec.context_tokens),
+      context_max: rec.context_max ?? asInt(rec.context_length),
+      compressions: rec.compressions ?? asInt(rec.compression_count),
+    };
+  }
+
+  if (originalMethod === "session.compress" && rec.operation === "compress") {
+    // Read-only reports carry status and lines. A committed mutation carries
+    // the new revision and summary, but may omit the status.
+    return { ...rec, status: rec.status ?? (rec.revision !== undefined ? "compressed" : undefined) };
   }
 
   if (originalMethod === "session.title") {

@@ -52,7 +52,7 @@
 }
 
 .statusOff {
-  background: var(--h-bg-hover);
+  background: var(--h-bg-soft);
   color: var(--h-text-2);
 }
 

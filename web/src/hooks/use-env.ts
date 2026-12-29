@@ -11,8 +11,9 @@ import {
   type EnvVarInfo,
 } from "@hermes/protocol";
 
-export function useEnvVars() {
-  const profile = useActiveProfileName();
+export function useEnvVars(profileOverride?: string | null) {
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useQuery<Record<string, EnvVarInfo>>({
     queryKey: ["env", profile],
     queryFn: ({ signal }) => fetchJSON(withProfileQuery("/api/env", profile), { signal }, EnvVarsResponse),
@@ -20,9 +21,10 @@ export function useEnvVars() {
   });
 }
 
-export function useSetEnv() {
+export function useSetEnv(profileOverride?: string | null) {
   const qc = useQueryClient();
-  const profile = useActiveProfileName();
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useMutation({
     mutationFn: (vars: { key: string; value: string }) =>
       putJSON(withProfileQuery("/api/env", profile), vars, MutationOkResponse),
@@ -34,9 +36,10 @@ export function useSetEnv() {
   });
 }
 
-export function useDeleteEnv() {
+export function useDeleteEnv(profileOverride?: string | null) {
   const qc = useQueryClient();
-  const profile = useActiveProfileName();
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useMutation({
     mutationFn: (key: string) =>
       deleteJSON(withProfileQuery("/api/env", profile), { key }, MutationOkResponse),
@@ -48,8 +51,9 @@ export function useDeleteEnv() {
   });
 }
 
-export function useRevealEnv() {
-  const profile = useActiveProfileName();
+export function useRevealEnv(profileOverride?: string | null) {
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useMutation<{ value: string }, Error, string>({
     mutationFn: (key: string) =>
       postJSON(withProfileQuery("/api/env/reveal", profile), { key }, RevealEnvResponse),

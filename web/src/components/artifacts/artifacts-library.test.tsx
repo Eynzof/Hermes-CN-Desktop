@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getDefaultStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
+import {
+  __resetSessionProfilesForTests,
+  advanceProfileSwitchGeneration,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { ConfirmProvider } from "@/lib/use-confirm";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -15,7 +23,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
   };
 });
 
-import { fetchJSON, postJSON } from "@/lib/transport";
+import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
 import { ArtifactsLibrary } from "./artifacts-library";
 
 function renderLibrary(initialUrl = "/artifacts") {
@@ -33,6 +41,9 @@ function renderLibrary(initialUrl = "/artifacts") {
 
 afterEach(() => {
   cleanup();
+  getDefaultStore().set(activeProfileAtom, "default");
+  getDefaultStore().set(activeArtifactSelectionAtom, null);
+  __resetSessionProfilesForTests();
   vi.clearAllMocks();
 });
 
@@ -586,6 +597,310 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByTestId("artifacts-preview-drawer")).toBeNull();
+    });
+  });
+
+  it("deletes the captured origin profile when soft-switching profiles before confirming a same-slug delete", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const makeItem = (profile: string, title: string) => ({
+      slug: "same",
+      title,
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: `${profile} summary`,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile,
+      entry_file: "doc.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 32,
+      file_count: 1,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+    });
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      const isWork = path.includes("profile=work");
+      const prof = isWork ? "work" : "default";
+      const title = isWork ? "工作档同名产物" : "默认档同名产物";
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [makeItem(prof, title)],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts/same/versions/1/content")) {
+        return {
+          slug: "same",
+          version: 1,
+          path: "doc.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: `# ${title}`,
+          sha256: "sha",
+        };
+      }
+      if (path.startsWith("/api/artifacts/same")) {
+        return {
+          ...makeItem(prof, title),
+          versions: [
+            { version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "sha", created_at: "2026-12-28T00:00:00Z" },
+          ],
+          current_files: [
+            { path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "sha" },
+          ],
+        };
+      }
+      return {};
+    });
+
+    vi.mocked(deleteJSON).mockResolvedValue({ deleted: true, slug: "same" } as never);
+
+    renderLibrary();
+
+    const defaultCard = await screen.findByTestId("artifact-gallery-card-same");
+    expect(defaultCard.textContent).toContain("默认档同名产物");
+    fireEvent.click(defaultCard);
+
+    const deleteBtn = await screen.findByRole("button", { name: "删除产物" });
+    fireEvent.click(deleteBtn);
+    const confirmBtn = await screen.findByRole("button", { name: "确认删除" });
+
+    // Soft-switch active profile to "work" while the delete confirmation dialog is open,
+    // and select work's same-slug artifact in the global selection atom.
+    getDefaultStore().set(activeProfileAtom, "work");
+    advanceProfileSwitchGeneration();
+    getDefaultStore().set(activeArtifactSelectionAtom, {
+      slug: "same",
+      profile: "work",
+      view: "preview",
+    });
+
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(deleteJSON).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(deleteJSON).mock.calls[0]?.[0]).toBe("/api/artifacts/same?profile=default");
+    // Must not clear work's same-slug selection when default's copy is deleted.
+    expect(getDefaultStore().get(activeArtifactSelectionAtom)).toEqual({
+      slug: "same",
+      profile: "work",
+      view: "preview",
+    });
+  });
+
+  it("ignores cloned manifest profile='origin' and deletes/fetches under the queried 'copy' profile (P0)", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "copy");
+
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      const clonedItem = {
+        slug: "same",
+        title: "克隆来的产物",
+        kind: "markdown",
+        source: "published",
+        icon: "doc",
+        summary: "cloned from origin",
+        project: null,
+        session_id: null,
+        session_title: null,
+        // Cloned manifest still retains source profile name "origin"!
+        profile: "origin",
+        entry_file: "doc.md",
+        file_path: null,
+        url: null,
+        language: null,
+        current_version: 1,
+        version_count: 1,
+        size_bytes: 32,
+        file_count: 1,
+        created_at: "2026-12-28T00:00:00Z",
+        updated_at: "2026-12-28T00:00:00Z",
+      };
+      if (path.startsWith("/api/artifacts?")) {
+        return { items: [clonedItem], total: 1, projects: [], counts_by_kind: { markdown: 1 }, indexed_at: null };
+      }
+      if (path.startsWith("/api/artifacts/same/versions/1/content")) {
+        return {
+          slug: "same",
+          version: 1,
+          path: "doc.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "# Copy content",
+          sha256: "sha",
+        };
+      }
+      if (path.startsWith("/api/artifacts/same")) {
+        return {
+          ...clonedItem,
+          versions: [
+            { version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "sha", created_at: "2026-12-28T00:00:00Z" },
+          ],
+          current_files: [
+            { path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "sha" },
+          ],
+        };
+      }
+      return {};
+    });
+
+    vi.mocked(deleteJSON).mockResolvedValue({ deleted: true, slug: "same" } as never);
+
+    renderLibrary();
+    fireEvent.click(await screen.findByTestId("artifact-gallery-card-same"));
+    fireEvent.click(await screen.findByRole("button", { name: "删除产物" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+
+    await waitFor(() => {
+      expect(deleteJSON).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(deleteJSON).mock.calls[0]?.[0]).toBe("/api/artifacts/same?profile=copy");
+    expect(requestedPaths.some((p) => p.includes("profile=origin"))).toBe(false);
+  });
+
+  it("honors ?profile=work&slug=same deep link from PreviewRail and resets version on A v2 -> cached B(v3) -> A", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const requestedPaths: string[] = [];
+    const makeDoc = (slug: string, title: string) => ({
+      slug,
+      title,
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "work",
+      entry_file: "doc.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 3,
+      version_count: 3,
+      size_bytes: 32,
+      file_count: 1,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+      versions: [
+        { version: 1, label: "v1", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s1", created_at: "2026-12-28T00:00:00Z" },
+        { version: 2, label: "v2", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s2", created_at: "2026-12-28T00:00:00Z" },
+        { version: 3, label: "v3", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s3", created_at: "2026-12-28T00:00:00Z" },
+      ],
+      current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "s3" }],
+    });
+
+    const docA = makeDoc("doc-a", "文档 A");
+    const docB = makeDoc("doc-b", "文档 B");
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return { items: [docA, docB], total: 2, projects: [], counts_by_kind: { markdown: 2 }, indexed_at: null };
+      }
+      if (path.includes("/api/artifacts/doc-a/versions/")) {
+        const ver = path.includes("/versions/2/") ? 2 : 3;
+        return { slug: "doc-a", version: ver, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: `# A v${ver}`, sha256: `a${ver}` };
+      }
+      if (path.includes("/api/artifacts/doc-b/versions/")) {
+        const ver = path.includes("/versions/2/") ? 2 : 3;
+        return { slug: "doc-b", version: ver, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: `# B v${ver}`, sha256: `b${ver}` };
+      }
+      if (path.startsWith("/api/artifacts/doc-a")) return docA;
+      if (path.startsWith("/api/artifacts/doc-b")) return docB;
+      return {};
+    });
+
+    renderLibrary("/artifacts?profile=work&slug=doc-a");
+
+    // Deep link ?profile=work&slug=doc-a queries under profile=work
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p === "/api/artifacts/doc-a?profile=work")).toBe(true);
+    });
+    expect(screen.getByText(/档案 work/)).toBeTruthy();
+
+    // Prime doc-b in cache first, then return to doc-a and pick v2
+    fireEvent.click(await screen.findByTestId("artifact-gallery-card-doc-b"));
+    await waitFor(() => {
+      expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
+    });
+
+    fireEvent.click(screen.getByTestId("artifact-gallery-card-doc-a"));
+    await waitFor(() => {
+      expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
+    });
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "2" } });
+    await waitFor(() => {
+      expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("2");
+    });
+
+    // Switch A v2 -> cached B(v3): MUST NEVER fetch B v2!
+    requestedPaths.length = 0;
+    fireEvent.click(screen.getByTestId("artifact-gallery-card-doc-b"));
+    await waitFor(() => {
+      expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
+    });
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/doc-b/versions/2/"))).toBe(false);
+
+    // Switch B(v3) -> back to A: MUST open at latest v3, NOT stale v2!
+    fireEvent.click(screen.getByTestId("artifact-gallery-card-doc-a"));
+    await waitFor(() => {
+      expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
     });
   });
 });

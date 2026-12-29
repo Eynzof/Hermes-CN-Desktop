@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, Provider as JotaiProvider } from "jotai";
-import { MemoryRouter } from "react-router-dom";
+import { createStore, getDefaultStore, Provider as JotaiProvider } from "jotai";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
+import {
+  __resetSessionProfilesForTests,
+  rememberSessionProfile,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { ConfirmProvider } from "@/lib/use-confirm";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -21,6 +27,9 @@ import { PreviewRail } from "./preview-rail";
 afterEach(() => {
   cleanup();
   delete window.__HERMES_RUNTIME__;
+  delete window.hermesDesktop;
+  getDefaultStore().set(activeProfileAtom, "default");
+  __resetSessionProfilesForTests();
   vi.clearAllMocks();
 });
 
@@ -684,5 +693,377 @@ describe("PreviewRail artifacts tab", () => {
     });
     const select = screen.getByLabelText("切换全部产物") as HTMLSelectElement;
     expect(select.value).toBe("new-while-in-all");
+  });
+
+  it("queries and previews a cross-profile session using its owner profile and never uses mismatched desktop sandbox", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+    rememberSessionProfile("sess-work-rail", "work");
+
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "local",
+      backendReady: true,
+    };
+    const sandboxInfoMock = vi.fn().mockResolvedValue({
+      baseUrl: "http://127.0.0.1:45678",
+      nonce: "0123456789abcdef0123456789abcdef",
+      pureOffline: false,
+    });
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: sandboxInfoMock,
+    };
+
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [
+            {
+              slug: "work-page",
+              title: "工作档交互页面",
+              kind: "page",
+              source: "published",
+              icon: "page",
+              summary: null,
+              project: null,
+              session_id: "sess-work-rail",
+              session_title: "工作会话",
+              profile: "work",
+              entry_file: "index.html",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 64,
+              file_count: 1,
+              created_at: "2026-12-28T10:00:00Z",
+              updated_at: "2026-12-28T10:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { page: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts/work-page/versions/1/content")) {
+        return {
+          slug: "work-page",
+          version: 1,
+          path: "index.html",
+          mime_type: "text/html",
+          size_bytes: 40,
+          encoding: "utf-8",
+          content: "<!DOCTYPE html><html><body><h1>WORK ONLY</h1></body></html>",
+          sha256: "work-sha",
+        };
+      }
+      if (path.startsWith("/api/artifacts/work-page")) {
+        return {
+          slug: "work-page",
+          title: "工作档交互页面",
+          kind: "page",
+          source: "published",
+          icon: "page",
+          summary: null,
+          project: null,
+          session_id: "sess-work-rail",
+          session_title: "工作会话",
+          profile: "work",
+          entry_file: "index.html",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 64,
+          file_count: 1,
+          created_at: "2026-12-28T10:00:00Z",
+          updated_at: "2026-12-28T10:00:00Z",
+          versions: [
+            { version: 1, label: null, entry_file: "index.html", file_count: 1, size_bytes: 64, sha256: "work-sha", created_at: "2026-12-28T10:00:00Z" },
+          ],
+          current_files: [
+            { path: "index.html", mime_type: "text/html", size_bytes: 64, sha256: "work-sha" },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-rail?profile=work"]}>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-work-rail"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    const iframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    // Must fetch list, detail, and content with profile=work (never default).
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts?") && p.includes("profile=work"))).toBe(true);
+    expect(requestedPaths.some((p) => p === "/api/artifacts/work-page?profile=work")).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("/versions/1/content") && p.includes("profile=work"))).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts") && p.includes("profile=default"))).toBe(false);
+    // Must NOT point iframe src at active-profile's desktop loopback sandbox!
+    expect(sandboxInfoMock).not.toHaveBeenCalled();
+    expect(iframe.getAttribute("src")).toBeNull();
+    expect(iframe.getAttribute("srcdoc")).toContain("WORK ONLY");
+  });
+
+  it("carries ?profile=work&slug= into 「在产物库中查看」, defers shared-ID transition until route aligns, and never leaks stale B v2 on session switch", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+    rememberSessionProfile("sess-work-link", "work");
+    // Shared session ID cached in BOTH default and work, with "work" most recently used.
+    rememberSessionProfile("sess-shared-b", "default");
+    rememberSessionProfile("sess-shared-b", "work");
+
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const isSharedB = path.includes("session_id=sess-shared-b");
+        const slug = isSharedB ? "doc-b" : "same";
+        return {
+          items: [
+            {
+              slug,
+              title: isSharedB ? "会话 B 文档" : "工作档产物",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: null,
+              project: null,
+              session_id: isSharedB ? "sess-shared-b" : "sess-work-link",
+              session_title: isSharedB ? "共享会话 B" : "工作会话",
+              profile: isSharedB ? "default" : "work",
+              entry_file: "doc.md",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: isSharedB ? 3 : 1,
+              version_count: isSharedB ? 3 : 1,
+              size_bytes: 32,
+              file_count: 1,
+              created_at: "2026-12-28T10:00:00Z",
+              updated_at: "2026-12-28T10:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts/doc-b/versions/3/content")) {
+        return { slug: "doc-b", version: 3, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: "# B v3", sha256: "b3" };
+      }
+      if (path.startsWith("/api/artifacts/doc-b/versions/2/content")) {
+        return { slug: "doc-b", version: 2, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: "# B v2 STALE", sha256: "b2" };
+      }
+      if (path.startsWith("/api/artifacts/doc-b")) {
+        return {
+          slug: "doc-b",
+          title: "会话 B 文档",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-shared-b",
+          session_title: "共享会话 B",
+          profile: "default",
+          entry_file: "doc.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 3,
+          version_count: 3,
+          size_bytes: 32,
+          file_count: 1,
+          created_at: "2026-12-28T10:00:00Z",
+          updated_at: "2026-12-28T10:00:00Z",
+          versions: [
+            { version: 1, label: "v1", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "b1", created_at: "2026-12-28T10:00:00Z" },
+            { version: 2, label: "v2", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "b2", created_at: "2026-12-28T10:00:00Z" },
+            { version: 3, label: "v3", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "b3", created_at: "2026-12-28T10:00:00Z" },
+          ],
+          current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "b3" }],
+        };
+      }
+      if (path.startsWith("/api/artifacts/same/versions/1/content")) {
+        return { slug: "same", version: 1, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: "# Work doc", sha256: "w" };
+      }
+      if (path.startsWith("/api/artifacts/same")) {
+        return {
+          slug: "same",
+          title: "工作档产物",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-work-link",
+          session_title: "工作会话",
+          profile: "work",
+          entry_file: "doc.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 32,
+          file_count: 1,
+          created_at: "2026-12-28T10:00:00Z",
+          updated_at: "2026-12-28T10:00:00Z",
+          versions: [{ version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "w", created_at: "2026-12-28T10:00:00Z" }],
+          current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "w" }],
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    function RailHarness({ sessionId }: { sessionId: string }) {
+      const loc = useLocation();
+      const navigate = useNavigate();
+      return (
+        <>
+          <div data-testid="rail-loc">{`${loc.pathname}${loc.search}`}</div>
+          <button
+            type="button"
+            data-testid="nav-default-b"
+            onClick={() => navigate("/tasks/sess-shared-b?profile=default")}
+          >
+            nav-default-b
+          </button>
+          <button
+            type="button"
+            data-testid="nav-work-link"
+            onClick={() => navigate("/tasks/sess-work-link?profile=work")}
+          >
+            nav-work-link
+          </button>
+          <ConfirmProvider>
+            <PreviewRail
+              sessionId={sessionId}
+              workspaceRoot=""
+              active="artifacts"
+              onSelect={vi.fn()}
+              onClose={vi.fn()}
+            />
+          </ConfirmProvider>
+        </>
+      );
+    }
+
+    const { rerender } = render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <RailHarness sessionId="sess-work-link" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p === "/api/artifacts/same?profile=work")).toBe(true);
+    });
+
+    // Seed a legacy/unscoped stale selection `{ slug: "doc-b", version: 2 }` (simulating P1-4)
+    // while still on sess-work-link, then switch to shared session B before router updates!
+    store.set(activeArtifactSelectionAtom, {
+      slug: "doc-b",
+      version: 2,
+      view: "preview",
+    });
+
+    // 1) Switch to shared session B while URL STILL points to /tasks/sess-work-link?profile=work:
+    // must defer list/detail completely (ZERO requests to profile=work or doc-b v2!).
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <RailHarness sessionId="sess-shared-b" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    await new Promise((r) => window.setTimeout(r, 25));
+    expect(requestedPaths.some((p) => p.includes("sess-shared-b") && p.includes("profile=work"))).toBe(false);
+    expect(requestedPaths.some((p) => p.includes("/doc-b/versions/2/"))).toBe(false);
+
+    // 2) Router commits /tasks/sess-shared-b?profile=default -> queries ONLY default and doc-b v3 (never v2!).
+    fireEvent.click(screen.getByTestId("nav-default-b"));
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.includes("session_id=sess-shared-b") && p.includes("profile=default"))).toBe(true);
+      expect(requestedPaths.some((p) => p.includes("/api/artifacts/doc-b/versions/3/content") && p.includes("profile=default"))).toBe(true);
+    });
+    expect(requestedPaths.some((p) => p.includes("session_id=sess-shared-b") && p.includes("profile=work"))).toBe(false);
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/doc-b/versions/2/content"))).toBe(false);
+
+    // 3) Returning to sess-work-link and clicking "在产物库中查看" preserves ?profile=work&slug=same.
+    fireEvent.click(screen.getByTestId("nav-work-link"));
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <RailHarness sessionId="sess-work-link" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    const openBtn = await screen.findByRole("button", { name: /在产物库中查看/ });
+    fireEvent.click(openBtn);
+    expect(screen.getByTestId("rail-loc").textContent).toBe("/artifacts?profile=work&slug=same");
   });
 });

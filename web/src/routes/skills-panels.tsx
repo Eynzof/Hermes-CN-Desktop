@@ -94,9 +94,10 @@ export interface SkillRowProps {
   onToggle: () => void;
   showBuiltinTag: boolean;
   essential: boolean;
+  pending?: boolean;
 }
 
-export function SkillRow({ skill, active, onSelect, onToggle, essential }: SkillRowProps) {
+export function SkillRow({ skill, active, onSelect, onToggle, essential, pending = false }: SkillRowProps) {
   const tr = translateSkill(skill.name, skill.description);
   const isTranslated = skill.name in skillTranslations;
   const effectiveEnabled = essential || skill.enabled;
@@ -142,8 +143,11 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential }: Skill
               type="button"
               className={s.toggle}
               data-on={skill.enabled}
+              disabled={pending}
+              aria-busy={pending || undefined}
               onClick={(e) => {
                 e.stopPropagation();
+                if (pending) return;
                 onToggle();
               }}
               aria-label={skill.enabled ? "停用" : "启用"}
@@ -164,11 +168,13 @@ export interface SkillDetailProps {
   setLang: (l: SkillLang) => void;
   profileOverride?: string | null;
   essential: boolean;
+  pending?: boolean;
   onToggle: () => void;
 }
 
 export function SkillDetail({
   essential,
+  pending = false,
   skill,
   tab,
   lang,
@@ -226,10 +232,12 @@ export function SkillDetail({
               <button
                 type="button"
                 className={s.btn}
+                disabled={pending}
+                aria-busy={pending || undefined}
                 onClick={onToggle}
                 title={skill.enabled ? "停用" : "启用"}
               >
-                {skill.enabled ? "停用" : "启用"}
+                {pending ? "处理中…" : skill.enabled ? "停用" : "启用"}
               </button>
             )}
           </div>

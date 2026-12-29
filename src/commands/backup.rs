@@ -484,6 +484,36 @@ fn replace_backup_file<T>(
     Ok(result)
 }
 
+fn check_archive_count(entries: usize) -> AppResult<()> {
+    if entries > MAX_BACKUP_ZIP_FILES {
+        return Err(AppError::InvalidRequest(format!(
+            "备份包条目数过多（{} / {}，含 manifest）",
+            entries, MAX_BACKUP_ZIP_FILES
+        )));
+    }
+    Ok(())
+}
+
+fn check_payload_size(total_bytes: u64) -> AppResult<()> {
+    if total_bytes > MAX_BACKUP_TOTAL_BYTES {
+        return Err(AppError::InvalidRequest(format!(
+            "备份包未压缩文件总大小超过限制（{} MiB）",
+            MAX_BACKUP_TOTAL_BYTES / 1024 / 1024
+        )));
+    }
+    Ok(())
+}
+
+fn check_manifest_size(size: u64) -> AppResult<()> {
+    if size > MAX_BACKUP_MANIFEST_BYTES {
+        return Err(AppError::InvalidRequest(format!(
+            "备份包 manifest 过大（上限 {} MiB）",
+            MAX_BACKUP_MANIFEST_BYTES / 1024 / 1024
+        )));
+    }
+    Ok(())
+}
+
 fn write_backup_archive(
     file: &mut fs::File,
     planned: &[PlannedBackupEntry],
@@ -513,26 +543,34 @@ fn write_backup_archive(
                 written_entries.push(entry.manifest_entry.clone());
             }
             BackupEntryKind::File => {
-                let bytes = match fs::read(&entry.source_path) {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        warnings.push(format!(
-                            "已跳过无法读取的文件（可能被运行中的程序锁定）：{}（{}）",
-                            entry.manifest_entry.path, err
-                        ));
-                        continue;
-                    }
-                };
+                // Reject oversized files before allocation. Bound the read too, since
+                // the file can grow between stat and read. Count only actual bytes.
+                if let Ok(meta) = fs::metadata(&entry.source_path) {
+                    check_payload_size(total_bytes.saturating_add(meta.len()))?;
+                }
+                let mut bytes = Vec::new();
+                let limit = MAX_BACKUP_TOTAL_BYTES - total_bytes + 1;
+                if let Err(err) = fs::File::open(&entry.source_path)
+                    .and_then(|source| source.take(limit).read_to_end(&mut bytes))
+                {
+                    warnings.push(format!(
+                        "已跳过无法读取的文件（可能被运行中的程序锁定）：{}（{}）",
+                        entry.manifest_entry.path, err
+                    ));
+                    continue;
+                }
+                total_bytes += bytes.len() as u64;
+                check_payload_size(total_bytes)?;
                 zip.start_file(&entry.zip_path, options)
                     .map_err(zip_error)?;
                 zip.write_all(&bytes)?;
                 file_count += 1;
-                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                 let mut manifest_entry = entry.manifest_entry.clone();
                 manifest_entry.size_bytes = Some(bytes.len() as u64);
                 written_entries.push(manifest_entry);
             }
         }
+        check_archive_count(written_entries.len() + 1)?; // Reserve manifest.json.
     }
 
     let manifest = BackupManifest {
@@ -549,10 +587,11 @@ fn write_backup_archive(
     };
     let manifest_options =
         SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    zip.start_file("manifest.json", manifest_options)
-        .map_err(zip_error)?;
     let manifest_json =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::Internal(e.to_string()))?;
+    check_manifest_size(manifest_json.len() as u64)?;
+    zip.start_file("manifest.json", manifest_options)
+        .map_err(zip_error)?;
     zip.write_all(&manifest_json)?;
 
     zip.finish().map_err(zip_error)?;
@@ -571,9 +610,7 @@ fn read_manifest_from_archive<R: Read + std::io::Seek>(
     let mut manifest_file = archive
         .by_name("manifest.json")
         .map_err(|_| AppError::InvalidRequest("备份包缺少 manifest.json".to_string()))?;
-    if manifest_file.size() > MAX_BACKUP_MANIFEST_BYTES {
-        return Err(AppError::InvalidRequest("备份包 manifest 过大".to_string()));
-    }
+    check_manifest_size(manifest_file.size())?;
     let mut manifest_json = String::new();
     manifest_file.read_to_string(&mut manifest_json)?;
     let manifest: BackupManifest = serde_json::from_str(&manifest_json)
@@ -637,14 +674,7 @@ fn extract_profile_backup_to_staging(
 ) -> AppResult<(BackupManifest, BackupArchiveStats)> {
     let file = fs::File::open(zip_path)?;
     let mut archive = ZipArchive::new(file).map_err(zip_error)?;
-    if archive.len() > MAX_BACKUP_ZIP_FILES {
-        return Err(AppError::InvalidRequest(format!(
-            "备份包条目数过多（{} / {}）",
-            archive.len(),
-            MAX_BACKUP_ZIP_FILES
-        )));
-    }
-
+    check_archive_count(archive.len())?;
     let manifest = read_manifest_from_archive(&mut archive)?;
     fs::create_dir_all(staging)?;
     let staging_root = staging
@@ -701,12 +731,7 @@ fn extract_profile_backup_to_staging(
         }
 
         stats.total_bytes = stats.total_bytes.saturating_add(entry.size());
-        if stats.total_bytes > MAX_BACKUP_TOTAL_BYTES {
-            return Err(AppError::InvalidRequest(format!(
-                "备份包超过大小限制（{} MiB）",
-                MAX_BACKUP_TOTAL_BYTES / 1024 / 1024
-            )));
-        }
+        check_payload_size(stats.total_bytes)?;
         stats.file_count += 1;
         stats.entries.push(BackupManifestEntry {
             path: path_to_zip_rel(&rel),
@@ -1454,6 +1479,35 @@ mod tests {
             .iter()
             .any(|s| s.contains("无法创建数据库快照：notes.sqlite")));
         assert!(zip_names(&archive).contains(&"profile/notes.sqlite".into()));
+    }
+
+    #[test]
+    fn archive_limits_are_inclusive() {
+        let payload_entries = MAX_BACKUP_ZIP_FILES - 1;
+        check_archive_count(payload_entries + 1).unwrap();
+        assert!(check_archive_count(payload_entries + 2).is_err());
+        check_payload_size(MAX_BACKUP_TOTAL_BYTES).unwrap();
+        assert!(check_payload_size(MAX_BACKUP_TOTAL_BYTES + 1).is_err());
+        check_manifest_size(MAX_BACKUP_MANIFEST_BYTES).unwrap();
+        assert!(check_manifest_size(MAX_BACKUP_MANIFEST_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn oversized_manifest_preserves_previous_archive_and_cleans_tempfile() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let output = tmp.path().join("backups");
+        let path = output.join("profile.zip");
+        write(&home.join("notes"), "first");
+        export_profile_backup_to_path(&home, "default", &path).unwrap();
+        let original = fs::read(&path).unwrap();
+
+        // JSON escaping alone pushes the serialized manifest over the byte limit.
+        let profile = "\"".repeat(MAX_BACKUP_MANIFEST_BYTES as usize / 2);
+        let err = export_profile_backup_to_path(&home, &profile, &path).unwrap_err();
+        assert!(err.to_string().contains("manifest"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
     }
 
     #[test]

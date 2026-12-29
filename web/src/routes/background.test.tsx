@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Provider as JotaiProvider } from "jotai";
 import type { BackgroundServiceSnapshot } from "@/lib/runtime";
+import { $boardSlug, boardKey, fetchBoards, kanbanRest } from "@/lib/kanban/api";
 import { BackgroundRoute } from "./background";
 
 vi.mock("@/hooks/use-status", () => ({
@@ -53,6 +54,7 @@ vi.mock("@/lib/kanban/api", async () => {
     ...actual,
     fetchBoards: vi.fn().mockResolvedValue({ boards: [], current: "" }),
     fetchBoard: vi.fn().mockResolvedValue({ columns: [] }),
+    kanbanRest: vi.fn(),
   };
 });
 
@@ -150,11 +152,11 @@ describe("BackgroundRoute", () => {
     cleanup();
     delete (window as any).hermesDesktop;
     delete (window as any).__HERMES_RUNTIME__;
+    $boardSlug.set("");
     vi.clearAllMocks();
   });
 
-  function renderPage() {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function renderPage(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
     return render(
       <JotaiProvider>
         <QueryClientProvider client={qc}>
@@ -165,6 +167,22 @@ describe("BackgroundRoute", () => {
       </JotaiProvider>,
     );
   }
+
+  it("requests the default board explicitly without changing the current board or its cache", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    $boardSlug.set("team");
+    vi.mocked(fetchBoards).mockResolvedValueOnce({ boards: [{ slug: "default", total: 1 }], current: "team" });
+    const board = { columns: [{ name: "running", tasks: [{ id: "a", title: "默认板上的任务" }] }] };
+    vi.mocked(kanbanRest).mockResolvedValueOnce(board);
+    renderPage(qc);
+    await waitFor(() => expect(fetchBoards).toHaveBeenCalled());
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    expect(kanbanRest).toHaveBeenCalledWith("/board?board=default");
+    expect(qc.getQueryData(boardKey("local", "default", false))).toEqual(board);
+    expect(qc.getQueryData(boardKey("local", "", false))).toBeUndefined();
+    expect($boardSlug.get()).toBe("team");
+    expect(await screen.findByText("默认板上的任务")).toBeTruthy();
+  });
 
   it("renders status overview, enabled cron jobs, IM channels, and keep-alive settings", async () => {
     renderPage();

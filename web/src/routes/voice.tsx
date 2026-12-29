@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { useQuery } from "@tanstack/react-query";
 import {
   AiVoiceIcon,
@@ -16,6 +17,12 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
+import {
+  getProfileSwitchGeneration,
+  isCurrentProfileGeneration,
+  useProfileSwitchGeneration,
+} from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import {
   getElevenLabsVoices,
   speakText,
@@ -479,13 +486,19 @@ function isVoiceDraftDirty(draft: VoiceSettingsDraft, baseline: VoiceSettingsDra
 
 export function VoiceRoute() {
   const profile = useActiveProfileName();
+  return <VoiceRouteInner key={profile} profile={profile} />;
+}
+
+function VoiceRouteInner({ profile }: { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
   const {
     data: config,
     isLoading: configLoading,
     isError: configIsError,
     error: configError,
     refetch: refetchConfig,
-  } = useConfig();
+  } = useConfig(true, profile);
   const {
     data: schema,
     isLoading: schemaLoading,
@@ -493,47 +506,86 @@ export function VoiceRoute() {
     error: schemaError,
     refetch: refetchSchema,
   } = useConfigSchema();
-  const { data: envVars } = useEnvVars();
-  const saveConfig = useSaveConfig();
-  const setEnv = useSetEnv();
+  const { data: envVars } = useEnvVars(profile);
+  const saveConfig = useSaveConfig(profile);
+  const setEnv = useSetEnv(profile);
   const { handle: micRecorder } = useMicRecorder();
+  const micRecorderRef = useRef(micRecorder);
+  micRecorderRef.current = micRecorder;
   const initialDraft = config ? voiceSettingsDraftFromConfig(config) : null;
   const [draft, setDraft] = useState<VoiceSettingsDraft | null>(() => initialDraft);
   const baselineRef = useRef<VoiceSettingsDraft | null>(initialDraft);
   const draftRef = useRef<VoiceSettingsDraft | null>(draft);
   draftRef.current = draft;
-  const syncedProfileRef = useRef<string>(profile);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [sttTesting, setSttTesting] = useState(false);
   const [ttsTesting, setTtsTesting] = useState(false);
   const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。");
+  const switchGen = useProfileSwitchGeneration();
+  const mountSwitchGenRef = useRef(switchGen);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mountedRef = useRef(true);
+  const sttTimerRef = useRef<number | null>(null);
+  const sttTimerResolveRef = useRef<(() => void) | null>(null);
+  const sttRecordingRef = useRef(false);
+
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+
+  const cancelActiveStt = useCallback(() => {
+    if (sttTimerRef.current !== null) {
+      window.clearTimeout(sttTimerRef.current);
+      sttTimerRef.current = null;
+    }
+    sttTimerResolveRef.current?.();
+    sttTimerResolveRef.current = null;
+    if (sttRecordingRef.current) {
+      sttRecordingRef.current = false;
+      micRecorderRef.current.cancel();
+    }
+  }, []);
+
+  const cancelActiveMedia = useCallback(() => {
+    cancelActiveStt();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+  }, [cancelActiveStt]);
+
+  // Cancel active mic/audio immediately if a soft profile switch begins before key={profile} unmounts.
+  useLayoutEffect(() => {
+    if (switchGen !== mountSwitchGenRef.current) {
+      cancelActiveMedia();
+    }
+  }, [cancelActiveMedia, switchGen]);
+
+  // Only clean up media resources on true unmount / key={profile} switch — never on rerenders.
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelActiveMedia();
+    };
+  }, [cancelActiveMedia]);
 
   useEffect(() => {
-    if (!config) {
-      if (syncedProfileRef.current !== profile) {
-        syncedProfileRef.current = profile;
-        baselineRef.current = null;
-        setDraft(null);
-      }
-      return;
-    }
+    if (!config) return;
     const nextFromConfig = voiceSettingsDraftFromConfig(config);
-    const profileChanged = syncedProfileRef.current !== profile;
     const prevBaseline = baselineRef.current;
     const prevDraft = draftRef.current;
-    const dirty = Boolean(
-      !profileChanged &&
-      prevBaseline &&
-      prevDraft &&
-      isVoiceDraftDirty(prevDraft, prevBaseline),
-    );
-    syncedProfileRef.current = profile;
+    const dirty = Boolean(prevBaseline && prevDraft && isVoiceDraftDirty(prevDraft, prevBaseline));
     baselineRef.current = nextFromConfig;
     if (!dirty) {
       setDraft(nextFromConfig);
     }
-  }, [config, profile]);
+  }, [config]);
 
   const activeDraft = draft ?? (config ? voiceSettingsDraftFromConfig(config) : null);
 
@@ -553,33 +605,81 @@ export function VoiceRoute() {
     [activeDraft, schema],
   );
 
-  const save = async () => {
-    if (!config || !activeDraft) return;
+  const isDraftDirty = Boolean(
+    activeDraft && baselineRef.current && isVoiceDraftDirty(activeDraft, baselineRef.current),
+  );
+
+  const saveDraft = async (options?: { silentSuccess?: boolean; startGen?: number }): Promise<boolean> => {
+    if (!config || !activeDraft) return false;
+    const startGen = options?.startGen ?? getProfileSwitchGeneration();
+    if (!isScopeActive(startGen)) return false;
     setFeedback(null);
     try {
       await saveConfig.mutateAsync(buildVoiceSaveConfig(config, activeDraft));
+      if (!isScopeActive(startGen)) return false;
       for (const update of buildVoiceEnvUpdates(activeDraft)) {
+        if (!isScopeActive(startGen)) return false;
         await setEnv.mutateAsync(update);
+        if (!isScopeActive(startGen)) return false;
       }
       const nextSavedDraft = { ...activeDraft, sttApiKey: "", ttsApiKey: "" };
       baselineRef.current = nextSavedDraft;
-      setDraft(nextSavedDraft);
-      setFeedback({ tone: "ok", message: "语音设置已保存。" });
+      if (isScopeActive(startGen)) {
+        setDraft(nextSavedDraft);
+        if (!options?.silentSuccess) {
+          setFeedback({ tone: "ok", message: "语音设置已保存。" });
+        }
+      }
+      return true;
     } catch (error) {
-      setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
+      if (isScopeActive(startGen)) {
+        setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
+      }
+      return false;
     }
+  };
+
+  const save = async () => {
+    await saveDraft();
   };
 
   const testStt = async () => {
     if (!activeDraft) return;
+    const startGen = getProfileSwitchGeneration();
     setSttTesting(true);
-    setFeedback({ tone: "info", message: `请开始说话，录音会在 ${Math.max(1, Math.trunc(activeDraft.maxRecordingSeconds || 120))} 秒内自动停止。` });
     try {
-      await micRecorder.start();
-      await new Promise((resolve) => window.setTimeout(resolve, Math.min(5, Math.max(1, activeDraft.maxRecordingSeconds)) * 1000));
-      const recording = await micRecorder.stop();
+      if (isDraftDirty) {
+        const savedOk = await saveDraft({ silentSuccess: true, startGen });
+        if (!savedOk || !isScopeActive(startGen)) return;
+      }
+      const testSeconds = Math.min(5, Math.max(1, Math.trunc(activeDraft.maxRecordingSeconds || 5)));
+      setFeedback({ tone: "info", message: `请开始说话，试录将在 ${testSeconds} 秒后自动停止并识别。` });
+      const recorder = micRecorderRef.current;
+      sttRecordingRef.current = true;
+      await recorder.start();
+      if (!isScopeActive(startGen)) {
+        sttRecordingRef.current = false;
+        recorder.cancel();
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        sttTimerResolveRef.current = resolve;
+        sttTimerRef.current = window.setTimeout(() => {
+          sttTimerRef.current = null;
+          sttTimerResolveRef.current = null;
+          resolve();
+        }, testSeconds * 1000);
+      });
+      if (!isScopeActive(startGen)) {
+        cancelActiveStt();
+        return;
+      }
+      const recording = await recorder.stop();
+      sttRecordingRef.current = false;
+      if (!isScopeActive(startGen)) return;
       if (!recording?.audio) throw new Error("没有录到声音，请再试一次。");
       const result = await transcribeAudioBlob(recording.audio, profile);
+      if (!isScopeActive(startGen)) return;
       setFeedback({
         tone: "ok",
         message: result.transcript
@@ -587,10 +687,13 @@ export function VoiceRoute() {
           : "识别完成，但没有识别出文字。请说得清楚一些，或换一个服务商试试。",
       });
     } catch (error) {
-      micRecorder.cancel();
-      setFeedback({ tone: "error", message: voiceErrorMessage(error, "语音识别测试失败") });
+      cancelActiveStt();
+      if (isScopeActive(startGen)) {
+        setFeedback({ tone: "error", message: voiceErrorMessage(error, "语音识别测试失败") });
+      }
     } finally {
-      setSttTesting(false);
+      if (sttRecordingRef.current) cancelActiveStt();
+      if (isScopeActive(startGen)) setSttTesting(false);
     }
   };
 
@@ -600,19 +703,32 @@ export function VoiceRoute() {
       setFeedback({ tone: "error", message: "请先填写试听文本。" });
       return;
     }
+    const startGen = getProfileSwitchGeneration();
     setTtsTesting(true);
     setFeedback(null);
     try {
+      if (isDraftDirty) {
+        const savedOk = await saveDraft({ silentSuccess: true, startGen });
+        if (!savedOk || !isScopeActive(startGen)) return;
+      }
       audioRef.current?.pause();
       const result = await speakText(text, profile);
+      if (!isScopeActive(startGen)) return;
       const audio = new Audio(result.data_url);
       audioRef.current = audio;
       await audio.play();
+      if (!isScopeActive(startGen)) {
+        audio.pause();
+        audio.src = "";
+        return;
+      }
       setFeedback({ tone: "ok", message: "正在播放试听…" });
     } catch (error) {
-      setFeedback({ tone: "error", message: voiceErrorMessage(error, "朗读测试失败") });
+      if (isScopeActive(startGen)) {
+        setFeedback({ tone: "error", message: voiceErrorMessage(error, "朗读测试失败") });
+      }
     } finally {
-      setTtsTesting(false);
+      if (isScopeActive(startGen)) setTtsTesting(false);
     }
   };
 

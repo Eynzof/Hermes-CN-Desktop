@@ -455,4 +455,22 @@ describe("ProfilesRoute Master-Detail workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "放弃更改" }));
     expect(descTextarea.value).toBe("AI 生成的新职责描述。");
   });
+
+  it("disables slug rename on the currently active non-default profile with an explicit hint", async () => {
+    mocks.active = "archivist";
+    renderRoute("/profiles?profile=archivist");
+    await screen.findByLabelText("人格（SOUL.md）");
+
+    const renameBtn = screen.getByRole("button", { name: "修改目录标识" }) as HTMLButtonElement;
+    expect(renameBtn.disabled).toBe(true);
+    expect(renameBtn.title).toContain("正在使用的档案不能修改目录标识");
+    expect(screen.getByText(/正在使用的档案不能修改目录标识/)).toBeTruthy();
+
+    // Switching active profile away re-enables slug rename for archivist.
+    cleanup();
+    mocks.active = "default";
+    renderRoute("/profiles?profile=archivist");
+    await screen.findByLabelText("人格（SOUL.md）");
+    expect((screen.getByRole("button", { name: "修改目录标识" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

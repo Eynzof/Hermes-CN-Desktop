@@ -2,7 +2,8 @@ import { GatewayRpcError } from "@/lib/gateway-client";
 import { normalizeWorkspacePath } from "@/lib/workspaces";
 
 /**
- * 对话工作目录的两条内核接口（内核 tui_gateway/contracts/sessions.py）：
+ * Canonical 将以下两条接口统一翻译为 session.mutate(workspace)，拒绝原因在 data.reason。
+ * 旧网关使用两条接口（内核 tui_gateway/contracts/sessions.py）：
  * - `session.cwd.set`：活会话、空闲时改目录；回复进行中内核拒绝（4009 session busy）。
  * - `session.workspace.move`：按存档 id 改 state.db 里的 cwd，活着的 agent 跟着换；
  *   cn.4 内核回复中也照做，所以桌面端调用前先用 `session.active_list` 查一遍，正在回复的不动。
@@ -40,6 +41,10 @@ function rpcCode(error: unknown): number | null {
   return typeof code === "number" ? code : null;
 }
 
+function rpcReason(error: unknown): string | undefined {
+  return (error as { data?: { reason?: string } } | null)?.data?.reason;
+}
+
 function rpcMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error ?? "");
 }
@@ -49,14 +54,14 @@ export function describeSessionWorkspaceError(error: unknown, action: Action, cw
   if (error instanceof SessionWorkspaceError) return error;
   const code = rpcCode(error);
   const message = rpcMessage(error);
-  const reason = (error as { data?: { reason?: string } } | null)?.data?.reason;
+  const reason = rpcReason(error);
   if (code === SESSION_BUSY || reason === "session_busy") {
     return new SessionWorkspaceError("busy", action === "cwd" ? CWD_BUSY_MESSAGE : MOVE_BUSY_MESSAGE);
   }
   if (code === PROFILE_MISSING) {
     return new SessionWorkspaceError("failed", "这个对话所属的档案已经不存在，没法改它的工作目录。");
   }
-  if (code === SESSION_NOT_FOUND) {
+  if (code === SESSION_NOT_FOUND || reason === "not_found") {
     return new SessionWorkspaceError("failed", "内核里找不到这个对话（可能已删除，或不在当前档案里）。");
   }
   if (code === CWD_MISSING) {
@@ -149,11 +154,13 @@ async function changeSessionWorkingDirectoryOnce(
       const info = await request<{ cwd?: string; branch?: string | null }>("session.cwd.set", {
         session_id: runtimeId,
         cwd,
+        ...(input.profile ? { profile: input.profile } : {}),
       });
       return { cwd: info?.cwd || cwd, branch: info?.branch ?? null };
     } catch (error) {
-      // 活会话已被网关回收：退回按存档 id 改。
-      if (!(rpcCode(error) === SESSION_NOT_LIVE && input.storedSessionId?.trim())) {
+      // Only legacy 4001 means a reaped session. Canonical 4001 includes
+      // session_busy and other refusals that must never fall back to a second write.
+      if (rpcCode(error) !== SESSION_NOT_LIVE || rpcReason(error) || !input.storedSessionId?.trim()) {
         throw describeSessionWorkspaceError(error, "cwd", cwd);
       }
     }
@@ -174,11 +181,11 @@ export interface MoveSessionInput {
  * 内核里正在回复（或等审批 / 澄清）的对话的存档 id 和网关 id。
  * 老内核没有这个方法或查询失败时返回空集合，不挡操作。
  */
-export async function busySessionKeys(request: GatewayRequest): Promise<Set<string>> {
+export async function busySessionKeys(request: GatewayRequest, profile?: string | null): Promise<Set<string>> {
   try {
     const result = await request<{ sessions?: Array<{ id?: string; session_key?: string; status?: string }> }>(
       "session.active_list",
-      {},
+      profile ? { profile } : {},
     );
     const keys = new Set<string>();
     for (const item of result?.sessions ?? []) {
@@ -199,7 +206,7 @@ export async function moveStoredSessionWorkspace(
   action: Action = "move",
 ): Promise<WorkspaceChangeResult> {
   const cwd = input.cwd.trim();
-  if (input.busy || (await busySessionKeys(request)).has(input.sessionKey)) {
+  if (input.busy || (await busySessionKeys(request, input.profile)).has(input.sessionKey)) {
     throw new SessionWorkspaceError("busy", action === "cwd" ? CWD_BUSY_MESSAGE : MOVE_BUSY_MESSAGE);
   }
   try {
@@ -249,13 +256,20 @@ export async function relocateSessionWorkspaces(
   cwd: string,
 ): Promise<RelocateOutcome> {
   const outcome: RelocateOutcome = { moved: [], busy: [], notFound: [], failed: [], cwd: cwd.trim() };
-  const busy = await busySessionKeys(request);
+  const busyByProfile = new Map<string, Set<string>>();
   const seen = new Set<string>();
   let attempted = false;
   for (const target of targets) {
     const key = target.sessionKey.trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    const profile = target.profile ?? "";
+    const identity = JSON.stringify([profile, key]);
+    if (!key || seen.has(identity)) continue;
+    seen.add(identity);
+    let busy = busyByProfile.get(profile);
+    if (!busy) {
+      busy = await busySessionKeys(request, profile);
+      busyByProfile.set(profile, busy);
+    }
     if (busy.has(key)) {
       outcome.busy.push(key);
       continue;
@@ -273,11 +287,16 @@ export async function relocateSessionWorkspaces(
     } catch (error) {
       const code = rpcCode(error);
       if (first && code === CWD_MISSING) throw describeSessionWorkspaceError(error, "move", outcome.cwd);
-      if (code === SESSION_NOT_FOUND && target.alias) {
+      const failure = describeSessionWorkspaceError(error, "move", outcome.cwd);
+      if (failure.reason === "busy") {
+        outcome.busy.push(key);
+        continue;
+      }
+      if ((code === SESSION_NOT_FOUND || rpcReason(error) === "not_found") && target.alias) {
         outcome.notFound.push(key);
         continue;
       }
-      outcome.failed.push({ sessionKey: key, message: describeSessionWorkspaceError(error, "move", outcome.cwd).message });
+      outcome.failed.push({ sessionKey: key, message: failure.message });
     }
   }
   return outcome;

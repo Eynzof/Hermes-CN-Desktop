@@ -5,12 +5,17 @@
 // "archived" (hidden from the session list but not deleted from the backend).
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::LazyLock;
 
+use crate::profile_name::is_valid_profile_name;
 use crate::ui_store;
 
 static ARCHIVE_ROUTE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^/api/sessions/([^/]+)/archive$").expect("valid archive route regex")
+    // Capture even a malformed multi-segment selector so validation rejects
+    // it before the HTTP client can resolve traversal segments.
+    regex::Regex::new(r"^/?api(?:/profiles/(?P<profile>.*?))?/sessions(?:/(?P<id>[^/]+)/archive|(?P<search>/search))?/?$")
+        .expect("valid archive route regex")
 });
 
 #[cfg(test)]
@@ -37,57 +42,141 @@ pub fn write_archive_state(hermes_home: &str, ids: &HashSet<String>) -> Result<(
     Ok(())
 }
 
-/// Check if a path matches /api/sessions/{id}/archive and extract the session ID.
-pub fn extract_archive_session_id(path: &str) -> Option<String> {
-    let url_path = if let Ok(url) = url::Url::parse(&format!("http://x{}", path)) {
-        url.path().to_string()
-    } else {
-        path.to_string()
-    };
-    let caps = ARCHIVE_ROUTE_RE.captures(&url_path)?;
-    let raw = caps.get(1)?.as_str().to_string();
-    let decoded = urlencoding::decode(&raw).ok()?.into_owned();
-    let trimmed = decoded.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
+fn decode_session_id(raw: &str) -> Option<String> {
+    let decoded = urlencoding::decode(raw).ok()?;
+    let id = decoded.trim();
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
-/// Handle a POST/PUT/DELETE request to /api/sessions/{id}/archive.
-/// Returns a JSON response body, or None if the path doesn't match.
-pub fn handle_archive_request(
+pub(crate) enum ArchiveRoute {
+    Pass,
+    Reply(u16, serde_json::Value),
+    Filter(ArchiveFilter),
+}
+
+/// Captured before the HTTP request, so a soft switch during the fetch cannot
+/// change the profile used to filter its response.
+pub(crate) struct ArchiveFilter {
+    home: String,
+    search: bool,
+    include_archived: bool,
+}
+
+fn archive_home(
+    active_home: &str,
+    home_base: &str,
+    profile: Option<&str>,
+) -> Result<String, &'static str> {
+    // A local `hermes -p work` attachment reports .../profiles/work for
+    // both homes. Use its actual parent for siblings and the default store.
+    let active = Path::new(active_home);
+    let (own_name, root) =
+        if let Some(dir) = active.parent().filter(|dir| dir.ends_with("profiles")) {
+            let name = active
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("无效的会话档案名")?;
+            if !is_valid_profile_name(name)
+                || dir.is_symlink()
+                || active.is_symlink()
+                || !active.is_dir()
+            {
+                return Err("无效的当前会话档案目录");
+            }
+            let root = dir
+                .parent()
+                .and_then(Path::to_str)
+                .ok_or("无效的会话档案根目录")?;
+            (name, root)
+        } else {
+            ("default", home_base)
+        };
+    let home = match profile {
+        None => active_home.to_owned(),
+        Some(name) if name == own_name => active_home.to_owned(),
+        Some("default") => root.to_owned(),
+        Some(name) => {
+            if !is_valid_profile_name(name) || root.trim().is_empty() {
+                return Err("无效的会话档案名或根目录");
+            }
+            let profiles = Path::new(root).join("profiles");
+            let target = profiles.join(name);
+            if profiles.is_symlink() || target.is_symlink() || !target.is_dir() {
+                return Err("会话档案目录不存在或是符号链接");
+            }
+            target.to_str().ok_or("无效的会话档案目录")?.to_owned()
+        }
+    };
+    if home.trim().is_empty() || ui_store::db_path(&home).is_symlink() {
+        return Err("无效的会话归档库路径");
+    }
+    Ok(home)
+}
+
+/// Resolve the selector once for both the local write and GET list/search
+/// paths. Do not normalize dot segments before validating a path selector.
+pub(crate) fn archive_route(
     path: &str,
     method: &str,
-    hermes_home: &str,
-) -> Option<(u16, serde_json::Value)> {
-    let session_id = extract_archive_session_id(path)?;
-    let upper = method.to_uppercase();
-
-    if !["POST", "PUT", "DELETE"].contains(&upper.as_str()) {
-        return Some((405, serde_json::json!({ "message": "method not allowed" })));
+    active_home: &str,
+    home_base: &str,
+) -> ArchiveRoute {
+    let path = path.split('#').next().unwrap_or_default();
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let Some(caps) = ARCHIVE_ROUTE_RE.captures(route) else {
+        return ArchiveRoute::Pass;
+    };
+    let id = caps.name("id");
+    if id.is_none() && !method.eq_ignore_ascii_case("GET") {
+        return ArchiveRoute::Pass;
     }
 
-    let mut archived = read_archive_state(hermes_home);
-    if upper == "DELETE" {
-        archived.remove(&session_id);
-    } else {
-        archived.insert(session_id.clone());
+    let bad_request = |error: &str| ArchiveRoute::Reply(400, serde_json::json!({"error": error}));
+    let mut profile = match caps.name("profile") {
+        Some(raw) => match urlencoding::decode(raw.as_str()) {
+            Ok(name) => Some(name),
+            Err(_) => return bad_request("无效的会话档案名"),
+        },
+        None => None,
+    };
+    let mut include_archived = false;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "profile" if profile.is_some() => return bad_request("重复的会话档案参数"),
+            "profile" => profile = Some(value),
+            "include_archived" => include_archived = value == "true",
+            _ => {}
+        }
     }
-
-    if let Err(e) = write_archive_state(hermes_home, &archived) {
-        return Some((500, serde_json::json!({ "error": e })));
+    let home = match archive_home(active_home, home_base, profile.as_deref()) {
+        Ok(home) => home,
+        Err(error) => return bad_request(error),
+    };
+    let Some(raw_id) = id else {
+        return ArchiveRoute::Filter(ArchiveFilter {
+            home,
+            search: caps.name("search").is_some(),
+            include_archived,
+        });
+    };
+    let Some(session_id) = decode_session_id(raw_id.as_str()) else {
+        return bad_request("无效的会话 ID");
+    };
+    let archived = match method.to_ascii_uppercase().as_str() {
+        "POST" | "PUT" => true,
+        "DELETE" => false,
+        _ => return ArchiveRoute::Reply(405, serde_json::json!({"message": "method not allowed"})),
+    };
+    // A single upsert cannot overwrite concurrent changes to other sessions.
+    if let Err(error) = ui_store::set_session_archived(&home, &session_id, archived) {
+        return ArchiveRoute::Reply(500, serde_json::json!({"error": error.to_string()}));
     }
-
-    Some((
+    ArchiveRoute::Reply(
         200,
         serde_json::json!({
-            "ok": true,
-            "session_id": session_id,
-            "archived": upper != "DELETE",
+            "ok": true, "session_id": session_id, "archived": archived,
         }),
-    ))
+    )
 }
 
 /// Filter or annotate archived sessions in a /api/sessions or
@@ -100,33 +189,19 @@ pub fn handle_archive_request(
 /// annotated with `"archived": true` so the desktop UI can present a dedicated
 /// "archived" scope. Non-archived items are left untouched (an absent field
 /// means "not archived" on the frontend).
-pub fn filter_archived_from_response(
-    path: &str,
-    method: &str,
-    hermes_home: &str,
-    body: &str,
-) -> String {
-    if method.to_uppercase() != "GET" {
-        return body.to_string();
+pub(crate) fn filter_archived_from_response(filter: ArchiveFilter, body: &str) -> String {
+    let ArchiveFilter {
+        home,
+        search,
+        include_archived,
+    } = filter;
+    // The profile may have been removed while the dashboard was responding.
+    // Filtering must never recreate its directory or an empty database.
+    let db = ui_store::db_path(&home);
+    if db.is_symlink() || !db.is_file() {
+        return body.to_owned();
     }
-
-    let (url_path, include_archived) =
-        if let Ok(url) = url::Url::parse(&format!("http://x{}", path)) {
-            let include_archived = url
-                .query_pairs()
-                .any(|(k, v)| k == "include_archived" && v == "true");
-            (url.path().to_string(), include_archived)
-        } else {
-            return body.to_string();
-        };
-
-    let is_sessions = url_path == "/api/sessions";
-    let is_search = url_path == "/api/sessions/search";
-    if !is_sessions && !is_search {
-        return body.to_string();
-    }
-
-    let archived = read_archive_state(hermes_home);
+    let archived = read_archive_state(&home);
     if archived.is_empty() {
         // Nothing to strip or annotate, in either mode.
         return body.to_string();
@@ -137,7 +212,7 @@ pub fn filter_archived_from_response(
         Err(_) => return body.to_string(),
     };
 
-    if is_sessions {
+    if !search {
         if let Some(sessions) = data.get_mut("sessions").and_then(|s| s.as_array_mut()) {
             if include_archived {
                 annotate_archived(sessions, "id", &archived);
@@ -159,20 +234,16 @@ pub fn filter_archived_from_response(
                 }
             }
         }
-    }
-
-    if is_search {
-        if let Some(results) = data.get_mut("results").and_then(|r| r.as_array_mut()) {
-            if include_archived {
-                annotate_archived(results, "session_id", &archived);
-            } else {
-                results.retain(|r| {
-                    r.get("session_id")
-                        .and_then(|id| id.as_str())
-                        .map(|id| !archived.contains(id))
-                        .unwrap_or(true)
-                });
-            }
+    } else if let Some(results) = data.get_mut("results").and_then(|r| r.as_array_mut()) {
+        if include_archived {
+            annotate_archived(results, "session_id", &archived);
+        } else {
+            results.retain(|r| {
+                r.get("session_id")
+                    .and_then(|id| id.as_str())
+                    .map(|id| !archived.contains(id))
+                    .unwrap_or(true)
+            });
         }
     }
 
@@ -231,6 +302,32 @@ mod tests {
             normalize_ids(&input),
             vec!["z".to_string(), "a".to_string()]
         );
+    }
+
+    fn extract_archive_session_id(path: &str) -> Option<String> {
+        let home = TempDir::new().unwrap();
+        let (status, body) = handle_archive_request(path, "POST", home_str(&home))?;
+        assert_eq!(status, 200);
+        Some(body["session_id"].as_str()?.to_owned())
+    }
+
+    fn handle_archive_request(
+        path: &str,
+        method: &str,
+        home: &str,
+    ) -> Option<(u16, serde_json::Value)> {
+        match archive_route(path, method, home, home) {
+            ArchiveRoute::Reply(status, body) => Some((status, body)),
+            _ => None,
+        }
+    }
+
+    fn filter_archived_from_response(path: &str, method: &str, home: &str, body: &str) -> String {
+        match archive_route(path, method, home, home) {
+            ArchiveRoute::Filter(filter) => super::filter_archived_from_response(filter, body),
+            ArchiveRoute::Pass => body.to_owned(),
+            ArchiveRoute::Reply(_, err) => panic!("unexpected response: {err}"),
+        }
     }
 
     // -------- extract_archive_session_id --------
@@ -316,6 +413,60 @@ mod tests {
     }
 
     // -------- handle_archive_request --------
+
+    #[test]
+    fn archive_selectors_follow_the_profile_root_and_reject_ambiguous_paths() {
+        let root = TempDir::new().unwrap();
+        let base = home_str(&root);
+        let a = root.path().join("profiles/A");
+        let b = root.path().join("profiles/B");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let active = a.to_str().unwrap();
+        let sibling = b.to_str().unwrap();
+        assert_eq!(archive_home(base, base, Some("default")).unwrap(), base);
+        assert_eq!(archive_home(active, base, None).unwrap(), active);
+        assert_eq!(archive_home(active, base, Some("default")).unwrap(), base);
+        let route = |path| archive_route(path, "POST", active, base);
+        for path in [
+            "/api/profiles/../sessions/S/archive",
+            "/api/profiles/..%2Fescape/sessions/S/archive",
+            "/api/profiles/B/sessions/S/archive?profile=A",
+            "/api/sessions/S/archive?profile=missing",
+        ] {
+            assert!(matches!(route(path), ArchiveRoute::Reply(400, _)), "{path}");
+        }
+        assert!(!root.path().join("profiles/missing").exists());
+        assert!(matches!(
+            route("/api/profiles/%42/sessions/S/archive"),
+            ArchiveRoute::Reply(200, _)
+        ));
+        assert!(read_archive_state(sibling).contains("S"));
+        assert!(!ui_store::db_path(active).exists());
+        assert!(!ui_store::db_path(base).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_rejects_redirected_profile_or_database() {
+        let root = TempDir::new().unwrap();
+        let base = home_str(&root);
+        let profiles = root.path().join("profiles");
+        let a = profiles.join("A");
+        std::fs::create_dir_all(&a).unwrap();
+        std::os::unix::fs::symlink(&a, profiles.join("B")).unwrap();
+        assert!(archive_home(base, base, Some("B")).is_err());
+        let link = profiles.join("B");
+        let linked_home = link.to_str().unwrap();
+        assert!(archive_home(linked_home, linked_home, Some("B")).is_err());
+        assert!(archive_home(linked_home, linked_home, None).is_err());
+        std::os::unix::fs::symlink(
+            ui_store::db_path(base),
+            ui_store::db_path(a.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(archive_home(base, base, Some("A")).is_err());
+    }
 
     #[test]
     fn handle_post_adds_session_to_state() {

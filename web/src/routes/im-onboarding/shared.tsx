@@ -1015,7 +1015,7 @@ export function PlatformOpenNotice({
           : "现在找得到机器人的人都能用，不用你允许。想改成逐个允许："}在环境设置里关掉“{platformLabel}允许所有人”，并去掉允许名单里的 *（也检查 GATEWAY_ALLOW_ALL_USERS、GATEWAY_ALLOWED_USERS，以及 config.yaml 里的 allowed_users 和 allow_all_users），保存后重启网关。
         {gatewayStart.message ? ` ${gatewayStart.message}` : null}
       </span>
-      <Link className={s.inlineBtn} to="/env">打开环境设置</Link>
+      <Link className={s.inlineBtn} to="/env-vars">打开环境设置</Link>
       <button className={s.inlineBtn} type="button" onClick={gatewayStart.onStart} disabled={gatewayStart.busy}>重启网关</button>
     </div>
   );

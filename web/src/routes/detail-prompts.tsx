@@ -30,7 +30,13 @@ export function DetailPendingOverlays({
   if (!pendingApproval && !pendingSecret && !pendingClarification) return null;
   return (
     <>
-      {pendingApproval ? <ApprovalCard approval={pendingApproval} profile={ownerProfile} /> : null}
+      {pendingApproval ? (
+        <ApprovalCard
+          key={`${ownerProfile}:${pendingApproval.sessionId}:${pendingApproval.requestId}`}
+          approval={pendingApproval}
+          profile={ownerProfile}
+        />
+      ) : null}
       {pendingSecret ? <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} /> : null}
       {pendingClarification ? (
         <ClarificationDialog

@@ -24,6 +24,7 @@ export function useMcpOAuth(name: string) {
   const flowId = useRef<string | null>(null);
   const flowProfile = useRef<string>(profile);
   const starting = useRef<Promise<McpOAuthFlow> | null>(null);
+  const scopeRef = useRef(`${profile}:${name}`);
   const cancel = async () => {
     const run = ++generation.current;
     setPhase("cancel");
@@ -40,13 +41,22 @@ export function useMcpOAuth(name: string) {
       if (run === generation.current) setPhase(null);
     }
   };
-  useEffect(() => () => {
-    generation.current += 1;
-    const id = flowId.current;
-    const owner = flowProfile.current;
-    flowId.current = null;
-    if (id) void deleteJSON(flowPath(id, owner)).catch(() => {});
-  }, [name]);
+  useEffect(() => {
+    const nextScope = `${profile}:${name}`;
+    if (scopeRef.current !== nextScope) {
+      scopeRef.current = nextScope;
+      setPhase(null);
+      setMessage("");
+    }
+    return () => {
+      generation.current += 1;
+      const id = flowId.current;
+      const owner = flowProfile.current;
+      flowId.current = null;
+      starting.current = null;
+      if (id) void deleteJSON(flowPath(id, owner)).catch(() => {});
+    };
+  }, [name, profile]);
 
   const authorize = async (): Promise<boolean> => {
     const run = ++generation.current;
@@ -97,16 +107,19 @@ export function useMcpOAuth(name: string) {
   };
 
   const logout = async () => {
+    const run = ++generation.current;
     const owner = profile;
     setPhase("logout");
     try {
       await deleteJSON(withProfileQuery(`/api/mcp/servers/${encodeURIComponent(name)}/auth`, owner));
       await reloadMcp(owner);
       await qc.invalidateQueries({ queryKey: ["mcp-servers-full"] });
-      setMessage("已退出登录并停用服务");
+      if (run === generation.current) setMessage("已退出登录并停用服务");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "退出登录失败");
-    } finally { setPhase(null); }
+      if (run === generation.current) setMessage(error instanceof Error ? error.message : "退出登录失败");
+    } finally {
+      if (run === generation.current) setPhase(null);
+    }
   };
   return { busy: phase !== null, authorizing: phase === "authorize", message, authorize, cancel, logout };
 }

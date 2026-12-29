@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSetAtom } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -9,6 +9,7 @@ import {
   UiSlidersIcon,
 } from "@hermes/icons";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   useAddMemoryEntry,
   useMemory,
@@ -72,7 +73,8 @@ function CapacityBar({
 }
 
 export function MemoryRoute() {
-  return runtime.isRemote() ? <RemoteMemoryRoute /> : <LocalMemoryRoute />;
+  const profile = useActiveProfileName();
+  return runtime.isRemote() ? <RemoteMemoryRoute /> : <LocalMemoryRoute key={profile} profile={profile} />;
 }
 
 function RemoteMemoryRoute() {
@@ -138,10 +140,10 @@ function RemoteMemoryRoute() {
   );
 }
 
-function LocalMemoryRoute() {
+function LocalMemoryRoute({ profile }: { profile: string }) {
   const memoryQuery = useMemory();
-  const { data: config } = useConfig();
-  const patchConfig = usePatchConfig();
+  const { data: config } = useConfig(true, profile);
+  const patchConfig = usePatchConfig(profile);
   const memoryWriteEnabled = config?.memory?.memory_enabled !== false;
   const userProfileWriteEnabled = config?.memory?.user_profile_enabled !== false;
   const pendingSummary = useMemoryPendingSummary();
@@ -161,11 +163,19 @@ function LocalMemoryRoute() {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editContent, setEditContent] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
-  const [userContent, setUserContent] = useState("");
+  const data = memoryQuery.data;
+  const [userContent, setUserContent] = useState(() => data?.user.content ?? "");
   const [userDirty, setUserDirty] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
+  const savedFlashTimerRef = useRef<number | null>(null);
 
-  const data = memoryQuery.data;
+  useEffect(() => {
+    return () => {
+      if (savedFlashTimerRef.current !== null) {
+        window.clearTimeout(savedFlashTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!data || userDirty) return;
@@ -173,7 +183,13 @@ function LocalMemoryRoute() {
   }, [data, userDirty]);
 
   const isLoading = memoryQuery.isLoading;
-  const error = memoryQuery.error || addEntry.error || updateEntry.error || saveUser.error;
+  const error =
+    memoryQuery.error ||
+    addEntry.error ||
+    updateEntry.error ||
+    removeEntry.error ||
+    saveUser.error ||
+    patchConfig.error;
 
   const handleAdd = () => {
     const content = newEntry.trim();
@@ -187,8 +203,8 @@ function LocalMemoryRoute() {
   };
 
   const handleSaveEdit = () => {
-    if (editingIndex === null) return;
-    updateEntry.mutate({ index: editingIndex, content: editContent }, {
+    if (editingIndex === null || !editContent.trim()) return;
+    updateEntry.mutate({ index: editingIndex, content: editContent.trim() }, {
       onSuccess: () => {
         setEditingIndex(null);
         setEditContent("");
@@ -201,7 +217,13 @@ function LocalMemoryRoute() {
       onSuccess: () => {
         setUserDirty(false);
         setSavedFlash(true);
-        window.setTimeout(() => setSavedFlash(false), 1600);
+        if (savedFlashTimerRef.current !== null) {
+          window.clearTimeout(savedFlashTimerRef.current);
+        }
+        savedFlashTimerRef.current = window.setTimeout(() => {
+          savedFlashTimerRef.current = null;
+          setSavedFlash(false);
+        }, 1600);
       },
     });
   };
@@ -300,11 +322,19 @@ function LocalMemoryRoute() {
 
         {memoryQuery.isError && !data ? (
           <>
-            <div className={s.errorState}>记忆读取失败：{errorMessage(memoryQuery.error)}</div>
+            {patchConfig.error ? (
+              <div className={s.errorState} role="alert">{errorMessage(patchConfig.error)}</div>
+            ) : null}
+            <div className={s.errorState} role="alert">记忆读取失败：{errorMessage(memoryQuery.error)}</div>
             <Button type="button" variant="outline" onClick={() => void memoryQuery.refetch()}>重试</Button>
           </>
         ) : isLoading || !data ? (
-          <LoadingState variant="page" label="正在加载记忆…" />
+          <>
+            {patchConfig.error ? (
+              <div className={s.errorState} role="alert">{errorMessage(patchConfig.error)}</div>
+            ) : null}
+            <LoadingState variant="page" label="正在加载记忆…" />
+          </>
         ) : (
           <>
             <PendingMemoryBanner pendingCount={pendingCount} onOpen={() => openPendingDialog()} />
@@ -356,7 +386,7 @@ function LocalMemoryRoute() {
             </button>
           </div>
 
-          {error && <div className={s.errorState}>{errorMessage(error)}</div>}
+          {error && <div className={s.errorState} role="alert">{errorMessage(error)}</div>}
 
           {tab === "entries" && (
             <section className={s.panel}>
@@ -407,7 +437,7 @@ function LocalMemoryRoute() {
                           <div className={s.formActions}>
                             <span>{editContent.length} 字符</span>
                             <Button type="button" variant="outline" size="sm" onClick={() => setEditingIndex(null)}>取消</Button>
-                            <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleSaveEdit} loading={updateEntry.isPending}>保存</Button>
+                            <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleSaveEdit} loading={updateEntry.isPending} disabled={!editContent.trim()}>保存</Button>
                           </div>
                         </div>
                       ) : (
@@ -418,8 +448,19 @@ function LocalMemoryRoute() {
                             {confirmDelete === entry.index ? (
                               <span className={s.confirmDelete}>
                                 确定删除？
-                                <Button type="button" variant="plain" size="xs" onClick={() => removeEntry.mutate(entry.index, { onSuccess: () => setConfirmDelete(null) })}>是</Button>
-                                <Button type="button" variant="plain" size="xs" onClick={() => setConfirmDelete(null)}>否</Button>
+                                <Button
+                                  type="button"
+                                  variant="plain"
+                                  size="xs"
+                                  disabled={removeEntry.isPending}
+                                  onClick={() => {
+                                    if (removeEntry.isPending) return;
+                                    removeEntry.mutate(entry.index, { onSuccess: () => setConfirmDelete(null) });
+                                  }}
+                                >
+                                  是
+                                </Button>
+                                <Button type="button" variant="plain" size="xs" disabled={removeEntry.isPending} onClick={() => setConfirmDelete(null)}>否</Button>
                               </span>
                             ) : (
                               <Button type="button" variant="plain" size="xs" aria-label="删除记忆" onClick={() => setConfirmDelete(entry.index)}><ChatDeleteIcon size={12} /></Button>

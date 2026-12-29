@@ -4,7 +4,6 @@ import { createStore } from "jotai";
 import { afterEach, describe, expect, it } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
 import {
-  __resetNativeCliSessions,
   cliDelegationsBySessionAtom,
   routeCliDelegationGatewayEventAtom,
   type CliDelegationEntry,
@@ -12,10 +11,7 @@ import {
 import { CliDelegationCard, entryFromChatTool } from "./cli-delegation-card";
 import type { ChatToolItem } from "./chat-types";
 
-afterEach(() => {
-  cleanup();
-  __resetNativeCliSessions();
-});
+afterEach(cleanup);
 
 function makeEntry(overrides: Partial<CliDelegationEntry> = {}): CliDelegationEntry {
   return {

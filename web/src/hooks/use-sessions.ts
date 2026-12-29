@@ -44,6 +44,7 @@ export {
 };
 import { runtime } from "@/lib/runtime";
 import {
+  canUseBareSessionKey,
   launchProfile,
   noteListedSessions,
   sessionProfileOf,
@@ -52,11 +53,7 @@ import {
   withProfileQuery,
 } from "@/lib/session-profile";
 import { isSessionPinned, readSessionTitleOverrides, unpinSessions } from "@/lib/session-ui-state";
-import {
-  getSessionFolderId,
-  pruneDeletedSessionsFromFolders,
-  removeSessionFromGrouping,
-} from "@/lib/session-folders";
+import { pruneDeletedSessionsFromFolders, removeSessionFromGrouping } from "@/lib/session-folders";
 import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive-undo";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { forgetRememberedChatSessions } from "@/lib/chat-route-memory";
@@ -602,74 +599,64 @@ export interface UseArchiveSessionOptions {
   recordUndoToast?: boolean;
 }
 
-export function useArchiveSession(options?: UseArchiveSessionOptions) {
+// A restored backup can contain an identical id. Require the clicked row's
+// profile even for a delayed commit or undo after a profile switch.
+interface ArchiveTarget {
+  id: string;
+  profile: string;
+  /** A single attached CLI can return work rows under the default list key. */
+  cacheProfile?: string;
+}
+
+function useArchiveMutation(archived: boolean, recordUndoToast = false) {
   const qc = useQueryClient();
-  const activeProfile = useActiveProfileName();
-  const recordUndoToast = options?.recordUndoToast !== false;
   return useMutation({
-    mutationFn: (id: string) => {
-      const owner = sessionProfileOf(id) ?? activeProfile;
-      return postJSON(
-        withProfileQuery(`/api/sessions/${encodeURIComponent(id)}/archive`, owner),
-        {},
-        MutationOkResponse,
-      );
+    mutationFn: ({ id, profile }: ArchiveTarget) => {
+      const path = `/api/sessions/${encodeURIComponent(id)}/archive?profile=${encodeURIComponent(profile)}`;
+      return archived
+        ? postJSON(path, {}, MutationOkResponse)
+        : deleteJSON(path, undefined, MutationOkResponse);
     },
-    onMutate: async (id) => {
-      await Promise.all([
-        qc.cancelQueries({ queryKey: ["sessions"] }),
-        qc.cancelQueries({ queryKey: ["sessions-search"] }),
-      ]);
-      const sessionSnapshots = qc.getQueriesData<SessionsResponse>({ queryKey: ["sessions"] });
-      const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>({
-        queryKey: ["sessions-search"],
-      });
+    onMutate: async ({ id, profile, cacheProfile }) => {
+      const scope = runtime.isManaged() ? profile : cacheProfile?.trim() || launchProfile();
+      const lists = { queryKey: ["sessions", scope] };
+      const searches = { queryKey: ["sessions-search", scope] };
+      const preserveBareKey = !canUseBareSessionKey(id, profile);
+      await Promise.all([qc.cancelQueries(lists), qc.cancelQueries(searches)]);
+      const sessionSnapshots = qc.getQueriesData<SessionsResponse>(lists);
+      const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>(searches);
+      qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
+      qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
 
-      let archivedRow: SessionSummary | undefined;
-      for (const [, data] of sessionSnapshots) {
-        const hit = data?.sessions.find((session) => session.id === id);
-        if (hit) {
-          archivedRow = hit;
-          break;
-        }
+      const snapshots = { sessionSnapshots, searchSnapshots, lists, searches, preserveBareKey };
+      if (!recordUndoToast) return { ...snapshots, title: undefined };
+      const row = sessionSnapshots
+        .map(([, data]) => data?.sessions.find((session) => session.id === id))
+        .find(Boolean);
+      const override = preserveBareKey ? undefined : readSessionTitleOverrides()[id];
+      return {
+        ...snapshots,
+        title: row
+          ? sessionDisplayTitle({ id, title: override ?? row.title, preview: row.preview })
+          : override ?? `对话 ${id.slice(0, 8)}`,
+      };
+    },
+    onSuccess: (_result, { id, profile }, context) => {
+      if (!archived) {
+        forgetArchivedSession(id, profile);
+        return;
       }
-      const titleOverrides = readSessionTitleOverrides();
-      const title = archivedRow
-        ? sessionDisplayTitle({
-            id: archivedRow.id,
-            title: titleOverrides[archivedRow.id] ?? archivedRow.title,
-            preview: archivedRow.preview,
-          })
-        : titleOverrides[id] ?? `对话 ${id.slice(0, 8)}`;
-      const wasPinned = isSessionPinned(id);
-      const profile = archivedRow?.profile ?? sessionProfileOf(id);
-      const previousFolderId = getSessionFolderId(id, profile);
-
       forgetRememberedChatSessions([{ id, profile }]);
-      qc.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
-        withoutSessions(data, [id]),
-      );
-      qc.setQueriesData<{ results: SearchResult[] }>({ queryKey: ["sessions-search"] }, (data) =>
-        withoutSearchResults(data, [id]),
-      );
-
-      return { sessionSnapshots, searchSnapshots, title, wasPinned, previousFolderId, profile };
-    },
-    onSuccess: (_result, id, context) => {
-      forgetRememberedChatSessions([{ id, profile: context?.profile }]);
-      unpinSessions([id]);
-      const { previousFolderId: removedFolderId } = removeSessionFromGrouping(id, context?.profile);
-      if (recordUndoToast) {
-        rememberArchivedSession({
-          sessionId: id,
-          title: context?.title ?? `对话 ${id.slice(0, 8)}`,
-          profile: context?.profile,
-          wasPinned: context?.wasPinned,
-          previousFolderId: context?.previousFolderId ?? removedFolderId,
-        });
+      // An owner switch or a newly discovered duplicate can also happen in flight.
+      const preserveBareKey = context?.preserveBareKey || !canUseBareSessionKey(id, profile);
+      const wasPinned = !preserveBareKey && isSessionPinned(id);
+      if (wasPinned) unpinSessions([id]);
+      const { previousFolderId } = removeSessionFromGrouping(id, profile, { preserveBareKey });
+      if (context?.title !== undefined) {
+        rememberArchivedSession({ sessionId: id, profile, title: context.title, wasPinned, previousFolderId });
       }
     },
-    onError: (_error, _id, context) => {
+    onError: (_error, _target, context) => {
       for (const [queryKey, data] of context?.sessionSnapshots ?? []) {
         qc.setQueryData(queryKey, data);
       }
@@ -677,61 +664,18 @@ export function useArchiveSession(options?: UseArchiveSessionOptions) {
         qc.setQueryData(queryKey, data);
       }
     },
-    onSettled: () => {
-      invalidateSessionLists(qc);
+    onSettled: (_result, _error, _target, context) => {
+      if (!context) return;
+      void qc.invalidateQueries(context.lists);
+      void qc.invalidateQueries(context.searches);
     },
   });
 }
 
-// Inverse of useArchiveSession: DELETE /api/sessions/{id}/archive un-archives a
-// session (see handle_archive_request DELETE branch). The mutation optimistically
-// drops the row from the archived view; onSettled re-fetches so it reappears in
-// the active list. The caller is on the archived scope, so the brief removal is
-// only ever observed where the row should disappear.
+export function useArchiveSession(options?: UseArchiveSessionOptions) {
+  return useArchiveMutation(true, options?.recordUndoToast !== false);
+}
+
 export function useUnarchiveSession() {
-  const qc = useQueryClient();
-  const activeProfile = useActiveProfileName();
-  return useMutation({
-    mutationFn: (id: string) => {
-      const owner = sessionProfileOf(id) ?? activeProfile;
-      return deleteJSON(
-        withProfileQuery(`/api/sessions/${encodeURIComponent(id)}/archive`, owner),
-        undefined,
-        MutationOkResponse,
-      );
-    },
-    onMutate: async (id) => {
-      await Promise.all([
-        qc.cancelQueries({ queryKey: ["sessions"] }),
-        qc.cancelQueries({ queryKey: ["sessions-search"] }),
-      ]);
-      const sessionSnapshots = qc.getQueriesData<SessionsResponse>({ queryKey: ["sessions"] });
-      const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>({
-        queryKey: ["sessions-search"],
-      });
-
-      qc.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
-        withoutSessions(data, [id]),
-      );
-      qc.setQueriesData<{ results: SearchResult[] }>({ queryKey: ["sessions-search"] }, (data) =>
-        withoutSearchResults(data, [id]),
-      );
-
-      return { sessionSnapshots, searchSnapshots };
-    },
-    onSuccess: (_result, id) => {
-      forgetArchivedSession(id);
-    },
-    onError: (_error, _id, context) => {
-      for (const [queryKey, data] of context?.sessionSnapshots ?? []) {
-        qc.setQueryData(queryKey, data);
-      }
-      for (const [queryKey, data] of context?.searchSnapshots ?? []) {
-        qc.setQueryData(queryKey, data);
-      }
-    },
-    onSettled: () => {
-      invalidateSessionLists(qc);
-    },
-  });
+  return useArchiveMutation(false);
 }

@@ -3,6 +3,7 @@ import { useAtomValue } from "jotai";
 import { CtrlCloseIcon, ImResetIcon } from "@hermes/icons";
 import { useUnarchiveSession } from "@/hooks/use-sessions";
 import { assignSessionToFolder } from "@/lib/session-folders";
+import { canUseBareSessionKey } from "@/lib/session-profile";
 import { pinSession } from "@/lib/session-ui-state";
 import {
   ARCHIVE_UNDO_TTL_MS,
@@ -31,12 +32,13 @@ export function ArchiveUndoToast() {
 
   const restore = useCallback(
     async (target: ArchiveUndoEntry) => {
-      await unarchiveSession.mutateAsync(target.sessionId);
-      if (target.wasPinned) {
+      const profile = target.profile ?? "default";
+      await unarchiveSession.mutateAsync({ id: target.sessionId, profile });
+      if (target.wasPinned && canUseBareSessionKey(target.sessionId, profile)) {
         pinSession(target.sessionId);
       }
       if (target.previousFolderId) {
-        assignSessionToFolder(target.sessionId, target.previousFolderId, target.profile);
+        assignSessionToFolder(target.sessionId, target.previousFolderId, profile, { preserveBareKey: true });
       }
       return true;
     },

@@ -156,7 +156,12 @@ export function translateLegacyAnswer(method: string, params: Record<string, unk
       if (questionId) {
         return {
           kind: "lock",
-          params: { request_id: id, question_id: questionId, answer: typeof answer === "string" || answer === null ? answer : "" },
+          params: {
+            request_id: id,
+            question_id: questionId,
+            answer: typeof answer === "string" || answer === null ? answer : "",
+            ...(str(params.profile)?.trim() ? { profile: params.profile } : {}),
+          },
         };
       }
       // 没有 question_id：用户发了新消息，整组提问跳过（已锁定的答案服务端保留）。

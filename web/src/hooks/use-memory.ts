@@ -138,6 +138,7 @@ export function useUpdateMemoryEntry() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ index, content }: { index: number; content: string }): Promise<MemoryMutationResult> => {
+      if (!content.trim()) throw new Error("记忆内容不能为空");
       const result = await ensureMemoryBridge().updateMemoryEntry!(index, content);
       if (!result.success) throw new Error(result.error || "更新记忆失败");
       return result;
@@ -149,7 +150,11 @@ export function useUpdateMemoryEntry() {
 export function useRemoveMemoryEntry() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (index: number): Promise<boolean> => ensureMemoryBridge().removeMemoryEntry!(index),
+    mutationFn: async (index: number): Promise<boolean> => {
+      const removed = await ensureMemoryBridge().removeMemoryEntry!(index);
+      if (!removed) throw new Error("没有找到这条记忆，可能已被删除，请刷新重试。");
+      return removed;
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["memory"] }),
   });
 }

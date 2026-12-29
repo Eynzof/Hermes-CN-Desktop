@@ -191,6 +191,12 @@ export class GatewayClient {
         release();
         return this.connectVerified(options, protocols);
       };
+      const onRetryableError = () => {
+        if (!active) return;
+        release(); // An error listener may synchronously start the next connection.
+        this.setState("error");
+        if (!this.connectPromise) this.scheduleReconnect();
+      };
       const ready = webapp ? connectWebappWithTicket(runtime.getCurrentProfile(), {
         isClosed: () => !active,
         dial,
@@ -199,18 +205,11 @@ export class GatewayClient {
           this.authSuspended = true;
           this.cancelReconnect();
         },
-        onRetryableError: () => {
-          if (!active) return;
-          this.setState("error");
-          this.scheduleReconnect();
-        },
+        onRetryableError,
       }) : ensureBackendCompatible().then(() => dial());
       ready.then(resolve, (error) => {
-        if (active && !webapp && getVersionCheckState().kind === "unavailable") {
-          this.setState("error");
-          this.scheduleReconnect();
-        }
-        release();
+        if (active && !webapp && getVersionCheckState().kind === "unavailable") onRetryableError();
+        else release();
         reject(error);
       });
     });

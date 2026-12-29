@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clarifyChoiceLabel } from "./gateway-server-requests";
+import { clarifyChoiceLabel, translateLegacyAnswer } from "./gateway-server-requests";
 
 describe("clarifyChoiceLabel", () => {
   it("把内核加的 (Recommended) 后缀显示成中文", () => {
@@ -11,4 +11,9 @@ describe("clarifyChoiceLabel", () => {
     expect(clarifyChoiceLabel("Windows")).toBe("Windows");
     expect(clarifyChoiceLabel("(Recommended) 放在前面")).toBe("(Recommended) 放在前面");
   });
+});
+
+it.each([undefined, null, "", "  ", 3])("omits invalid profile %j from the lock RPC", (profile) => {
+  const params = { request_id: "srq-1", question_id: "q", answer: null };
+  expect(translateLegacyAnswer("clarify.respond", { ...params, profile })).toStrictEqual({ kind: "lock", params });
 });

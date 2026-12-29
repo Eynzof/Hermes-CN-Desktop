@@ -7,7 +7,7 @@
     color: var(--h-text);
     border: 1px solid var(--h-line-strong);
     border-radius: var(--h-popover-radius);
-    box-shadow: var(--h-shadow-popover, var(--h-shadow-modal));
+    box-shadow: var(--h-shadow-modal);
     outline: none;
     font-family: var(--h-font-ui);
     animation: hermesMenuIn var(--h-duration-fast, 110ms) ease-out;

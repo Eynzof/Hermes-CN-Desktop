@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionUsageResult } from "@hermes/protocol";
+import { buildComposerContextUsage } from "@/lib/context-usage";
+import { normalizeCanonicalResult } from "@/lib/gateway-canonical";
+import { SessionUsageResult } from "@hermes/protocol";
 import { readSessionRouteFromStore } from "@/stores/session-route";
 import { useSessionUsagePolling, usageNeedsResume } from "./use-session-usage-polling";
 
@@ -66,6 +68,35 @@ describe("useSessionUsagePolling", () => {
     act(() => emit("message.complete", "gw-1", { usage: { context_used: 1200 } }));
     expect(result.current[0]).toMatchObject({ context_used: 1200 });
     expect(getSessionUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps measured context across a usage event, flat stats refresh, and a cold reply", async () => {
+    const route = {
+      model: "m", provider: "p", source: "session_pick", revision: 4,
+      token: "rt1:33333333333333333333333333333333",
+    };
+    const stats = { context_tokens: 8000, context_length: 32000, compression_count: 2, route, api_calls: 6 };
+    const getSessionUsage = vi.fn(async () => SessionUsageResult.parse(normalizeCanonicalResult("session.usage", stats, {})));
+    const { result } = mount(getSessionUsage);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    act(() => emit("session.usage", "gw-1", { usage: { context_used: 6000, context_max: 32000, compressions: 1 } }));
+    await act(async () => { await result.current[2]("gw-1"); });
+    expect(result.current[0]).toMatchObject({ ...stats, context_used: 8000, context_max: 32000, compressions: 2 });
+    const composer = () => buildComposerContextUsage({ live: result.current[0], estimatedUsed: 22 });
+    expect(composer()).toMatchObject({ used: 8000, max: 32000, compressions: 2, estimated: false });
+    const cold = { context_tokens: 0, context_length: null, compression_count: 2 };
+    act(() => result.current[1](SessionUsageResult.parse(normalizeCanonicalResult("session.stats", cold, {})), 5));
+    expect(composer()).toMatchObject({ used: 8000, max: 32000, estimated: false });
+  });
+
+  it("discards a pre-compression measurement until a new measurement arrives", async () => {
+    const { result } = mount(async () => ({ context_used: 8000, context_max: 32000, compressions: 1 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const cold = { context_tokens: 0, context_length: null, compression_count: 2 };
+    act(() => result.current[1](SessionUsageResult.parse(normalizeCanonicalResult("session.stats", cold, {})), 1));
+    expect(result.current[0]).toMatchObject({ context_used: 0, compressions: 2 });
+    act(() => emit("session.usage", "gw-1", { usage: { context_used: 2000, compressions: 2 } }));
+    expect(result.current[0]?.context_used).toBe(2000);
   });
 
   it("stops asking about a runtime Core reports as reaped and keeps the last figure", async () => {
