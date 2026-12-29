@@ -13,7 +13,10 @@ import {
 import type { BackupExportResult, BackupImportResult } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
-import { applyRuntimeConfigUpdate } from "@/lib/runtime-transition";
+import {
+  applyRuntimeConfigUpdate,
+  isProfileGenerationSupersededByLock,
+} from "@/lib/runtime-transition";
 import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import {
@@ -23,6 +26,7 @@ import {
 } from "@/lib/session-profile";
 import {
   beginProfileReconciliationLock,
+  claimProfileReconciliationLockToken,
   failProfileReconciliationLock,
   flushUiStore,
   isUiStoreReady,
@@ -130,12 +134,17 @@ export function BackupRoute() {
       const importStartSwitchGen = getProfileSwitchGeneration();
       void flushUiStore().catch(() => {});
       const result = await api({ preserveCronEnabled });
+      const bridgeReconcileToken = claimProfileReconciliationLockToken(result);
       setLastImport(result);
       if (result.canceled) {
+        releaseProfileReconciliationLock(bridgeReconcileToken);
         setMessage("已取消导入。");
         return;
       }
-      if (!result.ok && !result.recoveredPreviousProfile) throw new Error(result.error || "导入备份失败");
+      if (!result.ok && !result.recoveredPreviousProfile) {
+        releaseProfileReconciliationLock(bridgeReconcileToken);
+        throw new Error(result.error || "导入备份失败");
+      }
       const target = result.targetProfileName ?? "restored";
 
       // Authoritative staleness check BEFORE applying runtime state, KV overrides, or
@@ -148,7 +157,8 @@ export function BackupRoute() {
       const hasNativeGen = typeof result.profileGeneration === "number";
       const isSupersededLocally = () =>
         hasNativeGen
-          ? runtime.isProfileGenerationStale(result.profileGeneration)
+          ? runtime.isProfileGenerationStale(result.profileGeneration) ||
+            isProfileGenerationSupersededByLock(result.profileGeneration)
           : !isCurrentProfileGeneration(importStartSwitchGen);
 
       type AuthorityCheckOutcome =
@@ -203,20 +213,26 @@ export function BackupRoute() {
 
       const expectedRestoredProfile = result.ok && result.targetProfileName ? result.targetProfileName : undefined;
       if (isSupersededLocally()) {
+        releaseProfileReconciliationLock(bridgeReconcileToken);
         setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
         return;
       }
 
-      // Engage operation-scoped reconciliation lock BEFORE the first authority read (R7 P1-1)
-      // when a committed transition requires authoritative verification (`fetchRuntimeConfig`).
+      // Carry the bridge-acquired lock (R8 P1) or engage a new operation-scoped lock BEFORE
+      // the first authority read (R7 P1-1) so the departing profile stays locked until hydration.
       const needsAuthorityVerification =
         Boolean(expectedRestoredProfile) && typeof window.hermesDesktop?.fetchRuntimeConfig === "function";
-      const reconcileToken = needsAuthorityVerification
-        ? beginProfileReconciliationLock(result.profileGeneration)
-        : null;
-      if (needsAuthorityVerification && reconcileToken === null) {
-        setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
-        return;
+      let reconcileToken = bridgeReconcileToken;
+      if (reconcileToken === null && needsAuthorityVerification) {
+        const acquired = beginProfileReconciliationLock(
+          result.profileGeneration,
+          expectedRestoredProfile,
+        );
+        if (acquired === null) {
+          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          return;
+        }
+        reconcileToken = acquired;
       }
       if (reconcileToken !== null) {
         void queryClient.invalidateQueries({ queryKey: ["memory"] });
@@ -285,7 +301,9 @@ export function BackupRoute() {
           setManagementProfile(null);
           await queryClient.invalidateQueries();
         } catch (err) {
-          releaseProfileReconciliationLock(reconcileToken);
+          if (failProfileReconciliationLock(reconcileToken, result.profileGeneration)) {
+            setNeedsReconcile(true);
+          }
           if (!isCurrentProfileGeneration(switchGeneration)) return;
           setConnectionWarning(err instanceof Error ? `刷新档案状态失败：${err.message}` : "刷新档案状态失败。");
         }
@@ -360,6 +378,9 @@ export function BackupRoute() {
           await queryClient.invalidateQueries();
         }
       } catch (err) {
+        if (failProfileReconciliationLock(reconcileToken, result.profileGeneration)) {
+          setNeedsReconcile(true);
+        }
         if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;
         setConnectionWarning(err instanceof Error ? `重新连接内核失败：${err.message}` : "重新连接内核失败。");
       } finally {

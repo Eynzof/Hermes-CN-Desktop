@@ -3089,14 +3089,14 @@ mod tests {
         impl Drop for EnvGuard {
             fn drop(&mut self) {
                 match self.0.take() {
-                    Some(v) => std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", v),
-                    None => std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT"),
+                    Some(v) => std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, v),
+                    None => std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV),
                 }
             }
         }
         let tmp = TempDir::new().unwrap();
-        let _env_guard = EnvGuard(std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT"));
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        let _env_guard = EnvGuard(std::env::var_os(crate::process::runtime::RUNTIME_ROOT_ENV));
+        std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, tmp.path());
 
         let source_home = tmp.path().join("source");
         let managed_home = tmp.path().join("hermes-home");
@@ -3181,14 +3181,14 @@ mod tests {
         impl Drop for EnvGuard {
             fn drop(&mut self) {
                 match self.0.take() {
-                    Some(v) => std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", v),
-                    None => std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT"),
+                    Some(v) => std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, v),
+                    None => std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV),
                 }
             }
         }
         let tmp = TempDir::new().unwrap();
-        let _env_guard = EnvGuard(std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT"));
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        let _env_guard = EnvGuard(std::env::var_os(crate::process::runtime::RUNTIME_ROOT_ENV));
+        std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, tmp.path());
 
         let managed_home = tmp.path().join("hermes-home");
         let work_home = managed_home.join("profiles/work");

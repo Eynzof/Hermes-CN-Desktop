@@ -510,6 +510,92 @@ describe("isTauriDevMode", () => {
     expect((window.__HERMES_RUNTIME__ as any)?.profileGeneration).toBe(10);
   });
 
+  it("engages reconciliation lock and invalidates memory cache before awaiting refresh_gateway_url and get_runtime_config on fallback restore (R8 P1)", async () => {
+    const { isProfileAuthorityLocked, isUiStoreReady, reloadUiStoreForProfile } = await import("./ui-store");
+    const { queryClient } = await import("./query-client");
+    queryClient.clear();
+    queryClient.setQueryData(["memory", "alpha"], { memory: { entries: ["alpha-entry"], charLimit: 2200 }, user: { content: "", charLimit: 1375 } });
+
+    await installTauriBridge();
+    window.dispatchEvent = vi.fn();
+    window.__HERMES_RUNTIME__!.currentProfile = "alpha";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 8;
+    window.__HERMES_RUNTIME__!.backendReady = true;
+
+    let releaseRefresh!: (value: unknown) => void;
+    let releaseConfig!: (value: unknown) => void;
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "backup_import_profile") {
+        return Promise.resolve({
+          ok: true,
+          canceled: false,
+          targetProfileName: "restored-work",
+          apiBaseUrl: "http://127.0.0.1:49152",
+          gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+          importedEntries: ["config.yaml"],
+          fileCount: 1,
+          totalBytes: 64,
+          warnings: [],
+          softSwitched: false,
+          profileGeneration: 9,
+        });
+      }
+      if (command === "refresh_gateway_url") {
+        return new Promise((resolve) => { releaseRefresh = resolve; });
+      }
+      if (command === "get_runtime_config") {
+        return new Promise((resolve) => { releaseConfig = resolve; });
+      }
+      if (command === "ui_store_snapshot") {
+        return Promise.resolve({
+          kv: { "hermes.active-profile": "restored-work" },
+          profile: "restored-work",
+          profileGeneration: 9,
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const pendingImport = window.hermesDesktop!.importProfileBackup!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseRefresh).toBeTypeOf("function");
+
+    // Held on refresh_gateway_url: store MUST already be locked and ["memory"] invalidated!
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+    expect(queryClient.getQueryState(["memory", "alpha"])?.isInvalidated).toBe(true);
+
+    // Release refresh_gateway_url, still held on get_runtime_config: MUST remain locked!
+    releaseRefresh({ gatewayUrl: "ws://127.0.0.1:49152/api/ws" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseConfig).toBeTypeOf("function");
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+
+    // Release get_runtime_config: bridge resolves while lock carries over until hydration completes.
+    releaseConfig({
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      currentProfile: "restored-work",
+      profileGeneration: 9,
+      backendReady: true,
+      connectionMode: "managed",
+    });
+    const returned = await pendingImport;
+    expect(returned.ok).toBe(true);
+    expect(isProfileAuthorityLocked()).toBe(true);
+
+    // Hydrating restored-work@9 cleanly unlocks the store.
+    const loaded = await reloadUiStoreForProfile({
+      expectedProfile: "restored-work",
+      expectedNativeGeneration: 9,
+    });
+    expect(loaded).toMatchObject({ ok: true, profile: "restored-work", profileGeneration: 9 });
+    expect(isProfileAuthorityLocked()).toBe(false);
+    expect(isUiStoreReady()).toBe(true);
+    queryClient.clear();
+  });
+
   it("mounts the renderer without waiting when the managed runtime is intentionally offline", async () => {
     (globalThis as any).window.__TAURI_INTERNALS__ = {};
     mockInvoke.mockImplementation((command: string) => {

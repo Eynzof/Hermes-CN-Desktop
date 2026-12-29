@@ -99,7 +99,22 @@ let nextToken = 1;
 let activeEntries: ActiveTransitionEntry[] = [];
 let errorState: TransitionErrorState | null = null;
 let currentSnapshot: RuntimeTransitionSnapshot = IDLE_SNAPSHOT;
+let minLockedProfileGeneration: number | undefined;
 const listeners = new Set<() => void>();
+
+/** Synchronized by `ui-store.ts` whenever a reconciliation lock or unresolved authority state updates (R8 P0). */
+export function setReconciliationMinProfileGeneration(minGen: number | undefined): void {
+  minLockedProfileGeneration = minGen;
+}
+
+/** True when a committed transition lock requires a higher native `profileGeneration` than `profileGeneration` (R8 P0). */
+export function isProfileGenerationSupersededByLock(profileGeneration?: number): boolean {
+  return (
+    typeof minLockedProfileGeneration === "number" &&
+    typeof profileGeneration === "number" &&
+    profileGeneration < minLockedProfileGeneration
+  );
+}
 
 function notify(): void {
   listeners.forEach((listener) => listener());
@@ -401,6 +416,7 @@ export function __resetRuntimeTransitionForTests(): void {
   }
   activeEntries = [];
   errorState = null;
+  minLockedProfileGeneration = undefined;
   currentSnapshot = IDLE_SNAPSHOT;
   notify();
 }

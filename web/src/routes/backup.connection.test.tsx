@@ -1161,3 +1161,375 @@ it("never clears or locks a newer beta store when a superseded restore retry fai
 
   delete window.__HERMES_RUNTIME__;
 });
+
+it("keeps gen 10 lock intact and surfaces recovery alert when a pre-restore beta@9 snapshot lands during gen 10 verification (R8 P0)", async () => {
+  const { advanceProfileSwitchGeneration } = await import("@/lib/session-profile");
+  const { runtime } = await import("@/lib/runtime");
+  const writes: Array<{ key: string; value: unknown; profile?: string }> = [];
+
+  // Variant A: Transient retry failure; delayed beta@9 snapshot lands mid-retry; retry 2 succeeds -> restored-work@10.
+  let resolveBeta9Snap!: (val: unknown) => void;
+  const uiStoreSnapshot = vi.fn()
+    .mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "alpha", owner: "alpha" },
+      profile: "alpha",
+      profileGeneration: 8,
+    })
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveBeta9Snap = resolve; }))
+    .mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "work", owner: "clone-10" },
+      profile: "restored-work",
+      profileGeneration: 10,
+    });
+  const uiStoreSetKv = vi.fn(async (payload: { key: string; value: unknown; profile?: string }) => {
+    writes.push(payload);
+    return true;
+  });
+  let resolveRestore!: (val: unknown) => void;
+  const restore = vi.fn(() => new Promise((resolve) => { resolveRestore = resolve; }));
+  let releaseRetry2!: (val: unknown) => void;
+  const fetchRuntimeConfig = vi.fn()
+    .mockRejectedValueOnce(new Error("transient-1"))
+    .mockImplementationOnce(() => new Promise((resolve) => { releaseRetry2 = resolve; }));
+
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    connectionMode: "managed",
+    backendReady: true,
+    nativeGateway: true,
+    currentProfile: "alpha",
+    profileGeneration: 8,
+  } as any;
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: { importProfileBackup: restore, uiStoreSnapshot, uiStoreSetKv, fetchRuntimeConfig },
+  });
+  await uiStore.reloadUiStoreForProfile({ expectedProfile: "alpha", expectedNativeGeneration: 8 });
+
+  const store = createStore();
+  store.set(activeProfileAtom, "alpha");
+  const { unmount } = render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter><BackupRoute /></MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
+
+  // Beta switch reply delivers during picker and starts beta@9 SQLite load (delayed).
+  runtime.applySwitchProfileResult({ ok: true, profileName: "beta", softSwitched: true, profileGeneration: 9 });
+  advanceProfileSwitchGeneration();
+  const pendingBetaReload = uiStore.reloadUiStoreForProfile({
+    expectedProfile: "beta",
+    expectedNativeGeneration: 9,
+  });
+  await waitFor(() => expect(resolveBeta9Snap).toBeTypeOf("function"));
+
+  // Restored clone commits at gen 10; fetch 1 fails, fetch 2 held.
+  resolveRestore({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored-work",
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    importedEntries: ["config.yaml", "desktop-ui.sqlite"],
+    fileCount: 2,
+    totalBytes: 2048,
+    warnings: [],
+    pausedCronJobs: 0,
+    softSwitched: true,
+    profileGeneration: 10,
+  });
+  await waitFor(() => expect(releaseRetry2).toBeTypeOf("function"));
+  expect(uiStore.isProfileAuthorityLocked()).toBe(true);
+
+  // Release delayed beta@9 snapshot while gen 10 retry is held: MUST NOT unlock or publish beta!
+  resolveBeta9Snap({
+    kv: { "hermes.active-profile": "beta", owner: "beta-9" },
+    profile: "beta",
+    profileGeneration: 9,
+  });
+  expect(await pendingBetaReload).toEqual({ ok: false, reason: "stale" });
+  expect(uiStore.isProfileAuthorityLocked()).toBe(true);
+  expect(uiStore.isUiStoreReady()).toBe(false);
+  expect(uiStore.readUiValue("owner", "")).not.toBe("beta-9");
+
+  // Retry 2 succeeds -> reconciles cleanly to restored-work@10.
+  releaseRetry2({
+    currentProfile: "restored-work",
+    profileGeneration: 10,
+    backendReady: true,
+    connectionMode: "managed",
+  });
+  await screen.findByText(/已恢复到新档案 restored-work/);
+  expect(store.get(activeProfileAtom)).toBe("restored-work");
+  expect(uiStore.isProfileAuthorityLocked()).toBe(false);
+  expect(uiStore.isUiStoreReady()).toBe(true);
+  unmount();
+
+  // Variant B: Same delayed beta@9 snapshot lands mid-retry, then ALL retries exhaust -> MUST stay locked & show recovery button!
+  let resolveBeta9SnapB!: (val: unknown) => void;
+  const uiStoreSnapshotB = vi.fn()
+    .mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "alpha", owner: "alpha" },
+      profile: "alpha",
+      profileGeneration: 8,
+    })
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveBeta9SnapB = resolve; }));
+  let resolveRestoreB!: (val: unknown) => void;
+  const restoreB = vi.fn(() => new Promise((resolve) => { resolveRestoreB = resolve; }));
+  let rejectRetry2B!: (err: Error) => void;
+  const fetchRuntimeConfigB = vi.fn()
+    .mockRejectedValueOnce(new Error("fail-1"))
+    .mockImplementationOnce(() => new Promise((_res, rej) => { rejectRetry2B = rej; }))
+    .mockRejectedValueOnce(new Error("fail-3"));
+
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    connectionMode: "managed",
+    backendReady: true,
+    nativeGateway: true,
+    currentProfile: "alpha",
+    profileGeneration: 8,
+  } as any;
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: {
+      importProfileBackup: restoreB,
+      uiStoreSnapshot: uiStoreSnapshotB,
+      uiStoreSetKv,
+      fetchRuntimeConfig: fetchRuntimeConfigB,
+    },
+  });
+  await uiStore.reloadUiStoreForProfile({ expectedProfile: "alpha", expectedNativeGeneration: 8 });
+
+  const storeB = createStore();
+  storeB.set(activeProfileAtom, "alpha");
+  render(
+    <Provider store={storeB}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter><BackupRoute /></MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(restoreB).toHaveBeenCalledTimes(1));
+
+  runtime.applySwitchProfileResult({ ok: true, profileName: "beta", softSwitched: true, profileGeneration: 9 });
+  advanceProfileSwitchGeneration();
+  const pendingBetaReloadB = uiStore.reloadUiStoreForProfile({
+    expectedProfile: "beta",
+    expectedNativeGeneration: 9,
+  });
+  await waitFor(() => expect(resolveBeta9SnapB).toBeTypeOf("function"));
+
+  resolveRestoreB({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored-work",
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    importedEntries: ["config.yaml"],
+    fileCount: 1,
+    totalBytes: 512,
+    warnings: [],
+    pausedCronJobs: 0,
+    softSwitched: true,
+    profileGeneration: 10,
+  });
+  await waitFor(() => expect(rejectRetry2B).toBeTypeOf("function"));
+
+  resolveBeta9SnapB({
+    kv: { "hermes.active-profile": "beta", owner: "beta-9" },
+    profile: "beta",
+    profileGeneration: 9,
+  });
+  expect(await pendingBetaReloadB).toEqual({ ok: false, reason: "stale" });
+
+  // Exhaust remaining retries: MUST show recovery button & keep locked (never "已保留当前档案")!
+  rejectRetry2B(new Error("fail-2"));
+  await screen.findByRole("button", { name: "重新同步档案状态" });
+  expect(screen.queryByText(/已保留当前档案/)).toBeNull();
+  expect(uiStore.isProfileAuthorityLocked()).toBe(true);
+  expect(uiStore.isUiStoreReady()).toBe(false);
+
+  uiStore.__resetUiStoreForTests();
+  delete window.__HERMES_RUNTIME__;
+});
+
+it("carries the bridge-acquired lock through fallback refresh_gateway_url and get_runtime_config waits and keeps Memory approval disabled until restored-work hydrates (R8 P1)", async () => {
+  uiStore.__resetUiStoreForTests();
+  const { importProfileBackupWithTransition } = await import("@/lib/tauri-bridge-parts/transition-helpers");
+  const { queryClient: appQueryClient } = await import("@/lib/query-client");
+  const { MemoryRoute } = await import("./memory");
+  appQueryClient.clear();
+  appQueryClient.setQueryData(["memory", "alpha"], {
+    memory: {
+      content: "alpha-entry",
+      exists: true,
+      lastModified: 1700000000,
+      entries: [{ index: 0, content: "alpha-entry" }],
+      charCount: 11,
+      charLimit: 2200,
+    },
+    user: {
+      content: "alpha-user",
+      exists: true,
+      lastModified: 1700000000,
+      charCount: 10,
+      charLimit: 1375,
+    },
+    stats: { totalSessions: 1, totalMessages: 1 },
+  });
+  appQueryClient.setQueryData(["config", "alpha"], {
+    memory: { memory_enabled: true, user_profile_enabled: true, write_approval: false },
+  });
+
+  let releaseRefresh!: (val: unknown) => void;
+  let releaseBridgeConfig!: (val: unknown) => void;
+  const apiRequests: Array<{ path: string; method?: string }> = [];
+  const tauriInvoke = vi.fn((cmd: string) => {
+    if (cmd === "backup_import_profile") {
+      return Promise.resolve({
+        ok: true,
+        canceled: false,
+        targetProfileName: "restored-work",
+        apiBaseUrl: "http://127.0.0.1:49152",
+        gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+        importedEntries: ["config.yaml"],
+        fileCount: 1,
+        totalBytes: 512,
+        warnings: [],
+        pausedCronJobs: 0,
+        softSwitched: false,
+        profileGeneration: 9,
+      });
+    }
+    if (cmd === "refresh_gateway_url") {
+      return new Promise((resolve) => { releaseRefresh = resolve; });
+    }
+    if (cmd === "get_runtime_config") {
+      return new Promise((resolve) => { releaseBridgeConfig = resolve; });
+    }
+    return Promise.resolve({});
+  });
+  (window as any).__TAURI_INTERNALS__ = { invoke: tauriInvoke };
+
+  const uiStoreSnapshot = vi.fn()
+    .mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "alpha" },
+      profile: "alpha",
+      profileGeneration: 8,
+    })
+    .mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "work" },
+      profile: "restored-work",
+      profileGeneration: 9,
+    });
+  const uiStoreSetKv = vi.fn(async () => true);
+  const fetchRuntimeConfig = vi.fn(async () => ({
+    currentProfile: "restored-work",
+    profileGeneration: 9,
+    backendReady: true,
+    connectionMode: "managed" as const,
+  }));
+  const readMemory = vi.fn(async () => ({
+    memory: {
+      content: "work-entry",
+      exists: true,
+      lastModified: 1700000000,
+      entries: [{ index: 0, content: "work-entry" }],
+      charCount: 10,
+      charLimit: 2200,
+    },
+    user: {
+      content: "work-user",
+      exists: true,
+      lastModified: 1700000000,
+      charCount: 9,
+      charLimit: 1375,
+    },
+    stats: { totalSessions: 1, totalMessages: 1 },
+  }));
+  const apiRequest = vi.fn(async (req: { path: string; method?: string }) => {
+    apiRequests.push(req);
+    return { ok: true, status: 200, statusText: "OK", headers: {}, body: JSON.stringify({ ok: true }) };
+  });
+
+  vi.mocked(verifyBackendVersion).mockReset().mockResolvedValue({ kind: "ok" } as any);
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    connectionMode: "managed",
+    backendReady: true,
+    nativeGateway: false,
+    currentProfile: "alpha",
+    profileGeneration: 8,
+  } as any;
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: {
+      importProfileBackup: (input?: any) => importProfileBackupWithTransition(input),
+      uiStoreSnapshot,
+      uiStoreSetKv,
+      fetchRuntimeConfig,
+      readMemory,
+      apiRequest,
+    },
+  });
+  await uiStore.reloadUiStoreForProfile({ expectedProfile: "alpha", expectedNativeGeneration: 8 });
+
+  const store = createStore();
+  store.set(activeProfileAtom, "alpha");
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <BackupRoute />
+          <MemoryRoute />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(releaseRefresh).toBeTypeOf("function"));
+
+  // Held on refresh_gateway_url: Memory MUST already be invalidated (refetching work-entry) and approval disabled!
+  expect(uiStore.isProfileAuthorityLocked()).toBe(true);
+  await screen.findByText("work-entry");
+  expect(readMemory).toHaveBeenCalled();
+  const approvalToggle = screen.getByRole("button", { name: "写入前需审批" }) as HTMLButtonElement;
+  expect(approvalToggle.disabled).toBe(true);
+  fireEvent.click(approvalToggle);
+  expect(apiRequests.filter((r) => r.method === "PUT")).toEqual([]);
+
+  // Release refresh_gateway_url, held on bridge get_runtime_config: MUST stay locked & disabled!
+  releaseRefresh({ gatewayUrl: "ws://127.0.0.1:49152/api/ws" });
+  await waitFor(() => expect(releaseBridgeConfig).toBeTypeOf("function"));
+  expect(uiStore.isProfileAuthorityLocked()).toBe(true);
+  expect(approvalToggle.disabled).toBe(true);
+  fireEvent.click(approvalToggle);
+  expect(apiRequests.filter((r) => r.method === "PUT")).toEqual([]);
+
+  // Release bridge get_runtime_config -> BackupRoute carries lock through verification & hydration, then unlocks on restored-work.
+  releaseBridgeConfig({
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    currentProfile: "restored-work",
+    profileGeneration: 9,
+    backendReady: true,
+    connectionMode: "managed",
+  });
+  await screen.findByText(/已恢复到新档案 restored-work/);
+  expect(store.get(activeProfileAtom)).toBe("restored-work");
+  expect(uiStore.isProfileAuthorityLocked()).toBe(false);
+  expect(uiStore.isUiStoreReady()).toBe(true);
+
+  delete (window as any).__TAURI_INTERNALS__;
+  delete window.__HERMES_RUNTIME__;
+  appQueryClient.clear();
+});

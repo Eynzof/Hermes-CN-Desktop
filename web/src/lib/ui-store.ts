@@ -1,4 +1,8 @@
 import type { HermesMessageMetadata } from "@hermes/protocol";
+import {
+  isProfileGenerationSupersededByLock,
+  setReconciliationMinProfileGeneration,
+} from "./runtime-transition";
 
 export interface UiStoreSnapshot {
   kv: Record<string, unknown>;
@@ -68,8 +72,15 @@ let initialized = false;
 let storeReadable = false;
 let storeState: UiStoreState = "uninitialized";
 let profileAuthorityUnresolved = false;
+let unresolvedMinGeneration: number | undefined;
 let nextReconcileLockToken = 1;
-let activeReconcileLockToken: number | null = null;
+interface ActiveReconcileLock {
+  token: number;
+  minGeneration?: number;
+  expectedProfile?: string;
+}
+let activeReconcileLock: ActiveReconcileLock | null = null;
+const resultReconcileTokens = new WeakMap<object, number>();
 let initPromise: Promise<UiStoreLoadResult> | null = null;
 
 export type UiStoreLoadResult =
@@ -157,7 +168,34 @@ function activeStoreProfile(): string | undefined {
 }
 
 function isReconciliationLocked(): boolean {
-  return profileAuthorityUnresolved || activeReconcileLockToken !== null;
+  return profileAuthorityUnresolved || activeReconcileLock !== null;
+}
+
+function effectiveMinNativeGeneration(): number | undefined {
+  const lockGen = activeReconcileLock?.minGeneration;
+  const unresolvedGen = profileAuthorityUnresolved ? unresolvedMinGeneration : undefined;
+  if (typeof lockGen === "number" && typeof unresolvedGen === "number") {
+    return Math.max(lockGen, unresolvedGen);
+  }
+  return lockGen ?? unresolvedGen;
+}
+
+function syncLockMinGeneration(): void {
+  setReconciliationMinProfileGeneration(effectiveMinNativeGeneration());
+}
+
+/** Attach an operation-scoped reconciliation lock token without mutating the receipt object (R8 P1). */
+export function attachProfileReconciliationLockToken(target: object, token: number): void {
+  resultReconcileTokens.set(target, token);
+}
+
+/** Claim and detach the bridge-acquired reconciliation lock token for a receipt, if any (R8 P1). */
+export function claimProfileReconciliationLockToken(target: unknown): number | null {
+  if (!target || typeof target !== "object") return null;
+  const token = resultReconcileTokens.get(target);
+  if (token === undefined) return null;
+  resultReconcileTokens.delete(target);
+  return token;
 }
 
 function canMutateUiStore(): boolean {
@@ -252,6 +290,7 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     if (options?.isStale?.()) return true;
     const liveProfile = currentRuntimeProfile();
     const liveNativeGen = currentRuntimeProfileGeneration();
+    const minLockedGen = effectiveMinNativeGeneration();
     if (expectedProfile && liveProfile && liveProfile !== expectedProfile) return true;
     if (expectedProfile && snapshotProfile && snapshotProfile !== expectedProfile) return true;
     if (
@@ -274,6 +313,26 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       snapshotGen < liveNativeGen
     ) {
       return true;
+    }
+    if (typeof minLockedGen === "number") {
+      if (typeof explicitNativeGen === "number" && explicitNativeGen < minLockedGen) return true;
+      if (typeof snapshotGen === "number" && snapshotGen < minLockedGen) return true;
+      if (
+        typeof explicitNativeGen !== "number" &&
+        typeof snapshotGen !== "number" &&
+        typeof bridge()?.uiStoreSnapshot === "function"
+      ) {
+        return true;
+      }
+    }
+    if (
+      activeReconcileLock?.expectedProfile &&
+      typeof activeReconcileLock.minGeneration === "number" &&
+      (snapshotGen === activeReconcileLock.minGeneration ||
+        (snapshotGen === undefined && explicitNativeGen === activeReconcileLock.minGeneration))
+    ) {
+      const candidateProfile = snapshotProfile ?? expectedProfile;
+      if (candidateProfile && candidateProfile !== activeReconcileLock.expectedProfile) return true;
     }
     return false;
   };
@@ -360,15 +419,14 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       storeReadable = false;
       initialized = true;
       storeState = "failed";
-      activeReconcileLockToken = null;
+      activeReconcileLock = null;
+      syncLockMinGeneration();
       storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
       generation += 1;
       installGlobalUiStoreBridge();
       notify();
       return { ok: false, reason: failureReason, error: failureError };
     }
-    // Normalize cloned `hermes.active-profile` to the authoritative native profile owner
-    // on every load/reload so cloned backup SQLite never resurrects a source profile (R6 P0-1).
     const managedDesktop =
       typeof window !== "undefined" &&
       window.__HERMES_RUNTIME__?.platform === "tauri" &&
@@ -386,7 +444,9 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     initialized = true;
     storeState = "ready";
     profileAuthorityUnresolved = false;
-    activeReconcileLockToken = null;
+    unresolvedMinGeneration = undefined;
+    activeReconcileLock = null;
+    syncLockMinGeneration();
     storeProfile = authoritativeOwner ?? expectedProfile ?? currentRuntimeProfile();
     generation += 1;
     installGlobalUiStoreBridge();
@@ -404,6 +464,18 @@ export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
 export async function reloadUiStoreForProfile(
   options?: LoadUiStoreOptions,
 ): Promise<UiStoreLoadResult> {
+  const liveGen = currentRuntimeProfileGeneration();
+  const explicitGen =
+    typeof options?.expectedNativeGeneration === "number"
+      ? options.expectedNativeGeneration
+      : undefined;
+  if (
+    options?.isStale?.() ||
+    isProfileGenerationSupersededByLock(explicitGen) ||
+    (typeof explicitGen === "number" && typeof liveGen === "number" && explicitGen < liveGen)
+  ) {
+    return { ok: false, reason: "stale" };
+  }
   // Flush any pending debounced writes under their captured originating profile
   // BEFORE entering `loading` state so previously accepted edits stay bound to their
   // original owner while new edits during loading are blocked (#2, R6 P2).
@@ -419,43 +491,45 @@ export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void>
   await reloadUiStoreForProfile(options);
 }
 
-/**
- * Engage an operation-scoped reconciliation lock BEFORE awaiting the first
- * authoritative `fetchRuntimeConfig()` check after a committed native transition
- * (R7 P1-1). Returns `null` if a newer native `profileGeneration` has already
- * settled (R7 P1-2) so a stale transition can never lock a newer profile.
- */
-export function beginProfileReconciliationLock(expectedNativeGen?: number): number | null {
+/** Engage an operation-scoped reconciliation lock before bridge/authority awaits (R7 P1-1, R8 P0/P1). */
+export function beginProfileReconciliationLock(
+  expectedNativeGen?: number,
+  expectedProfile?: string,
+): number | null {
   const liveGen = currentRuntimeProfileGeneration();
   if (
-    typeof expectedNativeGen === "number" &&
-    typeof liveGen === "number" &&
-    liveGen > expectedNativeGen
+    (typeof expectedNativeGen === "number" && typeof liveGen === "number" && liveGen > expectedNativeGen) ||
+    isProfileGenerationSupersededByLock(expectedNativeGen)
   ) {
     return null;
   }
+  loadSeq += 1;
+  initPromise = null;
   const token = nextReconcileLockToken++;
-  activeReconcileLockToken = token;
+  activeReconcileLock = {
+    token,
+    minGeneration: expectedNativeGen,
+    expectedProfile: expectedProfile?.trim() || undefined,
+  };
+  syncLockMinGeneration();
   notify();
   return token;
 }
 
 /** Release the reconciliation lock ONLY if `token` still owns it (R7 P1-1/P1-2). */
 export function releaseProfileReconciliationLock(token: number | null): void {
-  if (token === null || activeReconcileLockToken !== token) return;
-  activeReconcileLockToken = null;
+  if (token === null || activeReconcileLock?.token !== token) return;
+  activeReconcileLock = null;
+  syncLockMinGeneration();
   notify();
 }
 
-/**
- * Escalate an owned reconciliation lock into persistent failed/unresolved state
- * after authority retries exhaust. Returns `false` (no-op) if a newer native
- * profile generation or newer valid hydration already superseded `token` (R7 P1-2).
- */
+/** Escalate an owned reconciliation lock into unresolved failed state; no-op if unowned or superseded (R7 P1-2). */
 export function failProfileReconciliationLock(
   token: number | null,
   expectedNativeGen?: number,
 ): boolean {
+  if (token === null) return false;
   const liveGen = currentRuntimeProfileGeneration();
   if (
     typeof expectedNativeGen === "number" &&
@@ -465,20 +539,15 @@ export function failProfileReconciliationLock(
     releaseProfileReconciliationLock(token);
     return false;
   }
-  if (token !== null && activeReconcileLockToken !== token) {
+  if (activeReconcileLock?.token !== token) {
     return false;
   }
-  invalidateUiStoreForReconciliation();
+  invalidateUiStoreForReconciliation(expectedNativeGen ?? activeReconcileLock.minGeneration);
   return true;
 }
 
-/**
- * Fail-closed lock when an authoritative native transition committed (e.g. backup restore)
- * but renderer reconciliation (`fetchRuntimeConfig`) failed after retries (R6 P1).
- * Blocks preference writes and profile-dependent edits until a valid `initUiStore` or
- * `reloadUiStoreForProfile` hydrates cleanly.
- */
-export function invalidateUiStoreForReconciliation(): void {
+/** Fail-closed lock when committed native transition reconciliation fails after retries (R6 P1, R8 P0). */
+export function invalidateUiStoreForReconciliation(minNativeGen?: number): void {
   debouncedWrites.forEach((entry) => clearTimeout(entry.timer));
   debouncedWrites.clear();
   initPromise = null;
@@ -488,7 +557,14 @@ export function invalidateUiStoreForReconciliation(): void {
   storeReadable = false;
   storeState = "failed";
   profileAuthorityUnresolved = true;
-  activeReconcileLockToken = null;
+  if (typeof minNativeGen === "number") {
+    unresolvedMinGeneration =
+      unresolvedMinGeneration === undefined
+        ? minNativeGen
+        : Math.max(unresolvedMinGeneration, minNativeGen);
+  }
+  activeReconcileLock = null;
+  syncLockMinGeneration();
   generation += 1;
   installGlobalUiStoreBridge();
   notify();
@@ -637,7 +713,9 @@ export function __resetUiStoreForTests(
   storeReadable = options.readable ?? initialized;
   storeState = !initialized ? "uninitialized" : storeReadable ? "ready" : "failed";
   profileAuthorityUnresolved = false;
-  activeReconcileLockToken = null;
+  unresolvedMinGeneration = undefined;
+  activeReconcileLock = null;
+  syncLockMinGeneration();
   storeProfile = currentRuntimeProfile();
   generation += 1;
   loadSeq += 1;

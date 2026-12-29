@@ -590,4 +590,97 @@ describe("debounced writes across soft profile switch (#2)", () => {
     expect(bridge.uiStoreSetKv).not.toHaveBeenCalled();
     unsub();
   });
+
+  it("rejects delayed pre-restore beta@9 snapshot and preserves gen 10 reconciliation lock while allowing newer beta@11 takeover (R8 P0)", async () => {
+    let resolveBeta9!: (snap: UiStoreSnapshot) => void;
+    const bridge = installBridge({
+      kv: { "hermes.active-profile": "alpha", owner: "alpha" },
+      profile: "alpha",
+      profileGeneration: 8,
+    });
+    (window as any).__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      currentProfile: "alpha",
+      profileGeneration: 8,
+    };
+
+    const {
+      initUiStore,
+      reloadUiStoreForProfile,
+      beginProfileReconciliationLock,
+      failProfileReconciliationLock,
+      isProfileAuthorityLocked,
+      isUiStoreReady,
+      readUiValue,
+    } = await loadUiStore();
+    await initUiStore();
+
+    // Beta switch at gen 9 updates runtime and starts beta@9 SQLite snapshot (held).
+    (window as any).__HERMES_RUNTIME__.currentProfile = "beta";
+    (window as any).__HERMES_RUNTIME__.profileGeneration = 9;
+    bridge.uiStoreSnapshot.mockImplementationOnce(
+      () => new Promise<UiStoreSnapshot>((resolve) => { resolveBeta9 = resolve; }),
+    );
+    const pendingBeta9 = reloadUiStoreForProfile({
+      expectedProfile: "beta",
+      expectedNativeGeneration: 9,
+    });
+
+    // Restored clone commits at gen 10 and engages reconciliation lock before beta@9 resolves.
+    const token10 = beginProfileReconciliationLock(10, "restored-work");
+    expect(token10).not.toBeNull();
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+
+    // Delayed beta@9 snapshot lands now: MUST be discarded and MUST NOT clear gen 10's lock.
+    resolveBeta9({
+      kv: { "hermes.active-profile": "beta", owner: "beta" },
+      profile: "beta",
+      profileGeneration: 9,
+    });
+    const beta9Result = await pendingBeta9;
+    expect(beta9Result).toEqual({ ok: false, reason: "stale" });
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+    expect(readUiValue("owner", "")).toBe("alpha");
+
+    // Another late beta@9 reload started AFTER lock must also be rejected as stale.
+    const lateBeta9 = await reloadUiStoreForProfile({
+      expectedProfile: "beta",
+      expectedNativeGeneration: 9,
+    });
+    expect(lateBeta9).toEqual({ ok: false, reason: "stale" });
+    expect(isProfileAuthorityLocked()).toBe(true);
+
+    // Exhausting gen 10 retries must STILL recognize token10 as owner and escalate to unresolved lock.
+    expect(failProfileReconciliationLock(token10, 10)).toBe(true);
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+
+    // Even after unresolved escalation (runtime still gen 9), a late beta@9 reload stays rejected.
+    const postFailBeta9 = await reloadUiStoreForProfile({
+      expectedProfile: "beta",
+      expectedNativeGeneration: 9,
+    });
+    expect(postFailBeta9).toEqual({ ok: false, reason: "stale" });
+    expect(isProfileAuthorityLocked()).toBe(true);
+
+    // A genuinely newer verified beta@11 switch MUST still be allowed to take over and unlock.
+    (window as any).__HERMES_RUNTIME__.currentProfile = "beta";
+    (window as any).__HERMES_RUNTIME__.profileGeneration = 11;
+    bridge.uiStoreSnapshot.mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "beta", owner: "beta-11" },
+      profile: "beta",
+      profileGeneration: 11,
+    });
+    const beta11 = await reloadUiStoreForProfile({
+      expectedProfile: "beta",
+      expectedNativeGeneration: 11,
+    });
+    expect(beta11).toMatchObject({ ok: true, profile: "beta", profileGeneration: 11 });
+    expect(isProfileAuthorityLocked()).toBe(false);
+    expect(isUiStoreReady()).toBe(true);
+    expect(readUiValue("owner", "")).toBe("beta-11");
+  });
 });

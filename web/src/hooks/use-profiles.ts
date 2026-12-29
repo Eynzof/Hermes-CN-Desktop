@@ -18,6 +18,7 @@ import {
   isExplicitProfileRouting,
 } from "@/lib/session-profile";
 import { flushUiStore, isUiStoreReady, reloadUiStoreForProfile } from "@/lib/ui-store";
+import { isProfileGenerationSupersededByLock } from "@/lib/runtime-transition";
 import { isValidWebappProfileName, setWebappActiveProfile } from "@/lib/webapp-auth";
 import {
   activeProfileAtom,
@@ -222,7 +223,8 @@ export function useSetActiveProfile() {
   ) => {
     if (
       (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) ||
-      runtime.isProfileGenerationStale(expectedNativeGeneration)
+      runtime.isProfileGenerationStale(expectedNativeGeneration) ||
+      isProfileGenerationSupersededByLock(expectedNativeGeneration)
     ) {
       return;
     }
@@ -231,13 +233,15 @@ export function useSetActiveProfile() {
       expectedNativeGeneration,
       isStale: () =>
         (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) ||
-        runtime.isProfileGenerationStale(expectedNativeGeneration),
+        runtime.isProfileGenerationStale(expectedNativeGeneration) ||
+        isProfileGenerationSupersededByLock(expectedNativeGeneration),
     });
     if (
       !storeLoad.ok ||
       !isUiStoreReady() ||
       (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) ||
-      runtime.isProfileGenerationStale(expectedNativeGeneration)
+      runtime.isProfileGenerationStale(expectedNativeGeneration) ||
+      isProfileGenerationSupersededByLock(expectedNativeGeneration)
     ) {
       return;
     }
@@ -265,9 +269,13 @@ export function useSetActiveProfile() {
         const result = await desktop.switchProfile({ name });
         if (!result.ok) throw new Error(result.error || "切换档案失败");
         nativeProfileGeneration = result.profileGeneration;
-        // Abort immediately if a newer native generation already superseded this reply
-        // so we never advance local generation, reload ui_store, or overwrite SQLite (R6 P0-2).
-        if (window.__HERMES_RUNTIME__ && !runtime.applySwitchProfileResult(result)) {
+        // Abort immediately if a newer native generation or active reconciliation lock
+        // already superseded this reply so we never advance local generation, reload
+        // ui_store, or overwrite SQLite (R6 P0-2, R8 P0).
+        if (
+          isProfileGenerationSupersededByLock(result.profileGeneration) ||
+          (window.__HERMES_RUNTIME__ && !runtime.applySwitchProfileResult(result))
+        ) {
           return {
             mode: "gateway-soft",
             profileName: name,
