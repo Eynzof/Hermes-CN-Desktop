@@ -12,7 +12,7 @@ Hermes Agent CN Desktop 是 Hermes Agent 中文社区推出的桌面客户端，
 
 官网与下载页见 [desktop.hermesagent.org.cn](https://desktop.hermesagent.org.cn)。桌面端隶属于 [Hermes Agent 中文社区](https://hermesagent.org.cn) 生态，社区主站提供中文文档、实践指南、社群入口和更多生态项目。
 
-> 当前版本是 `v1.0.8`。项目仍在快速迭代，API、打包流程、运行时分发策略和界面细节都可能继续调整。
+> 当前版本是 `v1.0.9`。项目仍在快速迭代，API、打包流程、运行时分发策略和界面细节都可能继续调整。
 
 ## ❤️赞助商
 
@@ -103,7 +103,7 @@ Hermes Agent 已经提供本地 Dashboard。本仓库专注于 Dashboard 之外�
 - **轻量，跨平台**：Tauri 使用系统 WebView，不需要随应用打包 Chromium，安装包体积小，支持 Windows 及 macOS。
 - **全新 Bot 模式与多智能体（Multi-Profile）**：独立智能体名册支持多档案并行对话、内置小团子头像自定义、常驻后台网关与开机自启（默认关），图形化一键接入飞书、微信、钉钉（含扫码引导）。
 - **多 Agent 群聊与原生看板**：拉多个不同角色智能体进同一个群聊 `@` 接力协作（支持图文/文件发送、排队与会话接管）；应用内原生看板支持可视化任务列管理、Agent 自动认领流转及更新/重启前优雅交回任务。
-- **内置 1.0 社区内核与效率跃升**：内置 `Hermes-CN-Core`（`1.0.3-cn.16`），支持压缩窗口内工具面冻结稳住前缀缓存、智能收敛门与探索/委派预算、统一产出 Token 预算、外部约束账本、每调用智能选 Shell、上下文占用分析器与内置技能一键开关，并支持 Ed25519 签名校验、健康检查与回滚。
+- **内置 1.0 社区内核与效率跃升**：内置 `Hermes-CN-Core`（`1.0.3-cn.17`），支持压缩窗口内工具面冻结稳住前缀缓存、智能收敛门与探索/委派预算、统一产出 Token 预算、外部约束账本、每调用智能选 Shell、上下文占用分析器与内置技能一键开关，并支持 Ed25519 签名校验、健康检查与回滚。
 - **面向 Agent 的完整 UI**：支持按回合编号合并的流式聊天、附件、MCP 工具、Skills、Memory、Profiles、定时任务（含新结果通知）、模型收藏、LaTeX/Mermaid 渲染、`/analytics` 用量统计和运行时健康面板。
 - **中文模型与平台生态**：覆盖主流云端模型服务商（含火山方舟 Ark 等）和 Ollama、vLLM、LM Studio、llama.cpp 等本地部署方案；更多中文生态内容见 [Hermes Agent 中文社区](https://hermesagent.org.cn)。
 - **网关连接与后台运行**。Rust 代理 REST 和上传，通过 `/api/ws` 收发事件。切换档案保留主连接。普通退出和切换连接模式保留后台网关，停止服务、重启或更新时才协调退出。
@@ -117,11 +117,11 @@ Hermes Agent 已经提供本地 Dashboard。本仓库专注于 Dashboard 之外�
 
 当前版本包含：
 
-- macOS Apple Silicon DMG：`Hermes.Agent.CN.Desktop_1.0.8_aarch64.dmg`
-- macOS Intel DMG：`Hermes.Agent.CN.Desktop_1.0.8_x64.dmg`
-- Windows x64 安装器：`Hermes.Agent.CN.Desktop_1.0.8_x64-setup.exe`
+- macOS Apple Silicon DMG：`Hermes.Agent.CN.Desktop_1.0.9_aarch64.dmg`
+- macOS Intel DMG：`Hermes.Agent.CN.Desktop_1.0.9_x64.dmg`
+- Windows x64 安装器：`Hermes.Agent.CN.Desktop_1.0.9_x64-setup.exe`
 
-当前 Windows 与 macOS 安装包都会预置 `Hermes-CN-Core` runtime（`v1.0.8` 内置 `runtime-v1.0.3-cn.16`），安装后优先从包内 runtime 完成本地内核初始化；托管 runtime 下载与更新流程只作为升级或兜底路径使用。`v1.0.8` 面向 Windows x64 与 macOS 14+（Apple Silicon / Intel）发布，Linux 桌面端暂保留历史版本 `v0.9.7`。
+当前 Windows 与 macOS 安装包都会预置 `Hermes-CN-Core` runtime（`v1.0.9` 内置 `runtime-v1.0.3-cn.17`），安装后优先从包内 runtime 完成本地内核初始化；托管 runtime 下载与更新流程只作为升级或兜底路径使用。`v1.0.9` 面向 Windows x64 与 macOS 14+（Apple Silicon / Intel）发布，Linux 桌面端暂保留历史版本 `v0.9.7`。
 
 ### 自建 HTTPS 模型服务刷新失败
 
