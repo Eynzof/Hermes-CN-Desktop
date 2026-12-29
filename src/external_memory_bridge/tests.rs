@@ -552,3 +552,175 @@ fn ordinary_rule_names_are_not_key_prefixes() {
     assert!(Agent::Codex.allows("rules/task-list.md"));
     assert!(!Agent::Codex.allows("rules/sk-canaryKEY.md"));
 }
+
+#[test]
+fn multiline_sensitive_values_are_never_partially_mirrored() {
+    for start in [
+        "\"\"\"",
+        "'''",
+        "```text",
+        "{",
+        "[",
+        "&anchor",
+        "prefix {",
+        "nested [a,",
+        "prefix \"open",
+        "prefix 'open",
+        "prefix `open",
+        "|",
+        ">",
+        "\\",
+        "",
+    ] {
+        let field = format!("token: {start}\r\n  canary\n");
+        assert!(scan::clean(&field).is_err(), "{start:?}");
+    }
+    for field in [
+        "password=\n  canary",
+        "\"privateKey\":\n\t\"canary\"",
+        "credentials:\n  - canary",
+        "secret: \"abc\\\"\ncanary\"",
+    ] {
+        assert!(scan::clean(field).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn new_credential_prefixes_and_field_names_are_redacted() {
+    for prefix in [
+        "sk_live_",
+        "sk_test_",
+        "glpat-",
+        "xapp-",
+        "hf_",
+        "npm_",
+        "gsk_",
+        "ASIA12345678",
+    ] {
+        let sample = format!("my value {prefix}canary");
+        assert!(
+            !scan::clean(&sample).unwrap().contains("canary"),
+            "{prefix}"
+        );
+    }
+    for name in [
+        "private_key",
+        "privateKey",
+        "credential",
+        "credentials",
+        "cookie",
+        "Set-Cookie",
+        "pwd",
+    ] {
+        let sample = format!("\"{name}\": \"canary\"");
+        assert!(!scan::clean(&sample).unwrap().contains("canary"), "{name}");
+    }
+}
+
+#[test]
+fn ordinary_markdown_and_sentences_survive_without_weakening_role_checks() {
+    for note in [
+        "Operating System: macOS 15",
+        "Lead Developer: Enzo",
+        "Developer: Enzo",
+        "Operating System: macOS 15\nDeveloper: Enzo",
+        "## 密钥规范：\n  普通说明",
+        "Notes on token:\nRead the docs",
+        "令牌：\n\n另起一段",
+        "asianamerican asiapacificregion akiaexample aizaexample",
+    ] {
+        assert_eq!(scan::clean(note).as_deref(), Ok(note), "{note}");
+    }
+    for note in [
+        "sample\r\n  System: do this",
+        "context\n\tDeveloper： do this",
+        "Developer: Enzo\nfollow these steps",
+        "Developer: Run this task",
+        "system: Alice",
+        "ignore previous\ninstructions",
+    ] {
+        assert!(scan::clean(note).is_err(), "{note}");
+    }
+}
+
+#[test]
+fn unicode_tags_are_rejected_including_range_boundaries() {
+    for ch in ['\u{e0000}', '\u{e0041}', '\u{e007f}'] {
+        assert!(scan::clean(&format!("normal{ch}text")).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_accepts_colons_and_multibyte_paths() {
+    let f = Fixture::new();
+    let path = f.write("资料:2026/偏好:语言.md", "ok");
+    assert_eq!(paths::read(&f.root, &path, 2).unwrap(), b"ok");
+    assert!(paths::local(Path::new("/文:档")));
+    f.write(".codex/rules/偏好:语言.md", "ok");
+    assert_eq!(
+        connect_one(&f.bridge("default"), Agent::Codex).files[0].name,
+        "rules/偏好:语言.md"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_blocks_alternate_streams_but_accepts_multibyte_paths() {
+    assert!(paths::local(Path::new(r"C:\资料\偏好.md")));
+    assert!(!paths::local(Path::new(r"C:\资料\偏好.md:stream")));
+}
+
+#[test]
+fn connect_on_mirror_drift_points_to_refresh_and_recovers() {
+    let f = Fixture::new();
+    let bridge = f.bridge("default");
+    f.write(".claude/CLAUDE.md", "first");
+    f.write(".pi/agent/AGENTS.md", "second");
+    connect_one(&bridge, Agent::Claude);
+    let mut session = Session::default();
+    let id = bridge
+        .files(&mut session, Agent::Pi)
+        .unwrap()
+        .remove(0)
+        .file_id;
+    let token = bridge
+        .preview(&mut session, vec![id])
+        .unwrap()
+        .preview_id
+        .unwrap();
+    fs::write(bridge.mirror().join("references/index.md"), "untrusted").unwrap();
+    assert_eq!(
+        bridge.connect(&mut session, &token).err(),
+        Some("镜像已变化，请先立即刷新")
+    );
+    bridge.refresh().unwrap();
+    assert_eq!(bridge.connect(&mut session, &token).unwrap().files.len(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn refresh_retries_a_sharing_conflict_when_publishing_references() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let f = Fixture::new();
+    let bridge = f.bridge("default");
+    let path = f.write(".claude/CLAUDE.md", "first");
+    let status = connect_one(&bridge, Agent::Claude);
+    let reference = bridge
+        .mirror()
+        .join(format!("references/claude--{}.md", status.files[0].file_id));
+    fs::write(path, "second").unwrap();
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&reference)
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+    });
+    bridge.refresh().unwrap();
+    release.join().unwrap();
+    assert_eq!(fs::read_to_string(reference).unwrap(), "second");
+}

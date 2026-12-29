@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlCloseIcon, ImConnectIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import {
-  localMemoryBridge,
+  profileLabel,
   useBridgeDiscovery,
   useBridgeFocus,
   useBridgeProfiles,
   useBridgeStatus,
+  useLocalMemoryBridge,
 } from "@/hooks/use-memory-bridge";
 import type { ExternalMemoryBridge } from "@/lib/tauri-bridge-parts/external-memory";
 import { readUiValue, writeUiValue } from "@/lib/ui-store";
@@ -16,28 +17,43 @@ import s from "./memory-bridge.module.css";
 type Props = { api: ExternalMemoryBridge };
 
 export function MemoryBridgeSync() {
-  const api = localMemoryBridge();
+  const api = useLocalMemoryBridge();
   return api ? <SyncProfiles api={api} /> : null;
 }
 
 function SyncProfiles({ api }: Props) {
   const { active, preferred } = useBridgeProfiles();
   useBridgeFocus();
+  return <SyncStatus key={active + "/" + preferred} api={api} active={active} preferred={preferred} />;
+}
+
+function SyncStatus({ api, active, preferred }: Props & { active: string; preferred: string }) {
+  const current = useBridgeStatus(api, active, true);
+  const target = useBridgeStatus(api, preferred, true);
+  const profile = current.data?.orphanedClone ? active : target.data?.orphanedClone ? preferred : null;
+  return profile ? <OrphanNotice key={profile} profile={profile} /> : null;
+}
+
+function OrphanNotice({ profile }: { profile: string }) {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const [hidden, setHidden] = useState(false);
+  if (hidden || pathname === "/memory/bridge") return null;
   return (
-    <>
-      <SyncProfile key={"active/" + active} api={api} profile={active} />
-      {active !== preferred && <SyncProfile key={"preferred/" + preferred} api={api} profile={preferred} />}
-    </>
+    <div role="status" className={s.hint + " " + s.orphan}>
+      <span>「{profileLabel(profile)}」有未授权的克隆镜像，已暂停同步。</span>
+      <Button variant="plain" size="sm" onClick={() => navigate("/memory/bridge", { state: { profile } })}>
+        处理克隆镜像
+      </Button>
+      <Button variant="plain" size="xs" aria-label="暂时关闭克隆镜像提示" onClick={() => setHidden(true)}>
+        <CtrlCloseIcon size={12} />
+      </Button>
+    </div>
   );
 }
 
-function SyncProfile({ api, profile }: Props & { profile: string }) {
-  useBridgeStatus(api, profile, true);
-  return null;
-}
-
 export function MemoryBridgeHint() {
-  const api = localMemoryBridge();
+  const api = useLocalMemoryBridge();
   return api ? <HintProfile api={api} /> : null;
 }
 
@@ -66,7 +82,7 @@ function Hint({ api, profile, active }: Props & { profile: string; active: strin
   return (
     <div className={s.hint}>
       <ImConnectIcon size={16} aria-hidden="true" />
-      <span>发现本机其他助手，可选择要共享的记忆。</span>
+      <span>发现本机其他助手，可选择共享记忆。</span>
       <Button variant="plain" size="sm" onClick={() => navigate("/memory/bridge")}>
         查看跨工具记忆
       </Button>

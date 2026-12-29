@@ -168,8 +168,12 @@ impl Agent {
         let Some((dir, leaf)) = name.split_once('/') else {
             return false;
         };
+        #[cfg(windows)]
+        if leaf.contains(':') {
+            return false;
+        }
         if Some(dir) != self.folder()
-            || leaf.contains(['/', '\\', ':'])
+            || leaf.contains(['/', '\\'])
             || leaf.starts_with('.')
             || leaf.chars().any(char::is_control)
             || scan::clean(leaf).as_deref() != Ok(leaf)

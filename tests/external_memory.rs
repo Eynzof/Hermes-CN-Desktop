@@ -62,3 +62,70 @@ async fn no_fallback_to_an_ancestor_repo_or_repository_helpers() {
     .unwrap();
     assert!(inspect_workspace_git_handoff(path).await.is_err());
 }
+
+#[tokio::test]
+async fn handoff_checks_every_config_and_same_line_sections_in_linked_worktrees() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    #[cfg(unix)]
+    let root = &root.canonicalize().unwrap();
+    let workspace = root.join("linked");
+    let common = root.join("common");
+    let gitdir = common.join("worktrees/linked");
+    for dir in [
+        workspace.clone(),
+        gitdir.clone(),
+        common.join("refs"),
+        common.join("objects"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(
+        workspace.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    fs::write(gitdir.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
+    fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let safe = "[core]\n bare = false # [filter \"no\"]\n[notes]\n text = \"[include]\"\n";
+    fs::write(common.join("config"), safe).unwrap();
+    assert!(inspect_workspace_git_handoff(&workspace).await.is_ok());
+    for (path, body) in [
+        (
+            gitdir.join("config"),
+            "[filter \"custom\"]\n clean = example",
+        ),
+        (
+            common.join("config"),
+            "[core][filter \"custom\"]\n clean = example",
+        ),
+        (
+            gitdir.join("config.worktree"),
+            "[core] [include]\n path = absent",
+        ),
+        (
+            common.join("config"),
+            "[core][includeIf \"gitdir:never\"]\n path = absent",
+        ),
+        (gitdir.join("config"), "[core]\n fsMonitor = false"),
+        (
+            gitdir.join("config.worktree"),
+            "[diff]\n external = example",
+        ),
+        (
+            common.join("config"),
+            "[diff \"test\"]\n textConv = example",
+        ),
+    ] {
+        fs::write(&path, body).unwrap();
+        assert!(
+            inspect_workspace_git_handoff(&workspace)
+                .await
+                .is_err_and(|message| message.contains("已跳过交接")),
+            "{path:?}: {body}"
+        );
+        fs::write(&path, safe).unwrap();
+    }
+    assert!(inspect_workspace_git_handoff(&workspace).await.is_ok());
+}

@@ -1,15 +1,16 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ImRefreshIcon } from "@hermes/icons";
 import { Alert, Button, Dialog, LoadingState } from "@hermes/shared-ui";
 import {
-  localMemoryBridge,
+  profileLabel,
   useBridgeActions,
   useBridgeDiscovery,
   useBridgeProfiles,
   useBridgeStatus,
+  useLocalMemoryBridge,
 } from "@/hooks/use-memory-bridge";
-import { CHIEF_OF_STAFF_PROFILE } from "@/lib/bots/default-chief-of-staff";
+import { useProfileSwitchGeneration } from "@/lib/session-profile";
 import type {
   BridgeFile,
   BridgePreview,
@@ -36,11 +37,6 @@ const disabledReason = "跨工具记忆仅在桌面端本机托管模式可用�
 const revokeNote =
   "断开只清除此档案的镜像和授权。已写入 USER.md 或 MEMORY.md 的摘要请在「内置记忆」管理，历史对话需单独清理，已发给模型服务商的内容无法撤回。";
 
-function profileLabel(name: string) {
-  if (name === CHIEF_OF_STAFF_PROFILE) return "幕僚长";
-  return name === "default" ? "默认档案" : name;
-}
-
 function FileLabel({ file }: { file: BridgeFile }) {
   return (
     <span className={s.file}>
@@ -57,53 +53,41 @@ function FileLabel({ file }: { file: BridgeFile }) {
 }
 
 export function MemoryBridgePage() {
-  const api = localMemoryBridge();
+  const api = useLocalMemoryBridge();
   return api ? <ProfilePicker api={api} /> : <Alert>{disabledReason}</Alert>;
 }
 
 function ProfilePicker({ api }: { api: ExternalMemoryBridge }) {
   const { active, preferred, names, loading } = useBridgeProfiles();
-  const [picked, setPicked] = useState<string | null>(null);
+  const generation = useProfileSwitchGeneration();
+  const { state } = useLocation();
+  const [picked, setPicked] = useState<string | null>(() =>
+    typeof state?.profile === "string" ? state.profile : null,
+  );
   const profile = picked && names.includes(picked) ? picked : preferred;
-  const current = useBridgeStatus(api, active);
   if (loading) return <LoadingState variant="page" label="正在核对档案…" />;
   return (
-    <div className={hub.page}>
-      <div className={s.line}>
-        <div className={hub.rowText}>
-          <h2 className={hub.cardTitle}>让助手了解你在其他工具中的偏好</h2>
-          <p className={hub.cardSub}>仅为选定档案保存脱敏副本。启动和切回窗口时检查变化，不改动原文件。</p>
-        </div>
-        <label className={s.option}>
-          目标档案
-          <select className={s.select} value={profile} onChange={(e) => setPicked(e.target.value)}>
-            {names.map((name) => (
-              <option key={name} value={name}>
-                {profileLabel(name)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {profile !== active && current.data?.orphanedClone && (
-        <Alert>
-          当前档案「{profileLabel(active)}」有未授权的克隆镜像。
-          <Button variant="plain" size="sm" onClick={() => setPicked(active)}>
-            切到该档案处理
-          </Button>
-        </Alert>
-      )}
-      <ProfileBridge key={profile} api={api} profile={profile} />
-    </div>
+    <ProfileBridge
+      key={[generation, active, profile].join("/")}
+      api={api}
+      profile={profile}
+      active={active}
+      names={names}
+      setPicked={setPicked}
+    />
   );
 }
 
 interface ProfileProps {
   profile: string;
   api: ExternalMemoryBridge;
+  active: string;
+  names: string[];
+  setPicked: (profile: string) => void;
 }
 
-function ProfileBridge({ api, profile }: ProfileProps) {
+function ProfileBridge({ api, profile, active, names, setPicked }: ProfileProps) {
+  const current = useBridgeStatus(api, active);
   const status = useBridgeStatus(api, profile, true);
   const discovery = useBridgeDiscovery(api, profile);
   const { perform, update, busy, error } = useBridgeActions(api, profile);
@@ -111,9 +95,11 @@ function ProfileBridge({ api, profile }: ProfileProps) {
   const [files, setFiles] = useState<BridgeFile[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [preview, setPreview] = useState<BridgePreview | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const grants = status.data?.files ?? [];
   const orphan = status.data?.orphanedClone;
-  const blocked = busy || status.isFetching || status.isError;
+  const locked = busy || inspecting || status.isFetching || discovery.isFetching || current.isFetching;
+  const blocked = locked || status.isError;
   const agents = discovery.data?.agents ?? [];
 
   function reset() {
@@ -142,7 +128,36 @@ function ProfileBridge({ api, profile }: ProfileProps) {
   if (discovery.data && !discovery.data.enabled) return <Alert>{disabledReason}</Alert>;
   if (discovery.isPending || status.isPending) return <LoadingState variant="page" label="正在检查本机工具…" />;
   return (
-    <>
+    <div className={hub.page}>
+      <div className={s.line}>
+        <div className={hub.rowText}>
+          <h2 className={hub.cardTitle}>让助手了解你在其他工具中的偏好</h2>
+          <p className={hub.cardSub}>仅为选定档案保存脱敏副本。启动和切回窗口时检查变化，不改动原文件。</p>
+        </div>
+        <label className={s.option}>
+          目标档案
+          <select
+            className={s.select}
+            value={profile}
+            disabled={locked}
+            onChange={(e) => setPicked(e.target.value)}
+          >
+            {names.map((name) => (
+              <option key={name} value={name}>
+                {profileLabel(name)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {profile !== active && current.data?.orphanedClone && (
+        <Alert>
+          当前档案「{profileLabel(active)}」有未授权的克隆镜像。
+          <Button variant="plain" size="sm" disabled={locked} onClick={() => setPicked(active)}>
+            切到该档案处理
+          </Button>
+        </Alert>
+      )}
       <section className={hub.card} aria-label="连接管理">
         <div className={s.line}>
           <div>
@@ -160,7 +175,7 @@ function ProfileBridge({ api, profile }: ProfileProps) {
               size="sm"
               variant="outline"
               leadingIcon={<ImRefreshIcon size={12} />}
-              disabled={busy || status.isFetching || discovery.isFetching}
+              disabled={locked}
               onClick={() => {
                 reset();
                 void status.refetch();
@@ -202,7 +217,13 @@ function ProfileBridge({ api, profile }: ProfileProps) {
           </div>
         ))}
         {grants.some((file) => !file.reason) && (
-          <MemoryBridgeHandoff api={api} profile={profile} disabled={blocked} />
+          <MemoryBridgeHandoff
+            api={api}
+            profile={profile}
+            disabled={blocked}
+            inspecting={inspecting}
+            setInspecting={setInspecting}
+          />
         )}
         {(!!grants.length || orphan) && <p className={hub.rowSub}>{revokeNote}</p>}
       </section>
@@ -349,6 +370,6 @@ function ProfileBridge({ api, profile }: ProfileProps) {
           </Dialog.Portal>
         </Dialog.Root>
       )}
-    </>
+    </div>
   );
 }

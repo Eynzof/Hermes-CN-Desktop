@@ -29,6 +29,7 @@ const FILE_LIMIT: usize = 64 * 1024;
 const AGENT_LIMIT: usize = 256 * 1024;
 const EXPIRED: &str = "选择已失效，请重新展开工具并预览";
 const CHANGED: &str = "文件或授权已变化，请重新预览";
+const MIRROR_CHANGED: &str = "镜像已变化，请先立即刷新";
 const STORE_ERROR: &str = "无法安全读写授权记录，请检查桌面端数据目录";
 const UNAVAILABLE: &str = "来源不可用或路径已变化，已跳过";
 
@@ -453,7 +454,7 @@ impl Bridge {
         {
             return Err(CHANGED);
         }
-        let mut image = self.verified(profile)?.ok_or(CHANGED)?;
+        let mut image = self.verified(profile)?.ok_or(MIRROR_CHANGED)?;
         for (grant, content) in &pending.files {
             // A connected file no longer has a live selection capability.
             // After revocation the user must expand the tool again.

@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@hermes/shared-ui";
+import { useBridgeRequest } from "@/hooks/use-memory-bridge";
 import { CHIEF_OF_STAFF_PROFILE } from "@/lib/bots/default-chief-of-staff";
 import { newChatProfileAtom } from "@/lib/session-profile";
 import type { ExternalMemoryBridge } from "@/lib/tauri-bridge-parts/external-memory";
@@ -29,36 +30,41 @@ interface Props {
   api: ExternalMemoryBridge;
   profile: string;
   disabled: boolean;
+  inspecting: boolean;
+  setInspecting: (busy: boolean) => void;
 }
 
-export function MemoryBridgeHandoff({ api, profile, disabled }: Props) {
+export function MemoryBridgeHandoff({ api, profile, disabled, inspecting, setInspecting }: Props) {
   const navigate = useNavigate();
   const pickProfile = useSetAtom(newChatProfileAtom);
   const prefill = useSetAtom(composerPrefillAtom);
   const [workspace, setWorkspace] = useState(readWorkspacePath);
   const [summary, setSummary] = useState("");
-  const [inspecting, setInspecting] = useState(false);
   const [error, setError] = useState("");
+  const begin = useBridgeRequest(api, profile);
+  useEffect(() => () => setInspecting(false), [setInspecting]);
 
   async function includeChanges(checked: boolean) {
+    const current = begin();
     setSummary("");
     setError("");
+    setInspecting(checked);
     if (!checked) return;
-    setInspecting(true);
     try {
       let path = workspace;
       if (!path) {
         const picker = await window.hermesDesktop?.pickDirectory?.();
-        if (picker?.canceled) return;
+        if (!current() || picker?.canceled) return;
         path = picker?.paths[0] ?? "";
         if (!path) throw new Error("请先选择一个 Git 工作区");
         setWorkspace(path);
       }
-      setSummary(await api.inspect(profile, path));
+      const result = await api.inspect(profile, path);
+      if (current()) setSummary(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (current()) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setInspecting(false);
+      if (current()) setInspecting(false);
     }
   }
 
@@ -70,7 +76,7 @@ export function MemoryBridgeHandoff({ api, profile, disabled }: Props) {
             <input
               type="checkbox"
               checked={inspecting || !!summary}
-              disabled={disabled || inspecting}
+              disabled={disabled}
               onChange={(e) => void includeChanges(e.target.checked)}
             />
             附带当前工作区未提交变更
@@ -82,7 +88,7 @@ export function MemoryBridgeHandoff({ api, profile, disabled }: Props) {
         <Button
           variant="solid"
           tone="accent"
-          disabled={disabled || inspecting}
+          disabled={disabled}
           onClick={() => {
             pickProfile(profile);
             prefill({ text: handoffPrompt(summary), nonce: Date.now() });

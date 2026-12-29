@@ -1,4 +1,5 @@
 use super::*;
+use crate::store_atomic::retry_rename;
 use std::{io::Write, path::Path};
 
 const SKILL: &str = include_str!("SKILL.md");
@@ -163,7 +164,7 @@ impl Bridge {
         if profile.files.len() == 1 {
             return self.disconnect(session);
         }
-        let mut image = self.verified(profile)?.ok_or("镜像已变化，请先立即刷新")?;
+        let mut image = self.verified(profile)?.ok_or(MIRROR_CHANGED)?;
         session.pending = None;
         image.remove(&profile.files.remove(pos).reference());
         self.publish(&mut store, &mut ledger, image)
@@ -235,7 +236,7 @@ impl Bridge {
             .save_json_atomic_with_good(ledger)
             .map_err(|_| STORE_ERROR)?;
         if !exists {
-            fs::rename(&stage, &root).map_err(|_| IO)?;
+            retry_rename(|| fs::rename(&stage, &root)).map_err(|_| IO)?;
         } else {
             self.install(&stage, &image)?;
         }
@@ -290,7 +291,7 @@ impl Bridge {
             let dest = root.join(name);
             let content = image[name].as_bytes();
             if !paths::read(&root, &dest, content.len() + 1).is_ok_and(|b| b == content) {
-                fs::rename(stage.join(name), dest).map_err(|_| IO)?;
+                retry_rename(|| fs::rename(stage.join(name), &dest)).map_err(|_| IO)?;
             }
         }
         Ok(())

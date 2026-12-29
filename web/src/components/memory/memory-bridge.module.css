@@ -17,6 +17,18 @@
   flex: 1;
 }
 
+.orphan {
+  position: fixed;
+  top: var(--h-space-10);
+  inset-inline: var(--h-space-4);
+  z-index: var(--h-z-popover);
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100% - var(--h-space-8));
+  box-shadow: var(--h-shadow-float);
+  overflow-wrap: anywhere;
+}
+
 .line, .expand {
   justify-content: space-between;
   gap: var(--h-space-4);

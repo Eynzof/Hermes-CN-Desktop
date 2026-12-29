@@ -1,19 +1,25 @@
 use super::{paths, scan, Result};
 use crate::win_console::HideConsoleWindow;
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 const LIMIT: usize = 8192;
+const CONFIG_LIMIT: usize = 65536;
+const CONFIG_BLOCKED: &str = "仓库包含自定义过滤器、外部配置或命令，已跳过交接";
 const INVALID: &str = "请选择包含 .git 的本机工作区目录";
 const FAILED: &str = "无法安全读取 Git 变更，请检查仓库状态和 Git 安装";
 
 /// Only invoked from the explicit handoff action. Do not allow repository
 /// filters to spawn helpers on what should be a read-only status or diff.
-fn repository(workspace: &Path) -> Result<PathBuf> {
+fn repository(workspace: &Path) -> Result<(PathBuf, Vec<Vec<u8>>)> {
     paths::directory(workspace)?;
     let dot = workspace.join(".git");
     let meta = paths::check(&dot)?.ok_or(INVALID)?;
@@ -34,7 +40,8 @@ fn repository(workspace: &Path) -> Result<PathBuf> {
         return Err(INVALID);
     }
     let common = gitdir.join("commondir");
-    let config = if paths::check(&common)?.is_some() {
+    let mut configs = vec![gitdir.join("config"), gitdir.join("config.worktree")];
+    if paths::check(&common)?.is_some() {
         let data = paths::read(&gitdir, &common, 4096)?;
         let value = std::str::from_utf8(&data).map_err(|_| INVALID)?.trim();
         // git worktree stores "../.." relative to .git/worktrees/<name>.
@@ -44,33 +51,22 @@ fn repository(workspace: &Path) -> Result<PathBuf> {
             } else {
                 gitdir.join(value)
             };
-        parent.join("config")
-    } else {
-        gitdir.join("config")
-    };
-    for path in [config, gitdir.join("config.worktree")] {
-        if let Some(meta) = paths::check(&path)? {
-            if meta.len() > 65536 {
+        configs.push(parent.join("config"));
+    }
+    let mut contents = Vec::new();
+    for path in configs {
+        if paths::check(&path)?.is_some() {
+            let bytes = paths::read(path.parent().ok_or(INVALID)?, &path, CONFIG_LIMIT + 1)?;
+            if bytes.len() > CONFIG_LIMIT {
                 return Err(FAILED);
             }
-            let bytes = paths::read(path.parent().ok_or(INVALID)?, &path, 65536)?;
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| FAILED)?
-                .to_ascii_lowercase();
-            if text.trim_start_matches('\u{feff}').lines().any(|line| {
-                line.trim_start().strip_prefix('[').is_some_and(|key| {
-                    key.trim_start().starts_with("filter")
-                        || key.trim_start().starts_with("include")
-                })
-            }) {
-                return Err("仓库包含自定义过滤器或外部配置，已跳过交接");
-            }
+            contents.push(bytes);
         }
     }
-    Ok(gitdir)
+    Ok((gitdir, contents))
 }
 
-async fn run(workspace: &Path, gitdir: &Path, args: &[&str]) -> Result<(Vec<u8>, bool)> {
+fn git_command(path: &OsStr) -> Command {
     let mut cmd = Command::new("git");
     cmd.hide_console_window().kill_on_drop(true);
     for (name, _) in std::env::vars_os() {
@@ -82,10 +78,7 @@ async fn run(workspace: &Path, gitdir: &Path, args: &[&str]) -> Result<(Vec<u8>,
             cmd.env_remove(name);
         }
     }
-    // Pin both paths so Git cannot fall back to an enclosing repository
-    // or honor a local core.worktree redirection.
-    cmd.env("GIT_DIR", gitdir)
-        .env("GIT_WORK_TREE", workspace)
+    cmd.env("PATH", path)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -95,10 +88,72 @@ async fn run(workspace: &Path, gitdir: &Path, args: &[&str]) -> Result<(Vec<u8>,
         )
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("LC_ALL", "C")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .arg("--no-pager");
+    cmd
+}
+
+// Parse the bounded, checked file via stdin so Git cannot reopen a different
+// path or follow includes. NUL separates keys even for quoted subsections.
+async fn check_config(path: &OsStr, config: Vec<u8>) -> Result<()> {
+    let mut child = git_command(path)
+        .args([
+            "config",
+            "--file",
+            "-",
+            "--no-includes",
+            "--name-only",
+            "--null",
+            "--list",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|_| FAILED)?;
+    let mut stdin = child.stdin.take().ok_or(FAILED)?;
+    let stdout = child.stdout.take().ok_or(FAILED)?;
+    let mut keys = Vec::new();
+    let (_, len) = tokio::try_join!(async move { stdin.write_all(&config).await }, async {
+        stdout
+            .take(CONFIG_LIMIT as u64 + 1)
+            .read_to_end(&mut keys)
+            .await
+    },)
+    .map_err(|_| FAILED)?;
+    if len > CONFIG_LIMIT || !child.wait().await.map_err(|_| FAILED)?.success() {
+        return Err(FAILED);
+    }
+    keys.make_ascii_lowercase();
+    for key in std::str::from_utf8(&keys)
+        .map_err(|_| FAILED)?
+        .split_terminator('\0')
+    {
+        if key.starts_with("filter.")
+            || key.starts_with("include.")
+            || key.starts_with("includeif.")
+            || matches!(key, "core.fsmonitor" | "diff.external")
+            || key.starts_with("diff.") && key.ends_with(".textconv")
+        {
+            return Err(CONFIG_BLOCKED);
+        }
+    }
+    Ok(())
+}
+
+async fn run(
+    path: &OsStr,
+    workspace: &Path,
+    gitdir: &Path,
+    args: &[&str],
+) -> Result<(Vec<u8>, bool)> {
+    // Pin both paths so Git cannot fall back to an enclosing repository
+    // or honor a local core.worktree redirection.
+    let mut cmd = git_command(path);
+    cmd.env("GIT_DIR", gitdir)
+        .env("GIT_WORK_TREE", workspace)
         .arg("-C")
         .arg(workspace)
         .args([
-            "--no-pager",
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -111,9 +166,7 @@ async fn run(workspace: &Path, gitdir: &Path, args: &[&str]) -> Result<(Vec<u8>,
             "color.ui=false",
         ])
         .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stdin(Stdio::null());
     let mut child = cmd.spawn().map_err(|_| FAILED)?;
     let mut stdout = child.stdout.take().ok_or(FAILED)?;
     let mut data = Vec::new();
@@ -137,13 +190,21 @@ async fn run(workspace: &Path, gitdir: &Path, args: &[&str]) -> Result<(Vec<u8>,
 }
 
 pub async fn inspect_workspace_git_handoff(workspace: &Path) -> Result<String> {
+    // The first GUI PATH resolution can involve a login shell.
+    let path = tokio::task::spawn_blocking(crate::path_resolver::effective_path_os)
+        .await
+        .map_err(|_| FAILED)?;
     let dir = workspace.to_owned();
     tokio::time::timeout(Duration::from_secs(2), async {
-        let gitdir = tokio::task::spawn_blocking(move || repository(&dir))
+        let (gitdir, configs) = tokio::task::spawn_blocking(move || repository(&dir))
             .await
             .map_err(|_| FAILED)??;
+        for config in configs {
+            check_config(&path, config).await?;
+        }
         let ((status, cut1), (stat, cut2)) = tokio::try_join!(
             run(
+                &path,
                 workspace,
                 &gitdir,
                 &[
@@ -154,6 +215,7 @@ pub async fn inspect_workspace_git_handoff(workspace: &Path) -> Result<String> {
                 ]
             ),
             run(
+                &path,
                 workspace,
                 &gitdir,
                 &[
