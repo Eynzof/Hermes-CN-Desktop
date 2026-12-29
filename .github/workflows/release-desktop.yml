@@ -876,13 +876,49 @@ jobs:
         if: inputs.action == 'publish'
         run: |
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+      - name: Mirror published assets to CNB public Release (non-blocking)
+        id: cnb_sync
+        if: inputs.action == 'publish'
+        continue-on-error: true
+        env:
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+          CNB_DESKTOP_REPO: ${{ vars.CNB_DESKTOP_REPO }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CNB_RELEASE_TOKEN" || -z "$CNB_DESKTOP_REPO" ]]; then
+            echo "::warning::CNB_RELEASE_TOKEN or CNB_DESKTOP_REPO is unset; skipping automatic CNB mirror for $RELEASE_TAG. Backfill via sync-release-to-cnb.yml."
+            echo "status=skipped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          extra_args=()
+          ttl="0"
+          if [[ "$INPUT_CHANNEL" != "stable" ]]; then
+            ttl="30"
+            extra_args+=(--prerelease)
+          fi
+          node scripts/sync-release-to-cnb.mjs \
+            --cnb-repo "$CNB_DESKTOP_REPO" \
+            --tag "$RELEASE_TAG" \
+            --ttl "$ttl" \
+            --assets-dir release-assets \
+            "${extra_args[@]}"
+          echo "status=synced" >> "$GITHUB_OUTPUT"
       - name: Verify public origin and mirror before registration or promotion
         run: node scripts/desktop-release-policy.mjs verify-downloads release-assets
       - name: Record the separate rollout step
         if: inputs.action == 'publish'
+        env:
+          CNB_SYNC_OUTCOME: ${{ steps.cnb_sync.outcome }}
+          CNB_SYNC_STATUS: ${{ steps.cnb_sync.outputs.status }}
         run: |
           {
             echo "Public assets verified; GitHub latest is unchanged."
+            if [[ "$CNB_SYNC_OUTCOME" == "success" && "$CNB_SYNC_STATUS" == "synced" ]]; then
+              echo "CNB public Release mirror: synced ($RELEASE_TAG)."
+            else
+              echo "CNB public Release mirror: ${CNB_SYNC_STATUS:-failed} (non-blocking). Backfill with:"
+              echo "\`gh workflow run sync-release-to-cnb.yml -R $GITHUB_REPOSITORY -f source_repo=$GITHUB_REPOSITORY -f tag=$RELEASE_TAG -f ttl_days=$([ "$INPUT_CHANNEL" = stable ] && echo 0 || echo 30) -f prerelease=$([ "$INPUT_CHANNEL" = stable ] && echo false || echo true)\`"
+            fi
             echo "Next: register-draft and controlled rollout using scripts/hot-update-control.mjs against the selected D1 database."
             echo "After final acceptance, dispatch action=promote with the same candidate_sha256."
           } >> "$GITHUB_STEP_SUMMARY"
