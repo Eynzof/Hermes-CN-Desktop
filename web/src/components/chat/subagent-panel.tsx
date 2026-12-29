@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
 import { CtrlChevronLeftIcon, CtrlChevronRightIcon, CtrlCloseIcon, NavAgentIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
@@ -79,15 +79,16 @@ export function useSessionCliDelegations(candidates: (string | undefined)[]): Cl
 
 /** Highest-severity aggregate tone for the session's subagents via derived Jotai selector. */
 export function useSessionSubagentTone(candidates: (string | undefined)[]): SubagentAggregateTone {
-  const bySession = useAtomValue(subagentAggregateToneBySessionAtom);
+  const bySession = useAtomValue(subagentsBySessionAtom);
+  const tonesBySession = useAtomValue(subagentAggregateToneBySessionAtom);
   const key = candidates.filter(Boolean).join("|");
   return useMemo(() => {
     for (const id of candidates) {
-      if (id && bySession[id] && bySession[id] !== "idle") return bySession[id]!;
+      if (id && bySession[id]?.length) return tonesBySession[id] ?? "idle";
     }
     return "idle";
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bySession, key]);
+  }, [bySession, tonesBySession, key]);
 }
 
 export { isSubagentNodeCompleted, triageSubagentRoots };
@@ -539,17 +540,33 @@ export function SubagentPanelContent({
   const visibleCompleted = hasAttention ? [] : completed.slice(0, COMPLETED_SUBAGENT_VISIBLE_LIMIT);
   const overflowCompleted = hasAttention ? completed : completed.slice(COMPLETED_SUBAGENT_VISIBLE_LIMIT);
   const active = activeSubagentCount(flat) + activeCliDelegationCount(cliDelegations);
-  const aggregateTone = useMemo(
+  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : []);
+  const propTone = useMemo(
     () => computeSubagentAggregateTone(flat, cliDelegations.map((entry) => entry.status)),
     [cliDelegations, flat],
   );
+  const aggregateTone = flat.length > 0 || cliDelegations.length > 0 ? propTone : storeTone;
   const finishedCount =
     flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
     cliDelegations.filter((entry) => entry.status !== "running").length;
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pendingScrollIdRef = useRef<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    pendingScrollIdRef.current = null;
+    setExpandedId(null);
+    setCompletedOpen(false);
+  }, [sessionId]);
+  useEffect(() => {
+    const targetId = pendingScrollIdRef.current;
+    if (!targetId || targetId !== expandedId) return;
+    pendingScrollIdRef.current = null;
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(targetId) : targetId.replace(/["\\]/g, "\\$&");
+    scrollRef.current?.querySelector<HTMLElement>(`[data-subagent-id="${escaped}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [completedOpen, expandedId]);
   useEffect(() => {
     if (active <= 0) return;
     const id = window.setInterval(() => setNow(Date.now()), 500);
@@ -568,9 +585,8 @@ export function SubagentPanelContent({
         const nextIdx = idx + delta;
         if (idx < 0 || nextIdx < 0 || nextIdx >= orderedIds.length) return;
         const targetId = orderedIds[nextIdx]!;
-        if (overflowCompleted.some((node) => node.id === targetId)) {
-          setCompletedOpen(true);
-        }
+        if (overflowCompleted.some((node) => node.id === targetId)) setCompletedOpen(true);
+        pendingScrollIdRef.current = targetId;
         setExpandedId(targetId);
       },
     }),
@@ -629,7 +645,7 @@ export function SubagentPanelContent({
               ) : null}
             </div>
           ) : null}
-          <div className={s.scroll}>
+          <div ref={scrollRef} className={s.scroll}>
             {cliDelegations.length > 0 ? (
               <section className={s.group}>
                 <p className={s.groupLabel}>
@@ -711,10 +727,9 @@ export function SubagentPanel({
 }) {
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
-  const aggregateTone = useMemo(
-    () => computeSubagentAggregateTone(flat, cliDelegations.map((entry) => entry.status)),
-    [cliDelegations, flat],
-  );
+  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : []);
+  const propTone = useMemo(() => computeSubagentAggregateTone(flat, cliDelegations.map((entry) => entry.status)), [cliDelegations, flat]);
+  const aggregateTone = flat.length > 0 || cliDelegations.length > 0 ? propTone : storeTone;
   const finishedCount =
     flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
     cliDelegations.filter((entry) => entry.status !== "running").length;

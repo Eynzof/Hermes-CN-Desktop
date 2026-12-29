@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { useRef } from "react";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { createRef, useRef } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MessageTimeline } from "./message-timeline";
 import {
   CAP_AT_TOP_MARGIN_PX,
   resolveFollowRole,
@@ -715,5 +717,138 @@ describe("useTimelineScroll CapAtTop vs ToFoot (H250 1.1)", () => {
     );
     expect(metrics.getScrollTop()).toBe(2600);
     expect(container.firstElementChild?.getAttribute("data-follow-role")).toBe("ToFoot");
+  });
+
+  it("P0-1: keeps CapAtTop armed after startPromptAtom + jumpRef followAcceptedSend and pinRef composer resize", () => {
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+
+    const jumpRef = createRef<() => void>();
+    const pinRef = createRef<() => void>();
+    const messages: ChatMessage[] = [
+      { id: "m1", role: "user", createdAt: 1_000, text: "旧消息" },
+      { id: "m2", role: "assistant", createdAt: 2_000, text: "旧回复", status: "complete" },
+      { id: "live-user", role: "user", createdAt: 3_000, text: "请详细展开" },
+      { id: "live-assistant", role: "assistant", createdAt: 3_001, text: "开篇第一段", status: "streaming" },
+    ];
+
+    const origOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.messageId === "live-assistant" ? 900 : 0;
+      },
+    });
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <MessageTimeline jumpRef={jumpRef} pinRef={pinRef} messages={messages} />
+        </MemoryRouter>,
+      );
+
+      const viewport = container.querySelector<HTMLElement>('[data-part="timeline-scroll"]')!;
+      const metrics = setupViewportMetrics(viewport, {
+        scrollHeight: 1100,
+        clientHeight: 600,
+        scrollTop: 500,
+      });
+      const observer = RecordingResizeObserver.instances[0]!;
+
+      // DetailRoute calls followAcceptedSend -> jumpRef.current() immediately after startPromptAtom.
+      act(() => {
+        jumpRef.current?.();
+      });
+      expect(metrics.getScrollTop()).toBe(500);
+
+      // Assistant reply streams past viewport -> MUST stop at CapAtTop (900 - 24 = 876), NOT uncapped to bottom!
+      metrics.setScrollHeight(2400);
+      act(() => {
+        observer.trigger();
+      });
+      expect(metrics.getScrollTop()).toBe(900 - CAP_AT_TOP_MARGIN_PX);
+      expect(screen.getByTestId("streaming-capped-indicator")).toBeTruthy();
+
+      // Composer grows and invokes pinRef.current() -> MUST preserve CapAtTop instead of yanking to 1800!
+      act(() => {
+        pinRef.current?.();
+      });
+      expect(metrics.getScrollTop()).toBe(900 - CAP_AT_TOP_MARGIN_PX);
+
+      // Explicitly clicking "新内容持续生成中 ↓" uncamps and jumps straight to the bottom (1800).
+      fireEvent.click(screen.getByTestId("streaming-capped-indicator"));
+      expect(metrics.getScrollTop()).toBe(1800);
+      expect(screen.queryByTestId("streaming-capped-indicator")).toBeNull();
+    } finally {
+      if (origOffsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", origOffsetTop);
+    }
+  });
+
+  it("P1-2: resumes foot-following when user scrolls up into reading from CapAtTop and then scrolls back down to bottom", () => {
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+
+    const { getByTestId, container } = render(
+      <CapAtTopHarness
+        latest={{ id: "a-stream", role: "assistant", createdAt: 2, status: "streaming", text: "streaming..." }}
+        onHandle={() => {}}
+      />,
+    );
+
+    const viewport = getByTestId("viewport");
+    const bubbleItem = getByTestId("latest-item");
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1100,
+      clientHeight: 600,
+      scrollTop: 500,
+    });
+    Object.defineProperty(bubbleItem, "offsetTop", { configurable: true, get: () => 900 });
+    const observer = RecordingResizeObserver.instances[0]!;
+
+    // Overflow -> CapAtTop engages at 876.
+    metrics.setScrollHeight(2100);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBe(876);
+    expect(container.firstElementChild?.getAttribute("data-streaming-capped")).toBe("true");
+
+    // User scrolls UP into reading mode (streamingCapped clears to false).
+    act(() => {
+      fireEvent.wheel(viewport, { deltaY: -120 });
+    });
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
+    expect(container.firstElementChild?.getAttribute("data-streaming-capped")).toBe("false");
+
+    // User manually scrolls down to the foot (scrollTop = 1480, distance = 20 <= 120).
+    metrics.setScrollTop(1480);
+    act(() => {
+      fireEvent.scroll(viewport);
+    });
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
+
+    // Subsequent streaming growth MUST follow the foot (1900), NOT re-cap at 876!
+    metrics.setScrollHeight(2500);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBe(1900);
+    expect(container.firstElementChild?.getAttribute("data-streaming-capped")).toBe("false");
   });
 });

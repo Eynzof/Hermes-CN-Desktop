@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/components/chat/chat-types";
 import { MessageTimeline } from "@/components/chat/message-timeline";
+import { rememberSessionAlias } from "@/lib/session-map";
 import { __resetUiStoreForTests, flushDebouncedUiWrites } from "@/lib/ui-store";
 import {
   __resetReadAnchorsForTests,
@@ -274,6 +275,171 @@ describe("MessageTimeline unread divider and read anchor integration", () => {
       expect(readSessionReadAnchor(key)?.wasAtBottom).toBe(true);
     } finally {
       if (origOffsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", origOffsetTop);
+      if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+    }
+  });
+
+  it("P0-2: preserves unread divider when native scroll fires right after programmatic placement clamped to maxTop", () => {
+    const key = buildReadAnchorKey("default", "s-short-unread");
+    writeSessionReadAnchor(
+      key,
+      { messageId: "m2", offsetPx: 0, wasAtBottom: true, lastReadMessageId: "m2" },
+      { immediate: true },
+    );
+    recordUnreadVisit(key, { lastReadAt: 2, activityStamp: 4 });
+
+    const messages = [
+      makeMsg("m1", "user", 1_000, "旧问题"),
+      makeMsg("m2", "assistant", 2_000, "旧回答"),
+      makeMsg("m3", "assistant", 4_000, "一条短未读回复"),
+    ];
+
+    const origOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+    const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.part === "unread-divider" ? 420 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.part === "timeline-scroll" ? 900 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.part === "timeline-scroll" ? 600 : 0;
+      },
+    });
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <MessageTimeline sessionId="s-short-unread" profile="default" messages={messages} />
+        </MemoryRouter>,
+      );
+
+      const scroller = container.querySelector<HTMLElement>('[data-part="timeline-scroll"]')!;
+      // desiredTop = 420 - 48 = 372 clamped to maxTop = 300.
+      expect(scroller.scrollTop).toBe(300);
+      expect(screen.getByTestId("unread-divider")).toBeTruthy();
+
+      // Browser dispatches async native `scroll` right after programmatic `el.scrollTop = 300`.
+      act(() => {
+        fireEvent.scroll(scroller);
+      });
+      // Unread divider MUST survive the programmatic placement scroll!
+      expect(screen.getByTestId("unread-divider")).toBeTruthy();
+
+      // Real user interaction (wheel + scroll at bottom) dismisses the divider.
+      act(() => {
+        fireEvent.wheel(scroller, { deltaY: 40 });
+        fireEvent.scroll(scroller);
+      });
+      expect(screen.queryByTestId("unread-divider")).toBeNull();
+    } finally {
+      if (origOffsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", origOffsetTop);
+      if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+    }
+  });
+
+  it("P0-4: does not overwrite saved mid-history anchor with tail messages when TimelinePool deactivates", () => {
+    const key = buildReadAnchorKey("default", "s-pool-trim");
+    const messages = Array.from({ length: 36 }, (_, idx) =>
+      makeMsg(`m${idx + 1}`, idx % 2 === 0 ? "user" : "assistant", (idx + 1) * 1_000, `消息 ${idx + 1}`),
+    );
+    // Start with saved anchor at m5 so the window expands to include m5.
+    writeSessionReadAnchor(
+      key,
+      { messageId: "m5", offsetPx: 12, wasAtBottom: false, lastReadMessageId: "m36" },
+      { immediate: true },
+    );
+
+    const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.part === "timeline-scroll" ? 4000 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.part === "timeline-scroll" ? 600 : 0;
+      },
+    });
+
+    try {
+      const { rerender } = render(
+        <MemoryRouter>
+          <MessageTimeline sessionId="s-pool-trim" profile="default" messages={messages} windowInitialSize={10} active />
+        </MemoryRouter>,
+      );
+
+      // Deactivating trims the DOM window to the tail on the same render; saved m5 anchor MUST NOT be clobbered!
+      rerender(
+        <MemoryRouter>
+          <MessageTimeline sessionId="s-pool-trim" profile="default" messages={messages} windowInitialSize={10} active={false} />
+        </MemoryRouter>,
+      );
+      flushDebouncedUiWrites();
+
+      const savedAfterDeactivate = readSessionReadAnchor(key);
+      expect(savedAfterDeactivate?.messageId).toBe("m5");
+      expect(savedAfterDeactivate?.wasAtBottom).toBe(false);
+    } finally {
+      if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+    }
+  });
+
+  it("P1-1 & P1-6: lands at bottom when stale saved anchor falls back, and normalizes gateway IDs to persistent session IDs", () => {
+    rememberSessionAlias("gw-live-9", "sess-persist-9");
+    expect(buildReadAnchorKey("work", "gw-live-9")).toBe("work:sess-persist-9");
+    expect(buildReadAnchorKey("work", undefined, "work:gw-live-9")).toBe("work:sess-persist-9");
+
+    const key = buildReadAnchorKey("default", "s-stale-anchor");
+    // Saved anchor references a deleted message -> skipInitialPin is true, resolveOpenPlacement falls back to bottom.
+    writeSessionReadAnchor(
+      key,
+      { messageId: "m-deleted", offsetPx: 0, wasAtBottom: false, lastReadMessageId: "m2" },
+      { immediate: true },
+    );
+
+    const messages = [makeMsg("m1", "user", 1_000, "你好"), makeMsg("m2", "assistant", 2_000, "在的")];
+    const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.part === "timeline-scroll" ? 1200 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.part === "timeline-scroll" ? 500 : 0;
+      },
+    });
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <MessageTimeline sessionId="s-stale-anchor" profile="default" messages={messages} />
+        </MemoryRouter>,
+      );
+      const scroller = container.querySelector<HTMLElement>('[data-part="timeline-scroll"]')!;
+      // Must explicitly land at bottom (700), NOT trapped at scrollTop = 0.
+      expect(scroller.scrollTop).toBe(700);
+    } finally {
       if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);
       if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
     }

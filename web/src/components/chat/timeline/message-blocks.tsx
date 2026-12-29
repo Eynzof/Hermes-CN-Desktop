@@ -182,7 +182,7 @@ export function ProgressBlock({
   offline: offlineOverride,
 }: ProgressBlockProps) {
   const gwConnection = useAtomValue(gwConnectionAtom);
-  const offline = offlineOverride ?? (gwConnection === "closed" || gwConnection === "error");
+  const offline = offlineOverride ?? (gwConnection === "closed" || gwConnection === "error" || gwConnection === "connecting");
   const [nowMs, setNowMs] = useState<number | null>(null);
   const [retryingNow, setRetryingNow] = useState(false);
   const [retryUnsupported, setRetryUnsupported] = useState(false);
@@ -191,17 +191,15 @@ export function ProgressBlock({
   const trackedProgressAtRef = useRef<number | undefined>(lastProgressAt ?? stepStartedAt ?? turnStartedAt);
   const prevSigRef = useRef<string>(`${progressText ?? ""}\0${statusText ?? ""}\0${Boolean(replying)}\0${hasRunningTool}`);
 
-  useEffect(() => {
-    const nextSig = `${progressText ?? ""}\0${statusText ?? ""}\0${Boolean(replying)}\0${hasRunningTool}`;
-    if (lastProgressAt !== undefined) {
-      trackedProgressAtRef.current = lastProgressAt;
-    } else if (nextSig !== prevSigRef.current) {
-      trackedProgressAtRef.current = Date.now();
-    } else if (trackedProgressAtRef.current === undefined) {
-      trackedProgressAtRef.current = stepStartedAt ?? turnStartedAt;
-    }
-    prevSigRef.current = nextSig;
-  }, [hasRunningTool, lastProgressAt, progressText, replying, statusText, stepStartedAt, turnStartedAt]);
+  const nextSig = `${progressText ?? ""}\0${statusText ?? ""}\0${Boolean(replying)}\0${hasRunningTool}`;
+  if (lastProgressAt !== undefined) {
+    trackedProgressAtRef.current = lastProgressAt;
+  } else if (nextSig !== prevSigRef.current) {
+    trackedProgressAtRef.current = Date.now();
+  } else if (trackedProgressAtRef.current === undefined) {
+    trackedProgressAtRef.current = stepStartedAt ?? turnStartedAt;
+  }
+  prevSigRef.current = nextSig;
 
   useEffect(() => {
     if (offline || (!turnStartedAt && !retryWait)) return;
@@ -431,33 +429,40 @@ export function MessageBlocks({
   const cliDelegations = useAtomValue(sessionDelegations);
   const blocks = message.blocks ?? [];
   const items: ReactNode[] = [];
-  const runningToolStart = blocks.reduce<number | undefined>(
-    (acc, block) => (block.type === "tool" && block.tool.status === "running" ? block.tool.startedAt : acc),
-    undefined,
-  );
+  let lastSubstantiveIndex = -1;
+  let runningToolStart: number | undefined;
+  let latestToolStamp = 0;
+  let textChars = 0;
+  let reasoningChars = 0;
+  const toolSigParts: string[] = [];
+  for (let idx = 0; idx < blocks.length; idx += 1) {
+    const block = blocks[idx]!;
+    if (block.type === "progress") continue;
+    lastSubstantiveIndex = idx;
+    if (block.type === "tool") {
+      if (block.tool.status === "running") runningToolStart = block.tool.startedAt;
+      if (block.tool.completedAt && block.tool.completedAt > latestToolStamp) latestToolStamp = block.tool.completedAt;
+      if (block.tool.startedAt > latestToolStamp) latestToolStamp = block.tool.startedAt;
+      toolSigParts.push(`${block.tool.tool_id}:${block.tool.status}`);
+    } else if (block.type === "text") {
+      textChars += block.text.length;
+    } else if (block.type === "reasoning") {
+      reasoningChars += block.text.length;
+    }
+  }
   const hasRunningTool = runningToolStart !== undefined;
   const progressBlock = blocks.find((block) => block.type === "progress");
-  const lastBlock = blocks.at(-1);
-  const progressSignature = `${blocks.length}:${lastBlock?.type ?? ""}:${
-    lastBlock?.type === "text" || lastBlock?.type === "reasoning" ? lastBlock.text.length : ""
-  }:${lastBlock?.type === "tool" ? `${lastBlock.tool.tool_id}:${lastBlock.tool.status}` : ""}:${
-    progressBlock?.type === "progress" ? progressBlock.text : ""
-  }:${liveStatusMessage ?? ""}`;
-  const lastProgressRef = useRef<{ sig: string; at: number | undefined }>({
+  const lastSubstantive = lastSubstantiveIndex >= 0 ? blocks[lastSubstantiveIndex] : undefined;
+  const progressSignature = `${blocks.length}:${lastSubstantiveIndex}:${lastSubstantive?.type ?? ""}:${textChars}:${reasoningChars}:${toolSigParts.join(",")}:${progressBlock?.type === "progress" ? progressBlock.text : ""}:${liveStatusMessage ?? ""}`;
+  const lastProgressRef = useRef<{ msgId: string; sig: string; at: number | undefined }>({
+    msgId: message.id,
     sig: progressSignature,
     at: runningToolStart ?? turnStartedAt,
   });
-  useEffect(() => {
-    if (lastProgressRef.current.sig !== progressSignature) {
-      lastProgressRef.current = { sig: progressSignature, at: Date.now() };
-    }
-  }, [progressSignature]);
-  let lastSubstantiveIndex = -1;
-  for (let idx = blocks.length - 1; idx >= 0; idx -= 1) {
-    if (blocks[idx]?.type !== "progress") {
-      lastSubstantiveIndex = idx;
-      break;
-    }
+  if (lastProgressRef.current.msgId !== message.id) {
+    lastProgressRef.current = { msgId: message.id, sig: progressSignature, at: runningToolStart ?? turnStartedAt };
+  } else if (lastProgressRef.current.sig !== progressSignature) {
+    lastProgressRef.current = { msgId: message.id, sig: progressSignature, at: Math.max(Date.now(), latestToolStamp) };
   }
   // 一段连续的工具调用 + 中间推理。正文、图片、委派卡、中途补充都会切断它。
   let pending: ActivityEntry[] = [];

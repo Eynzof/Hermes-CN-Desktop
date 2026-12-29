@@ -42,6 +42,17 @@ describe("ToolDiffView & diff parsing", () => {
     expect(container.querySelectorAll('[data-diff-kind="remove"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-diff-kind="add"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-diff-kind="context"]')).toHaveLength(2);
+
+    // P1-6: in-hunk `+++counter` and `----` MUST classify as add/remove, NOT meta!
+    const inHunkEdge = parseUnifiedToolDiff([
+      "--- a/counter.ts",
+      "+++ b/counter.ts",
+      "@@ -1,2 +1,2 @@",
+      "----",
+      "+++counter",
+    ].join("\n"));
+    expect(inHunkEdge.lines.map((l) => l.kind)).toEqual(["meta", "meta", "hunk", "remove", "add"]);
+    expect(inHunkEdge.stats).toEqual({ added: 1, removed: 1 });
   });
 
   it("computes surrounding context lines from old_string / new_string", () => {

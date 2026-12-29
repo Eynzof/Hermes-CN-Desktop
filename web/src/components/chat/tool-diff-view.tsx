@@ -17,11 +17,12 @@ export interface ToolDiffStats {
 const MAX_LCS_CELLS = 40_000;
 const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
 
-export function classifyToolDiffLine(line: string): ToolDiffLineKind {
+const UNIFIED_FILE_HEADER_RE = /^(?:\+\+\+|---)\s/;
+const MULTI_FILE_HEADER_IN_HUNK_RE = /^(?:\+\+\+|---)\s+(?:[ab]\/|\/dev\/null)/;
+
+export function classifyToolDiffLine(line: string, inHunk = false): ToolDiffLineKind {
   if (line.startsWith("@@")) return "hunk";
   if (
-    line.startsWith("+++") ||
-    line.startsWith("---") ||
     line.startsWith("diff --git") ||
     line.startsWith("index ") ||
     line.startsWith("*** Begin Patch") ||
@@ -30,6 +31,9 @@ export function classifyToolDiffLine(line: string): ToolDiffLineKind {
     line.startsWith("*** Add File:") ||
     line.startsWith("*** Delete File:")
   ) {
+    return "meta";
+  }
+  if (!inHunk ? UNIFIED_FILE_HEADER_RE.test(line) : MULTI_FILE_HEADER_IN_HUNK_RE.test(line)) {
     return "meta";
   }
   if (line.startsWith("+")) return "add";
@@ -55,10 +59,12 @@ export function parseUnifiedToolDiff(raw: string): {
   let removed = 0;
   let oldNum: number | undefined;
   let newNum: number | undefined;
+  let inHunk = false;
 
   for (const text of split) {
-    const kind = classifyToolDiffLine(text);
+    const kind = classifyToolDiffLine(text, inHunk);
     if (kind === "hunk") {
+      inHunk = true;
       const match = text.match(HUNK_HEADER_RE);
       if (match) {
         oldNum = Number(match[1]);
@@ -66,6 +72,7 @@ export function parseUnifiedToolDiff(raw: string): {
       }
       lines.push({ kind, text });
     } else if (kind === "meta") {
+      inHunk = false;
       lines.push({ kind, text });
     } else if (kind === "add") {
       added += 1;

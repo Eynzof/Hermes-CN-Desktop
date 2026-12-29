@@ -270,10 +270,13 @@ export function MessageTimeline({
   useEffect(() => { if (messageActions?.busy) setEditingMessageId(null); }, [messageActions?.busy]);
 
   const anchorKey = buildReadAnchorKey(profile ?? ownerProfile, sessionId, sessionKey);
-  const skipInitialPin = hasRestorableOpenPlacement(anchorKey, explicitUnreadDividerMessageId);
+  const skipInitialPin = useMemo(
+    () => (active ? hasRestorableOpenPlacement(anchorKey, explicitUnreadDividerMessageId) : false),
+    [active, anchorKey, explicitUnreadDividerMessageId],
+  );
   const {
     mode, streamingCapped, current: scrollMode, navigationTarget,
-    pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel,
+    pinToFollowTarget, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel,
   } = useTimelineScroll(containerRef, messagesRef, messages.at(-1), false, !active, { skipInitialPin });
 
   const expandWindowForAnchor = useCallback((targetIndex: number) => {
@@ -285,7 +288,8 @@ export function MessageTimeline({
 
   const readAnchor = useTimelineReadAnchor({
     anchorKey, active, loading, visibleMessages, mountedWindowStart, containerRef, messagesRef,
-    syncScrollTop, onExpandWindowToIndex: expandWindowForAnchor, explicitUnreadMessageId: explicitUnreadDividerMessageId,
+    syncScrollTop, onExpandWindowToIndex: expandWindowForAnchor, onFallbackToBottom: pinToFollowTarget,
+    explicitUnreadMessageId: explicitUnreadDividerMessageId,
   });
 
   // 顶部扩窗或服务端前插更早历史后，在绘制前按新增高度差精确回补 scrollTop，避免画面跳动。
@@ -340,34 +344,22 @@ export function MessageTimeline({
   }, [hasServerOlder, isLoadingOlderFromServer, mountedWindowStart, onLoadOlderFromServer, sessionWindowKey, windowStep]);
 
   const lastTurnId = turnAnchors.at(-1)?.id ?? null;
-  const showLatestTurn = useCallback(() => {
+  const showLatestTurn = useCallback((explicitUserJump = true) => {
     pendingTurnJumpRef.current = null;
     pendingScrollRestoreRef.current = null;
-    if (
-      shouldRetrimOnReturnToLatest(
-        visibleMessages.length,
-        mountedWindowStart,
-        effectiveFindOpen,
-        windowInitialSize,
-        TIMELINE_WINDOW_RETRIM_THRESHOLD,
-      )
-    ) {
-      setWindowState({
-        key: sessionWindowKey,
-        initialized: true,
-        start: computeInitialWindowStart(visibleMessages.length, windowInitialSize),
-      });
+    if (shouldRetrimOnReturnToLatest(visibleMessages.length, mountedWindowStart, effectiveFindOpen, windowInitialSize, TIMELINE_WINDOW_RETRIM_THRESHOLD)) {
+      setWindowState({ key: sessionWindowKey, initialized: true, start: computeInitialWindowStart(visibleMessages.length, windowInitialSize) });
     }
-    jumpToLatest();
+    jumpToLatest({ explicitUserJump });
     readAnchor.dismissUnreadDivider();
     activeTurnStore.set(lastTurnId);
   }, [activeTurnStore, effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, readAnchor, sessionWindowKey, visibleMessages.length, windowInitialSize]);
 
-  useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
-  useImperativeHandle(pinRef, () => pinToBottom, [pinToBottom]);
+  useImperativeHandle(jumpRef, () => () => showLatestTurn(false), [showLatestTurn]);
+  useImperativeHandle(pinRef, () => pinToFollowTarget, [pinToFollowTarget]);
 
   const handleJumpToLatest = useCallback(() => {
-    showLatestTurn();
+    showLatestTurn(true);
     containerRef.current?.focus({ preventScroll: true });
   }, [showLatestTurn]);
 

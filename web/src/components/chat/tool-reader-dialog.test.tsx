@@ -25,6 +25,12 @@ describe("ToolReaderDialog & DetailCodeSection reader trigger", () => {
     ).toBe("diff");
     expect(detectToolReaderFormat({ label: "文档", text: "# 标题\n\n- 要点 1", mono: false }).format).toBe("markdown");
     expect(detectToolReaderFormat({ label: "输出", text: "line 1\nline 2", mono: true }).format).toBe("code");
+    // P1-3: Python/Bash/YAML with explicit mono: true MUST NOT be misclassified as Markdown.
+    expect(detectToolReaderFormat({ label: "输出", text: "# python comment\ndef run():\n  return 1", mono: true }).format).toBe("code");
+    expect(detectToolReaderFormat({ label: "输出", text: "items:\n- alpha\n- beta", mono: true }).format).toBe("code");
+    expect(detectToolReaderFormat({ label: "输出", text: "#!/bin/bash\n# setup\necho ok", mono: true }).format).toBe("code");
+    // Explicit .md title upgrades mono output to Markdown view.
+    expect(detectToolReaderFormat({ label: "输出", text: "# Guide\n\n- item", mono: true }, "输出 · README.md").format).toBe("markdown");
   });
 
   it("opens centered Dialog reader from DetailCodeSection header and toggles formatted vs raw view", () => {

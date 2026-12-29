@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { ChatMessage } from "@/components/chat/chat-types";
-import { readUiValue, writeUiValue, writeUiValueDebounced } from "@/lib/ui-store";
+import { resolvePersistentSessionId } from "@/lib/session-map";
+import {
+  flushDebouncedUiWrites,
+  peekUiValue,
+  uiStoreGeneration,
+  writeUiValue,
+  writeUiValueDebounced,
+} from "@/lib/ui-store";
 
 export const READ_ANCHORS_STORAGE_KEY = "hermes.session-read-anchors.v1";
 const MAX_STORED_ANCHORS = 200;
@@ -37,18 +44,26 @@ function notifyUnreadVisits(): void {
   unreadVisitListeners.forEach((listener) => listener());
 }
 
-/** Build a canonical per-session storage key matching TimelinePool (`profile:sessionId`). */
+/** Build a canonical per-session storage key matching TimelinePool (`profile:persistentSessionId`). */
 export function buildReadAnchorKey(
   profile?: string | null,
   sessionId?: string | null,
   sessionKey?: string | null,
 ): string | null {
   const trimmedKey = sessionKey?.trim();
-  if (trimmedKey && trimmedKey.includes(":")) return trimmedKey;
+  if (trimmedKey && trimmedKey.includes(":")) {
+    const sep = trimmedKey.indexOf(":");
+    const keyProfile = trimmedKey.slice(0, sep).trim() || "default";
+    const rawId = trimmedKey.slice(sep + 1).trim();
+    if (!rawId) return null;
+    const persistentId = resolvePersistentSessionId(rawId) ?? rawId;
+    return `${keyProfile}:${persistentId}`;
+  }
   const trimmedId = sessionId?.trim();
   if (!trimmedId) return null;
   const normalizedProfile = profile?.trim() || "default";
-  return `${normalizedProfile}:${trimmedId}`;
+  const persistentId = resolvePersistentSessionId(trimmedId) ?? trimmedId;
+  return `${normalizedProfile}:${persistentId}`;
 }
 
 function isValidAnchor(value: unknown): value is SessionReadAnchor {
@@ -65,9 +80,20 @@ function isValidAnchor(value: unknown): value is SessionReadAnchor {
   );
 }
 
-function readAnchorMap(): Record<string, SessionReadAnchor> {
-  const raw = readUiValue<unknown>(READ_ANCHORS_STORAGE_KEY, null);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+let cachedRawMap: unknown = undefined;
+let cachedRawGen = -1;
+let cachedAnchorMap: Record<string, SessionReadAnchor> = {};
+
+function peekAnchorMap(): Record<string, SessionReadAnchor> {
+  const raw = peekUiValue(READ_ANCHORS_STORAGE_KEY);
+  const gen = uiStoreGeneration();
+  if (raw === cachedRawMap && gen === cachedRawGen) return cachedAnchorMap;
+  cachedRawMap = raw;
+  cachedRawGen = gen;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    cachedAnchorMap = {};
+    return cachedAnchorMap;
+  }
   const out: Record<string, SessionReadAnchor> = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (isValidAnchor(value)) {
@@ -80,6 +106,7 @@ function readAnchorMap(): Record<string, SessionReadAnchor> {
       };
     }
   }
+  cachedAnchorMap = out;
   return out;
 }
 
@@ -92,8 +119,7 @@ function pruneAnchorMap(map: Record<string, SessionReadAnchor>): Record<string, 
 
 export function readSessionReadAnchor(key: string | null | undefined): SessionReadAnchor | null {
   if (!key) return null;
-  const map = readAnchorMap();
-  return map[key] ?? null;
+  return peekAnchorMap()[key] ?? null;
 }
 
 export function writeSessionReadAnchor(
@@ -102,26 +128,20 @@ export function writeSessionReadAnchor(
   options: { immediate?: boolean } = {},
 ): boolean {
   if (!key) return false;
-  const map = readAnchorMap();
-  map[key] = {
-    messageId: anchor.messageId,
-    offsetPx: Math.round(anchor.offsetPx),
-    wasAtBottom: anchor.wasAtBottom,
-    lastReadMessageId: anchor.lastReadMessageId,
-    updatedAt: anchor.updatedAt ?? Date.now(),
+  const map: Record<string, SessionReadAnchor> = {
+    ...peekAnchorMap(),
+    [key]: {
+      messageId: anchor.messageId,
+      offsetPx: Math.round(anchor.offsetPx),
+      wasAtBottom: anchor.wasAtBottom,
+      lastReadMessageId: anchor.lastReadMessageId,
+      updatedAt: anchor.updatedAt ?? Date.now(),
+    },
   };
   const next = pruneAnchorMap(map);
   return options.immediate
     ? writeUiValue(READ_ANCHORS_STORAGE_KEY, next)
     : writeUiValueDebounced(READ_ANCHORS_STORAGE_KEY, next, ANCHOR_WRITE_DEBOUNCE_MS);
-}
-
-export function clearSessionReadAnchor(key: string | null | undefined): void {
-  if (!key) return;
-  const map = readAnchorMap();
-  if (!(key in map)) return;
-  delete map[key];
-  writeUiValueDebounced(READ_ANCHORS_STORAGE_KEY, map, ANCHOR_WRITE_DEBOUNCE_MS);
 }
 
 export function recordUnreadVisit(
@@ -164,6 +184,9 @@ export function subscribeUnreadVisit(listener: Listener): () => void {
 }
 
 export function __resetReadAnchorsForTests(): void {
+  cachedRawMap = undefined;
+  cachedRawGen = -1;
+  cachedAnchorMap = {};
   unreadVisits.clear();
   notifyUnreadVisits();
 }
@@ -319,12 +342,13 @@ export interface UseTimelineReadAnchorParams {
   messagesRef: RefObject<HTMLDivElement | null>;
   syncScrollTop: (nextTop: number, detach?: boolean) => void;
   onExpandWindowToIndex: (index: number) => void;
+  /** Called when open placement resolves to `{ kind: "bottom" }` so a suppressed initial pin never strands at `scrollTop = 0`. */
+  onFallbackToBottom?: () => void;
   explicitUnreadMessageId?: string | null;
 }
 
 export interface UseTimelineReadAnchorResult {
   unreadDividerMessageId: string | null;
-  hasPendingOpenPlacement: boolean;
   recordScrollAnchor: (immediate?: boolean) => void;
   dismissUnreadDivider: () => void;
 }
@@ -356,6 +380,7 @@ export function useTimelineReadAnchor({
   messagesRef,
   syncScrollTop,
   onExpandWindowToIndex,
+  onFallbackToBottom,
   explicitUnreadMessageId,
 }: UseTimelineReadAnchorParams): UseTimelineReadAnchorResult {
   const [visitTick, setVisitTick] = useState(0);
@@ -364,30 +389,77 @@ export function useTimelineReadAnchor({
   );
   const placedVisitKeyRef = useRef<string | null>(null);
   const pendingPlacementRef = useRef<OpenPlacement | null>(null);
+  const programmaticPlacementRef = useRef<{ top: number; userInteracted: boolean } | null>(null);
+  const lastValidAnchorRef = useRef<{ key: string; anchor: SessionReadAnchor } | null>(null);
   const userMessageCountAtVisitRef = useRef<number | null>(null);
   const lastReadIdRef = useRef<string | null>(null);
   const prevActiveRef = useRef(active);
+  const prevAnchorKeyRef = useRef(anchorKey);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const visibleMessagesRef = useRef(visibleMessages);
   visibleMessagesRef.current = visibleMessages;
 
   useEffect(() => subscribeUnreadVisit(() => setVisitTick((n) => n + 1)), []);
 
+  // Track real user scroll interaction on the viewport so programmatic syncScrollTop
+  // placement events (especially short unread sessions clamped to maxTop) never
+  // auto-dismiss the unread divider.
+  useEffect(() => {
+    const viewport = containerRef.current;
+    if (!active || !viewport) return;
+    const markUserInteracted = () => {
+      if (programmaticPlacementRef.current) {
+        programmaticPlacementRef.current.userInteracted = true;
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || event.target === viewport) markUserInteracted();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "PageDown" || event.key === "PageUp" || event.key === "Home" || event.key === "End" || event.key === " ") {
+        markUserInteracted();
+      }
+    };
+    viewport.addEventListener("wheel", markUserInteracted, { passive: true });
+    viewport.addEventListener("touchstart", markUserInteracted, { passive: true });
+    viewport.addEventListener("pointerdown", handlePointerDown, { passive: true });
+    viewport.addEventListener("keydown", handleKeyDown);
+    return () => {
+      viewport.removeEventListener("wheel", markUserInteracted);
+      viewport.removeEventListener("touchstart", markUserInteracted);
+      viewport.removeEventListener("pointerdown", handlePointerDown);
+      viewport.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [active, containerRef]);
+
+  const flushCachedAnchor = useCallback(() => {
+    const cached = lastValidAnchorRef.current;
+    if (cached) {
+      writeSessionReadAnchor(cached.key, cached.anchor, { immediate: true });
+    }
+    flushDebouncedUiWrites();
+  }, []);
+
   const persistCurrentAnchor = useCallback(
     (immediate = false) => {
-      if (!anchorKey) return;
+      if (!activeRef.current || !anchorKey) return;
       const viewport = containerRef.current;
       const content = messagesRef.current;
       const msgs = visibleMessagesRef.current;
       if (!viewport || !content || msgs.length === 0) return;
+      if (viewport.clientHeight === 0 && viewport.scrollHeight === 0) return;
       const captured = captureViewportReadAnchor(viewport, content, msgs, lastReadIdRef.current);
       if (!captured) return;
       lastReadIdRef.current = captured.lastReadMessageId;
+      lastValidAnchorRef.current = { key: anchorKey, anchor: captured };
       writeSessionReadAnchor(anchorKey, captured, { immediate });
     },
     [anchorKey, containerRef, messagesRef],
   );
 
   const dismissUnreadDivider = useCallback(() => {
+    programmaticPlacementRef.current = null;
     setUnreadDividerMessageId(null);
     if (anchorKey) {
       clearUnreadVisit(anchorKey);
@@ -396,35 +468,50 @@ export function useTimelineReadAnchor({
         lastReadIdRef.current = latestId;
         const viewport = containerRef.current;
         const content = messagesRef.current;
-        if (viewport && content) {
+        if (activeRef.current && viewport && content && (viewport.clientHeight > 0 || viewport.scrollHeight > 0)) {
           const captured = captureViewportReadAnchor(viewport, content, visibleMessagesRef.current, latestId);
-          if (captured) writeSessionReadAnchor(anchorKey, captured);
+          if (captured) {
+            lastValidAnchorRef.current = { key: anchorKey, anchor: captured };
+            writeSessionReadAnchor(anchorKey, captured);
+          }
         }
       }
     }
   }, [anchorKey, containerRef, messagesRef]);
 
-  // Reset placement latch when switching sessions or reactivating a pooled slot.
+  // Flush the last active-period valid anchor when switching sessions or deactivating a pooled slot.
+  // NEVER re-measure DOM on deactivation because TimelinePool trims the window to the tail on the
+  // same render where `active` flips to `false`.
   useIsomorphicLayout(() => {
+    const keyChanged = anchorKey !== prevAnchorKeyRef.current;
     const reactivated = active && !prevActiveRef.current;
     const deactivated = !active && prevActiveRef.current;
     prevActiveRef.current = active;
-    if (deactivated) {
-      persistCurrentAnchor(true);
+    prevAnchorKeyRef.current = anchorKey;
+    if (keyChanged) {
+      flushCachedAnchor();
+      lastValidAnchorRef.current = null;
       placedVisitKeyRef.current = null;
       pendingPlacementRef.current = null;
+      programmaticPlacementRef.current = null;
+    } else if (deactivated) {
+      flushCachedAnchor();
+      placedVisitKeyRef.current = null;
+      pendingPlacementRef.current = null;
+      programmaticPlacementRef.current = null;
     } else if (reactivated) {
       placedVisitKeyRef.current = null;
       pendingPlacementRef.current = null;
+      programmaticPlacementRef.current = null;
     }
-  }, [active, persistCurrentAnchor]);
+  }, [active, anchorKey, flushCachedAnchor]);
 
-  // Persist anchor immediately on unmount.
+  // Flush any cached/debounced valid anchor immediately on unmount (without measuring detaching DOM).
   useEffect(() => {
     return () => {
-      persistCurrentAnchor(true);
+      flushCachedAnchor();
     };
-  }, [persistCurrentAnchor]);
+  }, [flushCachedAnchor]);
 
   // Resolve initial open placement once per (session, visitTick) once messages are loaded.
   useIsomorphicLayout(() => {
@@ -480,7 +567,9 @@ export function useTimelineReadAnchor({
     } else {
       setUnreadDividerMessageId(null);
       pendingPlacementRef.current = null;
+      programmaticPlacementRef.current = null;
       lastReadIdRef.current = visibleMessages.at(-1)?.id ?? null;
+      onFallbackToBottom?.();
     }
   }, [
     active,
@@ -489,6 +578,7 @@ export function useTimelineReadAnchor({
     loading,
     mountedWindowStart,
     onExpandWindowToIndex,
+    onFallbackToBottom,
     visibleMessages,
     visitTick,
   ]);
@@ -503,6 +593,7 @@ export function useTimelineReadAnchor({
 
     let targetNode: HTMLElement | null = null;
     if (pending.kind === "unread-divider") {
+      if (unreadDividerMessageId !== pending.messageId) return;
       targetNode =
         content.querySelector<HTMLElement>('[data-part="unread-divider"]') ??
         content.querySelector<HTMLElement>(
@@ -528,7 +619,9 @@ export function useTimelineReadAnchor({
         ? itemTopInScroll - pending.offsetPx
         : itemTopInScroll - UNREAD_DIVIDER_LEAD_PX;
     const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-    syncScrollTop(Math.min(Math.max(0, desiredTop), maxTop), true);
+    const clampedTop = Math.min(Math.max(0, desiredTop), maxTop);
+    programmaticPlacementRef.current = { top: clampedTop, userInteracted: false };
+    syncScrollTop(clampedTop, true);
   }, [active, containerRef, messagesRef, mountedWindowStart, syncScrollTop, unreadDividerMessageId]);
 
   // Sending a new user message during this visit explicitly clears the in-visit unread divider.
@@ -547,14 +640,24 @@ export function useTimelineReadAnchor({
     (immediate = false) => {
       if (!active) return;
       const viewport = containerRef.current;
-      if (viewport && unreadDividerMessageId) {
-        const distanceToBottom = Math.max(
-          0,
-          viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
-        );
-        if (distanceToBottom <= BOTTOM_THRESHOLD_PX && pendingPlacementRef.current === null) {
-          dismissUnreadDivider();
-          return;
+      if (viewport) {
+        const guard = programmaticPlacementRef.current;
+        if (guard) {
+          const nearPlacedTop = Math.abs(viewport.scrollTop - guard.top) <= 2;
+          if (!guard.userInteracted && nearPlacedTop) {
+            return;
+          }
+          programmaticPlacementRef.current = null;
+        }
+        if (unreadDividerMessageId) {
+          const distanceToBottom = Math.max(
+            0,
+            viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
+          );
+          if (distanceToBottom <= BOTTOM_THRESHOLD_PX && pendingPlacementRef.current === null) {
+            dismissUnreadDivider();
+            return;
+          }
         }
       }
       persistCurrentAnchor(immediate);
@@ -562,17 +665,8 @@ export function useTimelineReadAnchor({
     [active, containerRef, dismissUnreadDivider, persistCurrentAnchor, unreadDividerMessageId],
   );
 
-  const hasPendingOpenPlacement = Boolean(
-    pendingPlacementRef.current ||
-      (anchorKey &&
-        !placedVisitKeyRef.current?.startsWith(`${anchorKey}\0`) &&
-        (Boolean(getUnreadVisit(anchorKey)) ||
-          Boolean(readSessionReadAnchor(anchorKey)?.wasAtBottom === false))),
-  );
-
   return {
     unreadDividerMessageId,
-    hasPendingOpenPlacement,
     recordScrollAnchor,
     dismissUnreadDivider,
   };

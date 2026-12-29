@@ -4,6 +4,7 @@ import {
   lookupToolCatalog,
   toolDisplayLabel,
 } from "./tool-catalog";
+import { formatToolRowSummary } from "./tool-detail";
 import type { SteadyActivityInput } from "./use-steady-activity";
 
 export type ToolActivityStatus = ChatToolItem["status"];
@@ -137,12 +138,13 @@ export function summarizeToolActivity(
   const runningTool = status === "running"
     ? [...tools].reverse().find((tool) => tool.status === "running")
     : undefined;
-  const runningMeta = runningTool && tools.length > 1
-    ? runningTool.context?.trim() || toolDisplayLabel(runningTool.name)
+  const runningMeta = runningTool
+    ? formatToolRowSummary(runningTool) || (tools.length > 1 ? toolDisplayLabel(runningTool.name) : undefined)
     : undefined;
+  const singleMeta = singleTool ? formatToolRowSummary(singleTool) : undefined;
   const label = activityLabel(tools, status, errorCount);
   const meta =
-    runningMeta || singleTool?.context?.trim() || (terminalOnly ? undefined : summarizeCounts(tools));
+    runningMeta || singleMeta || (terminalOnly ? undefined : summarizeCounts(tools));
 
   const activeStep: SteadyActivityInput | undefined = runningTool
     ? {

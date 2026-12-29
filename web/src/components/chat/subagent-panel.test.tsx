@@ -3,8 +3,9 @@ import ReactDOMServer from "react-dom/server";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createStore, Provider } from "jotai";
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
-import { reduceSubagentList, type SubagentProgress } from "@/stores/subagents";
+import { reduceSubagentList, subagentsBySessionAtom, type SubagentProgress } from "@/stores/subagents";
 
 const steerMock = vi.fn();
 const stopMock = vi.fn();
@@ -16,7 +17,7 @@ vi.mock("@/hooks/use-gateway", () => ({
   }),
 }));
 
-import { CliDelegationDetails, SubagentPanel, SubagentPanelContent } from "./subagent-panel";
+import { CliDelegationDetails, SubagentPanel, SubagentPanelContent, useSessionSubagentTone } from "./subagent-panel";
 
 afterEach(() => {
   cleanup();
@@ -486,5 +487,53 @@ describe("SubagentPanelContent modern redesign", () => {
     fireEvent.click(screen.getByRole("button", { name: "上一条" }));
     expect(screen.getByTestId("subagent-sibling-position").textContent).toBe("2 / 5");
     expect(screen.getByText("file-2.ts")).toBeTruthy();
+  });
+
+  it("P1-4 & P2-4: resets expandedId/completedOpen on session switch, scrolls stepped card into view, and aligns useSessionSubagentTone with first non-empty candidate", () => {
+    const now = Date.now();
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const sessASubs = [
+        subagent({ id: "a-1", goal: "A1", status: "running", updatedAt: now - 1_000, stream: [{ at: 1, kind: "tool", text: 'Read("a1.ts")' }] }),
+        subagent({ id: "a-2", goal: "A2", status: "completed", updatedAt: now - 2_000, stream: [{ at: 2, kind: "tool", text: 'Read("a2.ts")' }] }),
+      ];
+      const sessBSubs = [
+        subagent({ id: "a-1", goal: "B1", status: "running", updatedAt: now - 1_000, stream: [{ at: 1, kind: "tool", text: 'Read("b1.ts")' }] }),
+        subagent({ id: "b-2", goal: "B2", status: "completed", updatedAt: now - 2_000, stream: [{ at: 2, kind: "tool", text: 'Read("b2.ts")' }] }),
+      ];
+
+      const { rerender } = render(<SubagentPanelContent sessionId="sess-A" subagents={sessASubs} />);
+
+      const firstCard = document.querySelector<HTMLElement>('[data-subagent-id="a-1"]')!;
+      fireEvent.click(firstCard.querySelector<HTMLButtonElement>('[data-testid="subagent-trace-toggle"]')!);
+      fireEvent.click(screen.getByRole("button", { name: "下一条" }));
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: "nearest" });
+      expect(screen.getByTestId("subagent-completed-toggle").getAttribute("aria-expanded")).toBe("true");
+
+      rerender(<SubagentPanelContent sessionId="sess-B" subagents={sessBSubs} />);
+      expect(screen.queryByTestId("subagent-sibling-stepper")).toBeNull();
+      expect(screen.getByTestId("subagent-completed-toggle").getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    const store = createStore();
+    store.set(subagentsBySessionAtom, {
+      "sess-live": [subagent({ id: "done-1", status: "completed" })],
+      "sess-stale": [subagent({ id: "fail-old", status: "failed" })],
+    });
+    function ToneProbe() {
+      const tone = useSessionSubagentTone(["sess-live", "sess-stale"]);
+      return <div data-testid="tone-probe">{tone}</div>;
+    }
+    render(
+      <Provider store={store}>
+        <ToneProbe />
+      </Provider>,
+    );
+    expect(screen.getByTestId("tone-probe").textContent).toBe("idle");
   });
 });

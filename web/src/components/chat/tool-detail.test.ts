@@ -225,6 +225,21 @@ describe("command denoising, opaque ID filtering, and structured diff blocks (H2
     const sessionPrefixed =
       "cd /Users/enzo/.stillfail/sessions/chat/c-abc12345/workspace && rg TODO /Users/enzo/.stillfail/sessions/chat/c-abc12345/workspace/web/src/app.tsx";
     expect(summaryCommand(sessionPrefixed)).toBe("rg TODO web/src/app.tsx");
+
+    // P1-6: workspace root prefix stripping MUST require trailing `/` so sibling dirs are never mangled.
+    expect(cleanCommand("rg foo /Users/enzo/app-v2/src/index.ts", "/Users/enzo/app")).toBe(
+      "rg foo /Users/enzo/app-v2/src/index.ts",
+    );
+
+    // P2-3: `#` comments inside heredoc / python -c body after setup lines MUST be preserved.
+    const pythonCmd = [
+      "# leading comment to drop",
+      "python3 - <<'EOF'",
+      "# keep comment inside body",
+      "print('ok')",
+      "EOF",
+    ].join("\n");
+    expect(cleanCommand(pythonCmd)).toBe("python3 - <<'EOF'\n# keep comment inside body\nprint('ok')\nEOF");
   });
 
   it("filters opaque UUIDs, hex hashes, and prefixed subagent IDs from row summaries", () => {

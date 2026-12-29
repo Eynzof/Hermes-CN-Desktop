@@ -915,5 +915,81 @@ describe("ProgressBlock dual-threshold stuck detection, dual clock, and offline 
       vi.advanceTimersByTime(30_000);
     });
     expect(status.textContent).toContain(`上次进展 ${expectedHHMM}`);
+
+    // P1-5: reconnect backoff ("connecting") MUST stay frozen offline without flickering a live stopwatch.
+    act(() => {
+      store.set(gwConnectionAtom, "connecting");
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(status.getAttribute("data-clock-state")).toBe("offline");
+    expect(status.textContent).toContain(`上次进展 ${expectedHHMM}`);
+
+    // Once reconnected ("open"), live ticking resumes.
+    act(() => {
+      store.set(gwConnectionAtom, "open");
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(status.getAttribute("data-clock-state")).toBe("live");
+  });
+
+  it("P0-3: refreshes lastProgressAt synchronously when a long tool inserted before progress finishes, preventing false stuck alert", () => {
+    const t0 = Date.now();
+    const runningMessage: ChatMessage = {
+      id: "turn-tool-stuck-regression",
+      role: "assistant",
+      createdAt: t0,
+      status: "streaming",
+      blocks: [
+        {
+          type: "tool",
+          tool: { tool_id: "cmd-1", name: "terminal", status: "running", startedAt: t0 },
+        },
+        { type: "progress", text: "正在运行终端命令" },
+      ],
+    };
+
+    const { rerender } = render(
+      <MessageBlocks message={runningMessage} streaming turnStartedAt={t0} />,
+    );
+
+    // 6 minutes into active tool execution -> under 15m tool threshold, NOT stuck.
+    act(() => {
+      vi.advanceTimersByTime(360_000);
+    });
+    expect(screen.getByRole("status").getAttribute("data-stuck")).toBeNull();
+
+    // Tool finishes at t0 + 360s while trailing progress block stays at blocks.at(-1).
+    const doneAt = Date.now();
+    const afterToolMessage: ChatMessage = {
+      ...runningMessage,
+      blocks: [
+        {
+          type: "tool",
+          tool: {
+            tool_id: "cmd-1",
+            name: "terminal",
+            status: "done",
+            startedAt: t0,
+            completedAt: doneAt,
+          },
+        },
+        { type: "progress", text: "思考中" },
+      ],
+    };
+
+    rerender(<MessageBlocks message={afterToolMessage} streaming turnStartedAt={t0} />);
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    // MUST NOT falsely report stuck 1s after a 6-minute tool completes!
+    expect(screen.getByRole("status").getAttribute("data-stuck")).toBeNull();
+    expect(screen.getByRole("status").textContent).not.toContain("可能已卡住");
+
+    // Only after 5 full minutes (300s) of post-tool model silence does it report stuck.
+    act(() => {
+      vi.advanceTimersByTime(300_000);
+    });
+    expect(screen.getByRole("status").getAttribute("data-stuck")).toBe("true");
+    expect(screen.getByRole("status").textContent).toContain("可能已卡住（已 5 分钟无进展）");
   });
 });

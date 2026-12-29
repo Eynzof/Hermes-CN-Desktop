@@ -114,6 +114,8 @@ export function useTimelineScroll(
   options?: UseTimelineScrollOptions,
 ) {
   const skipInitialPin = options?.skipInitialPin ?? false;
+  const skipInitialPinRef = useRef(skipInitialPin);
+  skipInitialPinRef.current = skipInitialPin;
   const capMarginPx = options?.capAtTopMarginPx ?? CAP_AT_TOP_MARGIN_PX;
 
   const [mode, setMode] = useState<ScrollMode>("following");
@@ -129,6 +131,7 @@ export function useTimelineScroll(
   const followRole = resolveFollowRole(latest);
   const isStreamingRef = useRef(isStreaming);
   isStreamingRef.current = isStreaming;
+  const wasStreamingRef = useRef(isStreaming);
   const latestIdRef = useRef<string | undefined>(latest?.id);
   const latestRoleRef = useRef<ChatMessage["role"] | undefined>(latest?.role);
   const prevLatestIdRef = useRef<string | undefined>(latest?.id);
@@ -374,16 +377,27 @@ export function useTimelineScroll(
     [cancelSmoothFollow, viewport, changeMode],
   );
 
-  const jumpToLatest = useCallback(() => {
-    navigationTarget.current = null;
-    if (latestIdRef.current) {
-      uncappedMessageIdRef.current = latestIdRef.current;
-    }
-    cappedMessageIdRef.current = null;
-    setStreamingCappedState(false);
-    changeMode("following");
-    pinToBottom();
-  }, [changeMode, pinToBottom, setStreamingCappedState]);
+  const jumpToLatest = useCallback(
+    (jumpOptions?: { explicitUserJump?: boolean }) => {
+      const explicitUserJump = jumpOptions?.explicitUserJump ?? true;
+      navigationTarget.current = null;
+      if (explicitUserJump && streamingCappedRef.current && latestIdRef.current) {
+        uncappedMessageIdRef.current = latestIdRef.current;
+        cappedMessageIdRef.current = null;
+        setStreamingCappedState(false);
+        changeMode("following");
+        pinToBottom();
+        return;
+      }
+      if (!explicitUserJump) {
+        uncappedMessageIdRef.current = null;
+        cappedMessageIdRef.current = null;
+      }
+      changeMode("following");
+      pinToFollowTarget();
+    },
+    [changeMode, pinToBottom, pinToFollowTarget, setStreamingCappedState],
+  );
 
   const scrollToPosition = useCallback(
     (top: number, behavior: ScrollBehavior, historical: boolean) => {
@@ -415,18 +429,21 @@ export function useTimelineScroll(
     }
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
     const remaining = el.scrollHeight - el.clientHeight - el.scrollTop - event.deltaY * unit;
-    // User manually scrolling down to the foot while CapAtTop is active explicitly opts back into foot-following.
-    if (streamingCappedRef.current && remaining <= downwardTolerance) {
-      if (latestIdRef.current) uncappedMessageIdRef.current = latestIdRef.current;
-      cappedMessageIdRef.current = null;
-      setStreamingCappedState(false);
-      return;
+    if (readingHistory) return;
+    // User manually scrolling down to the foot while an assistant reply streams explicitly opts back into foot-following,
+    // even if they had previously scrolled up into `reading` mode (which cleared `streamingCappedRef`).
+    if (remaining <= downwardTolerance) {
+      if (isStreamingRef.current && latestRoleRef.current === "assistant" && latestIdRef.current) {
+        uncappedMessageIdRef.current = latestIdRef.current;
+        cappedMessageIdRef.current = null;
+        setStreamingCappedState(false);
+      }
+      if (current.current !== "following") {
+        // Only re-enter follow mode — never snap `el.scrollTop = el.scrollHeight`
+        // during wheel/scroll so native inertia glides cleanly to the bottom.
+        changeMode("following");
+      }
     }
-    if (readingHistory || current.current === "following") return;
-    // Only re-enter follow mode — never snap `el.scrollTop = el.scrollHeight`
-    // during wheel/scroll so native inertia (or discrete wheel smoothing) glides
-    // cleanly to the bottom without an abrupt jump.
-    if (remaining <= downwardTolerance) changeMode("following");
   };
 
   const onScroll = () => {
@@ -450,12 +467,18 @@ export function useTimelineScroll(
       }
       return;
     }
-    if (streamingCappedRef.current && movement > 0 && distance <= downwardTolerance) {
-      if (latestIdRef.current) uncappedMessageIdRef.current = latestIdRef.current;
+    if (readingHistory) return;
+    if (
+      movement > 0 &&
+      distance <= downwardTolerance &&
+      isStreamingRef.current &&
+      latestRoleRef.current === "assistant" &&
+      latestIdRef.current
+    ) {
+      uncappedMessageIdRef.current = latestIdRef.current;
       cappedMessageIdRef.current = null;
       setStreamingCappedState(false);
     }
-    if (readingHistory) return;
     const next = modeAfterScroll(current.current, distance, movement);
     changeMode(next);
   };
@@ -504,8 +527,11 @@ export function useTimelineScroll(
   //   (switch cleanly to reading mode so the opening paragraphs are NEVER yanked off-screen).
   // - Otherwise snap unconditionally to exact bottom so zero trailing gap remains.
   useEffect(() => {
+    const wasStreaming = wasStreamingRef.current;
+    wasStreamingRef.current = isStreaming;
     if (
-      latest?.status !== "streaming" &&
+      wasStreaming &&
+      !isStreaming &&
       current.current === "following" &&
       !readingHistory &&
       !suspended
@@ -519,7 +545,7 @@ export function useTimelineScroll(
       setStreamingCappedState(false);
       pinToBottom();
     }
-  }, [changeMode, latest?.id, latest?.status, pinToBottom, readingHistory, setStreamingCappedState, suspended]);
+  }, [changeMode, isStreaming, latest?.id, pinToBottom, readingHistory, setStreamingCappedState, suspended]);
 
   useLayout(() => {
     const el = viewport.current;
@@ -528,7 +554,7 @@ export function useTimelineScroll(
       cancelSmoothFollow();
       return;
     }
-    if (!skipInitialPin) {
+    if (!skipInitialPinRef.current) {
       pinToFollowTarget();
     }
 
@@ -622,7 +648,6 @@ export function useTimelineScroll(
     viewport,
     pinToFollowTarget,
     readingHistory,
-    skipInitialPin,
     suspended,
   ]);
 
@@ -633,6 +658,7 @@ export function useTimelineScroll(
     current,
     navigationTarget,
     pinToBottom,
+    pinToFollowTarget,
     jumpToLatest,
     scrollToPosition,
     syncScrollTop,

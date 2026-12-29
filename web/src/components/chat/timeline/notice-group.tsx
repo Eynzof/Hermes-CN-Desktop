@@ -144,6 +144,7 @@ export function NoticeGroup({
   renderNotice,
 }: NoticeGroupProps) {
   const [open, setOpen] = useState(false);
+  const [suppressedQuery, setSuppressedQuery] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
 
@@ -153,12 +154,25 @@ export function NoticeGroup({
     return older.some((entry) => messageMatchesFindQuery(entry.message, normalizedQuery));
   }, [normalizedQuery, older]);
 
-  // Persist expansion once find-in-page lands on a match inside folded older notices.
-  useEffect(() => {
-    if (matchedInOlder) setOpen(true);
-  }, [matchedInOlder]);
+  const autoOpen = matchedInOlder && suppressedQuery !== normalizedQuery;
 
-  const effectiveOpen = open || matchedInOlder;
+  // Persist expansion once find-in-page lands on a match inside folded older notices,
+  // while still allowing the user to manually collapse it back for the current query.
+  useEffect(() => {
+    if (autoOpen) setOpen(true);
+  }, [autoOpen]);
+
+  const effectiveOpen = open || autoOpen;
+
+  const handleToggle = () => {
+    if (effectiveOpen) {
+      setOpen(false);
+      if (matchedInOlder) setSuppressedQuery(normalizedQuery);
+    } else {
+      setOpen(true);
+      setSuppressedQuery(null);
+    }
+  };
 
   return (
     <div
@@ -176,7 +190,7 @@ export function NoticeGroup({
         data-testid="notice-group-toggle"
         data-find-ignore="true"
         aria-expanded={effectiveOpen}
-        onClick={() => setOpen((value) => !value)}
+        onClick={handleToggle}
       >
         <CtrlChevronRightIcon className={s.noticeGroupChevron} size={12} aria-hidden="true" />
         <span>

@@ -103,5 +103,9 @@ describe("NoticeGroup consecutive system notice folding", () => {
     const marks = container.querySelectorAll('mark[data-find-match="true"]');
     expect(marks.length).toBeGreaterThanOrEqual(1);
     expect(marks[0]?.textContent).toBe("AlphaNeedleKeyword");
+
+    // P2-2: user can still manually collapse the notice group while findQuery remains active.
+    fireEvent.click(screen.getByTestId("notice-group-toggle"));
+    expect(screen.getByTestId("notice-group-toggle").getAttribute("aria-expanded")).toBe("false");
   });
 });

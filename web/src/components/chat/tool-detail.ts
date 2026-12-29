@@ -182,7 +182,7 @@ function stripWorkspacePrefix(text: string, workspaceRoot?: string): string {
   let out = text.replace(SESSION_WORKSPACE_PREFIX_RE, "");
   const root = workspaceRoot?.trim().replace(/\/+$/, "");
   if (root && root.startsWith("/")) {
-    out = out.replace(new RegExp(`${escapeRegexLiteral(root)}/?`, "g"), "");
+    out = out.replace(new RegExp(`${escapeRegexLiteral(root)}/`, "g"), "");
   }
   return out;
 }
@@ -225,8 +225,9 @@ export function cleanCommand(cmd: string, workspaceRoot?: string): string {
   let inLeadingSetup = true;
   for (const rawLine of body.split("\n")) {
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!trimmed) continue;
     if (inLeadingSetup) {
+      if (trimmed.startsWith("#")) continue;
       const stripped = stripLeadingShellBoilerplate(trimmed);
       if (!stripped || SETUP_ONLY_LINE_RE.test(stripped)) continue;
       inLeadingSetup = false;

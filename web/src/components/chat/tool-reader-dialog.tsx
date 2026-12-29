@@ -10,8 +10,12 @@ import s from "./tool-reader-dialog.module.css";
 export type ToolReaderFormat = "diff" | "json" | "markdown" | "code";
 
 const MARKDOWN_HINT_RE = /(?:^|\n)(?:#{1,6}\s+\S|```|\*\s+\S|-\s+\S|\d+\.\s+\S|\|.+\|)|\[[^\]]+\]\([^)]+\)/;
+const MARKDOWN_TITLE_RE = /\.(?:md|mdx|markdown)(?:\s|$|\))/i;
 
-export function detectToolReaderFormat(block: ToolDetailBlock): {
+export function detectToolReaderFormat(
+  block: ToolDetailBlock,
+  title?: string,
+): {
   format: ToolReaderFormat;
   prettyText: string;
 } {
@@ -32,7 +36,12 @@ export function detectToolReaderFormat(block: ToolDetailBlock): {
       // Not valid JSON; fall through to markdown/code detection.
     }
   }
-  if (block.mono === false || MARKDOWN_HINT_RE.test(block.text)) {
+  const hasMarkdownTitle = Boolean(title && MARKDOWN_TITLE_RE.test(title.trim()));
+  if (
+    block.mono === false ||
+    hasMarkdownTitle ||
+    (block.mono === undefined && MARKDOWN_HINT_RE.test(block.text))
+  ) {
     return { format: "markdown", prettyText: block.text };
   }
   return { format: "code", prettyText: block.text };
@@ -59,7 +68,7 @@ export function ToolReaderDialog({
   block,
 }: ToolReaderDialogProps) {
   const [viewMode, setViewMode] = useState<"formatted" | "raw">("formatted");
-  const detected = useMemo(() => detectToolReaderFormat(block), [block]);
+  const detected = useMemo(() => detectToolReaderFormat(block, title), [block, title]);
   const lines = useMemo(
     () => (viewMode === "formatted" ? detected.prettyText : block.text).split("\n"),
     [block.text, detected.prettyText, viewMode],
