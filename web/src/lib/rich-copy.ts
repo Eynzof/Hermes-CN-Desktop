@@ -1,4 +1,4 @@
-import { isLikelyLocalFilePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
+import { isLikelyLocalFilePath, mediaImagePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
 import { runtime } from "@/lib/runtime";
 import { fetchMediaDataUrl } from "@/lib/transport";
 import { formatClipboardError } from "./rich-copy.image";
@@ -179,15 +179,30 @@ function raceSignal<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+type LocalMediaFetcher = (
+  path: string,
+  ownerProfile?: string | null,
+  gatewayOnly?: boolean,
+) => Promise<string>;
+
 async function resolveApprovedImages(
   rawSources: readonly string[],
-  fetchLocalDataUrl: (path: string) => Promise<string>,
+  fetchLocalDataUrl: LocalMediaFetcher,
+  hasCustomFetcher: boolean,
+  mediaProfile: string | null | undefined,
   resolveRelativeAsset: ((src: string, signal?: AbortSignal) => Promise<string | null>) | undefined,
   policy: { allowLocalFilePaths: boolean; allowExternalHttpImages: boolean },
   signal: AbortSignal,
 ): Promise<Map<string, string>> {
   const imageMap = new Map<string, string>();
   let cachedDataChars = 0;
+
+  const invokeFetchLocal = (path: string, gatewayOnly: boolean) => {
+    if (hasCustomFetcher && !gatewayOnly && mediaProfile === undefined) {
+      return fetchLocalDataUrl(path);
+    }
+    return fetchLocalDataUrl(path, mediaProfile, gatewayOnly);
+  };
 
   const admitDataUrl = (rawSrc: string, dataUrl: string): boolean => {
     if (
@@ -224,11 +239,25 @@ async function resolveApprovedImages(
       imageMap.set(rawSrc, "");
       continue;
     }
+    const gatewayPath = mediaImagePath(rawSrc);
+    if (gatewayPath !== undefined) {
+      if (policy.allowLocalFilePaths) {
+        try {
+          // Core 媒体 URL 强制走所属档案网关读取，忽略 URL 自带 foreign profile 并保持单次解码。
+          const dataUrl = await raceSignal(invokeFetchLocal(gatewayPath, true), signal);
+          if (admitDataUrl(rawSrc, dataUrl)) continue;
+        } catch (err) {
+          if (signal.aborted) throw err;
+        }
+      }
+      imageMap.set(rawSrc, "");
+      continue;
+    }
     if (isLikelyLocalFilePath(rawSrc) || /^file:/i.test(rawSrc)) {
       if (policy.allowLocalFilePaths && isLikelyLocalFilePath(rawSrc)) {
         try {
           const dataUrl = await raceSignal(
-            fetchLocalDataUrl(normalizeLocalFilePath(rawSrc)),
+            invokeFetchLocal(normalizeLocalFilePath(rawSrc), false),
             signal,
           );
           if (admitDataUrl(rawSrc, dataUrl)) continue;
@@ -260,7 +289,9 @@ async function buildInlineStyledHtml(
     extractArticle?: boolean;
     allowLocalFilePaths: boolean;
     allowExternalHttpImages: boolean;
-    fetchLocalDataUrl: (path: string) => Promise<string>;
+    fetchLocalDataUrl: LocalMediaFetcher;
+    hasCustomFetcher: boolean;
+    mediaProfile?: string | null;
     resolveRelativeAsset?: (src: string, signal?: AbortSignal) => Promise<string | null>;
     signal: AbortSignal;
   },
@@ -277,6 +308,8 @@ async function buildInlineStyledHtml(
   const imageMap = await resolveApprovedImages(
     inert.imageSources,
     options.fetchLocalDataUrl,
+    options.hasCustomFetcher,
+    options.mediaProfile,
     options.resolveRelativeAsset,
     {
       allowLocalFilePaths: options.allowLocalFilePaths,
@@ -383,11 +416,13 @@ export interface CopyRichContentInput {
   allowLocalFilePaths?: boolean;
   /** 是否允许在富文本中保留外部 HTTP(S) 图片链接（默认聊天允许，产物页须设为 false）。 */
   allowExternalHttpImages?: boolean;
+  /** 会话所属档案 ID（用于多档案网关媒体路由，缺省回退默认逻辑）。 */
+  mediaProfile?: string | null;
   isTauri?: boolean;
   signal?: AbortSignal;
   shouldCommit?: () => boolean;
   timeoutMs?: number;
-  fetchLocalDataUrl?: (path: string) => Promise<string>;
+  fetchLocalDataUrl?: LocalMediaFetcher;
   resolveRelativeAsset?: (src: string, signal?: AbortSignal) => Promise<string | null>;
   writeTauriHtml?: (html: string, plainText: string) => Promise<void>;
   writeWebRich?: (html: string, plainText: string) => Promise<void>;
@@ -446,6 +481,8 @@ export async function copyRichContentToClipboard(
         allowLocalFilePaths: input.allowLocalFilePaths ?? true,
         allowExternalHttpImages: input.allowExternalHttpImages ?? true,
         fetchLocalDataUrl: input.fetchLocalDataUrl ?? fetchMediaDataUrl,
+        hasCustomFetcher: Boolean(input.fetchLocalDataUrl),
+        mediaProfile: input.mediaProfile,
         resolveRelativeAsset: input.resolveRelativeAsset,
         signal: controller.signal,
       });

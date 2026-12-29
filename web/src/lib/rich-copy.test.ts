@@ -2373,4 +2373,152 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
     expect(linkOut[0]!.html).toContain('href="mailto:a@b.com"');
     expect(linkOut[0]!.plain).toBe(linkMd);
   });
+
+  it("R12 P1-1 & P1-2: routes /api/media* and local images through owner mediaProfile with gatewayOnly=true, strips URLs from text/plain, and preserves artifact isolation", async () => {
+    const pngTwo = makeUniquePngDataUrl(241);
+    const pngOther = makeUniquePngDataUrl(242);
+
+    const md = [
+      "说明：![图1](/home/uploads/shared.png)",
+      "![图2](/api/media/file?path=%2Fhome%2Fuploads%2Fshared.png&profile=foreign)",
+      "![图3](/api/media?path=%2Fhome%2Fuploads%2Fa%2520b.png)",
+      "![图4][mref]",
+      "",
+      "[mref]: /api/media/file?path=%2Fhome%2Fuploads%2Fref.png&profile=foreign",
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r12-media-profile",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [
+        { type: "text", text: md },
+        {
+          type: "image",
+          image: { url: "/api/media/file?path=%2Fhome%2Fuploads%2Fblock.png&profile=foreign", alt: "独立图" },
+        },
+      ],
+    });
+
+    const calls: Array<{ path: string; ownerProfile?: string | null; gatewayOnly?: boolean }> = [];
+    const out: Array<{ html: string; plain: string }> = [];
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      mediaProfile: "two",
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (path, ownerProfile, gatewayOnly) => {
+        calls.push({ path, ownerProfile, gatewayOnly });
+        return ownerProfile === "two" ? pngTwo : pngOther;
+      },
+      writeWebRich: async (html, plain) => {
+        out.push({ html, plain });
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.missingImages).toBe(0);
+    expect(calls).toEqual([
+      { path: "/home/uploads/shared.png", ownerProfile: "two", gatewayOnly: false },
+      { path: "/home/uploads/shared.png", ownerProfile: "two", gatewayOnly: true },
+      { path: "/home/uploads/a%20b.png", ownerProfile: "two", gatewayOnly: true },
+      { path: "/home/uploads/ref.png", ownerProfile: "two", gatewayOnly: true },
+      { path: "/home/uploads/block.png", ownerProfile: "two", gatewayOnly: true },
+    ]);
+    expect(out[0]!.html).toContain(pngTwo);
+    expect(out[0]!.html).not.toContain(pngOther);
+    for (const leak of ["/api/media", "/home/uploads/", "profile=foreign", "[mref]:"]) {
+      expect(out[0]!.html).not.toContain(leak);
+      expect(out[0]!.plain).not.toContain(leak);
+    }
+    expect(out[0]!.plain).toContain("说明：图1");
+    expect(out[0]!.plain).toContain("图2");
+    expect(out[0]!.plain).toContain("图3");
+    expect(out[0]!.plain).toContain("图4");
+
+    // Artifact page isolation (allowLocalFilePaths=false) must STILL block /api/media* URLs with 0 reads.
+    const blockedFetch = vi.fn(async () => pngTwo);
+    const blockedOut: Array<{ html: string; plain: string }> = [];
+    const blocked = await copyRichContentToClipboard({
+      html: `<article><p>产物说明</p><img src="/api/media/file?path=%2Fhome%2Fuploads%2Fsecret.png&profile=two"></article>`,
+      extractArticle: true,
+      allowLocalFilePaths: false,
+      allowExternalHttpImages: false,
+      mediaProfile: "two",
+      isTauri: false,
+      fetchLocalDataUrl: blockedFetch,
+      writeWebRich: async (html, plain) => { blockedOut.push({ html, plain }); },
+    });
+    expect(blocked.ok).toBe(true);
+    expect(blockedFetch).not.toHaveBeenCalled();
+    expect(blocked.missingImages).toBe(1);
+    expect(blockedOut[0]!.html).not.toContain("<img");
+  });
+
+  it("R12 P1-3: matches chat UI on literal ] and newline inside inlineCode labels (0 reads) while still hitting ![plot `v1`] and same-line real images", async () => {
+    const literalCases = [
+      "![plot `arr[0]`](/Users/demo/my photo.png)",
+      "[![plot `arr[0]`](/Users/demo/my photo.png)](https://example.com)",
+      String.raw`![plot ` + "`arr[0]`" + String.raw`](C:/Users/me\_draft.png)`,
+      "![plot `a\nb`](/Users/demo/my photo.png)",
+    ];
+
+    for (const md of literalCases) {
+      const fetchLocal = vi.fn(async () => makeUniquePngDataUrl(245));
+      const out: Array<{ html: string; plain: string }> = [];
+      const built = buildAssistantRichCopySource({
+        id: `r12-literal-${md.length}`,
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [{ type: "text", text: md }],
+      });
+      const res = await copyRichContentToClipboard({
+        html: built.html,
+        plainText: built.plainText,
+        allowLocalFilePaths: true,
+        isTauri: false,
+        fetchLocalDataUrl: fetchLocal,
+        writeWebRich: async (html, plain) => { out.push({ html, plain }); },
+      });
+      expect(res.ok, md).toBe(true);
+      expect(fetchLocal, md).not.toHaveBeenCalled();
+      expect(res.missingImages, md).toBe(0);
+      expect(out[0]!.html, md).not.toContain("<img");
+    }
+
+    // Positive control: ![plot `v1`] and same-line real image beside inlineCode still resolve cleanly.
+    const pngOk = makeUniquePngDataUrl(246);
+    const mdMixed = [
+      "![plot `v1`](/Users/demo/my photo.png)",
+      "`![ex](/Users/demo/my photo.png)` and ![real](/Users/demo/my photo.png)",
+    ].join("\n\n");
+    const builtMixed = buildAssistantRichCopySource({
+      id: "r12-positive-control",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: mdMixed }],
+    });
+    const fetched: string[] = [];
+    const outMixed: Array<{ html: string; plain: string }> = [];
+    const resMixed = await copyRichContentToClipboard({
+      html: builtMixed.html,
+      plainText: builtMixed.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return pngOk; },
+      writeWebRich: async (html, plain) => { outMixed.push({ html, plain }); },
+    });
+    expect(resMixed.ok).toBe(true);
+    expect(resMixed.missingImages).toBe(0);
+    expect(fetched).toEqual(["/Users/demo/my photo.png"]);
+    expect(outMixed[0]!.html).toContain('alt="plot v1"');
+    expect(outMixed[0]!.html).toContain('alt="real"');
+    expect(outMixed[0]!.html).toContain(pngOk);
+    expect(outMixed[0]!.plain).toContain("plot v1");
+    expect(outMixed[0]!.plain).toContain("`![ex](/Users/demo/my photo.png)` and real");
+  });
 });

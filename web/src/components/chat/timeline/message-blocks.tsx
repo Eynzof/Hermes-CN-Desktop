@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { atom, useAtomValue } from "jotai";
 import type { SessionUsageResult } from "@hermes/protocol";
@@ -15,7 +15,7 @@ import { buildAssistantRichCopySource, copyRichContentToClipboard } from "@/lib/
 import { isImeComposingKeyEvent, useEscDiscard } from "@/lib/use-esc-discard";
 import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
-import { MessageImage } from "../message-image";
+import { MediaProfileContext, MessageImage } from "../message-image";
 import { MessageText } from "../message-text";
 import { stripDecorativeNoise } from "../subagent-trace-format";
 import { ReasoningBlock, SmoothCollapse, ToolActivity, type ActivityEntry } from "../tool-trace";
@@ -602,6 +602,7 @@ export function getReadableText(message: ChatMessage): string | undefined {
 }
 
 export function RichCopyButton({ message }: { message: ChatMessage }) {
+  const mediaProfile = useContext(MediaProfileContext);
   const [state, setState] = useState<"idle" | "copying" | "copied" | "error">("idle");
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -631,7 +632,7 @@ export function RichCopyButton({ message }: { message: ChatMessage }) {
     cancelInFlight();
     setState("idle");
     setStatusNote(null);
-  }, [message.id]);
+  }, [mediaProfile, message.id]);
 
   const scheduleReset = (ms: number, seq: number) => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
@@ -656,6 +657,7 @@ export function RichCopyButton({ message }: { message: ChatMessage }) {
       const result = await copyRichContentToClipboard({
         html,
         plainText,
+        mediaProfile,
         signal: controller.signal,
         shouldCommit: () => mountedRef.current && reqSeqRef.current === seq,
       });

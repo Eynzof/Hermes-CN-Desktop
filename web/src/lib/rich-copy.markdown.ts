@@ -2,7 +2,7 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
 import { normalizeMarkdownImageDestinations } from "@/components/chat/markdown-stream-blocks";
-import { isLikelyLocalFilePath } from "@/lib/message-images";
+import { isLikelyLocalFilePath, mediaImagePath } from "@/lib/message-images";
 
 const SAFE_LINK_HREF_RE = /^(?:https?:|mailto:)/i;
 const URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
@@ -46,10 +46,6 @@ interface OffsetRange {
   end: number;
 }
 
-interface CodeSpan extends OffsetRange {
-  kind: "code" | "inlineCode";
-}
-
 interface PendingEdit {
   origStart: number;
   origEnd: number;
@@ -79,7 +75,10 @@ const STATIC_LINK_SAFETY = { enabled: false } as const;
 
 export function isLocalFilesystemTarget(target: string): boolean {
   const trimmed = target.trim();
-  return Boolean(trimmed) && (isLikelyLocalFilePath(trimmed) || /^file:/i.test(trimmed));
+  return (
+    Boolean(trimmed) &&
+    (Boolean(mediaImagePath(trimmed)) || isLikelyLocalFilePath(trimmed) || /^file:/i.test(trimmed))
+  );
 }
 
 /**
@@ -147,14 +146,14 @@ function parseRawMdast(markdown: string): MdastRoot {
   }
 }
 
-function collectCodeSpans(root: MdastRoot): CodeSpan[] {
-  const spans: CodeSpan[] = [];
+function collectCodeSpans(root: MdastRoot): OffsetRange[] {
+  const spans: OffsetRange[] = [];
   const walk = (node: MdastNode) => {
     if (node.type === "code" || node.type === "inlineCode") {
       const start = node.position?.start?.offset;
       const end = node.position?.end?.offset;
       if (typeof start === "number" && typeof end === "number" && end > start) {
-        spans.push({ start, end, kind: node.type });
+        spans.push({ start, end });
       }
       return;
     }
@@ -165,38 +164,6 @@ function collectCodeSpans(root: MdastRoot): CodeSpan[] {
   walk(root);
   spans.sort((a, b) => a.start - b.start);
   return spans;
-}
-
-function pickMaskChar(src: string): string {
-  for (let cp = 0xe000; cp <= 0xf8ff; cp += 1) {
-    const ch = String.fromCharCode(cp);
-    if (!src.includes(ch)) return ch;
-  }
-  return "\uE000";
-}
-
-/**
- * 原地等长遮罩 Phase 1 捕获的所有 `code` / `inlineCode` 区间：
- * - `code` 块内保留 `\n`、其余字符换为未出现占位符 `pad`；
- * - `inlineCode` 全长换为 `pad`（使 ``![plot `v1`](/Users/demo/my photo.png)`` 整体命中规整）。
- */
-function maskCodeSpansInPlace(src: string, codeSpans: readonly CodeSpan[], pad: string): string {
-  if (codeSpans.length === 0) return src;
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const span of codeSpans) {
-    if (span.start < cursor) continue;
-    if (span.start > cursor) parts.push(src.slice(cursor, span.start));
-    if (span.kind === "code") {
-      const raw = src.slice(span.start, span.end);
-      parts.push(raw.replace(/[^\n]/g, pad));
-    } else {
-      parts.push(pad.repeat(span.end - span.start));
-    }
-    cursor = span.end;
-  }
-  if (cursor < src.length) parts.push(src.slice(cursor));
-  return parts.join("");
 }
 
 function overlapsRange(spans: readonly OffsetRange[], start: number, end: number): boolean {
@@ -231,18 +198,19 @@ function pushTrimmedEdit(
 }
 
 /**
- * 对整串遮罩后的 `masked` 与 `normMasked` 按 `left + right === remNorm` 不变量拆出逐图最小 `PendingEdit`：
- * 不按换行或行内代码切段，完整覆盖跨行目的地、图片 alt 内嵌行内代码、单行多图与 `\(new)` 括号目录。
+ * 对原始未遮罩的 `src` 与 `normRaw = normalizeMarkdownImageDestinations(src)` 按 `left + right === remNorm`
+ * 不变量拆出逐图最小目的地 `PendingEdit`（仅覆盖 `(...)` 目的地改写区间，绝不改动 `alt`），
+ * 随后丢弃任何与 Phase 1 `code`/`inlineCode` 区间重叠的编辑段，确保与聊天 UI 100% 边界一致。
  */
-function collectNormalizedMaskedEdits(
-  masked: string,
-  normMasked: string,
+function collectNormalizedEdits(
+  src: string,
+  normRaw: string,
   pending: PendingEdit[],
 ): void {
   let segStart = 0;
-  let remNorm = normMasked;
-  while (segStart < masked.length) {
-    const remOrig = masked.slice(segStart);
+  let remNorm = normRaw;
+  while (segStart < src.length) {
+    const remOrig = src.slice(segStart);
     if (remOrig === remNorm) break;
 
     let commonPrefix = 0;
@@ -255,12 +223,12 @@ function collectNormalizedMaskedEdits(
     let pieceNorm = "";
     let tailNorm = "";
     let searchFrom = segStart + commonPrefix;
-    while (searchFrom < masked.length) {
-      const closeParen = masked.indexOf(")", searchFrom);
-      if (closeParen === -1 || closeParen + 1 >= masked.length) break;
+    while (searchFrom < src.length) {
+      const closeParen = src.indexOf(")", searchFrom);
+      if (closeParen === -1 || closeParen + 1 >= src.length) break;
       const cut = closeParen + 1;
-      const left = normalizeMarkdownImageDestinations(masked.slice(segStart, cut));
-      const rightRaw = masked.slice(cut);
+      const left = normalizeMarkdownImageDestinations(src.slice(segStart, cut));
+      const rightRaw = src.slice(cut);
       const right = rightRaw.includes("![") ? normalizeMarkdownImageDestinations(rightRaw) : rightRaw;
       if (left + right === remNorm) {
         splitAt = cut;
@@ -275,17 +243,18 @@ function collectNormalizedMaskedEdits(
       pushTrimmedEdit(remOrig, remNorm, segStart, pending);
       break;
     }
-    pushTrimmedEdit(masked.slice(segStart, splitAt), pieceNorm, segStart, pending);
+    pushTrimmedEdit(src.slice(segStart, splitAt), pieceNorm, segStart, pending);
     segStart = splitAt;
     remNorm = tailNorm;
   }
 }
 
 /**
- * 同源两阶段 AST 解析：
+ * 同源两阶段 AST 解析（零字符遮罩）：
  * 1) 先用 Streamdown 原样解析取得精确 CommonMark `code`/`inlineCode` 保护区间；
- * 2) 原地等长遮罩全部代码区间后，对整串直接调用聊天 UI 同源的 `normalizeMarkdownImageDestinations`，
- *    算出最小 `OffsetEdit` 表并回写至原串（自动 100% 字节级保留所有代码块与行内代码原文）。
+ * 2) 直接对原始未遮罩 `src` 调用聊天 UI 同源的 `normalizeMarkdownImageDestinations`，
+ *    拆出最小目的地改写段并丢弃落在 `code`/`inlineCode` 内的段，既保持 `[^\]\n]*` 与聊天 UI 100% 一致，
+ *    又保证代码块与行内代码 100% 字节级原样保留。
  */
 function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] } {
   const pass1Ast = parseRawMdast(src);
@@ -293,16 +262,14 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
     return { ast: pass1Ast, edits: [] };
   }
 
-  const codeSpans = collectCodeSpans(pass1Ast);
-  const pad = pickMaskChar(src);
-  const masked = maskCodeSpansInPlace(src, codeSpans, pad);
-  const normMasked = normalizeMarkdownImageDestinations(masked);
-  if (normMasked === masked) {
+  const normRaw = normalizeMarkdownImageDestinations(src);
+  if (normRaw === src) {
     return { ast: pass1Ast, edits: [] };
   }
 
+  const codeSpans = collectCodeSpans(pass1Ast);
   const pending: PendingEdit[] = [];
-  collectNormalizedMaskedEdits(masked, normMasked, pending);
+  collectNormalizedEdits(src, normRaw, pending);
   if (pending.length === 0) {
     return { ast: pass1Ast, edits: [] };
   }

@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createStore, Provider } from "jotai";
+import { createStore, getDefaultStore, Provider } from "jotai";
 import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
+import { EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
+import { resetVersionCheck } from "@/lib/version-check";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
-import { showReasoningAtom } from "@/stores/ui";
+import { activeProfileAtom, showReasoningAtom } from "@/stores/ui";
 import { sessionBranchMessages } from "@/lib/session-branch";
 import type { ChatMessage } from "../chat-types";
 import { hermesUIMessageToChatMessage, storedMessageToChatMessage } from "../message-adapter";
+import { MediaProfileContext } from "../message-image";
 import {
   LONG_THINKING_THRESHOLD_S,
   getCopyableText,
   localizeProgressLabel,
   MessageBlocks,
   ProgressBlock,
+  RichCopyButton,
 } from "./message-blocks";
 
 describe("ProgressBlock slow wait feedback", () => {
@@ -601,5 +605,146 @@ describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () =
       "[1,2,3]",
       "纯思考",
     ]);
+  });
+
+  it("R12 P1-1 & P1-2: RichCopyButton honors MediaProfileContext over active profile, resolves /api/media* via gatewayOnly, and cancels in-flight copy on profile switch", async () => {
+    const prevActive = getDefaultStore().get(activeProfileAtom);
+    const pngTwo = "data:image/png;base64,VFdPXzNYMg==";
+    const pngOther = "data:image/png;base64,T1RIRVJfNVg0";
+    const writtenHtml: Array<{ html: string; plain: string }> = [];
+
+    class FakeClipboardItem {
+      data: Record<string, Blob | Promise<Blob>>;
+      constructor(data: Record<string, Blob | Promise<Blob>>) {
+        this.data = data;
+      }
+    }
+    const readBlobText = (blob: Blob) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    const write = vi.fn(async (items: FakeClipboardItem[]) => {
+      const item = items[0]!;
+      const htmlBlob = await item.data["text/html"]!;
+      const plainBlob = await item.data["text/plain"]!;
+      writtenHtml.push({
+        html: await readBlobText(htmlBlob),
+        plain: await readBlobText(plainBlob),
+      });
+    });
+
+    try {
+      cleanup();
+      getDefaultStore().set(activeProfileAtom, "other");
+      window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true };
+      window.__TAURI_INTERNALS__ = {};
+      vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { write },
+      });
+
+      const requestedPaths: string[] = [];
+      let releaseOne!: () => void;
+      const holdOne = new Promise<void>((resolve) => {
+        releaseOne = resolve;
+      });
+      const request = vi.fn(async ({ path }: { path: string }) => {
+        requestedPaths.push(path);
+        if (path === "/api/version") {
+          return {
+            ok: true,
+            status: 200,
+            statusText: "OK",
+            headers: {},
+            body: JSON.stringify({ version: EXPECTED_BACKEND_VERSION }),
+          };
+        }
+        if (path.includes("profile=one")) {
+          await holdOne;
+        }
+        const data_url = path.includes("profile=two") ? pngTwo : pngOther;
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          body: JSON.stringify({ data_url }),
+        };
+      });
+      const readFileDataUrl = vi.fn(async () => pngOther);
+      window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
+
+      const msg: ChatMessage = {
+        id: "m-r12-profile",
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [
+          {
+            type: "text",
+            text: "结果：![上传图](/home/uploads/shared.png) ![网关图](/api/media/file?path=%2Fhome%2Fuploads%2Fa%2520b.png&profile=foreign)",
+          },
+          {
+            type: "image",
+            image: { url: "/api/media?path=%2Fhome%2Fuploads%2Fblock.png&profile=foreign", alt: "块图" },
+          },
+        ],
+      };
+
+      const { rerender } = render(
+        <MediaProfileContext.Provider value="one">
+          <RichCopyButton message={msg} />
+        </MediaProfileContext.Provider>,
+      );
+
+      // Start rich copy under profile "one", then switch context to "two" before "one" finishes.
+      fireEvent.click(screen.getByTestId("message-rich-copy-btn"));
+      await waitFor(() => {
+        expect(requestedPaths.some((p) => p.includes("profile=one"))).toBe(true);
+      });
+      rerender(
+        <MediaProfileContext.Provider value="two">
+          <RichCopyButton message={msg} />
+        </MediaProfileContext.Provider>,
+      );
+      releaseOne();
+      await holdOne;
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(writtenHtml).toHaveLength(0);
+
+      // Now trigger rich copy under profile "two" while activeProfileAtom is still "other".
+      requestedPaths.length = 0;
+      fireEvent.click(screen.getByTestId("message-rich-copy-btn"));
+      await waitFor(() => {
+        expect(writtenHtml).toHaveLength(1);
+      });
+
+      const mediaReqs = requestedPaths.filter((p) => p.startsWith("/api/media"));
+      expect(mediaReqs).toEqual([
+        "/api/media?path=%2Fhome%2Fuploads%2Fshared.png&profile=two",
+        "/api/media?path=%2Fhome%2Fuploads%2Fa%2520b.png&profile=two",
+        "/api/media?path=%2Fhome%2Fuploads%2Fblock.png&profile=two",
+      ]);
+      expect(readFileDataUrl).not.toHaveBeenCalled();
+      expect(writtenHtml[0]!.html).toContain(pngTwo);
+      expect(writtenHtml[0]!.html).not.toContain(pngOther);
+      expect(writtenHtml[0]!.plain).not.toContain("/api/media");
+      expect(writtenHtml[0]!.plain).not.toContain("/home/uploads/");
+    } finally {
+      cleanup();
+      getDefaultStore().set(activeProfileAtom, prevActive);
+      resetVersionCheck();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      delete window.__HERMES_RUNTIME__;
+      delete window.hermesDesktop;
+      delete window.__TAURI_INTERNALS__;
+    }
   });
 });
