@@ -5,9 +5,9 @@ import { isImageReference, isLikelyLocalFilePath } from "@/lib/message-images";
 
 const SAFE_LINK_HREF_RE = /^(?:https?:|mailto:)/i;
 const WINDOWS_PATH_PREFIX_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+const WINDOWS_BACKSLASH_PATH_RE = /(?:[A-Za-z]:\\|\\\\)/;
 const ASCII_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 const WIN_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
-const TRAILING_QUOTED_TITLE_RE = /\s+(?:"[^"]*"|'[^']*')\s*$/;
 const CONTAINER_PREFIX_ONLY_RE = /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*[ \t]*$/;
 const CONTAINER_PREFIX_HEAD_RE = /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*/;
 
@@ -95,16 +95,15 @@ function normalizeIdentifier(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-function decodeAstImageUrl(rawUrl: string): string {
+/**
+ * 仅做 Windows 盘符 POSIX 还原（`/C:/...` -> `C:/...`），严禁在此调用 `decodeURI`/`decodeURIComponent`：
+ * 百分号解码统一交给下游共享的 `normalizeLocalFilePath` 单次执行，杜绝 `%2520` 被双重解码。
+ */
+function normalizeAstImageUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
-  if (isLocalFilesystemTarget(trimmed)) {
-    try {
-      return decodeURI(trimmed);
-    } catch {
-      return trimmed;
-    }
-  }
+  const posixDrive = trimmed.match(/^\/([A-Za-z]):(\/.*)$/);
+  if (posixDrive) return `${posixDrive[1]}:${posixDrive[2]}`;
   return trimmed;
 }
 
@@ -135,14 +134,36 @@ function parseRawMdast(markdown: string): MdastRoot {
   }
 }
 
-function collectCodeSpans(root: MdastRoot): OffsetRange[] {
-  const spans: OffsetRange[] = [];
+function collectProtectedSpans(root: MdastRoot, src: string): {
+  codeSpans: OffsetRange[];
+  validDestSpans: OffsetRange[];
+} {
+  const codeSpans: OffsetRange[] = [];
+  const validDestSpans: OffsetRange[] = [];
   const walk = (node: MdastNode) => {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    const hasPos = typeof start === "number" && typeof end === "number" && end > start;
+
     if (node.type === "code" || node.type === "inlineCode") {
-      const start = node.position?.start?.offset;
-      const end = node.position?.end?.offset;
-      if (typeof start === "number" && typeof end === "number" && end > start) {
-        spans.push({ start, end });
+      if (hasPos) codeSpans.push({ start, end });
+      return;
+    }
+    if (node.type === "definition" && hasPos) {
+      // Phase 1 已正确解析的非 Windows 反斜杠定义直接受保护，严禁 Phase 2 改写。
+      if (!WINDOWS_BACKSLASH_PATH_RE.test(src.slice(start, end))) {
+        validDestSpans.push({ start, end });
+      }
+      return;
+    }
+    if (node.type === "image" && hasPos) {
+      // 仅保护 `(...)` 目的地区间，保留对 alt 内嵌套含空格本地图的扫描能力。
+      const closeBracket = findBalancedBracketEnd(src, start + 1);
+      if (closeBracket !== -1 && closeBracket + 1 < end && src[closeBracket + 1] === "(") {
+        const destPart = src.slice(closeBracket + 1, end);
+        if (!WINDOWS_BACKSLASH_PATH_RE.test(destPart)) {
+          validDestSpans.push({ start: closeBracket + 1, end });
+        }
       }
       return;
     }
@@ -151,8 +172,9 @@ function collectCodeSpans(root: MdastRoot): OffsetRange[] {
     }
   };
   walk(root);
-  spans.sort((a, b) => a.start - b.start);
-  return spans;
+  codeSpans.sort((a, b) => a.start - b.start);
+  validDestSpans.sort((a, b) => a.start - b.start);
+  return { codeSpans, validDestSpans };
 }
 
 function overlapsRange(spans: readonly OffsetRange[], start: number, end: number): boolean {
@@ -213,10 +235,53 @@ function findBalancedBracketEnd(text: string, openPos: number): number {
   return -1;
 }
 
+function findAngleDestEnd(text: string, ltPos: number, limit = text.length): number {
+  if (text[ltPos] !== "<") return -1;
+  const isWin = WINDOWS_PATH_PREFIX_RE.test(text.slice(ltPos + 1, Math.min(limit, ltPos + 8)));
+  let pos = ltPos + 1;
+  while (pos < limit) {
+    const ch = text[pos]!;
+    if (ch === "\n" || ch === "\r" || ch === "<") return -1;
+    if (!isWin && ch === "\\" && pos + 1 < limit && ASCII_PUNCT_RE.test(text[pos + 1]!)) {
+      pos += 2;
+      continue;
+    }
+    if (ch === ">") return pos;
+    pos += 1;
+  }
+  return -1;
+}
+
 function findBalancedParenEnd(text: string, openPos: number): number {
   if (text[openPos] !== "(") return -1;
-  let depth = 0;
-  let pos = openPos;
+  let pos = openPos + 1;
+  let sawNl = false;
+  while (pos < text.length) {
+    const c = text[pos];
+    if (c === " " || c === "\t") {
+      pos += 1;
+    } else if (c === "\n" && !sawNl) {
+      let probe = pos + 1;
+      while (probe < text.length && (text[probe] === " " || text[probe] === "\t")) probe += 1;
+      if (probe < text.length && text[probe] === "\n") return -1;
+      sawNl = true;
+      pos += 1;
+    } else {
+      break;
+    }
+  }
+
+  let isWinBare = false;
+  if (text[pos] === "<") {
+    // 尖括号目的地 `<...>` 先完整匹配到 `>`，避免 `<C:\Users\me\(new)\demo.png>` 中的 `)` 提前截断。
+    const closeGt = findAngleDestEnd(text, pos);
+    if (closeGt === -1) return -1;
+    pos = closeGt + 1;
+  } else {
+    isWinBare = WINDOWS_PATH_PREFIX_RE.test(text.slice(pos, pos + 8));
+  }
+
+  let depth = 1;
   let quote: string | null = null;
   while (pos < text.length) {
     const ch = text[pos]!;
@@ -225,7 +290,12 @@ function findBalancedParenEnd(text: string, openPos: number): number {
       while (probe < text.length && (text[probe] === " " || text[probe] === "\t")) probe += 1;
       if (probe < text.length && text[probe] === "\n") return -1;
     }
-    if (ch === "\\" && pos + 1 < text.length && ASCII_PUNCT_RE.test(text[pos + 1]!)) {
+    if (
+      ch === "\\" &&
+      pos + 1 < text.length &&
+      ASCII_PUNCT_RE.test(text[pos + 1]!) &&
+      (quote !== null || !isWinBare)
+    ) {
       pos += 2;
       continue;
     }
@@ -236,6 +306,7 @@ function findBalancedParenEnd(text: string, openPos: number): number {
     }
     if ((ch === "\"" || ch === "'") && pos > openPos && /\s/.test(text[pos - 1]!)) {
       quote = ch;
+      isWinBare = false;
       pos += 1;
       continue;
     }
@@ -249,19 +320,56 @@ function findBalancedParenEnd(text: string, openPos: number): number {
   return -1;
 }
 
-/** 仅对代码区间外的含空格裸本地路径或含转义冲突的 Windows 路径做最小预处理，使 remark-parse 精确识别。 */
+/** 识别 CommonMark §6.3 全部三种可选尾部标题（`"..."` / `'...'` / `(...)`，含转义引号），返回剥离标题后的目的地结束下标。 */
+function findDestinationEndBeforeTitle(rawText: string): number {
+  const len = rawText.length;
+  for (let i = 1; i < len; i += 1) {
+    const ch = rawText[i]!;
+    if ((ch !== "\"" && ch !== "'" && ch !== "(") || !/\s/.test(rawText[i - 1]!)) continue;
+    const close = ch === "(" ? ")" : ch;
+    let cur = i + 1;
+    let valid = true;
+    while (cur < len) {
+      const c = rawText[cur]!;
+      if (c === "\\" && cur + 1 < len && ASCII_PUNCT_RE.test(rawText[cur + 1]!)) {
+        cur += 2;
+        continue;
+      }
+      if (ch === "(" && c === "(") {
+        valid = false;
+        break;
+      }
+      if (c === close) {
+        if (cur === len - 1 && valid) return i;
+        break;
+      }
+      cur += 1;
+    }
+  }
+  return len;
+}
+
+/** 对齐 `markdown-stream-blocks.ts` `toMarkdownSafeImageDestination`：Windows 盘符路径统一转为 `/D:/...`，UNC 保留转义反斜杠。 */
+function toMarkdownSafeWindowsDestination(raw: string): string {
+  const drive = raw.match(/^([A-Za-z]):[\\/](.*)$/);
+  if (drive) return `/${drive[1]}:/${drive[2]!.replace(/\\/g, "/")}`;
+  if (raw.startsWith("\\\\")) return raw.replace(WIN_PUNCT_ESCAPE_RE, "\\\\$1");
+  return raw;
+}
+
+/** 仅对受保护区间外的含空格裸本地路径或 Windows 路径做最小预处理，使 remark-parse 与聊天 UI 路径语义 100% 一致。 */
 function computeDestReplacement(rawSlice: string, alreadyBracketed: boolean): string | null {
   if (!rawSlice || /[\n\r<>]/.test(rawSlice)) return null;
   const isWin = WINDOWS_PATH_PREFIX_RE.test(rawSlice);
   const isLocal = isLocalFilesystemTarget(rawSlice) || (isWin && isImageReference(rawSlice));
   if (!isLocal) return null;
-  const escaped = isWin ? rawSlice.replace(WIN_PUNCT_ESCAPE_RE, "\\\\$1") : rawSlice;
+  const safe = isWin ? toMarkdownSafeWindowsDestination(rawSlice) : rawSlice;
   if (alreadyBracketed) {
-    return escaped !== rawSlice ? escaped : null;
+    return safe !== rawSlice ? safe : null;
   }
-  const needsAngle = /[ \t]/.test(escaped);
-  if (!needsAngle && escaped === rawSlice) return null;
-  return needsAngle ? `<${escaped}>` : escaped;
+  const needsAngle = /[ \t]/.test(safe);
+  if (!needsAngle && safe === rawSlice) return null;
+  return needsAngle ? `<${safe}>` : safe;
 }
 
 function inspectDestinationFragment(
@@ -277,8 +385,8 @@ function inspectDestinationFragment(
   if (start >= end) return;
 
   if (src[start] === "<") {
-    const closeGt = src.indexOf(">", start + 1);
-    if (closeGt > start + 1 && closeGt < end) {
+    const closeGt = findAngleDestEnd(src, start, end);
+    if (closeGt > start + 1) {
       const inner = src.slice(start + 1, closeGt);
       const rep = computeDestReplacement(inner, true);
       if (rep !== null) {
@@ -289,10 +397,9 @@ function inspectDestinationFragment(
   }
 
   const rawText = src.slice(start, end);
-  const titleMatch = TRAILING_QUOTED_TITLE_RE.exec(rawText);
-  const destEnd = titleMatch ? start + titleMatch.index : end;
+  const destEnd = start + findDestinationEndBeforeTitle(rawText);
   let trimmedEnd = destEnd;
-  while (trimmedEnd > start && (src[trimmedEnd - 1] === " " || src[trimmedEnd - 1] === "\t")) {
+  while (trimmedEnd > start && (src[trimmedEnd - 1] === " " || src[trimmedEnd - 1] === "\t" || src[trimmedEnd - 1] === "\n")) {
     trimmedEnd -= 1;
   }
   if (trimmedEnd <= start) return;
@@ -305,8 +412,8 @@ function inspectDestinationFragment(
 
 /**
  * 同源两阶段 AST 解析：
- * 1) 先用 Streamdown 原样解析取得精确 CommonMark `code`/`inlineCode` 区间；
- * 2) 仅在代码区间外为含空格本地图片路径与 Windows 标点反斜杠做偏移可逆预处理，
+ * 1) 先用 Streamdown 原样解析取得精确 CommonMark `code`/`inlineCode` 及已合法解析的非 Windows `image`/`definition` 保护区间；
+ * 2) 仅在保护区间外为含空格本地图片路径与 Windows 路径做偏移可逆预处理，
  *    无须改写时零二次解析；发生改写时记录精确 `OffsetEdit` 表供 `text/plain` 零偏移回写。
  */
 function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] } {
@@ -315,10 +422,10 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
     return { ast: pass1Ast, edits: [] };
   }
 
-  const codeSpans = collectCodeSpans(pass1Ast);
+  const { codeSpans, validDestSpans } = collectProtectedSpans(pass1Ast, src);
   const pending: PendingEdit[] = [];
 
-  // 1) 扫描代码区间外的行内图片 `![...](...)`（含嵌套在 alt 内的图片）
+  // 1) 扫描保护区间外的行内图片 `![...](...)`（含嵌套在 alt 内的图片）
   for (let i = 0; i < src.length - 1; i += 1) {
     if (src[i] !== "!" || src[i + 1] !== "[") continue;
     if (overlapsRange(codeSpans, i, i + 2)) continue;
@@ -326,11 +433,16 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
     if (closeBracket === -1 || src[closeBracket + 1] !== "(") continue;
     const closeParen = findBalancedParenEnd(src, closeBracket + 1);
     if (closeParen === -1) continue;
-    if (overlapsRange(codeSpans, closeBracket + 1, closeParen + 1)) continue;
+    if (
+      overlapsRange(codeSpans, closeBracket + 1, closeParen + 1) ||
+      overlapsRange(validDestSpans, closeBracket + 1, closeParen + 1)
+    ) {
+      continue;
+    }
     inspectDestinationFragment(src, closeBracket + 2, closeParen, pending);
   }
 
-  // 2) 扫描代码区间外的引用定义 `[label]: dest`（支持单行、次行、引用与列表容器内定义）
+  // 2) 扫描保护区间外的引用定义 `[label]: dest`（支持单行、次行、引用与列表容器内定义）
   const lineStarts: number[] = [0];
   for (let i = 0; i < src.length; i += 1) {
     if (src[i] === "\n") lineStarts.push(i + 1);
@@ -338,7 +450,9 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
   for (let li = 0; li < lineStarts.length; li += 1) {
     const lineStart = lineStarts[li]!;
     const lineEnd = li + 1 < lineStarts.length ? lineStarts[li + 1]! - 1 : src.length;
-    if (overlapsRange(codeSpans, lineStart, lineEnd)) continue;
+    if (overlapsRange(codeSpans, lineStart, lineEnd) || overlapsRange(validDestSpans, lineStart, lineEnd)) {
+      continue;
+    }
     const line = src.slice(lineStart, lineEnd);
     const prefixMatch = CONTAINER_PREFIX_HEAD_RE.exec(line);
     const contentStart = lineStart + (prefixMatch ? prefixMatch[0].length : 0);
@@ -352,7 +466,10 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
     } else if (li + 1 < lineStarts.length) {
       const nextStart = lineStarts[li + 1]!;
       const nextEnd = li + 2 < lineStarts.length ? lineStarts[li + 2]! - 1 : src.length;
-      if (!overlapsRange(codeSpans, nextStart, nextEnd)) {
+      if (
+        !overlapsRange(codeSpans, nextStart, nextEnd) &&
+        !overlapsRange(validDestSpans, nextStart, nextEnd)
+      ) {
         const nextLine = src.slice(nextStart, nextEnd);
         const nextPrefix = CONTAINER_PREFIX_HEAD_RE.exec(nextLine);
         const nextContent = nextStart + (nextPrefix ? nextPrefix[0].length : 0);
@@ -415,7 +532,7 @@ function collectDefinitionsMap(root: MdastRoot): Map<string, string> {
     if (node.type === "definition" && typeof node.identifier === "string") {
       const id = normalizeIdentifier(node.identifier);
       if (id && !defs.has(id)) {
-        defs.set(id, decodeAstImageUrl(node.url ?? ""));
+        defs.set(id, normalizeAstImageUrl(node.url ?? ""));
       }
       return;
     }
@@ -476,7 +593,7 @@ export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string 
     const hasPos = typeof normStart === "number" && typeof normEnd === "number" && normEnd > normStart;
 
     if (node.type === "definition" && hasPos) {
-      const url = decodeAstImageUrl(node.url ?? "");
+      const url = normalizeAstImageUrl(node.url ?? "");
       if (isLocalFilesystemTarget(url)) {
         const origStart = mapNormStartToOrig(normStart, edits);
         const origEnd = mapNormEndToOrig(normEnd, edits);
@@ -487,7 +604,7 @@ export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string 
     }
 
     if (node.type === "image" && hasPos) {
-      const url = decodeAstImageUrl(node.url ?? "");
+      const url = normalizeAstImageUrl(node.url ?? "");
       const alt = node.alt ?? "";
       const origStart = mapNormStartToOrig(normStart, edits);
       const origEnd = mapNormEndToOrig(normEnd, edits);
@@ -627,7 +744,7 @@ function renderMdastNode(node: MdastNode, defs: ReadonlyMap<string, string>): st
       return SAFE_LINK_HREF_RE.test(href) ? `<a href="${escapeHtmlAttrLocal(href)}">${inner}</a>` : inner;
     }
     case "image": {
-      const src = decodeAstImageUrl(node.url ?? "");
+      const src = normalizeAstImageUrl(node.url ?? "");
       if (!src) return "";
       const alt = node.alt ?? "";
       return `<img src="${escapeHtmlAttrLocal(src)}"${alt ? ` alt="${escapeHtmlAttrLocal(alt)}"` : ""}>`;

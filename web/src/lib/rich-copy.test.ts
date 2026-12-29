@@ -1224,8 +1224,8 @@ describe("R5 Markdown parser P1 regressions (Windows/spaced paths, linked images
     expect(allowed.ok).toBe(true);
     expect(allowed.missingImages).toBe(0);
     expect(fetched).toEqual([
-      "C:\\图片\\生成.png",
-      "C:\\图片\\带尖括号.png",
+      "C:/图片/生成.png",
+      "C:/图片/带尖括号.png",
       "C:/图片/生成 结果.png",
       "/Users/demo/my photo.png",
     ]);
@@ -1920,6 +1920,111 @@ describe("R7 Streamdown mdast AST alignment regressions", () => {
     for (const leak of [...innerLeaks, "/Users/demo/1.png"]) {
       expect(failedOut[0]!.html).not.toContain(leak);
       expect(failedOut[0]!.plain).not.toContain(leak);
+    }
+  });
+});
+
+describe("R8 destination preprocessing path fidelity regressions", () => {
+  const makeUniquePngDataUrl = (seed: number): string => {
+    const bytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+      0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82, seed & 0xff,
+    ]);
+    return `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`;
+  };
+
+  it("R8 P1: requests exact chat-UI-aligned filesystem paths across all 7 Windows, percent-encoding, and CommonMark title cases", async () => {
+    const cases: Array<{ name: string; md: string; expectedPath: string; seed: number }> = [
+      {
+        name: "angle-bracket Windows path with \\(new) directory and space",
+        md: String.raw`![a](<C:\Users\me\(new)\demo file.png>)`,
+        expectedPath: "C:/Users/me/(new)/demo file.png",
+        seed: 11,
+      },
+      {
+        name: "double-encoded percent (%2520) decoded exactly once to %20",
+        md: "![p](/Users/demo/100%2520ok.png)",
+        expectedPath: "/Users/demo/100%20ok.png",
+        seed: 22,
+      },
+      {
+        name: "single-encoded percent (%20) decoded exactly once to space",
+        md: "![p](/Users/demo/100%20ok.png)",
+        expectedPath: "/Users/demo/100 ok.png",
+        seed: 33,
+      },
+      {
+        name: "inline image with parenthesized CommonMark title",
+        md: "![a](/Users/demo/a.png (title))",
+        expectedPath: "/Users/demo/a.png",
+        seed: 44,
+      },
+      {
+        name: "reference definition with parenthesized CommonMark title",
+        md: "![a][pic]\n\n[pic]: /Users/demo/a.png (title)",
+        expectedPath: "/Users/demo/a.png",
+        seed: 55,
+      },
+      {
+        name: "inline image with escaped-quote CommonMark title",
+        md: String.raw`![a](/Users/demo/a.png "say \"yes\"")`,
+        expectedPath: "/Users/demo/a.png",
+        seed: 66,
+      },
+      {
+        name: "bare spaced Windows backslash path",
+        md: String.raw`![a](C:\图片\生成 结果.png)`,
+        expectedPath: "C:/图片/生成 结果.png",
+        seed: 77,
+      },
+      {
+        name: "bare spaced POSIX path with escaped-quote and parenthesized titles",
+        md: String.raw`![a](/Users/demo/my photo.png "say \"yes\"") ![b](/Users/demo/my photo.png (title))`,
+        expectedPath: "/Users/demo/my photo.png",
+        seed: 88,
+      },
+    ];
+
+    for (const c of cases) {
+      const uniqueUrl = makeUniquePngDataUrl(c.seed);
+      const fetched: string[] = [];
+      const out: Array<{ html: string; plain: string }> = [];
+      const built = buildAssistantRichCopySource({
+        id: `r8-${c.seed}`,
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [{ type: "text", text: c.md }],
+      });
+
+      const res = await copyRichContentToClipboard({
+        html: built.html,
+        plainText: built.plainText,
+        allowLocalFilePaths: true,
+        isTauri: false,
+        fetchLocalDataUrl: async (path) => {
+          fetched.push(path);
+          if (path !== c.expectedPath) {
+            throw new Error(`Unexpected path for [${c.name}]: got ${path}, expected ${c.expectedPath}`);
+          }
+          return uniqueUrl;
+        },
+        writeWebRich: async (html, plain) => {
+          out.push({ html, plain });
+        },
+      });
+
+      expect(res.ok, c.name).toBe(true);
+      expect(res.missingImages, c.name).toBe(0);
+      expect(fetched, c.name).toEqual([c.expectedPath]);
+      expect(out[0]!.html, c.name).toContain(uniqueUrl);
+      expect(out[0]!.plain, c.name).not.toContain("/Users/demo/");
+      expect(out[0]!.plain, c.name).not.toContain("C:\\");
+      expect(out[0]!.plain, c.name).not.toContain("C:/");
     }
   });
 });
