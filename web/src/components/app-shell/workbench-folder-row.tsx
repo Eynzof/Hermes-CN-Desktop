@@ -1,4 +1,5 @@
 import type { MouseEvent, ReactNode } from "react";
+import { scopedSessionKey } from "@/lib/session-key";
 import { sessionRowKey } from "@/lib/session-profile";
 import {
   SortableContext,
@@ -200,7 +201,7 @@ export function WorkbenchFolderRow({
                             disabled={collapsed || Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
                             dropIndicator={sessionDropIndicatorFor(
                               orderKey,
-                              sess.id,
+                              scopedSessionKey({ id: sess.id, profile: sess.profile }),
                               index,
                               sessions,
                             )}

@@ -20,7 +20,7 @@ import type {
 } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingIndicator } from "@hermes/shared-ui";
 import { notifyConnectionAuthRestored } from "@/lib/connection-auth-events";
-import { bumpBackendConnectionEpoch } from "@/lib/connection-fence";
+import { beginConnectionTransition, endConnectionTransition } from "@/lib/connection-fence";
 import { runtime } from "@/lib/runtime";
 import { SettingsHero } from "./settings-hero";
 import { ManagedKernelStrip } from "./managed-kernel-strip";
@@ -346,18 +346,24 @@ export function ConnectionSection({
         remoteAuthMode: mode === "remote" ? (gated ? ("oauth" as const) : ("token" as const)) : undefined,
       };
       if (apply) {
-        bumpBackendConnectionEpoch();
-        const result = await desktop!.applyConnectionConfig!(payload);
-        if (result.ok) {
-          setMessage({ tone: "ok", text: "已切换，正在重新加载界面…" });
-          if (onApplied) {
-            await onApplied(mode);
+        let switched = false;
+        beginConnectionTransition();
+        try {
+          const result = await desktop!.applyConnectionConfig!(payload);
+          if (result.ok) {
+            switched = true;
+            setMessage({ tone: "ok", text: "已切换，正在重新加载界面…" });
+            if (onApplied) {
+              await onApplied(mode);
+              return;
+            }
+            window.setTimeout(() => window.location.reload(), 600);
             return;
           }
-          window.setTimeout(() => window.location.reload(), 600);
-          return;
+          setMessage(withLocalDashboardHint({ tone: "error", text: result.error ?? "切换失败" }, mode));
+        } finally {
+          endConnectionTransition(switched && !onApplied);
         }
-        setMessage(withLocalDashboardHint({ tone: "error", text: result.error ?? "切换失败" }, mode));
       } else {
         const view = await desktop!.saveConnectionConfig!(payload);
         setConfig(view);

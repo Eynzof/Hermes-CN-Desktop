@@ -1,3 +1,4 @@
+import { runtime } from "@/lib/runtime";
 import { readUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { explicitProfile, launchProfile } from "@/lib/session-profile";
@@ -21,8 +22,18 @@ function writeJSON(key: string, value: unknown): void {
   emitSessionUiStateChange();
 }
 
-/** Legacy bare keys (written prior to composite-key scoping) belong only to the active launch profile. */
+function isLocalManagedConnection(): boolean {
+  if (typeof window === "undefined") return true;
+  return runtime.isManaged();
+}
+
+/**
+ * Legacy bare keys (written prior to composite-key scoping) belong ONLY to
+ * the local managed launch profile — never cross Remote URLs (Remote A -> B)
+ * and never bleed across sibling profiles.
+ */
 export function isLegacyBareKeyOwner(profile?: string | null): boolean {
+  if (!isLocalManagedConnection()) return false;
   return explicitProfile(profile) === launchProfile();
 }
 
@@ -41,8 +52,8 @@ export function readSessionTitleOverrides(): Record<string, string> {
 /**
  * Resolve a local title override for `(connection, profile, sessionId)`:
  * 1. Exact composite key match first.
- * 2. Legacy bare `sessionId` fallback ONLY when `profile` is the legacy bare-key owner
- *    (never lets a bare override leak across sibling profiles with colliding IDs).
+ * 2. Legacy bare `sessionId` fallback ONLY when `isLegacyBareKeyOwner(profile)` is true
+ *    (local managed launch profile; never crosses Remote URLs or sibling profiles).
  */
 export function resolveSessionTitleOverride(
   overrides: Readonly<Record<string, string>>,
@@ -53,7 +64,7 @@ export function resolveSessionTitleOverride(
   if (!cleanId) return undefined;
   const scoped = overrides[scopedSessionKey({ id: cleanId, profile })];
   if (scoped) return scoped;
-  if (profile === undefined || profile === null || isLegacyBareKeyOwner(profile)) {
+  if (isLegacyBareKeyOwner(profile)) {
     return overrides[cleanId];
   }
   return undefined;
@@ -69,7 +80,7 @@ export function rememberSessionTitleOverride(
   if (!cleanSessionId || !cleanTitle) return;
   const overrides = readSessionTitleOverrides();
   const cleanProfile = profile?.trim();
-  if (cleanProfile) {
+  if (cleanProfile || !isLocalManagedConnection()) {
     overrides[scopedSessionKey({ id: cleanSessionId, profile: cleanProfile })] = cleanTitle;
   } else {
     overrides[cleanSessionId] = cleanTitle;
@@ -107,12 +118,9 @@ export function isSessionPinned(
   const cleanSessionId = sessionId.trim();
   if (!cleanSessionId) return false;
   const ids = pinnedIds ?? readPinnedSessionIds();
-  if (profile !== undefined && profile !== null) {
-    const key = scopedSessionKey({ id: cleanSessionId, profile });
-    if (ids.has(key)) return true;
-    return isLegacyBareKeyOwner(profile) && ids.has(cleanSessionId);
-  }
-  return ids.has(cleanSessionId) || ids.has(scopedSessionKey({ id: cleanSessionId }));
+  const key = scopedSessionKey({ id: cleanSessionId, profile });
+  if (ids.has(key)) return true;
+  return isLegacyBareKeyOwner(profile) && ids.has(cleanSessionId);
 }
 
 export function togglePinnedSession(sessionId: string, profile?: string | null): Set<string> {
@@ -120,7 +128,7 @@ export function togglePinnedSession(sessionId: string, profile?: string | null):
   const ids = readPinnedSessionIds();
   if (!cleanSessionId) return ids;
   const cleanProfile = profile?.trim();
-  if (cleanProfile) {
+  if (cleanProfile || !isLocalManagedConnection()) {
     const key = scopedSessionKey({ id: cleanSessionId, profile: cleanProfile });
     const allowBare = isLegacyBareKeyOwner(cleanProfile);
     const currentlyPinned = ids.has(key) || (allowBare && ids.has(cleanSessionId));
@@ -142,9 +150,10 @@ export function pinSession(sessionId: string, profile?: string | null): Set<stri
   const ids = readPinnedSessionIds();
   if (!cleanSessionId) return ids;
   const cleanProfile = profile?.trim();
-  const entry = cleanProfile
-    ? scopedSessionKey({ id: cleanSessionId, profile: cleanProfile })
-    : cleanSessionId;
+  const entry =
+    cleanProfile || !isLocalManagedConnection()
+      ? scopedSessionKey({ id: cleanSessionId, profile: cleanProfile })
+      : cleanSessionId;
   if (ids.has(entry)) return ids;
   ids.add(entry);
   return writePinnedSessionIds(ids);
@@ -153,10 +162,11 @@ export function pinSession(sessionId: string, profile?: string | null): Set<stri
 export function unpinSessions(sessionIds: Iterable<string>): Set<string> {
   const ids = readPinnedSessionIds();
   let changed = false;
+  const allowBare = isLegacyBareKeyOwner(undefined);
   for (const sessionId of sessionIds) {
     const cleanSessionId = sessionId.trim();
     if (!cleanSessionId) continue;
-    if (ids.delete(cleanSessionId)) changed = true;
+    if (allowBare && ids.delete(cleanSessionId)) changed = true;
     const defaultScoped = scopedSessionKey({ id: cleanSessionId });
     if (ids.delete(defaultScoped)) changed = true;
   }
@@ -178,7 +188,7 @@ export function unpinScopedSessions(
     const cleanProfile = target.profile?.trim();
     const scoped = scopedSessionKey({ id: cleanId, profile: cleanProfile });
     if (ids.delete(scoped)) changed = true;
-    if (!cleanProfile || isLegacyBareKeyOwner(cleanProfile)) {
+    if (isLegacyBareKeyOwner(cleanProfile)) {
       if (ids.delete(cleanId)) changed = true;
     }
   }

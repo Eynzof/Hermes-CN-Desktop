@@ -1,4 +1,10 @@
 import type { SessionSummary } from "@hermes/protocol";
+import {
+  assertConnectionFence,
+  captureConnectionFence,
+  isConnectionSwitchedError,
+  type BackendConnectionFence,
+} from "@/lib/connection-fence";
 import { fetchJSON } from "@/lib/transport";
 import type { SessionFolder } from "@/lib/session-folders";
 import { groupByProfile, scopedSessionKey } from "@/lib/session-key";
@@ -80,6 +86,8 @@ export interface RequestOrganizeInput {
   locale?: string;
   profile?: string;
   signal?: AbortSignal;
+  /** Originating connection fence checked before every profile POST and after each reply. */
+  fence?: BackendConnectionFence;
 }
 
 const GENERIC_DIR_NAMES = new Set([
@@ -482,7 +490,9 @@ async function requestSingleProfileOrganizePlan(
   locale: string,
   requestProfile: string | undefined,
   signal: AbortSignal | undefined,
+  fence: BackendConnectionFence,
 ): Promise<OrganizePlan> {
+  assertConnectionFence(fence, { checkAttachmentGen: true });
   const bounded = sessions.slice(0, MAX_ORGANIZE_REQUEST_SESSIONS);
   if (bounded.length === 0) {
     return { newFolders: [], moves: [], model: null, source: "ai" };
@@ -508,16 +518,19 @@ async function requestSingleProfileOrganizePlan(
   };
 
   try {
+    assertConnectionFence(fence, { checkAttachmentGen: true });
     const raw = await fetchJSON<RawOrganizeApiResponse>("/api/sessions/organize", {
       method: "POST",
       body: JSON.stringify(payload),
       signal,
     });
+    assertConnectionFence(fence, { checkAttachmentGen: true });
     return sanitizeApiPlan(raw ?? {}, folders, bounded, ownerOf);
   } catch (error) {
-    if (isAbortError(error)) {
+    if (isAbortError(error) || isConnectionSwitchedError(error)) {
       throw error;
     }
+    assertConnectionFence(fence, { checkAttachmentGen: true });
     const status = extractHttpStatus(error);
     if (status === 404 || status === 405 || status === 501) {
       return buildLocalHeuristicOrganizePlan(folders, bounded, ownerOf);
@@ -590,6 +603,8 @@ function mergePerProfileOrganizePlans(plans: readonly OrganizePlan[]): OrganizeP
 export async function requestSessionOrganizePlan(
   input: RequestOrganizeInput,
 ): Promise<OrganizePlan> {
+  const fence = input.fence ?? captureConnectionFence();
+  assertConnectionFence(fence, { checkAttachmentGen: true });
   const folders = input.folders.slice(0, MAX_ORGANIZE_REQUEST_FOLDERS);
   if (input.sessions.length === 0) {
     return { newFolders: [], moves: [], model: null, source: "ai" };
@@ -607,11 +622,13 @@ export async function requestSessionOrganizePlan(
       locale,
       onlyProfile,
       input.signal,
+      fence,
     );
   }
 
   const plans: OrganizePlan[] = [];
   for (const [bucketProfile, bucketSessions] of entries) {
+    assertConnectionFence(fence, { checkAttachmentGen: true });
     const plan = await requestSingleProfileOrganizePlan(
       folders,
       bucketSessions,
@@ -619,9 +636,11 @@ export async function requestSessionOrganizePlan(
       locale,
       bucketProfile,
       input.signal,
+      fence,
     );
     plans.push(plan);
   }
+  assertConnectionFence(fence, { checkAttachmentGen: true });
   return mergePerProfileOrganizePlans(plans);
 }
 

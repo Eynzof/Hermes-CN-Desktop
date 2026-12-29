@@ -127,7 +127,10 @@ export async function deleteSessionRequest(
   profile?: string,
   fence?: BackendConnectionFence,
 ): Promise<void> {
-  await deleteSessionFenced({ id, profile }, undefined, undefined, undefined, { fence });
+  await deleteSessionFenced({ id, profile }, undefined, undefined, undefined, {
+    fence,
+    checkAttachmentGen: true,
+  });
 }
 
 export async function deleteSessionsInBatches(
@@ -150,7 +153,7 @@ export async function deleteSessionsInBatches(
 
   async function runWorker(): Promise<void> {
     while (cursor < targets.length) {
-      if (abortedByConnectionSwitch || !isConnectionFenceValid(fence)) {
+      if (abortedByConnectionSwitch || !isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
         abortedByConnectionSwitch = true;
         break;
       }
@@ -160,7 +163,10 @@ export async function deleteSessionsInBatches(
         await runDelete(target.id, target.profile);
         succeededKeys.add(target.key);
       } catch (error) {
-        if (isConnectionSwitchedError(error) || !isConnectionFenceValid(fence)) {
+        if (
+          isConnectionSwitchedError(error) ||
+          !isConnectionFenceValid(fence, { checkAttachmentGen: true })
+        ) {
           abortedByConnectionSwitch = true;
         }
         failedByKey.set(target.key, {
@@ -216,12 +222,15 @@ export async function archiveSessionRequest(
   archived: boolean,
   fence?: BackendConnectionFence,
 ): Promise<void> {
-  assertConnectionFence(fence);
+  assertConnectionFence(fence, { checkAttachmentGen: true });
   // Core's HTTP router does not expose POST/DELETE /api/sessions/{id}/archive
   // (that subresource is intercepted locally by Desktop's Rust api_proxy only
   // when not in remote mode). In Remote mode, archive via Core's fenced PATCH.
   if (isRemoteConnection()) {
-    await patchSessionFenced({ id, profile }, { archived }, undefined, undefined, { fence });
+    await patchSessionFenced({ id, profile }, { archived }, undefined, undefined, {
+      fence,
+      checkAttachmentGen: true,
+    });
     return;
   }
   const path = `/api/sessions/${encodeURIComponent(id)}/archive?profile=${encodeURIComponent(profile)}`;
@@ -265,7 +274,7 @@ export async function archiveSessionsInBatches(
   const runArchive = archiveOne ?? ((id: string, profile: string, arch: boolean) => archiveSessionRequest(id, profile, arch, fence));
 
   for (const target of ordered) {
-    if (abortedByConnectionSwitch || !isConnectionFenceValid(fence)) {
+    if (abortedByConnectionSwitch || !isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
       abortedByConnectionSwitch = true;
       failed.push({
         id: target.id,
@@ -281,7 +290,10 @@ export async function archiveSessionsInBatches(
       await runArchive(target.id, target.profile, archived);
       succeededTargets.push(target);
     } catch (error) {
-      if (isConnectionSwitchedError(error) || !isConnectionFenceValid(fence)) {
+      if (
+        isConnectionSwitchedError(error) ||
+        !isConnectionFenceValid(fence, { checkAttachmentGen: true })
+      ) {
         abortedByConnectionSwitch = true;
       }
       failed.push({

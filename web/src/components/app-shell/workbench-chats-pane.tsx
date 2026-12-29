@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 import { sessionRowKey } from "@/lib/session-profile";
+import { scopedSessionKey } from "@/lib/session-key";
+import { isSessionPinned } from "@/lib/session-ui-state";
 import {
   DndContext,
   DragOverlay,
@@ -270,14 +272,16 @@ export function WorkbenchChatsPane({
       if (action.type === "reorder_group") {
         const currentGroupSessions = groupSessionsByKey.get(action.groupKey);
         if (!currentGroupSessions) return;
-        const visibleIds = currentGroupSessions.map((item) => item.id);
-        const nextIds = reorderGroupSessionIds(
-          visibleIds,
-          action.activeSessionId,
-          action.overSessionId,
+        const visibleKeys = currentGroupSessions.map((item) =>
+          scopedSessionKey({ id: item.id, profile: item.profile }),
         );
-        if (nextIds) {
-          onReorderGroup(action.groupKey, nextIds);
+        const nextKeys = reorderGroupSessionIds(
+          visibleKeys,
+          action.activeSessionKey,
+          action.overSessionKey,
+        );
+        if (nextKeys) {
+          onReorderGroup(action.groupKey, nextKeys);
         }
       }
     },
@@ -294,14 +298,22 @@ export function WorkbenchChatsPane({
 
   const sessionDropIndicatorFor = (
     groupKey: string,
-    sessionId: string,
+    sessionKey: string,
     index: number,
     list: readonly SessionSummary[],
   ): "before" | "after" | null => {
     if (activeDrag?.type !== "session" || overData?.type !== "session") return null;
     if (activeDrag.groupKey !== groupKey || overData.groupKey !== groupKey) return null;
-    if (overData.sessionId !== sessionId || activeDrag.sessionId === sessionId) return null;
-    const activeIndex = list.findIndex((item) => item.id === activeDrag.sessionId);
+    const activeKey =
+      activeDrag.sessionKey ??
+      scopedSessionKey({ id: activeDrag.session.id, profile: activeDrag.session.profile });
+    const overKey =
+      overData.sessionKey ??
+      scopedSessionKey({ id: overData.session.id, profile: overData.session.profile });
+    if (overKey !== sessionKey || activeKey === sessionKey) return null;
+    const activeIndex = list.findIndex(
+      (item) => scopedSessionKey({ id: item.id, profile: item.profile }) === activeKey,
+    );
     if (activeIndex < 0) return null;
     return activeIndex < index ? "after" : "before";
   };
@@ -636,7 +648,7 @@ export function WorkbenchChatsPane({
                               disabled={Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
                               dropIndicator={sessionDropIndicatorFor(
                                 RECENT_GROUP_KEY,
-                                sess.id,
+                                scopedSessionKey({ id: sess.id, profile: sess.profile }),
                                 index,
                                 recent,
                               )}
@@ -659,7 +671,7 @@ export function WorkbenchChatsPane({
                   semanticStatus={resolveWorkbenchSemanticStatus(
                     activeDrag.session,
                     visualStateOf(activeDrag.session),
-                    pinnedSessionIds.has(activeDrag.session.id),
+                    isSessionPinned(activeDrag.session.id, activeDrag.session.profile, pinnedSessionIds),
                   )}
                   summary={summaryOf(activeDrag.session)}
                   targetBadgeText={overlayTargetBadgeText}

@@ -16,6 +16,7 @@ import {
   writeSessionGroupingState,
   type SessionFolder,
 } from "@/lib/session-folders";
+import { parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { canUseBareSessionKey, explicitProfile } from "@/lib/session-profile";
 import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 
@@ -228,20 +229,26 @@ export function pruneDeletedScopedSessionsFromFolders(
     const rawProfile = target.profile?.trim();
     if (!rawProfile) {
       safeBareIds.add(cleanId);
-      compositeKeys.add(sessionFolderKey(cleanId, explicitProfile(undefined)));
+      const defProfile = explicitProfile(undefined);
+      compositeKeys.add(sessionFolderKey(cleanId, defProfile));
+      compositeKeys.add(scopedSessionKey({ id: cleanId, profile: defProfile }));
       continue;
     }
     compositeKeys.add(sessionFolderKey(cleanId, rawProfile));
+    compositeKeys.add(scopedSessionKey({ id: cleanId, profile: rawProfile }));
     if (canUseBareSessionKey(cleanId, rawProfile) || isLegacyBareKeyOwner(rawProfile)) {
       safeBareIds.add(cleanId);
     }
   }
   if (compositeKeys.size === 0 && safeBareIds.size === 0) return;
 
+  const isBareEntry = (entry: string): boolean =>
+    !entry.includes("::") && !parseScopedSessionKey(entry);
+
   const shouldRemove = (entry: string): boolean => {
     if (compositeKeys.has(entry)) return true;
-    // Bare legacy keys have no "::" separator; never match another profile's composite key.
-    if (!entry.includes("::") && safeBareIds.has(entry)) return true;
+    // Bare legacy keys have neither "::" nor composite JSON array format.
+    if (isBareEntry(entry) && safeBareIds.has(entry)) return true;
     return false;
   };
 

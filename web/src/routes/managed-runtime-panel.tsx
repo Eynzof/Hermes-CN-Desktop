@@ -14,6 +14,7 @@ import {
 import type { RuntimeControlResult, UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
 import { Alert, Button, LoadingIndicator, Select } from "@hermes/shared-ui";
 import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-presentation";
+import { beginConnectionTransition, endConnectionTransition } from "@/lib/connection-fence";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
 import {
@@ -233,14 +234,18 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
     if (!desktop?.applyConnectionConfig) return;
     setBusy("switch");
     setMessage(null);
+    let switched = false;
+    beginConnectionTransition();
     try {
       const result = await desktop.applyConnectionConfig({ mode: "managed" });
       if (!result.ok) throw new Error(result.error ?? "切换内置内核失败");
+      switched = true;
       setMessage({ tone: "ok", text: "内置内核已启动，正在切换…" });
       window.setTimeout(() => window.location.reload(), 350);
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     } finally {
+      endConnectionTransition(switched);
       setBusy(null);
     }
   };

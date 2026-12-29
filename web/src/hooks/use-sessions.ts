@@ -64,7 +64,11 @@ import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { forgetRememberedChatSessions } from "@/lib/chat-route-memory";
 import { scopedSessionKey } from "@/lib/session-key";
-import { captureConnectionFence, isConnectionFenceValid } from "@/lib/connection-fence";
+import {
+  captureConnectionFence,
+  isConnectionFenceValid,
+  resolveAttachedConnectionFence,
+} from "@/lib/connection-fence";
 import {
   DELETE_SESSION_CONCURRENCY,
   archiveSessionRequest,
@@ -546,14 +550,14 @@ export function useDeleteSession() {
       return { ref, fence };
     },
     onSuccess: ({ ref, fence }) => {
-      if (!isConnectionFenceValid(fence)) return;
+      if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) return;
       forgetRememberedChatSessions([ref]);
       safeUnpinDeletedTargets([ref]);
       pruneDeletedScopedSessionsFromFolders([ref]);
       removeDeletedSessionsFromCache(qc, [ref]);
     },
     onSettled: (outcome) => {
-      if (outcome && !isConnectionFenceValid(outcome.fence)) return;
+      if (outcome && !isConnectionFenceValid(outcome.fence, { checkAttachmentGen: true })) return;
       invalidateSessionLists(qc, outcome ? [outcome.ref] : undefined);
     },
   });
@@ -564,7 +568,7 @@ export function useDeleteSessions() {
   return useMutation({
     mutationFn: (ids: Iterable<SessionTarget>) => deleteSessionsInBatches(ids),
     onSuccess: (result) => {
-      if (!isConnectionFenceValid(result.fence)) return;
+      if (!isConnectionFenceValid(result.fence, { checkAttachmentGen: true })) return;
       if (result.succeededTargets.length > 0) {
         forgetRememberedChatSessions(result.succeededTargets);
         safeUnpinDeletedTargets(result.succeededTargets);
@@ -573,7 +577,7 @@ export function useDeleteSessions() {
       }
     },
     onSettled: (result) => {
-      if (result && !isConnectionFenceValid(result.fence)) return;
+      if (result && !isConnectionFenceValid(result.fence, { checkAttachmentGen: true })) return;
       invalidateSessionLists(qc, result?.requestedTargets);
     },
   });
@@ -600,26 +604,48 @@ interface ArchiveTarget {
 function useArchiveMutation(archived: boolean, recordUndoToast = false) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, profile }: ArchiveTarget) => {
-      const fence = captureConnectionFence();
-      await archiveSessionRequest(id, profile, archived, fence);
+    mutationFn: async (target: ArchiveTarget) => {
+      const fence = resolveAttachedConnectionFence(target);
+      await archiveSessionRequest(target.id, target.profile, archived, fence);
       return { fence };
     },
-    onMutate: async ({ id, profile, cacheProfile }) => {
-      const fence = captureConnectionFence();
+    onMutate: async (target) => {
+      const { id, profile, cacheProfile } = target;
+      const fence = resolveAttachedConnectionFence(target);
       const scope = runtime.isManaged() ? profile : cacheProfile?.trim() || launchProfile();
       const lists = { queryKey: ["sessions", scope] };
       const searches = { queryKey: ["sessions-search", scope] };
       const preserveBareKey = !canUseBareSessionKey(id, profile);
+      if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
+        return {
+          fence,
+          skipped: true,
+          sessionSnapshots: [] as Array<[readonly unknown[], SessionsResponse | undefined]>,
+          searchSnapshots: [] as Array<[readonly unknown[], { results: SearchResult[] } | undefined]>,
+          lists,
+          searches,
+          preserveBareKey,
+          title: undefined,
+        };
+      }
       await Promise.all([qc.cancelQueries(lists), qc.cancelQueries(searches)]);
       const sessionSnapshots = qc.getQueriesData<SessionsResponse>(lists);
       const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>(searches);
-      if (isConnectionFenceValid(fence)) {
+      const validAfterCancel = isConnectionFenceValid(fence, { checkAttachmentGen: true });
+      if (validAfterCancel) {
         qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
         qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
       }
 
-      const snapshots = { fence, sessionSnapshots, searchSnapshots, lists, searches, preserveBareKey };
+      const snapshots = {
+        fence,
+        skipped: !validAfterCancel,
+        sessionSnapshots,
+        searchSnapshots,
+        lists,
+        searches,
+        preserveBareKey,
+      };
       if (!recordUndoToast) return { ...snapshots, title: undefined };
       const row = sessionSnapshots
         .map(([, data]) => data?.sessions.find((session) => session.id === id))
@@ -633,7 +659,7 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
       };
     },
     onSuccess: (result, { id, profile }, context) => {
-      if (!isConnectionFenceValid(result.fence)) return;
+      if (!isConnectionFenceValid(result.fence, { checkAttachmentGen: true })) return;
       if (!archived) {
         forgetArchivedSession(id, profile);
         return;
@@ -649,7 +675,9 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
       }
     },
     onError: (_error, _target, context) => {
-      if (!context || !isConnectionFenceValid(context.fence)) return;
+      if (!context || context.skipped || !isConnectionFenceValid(context.fence, { checkAttachmentGen: true })) {
+        return;
+      }
       for (const [queryKey, data] of context.sessionSnapshots) {
         qc.setQueryData(queryKey, data);
       }
@@ -658,7 +686,9 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
       }
     },
     onSettled: (_result, _error, _target, context) => {
-      if (!context || !isConnectionFenceValid(context.fence)) return;
+      if (!context || context.skipped || !isConnectionFenceValid(context.fence, { checkAttachmentGen: true })) {
+        return;
+      }
       void qc.invalidateQueries(context.lists);
       void qc.invalidateQueries(context.searches);
     },
@@ -686,7 +716,7 @@ export function useBulkArchiveSessions() {
     mutationFn: ({ targets, archived, onProgress }: BulkArchiveVariables) =>
       archiveSessionsInBatches(targets, archived, undefined, onProgress),
     onSuccess: (result) => {
-      if (!isConnectionFenceValid(result.fence)) return;
+      if (!isConnectionFenceValid(result.fence, { checkAttachmentGen: true })) return;
       if (result.succeededTargets.length === 0) return;
       const byScope = new Map<string, string[]>();
       for (const target of result.succeededTargets) {
@@ -728,7 +758,7 @@ export function useBulkArchiveSessions() {
       }
     },
     onSettled: (result) => {
-      if (result && !isConnectionFenceValid(result.fence)) return;
+      if (result && !isConnectionFenceValid(result.fence, { checkAttachmentGen: true })) return;
       const scopes = new Set<string>();
       for (const target of result?.requestedTargets ?? []) {
         scopes.add(

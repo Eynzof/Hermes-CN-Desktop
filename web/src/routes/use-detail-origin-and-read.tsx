@@ -35,6 +35,7 @@ export function useDetailOriginAndRead({
   hidden = false,
 }: UseDetailOriginAndReadInput): ReactNode {
   const queryClient = useQueryClient();
+  const navAbortRef = useRef<AbortController | null>(null);
   const lastClearedKeyRef = useRef<string | null>(null);
 
   const unread = isSessionUnread(sessionData) || isSessionUnread(sessionSummary);
@@ -45,12 +46,27 @@ export function useDetailOriginAndRead({
     sessionSummary?.started_at ??
     0;
 
+  // Abort in-flight read clears ONLY on real unmount or navigation to a different
+  // (profile, sessionId) — never because our own optimistic `unread: false` re-rendered.
+  useEffect(() => {
+    const controller = new AbortController();
+    navAbortRef.current = controller;
+    lastClearedKeyRef.current = null;
+    return () => {
+      controller.abort();
+      if (navAbortRef.current === controller) {
+        navAbortRef.current = null;
+      }
+    };
+  }, [profile, sessionId]);
+
   useEffect(() => {
     if (!sessionId || !unread) return;
+    const controller = navAbortRef.current;
+    if (!controller || controller.signal.aborted) return;
     const key = `${profile}\0${sessionId}\0${activityStamp}`;
     if (lastClearedKeyRef.current === key) return;
     lastClearedKeyRef.current = key;
-    const controller = new AbortController();
     void markSessionRead(
       queryClient,
       { id: sessionId, profile },
@@ -60,9 +76,6 @@ export function useDetailOriginAndRead({
         lastClearedKeyRef.current = null;
       }
     });
-    return () => {
-      controller.abort();
-    };
   }, [activityStamp, profile, queryClient, sessionId, unread]);
 
   if (hidden) return undefined;

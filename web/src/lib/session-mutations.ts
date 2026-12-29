@@ -1,5 +1,5 @@
 import { deleteJSON, fetchJSON, patchJSON } from "@/lib/transport";
-import { sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
+import { explicitProfile, sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { currentConnectionScope } from "@/lib/session-key";
 import {
   assertConnectionFence,
@@ -107,9 +107,14 @@ function sessionOfKey(key: string): string | null {
   try {
     const parsed: unknown = JSON.parse(key);
     if (!Array.isArray(parsed) || parsed.length < 2) return null;
-    // Scoped keys place connection scope in [0] and session id in [1]; legacy test keys place session id in [0].
+    // Scoped keys place connection scope in [0], session id in [1], verb in [2], and explicit profile in [3].
+    // Legacy test keys place session id in [0].
     if (parsed.length >= 3 && (parsed[2] === "DELETE" || parsed[2] === "PATCH")) {
-      return `${String(parsed[0])}\0${String(parsed[1])}`;
+      const profile =
+        typeof parsed[3] === "string" && parsed[3].trim()
+          ? parsed[3].trim()
+          : explicitProfile(undefined);
+      return `${String(parsed[0])}\0${profile}\0${String(parsed[1])}`;
     }
     return String(parsed[0]);
   } catch {
@@ -267,9 +272,10 @@ async function deleteSessionOnce(
 ): Promise<DeleteSessionResult> {
   const path = sessionPath(id);
   const profile = wireProfile(owner);
+  const receiptProfile = explicitProfile(owner ?? sessionProfileOf(id));
   const scope = fence.connectionScope || currentConnectionScope();
   const result = await mutate(
-    JSON.stringify(profile ? [scope, id, "DELETE", profile] : [scope, id, "DELETE"]),
+    JSON.stringify([scope, id, "DELETE", receiptProfile]),
     () => {
       assertConnectionFence(fence, guard);
       guard.beforeSend?.();
@@ -316,10 +322,11 @@ export async function patchSessionFenced(
   guard.beforeSend?.();
   const path = withProfileQuery(sessionPath(id), owner);
   const wired = wireProfile(owner);
+  const receiptProfile = explicitProfile(owner ?? sessionProfileOf(id));
   const scope = fence.connectionScope || currentConnectionScope();
   const sendPatch = transport.patchJSON ?? patchJSON;
   const result = await mutate(
-    JSON.stringify(wired ? [scope, id, "PATCH", wired, fields] : [scope, id, "PATCH", fields]),
+    JSON.stringify([scope, id, "PATCH", receiptProfile, fields]),
     () => {
       assertConnectionFence(fence, guard);
       guard.beforeSend?.();

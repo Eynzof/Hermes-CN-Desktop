@@ -61,11 +61,46 @@ export function isSessionUnread(session: SessionSummary | null | undefined): boo
   return false;
 }
 
-function applyReadStateToRow<T extends SessionSummary>(row: T, nowSec: number): T {
+interface ReadFieldBackup {
+  hadUnread: boolean;
+  unread: boolean | undefined;
+  hadLastReadAt: boolean;
+  last_read_at: number | null | undefined;
+  appliedReadAt: number;
+}
+
+function captureReadFieldBackup(row: SessionSummary, appliedReadAt: number): ReadFieldBackup {
+  return {
+    hadUnread: Object.prototype.hasOwnProperty.call(row, "unread"),
+    unread: row.unread,
+    hadLastReadAt: Object.prototype.hasOwnProperty.call(row, "last_read_at"),
+    last_read_at: row.last_read_at,
+    appliedReadAt,
+  };
+}
+
+function applyReadStateToRow<T extends SessionSummary>(row: T, readAtSec: number): T {
   if (row.unread === false && typeof row.last_read_at === "number" && row.last_read_at >= sessionActivityTimestamp(row)) {
     return row;
   }
-  return { ...row, unread: false, last_read_at: nowSec };
+  return { ...row, unread: false, last_read_at: readAtSec };
+}
+
+function revertReadStateOnRow<T extends SessionSummary>(
+  row: T,
+  backup: ReadFieldBackup,
+): T {
+  // Only revert if the row still reflects this attempt's optimistic clear;
+  // leave all unrelated fields (title, cwd, preview, etc.) untouched.
+  if (row.unread !== false || row.last_read_at !== backup.appliedReadAt) {
+    return row;
+  }
+  const next = { ...row };
+  if (backup.hadUnread) next.unread = backup.unread;
+  else delete next.unread;
+  if (backup.hadLastReadAt) next.last_read_at = backup.last_read_at;
+  else delete next.last_read_at;
+  return next;
 }
 
 function registerCallerSignal(entry: InFlightReadClear, signal: AbortSignal | undefined): void {
@@ -88,8 +123,9 @@ function registerCallerSignal(entry: InFlightReadClear, signal: AbortSignal | un
  * - Coalesces concurrent clears for the same `(connection, profile, session_id)` key.
  * - Re-checks abort signal, attachment/UI-store generation, and backend fence after
  *   every await before issuing PATCH.
- * - Rolls back optimistic cache state and invalidates queries on server rejection
- *   (e.g. 409/5xx), while still degrading cleanly on legacy Core (404/405/501).
+ * - On server rejection (409/5xx) or abort/generation invalidation, reverts ONLY
+ *   the target row's `unread` / `last_read_at` fields (preserving concurrent renames
+ *   and sibling rows) and invalidates affected queries on server rejection.
  */
 export async function markSessionRead(
   queryClient: QueryClient,
@@ -100,6 +136,9 @@ export async function markSessionRead(
   if (!id || options?.signal?.aborted) return;
   const owner = explicitProfile(target.profile);
   const fence = captureConnectionFence();
+  if (!isConnectionFenceValid(fence, { checkAttachmentGen: true, checkUiStoreGen: true })) {
+    return;
+  }
   const coalesceKey = scopedSessionKey({ id, profile: owner, connection: fence.connectionScope });
 
   const existing = inFlightReadClears.get(coalesceKey);
@@ -121,41 +160,63 @@ export async function markSessionRead(
     entry.abortedCallers < entry.callers &&
     isConnectionFenceValid(fence, { checkAttachmentGen: true, checkUiStoreGen: true });
 
-  const sessionSnapshots = queryClient.getQueriesData<SessionsResponse>({ queryKey: ["sessions", owner] });
-  const detailSnapshot = queryClient.getQueryData<SessionDetail>(["session", owner, id]);
-  const rollback = (invalidate: boolean) => {
-    // Never write stale backend snapshots onto a newly switched connection.
-    if (!isConnectionFenceValid(fence)) return;
-    for (const [queryKey, data] of sessionSnapshots) {
-      queryClient.setQueryData(queryKey, data);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const matches = (row: SessionSummary) =>
+    row.id === id && (!row.profile || row.profile === owner);
+
+  const listBackups: Array<[readonly unknown[], ReadFieldBackup]> = [];
+  for (const [queryKey, page] of queryClient.getQueriesData<SessionsResponse>({ queryKey: ["sessions", owner] })) {
+    const existingRow = page?.sessions.find(matches);
+    if (!existingRow) continue;
+    const appliedReadAt = Math.max(nowSec, sessionActivityTimestamp(existingRow));
+    const updatedRow = applyReadStateToRow(existingRow, appliedReadAt);
+    if (updatedRow !== existingRow) {
+      listBackups.push([queryKey, captureReadFieldBackup(existingRow, appliedReadAt)]);
+      queryClient.setQueryData<SessionsResponse>(queryKey, {
+        ...page!,
+        sessions: page!.sessions.map((row) => (matches(row) ? updatedRow : row)),
+      });
     }
-    if (detailSnapshot !== undefined) {
-      queryClient.setQueryData(["session", owner, id], detailSnapshot);
+  }
+
+  let detailBackup: ReadFieldBackup | null = null;
+  const existingDetail = queryClient.getQueryData<SessionDetail>(["session", owner, id]);
+  if (existingDetail && matches(existingDetail)) {
+    const appliedReadAt = Math.max(nowSec, sessionActivityTimestamp(existingDetail));
+    const updatedDetail = applyReadStateToRow(existingDetail, appliedReadAt);
+    if (updatedDetail !== existingDetail) {
+      detailBackup = captureReadFieldBackup(existingDetail, appliedReadAt);
+      queryClient.setQueryData<SessionDetail>(["session", owner, id], updatedDetail);
+    }
+  }
+
+  const rollback = (invalidate: boolean) => {
+    // Never mutate a newly switched connection's cache.
+    if (!isConnectionFenceValid(fence)) return;
+    for (const [queryKey, backup] of listBackups) {
+      queryClient.setQueryData<SessionsResponse>(queryKey, (page) => {
+        if (!page?.sessions.some(matches)) return page;
+        let changed = false;
+        const sessions = page.sessions.map((row) => {
+          if (!matches(row)) return row;
+          const reverted = revertReadStateOnRow(row, backup);
+          if (reverted !== row) changed = true;
+          return reverted;
+        });
+        return changed ? { ...page, sessions } : page;
+      });
+    }
+    if (detailBackup) {
+      const backup = detailBackup;
+      queryClient.setQueryData<SessionDetail>(["session", owner, id], (detail) =>
+        detail && matches(detail) ? revertReadStateOnRow(detail, backup) : detail,
+      );
     }
     if (invalidate) {
       void queryClient.invalidateQueries({ queryKey: ["sessions", owner] });
       void queryClient.invalidateQueries({ queryKey: ["session", owner, id], exact: true });
     }
   };
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  const matches = (row: SessionSummary) =>
-    row.id === id && (!row.profile || row.profile === owner);
-
-  queryClient.setQueriesData<SessionsResponse>(
-    { queryKey: ["sessions", owner] },
-    (page) => {
-      if (!page?.sessions.some(matches)) return page;
-      return {
-        ...page,
-        sessions: page.sessions.map((row) => (matches(row) ? applyReadStateToRow(row, nowSec) : row)),
-      };
-    },
-  );
-  queryClient.setQueryData<SessionDetail>(
-    ["session", owner, id],
-    (detail) => (detail && matches(detail) ? applyReadStateToRow(detail, nowSec) : detail),
-  );
 
   const run = (async () => {
     try {

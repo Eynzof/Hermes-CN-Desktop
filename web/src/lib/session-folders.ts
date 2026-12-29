@@ -1,5 +1,6 @@
 import { peekUiValue, readUiValue, subscribeUiKey, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { sessionStorageKey } from "@/lib/connection-scope";
+import { scopedSessionKey } from "@/lib/session-key";
 import { isSharedSessionId, sessionProfileOf } from "@/lib/session-profile";
 import { isLegacyBareKeyOwner, readPinnedSessionIds } from "@/lib/session-ui-state";
 import { readWorkbenchSessionOrderMap } from "@/lib/workbench-session-order";
@@ -604,7 +605,9 @@ export function removeSessionFromGrouping(
   const allowBareDelete = !preserveBareKey && (profile === undefined || profile === null || isLegacyBareKeyOwner(profile));
   const previousFolderId = resolveSessionFolderId(current, cleanId, profile, { includeBareFallback: allowBareDelete });
   const composite = sessionFolderKey(cleanId, profile);
-  const keep = (key: string) => key !== composite && (!allowBareDelete || key !== cleanId);
+  const scopedOrderKey = scopedSessionKey({ id: cleanId, profile });
+  const keep = (key: string) =>
+    key !== composite && key !== scopedOrderKey && (!allowBareDelete || key !== cleanId);
 
   const nextAssignments = { ...current.assignments };
   let changed = false;

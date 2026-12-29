@@ -1,6 +1,7 @@
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { resolveSessionIdAliases } from "@/lib/session-map";
 import { scopedSessionKey } from "@/lib/session-key";
+import { isSharedSessionId } from "@/lib/session-profile";
 import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 import { runtime } from "@/lib/runtime";
 /**
@@ -555,9 +556,10 @@ export function rememberSessionWorkspace(
 /**
  * P0-6 profile-safe workspace lookup for a session row:
  * 1. Exact `(connection, profile, session_id)` override in the local workspace map.
- * 2. Legacy bare `session_id` override ONLY when `profile` owns legacy bare keys.
- * 3. Otherwise fall back to the row's authoritative backend `cwd` (never let a bare
- *    override from `default` pull a sibling `alpha` session into `/default`).
+ * 2. Authoritative Core `backendCwd` when present (conflicting Core paths always
+ *    take precedence over ambiguous legacy bare mappings).
+ * 3. Legacy bare `session_id` fallback ONLY when `backendCwd` is absent, the ID is
+ *    not shared across profiles, and `profile` owns legacy bare keys.
  */
 export function resolveSessionWorkspaceForOwner(
   workspaceMap: Readonly<Record<string, string>>,
@@ -571,30 +573,40 @@ export function resolveSessionWorkspaceForOwner(
       workspaceMap[scopedSessionKey({ id: cleanId, profile })],
     );
     if (scoped) return scoped;
-    if (profile === undefined || profile === null || isLegacyBareKeyOwner(profile)) {
-      const bare = normalizeWorkspacePath(workspaceMap[cleanId]);
-      if (bare) return bare;
-    }
   }
-  return normalizeWorkspacePath(backendCwd);
+  const fromBackend = normalizeWorkspacePath(backendCwd);
+  if (fromBackend) return fromBackend;
+  if (cleanId && !isSharedSessionId(cleanId) && isLegacyBareKeyOwner(profile)) {
+    return normalizeWorkspacePath(workspaceMap[cleanId]);
+  }
+  return "";
 }
 
 /**
  * 对话的工作目录在内核里已经改好（`session.cwd.set` / `session.workspace.move`）后，
- * 把本地的对话 → 文件夹记录跟着改：这些 id 及其别名都指到新文件夹。
+ * 把本地的对话 → 文件夹记录跟着改：携带 `profile` 时只写 `(connection, profile, id)` 复合键，
+ * 不再写裸 `session_id -> cwd` 别名，避免跨档案同名会话串入工作区筛选。
  */
-export function moveSessionWorkspaces(sessionIds: Array<string | null | undefined>, path: string): void {
+export function moveSessionWorkspaces(
+  sessionIds: Array<string | null | undefined>,
+  path: string,
+  profile?: string | null,
+): void {
   const normalizedPath = normalizeWorkspacePath(path);
   if (!normalizedPath) return;
   const map = readRawSessionWorkspaceMap();
+  const cleanProfile = profile?.trim();
   let changed = false;
   for (const sessionId of sessionIds) {
     const key = sessionId?.trim();
     if (!key) continue;
     const aliases = resolveSessionIdAliases(key, { includeExpired: true });
     for (const alias of [key, ...aliases]) {
-      if (map[alias] !== normalizedPath) {
-        map[alias] = normalizedPath;
+      const storageKey = cleanProfile
+        ? scopedSessionKey({ id: alias, profile: cleanProfile })
+        : alias;
+      if (map[storageKey] !== normalizedPath) {
+        map[storageKey] = normalizedPath;
         changed = true;
       }
     }
@@ -634,13 +646,13 @@ export function resolveSessionWorkspace(
   if (fromBackend) return fromBackend;
 
   const map = readSessionWorkspaceMap();
-  const allowBare = profile === undefined || profile === null || isLegacyBareKeyOwner(profile);
+  const allowBare = isLegacyBareKeyOwner(profile);
   for (const sessionId of sessionIds) {
     const key = sessionId?.trim();
     if (!key) continue;
     const fromScoped = normalizeWorkspacePath(map[scopedSessionKey({ id: key, profile })]);
     if (fromScoped) return fromScoped;
-    if (allowBare) {
+    if (allowBare && !isSharedSessionId(key)) {
       const fromMap = normalizeWorkspacePath(map[key]);
       if (fromMap) return fromMap;
     }

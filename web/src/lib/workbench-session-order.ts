@@ -1,3 +1,7 @@
+import { scopedSessionKey } from "@/lib/session-key";
+import { explicitProfile } from "@/lib/session-profile";
+import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
+
 export const WORKBENCH_SESSION_ORDER_STORAGE_KEY = "hermes.workbench.session-order.v1";
 
 export type WorkbenchSessionOrderMap = Record<string, string[]>;
@@ -56,14 +60,31 @@ export function writeWorkbenchSessionOrderMap(map: WorkbenchSessionOrderMap): vo
   }
 }
 
+function lookupOrderRank(
+  rank: ReadonlyMap<string, number>,
+  item: { id: string; profile?: string | null },
+): number | undefined {
+  const scoped = scopedSessionKey({ id: item.id, profile: item.profile });
+  const scopedIdx = rank.get(scoped);
+  if (scopedIdx !== undefined) return scopedIdx;
+  const folderKey = `${explicitProfile(item.profile)}::${item.id}`;
+  const folderIdx = rank.get(folderKey);
+  if (folderIdx !== undefined) return folderIdx;
+  if (item.profile === undefined || item.profile === null || isLegacyBareKeyOwner(item.profile)) {
+    return rank.get(item.id);
+  }
+  return undefined;
+}
+
 /**
  * Apply a saved per-group session order to a list of sessions:
  * - Sessions not present in `savedIds` (newly created/arrived) are placed at the top
  *   in their original order (typically most-recently-active first).
- * - Sessions present in `savedIds` follow the saved order.
+ * - Sessions present in `savedIds` follow the saved order (matching by P0-6 composite
+ *   key first, with legacy bare-key fallback only where ownership is unambiguous).
  * - Deleted/absent session IDs in `savedIds` are naturally ignored.
  */
-export function applyGroupSessionOrder<T extends { id: string }>(
+export function applyGroupSessionOrder<T extends { id: string; profile?: string | null }>(
   sessions: readonly T[],
   savedIds: readonly string[] | undefined,
 ): T[] {
@@ -78,7 +99,7 @@ export function applyGroupSessionOrder<T extends { id: string }>(
   const newcomers: T[] = [];
   const ordered: Array<{ item: T; index: number }> = [];
   for (const item of sessions) {
-    const idx = rank.get(item.id);
+    const idx = lookupOrderRank(rank, item);
     if (idx === undefined) {
       newcomers.push(item);
     } else {
@@ -164,14 +185,17 @@ export function pruneWorkbenchSessionOrderMap(
 export function hasCustomGroupOrder(
   orderMap: WorkbenchSessionOrderMap,
   groupKey: string,
-  visibleSessions: readonly { id: string }[],
+  visibleSessions: readonly { id: string; profile?: string | null }[],
 ): boolean {
   const saved = orderMap[groupKey];
   if (!saved || saved.length === 0 || visibleSessions.length < 2) return false;
-  const savedSet = new Set(saved);
+  const rank = new Map<string, number>();
+  saved.forEach((id, index) => {
+    if (!rank.has(id)) rank.set(id, index);
+  });
   let matchCount = 0;
   for (const item of visibleSessions) {
-    if (savedSet.has(item.id)) {
+    if (lookupOrderRank(rank, item) !== undefined) {
       matchCount += 1;
       if (matchCount >= 2) return true;
     }

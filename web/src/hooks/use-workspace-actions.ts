@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { FsListResponse, type SessionSummary } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { persistentSessionIdOf } from "@/lib/session-map";
-import { sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
+import { explicitProfile, sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import {
   changeSessionWorkingDirectory,
   moveStoredSessionWorkspace,
@@ -78,23 +78,41 @@ export function useWorkspaceActions() {
     [],
   );
 
-  const refresh = useCallback((paths: string[] = [], moved?: { ids: Array<string | null | undefined>; cwd: string }) => {
+  const refresh = useCallback((
+    paths: string[] = [],
+    moved?: { ids: Array<string | null | undefined>; cwd: string; profile?: string | null },
+  ) => {
+    const movedOwner = moved?.profile?.trim() ? explicitProfile(moved.profile) : null;
     if (moved) {
-      // 先把缓存里的 cwd 换掉，对话页、项目页马上看到新目录；随后再从内核重取。
+      // 先把目标档案缓存里的 cwd 换掉，对话页、项目页马上看到新目录；随后再从内核重取。
       const ids = new Set(moved.ids.filter((id): id is string => Boolean(id?.trim())));
-      queryClient.setQueriesData<{ id?: string; cwd?: string | null } | undefined>(
-        { queryKey: ["session"] },
-        (data) => (data && data.id && ids.has(data.id) ? { ...data, cwd: moved.cwd } : data),
+      const sessionFilter = movedOwner ? { queryKey: ["session", movedOwner] } : { queryKey: ["session"] };
+      const listFilter = movedOwner ? { queryKey: ["sessions", movedOwner] } : { queryKey: ["sessions"] };
+      const matchesOwner = (rowProfile?: string | null) =>
+        !movedOwner || !rowProfile || explicitProfile(rowProfile) === movedOwner;
+      queryClient.setQueriesData<{ id?: string; profile?: string | null; cwd?: string | null } | undefined>(
+        sessionFilter,
+        (data) => (data && data.id && ids.has(data.id) && matchesOwner(data.profile) ? { ...data, cwd: moved.cwd } : data),
       );
       queryClient.setQueriesData<{ sessions?: SessionSummary[] } | undefined>(
-        { queryKey: ["sessions"] },
-        (data) => (data?.sessions?.some((row) => ids.has(row.id))
-          ? { ...data, sessions: data.sessions.map((row) => (ids.has(row.id) ? { ...row, cwd: moved.cwd } : row)) }
+        listFilter,
+        (data) => (data?.sessions?.some((row) => ids.has(row.id) && matchesOwner(row.profile))
+          ? {
+              ...data,
+              sessions: data.sessions.map((row) =>
+                ids.has(row.id) && matchesOwner(row.profile) ? { ...row, cwd: moved.cwd } : row,
+              ),
+            }
           : data),
       );
     }
-    void queryClient.invalidateQueries({ queryKey: ["session"] });
-    void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    if (movedOwner) {
+      void queryClient.invalidateQueries({ queryKey: ["session", movedOwner] });
+      void queryClient.invalidateQueries({ queryKey: ["sessions", movedOwner] });
+    } else {
+      void queryClient.invalidateQueries({ queryKey: ["session"] });
+      void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    }
     for (const path of paths) {
       void queryClient.invalidateQueries({ queryKey: ["folder-status", normalizeWorkspacePath(path)] });
     }
@@ -140,18 +158,19 @@ export function useWorkspaceActions() {
   }, [request]);
 
   const changeSessionCwd = useCallback(async (args: ChangeCwdArgs): Promise<WorkspaceChangeResult> => {
+    const owner = args.profile?.trim() || sessionProfileOf(args.storedSessionId ?? args.runtimeSessionId ?? undefined);
     const result = await changeSessionWorkingDirectory(request, {
       cwd: args.cwd,
       runtimeSessionId: args.runtimeSessionId,
       storedSessionId: args.storedSessionId,
-      profile: wireProfile(args.profile),
+      profile: wireProfile(owner),
       busy: args.busy,
       settleMs: args.settleMs,
     });
     adoptKernelSpelling(args.cwd, result.cwd);
     const ids = [...(args.sessionIds ?? []), args.runtimeSessionId, args.storedSessionId];
-    moveSessionWorkspaces(ids, result.cwd);
-    refresh([result.cwd], { ids, cwd: result.cwd });
+    moveSessionWorkspaces(ids, result.cwd, owner);
+    refresh([result.cwd], { ids, cwd: result.cwd, profile: owner });
     return result;
   }, [refresh, request]);
 
@@ -162,15 +181,16 @@ export function useWorkspaceActions() {
     if (!project.path) {
       throw new SessionWorkspaceError("failed", `项目「${project.name}」还没有文件夹，先给它添加一个文件夹。`);
     }
+    const owner = args.profile?.trim() || sessionProfileOf(args.sessionId);
     const result = await moveStoredSessionWorkspace(request, {
       sessionKey: args.sessionId,
       cwd: project.path,
-      profile: wireProfile(args.profile ?? sessionProfileOf(args.sessionId)),
+      profile: wireProfile(owner),
       busy: args.busy,
     });
     adoptKernelSpelling(project.path, result.cwd);
-    moveSessionWorkspaces([args.sessionId], result.cwd);
-    refresh([result.cwd], { ids: [args.sessionId], cwd: result.cwd });
+    moveSessionWorkspaces([args.sessionId], result.cwd, owner);
+    refresh([result.cwd], { ids: [args.sessionId], cwd: result.cwd, profile: owner });
     return result;
   }, [refresh, request]);
 
@@ -221,8 +241,15 @@ export function useWorkspaceActions() {
     } else {
       replaceWorkspaceProjectFolder(project.id, from, outcome.cwd);
     }
-    moveSessionWorkspaces(outcome.moved, outcome.cwd);
-    refresh([from, outcome.cwd], { ids: outcome.moved, cwd: outcome.cwd });
+    const movedByOwner = new Map<string, string[]>();
+    for (const id of outcome.moved) {
+      const owner = rows.get(id)?.profile ?? profile ?? sessionProfileOf(id) ?? "";
+      movedByOwner.set(owner, [...(movedByOwner.get(owner) ?? []), id]);
+    }
+    for (const [owner, ownerIds] of movedByOwner) {
+      moveSessionWorkspaces(ownerIds, outcome.cwd, owner || undefined);
+    }
+    refresh([from, outcome.cwd], { ids: outcome.moved, cwd: outcome.cwd, profile });
     return { ...outcome, keptOldFolder };
   }, [refresh, request, verifyFolder]);
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -20,6 +20,9 @@ import {
   useUnarchiveSession,
 } from "@/hooks/use-sessions";
 import { explicitProfile, sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
+import {
+  attachConnectionFence, captureConnectionFence, isConnectionFenceValid, type BackendConnectionFence,
+} from "@/lib/connection-fence";
 import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { isSessionUnread, markSessionRead } from "@/lib/session-unread";
 import { preloadRoute } from "@/lib/route-preload";
@@ -421,11 +424,18 @@ export function WorkbenchSidebar({
     return targets;
   }, [sessions, profile]);
 
+  const pendingArchiveFencesRef = useRef<Map<string, BackendConnectionFence>>(new Map());
+
   const handleCommitPendingArchive = useCallback(
     (key: string, meta: PendingArchiveCommitMeta) => {
+      const fence = pendingArchiveFencesRef.current.get(key);
+      pendingArchiveFencesRef.current.delete(key);
+      if (fence && !isConnectionFenceValid(fence, { checkAttachmentGen: true })) return;
       const target = archiveTargets.get(key);
       if (!target) return;
-      archiveSession.mutate(target);
+      const payload = { id: target.id, profile: target.profile };
+      if (fence) attachConnectionFence(payload, fence);
+      archiveSession.mutate(payload);
       if (!meta.fromFlush && target.profile === activeOwner && sessionIdMatches(activeSessionId, target.id)) {
         setActiveId(null);
         navigate("/");
@@ -435,13 +445,8 @@ export function WorkbenchSidebar({
   );
 
   const liveSessionIds = useMemo(() => new Set(archiveTargets.keys()), [archiveTargets]);
-  const {
-    pendingById: pendingArchiveById,
-    pendingIds: pendingArchiveIds,
-    scheduleArchive,
-    cancelArchive,
-    cancelLatestArchive,
-  } = usePendingArchiveQueue({ onCommit: handleCommitPendingArchive, liveSessionIds });
+  const { pendingById: pendingArchiveById, pendingIds: pendingArchiveIds, scheduleArchive, cancelArchive, cancelLatestArchive } =
+    usePendingArchiveQueue({ onCommit: handleCommitPendingArchive, liveSessionIds });
 
   // Allow ⌘Z / Ctrl+Z to cancel the most recent in-place pending archive while outside editable inputs.
   const hasPendingArchive = pendingArchiveIds.size > 0;
@@ -458,12 +463,18 @@ export function WorkbenchSidebar({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [cancelLatestArchive, hasPendingArchive]);
 
-  const handleScheduleArchive = useCallback(
-    (row: SessionSummary) => scheduleArchive(sessionRowKey(row)), [scheduleArchive],
-  );
-  const handleCancelPendingArchive = useCallback(
-    (row: SessionSummary) => cancelArchive(sessionRowKey(row)), [cancelArchive],
-  );
+  const handleScheduleArchive = useCallback((row: SessionSummary) => {
+    const key = sessionRowKey(row);
+    const fence = captureConnectionFence();
+    if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) return;
+    pendingArchiveFencesRef.current.set(key, fence);
+    scheduleArchive(key);
+  }, [scheduleArchive]);
+  const handleCancelPendingArchive = useCallback((row: SessionSummary) => {
+    const key = sessionRowKey(row);
+    pendingArchiveFencesRef.current.delete(key);
+    cancelArchive(key);
+  }, [cancelArchive]);
 
   const onSessionsDeletedTargets = useCallback(
     (succeededTargets: ReadonlyArray<{ id: string; profile?: string }>) => {

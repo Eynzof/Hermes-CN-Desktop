@@ -3,6 +3,11 @@ import type { SessionSummary } from "@hermes/protocol";
 import { exportSessionJson } from "@/lib/session-export";
 import { renameSession, type RenameDeps } from "@/lib/session-rename";
 import { togglePinnedSession, unpinScopedSessions } from "@/lib/session-ui-state";
+import {
+  captureConnectionFence,
+  isConnectionFenceValid,
+  type BackendConnectionFence,
+} from "@/lib/connection-fence";
 import { scopedSessionKey } from "@/lib/session-key";
 import {
   describeDeleteFailure,
@@ -124,12 +129,29 @@ export function useSessionRowActions({
       setRenameError("请输入对话名称");
       return;
     }
+    const fence = captureConnectionFence();
+    if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
+      setRenameError("连接环境正在切换，请稍后再试");
+      return;
+    }
     setRenameSaving(true);
     setRenameError("");
     try {
       await renameSession(session.id, title, { setSessionTitle, resumeSession }, session.profile ?? profile);
+      if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
+        setRenamingSession(null);
+        setRenameValue("");
+        setRenameError("");
+        return;
+      }
       closeRename();
     } catch (error) {
+      if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
+        setRenamingSession(null);
+        setRenameValue("");
+        setRenameError("");
+        return;
+      }
       setRenameError(error instanceof Error ? error.message : "重命名失败");
     } finally {
       setRenameSaving(false);
@@ -185,15 +207,36 @@ export function useSessionRowActions({
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTargets?.length) return;
+    const fence = captureConnectionFence();
+    if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
+      setDeleteError("连接环境正在切换，已取消删除");
+      return;
+    }
     const targets = deleteTargets.map((session) => ({ id: session.id, profile: session.profile ?? profile }));
     let result: (DeleteOutcome & {
+      fence?: BackendConnectionFence;
       succeededTargets?: ReadonlyArray<{ id: string; profile?: string; key?: string }>;
       failed?: Array<{ id: string; profile?: string; key?: string; error: string }>;
     }) | undefined;
     try {
       result = await deleteSessions(targets);
     } catch (error) {
+      if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) {
+        setDeleteError(null);
+        setDeleteTargets(null);
+        return;
+      }
       setDeleteError(`删除失败：${describeSessionMutationError(error)}`);
+      return;
+    }
+    // Drop late settlement callbacks after a host/backend switch so we never
+    // unpin or clear active state belonging to the replacement backend.
+    if (
+      !isConnectionFenceValid(fence, { checkAttachmentGen: true }) ||
+      (result?.fence && !isConnectionFenceValid(result.fence, { checkAttachmentGen: true }))
+    ) {
+      setDeleteError(null);
+      setDeleteTargets(null);
       return;
     }
     const succeededIds = result?.succeededIds ?? [];

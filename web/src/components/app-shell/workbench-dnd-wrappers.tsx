@@ -81,7 +81,14 @@ export type WorkbenchDropAction =
   | { type: "move_to_folder"; session: SessionSummary; targetFolderId: string }
   | { type: "remove_from_folder"; session: SessionSummary }
   | { type: "reorder_pinned_top"; activeTopId: string; overTopId: string }
-  | { type: "reorder_group"; groupKey: string; activeSessionId: string; overSessionId: string }
+  | {
+      type: "reorder_group";
+      groupKey: string;
+      activeSessionId: string;
+      overSessionId: string;
+      activeSessionKey: string;
+      overSessionKey: string;
+    }
   | { type: "noop" };
 
 /**
@@ -225,11 +232,18 @@ export function resolveWorkbenchDragEnd(
   }
 
   // Reordering within the same group.
-  const activeKey = activeData.sessionKey ?? activeData.sessionId;
-  const overKey = overData.type === "session" ? (overData.sessionKey ?? overData.sessionId) : undefined;
+  const activeKey =
+    activeData.sessionKey ??
+    scopedSessionKey({ id: activeData.sessionId, profile: activeData.session.profile });
+  const overKey =
+    overData.type === "session"
+      ? (overData.sessionKey ??
+        scopedSessionKey({ id: overData.sessionId, profile: overData.session.profile }))
+      : undefined;
   if (
     overData.type === "session" &&
     overData.groupKey === activeData.groupKey &&
+    overKey &&
     overKey !== activeKey
   ) {
     if (
@@ -248,6 +262,8 @@ export function resolveWorkbenchDragEnd(
       groupKey: activeData.groupKey,
       activeSessionId: activeData.sessionId,
       overSessionId: overData.sessionId,
+      activeSessionKey: activeKey,
+      overSessionKey: overKey,
     };
   }
 
