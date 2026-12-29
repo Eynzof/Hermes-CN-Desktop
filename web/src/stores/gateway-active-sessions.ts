@@ -1,34 +1,51 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { atom, getDefaultStore } from "jotai";
-import { SessionActiveListResult, type ProfileSummary } from "@hermes/protocol";
+import {
+  SessionActiveListResult,
+  type ProfileSummary,
+  type SessionSurfaceMode,
+  type SessionsActivityItem,
+} from "@hermes/protocol";
 import { captureConnectionFence, isConnectionFenceValid } from "@/lib/connection-fence";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
+import { resolvePersistentSessionId } from "@/lib/session-map";
 import { explicitProfile, wireProfile } from "@/lib/session-profile";
+import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeProfileAtom } from "@/stores/ui";
 
 type JotaiStore = ReturnType<typeof getDefaultStore>;
 
-export type GatewayRemoteSessionStatus = "working" | "waiting" | "starting";
-
-const LIVE_STATUSES = new Set<string>(["working", "waiting", "starting"]);
+export type GatewayRemoteSessionStatus =
+  | "working"
+  | "waiting"
+  | "starting"
+  | "running"
+  | "needs_human";
 
 let activeSyncEpoch = 0;
 const latestSeqByOwner = new Map<string, number>();
 
 /**
- * Live remote/IM session activity map fetched from `session.active_list`,
- * strictly keyed by P0-6 `(connection, profile, session_id)` composite key.
+ * Live remote/IM session activity map fetched from `session.active_list` and
+ * updated in real time by `sessions.activity`, strictly keyed by P0-6
+ * `(connection, profile, session_id)` composite key.
  */
 export const gatewayActiveSessionsAtom = atom<Record<string, GatewayRemoteSessionStatus>>({});
 
-type GatewayRequestFn = <T = unknown>(
+/**
+ * Authoritative `session_surface_mode` pushed by `session.active_list` /
+ * `sessions.activity` (e.g. `detached` transitions), keyed by `(connection, profile, session_id)`.
+ */
+export const gatewaySessionSurfaceModeAtom = atom<Record<string, SessionSurfaceMode>>({});
+
+export type GatewayRequestFn = <T = unknown>(
   method: string,
   params?: Record<string, unknown>,
   options?: number | { timeoutMs?: number },
 ) => Promise<T>;
 
-function defaultGatewayRequest(): GatewayRequestFn | null {
+export function defaultGatewayRequest(): GatewayRequestFn | null {
   try {
     const client = getGatewayClient();
     if (client.state !== "open" || client.socketOpen === false) return null;
@@ -38,14 +55,26 @@ function defaultGatewayRequest(): GatewayRequestFn | null {
   }
 }
 
+export function normalizeActiveListStatus(status: string): GatewayRemoteSessionStatus | null {
+  if (status === "starting") return "starting";
+  if (status === "working" || status === "streaming" || status === "resuming") return "working";
+  if (status === "waiting") return "waiting";
+  return null;
+}
+
 export function clearGatewayActiveSessions(store: JotaiStore = getDefaultStore()): void {
   // Always bump epoch and drop sequence counters so any in-flight active_list
   // response from before a disconnect/switch is discarded even if the map was empty.
   activeSyncEpoch += 1;
   latestSeqByOwner.clear();
   const prev = store.get(gatewayActiveSessionsAtom);
-  if (Object.keys(prev).length === 0) return;
-  store.set(gatewayActiveSessionsAtom, {});
+  if (Object.keys(prev).length > 0) {
+    store.set(gatewayActiveSessionsAtom, {});
+  }
+  const prevSurface = store.get(gatewaySessionSurfaceModeAtom);
+  if (Object.keys(prevSurface).length > 0) {
+    store.set(gatewaySessionSurfaceModeAtom, {});
+  }
 }
 
 export function resolveKnownProfileNames(
@@ -69,6 +98,7 @@ function commitProfileActiveSessions(
   connection: string,
   profile: string,
   freshEntries: Map<string, GatewayRemoteSessionStatus>,
+  freshSurfaceModes: Map<string, SessionSurfaceMode>,
 ): void {
   const prev = store.get(gatewayActiveSessionsAtom);
   const next: Record<string, GatewayRemoteSessionStatus> = {};
@@ -86,12 +116,112 @@ function commitProfileActiveSessions(
   const prevKeys = Object.keys(prev);
   const nextKeys = Object.keys(next);
   if (
-    prevKeys.length === nextKeys.length &&
-    nextKeys.every((key) => prev[key] === next[key])
+    prevKeys.length !== nextKeys.length ||
+    nextKeys.some((key) => prev[key] !== next[key])
   ) {
-    return;
+    store.set(gatewayActiveSessionsAtom, next);
   }
-  store.set(gatewayActiveSessionsAtom, next);
+
+  if (freshSurfaceModes.size > 0) {
+    const prevModes = store.get(gatewaySessionSurfaceModeAtom);
+    let modesChanged = false;
+    const nextModes: Record<string, SessionSurfaceMode> = { ...prevModes };
+    for (const [key, mode] of freshSurfaceModes.entries()) {
+      if (nextModes[key] !== mode) {
+        nextModes[key] = mode;
+        modesChanged = true;
+      }
+    }
+    if (modesChanged) {
+      store.set(gatewaySessionSurfaceModeAtom, nextModes);
+    }
+  }
+}
+
+/**
+ * Apply real-time `sessions.activity` transition items to the composite-keyed
+ * activity and surface-mode stores.
+ */
+export function applySessionActivityItems(
+  store: JotaiStore,
+  connection: string,
+  rawProfile: string,
+  items: readonly SessionsActivityItem[],
+): void {
+  if (items.length === 0) return;
+  const profile = explicitProfile(rawProfile);
+
+  const prevActive = store.get(gatewayActiveSessionsAtom);
+  let nextActive: Record<string, GatewayRemoteSessionStatus> | null = null;
+
+  const prevModes = store.get(gatewaySessionSurfaceModeAtom);
+  let nextModes: Record<string, SessionSurfaceMode> | null = null;
+
+  const detachedSessionIds: string[] = [];
+
+  for (const item of items) {
+    const sid = item.target_session_id?.trim();
+    if (!sid) continue;
+    const key = scopedSessionKey({ id: sid, profile, connection });
+
+    if (item.state === "running" || item.state === "needs_human") {
+      const current = nextActive ?? prevActive;
+      if (current[key] !== item.state) {
+        nextActive ??= { ...prevActive };
+        nextActive[key] = item.state;
+      }
+    } else if (item.state === "idle") {
+      const current = nextActive ?? prevActive;
+      if (key in current) {
+        nextActive ??= { ...prevActive };
+        delete nextActive[key];
+      }
+      const currentModes = nextModes ?? prevModes;
+      if (currentModes[key] === "detached") {
+        nextModes ??= { ...prevModes };
+        delete nextModes[key];
+      }
+    } else if (item.state === "detached") {
+      const current = nextActive ?? prevActive;
+      if (key in current) {
+        nextActive ??= { ...prevActive };
+        delete nextActive[key];
+      }
+      const currentModes = nextModes ?? prevModes;
+      if (currentModes[key] !== "detached") {
+        nextModes ??= { ...prevModes };
+        nextModes[key] = "detached";
+      }
+      detachedSessionIds.push(sid);
+    }
+  }
+
+  if (nextActive) {
+    store.set(gatewayActiveSessionsAtom, nextActive);
+  }
+  if (nextModes) {
+    store.set(gatewaySessionSurfaceModeAtom, nextModes);
+  }
+  if (detachedSessionIds.length > 0) {
+    const detachedSet = new Set(detachedSessionIds);
+    const runtimes = store.get(chatRuntimeBySessionAtom);
+    let updatedRuntimes: typeof runtimes | null = null;
+    for (const [rtId, rt] of Object.entries(runtimes)) {
+      const persistent = resolvePersistentSessionId(rtId);
+      if (!detachedSet.has(rtId) && (!persistent || !detachedSet.has(persistent))) continue;
+      if (rt.ownerProfile && explicitProfile(rt.ownerProfile) !== profile) continue;
+      if (rt.sessionSurfaceMode === "detached") continue;
+      updatedRuntimes ??= { ...runtimes };
+      updatedRuntimes[rtId] = {
+        ...rt,
+        sessionSurfaceMode: "detached",
+        updatedAt: Date.now(),
+      };
+    }
+    if (updatedRuntimes) {
+      store.set(chatRuntimeBySessionAtom, updatedRuntimes);
+    }
+  }
 }
 
 /**
@@ -137,17 +267,23 @@ export async function refreshActiveSessionsForProfiles(
         const parsed = SessionActiveListResult.safeParse(raw);
         if (!parsed.success) return;
         const freshEntries = new Map<string, GatewayRemoteSessionStatus>();
+        const freshSurfaceModes = new Map<string, SessionSurfaceMode>();
         for (const item of parsed.data.sessions) {
-          if (!LIVE_STATUSES.has(item.status)) continue;
-          const status = item.status as GatewayRemoteSessionStatus;
           const ids = new Set<string>();
           if (item.id?.trim()) ids.add(item.id.trim());
           if (item.session_key?.trim()) ids.add(item.session_key.trim());
+          const status = normalizeActiveListStatus(item.status);
           for (const sid of ids) {
-            freshEntries.set(scopedSessionKey({ id: sid, profile, connection }), status);
+            const key = scopedSessionKey({ id: sid, profile, connection });
+            if (status) {
+              freshEntries.set(key, status);
+            }
+            if (item.session_surface_mode) {
+              freshSurfaceModes.set(key, item.session_surface_mode);
+            }
           }
         }
-        commitProfileActiveSessions(store, connection, profile, freshEntries);
+        commitProfileActiveSessions(store, connection, profile, freshEntries, freshSurfaceModes);
       } catch {
         // Older Core without session.active_list or unreachable profile: degrade cleanly.
       }

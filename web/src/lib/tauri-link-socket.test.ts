@@ -300,7 +300,9 @@ describe("TauriLinkSocket", () => {
     client.enableAutoReconnect();
     await client.connect();
     const pending = Promise.allSettled([client.request("session.list", {}), client.request("session.list", {})]);
-    await vi.waitFor(() => expect(calls("gateway_link_send")).toHaveLength(3));
+    await vi.waitFor(() =>
+      expect(calls("gateway_link_send").filter(args => JSON.parse(args.data).method === "session.list")).toHaveLength(2),
+    );
     overflow = true;
     wake(2, 1, true);
     const results = await pending;

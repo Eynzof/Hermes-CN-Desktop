@@ -4,7 +4,7 @@ import { useStore } from "jotai";
 import type { SessionSummary, StatusResponse } from "@hermes/protocol";
 import type { Agent } from "@/lib/bots/roster";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { syncActiveSessionsIfConnected } from "@/stores/gateway-active-sessions";
+import { ensureActivityWatchIfConnected } from "@/lib/gateway-activity-watch";
 import type { SessionVisualState } from "@/lib/session-activity";
 import {
   MOBILE_CHANNEL_KEY,
@@ -77,7 +77,7 @@ export function useWorkbenchSessionFilters({
     enabled: false,
   });
   useEffect(() => {
-    syncActiveSessionsIfConnected(store, queryClient);
+    ensureActivityWatchIfConnected(store, queryClient);
   }, [activeProfile, queryClient, store]);
 
   const [sessionTypeFilter, setSessionTypeFilter] =

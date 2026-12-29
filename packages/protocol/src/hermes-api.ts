@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  ActiveTurnSnapshot,
+  SessionSurfaceMode,
+  SessionsActivityPayload,
+} from "./live-sessions";
 import { MessageCheckpoint, MessageDisplayMetadata } from "./rollback";
 
 const NullableStringAsEmpty = z.string().nullable().optional().transform((value) => value ?? "");
@@ -257,6 +262,12 @@ export const SessionSummary = z.object({
   // H200 / Core read-state watermark: omitted on older Core.
   unread: z.boolean().optional(),
   last_read_at: z.number().nullable().optional(),
+  // H200 Batch 3/4: optional IM route & surface metadata (omitted on cn.16).
+  chat_id: z.string().nullable().optional(),
+  thread_id: z.string().nullable().optional(),
+  chat_type: z.string().nullable().optional(),
+  display_name: z.string().nullable().optional(),
+  session_surface_mode: SessionSurfaceMode.nullable().optional(),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -337,6 +348,7 @@ export const SessionInfo = z.object({
   model: NullishString,
   provider: NullishString,
   yolo: z.boolean().optional(),
+  session_surface_mode: SessionSurfaceMode.nullable().optional(),
   route: RouteView.nullish().transform((value) => value ?? undefined),
 }).passthrough();
 export type SessionInfo = z.infer<typeof SessionInfo>;
@@ -1638,6 +1650,8 @@ export const SessionResumeResult = SessionDisplay.extend({
   resumed: z.string().optional(),
   last_sequence: z.number().optional(),
   yolo: z.boolean().optional(),
+  session_surface_mode: SessionSurfaceMode.nullable().optional(),
+  active_turn: ActiveTurnSnapshot.nullable().optional(),
 });
 export type SessionResumeResult = z.infer<typeof SessionResumeResult>;
 
@@ -1661,6 +1675,7 @@ export const SessionActiveListItem = z
     last_active: z.number().optional(),
     message_count: z.number().optional(),
     profile: z.string().nullable().optional(),
+    session_surface_mode: SessionSurfaceMode.nullable().optional(),
   })
   .passthrough();
 export type SessionActiveListItem = z.infer<typeof SessionActiveListItem>;
@@ -2369,6 +2384,12 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
     type: z.literal("sessions.changed"),
     session_id: z.string().optional(),
     payload: SessionsChangedPayload.optional(),
+  }).passthrough(),
+  // H200 Batch 4 / Core P-219: sidebar session activity push (strictly no top-level session_id).
+  z.object({
+    type: z.literal("sessions.activity"),
+    session_id: z.undefined().optional(),
+    payload: SessionsActivityPayload,
   }).passthrough(),
 ]);
 export type GatewayKnownEvent = z.infer<typeof GatewayKnownEvent>;

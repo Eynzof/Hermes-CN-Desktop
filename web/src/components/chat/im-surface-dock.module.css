@@ -1,0 +1,158 @@
+.lockedDock {
+  width: 100%;
+  padding: 16px;
+  border: 1px solid var(--h-line);
+  border-radius: 12px;
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-rest);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-family: var(--h-font-ui);
+}
+
+.dockHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.detachedBanner {
+  width: 100%;
+  padding: 12px 16px;
+  margin-bottom: 8px;
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: var(--h-bg-soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: var(--h-font-ui);
+}
+
+.bannerLead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.infoIcon {
+  flex-shrink: 0;
+  color: var(--h-text-2);
+  margin-top: 4px;
+}
+
+.liveDot {
+  width: 8px;
+  height: 8px;
+  margin-top: 8px;
+  border-radius: 50%;
+  background: var(--h-text-3);
+  flex-shrink: 0;
+}
+
+.liveDot[data-busy="true"] {
+  background: var(--h-accent);
+}
+
+.copyGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--h-text);
+  line-height: 1.4;
+}
+
+.desc,
+.bannerText {
+  font-size: 12.5px;
+  color: var(--h-text-2);
+  line-height: 1.5;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.primaryBtn,
+.secondaryBtn,
+.stopBtn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.primaryBtn {
+  border: 1px solid var(--h-accent);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+}
+
+.primaryBtn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.secondaryBtn {
+  height: 32px;
+  border: 1px solid var(--h-line-strong);
+  background: var(--h-bg-elevated);
+  color: var(--h-text);
+}
+
+.secondaryBtn:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
+}
+
+.stopBtn {
+  border: 1px solid var(--h-line-strong);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.stopBtn:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
+}
+
+.primaryBtn:disabled,
+.secondaryBtn:disabled,
+.stopBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.hintLine {
+  font-size: 12px;
+  color: var(--h-text-3);
+  line-height: 1.45;
+}
+
+.errorLine {
+  width: 100%;
+  font-size: 12px;
+  color: var(--h-danger);
+  line-height: 1.45;
+}

@@ -1,4 +1,5 @@
 import { joinRunningTurn } from "./resume-turn";
+import { applyActiveTurnSnapshot, parseSessionSurfaceMode } from "./live-im-turn";
 import type { GatewayEvent } from "@hermes/protocol";
 import {
   extractRouteFromSessionPayload,
@@ -32,11 +33,15 @@ export function reduceSessionInfoEvent(
   hasActiveAssistantStream: (rt: ChatSessionRuntime) => boolean,
 ): ChatSessionRuntime {
   const nextYolo = typeof payload.yolo === "boolean" ? payload.yolo : undefined;
+  const nextSurfaceMode = parseSessionSurfaceMode(payload.session_surface_mode);
   const routeInfo = extractRouteFromSessionPayload(payload);
   let withYolo: ChatSessionRuntime =
     nextYolo !== undefined && nextYolo !== runtime.sessionYolo
       ? { ...runtime, sessionYolo: nextYolo, updatedAt: now }
       : runtime;
+  if (nextSurfaceMode && nextSurfaceMode !== withYolo.sessionSurfaceMode) {
+    withYolo = { ...withYolo, sessionSurfaceMode: nextSurfaceMode, updatedAt: now };
+  }
   if (routeInfo?.route) {
     withYolo = { ...withYolo, route: routeInfo.route, updatedAt: now };
   }
@@ -47,7 +52,10 @@ export function reduceSessionInfoEvent(
     };
   }
   const joined = joinRunningTurn(withYolo, sessionId, payload, now);
-  if (joined !== withYolo) return joined;
+  const withActiveTurn = payload.active_turn
+    ? applyActiveTurnSnapshot(joined, sessionId, payload.active_turn, now)
+    : joined;
+  if (withActiveTurn !== withYolo) return withActiveTurn;
   if (payload.running === false) {
     if (
       isStreamingStatus(withYolo.streamStatus) &&

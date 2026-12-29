@@ -1,0 +1,41 @@
+.homeBadge,
+.setHomeBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-pill);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.homeBadge {
+  border: 1px solid var(--h-line-strong);
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.setHomeBtn {
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.setHomeBtn:hover:not(:disabled) {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.setHomeBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}

@@ -318,6 +318,7 @@ export class GatewayClient {
           failed: (owner, error) => this.emit({ type: "gateway.recovery_failed", payload: { owner, error } }),
           request: (question, owner) => this.handleServerRequest(question, owner),
           redial: () => { if (isCurrentSocket()) this.forceReconnect("liveness"); },
+          clientIdentity: () => runtime.isGatewayWebapp() ? { name: "webapp", kind: "webapp" } : { name: "desktop", kind: "desktop" },
         });
       };
 

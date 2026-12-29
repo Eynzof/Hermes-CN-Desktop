@@ -516,9 +516,38 @@ function mergeUnlabelled(saved: HermesUIMessage[], blocks: Block[], followsNumbe
 }
 
 export function mergeByTurn(rawStored: HermesUIMessage[], rawLive: HermesUIMessage[], deps: TurnMergeDeps): HermesUIMessage[] {
-  const stored = blocksOf(foldTurns(rawStored, deps), turnIdOf);
   const live = foldTurns(rawLive, deps);
   const turns = liveTurns(rawStored, live);
+  // H200 Batch 4: `message.complete.payload.persisted_turn` binds SQLite row IDs
+  // (`user_row_id` / `user_row_ids` / `final_assistant_row_id`) and `submission_id`
+  // onto live messages. Adopt that turn ID onto matching unlabelled stored rows so
+  // IM / persisted rows without a `turn_id` column never duplicate their live bubble.
+  const turnByPersistedId = new Map<number, string>();
+  const turnByClientId = new Map<string, string>();
+  live.forEach((message, index) => {
+    const turn = turns[index];
+    if (!turn) return;
+    if (typeof message.metadata?.persistedId === "number") {
+      turnByPersistedId.set(message.metadata.persistedId, turn);
+    }
+    if (typeof message.metadata?.clientMessageId === "string" && message.metadata.clientMessageId) {
+      turnByClientId.set(message.metadata.clientMessageId, turn);
+    }
+  });
+  const storedTurnOf = (message: HermesUIMessage): string | undefined => {
+    const explicit = turnIdOf(message);
+    if (explicit) return explicit;
+    if (typeof message.metadata?.persistedId === "number") {
+      const byRow = turnByPersistedId.get(message.metadata.persistedId);
+      if (byRow) return byRow;
+    }
+    if (typeof message.metadata?.clientMessageId === "string" && message.metadata.clientMessageId) {
+      const bySub = turnByClientId.get(message.metadata.clientMessageId);
+      if (bySub) return bySub;
+    }
+    return undefined;
+  };
+  const stored = blocksOf(foldTurns(rawStored, deps), storedTurnOf);
   const liveBlocks = blocksOf(live, (_message, index) => turns[index]);
   const storedAt = new Map(stored.flatMap((block, index) => (block.turn ? [[block.turn, index] as const] : [])));
 

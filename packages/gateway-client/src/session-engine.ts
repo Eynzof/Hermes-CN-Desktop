@@ -39,6 +39,7 @@ export interface SessionLink {
   ambiguous?: (sessionId: string) => boolean;
   active?: (owner: SessionOwner) => boolean;
   replayEndedTurn?: () => void;
+  clientIdentity?: () => { name: string; version?: string | null; kind?: string | null } | null;
 }
 interface Barrier {
   cursor: WantedSession;
@@ -94,6 +95,7 @@ export class CanonicalSessionEngine {
     this.channel = new JsonRpcRequestChannel({
       createRequestId: () => "w" + ++this.nextId,
       onEvent: event => this.ingest(event as unknown as Frame),
+      ...(link.clientIdentity ? { clientIdentity: link.clientIdentity } : {}),
       helloHandshake: {
         params: () => {
           const cursors = [...wanted.values()].filter(c => !link.ambiguous?.(c.owner.session_id));
@@ -120,7 +122,9 @@ export class CanonicalSessionEngine {
 
   private write(text: string) {
     if (this.retired) throw new Error("WebSocket closed");
-    if (text.includes('"client.capabilities"')) this.capabilityIds.add(JSON.parse(text).id);
+    if (text.includes('"client.capabilities"') && text.includes('"server_requests"')) {
+      this.capabilityIds.add(JSON.parse(text).id);
+    }
     // Native links queue IPC sends internally. Promise-based adapters also
     // serialize here, and a rejected write retires the entire pending map.
     const dispatch = this.dispatch;
