@@ -1,0 +1,108 @@
+import { useNavigate } from "react-router-dom";
+import { CtrlCloseIcon, ImRefreshIcon, NavGuideIcon } from "@hermes/icons";
+import {
+  clearDemoNotice,
+  exitDemoMode,
+  resetDemoMode,
+  setDemoTourOpen,
+  useDemoModeSnapshot,
+} from "../flag";
+import s from "./demo-mode-banner.module.css";
+
+export function DemoModeBanner() {
+  const snapshot = useDemoModeSnapshot();
+  const navigate = useNavigate();
+
+  if (!snapshot.active) return null;
+
+  const showConfigureCta = snapshot.entryContext?.hadConfiguredModel === false;
+
+  const handleConfigureModel = () => {
+    const target = snapshot.entryContext?.enteredFromGuide ? "/guide?step=2" : "/models";
+    void exitDemoMode({ targetPath: target, navigate });
+  };
+
+  const handleReset = () => {
+    void resetDemoMode({ navigate });
+  };
+
+  const handleExit = () => {
+    void exitDemoMode({ navigate });
+  };
+
+  return (
+    <div
+      className={s.banner}
+      role="region"
+      aria-label="演示模式提示栏"
+      data-testid="demo-mode-banner"
+    >
+      <div className={s.lead}>
+        <span className={s.pill}>演示模式</span>
+        {snapshot.notice ? (
+          <span className={s.noticeText} role="status" data-testid="demo-mode-notice">
+            {snapshot.notice.message}
+          </span>
+        ) : (
+          <span className={s.copy}>
+            数据仅在内存中模拟，不会修改你的真实配置或消耗模型额度
+          </span>
+        )}
+      </div>
+
+      <div className={s.actions}>
+        {snapshot.notice ? (
+          <button
+            type="button"
+            className={s.btn}
+            onClick={clearDemoNotice}
+            aria-label="关闭提示"
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+            知道了
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          className={s.btn}
+          data-testid="demo-banner-tour-btn"
+          onClick={() => setDemoTourOpen(!snapshot.tourOpen)}
+        >
+          <NavGuideIcon size={12} aria-hidden="true" />
+          {snapshot.tourOpen ? "收起导览" : "导览"}
+        </button>
+
+        <button
+          type="button"
+          className={s.btn}
+          data-testid="demo-banner-reset-btn"
+          onClick={handleReset}
+        >
+          <ImRefreshIcon size={12} aria-hidden="true" />
+          重置演示
+        </button>
+
+        {showConfigureCta ? (
+          <button
+            type="button"
+            className={s.btn}
+            data-testid="demo-banner-configure-btn"
+            onClick={handleConfigureModel}
+          >
+            去配置模型
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          className={`${s.btn} ${s.btnPrimary}`}
+          data-testid="demo-banner-exit-btn"
+          onClick={handleExit}
+        >
+          退出演示
+        </button>
+      </div>
+    </div>
+  );
+}

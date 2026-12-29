@@ -13,6 +13,7 @@ import {
 import { Button } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { openExternalUrl } from "@/lib/external-links";
+import { enterDemoMode } from "@/demo/flag";
 import { ThemeSection } from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
@@ -124,7 +125,22 @@ function OfflineHome() {
         <SysOfflineIcon size={32} />
         <h2>工作台暂时离线</h2>
         <p>对话、模型、技能、MCP 等页面都需要连上 Hermes 才能使用，连上后会自动恢复。</p>
-        <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><NavGuideIcon size={12} />打开新手引导</Button></div>
+        <div>
+          <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><NavGuideIcon size={12} />打开新手引导</Button>
+          <Button
+            variant="outline"
+            data-testid="offline-enter-demo-btn"
+            onClick={() =>
+              void enterDemoMode({
+                returnPath: "/",
+                enteredFromGuide: false,
+                hadConfiguredModel: false,
+              })
+            }
+          >
+            先逛逛演示模式
+          </Button>
+        </div>
       </div>
     </OfflinePage>
   );

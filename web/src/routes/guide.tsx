@@ -22,6 +22,7 @@ import {
   type OnboardingStep,
 } from "@/lib/onboarding-state";
 import { runtime } from "@/lib/runtime";
+import { enterDemoMode } from "@/demo/flag";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { ExternalConnectionDrawer } from "@/components/onboarding/external-connection-drawer";
 import { OnboardingHeader } from "@/components/onboarding/onboarding-header";
@@ -259,6 +260,14 @@ export function GuideRoute() {
             backendReady={backendReady}
             replay={replay}
             onStart={() => goStep(2)}
+            onEnterDemo={() =>
+              void enterDemoMode({
+                returnPath: replay ? "/guide?replay=1" : "/guide",
+                enteredFromGuide: true,
+                hadConfiguredModel: hasModel,
+                navigate,
+              })
+            }
             onOpenExternalConnection={() => setExternalOpen(true)}
             onOpenCommunity={() => void openExternalUrl(community.groupsPageUrl)}
           />

@@ -13,6 +13,7 @@
 // 不上报：对话内容、提示词、文件、密钥、会话 id、服务地址（域名、域名哈希、
 // 路径）、用户起的服务商名、错误原文、硬件信息。Worker 不保存 IP。
 import { fetchExternalJSON } from "./transport";
+import { isDemoMode } from "@/demo/flag";
 import {
   getUiTurnStatsWindow,
   isUiStoreReady,
@@ -94,6 +95,7 @@ function telemetryUrl(): string {
 }
 
 export function isTelemetryEnabled(): boolean {
+  if (isDemoMode()) return false;
   if (!telemetryUrl()) return false;
   const explicit = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined);
   if (typeof explicit === "boolean") return explicit;
@@ -328,6 +330,7 @@ async function post(payload: TelemetryPayload): Promise<void> {
 
 /** 启动 / 每 24h 一次的 ping。失败静默，绝不影响主流程。 */
 export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean> {
+  if (isDemoMode()) return false;
   if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
   if (!isPingDue(readUiValue<unknown>(LAST_PING_KEY, 0), now)) return false;
   // 先落时间戳再发送：失败也等下个周期重试，避免异常时高频打点。
@@ -343,6 +346,7 @@ export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean>
 let tokenUsageTelemetryInFlight: Promise<boolean> | null = null;
 
 async function sendTokenUsageTelemetry(now: number): Promise<boolean> {
+  if (isDemoMode()) return false;
   if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
   const lastReportedAt = numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0));
   if (!isPingDue(lastReportedAt, now)) return false;
@@ -383,6 +387,7 @@ export async function sendTokenUsageTelemetryIfDue(now = Date.now()): Promise<bo
 
 /** 「前往官网」点击事件（fire-and-forget），用于评估各服务商推广位转化。 */
 export function reportPromoClick(providerId: string): void {
+  if (isDemoMode()) return;
   if (isTelemetryGuideBlocked() || !isTelemetryEnabled() || !providerId) return;
   void post(buildTelemetryPayload("promo_click", telemetryMonthlyId(), providerId)).catch(() => {});
 }

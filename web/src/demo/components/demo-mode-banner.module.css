@@ -1,0 +1,94 @@
+.banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 4px calc(var(--h-floating-toolbar-w, 220px) + 16px) 4px 16px;
+  border-bottom: 1px solid var(--h-accent-border);
+  background: var(--h-accent-soft);
+  color: var(--h-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.copy {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-2);
+}
+
+.noticeText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-accent);
+  font-weight: 500;
+}
+
+.actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.btn:hover {
+  background: var(--h-fill-subtle);
+  border-color: var(--h-line-strong);
+}
+
+.btnPrimary {
+  border-color: transparent;
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-weight: 600;
+}
+
+.btnPrimary:hover {
+  opacity: 0.92;
+  background: var(--h-accent);
+}

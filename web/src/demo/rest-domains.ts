@@ -1,0 +1,349 @@
+import type { CronCoreRun } from "@hermes/protocol";
+import type { DemoKanbanEventBus } from "./kanban-events";
+import type { DemoStore } from "./store";
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function handleKanbanRoute(
+  store: DemoStore,
+  kanbanBus: DemoKanbanEventBus,
+  subpath: string,
+  method: string,
+  url: URL,
+  body: Record<string, unknown>,
+): unknown {
+  const boardSlug = url.searchParams.get("board") || store.kanban.currentBoard;
+
+  if (subpath === "/boards" && method === "GET") {
+    return { boards: clone(store.kanban.boards), current: store.kanban.currentBoard };
+  }
+  if (subpath === "/board" && method === "GET") {
+    return store.getKanbanBoard(boardSlug);
+  }
+  if (subpath === "/orchestration") {
+    if (method === "PUT" || method === "PATCH") {
+      store.kanban.orchestration = { ...store.kanban.orchestration, ...(body as Record<string, never>) };
+    }
+    return clone(store.kanban.orchestration);
+  }
+  if (subpath === "/profiles" && method === "GET") {
+    return { profiles: clone(store.kanban.profiles) };
+  }
+  if (subpath === "/projects" && method === "GET") {
+    return { projects: clone(store.kanban.projects) };
+  }
+
+  if (subpath === "/tasks" && method === "POST") {
+    const id = store.nextId("demo-k");
+    const nowSec = Math.floor(Date.now() / 1000);
+    const task = {
+      id,
+      title: String(body.title || "新建演示任务"),
+      body: typeof body.body === "string" ? body.body : "",
+      status: typeof body.status === "string" ? body.status : "ready",
+      assignee: typeof body.assignee === "string" ? body.assignee : "office-ops",
+      priority: typeof body.priority === "number" ? body.priority : 2,
+      tenant: typeof body.tenant === "string" ? body.tenant : "日常办公",
+      created_at: nowSec,
+      latest_summary: "演示模式新建任务",
+      comment_count: 0,
+    };
+    const list = (store.kanban.tasksByBoard[boardSlug] ??= []);
+    list.unshift({
+      task,
+      comments: [],
+      events: [{ id: ++store.kanban.latestEventId, kind: "task.created", payload: { title: task.title }, created_at: nowSec }],
+      attachments: [],
+      links: { parents: [], children: [] },
+      link_tasks: [],
+      runs: [],
+    });
+    const meta = store.kanban.boards.find((b) => b.slug === boardSlug);
+    if (meta) meta.total = list.length;
+    kanbanBus.emit(boardSlug, store.kanban.latestEventId, [
+      { id: store.kanban.latestEventId, kind: "task.created", task_id: id },
+    ]);
+    return { task: clone(task) };
+  }
+
+  const taskMatch = subpath.match(/^\/tasks\/([^/]+)(?:\/(.*))?$/);
+  if (taskMatch) {
+    const taskId = decodeURIComponent(taskMatch[1]!);
+    const action = taskMatch[2] ?? "";
+    const found = store.findKanbanTask(taskId, boardSlug);
+    if (!found) throw new Error(`HTTP 404: task ${taskId} not found`);
+
+    if (!action && method === "GET") return clone(found.detail);
+    if (!action && (method === "PATCH" || method === "PUT")) {
+      if (typeof body.title === "string") found.detail.task.title = body.title;
+      if (typeof body.body === "string") found.detail.task.body = body.body;
+      if (typeof body.status === "string") found.detail.task.status = body.status;
+      if ("assignee" in body) found.detail.task.assignee = (body.assignee as string | null) ?? null;
+      if (typeof body.priority === "number") found.detail.task.priority = body.priority;
+      store.kanban.latestEventId += 1;
+      kanbanBus.emit(found.board, store.kanban.latestEventId, [
+        { id: store.kanban.latestEventId, kind: "task.updated", task_id: taskId },
+      ]);
+      return { task: clone(found.detail.task) };
+    }
+    if (action === "move" && method === "POST") {
+      const nextStatus =
+        typeof body.status === "string"
+          ? body.status
+          : typeof body.column === "string"
+            ? body.column
+            : found.detail.task.status;
+      found.detail.task.status = nextStatus;
+      store.kanban.latestEventId += 1;
+      kanbanBus.emit(found.board, store.kanban.latestEventId, [
+        { id: store.kanban.latestEventId, kind: "task.moved", task_id: taskId },
+      ]);
+      return { ok: true, task: clone(found.detail.task) };
+    }
+    if (action === "comments" && method === "POST") {
+      const comment = {
+        id: store.nextId("demo-c"),
+        author: "你（演示模式）",
+        body: String(body.body || body.text || ""),
+        created_at: Math.floor(Date.now() / 1000),
+      };
+      found.detail.comments.push(comment);
+      found.detail.task.comment_count = found.detail.comments.length;
+      store.kanban.latestEventId += 1;
+      kanbanBus.emit(found.board, store.kanban.latestEventId, [
+        { id: store.kanban.latestEventId, kind: "comment.created", task_id: taskId },
+      ]);
+      return { comment: clone(comment) };
+    }
+    if (action === "log" && method === "GET") return clone(store.getKanbanLog(taskId));
+    if (!action && method === "DELETE") {
+      const list = store.kanban.tasksByBoard[found.board] ?? [];
+      store.kanban.tasksByBoard[found.board] = list.filter((item) => item.task.id !== taskId);
+      store.kanban.latestEventId += 1;
+      kanbanBus.emit(found.board, store.kanban.latestEventId, [
+        { id: store.kanban.latestEventId, kind: "task.deleted", task_id: taskId },
+      ]);
+      return { ok: true };
+    }
+    return { ok: true, task: clone(found.detail.task) };
+  }
+
+  return { ok: true };
+}
+
+export function handleArtifactRoute(
+  store: DemoStore,
+  pathname: string,
+  method: string,
+  url: URL,
+  body: Record<string, unknown>,
+): unknown {
+  if (pathname === "/api/artifacts" && method === "GET") {
+    return store.listArtifacts({
+      q: url.searchParams.get("q") ?? undefined,
+      kind: url.searchParams.get("kind") ?? undefined,
+      project: url.searchParams.get("project") ?? undefined,
+      session_id: url.searchParams.get("session_id") ?? undefined,
+    });
+  }
+  if (pathname === "/api/artifacts/reindex" && method === "POST") {
+    return { scanned_sessions: store.sessions.size, indexed_artifacts: store.artifacts.size, duration_ms: 12 };
+  }
+  const versionedContentMatch = pathname.match(/^\/api\/artifacts\/([^/]+)\/versions\/(\d+)\/content$/);
+  if (versionedContentMatch && method === "GET") {
+    const slug = decodeURIComponent(versionedContentMatch[1]!);
+    const version = Number(versionedContentMatch[2]);
+    const filePath = url.searchParams.get("path") ?? undefined;
+    const content = store.getArtifactContent(slug, Number.isFinite(version) ? version : undefined, filePath);
+    if (!content) throw new Error(`HTTP 404: artifact ${slug} v${version} not found`);
+    return content;
+  }
+  const contentMatch = pathname.match(/^\/api\/artifacts\/([^/]+)\/content$/);
+  if (contentMatch && method === "GET") {
+    const slug = decodeURIComponent(contentMatch[1]!);
+    const vRaw = url.searchParams.get("version");
+    const version = vRaw ? Number(vRaw) : undefined;
+    const filePath = url.searchParams.get("path") ?? undefined;
+    const content = store.getArtifactContent(slug, Number.isFinite(version) ? version : undefined, filePath);
+    if (!content) throw new Error(`HTTP 404: artifact ${slug} not found`);
+    return content;
+  }
+  const editMatch = pathname.match(/^\/api\/artifacts\/([^/]+)\/edit$/);
+  if (editMatch && method === "PATCH") {
+    const slug = decodeURIComponent(editMatch[1]!);
+    const record = store.artifacts.get(slug);
+    if (!record) throw new Error(`HTTP 404: artifact ${slug} not found`);
+    const targetPath = typeof body.path === "string" && body.path ? body.path : record.detail.entry_file;
+    const prevFiles = record.filesByVersion[record.detail.current_version] ?? [];
+    const nextVersion = record.detail.current_version + 1;
+    const updatedFiles = prevFiles.map((file) => {
+      if (file.path !== targetPath) return { ...file };
+      if (typeof body.content === "string") return { ...file, content: body.content };
+      return { ...file };
+    });
+    record.filesByVersion[nextVersion] = updatedFiles;
+    record.detail.current_version = nextVersion;
+    record.detail.version_count = nextVersion;
+    record.detail.updated_at = new Date().toISOString();
+    const totalBytes = updatedFiles.reduce((acc, f) => acc + f.content.length, 0);
+    record.detail.versions.push({
+      version: nextVersion,
+      label: typeof body.change_note === "string" ? body.change_note : "演示模式内存编辑",
+      entry_file: record.detail.entry_file,
+      file_count: updatedFiles.length,
+      size_bytes: totalBytes,
+      sha256: `demo-v${nextVersion}-${totalBytes}`,
+      created_at: record.detail.updated_at,
+    });
+    return clone(record.detail);
+  }
+  const versionsMatch = pathname.match(/^\/api\/artifacts\/([^/]+)\/versions$/);
+  if (versionsMatch && method === "GET") {
+    const slug = decodeURIComponent(versionsMatch[1]!);
+    const detail = store.getArtifactDetail(slug);
+    if (!detail) throw new Error(`HTTP 404: artifact ${slug} not found`);
+    return { slug: detail.slug, current_version: detail.current_version, versions: detail.versions };
+  }
+  const detailMatch = pathname.match(/^\/api\/artifacts\/([^/]+)$/);
+  if (detailMatch) {
+    const slug = decodeURIComponent(detailMatch[1]!);
+    if (method === "GET") {
+      const detail = store.getArtifactDetail(slug);
+      if (!detail) throw new Error(`HTTP 404: artifact ${slug} not found`);
+      return detail;
+    }
+    if (method === "PATCH") {
+      const record = store.artifacts.get(slug);
+      if (!record) throw new Error(`HTTP 404: artifact ${slug} not found`);
+      if (typeof body.title === "string" && body.title.trim()) record.detail.title = body.title.trim();
+      if (typeof body.summary === "string") record.detail.summary = body.summary;
+      if ("project" in body) record.detail.project = (body.project as string | null) ?? null;
+      return clone(record.detail);
+    }
+    if (method === "DELETE") {
+      store.artifacts.delete(slug);
+      return { deleted: true, slug };
+    }
+  }
+  return { ok: true };
+}
+
+export function handleCronRoute(
+  store: DemoStore,
+  pathname: string,
+  method: string,
+  url: URL,
+  body: Record<string, unknown>,
+): unknown {
+  if (pathname === "/api/cron/delivery-targets" && method === "GET") {
+    return {
+      targets: [
+        { id: "local", name: "仅本地记录", home_target_set: true },
+        { id: "feishu", name: "飞书（产品与运营日常群）", home_target_set: true, home_env_var: "FEISHU_HOME_CHANNEL" },
+        { id: "weixin", name: "微信（文件传输工作台）", home_target_set: true, home_env_var: "WEIXIN_HOME_CHANNEL" },
+      ],
+    };
+  }
+  if (pathname === "/api/cron/jobs" && method === "GET") {
+    const profile = url.searchParams.get("profile");
+    const list =
+      !profile || profile === "all"
+        ? store.cronJobs
+        : store.cronJobs.filter((job) => (job.profile || "default") === profile);
+    return clone(list);
+  }
+  if (pathname === "/api/cron/jobs" && method === "POST") {
+    const profile = url.searchParams.get("profile") || "default";
+    const id = store.nextId("cron-demo");
+    const job = {
+      id,
+      name: String(body.name || "新建演示定时任务"),
+      schedule: String(body.schedule || "0 9 * * *"),
+      schedule_display: String(body.schedule || "每天 09:00"),
+      prompt: String(body.prompt || ""),
+      deliver: String(body.deliver || "local"),
+      enabled: true,
+      state: "active",
+      profile,
+      is_default_profile: profile === "default",
+      last_status: null,
+      next_run: Math.floor(Date.now() / 1000) + 3600,
+      next_run_at: new Date(Date.now() + 3600_000).toISOString(),
+    };
+    store.cronJobs.unshift(job);
+    store.cronRunsByJobId[id] = [];
+    return clone(job);
+  }
+  const jobActionMatch = pathname.match(/^\/api\/cron\/jobs\/([^/]+)\/(pause|resume|trigger|cancel|runs)$/);
+  if (jobActionMatch) {
+    const jobId = decodeURIComponent(jobActionMatch[1]!);
+    const action = jobActionMatch[2]!;
+    const job = store.cronJobs.find((item) => item.id === jobId);
+    if (!job) throw new Error(`HTTP 404: job ${jobId} not found`);
+
+    if (action === "runs" && method === "GET") {
+      return { runs: clone(store.cronRunsByJobId[jobId] ?? []), limit: 30 };
+    }
+    if (action === "pause") {
+      job.enabled = false;
+      job.state = "paused";
+      job.paused_at = new Date().toISOString();
+      return clone(job);
+    }
+    if (action === "resume") {
+      job.enabled = true;
+      job.state = "active";
+      job.paused_at = null;
+      return clone(job);
+    }
+    if (action === "trigger") {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const execId = store.nextId("exec-demo");
+      job.enabled = true;
+      job.state = "active";
+      job.last_run = nowSec;
+      job.last_run_at = new Date().toISOString();
+      job.last_status = "completed";
+      job.latest_execution = { id: execId, status: "completed", delivery_outcome: job.deliver === "feishu" ? "delivered" : "local" };
+      const run: CronCoreRun = {
+        id: store.nextId("run-demo"),
+        source: "cron_output",
+        started_at: nowSec - 2,
+        ended_at: nowSec,
+        last_active: nowSec,
+        end_reason: "completed",
+        is_active: false,
+        profile: job.profile ?? "default",
+        model: "deepseek-v3.2",
+        title: `${job.name ?? job.id}（演示立即运行）`,
+        preview: "演示模式模拟执行完成，已生成最新简报摘要（未真实外发消息）。",
+        summary: "演示模式模拟执行完成，已生成最新简报摘要（未真实外发消息）。",
+        cron_job_id: jobId,
+        cron_execution_id: execId,
+        execution_outcome: { status: "completed", delivery_outcome: job.deliver === "feishu" ? "delivered" : "local" },
+      };
+      (store.cronRunsByJobId[jobId] ??= []).unshift(run);
+      return clone(job);
+    }
+    if (action === "cancel") return { job_id: jobId, cancelled: false, success: true, status: "idle" };
+  }
+  const jobMatch = pathname.match(/^\/api\/cron\/jobs\/([^/]+)$/);
+  if (jobMatch) {
+    const jobId = decodeURIComponent(jobMatch[1]!);
+    const idx = store.cronJobs.findIndex((item) => item.id === jobId);
+    if (idx < 0) throw new Error(`HTTP 404: job ${jobId} not found`);
+    if (method === "DELETE") {
+      store.cronJobs.splice(idx, 1);
+      delete store.cronRunsByJobId[jobId];
+      return { ok: true };
+    }
+    if (method === "PUT") {
+      const updates = (body.updates && typeof body.updates === "object" ? body.updates : body) as Record<string, unknown>;
+      store.cronJobs[idx] = { ...store.cronJobs[idx]!, ...updates };
+      return clone(store.cronJobs[idx]!);
+    }
+  }
+  return { ok: true };
+}

@@ -1,59 +1,11 @@
-import type { HermesMessageMetadata } from "@hermes/protocol";
+import type { UiEventInput, UiStoreSnapshot, UiTurnStats } from "./runtime";
 import {
   isProfileGenerationSupersededByLock,
   setReconciliationMinProfileGeneration,
   subscribeRuntimeAuthorityChanges,
 } from "./runtime-transition";
 
-export interface UiStoreSnapshot {
-  kv: Record<string, unknown>;
-  /** Authoritative profile owner stamped by Rust `AppState` (R5 P0). */
-  profile?: string;
-  /** Authoritative monotonic `profile_generation` stamped by Rust `AppState` (R5 P0). */
-  profileGeneration?: number;
-}
-
-export interface UiTurnStats {
-  id: string;
-  sessionId: string;
-  gatewaySessionId?: string;
-  clientMessageId?: string;
-  backendMessageId?: number;
-  turnIndex?: number;
-  contentHash?: string;
-  metadata?: HermesMessageMetadata;
-  model?: string;
-  provider?: string;
-  startedAt?: number;
-  firstTokenAt?: number;
-  completedAt?: number;
-  ttftMs?: number;
-  durationMs?: number;
-  tokensInput?: number;
-  tokensOutput?: number;
-  tokensTotal?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  reasoningTokens?: number;
-  contextUsed?: number;
-  contextMax?: number;
-  apiCalls?: number;
-  costUsd?: number;
-  costStatus?: string;
-  finishReason?: string;
-  status?: string;
-  createdAt?: number;
-}
-
-export interface UiEventInput {
-  id: string;
-  ts: number;
-  eventName: string;
-  sessionId?: string;
-  source?: string;
-  props?: Record<string, unknown>;
-  appVersion?: string;
-}
+export type { UiEventInput, UiStoreSnapshot, UiTurnStats };
 
 type Listener = () => void;
 
@@ -85,6 +37,8 @@ interface ActiveReconcileLock {
 }
 let activeReconcileLock: ActiveReconcileLock | null = null;
 let initPromise: Promise<UiStoreLoadResult> | null = null;
+let demoOverlay: { kv: Record<string, unknown>; turnStats: UiTurnStats[] } | null = null;
+let persistSuppressed = false;
 
 export type UiStoreLoadResult =
   | { ok: true; profile?: string; profileGeneration?: number }
@@ -228,6 +182,7 @@ function syncLockMinGeneration(): void {
 }
 
 function canMutateUiStore(): boolean {
+  if (demoOverlay) return true;
   if (isReconciliationLocked() || isHydratedStoreMismatchedWithRuntime()) return false;
   if (storeState === "ready") return true;
   if (storeState === "loading" || storeState === "failed") return false;
@@ -241,6 +196,7 @@ function commitPersistedKey(
   ownerProfile?: string,
   isCurrentGeneration = true,
 ): void {
+  if (demoOverlay || persistSuppressed) return;
   // Fail-closed: refuse new current-generation persistence unless store is writable;
   // pre-switch debounced flushes bound to an earlier accepted generation stay allowed (R6 P2).
   if (isCurrentGeneration && !canMutateUiStore()) {
@@ -563,15 +519,42 @@ export function invalidateUiStoreForReconciliation(minNativeGen?: number): void 
 }
 
 export function isProfileAuthorityLocked(): boolean {
-  return isReconciliationLocked() || storeState === "loading" || storeState === "failed" || isHydratedStoreMismatchedWithRuntime();
+  return demoOverlay ? false : isReconciliationLocked() || storeState === "loading" || storeState === "failed" || isHydratedStoreMismatchedWithRuntime();
 }
 
 export function isUiStoreReady(): boolean {
-  return storeState === "ready" && initialized && storeReadable && !isReconciliationLocked() && !isHydratedStoreMismatchedWithRuntime();
+  return demoOverlay ? true : storeState === "ready" && initialized && storeReadable && !isReconciliationLocked() && !isHydratedStoreMismatchedWithRuntime();
+}
+
+export function enterDemoUiStore(seedKv: Record<string, unknown>, turnStats: UiTurnStats[] = [], profile = "default"): void {
+  if (!demoOverlay) flushDebouncedUiWrites();
+  else { debouncedWrites.forEach((e) => clearTimeout(e.timer)); debouncedWrites.clear(); }
+  const theme = kvCache["hermes-theme"];
+  demoOverlay = {
+    kv: { ...(theme !== undefined ? { "hermes-theme": clone(theme) } : {}), ...clone(seedKv), "hermes.active-profile": profile },
+    turnStats: clone(turnStats),
+  };
+  generation += 1;
+  notify();
+}
+
+export function exitDemoUiStore(onRestored?: () => void): void {
+  if (!demoOverlay) return;
+  debouncedWrites.forEach((e) => clearTimeout(e.timer));
+  debouncedWrites.clear();
+  demoOverlay = null;
+  generation += 1;
+  persistSuppressed = true;
+  try {
+    notify();
+    onRestored?.();
+  } finally {
+    persistSuppressed = false;
+  }
 }
 
 export function readUiValue<T>(key: string, fallback: T): T {
-  const value = kvCache[key];
+  const value = (demoOverlay ? demoOverlay.kv : kvCache)[key];
   return value === undefined ? fallback : clone(value as T);
 }
 
@@ -580,7 +563,7 @@ export function readUiValue<T>(key: string, fallback: T): T {
  * 给高频读取的模块做缓存用（见 session-map）。拿到的对象不能改；要改用 readUiValue。
  */
 export function peekUiValue(key: string): unknown {
-  return kvCache[key];
+  return (demoOverlay ? demoOverlay.kv : kvCache)[key];
 }
 
 const pendingWrites = new Set<Promise<unknown>>();
@@ -613,7 +596,7 @@ export function writeUiValue(key: string, value: unknown): boolean {
     return false;
   }
   cancelDebouncedKey(key);
-  kvCache[key] = clone(value);
+  (demoOverlay ? demoOverlay.kv : kvCache)[key] = clone(value);
   notify(key);
   commitPersistedKey(key, "set", value, activeStoreProfile(), true);
   return true;
@@ -625,7 +608,7 @@ export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250
     return false;
   }
   cancelDebouncedKey(key);
-  kvCache[key] = clone(value);
+  (demoOverlay ? demoOverlay.kv : kvCache)[key] = clone(value);
   notify(key);
   ensureUnloadFlush();
   const ownerGeneration = generation;
@@ -644,7 +627,7 @@ export function removeUiValue(key: string): boolean {
     return false;
   }
   cancelDebouncedKey(key);
-  delete kvCache[key];
+  delete (demoOverlay ? demoOverlay.kv : kvCache)[key];
   notify(key);
   commitPersistedKey(key, "remove", undefined, activeStoreProfile(), true);
   return true;
@@ -656,8 +639,9 @@ export function removeUiValueDebounced(key: string, delayMs = 250): boolean {
     return false;
   }
   cancelDebouncedKey(key);
-  const existed = key in kvCache;
-  delete kvCache[key];
+  const store = demoOverlay ? demoOverlay.kv : kvCache;
+  const existed = key in store;
+  delete store[key];
   if (existed) notify(key);
   ensureUnloadFlush();
   const ownerGeneration = generation;
@@ -723,11 +707,13 @@ export function __resetUiStoreForTests(
 }
 
 export async function recordUiTurnStats(stats: UiTurnStats): Promise<void> {
+  if (demoOverlay) { demoOverlay.turnStats.push(clone(stats)); return; }
   await bridge()?.uiStoreRecordTurnStats?.(stats).catch(() => {});
 }
 
 export async function getUiTurnStats(sessionId: string | undefined): Promise<UiTurnStats[]> {
   if (!sessionId) return [];
+  if (demoOverlay) return clone(demoOverlay.turnStats.filter((item) => item.sessionId === sessionId || item.gatewaySessionId === sessionId));
   try {
     return await bridge()?.uiStoreGetTurnStats?.({ sessionId }) ?? [];
   } catch {
@@ -736,6 +722,10 @@ export async function getUiTurnStats(sessionId: string | undefined): Promise<UiT
 }
 
 export async function getUiTurnStatsWindow(input: { sinceMs?: number; limit?: number } = {}): Promise<UiTurnStats[]> {
+  if (demoOverlay) {
+    const filtered = demoOverlay.turnStats.filter((item) => (item.createdAt ?? item.completedAt ?? item.startedAt ?? 0) >= (input.sinceMs ?? 0));
+    return clone(typeof input.limit === "number" && input.limit > 0 ? filtered.slice(-input.limit) : filtered);
+  }
   try {
     return await bridge()?.uiStoreGetTurnStatsWindow?.(input) ?? [];
   } catch {
@@ -746,6 +736,7 @@ export async function getUiTurnStatsWindow(input: { sinceMs?: number; limit?: nu
 export function recordUiEvent(
   input: Omit<UiEventInput, "id" | "ts"> & Partial<Pick<UiEventInput, "id" | "ts">>,
 ): void {
+  if (demoOverlay) return;
   const event: UiEventInput = {
     id: input.id ?? `evt-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     ts: input.ts ?? Date.now(),
