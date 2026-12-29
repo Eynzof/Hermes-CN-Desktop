@@ -132,6 +132,58 @@ function stripCliGuidance(text: string): string {
   return collapseWhitespace(cleaned);
 }
 
+const MODEL_CONFIG_FAILURE_REASON_CODES = new Set([
+  "missing_config", "model_unavailable", "provider_auth_or_access",
+  "provider_quota_limit", "provider_rate_limit", "provider_server_error", "context_overflow",
+]);
+
+const NON_MODEL_FAILURE_REASON_CODES = new Set([
+  "cancelled", "user_stop", "stopped", "max_rounds", "max_messages", "silent_round",
+  "queued_expired", "delivery_timeout", "runtime_offline", "runtime_draining",
+  "handoff_interrupted", "history_unreadable", "agent_blocked", "member_unavailable",
+]);
+
+const TLS_OR_CERT_ERROR_RE =
+  /\b(?:ssl_cert_verification|certificate_verify_failed|self[_ -]?signed certificate|unable to verify the first certificate|unable to get local issuer certificate|tls handshake|ssl[_ ]?error)\b|cert(?:ificate)?[^\n]{0,40}expired|证书校验失败/i;
+
+const NON_MODEL_CONTEXT_RE =
+  /\b(?:approval|approved|policy|sandbox|attachment|file|path|directory|filesystem|permission denied)\b|审批|附件|安全策略|权限不足/i;
+
+const DIRECT_MODEL_CONFIG_ERROR_RE =
+  /\bmodel\b[^\n]{0,160}\b(?:is(?:n't| not)\s+(?:loaded|available|found|supported|valid)|does\s+not\s+exist|not\s+found|not\s+loaded|unavailable|deprecated|invalid)\b|\b(?:model[_ ]not[_ ]found|unknown\s+model|invalid\s+model|no\s+such\s+model|currently\s+serving|missing[_ ]config|invalid[_ ]api[_ ]key|incorrect\s+api\s+key|missing\s+api\s+key|no\s+api\s+key(?:\s+configured)?|api\s+key\s+not\s+valid|launch_credentials_unavailable|unsupported_country_region_territory|rate[_ ]?limit(?:ed|_exceeded)?|too\s+many\s+requests|quota\s+exceeded|insufficient[_ ](?:balance|quota|credit)|credit\s+balance|payment\s+required|invalid\s+provider|unknown\s+provider|provider\s+not\s+configured|invalid\s+endpoint|declared\s+by\s+multiple\s+configured\s+providers|does\s+not\s+support\s+(?:tools|function\s+calling|images|vision|multimodal|reasoning))\b|模型[^。\n]{0,40}(?:不可用|不存在|未加载|无效|未配置|还没配置|不支持)|鉴权失败|密钥无效|拒绝了\s*API\s*Key|尚未配置模型服务|余额不足|额度不足|欠费|限流|请求过于频繁|模型配置|当前模型不支持/i;
+
+const HTTP_AUTH_OR_QUOTA_RE =
+  /\bhttp\s*(?:401|402|429)\b|\b(?:401\s+unauthori[sz]ed|402\s+payment\s+required|429\s+too\s+many\s+requests)\b/i;
+
+const CONTEXTUAL_HTTP_OR_AUTH_RE =
+  /\b(?:http\s*)?(?:403|404)\b|\b(?:unauthori[sz]ed|forbidden|authentication\s*(?:failed|error)|access\s+denied)\b/i;
+
+const MODEL_ENDPOINT_CONTEXT_RE =
+  /\b(?:model|provider|api|key|token|credential|auth|endpoint|base[_ ]?url|region|territory|chat\/completions|responses|openai|anthropic|claude|gemini|deepseek|ollama|vllm|lmstudio|openrouter)\b|模型|服务商|接口|地区|账号/i;
+
+/** 判断成员回合失败是否由模型 / 鉴权 / 限流 / 端点等模型配置问题引起，复用 H191 模型不可用规则并排除附件 404、审批拒绝与 TLS 错误。 */
+export function isModelConfigFailure(reasonCode?: string, errorText?: string): boolean {
+  const code = (reasonCode ?? "").trim().toLowerCase();
+  if (code) {
+    if (MODEL_CONFIG_FAILURE_REASON_CODES.has(code)) return true;
+    if (NON_MODEL_FAILURE_REASON_CODES.has(code)) return false;
+  }
+  const text = (errorText ?? "").trim();
+  if (!text || TLS_OR_CERT_ERROR_RE.test(text)) return false;
+  if (
+    CORE_MODEL_UNAVAILABLE_RE.test(text) ||
+    QUOTED_MODEL_UNAVAILABLE_RE.test(text) ||
+    PROVIDER_MODEL_UNAVAILABLE_RE.test(text) ||
+    DIRECT_MODEL_CONFIG_ERROR_RE.test(text)
+  ) {
+    return true;
+  }
+  if (NON_MODEL_CONTEXT_RE.test(text)) return false;
+  if (HTTP_AUTH_OR_QUOTA_RE.test(text)) return true;
+  const stripped = text.replace(LEADING_PROVIDER_LABEL_RE, "");
+  return CONTEXTUAL_HTTP_OR_AUTH_RE.test(stripped) && MODEL_ENDPOINT_CONTEXT_RE.test(stripped);
+}
+
 function extractUnavailableModel(text: string): { model: string; provider?: string } | null {
   if (FREE_TIER_REFUSAL_RE.test(text)) return null;
   for (const pattern of [CORE_MODEL_UNAVAILABLE_RE, QUOTED_MODEL_UNAVAILABLE_RE]) {

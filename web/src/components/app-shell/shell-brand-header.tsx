@@ -41,6 +41,25 @@ function resolveTargetVersion(state: SoftwareUpdateState): string | null {
   return raw ? versionLabel(raw) : null;
 }
 
+const COMPACT_VERSION_MAX_CHARS = 7;
+
+function resolveCompactAvailableLabel(targetVer: string | null): string {
+  if (!targetVer) return "有更新";
+  const bare = targetVer.replace(/^v/i, "").trim();
+  if (!bare || bare.length > COMPACT_VERSION_MAX_CHARS || /-cn\./i.test(bare) || bare.includes("-")) {
+    return "有更新";
+  }
+  return bare;
+}
+
+function resolveCompactCheckingLabel(uiVersion: string): string {
+  const bare = uiVersion.replace(/^v/i, "").trim();
+  if (!bare || bare.length > COMPACT_VERSION_MAX_CHARS || /-cn\./i.test(bare) || bare.includes("-")) {
+    return "检查中";
+  }
+  return uiVersion;
+}
+
 export function resolveVersionTag(
   state: SoftwareUpdateState,
   supported: boolean,
@@ -60,7 +79,6 @@ export function resolveVersionTag(
   }
 
   const targetVer = resolveTargetVersion(state);
-  const compactTargetVer = targetVer ? targetVer.replace(/^v/i, "") : null;
   const statusText = updateStatusLabel(state);
 
   if (!showsUpdateIndicator(state)) {
@@ -82,7 +100,7 @@ export function resolveVersionTag(
       return {
         tone: "available",
         iconKind: "arrow",
-        label: compact ? (compactTargetVer ?? "更新") : (targetVer ?? "有更新"),
+        label: compact ? resolveCompactAvailableLabel(targetVer) : (targetVer ?? "有更新"),
         ariaLabel: prompt,
         title: prompt,
         attention: true,
@@ -123,7 +141,7 @@ export function resolveVersionTag(
       return {
         tone: "neutral",
         iconKind: "spinner",
-        label: uiVersion,
+        label: compact ? resolveCompactCheckingLabel(uiVersion) : uiVersion,
         ariaLabel: `软件更新：${statusText}`,
         title: `${statusText} · 当前 ${uiVersion}`,
         attention: false,

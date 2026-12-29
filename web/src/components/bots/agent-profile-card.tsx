@@ -1,7 +1,7 @@
 // 智能体（档案）资料卡：点常驻对话、群聊里的智能体头像弹出。头部是这个档案自己的头像、名字、@名字，
 // 下面是简介、档案名、模型；底部按入口给不同的按钮。卡里打开的编辑框都作用在这个档案上，
 // 不是当前激活的档案。各入口放哪些按钮见总控笔记 group-chat-polish/avatar-menu.zh.md。
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSetAtom } from "jotai";
 import {
@@ -38,7 +38,15 @@ function asEditable(profile: RosterProfile, profiles: readonly RosterProfile[]):
 /** 打开着的编辑框。只在打开时才去读名册和档案列表。 */
 function AgentDialogHost({ kind, profile: name, onClose }: { kind: AgentDialogKind; profile: string; onClose: () => void }) {
   const { profiles, agents } = useAgents();
-  const summaries = useProfiles().data ?? [];
+  const profilesQuery = useProfiles();
+  const summaries = profilesQuery.data ?? [];
+  const summary = summaries.find((row) => row.name === name);
+  const missingSummary = kind !== "edit" && !profilesQuery.isPending && !summary;
+
+  useEffect(() => {
+    if (missingSummary) onClose();
+  }, [missingSummary, onClose]);
+
   if (kind === "edit") {
     const agent = agents.find((row) => row.name === name);
     const profile = agent ?? profiles.find((row) => row.name === name);
@@ -53,7 +61,6 @@ function AgentDialogHost({ kind, profile: name, onClose }: { kind: AgentDialogKi
       />
     );
   }
-  const summary = summaries.find((row) => row.name === name);
   if (!summary) return null;
   return kind === "soul" ? (
     <ProfileSoulDialog profile={summary} onClose={onClose} />
@@ -84,9 +91,10 @@ export function useAgentDialogs(): {
 } {
   const [current, setCurrent] = useState<{ kind: AgentDialogKind; profile: string } | null>(null);
   const open = useCallback<OpenAgentDialog>((kind, profile) => setCurrent({ kind, profile }), []);
+  const close = useCallback(() => setCurrent(null), []);
   return {
     open,
-    element: current ? <AgentDialogHost kind={current.kind} profile={current.profile} onClose={() => setCurrent(null)} /> : null,
+    element: current ? <AgentDialogHost kind={current.kind} profile={current.profile} onClose={close} /> : null,
   };
 }
 

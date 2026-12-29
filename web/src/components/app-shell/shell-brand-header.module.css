@@ -225,6 +225,12 @@
   text-box: trim-both cap alphabetic;
 }
 
+.versionTag[data-compact="true"] .versionText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .spinIcon {
   animation: shellBrandSpin 1s linear infinite;
 }

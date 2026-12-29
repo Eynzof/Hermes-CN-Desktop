@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   GroupRoom,
   GroupRoomContext,
@@ -25,6 +25,7 @@ import {
 } from "@/components/group-chat/member-card";
 import { useOpenAgentChat } from "@/hooks/use-agents";
 import { useGroupRoomActions } from "@/hooks/use-group-chat";
+import { useProfiles } from "@/hooks/use-profiles";
 import type {
   GroupAggregatedAttachment,
   GroupDeliverableRef,
@@ -36,7 +37,7 @@ import {
   mergeGroupRoster,
   rosterProblemText,
 } from "@/lib/group-chat/roster";
-import type { GroupMemberLive } from "@/lib/group-chat/timeline";
+import { resolveLocalMemberProfile, type GroupMemberLive } from "@/lib/group-chat/timeline";
 import s from "./group-collab-rail.module.css";
 
 function formatElapsedSec(startedAt: number | undefined, nowMs: number): string {
@@ -51,6 +52,7 @@ function CollabMemberCard({
   isLead,
   canPromoteLead,
   nowMs,
+  localProfileNames,
   onMention,
   onPromoteLead,
   onError,
@@ -60,6 +62,7 @@ function CollabMemberCard({
   isLead: boolean;
   canPromoteLead: boolean;
   nowMs: number;
+  localProfileNames: ReadonlySet<string>;
   onMention: (handle: string) => void;
   onPromoteLead: () => void;
   onError: (msg: string) => void;
@@ -67,6 +70,14 @@ function CollabMemberCard({
   const { name, profile } = useMemberIdentity(member);
   const openChat = useOpenAgentChat();
   const openAgentDialog = useOpenAgentDialog();
+  const localProfile = resolveLocalMemberProfile(member);
+  const localIdentity = localProfile ? profile : undefined;
+  const canSwitchModel = Boolean(
+    openAgentDialog &&
+      localProfile &&
+      localIdentity &&
+      localProfileNames.has(localProfile),
+  );
   const isWorking = status?.phase === "working";
   const motionState = isWorking ? (status?.tool ? "tool" : "thinking") : "idle";
 
@@ -101,28 +112,30 @@ function CollabMemberCard({
           {isLead ? <span className={s.leadBadge}>组长</span> : null}
         </div>
         <div className={s.memberMetaRow}>
-          {profile?.model ? (
-            openAgentDialog ? (
+          {localIdentity?.model ? (
+            canSwitchModel && localProfile && openAgentDialog ? (
               <button
                 type="button"
                 className={s.memberModelBtn}
                 title="切换模型"
-                aria-label={`为 ${name} 切换模型（${profile.model}）`}
-                onClick={() => openAgentDialog("model", member.profile)}
+                aria-label={`为 ${name} 切换模型（${localIdentity.model}）`}
+                onClick={() => openAgentDialog("model", localProfile)}
               >
-                {profile.model}
+                {localIdentity.model}
               </button>
             ) : (
-              <span className={s.memberModel}>{profile.model}</span>
+              <span className={s.memberModel} title={localIdentity.model}>
+                {localIdentity.model}
+              </span>
             )
           ) : null}
-          {profile?.model ? <span aria-hidden="true">·</span> : null}
+          {localIdentity?.model ? <span aria-hidden="true">·</span> : null}
           <span className={s.memberLive} data-phase={status?.phase ?? "idle"}>
             {statusText}
           </span>
         </div>
-        {profile?.description ? (
-          <div className={s.memberDesc}>{profile.description}</div>
+        {localIdentity?.description ? (
+          <div className={s.memberDesc}>{localIdentity.description}</div>
         ) : null}
         <div className={s.memberActions}>
           <button
@@ -143,14 +156,13 @@ function CollabMemberCard({
             <ImChatBubbleIcon size={12} aria-hidden="true" />
             <span>私聊</span>
           </button>
-          {openAgentDialog ? (
+          {canSwitchModel && localProfile && openAgentDialog ? (
             <button
               type="button"
               className={s.miniBtn}
               data-testid={`collab-member-model-${member.member_id}`}
-              disabled={!profile}
-              title={profile ? `为 ${name} 切换模型` : "该成员档案不可用"}
-              onClick={() => openAgentDialog("model", member.profile)}
+              title={`为 ${name} 切换模型`}
+              onClick={() => openAgentDialog("model", localProfile)}
             >
               <AiModelIcon size={12} aria-hidden="true" />
               <span>换模型</span>
@@ -192,6 +204,11 @@ export function CollabMembersTab({
 }: CollabMembersTabProps) {
   const actions = useGroupRoomActions(room.room_id);
   const { rows: candidates } = useGroupCandidates();
+  const profileSummaries = useProfiles().data;
+  const localProfileNames = useMemo(
+    () => new Set((profileSummaries ?? []).map((row) => row.name)),
+    [profileSummaries],
+  );
   const routing: GroupRoutingMode = context?.routing ?? "everyone";
   const leadId = context?.lead_member_id ?? "";
 
@@ -460,6 +477,7 @@ export function CollabMembersTab({
               isLead={routing === "lead" && leadId === member.member_id}
               canPromoteLead={routing === "lead"}
               nowMs={nowMs}
+              localProfileNames={localProfileNames}
               onMention={onMention}
               onPromoteLead={() => void promoteLead(member.member_id)}
               onError={setError}

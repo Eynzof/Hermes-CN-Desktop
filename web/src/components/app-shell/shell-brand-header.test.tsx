@@ -242,7 +242,36 @@ describe("ShellBrandHeader", () => {
 
     expect(
       resolveVersionTag({ ...baseState, phase: "available" }, true, "v1.0.8", { compact: true }),
-    ).toMatchObject({ label: "更新", iconKind: "arrow" });
+    ).toMatchObject({ label: "有更新", iconKind: "arrow" });
+
+    // P2-4: long runtime version strings (e.g. 0.21.0-cn.18 or >7 chars) fall back to 有更新 in 72px rail
+    expect(
+      resolveVersionTag(
+        {
+          ...baseState,
+          phase: "available",
+          targets: [
+            {
+              kind: "runtime",
+              version: "0.21.0-cn.18",
+              currentVersion: "0.21.0-cn.17",
+              notes: null,
+              publishedAt: null,
+              size: null,
+            },
+          ],
+        },
+        true,
+        "v1.0.8",
+        { compact: true },
+      ),
+    ).toMatchObject({
+      tone: "available",
+      iconKind: "arrow",
+      label: "有更新",
+      title: "发现新版本 v0.21.0-cn.18，点击前往更新",
+      ariaLabel: "发现新版本 v0.21.0-cn.18，点击前往更新",
+    });
 
     expect(
       resolveVersionTag({ ...baseState, phase: "downloading", progress: null }, true, "v1.0.8", {

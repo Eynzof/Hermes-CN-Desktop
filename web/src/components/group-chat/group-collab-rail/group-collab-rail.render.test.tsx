@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@hermes/protocol";
@@ -16,6 +19,8 @@ const h = vi.hoisted(() => ({
   disband: vi.fn(async () => ({})),
   openChat: vi.fn(),
   confirm: vi.fn(async (_opts?: { body?: string }) => true),
+  profileSummaries: [{ name: "chief" }, { name: "cfo" }, { name: "archivist" }, { name: "reviewer" }],
+  openModelDialogSpy: vi.fn(),
 }));
 
 vi.mock("@/hooks/use-group-chat", () => ({
@@ -32,11 +37,13 @@ vi.mock("@/hooks/use-agents", () => ({
       { name: "chief", model: "claude-opus-5-6", description: "议题拆解与拍板" },
       { name: "cfo", model: "gpt-6.3-astra", description: "毛利核算与风控" },
       { name: "archivist", model: "", description: "纪要整理与归档" },
+      { name: "reviewer", model: "local-reviewer-model", description: "本机代码评审" },
     ],
     agents: [
       { name: "chief", label: "幕僚长", handle: "chief", model: "claude-opus-5-6", description: "议题拆解与拍板" },
       { name: "cfo", label: "财务官", handle: "cfo", model: "gpt-6.3-astra", description: "毛利核算与风控" },
       { name: "archivist", label: "档案官", handle: "archivist", model: "", description: "纪要整理与归档" },
+      { name: "reviewer", label: "本机评审员", handle: "reviewer", model: "local-reviewer-model", description: "本机代码评审" },
     ],
   }),
   useOpenAgentChat: () => ({ mutate: h.openChat, isPending: false }),
@@ -45,17 +52,21 @@ vi.mock("@/hooks/use-agents", () => ({
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
   useProfiles: () => ({
-    data: [{ name: "chief" }, { name: "cfo" }, { name: "archivist" }],
+    data: h.profileSummaries,
+    isPending: false,
   }),
 }));
 vi.mock("@/components/profiles/profile-editors", () => ({
   ProfileSoulDialog: () => null,
-  ProfileModelDialog: ({ profile, onClose }: { profile: { name: string }; onClose: () => void }) => (
-    <div role="dialog" aria-label="模型设置" data-testid="collab-profile-model-dialog">
-      <span>切换模型：{profile.name}</span>
-      <button type="button" onClick={onClose}>关闭</button>
-    </div>
-  ),
+  ProfileModelDialog: ({ profile, onClose }: { profile: { name: string }; onClose: () => void }) => {
+    h.openModelDialogSpy(profile.name);
+    return (
+      <div role="dialog" aria-label="模型设置" data-testid="collab-profile-model-dialog">
+        <span>切换模型：{profile.name}</span>
+        <button type="button" onClick={onClose}>关闭</button>
+      </div>
+    );
+  },
 }));
 vi.mock("@/components/group-chat/create-group-dialog", () => ({
   useGroupCandidates: () => ({
@@ -98,6 +109,8 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     h.disband.mockClear();
     h.openChat.mockClear();
     h.confirm.mockClear().mockResolvedValue(true);
+    h.profileSummaries = [{ name: "chief" }, { name: "cfo" }, { name: "archivist" }, { name: "reviewer" }];
+    h.openModelDialogSpy.mockClear();
   });
 
   afterEach(cleanup);
@@ -436,5 +449,84 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     expect(archivistSwitchBtn.textContent).toContain("换模型");
     fireEvent.click(archivistSwitchBtn);
     expect(screen.getByTestId("collab-profile-model-dialog").textContent).toContain("切换模型：archivist");
+  });
+
+  it("H222-R2 (P1 + P2-1 + P2-3)：远端 peer 同名碰撞与缺失 summary 不展示可点击换模型入口，且长模型 ID 单行省略不挤出操作按钮", () => {
+    h.profileSummaries = [{ name: "chief" }, { name: "reviewer" }];
+    const roomWithPeer: GroupRoom = {
+      ...room,
+      members: [
+        { member_id: "chief", profile: "chief", handle: "chief", display_name: "幕僚长", target: { kind: "local", profile: "chief" } },
+        // Missing summary (cfo omitted from profileSummaries)
+        { member_id: "cfo", profile: "cfo", handle: "cfo", display_name: "财务官", target: { kind: "local", profile: "cfo" } },
+        // Remote peer colliding with local profile "reviewer"
+        {
+          member_id: "member-reviewer",
+          profile: "reviewer",
+          handle: "reviewer",
+          display_name: "远端评审员",
+          target: { kind: "peer", peer_id: "peer-1", installation_id: "inst-remote", profile: "reviewer" },
+        },
+      ],
+    };
+
+    render(
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <AgentDialogsProvider>
+            <GroupCollabRail
+              room={roomWithPeer}
+              context={{ purpose: "", notes: "", routing: "lead", lead_member_id: "chief" }}
+              driver={null}
+              live={new Map()}
+              busy={false}
+              open
+              activeTab="members"
+              onSelectTab={vi.fn()}
+              attachments={[]}
+              deliverables={[]}
+              onMention={vi.fn()}
+              onJumpToMessage={vi.fn()}
+              onArchived={vi.fn()}
+              onDisbanded={vi.fn()}
+            />
+          </AgentDialogsProvider>
+        </MemberDirectoryProvider>
+      </MemoryRouter>,
+    );
+
+    // Remote peer card must NOT expose model button or 「换模型」 button (zero local write risk)
+    const peerCard = screen.getByTestId("collab-member-member-reviewer");
+    expect(within(peerCard).queryByTestId("collab-member-model-member-reviewer")).toBeNull();
+    expect(within(peerCard).queryByRole("button", { name: /切换模型|换模型|local-reviewer-model/ })).toBeNull();
+
+    // Local member with missing profile summary must NOT expose clickable model switch buttons
+    const cfoCard = screen.getByTestId("collab-member-cfo");
+    expect(within(cfoCard).queryByTestId("collab-member-model-cfo")).toBeNull();
+    expect(within(cfoCard).queryByRole("button", { name: /gpt-6\.3-astra/ })).toBeNull();
+    expect(h.openModelDialogSpy).not.toHaveBeenCalled();
+
+    // Active local member with valid summary still works
+    expect(screen.getByTestId("collab-member-model-chief")).toBeTruthy();
+
+    // P2-3 CSS contract: narrow 320px rail clamps long underscore model IDs without pushing 设为组长 off right edge
+    const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "group-collab-rail.module.css");
+    const css = fs.readFileSync(cssPath, "utf8");
+    const memberInfoRule = css.match(/\.memberInfo\s*\{[^}]*\}/)?.[0] ?? "";
+    const memberMetaRowRule = css.match(/\.memberMetaRow\s*\{[^}]*\}/)?.[0] ?? "";
+    const memberModelRule = css.match(/\.memberModel\s*\{[^}]*\}/)?.[0] ?? "";
+    const memberModelBtnRule = css.match(/\.memberModelBtn\s*\{[^}]*\}/)?.[0] ?? "";
+    const memberActionsRule = css.match(/\.memberActions\s*\{[^}]*\}/)?.[0] ?? "";
+
+    expect(memberInfoRule).toContain("min-width: 0");
+    expect(memberInfoRule).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(memberMetaRowRule).toContain("min-width: 0");
+    expect(memberModelRule).toContain("text-overflow: ellipsis");
+    expect(memberModelRule).toContain("overflow: hidden");
+    expect(memberModelRule).toContain("white-space: nowrap");
+    expect(memberModelBtnRule).toContain("text-overflow: ellipsis");
+    expect(memberModelBtnRule).toContain("overflow: hidden");
+    expect(memberModelBtnRule).toContain("white-space: nowrap");
+    expect(memberActionsRule).toContain("flex-wrap: wrap");
   });
 });

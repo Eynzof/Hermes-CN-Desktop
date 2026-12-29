@@ -1,6 +1,7 @@
 import type { GroupMemberActivity, GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
 import { messageAttachments, type GroupMessageAttachment } from "./attachments";
-import { isHandoffMismatch, resolveGroupEventReason } from "./labels";
+import { isHandoffMismatch, isModelConfigFailure, resolveGroupEventReason } from "./labels";
+export { isModelConfigFailure };
 import { parseMentions } from "./mentions";
 import { memberLabel } from "./roster";
 
@@ -102,29 +103,18 @@ export type GroupTimelineItem =
 
 export type GroupUserMessageStatus = "queued" | "unanswered" | "unreadable";
 
-const MODEL_CONFIG_FAILURE_REASON_CODES = new Set([
-  "missing_config", "model_unavailable", "provider_auth_or_access",
-  "provider_quota_limit", "provider_rate_limit", "provider_server_error", "context_overflow",
-]);
-
-const NON_MODEL_FAILURE_REASON_CODES = new Set([
-  "cancelled", "user_stop", "stopped", "max_rounds", "max_messages", "silent_round",
-  "queued_expired", "delivery_timeout", "runtime_offline", "runtime_draining",
-  "handoff_interrupted", "history_unreadable", "agent_blocked", "member_unavailable",
-]);
-
-const MODEL_CONFIG_FAILURE_ERROR_RE =
-  /\b(?:http\s*)?(?:401|402|403|404|429)\b|\bmodel\b[^.\n]{0,160}\b(?:is(?:n't| not)\s+(?:loaded|available|found|supported|valid)|does\s+not\s+exist|not\s+found|not\s+loaded|unavailable|deprecated)\b|\b(?:not\s+loaded|currently\s+serving|model[_ ]not[_ ]found|unknown\s+model|invalid\s+model|no\s+such\s+model|does\s+not\s+exist|missing[_ ]config|unauthori[sz]ed|forbidden|invalid[_ ]api[_ ]key|incorrect\s+api\s+key|missing\s+api\s+key|no\s+api\s+key|api\s+key\s+not\s+valid|authentication\s*(?:failed|error)?|access\s+denied|launch_credentials_unavailable|unsupported_country_region_territory|rate[_ ]?limit(?:ed)?|too\s+many\s+requests|quota\s+exceeded|insufficient[_ ](?:balance|quota|credit)|credit\s+balance|payment\s+required|provider\s+(?:said|error|unavailable|not\s+configured|failed)|invalid\s+provider|unknown\s+provider|invalid\s+endpoint|endpoint\s+(?:not\s+found|unavailable|invalid|error)|base[_ ]?url|declared\s+by\s+multiple\s+configured\s+providers|does\s+not\s+support\s+(?:tools|function\s+calling|images|vision|multimodal|reasoning))\b|模型[^。\n]{0,40}(?:不可用|不存在|未加载|无效|未配置|还没配置|不支持)|鉴权失败|密钥无效|拒绝了\s*API\s*Key|尚未配置模型服务|访问凭证|无权访问|余额不足|额度不足|欠费|限流|请求过于频繁|模型配置|模型服务|当前模型不支持|服务商|端点/i;
-
-/** 判断成员回合失败是否由模型 / 鉴权 / 限流 / 端点等模型配置问题引起，避免对取消、轮次上限等误触发切换模型。 */
-export function isModelConfigFailure(reasonCode?: string, errorText?: string): boolean {
-  const code = (reasonCode ?? "").trim().toLowerCase();
-  if (code) {
-    if (MODEL_CONFIG_FAILURE_REASON_CODES.has(code)) return true;
-    if (NON_MODEL_FAILURE_REASON_CODES.has(code)) return false;
+/** 仅当成员是当前群内本机成员（非远端 peer）且 target.profile 与 member.profile 一致时返回本机档案名。 */
+export function resolveLocalMemberProfile(member: GroupRoomMember | undefined): string | null {
+  if (!member) return null;
+  const profile = member.profile?.trim();
+  if (!profile) return null;
+  const target = member.target;
+  if (target != null) {
+    if (target.kind !== "local") return null;
+    const targetProfile = typeof target.profile === "string" ? target.profile.trim() : "";
+    if (targetProfile && targetProfile !== profile) return null;
   }
-  const text = (errorText ?? "").trim();
-  return text ? MODEL_CONFIG_FAILURE_ERROR_RE.test(text) : false;
+  return profile;
 }
 
 /**
@@ -446,7 +436,11 @@ export function buildGroupTimeline(
       }
     }
   }
-  for (const member of members) roster.set(member.member_id, member);
+  const activeMembers = new Map<string, GroupRoomMember>();
+  for (const member of members) {
+    roster.set(member.member_id, member);
+    activeMembers.set(member.member_id, member);
+  }
 
   const nameOf = (id: string, actorLabel?: string | null) => {
     const member = roster.get(id);
@@ -572,9 +566,16 @@ export function buildGroupTimeline(
         break;
       case "turn.failed": {
         const id = memberId || (event.actor.kind === "member" ? event.actor.id : "");
-        const member = id ? roster.get(id) : undefined;
+        const localProfile = resolveLocalMemberProfile(id ? activeMembers.get(id) : undefined);
+        const actorProfile = str(event.actor.profile).trim();
+        const payloadProfile = str(payload.profile).trim();
+        const profile =
+          localProfile &&
+          (!actorProfile || actorProfile === localProfile) &&
+          (!payloadProfile || payloadProfile === localProfile)
+            ? localProfile
+            : undefined;
         const displayName = nameOf(id, event.actor.kind === "member" ? event.actor.display_name : undefined);
-        const profile = str(event.actor.profile).trim() || str(payload.profile).trim() || member?.profile || undefined;
         const rawError = str(payload.error).trim();
         const rawReason = str(payload.reason).trim();
         const errorText =

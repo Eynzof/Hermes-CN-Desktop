@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoomMember } from "@hermes/protocol";
-import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
+import { AgentDialogsProvider, useOpenAgentDialog } from "@/components/bots/agent-profile-card";
 import type { GroupMemberLive, GroupTimelineItem } from "@/lib/group-chat/timeline";
 import { GroupTimeline } from "./group-timeline";
 import { MemberDirectoryProvider } from "./member-card";
@@ -44,13 +44,30 @@ const cfo = {
   revisions: {},
   canonical: null,
 };
+const reviewer = {
+  name: "reviewer",
+  isDefault: false,
+  displayName: "",
+  description: "",
+  model: "local-reviewer-model",
+  provider: "openai",
+  hasAvatar: false,
+  uiMeta: null,
+  revisions: {},
+  canonical: null,
+};
+const profileState = vi.hoisted(() => ({
+  summaries: [{ name: "alice" }, { name: "archivist" }, { name: "cfo" }, { name: "reviewer" }],
+  modelWriteSpy: vi.fn(),
+}));
 vi.mock("@/hooks/use-agents", () => ({
   useAgents: () => ({
-    profiles: [alice, archivist, cfo],
+    profiles: [alice, archivist, cfo, reviewer],
     agents: [
       { ...alice, meta: { title: "研究员" }, handle: "alice", label: "研究员", hidden: false },
       { ...archivist, meta: { title: "档案官" }, handle: "archivist", label: "档案官", hidden: false },
       { ...cfo, meta: { title: "财务官" }, handle: "cfo", label: "财务官", hidden: false },
+      { ...reviewer, meta: { title: "本机评审员" }, handle: "reviewer", label: "本机评审员", hidden: false },
     ],
   }),
   useOpenAgentChat: () => ({ mutate: vi.fn(), isPending: false }),
@@ -58,16 +75,19 @@ vi.mock("@/hooks/use-agents", () => ({
 }));
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
-  useProfiles: () => ({ data: [{ name: "alice" }, { name: "archivist" }, { name: "cfo" }] }),
+  useProfiles: () => ({ data: profileState.summaries, isPending: false }),
 }));
 vi.mock("@/components/profiles/profile-editors", () => ({
   ProfileSoulDialog: ({ profile }: { profile: { name: string } }) => <div role="dialog" aria-label="编辑人格">{profile.name}</div>,
-  ProfileModelDialog: ({ profile, onClose }: { profile: { name: string }; onClose: () => void }) => (
-    <div role="dialog" aria-label="模型设置" data-testid="profile-model-dialog">
-      <span>模型配置：{profile.name}</span>
-      <button type="button" onClick={onClose}>关闭</button>
-    </div>
-  ),
+  ProfileModelDialog: ({ profile, onClose }: { profile: { name: string }; onClose: () => void }) => {
+    profileState.modelWriteSpy(profile.name);
+    return (
+      <div role="dialog" aria-label="模型设置" data-testid="profile-model-dialog">
+        <span>模型配置：{profile.name}</span>
+        <button type="button" onClick={onClose}>关闭</button>
+      </div>
+    );
+  },
 }));
 vi.mock("@/components/bots/agent-edit-dialog", () => ({
   AgentEditDialog: ({ agent }: { agent: { name: string } }) => <div role="dialog" aria-label="编辑智能体">编辑 {agent.name}</div>,
@@ -77,9 +97,16 @@ vi.mock("@/components/chat/markdown-renderer", () => ({
 }));
 
 const members: GroupRoomMember[] = [
-  { member_id: "alice", profile: "alice", handle: "alice" },
-  { member_id: "archivist", profile: "archivist", handle: "archivist", display_name: "档案官" },
-  { member_id: "cfo", profile: "cfo", handle: "cfo", display_name: "财务官" },
+  { member_id: "alice", profile: "alice", handle: "alice", target: { kind: "local", profile: "alice" } },
+  { member_id: "archivist", profile: "archivist", handle: "archivist", display_name: "档案官", target: { kind: "local", profile: "archivist" } },
+  { member_id: "cfo", profile: "cfo", handle: "cfo", display_name: "财务官", target: { kind: "local", profile: "cfo" } },
+  {
+    member_id: "member-reviewer",
+    profile: "reviewer",
+    handle: "reviewer",
+    display_name: "远端评审员",
+    target: { kind: "peer", peer_id: "peer-1", installation_id: "inst-remote", profile: "reviewer" },
+  },
 ];
 
 function view(live: Map<string, GroupMemberLive>, items: readonly GroupTimelineItem[] = []) {
@@ -180,5 +207,91 @@ describe("「正在回复」那一行的资料卡", () => {
 
     fireEvent.click(cfoBtn);
     expect(screen.getByTestId("profile-model-dialog").textContent).toContain("模型配置：cfo");
+  });
+
+  it("H222-R2 (P1 + P2-1)：远端 peer 同名碰撞、已移出成员与缺失 summary 均不展示切换模型入口，且缺失 summary 打开请求不会滞留到后续 refetch 意外弹出", () => {
+    profileState.modelWriteSpy.mockClear();
+    profileState.summaries = [{ name: "alice" }, { name: "archivist" }, { name: "reviewer" }];
+
+    const noticeItems: GroupTimelineItem[] = [
+      // P1: remote peer colliding with local "reviewer" profile
+      {
+        type: "notice",
+        key: "n-peer",
+        seq: 10,
+        tone: "error",
+        text: "远端评审员 没能回复：Model 'qwen3.8' isn't available",
+        at: 1_800_000_010,
+        memberId: "member-reviewer",
+        profile: "reviewer",
+        memberName: "远端评审员",
+        reasonCode: "model_unavailable",
+        errorText: "Model 'qwen3.8' isn't available",
+      },
+      // P2-1: departed member (not in current active members)
+      {
+        type: "notice",
+        key: "n-departed",
+        seq: 11,
+        tone: "error",
+        text: "已离群成员 没能回复：模型不可用",
+        at: 1_800_000_011,
+        memberId: "departed",
+        profile: "alice",
+        memberName: "已离群成员",
+        reasonCode: "model_unavailable",
+        errorText: "Model 'qwen3.8' isn't available",
+      },
+      // P2-1: active local member whose summary is missing from useProfiles() (cfo omitted above)
+      {
+        type: "notice",
+        key: "n-missing-summary",
+        seq: 12,
+        tone: "error",
+        text: "财务官 没能回复：模型不可用",
+        at: 1_800_000_012,
+        memberId: "cfo",
+        profile: "cfo",
+        memberName: "财务官",
+        reasonCode: "model_unavailable",
+        errorText: "Model 'qwen3.8' isn't available",
+      },
+    ];
+
+    render(view(new Map(), noticeItems));
+    expect(screen.queryAllByTestId("group-notice-switch-model")).toHaveLength(0);
+    expect(profileState.modelWriteSpy).not.toHaveBeenCalled();
+
+    // Verify AgentDialogHost clears stale request when summary is missing so later refetch won't pop up
+    cleanup();
+    function TriggerMissing() {
+      const open = useOpenAgentDialog();
+      return (
+        <button type="button" onClick={() => open?.("model", "cfo")}>
+          打开缺失档案
+        </button>
+      );
+    }
+    const { rerender } = render(
+      <MemoryRouter>
+        <AgentDialogsProvider>
+          <TriggerMissing />
+        </AgentDialogsProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "打开缺失档案" }));
+    expect(screen.queryByTestId("profile-model-dialog")).toBeNull();
+
+    // Simulate subsequent useProfiles() refetch returning "cfo"
+    profileState.summaries = [{ name: "alice" }, { name: "archivist" }, { name: "cfo" }, { name: "reviewer" }];
+    rerender(
+      <MemoryRouter>
+        <AgentDialogsProvider>
+          <TriggerMissing />
+        </AgentDialogsProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("profile-model-dialog")).toBeNull();
+    expect(profileState.modelWriteSpy).not.toHaveBeenCalled();
   });
 });
