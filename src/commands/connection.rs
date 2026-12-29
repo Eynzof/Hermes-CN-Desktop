@@ -1055,6 +1055,7 @@ pub(crate) async fn apply_managed(
             crate::desktop_control::ManagedRuntimeDesiredState::Running,
         )?;
         crate::supervisor::ensure_managed_background_tasks_started(app);
+        crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
         crate::supervisor::resume_after_manual_restart();
         return Ok(ApplyConnectionResult {
             ok: true,
@@ -1137,6 +1138,7 @@ pub(crate) async fn apply_managed(
         crate::desktop_control::ManagedRuntimeDesiredState::Running,
     )?;
     crate::supervisor::ensure_managed_background_tasks_started(app);
+    crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
     crate::supervisor::resume_after_manual_restart();
     Ok(ApplyConnectionResult {
         ok: true,

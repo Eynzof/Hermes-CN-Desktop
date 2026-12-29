@@ -503,6 +503,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 fn should_skip_profile_root_entry(profile: &str, name: &str) -> bool {
     name == ".backup-import-staging"
         || name == ".migration-staging"
+        || name == crate::bundled_skills_ledger::TXN_ROOT_DIR
         || (profile == "default" && matches!(name, "profiles" | "active_profile"))
 }
 
@@ -1223,6 +1224,7 @@ fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<Option<St
             err
         ))
     })?;
+    crate::bundled_skills_ledger::invalidate_seeded_root(&target.join("skills"));
     if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
         let marker = parent.join(".deleted").join(name);
         match fs::remove_file(&marker) {
@@ -1924,7 +1926,7 @@ where
         ));
     }
 
-    crate::app::seed_managed_profile(state, target_home.clone());
+    crate::app::seed_managed_profile(state, target_home.clone(), true);
     match switch_plan {
         RestoreSwitchPlan::Refuse(reason) => {
             return Ok(base_result(
@@ -2079,6 +2081,42 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort();
         names
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn curated_restore_invalidates_previous_profile_with_same_name() {
+        crate::app::assert_curated_republished(|staging, target| {
+            install_staging_profile(staging, target).unwrap();
+        });
+    }
+
+    #[test]
+    fn curated_export_skips_root_transactions_but_preserves_ledger() {
+        use crate::bundled_skills_ledger::{LEDGER_FILE, TXN_ROOT_DIR};
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("work");
+        let zip = tmp.path().join("backup.zip");
+        write(&home.join(LEDGER_FILE), r#"{"skills":{}}"#);
+        write(&home.join(TXN_ROOT_DIR).join("intents/test.json"), "intent");
+        write(
+            &home.join(TXN_ROOT_DIR).join("backups/test/SKILL.md"),
+            "backup",
+        );
+        write(
+            &home.join("notes").join(TXN_ROOT_DIR).join("keep.txt"),
+            "user",
+        );
+        export_profile_backup_to_path(&home, "work", &zip).unwrap();
+        let names = zip_names(&zip);
+        assert!(names.contains(&format!("profile/{LEDGER_FILE}")));
+        assert!(names.contains(&format!("profile/notes/{TXN_ROOT_DIR}/keep.txt")));
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with(&format!("profile/{TXN_ROOT_DIR}/"))),
+            "{names:?}"
+        );
     }
 
     #[test]

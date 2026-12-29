@@ -170,7 +170,7 @@ pub(crate) fn switch_active_profile(
     drop(guard);
     // The gateway owns ordinary profile creation. A newly selected profile
     // may not have existed during the desktop's startup scan.
-    crate::app::seed_managed_profile(state, new_home);
+    crate::app::seed_managed_profile(state, new_home, name != "default");
     crate::gateway_telemetry::trigger_wake("profile");
     Ok(selected)
 }

@@ -1,8 +1,10 @@
 //! Shared desktop startup and Tauri command registration.
 
 mod startup;
-pub(crate) use startup::seed_managed_profile;
+#[cfg(test)]
+pub(crate) use startup::curated_skills_tests::assert_curated_republished;
 use startup::*;
+pub(crate) use startup::{seed_managed_homes, seed_managed_profile};
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -354,7 +356,7 @@ pub fn run_with_extensions(
 
             // Never wait on disk hashes or another process's ledger lock, even
             // when the caller explicitly requested synchronous gateway startup.
-            seed_curated_skills_on_startup(&backend, hermes_home_base, bundled_resource_dir.clone());
+            seed_curated_skills_on_startup(app.handle(), &backend, hermes_home_base);
 
             // --- Default path: connect to the managed gateway in the background. ---
             if async_bootstrap {

@@ -26,12 +26,14 @@
 //! - Symlink detection relies solely on `Metadata::file_type().is_symlink()` so Windows OneDrive
 //!   cloud placeholders and WOF reparse points are not misclassified as symlinks.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -48,7 +50,7 @@ pub const LOCK_FILE: &str = ".skills-bundled.lock";
 /// Safe retirement directory under `state_dir` (`<state_dir>/.trash/<name>-<ts>`).
 pub const TRASH_DIR: &str = ".trash";
 /// Hidden transaction root placed beside `skills_root` (same volume, outside Core skill scans).
-pub const TXN_ROOT_DIR: &str = ".skills-bundled-txn";
+pub(crate) const TXN_ROOT_DIR: &str = ".skills-bundled-txn";
 const BACKUPS_SUBDIR: &str = "backups";
 const INTENTS_SUBDIR: &str = "intents";
 const MAX_FILE_BYTES: usize = 300_000;
@@ -445,6 +447,10 @@ fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+#[cfg(test)]
+pub(crate) static BUNDLE_LOADS: Mutex<Vec<(PathBuf, std::thread::ThreadId)>> =
+    Mutex::new(Vec::new());
+
 /// Loads and verifies a curated skill bundle from disk (`vendor_dir` + `manifest.json`).
 ///
 /// Strictly fail-closed: returns `Err(errors)` if the manifest is missing/unreadable/corrupt,
@@ -456,6 +462,13 @@ pub fn load_bundle_from_dir(
     vendor_dir: &Path,
     manifest_path: &Path,
 ) -> Result<Vec<BundledSkill>, Vec<String>> {
+    #[cfg(test)]
+    {
+        BUNDLE_LOADS
+            .lock()
+            .unwrap()
+            .push((vendor_dir.to_owned(), std::thread::current().id()));
+    }
     let mut errors = Vec::new();
     match assert_not_symlink(vendor_dir) {
         Ok(Some(meta)) if meta.is_dir() => {}
@@ -2866,6 +2879,11 @@ impl Drop for StateLockGuard {
 static STATE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[cfg(test)]
+pub(crate) static LOCK_ATTEMPTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+#[cfg(test)]
+pub(crate) static LOCK_ATTEMPTED: std::sync::Condvar = std::sync::Condvar::new();
+
 fn acquire_state_lock(state_dir: &Path) -> Result<StateLockGuard, String> {
     assert_not_symlink(state_dir)?;
     let key = canonical_root_key(state_dir);
@@ -2889,6 +2907,11 @@ fn acquire_state_lock(state_dir: &Path) -> Result<StateLockGuard, String> {
         .truncate(false)
         .open(&lock_path)
         .map_err(|e| format!("failed to open lock file {}: {e}", lock_path.display()))?;
+    #[cfg(test)]
+    {
+        LOCK_ATTEMPTS.lock().unwrap().push(state_dir.to_owned());
+        LOCK_ATTEMPTED.notify_all();
+    }
     file.lock_exclusive().map_err(|e| {
         format!(
             "failed to acquire exclusive lock {}: {e}",
@@ -2929,7 +2952,7 @@ fn seed_existing_at(
     state_dir: &Path,
     bundle: &[BundledSkill],
     now_ms: u64,
-    eligible: fn(&Path) -> bool,
+    eligible: impl Fn(&Path) -> bool,
 ) -> SeedReport {
     let mut report = SeedReport::default();
 
@@ -3421,17 +3444,37 @@ fn seed_existing_at(
     report
 }
 
+#[derive(Default)]
 struct RootSeedState {
     seeded: bool,
+    failure: Option<SeedFailure>,
+}
+
+// A broken ledger must not cause a full bundle verification on every switch.
+// Never defer a different source, a repaired ledger or a newly published home.
+struct SeedFailure {
+    at: Instant,
+    vendor: PathBuf,
+    manifest: PathBuf,
+    manifest_stamp: Option<(SystemTime, u64)>,
+    ledger_stamp: Option<(SystemTime, u64)>,
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+impl RootSeedState {
+    fn is_current(&self, home: &Path) -> bool {
+        self.seeded && std::fs::symlink_metadata(home.join(LEDGER_FILE)).is_ok_and(|m| m.is_file())
+    }
 }
 
 static ROOT_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<RootSeedState>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn canonical_root_key(path: &Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return canon;
-    }
     let mut tail = Vec::new();
     let mut cur = path.to_path_buf();
     loop {
@@ -3455,74 +3498,162 @@ fn canonical_root_key(path: &Path) -> PathBuf {
 fn lock_for_root(skills_root: &Path) -> Option<Arc<Mutex<RootSeedState>>> {
     let key = canonical_root_key(skills_root);
     let mut map = ROOT_LOCKS.lock().ok()?;
-    Some(
-        map.entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(RootSeedState { seeded: false })))
-            .clone(),
-    )
+    Some(map.entry(key).or_default().clone())
 }
 
-/// The packaged manifest sits beside the skill directories. Keep all mutable
-/// state in the owning profile, outside Core's recursive skills scan.
+/// Detach the old generation without waiting for a worker holding the file
+/// lock. A late completion can only update the detached Arc. The state-dir
+/// lock still serializes all on-disk work across generations.
+pub(crate) fn invalidate_seeded_root(skills_root: &Path) {
+    let key = canonical_root_key(skills_root);
+    if let Ok(mut map) = ROOT_LOCKS.lock() {
+        map.remove(&key);
+    }
+}
+
+/// Only a hint for command dispatch. Never wait for another seed to finish.
+pub(crate) fn is_seeded_and_ledger_present(home: &Path) -> bool {
+    let key = canonical_root_key(&home.join("skills"));
+    let root = ROOT_LOCKS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).cloned());
+    root.is_some_and(|lock| lock.try_lock().is_ok_and(|state| state.is_current(home)))
+}
+
+/// The packaged manifest sits beside the skill directories. The profile type
+/// comes from the caller, since the runtime root can itself be named profiles.
 pub fn ensure_seeded_from_dir(
     profile_home: &Path,
     curated_source_dir: &Path,
+    is_named: bool,
 ) -> Option<SeedReport> {
-    ensure_seeded_from_paths(
-        &profile_home.join("skills"),
-        profile_home,
-        curated_source_dir,
-        &curated_source_dir.join("manifest.json"),
-    )
+    SeedBatch::new(curated_source_dir).seed_profile(profile_home, is_named, || true)
 }
 
-/// Explicit source paths for the un-staged vendor tree and test fixtures.
-/// Reconcile at most once per canonical skills root per process.
+/// Explicit paths for a standalone root (un-staged vendor tree and test fixtures).
+/// Desktop profile scans use `SeedBatch::seed_profile` with an explicit role.
 pub fn ensure_seeded_from_paths(
     skills_root: &Path,
     state_dir: &Path,
     vendor_dir: &Path,
     manifest_path: &Path,
 ) -> Option<SeedReport> {
-    use crate::profile_name::can_seed_curated_skills;
-
-    if !can_seed_curated_skills(state_dir) {
-        return None;
-    }
-    let root_lock = lock_for_root(skills_root)?;
-    let mut state = root_lock.lock().ok()?;
-    if state.seeded {
-        return None;
-    }
-
-    let bundle = match load_bundle_from_dir(vendor_dir, manifest_path) {
-        Ok(b) => b,
-        Err(errors) => {
-            log::warn!(
-                "[bundled-skills-ledger] manifest load failed closed ({} errors); skipping seed: {:?}",
-                errors.len(),
-                errors
-            );
-            return Some(SeedReport {
-                errors,
-                ..SeedReport::default()
-            });
-        }
+    let batch = SeedBatch {
+        vendor_dir,
+        manifest_path: manifest_path.to_owned(),
+        bundle: OnceCell::new(),
     };
+    batch.ensure(skills_root, state_dir, |home| {
+        crate::profile_name::can_seed_curated_skills(home, false)
+    })
+}
 
+/// One scan owns one lazy validation result, including validation failures.
+/// No eligible, uncached profile means no bundle read at all.
+pub(crate) struct SeedBatch<'a> {
+    vendor_dir: &'a Path,
+    manifest_path: PathBuf,
+    bundle: OnceCell<Result<Vec<BundledSkill>, Vec<String>>>,
+}
+
+impl<'a> SeedBatch<'a> {
+    pub(crate) fn new(source: &'a Path) -> Self {
+        Self {
+            vendor_dir: source,
+            manifest_path: source.join("manifest.json"),
+            bundle: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn seed_profile(
+        &self,
+        home: &Path,
+        is_named: bool,
+        managed: impl Fn() -> bool,
+    ) -> Option<SeedReport> {
+        self.ensure(&home.join("skills"), home, |path| {
+            managed() && crate::profile_name::can_seed_curated_skills(path, is_named)
+        })
+    }
+
+    fn ensure(
+        &self,
+        skills_root: &Path,
+        state_dir: &Path,
+        eligible: impl Fn(&Path) -> bool,
+    ) -> Option<SeedReport> {
+        if !eligible(state_dir) {
+            return None;
+        }
+        let root_lock = lock_for_root(skills_root)?;
+        let mut state = root_lock.lock().ok()?;
+        if state.is_current(state_dir) {
+            return None;
+        }
+        state.seeded = false;
+        let ledger_path = state_dir.join(LEDGER_FILE);
+        if state.failure.as_ref().is_some_and(|failure| {
+            failure.at.elapsed() < Duration::from_secs(15)
+                && failure.vendor == self.vendor_dir
+                && failure.manifest == self.manifest_path
+                && failure.ledger_stamp == file_stamp(&ledger_path)
+                && failure.manifest_stamp == file_stamp(&self.manifest_path)
+        }) {
+            return None;
+        }
+        let failure = || SeedFailure {
+            at: Instant::now(),
+            vendor: self.vendor_dir.to_owned(),
+            manifest: self.manifest_path.clone(),
+            manifest_stamp: file_stamp(&self.manifest_path),
+            ledger_stamp: file_stamp(&ledger_path),
+        };
+        state.failure = None;
+        let bundle = match self
+            .bundle
+            .get_or_init(|| load_bundle_from_dir(self.vendor_dir, &self.manifest_path))
+        {
+            Ok(b) => b,
+            Err(errors) => {
+                state.failure = Some(failure());
+                log::warn!(
+                    "[bundled-skills-ledger] invalid manifest {}: {errors:?}",
+                    self.manifest_path.display()
+                );
+                return Some(SeedReport {
+                    errors: errors.clone(),
+                    ..SeedReport::default()
+                });
+            }
+        };
+
+        // The mode or profile can change while we verify the bundle. Check
+        // before opening the lock file, and again after acquiring the lock.
+        if !eligible(state_dir) {
+            return None;
+        }
+        let report = reconcile_verified(skills_root, state_dir, bundle, &eligible);
+        if report.errors.is_empty() {
+            state.seeded = true;
+        } else if eligible(state_dir) {
+            state.failure = Some(failure());
+        }
+        Some(report)
+    }
+}
+
+fn reconcile_verified(
+    skills_root: &Path,
+    state_dir: &Path,
+    bundle: &[BundledSkill],
+    eligible: impl Fn(&Path) -> bool,
+) -> SeedReport {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let reconcile = |now| {
-        seed_existing_at(
-            skills_root,
-            state_dir,
-            &bundle,
-            now,
-            can_seed_curated_skills,
-        )
-    };
+    let reconcile = |now| seed_existing_at(skills_root, state_dir, bundle, now, &eligible);
     let mut report = reconcile(now_ms);
 
     // If Phase 1 finalized an interrupted retirement for a skill that has since returned in
@@ -3546,9 +3677,6 @@ pub fn ensure_seeded_from_paths(
         report.errors.extend(follow_up.errors);
     }
 
-    if report.errors.is_empty() {
-        state.seeded = true;
-    }
     if !report.installed.is_empty()
         || !report.updated.is_empty()
         || !report.trashed.is_empty()
@@ -3566,7 +3694,7 @@ pub fn ensure_seeded_from_paths(
             report.errors
         );
     }
-    Some(report)
+    report
 }
 
 #[cfg(test)]

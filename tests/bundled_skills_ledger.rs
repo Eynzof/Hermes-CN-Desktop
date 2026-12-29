@@ -11,11 +11,14 @@ use hermes_agent_cn::bundled_skills_ledger::{
     self, content_hash, ensure_seeded_from_paths, hash_dir, load_bundle_from_dir, read_ledger,
     seed_at, valid_license_file, valid_rel_path, valid_skill_name, BundledSkill, ALLOWED_LICENSES,
     LEDGER_FILE, LOCK_FILE, MANIFEST_VERSION, MAX_MANIFEST_BYTES, MAX_TOTAL_BYTES, META_FILE,
-    TRASH_DIR, TXN_ROOT_DIR,
+    TRASH_DIR,
 };
 use pretty_assertions::assert_eq;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+
+// Pin the persisted directory name independently of the private implementation.
+const TXN_ROOT_DIR: &str = ".skills-bundled-txn";
 
 struct Sandbox {
     _tmp: TempDir,

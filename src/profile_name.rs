@@ -57,14 +57,17 @@ fn marker_absent(path: &Path) -> bool {
 
 /// The default home is prepared by desktop startup. A named home must also
 /// pass cn.16's _iter_named_profile_dirs and named_profile_is_live gates.
-pub(crate) fn can_seed_curated_skills(home: &Path) -> bool {
+pub(crate) fn can_seed_curated_skills(home: &Path, is_named: bool) -> bool {
     if !fs::symlink_metadata(home).is_ok_and(|m| m.is_dir())
         || !marker_absent(&home.join(".no-bundled-skills"))
     {
         return false;
     }
-    let Some(parent) = home.parent().filter(|p| p.ends_with("profiles")) else {
+    if !is_named {
         return true;
+    }
+    let Some(parent) = home.parent() else {
+        return false;
     };
     let Some(name) = home.file_name().and_then(|n| n.to_str()) else {
         return false;
