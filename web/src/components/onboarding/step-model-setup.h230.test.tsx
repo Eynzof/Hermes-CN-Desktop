@@ -343,6 +343,139 @@ describe("StepModelSetup H225 late remote catalog sync", () => {
     expect(mocks.probeProvider).not.toHaveBeenCalled();
     expect(screen.getByText(/已从最新目录中移除/)).toBeTruthy();
   });
+
+  it("resets pending probe button when revealEnv rejects after catalog removes the old model so new model can be probed (P2-2)", async () => {
+    let rejectReveal!: (err: Error) => void;
+    mocks.revealEnv.mockReset().mockImplementation(
+      () =>
+        new Promise<{ value: string }>((_, reject) => {
+          rejectReveal = reject;
+        }),
+    );
+    mocks.config = {
+      providers: {
+        "alibaba-coding-cn": {
+          key_env: "ALIBABA_CODING_API_KEY",
+        },
+      },
+    };
+    mocks.envVars = {
+      ALIBABA_CODING_API_KEY: { is_set: true, redacted_value: "sk-***1234" },
+    };
+    mocks.catalog = {
+      ...BUILTIN_PROVIDER_CATALOG,
+      version: "remote-v1",
+      providers: BUILTIN_PROVIDER_CATALOG.providers.map((provider) =>
+        provider.id === "alibaba-coding-cn"
+          ? {
+              ...provider,
+              defaultModel: "qwen3.8-max",
+              supportsModelListing: false,
+              models: [
+                { id: "qwen3.8-max", supportsTools: true },
+                { id: "qwen3.8-flash", supportsTools: true },
+              ],
+            }
+          : provider,
+      ),
+    };
+
+    const { pushCatalog } = renderStep();
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+
+    const select = screen.getByLabelText("推荐默认模型") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "qwen3.8-flash" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试连通" }));
+    await waitFor(() => expect(mocks.revealEnv).toHaveBeenCalledTimes(1));
+
+    // Catalog removes qwen3.8-flash, then revealEnv rejects.
+    pushCatalog({
+      ...BUILTIN_PROVIDER_CATALOG,
+      version: "remote-v2",
+      providers: BUILTIN_PROVIDER_CATALOG.providers.map((provider) =>
+        provider.id === "alibaba-coding-cn"
+          ? {
+              ...provider,
+              defaultModel: "qwen3.7-plus",
+              supportsModelListing: false,
+              models: [{ id: "qwen3.7-plus", supportsTools: true }],
+            }
+          : provider,
+      ),
+    });
+    expect(await screen.findByText(/已从最新目录中移除/)).toBeTruthy();
+
+    await act(async () => {
+      rejectReveal(new Error("reveal network failure"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Select the new valid model qwen3.7-plus: button must be enabled (not stuck at "正在测试…").
+    fireEvent.change(select, { target: { value: "qwen3.7-plus" } });
+    const probeBtn = screen.getByRole("button", { name: "测试连通" }) as HTMLButtonElement;
+    expect(probeBtn.disabled).toBe(false);
+
+    mocks.revealEnv.mockResolvedValueOnce({ value: "sk-alibaba-ok" });
+    fireEvent.click(probeBtn);
+    await waitFor(() =>
+      expect(mocks.probeChatCompletions).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "qwen3.7-plus" }),
+      ),
+    );
+  });
+
+  it("does not reinstate obsolete removal warning when a superseded setEnv settles after user picks a valid model (P2-3)", async () => {
+    let resolveEnv!: (value: { ok: boolean }) => void;
+    mocks.setEnv.mockImplementationOnce(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveEnv = resolve;
+        }),
+    );
+
+    mocks.catalog = buildCatalogWithDeepseek("deepseek-v4-flash", [
+      "deepseek-v4-flash",
+      "deepseek-v4.1-flash",
+      "deepseek-v4-pro",
+    ]);
+
+    const { pushCatalog, onSaved } = renderStep();
+    const select = screen.getByLabelText("3. 默认模型（已自动推荐）") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "deepseek-v4.1-flash" } });
+    fireEvent.change(screen.getByLabelText("2. 粘贴 API Key"), { target: { value: "sk-ds-race-2" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存并下一步" }));
+    await waitFor(() => expect(mocks.setEnv).toHaveBeenCalledTimes(1));
+
+    // Catalog removes deepseek-v4.1-flash while keeping deepseek-v4-pro.
+    pushCatalog(
+      buildCatalogWithDeepseek("deepseek-flash", ["deepseek-flash", "deepseek-v4-pro"]),
+    );
+    expect(await screen.findByText(/已从最新目录中移除/)).toBeTruthy();
+
+    // User immediately selects valid deepseek-v4-pro BEFORE the old setEnv settles.
+    fireEvent.change(select, { target: { value: "deepseek-v4-pro" } });
+    expect(screen.queryByText(/已从最新目录中移除/)).toBeNull();
+
+    // Now the obsolete setEnv settles.
+    await act(async () => {
+      resolveEnv({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must NOT reinstate the removed-model warning onto the valid selection.
+    expect(screen.queryByText(/已从最新目录中移除/)).toBeNull();
+    expect(mocks.saveConfig).not.toHaveBeenCalled();
+
+    // Next Save on valid deepseek-v4-pro must succeed immediately.
+    mocks.setEnv.mockResolvedValueOnce({ ok: true });
+    fireEvent.click(screen.getByRole("button", { name: "保存并下一步" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const patch = mocks.saveConfig.mock.calls[0][0] as { model?: { default?: string } };
+    expect(patch.model?.default).toBe("deepseek-v4-pro");
+  });
 });
 
 describe("StepModelSetup custom provider codex_responses (#573)", () => {

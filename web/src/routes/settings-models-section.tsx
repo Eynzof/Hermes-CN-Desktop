@@ -2145,6 +2145,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           </div>
 
           <FallbackChainPanel
+            profile={profile}
             config={config}
             providers={orderedProviders}
             envVars={resolvedEnvVars}

@@ -1,11 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ChatDeleteIcon,
   CtrlArrowDownIcon,
   CtrlArrowUpIcon,
   CtrlPlusIcon,
 } from "@hermes/icons";
+import { ConfigResponse } from "@hermes/protocol";
 import { Alert, Button, Input, Select } from "@hermes/shared-ui";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
+import { runtime } from "@/lib/runtime";
+import { withProfileQuery } from "@/lib/session-profile";
+import { fetchJSON } from "@/lib/transport";
 import {
   desktopRuntimeProvider,
   providerHasSavedCredentials,
@@ -19,8 +25,10 @@ import {
   fallbackChainFingerprint,
   fallbackModelOptionsForProvider,
   findProviderPresetForFallback,
+  hasExistingFallbackEntries,
   hasLegacyFallbackModel,
   readFallbackChain,
+  redactFallbackBaseUrl,
   resolveFallbackProviderFields,
   UNSAFE_FALLBACK_MIGRATION_MESSAGE,
   type FallbackChainItem,
@@ -28,11 +36,17 @@ import {
 import s from "./fallback-chain-panel.module.css";
 
 interface FallbackChainPanelProps {
+  profile?: string;
   config: Record<string, unknown>;
+  rawConfig?: Record<string, unknown>;
   providers: ProviderPreset[];
   envVars: EnvVarPreviewMap;
   currentProviderId: string;
   onSave: (patch: Record<string, unknown>) => Promise<unknown>;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function selectValueForItem(
@@ -44,20 +58,58 @@ function selectValueForItem(
 }
 
 export function FallbackChainPanel({
+  profile = "default",
   config,
+  rawConfig: rawConfigProp,
   providers,
   envVars,
   currentProviderId,
   onSave,
 }: FallbackChainPanelProps) {
   const baseDatalistId = useId();
-  const savedItems = useMemo(() => readFallbackChain(config), [config]);
+  const shouldFetchRaw = rawConfigProp === undefined && Boolean(profile) && runtime.isBackendReady();
+  const rawConfigQuery = useQuery<Record<string, unknown>>({
+    queryKey: ["config", profile, "raw"],
+    queryFn: ({ signal }) =>
+      fetchJSON(
+        withProfileQuery("/api/config?include_defaults=false", profile),
+        { signal },
+        ConfigResponse,
+      ),
+    enabled: shouldFetchRaw,
+    staleTime: 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const resolvedRawConfig = useMemo(() => {
+    if (rawConfigProp !== undefined) return rawConfigProp;
+    if (rawConfigQuery.isSuccess && isPlainRecord(rawConfigQuery.data)) {
+      return rawConfigQuery.data;
+    }
+    return undefined;
+  }, [rawConfigProp, rawConfigQuery.data, rawConfigQuery.isSuccess]);
+
+  const rawConfigReady = resolvedRawConfig !== undefined;
+  const rawConfigPending = shouldFetchRaw && rawConfigQuery.isPending;
+  const rawConfigError =
+    rawConfigProp === undefined &&
+    (rawConfigQuery.isError || (rawConfigQuery.isSuccess && !isPlainRecord(rawConfigQuery.data)));
+  const rawConfigBlocked = !rawConfigReady;
+
+  const sourceConfig = resolvedRawConfig ?? config;
+  const existingFallbackPresent = useMemo(
+    () => hasExistingFallbackEntries(sourceConfig) || hasExistingFallbackEntries(config),
+    [config, sourceConfig],
+  );
+  const savedItems = useMemo(() => readFallbackChain(sourceConfig), [sourceConfig]);
   const savedFingerprint = useMemo(() => fallbackChainFingerprint(savedItems), [savedItems]);
-  const legacyPresent = useMemo(() => hasLegacyFallbackModel(config), [config]);
+  const legacyPresent = useMemo(() => hasLegacyFallbackModel(sourceConfig), [sourceConfig]);
   const serverSyncKey = useMemo(
     () =>
-      `${savedFingerprint}|${legacyPresent ? 1 : 0}|${savedItems.some((item) => item.strippedInlineSecret) ? 1 : 0}|${savedItems.some((item) => item.unsafeMigration) ? 1 : 0}`,
-    [legacyPresent, savedFingerprint, savedItems],
+      `${rawConfigReady ? 1 : 0}|${savedFingerprint}|${legacyPresent ? 1 : 0}|${savedItems.some((item) => item.strippedInlineSecret) ? 1 : 0}|${savedItems.some((item) => item.unsafeMigration) ? 1 : 0}`,
+    [legacyPresent, rawConfigReady, savedFingerprint, savedItems],
   );
 
   const [items, setItems] = useState<FallbackChainItem[]>(savedItems);
@@ -66,8 +118,7 @@ export function FallbackChainPanel({
   const [savedNotice, setSavedNotice] = useState(false);
   const lastServerSyncKeyRef = useRef(serverSyncKey);
 
-  // Resync from server config whenever the persisted chain or legacy/secret
-  // migration flags change externally without clobbering active edits.
+  // Resync from server config whenever the persisted raw config or migration flags change.
   const currentFingerprint = useMemo(() => fallbackChainFingerprint(items), [items]);
   const isDirty = currentFingerprint !== savedFingerprint;
 
@@ -123,10 +174,10 @@ export function FallbackChainPanel({
 
     const providerId = pick ? desktopRuntimeProvider(pick.id) : "";
     const resolved = providerId
-      ? resolveFallbackProviderFields(providerId, config, providers)
+      ? resolveFallbackProviderFields(providerId, sourceConfig, providers)
       : { provider: "" };
     const defaultModel = providerId
-      ? defaultModelForFallbackProvider(providerId, config, providers)
+      ? defaultModelForFallbackProvider(providerId, sourceConfig, providers)
       : "";
 
     setItems((prev) => [
@@ -142,9 +193,9 @@ export function FallbackChainPanel({
   const handleProviderChange = (index: number, nextProviderId: string) => {
     setError("");
     setSavedNotice(false);
-    const resolved = resolveFallbackProviderFields(nextProviderId, config, providers);
-    const modelOptions = fallbackModelOptionsForProvider(nextProviderId, config, providers, "");
-    const nextDefault = defaultModelForFallbackProvider(nextProviderId, config, providers);
+    const resolved = resolveFallbackProviderFields(nextProviderId, sourceConfig, providers);
+    const modelOptions = fallbackModelOptionsForProvider(nextProviderId, sourceConfig, providers, "");
+    const nextDefault = defaultModelForFallbackProvider(nextProviderId, sourceConfig, providers);
 
     setItems((prev) =>
       prev.map((item, idx) => {
@@ -199,11 +250,12 @@ export function FallbackChainPanel({
   };
 
   const handleSave = async () => {
+    if (rawConfigBlocked) return;
     setError("");
     setSavedNotice(false);
     let patch: Record<string, unknown>;
     try {
-      patch = buildFallbackChainPatch(config, items);
+      patch = buildFallbackChainPatch(resolvedRawConfig, items);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       return;
@@ -243,14 +295,24 @@ export function FallbackChainPanel({
           variant="outline"
           size="sm"
           leadingIcon={<CtrlPlusIcon size={12} />}
-          disabled={saving}
+          disabled={saving || rawConfigBlocked}
           onClick={handleAddItem}
         >
           添加回退项
         </Button>
       </div>
 
-      {legacyPresent && !hasUnsafeMigration && (
+      {rawConfigError && (
+        <Alert tone="warning" size="sm">
+          无法读取未展开的原始配置，为防止展开密钥落盘或误迁移，已锁定回退链保存。请稍后重试或在 <code>config.yaml</code> 中手动调整。
+        </Alert>
+      )}
+      {rawConfigPending && existingFallbackPresent && (
+        <Alert tone="neutral" size="sm">
+          正在校验未展开的原始配置（<code>config.yaml</code>）…
+        </Alert>
+      )}
+      {rawConfigReady && legacyPresent && !hasUnsafeMigration && (
         <Alert tone="neutral" size="sm">
           检测到旧版 <code>fallback_model</code> 配置，已自动合并到下方列表；保存后将统一写入 <code>fallback_providers</code>。
         </Alert>
@@ -260,9 +322,9 @@ export function FallbackChainPanel({
           检测到回退配置{UNSAFE_FALLBACK_MIGRATION_MESSAGE}。为避免展开后的密钥写入配置或丢失原有凭据引用，已拦截直接迁移保存。
         </Alert>
       )}
-      {hasStrippedInlineSecret && !hasUnsafeMigration && (
+      {rawConfigReady && hasStrippedInlineSecret && !hasUnsafeMigration && (
         <Alert tone="warning" size="sm">
-          检测到手写配置中含有冗余内联密钥。保存时将移除内联密钥，仅保留对应 <code>key_env</code> 环境变量引用。
+          检测到手写配置中含有与 <code>key_env</code> 等价的冗余内联引用。保存时将移除冗余 <code>api_key</code>，仅保留 <code>key_env</code> 环境变量引用。
         </Alert>
       )}
 
@@ -286,11 +348,12 @@ export function FallbackChainPanel({
               : true;
             const modelOptions = fallbackModelOptionsForProvider(
               item.provider,
-              config,
+              sourceConfig,
               providers,
               item.model,
             );
             const datalistId = `${baseDatalistId}-models-${item.id}`;
+            const displayBaseUrl = item.base_url ? redactFallbackBaseUrl(item.base_url) : "";
 
             return (
               <div key={item.id} className={s.row} data-testid="fallback-chain-row">
@@ -302,7 +365,7 @@ export function FallbackChainPanel({
                   <Select
                     aria-label={`回退服务商 ${rank}`}
                     value={selectedValue}
-                    disabled={saving}
+                    disabled={saving || rawConfigBlocked}
                     onChange={(event) => handleProviderChange(index, event.target.value)}
                   >
                     {!selectedValue && <option value="">选择服务商…</option>}
@@ -340,7 +403,7 @@ export function FallbackChainPanel({
                     mono
                     list={datalistId}
                     value={item.model}
-                    disabled={saving}
+                    disabled={saving || rawConfigBlocked}
                     placeholder="输入或选择模型 ID"
                     onChange={(event) => handleModelChange(index, event.target.value)}
                   />
@@ -356,7 +419,7 @@ export function FallbackChainPanel({
                       className={s.iconBtn}
                       aria-label={`上移第 ${rank} 项`}
                       title="上移优先级"
-                      disabled={saving || index === 0}
+                      disabled={saving || rawConfigBlocked || index === 0}
                       onClick={() => handleMove(index, -1)}
                     >
                       <CtrlArrowUpIcon size={12} aria-hidden="true" />
@@ -366,7 +429,7 @@ export function FallbackChainPanel({
                       className={s.iconBtn}
                       aria-label={`下移第 ${rank} 项`}
                       title="下移优先级"
-                      disabled={saving || index === items.length - 1}
+                      disabled={saving || rawConfigBlocked || index === items.length - 1}
                       onClick={() => handleMove(index, 1)}
                     >
                       <CtrlArrowDownIcon size={12} aria-hidden="true" />
@@ -377,7 +440,7 @@ export function FallbackChainPanel({
                       data-tone="danger"
                       aria-label={`删除第 ${rank} 项`}
                       title="删除此回退项"
-                      disabled={saving}
+                      disabled={saving || rawConfigBlocked}
                       onClick={() => handleDelete(index)}
                     >
                       <ChatDeleteIcon size={12} aria-hidden="true" />
@@ -385,9 +448,9 @@ export function FallbackChainPanel({
                   </div>
                 </div>
 
-                {(item.base_url || item.key_env || !hasSavedCreds || item.fromLegacy || item.unsafeMigration) && (
+                {(displayBaseUrl || item.key_env || !hasSavedCreds || item.fromLegacy || item.unsafeMigration) && (
                   <div className={s.rowMeta}>
-                    {item.base_url && <span className={s.metaTag}>{item.base_url}</span>}
+                    {displayBaseUrl && <span className={s.metaTag}>{displayBaseUrl}</span>}
                     {item.key_env && <span className={s.metaTag}>密钥变量：{item.key_env}</span>}
                     {item.fromLegacy && <span className={s.metaTag}>来自 fallback_model</span>}
                     {item.unsafeMigration && (
@@ -421,7 +484,12 @@ export function FallbackChainPanel({
             tone="accent"
             size="sm"
             loading={saving}
-            disabled={saving || hasUnsafeMigration || (!isDirty && !legacyPresent && !hasStrippedInlineSecret)}
+            disabled={
+              saving ||
+              rawConfigBlocked ||
+              hasUnsafeMigration ||
+              (!isDirty && !legacyPresent && !hasStrippedInlineSecret)
+            }
             onClick={() => void handleSave()}
           >
             保存回退链
@@ -443,7 +511,7 @@ export function FallbackChainPanel({
               variant="outline"
               tone="danger"
               size="sm"
-              disabled={saving}
+              disabled={saving || rawConfigBlocked}
               onClick={handleClear}
             >
               清空

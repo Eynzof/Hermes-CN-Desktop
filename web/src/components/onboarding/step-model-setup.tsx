@@ -183,13 +183,12 @@ function StepModelSetupInner({
     // preserve valid user picks, or warn & require re-selection if removed.
     const validIds = new Set(activeCatalogPreset.models.map((item) => item.id));
     if (!modelUserSelected) {
-      if (selectedModel !== activeCatalogPreset.defaultModel) selectionEpochRef.current += 1;
-      setSelectedModel(activeCatalogPreset.defaultModel);
-      setStaleModelNotice("");
+      if (selectedModel !== activeCatalogPreset.defaultModel) { selectionEpochRef.current += 1; setProbe({ status: "idle" }); }
+      setSelectedModel(activeCatalogPreset.defaultModel); setStaleModelNotice("");
     } else if (selectedModel && validIds.has(selectedModel)) {
       setStaleModelNotice("");
     } else if (selectedModel) {
-      selectionEpochRef.current += 1;
+      selectionEpochRef.current += 1; setProbe({ status: "idle" });
       setStaleModelNotice(`你之前选择的模型「${selectedModel}」已从最新目录中移除，请重新选择一个可用模型。`);
       setSelectedModel("");
     }
@@ -332,7 +331,7 @@ function StepModelSetupInner({
           setProbe({ status: "error", message: translateOnboardingProbeError(result) });
         }
       } catch (error) {
-        if (!isProbeValid()) return;
+        if (!isProbeValid()) { if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" }); return; }
         const rawErr = error instanceof Error ? error.message : String(error);
         setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, submittedKey))) });
       }
@@ -359,7 +358,10 @@ function StepModelSetupInner({
         : !isLocal && customApiMode === "codex_responses"
           ? await probeResponsesProvider({ apiKey: key, baseUrl, model })
           : await probeChatCompletionsProvider({ apiKey: key, baseUrl, model });
-      if (!isScopeActive(startGen) || selectionEpochRef.current !== startEpoch || probeOpRef.current !== opId) return;
+      if (!isScopeActive(startGen) || selectionEpochRef.current !== startEpoch || probeOpRef.current !== opId) {
+        if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" });
+        return;
+      }
       const result = sanitizeProbeResult(rawResult, key);
       if (result.ok) {
         setProbe({ status: "ok", modelLabel: model, latencyMs: result.latency_ms });
@@ -367,7 +369,10 @@ function StepModelSetupInner({
         setProbe({ status: "error", message: translateOnboardingProbeError(result) });
       }
     } catch (error) {
-      if (!isScopeActive(startGen) || selectionEpochRef.current !== startEpoch || probeOpRef.current !== opId) return;
+      if (!isScopeActive(startGen) || selectionEpochRef.current !== startEpoch || probeOpRef.current !== opId) {
+        if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" });
+        return;
+      }
       const rawErr = error instanceof Error ? error.message : String(error);
       setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, key))) });
     }
@@ -461,12 +466,7 @@ function StepModelSetupInner({
             apiKey: trimmedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel,
           } }],
         });
-        if (!await writeProviderEnv(plan, setEnv.mutateAsync, isSaveValid) || !isSaveValid()) {
-          if (isScopeActive(startGen) && saveOpRef.current === opId && !isCatalogModelAvailable(catalogProvidersRef.current, targetProvider, targetModel)) {
-            setStaleModelNotice((prev) => prev || `模型目录已更新，原模型「${targetModel}」已从最新目录中移除，请确认新模型后重试。`);
-          }
-          return;
-        }
+        if (!await writeProviderEnv(plan, setEnv.mutateAsync, isSaveValid) || !isSaveValid()) return;
         const envUpdates = plan.selectedEnv ? [plan.selectedEnv] : undefined;
         const nextConfig = plan.patch;
         await saveConfig.mutateAsync(nextConfig);
@@ -650,7 +650,7 @@ function StepModelSetupInner({
                 <label className={s.fieldLabel} htmlFor="onboarding-direct-model">3. 默认模型（已自动推荐）</label>
                 <span className={s.modelTag}>{activeDirectMeta.recommendedModelTag}</span>
               </div>
-              <select id="onboarding-direct-model" className={s.select} value={selectedModel} onChange={(event) => { selectionEpochRef.current += 1; setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setDirectTouched(true); }}>
+              <select id="onboarding-direct-model" className={s.select} value={selectedModel} onChange={(event) => { selectionEpochRef.current += 1; probeOpRef.current += 1; setProbe({ status: "idle" }); setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setDirectTouched(true); }}>
                 {!selectedModel && <option value="" disabled>原模型已下线，请重新选择…</option>}
                 {activeCatalogPreset.models.map((item) => (
                   <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>
@@ -712,7 +712,7 @@ function StepModelSetupInner({
 
             <div className={s.fieldBlock}>
               <label className={s.fieldLabel} htmlFor="onboarding-coding-model">推荐默认模型</label>
-              <select id="onboarding-coding-model" className={s.select} value={selectedModel} onChange={(event) => { selectionEpochRef.current += 1; setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
+              <select id="onboarding-coding-model" className={s.select} value={selectedModel} onChange={(event) => { selectionEpochRef.current += 1; probeOpRef.current += 1; setProbe({ status: "idle" }); setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
                 {!selectedModel && <option value="" disabled>原模型已下线，请重新选择…</option>}
                 {activeCatalogPreset.models.map((item) => (
                   <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>

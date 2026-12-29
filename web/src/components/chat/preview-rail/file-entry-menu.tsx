@@ -14,12 +14,8 @@ import {
   DocFileIcon,
   DocFolderIcon,
   DocFolderOpenIcon,
-  NavExternalIcon,
 } from "@hermes/icons";
-import {
-  isSafeLocalOpenDefaultPath,
-  isSafeLocalRevealPath,
-} from "@/lib/markdown-local-path";
+import { isSafeLocalRevealPath } from "@/lib/markdown-local-path";
 import { detectHostOS, runtime } from "@/lib/runtime";
 import s from "./file-entry-menu.module.css";
 
@@ -88,35 +84,11 @@ export function useFileEntryActions({ workspaceRoot }: { workspaceRoot: string }
   }, []);
 
   const canLocalFs = localDesktopFsAvailable();
-  const hasOpenBridge = canLocalFs && typeof window.hermesDesktop?.openWorkspacePath === "function";
   const hasRevealBridge = canLocalFs && typeof window.hermesDesktop?.revealInFileManager === "function";
-
-  const canOpenDefaultEntry = useCallback(
-    (entry: FileBrowserEntry) =>
-      hasOpenBridge && isSafeLocalOpenDefaultPath(entry.path, entry.is_dir),
-    [hasOpenBridge],
-  );
 
   const canRevealEntry = useCallback(
     (entry: FileBrowserEntry) => hasRevealBridge && isSafeLocalRevealPath(entry.path),
     [hasRevealBridge],
-  );
-
-  const handleOpenDefault = useCallback(
-    async (entry: FileBrowserEntry) => {
-      closeMenu();
-      if (!canOpenDefaultEntry(entry)) return;
-      try {
-        const res = await window.hermesDesktop?.openWorkspacePath?.({ path: entry.path });
-        if (res && res.ok === false) throw new Error(res.body || "无法打开文件");
-      } catch (err) {
-        showFeedback({
-          tone: "error",
-          text: `打开失败：${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    },
-    [canOpenDefaultEntry, closeMenu, showFeedback],
   );
 
   const handleReveal = useCallback(
@@ -173,11 +145,9 @@ export function useFileEntryActions({ workspaceRoot }: { workspaceRoot: string }
     menu,
     feedback,
     canLocalFs,
-    canOpenDefaultEntry,
     canRevealEntry,
     openMenuAt,
     closeMenu,
-    handleOpenDefault,
     handleReveal,
     handleCopyPath,
     handleCopyName,
@@ -273,20 +243,16 @@ export function FileBrowserEntryRow({
 export function FileEntryContextMenu({
   menu,
   localFsAvailable,
-  canOpenDefault,
   canReveal,
   onClose,
-  onOpenDefault,
   onReveal,
   onCopyPath,
   onCopyName,
 }: {
   menu: FileEntryMenuState | null;
   localFsAvailable: boolean;
-  canOpenDefault: boolean;
   canReveal: boolean;
   onClose: () => void;
-  onOpenDefault: (entry: FileBrowserEntry) => void;
   onReveal: (entry: FileBrowserEntry) => void;
   onCopyPath: (entry: FileBrowserEntry) => void;
   onCopyName: (entry: FileBrowserEntry) => void;
@@ -301,7 +267,7 @@ export function FileEntryContextMenu({
     }
     const el = menuRef.current;
     const width = el?.offsetWidth || 216;
-    const height = el?.offsetHeight || 160;
+    const height = el?.offsetHeight || 128;
     const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
     const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
     setPos({
@@ -354,10 +320,6 @@ export function FileEntryContextMenu({
   const left = pos?.left ?? menu.x;
   const top = pos?.top ?? menu.y;
   const revealLabel = fileManagerRevealLabel();
-  const openDisabledHint = !localFsAvailable ? "仅本机" : "安全拦截";
-  const openDisabledTitle = !localFsAvailable
-    ? "仅本地桌面端可用"
-    : "出于安全考虑，目录、可执行目标或异常路径不支持直接打开，请使用文件管理器定位或复制路径";
 
   return createPortal(
     <div
@@ -371,19 +333,6 @@ export function FileEntryContextMenu({
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <button
-        type="button"
-        role="menuitem"
-        className={s.menuItem}
-        disabled={!canOpenDefault}
-        title={canOpenDefault ? `用系统默认程序打开 ${entry.name}` : openDisabledTitle}
-        onClick={() => onOpenDefault(entry)}
-      >
-        <NavExternalIcon size={12} aria-hidden />
-        <span>用默认程序打开</span>
-        {!canOpenDefault ? <span className={s.menuHint}>{openDisabledHint}</span> : null}
-      </button>
-
       <button
         type="button"
         role="menuitem"

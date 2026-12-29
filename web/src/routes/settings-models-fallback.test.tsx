@@ -11,6 +11,8 @@ import { ModelsSection } from "./settings-models-section";
 
 const mocks = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
+  rawConfig: undefined as Record<string, unknown> | undefined,
+  rawConfigError: false,
   envVars: {} as Record<string, EnvVarInfo>,
   modelInfo: { model: "deepseek-v4-flash", provider: "deepseek", effective_context_length: 128_000 },
   saveConfigMutate: vi.fn(),
@@ -114,6 +116,8 @@ beforeEach(() => {
     },
     unrelated_flag: true,
   };
+  mocks.rawConfig = undefined;
+  mocks.rawConfigError = false;
   mocks.envVars = {
     DEEPSEEK_API_KEY: makeEnv(),
     OPENROUTER_API_KEY: makeEnv(),
@@ -121,6 +125,13 @@ beforeEach(() => {
   };
   mocks.saveConfigMutate.mockReset();
   mocks.saveConfigMutateAsync.mockReset().mockResolvedValue({ ok: true });
+  mocks.fetchJSON.mockReset().mockImplementation(async (url: string) => {
+    if (typeof url === "string" && url.includes("include_defaults=false")) {
+      if (mocks.rawConfigError) throw new Error("raw config unavailable");
+      return mocks.rawConfig ?? mocks.config;
+    }
+    return {};
+  });
 });
 
 afterEach(() => {
@@ -128,17 +139,25 @@ afterEach(() => {
 });
 
 describe("ModelsSection fallback model chain (#622)", () => {
-  it("adds, reorders, edits, and saves fallback_providers without writing plaintext api_key or touching unrelated config", async () => {
+  it("reads unexpanded /api/config?include_defaults=false and adds, reorders, edits, and saves fallback_providers cleanly", async () => {
     renderModels();
+    await waitFor(() =>
+      expect(mocks.fetchJSON).toHaveBeenCalledWith(
+        expect.stringContaining("/api/config?include_defaults=false"),
+        expect.anything(),
+        expect.anything(),
+      ),
+    );
     const section = screen.getByTestId("fallback-chain-section");
+    const addBtn = within(section).getByRole("button", { name: "添加回退项" }) as HTMLButtonElement;
+    await waitFor(() => expect(addBtn.disabled).toBe(false));
 
-    fireEvent.click(within(section).getByRole("button", { name: "添加回退项" }));
-    fireEvent.click(within(section).getByRole("button", { name: "添加回退项" }));
+    fireEvent.click(addBtn);
+    fireEvent.click(addBtn);
 
     const rows = within(section).getAllByTestId("fallback-chain-row");
     expect(rows).toHaveLength(2);
 
-    // Configure row 1: openrouter / anthropic/claude-sonnet-4
     fireEvent.change(within(rows[0]).getByLabelText("回退服务商 1"), {
       target: { value: "openrouter" },
     });
@@ -146,7 +165,6 @@ describe("ModelsSection fallback model chain (#622)", () => {
       target: { value: "anthropic/claude-sonnet-4" },
     });
 
-    // Configure row 2: custom:relay / gpt-5.4
     fireEvent.change(within(rows[1]).getByLabelText("回退服务商 2"), {
       target: { value: "custom:relay" },
     });
@@ -154,9 +172,7 @@ describe("ModelsSection fallback model chain (#622)", () => {
       target: { value: "gpt-5.4" },
     });
 
-    // Move row 2 up to first position.
     fireEvent.click(within(rows[1]).getByRole("button", { name: "上移第 2 项" }));
-
     fireEvent.click(within(section).getByRole("button", { name: "保存回退链" }));
 
     await waitFor(() => expect(mocks.saveConfigMutateAsync).toHaveBeenCalledTimes(1));
@@ -176,65 +192,105 @@ describe("ModelsSection fallback model chain (#622)", () => {
         model: "anthropic/claude-sonnet-4",
       },
     ]);
-    // Zero plaintext secret contract (#1000).
     expect(JSON.stringify(patch)).not.toContain("api_key");
     expect(JSON.stringify(patch)).not.toContain("apiKey");
   });
 
-  it("blocks unsafe migration of legacy fallback_model with extra_body.api_key or inline api_key without key_env", async () => {
+  it("redacts credential-bearing base_url from unexpanded config and blocks migration save (P1-2)", async () => {
     mocks.config = {
       model: { provider: "deepseek", default: "deepseek-v4-flash" },
       fallback_model: {
-        provider: "openrouter",
-        model: "google/gemini-2.5-pro",
-        api_key: "sk-leaked-inline-secret",
-        extra_body: { api_key: "sk-leaked-nested-secret" },
+        provider: "custom:relay",
+        model: "gpt-6.3-astra",
+        base_url: "https://relay.invalid/v1?api_key=sk-expanded-url-sentinel",
+        key_env: "HERMES_CUSTOM_RELAY_API_KEY",
+      },
+    };
+    mocks.rawConfig = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: {
+        provider: "custom:relay",
+        model: "gpt-6.3-astra",
+        base_url: "https://relay.invalid/v1?api_key=${URL_SECRET_ENV}",
+        key_env: "HERMES_CUSTOM_RELAY_API_KEY",
       },
     };
 
     renderModels();
     const section = screen.getByTestId("fallback-chain-section");
-    const rows = within(section).getAllByTestId("fallback-chain-row");
-    expect(rows).toHaveLength(1);
+    await waitFor(() =>
+      expect(within(section).getAllByText(/含高级\/旧版凭据字段/).length).toBeGreaterThan(0),
+    );
 
-    // Must clearly mark the unsafe legacy entry and advise editing config.yaml or re-adding.
-    expect(within(section).getAllByText(/含高级\/旧版凭据字段/).length).toBeGreaterThan(0);
-    expect(within(section).getAllByText(/config\.yaml/).length).toBeGreaterThan(0);
+    // Neither the expanded sentinel nor the raw template name may appear unredacted in DOM.
+    expect(section.textContent).not.toContain("sk-expanded-url-sentinel");
+    expect(section.textContent).not.toContain("URL_SECRET_ENV");
+    expect(section.textContent).toContain("https://relay.invalid/v1?***");
 
-    // Attempting to save while unsafe entry remains must NOT submit PUT /api/config.
     const saveBtn = within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
     fireEvent.click(saveBtn);
     expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
-
-    // Once user explicitly removes the unsafe legacy row, clearing both keys succeeds without leaking secrets.
-    fireEvent.click(within(rows[0]).getByRole("button", { name: "删除第 1 项" }));
-    fireEvent.click(within(section).getByRole("button", { name: "保存回退链" }));
-
-    await waitFor(() => expect(mocks.saveConfigMutateAsync).toHaveBeenCalledTimes(1));
-    const patch = mocks.saveConfigMutateAsync.mock.calls[0][0] as Record<string, unknown>;
-    expect(patch).toEqual({
-      fallback_providers: [],
-      fallback_model: [],
-    });
-    expect(JSON.stringify(patch)).not.toContain("sk-leaked");
-    expect(JSON.stringify(patch)).not.toContain("extra_body");
   });
 
-  it("migrates ordinary legacy fallback_model with key_env cleanly to fallback_providers", async () => {
+  it("blocks mismatched inline api_key (${A}) vs key_env (B), while allowing strictly equivalent ${A} + key_env A (P1-3)", async () => {
     mocks.config = {
       model: { provider: "deepseek", default: "deepseek-v4-flash" },
       fallback_model: {
         provider: "openrouter",
         model: "google/gemini-2.5-pro",
+        api_key: "sk-expanded-a",
+        key_env: "KEY_B",
+      },
+    };
+    mocks.rawConfig = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        api_key: "${KEY_A}",
+        key_env: "KEY_B",
+      },
+    };
+
+    const view = renderModels();
+    const section = screen.getByTestId("fallback-chain-section");
+    await waitFor(() =>
+      expect(within(section).getAllByText(/含高级\/旧版凭据字段/).length).toBeGreaterThan(0),
+    );
+    const saveBtn = within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(saveBtn);
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+    view.unmount();
+
+    // Now test strictly equivalent raw `${OPENROUTER_API_KEY}` with `key_env: "OPENROUTER_API_KEY"`.
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        api_key: "sk-expanded-or",
+        key_env: "OPENROUTER_API_KEY",
+      },
+    };
+    mocks.rawConfig = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        api_key: "${OPENROUTER_API_KEY}",
         key_env: "OPENROUTER_API_KEY",
       },
     };
 
     renderModels();
-    const section = screen.getByTestId("fallback-chain-section");
-    expect(within(section).queryByText(/含高级\/旧版凭据字段/)).toBeNull();
-
-    fireEvent.click(within(section).getByRole("button", { name: "保存回退链" }));
+    const section2 = screen.getByTestId("fallback-chain-section");
+    await waitFor(() =>
+      expect((within(section2).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(within(section2).queryByText(/含高级\/旧版凭据字段/)).toBeNull();
+    fireEvent.click(within(section2).getByRole("button", { name: "保存回退链" }));
     await waitFor(() => expect(mocks.saveConfigMutateAsync).toHaveBeenCalledTimes(1));
     expect(mocks.saveConfigMutateAsync.mock.calls[0][0]).toEqual({
       fallback_providers: [
@@ -246,5 +302,70 @@ describe("ModelsSection fallback model chain (#622)", () => {
       ],
       fallback_model: [],
     });
+  });
+
+  it("blocks migration when a duplicate legacy fallback_model carries unsafe fields alongside a clean fallback_providers row (P2-1)", async () => {
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_providers: [
+        {
+          provider: "openrouter",
+          model: "google/gemini-2.5-pro",
+          key_env: "OPENROUTER_API_KEY",
+        },
+      ],
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        api_key: "sk-legacy-expanded",
+        extra_body: { api_key: "sk-nested-expanded" },
+      },
+    };
+    mocks.rawConfig = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_providers: [
+        {
+          provider: "openrouter",
+          model: "google/gemini-2.5-pro",
+          key_env: "OPENROUTER_API_KEY",
+        },
+      ],
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        api_key: "${LEGACY_KEY}",
+        extra_body: { api_key: "${NESTED_KEY}" },
+      },
+    };
+
+    renderModels();
+    const section = screen.getByTestId("fallback-chain-section");
+    await waitFor(() =>
+      expect(within(section).getAllByText(/含高级\/旧版凭据字段/).length).toBeGreaterThan(0),
+    );
+    const saveBtn = within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(saveBtn);
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when unexpanded raw config cannot be fetched for existing legacy fallback_model", async () => {
+    mocks.rawConfigError = true;
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        key_env: "OPENROUTER_API_KEY",
+      },
+    };
+
+    renderModels();
+    const section = screen.getByTestId("fallback-chain-section");
+    await waitFor(() => expect(within(section).getByText(/无法读取未展开的原始配置/)).toBeTruthy());
+    const saveBtn = within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(saveBtn);
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
   });
 });

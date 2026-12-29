@@ -129,6 +129,115 @@ describe("fallback-chain helpers (#622)", () => {
     expect(() => buildFallbackChainPatch(authConfig, authChain)).toThrow(/含高级\/旧版凭据字段/);
   });
 
+  it("redacts and blocks credential-bearing or templated base_url values (P1-2)", () => {
+    for (const badUrl of [
+      "https://relay.invalid/v1?api_key=${MY_SECRET}",
+      "https://relay.invalid/v1?api_key=sk-expanded-marker",
+      "https://user:pass@relay.invalid/v1",
+      "https://${TOKEN}@relay.invalid/v1",
+      "https://relay.invalid/${SECRET}/v1",
+      "https://relay.invalid/v1#access_token=abc",
+    ]) {
+      const cfg = {
+        fallback_model: {
+          provider: "custom:relay",
+          model: "gpt-6.3-astra",
+          base_url: badUrl,
+          key_env: "MY_KEY",
+        },
+      };
+      const chain = readFallbackChain(cfg);
+      expect(chain, badUrl).toHaveLength(1);
+      expect(chain[0]?.unsafeMigration, badUrl).toBe(true);
+      expect(JSON.stringify(chain[0]), badUrl).not.toContain("sk-expanded-marker");
+      expect(JSON.stringify(chain[0]), badUrl).not.toContain("MY_SECRET");
+      expect(JSON.stringify(chain[0]), badUrl).not.toContain("user:pass");
+      expect(JSON.stringify(chain[0]), badUrl).not.toContain("access_token=abc");
+      expect(() => buildFallbackChainPatch(cfg, chain), badUrl).toThrow(/含高级\/旧版凭据字段/);
+
+      // Direct serialization of an unflagged item with credential-bearing base_url must also fail closed.
+      expect(
+        () =>
+          serializeFallbackChain([
+            {
+              id: "direct-1",
+              provider: "custom:relay",
+              model: "gpt-6.3-astra",
+              base_url: badUrl,
+              key_env: "MY_KEY",
+            },
+          ]),
+        `direct serialize ${badUrl}`,
+      ).toThrow(/含高级\/旧版凭据字段|base_url/);
+    }
+  });
+
+  it("allows stripping inline api_key ONLY when raw api_key strictly equals ${key_env} (P1-3)", () => {
+    // Strictly equivalent raw template `${KEY_A}` with `key_env: "KEY_A"` -> safe to migrate.
+    const equivalentCfg = {
+      fallback_model: {
+        provider: "custom:relay",
+        model: "gpt-6.3-astra",
+        base_url: "https://relay.invalid/v1",
+        api_key: "${KEY_A}",
+        key_env: "KEY_A",
+      },
+    };
+    const eqChain = readFallbackChain(equivalentCfg);
+    expect(eqChain).toHaveLength(1);
+    expect(eqChain[0]?.unsafeMigration).toBeFalsy();
+    expect(eqChain[0]?.strippedInlineSecret).toBe(true);
+    expect(buildFallbackChainPatch(equivalentCfg, eqChain)).toEqual({
+      fallback_providers: [
+        {
+          provider: "custom:relay",
+          model: "gpt-6.3-astra",
+          base_url: "https://relay.invalid/v1",
+          key_env: "KEY_A",
+        },
+      ],
+      fallback_model: [],
+    });
+
+    // Different variable, unset mismatch, or literal/expanded secret -> MUST be blocked.
+    for (const [label, entry] of [
+      ["different var B", { provider: "custom:relay", model: "m", api_key: "${KEY_A}", key_env: "KEY_B" }],
+      ["unset var name", { provider: "custom:relay", model: "m", api_key: "${KEY_A}", key_env: "UNSET_VAR" }],
+      ["literal plaintext", { provider: "custom:relay", model: "m", api_key: "sk-literal-secret", key_env: "KEY_A" }],
+      ["partial template", { provider: "custom:relay", model: "m", api_key: "Bearer ${KEY_A}", key_env: "KEY_A" }],
+    ] as const) {
+      const cfg = { fallback_model: entry };
+      const chain = readFallbackChain(cfg);
+      expect(chain[0]?.unsafeMigration, label).toBe(true);
+      expect(() => buildFallbackChainPatch(cfg, chain), label).toThrow(/含高级\/旧版凭据字段/);
+    }
+  });
+
+  it("scans all source entries before deduplication so unsafe duplicate legacy rows are never silently dropped (P2-1)", () => {
+    const duplicateCfg = {
+      fallback_providers: [
+        {
+          provider: "openrouter",
+          model: "google/gemini-2.5-pro",
+          key_env: "OPENROUTER_API_KEY",
+        },
+      ],
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        api_key: "${LEGACY_INLINE_KEY}",
+        extra_body: { api_key: "${LEGACY_NESTED_KEY}" },
+      },
+    };
+
+    const chain = readFallbackChain(duplicateCfg);
+    expect(chain).toHaveLength(1);
+    expect(chain[0]?.unsafeMigration).toBe(true);
+    expect(JSON.stringify(chain[0])).not.toContain("LEGACY_INLINE_KEY");
+    expect(JSON.stringify(chain[0])).not.toContain("LEGACY_NESTED_KEY");
+    expect(() => buildFallbackChainPatch(duplicateCfg, chain)).toThrow(/含高级\/旧版凭据字段/);
+  });
+
   it("enforces strict non-secret field allowlist even if unknown fields are present on an item", () => {
     const dirtyItem = {
       id: "fb-1",

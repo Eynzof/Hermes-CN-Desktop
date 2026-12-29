@@ -326,10 +326,8 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
         <FileEntryContextMenu
           menu={entryActions.menu}
           localFsAvailable={entryActions.canLocalFs}
-          canOpenDefault={entryActions.menu ? entryActions.canOpenDefaultEntry(entryActions.menu.entry) : false}
           canReveal={entryActions.menu ? entryActions.canRevealEntry(entryActions.menu.entry) : false}
           onClose={entryActions.closeMenu}
-          onOpenDefault={(entry) => void entryActions.handleOpenDefault(entry)}
           onReveal={(entry) => void entryActions.handleReveal(entry)}
           onCopyPath={(entry) => void entryActions.handleCopyPath(entry)}
           onCopyName={(entry) => void entryActions.handleCopyName(entry)}
