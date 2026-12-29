@@ -2,10 +2,13 @@
 //! authority for readiness, identity and restarts.
 
 mod launch;
+mod provenance;
 pub(crate) use launch::ensure_with;
+pub(crate) use provenance::recorded_owner_alive;
+use provenance::Provenance;
 
 use super::lifecycle::{self, Identified, LifecycleLock};
-use super::managed_env::{LaunchEnv, PolicySnapshot};
+use super::managed_env::{DirectoryId, LaunchEnv, PolicySnapshot};
 use super::process_util::Peer;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -145,7 +148,7 @@ pub fn unfreeze_kanban_after_aborted_stop_until(
 
 /// Canonicalize a path as far as existing ancestors allow so symlinked,
 /// relative, or not-yet-created directories still compare accurately (#17).
-fn canonicalize_loose(path: &Path) -> PathBuf {
+pub(super) fn canonicalize_loose(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
         return canon;
     }
@@ -182,7 +185,7 @@ fn parse_trimmed_env_path(raw: Option<&str>) -> Option<PathBuf> {
 /// `env_local_app_data` mirrors Core's `os.getenv("LOCALAPPDATA", "").strip()`:
 /// when unset or blank, `user_home/AppData/Local` is ALWAYS checked even if
 /// `platform_data_local_dir` (e.g. `dirs::data_local_dir()`) resolves elsewhere.
-fn global_cli_home_candidates(
+pub(super) fn global_cli_home_candidates(
     user_home: Option<&Path>,
     env_local_app_data: Option<&str>,
     platform_data_local_dir: Option<&Path>,
@@ -268,66 +271,6 @@ pub(crate) fn ensure_not_global_cli_home(gateway_home: &Path) -> Result<(), AppE
         )));
     }
     Ok(())
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-struct Provenance {
-    instance_id: String,
-    runtime_version: String,
-    kernel_version: String,
-    source_commit: Option<String>,
-    artifact_sha256: Option<String>,
-    local_dirty_hash: Option<String>,
-    executable_path: PathBuf,
-    bundled_env_hash: String,
-    // A new directory at the same spelling cannot prove the old peer used it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    policy_file_id: Option<(u64, u64)>,
-    peer: Peer,
-}
-
-impl Provenance {
-    #[cfg(all(test, unix))]
-    fn current(instance_id: String, peer: Peer) -> Option<Self> {
-        Some(Self::from_record(
-            runtime::read_current_record()?,
-            instance_id,
-            peer,
-        ))
-    }
-
-    #[cfg(all(test, unix))]
-    fn from_record(record: runtime::RuntimeInstallRecord, instance_id: String, peer: Peer) -> Self {
-        Self::with_env(record, instance_id, peer, &LaunchEnv::for_drain())
-    }
-
-    fn with_env(
-        record: runtime::RuntimeInstallRecord,
-        instance_id: String,
-        peer: Peer,
-        env: &LaunchEnv,
-    ) -> Self {
-        Self {
-            instance_id,
-            runtime_version: record.runtime_version,
-            kernel_version: record.kernel_version,
-            source_commit: record.source_commit,
-            artifact_sha256: record.artifact_sha256,
-            local_dirty_hash: record.local_dirty_hash,
-            executable_path: canonicalize_loose(Path::new(&record.executable_path)),
-            bundled_env_hash: env.hash.clone(),
-            policy_file_id: env.policy.file_id(),
-            peer,
-        }
-    }
-}
-
-pub(crate) fn recorded_owner_alive() -> bool {
-    let path = runtime::managed_host_state_dir().join("managed-gateway-owner.json");
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Provenance>(&bytes).ok())
-        .is_some_and(|owner| !owner.peer.exited() && owner.peer.verify())
 }
 
 const FLOOR: &str = "1.0.3-cn.15";
@@ -424,6 +367,9 @@ struct Launched {
 
 impl LiveOwner {
     async fn admit(self, lock: &LifecycleLock) -> Result<ManagedBackend, AppError> {
+        if self.meta.gateway_home != self.env.policy.gateway_home() {
+            return Err(AppError::ProfileNotOwner);
+        }
         let binary = self
             .binary
             .ok_or_else(|| incompatible("无法核实运行中网关的内核版本，请手动重启内核"))?;
@@ -553,7 +499,12 @@ pub(crate) async fn discover_for_drain(
 }
 
 async fn discover_existing(lock: &LifecycleLock) -> Result<Option<LiveOwner>, AppError> {
-    discover_with(lock, &LaunchEnv::for_drain()).await
+    match lock.ready().await? {
+        Some(ready) => discover(lock, ready, None, &LaunchEnv::for_drain())
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
 }
 
 async fn discover_with(
@@ -561,6 +512,7 @@ async fn discover_with(
     env: &Arc<LaunchEnv>,
 ) -> Result<Option<LiveOwner>, AppError> {
     match lock.ready().await? {
+        Some(ready) if ready.home != env.policy.gateway_home() => Err(AppError::ProfileNotOwner),
         Some(ready) => discover(lock, ready, None, env).await.map(Some),
         None => Ok(None),
     }
@@ -572,7 +524,11 @@ async fn discover(
     launched: Option<Launched>,
     env: &Arc<LaunchEnv>,
 ) -> Result<LiveOwner, AppError> {
-    let Identified { endpoint, peer } = ready;
+    let Identified {
+        home,
+        endpoint,
+        peer,
+    } = ready;
     let instance_id = endpoint.instance_id.clone();
     let owner_path = lock.owner_path();
     let (source, binary, exit_code) = if let Some(child) = launched.filter(|c| c.pid == peer.pid) {
@@ -584,9 +540,7 @@ async fn discover(
     } else {
         let current = runtime::read_current_record()
             .map(|r| Provenance::with_env(r, instance_id.clone(), peer.clone(), env));
-        let stored = fs::read(&owner_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Provenance>(&bytes).ok())
+        let stored = Provenance::read(&owner_path)
             .filter(|old| old.instance_id == instance_id && old.peer == peer);
         let (source, proof) = if let Some(old) = stored {
             let source = if current.as_ref() == Some(&old) {
@@ -616,10 +570,15 @@ async fn discover(
     };
     let native_client = Arc::new(NativeGatewayClient::new(
         endpoint,
-        binary.as_ref().map(|record| record.executable_path.clone()),
+        // Never start a CLI helper with another gateway's policy when a
+        // cold recovery finds the old owner in a different scope.
+        binary
+            .as_ref()
+            .filter(|_| home == env.policy.gateway_home())
+            .map(|record| record.executable_path.clone()),
         vec![],
         env.cli(
-            &lock.home,
+            &home,
             &runtime::gateway_runtime_dir(),
             &runtime::gateway_lock_dir(),
         ),
@@ -627,7 +586,7 @@ async fn discover(
     let meta = ManagedGatewayMeta {
         pending: None,
         policy: env.policy.clone(),
-        gateway_home: lock.home.clone(),
+        gateway_home: home,
         host_state_dir: lock.host.clone(),
         instance_id,
         peer,
@@ -708,13 +667,16 @@ pub(crate) async fn acquire_pending(
     })?;
     check_release(&record.runtime_version)?;
     probe_with(Path::new(&record.executable_path), env).await?;
-    let gateway_home = runtime::hermes_home_dir();
+    let gateway_home = env.policy.gateway_home();
     ensure_not_global_cli_home(&gateway_home)?;
 
     let gateway_runtime_dir = runtime::gateway_runtime_dir();
     let host_state_dir = runtime::managed_host_state_dir();
     let gateway_lock_dir = runtime::gateway_lock_dir();
-    let _ = fs::create_dir_all(&gateway_home);
+    let isolated = env.policy.isolated().is_some();
+    if !isolated {
+        let _ = fs::create_dir_all(&gateway_home);
+    }
     let _ = fs::create_dir_all(&gateway_runtime_dir);
     let _ = fs::create_dir_all(&host_state_dir);
     let _ = fs::create_dir_all(&gateway_lock_dir);
@@ -722,6 +684,7 @@ pub(crate) async fn acquire_pending(
     if let Some(live) = discover_with(lock, env).await? {
         return live.admit(lock).await;
     }
+    env.validate()?;
     let spawn_args = ["--profile", "default", "gateway", "run"];
     let mut cmd = Command::new(&record.executable_path);
     use crate::win_console::HideConsoleWindow;
@@ -750,7 +713,10 @@ pub(crate) async fn acquire_pending(
         .env("HERMES_DESKTOP", "1")
         .env("HERMES_NONINTERACTIVE", "1")
         .env("PYTHONUNBUFFERED", "1")
-        .env("GATEWAY_MULTIPLEX_PROFILES", "1")
+        .env(
+            "GATEWAY_MULTIPLEX_PROFILES",
+            if isolated { "0" } else { "1" },
+        )
         .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
         .env("HERMES_DESKTOP_CLI_DIR", runtime::desktop_cli_dir())
         .env(

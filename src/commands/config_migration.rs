@@ -1097,6 +1097,10 @@ async fn do_config_migration_import(
         input.target_profile_name.as_deref(),
         input.recommended_target_profile.as_deref(),
     );
+    if target_profile != "default" {
+        let inner = state.inner.lock()?;
+        super::profiles::require_named_profiles(&inner)?;
+    }
     let target_home = profile_hermes_home(&base, &target_profile);
     let staging_parent = base.join(".migration-staging");
     fs::create_dir_all(&staging_parent)?;

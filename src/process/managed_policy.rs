@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 use super::lifecycle::{self, LifecycleLock};
-use super::managed_env::{self, PolicyUpdate};
+use super::managed_env::{self, ManagedGatewayScope, PolicySnapshot, PolicyUpdate};
 use super::managed_gateway::{self, ManagedBackend, ManagedGatewayMeta};
 use crate::commands::{profiles, restart};
 use crate::connection::ConnectionMode;
@@ -47,7 +47,7 @@ pub async fn stop_managed_gateway_for_recovery(
 }
 
 /// Drain without a prompt, replace the process policy, then launch and select
-/// the profile. The gateway always runs at the managed base home. Passing
+/// the profile. This preserves the current gateway scope. Passing
 /// `None` clears only the runtime registration, as in
 /// [`managed_env::replace_managed_policy_dir`].
 ///
@@ -61,12 +61,47 @@ pub async fn relaunch_managed_gateway_with_policy(
     profile_name: &str,
     managed_dir: Option<PathBuf>,
 ) -> Result<ManagedPolicyRelaunchResult, AppError> {
+    relaunch(state, app, None, profile_name, managed_dir).await
+}
+
+/// Switch the scope and policy together, draining any previous owner under
+/// the same desktop lifecycle lock. Only `default` is valid in an isolated
+/// home. Select [`ManagedGatewayScope::Shared`] explicitly to return to the
+/// multiplexed gateway. Recovery semantics match the policy-only operation.
+pub async fn relaunch_managed_gateway_with_scope(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    scope: ManagedGatewayScope,
+    profile_name: &str,
+    managed_dir: Option<PathBuf>,
+) -> Result<ManagedPolicyRelaunchResult, AppError> {
+    relaunch(state, app, Some(scope), profile_name, managed_dir).await
+}
+
+async fn relaunch(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    scope: Option<ManagedGatewayScope>,
+    profile_name: &str,
+    managed_dir: Option<PathBuf>,
+) -> Result<ManagedPolicyRelaunchResult, AppError> {
     if !is_valid_profile_name(profile_name) {
         return Err(AppError::ProfileInvalidName(profile_name.into()));
     }
-    let target = managed_env::PolicySnapshot::prepare(managed_dir)?;
+    let preserve_scope = scope.is_none();
+    let target = match scope {
+        Some(scope) => PolicySnapshot::prepare_scope(scope, managed_dir)?,
+        None => PolicySnapshot::prepare(managed_dir)?,
+    };
+    if target.isolated().is_some() && profile_name != "default" {
+        return Err(AppError::ProfileInvalidName(profile_name.into()));
+    }
     let mut change = Change::begin(state).await?;
-    let base = change.lock.home.to_str().ok_or(AppError::ProfileNotOwner)?;
+    if preserve_scope && target.isolated() != managed_env::registered_home().as_ref() {
+        return Err(AppError::ProfileNotOwner);
+    }
+    let root = target.gateway_home();
+    let base = root.to_str().ok_or(AppError::ProfileNotOwner)?;
     let home = profiles::profile_hermes_home(base, profile_name);
     check_profile(profile_name, &home)?;
     // Acquiring the OS lock may have waited for a different process.
@@ -80,7 +115,7 @@ pub async fn relaunch_managed_gateway_with_policy(
             .checked_add(2)
             .ok_or(AppError::NotReady)?;
     }
-    change.stop(app).await?;
+    change.stop_for(app, Some(&target)).await?;
     desktop_control::confirm_recovery_stop(true)?;
     let env = change.policy.install_for_launch(target)?;
     managed_gateway::validate_current_with(&env).await?;
@@ -94,7 +129,7 @@ pub async fn relaunch_managed_gateway_with_policy(
                 .handle
                 .managed_gateway
                 .as_ref()
-                .is_some_and(|meta| meta.gateway_home == change.lock.home)
+                .is_some_and(|meta| meta.gateway_home == root && meta.policy == env.policy)
         {
             return Err(AppError::ProfileNotOwner);
         }
@@ -134,21 +169,24 @@ fn commit_profile(
     let offline = crate::ui_store::artifact_sandbox_offline(home);
     let mut inner = state.inner.lock()?;
     check_owner(&inner)?;
+    let root = policy.gateway_home();
+    let base = root.to_str().ok_or(AppError::ProfileNotOwner)?;
     if inner.dashboard_handle.is_some()
-        || profiles::profile_hermes_home(&inner.hermes_home_base, profile) != Path::new(home)
+        || profiles::profile_hermes_home(base, profile) != Path::new(home)
     {
         return Err(AppError::ProfileNotOwner);
     }
     let generation = next_profile_generation(&inner)?;
-    let base = &inner.hermes_home_base;
+    let previous = profiles::read_active_profile_sticky(base);
     profiles::write_active_profile_sticky(base, profile)?;
     if let Err(err) = policy
         .check()
         .and_then(|_| desktop_control::commit_policy())
     {
-        profiles::write_active_profile_sticky(base, &inner.current_profile)?;
+        profiles::write_active_profile_sticky(base, &previous)?;
         return Err(err);
     }
+    inner.hermes_home_base = base.to_owned();
     inner.profile_generation = generation;
     inner.current_profile = profile.to_owned();
     let (api_base_url, gateway_url) = restart::adopt_backend(&mut inner, backend, home, offline);
@@ -206,8 +244,16 @@ impl<'a> Change<'a> {
         {
             let inner = state.inner.lock()?;
             check_owner(&inner)?;
-            if Path::new(&inner.hermes_home_base) != lock.home {
-                return Err(AppError::ProfileNotOwner);
+            // A failed transition may leave the old selection detached
+            // while the registration already describes the new target.
+            if let Some(handle) = &inner.dashboard_handle {
+                let base = handle
+                    .managed_gateway
+                    .as_ref()
+                    .map_or(&lock.home, |meta| &meta.gateway_home);
+                if Path::new(&inner.hermes_home_base) != base {
+                    return Err(AppError::ProfileNotOwner);
+                }
             }
             inner
                 .backend_generation
@@ -228,6 +274,14 @@ impl<'a> Change<'a> {
     }
 
     async fn stop(&mut self, app: Option<&AppHandle>) -> Result<bool, AppError> {
+        self.stop_for(app, None).await
+    }
+
+    async fn stop_for(
+        &mut self,
+        app: Option<&AppHandle>,
+        target: Option<&PolicySnapshot>,
+    ) -> Result<bool, AppError> {
         // Persist the fail-closed intent *before* the first destructive step.
         // This covers a failed policy write, probe, launch, or dropped future.
         let pending = desktop_control::begin_recovery()?;
@@ -238,7 +292,13 @@ impl<'a> Change<'a> {
                 crate::tray::sync_menu_from_runtime(&app);
             }));
         }
-        if let Some(meta) = restart::owner_for_drain(self.state, &self.lock).await? {
+        let owner = restart::owner_for_drain(self.state, &self.lock).await?;
+        // Discovery may have waited for a detached owner's control socket.
+        // A lost target must not send even the first pause request.
+        if let Some(target) = target {
+            target.recheck_target()?;
+        }
+        if let Some(meta) = owner {
             drain(&self.lock, &meta).await?;
         } else {
             self.lock.confirm_stopped().await?;
@@ -280,9 +340,6 @@ impl Drop for AfterChange {
 }
 
 async fn drain(lock: &LifecycleLock, meta: &ManagedGatewayMeta) -> Result<(), AppError> {
-    if meta.gateway_home != lock.home || meta.host_state_dir != lock.host {
-        return Err(AppError::ProfileNotOwner);
-    }
     // drain(..., None) cancels on busy. Use the same verified force path as
     // the dialog, retaining the identity, Kanban and final exit checks.
     lifecycle::drain_with(lock, meta, |_| async { lifecycle::Decision::Force }).await

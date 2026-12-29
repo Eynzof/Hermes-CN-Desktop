@@ -1611,6 +1611,7 @@ struct ManagedImportContext {
 fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportContext> {
     let inner = state.inner.lock()?;
     crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份恢复")?;
+    super::profiles::require_named_profiles(&inner)?;
     if inner.hermes_home_base.trim().is_empty() || inner.hermes_home.trim().is_empty() {
         return Err(AppError::NotReady);
     }
@@ -1652,6 +1653,7 @@ fn verify_managed_import_context_locked(
     inner: &crate::state::AppStateInner,
     ctx: &ManagedImportContext,
 ) -> Result<(), String> {
+    super::profiles::require_named_profiles(inner).map_err(|err| err.to_string())?;
     if inner.connection_mode != crate::connection::ConnectionMode::Managed {
         return Err(
             "恢复期间连接模式已离开内置托管模式，已中止导入且未向当前连接目录写入任何文件。"

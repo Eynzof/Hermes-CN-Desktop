@@ -1,4 +1,5 @@
 use super::*;
+mod isolated;
 mod round3;
 use crate::bootstrap::acquire_or_attach_for_switch;
 use crate::process::gateway_control::{REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TICKET_PURPOSES};
@@ -26,6 +27,9 @@ if [ "$*" = "gateway tickets --probe" ]; then
   exit 0
 fi
 [ "$*" = "--profile default gateway run" ] || exit 9
+if [ -f "$HERMES_HOME/previous" ] && kill -0 "$(cat "$HERMES_HOME/previous")" 2>/dev/null; then exit 10; fi
+printf '%s|%s|%s|%s|%s|%s\n' "$HERMES_HOME" "$GATEWAY_MULTIPLEX_PROFILES" "$HERMES_MANAGED_DIR" \
+  "${{HERMES_TEST_SHARED_SECRET-unset}}" "${{HERMES_TEST_LOCAL_KEY-unset}}" "$HERMES_GATEWAY_RUNTIME_DIR" >> "$HERMES_HOME/launch-env"
 echo $$ > "$HERMES_HOME/launcher"
 echo "${{HERMES_MANAGED_DIR-unset}}" >> "$HERMES_HOME/policies"
 while [ -f "$HERMES_HOME/before-bind" ]; do sleep 0.02; done

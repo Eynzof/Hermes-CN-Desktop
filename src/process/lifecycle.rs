@@ -1,5 +1,7 @@
 //! A lifecycle transaction owns an OS file lock from the first probe through
 //! publication and readiness. Never hold AppState's mutex while waiting here.
+mod discovery;
+
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -85,68 +87,11 @@ impl LifecycleLock {
     pub fn owner_path(&self) -> PathBuf {
         self.host.join("managed-gateway-owner.json")
     }
-
-    /// Covers the startup interval after Core claims its lock but before
-    /// gateway.sock is bound, and teardown after it closes the listener.
-    fn gateway_locked(&self) -> Result<bool, AppError> {
-        // ProfileOwnership.reserve locks the profile home even when
-        // HERMES_GATEWAY_RUNTIME_DIR relocates gateway.pid.
-        let path = self.home.join("gateway.lock");
-        match OpenOptions::new().read(true).write(true).open(path) {
-            Ok(file) => Ok(!try_lock(&file)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(io_error(e)),
-        }
-    }
-
-    // A missing socket alone is not proof of exit. This also covers a
-    // removed lock file and a gateway already releasing its runtime lock.
-    fn owner_alive(&self) -> bool {
-        #[derive(serde::Deserialize)]
-        struct Record {
-            peer: Peer,
-        }
-        fs::read(self.owner_path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-            .is_some_and(|record| !record.peer.exited() && record.peer.verify())
-    }
-
-    pub async fn ready(&self) -> Result<Option<Identified>, AppError> {
-        let deadline = Instant::now() + READY_TIMEOUT;
-        loop {
-            match probe(&self.home).await? {
-                Probe::Ready(owner) => return Ok(Some(*owner)),
-                Probe::Absent if !self.gateway_locked()? && !self.owner_alive() => return Ok(None),
-                Probe::Absent | Probe::InTransition => {}
-            }
-            if process_util::app_exiting() {
-                return Err(process_util::app_exiting_error());
-            }
-            if Instant::now() >= deadline {
-                return Err(AppError::DashboardStartup(
-                    "网关仍在启动或退出，未改动运行时".into(),
-                ));
-            }
-            tokio::time::sleep(POLL).await;
-        }
-    }
-
-    pub async fn confirm_stopped(&self) -> Result<(), AppError> {
-        if !matches!(probe(&self.home).await?, Probe::Absent)
-            || self.gateway_locked()?
-            || self.owner_alive()
-        {
-            return Err(AppError::RuntimeUnavailable(
-                "检测到另一个网关，已取消更改".into(),
-            ));
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug)]
 pub(crate) struct Identified {
+    pub home: PathBuf,
     pub endpoint: GatewayEndpoint,
     pub peer: Peer,
 }
@@ -231,7 +176,11 @@ fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppErr
     let endpoint: GatewayEndpoint =
         serde_json::from_value(value).map_err(|e| AppError::DashboardProbe(e.to_string()))?;
     endpoint.validate_local().map_err(control_error)?;
-    Ok(Probe::Ready(Box::new(Identified { endpoint, peer })))
+    Ok(Probe::Ready(Box::new(Identified {
+        home: home.to_owned(),
+        endpoint,
+        peer,
+    })))
 }
 
 pub(crate) fn write_record(path: &Path, value: &impl serde::Serialize) -> Result<(), AppError> {
@@ -366,6 +315,7 @@ pub(super) async fn drain_with<F: std::future::Future<Output = Decision>>(
     meta: &ManagedGatewayMeta,
     choose: impl Fn(Option<usize>) -> F,
 ) -> Result<(), AppError> {
+    lock.verify_home(meta)?;
     let mut pending = PendingPause {
         lock,
         meta,

@@ -4,9 +4,9 @@
 use crate::error::AppError;
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct DirectoryId {
-    resolved: PathBuf,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct DirectoryId {
+    pub(crate) resolved: PathBuf,
     pub(super) file: (u64, u64),
 }
 

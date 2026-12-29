@@ -94,6 +94,24 @@ pub fn read_active_profile_sticky(base: &str) -> String {
     }
 }
 
+/// Backup restore and migration can publish a new named home without
+/// going through switch_active_profile. Core's ticker would see it.
+pub(crate) fn require_named_profiles(inner: &crate::state::AppStateInner) -> Result<(), AppError> {
+    use crate::process::managed_env::{current_managed_gateway_scope, ManagedGatewayScope};
+    let attached = inner
+        .dashboard_handle
+        .as_ref()
+        .and_then(|h| h.managed_gateway.as_ref());
+    if matches!(
+        current_managed_gateway_scope(),
+        ManagedGatewayScope::Isolated(_)
+    ) || attached.is_some_and(|meta| meta.policy.isolated().is_some())
+    {
+        return Err(AppError::InvalidRequest("隔离网关仅支持默认档案".into()));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn switch_profile(
     input: SwitchProfileInput,
@@ -133,6 +151,17 @@ pub(crate) fn switch_active_profile(
                 error: Some("未连接托管网关，无法切换档案。请先启动或更新内置内核。".into()),
                 ..Default::default()
             });
+        }
+        if let Some(meta) = inner
+            .dashboard_handle
+            .as_ref()
+            .and_then(|h| h.managed_gateway.as_ref())
+        {
+            crate::desktop_control::require_committed_policy()?;
+            meta.policy.check()?;
+            if meta.policy.isolated().is_some() && name != "default" {
+                return Err(AppError::ProfileNotOwner);
+            }
         }
         if name == inner.current_profile {
             return Ok(SwitchProfileResult::selected(&inner));
