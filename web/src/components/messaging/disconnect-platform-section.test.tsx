@@ -124,7 +124,7 @@ describe("<DisconnectPlatformSection /> (Loop C T2-1)", () => {
       expect.anything(),
     );
     expect(onDisconnected).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/已停用飞书、清除本档案的平台环境变量并清空 Home 频道绑定/)).toBeTruthy();
+    expect(await screen.findByText(/已停用飞书、清除本集成受支持的凭据配置项并清空 Home 频道绑定/)).toBeTruthy();
   });
 
   it("aborts without sending any request if profile or connection switches while confirmation dialog is open", async () => {
@@ -208,9 +208,11 @@ describe("<DisconnectPlatformSection /> (Loop C T2-1)", () => {
 
     const status = await screen.findByRole("status");
     expect(status.getAttribute("data-tone")).toBe("warn");
-    expect(status.textContent).toContain("环境变量");
+    expect(status.textContent).toContain("凭据配置项");
     expect(status.textContent).toContain("升级内核");
     expect(status.textContent).toContain("account");
+    // P2-4: Intro & confirmation copy accurately scope cleanup instead of promising unconditional removal.
+    expect(screen.getByText(/受支持的相关配置项/).textContent).toContain("在当前内核支持时清空 Home 频道绑定");
   });
 
   it("P0: unmounting while disconnect step 1 PUT is in flight aborts step 2 DELETE", async () => {

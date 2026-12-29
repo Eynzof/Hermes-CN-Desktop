@@ -514,4 +514,21 @@ describe("企业微信诊断错误映射与侧栏检查", () => {
       ),
     );
   });
+
+  it("P2-1: 企业微信凭据保存后若启用 PUT 失败，显示可见报错并提供重试启用按钮", async () => {
+    vi.mocked(putJSON)
+      .mockRejectedValueOnce(new Error('HTTP 503: {"detail":"busy"}'))
+      .mockResolvedValue({ ok: true, platform: "wecom", hot_served: true, live: { applied: true } } as never);
+
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /已有智能机器人？手动填写/ }));
+    fireEvent.change(screen.getByLabelText(/Bot ID/), { target: { value: "bot_retry_1" } });
+    fireEvent.change(screen.getByLabelText(/Secret/), { target: { value: "sec_retry_1" } });
+    fireEvent.click(screen.getByRole("button", { name: "验证并保存" }));
+
+    const alert = await screen.findByText(/凭据已保存，但重新启用平台失败/);
+    expect(alert).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试启用" }));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(2));
+  });
 });

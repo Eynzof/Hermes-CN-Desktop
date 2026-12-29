@@ -295,6 +295,7 @@ export function WecomRoute() {
           <QrSaveFeedback
             save={current(onboarding.scanSave)}
             onRetry={() => void onboarding.save()}
+            onRetryEnable={() => void onboarding.retryEnable("scan")}
             savingLabel="正在通过企业微信长连接校验凭据、保存并启动…"
           />
 
@@ -331,6 +332,7 @@ export function WecomRoute() {
                 </div>
                 <QrSaveFeedback
                   save={current(onboarding.manualSave)}
+                  onRetryEnable={() => void onboarding.retryEnable("manual")}
                   savingLabel="正在通过企业微信长连接校验凭据、保存并启动…"
                 />
               </div>

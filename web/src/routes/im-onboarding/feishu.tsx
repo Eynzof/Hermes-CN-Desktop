@@ -25,6 +25,7 @@ import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import {
   captureHomeChannelWriteFence,
   isFenceAbortError,
+  isWriteFenceValid,
   useEnableMessagingPlatform,
 } from "@/hooks/use-home-channel";
 import { PairingRequests } from "@/components/pairing/pairing-requests";
@@ -209,7 +210,9 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const [homeChannel, setHomeChannel] = useState("");
   const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
   const [pollResult, setPollResult] = useState<ImOnboardingPollResult | null>(null);
+  const [consumedFlowId, setConsumedFlowId] = useState<string | null>(null);
   const [result, setResult] = useState<ImOnboardingApplyResult | null>(null);
+  const [enableError, setEnableError] = useState<{ profile: string; message: string } | null>(null);
   const [diagnosticPending, setDiagnosticPending] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
@@ -248,12 +251,19 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const groupEnabled = groupPolicy.trim().toLowerCase() !== "disabled";
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
-  const scannedOpenId = isSet(credential?.openId) ? credential.openId : null;
   const isRemote = runtime.isRemote();
-  const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
-  const canApplySaved = Boolean(configured.FEISHU_APP_ID?.isSet && configured.FEISHU_APP_SECRET?.isSet);
+  const canApplyQr = Boolean(
+    credential &&
+    pollResult?.status === "confirmed" &&
+    flow?.flowId &&
+    consumedFlowId !== flow.flowId,
+  );
+  const scannedOpenId = canApplyQr && isSet(credential?.openId) ? credential.openId : null;
+  const canApplySaved = Boolean(
+    (configured.FEISHU_APP_ID?.isSet && configured.FEISHU_APP_SECRET?.isSet) || result?.ok,
+  );
   const useSavedCredentials = !canApplyQr && canApplySaved;
-  const busy = isRemote || begin.isPending || poll.isPending || apply.isPending;
+  const busy = isRemote || begin.isPending || poll.isPending || apply.isPending || enablePlatform.isPending;
   const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const start = () => {
@@ -261,6 +271,8 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     poll.reset();
     testPlatform.reset();
     setResult(null);
+    setEnableError(null);
+    setConsumedFlowId(null);
     // Clear any prior profile's QR flow before starting a new one so a failed
     // re-Begin can never leave Profile A's flow paired with Profile B's home.
     setFlow(null);
@@ -290,33 +302,41 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     && pollResult?.status !== "confirmed" && pollResult?.status !== "expired" && pollResult?.status !== "denied";
   useVisibleInterval(pollOnce, qrPollActive ? Math.max(2, flow?.intervalSeconds || 5) * 1000 : null, { catchUpOnVisible: true });
   useEffect(() => {
-    if (pollResult?.status === "confirmed" && scannedOpenId && !dmPolicyDraft) {
+    if (canApplyQr && scannedOpenId && !dmPolicyDraft) {
       setDmPolicy("scanned");
       setIncludeScannedOpenId(true);
     }
-  }, [pollResult?.status, scannedOpenId?.fingerprint, dmPolicyDraft, setDmPolicy]);
+  }, [canApplyQr, scannedOpenId?.fingerprint, dmPolicyDraft, setDmPolicy]);
 
-  // If /api/messaging/platforms refreshed more recently with `disabled` while /api/status
-  // still holds a 60s-cached `connected` snapshot, refresh /api/status immediately so a
-  // fresh external disable cannot linger as falsely online.
+  const knownProfile = stateQuery.data?.currentProfile?.trim() || undefined;
+  const effectivePlatformInfo = reconcileFeishuPlatformInfo({
+    platform: "feishu",
+    currentProfile: knownProfile,
+    statusData: statusQuery.data,
+    platformInfo: messagingPlatformQuery.data,
+    testResult: testPlatform.data,
+  });
+
+  // Whenever /api/messaging/platforms reports `disabled` while /api/status still holds
+  // `connected` (including equal/missing timestamps), keep the conservative offline verdict
+  // and immediately refresh /api/status once per platform fetch.
   useEffect(() => {
-    const platformDataAt = messagingPlatformQuery.dataUpdatedAt ?? 0;
-    const statusDataAt = statusQuery.dataUpdatedAt ?? 0;
+    const platformDataAt = messagingPlatformQuery.dataUpdatedAt || 1;
     if (
       messagingPlatformQuery.data?.state === "disabled" &&
       statusQuery.data?.gateway_platforms?.feishu?.state === "connected" &&
-      platformDataAt > statusDataAt + 2_000 &&
+      effectivePlatformInfo?.state !== "connected" &&
       lastStatusReconcileAtRef.current !== platformDataAt
     ) {
       lastStatusReconcileAtRef.current = platformDataAt;
       void statusQuery.refetch?.();
     }
   }, [
+    effectivePlatformInfo?.state,
     messagingPlatformQuery.data?.state,
     messagingPlatformQuery.dataUpdatedAt,
     statusQuery,
     statusQuery.data?.gateway_platforms?.feishu?.state,
-    statusQuery.dataUpdatedAt,
   ]);
 
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
@@ -363,30 +383,57 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   };
   const save = () => {
     const isNewCredentialSave = canApplyQr;
+    const submittedFlowId = canApplyQr ? flow?.flowId : undefined;
     const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
-    const originProfile = stateQuery.data?.currentProfile ?? activeProfile;
+    const originProfile = knownProfile ?? activeProfile;
+    setEnableError(null);
     apply.mutate({
       platform: "feishu",
-      flowId: canApplyQr ? flow?.flowId : undefined,
+      flowId: submittedFlowId,
       manualCredentials: undefined,
       settings: settings(),
       restartGateway: true,
       expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
     }, {
       onSuccess: (next) => {
-        if (mountedRef.current) setResult(next);
+        if (mountedRef.current) {
+          setResult(next);
+          // Consume QR flow once so subsequent policy-only edits on this mounted page
+          // use saved credentials and send 0 additional `enabled: true` PUTs.
+          if (submittedFlowId) {
+            setConsumedFlowId(submittedFlowId);
+            setDmPolicyDraft((prev) => (prev?.value === "scanned" ? null : prev));
+          }
+        }
         // Deliberate QR reconnect restores enabled:true in config.yaml (never on policy-only save).
         if (isNewCredentialSave) {
           void enablePlatform
             .mutateAsync({ profile: originProfile, fence: originFence })
             .catch((error) => {
-              if (!isFenceAbortError(error)) {
-                // Best-effort when gateway HTTP API is offline; .env save already succeeded.
-              }
+              if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+              setEnableError({
+                profile: originProfile,
+                message: textFromError(error) ?? "重新启用飞书失败",
+              });
             });
         }
       },
     });
+  };
+  const retryEnable = async () => {
+    if (!enableError || isRemote) return;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
+    const targetProfile = enableError.profile;
+    try {
+      await enablePlatform.mutateAsync({ profile: targetProfile, fence: originFence });
+      if (isWriteFenceValid(originFence)) setEnableError(null);
+    } catch (error) {
+      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+      setEnableError({
+        profile: targetProfile,
+        message: textFromError(error) ?? "重新启用飞书失败",
+      });
+    }
   };
   const allowPolicyReady = dmPolicy === "scanned"
     ? Boolean(scannedOpenId)
@@ -416,16 +463,9 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     ["群聊入口", `FEISHU_GROUP_POLICY=${groupPolicy}`, groupEnabled ? "高级：仅 @ 时响应" : "默认关闭"],
     ["默认通知对象", `FEISHU_HOME_CHANNEL=${homeChannelReview}`, homeChannelStatus],
   ];
-  const effectivePlatformInfo = reconcileFeishuPlatformInfo({
-    platform: "feishu",
-    currentProfile: stateQuery.data?.currentProfile,
-    statusData: statusQuery.data,
-    platformInfo: messagingPlatformQuery.data,
-    testResult: testPlatform.data,
-  });
   const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
     platform: "feishu",
-    currentProfile: stateQuery.data?.currentProfile,
+    currentProfile: knownProfile,
     hermesHome: stateQuery.data?.hermesHome,
     envPath: stateQuery.data?.envPath,
     configured,
@@ -447,11 +487,11 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     configured,
     credential,
     flow?.message,
+    knownProfile,
     messagingPlatformQuery.data,
     poll.error,
     pollResult?.message,
     result,
-    stateQuery.data?.currentProfile,
     stateQuery.data?.envPath,
     stateQuery.data?.hermesHome,
     stateQuery.error,
@@ -476,8 +516,11 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   };
 
   const profileDisplay = useProfileDisplayResolver();
-  const currentProfile = stateQuery.data?.currentProfile ?? "default";
-  const displayProfile = profileDisplay.format(currentProfile);
+  const displayProfile = knownProfile
+    ? profileDisplay.format(knownProfile)
+    : isRemote
+      ? "远程档案"
+      : profileDisplay.format(activeProfile);
 
   return (
     <SectionShell
@@ -491,7 +534,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
         <main className={s.mainCol}>
           <Hero platform="feishu" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
-          <MetaStrip platform="feishu" profile={currentProfile} statusData={statusQuery.data} configured={configured} platformInfo={effectivePlatformInfo} gatewayStart={gatewayStart} />
+          <MetaStrip platform="feishu" profile={knownProfile} statusData={statusQuery.data} configured={configured} platformInfo={effectivePlatformInfo} gatewayStart={gatewayStart} />
           <FlowSteps platform="feishu" status={status} saved={Boolean(result?.restart.ok)} />
           <div ref={qrAnchorRef} className={s.anchorBlock}>
             <SectionTitle num="[ STEP 01 ]" title="用飞书扫码确认" meta={flow ? `每 ${flow.intervalSeconds} 秒自动检查一次；成功后继续下一步` : "二维码只在当前页面临时使用"} />
@@ -559,6 +602,15 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
           <ReviewTable rows={rows} />
           <FeishuScanSaveAction ready={(canApplyQr || canApplySaved) && allowPolicyReady} busy={busy} onSave={save} hasSavedCredentials={useSavedCredentials} />
           <ApplyResult result={result} />
+          {enableError ? (
+            <div className={s.errorBox} role="alert" data-testid="feishu-enable-error">
+              <SysFailIcon size={16} />
+              <span>飞书凭据已保存，但重新启用平台失败：{enableError.message}</span>
+              <button className={s.inlineBtn} type="button" onClick={() => void retryEnable()} disabled={busy}>
+                重试启用
+              </button>
+            </div>
+          ) : null}
           <PairingRequests platform="feishu" platformLabel="飞书" />
           <HomeChannelCard platform="feishu" platformLabel="飞书" />
           <SectionTitle num="[ STEP 03 ]" title="打开飞书后台完成权限" meta="按清单勾选权限、订阅消息并发布版本" />
@@ -592,7 +644,9 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             onDisconnected={() => {
               setFlow(null);
               setPollResult(null);
+              setConsumedFlowId(null);
               setResult(null);
+              setEnableError(null);
               setDmPolicyDraft(null);
               setGroupDraft(null);
               testPlatform.reset();

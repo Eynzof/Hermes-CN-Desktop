@@ -320,7 +320,7 @@ export type GatewayStartControl = {
 
 export function MetaStrip({ platform, profile, statusData, configured, platformInfo, gatewayStart }: {
   platform: ImPlatform;
-  profile: string;
+  profile?: string | null;
   statusData: ReturnType<typeof useStatus>["data"];
   configured: Record<string, ImRedactedValue>;
   platformInfo?: MessagingPlatformInfo | null;
@@ -328,8 +328,14 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
   gatewayStart?: GatewayStartControl;
 }) {
   const preferOfficialPlatform = platform === "feishu" || platform === "dingtalk" || platform === "wecom" || platform === "qqbot";
+  const unknownFeishuWithoutRow = platform === "feishu" && !platformInfo && !profile?.trim();
   // /api/status 只列内核启动时就配好的平台；飞书（经对账）、钉钉、企业微信和 QQ 统一看消息平台接口。
-  const platformRuntime = preferOfficialPlatform && platformInfo ? platformInfo : platformState(statusData, platform);
+  // 档案未知且缺少 platformInfo 行时保持保守，不把宿主机状态当成已连接。
+  const platformRuntime = preferOfficialPlatform && platformInfo
+    ? platformInfo
+    : unknownFeishuWithoutRow
+      ? undefined
+      : platformState(statusData, platform);
   const mode = (
     configured.FEISHU_CONNECTION_MODE?.value
     ?? configured.FEISHU_CONNECTION_MODE?.redactedValue
@@ -975,10 +981,12 @@ export function QrProgress({ status, message }: { status: string; message?: stri
 export function QrSaveFeedback({
   save,
   onRetry,
+  onRetryEnable,
   savingLabel = "正在验证密钥、保存并启动…",
 }: {
   save: QrImSave;
   onRetry?: () => void;
+  onRetryEnable?: () => void;
   savingLabel?: string;
 }) {
   return (
@@ -992,6 +1000,13 @@ export function QrSaveFeedback({
         </div>
       ) : null}
       <ApplyResult result={save.result} />
+      {save.enableError ? (
+        <div className={s.errorBox} role="alert">
+          <SysFailIcon size={16} />
+          <span>凭据已保存，但重新启用平台失败：{save.enableError}</span>
+          {onRetryEnable ? <button className={s.inlineBtn} type="button" onClick={onRetryEnable}>重试启用</button> : null}
+        </div>
+      ) : null}
     </>
   );
 }

@@ -267,7 +267,7 @@ export function DingtalkRoute() {
               <button className={s.inlineBtn} type="button" onClick={() => void onboarding.save()}>改用扫码的机器人</button>
             </div>
           ) : null}
-          <QrSaveFeedback save={current(onboarding.scanSave)} onRetry={() => void onboarding.save()} />
+          <QrSaveFeedback save={current(onboarding.scanSave)} onRetry={() => void onboarding.save()} onRetryEnable={() => void onboarding.retryEnable("scan")} />
 
           <DingtalkPermissionHelp />
 
@@ -285,7 +285,7 @@ export function DingtalkRoute() {
                 <Field label="Client Secret" desc="敏感信息，只保存在当前档案。旧版叫 AppSecret。" meta="DINGTALK_CLIENT_SECRET"><input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_SECRET)} autoComplete="off" /></Field>
                 <div className={s.advancedHint}><b>手动填写时，你自己也要被允许一次</b><span>保存后先私聊机器人，再回到这里，在下面点“允许”。换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</span></div>
                 <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !clientId.trim() || !clientSecret.trim()}><ChatSaveIcon size={16} />验证并保存</button></div>
-                <QrSaveFeedback save={current(onboarding.manualSave)} />
+                <QrSaveFeedback save={current(onboarding.manualSave)} onRetryEnable={() => void onboarding.retryEnable("manual")} />
               </div>
             ) : null}
           </div>

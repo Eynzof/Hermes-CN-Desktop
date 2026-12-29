@@ -361,4 +361,144 @@ describe("P0 cross-backend native & version-check write fences (real transport)"
       expect(writesByBackend[ORIGIN_B]).toEqual([]);
     });
   });
+
+  it("P2-2: disconnect only patches the originating profile status cache and leaves unrelated profiles untouched", async () => {
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(async (input) => {
+        const method = (input.method ?? "GET").toUpperCase();
+        const pathOnly = input.path.startsWith("http")
+          ? new URL(input.path).pathname + new URL(input.path).search
+          : input.path;
+        if (method === "GET" && pathOnly === "/api/version") {
+          return { ok: true, status: 200, statusText: "OK", headers: {}, body: JSON.stringify({ version: "1.0.9" }) };
+        }
+        if (method === "PUT") {
+          return {
+            ok: true,
+            status: 200,
+            statusText: "OK",
+            headers: {},
+            body: JSON.stringify({ ok: true, platform: "feishu", hot_served: true, live: { applied: true } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          body: JSON.stringify({
+            ok: true,
+            profile: "alice",
+            platform: "feishu",
+            home_channel: null,
+            reachability: { cron: false, send_message: false, notices: false },
+            reasons: {},
+            hot_served: true,
+            live: { applied: true },
+          }),
+        };
+      }),
+    } as unknown as typeof window.hermesDesktop;
+
+    const { qc, wrapper } = createWrapper("alice");
+    const connectedStatus = {
+      version: "1.0.9",
+      release_date: "today",
+      gateway_running: true,
+      gateway_pid: 100,
+      gateway_health_url: null,
+      gateway_state: "running",
+      gateway_platforms: {
+        feishu: { state: "connected", error_code: null, error_message: null, updated_at: "2026-12-29T10:00:00Z" },
+      },
+      gateway_exit_reason: null,
+      gateway_updated_at: "2026-12-29T10:00:00Z",
+      active_sessions: 0,
+    };
+    qc.setQueryData(["status", "default"], structuredClone(connectedStatus));
+    qc.setQueryData(["status", "alice"], structuredClone(connectedStatus));
+
+    const { result } = renderHook(() => useDisconnectMessagingPlatform("feishu"), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({ profile: "alice" });
+    });
+
+    const aliceStatus = qc.getQueryData<typeof connectedStatus>(["status", "alice"]);
+    const defaultStatus = qc.getQueryData<typeof connectedStatus>(["status", "default"]);
+    expect(aliceStatus?.gateway_platforms?.feishu?.state).toBe("disabled");
+    expect(defaultStatus?.gateway_platforms?.feishu?.state).toBe("connected");
+  });
+
+  it("P2-3: managed Tauri Vite dev shape (hidden apiBaseUrl/gatewayUrl, retained dashboardApiBaseUrl) allows writes when unchanged and blocks genuine backend switch", async () => {
+    // Model tauri-bridge.ts:753-771 in Vite dev mode: apiBaseUrl & gatewayUrl are hidden,
+    // dashboardApiBaseUrl holds ORIGIN_A, while Rust fetchRuntimeConfig returns raw URLs.
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: undefined,
+      dashboardApiBaseUrl: ORIGIN_A,
+      gatewayUrl: undefined,
+      connectionMode: "managed",
+      nativeGateway: true,
+      backendReady: true,
+      currentProfile: "default",
+    };
+
+    let liveOrigin = ORIGIN_A;
+    window.hermesDesktop = {
+      windowType: "tauri",
+      fetchRuntimeConfig: vi.fn(async () => ({
+        connectionMode: "managed" as const,
+        apiBaseUrl: liveOrigin,
+        gatewayUrl: `${liveOrigin.replace("http", "ws")}/api/ws?token=dev`,
+        currentProfile: "default",
+      })),
+      request: vi.fn(async (input) => {
+        const method = (input.method ?? "GET").toUpperCase();
+        const pathOnly = input.path.startsWith("http")
+          ? new URL(input.path).pathname + new URL(input.path).search
+          : input.path;
+        if (method === "GET" && pathOnly === "/api/version") {
+          return { ok: true, status: 200, statusText: "OK", headers: {}, body: JSON.stringify({ version: "1.0.9" }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          body: JSON.stringify({
+            ok: true,
+            profile: "default",
+            platform: "feishu",
+            home_channel: { chat_id: "oc_dev", name: "Dev群", thread_id: null, source: "explicit" },
+            reachability: { cron: true, send_message: true, notices: true },
+            reasons: {},
+            hot_served: true,
+            live: { applied: true },
+          }),
+        };
+      }),
+    } as unknown as typeof window.hermesDesktop;
+
+    const { wrapper } = createWrapper("default");
+    const { result } = renderHook(
+      () => ({
+        setHome: useSetHomeChannel(),
+        clearHome: useClearHomeChannel(),
+      }),
+      { wrapper },
+    );
+
+    // 1. Unchanged managed dev backend MUST succeed (no false AbortError):
+    await act(async () => {
+      await result.current.setHome.mutateAsync({ platform: "feishu", chat_id: "oc_dev" });
+      await result.current.clearHome.mutateAsync({ platform: "feishu" });
+    });
+
+    // 2. Genuine native backend switch ORIGIN_A -> ORIGIN_B MUST still abort:
+    liveOrigin = ORIGIN_B;
+    await expect(
+      result.current.setHome.mutateAsync({ platform: "feishu", chat_id: "oc_dev" }),
+    ).rejects.toThrow(/已切换/);
+  });
 });

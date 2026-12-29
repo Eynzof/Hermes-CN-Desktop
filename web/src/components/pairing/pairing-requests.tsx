@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ImPairingIcon } from "@hermes/icons";
 import type { PairingUser } from "@hermes/protocol";
 import {
@@ -8,13 +8,13 @@ import {
   usePairing,
 } from "@/hooks/use-pairing";
 import { runtime } from "@/lib/runtime";
+import {
+  captureWriteFence,
+  isFenceAbortError,
+  isWriteFenceValid,
+  subscribeRuntimeChanged,
+} from "@/lib/write-fence";
 import s from "./pairing-requests.module.css";
-
-function subscribeRuntimeChanged(listener: () => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  window.addEventListener("hermes-runtime-changed", listener);
-  return () => window.removeEventListener("hermes-runtime-changed", listener);
-}
 
 function getIsRemoteSnapshot(): boolean {
   return runtime.isRemote();
@@ -27,7 +27,7 @@ function ageText(minutes: number): string {
 }
 
 export function approveErrorText(error: Error, platform: string): string {
-  if (error instanceof RemotePairingBlockedError) {
+  if (error instanceof RemotePairingBlockedError || isFenceAbortError(error)) {
     return error.message;
   }
   if (error instanceof ReloadRefusedError) {
@@ -48,13 +48,30 @@ export function PairingRequests({ platform, platformLabel }: { platform: string;
     getIsRemoteSnapshot,
   );
   const [allowed, setAllowed] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const pending = pairing.data?.pending ?? [];
   const approved = pairing.data?.approved ?? [];
+  const pendingRequestId =
+    typeof approve.variables === "string" ? approve.variables : approve.variables?.requestId;
 
   const allow = (requestId: string, name: string) => {
     if (isRemote) return;
+    const originFence = captureWriteFence(() => mountedRef.current);
     setAllowed(null);
-    approve.mutate(requestId, { onSuccess: () => setAllowed(name) });
+    approve.mutate(
+      { requestId, fence: originFence },
+      {
+        onSuccess: () => {
+          if (isWriteFenceValid(originFence)) setAllowed(name);
+        },
+      },
+    );
   };
 
   return (
@@ -73,7 +90,7 @@ export function PairingRequests({ platform, platformLabel }: { platform: string;
         <ul className={s.list}>
           {pending.map((item) => {
             const name = displayName(item);
-            const busy = approve.isPending && approve.variables === item.request_id;
+            const busy = approve.isPending && pendingRequestId === item.request_id;
             return (
               <li key={item.request_id}>
                 <div className={s.who}>

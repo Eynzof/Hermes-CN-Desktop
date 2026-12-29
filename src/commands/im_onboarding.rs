@@ -866,9 +866,12 @@ fn configured_for(
     let mut result = BTreeMap::new();
     for key in platform.allowed_keys() {
         if let Some(value) = env.get(*key) {
-            let mut entry = redacted(Some(value), platform.secret_keys().contains(key));
+            // Normalize legal dotenv quoting before redaction/fingerprinting so before/after
+            // comparisons (e.g. WEIXIN_ACCOUNT_ID="samebot" vs samebot) share one canonical identity.
+            let canonical = unquoted(dotenv_value(value)).trim();
+            let mut entry = redacted(Some(canonical), platform.secret_keys().contains(key));
             if entry.is_set && PLAIN_SETTING_KEYS.contains(key) {
-                entry.value = Some(unquoted(dotenv_value(value)).to_string());
+                entry.value = Some(canonical.to_string());
             }
             result.insert(key.to_string(), entry);
         }
@@ -1636,10 +1639,19 @@ fn apply_patch_from_input_with_existing(
             } else {
                 settings_account_id
             };
-            let new_bot = incoming_account_id
-                .as_deref()
-                .zip(existing_account_id.as_deref())
-                .is_some_and(|(next, prev)| next != prev);
+            // Only reuse an existing WEIXIN_TOKEN when `.env` already proves a non-empty
+            // canonical WEIXIN_ACCOUNT_ID and the incoming account ID matches it (or is omitted
+            // for a policy-only save). An orphan WEIXIN_TOKEN without a matching prior account ID
+            // must never be inherited by a newly supplied WEIXIN_ACCOUNT_ID.
+            let same_existing_bot = match (
+                incoming_account_id.as_deref(),
+                existing_account_id.as_deref(),
+            ) {
+                (Some(next), Some(prev)) => next == prev,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            let new_bot = incoming_account_id.is_some() && !same_existing_bot;
             if let Some(credential) = credential {
                 scanned_user_id = credential.user_id.clone();
                 patch.insert("WEIXIN_ACCOUNT_ID".to_string(), credential.account_id);
@@ -3721,6 +3733,77 @@ mod tests {
             patch.get("FEISHU_GROUP_POLICY").map(String::as_str),
             Some("open")
         );
+    }
+
+    #[tokio::test]
+    async fn weixin_quoted_account_id_state_fingerprint_matches_canonical_written_fingerprint() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        fs::write(
+            tmp.path().join(".env"),
+            "WEIXIN_ACCOUNT_ID=\"samebot\"\nWEIXIN_TOKEN=\"tok-same\"\n",
+        )
+        .unwrap();
+
+        let before = state_snapshot(ImPlatform::Weixin, home, "default").unwrap();
+        let before_fp = before
+            .configured
+            .get("WEIXIN_ACCOUNT_ID")
+            .and_then(|v| v.fingerprint.clone())
+            .expect("before fingerprint");
+
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: Some(ImManualCredentials {
+                account_id: Some("samebot".to_string()),
+                token: Some("tok-same-2".to_string()),
+                ..Default::default()
+            }),
+            settings: BTreeMap::from([("WEIXIN_DM_POLICY".to_string(), "pairing".to_string())]),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home.to_string()),
+        };
+
+        let (_, _, patch) =
+            verify_and_apply_env_patch(&input, home, "", None, || Ok(home.to_string()))
+                .await
+                .unwrap();
+        let written_fp = redacted(patch.get("WEIXIN_ACCOUNT_ID").map(String::as_str), false)
+            .fingerprint
+            .expect("written fingerprint");
+
+        assert_eq!(
+            before_fp, written_fp,
+            "quoted WEIXIN_ACCOUNT_ID=\"samebot\" must produce the same canonical fingerprint as unquoted samebot"
+        );
+    }
+
+    #[tokio::test]
+    async fn weixin_orphan_token_without_existing_account_id_cannot_be_inherited_via_settings() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        // Orphan WEIXIN_TOKEN without any WEIXIN_ACCOUNT_ID in .env:
+        fs::write(tmp.path().join(".env"), "WEIXIN_TOKEN=orphan-secret-tok\n").unwrap();
+
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: None,
+            settings: BTreeMap::from([(
+                "WEIXIN_ACCOUNT_ID".to_string(),
+                "wx_orphan_target".to_string(),
+            )]),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home.to_string()),
+        };
+
+        let err = verify_and_apply_env_patch(&input, home, "", None, || Ok(home.to_string()))
+            .await
+            .expect_err(
+                "orphan WEIXIN_TOKEN without proven matching account ID must never be inherited",
+            );
+        assert!(err.to_string().contains("WEIXIN_TOKEN"), "{err}");
     }
 }
 

@@ -70,10 +70,10 @@ export function DisconnectPlatformSection({
       title: `停用${label}并清除凭证？`,
       body: (
         <>
-          将停用档案「{displayProfile}」下的 {label} 接入，清除本档案的平台环境变量并尝试清空
+          将停用档案「{displayProfile}」下的 {label} 接入，清除本集成保存的凭据密钥与受支持的相关配置项，并在当前内核支持时清空
           Home 频道绑定。此操作不会影响或删除历史对话记录。
           {platform === "weixin"
-            ? "（注意：本机 weixin/accounts/*.json 或手动写入 config.yaml 的旧 token 不会经由环境变量接口删除，但停用状态下不会自动重连。）"
+            ? "（注意：本机 weixin/accounts/*.json 或手动写入 config.yaml 的旧 token 不会经由该接口删除，但停用状态下不会自动重连。）"
             : null}
         </>
       ),
@@ -107,17 +107,17 @@ export function DisconnectPlatformSection({
       if (!outcome.homeChannelCleared) {
         setFeedback({
           tone: "warn",
-          text: `已停用${label}并清除本档案的平台环境变量，但未能清空 Home 频道绑定：${outcome.homeChannelWarning ?? "未知原因"}${weixinScopeNote}`,
+          text: `已停用${label}并清除本集成受支持的凭据配置项，但未能清空 Home 频道绑定：${outcome.homeChannelWarning ?? "未知原因"}${weixinScopeNote}`,
         });
       } else if (hotApplied) {
         setFeedback({
           tone: platform === "weixin" ? "warn" : "ok",
-          text: `已停用${label}、清除本档案的平台环境变量并清空 Home 频道绑定，并已通知运行中的网关生效。${weixinScopeNote}`,
+          text: `已停用${label}、清除本集成受支持的凭据配置项并清空 Home 频道绑定，并已通知运行中的网关生效。${weixinScopeNote}`,
         });
       } else {
         setFeedback({
           tone: "warn",
-          text: `已停用${label}、清除本档案的平台环境变量并清空 Home 频道绑定；若网关正在运行，重启网关后将彻底断开。${weixinScopeNote}`,
+          text: `已停用${label}、清除本集成受支持的凭据配置项并清空 Home 频道绑定；若网关正在运行，重启网关后将彻底断开。${weixinScopeNote}`,
         });
       }
     } catch (error) {
@@ -138,8 +138,8 @@ export function DisconnectPlatformSection({
         <div className={s.copy}>
           <h3>停用并清除{label}凭证</h3>
           <p>
-            停用档案「{displayProfile}」下的 {label} 机器人，清除本档案保存的密钥/凭据与 Home
-            频道绑定，不影响历史对话记录。
+            停用档案「{displayProfile}」下的 {label} 机器人，清除本集成保存的凭据密钥与受支持的相关配置项，并在当前内核支持时清空
+            Home 频道绑定，不影响历史对话记录。
           </p>
         </div>
         <button

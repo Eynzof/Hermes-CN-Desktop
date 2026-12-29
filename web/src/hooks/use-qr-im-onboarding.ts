@@ -27,11 +27,13 @@ export interface QrImSave {
   state: "idle" | "saving" | "saved" | "failed";
   result: ImOnboardingApplyResult | null;
   error: string | null;
+  /** 凭据落盘成功，但重新启用平台（PUT enabled:true）失败时的提示。 */
+  enableError?: string | null;
   /** 保存前正在运行的网关进程；没在运行为 null，没查到为 undefined。 */
   gatewayBefore?: number | null;
 }
 
-const NOT_SAVED: QrImSave = { state: "idle", result: null, error: null };
+const NOT_SAVED: QrImSave = { state: "idle", result: null, error: null, enableError: null };
 
 export interface QrImSession {
   /** 这次接入属于哪个档案；切到别的档案后不显示，也不会存进去。 */
@@ -216,7 +218,7 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
           ? (before.data.gateway_pid ?? undefined)
           : null
         : undefined;
-      let appliedOk = false;
+      let appliedResult: ImOnboardingApplyResult | null = null;
       await apply
         .mutateAsync({
           platform,
@@ -228,24 +230,54 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
         })
         .then(
           (result) => {
-            appliedOk = true;
-            update({ state: "saved", result, error: null, gatewayBefore });
+            appliedResult = result;
+            update({ state: "saved", result, error: null, enableError: null, gatewayBefore });
           },
-          (error) => update({ state: "failed", result: null, error: errorText(error) }),
+          (error) => update({ state: "failed", result: null, error: errorText(error), enableError: null }),
         );
       // Deliberate scan/manual reconnect restores enabled:true in config.yaml.
       // Policy-only saves (`kind === "settings"`) must never re-enable an explicitly disabled platform.
-      if (appliedOk && (kind === "scan" || kind === "manual")) {
-        await enablePlatform
-          .mutateAsync({ profile: originProfile, fence: originFence })
-          .catch((error) => {
-            if (!isFenceAbortError(error)) {
-              // Best-effort when gateway HTTP API is offline; .env save already succeeded.
-            }
-          });
+      if (appliedResult && (kind === "scan" || kind === "manual")) {
+        try {
+          await enablePlatform.mutateAsync({ profile: originProfile, fence: originFence });
+        } catch (error) {
+          if (!isFenceAbortError(error)) {
+            update({
+              state: "saved",
+              result: appliedResult,
+              error: null,
+              enableError: errorText(error),
+              gatewayBefore,
+            });
+          }
+        }
       }
     } finally {
       saveInFlight.current = false;
+    }
+  };
+
+  /** 凭据已保存但启用 PUT 失败时，带当前写围栏重试启用平台。 */
+  const retryEnable = async (kind?: "scan" | "manual") => {
+    const targetKind = kind ?? (session?.latest === "manual" ? "manual" : "scan");
+    const targetHome = home;
+    if (!targetHome) return;
+    const originFence = captureHomeChannelWriteFence();
+    const originProfile = stateQuery.data?.currentProfile ?? activeProfile;
+    try {
+      await enablePlatform.mutateAsync({ profile: originProfile, fence: originFence });
+      setStored((prev) =>
+        prev?.home === targetHome
+          ? { ...prev, [targetKind]: { ...prev[targetKind], enableError: null } }
+          : prev,
+      );
+    } catch (error) {
+      if (isFenceAbortError(error)) return;
+      setStored((prev) =>
+        prev?.home === targetHome
+          ? { ...prev, [targetKind]: { ...prev[targetKind], enableError: errorText(error) } }
+          : prev,
+      );
     }
   };
 
@@ -297,5 +329,6 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
     pollOnce,
     save,
     saveSettings,
+    retryEnable,
   };
 }

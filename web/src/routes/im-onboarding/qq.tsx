@@ -302,6 +302,7 @@ export function QqRoute() {
           <QrSaveFeedback
             save={current(onboarding.scanSave)}
             onRetry={() => void onboarding.save()}
+            onRetryEnable={() => void onboarding.retryEnable("scan")}
             savingLabel="正在预检 QQ 凭据与网关权限、保存并启动…"
           />
 
@@ -351,6 +352,7 @@ export function QqRoute() {
                 </div>
                 <QrSaveFeedback
                   save={current(onboarding.manualSave)}
+                  onRetryEnable={() => void onboarding.retryEnable("manual")}
                   savingLabel="正在预检 QQ 凭据与网关权限、保存并启动…"
                 />
               </div>

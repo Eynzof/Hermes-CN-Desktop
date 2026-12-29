@@ -551,7 +551,18 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     });
   }
 
-  const officialState = effectivePlatformInfo?.state ?? statusPlatform?.state ?? null;
+  const unknownFeishuProfileWithoutRow =
+    input.platform === "feishu" && !effectivePlatformInfo && !input.currentProfile?.trim();
+  const officialState = effectivePlatformInfo?.state ?? (unknownFeishuProfileWithoutRow ? null : statusPlatform?.state ?? null);
+  if (unknownFeishuProfileWithoutRow && statusPlatform?.state) {
+    addIssue(issues, {
+      level: "warn",
+      title: "飞书平台状态暂未确认",
+      detail: "当前无法确认所属档案，且内核未返回飞书平台详情，暂不将宿主机状态视为已连接。",
+      nextStep: "点击“检测飞书连接”或切回本机档案后刷新状态。",
+      evidence: statusPlatform.state,
+    });
+  }
   const officialProblem = officialState !== "connected"
     ? input.platform === "dingtalk"
       ? explainDingtalkFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
@@ -638,7 +649,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     generatedAt: new Date().toISOString(),
     platform: input.platform,
     platformLabel,
-    currentProfile: input.currentProfile || "default",
+    currentProfile: input.currentProfile?.trim() || "unknown",
     hermesHome: input.hermesHome ?? input.statusData?.hermes_home ?? null,
     envPath: input.envPath ?? input.statusData?.env_path ?? null,
     gateway: {

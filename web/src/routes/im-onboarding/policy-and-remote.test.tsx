@@ -578,11 +578,15 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       );
     });
 
-    // 3. P1-5: Subsequent policy change on the SAME QR page after clearing Home must still keep WEIXIN_HOME_CHANNEL omitted.
+    // 3. P1-4 & P1-5: Subsequent policy change on the SAME QR page after consuming QR flow
+    // must keep WEIXIN_HOME_CHANNEL omitted, pass flowId: undefined, and issue 0 additional enable PUTs.
+    vi.mocked(putJSON).mockClear();
     fireEvent.click(screen.getByRole("button", { name: /需要确认再放行/ }));
-    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
+    expect(imOnboardingApply.mock.calls[1]![0].flowId).toBeUndefined();
     expect(imOnboardingApply.mock.calls[1]![0].settings).not.toHaveProperty("WEIXIN_HOME_CHANNEL");
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
   });
 
   it("P2-1: Feishu group-only edit preserves dormant FEISHU_ALLOWED_USERS when FEISHU_ALLOW_ALL_USERS is true", async () => {
@@ -642,5 +646,273 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       FEISHU_GROUP_POLICY: "open",
     });
     expect(payload.settings).not.toHaveProperty("FEISHU_ALLOWED_USERS");
+  });
+
+  it("P1-1: Weixin bot replacement clears old YAML Home BEFORE enabling new bot and stops enablement with retry if DELETE fails", async () => {
+    const order: string[] = [];
+    vi.mocked(deleteJSON)
+      .mockImplementationOnce(async () => {
+        order.push("DELETE-fail");
+        throw new Error('HTTP 503: {"detail":"busy"}');
+      })
+      .mockImplementationOnce(async () => {
+        order.push("DELETE-ok");
+        return {
+          ok: true,
+          profile: "default",
+          platform: "weixin",
+          home_channel: null,
+          reachability: { cron: false, send_message: false, notices: false },
+          reasons: {},
+          hot_served: true,
+          live: { applied: true },
+        } as never;
+      });
+    vi.mocked(putJSON).mockImplementation(async () => {
+      order.push("PUT-enable");
+      return { ok: true, platform: "weixin", hot_served: true, live: { applied: true } } as never;
+    });
+
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••old", fingerprint: "sha256:oldbot" },
+        WEIXIN_TOKEN: { isSet: true, redactedValue: "••••old", fingerprint: "sha256:oldtok" },
+      },
+    }));
+    const imOnboardingApply = vi.fn(async () => {
+      order.push("APPLY");
+      return {
+        ok: true,
+        platform: "weixin",
+        currentProfile: "default",
+        envPath: "/fake/home/.env",
+        written: {
+          WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••new", fingerprint: "sha256:newbot" },
+        },
+        restart: { requested: true, ok: true, message: "ok" },
+      };
+    });
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "wx_new_bot" } });
+    fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new_bot" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
+
+    // 1. DELETE failed -> MUST NOT call PUT enabled:true, and MUST show visible recoverable error + retry button.
+    const errBox = await screen.findByTestId("weixin-home-clear-error");
+    expect(errBox.textContent).toContain("Home");
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+
+    // 2. Click retry -> DELETE succeeds first, THEN PUT enabled:true runs.
+    fireEvent.click(screen.getByRole("button", { name: /重试/ }));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
+    expect(order.indexOf("DELETE-ok")).toBeLessThan(order.indexOf("PUT-enable"));
+  });
+
+  it("P1-3: after Weixin QR confirmation, manual edits take precedence (partial blocks save, complete submits manualCredentials without flowId)", async () => {
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {},
+    }));
+    const imOnboardingBegin = vi.fn(async () => ({
+      flowId: "flow-wx-override",
+      platform: "weixin",
+      status: "pending",
+      qrUrl: "https://example.test/wx",
+      qrScanData: "https://example.test/wx",
+      intervalSeconds: 2,
+      expiresAtMs: Date.now() + 300_000,
+    } satisfies ImOnboardingBeginResult));
+    const imOnboardingPoll = vi.fn(async () => ({
+      flowId: "flow-wx-override",
+      platform: "weixin",
+      status: "confirmed",
+      intervalSeconds: 2,
+      expiresAtMs: Date.now() + 300_000,
+      credentialSummary: {
+        accountId: { isSet: true, redactedValue: "wx_••qr", fingerprint: "sha256:qrbot" },
+        token: { isSet: true, redactedValue: "••••qr", fingerprint: "sha256:qrtok" },
+        userId: { isSet: true, redactedValue: "wxid_••qr", fingerprint: "sha256:qruser" },
+      },
+    } satisfies ImOnboardingPollResult));
+    const imOnboardingApply = vi.fn(async (_input: ImOnboardingApplyInput) => ({
+      ok: true,
+      platform: "weixin",
+      currentProfile: "default",
+      envPath: "/fake/home/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin,
+      imOnboardingPoll,
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await waitFor(() => expect(screen.getByText(/已拿到微信扫码信息/)).toBeTruthy());
+
+    // Open advanced manual form and enter ONLY accountId -> must block Save instead of silently using QR flowId!
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "wx_manual_override" } });
+    expect(screen.getByTestId("weixin-partial-manual-error")).toBeTruthy();
+    const saveBtn = screen.getByRole("button", { name: /保存并启动网关|保存设置并重启网关|重新启动网关/ }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    // Now supply token as well and switch to pairing -> must submit manualCredentials with flowId: undefined!
+    fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_manual_override" } });
+    fireEvent.click(screen.getByRole("button", { name: /需要确认再放行/ }));
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
+    const payload = imOnboardingApply.mock.calls[0]![0];
+    expect(payload.flowId).toBeUndefined();
+    expect(payload.manualCredentials).toMatchObject({
+      accountId: "wx_manual_override",
+      token: "tok_manual_override",
+    });
+  });
+
+  it("P1-4 & P2-1: Feishu consumes QR flowId once so same-page policy edit sends 0 enable PUTs, and surfaces failed enable PUT with retry", async () => {
+    vi.mocked(putJSON)
+      .mockRejectedValueOnce(new Error('HTTP 503: {"detail":"gateway busy"}'))
+      .mockResolvedValue({ ok: true, platform: "feishu", hot_served: true, live: { applied: true } } as never);
+
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "feishu",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {
+        FEISHU_APP_ID: { isSet: true, redactedValue: "cli_••qr", fingerprint: "sha256:qr1" },
+        FEISHU_APP_SECRET: { isSet: true, redactedValue: "••••qr", fingerprint: "sha256:qr2" },
+        FEISHU_ALLOWED_USERS: { isSet: true, redactedValue: "ou_••qr" },
+      },
+      feishuGroupPolicy: "disabled",
+    }));
+    const imOnboardingBegin = vi.fn(async () => ({
+      flowId: "flow-once-1",
+      platform: "feishu",
+      status: "pending",
+      qrUrl: "https://example.test/feishu",
+      qrScanData: "https://example.test/feishu",
+      intervalSeconds: 5,
+      expiresAtMs: Date.now() + 300_000,
+    } satisfies ImOnboardingBeginResult));
+    const imOnboardingPoll = vi.fn(async () => ({
+      flowId: "flow-once-1",
+      platform: "feishu",
+      status: "confirmed",
+      intervalSeconds: 5,
+      expiresAtMs: Date.now() + 300_000,
+      credentialSummary: {
+        appId: { isSet: true, redactedValue: "cli_••qr", fingerprint: "sha256:qr1" },
+        appSecret: { isSet: true, redactedValue: "••••qr", fingerprint: "sha256:qr2" },
+        openId: { isSet: true, redactedValue: "ou_••qr", fingerprint: "sha256:qr3" },
+      },
+    } satisfies ImOnboardingPollResult));
+    const imOnboardingApply = vi.fn(async (_input: ImOnboardingApplyInput) => ({
+      ok: true,
+      platform: "feishu",
+      currentProfile: "default",
+      envPath: "/fake/home/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin,
+      imOnboardingPoll,
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <FeishuRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+
+    // 1. Scan & save -> enable PUT returns 503 -> P2-1 surfaces visible error + retry button!
+    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await waitFor(() => expect(screen.getByText(/扫码结果/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
+
+    const enableErr = await screen.findByTestId("feishu-enable-error");
+    expect(enableErr.textContent).toContain("重新启用");
+    fireEvent.click(screen.getByRole("button", { name: /重试启用/ }));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(2));
+
+    // 2. Same mounted page: toggle group chat policy & save again -> flowId MUST be consumed (undefined)
+    // and ZERO additional enable PUTs may be sent!
+    vi.mocked(putJSON).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /允许在群聊里/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
+    expect(imOnboardingApply.mock.calls[1]![0].flowId).toBeUndefined();
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
   });
 });

@@ -72,10 +72,22 @@ function isLiveFeishuConnectedOnDefaultProfile(input: {
     return false;
   }
 
-  // Do not let an older cached /api/status `connected` row override a strictly newer `disabled` row.
+  // Require positive evidence before overriding `disabled` with `connected`:
+  // 1) /api/status carries a strictly newer `connected` timestamp than platformInfo's `updated_at`, OR
+  // 2) Positive missing-catalog-discovery evidence from legacy cn.16 (`env_vars` empty,
+  //    `configured === false`, no platform `updated_at`, while /api/status has a live timestamped `connected`).
+  // Equal timestamps or missing-timestamp conflicts on a discovered row stay conservative (`disabled`)
+  // because an explicit disable with credentials intact produces matching timestamps on Core.
   const platformUpdatedAt = parseTimestampMs(rawPlatform?.updated_at);
   const statusUpdatedAt = parseTimestampMs(statusPlatform.updated_at);
-  if (platformUpdatedAt !== null && statusUpdatedAt !== null && platformUpdatedAt > statusUpdatedAt) {
+  const hasStrictlyNewerStatus =
+    platformUpdatedAt !== null && statusUpdatedAt !== null && statusUpdatedAt > platformUpdatedAt;
+  const hasMissingCatalogDiscoveryEvidence =
+    (rawPlatform?.env_vars ?? []).length === 0 &&
+    rawPlatform?.configured === false &&
+    platformUpdatedAt === null &&
+    statusUpdatedAt !== null;
+  if (!hasStrictlyNewerStatus && !hasMissingCatalogDiscoveryEvidence) {
     return false;
   }
 

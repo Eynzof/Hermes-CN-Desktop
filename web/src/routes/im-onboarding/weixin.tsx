@@ -70,6 +70,33 @@ const WEIXIN_SCANNED_USER_ID_TOKEN = "__HERMES_SCANNED_WEIXIN_USER_ID__";
 const DEFAULT_WEIXIN_BASE_URL = "https://ilinkai.weixin.qq.com";
 const DEFAULT_WEIXIN_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
 
+function unquoteDotenvLike(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+/** Matches Rust `im_onboarding::redacted` 4-byte SHA-256 fingerprint prefix (`sha256:xxxxxxxx`). */
+async function canonicalShortFingerprint(raw: string): Promise<string | null> {
+  const value = unquoteDotenvLike(raw);
+  if (!value || typeof globalThis.crypto?.subtle?.digest !== "function") return null;
+  try {
+    const buf = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    const hex = Array.from(new Uint8Array(buf).slice(0, 4))
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    return `sha256:${hex}`;
+  } catch {
+    return null;
+  }
+}
+
 export function WeixinRoute() {
   const activeProfile = useActiveProfileName();
   const [homeEpoch, setHomeEpoch] = useState(0);
@@ -114,8 +141,16 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const [cdnBaseUrlEdited, setCdnBaseUrlEdited] = useState(false);
   const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
   const [pollResult, setPollResult] = useState<ImOnboardingPollResult | null>(null);
+  const [consumedFlowId, setConsumedFlowId] = useState<string | null>(null);
   const [result, setResult] = useState<ImOnboardingApplyResult | null>(null);
-  const [botSwitchHomeWarning, setBotSwitchHomeWarning] = useState<string | null>(null);
+  const [switchingHome, setSwitchingHome] = useState(false);
+  const [botSwitchHomeWarning, setBotSwitchHomeWarning] = useState<{ profile: string; message: string } | null>(null);
+  const [homeClearError, setHomeClearError] = useState<{
+    profile: string;
+    message: string;
+    phase: "before_apply" | "before_enable";
+  } | null>(null);
+  const [enableError, setEnableError] = useState<{ profile: string; message: string } | null>(null);
   const [diagnosticPending, setDiagnosticPending] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
@@ -135,16 +170,35 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const configured = stateQuery.data?.configured ?? {};
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
-  const scannedUserId = isSet(credential?.userId) ? credential.userId : null;
   const isRemote = runtime.isRemote();
-  const busy = isRemote || begin.isPending || poll.isPending || apply.isPending;
+  const busy =
+    isRemote ||
+    switchingHome ||
+    begin.isPending ||
+    poll.isPending ||
+    apply.isPending ||
+    clearHome.isPending ||
+    enablePlatform.isPending;
   const trimmedAccountId = accountId.trim();
   const trimmedToken = token.trim();
-  const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
-  const canApplyManual = Boolean(trimmedAccountId && trimmedToken);
-  const hasPartialManualCredentials =
-    !canApplyQr && Boolean(trimmedAccountId || trimmedToken) && !canApplyManual;
-  const canApplySaved = Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
+  const hasManualCredentialInput = Boolean(trimmedAccountId || trimmedToken);
+  const hasCompleteManualCredentials = Boolean(trimmedAccountId && trimmedToken);
+  const hasPartialManualCredentials = hasManualCredentialInput && !hasCompleteManualCredentials;
+  const canApplyQr = Boolean(
+    credential &&
+    pollResult?.status === "confirmed" &&
+    flow?.flowId &&
+    consumedFlowId !== flow.flowId,
+  );
+  // Explicit credential precedence: any manual input overrides a confirmed QR flow
+  // (partial manual input blocks save instead of silently falling back to QR/saved).
+  const useManualCredentials = hasCompleteManualCredentials;
+  const useQrCredentials = !hasManualCredentialInput && canApplyQr;
+  const canApplySaved = Boolean(
+    (configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet) || result?.ok,
+  );
+  const useSavedCredentials = !hasManualCredentialInput && !canApplyQr && canApplySaved;
+  const scannedUserId = useQrCredentials && isSet(credential?.userId) ? credential.userId : null;
   const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const start = () => {
@@ -155,7 +209,11 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     // re-Begin can never leave Profile A's flow paired with Profile B's home.
     setFlow(null);
     setPollResult(null);
+    setConsumedFlowId(null);
     setResult(null);
+    setBotSwitchHomeWarning(null);
+    setHomeClearError(null);
+    setEnableError(null);
     flowHomeRef.current = undefined;
     const startedHome = stateQuery.data?.hermesHome;
     begin.mutate({ platform: "weixin" }, {
@@ -207,35 +265,46 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     };
   }, [flow?.flowId, poll.mutateAsync, pollResult?.status]);
   useEffect(() => {
-    if (pollResult?.status === "confirmed" && scannedUserId && dmPolicy === "pairing") {
+    if (useQrCredentials && scannedUserId && dmPolicy === "pairing") {
       setDmPolicy("allowlist");
     }
-  }, [pollResult?.status, scannedUserId?.fingerprint, dmPolicy]);
+  }, [useQrCredentials, scannedUserId?.fingerprint, dmPolicy]);
 
   const useScannedUserId = Boolean(scannedUserId) && dmPolicy === "allowlist";
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
-  const allowPolicyReady = dmPolicy === "open" || dmPolicy === "pairing" || Boolean(useScannedUserId || manualAllowedCount > 0);
+  const keepSavedAllowlist =
+    useSavedCredentials &&
+    dmPolicy === "allowlist" &&
+    Boolean(configured.WEIXIN_ALLOWED_USERS?.isSet || result?.ok) &&
+    manualAllowedCount === 0 &&
+    !useScannedUserId;
+  const allowPolicyReady =
+    dmPolicy === "open" ||
+    dmPolicy === "pairing" ||
+    Boolean(useScannedUserId || manualAllowedCount > 0 || keepSavedAllowlist);
   const dmPolicyValue = dmPolicy === "open" ? "open" : dmPolicy === "pairing" ? "pairing" : "allowlist";
-  const settings = ({ useSavedCredentials }: { useSavedCredentials: boolean }) => {
+  const settings = ({ useSaved }: { useSaved: boolean }) => {
     const patch: Record<string, string> = {
       WEIXIN_DM_POLICY: dmPolicyValue,
       WEIXIN_ALLOW_ALL_USERS: dmPolicy === "open" ? "true" : "false",
       WEIXIN_GROUP_POLICY: "disabled",
       WEIXIN_GROUP_ALLOWED_USERS: "",
     };
-    if (!useSavedCredentials || baseUrlEdited) {
+    if (!useSaved || baseUrlEdited) {
       const trimmedBaseUrl = baseUrl.trim().replace(/\/$/, "");
       if (trimmedBaseUrl) patch.WEIXIN_BASE_URL = trimmedBaseUrl;
     }
-    if (!useSavedCredentials || cdnBaseUrlEdited) {
+    if (!useSaved || cdnBaseUrlEdited) {
       const trimmedCdnBaseUrl = cdnBaseUrl.trim().replace(/\/$/, "");
       if (trimmedCdnBaseUrl) patch.WEIXIN_CDN_BASE_URL = trimmedCdnBaseUrl;
     }
     if (dmPolicy === "allowlist") {
-      patch.WEIXIN_ALLOWED_USERS = compactList([
-        ...(useScannedUserId ? [WEIXIN_SCANNED_USER_ID_TOKEN] : []),
-        ...splitAllowedUsers(allowedUsers),
-      ]);
+      if (!keepSavedAllowlist) {
+        patch.WEIXIN_ALLOWED_USERS = compactList([
+          ...(useScannedUserId ? [WEIXIN_SCANNED_USER_ID_TOKEN] : []),
+          ...splitAllowedUsers(allowedUsers),
+        ]);
+      }
     } else {
       patch.WEIXIN_ALLOWED_USERS = "";
     }
@@ -246,86 +315,250 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     }
     return patch;
   };
-  const save = () => {
-    if (hasPartialManualCredentials) return;
-    const isNewCredentialSave = canApplyQr || canApplyManual;
-    const useSavedCredentials = !isNewCredentialSave && canApplySaved;
+  const save = async () => {
+    if (hasPartialManualCredentials || switchingHome) return;
+    const isNewCredentialSave = useQrCredentials || useManualCredentials;
+    const useSaved = useSavedCredentials;
+    const submittedFlowId = useQrCredentials ? flow?.flowId : undefined;
     const hadSavedAccount = Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet);
     const previousAccountFingerprint = configured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
     const previousAccountRedacted = configured.WEIXIN_ACCOUNT_ID?.redactedValue ?? null;
-    const qrAccountFingerprint = canApplyQr ? credential?.accountId?.fingerprint ?? null : null;
-    const qrAccountRedacted = canApplyQr ? credential?.accountId?.redactedValue ?? null : null;
+    const qrAccountFingerprint = useQrCredentials ? credential?.accountId?.fingerprint ?? null : null;
+    const qrAccountRedacted = useQrCredentials ? credential?.accountId?.redactedValue ?? null : null;
     const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
     const originProfile = stateQuery.data?.currentProfile ?? activeProfile;
+    const hasResidualHomeOnReconnect =
+      isNewCredentialSave &&
+      !hadSavedAccount &&
+      Boolean(messagingPlatformQuery.data?.home_channel?.chat_id);
+
     setBotSwitchHomeWarning(null);
+    setHomeClearError(null);
+    setEnableError(null);
 
-    apply.mutate({
-      platform: "weixin",
-      flowId: canApplyQr ? flow?.flowId : undefined,
-      manualCredentials: canApplyQr || useSavedCredentials
-        ? undefined
-        : { accountId: trimmedAccountId, token: trimmedToken, baseUrl },
-      settings: settings({ useSavedCredentials }),
-      restartGateway: true,
-      expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
-    }, {
-      onSuccess: (next) => {
-        if (mountedRef.current) setResult(next);
-        if (!isNewCredentialSave) return;
+    // Step 1: When replacing an existing Weixin bot (or reconnecting with residual YAML Home),
+    // clear the previous YAML Home FIRST before saving new credentials or enabling the new bot.
+    const incomingPreFingerprint = useManualCredentials
+      ? await canonicalShortFingerprint(trimmedAccountId)
+      : qrAccountFingerprint;
+    if (!isWriteFenceValid(originFence)) return;
+    const switchedBotBeforeApply =
+      isNewCredentialSave &&
+      hadSavedAccount &&
+      (previousAccountFingerprint && incomingPreFingerprint
+        ? incomingPreFingerprint !== previousAccountFingerprint
+        : previousAccountRedacted && qrAccountRedacted
+          ? qrAccountRedacted !== previousAccountRedacted
+          : false);
 
-        const nextAccountFingerprint =
-          next.written?.WEIXIN_ACCOUNT_ID?.fingerprint ?? qrAccountFingerprint;
-        const nextAccountRedacted =
-          next.written?.WEIXIN_ACCOUNT_ID?.redactedValue ?? qrAccountRedacted;
-        const switchedBot =
-          hadSavedAccount &&
-          (previousAccountFingerprint && nextAccountFingerprint
-            ? nextAccountFingerprint !== previousAccountFingerprint
-            : previousAccountRedacted && nextAccountRedacted
-              ? nextAccountRedacted !== previousAccountRedacted
-              : false);
+    let preClearedHome = false;
+    if (switchedBotBeforeApply || hasResidualHomeOnReconnect) {
+      setSwitchingHome(true);
+      try {
+        await clearHome.mutateAsync({
+          platform: "weixin",
+          profile: originProfile,
+          fence: originFence,
+        });
+        preClearedHome = true;
+      } catch (error) {
+        if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+        if (isHomeChannelUnsupportedError(error)) {
+          preClearedHome = true;
+          setBotSwitchHomeWarning({
+            profile: originProfile,
+            message:
+              "已检测到更换微信机器人，但当前内核暂不支持通过接口自动清空旧机器人的 YAML Home 频道绑定，升级内核后可一键清空。",
+          });
+        } else {
+          setHomeClearError({
+            profile: originProfile,
+            message: parseHomeChannelError(error).message,
+            phase: "before_apply",
+          });
+          return;
+        }
+      } finally {
+        if (mountedRef.current) setSwitchingHome(false);
+      }
+    }
+    if (!isWriteFenceValid(originFence)) return;
 
-        void (async () => {
-          try {
-            await enablePlatform.mutateAsync({ profile: originProfile, fence: originFence });
-          } catch (error) {
-            if (isFenceAbortError(error)) return;
-          }
-          if (!switchedBot || !isWriteFenceValid(originFence)) return;
-          try {
-            await clearHome.mutateAsync({
-              platform: "weixin",
-              profile: originProfile,
-              fence: originFence,
-            });
-          } catch (error) {
-            if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
-            if (isHomeChannelUnsupportedError(error)) {
-              setBotSwitchHomeWarning(
-                "已切换到新微信机器人，但当前内核暂不支持通过接口自动清空旧机器人的 YAML Home 频道绑定，升级内核后可一键清空。",
-              );
-            } else {
-              setBotSwitchHomeWarning(
-                `已切换到新微信机器人，但清空旧机器人 Home 频道绑定失败：${parseHomeChannelError(error).message}`,
-              );
-            }
-          }
-        })();
-      },
-    });
+    // Step 2: Persist credentials/settings via Rust im_onboarding_apply.
+    let next: ImOnboardingApplyResult;
+    try {
+      next = await apply.mutateAsync({
+        platform: "weixin",
+        flowId: submittedFlowId,
+        manualCredentials: useManualCredentials
+          ? { accountId: trimmedAccountId, token: trimmedToken, baseUrl }
+          : undefined,
+        settings: settings({ useSaved }),
+        restartGateway: true,
+        expectedHermesHome: (useQrCredentials ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
+      });
+    } catch {
+      return;
+    }
+    if (!mountedRef.current) return;
+    setResult(next);
+    // Consume the one-shot QR flow / clear manual credentials so follow-up policy edits
+    // on this mounted page stay on the saved-credentials path and send 0 enable PUTs.
+    if (submittedFlowId) setConsumedFlowId(submittedFlowId);
+    if (useManualCredentials) {
+      setAccountId("");
+      setToken("");
+    }
+    if (!isNewCredentialSave) return;
+
+    // Step 2.5 (fallback when replacement was only detected via apply.written):
+    // clear old YAML Home BEFORE enabling the new bot.
+    const nextAccountFingerprint =
+      next.written?.WEIXIN_ACCOUNT_ID?.fingerprint ?? qrAccountFingerprint;
+    const nextAccountRedacted =
+      next.written?.WEIXIN_ACCOUNT_ID?.redactedValue ?? qrAccountRedacted;
+    const switchedBotAfterApply =
+      !preClearedHome &&
+      hadSavedAccount &&
+      (previousAccountFingerprint && nextAccountFingerprint
+        ? nextAccountFingerprint !== previousAccountFingerprint
+        : previousAccountRedacted && nextAccountRedacted
+          ? nextAccountRedacted !== previousAccountRedacted
+          : false);
+
+    if (switchedBotAfterApply) {
+      if (!isWriteFenceValid(originFence)) return;
+      try {
+        await clearHome.mutateAsync({
+          platform: "weixin",
+          profile: originProfile,
+          fence: originFence,
+        });
+      } catch (error) {
+        if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+        if (isHomeChannelUnsupportedError(error)) {
+          setBotSwitchHomeWarning({
+            profile: originProfile,
+            message:
+              "已切换到新微信机器人，但当前内核暂不支持通过接口自动清空旧机器人的 YAML Home 频道绑定，升级内核后可一键清空。",
+          });
+        } else {
+          setHomeClearError({
+            profile: originProfile,
+            message: parseHomeChannelError(error).message,
+            phase: "before_enable",
+          });
+          return;
+        }
+      }
+    }
+
+    // Step 3: Only after old YAML Home is cleared (or cn.16 404/405 warned), restore enabled:true.
+    if (!isWriteFenceValid(originFence)) return;
+    try {
+      await enablePlatform.mutateAsync({ profile: originProfile, fence: originFence });
+    } catch (error) {
+      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+      setEnableError({
+        profile: originProfile,
+        message: textFromError(error) ?? "重新启用微信失败",
+      });
+    }
+  };
+  const retryClearHomeAndEnable = async () => {
+    if (!homeClearError || isRemote) return;
+    if (homeClearError.phase === "before_apply") {
+      await save();
+      return;
+    }
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
+    const targetProfile = homeClearError.profile;
+    try {
+      await clearHome.mutateAsync({
+        platform: "weixin",
+        profile: targetProfile,
+        fence: originFence,
+      });
+      if (!isWriteFenceValid(originFence)) return;
+      setHomeClearError(null);
+      try {
+        await enablePlatform.mutateAsync({ profile: targetProfile, fence: originFence });
+        if (isWriteFenceValid(originFence)) setEnableError(null);
+      } catch (error) {
+        if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+        setEnableError({
+          profile: targetProfile,
+          message: textFromError(error) ?? "重新启用微信失败",
+        });
+      }
+    } catch (error) {
+      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+      if (isHomeChannelUnsupportedError(error)) {
+        setHomeClearError(null);
+        setBotSwitchHomeWarning({
+          profile: targetProfile,
+          message:
+            "当前内核暂不支持通过接口自动清空旧机器人的 YAML Home 频道绑定，升级内核后可一键清空。",
+        });
+      } else {
+        setHomeClearError({
+          profile: targetProfile,
+          message: parseHomeChannelError(error).message,
+          phase: "before_enable",
+        });
+      }
+    }
+  };
+  const retryClearHomeOnly = async () => {
+    if (!botSwitchHomeWarning || isRemote) return;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
+    const targetProfile = botSwitchHomeWarning.profile;
+    try {
+      await clearHome.mutateAsync({
+        platform: "weixin",
+        profile: targetProfile,
+        fence: originFence,
+      });
+      if (isWriteFenceValid(originFence)) setBotSwitchHomeWarning(null);
+    } catch (error) {
+      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+      setBotSwitchHomeWarning({
+        profile: targetProfile,
+        message: isHomeChannelUnsupportedError(error)
+          ? "当前内核仍暂不支持通过接口清空 Home 频道，升级内核后再试。"
+          : `清空旧机器人 Home 频道失败：${parseHomeChannelError(error).message}`,
+      });
+    }
+  };
+  const retryEnable = async () => {
+    if (!enableError || isRemote) return;
+    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
+    const targetProfile = enableError.profile;
+    try {
+      await enablePlatform.mutateAsync({ profile: targetProfile, fence: originFence });
+      if (isWriteFenceValid(originFence)) setEnableError(null);
+    } catch (error) {
+      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+      setEnableError({
+        profile: targetProfile,
+        message: textFromError(error) ?? "重新启用微信失败",
+      });
+    }
   };
   const allowedUsersReview = dmPolicy === "open"
     ? "未限制"
     : dmPolicy === "pairing"
       ? "走配对确认"
-      : compactList([
-        ...(useScannedUserId ? [`扫码用户 ${last(scannedUserId)}`] : []),
-        ...(manualAllowedCount > 0 ? [`手动 ${manualAllowedCount} 个`] : []),
-      ]) || "缺少用户 ID";
+      : keepSavedAllowlist
+        ? `保持已保存（${last(configured.WEIXIN_ALLOWED_USERS)}）`
+        : compactList([
+          ...(useScannedUserId ? [`扫码用户 ${last(scannedUserId)}`] : []),
+          ...(manualAllowedCount > 0 ? [`手动 ${manualAllowedCount} 个`] : []),
+        ]) || "缺少用户 ID";
   const homeChannelReview = homeChannel.trim() || "保持原配置";
   const rows: Array<[string, string, string]> = [
-    ["账号 ID", `WEIXIN_ACCOUNT_ID=${credential?.accountId?.redactedValue ?? accountId}`, credential ? "扫码返回" : "手动"],
-    ["认证 Token", `WEIXIN_TOKEN=${credential?.token?.redactedValue ?? (token ? "••••" : "")}`, "敏感"],
+    ["账号 ID", `WEIXIN_ACCOUNT_ID=${useManualCredentials ? trimmedAccountId : useQrCredentials ? credential?.accountId?.redactedValue ?? "" : last(configured.WEIXIN_ACCOUNT_ID)}`, useManualCredentials ? "手动覆盖" : useQrCredentials ? "扫码返回" : "已保存"],
+    ["认证 Token", `WEIXIN_TOKEN=${useManualCredentials ? "••••" : useQrCredentials ? credential?.token?.redactedValue ?? "" : last(configured.WEIXIN_TOKEN)}`, "敏感"],
     ["私聊策略", `WEIXIN_DM_POLICY=${dmPolicyValue}`, dmPolicy === "open" ? "试用开放" : dmPolicy === "pairing" ? "需要确认" : "只允许白名单"],
     ["允许用户", `WEIXIN_ALLOWED_USERS=${allowedUsersReview}`, dmPolicy === "pairing" ? "无需预填" : allowPolicyReady ? "可保存" : "缺少用户 ID"],
     ["允许所有用户", `WEIXIN_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, "安全默认"],
@@ -478,14 +711,39 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
           </section>
           <SectionTitle title="保存前看一眼" meta="口令会自动隐藏" />
           <ReviewTable rows={rows} />
-          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || hasPartialManualCredentials || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : canApplySaved ? "保存设置并重启网关" : "重新启动网关"}</button></div>
+          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={() => void save()} disabled={busy || hasPartialManualCredentials || !(useQrCredentials || useManualCredentials || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{useQrCredentials || useManualCredentials ? "保存并启动网关" : canApplySaved ? "保存设置并重启网关" : "重新启动网关"}</button></div>
           <ApplyResult result={result} />
+          {homeClearError ? (
+            <div className={s.errorBox} role="alert" data-testid="weixin-home-clear-error">
+              <SysFailIcon size={16} />
+              <span>
+                {homeClearError.phase === "before_apply"
+                  ? `已中止切换新微信机器人：清空旧机器人 Home 频道失败（${homeClearError.message}）。`
+                  : `新微信机器人凭据已保存，但清空旧机器人 Home 频道失败，暂未启用新账号（${homeClearError.message}）。`}
+              </span>
+              <button className={s.inlineBtn} type="button" onClick={() => void retryClearHomeAndEnable()} disabled={busy}>
+                {homeClearError.phase === "before_apply" ? "重试清空旧 Home 并保存" : "重试清空旧 Home 并启用"}
+              </button>
+            </div>
+          ) : null}
+          {enableError ? (
+            <div className={s.errorBox} role="alert" data-testid="weixin-enable-error">
+              <SysFailIcon size={16} />
+              <span>微信凭据已保存，但重新启用平台失败：{enableError.message}</span>
+              <button className={s.inlineBtn} type="button" onClick={() => void retryEnable()} disabled={busy}>
+                重试启用
+              </button>
+            </div>
+          ) : null}
           {botSwitchHomeWarning ? (
-            <div className={s.actionFeedback} data-tone="info" role="status">
+            <div className={s.actionFeedback} data-tone="info" role="status" data-testid="weixin-home-clear-warning">
               <div>
                 <b>旧机器人 Home 频道清理提示</b>
-                <span>{botSwitchHomeWarning}</span>
+                <span>{botSwitchHomeWarning.message}</span>
               </div>
+              <button className={s.inlineBtn} type="button" onClick={() => void retryClearHomeOnly()} disabled={busy}>
+                重试清空旧 Home
+              </button>
             </div>
           ) : null}
           <PairingRequests platform="weixin" platformLabel="微信" />
@@ -517,7 +775,11 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             onDisconnected={() => {
               setFlow(null);
               setPollResult(null);
+              setConsumedFlowId(null);
               setResult(null);
+              setBotSwitchHomeWarning(null);
+              setHomeClearError(null);
+              setEnableError(null);
               setAccountId("");
               setToken("");
               testPlatform.reset();
