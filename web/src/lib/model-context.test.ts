@@ -58,16 +58,28 @@ describe("resolveModelContextWindow", () => {
     })).toBe(1_000_000);
   });
 
-  it("resolves canonical and legacy DeepSeek Flash IDs plus Kimi K3.2 Flash to 1M context", () => {
-    for (const model of ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash"]) {
+  it("resolves canonical and legacy DeepSeek IDs plus Kimi K3 models to exact 1_048_576 context", () => {
+    for (const model of ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash", "deepseek-v4-pro"]) {
       expect(resolveModelContextWindow(undefined, {
         provider: "deepseek",
         model,
-      })).toBe(1_000_000);
+      })).toBe(1_048_576);
     }
-    expect(resolveModelContextWindow(undefined, {
-      provider: "kimi-for-coding",
-      model: "kimi-k3.2-flash",
-    })).toBe(1_000_000);
+    for (const model of ["kimi-k3.2-flash", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"]) {
+      expect(resolveModelContextWindow(undefined, {
+        provider: "kimi-for-coding",
+        model,
+      })).toBe(1_048_576);
+    }
+  });
+
+  it("retains built-in context fallback for retired or plan-excluded legacy selections", () => {
+    expect(resolveModelContextWindow(undefined, { provider: "alibaba", model: "qwen3-coder-plus" })).toBe(1_000_000);
+    expect(resolveModelContextWindow(undefined, { provider: "alibaba", model: "qwen3-max" })).toBe(262_144);
+    expect(resolveModelContextWindow(undefined, { provider: "alibaba-coding-cn", model: "qwen3-coder-plus" })).toBe(1_000_000);
+    expect(resolveModelContextWindow(undefined, { provider: "kimi-for-coding", model: "kimi-k2-0905-preview" })).toBe(262_144);
+    expect(resolveModelContextWindow(undefined, { provider: "kimi-for-coding", model: "moonshot-v1-128k" })).toBe(131_072);
+    expect(resolveModelContextWindow(undefined, { provider: "minimax-cn", model: "MiniMax-M4-Highspeed" })).toBe(1_000_000);
+    expect(resolveModelContextWindow(undefined, { provider: "zai-coding-cn", model: "glm-5.3-flashx" })).toBe(1_000_000);
   });
 });

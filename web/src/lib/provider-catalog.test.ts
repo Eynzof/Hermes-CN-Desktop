@@ -131,21 +131,21 @@ describe("builtin provider catalog", () => {
         expect.objectContaining({
           id: "kimi-k3.2-flash",
           label: "Kimi K3.2 Flash",
-          contextWindow: 1_000_000,
+          contextWindow: 1_048_576,
           supportsTools: true,
           supportsReasoning: true,
           supportsVision: true,
         }),
         expect.objectContaining({
           id: "kimi-k3.1-pro",
-          contextWindow: 1_000_000,
+          contextWindow: 1_048_576,
           supportsTools: true,
           supportsReasoning: true,
           supportsVision: true,
         }),
         expect.objectContaining({
           id: "kimi-k3",
-          contextWindow: 1_000_000,
+          contextWindow: 1_048_576,
           supportsTools: true,
           supportsReasoning: true,
           supportsVision: true,
@@ -160,9 +160,18 @@ describe("builtin provider catalog", () => {
       ]),
     });
     expect(kimi!.models.slice(0, 2).map((m) => m.id)).toEqual(["kimi-k3.2-flash", "kimi-k3.1-pro"]);
+    for (const retired of ["kimi-k2-0905-preview", "kimi-latest", "moonshot-v1-128k", "moonshot-v1-32k"]) {
+      expect(kimi!.models.map((m) => m.id)).not.toContain(retired);
+    }
 
-    const siliconflow = byId.get("siliconflow");
-    expect(siliconflow?.models).toEqual(
+    const modelverse = byId.get("modelverse")!;
+    expect(modelverse.defaultModel).toBe("deepseek-v4.1-flash");
+    expect(modelverse.models.map((m) => m.id)).toEqual(["deepseek-v4.1-flash"]);
+
+    const siliconflow = byId.get("siliconflow")!;
+    expect(siliconflow.defaultModel).toBe("deepseek-ai/DeepSeek-V4.1-Flash");
+    expect(siliconflow.models.map((m) => m.id)).not.toContain("Qwen/Qwen3-Coder-480B-A35B-Instruct");
+    expect(siliconflow.models).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           id: "zai-org/GLM-5.3-Flash",
@@ -200,7 +209,7 @@ describe("builtin provider catalog", () => {
         {
           id: "deepseek-flash",
           label: "DeepSeek Flash",
-          contextWindow: 1_000_000,
+          contextWindow: 1_048_576,
           supportsTools: true,
           supportsVision: true,
           supportsReasoning: true,
@@ -208,7 +217,7 @@ describe("builtin provider catalog", () => {
         {
           id: "deepseek-v4-pro",
           label: "DeepSeek Pro",
-          contextWindow: 1_000_000,
+          contextWindow: 1_048_576,
           supportsTools: true,
           supportsReasoning: true,
         },
@@ -222,14 +231,20 @@ describe("builtin provider catalog", () => {
     expect(alibaba.models.map((m) => m.id)).toEqual(
       expect.arrayContaining(["qwen4-max", "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus"]),
     );
+    for (const retired of ["qwen3-coder-plus", "qwen3-max", "qwen-vl-max"]) {
+      expect(alibaba.models.map((m) => m.id)).not.toContain(retired);
+    }
 
     const alibabaCoding = byId.get("alibaba-coding-cn")!;
     expect(alibabaCoding.defaultModel).toBe("qwen3.7-plus");
-    expect(alibabaCoding.models.map((m) => m.id)).toEqual(
-      expect.arrayContaining(["qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus", "kimi-k2.5", "glm-5", "MiniMax-M2.5"]),
-    );
-    expect(alibabaCoding.models.map((m) => m.id)).not.toContain("qwen4-max");
-    expect(alibabaCoding.models.map((m) => m.id)).not.toContain("qwen3.8-max");
+    expect(alibabaCoding.models.map((m) => m.id)).toEqual([
+      "qwen3.7-plus",
+      "qwen3.6-plus",
+      "qwen3.5-plus",
+      "kimi-k2.5",
+      "glm-5",
+      "MiniMax-M2.5",
+    ]);
 
     for (const id of ["zai", "zai-global"]) {
       const preset = byId.get(id)!;
@@ -237,7 +252,9 @@ describe("builtin provider catalog", () => {
       expect(preset.models.map((m) => m.id)).toEqual(
         expect.arrayContaining(["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"]),
       );
+      expect(preset.models.find((m) => m.id === "glm-5.3-flashx")?.contextWindow).toBe(1_000_000);
     }
+    expect(byId.get("zai-coding-cn")!.models.map((m) => m.id)).not.toContain("glm-5.3-flashx");
 
     const claudeIds = [
       "anthropic", "packycode", "apikeyfun", "aigocode",
@@ -266,20 +283,51 @@ describe("builtin provider catalog", () => {
     }
     expect(byId.get("packycode")!.models).not.toBe(byId.get("micu")!.models);
 
-    for (const id of ["openai-api", "ccsub", "nekocode"]) {
+    for (const id of ["openai-api", "nekocode"]) {
       const preset = byId.get(id)!;
       expect(preset.defaultModel).toBe("gpt-6.3-astra");
       expect(preset.models.map((m) => m.id)).toEqual(
         expect.arrayContaining(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]),
       );
     }
-    expect(byId.get("ccsub")!.models).not.toBe(byId.get("nekocode")!.models);
+
+    const ccsub = byId.get("ccsub")!;
+    expect(ccsub.defaultModel).toBe("gpt-6.1-sol");
+    expect(ccsub.models.map((m) => m.id)).toEqual([
+      "gpt-6.1-sol",
+      "gpt-6-astra",
+      "gpt-6-sol",
+      "gpt-6-luna",
+      "gpt-5.6",
+      "gpt-5.5",
+      "gpt-5.4",
+    ]);
+    expect(ccsub.models.map((m) => m.id)).not.toContain("gpt-6.3-astra");
+    expect(ccsub.models.map((m) => m.id)).not.toContain("gpt-6.2-astra");
+    expect(ccsub.models).not.toBe(byId.get("nekocode")!.models);
 
     const opencodeGo = byId.get("opencode-go")!;
     expect(opencodeGo.defaultModel).toBe("glm-5.4");
     expect(opencodeGo.models.map((m) => m.id)).toEqual(
       expect.arrayContaining(["kimi-k3.2-flash", "glm-5.4", "minimax-m4", "deepseek-v4.1-flash", "qwen4-max", "step-5", "mimo-v2.6-pro"]),
     );
+
+    const volcPayg = byId.get("volcengine-ark")!;
+    expect(volcPayg.models.map((m) => m.id)).toEqual(
+      expect.arrayContaining(["doubao-seed-2-2-turbo-261215", "doubao-seed-2-0-lite-260428", "deepseek-v4-1-flash-261214", "deepseek-v4-pro-ga-260813"]),
+    );
+    for (const eos of [
+      "doubao-seed-2-0-lite-260215",
+      "doubao-seed-1-8-251228",
+      "doubao-seed-1-6-251015",
+      "doubao-seed-1-6-flash-250828",
+      "doubao-1-5-pro-32k-250115",
+      "deepseek-v4-pro-260425",
+      "deepseek-v4-flash-260425",
+      "deepseek-v3-2-251201",
+    ]) {
+      expect(volcPayg.models.map((m) => m.id)).not.toContain(eos);
+    }
 
     const volcCoding = byId.get("volcengine-ark-coding")!;
     expect(volcCoding.models.map((m) => m.id)).toEqual(
@@ -771,11 +819,11 @@ describe("provider catalog config updates", () => {
     });
   });
 
-  it("ships MiniMax-M4 (default), MiniMax-M4-Highspeed, MiniMax-M3.1-Flash, and MiniMax-M3 with 1M context", () => {
+  it("ships MiniMax-M4 (default), MiniMax-M3.1-Flash, and MiniMax-M3 with 1M context while excluding PAYG-only Highspeed from Token Plan", () => {
     const preset = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "minimax-cn");
     expect(preset).toBeTruthy();
 
-    for (const modelId of ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "MiniMax-M3"]) {
+    for (const modelId of ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]) {
       const model = preset!.models.find((item) => item.id === modelId);
       expect(model, `minimax-cn should include ${modelId}`).toMatchObject({
         contextWindow: 1_000_000,
@@ -784,6 +832,7 @@ describe("provider catalog config updates", () => {
         supportsReasoning: true,
       });
     }
+    expect(preset!.models.map((item) => item.id)).not.toContain("MiniMax-M4-Highspeed");
     expect(preset!.models[0]?.id).toBe("MiniMax-M4");
 
     const config = buildProviderSettingsUpdate(

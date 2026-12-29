@@ -115,23 +115,61 @@ const LEGACY_BUILTIN_MODEL_ALIASES: Record<string, Record<string, string>> = {
   },
 };
 
+/**
+ * Retired or plan-excluded model IDs removed from new-user dropdowns still retain
+ * built-in context window resolution for users with saved legacy configs.
+ */
+const LEGACY_BUILTIN_CONTEXT_WINDOWS: Record<string, Record<string, number>> = {
+  alibaba: {
+    "qwen3-coder-plus": 1_000_000,
+    "qwen3-max": 262_144,
+    "qwen-vl-max": 131_072,
+  },
+  "alibaba-coding-cn": {
+    "qwen3-coder-plus": 1_000_000,
+    "qwen3-coder-next": 262_144,
+    "glm-4.7": 202_752,
+  },
+  "kimi-for-coding": {
+    "kimi-k2-0905-preview": 262_144,
+    "kimi-latest": 131_072,
+    "moonshot-v1-128k": 131_072,
+    "moonshot-v1-32k": 32_768,
+  },
+  "minimax-cn": {
+    "MiniMax-M4-Highspeed": 1_000_000,
+  },
+  "zai-coding-cn": {
+    "glm-5.3-flashx": 1_000_000,
+  },
+  siliconflow: {
+    "Qwen/Qwen3-Coder-480B-A35B-Instruct": 262_144,
+  },
+};
+
 function modelContextFromBuiltinCatalog(selection: ModelContextSelection): number | undefined {
-  for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
-    if (
-      selection.provider &&
-      normalizeProviderId(selection.provider) !== normalizeProviderId(provider.id) &&
-      normalizeProviderId(selection.provider) !== normalizeProviderId(provider.name)
-    ) {
-      continue;
+  const matchingProviders = BUILTIN_PROVIDER_CATALOG.providers.filter(
+    (provider) =>
+      !selection.provider ||
+      normalizeProviderId(selection.provider) === normalizeProviderId(provider.id) ||
+      normalizeProviderId(selection.provider) === normalizeProviderId(provider.name),
+  );
+
+  for (const provider of matchingProviders) {
+    const model = provider.models.find((item) => item.id === selection.model);
+    if (model?.contextWindow) return model.contextWindow;
+  }
+
+  for (const provider of matchingProviders) {
+    const providerKey = normalizeProviderId(provider.id);
+    const canonicalModelId = LEGACY_BUILTIN_MODEL_ALIASES[providerKey]?.[selection.model];
+    if (canonicalModelId) {
+      const aliased = provider.models.find((item) => item.id === canonicalModelId);
+      if (aliased?.contextWindow) return aliased.contextWindow;
     }
 
-    const canonicalModelId =
-      LEGACY_BUILTIN_MODEL_ALIASES[normalizeProviderId(provider.id)]?.[selection.model]
-      ?? selection.model;
-    const model = provider.models.find(
-      (item) => item.id === selection.model || item.id === canonicalModelId,
-    );
-    if (model?.contextWindow) return model.contextWindow;
+    const legacyContext = LEGACY_BUILTIN_CONTEXT_WINDOWS[providerKey]?.[selection.model];
+    if (legacyContext) return legacyContext;
   }
   return undefined;
 }

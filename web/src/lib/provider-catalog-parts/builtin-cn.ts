@@ -30,7 +30,7 @@ function glmPaygModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
       { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.3", contextWindow: 1_310_720, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.3-flash", contextWindow: 1_310_720, supportsVision: true, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3-flashx", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flashx", contextWindow: 1_000_000, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.2", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
       { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
@@ -54,9 +54,10 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "compshare",
     docsUrl: "https://www.compshare.cn/",
     websiteUrl: "https://www.compshare.cn/",
-    defaultModel: "deepseek-v4-flash",
+    // 2026-12-29 实测 api.modelverse.cn/v1/models/deepseek-v4-flash 返回 404，deepseek-v4.1-flash 返回 200
+    defaultModel: "deepseek-v4.1-flash",
     models: [
-      { id: "deepseek-v4-flash", supportsTools: true },
+      { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
     ],
     supportsModelListing: false,
   },
@@ -72,9 +73,10 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "compshare",
     docsUrl: "https://www.compshare.cn/",
     websiteUrl: "https://www.compshare.cn/",
-    defaultModel: "deepseek-v4-flash",
+    // 2026-12-29 实测 api.modelverse.cn/v1/models/deepseek-v4-flash 返回 404，deepseek-v4.1-flash 返回 200
+    defaultModel: "deepseek-v4.1-flash",
     models: [
-      { id: "deepseek-v4-flash", supportsTools: true },
+      { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
     ],
   },
   {
@@ -97,11 +99,8 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
       { id: "qwen3.8-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "qwen3.7-max", supportsTools: true, supportsReasoning: true },
       { id: "qwen3.7-plus", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "qwen3-coder-plus", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
-      { id: "qwen3-max", supportsTools: true, supportsReasoning: true },
       { id: "qwen-plus", supportsTools: true },
       { id: "qwen-max", supportsTools: true },
-      { id: "qwen-vl-max", supportsVision: true },
     ],
   },
   {
@@ -117,8 +116,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     websiteUrl: "https://bailian.console.aliyun.com",
     docsUrl: "https://qwenlm.github.io/qwen-code-docs/zh/users/configuration/auth/",
     // 2026-12-29 核对官方 Coding Plan 列表（help.aliyun.com/zh/model-studio/coding-plan）：
-    // Coding Plan（旧版）仅包含 qwen3.7-plus / qwen3.6-plus / qwen3.5-plus / kimi-k2.5 / glm-5 / MiniMax-M2.5
-    // 及历史编码套餐型号，不包含 qwen4-max / qwen3.8-max（后者仅在按量付费与 Token Plan 可用）。
+    // Coding Plan（旧版）严格仅支持以下 6 个精确版本，不包含 qwen4-max / qwen3.8-max / qwen3-coder-* / glm-4.7。
     defaultModel: "qwen3.7-plus",
     models: [
       { id: "qwen3.7-plus", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
@@ -127,9 +125,6 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
       { id: "kimi-k2.5", contextWindow: 262_144, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "glm-5", contextWindow: 202_752, supportsTools: true, supportsReasoning: true },
       { id: "MiniMax-M2.5", contextWindow: 196_608, supportsTools: true, supportsReasoning: true },
-      { id: "qwen3-coder-plus", contextWindow: 1_000_000, supportsTools: true },
-      { id: "qwen3-coder-next", supportsTools: true },
-      { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
     ],
     supportsModelListing: false,
   },
@@ -147,11 +142,11 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     docsUrl: "https://api-docs.deepseek.com/",
     // 2026-12-29 核对 api-docs.deepseek.com/quick_start/pricing 与 /api/list-models：
     // 官方有效 ID 仅为 deepseek-flash（底层 DeepSeek-V4.1-Flash-1214，旧名 deepseek-v4-flash 由服务端自动路由）
-    // 与 deepseek-v4-pro（底层 DeepSeek-V4-Pro-0813）。
+    // 与 deepseek-v4-pro（底层 DeepSeek-V4-Pro-0813），精确上下文窗口 1,048,576。
     defaultModel: "deepseek-flash",
     models: [
-      { id: "deepseek-flash", label: "DeepSeek Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "deepseek-v4-pro", label: "DeepSeek Pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-flash", label: "DeepSeek Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-v4-pro", label: "DeepSeek Pro", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
     ],
   },
   {
@@ -199,14 +194,12 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     websiteUrl: "https://open.bigmodel.cn",
     docsUrl: "https://docs.bigmodel.cn/cn/api/introduction",
     defaultModel: "glm-5.4",
-    // Coding Plan, 2026-12-03: docs.bigmodel.cn/cn/coding-plan/overview
-    // (GLM-5.4 / GLM-5.3 / GLM-5.3-Flash in every plan; GLM-5.4 is 1M context).
-    // FlashX is exposed on some live lists but is not a documented plan entitlement.
+    // Coding Plan, 2026-12-29: docs.bigmodel.cn/cn/coding-plan/overview & docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash
+    // (GLM-5.4 / GLM-5.3 / GLM-5.3-Flash in every plan; GLM-5.3-FlashX is explicitly excluded from Coding Plan).
     models: [
       { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.3-flash", contextWindow: 1_000_000, supportsVision: true, supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.3-flashx", contextWindow: 1_000_000, supportsVision: true, supportsTools: true, supportsReasoning: true },
       { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
       { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
       { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
@@ -252,20 +245,16 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "kimi",
     websiteUrl: "https://www.kimi.com/code",
     docsUrl: "https://platform.moonshot.cn/docs",
-    // api.moonshot.cn/v1 使用带 kimi- 前缀的公有模型 ID（2026-12-29 核对 models.dev moonshotai-cn）
+    // api.moonshot.cn/v1 使用带 kimi- 前缀的公有模型 ID；K3 系列精确上下文 1,048,576（2026-12-29 核对 platform.moonshot.cn/docs/pricing/chat 与 models.dev moonshotai-cn）
     defaultModel: "kimi-k3.2-flash",
     models: [
-      { id: "kimi-k3.2-flash", label: "Kimi K3.2 Flash", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
-      { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
-      { id: "kimi-k3.1-pro-highspeed", label: "Kimi K3.1 Pro Highspeed", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
-      { id: "kimi-k3", label: "Kimi K3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3.2-flash", label: "Kimi K3.2 Flash", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3.1-pro-highspeed", label: "Kimi K3.1 Pro Highspeed", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3", label: "Kimi K3", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.7-code-highspeed", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.7-code", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.6", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
-      { id: "kimi-k2-0905-preview", supportsTools: true },
-      { id: "kimi-latest", supportsTools: true },
-      { id: "moonshot-v1-128k" },
-      { id: "moonshot-v1-32k" },
     ],
   },
   {
@@ -319,6 +308,8 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "volcengine",
     websiteUrl: "https://console.volcengine.com/ark",
     docsUrl: "https://www.volcengine.com/docs/82379/1554709",
+    // 2026-12-29 核对 docs.volcengine.com/docs/ark/model-list 与 model-deprecation-notice：
+    // 移除已 EOS 的旧版 Doubao（1.5/1.6/1.8/2-0-lite-260215）与 DeepSeek（*260425 / v3-2-251201），保留在售模型。
     defaultModel: "doubao-seed-2-0-lite-260428",
     models: [
       { id: "doubao-seed-2-2-turbo-261215", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsAudio: true, supportsVideo: true, supportsPdf: true, supportsReasoning: true },
@@ -327,15 +318,8 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
       { id: "doubao-seed-2-0-lite-260428", supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-2-0-mini-260428", supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-2-0-pro-260215", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "doubao-seed-2-0-lite-260215", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "doubao-seed-1-8-251228", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "doubao-seed-1-6-251015", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "doubao-seed-1-6-flash-250828", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "doubao-1-5-pro-32k-250115", supportsTools: true },
       { id: "deepseek-v4-1-flash-261214", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "deepseek-v4-pro-260425", supportsTools: true, supportsReasoning: true },
-      { id: "deepseek-v4-flash-260425", supportsTools: true, supportsReasoning: true },
-      { id: "deepseek-v3-2-251201", supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-v4-pro-ga-260813", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
     ],
     supportsModelListing: false,
   },
@@ -385,10 +369,10 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "minimax",
     websiteUrl: "https://platform.minimaxi.com",
     docsUrl: "https://platform.minimaxi.com/document",
+    // 2026-12-29 核对 models.dev minimax-cn-coding-plan：MiniMax-M4-Highspeed 仅支持按量付费，不在 Token Plan 权益内。
     defaultModel: "MiniMax-M4",
     models: [
       { id: "MiniMax-M4", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "MiniMax-M4-Highspeed", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "MiniMax-M3.1-Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "MiniMax-M3", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "MiniMax-M2.7", contextWindow: 204_800, supportsTools: true, supportsReasoning: true },
@@ -481,15 +465,15 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "siliconflow",
     websiteUrl: "https://cloud.siliconflow.cn",
     docsUrl: "https://docs.siliconflow.cn/",
-    defaultModel: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+    // 2026-12-29 核对 siliconflow.cn/pricing 与 release notes：原 Qwen/Qwen3-Coder-480B-A35B-Instruct 已于 4 月 22 日下线。
+    defaultModel: "deepseek-ai/DeepSeek-V4.1-Flash",
     models: [
-      { id: "Qwen/Qwen3-Coder-480B-A35B-Instruct", supportsTools: true },
+      { id: "deepseek-ai/DeepSeek-V4.1-Flash", contextWindow: 1_049_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-ai/DeepSeek-V4-Pro", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-ai/DeepSeek-V4-Flash", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.3-Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.3", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.2", supportsTools: true, supportsReasoning: true },
-      { id: "deepseek-ai/DeepSeek-V4-Pro", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
-      { id: "deepseek-ai/DeepSeek-V4.1-Flash", contextWindow: 1_049_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "deepseek-ai/DeepSeek-V4-Flash", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
       { id: "deepseek-ai/DeepSeek-V3.2", supportsTools: true },
       { id: "deepseek-ai/DeepSeek-R1", supportsReasoning: true },
     ],

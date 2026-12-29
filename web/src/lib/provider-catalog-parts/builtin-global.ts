@@ -22,7 +22,7 @@ function claudePartnerModels(): Pick<ProviderPreset, "defaultModel" | "models"> 
   };
 }
 
-/** OpenAI 系合作商的预设型号；每次返回新对象，互不共享引用。 */
+/** OpenAI 系合作商（支持全量 GPT-6.3/6.2）的预设型号；每次返回新对象，互不共享引用。 */
 function openaiPartnerModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
   const gpt6 = { contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true };
   return {
@@ -36,6 +36,26 @@ function openaiPartnerModels(): Pick<ProviderPreset, "defaultModel" | "models"> 
       { id: "gpt-6-luna", label: "GPT-6 Luna", ...gpt6 },
       { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", ...gpt6 },
       { id: "gpt-5.5", label: "GPT-5.5", ...gpt6 },
+    ],
+  };
+}
+
+/**
+ * CCSub 独立预设型号（2026-12-29 实测 https://www.ccsub.net/v1/models?limit=100）：
+ * 该平台当前未开放 gpt-6.3-astra / gpt-6.2-astra，仅列实测返回的在售 OpenAI ID。
+ */
+function ccsubModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
+  const gpt = { contextWindow: 1_050_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true };
+  return {
+    defaultModel: "gpt-6.1-sol",
+    models: [
+      { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", ...gpt },
+      { id: "gpt-6-astra", label: "GPT-6 Astra", ...gpt },
+      { id: "gpt-6-sol", label: "GPT-6 Sol", ...gpt },
+      { id: "gpt-6-luna", label: "GPT-6 Luna", ...gpt },
+      { id: "gpt-5.6", label: "GPT-5.6", ...gpt },
+      { id: "gpt-5.5", label: "GPT-5.5", ...gpt },
+      { id: "gpt-5.4", label: "GPT-5.4", ...gpt },
     ],
   };
 }
@@ -292,7 +312,7 @@ export const BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS: ProviderPreset[] = [
       url: "https://www.ccsub.net/register?ref=2QRN9EJ8",
       badge: "partner",
     },
-    ...openaiPartnerModels(),
+    ...ccsubModels(),
   },
   {
     id: "apikeyfun",
