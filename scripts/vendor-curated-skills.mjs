@@ -21,15 +21,20 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,7 +125,9 @@ export function validSkillName(name) {
   if (typeof name !== "string") return false;
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) return false;
   if (name.endsWith(".") || name.endsWith(" ")) return false;
-  if (name.toLowerCase() === RESERVED_META_FILE) return false;
+  const lower = name.toLowerCase();
+  if (lower === RESERVED_META_FILE) return false;
+  if (JUNK_DIRS_LOWER.has(lower) || JUNK_FILES_LOWER.has(lower)) return false;
   if (isWindowsReservedSegment(name)) return false;
   return true;
 }
@@ -743,13 +750,24 @@ function swapDirStage(stageDir, targetDir, backupDir, { keepBackup = false } = {
 
 const CURATED_LOCK_FILE = ".curated-skills.lock";
 
+function lstatBigIntOrNull(p) {
+  try {
+    return lstatSync(p, { bigint: true });
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 function acquireCuratedLock(curatedDir) {
   mkdirSync(curatedDir, { recursive: true });
   const lockPath = join(curatedDir, CURATED_LOCK_FILE);
   assertNotSymlink(lockPath, lockPath);
   const lockToken = `${process.pid}-${Date.now()}-${randomBytes(8).toString("hex")}\n`;
+
+  let fd;
   try {
-    writeFileSync(lockPath, lockToken, { flag: "wx" });
+    fd = openSync(lockPath, "wx");
   } catch (err) {
     if (err && err.code === "EEXIST") {
       throw new Error(
@@ -758,28 +776,83 @@ function acquireCuratedLock(curatedDir) {
     }
     throw err;
   }
-  return () => {
+
+  let createdStat;
+  try {
+    createdStat = fstatSync(fd, { bigint: true });
+    const buf = Buffer.from(lockToken, "utf8");
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += writeSync(fd, buf, offset, buf.length - offset);
+    }
+  } catch (writeErr) {
     try {
-      const st = lstatOrNull(lockPath);
-      if (st && !st.isSymbolicLink() && st.isFile() && readFileSync(lockPath, "utf8") === lockToken) {
-        rmSync(lockPath, { force: true });
-      }
+      closeSync(fd);
     } catch {
-      // Never mask primary transaction result on lock cleanup error.
+      // Ignore close error while handling write failure.
+    }
+    if (createdStat) {
+      try {
+        const st = lstatBigIntOrNull(lockPath);
+        if (
+          st &&
+          !st.isSymbolicLink() &&
+          st.isFile() &&
+          st.dev === createdStat.dev &&
+          st.ino === createdStat.ino
+        ) {
+          unlinkSync(lockPath);
+        }
+      } catch {
+        // Leave original writeErr as primary error.
+      }
+    }
+    throw writeErr;
+  }
+  closeSync(fd);
+
+  return () => {
+    const st = lstatBigIntOrNull(lockPath);
+    if (!st) return;
+    if (
+      !st.isSymbolicLink() &&
+      st.isFile() &&
+      st.dev === createdStat.dev &&
+      st.ino === createdStat.ino &&
+      readFileSync(lockPath, "utf8") === lockToken
+    ) {
+      unlinkSync(lockPath);
     }
   };
 }
 
+/**
+ * Unfiltered full-tree hash of EVERY file and directory under `dir` (never skips `JUNK_DIRS`
+ * or `JUNK_FILES`), so rollback detects any concurrent additions such as `.venv/notes.md`.
+ */
 function hashDirOnDisk(dir) {
-  const st = lstatOrNull(dir);
-  if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
-  const rels = listFiles(dir).sort();
-  return contentHash(
-    rels.map((rel) => ({
-      path: rel,
-      data: readFileSync(join(dir, ...rel.split("/"))),
-    })),
-  );
+  const rootStat = lstatOrNull(dir);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+  const entries = [];
+  function walk(cur) {
+    for (const e of readdirSync(cur, { withFileTypes: true })) {
+      const p = join(cur, e.name);
+      const rel = relative(dir, p).split("\\").join("/");
+      if (e.isSymbolicLink()) {
+        throw new Error(`refusing to hash symlink during rollback verification: ${p}`);
+      }
+      if (e.isDirectory()) {
+        entries.push({ path: `${rel}/`, data: Buffer.alloc(0) });
+        walk(p);
+      } else if (e.isFile()) {
+        entries.push({ path: rel, data: readFileSync(p) });
+      } else {
+        throw new Error(`refusing to hash special file during rollback verification: ${p}`);
+      }
+    }
+  }
+  walk(dir);
+  return contentHash(entries);
 }
 
 function rollbackSwappedDir(
@@ -836,7 +909,8 @@ export async function vendorBundle(options = {}) {
   let preserveTxnRoot = false;
 
   try {
-    const skills = readSources({ curatedDir });
+    try {
+      const skills = readSources({ curatedDir });
     const auth = options.auth ?? githubToken();
 
     txnRoot = mkdtempSync(join(curatedDir, ".vendor-txn-"));
@@ -1020,10 +1094,12 @@ export async function vendorBundle(options = {}) {
       )}`,
     );
     return { manifest, totalBytes: total };
-  } finally {
-    if (txnRoot && !preserveTxnRoot) {
-      rmSync(txnRoot, { recursive: true, force: true });
+    } finally {
+      if (txnRoot && !preserveTxnRoot) {
+        rmSync(txnRoot, { recursive: true, force: true });
+      }
     }
+  } finally {
     releaseLock();
   }
 }
@@ -1325,7 +1401,8 @@ export function syncLocalBundle(options = {}) {
   const appliedSwaps = [];
 
   try {
-    const manifestStat = assertNotSymlink(manifestPath, manifestPath);
+    try {
+      const manifestStat = assertNotSymlink(manifestPath, manifestPath);
     if (manifestStat && !manifestStat.isFile()) {
       throw new Error(`manifest.json exists and is not a regular file: ${manifestPath}`);
     }
@@ -1394,13 +1471,14 @@ export function syncLocalBundle(options = {}) {
             mkdirSync(dirname(dst), { recursive: true });
             writeFileSync(dst, f.data);
           }
+          const stagedExactHash = hashDirOnDisk(stageDir);
           const { hadBackup } = swapDirStage(stageDir, outDir, backupDir, { keepBackup: true });
           appliedSwaps.push({
             targetDir: outDir,
             backupDir,
             revertDir,
             hadBackup,
-            expectedCommittedHash: nextHash,
+            expectedCommittedHash: stagedExactHash,
           });
         }
         byName.set(k.name, manifestSkillRecord(k, files, k.url || ""));
@@ -1466,13 +1544,14 @@ export function syncLocalBundle(options = {}) {
             mkdirSync(dirname(dst), { recursive: true });
             writeFileSync(dst, f.data);
           }
+          const stagedExactHash = hashDirOnDisk(stageDir);
           const { hadBackup } = swapDirStage(stageDir, outDir, backupDir, { keepBackup: true });
           appliedSwaps.push({
             targetDir: outDir,
             backupDir,
             revertDir,
             hadBackup,
-            expectedCommittedHash: nextHash,
+            expectedCommittedHash: stagedExactHash,
           });
         }
 
@@ -1592,10 +1671,12 @@ export function syncLocalBundle(options = {}) {
       throw new Error(`${err.message} (rollback warnings: ${rollbackErrors.join("; ")})`);
     }
     throw err;
-  } finally {
-    if (txnRoot && !preserveTxnRoot) {
-      rmSync(txnRoot, { recursive: true, force: true });
+    } finally {
+      if (txnRoot && !preserveTxnRoot) {
+        rmSync(txnRoot, { recursive: true, force: true });
+      }
     }
+  } finally {
     releaseLock();
   }
 }

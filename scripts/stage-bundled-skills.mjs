@@ -449,6 +449,24 @@ export function stageBundledSkills(options = {}) {
         `${JSON.stringify({ version: manifest.version ?? 1, skills: stagedManifestSkills }, null, 2)}\n`,
         stagedOut,
       );
+      // Verify every skill listed in the staged manifest actually exists with non-empty SKILL.md before swap.
+      for (const s of stagedManifestSkills) {
+        const stagedSkillDir = join(curatedOutRoot, s.name);
+        const stagedSkillMd = join(stagedSkillDir, "SKILL.md");
+        const dirSt = lstatOrNull(stagedSkillDir);
+        const mdSt = lstatOrNull(stagedSkillMd);
+        if (
+          !dirSt ||
+          dirSt.isSymbolicLink() ||
+          !dirSt.isDirectory() ||
+          !mdSt ||
+          mdSt.isSymbolicLink() ||
+          !mdSt.isFile() ||
+          mdSt.size === 0
+        ) {
+          throw new Error(`staged curated skill payload missing or invalid for "${s.name}"`);
+        }
+      }
       curatedManifestWritten = `${curatedSubdir}/manifest.json`;
     }
 

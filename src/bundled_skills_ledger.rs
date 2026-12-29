@@ -146,6 +146,21 @@ pub struct LedgerEntry {
     pub repo: String,
 }
 
+/// Deserializes an optional `txnToken` field: omitted -> `None` (legacy), present non-empty
+/// string -> `Some(s)`, explicit `""` or `null` -> deserialization error (never enters legacy).
+fn deserialize_optional_non_empty_token<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = String::deserialize(deserializer)?;
+    if val.is_empty() {
+        return Err(serde::de::Error::custom(
+            "txnToken must be omitted or a non-empty string",
+        ));
+    }
+    Ok(Some(val))
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackupMeta {
@@ -158,8 +173,12 @@ struct BackupMeta {
     repo: String,
     #[serde(default)]
     reclaimed: bool,
-    #[serde(default)]
-    txn_token: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_non_empty_token"
+    )]
+    txn_token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -171,8 +190,12 @@ struct RetireIntent {
     trash_path: String,
     #[serde(default)]
     backup_dir: String,
-    #[serde(default)]
-    txn_token: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_non_empty_token"
+    )]
+    txn_token: Option<String>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize)]
@@ -274,7 +297,8 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Validates a skill directory name (`^[a-z0-9][a-z0-9._-]{0,63}$`, no trailing dot/space,
-/// no Windows reserved device name, not `.hermes-bundled-skill.json`).
+/// no Windows reserved device name, not `.hermes-bundled-skill.json`, and not any ignored
+/// `JUNK_DIRS`/`JUNK_FILES` name such as `node_modules` or `__pycache__`).
 pub fn valid_skill_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {
@@ -286,7 +310,11 @@ pub fn valid_skill_name(name: &str) -> bool {
     if name.ends_with('.') || name.ends_with(' ') {
         return false;
     }
-    if name.eq_ignore_ascii_case(META_FILE) || is_windows_reserved_segment(name) {
+    if name.eq_ignore_ascii_case(META_FILE)
+        || is_windows_reserved_segment(name)
+        || JUNK_DIRS.iter().any(|d| name.eq_ignore_ascii_case(d))
+        || JUNK_FILES.iter().any(|f| name.eq_ignore_ascii_case(f))
+    {
         return false;
     }
     bytes
@@ -1179,7 +1207,7 @@ enum BackupEntryKind {
         new_hash: String,
         repo: String,
         reclaimed: bool,
-        txn_token: String,
+        txn_token: Option<String>,
         is_legacy: bool,
         payload_path: PathBuf,
         container_path: PathBuf,
@@ -1291,7 +1319,7 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
             new_hash: String::new(),
             repo: String::new(),
             reclaimed: false,
-            txn_token: String::new(),
+            txn_token: None,
             is_legacy: true,
             payload_path: entry_path.to_path_buf(),
             container_path: entry_path.to_path_buf(),
@@ -1351,7 +1379,10 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
     let dir_suffix = fname
         .strip_prefix(&format!("{expected_kind}-"))
         .unwrap_or("");
-    let token_valid = parsed.txn_token.is_empty() || parsed.txn_token == dir_suffix;
+    let token_valid = match parsed.txn_token.as_deref() {
+        None => true,
+        Some(t) => t == dir_suffix,
+    };
     if parsed.kind != expected_kind
         || !valid_skill_name(&parsed.skill)
         || !is_valid_hex(&parsed.expected_hash, 64)
@@ -1642,14 +1673,15 @@ enum TrashCheck {
 }
 
 /// Strictly pairs a retire intent with its linked backup container (NO single-sided empty-token
-/// wildcard). Current-format pairs require matching non-empty `txn_token` equal to both filename
-/// suffixes (`retire-<token>.json` and `retire-<token>`). Legacy pairs (where BOTH sides omit
-/// `txn_token`) are accepted ONLY when both filename suffixes are non-empty and identical.
+/// wildcard and NO explicit empty `""` token). Current-format pairs require matching `Some(token)`
+/// equal to both filename suffixes (`retire-<token>.json` and `retire-<token>`). Legacy pairs
+/// (where BOTH sides omitted `txnToken` -> `None`) match ONLY when both filename suffixes are
+/// non-empty and identical.
 fn retire_tokens_match_strict(
     intent_path: &Path,
-    intent_token: &str,
+    intent_token: Option<&str>,
     backup_container: &Path,
-    backup_token: &str,
+    backup_token: Option<&str>,
 ) -> bool {
     let intent_suffix = intent_path
         .file_name()
@@ -1661,19 +1693,17 @@ fn retire_tokens_match_strict(
         .and_then(|s| s.to_str())
         .and_then(|n| n.strip_prefix("retire-"));
 
-    match (intent_token.is_empty(), backup_token.is_empty()) {
-        // Explicit legacy compatibility path: BOTH sides omitted `txn_token` and share exact suffix.
-        (true, true) => {
+    match (intent_token, backup_token) {
+        // Explicit legacy compatibility path: BOTH sides omitted `txnToken` and share exact suffix.
+        (None, None) => {
             matches!((intent_suffix, backup_suffix), (Some(a), Some(b)) if !a.is_empty() && a == b)
         }
-        // Current format: BOTH sides carry matching non-empty `txn_token` matching both filenames.
-        (false, false) => {
-            intent_token == backup_token
-                && intent_suffix == Some(intent_token)
-                && backup_suffix == Some(backup_token)
+        // Current format: BOTH sides carry matching non-empty `txnToken` matching both filenames.
+        (Some(a), Some(b)) => {
+            !a.is_empty() && a == b && intent_suffix == Some(a) && backup_suffix == Some(b)
         }
         // Single-sided omission is NEVER allowed as a wildcard.
-        (true, false) | (false, true) => false,
+        (None, Some(_)) | (Some(_), None) => false,
     }
 }
 
@@ -1846,8 +1876,10 @@ fn recover_pending_transactions(
                         if v.kind == "retire"
                             && valid_skill_name(&v.skill)
                             && is_valid_hex(&v.expected_hash, 64)
-                            && (v.txn_token.is_empty()
-                                || intent_suffix == Some(v.txn_token.as_str())) =>
+                            && match v.txn_token.as_deref() {
+                                None => true,
+                                Some(t) => intent_suffix == Some(t),
+                            } =>
                     {
                         v
                     }
@@ -1944,9 +1976,9 @@ fn recover_pending_transactions(
                                     }) => {
                                         let token_ok = retire_tokens_match_strict(
                                             &intent_path,
-                                            &intent.txn_token,
+                                            intent.txn_token.as_deref(),
                                             backup_container,
-                                            &txn_token,
+                                            txn_token.as_deref(),
                                         );
                                         if is_legacy
                                             || kind != "retire"
@@ -2045,9 +2077,9 @@ fn recover_pending_transactions(
                                         }) => {
                                             let token_ok = retire_tokens_match_strict(
                                                 &intent_path,
-                                                &intent.txn_token,
+                                                intent.txn_token.as_deref(),
                                                 backup_container,
-                                                &txn_token,
+                                                txn_token.as_deref(),
                                             );
                                             !is_legacy
                                                 && kind == "retire"
@@ -2473,7 +2505,7 @@ fn install_atomic(
             new_hash: skill.hash.clone(),
             repo: skill.repo.clone(),
             reclaimed,
-            txn_token: upgrade_token,
+            txn_token: Some(upgrade_token),
         };
         let meta_bytes = serde_json::to_vec_pretty(&backup_meta).map_err(|e| e.to_string())?;
         if let Err(err) = write_file_atomic_exclusive(&backup_meta_path, &meta_bytes) {
@@ -2734,7 +2766,7 @@ fn retire_managed_atomic(
         new_hash: String::new(),
         repo: repo.to_string(),
         reclaimed: false,
-        txn_token: txn_token.clone(),
+        txn_token: Some(txn_token.clone()),
     };
     let meta_bytes = serde_json::to_vec_pretty(&backup_meta).map_err(|e| e.to_string())?;
     if let Err(err) = write_file_atomic_exclusive(&backup_meta_path, &meta_bytes) {
@@ -2782,7 +2814,7 @@ fn retire_managed_atomic(
         expected_hash: expected_hash.to_string(),
         trash_path: candidate.to_string_lossy().into_owned(),
         backup_dir: backup_dir_name,
-        txn_token,
+        txn_token: Some(txn_token),
     };
     let intent_bytes = serde_json::to_vec_pretty(&intent).map_err(|e| e.to_string())?;
     if let Err(err) = write_file_atomic_exclusive(&intent_path, &intent_bytes) {

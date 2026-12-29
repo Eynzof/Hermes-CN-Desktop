@@ -419,4 +419,28 @@ test("R4 P1 #1 & #2 regression: rejects Core symlinks, exclusive-write collision
     /ENOTDIR|not a directory/,
   );
   assert.equal(readFileSync(regularFileOut, "utf8"), "precious user file\n");
+
+  // R7 P1 #1: curated manifest naming a skill `node_modules` is rejected before staging
+  const badCurated = join(tmp, "bad-curated-junk-name");
+  writeTree(badCurated, {
+    "entries/LICENSE": "MIT\n",
+    "vendor/node_modules/SKILL.md": "---\nname: node_modules\n---\n# Bad\n",
+    "manifest.json": JSON.stringify({
+      version: 1,
+      skills: [{ name: "node_modules", repo: "hermes-cn", commit: "local", license: "MIT", hash: "0".repeat(64) }],
+    }),
+  });
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core-clean"),
+        sourceSkills: cleanCore,
+        curatedDir: badCurated,
+        includeCurated: true,
+        verifyCurated: false,
+        outDir: join(tmp, "out-junk-name"),
+        quiet: true,
+      }),
+    /invalid curated skill name/,
+  );
 });

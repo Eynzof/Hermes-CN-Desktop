@@ -1589,7 +1589,7 @@ fn r6_p1_2_and_p1_3_strict_txn_token_and_partial_quarantine_guard() {
     )
     .unwrap();
 
-    let r_part = sb2.seed(&[v1], 700);
+    let r_part = sb2.seed(std::slice::from_ref(&v1), 700);
     assert!(!r_part.errors.is_empty());
     assert!(
         !sb2.skills_root().join("mysql").exists(),
@@ -1597,6 +1597,51 @@ fn r6_p1_2_and_p1_3_strict_txn_token_and_partial_quarantine_guard() {
     );
     assert!(intent_part.is_file());
     assert!(r_part.kept_deleted.is_empty());
+
+    // R7 P2 #3: Explicit empty `"txnToken": ""` MUST be rejected at deserialization (NEVER enter legacy!)
+    let sb3 = Sandbox::new();
+    sb3.seed(std::slice::from_ref(&v1), 100);
+    let trash3 = sb3.state_dir().join(TRASH_DIR).join("mysql-500");
+    let b3 = sb3.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let i3 = sb3.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(sb3.state_dir().join(TRASH_DIR)).unwrap();
+    std::fs::create_dir_all(b3.join("retire-empty/payload")).unwrap();
+    std::fs::create_dir_all(&i3).unwrap();
+    std::fs::rename(sb3.skills_root().join("mysql"), &trash3).unwrap();
+    std::fs::write(b3.join("retire-empty/payload/SKILL.md"), "v1").unwrap();
+    std::fs::write(b3.join("retire-empty/payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        b3.join("retire-empty/meta.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "txnToken": ""
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        i3.join("retire-empty.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": trash3.to_string_lossy(),
+            "backupDir": "retire-empty",
+            "txnToken": ""
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_empty_tok = sb3.seed(&[], 800);
+    assert!(
+        !r_empty_tok.errors.is_empty(),
+        "explicit empty txnToken must be rejected instead of falling back to legacy pairing"
+    );
+    assert!(b3.join("retire-empty/payload/SKILL.md").is_file());
+    assert!(i3.join("retire-empty.json").is_file());
 }
 
 #[cfg(unix)]
@@ -1953,6 +1998,11 @@ fn path_and_name_validators_reject_traversal_reserved_names_and_non_ascii() {
     assert!(!valid_skill_name("lpt9"));
     assert!(!valid_skill_name("bad."));
     assert!(!valid_skill_name(META_FILE));
+    assert!(!valid_skill_name("node_modules"));
+    assert!(!valid_skill_name("__pycache__"));
+    assert!(!valid_skill_name("desktop.ini"));
+    assert!(!valid_skill_name("thumbs.db"));
+    assert!(!valid_skill_name(".venv"));
 
     assert!(valid_rel_path("SKILL.md"));
     assert!(valid_rel_path("references/sub/doc.md"));

@@ -978,4 +978,66 @@ test("R4 P1 #3 & P2 #1/#3 regressions: --check rejects 0-byte required files, st
     readFileSync(join(raceDir, "vendor/loc/SKILL.md"), "utf8"),
     "---\nname: loc\n---\n# v3-winner\n",
   );
+
+  // R7 P1 #1: validSkillName rejects JUNK_DIRS/JUNK_FILES (`node_modules`, `__pycache__`, `desktop.ini`, `.venv`)
+  // and rollback unfiltered hash detects concurrent writes inside `.venv/notes.md` without deleting them!
+  assert.equal(validSkillName("node_modules"), false);
+  assert.equal(validSkillName("__pycache__"), false);
+  assert.equal(validSkillName("desktop.ini"), false);
+  assert.equal(validSkillName("thumbs.db"), false);
+  assert.equal(validSkillName(".venv"), false);
+
+  const junkNameDir = join(dir, "junk-skill-name");
+  writeFiles(junkNameDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/node_modules/SKILL.md": "---\nname: node_modules\n---\n# Bad\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "node_modules", name: "node_modules", category: "productivity", hint: "bad" }],
+        },
+      ],
+    }),
+  });
+  assert.throws(() => readSources({ curatedDir: junkNameDir }), /invalid skill name/);
+
+  const venvRaceDir = join(dir, "venv-race");
+  writeFiles(venvRaceDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/loc/SKILL.md": "---\nname: loc\n---\n# v1\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "loc", name: "loc", category: "productivity", hint: "loc" }],
+        },
+      ],
+    }),
+  });
+  syncLocalBundle({ curatedDir: venvRaceDir });
+  writeFileSync(join(venvRaceDir, "entries/loc/SKILL.md"), "---\nname: loc\n---\n# v2\n");
+  assert.throws(
+    () =>
+      syncLocalBundle({
+        curatedDir: venvRaceDir,
+        writeManifest: () => {
+          // Concurrent process drops `.venv/notes.md` inside vendor/loc before rollback runs
+          mkdirSync(join(venvRaceDir, "vendor/loc/.venv"), { recursive: true });
+          writeFileSync(join(venvRaceDir, "vendor/loc/.venv/notes.md"), "keep-me\n");
+          throw new Error("writer failed before manifest commit");
+        },
+      }),
+    /on-disk hash changed since commit/,
+  );
+  assert.equal(
+    readFileSync(join(venvRaceDir, "vendor/loc/.venv/notes.md"), "utf8"),
+    "keep-me\n",
+  );
 });
