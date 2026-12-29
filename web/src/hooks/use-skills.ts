@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey 
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
+import {
+  invalidateCommandsCatalogCache,
+  invalidateCommandsCatalogForProfile,
+} from "@/hooks/use-commands-catalog";
 import { explicitProfile, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { hasBoundaryWhitespace } from "@/lib/skill-origin";
 import {
@@ -152,6 +155,15 @@ function useFocusRefreshQuery(
   }, [enabled, keySignature, qc]);
 }
 
+function enabledSkillsSignature(skills: readonly SkillInfo[] | undefined): string {
+  if (!skills?.length) return "";
+  return skills
+    .filter((skill) => skill.enabled)
+    .map((skill) => `${skill.name}\u0001${skill.description}\u0001${skill.source_path ?? ""}`)
+    .sort()
+    .join("\0");
+}
+
 // profileOverride 不传（默认）= 活跃档案，行为与历史完全一致（聊天/面板等沿用）。
 // 技能页传入「管理范围」即可就地查看/编辑任意档案的技能，不切换 dashboard。
 export function useSkills(profileOverride?: string | null) {
@@ -165,9 +177,18 @@ export function useSkills(profileOverride?: string | null) {
 
   return useQuery<SkillInfo[]>({
     queryKey,
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       recordQueryAttempt(qc, keySignature);
-      return fetchJSON(scopedPath("/api/skills", eff, profileOverride), { signal }, SkillsResponse);
+      const prev = qc.getQueryData<SkillInfo[]>(queryKey);
+      const next = await fetchJSON(
+        scopedPath("/api/skills", eff, profileOverride),
+        { signal },
+        SkillsResponse,
+      );
+      if (prev !== undefined && enabledSkillsSignature(prev) !== enabledSkillsSignature(next)) {
+        invalidateCommandsCatalogForProfile(eff, { fromSkillsSync: true });
+      }
+      return next;
     },
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,

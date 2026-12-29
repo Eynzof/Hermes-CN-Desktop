@@ -115,4 +115,37 @@ describe("skill origin", () => {
       ),
     ).toBe(true);
   });
+
+  it("blocks Python str.strip()-only boundary whitespace (U+0085, U+001C..U+001F, U+FEFF) while preserving internal spaces (R3 P0-1)", () => {
+    for (const badName of [
+      "edge\u0085",
+      "\u0085edge",
+      "edge\u001c",
+      "edge\u001d",
+      "edge\u001e",
+      "edge\u001f",
+      "\u001cedge",
+      "\ufeffedge",
+      "edge\ufeff",
+    ]) {
+      const target = skill({
+        name: badName,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/boundary/first",
+      });
+      expect(isSkillDeletable(target)).toBe(false);
+      expect(skillDeleteBlockReason(target)).toContain("首尾空格");
+    }
+
+    // Internal space remains deletable
+    expect(
+      isSkillDeletable(
+        skill({
+          name: "My Display",
+          provenance: "agent",
+          source_path: "/tmp/.hermes/skills/custom/dir-x",
+        }),
+      ),
+    ).toBe(true);
+  });
 });

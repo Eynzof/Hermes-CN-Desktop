@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import type { SkillInfo } from "@hermes/protocol";
 import { fetchSkillsFresh, useDeleteSkill } from "@/hooks/use-skills";
 import { getProfileSwitchGeneration } from "@/lib/session-profile";
@@ -22,6 +23,10 @@ export interface UseSafeSkillDeleteOptions {
   onFeedback: (notice: { tone: "ok" | "error"; text: string } | null) => void;
 }
 
+function isSkillsQueryKeyForProfile(queryKey: readonly unknown[], profile: string): boolean {
+  return queryKey.length === 2 && queryKey[0] === "skills" && queryKey[1] === profile;
+}
+
 export function useSafeSkillDelete({
   scope,
   managedProfileName,
@@ -31,6 +36,7 @@ export function useSafeSkillDelete({
   onDeleted,
   onFeedback,
 }: UseSafeSkillDeleteOptions) {
+  const queryClient = useContext(QueryClientContext);
   const { confirm } = useConfirm();
   const deleteSkill = useDeleteSkill(scope);
 
@@ -80,34 +86,97 @@ export function useSafeSkillDelete({
     const snapshot = createSkillDeleteSnapshot(sk);
     const displayName = translateSkill(sk.name, sk.description).displayName;
 
-    const confirmed = await confirm({
-      title: `删除技能「${displayName}」？`,
-      body: (
-        <>
-          将从档案 <code>{owner}</code> 永久删除技能 <code>{sk.name}</code>，此操作无法撤销。
-        </>
-      ),
-      confirmLabel: "确认删除",
-      cancelLabel: "取消",
-      danger: true,
-      focusMessage: true,
+    const skillsQueryKey = ["skills", owner] as const;
+    const startCacheState = queryClient?.getQueryState<SkillInfo[]>(skillsQueryKey);
+    const startCacheUpdatedAt = startCacheState?.dataUpdatedAt ?? 0;
+    const startCacheErrorAt = startCacheState?.errorUpdatedAt ?? 0;
+    let cacheMutated = false;
+    let unsubscribeCache: (() => void) | undefined = queryClient?.getQueryCache().subscribe((event) => {
+      if (!isSkillsQueryKeyForProfile(event.query.queryKey, owner)) return;
+      if (event.type === "removed" || event.type === "added") {
+        cacheMutated = true;
+        return;
+      }
+      if (event.type === "updated") {
+        const actionType = event.action.type;
+        if (
+          actionType === "fetch" ||
+          actionType === "success" ||
+          actionType === "error" ||
+          actionType === "invalidate" ||
+          actionType === "setState"
+        ) {
+          cacheMutated = true;
+        }
+      }
     });
-    if (!confirmed) return;
+    const stopCacheWatch = () => {
+      unsubscribeCache?.();
+      unsubscribeCache = undefined;
+    };
 
-    // P0-2 Guard #1: unmount, scope switch (including A -> B -> A round-trip), or soft switch.
-    if (!mountedRef.current) return;
+    const hasSkillsCacheConflict = (): boolean => {
+      const latestCacheState = queryClient?.getQueryState<SkillInfo[]>(skillsQueryKey);
+      const cacheEvicted = startCacheState !== undefined && latestCacheState === undefined;
+      const cacheTimestampMoved =
+        (latestCacheState?.dataUpdatedAt ?? 0) !== startCacheUpdatedAt ||
+        (latestCacheState?.errorUpdatedAt ?? 0) !== startCacheErrorAt;
+      const cacheFetching = latestCacheState?.fetchStatus === "fetching";
+      const latestCacheMismatch =
+        latestCacheState?.data !== undefined &&
+        !matchesSkillDeleteSnapshot(snapshot, latestCacheState.data, essential);
+      return (
+        skillsDataUpdatedAtRef.current !== startDataUpdatedAt ||
+        cacheMutated ||
+        cacheEvicted ||
+        cacheTimestampMoved ||
+        cacheFetching ||
+        latestCacheMismatch
+      );
+    };
+
+    let confirmed = false;
+    try {
+      confirmed = await confirm({
+        title: `删除技能「${displayName}」？`,
+        body: (
+          <>
+            将从档案 <code>{owner}</code> 永久删除技能 <code>{sk.name}</code>，此操作无法撤销。
+          </>
+        ),
+        confirmLabel: "确认删除",
+        cancelLabel: "取消",
+        danger: true,
+        focusMessage: true,
+      });
+    } catch (confirmErr) {
+      stopCacheWatch();
+      throw confirmErr;
+    }
+    if (!confirmed) {
+      stopCacheWatch();
+      return;
+    }
+
+    // P0-2 Guard #1: unmount, scope switch (including A -> B -> A round-trip), soft switch, or list refresh.
+    if (!mountedRef.current) {
+      stopCacheWatch();
+      return;
+    }
     if (
       managedProfileRef.current !== owner ||
       scopeGenerationRef.current !== startScopeGen ||
       getProfileSwitchGeneration() !== startSoftGen
     ) {
+      stopCacheWatch();
       onFeedback({
         tone: "error",
         text: `确认期间目标档案已切换，已取消删除档案「${owner}」中的技能「${sk.name}」。`,
       });
       return;
     }
-    if (skillsDataUpdatedAtRef.current !== startDataUpdatedAt) {
+    if (hasSkillsCacheConflict()) {
+      stopCacheWatch();
       onFeedback({
         tone: "error",
         text: `确认期间技能列表已刷新，已取消删除「${sk.name}」，请确认最新列表后重试。`,
@@ -151,6 +220,16 @@ export function useSafeSkillDelete({
         return;
       }
 
+      // P0-2 Guard #3 (R3): if a newer refresh/fetch/eviction/error landed on ["skills", owner]
+      // while fetchSkillsFresh was in flight, abort immediately without overwriting the newer cache.
+      if (hasSkillsCacheConflict()) {
+        onFeedback({
+          tone: "error",
+          text: `复核期间技能列表已更新，已取消删除「${sk.name}」，请确认最新列表后重试。`,
+        });
+        return;
+      }
+
       if (!matchesSkillDeleteSnapshot(snapshot, freshList, essential)) {
         void refetch();
         onFeedback({
@@ -160,6 +239,7 @@ export function useSafeSkillDelete({
         return;
       }
 
+      stopCacheWatch();
       await deleteSkill.mutateAsync({ name: sk.name, profile: owner });
       if (
         mountedRef.current &&
@@ -183,6 +263,7 @@ export function useSafeSkillDelete({
         onFeedback({ tone: "error", text: message });
       }
     } finally {
+      stopCacheWatch();
       verifyControllersRef.current.delete(controller);
       pendingDeleteKeysRef.current.delete(key);
       if (mountedRef.current) {

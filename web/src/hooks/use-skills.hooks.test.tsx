@@ -257,6 +257,20 @@ describe("useInstallOfficialSkill & useDeleteSkill", () => {
     );
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["skills"] });
   });
+
+  it("refuses DELETE without sending HTTP request for Python-stripped boundary chars U+0085 / U+001C..U+001F (R3 P0-1)", async () => {
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => useDeleteSkill(), { wrapper });
+
+    for (const badName of ["edge\u0085", "\u001cedge", "edge\u001f"]) {
+      await expect(
+        act(async () => {
+          await result.current.mutateAsync({ name: badName });
+        }),
+      ).rejects.toThrow(/首尾/);
+    }
+    expect(transportMocks.deleteJSON).not.toHaveBeenCalled();
+  });
 });
 
 describe("useSkills window-focus refresh (#770)", () => {

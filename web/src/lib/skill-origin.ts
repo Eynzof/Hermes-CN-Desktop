@@ -37,8 +37,14 @@ export function normalizedSkillDirPath(path: string | null | undefined): string 
   return posix.replace(/\/SKILL\.md$/i, "");
 }
 
+// Union of JS String.prototype.trim() and Python str.strip() whitespace:
+// Python additionally strips U+001C..U+001F (FS/GS/RS/US) and U+0085 (NEL),
+// while JS also strips U+FEFF (BOM) and Unicode White_Space.
+const BOUNDARY_WHITESPACE_RE =
+  /^[\s\u001c-\u001f\u0085\ufeff\p{White_Space}]|[\s\u001c-\u001f\u0085\ufeff\p{White_Space}]$/u;
+
 export function hasBoundaryWhitespace(name: string): boolean {
-  return !name.trim() || name !== name.trim();
+  return name.length === 0 || BOUNDARY_WHITESPACE_RE.test(name);
 }
 
 /**
