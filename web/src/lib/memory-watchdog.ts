@@ -43,14 +43,15 @@ export function decideMemoryAction(sample: MemorySample, state: WatchdogState): 
     || (Number.isFinite(idleMs) && idleMs >= 20 * minute);
   const overBudget = Number.isFinite(ram) && ram > 0
     && Number.isFinite(footprint) && footprint > memoryBudget(ram);
-  const eligible = sample.enabled && overBudget && !blocked && away && !sample.returnedToForeground;
+  const idle = sample.enabled && !blocked && away && !sample.returnedToForeground;
 
-  // Normal supersedes a pending Low measurement. Never wait for the cooldown
-  // or a fresh reading before restoring an active user's window.
+  // The budget gates entry. Once Low takes effect, keep it for this idle spell:
+  // crossing below the line is the intended outcome of reclaiming memory.
+  // A pending transition can still be cancelled before it takes effect.
   if (platform === "windows" && (state.low || sample.lowPending)) {
-    return eligible ? "none" : { command: "set_low_memory_target", low: false };
+    return idle && (state.low || overBudget) ? "none" : { command: "set_low_memory_target", low: false };
   }
-  if (!eligible || !Number.isFinite(now) || !(footprint > state.lastAfter * 1.5)) return "none";
+  if (!idle || !overBudget || !Number.isFinite(now) || !(footprint > state.lastAfter * 1.5)) return "none";
   if (state.lastReleaseAt !== null && !(now - state.lastReleaseAt >= 30 * minute)) return "none";
   if (platform === "windows") return { command: "set_low_memory_target", low: true };
   return platform === "macos" ? "swap" : "none";
@@ -68,7 +69,7 @@ export function recordMemoryAction(
   if (action !== "swap" && !action.low) return { ...state, low: false };
   return {
     low: action !== "swap",
-    lastReleaseAt: now,
+    lastReleaseAt: Number.isFinite(now) ? now : state.lastReleaseAt,
     lastAfter: Number.isFinite(after) && after > 0 ? after : state.lastAfter,
   };
 }

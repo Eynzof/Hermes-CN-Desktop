@@ -43,15 +43,8 @@ fn retry<T>(
 }
 
 fn regular(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return false;
-        }
-    }
-    meta.is_file()
+    // Non-surrogate reparse points can be ordinary files in cloud folders.
+    !meta.is_symlink() && meta.is_file()
 }
 
 fn inspect(path: &Path) -> io::Result<Option<fs::Metadata>> {
@@ -67,10 +60,14 @@ fn inspect(path: &Path) -> io::Result<Option<fs::Metadata>> {
 }
 
 pub(crate) fn read_regular(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
     if inspect(path)?.is_none() {
         return Ok(None);
     }
+    read_after_inspect(path)
+}
+
+fn read_after_inspect(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -78,12 +75,11 @@ pub(crate) fn read_regular(path: &Path) -> io::Result<Option<Vec<u8>>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let mut file = options.open(path)?;
+    let mut file = match options.open(path) {
+        // A concurrent reset between symlink_metadata and open is still a reset.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
     if !regular(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -93,6 +89,22 @@ pub(crate) fn read_regular(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(Some(bytes))
+}
+
+#[cfg(unix)]
+fn parent_sync_result(result: io::Result<()>) -> io::Result<()> {
+    // Some mounts support fsync on files only. Keep every other error visible.
+    match result {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn writable(path: &Path) -> io::Result<()> {
@@ -182,7 +194,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
         result?;
         #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
+        parent_sync_result(fs::File::open(parent)?.sync_all())?;
         return Ok(());
     }
     Err(io::ErrorKind::AlreadyExists.into())
@@ -280,6 +292,17 @@ impl<T: DeserializeOwned> JsonStore<T> {
     where
         T: Serialize,
     {
+        self.save_with_mirror(value, write_atomic)
+    }
+
+    pub(crate) fn save_with_mirror(
+        &mut self,
+        value: &T,
+        mirror: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()>
+    where
+        T: Serialize,
+    {
         let previous = std::mem::replace(&mut self.gate, Gate::Blocked);
         if previous == Gate::Blocked || (previous == Gate::Loaded) != inspect(&self.path)?.is_some()
         {
@@ -289,7 +312,7 @@ impl<T: DeserializeOwned> JsonStore<T> {
         self.checked(serde_json::from_slice(&bytes)?)?;
         writable(&self.good)?;
         write_atomic(&self.path, &bytes)?;
-        write_atomic(&self.good, &bytes)?;
+        mirror(&self.good, &bytes)?;
         self.gate = Gate::Loaded;
         Ok(())
     }
@@ -299,6 +322,34 @@ impl<T: DeserializeOwned> JsonStore<T> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn missing_between_inspection_and_open_is_a_reset() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("vanishing");
+        fs::write(&path, "1").unwrap();
+        assert!(inspect(&path).unwrap().is_some());
+        fs::remove_file(&path).unwrap();
+        assert_eq!(read_after_inspect(&path).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_sync_ignores_only_unsupported_operations() {
+        for kind in [io::ErrorKind::InvalidInput, io::ErrorKind::Unsupported] {
+            assert!(parent_sync_result(Err(kind.into())).is_ok());
+        }
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::StorageFull,
+            io::ErrorKind::Other,
+        ] {
+            assert_eq!(
+                parent_sync_result(Err(kind.into())).unwrap_err().kind(),
+                kind
+            );
+        }
+    }
 
     #[test]
     fn sharing_errors_back_off_for_less_than_half_a_second() {

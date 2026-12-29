@@ -71,31 +71,39 @@ fn validate_one(candidate: &Path) -> Option<ClipboardFile> {
     // Inspect from the root down. Canonicalizing first would already follow
     // a junction or a symlink into a different directory.
     let mut current = PathBuf::new();
-    for component in path.components() {
+    for component in path.parent()?.components() {
         current.push(component);
-        if !matches!(component, Component::Normal(_)) {
-            continue;
-        }
-        let meta = fs::symlink_metadata(&current).ok()?;
-        if meta.is_symlink() {
+        if matches!(component, Component::Normal(_))
+            && fs::symlink_metadata(&current).ok()?.is_symlink()
+        {
             return None;
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return None;
-            }
-        }
+    }
+    // On Windows is_symlink checks name surrogates (including junctions).
+    // Cloud filter tags on ordinary OneDrive files do not redirect the path.
+    let original = fs::symlink_metadata(path).ok()?;
+    if original.is_symlink() || !original.is_file() || original.len() > MAX_BYTES {
+        return None;
     }
     let canonical = path.canonicalize().ok()?;
     let normalized = Path::new(display_path(&canonical)?);
-    if !local_path(normalized) || normalized != current {
+    if !local_path(normalized) {
         return None;
     }
     let meta = fs::symlink_metadata(&canonical).ok()?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    if meta.is_symlink() || !meta.is_file() || meta.len() > MAX_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    if !same_file(&original, &meta) {
+        return None;
+    }
+    #[cfg(windows)]
+    if !same_windows_path(path, normalized) {
+        return None;
+    }
+    #[cfg(not(any(unix, windows)))]
+    if path != normalized {
         return None;
     }
     Some(ClipboardFile {
@@ -116,12 +124,51 @@ pub fn validate_files(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Clipboard
         .collect()
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn linux_paths(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    // arboard 3.6 splits text/uri-list on LF, strips file:// and already
+    // percent-decodes. Remove just the CR delimiter, preserving spaces and %.
+    files
+        .into_iter()
+        .take(MAX_SCAN)
+        .filter_map(|file| {
+            let decoded = file.to_str()?;
+            let line = decoded.strip_suffix('\r').unwrap_or(decoded);
+            let (host, _) = line.split_once('/')?;
+            if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                return None;
+            }
+            let path = &line[host.len()..];
+            if path.starts_with("//")
+                || path.starts_with("/\\")
+                || path.chars().any(char::is_control)
+            {
+                return None;
+            }
+            Some(PathBuf::from(path))
+        })
+        .collect()
+}
+
+#[cfg(any(windows, test))]
+fn same_windows_path(a: &Path, b: &Path) -> bool {
+    // local_path has already checked UTF-8, drive type and parent traversal.
+    let fold = |part: &std::ffi::OsStr| part.to_string_lossy().to_lowercase();
+    a.iter().map(fold).eq(b.iter().map(fold))
+}
+
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
 #[cfg(target_os = "linux")]
 fn selection() -> AppResult<Vec<PathBuf>> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| AppError::FileError(e.to_string()))?;
     match clipboard.get().file_list() {
-        Ok(files) => Ok(files),
+        Ok(files) => Ok(linux_paths(files)),
         Err(arboard::Error::ContentNotAvailable) => Ok(Vec::new()),
         Err(e) => Err(AppError::FileError(e.to_string())),
     }
@@ -221,14 +268,14 @@ fn selection() -> AppResult<Vec<PathBuf>> {
 
 fn local_ui(url: &url::Url) -> bool {
     let origin = (url.scheme(), url.host_str());
-    matches!(
-        origin,
-        ("hermesui", Some("localhost")) | ("http" | "https", Some("hermesui.localhost"))
-    ) || cfg!(debug_assertions)
-        && matches!(
-            origin,
-            ("http" | "https", Some("localhost" | "127.0.0.1" | "[::1]"))
-        )
+    let packaged = matches!(origin, ("hermesui", Some("localhost")))
+        || cfg!(windows) && matches!(origin, ("http" | "https", Some("hermesui.localhost")));
+    (packaged && url.port().is_none())
+        || cfg!(debug_assertions)
+            && matches!(
+                origin,
+                ("http" | "https", Some("localhost" | "127.0.0.1" | "[::1]"))
+            )
 }
 
 #[tauri::command]
@@ -286,14 +333,92 @@ mod tests {
     }
 
     #[test]
+    fn linux_uri_list_keeps_local_crlf_entries_and_rejects_remote_hosts() {
+        // arboard 3.6.1 strips file:// and decodes percent escapes before
+        // returning one path for each LF-delimited URI.
+        let input = "file:///home/me/a%20b.txt\r\nfile://localhost/home/me/100%2525.txt\r\nfile://remote/home/private\r\nfile:///home/me/trailing%20\r\n";
+        let decoded = input
+            .split('\n')
+            .filter_map(|line| {
+                let raw = line.strip_prefix("file://")?;
+                Some(PathBuf::from(urlencoding::decode(raw).unwrap().as_ref()))
+            })
+            .collect();
+        assert_eq!(
+            linux_paths(decoded),
+            [
+                PathBuf::from("/home/me/a b.txt"),
+                PathBuf::from("/home/me/100%25.txt"),
+                PathBuf::from("/home/me/trailing "),
+            ]
+        );
+        assert!(linux_paths(
+            [
+                "//server/path",
+                "localhost//host/x",
+                "localhost.evil/a",
+                "/a\rb",
+                "/bad\r\r",
+                "relative"
+            ]
+            .map(PathBuf::from)
+            .into()
+        )
+        .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn equivalent_spellings_must_refer_to_the_same_inode() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let original = root.join("Résumé.txt");
+        let alias = root.join("RE\u{301}SUME\u{301}.TXT");
+        let different = root.join("unrelated");
+        fs::write(&original, "a").unwrap();
+        fs::write(&different, "a").unwrap();
+        if !alias.exists() {
+            fs::hard_link(&original, &alias).unwrap();
+        }
+        let before = fs::symlink_metadata(&original).unwrap();
+        assert!(same_file(&before, &fs::symlink_metadata(&alias).unwrap()));
+        assert!(!same_file(
+            &before,
+            &fs::symlink_metadata(&different).unwrap()
+        ));
+        assert_eq!(validate_files([alias]).len(), 1);
+    }
+
+    #[test]
+    fn windows_components_ignore_drive_and_directory_case_only() {
+        let a = Path::new("c:/Users/Über/OneDrive/DeskTop/报告.pdf");
+        assert!(same_windows_path(
+            a,
+            Path::new("C:/users/über/onedrive/desktop/报告.PDF")
+        ));
+        assert!(!same_windows_path(
+            a,
+            Path::new("D:/users/über/onedrive/desktop/报告.pdf")
+        ));
+        assert!(!same_windows_path(
+            a,
+            Path::new("C:/users/über/onedrive/desktop/other.pdf")
+        ));
+    }
+
+    #[test]
     fn reject_remote_pages_even_if_the_main_window_was_navigated() {
-        for url in [
-            "hermesui://localhost/index.html",
-            "http://hermesui.localhost/",
-        ] {
-            assert!(local_ui(&url.parse().unwrap()));
+        assert!(local_ui(
+            &"hermesui://localhost/index.html".parse().unwrap()
+        ));
+        for scheme in ["http", "https"] {
+            let page = format!("{scheme}://hermesui.localhost/");
+            assert_eq!(local_ui(&page.parse().unwrap()), cfg!(windows));
         }
         for url in [
+            "http://hermesui.localhost:4321/",
+            "https://hermesui.localhost:1234/",
+            "hermesui://localhost:8080/",
             "https://hermesui.localhost.example.org/",
             "file:///tmp/x",
             "https://example.org/",

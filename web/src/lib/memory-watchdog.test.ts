@@ -87,13 +87,33 @@ describe("WebView memory watchdog", () => {
       .toEqual(requestLow);
   });
 
-  it("cancels an in-flight Low request on focus or chat start and restores below budget", () => {
+  it("cancels an in-flight Low request on focus or chat start", () => {
     const pending = { platform: "windows", lowPending: true } as const;
     expect(decide(pending)).toBe("none");
     expect(decide({ ...pending, returnedToForeground: true })).toEqual(requestNormal);
     expect(decide({ ...pending, streaming: true })).toEqual(requestNormal);
-    expect(decide({ platform: "windows", footprint: GiB }, { ...state, low: true }))
+  });
+
+  it("holds Low while idle across the budget line and restores on activity", () => {
+    const low = { ...state, low: true };
+    for (const footprint of [GiB + 1, GiB, GiB - 1, 0.5 * GiB, GiB + 1]) {
+      expect(decide({ platform: "windows", footprint }, low)).toBe("none");
+    }
+    expect(decide({ platform: "windows", footprint: GiB, streaming: true }, low))
       .toEqual(requestNormal);
+    expect(decide({ platform: "windows", footprint: NaN, returnedToForeground: true }, low))
+      .toEqual(requestNormal);
+    expect(decide({ platform: "windows", footprint: GiB, lowPending: true }))
+      .toEqual(requestNormal);
+  });
+
+  it.each([NaN, Infinity, -Infinity])("does not poison the cooldown with %s", (now) => {
+    const low = recordMemoryAction(state, requestLow, now, 0.75 * GiB);
+    expect(low.low).toBe(true);
+    expect(low.lastReleaseAt).toBe(state.lastReleaseAt);
+    const normal = recordMemoryAction(low, requestNormal, now);
+    expect(decide({ platform: "windows" }, normal)).toEqual(requestLow);
+    expect(recordMemoryAction(state, "swap", now).lastReleaseAt).toBe(state.lastReleaseAt);
   });
 
   it("uses the measured post-swap footprint, preserving the baseline on a failed reading", () => {

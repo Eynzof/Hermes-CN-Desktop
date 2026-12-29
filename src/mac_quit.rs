@@ -79,12 +79,16 @@ mod native {
     /// durable writes finish (done=true). A window can only speak for itself.
     #[tauri::command]
     pub fn exit_flush_ack(window: tauri::WebviewWindow, done: bool) {
+        acknowledge(window.label(), done);
+    }
+
+    fn acknowledge(label: &str, done: bool) {
         let mut guard = PHASE.lock().unwrap_or_else(|e| e.into_inner());
         if let Phase::Waiting { start, windows, .. } = &mut *guard {
             if done {
-                windows.flushed(window.label());
+                windows.flushed(label);
             } else {
-                windows.heard(window.label(), start.elapsed());
+                windows.heard(label, start.elapsed());
             }
             UPDATED.notify_one();
         }
@@ -154,11 +158,18 @@ mod native {
             handle.exit(code);
         });
         for label in labels {
-            if let Err(err) = app.emit_to(label.as_str(), "app-will-exit", ()) {
-                log::warn!("failed to request window flush: {err}");
-            }
+            let delivery = app.emit_to(label.as_str(), "app-will-exit", ());
+            handle_delivery(&label, delivery);
         }
         true
+    }
+
+    fn handle_delivery(label: &str, delivery: Result<(), impl std::fmt::Display>) {
+        if let Err(err) = delivery {
+            // A closed webview cannot acknowledge an event it never received.
+            acknowledge(label, true);
+            log::warn!("failed to request window flush: {err}");
+        }
     }
 
     /// Call from ExitRequested. The second exit after the flush is allowed through.
@@ -171,11 +182,19 @@ mod native {
     }
 
     extern "C-unwind" fn terminate(_: &AnyObject, _: Sel, _: &AnyObject) -> Reply {
-        if APP.get().is_some_and(|app| begin(app, 0, true)) {
-            Reply::TerminateLater
-        } else {
-            Reply::TerminateNow
-        }
+        termination_reply(|| APP.get().is_some_and(|app| begin(app, 0, true)))
+    }
+
+    fn termination_reply(begin_flush: impl FnOnce() -> bool) -> Reply {
+        // Never unwind into AppKit or promise a reply after setup failed.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if begin_flush() {
+                Reply::TerminateLater
+            } else {
+                Reply::TerminateNow
+            }
+        }))
+        .unwrap_or(Reply::TerminateNow)
     }
 
     /// Install from setup on the AppKit thread. Never replace an implementation
@@ -186,10 +205,9 @@ mod native {
             .delegate()
             .ok_or("missing AppKit delegate")?;
         let object: &AnyObject = delegate.as_ref();
-        let class = object.class();
+        register_termination_method(object.class())?;
         APP.set(app.clone())
-            .map_err(|_| "quit hook already installed")?;
-        register_termination_method(class)
+            .map_err(|_| "quit hook already installed")
     }
 
     fn register_termination_method(class: &objc2::runtime::AnyClass) -> Result<(), &'static str> {
@@ -212,6 +230,35 @@ mod native {
             .as_bool()
             .then_some(())
             .ok_or("could not install quit hook")
+    }
+
+    #[test]
+    fn failed_delivery_releases_only_the_undeliverable_window() {
+        *PHASE.lock().unwrap() = Phase::Waiting {
+            start: Instant::now(),
+            windows: ExitFlushCoordinator::new(["gone", "active"]),
+            appkit: true,
+        };
+        handle_delivery("gone", Err("window closed"));
+        handle_delivery("active", Ok::<(), &str>(()));
+        let Phase::Waiting { mut windows, .. } =
+            std::mem::replace(&mut *PHASE.lock().unwrap(), Phase::Idle)
+        else {
+            panic!("missing exit request")
+        };
+        assert!(!windows.ready(Duration::ZERO));
+        windows.flushed("active");
+        assert!(windows.ready(Duration::ZERO));
+    }
+
+    #[test]
+    fn termination_boundary_falls_back_to_now_if_begin_panics() {
+        assert_eq!(termination_reply(|| true).0, Reply::TerminateLater.0);
+        assert_eq!(termination_reply(|| false).0, Reply::TerminateNow.0);
+        assert_eq!(
+            termination_reply(|| panic!("failed to begin flush")).0,
+            Reply::TerminateNow.0
+        );
     }
 
     #[test]

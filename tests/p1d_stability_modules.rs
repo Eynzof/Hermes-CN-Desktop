@@ -108,3 +108,78 @@ fn ipc_entry_points_compile_with_tauri() {
     #[cfg(target_os = "windows")]
     let _ = web_process::install_windows;
 }
+
+#[cfg(unix)]
+#[test]
+fn cleanup_does_not_unlink_an_old_saving_symlink_or_its_target() {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+        time::SystemTime,
+    };
+    let dir = TempDir::new().unwrap();
+    let victim = dir.path().join("keep");
+    let link = dir.path().join(".prefs.json.saving-17-21.tmp");
+    fs::write(&victim, "keep").unwrap();
+    fs::File::open(&victim)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    symlink(&victim, &link).unwrap();
+    let c_path = CString::new(link.as_os_str().as_bytes()).unwrap();
+    let times = [libc::timespec {
+        tv_sec: 1,
+        tv_nsec: 0,
+    }; 2];
+    // SAFETY: the NUL-terminated path and both timestamps outlive this call.
+    // Age the link itself, not just the file it points to.
+    assert_eq!(
+        unsafe {
+            libc::utimensat(
+                libc::AT_FDCWD,
+                c_path.as_ptr(),
+                times.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        },
+        0
+    );
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .elapsed()
+            .unwrap()
+            > Duration::from_secs(60)
+    );
+    let mut store = store_atomic::JsonStore::<u32>::new(dir.path().join("prefs.json"));
+    store.heal_json_file().unwrap();
+    store.save_json_atomic_with_good(&1).unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(&victim).unwrap(), b"keep");
+}
+
+#[test]
+fn failed_mirror_after_primary_commit_blocks_all_writes_until_reload() {
+    use store_atomic::{JsonStore, Load};
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("prefs.json");
+    let good = dir.path().join("prefs.json.good");
+    let mut store = JsonStore::<u32>::new(&path);
+    store.heal_json_file().unwrap();
+    store.save_json_atomic_with_good(&10).unwrap();
+    let result = store.save_with_mirror(&20, |target, _| {
+        assert_eq!(target, good);
+        assert_eq!(fs::read(&path).unwrap(), b"20");
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+    assert_eq!(fs::read(&good).unwrap(), b"10");
+    assert!(store.save_json_atomic_with_good(&0).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"20");
+    assert_eq!(store.heal_json_file().unwrap(), Load::Healthy(20));
+    assert_eq!(fs::read(&good).unwrap(), b"20");
+    store.save_json_atomic_with_good(&30).unwrap();
+    assert_eq!(fs::read(&good).unwrap(), b"30");
+}

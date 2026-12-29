@@ -191,6 +191,9 @@ fn renderer_pid(view: &tauri::webview::PlatformWebview) -> Option<u32> {
 
 #[tauri::command]
 pub async fn web_memory_status(window: tauri::WebviewWindow) -> Result<Option<WebMemory>, String> {
+    if window.label() != "main" {
+        return Ok(None);
+    }
     #[cfg(target_os = "macos")]
     let ids: Vec<_> = on_webview(&window, |view| renderer_pid(&view))
         .await?
@@ -201,29 +204,31 @@ pub async fn web_memory_status(window: tauri::WebviewWindow) -> Result<Option<We
         windows::renderer_ids(view.environment()).unwrap_or_default()
     })
     .await?;
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let ids: Vec<_> = {
-        let _ = window;
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        let parent = Some(Pid::from_u32(std::process::id()));
-        system
-            .processes()
-            .values()
-            .filter(|p| {
-                p.parent() == parent && p.name().to_string_lossy().starts_with("WebKitWebProces")
-            })
-            .map(|p| p.pid().as_u32())
-            .collect()
-    };
-    tauri::async_runtime::spawn_blocking(move || process_memory(&ids))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let ids: Vec<_> = {
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+            let mut system = System::new();
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().without_tasks(),
+            );
+            let parent = Some(Pid::from_u32(std::process::id()));
+            system
+                .processes()
+                .values()
+                .filter(|p| {
+                    p.parent() == parent
+                        && p.name().to_string_lossy().starts_with("WebKitWebProces")
+                })
+                .map(|p| p.pid().as_u32())
+                .collect()
+        };
+        process_memory(&ids)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Only invoke after the host has flushed the current page. The existing
@@ -238,7 +243,10 @@ pub async fn swap_web_process(window: tauri::WebviewWindow) -> Result<bool, Stri
     let Some(pid) = on_webview(&window, |v| renderer_pid(&v)).await? else {
         return Ok(false);
     };
-    if !process_memory(&[pid]).is_some_and(WebMemory::over_budget) {
+    let memory = tauri::async_runtime::spawn_blocking(move || process_memory(&[pid]))
+        .await
+        .map_err(|e| e.to_string())?;
+    if !memory.is_some_and(WebMemory::over_budget) {
         return Ok(false);
     }
     on_webview(&window, move |view| {
@@ -282,6 +290,87 @@ fn report_failure(
     true
 }
 
+#[cfg(any(windows, test))]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+// Only Normal invalidates prior measurements. A Low request may be abandoned
+// (e.g. the second measurement came in under budget) without queuing any work.
+#[cfg(any(windows, test))]
+fn begin_target(normal_epoch: &AtomicU64, low: bool) -> Option<u64> {
+    if low {
+        Some(normal_epoch.load(Ordering::SeqCst))
+    } else {
+        normal_epoch.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+}
+
+#[cfg(any(windows, test))]
+fn may_apply_target(normal_epoch: &AtomicU64, low_epoch: Option<u64>) -> bool {
+    low_epoch.is_none_or(|epoch| epoch == normal_epoch.load(Ordering::SeqCst))
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Prompt {
+    Reload,
+    Restart,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Prompts {
+    open: AtomicBool,
+    pending_restart: AtomicBool,
+}
+
+#[cfg(any(windows, test))]
+impl Prompts {
+    fn request(&self, restart: bool) -> Option<Prompt> {
+        // Publish before testing open so a racing close either sees the request
+        // or releases the slot before we claim it.
+        if restart {
+            self.pending_restart.store(true, Ordering::SeqCst);
+        }
+        self.claim(!restart)
+    }
+
+    fn claim(&self, allow_reload: bool) -> Option<Prompt> {
+        while allow_reload || self.pending_restart.load(Ordering::SeqCst) {
+            if self.open.swap(true, Ordering::SeqCst) {
+                return None;
+            }
+            if self.pending_restart.swap(false, Ordering::SeqCst) {
+                return Some(Prompt::Restart);
+            }
+            if allow_reload {
+                return Some(Prompt::Reload);
+            }
+            // Another claimant already showed that restart. Release and
+            // recheck in case a fresh failure arrived while we held the slot.
+            self.open.store(false, Ordering::SeqCst);
+        }
+        None
+    }
+
+    fn close(&self, restarting: bool) -> Option<Prompt> {
+        if restarting {
+            self.pending_restart.store(false, Ordering::SeqCst);
+        }
+        self.open.store(false, Ordering::SeqCst);
+        if restarting {
+            None
+        } else {
+            self.claim(false)
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn claim_install(installed: &AtomicBool) -> bool {
+    !installed.swap(true, Ordering::AcqRel)
+}
+
 #[cfg(target_os = "windows")]
 pub use windows::*;
 
@@ -290,7 +379,6 @@ mod windows {
     use super::*;
     use std::{
         path::PathBuf,
-        sync::atomic::{AtomicBool, AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
     use tauri::{AppHandle, Manager, WebviewWindow};
@@ -339,11 +427,11 @@ mod windows {
     /// supersedes an in-flight Low measurement, including after a focus change.
     #[tauri::command]
     pub async fn set_low_memory_target(window: WebviewWindow, low: bool) -> Result<bool, String> {
-        static REQUEST: AtomicU64 = AtomicU64::new(0);
+        static NORMAL_EPOCH: AtomicU64 = AtomicU64::new(0);
         if window.label() != "main" {
             return Ok(false);
         }
-        let generation = REQUEST.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        let low_epoch = begin_target(&NORMAL_EPOCH, low);
         if low
             && !web_memory_status(window.clone())
                 .await?
@@ -352,7 +440,7 @@ mod windows {
             return Ok(false);
         }
         on_webview(&window, move |view| {
-            if generation != REQUEST.load(Ordering::SeqCst) {
+            if !may_apply_target(&NORMAL_EPOCH, low_epoch) {
                 return Ok(false);
             }
             let level = if low {
@@ -392,8 +480,11 @@ mod windows {
     }
 
     fn commit_percent() -> Option<u64> {
-        let mut info = PerformanceInfo::default();
         let size = size_of::<PerformanceInfo>() as u32;
+        let mut info = PerformanceInfo {
+            size,
+            ..Default::default()
+        };
         // SAFETY: the output buffer has the Windows ABI size passed here.
         if unsafe { K32GetPerformanceInfo(&mut info, size) } == 0 || info.limit == 0 {
             return None;
@@ -481,32 +572,48 @@ mod windows {
         }
     }
 
+    static PROMPTS: Prompts = Prompts {
+        open: AtomicBool::new(false),
+        pending_restart: AtomicBool::new(false),
+    };
+
     fn ask_user(app: &AppHandle, restart: bool) {
-        static OPEN: AtomicBool = AtomicBool::new(false);
-        if OPEN.swap(true, Ordering::AcqRel) {
-            return;
+        if let Some(prompt) = PROMPTS.request(restart) {
+            show_prompt(app, prompt);
         }
-        let message = if restart {
-            "界面引擎已退出，自动重启已暂停。是否重新启动应用？"
-        } else {
-            "页面无响应或反复退出。重新加载可能丢失未保存的内容，是否继续？"
+    }
+
+    fn show_prompt(app: &AppHandle, prompt: Prompt) {
+        let message = match prompt {
+            Prompt::Restart => "界面引擎已退出，自动重启已暂停。是否重新启动应用？",
+            Prompt::Reload => "页面无响应或反复退出。重新加载可能丢失未保存的内容，是否继续？",
         };
         let handle = app.clone();
         app.dialog()
             .message(message)
             .buttons(MessageDialogButtons::YesNo)
             .show(move |yes| {
-                OPEN.store(false, Ordering::Release);
-                if yes {
-                    if restart {
-                        handle.request_restart();
-                    } else if let Some(window) = handle.get_webview_window("main") {
-                        if let Err(error) = window.reload() {
-                            log::warn!("manual WebView reload failed: {error}");
-                        }
-                    }
+                let restarting = yes && prompt == Prompt::Restart;
+                if restarting {
+                    handle.request_restart();
+                } else if yes && !reload_main(&handle) {
+                    ask_user(&handle, true);
+                }
+                if let Some(next) = PROMPTS.close(restarting) {
+                    show_prompt(&handle, next);
                 }
             });
+    }
+
+    fn reload_main(app: &AppHandle) -> bool {
+        let Some(window) = app.get_webview_window("main") else {
+            return false;
+        };
+        if let Err(error) = window.reload() {
+            log::warn!("WebView reload failed: {error}");
+            return false;
+        }
+        true
     }
 
     fn recover(app: AppHandle, root: &Path, failure: Failure) {
@@ -530,10 +637,8 @@ mod windows {
         match action {
             Recovery::Restart => app.request_restart(),
             Recovery::Reload => {
-                if let Some(window) = app.get_webview_window("main") {
-                    if window.reload().is_err() {
-                        ask_user(&app, true);
-                    }
+                if !reload_main(&app) {
+                    ask_user(&app, true);
                 }
             }
             Recovery::AskUser => ask_user(&app, failure.kind == FailureKind::BrowserExited),
@@ -543,11 +648,12 @@ mod windows {
     /// Install once on the main window. WebView2 broadcasts a browser failure
     /// to every control in the same environment.
     pub fn install_windows(window: &WebviewWindow, root: PathBuf) -> tauri::Result<()> {
-        if window.label() != "main" {
+        static INSTALLED: AtomicBool = AtomicBool::new(false);
+        if window.label() != "main" || !claim_install(&INSTALLED) {
             return Ok(());
         }
         let app = window.app_handle().clone();
-        window.with_webview(move |view| {
+        let scheduled = window.with_webview(move |view| {
             let mut last_hang = None;
             let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
                 if let Some(failure) = args.as_ref().and_then(capture) {
@@ -569,9 +675,14 @@ mod windows {
                     .and_then(|core| core.add_ProcessFailed(&handler, &mut token))
             };
             if let Err(error) = result {
+                INSTALLED.store(false, Ordering::Release);
                 log::warn!("could not install WebView2 ProcessFailed: {error}");
             }
-        })
+        });
+        if scheduled.is_err() {
+            INSTALLED.store(false, Ordering::Release);
+        }
+        scheduled
     }
 }
 
@@ -579,6 +690,89 @@ mod windows {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_low_probe_that_returns_early_cannot_cancel_normal() {
+        let epoch = AtomicU64::new(0);
+        let normal = begin_target(&epoch, false);
+        // The other request observes memory below budget and never queues a write.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _ = begin_target(&epoch, true);
+            });
+        });
+        assert!(may_apply_target(&epoch, normal));
+        assert_eq!(epoch.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn normal_wins_against_all_older_low_measurements() {
+        let epoch = AtomicU64::new(0);
+        let old = begin_target(&epoch, true);
+        let older_normal = begin_target(&epoch, false);
+        let another_low = begin_target(&epoch, true);
+        let new_normal = begin_target(&epoch, false);
+        assert!(!may_apply_target(&epoch, old));
+        assert!(!may_apply_target(&epoch, another_low));
+        assert!(may_apply_target(&epoch, older_normal));
+        assert!(may_apply_target(&epoch, new_normal));
+        let fresh = begin_target(&epoch, true);
+        assert!(may_apply_target(&epoch, fresh));
+    }
+
+    #[test]
+    fn a_browser_failure_during_a_reload_dialog_always_gets_one_restart_prompt() {
+        let prompts = Prompts::default();
+        assert_eq!(prompts.request(false), Some(Prompt::Reload));
+        assert_eq!(prompts.request(false), None);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| assert_eq!(prompts.request(true), None));
+            }
+        });
+        assert_eq!(prompts.close(false), Some(Prompt::Restart));
+        assert_eq!(prompts.close(false), None);
+        assert_eq!(prompts.request(false), Some(Prompt::Reload));
+    }
+
+    #[test]
+    fn failed_manual_reload_escalates_and_accepting_restart_clears_pending() {
+        let prompts = Prompts::default();
+        assert_eq!(prompts.request(false), Some(Prompt::Reload));
+        assert_eq!(prompts.request(true), None);
+        assert_eq!(prompts.close(false), Some(Prompt::Restart));
+        assert_eq!(prompts.request(true), None);
+        assert_eq!(prompts.close(true), None);
+        assert_eq!(prompts.request(false), Some(Prompt::Reload));
+        assert_eq!(prompts.close(false), None);
+    }
+
+    #[test]
+    fn restart_arriving_during_close_is_claimed_exactly_once() {
+        let prompts = Prompts::default();
+        for _ in 0..32 {
+            assert_eq!(prompts.request(false), Some(Prompt::Reload));
+            let actions = std::thread::scope(|scope| {
+                let requested = scope.spawn(|| prompts.request(true));
+                let closed = prompts.close(false);
+                [requested.join().unwrap(), closed]
+            });
+            assert_eq!(
+                actions.into_iter().flatten().collect::<Vec<_>>(),
+                [Prompt::Restart]
+            );
+            assert_eq!(prompts.close(false), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_hook_install_can_retry_but_a_live_install_is_unique() {
+        let installed = AtomicBool::new(false);
+        assert!(claim_install(&installed));
+        assert!(!claim_install(&installed));
+        installed.store(false, Ordering::Release);
+        assert!(claim_install(&installed));
+    }
 
     #[test]
     fn native_low_requires_a_real_reading_over_the_clamped_budget() {
