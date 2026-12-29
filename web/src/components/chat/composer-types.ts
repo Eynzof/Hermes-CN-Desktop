@@ -124,6 +124,8 @@ export interface ComposerModelPickerProps {
   selected?: ComposerModelSelection | null;
   /** Deferred next-turn route change queued on the backend (`RouteView.pending`). */
   pendingRoute?: PendingRouteView | null;
+  /** Whether the current conversation is actively running a turn (shows next-turn switch hint). */
+  sessionBusy?: boolean;
   /** Owning profile scope so model options reset cleanly across profile switches. */
   profileScope?: string;
   /** Active profile default for a new conversation with no explicit model pick. */

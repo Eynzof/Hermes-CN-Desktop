@@ -5,6 +5,7 @@ import {
   getRegisteredShortcuts,
   getShortcutHint,
   getShortcutRegistryVersion,
+  registerEscapeHandler,
   registerGlobalShortcut,
   subscribeShortcutRegistry,
 } from "./shortcut-registry";
@@ -105,6 +106,43 @@ describe("shortcut-registry metadata extensions (1.14)", () => {
     } finally {
       unsubBack();
       unsubForward();
+    }
+  });
+
+  it("layers registerEscapeHandler by priority, skips IME composition, and halts lower priorities when consumed", () => {
+    const order: string[] = [];
+    const low = vi.fn(() => {
+      order.push("low");
+      return true;
+    });
+    const high = vi.fn((event: KeyboardEvent) => {
+      order.push("high");
+      event.preventDefault();
+      return true;
+    });
+
+    const unsubLow = registerEscapeHandler({ id: "test.esc-low", priority: -100, allowInEditable: true, handler: low });
+    const unsubHigh = registerEscapeHandler({ id: "test.esc-high", priority: 10, allowInEditable: true, handler: high });
+
+    try {
+      // IME composing Escape must be ignored completely
+      const imeEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, keyCode: 229 });
+      window.dispatchEvent(imeEvent);
+      expect(high).not.toHaveBeenCalled();
+      expect(low).not.toHaveBeenCalled();
+
+      // Higher priority consumes Escape -> lower priority does NOT run
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      expect(order).toEqual(["high"]);
+      expect(low).not.toHaveBeenCalled();
+
+      // After higher priority unregisters, lowest priority fallback fires
+      unsubHigh();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      expect(order).toEqual(["high", "low"]);
+    } finally {
+      unsubHigh();
+      unsubLow();
     }
   });
 });

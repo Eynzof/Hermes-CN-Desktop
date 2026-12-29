@@ -364,6 +364,39 @@ describe("ProgressBlock slow wait feedback", () => {
     expect(button.textContent).toBe("立即重试");
     expect(screen.getByRole("status").textContent).toContain("立即重试失败");
   });
+
+  it("passes live effectiveNowMs to formatRetryWaitLabel so cumulative retry elapsed time ticks up every second (H252)", () => {
+    const now = Date.now();
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 30_000}
+        retryWait={{
+          attempt: 2,
+          maxAttempts: 4,
+          retryInS: 45,
+          retryAtMs: now + 45_000,
+          firstWaitStartedAt: now - 15_000,
+          carriedFromEarlierAttempt: true,
+          canRetryNow: true,
+          reasonLabel: "请求触发限流",
+        }}
+        awaitingFirstOutput
+      />,
+    );
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("已累计等待 0:15");
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(status.textContent).toContain("已累计等待 0:16");
+
+    act(() => {
+      vi.advanceTimersByTime(4_000);
+    });
+    expect(status.textContent).toContain("已累计等待 0:20");
+  });
 });
 
 describe("CLI delegation scope", () => {

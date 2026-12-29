@@ -94,3 +94,25 @@
   flex-direction: column;
   gap: var(--h-space-2);
 }
+
+.errorDetailToggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-1);
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+}
+
+.errorDetailToggle:hover {
+  color: var(--h-text-2);
+}
