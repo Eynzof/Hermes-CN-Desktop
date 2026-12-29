@@ -1,5 +1,6 @@
 import {
   ChatCopyIcon,
+  ChatDeleteIcon,
   CtrlPlusIcon,
   DocFolderIcon,
   NavExternalIcon,
@@ -8,7 +9,7 @@ import {
   UiLanguageIcon,
 } from "@hermes/icons";
 import type { SkillInfo } from "@hermes/protocol";
-import { LoadingState } from "@hermes/shared-ui";
+import { Button, LoadingState } from "@hermes/shared-ui";
 import { useSkillMarkdown } from "@/hooks/use-skills";
 import { Pill, Dot } from "@/components/ui/pill";
 import {
@@ -23,11 +24,10 @@ import { CopyButton } from "@/components/ui/copy-button";
 import {
   resolveSkillOrigin,
   skillDirectory,
-  type SkillOrigin,
 } from "@/lib/skill-origin";
 import s from "./skills.module.css";
 
-export type SkillTab = "builtin" | "market" | "stats" | "user";
+export type SkillTab = "builtin" | "official" | "market" | "stats" | "user";
 export type SkillLang = "zh" | "en";
 
 type Marketplace = {
@@ -74,7 +74,12 @@ const marketplaces: Marketplace[] = [
   },
 ];
 
-function sourceLabel(origin: SkillOrigin): string {
+function sourceLabel(skill: SkillInfo): string {
+  if (skill.provenance === "bundled") return "Hermes 内置";
+  if (skill.provenance === "hub") return "官方可选 / Hub";
+  if (skill.provenance === "external") return "外部目录";
+  if (skill.provenance === "agent") return "用户自建";
+  const origin = resolveSkillOrigin(skill);
   if (origin === "builtin") return "Hermes 内置";
   if (origin === "external") return "外部目录";
   return "用户自建";
@@ -169,18 +174,26 @@ export interface SkillDetailProps {
   profileOverride?: string | null;
   essential: boolean;
   pending?: boolean;
+  deletable?: boolean;
+  deleteBlockReason?: string | null;
+  deleting?: boolean;
   onToggle: () => void;
+  onDelete?: () => void;
 }
 
 export function SkillDetail({
   essential,
   pending = false,
+  deletable = false,
+  deleteBlockReason = null,
+  deleting = false,
   skill,
   tab,
   lang,
   setLang,
   profileOverride,
   onToggle,
+  onDelete,
 }: SkillDetailProps) {
   const tr = translateSkill(skill.name, skill.description);
   const isTranslated = skill.name in skillTranslations;
@@ -188,7 +201,6 @@ export function SkillDetail({
   const cnCategory = translateCategory(effectiveCategory);
   const effectiveEnabled = essential || skill.enabled;
   const lockReason = essential ? requiredSkillLockReason(skill.name) : undefined;
-  const origin = resolveSkillOrigin(skill);
   const markdownQuery = useSkillMarkdown(skill.name, profileOverride);
   const markdown = markdownQuery.data;
   const skillFile = markdown?.path || skill.skill_file || "";
@@ -205,7 +217,7 @@ export function SkillDetail({
         </div>
         <div className={s.detailHeadRow2}>
           <span className={`${s.rowTag} ${tab === "builtin" ? s.rowTagBuiltin : s.rowTagUser}`}>
-            {tab === "builtin" ? "内置" : sourceLabel(origin)}
+            {tab === "builtin" ? "内置" : sourceLabel(skill)}
           </span>
           <div className={s.detailPills}>
             <Pill tone={effectiveEnabled ? "ok" : "neutral"}>
@@ -213,6 +225,13 @@ export function SkillDetail({
               {effectiveEnabled ? "已启用" : "已停用"}
             </Pill>
             <Pill>分类 · {cnCategory}</Pill>
+            {skill.locked ? (
+              <Pill tone="warn">
+                <SysLockIcon size={12} aria-hidden="true" />
+                已锁定
+              </Pill>
+            ) : null}
+            {skill.pinned ? <Pill>已固定</Pill> : null}
             {!isTranslated && tab === "builtin" && (
               <Pill tone="warn">暂无翻译 · 显示英文原文</Pill>
             )}
@@ -232,7 +251,7 @@ export function SkillDetail({
               <button
                 type="button"
                 className={s.btn}
-                disabled={pending}
+                disabled={pending || deleting}
                 aria-busy={pending || undefined}
                 onClick={onToggle}
                 title={skill.enabled ? "停用" : "启用"}
@@ -240,6 +259,21 @@ export function SkillDetail({
                 {pending ? "处理中…" : skill.enabled ? "停用" : "启用"}
               </button>
             )}
+            {deletable && onDelete ? (
+              <Button
+                type="button"
+                variant="outline"
+                tone="danger"
+                size="md"
+                disabled={pending || deleting}
+                loading={deleting}
+                leadingIcon={deleting ? undefined : <ChatDeleteIcon size={12} />}
+                onClick={onDelete}
+                title={`删除技能 ${skill.name}`}
+              >
+                {deleting ? "删除中…" : "删除"}
+              </Button>
+            ) : null}
           </div>
         </div>
         {isTranslated && (
@@ -262,6 +296,12 @@ export function SkillDetail({
                 ? `${lockReason} 如需参考或改写，可复制一份到“我的技能”。`
                 : "内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。"}
             </span>
+          </div>
+        )}
+        {tab === "user" && !deletable && deleteBlockReason && (
+          <div className={s.readonlyNotice}>
+            <SysLockIcon size={12} className={s.readonlyLock} aria-hidden="true" />
+            <span>{deleteBlockReason}</span>
           </div>
         )}
       </div>
@@ -456,5 +496,35 @@ export function SkillMarket() {
         ))}
       </div>
     </section>
+  );
+}
+
+/* ── 分类整组开关 ─────────────────────────────────────────── */
+
+export function CategorySwitch({ label, skills, lockedCount = 0, pending, onSwitch }: {
+  label: string;
+  skills: SkillInfo[];
+  lockedCount?: number;
+  pending: boolean;
+  onSwitch: (action: "enable" | "disable", names: string[]) => void;
+}) {
+  if (skills.length === 0) return null; // 只有系统必选技能的分类没有可关的
+  const anyOn = skills.some((sk) => sk.enabled);
+  const title = anyOn
+    ? lockedCount > 0
+      ? `关闭「${label}」组内 ${skills.length} 个可停用技能（自动跳过 ${lockedCount} 个系统必选）`
+      : `关闭「${label}」组内全部 ${skills.length} 个技能`
+    : `开启「${label}」组内 ${skills.length} 个可停用技能`;
+  return (
+    <button
+      type="button"
+      className={s.groupSwitch}
+      disabled={pending}
+      title={title}
+      aria-label={`${anyOn ? "关闭" : "开启"}「${label}」整组${anyOn && lockedCount > 0 ? `（跳过 ${lockedCount} 个系统必选）` : ""}`}
+      onClick={() => onSwitch(anyOn ? "disable" : "enable", skills.map((sk) => sk.name))}
+    >
+      {anyOn ? "整组关闭" : "整组开启"}
+    </button>
   );
 }

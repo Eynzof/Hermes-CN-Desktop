@@ -1,4 +1,5 @@
 import type {
+  CommandsCatalogResult,
   ModelOptionsResult,
   PendingRouteView,
   SessionSummary,
@@ -152,6 +153,7 @@ export interface ComposerSkillPickerProps {
 
 export interface ComposerSlashCatalogProps {
   commands: readonly SlashCommandEntry[];
+  rawCatalog?: CommandsCatalogResult | null;
   loading?: boolean;
 }
 

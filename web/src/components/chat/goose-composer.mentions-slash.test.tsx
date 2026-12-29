@@ -91,4 +91,151 @@ describe("GooseComposer Slash Catalog & @ Mention completion", () => {
     fireEvent.keyDown(textarea, { key: "Tab" });
     expect(textarea.value).toBe("请审查 @diff ");
   });
+
+  it("discovers installed custom skills directly from `/` slash menu and commits to `/skill <name>` chip without shadowing built-ins (#770)", async () => {
+    const commands = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    const onSend = vi.fn();
+    render(
+      <MemoryRouter>
+        <GooseComposer
+          slashCatalog={{ commands }}
+          skillPicker={{
+            skills: [
+              {
+                name: "maps",
+                description: "Maps lookup",
+                category: "productivity",
+                enabled: true,
+                provenance: "bundled",
+              },
+              {
+                name: "novel-splitter",
+                description: "Split chapters automatically",
+                category: "creative",
+                enabled: true,
+                provenance: "agent",
+              },
+              {
+                name: "disabled-custom",
+                description: "Disabled skill",
+                category: "other",
+                enabled: false,
+                provenance: "agent",
+              },
+            ],
+          }}
+          onSend={onSend}
+        />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+
+    // Bare `/` lists commands AND a dedicated 「技能」 group showing enabled custom skills
+    fireEvent.change(textarea, { target: { value: "/", selectionStart: 1, selectionEnd: 1 } });
+    const listbox = screen.getByRole("listbox", { name: "斜杠命令" });
+    expect(listbox.textContent).toContain("/compress");
+    expect(listbox.textContent).toContain("技能");
+    expect(listbox.textContent).toContain("novel-splitter");
+    expect(listbox.textContent).not.toContain("disabled-custom");
+
+    // Typing `/novel` filters straight to the custom skill even though no slash command matches
+    fireEvent.change(textarea, { target: { value: "/novel", selectionStart: 6, selectionEnd: 6 } });
+    const skillListbox = screen.getByRole("listbox", { name: "斜杠命令" });
+    expect(skillListbox.textContent).toContain("/skill novel-splitter");
+
+    // Pressing Enter commits the skill chip and submits canonical `/skill novel-splitter <body...>`
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(screen.getByText("novel-splitter")).toBeTruthy();
+    expect(textarea.value).toBe("");
+
+    fireEvent.change(textarea, { target: { value: "拆分第一章", selectionStart: 5, selectionEnd: 5 } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]?.text).toBe("/skill novel-splitter 拆分第一章");
+  });
+
+  it("uses Core commands.catalog.skills registered command tokens for dev_probe / review.me / My Display and omits dup/one & queue (P1-1)", async () => {
+    const remoteCatalog = {
+      pairs: [
+        ["/compress", "Compress context"],
+        ["/dev-probe", "Probe dev env"],
+        ["/reviewme", "Review code"],
+        ["/my-display", "Display helper"],
+        ["/normal-cmd", "Normal command skill"],
+      ],
+      sub: {},
+      canon: {},
+      commands: {
+        "/compress": { desktop: null, slash_exec: true },
+      },
+      categories: [
+        { name: "Session", commands: [["/compress", "Compress context"]] },
+      ],
+      skills: {
+        "/dev-probe": { usage: 1, origin: "agent" },
+        "/reviewme": { usage: 0, origin: "agent" },
+        "/my-display": { usage: 2, origin: "agent" },
+        "/normal-cmd": { usage: 0, origin: "agent" },
+      },
+      skill_count: 4,
+      warning: "",
+      plugin_discovery_error: "",
+      plugin_commands: {},
+      plugin_busy_commands: [],
+      retired: {},
+    };
+    const commands = buildSlashCatalog(remoteCatalog, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    const onSend = vi.fn();
+    render(
+      <MemoryRouter>
+        <GooseComposer
+          slashCatalog={{ commands }}
+          skillPicker={{
+            skills: [
+              { name: "normal-cmd", description: "Normal", category: "data", enabled: true, provenance: "agent" },
+              { name: "dev_probe", description: "Probe dev env", category: "data", enabled: true, provenance: "agent" },
+              { name: "review.me", description: "Review code", category: "data", enabled: true, provenance: "agent" },
+              { name: "My Display", description: "Display helper", category: "custom", enabled: true, provenance: "agent" },
+              { name: "dup/one", description: "Duplicate", category: "dup", enabled: true, provenance: "agent", source_path: "/tmp/.hermes/skills/dup/one" },
+              { name: "queue", description: "Queue collision", category: "data", enabled: true, provenance: "agent" },
+            ],
+          }}
+          onSend={onSend}
+        />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+
+    // Bare `/` lists registered tokens and excludes dup/one and queue
+    fireEvent.change(textarea, { target: { value: "/", selectionStart: 1, selectionEnd: 1 } });
+    const listbox = screen.getByRole("listbox", { name: "斜杠命令" });
+    expect(listbox.textContent).toContain("/skill dev-probe");
+    expect(listbox.textContent).toContain("/skill reviewme");
+    expect(listbox.textContent).toContain("/skill my-display");
+    expect(listbox.textContent).not.toContain("dup/one");
+    expect(listbox.textContent).not.toContain("/skill queue");
+
+    // Typing `/My` finds "My Display" and inserts canonical token `/skill my-display` (no spaces!)
+    fireEvent.change(textarea, { target: { value: "/My", selectionStart: 3, selectionEnd: 3 } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.change(textarea, { target: { value: "run-check", selectionStart: 9, selectionEnd: 9 } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]?.text).toBe("/skill my-display run-check");
+    expect(onSend.mock.calls[0]?.[0]?.skillCommandNames).toEqual(
+      expect.arrayContaining(["dev-probe", "reviewme", "my-display", "normal-cmd"]),
+    );
+    expect(onSend.mock.calls[0]?.[0]?.skillCommandNames).not.toContain("queue");
+    expect(onSend.mock.calls[0]?.[0]?.skillCommandNames).not.toContain("dup/one");
+  });
 });

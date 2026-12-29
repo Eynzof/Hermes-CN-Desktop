@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { SkillInfo } from "@hermes/protocol";
-import { isUserSkill, resolveSkillOrigin, skillDirectory } from "./skill-origin";
+import {
+  isSkillDeletable,
+  isUserSkill,
+  resolveSkillOrigin,
+  skillDeleteBlockReason,
+  skillDirectory,
+} from "./skill-origin";
 
 function skill(overrides: Partial<SkillInfo>): SkillInfo {
   return {
@@ -36,5 +42,110 @@ describe("skill origin", () => {
     expect(skillDirectory("C:\\Users\\hermes\\demo\\SKILL.md")).toBe(
       "C:\\Users\\hermes\\demo",
     );
+  });
+
+  it("maps external provenance and gates deletion strictly to removable agent/hub skills", () => {
+    expect(resolveSkillOrigin(skill({ provenance: "external" }))).toBe("external");
+    expect(isUserSkill(skill({ provenance: "external" }))).toBe(true);
+
+    expect(isSkillDeletable(skill({ provenance: "agent" }))).toBe(true);
+    expect(isSkillDeletable(skill({ provenance: "hub" }))).toBe(true);
+    expect(isSkillDeletable(skill({ provenance: "bundled" }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "external" }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "agent", required: true }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "agent", locked: true }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "hub", pinned: true }))).toBe(false);
+    expect(isSkillDeletable(skill({ name: "hermes-agent", provenance: "agent" }))).toBe(false);
+    expect(isSkillDeletable(skill({ origin: "user" }))).toBe(true);
+    expect(isSkillDeletable(skill({ origin: "builtin" }))).toBe(false);
+    expect(isSkillDeletable(skill({ origin: "external" }))).toBe(false);
+  });
+
+  it("blocks leading/trailing whitespace names and mismatched slash names while allowing exact path-disambiguated duplicates (P0-1)", () => {
+    // Trailing/leading whitespace: Core strips query param and could delete sibling "dash"
+    const trailingSpace = skill({
+      name: "dash ",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/custom/first",
+    });
+    const leadingSpace = skill({
+      name: " dash",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/custom/lead",
+    });
+    expect(isSkillDeletable(trailingSpace)).toBe(false);
+    expect(isSkillDeletable(leadingSpace)).toBe(false);
+    expect(skillDeleteBlockReason(trailingSpace)).toContain("首尾空格");
+
+    // Standalone YAML name containing `/` that does not match directory path
+    const mismatchedSlash = skill({
+      name: "user/legacy",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/custom/pretty",
+      skill_file: "/tmp/.hermes/skills/custom/pretty/SKILL.md",
+    });
+    expect(isSkillDeletable(mismatchedSlash)).toBe(false);
+    expect(skillDeleteBlockReason(mismatchedSlash)).toContain("路径不一致");
+
+    // Nested suffix mismatch must also be rejected
+    const nestedMismatch = skill({
+      name: "a/one",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/nested/a/one",
+    });
+    expect(isSkillDeletable(nestedMismatch)).toBe(false);
+
+    // Same-tier duplicate whose relative path matches `a/one` stays deletable (POSIX + Windows)
+    expect(
+      isSkillDeletable(
+        skill({
+          name: "a/one",
+          provenance: "agent",
+          source_path: "/tmp/.hermes/skills/a/one",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isSkillDeletable(
+        skill({
+          name: "a/one",
+          provenance: "agent",
+          source_path: "C:\\Users\\enzo\\.hermes\\skills\\a\\one",
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("blocks Python str.strip()-only boundary whitespace (U+0085, U+001C..U+001F, U+FEFF) while preserving internal spaces (R3 P0-1)", () => {
+    for (const badName of [
+      "edge\u0085",
+      "\u0085edge",
+      "edge\u001c",
+      "edge\u001d",
+      "edge\u001e",
+      "edge\u001f",
+      "\u001cedge",
+      "\ufeffedge",
+      "edge\ufeff",
+    ]) {
+      const target = skill({
+        name: badName,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/boundary/first",
+      });
+      expect(isSkillDeletable(target)).toBe(false);
+      expect(skillDeleteBlockReason(target)).toContain("首尾空格");
+    }
+
+    // Internal space remains deletable
+    expect(
+      isSkillDeletable(
+        skill({
+          name: "My Display",
+          provenance: "agent",
+          source_path: "/tmp/.hermes/skills/custom/dir-x",
+        }),
+      ),
+    ).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BundledSkillsStatus, SkillInfo } from "@hermes/protocol";
+import { ConfirmProvider } from "@/lib/use-confirm";
 
 const state = vi.hoisted(() => ({
   skills: [] as SkillInfo[],
@@ -47,6 +48,17 @@ vi.mock("@/hooks/use-skills", () => ({
     mutateAsync: state.copyMutateAsync,
     reset: vi.fn(),
   }),
+  useDeleteSkill: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  fetchSkillsFresh: vi.fn(async () => state.skills),
+  useOfficialOfflineSkills: () => ({
+    data: { supported: true, skills: [] },
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useInstallOfficialSkill: () => ({ mutateAsync: vi.fn() }),
   useSkillMarkdown: () => ({ data: null, isLoading: false, isError: false, isFetching: false }),
 }));
 
@@ -79,7 +91,9 @@ function renderSkills(initialUrl = "/skills") {
     return (
       <MemoryRouter initialEntries={[initialUrl]}>
         <LocationProbe />
-        <SkillsRoute key={`route-${tick === -1 ? "reset" : "live"}`} />
+        <ConfirmProvider>
+          <SkillsRoute key={`route-${tick === -1 ? "reset" : "live"}`} />
+        </ConfirmProvider>
       </MemoryRouter>
     );
   }

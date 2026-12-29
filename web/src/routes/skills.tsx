@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import {
   ChatSearchIcon,
   CtrlPlusIcon,
-  DocFolderIcon,
+  DocDownloadIcon,
   ImRefreshIcon,
   NavArtifactsIcon,
   NavMarketplaceIcon,
@@ -15,11 +15,8 @@ import type { SkillInfo } from "@hermes/protocol";
 import {
   Alert,
   Button,
-  Dialog,
-  Input as UiInput,
   LoadingState,
   PageTabs,
-  Select as UiSelect,
   type PageTabItem,
 } from "@hermes/shared-ui";
 import {
@@ -29,6 +26,7 @@ import {
   useSwitchBundledSkills,
   useToggleSkill,
 } from "@/hooks/use-skills";
+import { useSafeSkillDelete } from "@/hooks/use-safe-skill-delete";
 import {
   useActiveProfileName,
   useManagementProfile,
@@ -46,9 +44,12 @@ import {
 import { REQUIRED_CORE_SKILLS, isRequiredCoreSkill } from "@/lib/required-skills";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { BundledSkillsBar } from "@/components/skills/bundled-skills-bar";
+import { CopySkillDialog } from "@/components/skills/copy-skill-dialog";
+import { OfflineOfficialSkillsPanel } from "@/components/skills/offline-official-skills-panel";
 import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
-import { isUserSkill } from "@/lib/skill-origin";
+import { isSkillDeletable, isUserSkill, skillDeleteBlockReason } from "@/lib/skill-origin";
 import {
+  CategorySwitch,
   SkillDetail,
   SkillMarket,
   SkillRow,
@@ -56,6 +57,7 @@ import {
   type SkillLang,
   type SkillTab,
 } from "./skills-panels";
+export { CategorySwitch };
 import s from "./skills.module.css";
 
 type Tab = SkillTab;
@@ -161,7 +163,7 @@ export function SkillsRoute() {
     }, { replace: true });
   }, [awaitingDeepLink, scope, setSearchParams]);
 
-  const { data: skills, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
+  const { data: skills, dataUpdatedAt, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
   const toggleSkill = useToggleSkill(scope);
   const bundledQuery = useBundledSkills(scope);
   const switchBundled = useSwitchBundledSkills(scope);
@@ -189,6 +191,19 @@ export function SkillsRoute() {
   const [pendingToggleKeys, setPendingToggleKeys] = useState<ReadonlySet<string>>(() => new Set());
   const pendingToggleKeysRef = useRef<Set<string>>(new Set());
   const selectedFromQuery = searchParams.get("skill");
+
+  const managedProfileName = scope || active;
+  const { handleDeleteSkill, isSkillDeletePending } = useSafeSkillDelete({
+    scope,
+    managedProfileName,
+    essential,
+    skillsDataUpdatedAt: dataUpdatedAt ?? 0,
+    refetch,
+    onDeleted: (deletedName) => {
+      setSelectedName((current) => (current === deletedName ? null : current));
+    },
+    onFeedback: setUserActionMessage,
+  });
 
   useEffect(() => {
     setUserActionMessage(null);
@@ -218,7 +233,6 @@ export function SkillsRoute() {
 
   const currentList = tab === "builtin" ? builtin : tab === "user" ? user : [];
   const enabledCount = effectiveSkills.filter((sk) => sk.enabled).length;
-  const managedProfileName = scope || active;
   const managedProfilePath = profilesQuery.data?.find(
     (profile) => profile.name === managedProfileName,
   )?.path;
@@ -437,6 +451,7 @@ export function SkillsRoute() {
         aria-label="技能页面"
         items={[
           { value: "builtin", label: "内置技能", icon: <NavArtifactsIcon />, count: builtin.length },
+          { value: "official", label: "官方技能库（离线）", icon: <DocDownloadIcon /> },
           { value: "market", label: "技能市场", icon: <NavMarketplaceIcon /> },
           { value: "stats", label: "统计", icon: <SysAnalyticsIcon /> },
           { value: "user", label: "我的技能", icon: <NavUserIcon />, count: user.length },
@@ -487,7 +502,7 @@ export function SkillsRoute() {
         </div>
       )}
 
-      {tab === "user" && user.length > 0 && userActionMessage && (
+      {tab === "user" && userActionMessage && (
         <div className={s.scopeRail}>
           <Alert
             tone={userActionMessage.tone}
@@ -512,7 +527,17 @@ export function SkillsRoute() {
       )}
 
       {/* 主体 */}
-      {tab === "market" ? (
+      {tab === "official" ? (
+        <OfflineOfficialSkillsPanel
+          profileOverride={scope}
+          onOpenInstalledSkill={(name) => {
+            setTab("user");
+            setFilter("all");
+            setSearch("");
+            setSelectedName(name);
+          }}
+        />
+      ) : tab === "market" ? (
         <SkillMarket />
       ) : tab === "stats" ? (
         <SkillUsageStats profileOverride={scope} />
@@ -531,7 +556,7 @@ export function SkillsRoute() {
         <UserEmptyState
           canCopy={builtin.length > 0}
           canOpen={Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath)}
-          message={userActionMessage?.text ?? ""}
+          message=""
           onCopy={openCopyDialog}
           onOpen={() => void openUserSkillsDirectory()}
         />
@@ -661,7 +686,11 @@ export function SkillsRoute() {
               profileOverride={scope}
               essential={isRequiredCoreSkill(selected, essential)}
               pending={isSkillTogglePending(selected.name)}
+              deletable={tab === "user" && isSkillDeletable(selected, essential)}
+              deleteBlockReason={tab === "user" ? skillDeleteBlockReason(selected, essential) : null}
+              deleting={isSkillDeletePending(selected.name)}
               onToggle={() => void handleToggleSkill(selected)}
+              onDelete={() => void handleDeleteSkill(selected)}
             />
           ) : (
             <section className={s.detail}>
@@ -671,7 +700,7 @@ export function SkillsRoute() {
         </div>
       )}
 
-      <Dialog.Root
+      <CopySkillDialog
         open={copyDialogOpen}
         onOpenChange={(open) => {
           setCopyDialogOpen(open);
@@ -680,100 +709,24 @@ export function SkillsRoute() {
             copyBuiltinSkill.reset();
           }
         }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay />
-          <Dialog.Content className={s.copyDialog} aria-describedby="copy-skill-description">
-            <div className={s.copyDialogHeader}>
-              <Dialog.Title className={s.copyDialogTitle}>复制内置技能</Dialog.Title>
-              <Dialog.Description id="copy-skill-description" className={s.copyDialogDescription}>
-                选一个内置技能作为模板，并给副本起一个不重复的 ID。副本保存在当前档案，可以随意修改。
-              </Dialog.Description>
-            </div>
-            <div className={s.copyDialogBody}>
-              <label className={s.copyField} htmlFor="copy-skill-source">
-                <span>内置技能</span>
-                <UiSelect
-                  id="copy-skill-source"
-                  value={copySourceName}
-                  onChange={(event) => selectCopySource(event.target.value)}
-                >
-                  {builtin.map((skill) => (
-                    <option key={skill.name} value={skill.name}>
-                      {translateSkill(skill.name, skill.description).displayName} · {skill.name}
-                    </option>
-                  ))}
-                </UiSelect>
-              </label>
-              <label className={s.copyField} htmlFor="copy-skill-name">
-                <span>副本 ID</span>
-                <UiInput
-                  id="copy-skill-name"
-                  value={copyName}
-                  onChange={(event) => {
-                    setCopyName(event.target.value);
-                    setCopyValidationError("");
-                    copyBuiltinSkill.reset();
-                  }}
-                  autoComplete="off"
-                  spellCheck={false}
-                  mono
-                />
-              </label>
-              {(copyValidationError || copyBuiltinSkill.isError) && (
-                <div className={s.copyDialogError} role="alert">
-                  {copyValidationError || (copyBuiltinSkill.error instanceof Error
-                    ? copyBuiltinSkill.error.message
-                    : "复制技能失败。")}
-                </div>
-              )}
-            </div>
-            <div className={s.copyDialogActions}>
-              <Dialog.Close asChild>
-                <Button variant="ghost">取消</Button>
-              </Dialog.Close>
-              <Button
-                variant="solid"
-                tone="accent"
-                loading={copyBuiltinSkill.isPending}
-                onClick={() => void submitSkillCopy()}
-              >
-                创建副本
-              </Button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+        builtinSkills={builtin}
+        sourceName={copySourceName}
+        onSelectSource={selectCopySource}
+        copyName={copyName}
+        onCopyNameChange={(nextName) => {
+          setCopyName(nextName);
+          setCopyValidationError("");
+          copyBuiltinSkill.reset();
+        }}
+        validationError={copyValidationError}
+        submitError={
+          copyBuiltinSkill.isError
+            ? (copyBuiltinSkill.error instanceof Error ? copyBuiltinSkill.error.message : "复制技能失败。")
+            : ""
+        }
+        submitting={copyBuiltinSkill.isPending}
+        onSubmit={() => void submitSkillCopy()}
+      />
     </main>
-  );
-}
-
-/* ── 分类整组开关 ─────────────────────────────────────────── */
-
-export function CategorySwitch({ label, skills, lockedCount = 0, pending, onSwitch }: {
-  label: string;
-  skills: SkillInfo[];
-  lockedCount?: number;
-  pending: boolean;
-  onSwitch: (action: "enable" | "disable", names: string[]) => void;
-}) {
-  if (skills.length === 0) return null; // 只有系统必选技能的分类没有可关的
-  const anyOn = skills.some((sk) => sk.enabled);
-  const title = anyOn
-    ? lockedCount > 0
-      ? `关闭「${label}」组内 ${skills.length} 个可停用技能（自动跳过 ${lockedCount} 个系统必选）`
-      : `关闭「${label}」组内全部 ${skills.length} 个技能`
-    : `开启「${label}」组内 ${skills.length} 个可停用技能`;
-  return (
-    <button
-      type="button"
-      className={s.groupSwitch}
-      disabled={pending}
-      title={title}
-      aria-label={`${anyOn ? "关闭" : "开启"}「${label}」整组${anyOn && lockedCount > 0 ? `（跳过 ${lockedCount} 个系统必选）` : ""}`}
-      onClick={() => onSwitch(anyOn ? "disable" : "enable", skills.map((sk) => sk.name))}
-    >
-      {anyOn ? "整组关闭" : "整组开启"}
-    </button>
   );
 }

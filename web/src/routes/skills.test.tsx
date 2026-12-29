@@ -2,6 +2,7 @@ import ReactDOMServer from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import type { BundledSkillsStatus, SkillInfo } from "@hermes/protocol";
+import { ConfirmProvider } from "@/lib/use-confirm";
 
 const mockSkillsState: {
   skills: SkillInfo[];
@@ -33,6 +34,17 @@ vi.mock("@/hooks/use-skills", () => ({
     mutateAsync: vi.fn(),
     reset: vi.fn(),
   }),
+  useDeleteSkill: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  fetchSkillsFresh: vi.fn(async () => mockSkillsState.skills),
+  useOfficialOfflineSkills: () => ({
+    data: { supported: true, skills: [] },
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useInstallOfficialSkill: () => ({ mutateAsync: vi.fn() }),
   useSkillMarkdown: () => ({ data: null, isLoading: false }),
 }));
 
@@ -56,17 +68,19 @@ describe("SkillsRoute tabs", () => {
     mockSkillsState.skills = [];
     mockSkillsState.bundled = null;
     const html = ReactDOMServer.renderToStaticMarkup(
-      <MemoryRouter><SkillsRoute /></MemoryRouter>,
+      <MemoryRouter><ConfirmProvider><SkillsRoute /></ConfirmProvider></MemoryRouter>,
     );
 
+    const official = html.indexOf("官方技能库（离线）");
     const market = html.indexOf("技能市场");
     const stats = html.indexOf(">统计<");
     const mine = html.indexOf("我的技能");
-    expect(market).toBeGreaterThan(-1);
+    expect(official).toBeGreaterThan(-1);
+    expect(market).toBeGreaterThan(official);
     expect(stats).toBeGreaterThan(market);
     expect(mine).toBeGreaterThan(stats);
     expect(html).toContain('role="tablist" aria-label="技能页面"');
-    expect(html.match(/role="tab"/g)).toHaveLength(4);
+    expect(html.match(/role="tab"/g)).toHaveLength(5);
     expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
   });
 
@@ -89,7 +103,7 @@ describe("SkillsRoute tabs", () => {
     };
 
     const html = ReactDOMServer.renderToStaticMarkup(
-      <MemoryRouter><SkillsRoute /></MemoryRouter>,
+      <MemoryRouter><ConfirmProvider><SkillsRoute /></ConfirmProvider></MemoryRouter>,
     );
 
     expect(html).toContain("产物库发布规范");

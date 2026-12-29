@@ -1,5 +1,9 @@
 import type { SkillInfo } from "@hermes/protocol";
-import { resolveSkillOrigin } from "@/lib/skill-origin";
+import {
+  isUserSkill,
+  resolveSkillOrigin,
+  slashSkillNameMatchesSourcePath,
+} from "@/lib/skill-origin";
 import { translateCategory, translateSkill } from "@/lib/skill-translations";
 
 /**
@@ -9,6 +13,68 @@ import { translateCategory, translateSkill } from "@/lib/skill-translations";
  * level deeper) and stops arbitrary skill names from shadowing built-ins.
  */
 export const SKILL_NAMESPACE = "skill";
+
+/**
+ * Complete Core built-in slash command names, aliases, and retired command names
+ * (`hermes_cli/commands.py` + `tui_gateway/methods_tools.py:_SLASH_BUILTINS`).
+ * Core `agent/skill_commands.py:skill_command_collision_note` skips auto-registration
+ * for any skill whose slug lands in this set; Desktop must mirror that guard so
+ * `/skill <token>` never accidentally invokes a built-in handler like `_cmd_queue`.
+ */
+export const CORE_RESERVED_SLASH_TOKENS: ReadonlySet<string> = new Set([
+  SKILL_NAMESPACE,
+  // CommandDef names (hermes_cli/commands.py)
+  "agents", "approvals", "approve", "autoprune", "backup", "bg", "billing",
+  "blueprint", "branch", "browser", "btw", "bundles", "busy", "clear",
+  "compress", "config", "context", "copy", "cron", "curator", "debug", "deny",
+  "diff", "discard", "fast", "footer", "goal", "handoff", "help", "history",
+  "image", "init", "insights", "journey", "kanban", "learn", "login", "loop",
+  "mcp", "memory", "moa", "model", "mute", "new", "palette", "paste", "pause",
+  "personality", "pet", "plan", "platforms", "plugins", "profile", "prompt",
+  "queue", "quit", "reasoning", "redraw", "refine", "reload", "restart",
+  "resume", "retry", "review", "rewind", "rollback", "save", "sethome",
+  "skills", "skin", "start", "status", "statusbar", "steer", "stop",
+  "suggestions", "swarm", "timestamps", "title", "tools", "toolsets", "topic",
+  "undo", "update", "usage", "verbose", "version", "voice", "wake", "whoami",
+  "worktree", "yolo",
+  // Aliases
+  "bp", "compact", "compose", "ctx", "exit", "fork", "learning",
+  "memory-graph", "q", "reset", "s", "sb", "short", "suggest", "sw", "tasks",
+  "ts", "v",
+  // Retired reserved names
+  "battery", "codex-runtime", "commands", "egress", "export", "focus",
+  "gateway", "generate-pet", "hatch", "hb", "heartbeat", "import", "indicator",
+  "platform", "proactive", "reload-mcp", "reload-skills", "session", "sessions",
+  "set-home", "snap", "snapshot", "subgoal", "subscription", "switch", "topup",
+  "upgrade",
+]);
+
+const SKILL_INVALID_CHARS_RE = /[^\p{L}\p{N}_-]/gu;
+const SKILL_MULTI_HYPHEN_RE = /-{2,}/g;
+
+/**
+ * Exact mirror of Core `agent/skill_commands.py:slugify_skill_name`:
+ * lower-cases, turns spaces/underscores into `-`, strips non-word/non-hyphen
+ * characters (keeping Unicode letters/digits such as CJK), collapses repeated `-`,
+ * and trims leading/trailing `-`.
+ */
+export function slugifySkillName(name: string): string {
+  const cmd = name
+    .toLowerCase()
+    .replace(/[ _]/g, "-")
+    .replace(SKILL_INVALID_CHARS_RE, "");
+  return cmd.replace(SKILL_MULTI_HYPHEN_RE, "-").replace(/^-+|-+$/g, "");
+}
+
+export function isReservedSlashCommandToken(
+  token: string,
+  extraReserved?: ReadonlySet<string>,
+): boolean {
+  const normalized = token.replace(/^\/+/, "").trim().toLowerCase();
+  if (!normalized) return true;
+  if (CORE_RESERVED_SLASH_TOKENS.has(normalized)) return true;
+  return Boolean(extraReserved?.has(normalized));
+}
 
 export interface LeadingSlashToken {
   start: number;
@@ -27,8 +93,25 @@ export interface SlashCommandBody {
   cursor: number;
 }
 
+export interface RegisteredSlashSkillEntry {
+  description: string;
+  usage?: number;
+  origin?: string;
+}
+
+export interface SlashSkillRegistry {
+  /** True when populated from Core's live `commands.catalog` response. */
+  loaded: boolean;
+  /** Map from registered bare command token (no leading `/`) to Core metadata. */
+  tokens: ReadonlyMap<string, RegisteredSlashSkillEntry>;
+  /** Additional command/alias tokens from the active slash catalog. */
+  reservedTokens?: ReadonlySet<string>;
+}
+
 export interface ComposerSkillCandidate {
   skill: SkillInfo;
+  /** Canonical Core-registered slash token (no leading `/`, no whitespace). */
+  commandToken: string;
   command: string;
   displayName: string;
   description: string;
@@ -50,6 +133,19 @@ function skillOriginLabel(skill: SkillInfo): string {
   if (origin === "external") return "外部";
   if (origin === "user") return "自建";
   return "内置";
+}
+
+function provenanceFromCatalogOrigin(origin?: string): SkillInfo["provenance"] {
+  if (origin === "bundled" || origin === "hub" || origin === "external" || origin === "agent") {
+    return origin;
+  }
+  return "agent";
+}
+
+function isSameTierPathDisambiguatedSkill(skill: SkillInfo): boolean {
+  if (!skill.name.includes("/")) return false;
+  if (!skill.source_path && !skill.skill_file) return true;
+  return slashSkillNameMatchesSourcePath(skill.name, skill.source_path, skill.skill_file);
 }
 
 export function getLeadingSlashToken(
@@ -108,12 +204,6 @@ export function extractBodyAfterLeadingSlashToken(
  * Detect the skill-name sub-token while the caret is inside the `/skill <name>`
  * region (i.e. the leading command is exactly `/skill`, a space follows, and
  * the caret sits within the name word — not yet in the free-form body).
- *
- * Returns a {@link LeadingSlashToken} whose `start` is the `/`, `end` is the end
- * of the name word, and `query` is the name word typed so far — so the existing
- * `extractBodyAfterLeadingSlashToken` / chip-commit flow can consume it as-is.
- * Returns null when the text isn't `/skill …`, or the caret has moved past the
- * name word into the body (so command-mode / no-popover takes over).
  */
 export function getSkillNamespaceToken(
   text: string,
@@ -131,7 +221,6 @@ export function getSkillNamespaceToken(
       break;
     }
   }
-  // First word must be exactly "/skill" and be followed by whitespace.
   const firstToken = text.slice(leadingWhitespace, firstEnd).toLowerCase();
   if (firstToken !== `/${SKILL_NAMESPACE}` || firstEnd >= text.length) return null;
 
@@ -145,7 +234,6 @@ export function getSkillNamespaceToken(
     }
   }
 
-  // Caret must be past the "/skill" word and no further than the name word's end.
   if (selectionStart <= firstEnd || selectionStart > nameEnd) return null;
 
   return {
@@ -156,9 +244,9 @@ export function getSkillNamespaceToken(
   };
 }
 
-export function buildSkillCommandText(skillName: string, body: string): string {
+export function buildSkillCommandText(commandToken: string, body: string): string {
   const trimmedBody = body.trim();
-  const head = `/${SKILL_NAMESPACE} ${skillName}`;
+  const head = `/${SKILL_NAMESPACE} ${commandToken}`;
   return trimmedBody ? `${head} ${trimmedBody}` : head;
 }
 
@@ -174,9 +262,10 @@ export function parseLeadingSlashCommand(text: string): ParsedSlashCommand | nul
 }
 
 /**
- * Resolve composer text of the form `/skill <name> [arg…]` into the canonical
- * skill name + argument, or null when it isn't a known skill invocation. The
- * `<name>` token may itself contain a slash (e.g. `user/review`).
+ * Resolve composer text of the form `/skill <token> [arg…]` into the canonical
+ * dispatchable command token + argument, or null when it isn't a safe, known
+ * skill invocation. Built-in/reserved command tokens (such as `queue`) are
+ * always rejected so `/skill <token>` can never trigger built-in handlers.
  */
 export function resolveComposerSkillCommand(
   text: string,
@@ -188,59 +277,176 @@ export function resolveComposerSkillCommand(
     .match(new RegExp(`^/${SKILL_NAMESPACE}\\s+(\\S+)(?:\\s+([\\s\\S]*))?$`, "i"));
   if (!match?.[1]) return null;
 
-  const canonicalByLower = new Map(skillNames.map((name) => [name.toLowerCase(), name]));
+  const canonicalByLower = new Map<string, string>();
+  for (const raw of skillNames) {
+    if (!raw || /\s/.test(raw)) continue;
+    if (isReservedSlashCommandToken(raw)) continue;
+    canonicalByLower.set(raw.toLowerCase(), raw);
+  }
   const canonical = canonicalByLower.get(match[1].toLowerCase());
   if (!canonical) return null;
   return { name: canonical, arg: match[2]?.trim() ?? "" };
 }
 
-function candidateRank(skill: SkillInfo, query: string, index: number): number | null {
+interface ResolvedSkillRecord {
+  skill: SkillInfo;
+  commandToken: string;
+}
+
+/**
+ * Resolve the list of enabled skills that Core can actually dispatch via
+ * `command.dispatch`. When Core's live `commands.catalog.skills` registry is
+ * loaded, it is the single source of truth; otherwise fall back to Core's exact
+ * `slugify_skill_name` + duplicate/built-in collision rules.
+ */
+export function resolveComposerSkillCandidates(
+  skills: readonly SkillInfo[] | null | undefined,
+  registry?: SlashSkillRegistry | null,
+): ResolvedSkillRecord[] {
+  const enabledSkills = (skills ?? []).filter((sk) => sk.enabled);
+
+  if (registry?.loaded) {
+    const out: ResolvedSkillRecord[] = [];
+    const claimedTokens = new Set<string>();
+    const validTokens = new Map<string, RegisteredSlashSkillEntry>();
+    for (const [rawToken, entry] of registry.tokens.entries()) {
+      const token = rawToken.replace(/^\/+/, "").trim().toLowerCase();
+      if (!token || /\s/.test(token) || isReservedSlashCommandToken(token)) continue;
+      validTokens.set(token, entry);
+    }
+
+    for (const sk of enabledSkills) {
+      if (isSameTierPathDisambiguatedSkill(sk)) continue;
+      const slug = slugifySkillName(sk.name);
+      if (!slug || !validTokens.has(slug) || claimedTokens.has(slug)) continue;
+      claimedTokens.add(slug);
+      out.push({ skill: sk, commandToken: slug });
+    }
+
+    // Surface Core-registered skills absent from `/api/skills` (e.g., project-local `.hermes/skills/`).
+    for (const [token, entry] of validTokens.entries()) {
+      if (claimedTokens.has(token)) continue;
+      claimedTokens.add(token);
+      out.push({
+        commandToken: token,
+        skill: {
+          name: token,
+          description: entry.description || `Invoke the ${token} skill`,
+          category: null,
+          enabled: true,
+          provenance: provenanceFromCatalogOrigin(entry.origin),
+        },
+      });
+    }
+    return out;
+  }
+
+  // Offline / older-Core fallback: mirror Core agent/skill_commands.py rules.
+  const preliminary: Array<{ skill: SkillInfo; slug: string }> = [];
+  const slugCounts = new Map<string, number>();
+  for (const sk of enabledSkills) {
+    if (isSameTierPathDisambiguatedSkill(sk)) continue;
+    const slug = slugifySkillName(sk.name);
+    if (!slug || /\s/.test(slug)) continue;
+    if (isReservedSlashCommandToken(slug, registry?.reservedTokens)) continue;
+    preliminary.push({ skill: sk, slug });
+    slugCounts.set(slug, (slugCounts.get(slug) ?? 0) + 1);
+  }
+
+  return preliminary
+    .filter(({ slug }) => slugCounts.get(slug) === 1)
+    .map(({ skill, slug }) => ({ skill, commandToken: slug }));
+}
+
+function candidateRank(record: ResolvedSkillRecord, query: string, index: number): number | null {
+  const { skill, commandToken } = record;
   if (!skill.enabled) return null;
   const q = lower(query);
   const translated = translateSkill(skill.name, skill.description);
   const categoryLabel = translateCategory(skill.category);
   if (!q) return 1000 + index;
 
-  const command = `/${skill.name}`.toLowerCase();
+  const command = `/${commandToken}`.toLowerCase();
+  const tokenLower = commandToken.toLowerCase();
   const rawName = skill.name.toLowerCase();
   const displayName = translated.displayName.toLowerCase();
   const description = translated.description.toLowerCase();
   const rawDescription = skill.description.toLowerCase();
   const category = `${skill.category ?? ""} ${categoryLabel}`.toLowerCase();
 
-  if (rawName === q || command === `/${q}`) return 0;
-  if (rawName.startsWith(q) || command.startsWith(`/${q}`)) return 10;
+  if (tokenLower === q || rawName === q || command === `/${q}`) return 0;
+  if (tokenLower.startsWith(q) || rawName.startsWith(q) || command.startsWith(`/${q}`)) return 10;
   if (displayName === q) return 20;
   if (displayName.includes(q)) return 30;
-  if (rawName.includes(q) || command.includes(q)) return 40;
+  if (tokenLower.includes(q) || rawName.includes(q) || command.includes(q)) return 40;
   if (category.includes(q)) return 60;
   if (description.includes(q) || rawDescription.includes(q)) return 80;
   return null;
+}
+
+function toCandidate(record: ResolvedSkillRecord): ComposerSkillCandidate {
+  const { skill, commandToken } = record;
+  const translated = translateSkill(skill.name, skill.description);
+  return {
+    skill,
+    commandToken,
+    command: `/${SKILL_NAMESPACE} ${commandToken}`,
+    displayName: translated.displayName,
+    description: translated.description,
+    categoryLabel: translateCategory(skill.category),
+    originLabel: skillOriginLabel(skill),
+  };
 }
 
 export function filterComposerSkills(
   skills: readonly SkillInfo[] | null | undefined,
   query: string,
   limit = 30,
+  registry?: SlashSkillRegistry | null,
 ): ComposerSkillCandidate[] {
-  const ranked = (skills ?? [])
-    .map((skill, index) => {
-      const rank = candidateRank(skill, query, index);
-      return rank === null ? null : { skill, index, rank };
+  const resolved = resolveComposerSkillCandidates(skills, registry);
+  const ranked = resolved
+    .map((record, index) => {
+      const rank = candidateRank(record, query, index);
+      return rank === null ? null : { record, index, rank };
     })
-    .filter((item): item is { skill: SkillInfo; index: number; rank: number } => Boolean(item))
+    .filter((item): item is { record: ResolvedSkillRecord; index: number; rank: number } => Boolean(item))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .slice(0, limit);
 
-  return ranked.map(({ skill }) => {
-    const translated = translateSkill(skill.name, skill.description);
-    return {
-      skill,
-      command: `/${SKILL_NAMESPACE} ${skill.name}`,
-      displayName: translated.displayName,
-      description: translated.description,
-      categoryLabel: translateCategory(skill.category),
-      originLabel: skillOriginLabel(skill),
-    };
+  return ranked.map(({ record }) => toCandidate(record));
+}
+
+/**
+ * Filter enabled skills for top-level `/` slash discovery (#770).
+ * On an empty `/` query, prioritize user/hub-installed skills first and cap the
+ * preview list so newly imported custom skills are immediately discoverable
+ * without flooding the slash command menu.
+ */
+export function filterTopLevelSlashSkills(
+  skills: readonly SkillInfo[] | null | undefined,
+  query: string,
+  limit = 12,
+  registry?: SlashSkillRegistry | null,
+): ComposerSkillCandidate[] {
+  const resolved = resolveComposerSkillCandidates(skills, registry);
+  if (!resolved.length) return [];
+  const trimmed = query.trim();
+  if (trimmed) {
+    return resolved
+      .map((record, index) => {
+        const rank = candidateRank(record, trimmed, index);
+        return rank === null ? null : { record, index, rank };
+      })
+      .filter((item): item is { record: ResolvedSkillRecord; index: number; rank: number } => Boolean(item))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .slice(0, Math.max(limit, 20))
+      .map(({ record }) => toCandidate(record));
+  }
+  const prioritized = [...resolved].sort((a, b) => {
+    const aUser = isUserSkill(a.skill) ? 0 : 1;
+    const bUser = isUserSkill(b.skill) ? 0 : 1;
+    return aUser - bUser;
   });
+  return prioritized.slice(0, limit).map(toCandidate);
 }

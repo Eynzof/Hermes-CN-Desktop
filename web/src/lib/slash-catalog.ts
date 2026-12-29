@@ -1,5 +1,11 @@
 import type { CommandsCatalogResult } from "@hermes/protocol";
-import { parseLeadingSlashCommand, SKILL_NAMESPACE } from "./composer-skills";
+import {
+  CORE_RESERVED_SLASH_TOKENS,
+  parseLeadingSlashCommand,
+  SKILL_NAMESPACE,
+  type RegisteredSlashSkillEntry,
+  type SlashSkillRegistry,
+} from "./composer-skills";
 
 export type SlashCommandKind = "namespace" | "builtin" | "backend" | "quick" | "plugin";
 
@@ -361,6 +367,79 @@ function toEntry(
   };
 }
 
+const skillRegistryByCatalog = new WeakMap<readonly SlashCommandEntry[], SlashSkillRegistry>();
+
+function collectReservedTokens(
+  entries?: readonly SlashCommandEntry[],
+  remoteCatalog?: CommandsCatalogResult | null,
+): Set<string> {
+  const reserved = new Set<string>(CORE_RESERVED_SLASH_TOKENS);
+  for (const entry of entries ?? []) {
+    if (entry.token) reserved.add(entry.token.toLowerCase());
+    for (const alias of entry.aliases) {
+      if (alias) reserved.add(alias.toLowerCase());
+    }
+  }
+  for (const key of Object.keys(remoteCatalog?.canon ?? {})) {
+    const clean = key.replace(/^\/+/, "").trim().toLowerCase();
+    if (clean) reserved.add(clean);
+  }
+  for (const key of Object.keys(remoteCatalog?.retired ?? {})) {
+    const clean = key.replace(/^\/+/, "").trim().toLowerCase();
+    if (clean) reserved.add(clean);
+  }
+  for (const key of Object.keys(remoteCatalog?.plugin_commands ?? {})) {
+    const clean = key.replace(/^\/+/, "").trim().toLowerCase();
+    if (clean) reserved.add(clean);
+  }
+  return reserved;
+}
+
+export function buildSlashSkillRegistry(
+  remoteCatalog: CommandsCatalogResult | null | undefined,
+  entries?: readonly SlashCommandEntry[],
+): SlashSkillRegistry {
+  const reservedTokens = collectReservedTokens(entries, remoteCatalog);
+  if (!remoteCatalog) {
+    return { loaded: false, tokens: new Map(), reservedTokens };
+  }
+  const descByKey = new Map<string, string>();
+  for (const pair of remoteCatalog.pairs ?? []) {
+    const key = (pair[0] ?? "").replace(/^\/+/, "").trim().toLowerCase();
+    if (key && !descByKey.has(key)) {
+      descByKey.set(key, pair[1] ?? "");
+    }
+  }
+  const tokens = new Map<string, RegisteredSlashSkillEntry>();
+  for (const [rawKey, meta] of Object.entries(remoteCatalog.skills ?? {})) {
+    const key = rawKey.replace(/^\/+/, "").trim().toLowerCase();
+    if (!key) continue;
+    tokens.set(key, {
+      description: descByKey.get(key) ?? "",
+      usage: meta?.usage,
+      origin: meta?.origin,
+    });
+  }
+  return { loaded: true, tokens, reservedTokens };
+}
+
+export function getSlashCatalogSkillRegistry(
+  commands?: readonly SlashCommandEntry[],
+  rawCatalog?: CommandsCatalogResult | null,
+): SlashSkillRegistry | null {
+  if (rawCatalog !== undefined) {
+    return buildSlashSkillRegistry(rawCatalog, commands);
+  }
+  if (!commands) return null;
+  return (
+    skillRegistryByCatalog.get(commands) ?? {
+      loaded: false,
+      tokens: new Map(),
+      reservedTokens: collectReservedTokens(commands),
+    }
+  );
+}
+
 /**
  * Build the complete localized slash command catalog from Core's `commands.catalog`
  * response (falling back to the verified Core `v1.0-stable` built-in list when the
@@ -448,12 +527,14 @@ export function buildSlashCatalog(
     }
   }
 
-  return Array.from(entries.values()).sort((a, b) => {
+  const result = Array.from(entries.values()).sort((a, b) => {
     const pa = CORE_SLASH_COMMANDS_ZH[a.token]?.priority ?? (a.kind === "quick" ? 80 : a.kind === "plugin" ? 90 : 60);
     const pb = CORE_SLASH_COMMANDS_ZH[b.token]?.priority ?? (b.kind === "quick" ? 80 : b.kind === "plugin" ? 90 : 60);
     if (pa !== pb) return pa - pb;
     return a.token.localeCompare(b.token);
   });
+  skillRegistryByCatalog.set(result, buildSlashSkillRegistry(remoteCatalog, result));
+  return result;
 }
 
 function rankSlashEntry(entry: SlashCommandEntry, q: string): number | null {
