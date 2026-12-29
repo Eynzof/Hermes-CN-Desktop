@@ -254,6 +254,28 @@ impl<T: DeserializeOwned> JsonStore<T> {
     /// I/O errors are never evidence of corruption. A syntactically valid
     /// document with an unrecognized schema may have come from a newer build.
     pub fn heal_json_file(&mut self) -> io::Result<Load<T>> {
+        self.load_with(|_| Ok(None))
+    }
+
+    pub(crate) fn has_mirror(&self) -> io::Result<bool> {
+        Ok(inspect(&self.good)?.is_some())
+    }
+
+    /// Apply a store's privacy policy before any recovered bytes reach the primary.
+    pub(crate) fn heal_with_repair(&mut self, repair: impl FnOnce(&mut T)) -> io::Result<Load<T>>
+    where
+        T: Serialize,
+    {
+        self.load_with(|data| {
+            repair(data);
+            Ok(Some(serde_json::to_vec_pretty(data)?))
+        })
+    }
+
+    fn load_with(
+        &mut self,
+        restore: impl FnOnce(&mut T) -> io::Result<Option<Vec<u8>>>,
+    ) -> io::Result<Load<T>> {
         self.gate = Gate::Blocked;
         let read = |path: &Path| retry(|| read_regular(path), read_busy, std::thread::sleep);
         let Some(bytes) = read(&self.path)? else {
@@ -273,12 +295,18 @@ impl<T: DeserializeOwned> JsonStore<T> {
             }
             Err(_) => {
                 let backup = read(&self.good)?.ok_or(io::ErrorKind::InvalidData)?;
-                let data = self.checked(serde_json::from_slice(&backup)?)?;
+                let mut data = self.checked(serde_json::from_slice(&backup)?)?;
+                let repaired = restore(&mut data)?;
+                let data = self.checked(data)?;
                 // A reset or concurrent replacement wins over our earlier read.
                 if read(&self.path)?.as_deref() != Some(&bytes) {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                write_atomic(&self.path, &backup)?;
+                let restored = repaired.as_deref().unwrap_or(&backup);
+                write_atomic(&self.path, restored)?;
+                if restored != backup {
+                    write_atomic(&self.good, restored)?;
+                }
                 Load::Restored(data)
             }
         };
@@ -295,7 +323,7 @@ impl<T: DeserializeOwned> JsonStore<T> {
         self.save_with_mirror(value, write_atomic)
     }
 
-    pub(crate) fn save_with_mirror(
+    fn save_with_mirror(
         &mut self,
         value: &T,
         mirror: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
@@ -322,6 +350,29 @@ impl<T: DeserializeOwned> JsonStore<T> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn failed_mirror_after_primary_commit_blocks_all_writes_until_reload() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("prefs.json");
+        let good = dir.path().join("prefs.json.good");
+        let mut store = JsonStore::<u32>::new(&path);
+        store.heal_json_file().unwrap();
+        store.save_json_atomic_with_good(&10).unwrap();
+        let result = store.save_with_mirror(&20, |target, _| {
+            assert_eq!(target, good);
+            assert_eq!(fs::read(&path).unwrap(), b"20");
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&good).unwrap(), b"10");
+        assert!(store.save_json_atomic_with_good(&0).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"20");
+        assert_eq!(store.heal_json_file().unwrap(), Load::Healthy(20));
+        assert_eq!(fs::read(&good).unwrap(), b"20");
+        store.save_json_atomic_with_good(&30).unwrap();
+        assert_eq!(fs::read(&good).unwrap(), b"30");
+    }
 
     #[test]
     fn missing_between_inspection_and_open_is_a_reset() {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProfileSoulResponse } from "@hermes/protocol";
 import { useSoul } from "@/hooks/use-soul";
+import { registerDraftFlusher, trackDraftWrite } from "@/lib/exit-flush-host";
 import { writeSoulWithHistory } from "@/lib/soul-commit";
 import {
   hashSoul,
@@ -101,16 +102,16 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
       const current = textRef.current;
       if (current !== base.content) {
         draftWritten.current = true;
-        void target
-          .writeDraft({ content: current, baseHash: base.hash, updatedAt: Date.now() })
-          .catch(() => undefined);
+        return trackDraftWrite(target.writeDraft({ content: current, baseHash: base.hash, updatedAt: Date.now() }));
       } else if (draftWritten.current) {
         draftWritten.current = false;
-        void target.clearDraft().catch(() => undefined);
+        return trackDraftWrite(target.clearDraft());
       }
     },
     [store],
   );
+
+  useEffect(() => registerDraftFlusher(flushDraft), [flushDraft]);
 
   // 切换档案：先把旧档案的草稿落盘，再清空状态，等新档案的数据到了重新初始化。
   useEffect(() => {
@@ -169,7 +170,7 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
           if (draft.content !== textRef.current && draft.content !== content) setPendingDraft(draft);
           else {
             draftWritten.current = false;
-            await store.clearDraft();
+            await trackDraftWrite(store.clearDraft());
           }
         } catch {
           // 同上。
@@ -224,7 +225,7 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
       setConflict(null);
       if (textRef.current === content) {
         draftWritten.current = false;
-        void store.clearDraft().catch(() => undefined);
+        void trackDraftWrite(store.clearDraft()).catch(() => undefined);
       }
       qc.setQueryData<ProfileSoulResponse>(["soul", profile], { content, exists: true });
       refreshIndex();
@@ -307,7 +308,7 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
     pendingDraftRef.current = null;
     setPendingDraft(null);
     draftWritten.current = false;
-    void store.clearDraft().catch(() => undefined);
+    void trackDraftWrite(store.clearDraft()).catch(() => undefined);
   }, [store]);
 
   /** 外部修改冲突：theirs = 载入外部版本，放弃编辑器里的改动；mine = 保留我的改动，之后保存会覆盖。 */

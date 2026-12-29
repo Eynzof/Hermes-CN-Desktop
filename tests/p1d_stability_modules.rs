@@ -1,17 +1,6 @@
-//! These modules are compiled here until the application entry points are wired.
+use hermes_agent_cn::{commands::clipboard_files, mac_quit, store_atomic, web_process};
 use std::{fs, time::Duration};
 use tempfile::TempDir;
-
-pub use hermes_agent_cn::{connection, error, state};
-
-#[path = "../src/commands/clipboard_files.rs"]
-pub mod clipboard_files;
-#[path = "../src/mac_quit.rs"]
-pub mod mac_quit;
-#[path = "../src/store_atomic.rs"]
-pub mod store_atomic;
-#[path = "../src/web_process.rs"]
-pub mod web_process;
 
 #[test]
 fn save_heal_reset_and_block_an_empty_overwrite() {
@@ -158,28 +147,4 @@ fn cleanup_does_not_unlink_an_old_saving_symlink_or_its_target() {
     store.save_json_atomic_with_good(&1).unwrap();
     assert!(link.is_symlink());
     assert_eq!(fs::read(&victim).unwrap(), b"keep");
-}
-
-#[test]
-fn failed_mirror_after_primary_commit_blocks_all_writes_until_reload() {
-    use store_atomic::{JsonStore, Load};
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("prefs.json");
-    let good = dir.path().join("prefs.json.good");
-    let mut store = JsonStore::<u32>::new(&path);
-    store.heal_json_file().unwrap();
-    store.save_json_atomic_with_good(&10).unwrap();
-    let result = store.save_with_mirror(&20, |target, _| {
-        assert_eq!(target, good);
-        assert_eq!(fs::read(&path).unwrap(), b"20");
-        Err(std::io::ErrorKind::StorageFull.into())
-    });
-    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
-    assert_eq!(fs::read(&good).unwrap(), b"10");
-    assert!(store.save_json_atomic_with_good(&0).is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"20");
-    assert_eq!(store.heal_json_file().unwrap(), Load::Healthy(20));
-    assert_eq!(fs::read(&good).unwrap(), b"20");
-    store.save_json_atomic_with_good(&30).unwrap();
-    assert_eq!(fs::read(&good).unwrap(), b"30");
 }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fetchJSON, putJSON } from "@/lib/transport";
+import { flushPageState } from "@/lib/exit-flush-host";
 import { useSoulEditor } from "@/hooks/use-soul-editor";
 import { SoulWorkbench } from "@/components/persona/soul-workbench";
 import {
@@ -121,6 +122,50 @@ describe("SOUL editor", () => {
     expect(textarea().value).toBe(disk.content);
     await waitFor(async () => expect(await store.readDraft()).toBeNull());
   });
+
+  it.each(["save", "discard", "duplicate"] as const)(
+    "holds exit until the pending draft removal finishes after %s", async (operation) => {
+      const store = new SoulStore("default", { backend });
+      await store.writeDraft({
+        content: operation === "duplicate" ? disk.content : "# 待处理草稿",
+        baseHash: hashSoul(disk.content),
+        updatedAt: Date.now(),
+      });
+      let release!: () => void;
+      const removing = new Promise<void>((resolve) => { release = resolve; });
+      const remove = backend.remove;
+      backend.remove = vi.fn(async (profile, name) => {
+        if (name === "draft.json") await removing;
+        await remove(profile, name);
+      });
+
+      const { unmount } = renderWorkbench();
+      try {
+        if (operation !== "duplicate") {
+          await screen.findByText(/有一份没保存的草稿/);
+          if (operation === "discard") {
+            fireEvent.click(screen.getByRole("button", { name: "丢弃" }));
+          } else {
+            fireEvent.click(screen.getByRole("button", { name: "恢复草稿" }));
+            fireEvent.keyDown(window, { key: "s", metaKey: true });
+            await screen.findByText(/已保存。之后新开的对话会使用这份人格/);
+          }
+        }
+        await waitFor(() => expect(backend.remove).toHaveBeenCalledWith("default", "draft.json"));
+        unmount();
+        const confirmed = vi.fn();
+        const flush = flushPageState().then(confirmed);
+        await act(async () => {});
+        expect(confirmed).not.toHaveBeenCalled();
+        release();
+        await flush;
+        expect(confirmed).toHaveBeenCalledOnce();
+        expect(await store.readDraft()).toBeNull();
+      } finally {
+        release();
+      }
+    },
+  );
 
   it("pauses saving when SOUL.md was changed elsewhere, instead of overwriting it", async () => {
     renderWorkbench();

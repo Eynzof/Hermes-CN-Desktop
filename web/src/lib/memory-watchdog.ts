@@ -35,15 +35,18 @@ export function memoryBudget(ram: number): number {
   return Math.min(1.5 * GiB, Math.max(GiB, Math.floor(ram / 10)));
 }
 
+export function isIdleForRelease({ awayMs, idleMs }: Pick<MemorySample, "awayMs" | "idleMs">): boolean {
+  return (Number.isFinite(awayMs) && awayMs >= 5 * minute)
+    || (Number.isFinite(idleMs) && idleMs >= 20 * minute);
+}
+
 export function decideMemoryAction(sample: MemorySample, state: WatchdogState): MemoryAction {
-  const { platform, now, footprint, ram, awayMs, idleMs } = sample;
+  const { platform, now, footprint, ram } = sample;
   const blocked = sample.streaming || sample.runningTasks || sample.unsavedDraft
     || sample.dialogOpen || sample.recording;
-  const away = (Number.isFinite(awayMs) && awayMs >= 5 * minute)
-    || (Number.isFinite(idleMs) && idleMs >= 20 * minute);
   const overBudget = Number.isFinite(ram) && ram > 0
     && Number.isFinite(footprint) && footprint > memoryBudget(ram);
-  const idle = sample.enabled && !blocked && away && !sample.returnedToForeground;
+  const idle = sample.enabled && !blocked && isIdleForRelease(sample) && !sample.returnedToForeground;
 
   // The budget gates entry. Once Low takes effect, keep it for this idle spell:
   // crossing below the line is the intended outcome of reclaiming memory.

@@ -19,10 +19,13 @@ use crate::commands::profiles::read_active_profile_sticky;
 use crate::connection::{self, ConnectionBackend, ConnectionMode};
 use crate::desktop_control;
 use crate::identity::APP_IDENTITY;
+#[cfg(target_os = "macos")]
+use crate::mac_quit;
 use crate::process::{instance, runtime};
 use crate::state::AppState;
 use crate::system_resume;
 use crate::tray;
+use crate::web_process;
 
 fn desktop_builder<R: tauri::Runtime>(
     builder: tauri::Builder<R>,
@@ -181,8 +184,15 @@ pub fn run_with_extensions(
                 configure_macos_titlebar(&main_window);
                 configure_macos_high_refresh_rate(&main_window);
                 crate::macos_wheel::install(&main_window);
+                if let Err(err) = mac_quit::install_mac_quit_hook(app.handle()) {
+                    log::warn!("Failed to install AppKit quit hook: {err}");
+                }
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
+            if let Err(err) = web_process::install_windows(&main_window, runtime::runtime_root()) {
+                log::warn!("Failed to schedule WebView2 recovery: {err}");
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             let _ = &main_window;
             if start_hidden {
                 tray::mark_hidden_to_tray();
@@ -527,6 +537,14 @@ pub fn run_with_extensions(
             commands::im_onboarding::im_onboarding_begin,
             commands::im_onboarding::im_onboarding_poll,
             commands::im_onboarding::im_onboarding_apply,
+            commands::clipboard_files::read_clipboard_files,
+            web_process::web_memory_status,
+            #[cfg(windows)]
+            web_process::set_low_memory_target,
+            #[cfg(target_os = "macos")]
+            mac_quit::exit_flush_ack,
+            #[cfg(target_os = "macos")]
+            web_process::swap_web_process,
             commands::file_dialogs::pick_files,
             commands::file_dialogs::pick_directory,
             commands::file_dialogs::create_workspace_project,
@@ -704,7 +722,13 @@ pub fn run_with_extensions(
         .expect("error while building Hermes Agent 中文社区桌面版");
 
     let code = app.run_return(move |app_handle, event| match event {
-        tauri::RunEvent::ExitRequested { .. } => {
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            #[cfg(target_os = "macos")]
+            if mac_quit::defer_exit(app_handle, code, &api) {
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (code, api);
             quit_requested.store(true, Ordering::Relaxed);
             background::mark_explicit_quit_requested();
         }

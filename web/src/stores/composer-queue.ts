@@ -272,12 +272,16 @@ function getSnapshot(): QueueState {
   return liveState;
 }
 
+export function hasNonSerializableQueuedAttachments(): boolean {
+  return hasNonSerializableAttachments(liveState);
+}
+
 // Warn before page refresh when queued prompts have non-serializable
 // attachments (browser File objects / blob URLs that would be lost).
 function installBeforeUnloadWarning() {
   if (typeof window === "undefined") return;
   const handler = (event: BeforeUnloadEvent) => {
-    if (hasNonSerializableAttachments(liveState)) {
+    if (hasNonSerializableQueuedAttachments()) {
       event.preventDefault();
       event.returnValue = "暂存的附件可能会丢失";
     }

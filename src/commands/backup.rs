@@ -337,6 +337,9 @@ fn atomic_replace_cron_jobs_file(jobs_path: &Path, serialized: &str) -> AppResul
         #[cfg(windows)]
         if let Some(mut perms) = existing_perms.clone() {
             if perms.readonly() {
+                // Windows clears FILE_ATTRIBUTE_READONLY here. Unix mode bits
+                // are handled by the separate permissions branch above.
+                #[expect(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 let _ = fs::set_permissions(jobs_path, perms);
             }

@@ -3,6 +3,7 @@
 use crate::{
     connection::require_local_filesystem,
     error::{AppError, AppResult},
+    identity::APP_IDENTITY,
     state::AppState,
 };
 use serde::Serialize;
@@ -268,8 +269,13 @@ fn selection() -> AppResult<Vec<PathBuf>> {
 
 fn local_ui(url: &url::Url) -> bool {
     let origin = (url.scheme(), url.host_str());
-    let packaged = matches!(origin, ("hermesui", Some("localhost")))
-        || cfg!(windows) && matches!(origin, ("http" | "https", Some("hermesui.localhost")));
+    let packaged = origin == (APP_IDENTITY.ui_scheme, Some("localhost"))
+        || cfg!(windows)
+            && matches!(url.scheme(), "http" | "https")
+            && url
+                .host_str()
+                .and_then(|host| host.strip_suffix(".localhost"))
+                == Some(APP_IDENTITY.ui_scheme);
     (packaged && url.port().is_none())
         || cfg!(debug_assertions)
             && matches!(
@@ -408,11 +414,9 @@ mod tests {
 
     #[test]
     fn reject_remote_pages_even_if_the_main_window_was_navigated() {
-        assert!(local_ui(
-            &"hermesui://localhost/index.html".parse().unwrap()
-        ));
+        assert!(local_ui(&APP_IDENTITY.ui_url().parse().unwrap()));
         for scheme in ["http", "https"] {
-            let page = format!("{scheme}://hermesui.localhost/");
+            let page = format!("{scheme}://{}.localhost/", APP_IDENTITY.ui_scheme);
             assert_eq!(local_ui(&page.parse().unwrap()), cfg!(windows));
         }
         for url in [

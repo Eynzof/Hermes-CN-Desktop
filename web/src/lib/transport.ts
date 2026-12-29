@@ -241,6 +241,15 @@ async function fetchExternalBrowser<T>(
   }
 }
 
+/** Vite-only bootstrap. No session or compatible backend is required yet. */
+export async function fetchDevSessionToken(): Promise<string | undefined> {
+  return fetchExternalBrowser("/__hermes_token", { credentials: "same-origin" }, async (response) => {
+    if (!response.ok) return undefined;
+    const { token } = await response.json();
+    return typeof token === "string" ? token : undefined;
+  });
+}
+
 export interface ExternalRequestInit extends RequestInit {
   redactSecrets?: readonly string[];
   omitErrorBody?: boolean;

@@ -31,11 +31,9 @@ async function fetchDevToken() {
   // Forcing a fetch on every bootstrap costs one HTTP round-trip and removes
   // the "dashboard restart → hard-refresh required" footgun.
   try {
-    const res = await fetch("/__hermes_token");
-    if (res.ok) {
-      const { token } = await res.json();
-      if (token) (window as any).__HERMES_SESSION_TOKEN__ = token;
-    }
+    const { fetchDevSessionToken } = await import("./lib/transport");
+    const token = await fetchDevSessionToken();
+    if (token) window.__HERMES_SESSION_TOKEN__ = token;
   } catch {}
 }
 
@@ -52,6 +50,15 @@ async function bootstrap() {
 
   installExternalLinkHandling();
   await initUiStore();
+  if (runtime.platform === "tauri") {
+    try {
+      const { installExitFlushHost } = await import("./lib/exit-flush-host");
+      const stop = await installExitFlushHost();
+      import.meta.hot?.dispose(stop);
+    } catch (error) {
+      console.warn("Exit listener unavailable", error);
+    }
+  }
 
   const initialTheme = normalizeThemeConfig(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
   applyThemeToDOM(initialTheme);
@@ -102,6 +109,13 @@ async function bootstrap() {
       </ErrorBoundary>
     </StrictMode>
   );
+
+  if (runtime.platform === "tauri") {
+    void import("./lib/memory-watchdog-host").then(({ installMemoryWatchdogHost }) => {
+      const stop = installMemoryWatchdogHost();
+      import.meta.hot?.dispose(stop);
+    }).catch((error) => console.warn("Memory monitoring unavailable", error));
+  }
 }
 
 function renderBootstrapError(error: unknown): void {
