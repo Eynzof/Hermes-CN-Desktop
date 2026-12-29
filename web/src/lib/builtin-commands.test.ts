@@ -3,6 +3,7 @@ import {
   filterComposerCommands,
   isBuiltinComposerCommandToken,
   parseBuiltinComposerCommand,
+  resolveComposerSlashCandidates,
 } from "./builtin-commands";
 
 describe("parseBuiltinComposerCommand", () => {
@@ -33,6 +34,18 @@ describe("parseBuiltinComposerCommand", () => {
     expect(parseBuiltinComposerCommand("please run /compress")).toBeNull();
   });
 
+  it("parses /btw with and without a question argument", () => {
+    expect(parseBuiltinComposerCommand("/btw")).toEqual({ name: "btw", arg: "" });
+    expect(parseBuiltinComposerCommand("/btw 这个报错什么意思")).toEqual({
+      name: "btw",
+      arg: "这个报错什么意思",
+    });
+    expect(parseBuiltinComposerCommand("  /BTW  why?")).toEqual({
+      name: "btw",
+      arg: "why?",
+    });
+  });
+
   it("ignores unknown commands and plain text", () => {
     expect(parseBuiltinComposerCommand("/status")).toBeNull();
     expect(parseBuiltinComposerCommand("hello world")).toBeNull();
@@ -44,10 +57,13 @@ describe("isBuiltinComposerCommandToken", () => {
     expect(isBuiltinComposerCommandToken("/compress")).toBe(true);
     expect(isBuiltinComposerCommandToken("compress")).toBe(true);
     expect(isBuiltinComposerCommandToken("/compact")).toBe(true);
+    expect(isBuiltinComposerCommandToken("/btw")).toBe(true);
+    expect(isBuiltinComposerCommandToken("btw")).toBe(true);
   });
 
   it("does not recognise partial input or other commands", () => {
     expect(isBuiltinComposerCommandToken("/comp")).toBe(false);
+    expect(isBuiltinComposerCommandToken("/bt")).toBe(false);
     expect(isBuiltinComposerCommandToken("/status")).toBe(false);
   });
 
@@ -59,23 +75,42 @@ describe("isBuiltinComposerCommandToken", () => {
 });
 
 describe("filterComposerCommands", () => {
-  it("lists /compress only when no skill picker is available", () => {
-    expect(filterComposerCommands("").map((c) => c.command)).toEqual(["/compress"]);
+  it("lists /compress and /btw when no skill picker is available", () => {
+    expect(filterComposerCommands("").map((c) => c.command)).toEqual(["/compress", "/btw"]);
   });
 
   it("includes the /skill namespace command when skills are available", () => {
     const all = filterComposerCommands("", { skillsAvailable: true });
-    expect(all.map((c) => c.command)).toEqual(["/skill", "/compress"]);
+    expect(all.map((c) => c.command)).toEqual(["/skill", "/compress", "/btw"]);
     expect(all.find((c) => c.command === "/skill")).toMatchObject({
       token: "skill",
       kind: "namespace",
     });
   });
 
-  it("can hide /compress in new-task composers", () => {
+  it("can hide session-scoped builtins (/compress, /btw) in new-task composers", () => {
     expect(filterComposerCommands("", { skillsAvailable: true, includeCompress: false })
       .map((c) => c.command)).toEqual(["/skill"]);
     expect(filterComposerCommands("comp", { includeCompress: false })).toEqual([]);
+    expect(filterComposerCommands("btw", { includeCompress: false })).toEqual([]);
+  });
+
+  it("surfaces /btw even while loading via resolveComposerSlashCandidates", () => {
+    const busyMatches = resolveComposerSlashCandidates({
+      query: "bt",
+      loading: true,
+      showCompressCommand: true,
+      skillsAvailable: true,
+    });
+    expect(busyMatches.map((c) => c.command)).toEqual(["/btw"]);
+
+    const busyOther = resolveComposerSlashCandidates({
+      query: "comp",
+      loading: true,
+      showCompressCommand: true,
+      skillsAvailable: true,
+    });
+    expect(busyOther).toEqual([]);
   });
 
   it("matches a partial prefix of the command name", () => {

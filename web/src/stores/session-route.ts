@@ -1,6 +1,10 @@
-import { atom, getDefaultStore } from "jotai";
-import type { RouteView } from "@hermes/protocol";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { atom, getDefaultStore, useAtomValue, useSetAtom } from "jotai";
+import type { ConfigSetResult, RouteView } from "@hermes/protocol";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
+import { getGatewayClient } from "@/lib/gateway-client";
+import { humanizeGatewayError } from "@/lib/gateway-result";
+import { requestConfigSet } from "@/lib/gateway-rpc";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import { launchProfile, sessionProfileOf } from "@/lib/session-profile";
 import {
@@ -10,6 +14,7 @@ import {
   type AuthoritativeRouteOrigin,
   type AuthoritativeRouteRecord,
 } from "@/lib/session-route";
+import { rebindQueuedPromptsRoute } from "@/stores/composer-queue";
 
 type JotaiStore = ReturnType<typeof getDefaultStore>;
 
@@ -53,6 +58,31 @@ export const mountedSessionOwnerAtom = atom<{
 
 export const sessionRouteByKeyAtom = atom<Record<string, AuthoritativeRouteRecord>>({});
 
+export interface PendingReasoningRecord {
+  effort: ReasoningEffort;
+  previousEffort: ReasoningEffort | null;
+  deferredOnServer: boolean;
+}
+
+export const pendingReasoningByKeyAtom = atom<Record<string, PendingReasoningRecord>>({});
+
+export interface RouteTransitionRecord {
+  fromModel: string;
+  toModel: string;
+  seq: number;
+  observedAt: number;
+}
+
+export const routeTransitionByKeyAtom = atom<Record<string, RouteTransitionRecord>>({});
+
+/** Compact single-line route switch text (e.g. `旧模型 → 新模型`). */
+export function formatRouteChangeNotice(fromModel: string, toModel: string): string {
+  const from = fromModel.trim();
+  const to = toModel.trim();
+  if (!from || !to || from === to) return "";
+  return `${from} → ${to}`;
+}
+
 export interface RecordSessionRouteInput {
   profile?: string | null;
   sessionIds: ReadonlyArray<string | null | undefined>;
@@ -73,27 +103,142 @@ export const recordSessionRouteAtom = atom(
       (input.profile ?? "").trim() ||
       cleanIds.map((id) => sessionProfileOf(id)).find(Boolean) ||
       launchProfile();
+    const observedAt = input.observedAt ?? Date.now();
     const record: AuthoritativeRouteRecord = {
       route: input.route,
       fromWireRouteView: input.fromWireRouteView,
       origin: input.origin,
-      observedAt: input.observedAt ?? Date.now(),
+      observedAt,
       observedSeq: nextRouteObservationSeq(),
       ...(input.requestSeq !== undefined ? { requestSeq: input.requestSeq } : {}),
     };
+    const transitions: Array<{ key: string; fromModel: string; toModel: string }> = [];
     set(sessionRouteByKeyAtom, (prev) => {
       let next: Record<string, AuthoritativeRouteRecord> | null = null;
       for (const id of cleanIds) {
         const key = sessionRouteKey(owner, id);
         if (!key) continue;
-        if (!shouldSupersedeRoute(prev[key], record)) continue;
+        const prior = prev[key];
+        if (!shouldSupersedeRoute(prior, record)) continue;
+        if (
+          input.origin === "ws_event" &&
+          prior?.route.model &&
+          record.route.model &&
+          prior.route.model !== record.route.model
+        ) {
+          transitions.push({ key, fromModel: prior.route.model, toModel: record.route.model });
+        }
         if (!next) next = { ...prev };
         next[key] = record;
       }
       return next ?? prev;
     });
+    if (transitions.length > 0) {
+      set(routeTransitionByKeyAtom, (prev) => {
+        const next = { ...prev };
+        for (const item of transitions) {
+          next[item.key] = {
+            fromModel: item.fromModel,
+            toModel: item.toModel,
+            seq: record.observedSeq,
+            observedAt,
+          };
+        }
+        return next;
+      });
+    }
   },
 );
+
+export const clearPendingRouteAtom = atom(
+  null,
+  (
+    _get,
+    set,
+    params: {
+      profile?: string | null;
+      sessionIds: ReadonlyArray<string | null | undefined>;
+    },
+  ) => {
+    const keys = params.sessionIds
+      .map((id) => sessionRouteKey(params.profile, id))
+      .filter((k): k is string => Boolean(k));
+    if (keys.length === 0) return;
+    set(sessionRouteByKeyAtom, (prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const key of keys) {
+        const existing = next[key];
+        if (!existing?.route.pending) continue;
+        next[key] = {
+          ...existing,
+          observedSeq: nextRouteObservationSeq(),
+          route: { ...existing.route, pending: null },
+        };
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  },
+);
+
+export const setPendingReasoningAtom = atom(
+  null,
+  (
+    _get,
+    set,
+    params: {
+      profile?: string | null;
+      sessionIds: ReadonlyArray<string | null | undefined>;
+      record: PendingReasoningRecord | null;
+    },
+  ) => {
+    const keys = params.sessionIds
+      .map((id) => sessionRouteKey(params.profile, id))
+      .filter((k): k is string => Boolean(k));
+    if (keys.length === 0) return;
+    set(pendingReasoningByKeyAtom, (prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const key of keys) {
+        if (params.record) {
+          next[key] = params.record;
+          changed = true;
+        } else if (key in next) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  },
+);
+
+export function readPendingReasoning(
+  map: Record<string, PendingReasoningRecord>,
+  profile: string | null | undefined,
+  sessionIds: ReadonlyArray<string | null | undefined>,
+): PendingReasoningRecord | null {
+  for (const id of sessionIds) {
+    const key = sessionRouteKey(profile, id);
+    if (key && map[key]) return map[key]!;
+  }
+  return null;
+}
+
+export function readRouteTransition(
+  map: Record<string, RouteTransitionRecord>,
+  profile: string | null | undefined,
+  sessionIds: ReadonlyArray<string | null | undefined>,
+): RouteTransitionRecord | null {
+  let best: RouteTransitionRecord | null = null;
+  for (const id of sessionIds) {
+    const key = sessionRouteKey(profile, id);
+    const candidate = key ? map[key] : undefined;
+    if (candidate && (!best || candidate.seq > best.seq)) best = candidate;
+  }
+  return best;
+}
 
 export function readSessionRouteRecord(
   map: Record<string, AuthoritativeRouteRecord>,
@@ -368,7 +513,213 @@ export function __resetSessionRouteStoreForTests(store: JotaiStore = getDefaultS
   pendingSubmissions.clear();
   settledClaimKeys.clear();
   store.set(sessionRouteByKeyAtom, {});
+  store.set(pendingReasoningByKeyAtom, {});
+  store.set(routeTransitionByKeyAtom, {});
   store.set(routeMismatchByKeyAtom, {});
+}
+
+export interface UseMidTurnRouteControlsOptions {
+  ownerProfile: string;
+  taskId?: string;
+  restSessionId?: string;
+  runtimeSessionId?: string;
+  queueKey: string | null;
+  runtimeIsBusy: boolean;
+  authoritativeRoute: RouteView | null;
+  activeReasoningEffort: ReasoningEffort | null;
+  ensureGatewaySession: () => Promise<string>;
+  setSessionModel: (
+    sessionId: string,
+    model: string,
+    provider?: string,
+    confirmed?: boolean,
+    ownerProfile?: string | null,
+  ) => Promise<ConfigSetResult>;
+  clearModelConfirmToken?: (sessionId: string, ownerProfile?: string | null) => void;
+  setSessionReasoningEffort: (
+    sessionId: string,
+    effort: ReasoningEffort,
+    ownerProfile?: string | null,
+  ) => Promise<ConfigSetResult>;
+  setPickedEffort: (sessionIds: ReadonlyArray<string | null | undefined>, effort: ReasoningEffort | null) => void;
+  appendNotice: (input: { sessionId: string; text: string; level?: "info" | "warning" | "error" | "system" }) => void;
+}
+
+/**
+ * Coordinates mid-turn next-turn model cancel, deferred reasoning effort queue/apply,
+ * and single-line system route-change indicators (`旧模型 → 新模型`) without mutating
+ * the running turn's displayed effort or existing `session-route.ts` invariants.
+ */
+export function useMidTurnRouteControls({
+  ownerProfile,
+  taskId,
+  restSessionId,
+  runtimeSessionId,
+  queueKey,
+  runtimeIsBusy,
+  authoritativeRoute,
+  activeReasoningEffort,
+  ensureGatewaySession,
+  setSessionModel,
+  clearModelConfirmToken,
+  setSessionReasoningEffort,
+  setPickedEffort,
+  appendNotice,
+}: UseMidTurnRouteControlsOptions) {
+  const sessionIds = useMemo(
+    () => [runtimeSessionId, restSessionId, taskId],
+    [restSessionId, runtimeSessionId, taskId],
+  );
+  const pendingReasoningMap = useAtomValue(pendingReasoningByKeyAtom);
+  const routeTransitionMap = useAtomValue(routeTransitionByKeyAtom);
+  const clearPendingRoute = useSetAtom(clearPendingRouteAtom);
+  const setPendingReasoning = useSetAtom(setPendingReasoningAtom);
+
+  const pendingReasoning = useMemo(
+    () => readPendingReasoning(pendingReasoningMap, ownerProfile, sessionIds),
+    [ownerProfile, pendingReasoningMap, sessionIds],
+  );
+  const routeTransition = useMemo(
+    () => readRouteTransition(routeTransitionMap, ownerProfile, sessionIds),
+    [ownerProfile, routeTransitionMap, sessionIds],
+  );
+
+  // Announce effective route transitions (`旧模型 → 新模型`) once per monotonic seq.
+  const announcedTransitionSeqRef = useRef<number>(routeTransition?.seq ?? 0);
+  const announcedSessionRef = useRef<string | undefined>(taskId);
+  if (announcedSessionRef.current !== taskId) {
+    announcedSessionRef.current = taskId;
+    announcedTransitionSeqRef.current = routeTransition?.seq ?? 0;
+  }
+  useEffect(() => {
+    if (!routeTransition || routeTransition.seq <= announcedTransitionSeqRef.current) return;
+    announcedTransitionSeqRef.current = routeTransition.seq;
+    const sid = runtimeSessionId ?? taskId;
+    const text = formatRouteChangeNotice(routeTransition.fromModel, routeTransition.toModel);
+    if (sid && text) appendNotice({ sessionId: sid, text, level: "system" });
+  }, [appendNotice, routeTransition, runtimeSessionId, taskId]);
+
+  // Promote deferred next-turn reasoning effort per (ownerProfile, sessionKey) whenever idle,
+  // including when returning to a session that settled while the user was viewing another chat.
+  const sessionKey = sessionRouteKey(ownerProfile, restSessionId ?? taskId ?? runtimeSessionId) ?? "";
+  const wasBusyByKeyRef = useRef<Map<string, boolean>>(new Map());
+  const promotingKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!sessionKey) return;
+    wasBusyByKeyRef.current.set(sessionKey, runtimeIsBusy);
+    if (runtimeIsBusy || !pendingReasoning || promotingKeysRef.current.has(sessionKey)) return;
+    promotingKeysRef.current.add(sessionKey);
+    const { effort: targetEffort, deferredOnServer, previousEffort } = pendingReasoning;
+    setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+    setPickedEffort([runtimeSessionId, taskId], targetEffort);
+    if (!deferredOnServer) {
+      void ensureGatewaySession()
+        .then((sid) => setSessionReasoningEffort(sid, targetEffort, ownerProfile))
+        .catch(() => setPickedEffort([runtimeSessionId, taskId], previousEffort))
+        .finally(() => { promotingKeysRef.current.delete(sessionKey); });
+    } else {
+      promotingKeysRef.current.delete(sessionKey);
+    }
+  }, [ensureGatewaySession, ownerProfile, pendingReasoning, runtimeIsBusy, runtimeSessionId, sessionIds, sessionKey, setPendingReasoning, setPickedEffort, setSessionReasoningEffort, taskId]);
+
+  const onCancelPendingReasoning = useCallback(async () => {
+    if (!pendingReasoning) return;
+    const { previousEffort: prev, deferredOnServer } = pendingReasoning;
+    if (!deferredOnServer) {
+      setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+      return;
+    }
+    try {
+      const sid = await ensureGatewaySession();
+      // Empty string maps to `{ effort: null }` on canonical Core (`unpin_reasoning`), restoring profile default.
+      await requestConfigSet({ session_id: sid, key: "reasoning", value: prev ?? "", ...(ownerProfile ? { profile: ownerProfile } : {}) });
+      setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+    } catch (error) {
+      const sid = runtimeSessionId ?? taskId;
+      if (sid) appendNotice({ sessionId: sid, text: `取消下轮思考深度切换失败：${humanizeGatewayError(error)}`, level: "error" });
+    }
+  }, [appendNotice, ensureGatewaySession, ownerProfile, pendingReasoning, runtimeSessionId, sessionIds, setPendingReasoning, taskId]);
+
+  const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort) => {
+    if (runtimeIsBusy) {
+      if (effort === activeReasoningEffort) {
+        if (pendingReasoning?.deferredOnServer) await onCancelPendingReasoning();
+        else setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+        return;
+      }
+      const previousEffort = pendingReasoning?.previousEffort ?? activeReasoningEffort;
+      // Legacy non-canonical tui_gateway applies reasoning immediately mid-turn; keep strictly client-deferred until idle.
+      if (!getGatewayClient().isCanonicalGateway) {
+        setPendingReasoning({ profile: ownerProfile, sessionIds, record: { effort, previousEffort, deferredOnServer: false } });
+        return;
+      }
+      let deferredOnServer = false;
+      try {
+        const sid = await ensureGatewaySession();
+        const result = await requestConfigSet({ session_id: sid, key: "reasoning", value: effort, ...(ownerProfile ? { profile: ownerProfile } : {}) });
+        deferredOnServer = Boolean(result.deferred || result.status === "deferred");
+      } catch {
+        // Retain client-side pending slot and apply once the turn settles.
+      }
+      setPendingReasoning({ profile: ownerProfile, sessionIds, record: { effort, previousEffort, deferredOnServer } });
+      return;
+    }
+    setPendingReasoning({ profile: ownerProfile, sessionIds, record: null });
+    setPickedEffort([runtimeSessionId, taskId], effort);
+    try {
+      const sid = await ensureGatewaySession();
+      await setSessionReasoningEffort(sid, effort, ownerProfile);
+    } catch (error) {
+      setPickedEffort([runtimeSessionId, taskId], null);
+      console.error("设置思考强度失败：", error);
+    }
+  }, [activeReasoningEffort, ensureGatewaySession, onCancelPendingReasoning, ownerProfile, pendingReasoning?.deferredOnServer, pendingReasoning?.previousEffort, runtimeIsBusy, runtimeSessionId, sessionIds, setPendingReasoning, setPickedEffort, setSessionReasoningEffort, taskId]);
+
+  // Core's canonical `DEFERRED_PICK_PREFIX` has no side-effect-free cancel RPC (re-picking committedModel
+  // still evicts cache on settle or can hit confirm_required / 4009). Expose cancel only when safe.
+  const canCancelPendingRoute = Boolean(
+    authoritativeRoute?.pending && !getGatewayClient().isCanonicalGateway,
+  );
+
+  const onCancelPendingRoute = useCallback(async () => {
+    if (!authoritativeRoute?.pending) return;
+    const committedModel = authoritativeRoute.model?.trim();
+    const committedProvider = authoritativeRoute.provider?.trim() || undefined;
+    const fallbackSid = runtimeSessionId ?? taskId;
+    if (!committedModel) {
+      if (fallbackSid) appendNotice({ sessionId: fallbackSid, text: "无法确定当前生效模型，已保留下轮模型切换预约。", level: "warning" });
+      return;
+    }
+    try {
+      const sid = await ensureGatewaySession();
+      const result = await setSessionModel(sid, committedModel, committedProvider, false, ownerProfile);
+      const blocked = result.confirm_required === true || result.status === "confirmation_required" || result.status === "refused";
+      if (blocked) {
+        appendNotice({ sessionId: sid, text: result.confirm_message || result.warning || "取消下轮模型切换需要确认或已被拒绝，已保留原预约。", level: "warning" });
+        return;
+      }
+      const nextWireRoute = parseRouteView(result.route);
+      if (nextWireRoute?.pending) {
+        appendNotice({ sessionId: sid, text: "服务端仍保留延迟模型切换，请改选目标模型覆盖。", level: "warning" });
+        return;
+      }
+      clearModelConfirmToken?.(sid, ownerProfile);
+      clearPendingRoute({ profile: ownerProfile, sessionIds: [...sessionIds, sid] });
+      if (queueKey) {
+        rebindQueuedPromptsRoute(queueKey, { token: nextWireRoute?.token ?? (authoritativeRoute.token || undefined), model: committedModel, provider: committedProvider });
+      }
+    } catch (error) {
+      if (fallbackSid) appendNotice({ sessionId: fallbackSid, text: `取消下轮模型切换失败：${humanizeGatewayError(error)}`, level: "error" });
+    }
+  }, [appendNotice, authoritativeRoute, clearModelConfirmToken, clearPendingRoute, ensureGatewaySession, ownerProfile, queueKey, runtimeSessionId, sessionIds, setSessionModel, taskId]);
+
+  return {
+    pendingReasoningEffort: pendingReasoning?.effort ?? null,
+    canCancelPendingRoute,
+    onReasoningEffortSelect,
+    onCancelPendingReasoning,
+    onCancelPendingRoute,
+  };
 }
 
 export function recordRouteFromConfigSetResult(

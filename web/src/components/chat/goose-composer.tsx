@@ -32,9 +32,9 @@ import {
   type ComposerSkillCandidate,
 } from "@/lib/composer-skills";
 import {
-  filterComposerCommands,
   isBuiltinComposerCommandToken,
   parseBuiltinComposerCommand,
+  resolveComposerSlashCandidates,
 } from "@/lib/builtin-commands";
 import {
   filterSlashCatalog,
@@ -57,14 +57,13 @@ import {
 } from "@/lib/composer-submit-shortcut";
 import { canPersistQueuedAttachment } from "@/stores/composer-queue";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
-import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
-import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
-  isVoiceSetupErrorMessage,
   sttEnabledFromConfig,
   voiceMaxRecordingSecondsFromConfig,
 } from "@/lib/voice";
-import { useComposerVoice } from "./use-composer-voice";
+import { runWithComposerFocusRestore, smartJoinTranscript, useComposerVoice } from "./use-composer-voice";
+import { useComposerRecall } from "./use-composer-recall";
+import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import {
   normalizeWorkspacePath,
   readWorkspacePath,
@@ -92,15 +91,22 @@ import {
   useTelemetryRibbonState,
 } from "./composer-telemetry-ribbon";
 import {
+  assemblePromptWithPastedTexts,
   AttachmentTray,
   attachmentIdentity,
+  ComposerErrorMessage,
+  ComposerRecallHint,
   createFileAttachment,
   createPathAttachment,
   isAttachmentBusy,
   MAX_ATTACHMENT_BYTES,
+  PendingRoutePills,
   revokeAttachmentPreview,
   uniquePaths,
+  usePastedTextAttachments,
+  VoiceRecordingCapsule,
 } from "./goose-composer-attachments";
+export { ComposerErrorMessage };
 import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import { ContextIndicator, contextRiskText } from "./goose-composer-context";
 import { SendIcon, StopIcon } from "./goose-composer-icons";
@@ -210,6 +216,14 @@ interface GooseComposerProps {
   draftScopeKey?: string;
   /** Imperative handle for route-mismatch recovery to read live edited draft & clear accepted version cleanly (P1-7). */
   draftControllerRef?: MutableRefObject<ComposerDraftController | null>;
+  /** Chronological user messages in this session for ArrowUp/ArrowDown recall (1.2). */
+  recallHistory?: readonly string[];
+  /** Cancel a deferred next-turn model switch (0.1). */
+  onCancelPendingRoute?: () => void | Promise<void>;
+  /** Deferred next-turn reasoning effort queued while a turn is running (0.1). */
+  pendingReasoningEffort?: ReasoningEffort | null;
+  /** Cancel a deferred next-turn reasoning effort switch (0.1). */
+  onCancelPendingReasoning?: () => void | Promise<void>;
 }
 
 function messageFromError(error: unknown): string {
@@ -218,51 +232,14 @@ function messageFromError(error: unknown): string {
 
 function MentionIcon({ kind }: { kind: MentionKind }) {
   switch (kind) {
-    case "folder":
-      return <DocFolderIcon aria-hidden="true" />;
-    case "url":
-      return <DocHtmlIcon aria-hidden="true" />;
-    case "git":
-      return <AiGitBranchIcon aria-hidden="true" />;
-    case "session":
-      return <ImChatBubbleIcon aria-hidden="true" />;
-    case "file":
-      return <DocMarkdownIcon aria-hidden="true" />;
-    case "agent":
-      return <NavAgentIcon aria-hidden="true" />;
-    default:
-      return <ChatMentionIcon aria-hidden="true" />;
+    case "folder": return <DocFolderIcon aria-hidden="true" />;
+    case "url": return <DocHtmlIcon aria-hidden="true" />;
+    case "git": return <AiGitBranchIcon aria-hidden="true" />;
+    case "session": return <ImChatBubbleIcon aria-hidden="true" />;
+    case "file": return <DocMarkdownIcon aria-hidden="true" />;
+    case "agent": return <NavAgentIcon aria-hidden="true" />;
+    default: return <ChatMentionIcon aria-hidden="true" />;
   }
-}
-
-function formatVoiceElapsed(seconds: number): string {
-  const safeSeconds = Math.max(0, Math.floor(seconds));
-  const minutes = Math.floor(safeSeconds / 60);
-  const remainingSeconds = safeSeconds % 60;
-  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
-}
-
-export function ComposerErrorMessage({
-  message,
-  onConfigureVoice,
-}: {
-  message: string;
-  onConfigureVoice?: () => void;
-}) {
-  if (message === SAVED_MICROPHONE_BLOCK) {
-    return <div className={s.errorText}><MicrophonePermissionRecovery recordingError className={s.errorAction} /></div>;
-  }
-  const showVoiceSetup = isVoiceSetupErrorMessage(message);
-  return (
-    <div className={s.errorText}>
-      <span>{message}</span>
-      {showVoiceSetup && onConfigureVoice ? (
-        <button type="button" className={s.errorAction} onClick={onConfigureVoice}>
-          去配置语音
-        </button>
-      ) : null}
-    </div>
-  );
 }
 
 export function GooseComposer({
@@ -306,6 +283,10 @@ export function GooseComposer({
   transitionSessionId,
   draftScopeKey,
   draftControllerRef,
+  recallHistory,
+  onCancelPendingRoute,
+  pendingReasoningEffort,
+  onCancelPendingReasoning,
 }: GooseComposerProps) {
   const composerBoxRef = useRef<HTMLDivElement>(null);
   useComposerSendLanding(composerBoxRef, transitionSessionId);
@@ -323,6 +304,8 @@ export function GooseComposer({
     setDraftValue(text);
   }, []);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const pasted = usePastedTextAttachments(draftRevision);
+  const pastedTexts = pasted.items;
   const [selectionStart, setSelectionStart] = useState(initial.length);
   const [selectionEnd, setSelectionEnd] = useState(initial.length);
   const [selectedWorkspace, setWorkspacePath] = useState(
@@ -369,49 +352,47 @@ export function GooseComposer({
   const sttEnabled = sttEnabledFromConfig(voiceConfig);
   const maxRecordingSeconds = voiceMaxRecordingSecondsFromConfig(voiceConfig);
   const controlsDisabled = disabled || loading;
+  const canModifyAttachments = !disabled && (!loading || Boolean(busySubmitMode));
 
-  const focusTextareaAt = useCallback((cursor: number) => {
+  const focusTextareaAt = useCallback((cursor: number, selectionEndPos = cursor) => {
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
       if (!textarea) return;
       textarea.focus();
-      textarea.setSelectionRange(cursor, cursor);
+      textarea.setSelectionRange(cursor, selectionEndPos);
       setSelectionStart(cursor);
-      setSelectionEnd(cursor);
+      setSelectionEnd(selectionEndPos);
     });
   }, []);
 
   const insertTranscript = useCallback((transcript: string) => {
-    const text = transcript.trim();
-    if (!text) return;
-
+    if (!transcript.trim()) return;
     const current = valueRef.current;
     const textarea = textareaRef.current;
     const rawStart = textarea?.selectionStart ?? selectionStart;
     const rawEnd = textarea?.selectionEnd ?? selectionEnd;
     const start = Math.max(0, Math.min(rawStart, current.length));
     const end = Math.max(start, Math.min(rawEnd, current.length));
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const prefix = before && !/\s$/.test(before) ? " " : "";
-    const suffix = after && !/^\s/.test(after) ? " " : "";
-    const next = `${before}${prefix}${text}${suffix}${after}`;
-    const cursor = before.length + prefix.length + text.length;
+    const joined = smartJoinTranscript(current.slice(0, start), transcript, current.slice(end));
+    if (joined.text === current) return;
 
-    valueRef.current = next;
-    setValue(next);
+    valueRef.current = joined.text;
+    setValue(joined.text);
     setDismissedSlashToken("");
-    focusTextareaAt(cursor);
+    focusTextareaAt(joined.cursor);
   }, [focusTextareaAt, selectionEnd, selectionStart, setValue]);
 
   const {
     voiceStatus,
     voiceElapsedSeconds,
-    voiceLevel,
-    toggleVoiceRecording,
+    voiceWaveSamples,
+    voiceCancelArmed,
+    stopVoiceRecording,
+    cancelVoiceRecording,
+    micPointerHandlers,
     resetForScopeChange: resetVoiceForScopeChange,
   } = useComposerVoice({
-    controlsDisabled,
+    controlsDisabled: disabled,
     sttEnabled,
     maxRecordingSeconds,
     voiceProfile,
@@ -421,6 +402,10 @@ export function GooseComposer({
     insertTranscript,
     setSubmitError,
   });
+
+  const recall = useComposerRecall({ history: recallHistory, draftScopeKey });
+  const isRecallingRef = useRef(false);
+  isRecallingRef.current = recall.isRecalling;
 
   // 切换会话时原地同步草稿状态，避免卸载重挂整棵 Composer 组件树。
   // 同步递增 draftRevision / draftScopeEpoch / voiceSession，使切换前在途的
@@ -436,6 +421,7 @@ export function GooseComposer({
     setSelectionStart(initial.length);
     setSelectionEnd(initial.length);
     setAttachments([]);
+    pasted.clear();
     setSubmitError("");
     setWorkspaceError("");
     setWorkspacePickerOpen(false);
@@ -457,7 +443,7 @@ export function GooseComposer({
   const hasProcessingAttachment = availableAttachments.some(isAttachmentBusy);
   const contextRisk = contextUsageRisk(contextUsage);
   const contextWarning = contextRiskText(contextRisk, loading);
-  const modelPickerDisabled = controlsDisabled || Boolean(modelPicker?.disabled);
+  const modelPickerDisabled = disabled || Boolean(modelPicker?.disabled);
   const {
     modelOptions,
     modelLoading,
@@ -474,19 +460,27 @@ export function GooseComposer({
     pickerOpen: modelOpen,
     scopeKey: modelPicker?.profileScope ?? voiceProfile ?? undefined,
   });
-  const submitText = selectedSkill
+  const baseSubmitText = selectedSkill
     ? buildSkillCommandText(selectedSkill.commandToken, value)
     : value.trim();
+  const submitText = assemblePromptWithPastedTexts(baseSubmitText, pastedTexts);
   const displayedTextLength = value.length;
+  const builtinCommand = showCompressCommand ? parseBuiltinComposerCommand(submitText) : null;
+  const isBtwCommand = builtinCommand?.name === "btw";
+  const isBtwReady = isBtwCommand && Boolean(builtinCommand?.arg.trim());
   const busyQueueMode = loading && busySubmitMode === "queue";
-  const queueing = busyQueueMode && !parseBuiltinComposerCommand(submitText);
+  const queueing = busyQueueMode && !builtinCommand;
   const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
   // 回复进行中，纯文字消息默认「立即发送」（steer）；带附件或斜杠指令只能排队。
   const steerable = queueing && !availableAttachments.length && Boolean(submitText) && !submitText.startsWith("/");
   let queueHint = "";
-  if ((variant !== "big" || loading) && (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing))) {
+  if ((variant !== "big" || loading) && (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing && !isBtwReady))) {
     queueHint = "上一条还在发送，请稍等。";
-  } else if (busyQueueMode && !queueing && availableAttachments.length) {
+  } else if (isBtwCommand && !builtinCommand?.arg.trim()) {
+    queueHint = "请输入侧边提问内容，例如 /btw 这个报错什么意思";
+  } else if (isBtwCommand && (availableAttachments.length > 0 || pastedTexts.length > 0)) {
+    queueHint = "侧边提问不能带附件，请先移除附件。";
+  } else if (busyQueueMode && !queueing && !isBtwCommand && availableAttachments.length) {
     queueHint = "压缩指令不能带附件，请先移除附件。";
   } else if (slashName && !slashName.includes("/")) {
     queueHint = "请等这次回复结束后再发送这个指令。";
@@ -502,10 +496,13 @@ export function GooseComposer({
   const confirmingModel = sessionModelStatus === "confirming";
   const switchingSessionModel = sessionModelStatus === "switching";
   const routeBlocked =
-    switchingSessionModel ||
-    sessionModelStatus === "unknown" ||
-    sessionModelStatus === "failed";
-  const submitLabel = switchingSessionModel ? "正在切换模型…"
+    !isBtwReady && (
+      switchingSessionModel ||
+      sessionModelStatus === "unknown" ||
+      sessionModelStatus === "failed"
+    );
+  const submitLabel = isBtwReady ? "侧边提问"
+    : switchingSessionModel ? "正在切换模型…"
     : confirmingModel ? "正在确认这个对话的模型…"
     : steerable ? "立即发送" : queueing ? "排队发送" : "发送消息";
   const savedDefault = modelPicker?.defaultSelection;
@@ -518,8 +515,8 @@ export function GooseComposer({
   );
   const canSend =
     (submitText.length > 0 || availableAttachments.length > 0) &&
-    !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
-    !hasProcessingAttachment && !routeProblem && !routeBlocked;
+    !disabled && (!loading || Boolean(busySubmitMode) || isBtwReady) && !queueHint &&
+    !hasProcessingAttachment && (!routeProblem || isBtwReady) && !routeBlocked;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
   // skill catalog via skillToken (skill mode). The two tokens are disjoint by
@@ -570,25 +567,23 @@ export function GooseComposer({
   // the panel closes, and Enter runs the command immediately.
   const commandCandidates = useMemo<SlashCommandEntry[]>(() => {
     if (skillToken || !slashToken || builtinSlash) return [];
-    if (slashCatalog) {
-      return filterSlashCatalog(slashCatalog.commands, slashToken.query);
-    }
-    return filterComposerCommands(slashToken.query, {
+    return resolveComposerSlashCandidates({
+      query: slashToken.query,
+      loading,
+      showCompressCommand,
       skillsAvailable,
-      includeCompress: showCompressCommand,
-    }).map((item) => ({
-      ...item,
-      category: item.kind === "namespace" ? "命令组" : "内置命令",
-      aliases: [item.token],
-    }));
-  }, [builtinSlash, showCompressCommand, skillsAvailable, skillToken, slashCatalog, slashToken]);
+      catalogCommands: slashCatalog?.commands,
+      filterCatalog: slashCatalog ? (cmds, q) => filterSlashCatalog(cmds as readonly SlashCommandEntry[], q) : undefined,
+    }) as SlashCommandEntry[];
+  }, [builtinSlash, loading, showCompressCommand, skillsAvailable, skillToken, slashCatalog, slashToken]);
   const totalCandidates = commandCandidates.length + skillCandidates.length;
   const skillPanelOpen = Boolean(
     activeToken &&
     !builtinSlash &&
-    !controlsDisabled &&
+    !disabled &&
+    (!loading || commandCandidates.length > 0) &&
     dismissedSlashToken !== activeToken.token &&
-    (commandCandidates.length > 0 || skillCandidates.length > 0 || (skillToken && skillsAvailable)),
+    (commandCandidates.length > 0 || skillCandidates.length > 0 || (skillToken && skillsAvailable && !loading)),
   );
 
   // `@` inline references (files / folders / url / past sessions). The token may
@@ -616,6 +611,8 @@ export function GooseComposer({
   // effect after mount. We focus the textarea on non-empty external pushes so
   // the user can keep typing without an extra click.
   useEffect(() => {
+    recall.resetRecall();
+    isRecallingRef.current = false;
     setValue(initial);
     setSelectedSkill(null);
     setSelectionStart(initial.length);
@@ -647,7 +644,7 @@ export function GooseComposer({
 
   useEffect(() => {
     valueRef.current = value;
-    onDraftChange?.(value);
+    if (!isRecallingRef.current) onDraftChange?.(value);
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = "auto";
@@ -664,7 +661,7 @@ export function GooseComposer({
     if (!draftControllerRef) return;
     draftControllerRef.current = {
       readDraft: () => ({
-        text: valueRef.current,
+        text: assemblePromptWithPastedTexts(valueRef.current, pasted.ref.current),
         attachments: [...attachmentsRef.current],
         version: draftRevision.current,
       }),
@@ -676,6 +673,7 @@ export function GooseComposer({
         setSelectionStart(0);
         setSelectionEnd(0);
         setSubmitError("");
+        pasted.clear();
         setAttachments((current) => {
           current.forEach(revokeAttachmentPreview);
           return [];
@@ -686,7 +684,7 @@ export function GooseComposer({
     return () => {
       draftControllerRef.current = null;
     };
-  }, [draftControllerRef]);
+  }, [draftControllerRef, pasted.clear, pasted.ref]);
 
   useEffect(() => {
     selectedModelRef.current = modelPicker?.selected ?? null;
@@ -699,14 +697,21 @@ export function GooseComposer({
   }, []);
 
   useEffect(() => {
+    if (modelPickerDisabled) setModelOpen(false);
+  }, [modelPickerDisabled]);
+
+  useEffect(() => {
     if (!controlsDisabled) return;
     setWorkspacePickerOpen(false);
-    setModelOpen(false);
     setDismissedSlashToken("");
     setDismissedMentionToken("");
+  }, [controlsDisabled]);
+
+  useEffect(() => {
+    if (canModifyAttachments) return;
     setDragActive(false);
     dragDepthRef.current = 0;
-  }, [controlsDisabled]);
+  }, [canModifyAttachments]);
 
   useEffect(() => {
     setSkillActiveIndex(0);
@@ -840,7 +845,7 @@ export function GooseComposer({
         return;
       }
 
-      if (controlsDisabled) {
+      if (!canModifyAttachments) {
         dragDepthRef.current = 0;
         setDragActive(false);
         return;
@@ -861,10 +866,10 @@ export function GooseComposer({
         }
       }
     });
-  }, [addPathAttachments, controlsDisabled]);
+  }, [addPathAttachments, canModifyAttachments]);
 
   const pickFiles = async () => {
-    if (controlsDisabled) return;
+    if (!canModifyAttachments) return;
     setSubmitError("");
     try {
       if (window.hermesDesktop?.pickFiles) {
@@ -879,14 +884,14 @@ export function GooseComposer({
   };
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-    if (!controlsDisabled && event.target.files) {
+    if (canModifyAttachments && event.target.files) {
       addBrowserFiles(event.target.files);
     }
     event.target.value = "";
   };
 
   const attachImageFromUrl = async (imageUrl: string) => {
-    if (controlsDisabled) return;
+    if (!canModifyAttachments) return;
     setSubmitError("");
     const file = await downloadExternalImageFile(imageUrl);
     addBrowserFiles([file]);
@@ -982,6 +987,30 @@ export function GooseComposer({
     });
   };
 
+  const retryAttachment = (id: string) => {
+    setAttachments((current) =>
+      current.map((item) =>
+        item.id === id ? { ...item, status: "ready", error: undefined, progress: undefined } : item,
+      ),
+    );
+    setSubmitError("");
+    window.requestAnimationFrame(() => { void sendRef.current(); });
+  };
+
+  const expandPastedText = (id: string) => {
+    const target = pasted.take(id);
+    if (!target) return;
+    const current = valueRef.current;
+    const textarea = textareaRef.current;
+    const start = Math.max(0, Math.min(textarea?.selectionStart ?? selectionStart, current.length));
+    const end = Math.max(start, Math.min(textarea?.selectionEnd ?? selectionEnd, current.length));
+    const next = insertTextAtSelection(current, start, end, target.text);
+    valueRef.current = next.text;
+    setValue(next.text);
+    focusTextareaAt(next.cursor);
+  };
+  const removePastedText = pasted.remove;
+
   const markAttachmentsProcessing = (ids: ReadonlySet<string>) => {
     setAttachments((current) =>
       current.map((item) => !ids.has(item.id) ? item : ({
@@ -1025,34 +1054,16 @@ export function GooseComposer({
     const next = extractBodyAfterLeadingSlashToken(value, activeToken);
     setSelectedSkill(candidate);
     setValue(next.text);
-    setSelectionStart(next.cursor);
-    setSelectionEnd(next.cursor);
     setDismissedSlashToken("");
-    window.requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(next.cursor, next.cursor);
-      setSelectionStart(next.cursor);
-      setSelectionEnd(next.cursor);
-    });
+    focusTextareaAt(next.cursor);
   };
 
   const commitMentionSelection = (candidate: MentionCandidate) => {
     if (!mentionToken) return;
     const next = buildMentionReplacement(value, mentionToken, candidate);
     setValue(next.text);
-    setSelectionStart(next.cursor);
-    setSelectionEnd(next.cursor);
     setDismissedMentionToken("");
-    window.requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(next.cursor, next.cursor);
-      setSelectionStart(next.cursor);
-      setSelectionEnd(next.cursor);
-    });
+    focusTextareaAt(next.cursor);
   };
 
   const commitCommandSelection = (candidate: SlashCommandEntry) => {
@@ -1061,17 +1072,8 @@ export function GooseComposer({
     // user can append optional arguments or press Enter to execute).
     const next = replaceLeadingSlashToken(value, slashToken, candidate.token);
     setValue(next.text);
-    setSelectionStart(next.cursor);
-    setSelectionEnd(next.cursor);
     setDismissedSlashToken("");
-    window.requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(next.cursor, next.cursor);
-      setSelectionStart(next.cursor);
-      setSelectionEnd(next.cursor);
-    });
+    focusTextareaAt(next.cursor);
   };
 
   const clearSelectedSkill = () => {
@@ -1119,8 +1121,9 @@ export function GooseComposer({
       if (problem) return; // The resolved route is shown beside the composer.
     }
     const pending = pendingSubmissions.current;
-    if (pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
+    if (pending.has(submittedRevision) || (pending.size > 0 && !queueing && !isBtwReady)) return;
     const submittedIds = new Set(availableAttachments.map((item) => item.id));
+    const submittedPastedIds = new Set(pastedTexts.map((item) => item.id));
     pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
     setPendingDrafts(pendingSubmissions.current);
     const payload: ComposerSubmitPayload = {
@@ -1135,7 +1138,7 @@ export function GooseComposer({
 
     setSubmitError("");
     if (submittedIds.size) markAttachmentsProcessing(submittedIds);
-    if (variant !== "big" && transitionSessionId && !queueing) {
+    if (variant !== "big" && transitionSessionId && !queueing && !isBtwReady) {
       recordDetailComposerDeparture({ sessionId: transitionSessionId, boxEl: composerBoxRef.current, textareaEl: textareaRef.current });
     }
     try {
@@ -1143,14 +1146,24 @@ export function GooseComposer({
       if (isStaleScope()) return;
       // Edits made during handoff belong to the next message, even if the text is identical.
       if (draftRevision.current === submittedRevision) {
-        onDraftChange?.("");
-        setValue("");
-        if (textareaRef.current) textareaRef.current.style.height = "";
-        setSelectionStart(0);
-        setSelectionEnd(0);
+        const restoredDraft = recall.consumeRestoredDraftAfterSend();
+        isRecallingRef.current = false;
+        if (restoredDraft) {
+          valueRef.current = restoredDraft.text;
+          onDraftChange?.(restoredDraft.text);
+          setValue(restoredDraft.text);
+          focusTextareaAt(restoredDraft.selectionStart, restoredDraft.selectionEnd);
+        } else {
+          onDraftChange?.("");
+          setValue("");
+          if (textareaRef.current) textareaRef.current.style.height = "";
+          setSelectionStart(0);
+          setSelectionEnd(0);
+        }
         setDismissedSlashToken("");
       }
       setSelectedSkill((current) => current === selectedSkill ? null : current);
+      pasted.removeIds(submittedPastedIds);
       if (submittedIds.size) {
         setAttachments((current) => current.filter((item) => {
           if (!submittedIds.has(item.id)) return true;
@@ -1170,6 +1183,8 @@ export function GooseComposer({
       }
     }
   };
+  const sendRef = useRef(send);
+  sendRef.current = send;
 
   const handleCompositionStart = () => {
     window.clearTimeout(imeEndTimerRef.current);
@@ -1264,6 +1279,26 @@ export function GooseComposer({
       }
     }
 
+    const recalled = recall.handleKeyDown({
+      key: event.key,
+      value,
+      selectionStart: textareaRef.current?.selectionStart ?? selectionStart,
+      selectionEnd: textareaRef.current?.selectionEnd ?? selectionEnd,
+      isComposing,
+      popupOpen: mentionPanelOpen || skillPanelOpen,
+      shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+    });
+    if (recalled) {
+      event.preventDefault();
+      isRecallingRef.current = recalled.active;
+      valueRef.current = recalled.text;
+      setValue(recalled.text);
+      setDismissedSlashToken("");
+      setDismissedMentionToken("");
+      focusTextareaAt(recalled.selectionStart, recalled.selectionEnd);
+      return;
+    }
+
     // 回复进行中：Alt/Option+Enter 排到这次回复之后（Enter 是立即发送）。
     if (queueing && event.key === "Enter" && event.altKey && !event.shiftKey && !isComposing) {
       event.preventDefault();
@@ -1287,36 +1322,30 @@ export function GooseComposer({
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (controlsDisabled) return;
+    if (!canModifyAttachments) return;
     const textarea = textareaRef.current;
     const pasteStart = textarea?.selectionStart ?? selectionStart;
     const pasteEnd = textarea?.selectionEnd ?? selectionEnd;
     const expectedValue = textarea?.value ?? value;
     const text = event.clipboardData?.getData("text/plain") ?? "";
 
+    const foldLongText = pasted.fold;
+
     const restoreFallbackText = (rawText: string) => {
       if (mentionPicker && !mentionPicker.disabled && isSingleUrl(rawText)) {
         setUrlDialog({ url: rawText.trim(), start: pasteStart, end: pasteEnd });
         return;
       }
+      if (foldLongText(rawText)) return;
       const el = textareaRef.current;
       const current = el?.value ?? expectedValue;
       const start = current === expectedValue ? pasteStart : (el?.selectionStart ?? current.length);
       const end = current === expectedValue ? pasteEnd : (el?.selectionEnd ?? current.length);
       const next = insertTextAtSelection(current, start, end, rawText);
       setValue(next.text);
-      setSelectionStart(next.cursor);
-      setSelectionEnd(next.cursor);
       setDismissedSlashToken("");
       setDismissedMentionToken("");
-      window.requestAnimationFrame(() => {
-        const target = textareaRef.current;
-        if (!target) return;
-        target.focus();
-        target.setSelectionRange(next.cursor, next.cursor);
-        setSelectionStart(next.cursor);
-        setSelectionEnd(next.cursor);
-      });
+      focusTextareaAt(next.cursor);
     };
 
     const result = handleComposerPaste(event, {
@@ -1331,6 +1360,11 @@ export function GooseComposer({
     if (mentionPicker && !mentionPicker.disabled && text && isSingleUrl(text)) {
       event.preventDefault();
       setUrlDialog({ url: text.trim(), start: pasteStart, end: pasteEnd });
+      return;
+    }
+
+    if (text && foldLongText(text)) {
+      event.preventDefault();
     }
   };
 
@@ -1341,17 +1375,8 @@ export function GooseComposer({
     const insertion = after && !/^\s/.test(after) ? `${insertText} ` : insertText;
     const cursor = before.length + insertion.length;
     setValue(`${before}${insertion}${after}`);
-    setSelectionStart(cursor);
-    setSelectionEnd(cursor);
     setUrlDialog(null);
-    window.requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(cursor, cursor);
-      setSelectionStart(cursor);
-      setSelectionEnd(cursor);
-    });
+    focusTextareaAt(cursor);
   };
 
   const hasDroppableData = (event: DragEvent<HTMLDivElement>): boolean => {
@@ -1360,7 +1385,7 @@ export function GooseComposer({
   };
 
   const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    if (controlsDisabled || !hasDroppableData(event)) return;
+    if (!canModifyAttachments || !hasDroppableData(event)) return;
     event.preventDefault();
     dragDepthRef.current += 1;
     setDragActive(true);
@@ -1376,7 +1401,7 @@ export function GooseComposer({
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (controlsDisabled || !hasDroppableData(event)) return;
+    if (!canModifyAttachments || !hasDroppableData(event)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   };
@@ -1385,7 +1410,7 @@ export function GooseComposer({
     event.preventDefault();
     dragDepthRef.current = 0;
     setDragActive(false);
-    if (controlsDisabled) return;
+    if (!canModifyAttachments) return;
 
     const paths: string[] = [];
     const text = event.dataTransfer.getData("text/uri-list") || event.dataTransfer.getData("text/plain");
@@ -1431,12 +1456,13 @@ export function GooseComposer({
     setFailedProvider(undefined);
     setModelError("");
     try {
-      await select(selection);
-      selectedModelRef.current = selection;
-      setModelOpen(false);
-      void sendAfterModelSwitch.current?.();
+      await runWithComposerFocusRestore(async () => {
+        await select(selection);
+        selectedModelRef.current = selection;
+        setModelOpen(false);
+        void sendAfterModelSwitch.current?.();
+      }, composerBoxRef.current, textareaRef.current);
     } catch (error) {
-      // Declining the model warning closes the picker with nothing changed.
       if (error instanceof ModelSelectionCancelled) {
         setModelOpen(false);
         return;
@@ -1454,8 +1480,17 @@ export function GooseComposer({
 
   const modelText = modelButtonText(modelPicker, visibleModelOptions);
   const integratedReasoningPicker = useMemo(
-    () => (reasoningPicker ? { ...reasoningPicker, disabled: controlsDisabled || reasoningPicker.disabled } : undefined),
-    [controlsDisabled, reasoningPicker],
+    () => (reasoningPicker ? {
+      ...reasoningPicker,
+      disabled: disabled || reasoningPicker.disabled,
+      onSelect: (effort: ReasoningEffort) =>
+        runWithComposerFocusRestore(
+          () => reasoningPicker.onSelect(effort),
+          composerBoxRef.current,
+          textareaRef.current,
+        ),
+    } : undefined),
+    [disabled, reasoningPicker],
   );
   const voiceButtonTitle = !sttEnabled
     ? "语音识别已关闭"
@@ -1464,7 +1499,7 @@ export function GooseComposer({
       : voiceStatus === "transcribing"
         ? "正在识别语音…"
         : `语音输入（最多 ${maxRecordingSeconds} 秒）`;
-  const voiceButtonDisabled = controlsDisabled || voiceStatus === "transcribing" || !sttEnabled;
+  const voiceButtonDisabled = disabled || voiceStatus === "transcribing" || !sttEnabled;
   const telemetryRibbon = useTelemetryRibbonState(isBig ? null : telemetry);
   const showExpandedRibbon = Boolean(!isBig && telemetry && telemetryRibbon.visible && !telemetryRibbon.collapsed);
   const resolvedLoadingPlaceholder =
@@ -1535,7 +1570,14 @@ export function GooseComposer({
           </div>
         ) : null}
 
-        <AttachmentTray attachments={attachments} onRemove={removeAttachment} />
+        <AttachmentTray
+          attachments={attachments}
+          onRemove={removeAttachment}
+          onRetry={retryAttachment}
+          pastedTexts={pastedTexts}
+          onExpandPastedText={expandPastedText}
+          onRemovePastedText={removePastedText}
+        />
 
         {selectedSkill ? (
           <div className={s.selectedSkillRow}>
@@ -1563,39 +1605,22 @@ export function GooseComposer({
           </div>
         ) : null}
 
-        {voiceStatus !== "idle" ? (
-          <div className={s.voiceActivity} role="status" aria-live="polite">
-            <span className={s.voiceActivityIcon} data-status={voiceStatus}>
-              {voiceStatus === "recording" ? (
-                <AiVoiceIcon aria-hidden="true" />
-              ) : (
-                <LoadingIndicator size="xs" />
-              )}
-            </span>
-            <span className={s.voiceActivityText}>
-              {voiceStatus === "recording" ? "正在录音" : "正在识别"}
-            </span>
-            <span className={s.voiceActivityTime}>
-              {formatVoiceElapsed(voiceElapsedSeconds)}
-            </span>
-            <span className={s.voiceBars} aria-hidden="true">
-              {[0.5, 0.78, 1, 0.78, 0.5].map((weight, index) => (
-                <span
-                  key={index}
-                  style={{
-                    transform: `scaleY(${(0.24 + Math.min(0.7, voiceLevel * weight)).toFixed(3)})`,
-                  }}
-                />
-              ))}
-            </span>
-          </div>
-        ) : null}
+        <VoiceRecordingCapsule
+          status={voiceStatus}
+          elapsedSeconds={voiceElapsedSeconds}
+          waveSamples={voiceWaveSamples}
+          cancelArmed={voiceCancelArmed}
+          onCancel={cancelVoiceRecording}
+          onDone={() => void stopVoiceRecording()}
+        />
 
         <textarea
           ref={textareaRef}
           value={value}
           onChange={(event) => {
-            setValue(event.target.value);
+            const nextVal = event.target.value;
+            setValue(nextVal);
+            recall.recordEdit(nextVal);
             setSelectionStart(event.target.selectionStart);
             setSelectionEnd(event.target.selectionEnd);
             setDismissedSlashToken("");
@@ -1760,6 +1785,7 @@ export function GooseComposer({
             </button>
           </div>
         )}
+        <ComposerRecallHint visible={recall.isRecalling} />
         {queueHint && <div className={s.hintRow} role="status">{queueHint}</div>}
         {submitError ? (
           <ComposerErrorMessage
@@ -1800,7 +1826,7 @@ export function GooseComposer({
               className={s.iconButton}
               type="button"
               onClick={() => void pickFiles()}
-              disabled={controlsDisabled}
+              disabled={!canModifyAttachments}
               title="添加附件"
               aria-label="添加附件"
             >
@@ -1809,7 +1835,7 @@ export function GooseComposer({
             <button
               className={s.iconButton}
               type="button"
-              onClick={toggleVoiceRecording}
+              {...micPointerHandlers}
               disabled={voiceButtonDisabled}
               data-active={voiceStatus !== "idle"}
               data-status={voiceStatus}
@@ -1883,21 +1909,12 @@ export function GooseComposer({
                 reasoningPicker={integratedReasoningPicker}
               />
             ) : null}
-            {modelPicker?.pendingRoute ? (
-              <span
-                className={s.pill}
-                data-testid="composer-pending-route"
-                title={
-                  modelPicker.pendingRoute.state === "awaiting_confirm"
-                    ? `待确认切换为 ${modelPicker.pendingRoute.model}`
-                    : `下轮将切换为 ${modelPicker.pendingRoute.model}`
-                }
-              >
-                {modelPicker.pendingRoute.state === "awaiting_confirm"
-                  ? `待确认切换为 ${modelPicker.pendingRoute.model}`
-                  : `下轮将切换为 ${modelPicker.pendingRoute.model}`}
-              </span>
-            ) : null}
+            <PendingRoutePills
+              pendingRoute={modelPicker?.pendingRoute}
+              onCancelPendingRoute={onCancelPendingRoute}
+              pendingReasoningEffort={pendingReasoningEffort}
+              onCancelPendingReasoning={onCancelPendingReasoning}
+            />
             {showMeta && (
               <>
                 <span className={s.pill}>本地模式</span>
@@ -1936,7 +1953,7 @@ export function GooseComposer({
                   : `${submitLabel}（${submitHint}）`)}
               >
                 <SendIcon />
-                <span>{switchingSessionModel ? "切换中…" : confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}</span>
+                <span>{isBtwReady ? "侧边提问" : switchingSessionModel ? "切换中…" : confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}</span>
               </button>
             )}
           </div>

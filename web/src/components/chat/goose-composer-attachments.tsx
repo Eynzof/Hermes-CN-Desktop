@@ -1,8 +1,143 @@
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import type { PendingRouteView } from "@hermes/protocol";
+import { LoadingIndicator } from "@hermes/shared-ui";
+import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import { fileNameFromPath, isImagePath } from "@/lib/composer-prompt";
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
+import { reasoningEffortShortLabel, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { truncateMiddle } from "@/lib/truncate-middle";
+import { isVoiceSetupErrorMessage } from "@/lib/voice";
 import type { ComposerAttachment } from "./composer-types";
+import { formatVoiceElapsed, type ComposerVoiceStatus } from "./use-composer-voice";
 import s from "./goose-composer.module.css";
+import a from "./goose-composer-attachments.module.css";
+
+export function ComposerErrorMessage({
+  message,
+  onConfigureVoice,
+}: {
+  message: string;
+  onConfigureVoice?: () => void;
+}) {
+  if (message === SAVED_MICROPHONE_BLOCK) {
+    return <div className={s.errorText}><MicrophonePermissionRecovery recordingError className={s.errorAction} /></div>;
+  }
+  const showVoiceSetup = isVoiceSetupErrorMessage(message);
+  return (
+    <div className={s.errorText}>
+      <span>{message}</span>
+      {showVoiceSetup && onConfigureVoice ? (
+        <button type="button" className={s.errorAction} onClick={onConfigureVoice}>
+          去配置语音
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const LONG_PASTE_CHAR_THRESHOLD = 2500;
+export const LONG_PASTE_LINE_THRESHOLD = 35;
+
+export interface PastedTextAttachment {
+  id: string;
+  text: string;
+  preview: string;
+  lineCount: number;
+  charCount: number;
+}
+
+export function countTextLines(text: string): number {
+  if (!text) return 0;
+  return text.split(/\r\n|\r|\n/).length;
+}
+
+export function shouldFoldPastedText(text: string): boolean {
+  if (!text) return false;
+  return text.length > LONG_PASTE_CHAR_THRESHOLD || countTextLines(text) > LONG_PASTE_LINE_THRESHOLD;
+}
+
+export function createPastedTextAttachment(text: string, index = 0): PastedTextAttachment {
+  const lines = text.split(/\r\n|\r|\n/);
+  const firstNonEmpty = lines.find((line) => line.trim().length > 0)?.trim() ?? "长文本粘贴";
+  const preview = firstNonEmpty.length > 48 ? `${firstNonEmpty.slice(0, 48)}…` : firstNonEmpty;
+  return {
+    id: `paste-${Date.now()}-${index}-${Math.random().toString(16).slice(2)}`,
+    text,
+    preview,
+    lineCount: lines.length,
+    charCount: text.length,
+  };
+}
+
+/** Combine user prompt text with any folded pasted-text cards cleanly without Core changes. */
+export function assemblePromptWithPastedTexts(
+  text: string,
+  pastedTexts: readonly PastedTextAttachment[],
+): string {
+  const parts: string[] = [];
+  const trimmed = text.trim();
+  if (trimmed) parts.push(trimmed);
+  for (const item of pastedTexts) {
+    if (item.text) parts.push(item.text);
+  }
+  return parts.join("\n\n");
+}
+
+/** Cohesive state + synchronized ref for folded long-paste attachment cards. */
+export function usePastedTextAttachments(draftRevision: MutableRefObject<number>) {
+  const [pastedTexts, setPastedTexts] = useState<PastedTextAttachment[]>([]);
+  const pastedTextsRef = useRef<PastedTextAttachment[]>([]);
+  pastedTextsRef.current = pastedTexts;
+
+  const clear = useCallback(() => {
+    pastedTextsRef.current = [];
+    setPastedTexts([]);
+  }, []);
+
+  const fold = useCallback((rawText: string): boolean => {
+    if (!shouldFoldPastedText(rawText)) return false;
+    setPastedTexts((current) => {
+      draftRevision.current += 1;
+      const next = [...current, createPastedTextAttachment(rawText, current.length)];
+      pastedTextsRef.current = next;
+      return next;
+    });
+    return true;
+  }, [draftRevision]);
+
+  const take = useCallback((id: string): PastedTextAttachment | null => {
+    const target = pastedTextsRef.current.find((item) => item.id === id) ?? null;
+    if (!target) return null;
+    setPastedTexts((current) => {
+      const next = current.filter((item) => item.id !== id);
+      pastedTextsRef.current = next;
+      return next;
+    });
+    return target;
+  }, []);
+
+  const remove = useCallback((id: string) => {
+    setPastedTexts((current) => {
+      if (!current.some((item) => item.id === id)) return current;
+      draftRevision.current += 1;
+      const next = current.filter((item) => item.id !== id);
+      pastedTextsRef.current = next;
+      return next;
+    });
+  }, [draftRevision]);
+
+  const removeIds = useCallback((ids: ReadonlySet<string>) => {
+    if (!ids.size) return;
+    setPastedTexts((current) => {
+      const next = current.filter((item) => !ids.has(item.id));
+      pastedTextsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  return { items: pastedTexts, ref: pastedTextsRef, clear, fold, take, remove, removeIds };
+}
 
 function normalizeDroppedPath(value: string): string | null {
   const text = value.trim();
@@ -84,6 +219,13 @@ export function isAttachmentBusy(attachment: ComposerAttachment): boolean {
   return attachment.status === "uploading" || attachment.status === "processing";
 }
 
+export function isIndeterminateUpload(attachment: ComposerAttachment): boolean {
+  return (
+    attachment.status === "uploading" &&
+    (attachment.progress === undefined || !Number.isFinite(attachment.progress) || attachment.progress <= 0)
+  );
+}
+
 function formatAttachmentSize(size?: number): string {
   if (!Number.isFinite(size)) return "";
   const value = Number(size);
@@ -92,10 +234,15 @@ function formatAttachmentSize(size?: number): string {
   return `${Math.max(0, Math.round(value))} B`;
 }
 
-function attachmentDetail(attachment: ComposerAttachment): string {
+export function attachmentDetail(attachment: ComposerAttachment): string {
   if (attachment.error) return attachment.error;
-  if (attachment.status === "uploading") return `上传中 ${attachment.progress ?? 0}%`;
-  if (attachment.status === "processing") return "处理中";
+  if (attachment.status === "uploading") {
+    if (isIndeterminateUpload(attachment)) return "上传中…";
+    const pct = Math.round(attachment.progress ?? 0);
+    if (pct >= 100) return "确认中…";
+    return `上传中 ${pct}%`;
+  }
+  if (attachment.status === "processing") return "处理中…";
   if (attachment.status === "done") return "已添加";
   const size = formatAttachmentSize(attachment.size);
   if (size) return size;
@@ -107,50 +254,308 @@ function attachmentDetail(attachment: ComposerAttachment): string {
 export function AttachmentTray({
   attachments,
   onRemove,
+  onRetry,
+  pastedTexts,
+  onExpandPastedText,
+  onRemovePastedText,
 }: {
   attachments: ComposerAttachment[];
   onRemove: (id: string) => void;
+  onRetry?: (id: string) => void;
+  pastedTexts?: readonly PastedTextAttachment[];
+  onExpandPastedText?: (id: string) => void;
+  onRemovePastedText?: (id: string) => void;
 }) {
-  if (!attachments.length) return null;
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
+  const lightbox = lightboxId
+    ? attachments.find((item) => item.id === lightboxId && item.kind === "image" && Boolean(item.previewUrl)) ?? null
+    : null;
+
+  useEffect(() => {
+    if (lightboxId && !lightbox) setLightboxId(null);
+  }, [lightbox, lightboxId]);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setLightboxId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightbox]);
+
+  const hasPasted = Boolean(pastedTexts?.length);
+  if (!attachments.length && !hasPasted) return null;
 
   return (
-    <div className={s.attachmentTray}>
-      {attachments.map((attachment) => (
-        <span
-          key={attachment.id}
-          className={s.attachmentChip}
-          data-kind={attachment.kind}
-          data-status={attachment.status}
-          title={attachment.error || attachment.path || attachment.name}
-        >
-          {attachment.kind === "image" && attachment.previewUrl ? (
-            <span className={s.attachmentPreview}>
-              <img src={attachment.previewUrl} alt="" />
-            </span>
-          ) : (
-            <span className={s.attachmentIcon} aria-hidden="true">
-              {attachment.kind === "directory" ? "□" : attachment.kind === "image" ? "▧" : "▤"}
-            </span>
-          )}
-          <span className={s.attachmentMeta}>
-            <span className={s.attachmentName}>{attachment.name}</span>
-            <span className={s.attachmentDetail}>{attachmentDetail(attachment)}</span>
-            {attachment.status === "uploading" ? (
-              <span className={s.attachmentProgress} aria-hidden="true">
-                <span style={{ transform: `scaleX(${Math.max(0, Math.min(100, attachment.progress ?? 0)) / 100})` }} />
+    <>
+      <div className={s.attachmentTray}>
+        {attachments.map((attachment) => {
+          const indeterminate = isIndeterminateUpload(attachment);
+          const displayName = truncateMiddle(attachment.name, 28);
+          return (
+            <span
+              key={attachment.id}
+              className={s.attachmentChip}
+              data-kind={attachment.kind}
+              data-status={attachment.status}
+              title={attachment.error || attachment.path || attachment.name}
+            >
+              {attachment.kind === "image" && attachment.previewUrl ? (
+                <button
+                  type="button"
+                  className={a.previewButton}
+                  onClick={() => setLightboxId(attachment.id)}
+                  aria-label={`预览图片 ${attachment.name}`}
+                  title={`点击放大预览 ${attachment.name}`}
+                >
+                  <span className={s.attachmentPreview}>
+                    <img src={attachment.previewUrl} alt={attachment.name} />
+                  </span>
+                </button>
+              ) : (
+                <span className={s.attachmentIcon} aria-hidden="true">
+                  {attachment.kind === "directory" ? "□" : attachment.kind === "image" ? "▧" : "▤"}
+                </span>
+              )}
+              <span className={s.attachmentMeta}>
+                <span className={s.attachmentName}>{displayName}</span>
+                <span className={s.attachmentDetail}>
+                  {indeterminate || attachment.status === "processing" ? (
+                    <span className={a.uploadStatusRow}>
+                      <LoadingIndicator size="xs" />
+                      <span>{attachmentDetail(attachment)}</span>
+                    </span>
+                  ) : (
+                    attachmentDetail(attachment)
+                  )}
+                </span>
+                {attachment.status === "uploading" ? (
+                  indeterminate ? (
+                    <span className={a.indeterminateBar} aria-hidden="true" data-indeterminate="true">
+                      <span />
+                    </span>
+                  ) : (
+                    <span className={s.attachmentProgress} aria-hidden="true">
+                      <span
+                        style={{
+                          transform: `scaleX(${Math.max(0, Math.min(100, attachment.progress ?? 0)) / 100})`,
+                        }}
+                      />
+                    </span>
+                  )
+                ) : null}
               </span>
-            ) : null}
-          </span>
-          <button
-            type="button"
-            onClick={() => onRemove(attachment.id)}
-            disabled={isAttachmentBusy(attachment)}
-            aria-label={`移除 ${attachment.name}`}
+              <span className={a.pastedActions}>
+                {attachment.status === "error" && onRetry ? (
+                  <button
+                    type="button"
+                    className={a.retryButton}
+                    onClick={() => onRetry(attachment.id)}
+                    aria-label={`重试 ${attachment.name}`}
+                  >
+                    ↻ 重试
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => onRemove(attachment.id)}
+                  disabled={isAttachmentBusy(attachment)}
+                  aria-label={`移除 ${attachment.name}`}
+                >
+                  ×
+                </button>
+              </span>
+            </span>
+          );
+        })}
+
+        {pastedTexts?.map((card) => (
+          <span
+            key={card.id}
+            className={a.pastedCard}
+            data-kind="pasted-text"
+            data-testid="pasted-text-card"
+            title={card.preview}
           >
-            ×
-          </button>
+            <span className={a.pastedIcon} aria-hidden="true">▤</span>
+            <span className={a.pastedMeta}>
+              <span className={a.pastedPreview}>{card.preview}</span>
+              <span className={a.pastedStats}>{`${card.lineCount} 行 · ${card.charCount} 字`}</span>
+            </span>
+            <span className={a.pastedActions}>
+              {onExpandPastedText ? (
+                <button
+                  type="button"
+                  className={a.expandButton}
+                  onClick={() => onExpandPastedText(card.id)}
+                  aria-label="展开为正文"
+                >
+                  ✎ 展开为正文
+                </button>
+              ) : null}
+              {onRemovePastedText ? (
+                <button
+                  type="button"
+                  className={a.removeButton}
+                  onClick={() => onRemovePastedText(card.id)}
+                  aria-label="移除粘贴文本"
+                >
+                  ×
+                </button>
+              ) : null}
+            </span>
+          </span>
+        ))}
+      </div>
+
+      {lightbox && lightbox.previewUrl ? (
+        <div
+          className={a.lightboxBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`预览 ${lightbox.name}`}
+          data-testid="attachment-lightbox"
+          onClick={() => setLightboxId(null)}
+        >
+          <div className={a.lightboxDialog} onClick={(event) => event.stopPropagation()}>
+            <div className={a.lightboxHeader}>
+              <span className={a.lightboxTitle}>{lightbox.name}</span>
+              <button
+                type="button"
+                className={a.removeButton}
+                onClick={() => setLightboxId(null)}
+                aria-label="关闭图片预览"
+              >
+                ×
+              </button>
+            </div>
+            <img className={a.lightboxImage} src={lightbox.previewUrl} alt={lightbox.name} />
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function VoiceRecordingCapsule({
+  status,
+  elapsedSeconds,
+  waveSamples,
+  cancelArmed,
+  onCancel,
+  onDone,
+}: {
+  status: ComposerVoiceStatus;
+  elapsedSeconds: number;
+  waveSamples: readonly number[];
+  cancelArmed: boolean;
+  onCancel: () => void;
+  onDone: () => void;
+}) {
+  if (status === "idle") return null;
+  return (
+    <div
+      className={a.voiceCapsule}
+      role="status"
+      aria-live="polite"
+      data-status={status}
+      data-cancel-armed={cancelArmed ? "true" : undefined}
+      data-testid="voice-recording-capsule"
+    >
+      {status === "recording" ? (
+        <button type="button" className={a.voiceCancelBtn} onClick={onCancel} aria-label="取消录音" title="取消录音（Esc）">
+          × 取消
+        </button>
+      ) : (
+        <span className={s.voiceActivityIcon} data-status={status}>
+          <LoadingIndicator size="xs" />
         </span>
-      ))}
+      )}
+      <span className={s.voiceActivityText}>
+        {cancelArmed ? "松手取消录音" : status === "recording" ? "正在录音" : "正在识别…"}
+      </span>
+      <span className={a.voiceBars} aria-hidden="true">
+        {waveSamples.map((sample, index) => (
+          <span key={index} style={{ transform: `scaleY(${(0.2 + Math.min(0.8, sample * 0.95)).toFixed(3)})` }} />
+        ))}
+      </span>
+      <span className={s.voiceActivityTime}>{formatVoiceElapsed(elapsedSeconds)}</span>
+      {status === "recording" ? (
+        <button type="button" className={a.voiceDoneBtn} onClick={onDone} aria-label="完成录音" title="完成并转写">
+          ✓ 完成
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export function PendingRoutePills({
+  pendingRoute,
+  onCancelPendingRoute,
+  pendingReasoningEffort,
+  onCancelPendingReasoning,
+}: {
+  pendingRoute?: PendingRouteView | null;
+  onCancelPendingRoute?: () => void | Promise<void>;
+  pendingReasoningEffort?: ReasoningEffort | null;
+  onCancelPendingReasoning?: () => void | Promise<void>;
+}) {
+  const routeLabel = pendingRoute
+    ? pendingRoute.state === "awaiting_confirm"
+      ? `待确认切换为 ${pendingRoute.model}`
+      : `下轮将切换为 ${pendingRoute.model}`
+    : "";
+  const routeTitle = onCancelPendingRoute ? routeLabel : `${routeLabel}（可在模型选择器中改选）`;
+  return (
+    <>
+      {pendingRoute ? (
+        <span className={a.pendingPill} data-testid="composer-pending-route" title={routeTitle}>
+          <span className={a.pendingPillText}>{routeLabel}</span>
+          {onCancelPendingRoute ? (
+            <button
+              type="button"
+              className={a.pendingPillClose}
+              onClick={() => void onCancelPendingRoute()}
+              aria-label="取消下轮模型切换"
+              title="取消下轮切换"
+            >
+              ×
+            </button>
+          ) : null}
+        </span>
+      ) : null}
+      {pendingReasoningEffort ? (
+        <span
+          className={a.pendingPill}
+          data-testid="composer-pending-reasoning"
+          title={`下轮思考深度将切换为 ${reasoningEffortShortLabel(pendingReasoningEffort)}`}
+        >
+          <span className={a.pendingPillText}>{`下轮思考：${reasoningEffortShortLabel(pendingReasoningEffort)}`}</span>
+          {onCancelPendingReasoning ? (
+            <button
+              type="button"
+              className={a.pendingPillClose}
+              onClick={() => void onCancelPendingReasoning()}
+              aria-label="取消下轮思考深度切换"
+              title="取消下轮思考深度"
+            >
+              ×
+            </button>
+          ) : null}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+export function ComposerRecallHint({ visible }: { visible: boolean }) {
+  if (!visible) return null;
+  return (
+    <div className={a.recallHint} role="status" data-testid="composer-recall-hint">
+      回忆历史消息 · Esc 返回草稿
     </div>
   );
 }

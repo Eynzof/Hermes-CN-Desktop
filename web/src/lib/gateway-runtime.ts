@@ -39,6 +39,7 @@ import {
 import { extractRouteFromSessionPayload } from "@/lib/session-route";
 import { SessionResumeResult } from "@hermes/protocol";
 import { mountedSessionOwnerAtom, recordSessionRouteAtom } from "@/stores/session-route";
+import { dispatchBtwCompleteEvent } from "@/stores/btw";
 import {
   applyGatewayEventAtom,
   appendNoticeAtom,
@@ -120,6 +121,10 @@ function applyGatewayEventAndSync(
   ));
   const priorOwner = sid && store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile;
   if (priorOwner && priorOwner !== owner) return;
+  if (event.type === "btw.complete" && owner) {
+    dispatchBtwCompleteEvent(store, owner, event);
+    return;
+  }
   if (event.type === "session.title") {
     if (!owner || !sid || staleRoute) return;
     const binding = sessionAttachment(sid, owner);

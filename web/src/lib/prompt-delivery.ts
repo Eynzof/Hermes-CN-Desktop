@@ -5,6 +5,8 @@ import { RouteMismatchError, RouteUnconfirmedError } from "./session-route";
 export interface PromptNotice {
   status: "unsent" | "uncertain" | "checking" | "retrying";
   reason: string;
+  /** Structured flag when delivery was definitively refused before admission (non-retryable). */
+  rejected?: boolean;
   check(): void;
   resend(): void;
   /** Invalidate this notice and abort any late receipt / resend action (H192 P1-6). */
@@ -25,6 +27,9 @@ const PREPARE_TIMEOUT_MS = 60_000;
 
 function rejectedBeforeAdmission(error: unknown): boolean {
   if (error instanceof RouteMismatchError || error instanceof RouteUnconfirmedError) return true;
+  if (error && typeof error === "object" && (error as { outboxRefusal?: unknown }).outboxRefusal === "refused") {
+    return true;
+  }
   return error instanceof GatewayRpcError && [-32602, -32601, 4001, 4009].includes(error.code);
 }
 
@@ -33,16 +38,18 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
   let generation = 0;
   let notice: PromptNotice["status"] | null = null;
   let reason = "";
+  let rejected = false;
   let uncertainAttempt = false;
 
   function show(status: PromptNotice["status"] | null) {
     notice = status;
-    actions.show(status && { status, reason, check, resend, dismiss });
+    actions.show(status && { status, reason, ...(status === "unsent" ? { rejected } : {}), check, resend, dismiss });
   }
 
   function dismiss() {
     ++generation;
     receipts.abort();
+    rejected = false;
     uncertainAttempt = false;
     show(null);
   }
@@ -52,6 +59,7 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
     if (!uncertainAttempt) return;
     ++generation;
     receipts.abort();
+    rejected = false;
     uncertainAttempt = false;
     actions.recovered();
     show(null);
@@ -99,6 +107,7 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
       if (generation !== current || dispatched) return;
       ++generation;
       reason = expired.message;
+      rejected = false;
       actions.failed(expired);
       show(uncertainAttempt ? "uncertain" : "unsent");
     }
@@ -117,6 +126,7 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
       await actions.send(dispatch, retry);
       if (generation === current) {
         receipts.abort();
+        rejected = false;
         uncertainAttempt = false;
         show(null);
       }
@@ -135,7 +145,9 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
       }
       const failure = error instanceof Error ? error : new Error(String(error));
       reason = humanizeGatewayError(failure);
-      uncertainAttempt ||= dispatched && !rejectedBeforeAdmission(error);
+      const isRejected = rejectedBeforeAdmission(error);
+      uncertainAttempt ||= dispatched && !isRejected;
+      rejected = !uncertainAttempt && isRejected;
       if (uncertainAttempt) {
         const delivered = await reconcile();
         if (generation !== current) {
