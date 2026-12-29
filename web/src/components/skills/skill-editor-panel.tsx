@@ -1,4 +1,5 @@
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { ChatSaveIcon } from "@hermes/icons";
 import type { SkillInfo } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
@@ -11,12 +12,12 @@ import {
   clearSkillSaveUnverified404,
   currentCoreConnectionKey,
   isLatestSkillSaveSeq,
-  isSkillSaveUnverified404,
-  markSkillSaveUnverified404,
+  markSkillSaveUnverified404ByKey,
   releaseSkillSaveSlot,
   useIsSkillSaveInFlight,
-  useSkillSaveUnverified404RecordedAt,
+  useSkillSaveUnverified404Record,
 } from "@/lib/skill-save-guard";
+import { hasSkillPathHints, verifySkillMutationTargetSync } from "@/lib/skill-target-verify";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
   clearParkedSkillDraft,
@@ -72,10 +73,11 @@ export function SkillEditorPanel({
   onCancel,
   onRefetchSkills,
 }: SkillEditorPanelProps) {
+  const queryClient = useContext(QueryClientContext);
   const confirmApi = useOptionalConfirm();
   const updateContent = useUpdateSkillContent(profileOverride);
   const inFlightSave = useIsSkillSaveInFlight(profileName, skill.name);
-  const unverified404At = useSkillSaveUnverified404RecordedAt(profileName, skill.name);
+  const unverified404Record = useSkillSaveUnverified404Record(profileName, skill.name);
 
   // Preserve parked draft/baseline even across an unexpected remount.
   const [baseline, setBaseline] = useState(
@@ -133,25 +135,37 @@ export function SkillEditorPanel({
     [capturedPath, latestContentPath, skill],
   );
 
-  // Clear persisted 404 unverified lock ONLY after a post-404 refresh completes cleanly and confirms target exists (R3 P1-1).
+  const skillsQueryState = queryClient?.getQueryState<SkillInfo[]>(["skills", profileName]);
+  const qsStatus = skillsQueryState?.status;
+  const qsFetchStatus = skillsQueryState?.fetchStatus;
+  const qsDataUpdatedAt = skillsQueryState?.dataUpdatedAt ?? listDataUpdatedAt;
+  const qsDataUpdateCount = skillsQueryState ? skillsQueryState.dataUpdateCount : null;
+
+  // Clear persisted 404 unverified lock ONLY after a post-404 refresh completes cleanly and confirms target exists (R3/R4 P1-1).
   useEffect(() => {
-    if (
-      unverified404At !== null &&
-      !listFetching &&
-      !listStaleOrFailed &&
-      !targetMissing &&
-      listDataUpdatedAt > unverified404At
-    ) {
+    if (unverified404Record === null) return;
+    if (listFetching || listStaleOrFailed || targetMissing) return;
+    if (skillsQueryState && (qsStatus !== "success" || qsFetchStatus === "fetching")) return;
+    const refreshedAfter404 =
+      qsDataUpdatedAt > unverified404Record.dataUpdatedAt ||
+      (unverified404Record.dataUpdateCount !== null &&
+        qsDataUpdateCount !== null &&
+        qsDataUpdateCount > unverified404Record.dataUpdateCount);
+    if (refreshedAfter404) {
       clearSkillSaveUnverified404(profileName, skill.name);
     }
   }, [
-    listDataUpdatedAt,
     listFetching,
     listStaleOrFailed,
     profileName,
+    qsDataUpdateCount,
+    qsDataUpdatedAt,
+    qsFetchStatus,
+    qsStatus,
     skill.name,
+    skillsQueryState,
     targetMissing,
-    unverified404At,
+    unverified404Record,
   ]);
 
   // If disk content refreshes while clean, sync both baseline and draft smoothly.
@@ -199,7 +213,7 @@ export function SkillEditorPanel({
   const charCount = useMemo(() => countUnicodeCodePoints(draft), [draft]);
 
   const targetUnverified =
-    targetMissing || targetReadOnly || listStaleOrFailed || unverified404At !== null;
+    targetMissing || targetReadOnly || listStaleOrFailed || unverified404Record !== null;
   const saveBlockedByState =
     effectiveSaving || !isDirty || targetUnverified || Boolean(staticPathConflict);
 
@@ -235,55 +249,68 @@ export function SkillEditorPanel({
     const controller = new AbortController();
     verifyControllerRef.current = controller;
 
+    let putStarted = false;
     try {
-      // P0 live pre-save path verification + post-await re-verification against latest UI/list state (R3 P0).
+      // P0 live pre-save path verification + synchronous QueryClient/runtime check right before PUT (R4 P0).
+      let freshPath: string | null = null;
+      let freshContent: string | null = null;
       if (
-        (skill.skill_file || skill.source_path || capturedPath) &&
+        hasSkillPathHints(queryClient, targetProfile, skill, latestContentPath, capturedPath) &&
         typeof fetchSkillContentFresh === "function"
       ) {
         const fresh = await fetchSkillContentFresh(targetSkill, targetProfile, controller.signal);
-        const latest = latestStateRef.current;
-        if (
-          controller.signal.aborted ||
-          !mountedRef.current ||
-          latest.profileName !== targetProfile ||
-          latest.skill.name !== targetSkill ||
-          getProfileSwitchGeneration() !== startSoftGen ||
-          currentCoreConnectionKey() !== startConnKey
-        ) {
-          return;
+        if (verifyControllerRef.current === controller) {
+          verifyControllerRef.current = null;
         }
-        if (
-          latest.targetMissing ||
-          latest.targetReadOnly ||
-          latest.listStaleOrFailed ||
-          isSkillSaveUnverified404(targetProfile, targetSkill)
-        ) {
-          setSaveError("校验期间技能列表状态已变化或刷新失败，已中止保存，请刷新确认后再保存。");
-          return;
-        }
-        const liveConflict =
-          detectSkillPathConflict(latest.skill, fresh.path, latest.capturedPath) ??
-          (latest.latestContentPath
-            ? detectSkillPathConflict(latest.skill, latest.latestContentPath, latest.capturedPath) ??
-              detectSkillPathConflict(
-                { skill_file: latest.latestContentPath },
-                fresh.path,
-                latest.capturedPath,
-              )
-            : null);
-        if (liveConflict) {
-          setSaveError(liveConflict);
-          onRefetchSkills?.();
-          return;
-        }
-        if (fresh.content !== latest.baseline && !latest.externallyModified) {
-          setLiveDiskChangedContent(fresh.content);
-          setSaveError("检测到磁盘上的 SKILL.md 在编辑期间已被更新，请确认内容后再次点击「保存修改」以覆盖。");
-          return;
-        }
+        freshPath = fresh.path ?? null;
+        freshContent = fresh.content;
       }
 
+      const latest = latestStateRef.current;
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        latest.profileName !== targetProfile ||
+        latest.skill.name !== targetSkill ||
+        getProfileSwitchGeneration() !== startSoftGen
+      ) {
+        return;
+      }
+
+      const verification = verifySkillMutationTargetSync({
+        mode: "save",
+        queryClient,
+        targetProfile,
+        skillName: targetSkill,
+        initialSkill: skill,
+        fallbackLiveSkill: latest.skill,
+        fallbackListError: latest.listStaleOrFailed,
+        fallbackTargetMissing: latest.targetMissing,
+        fallbackTargetReadOnly: latest.targetReadOnly,
+        capturedPath: latest.capturedPath,
+        loadedContentPath: latest.latestContentPath,
+        freshPath,
+        startConnectionKey: startConnKey,
+        wasInitiallyEditable: !targetReadOnly,
+      });
+      if (!verification.ok) {
+        setSaveError(verification.message);
+        if (verification.shouldRefetch) {
+          onRefetchSkills?.();
+        }
+        return;
+      }
+      if (
+        freshContent !== null &&
+        freshContent !== latest.baseline &&
+        !latest.externallyModified
+      ) {
+        setLiveDiskChangedContent(freshContent);
+        setSaveError("检测到磁盘上的 SKILL.md 在编辑期间已被更新，请确认内容后再次点击「保存修改」以覆盖。");
+        return;
+      }
+
+      putStarted = true;
       await updateContent.mutateAsync(
         attachSkillSaveToken(
           {
@@ -314,8 +341,22 @@ export function SkillEditorPanel({
         onSaved(`已保存「${displayName}」的 SKILL.md。`);
       }
     } catch (err) {
+      const { status } = parseSkillHttpError(err);
+      // Persist 404 guard before any UI liveness check so switch-away mid-PUT or preflight 404s
+      // never lose protection (idempotent with useUpdateSkillContent's mutation-layer recording).
+      if ((putStarted || !controller.signal.aborted) && status === 404) {
+        const qs = queryClient?.getQueryState<SkillInfo[]>(["skills", targetProfile]);
+        markSkillSaveUnverified404ByKey(
+          slot.key,
+          qs?.dataUpdatedAt ?? latestStateRef.current.listDataUpdatedAt,
+          qs ? qs.dataUpdateCount : null,
+        );
+        if (queryClient && currentCoreConnectionKey() === startConnKey) {
+          void queryClient.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true });
+        }
+      }
       if (
-        controller.signal.aborted ||
+        (!putStarted && controller.signal.aborted) ||
         !mountedRef.current ||
         identityRef.current !== startIdentity ||
         getProfileSwitchGeneration() !== startSoftGen ||
@@ -323,17 +364,13 @@ export function SkillEditorPanel({
       ) {
         return;
       }
-      const { status } = parseSkillHttpError(err);
       const formatted = formatSkillContentSaveError(targetSkill, err);
       setSaveError(formatted.message);
-      if (formatted.shouldRefetch || status === 404) {
-        // Record the LATEST listDataUpdatedAt observed when 404 arrives (not click time) so
-        // an intervening refresh before 404 cannot prematurely unlock the 404 guard (R3 P1-1).
-        markSkillSaveUnverified404(
-          targetProfile,
-          targetSkill,
-          latestStateRef.current.listDataUpdatedAt,
-        );
+      if (
+        (formatted.shouldRefetch || status === 404) &&
+        (!queryClient ||
+          queryClient.getQueryState(["skills", targetProfile])?.fetchStatus !== "fetching")
+      ) {
         onRefetchSkills?.();
       }
     } finally {
@@ -446,7 +483,7 @@ export function SkillEditorPanel({
         >
           该技能当前处于只读/必选状态，已保留你的草稿以便复制挽救；恢复可编辑态后方可保存。
         </Alert>
-      ) : listStaleOrFailed || unverified404At !== null ? (
+      ) : listStaleOrFailed || unverified404Record !== null ? (
         <Alert
           tone="warning"
           size="sm"

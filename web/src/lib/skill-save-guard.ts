@@ -38,9 +38,14 @@ interface ActiveSaveSlot {
   token: symbol;
 }
 
+export interface SkillSaveUnverified404Record {
+  dataUpdatedAt: number;
+  dataUpdateCount: number | null;
+}
+
 const activeSaveSlots = new Map<string, ActiveSaveSlot>();
 const latestSeqByKey = new Map<string, number>();
-const unverified404RecordedAt = new Map<string, number>();
+const unverified404Records = new Map<string, SkillSaveUnverified404Record>();
 const ownedTokensByInput = new WeakMap<object, symbol>();
 const listeners = new Set<() => void>();
 
@@ -130,46 +135,93 @@ export function useIsSkillSaveInFlight(profile: string, skillName: string): bool
 }
 
 /**
- * Records that saving `(profile, skillName)` returned 404 at the given
- * `recordedDataUpdatedAt` baseline. Persists across component unmounts and
- * profile switches until a newer list refresh completes cleanly.
+ * Records that saving the given slot key returned 404 at the observed
+ * `dataUpdatedAt` / `dataUpdateCount` baseline. Persists across component
+ * unmounts and profile switches until a newer list refresh completes cleanly.
  */
+export function markSkillSaveUnverified404ByKey(
+  key: string,
+  recordedDataUpdatedAt: number,
+  recordedDataUpdateCount: number | null = null,
+): void {
+  const prev = unverified404Records.get(key);
+  const nextUpdatedAt = Math.max(prev?.dataUpdatedAt ?? -1, recordedDataUpdatedAt);
+  const nextUpdateCount =
+    recordedDataUpdateCount === null
+      ? (prev?.dataUpdateCount ?? null)
+      : prev?.dataUpdateCount !== undefined && prev.dataUpdateCount !== null
+        ? Math.max(prev.dataUpdateCount, recordedDataUpdateCount)
+        : recordedDataUpdateCount;
+  if (
+    prev &&
+    prev.dataUpdatedAt === nextUpdatedAt &&
+    prev.dataUpdateCount === nextUpdateCount
+  ) {
+    return;
+  }
+  unverified404Records.set(key, {
+    dataUpdatedAt: nextUpdatedAt,
+    dataUpdateCount: nextUpdateCount,
+  });
+  notify();
+}
+
 export function markSkillSaveUnverified404(
   profile: string,
   skillName: string,
   recordedDataUpdatedAt: number,
+  recordedDataUpdateCount: number | null = null,
 ): void {
-  const key = skillSaveSlotKey(profile, skillName);
-  unverified404RecordedAt.set(key, recordedDataUpdatedAt);
-  notify();
+  markSkillSaveUnverified404ByKey(
+    skillSaveSlotKey(profile, skillName),
+    recordedDataUpdatedAt,
+    recordedDataUpdateCount,
+  );
 }
 
-export function clearSkillSaveUnverified404(profile: string, skillName: string): void {
-  const key = skillSaveSlotKey(profile, skillName);
-  if (unverified404RecordedAt.delete(key)) {
+export function clearSkillSaveUnverified404ByKey(key: string): void {
+  if (unverified404Records.delete(key)) {
     notify();
   }
 }
 
+export function clearSkillSaveUnverified404(profile: string, skillName: string): void {
+  clearSkillSaveUnverified404ByKey(skillSaveSlotKey(profile, skillName));
+}
+
 export function isSkillSaveUnverified404(profile: string, skillName: string): boolean {
-  return unverified404RecordedAt.has(skillSaveSlotKey(profile, skillName));
+  return unverified404Records.has(skillSaveSlotKey(profile, skillName));
+}
+
+export function getSkillSaveUnverified404Record(
+  profile: string,
+  skillName: string,
+): SkillSaveUnverified404Record | null {
+  return unverified404Records.get(skillSaveSlotKey(profile, skillName)) ?? null;
+}
+
+export function useSkillSaveUnverified404Record(
+  profile: string,
+  skillName: string,
+): SkillSaveUnverified404Record | null {
+  const key = skillSaveSlotKey(profile, skillName);
+  return useSyncExternalStore(
+    subscribe,
+    () => unverified404Records.get(key) ?? null,
+    () => null,
+  );
 }
 
 export function useSkillSaveUnverified404RecordedAt(
   profile: string,
   skillName: string,
 ): number | null {
-  const key = skillSaveSlotKey(profile, skillName);
-  return useSyncExternalStore(
-    subscribe,
-    () => unverified404RecordedAt.get(key) ?? null,
-    () => null,
-  );
+  return useSkillSaveUnverified404Record(profile, skillName)?.dataUpdatedAt ?? null;
 }
 
 export function __resetSkillSaveGuardForTests(): void {
   activeSaveSlots.clear();
   latestSeqByKey.clear();
-  unverified404RecordedAt.clear();
+  unverified404Records.clear();
   notify();
 }

@@ -20,23 +20,25 @@ interface FrontmatterSplit {
   body: string;
 }
 
-// Matches Python `str.strip()` / `re.compile(r'\n---\s*\n')` Unicode whitespace
-// (including NBSP `\u00A0`, ideographic space `\u3000`, control separators `\u001C-\u001F`, NEL `\u0085`).
+// Exact 29 Unicode code points where Python 3 `str.isspace()` (and Unicode `\s`) is True.
+// Explicitly excludes U+FEFF (BOM), which JS `\s` / `String.prototype.trim()` strips but
+// Python `str.strip()` and Core `_FRONTMATTER_END_RE = re.compile(r'\n---\s*\n')` do NOT.
 const PY_STRIP_EDGE_RE =
-  /^[\s\u001c-\u001f\u0085\ufeff]+|[\s\u001c-\u001f\u0085\ufeff]+$/gu;
+  /^[\u0009-\u000D\u001C-\u001F\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\u0009-\u000D\u001C-\u001F\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/gu;
 
-function pyStrip(text: string): string {
+export function stripPythonWhitespace(text: string): string {
   return text.replace(PY_STRIP_EDGE_RE, "");
 }
 
 /**
  * Aligns with Core `tools/skill_manager_tool.py::_validate_frontmatter`:
- * strips optional UTF-8 BOM, checks leading `---` (preserving inline comments
- * like `--- # frontmatter` and Unicode whitespace), and locates the closing
- * `---` line matching Python `strip()` / `\s*` Unicode whitespace semantics.
+ * strips all leading UTF-8 BOMs (`content.lstrip("\ufeff")`), checks leading `---`
+ * (preserving inline comments like `--- # frontmatter`), and locates the closing
+ * `---` line matching Python `strip()` / `\s*` Unicode whitespace semantics
+ * (explicitly NOT treating `\uFEFF` as whitespace).
  */
 function splitFrontmatter(content: string): FrontmatterSplit {
-  const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  const normalized = content.replace(/^\uFEFF+/, "");
   if (!normalized.startsWith("---")) {
     return { hasFrontmatter: false, closed: false, frontmatterText: "", body: normalized };
   }
@@ -47,7 +49,7 @@ function splitFrontmatter(content: string): FrontmatterSplit {
   }
 
   const rawFirstLine = afterOpen.slice(0, firstNewline);
-  const cleanFirstLine = pyStrip(rawFirstLine) === "" ? "" : rawFirstLine;
+  const cleanFirstLine = stripPythonWhitespace(rawFirstLine) === "" ? "" : rawFirstLine;
 
   let cursor = firstNewline + 1;
   while (cursor <= afterOpen.length) {
@@ -55,7 +57,7 @@ function splitFrontmatter(content: string): FrontmatterSplit {
     const lineEnd = nextNewline === -1 ? afterOpen.length : nextNewline;
     const rawLine = afterOpen.slice(cursor, lineEnd);
     const lineNoCr = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (lineNoCr.startsWith("---") && pyStrip(lineNoCr.slice(3)) === "") {
+    if (lineNoCr.startsWith("---") && stripPythonWhitespace(lineNoCr.slice(3)) === "") {
       const middle = afterOpen.slice(firstNewline, cursor);
       const frontmatterText = `${cleanFirstLine}${middle}`;
       const body = nextNewline === -1 ? "" : afterOpen.slice(nextNewline + 1);
@@ -96,7 +98,9 @@ function resolvePyYaml11NameScalar(node: unknown): NameScalarResult {
     raw = node.source;
   }
   if (raw === null) return { ok: false, reason: "not_string" };
-  if (raw.trim().length === 0) return { ok: false, reason: "blank" };
+  if (raw.trim().length === 0 || stripPythonWhitespace(raw).length === 0) {
+    return { ok: false, reason: "blank" };
+  }
   // Preserve exact raw string (without `.trim()`) so trailing-space renames are detected.
   return { ok: true, value: raw };
 }
@@ -126,7 +130,7 @@ export function validateSkillMarkdownDraft(
   content: string,
   originalContent?: string,
 ): SkillDraftValidation {
-  if (!content.trim()) {
+  if (!stripPythonWhitespace(content) || !stripPythonWhitespace(content.replace(/^\uFEFF+/, ""))) {
     return {
       blockingError: "SKILL.md 内容不能为空，请填写 YAML frontmatter 与说明正文。",
       warnings: [],
@@ -187,7 +191,7 @@ export function validateSkillMarkdownDraft(
         warnings.push("YAML frontmatter 缺少必需字段：description，保存时内核可能会拒绝。");
       }
 
-      if (!split.body.trim()) {
+      if (!stripPythonWhitespace(split.body)) {
         warnings.push("YAML frontmatter 下方还没有正文内容，内核要求正文不能为空。");
       }
     }

@@ -65,6 +65,24 @@ describe("validateSkillMarkdownDraft", () => {
     });
   });
 
+  it("strips multiple leading UTF-8 BOMs and excludes \\uFEFF from closing-fence whitespace like Core Python lstrip/strip (R4 P1-2)", () => {
+    const doubleBomOff = "\uFEFF\uFEFF--- # frontmatter\nname: off\ndescription: x\n---\u00A0\nbody";
+    const res1 = validateSkillMarkdownDraft(doubleBomOff);
+    expect(res1.blockingError).toBeTruthy();
+    expect(res1.blockingError).toContain("name");
+
+    const doubleBomValid = "\uFEFF\uFEFF---\nname: my-skill\ndescription: Valid.\n---\n# Body\n";
+    expect(validateSkillMarkdownDraft(doubleBomValid)).toEqual({
+      blockingError: null,
+      warnings: [],
+    });
+
+    // Python str.strip() and \n---\s*\n do NOT treat U+FEFF as whitespace, so `---\uFEFF` does NOT close frontmatter.
+    const bomOnClosingFence = "---\nname: my-skill\ndescription: Valid.\n---\uFEFF\n# Body\n";
+    const res3 = validateSkillMarkdownDraft(bomOnClosingFence);
+    expect(res3.warnings.some((w) => w.includes("闭合"))).toBe(true);
+  });
+
   it("treats PyYAML 1.1 non-octal 08/09 scalars as valid strings and compares exact raw names without trimming trailing spaces (R2 P2-2)", () => {
     for (const validPyYamlStr of ["08", "09", "089", "-08", "+09"]) {
       const doc = `---\nname: ${validPyYamlStr}\ndescription: Valid.\n---\n# Body\n`;

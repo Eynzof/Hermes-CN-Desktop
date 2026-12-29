@@ -115,6 +115,7 @@ export function useSkillCopyDialog({
         sourceName: source.name,
         name,
         category: source.category,
+        profile: startEffectiveProfile,
       });
       if (
         !mountedRef.current ||

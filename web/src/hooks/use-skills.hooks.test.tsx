@@ -4,7 +4,11 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invalidateAttachedSessions } from "@/lib/session-map";
-import { __bumpSkillSaveSeqForTests, __resetSkillSaveGuardForTests } from "@/lib/skill-save-guard";
+import {
+  __bumpSkillSaveSeqForTests,
+  __resetSkillSaveGuardForTests,
+  isSkillSaveUnverified404,
+} from "@/lib/skill-save-guard";
 
 const transportMocks = vi.hoisted(() => ({
   fetchJSON: vi.fn(),
@@ -30,6 +34,7 @@ vi.mock("@/hooks/use-profiles", () => ({
 
 import {
   SKILLS_FOCUS_REFETCH_MIN_GAP_MS,
+  useCopyBuiltinSkill,
   useDeleteSkill,
   useInstallOfficialSkill,
   useLockSkill,
@@ -639,5 +644,102 @@ describe("useLockSkill & useUpdateSkillContent", () => {
     await act(async () => {
       await p1;
     });
+  });
+
+  it("persists 404 save guard and invalidates target profile even if the hook unmounts before PUT rejects (R4 P1-1)", async () => {
+    let reject404!: (err: Error) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          reject404 = reject;
+        }),
+    );
+
+    const { qc, wrapper } = createWrapper();
+    qc.setQueryData(["skills", "default"], [
+      { name: "gone-skill", description: "Gone", category: "devops", enabled: true, provenance: "agent" },
+    ]);
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    const { result, unmount } = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const savePromise = result.current
+      .mutateAsync({
+        name: "gone-skill",
+        content: "---\nname: gone-skill\ndescription: v2.\n---\n# v2\n",
+        profile: "default",
+      })
+      .catch((err) => err);
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Switch away (unmount hook) BEFORE PUT returns 404!
+    unmount();
+
+    reject404(new Error('HTTP 404: {"detail":"Skill \'gone-skill\' not found."}'));
+    const err = await savePromise;
+    expect(err).toBeInstanceOf(Error);
+
+    expect(isSkillSaveUnverified404("default", "gone-skill")).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["skills", "work"],
+      exact: true,
+    });
+  });
+
+  it("invalidates only the initiating variables.profile on late copy completion after switching active profile (R4 P2)", async () => {
+    let resolvePost!: (v: unknown) => void;
+    transportMocks.fetchJSON.mockResolvedValueOnce({
+      name: "maps",
+      content: "---\nname: maps\ndescription: Maps.\n---\n# Maps\n",
+      path: "/tmp/.hermes/skills/maps/SKILL.md",
+    });
+    transportMocks.postJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+
+    const { qc, wrapper } = createWrapper();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    profileMocks.active = "default";
+
+    const { result, rerender } = renderHook(() => useCopyBuiltinSkill(null), { wrapper });
+    const copyPromise = result.current.mutateAsync({
+      sourceName: "maps",
+      name: "maps-custom",
+      category: "productivity",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.postJSON).toHaveBeenCalledTimes(1));
+
+    // Switch active profile to "work" and rerender hook while POST is in flight!
+    profileMocks.active = "work";
+    rerender();
+
+    resolvePost({ success: true });
+    await act(async () => {
+      await copyPromise;
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skill-markdown", "default", "maps-custom"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["skills", "work"] }),
+    );
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["skill-markdown", "work", "maps-custom"] }),
+    );
   });
 });
