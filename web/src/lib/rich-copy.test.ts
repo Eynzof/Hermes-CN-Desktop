@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CENTERED_MARGIN_PX,
   RICH_COPY_WIDTH,
+  buildAssistantRichCopySource,
   copyOriginalImageToClipboard,
   copyRichContentToClipboard,
   extractAssistantProseHtml,
@@ -338,5 +339,303 @@ describe("original image clipboard copy", () => {
     expect(fetchLocal).toHaveBeenCalledWith("/Users/demo/full-original.png");
     expect(res.ok).toBe(true);
     expect(copiedSize).toBe(PNG_BYTES.length);
+  });
+});
+
+
+describe("R2 hardening regressions (P1 & P2)", () => {
+  const PNG_BYTES_R2 = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+    0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  const PNG_DATA_URL_R2 = `data:image/png;base64,${Buffer.from(PNG_BYTES_R2).toString("base64")}`;
+
+  it("P1-1: excludes expanded MoA reference panels even though they also render data-markdown-surface=message", () => {
+    const bubble = document.createElement("div");
+    bubble.innerHTML = `
+      <div data-testid="moa-turn-panel">
+        <div data-markdown-surface="message"><p>参考席位甲的内部草稿</p></div>
+      </div>
+      <div data-rich-copy-surface="reply">
+        <div data-markdown-surface="message"><p>　　最终综合回答</p></div>
+      </div>
+    `;
+    const extracted = extractAssistantProseHtml(bubble);
+    expect(extracted).toContain("　　最终综合回答");
+    expect(extracted).not.toContain("参考席位甲的内部草稿");
+  });
+
+  it("P1-3: rejects empty serialized rich output with ok=false instead of silently reporting ok=true", async () => {
+    const writeWebRich = vi.fn(async () => {});
+    const res = await copyRichContentToClipboard({
+      html: "<div><button>仅按钮</button><script>alert(1)</script></div>",
+      isTauri: false,
+      writeWebRich,
+    });
+    expect(res.ok).toBe(false);
+    expect(writeWebRich).not.toHaveBeenCalled();
+  });
+
+  it("P1-4: aborts immediately on download policy error without raw XHR or canvas retry", async () => {
+    const xhrOpen = vi.fn();
+    vi.stubGlobal(
+      "XMLHttpRequest",
+      class FakeXhr {
+        open = xhrOpen;
+        send = vi.fn();
+      },
+    );
+    try {
+      const res = await copyOriginalImageToClipboard(
+        { src: "https://example.test/huge.png" },
+        {
+          isTauri: false,
+          downloadExternalImage: async () => {
+            throw new Error("图片大小超过限制（20MB）");
+          },
+          writeWebImageBlob: vi.fn(async () => {}),
+        },
+      );
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain("超过限制");
+      expect(xhrOpen).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("P1-5: rejects oversized pixel dimensions before allocating RGBA and always closes ImageBitmap", async () => {
+    const closeSpy = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({
+        width: 8192,
+        height: 8192,
+        close: closeSpy,
+      })),
+    );
+    try {
+      const writeTauriRgba = vi.fn(async () => {});
+      const res = await copyOriginalImageToClipboard(
+        { src: PNG_DATA_URL_R2 },
+        {
+          isTauri: true,
+          writeTauriRgba,
+        },
+      );
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/尺寸|像素|过大/);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(writeTauriRgba).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("P1-6: cancels clipboard write when shouldCommit returns false before committing", async () => {
+    const writeWebImageBlob = vi.fn(async () => {});
+    const res = await copyOriginalImageToClipboard(
+      { src: PNG_DATA_URL_R2 },
+      {
+        isTauri: false,
+        shouldCommit: () => false,
+        writeWebImageBlob,
+      },
+    );
+    expect(res.ok).toBe(false);
+    expect(writeWebImageBlob).not.toHaveBeenCalled();
+  });
+
+  it("P1-9: immediately rejects already-broken img elements (complete && naturalWidth === 0)", async () => {
+    const brokenImg = document.createElement("img");
+    Object.defineProperty(brokenImg, "complete", { value: true });
+    Object.defineProperty(brokenImg, "naturalWidth", { value: 0 });
+    const res = await copyOriginalImageToClipboard(
+      { imgElement: brokenImg },
+      { isTauri: false, writeWebImageBlob: vi.fn(async () => {}) },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/加载失败|损坏/);
+  });
+
+  it("P1-8 & P2-2: strips url() in CSS/SVG and external srcset without creating live unstripped img src", async () => {
+    const written: string[] = [];
+    const res = await copyRichContentToClipboard({
+      html: `<p style="background-image: url(https://tracker.evil/pixel.png); color: rgb(255, 255, 255)">正文</p><svg><image href="https://tracker.evil/a.png"/><rect fill="url(#x)"/></svg>`,
+      isTauri: false,
+      writeWebRich: async (html) => {
+        written.push(html);
+      },
+    });
+    expect(res.ok).toBe(true);
+    expect(written[0]).not.toContain("tracker.evil");
+    expect(written[0]).not.toContain("url(");
+    // P2-6: explicit white text on white canvas normalized to dark ink
+    expect(written[0]).not.toContain("color:rgb(255, 255, 255)");
+  });
+
+  it("P2-4: markdownToRichHtml terminates cleanly on empty heading/list/quote markers like '# '", () => {
+    const html = markdownToRichHtml("# \n##   \n> \n- \n1. \n正常段落");
+    expect(html).toContain("正常段落");
+  });
+
+  it("P1-3: buildAssistantRichCopySource keeps >48-line folded code blocks and standalone images while excluding MoA/reasoning/tools and fallback paths", () => {
+    const sixtyLines = Array.from({ length: 60 }, (_, idx) => `const line_${idx + 1} = ${idx + 1};`).join("\n");
+    const built = buildAssistantRichCopySource({
+      id: "m-model",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [
+        { type: "reasoning", text: "内部推理不得进富文本" },
+        { type: "moa_reference", label: "ref", text: "MoA 参考稿不得进富文本", index: 1, count: 1 },
+        { type: "text", text: `　　完整代码：\n\n\`\`\`ts\n${sixtyLines}\n\`\`\`` },
+        { type: "image", image: { url: PNG_DATA_URL_R2, alt: "架构图" } },
+      ],
+    });
+    expect(built.html).toContain("const line_60 = 60;");
+    expect(built.html).toContain(`src="${PNG_DATA_URL_R2}"`);
+    expect(built.html).not.toContain("内部推理");
+    expect(built.html).not.toContain("MoA 参考稿");
+
+    const bubbleWithLoadingImg = document.createElement("div");
+    bubbleWithLoadingImg.innerHTML = `
+      <div data-rich-copy-surface="reply">
+        <p>正文段落</p>
+        <div data-image-fallback="true">图片加载中 /Users/secret/private.png</div>
+      </div>
+    `;
+    const extracted = extractAssistantProseHtml(bubbleWithLoadingImg);
+    expect(extracted).toContain("正文段落");
+    expect(extracted).not.toContain("/Users/secret/private.png");
+  });
+
+  it("P1-4: routes REST and sandbox artifact image URLs via profile-aware fetchArtifactContent without raw XHR", async () => {
+    const xhrOpen = vi.fn();
+    vi.stubGlobal("XMLHttpRequest", class { open = xhrOpen; send = vi.fn(); });
+    const base64Png = Buffer.from(PNG_BYTES_R2).toString("base64");
+    const fetchArtifactContent = vi.fn(async () => ({
+      slug: "demo",
+      version: 2,
+      path: "sub/chart.png",
+      mime_type: "image/png",
+      encoding: "base64" as const,
+      content: base64Png,
+      size_bytes: PNG_BYTES_R2.length,
+      sha256: "deadbeef",
+    }));
+    const written: Blob[] = [];
+    try {
+      const r1 = await copyOriginalImageToClipboard(
+        { src: "/api/artifacts/demo/versions/2/files/sub/chart.png?profile=work" },
+        { isTauri: false, fetchArtifactContent, writeWebImageBlob: async (b) => { written.push(b); } },
+      );
+      const r2 = await copyOriginalImageToClipboard(
+        { src: "/p/nonce-123/a/demo/v/2/sub/chart.png", profile: "lab" },
+        { isTauri: false, fetchArtifactContent, writeWebImageBlob: async (b) => { written.push(b); } },
+      );
+      expect(r1.ok).toBe(true);
+      expect(r2.ok).toBe(true);
+      expect(written).toHaveLength(2);
+      expect(fetchArtifactContent).toHaveBeenNthCalledWith(1, "demo", 2, "sub/chart.png", "work", expect.any(AbortSignal));
+      expect(fetchArtifactContent).toHaveBeenNthCalledWith(2, "demo", 2, "sub/chart.png", "lab", expect.any(AbortSignal));
+      expect(xhrOpen).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("P1-5: rejects PNG decompression bomb from IHDR header before createImageBitmap is ever called", async () => {
+    const bombPng = new Uint8Array(PNG_BYTES_R2);
+    const view = new DataView(bombPng.buffer);
+    view.setUint32(16, 16384, false);
+    view.setUint32(20, 16384, false);
+    const createBitmapSpy = vi.fn();
+    vi.stubGlobal("createImageBitmap", createBitmapSpy);
+    try {
+      const res = await copyOriginalImageToClipboard(
+        { blob: new Blob([bombPng], { type: "image/png" }) },
+        { isTauri: true, writeTauriRgba: vi.fn(async () => {}) },
+      );
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/尺寸过大/);
+      expect(createBitmapSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("P1-9: aborts hung local image resolution within bounded timeoutMs and leaks zero iframes", async () => {
+    const neverResolve = () => new Promise<string>(() => {});
+    const richRes = await copyRichContentToClipboard({
+      html: `<p>正文</p><img src="/Users/demo/hung.png" alt="卡住">`,
+      isTauri: false,
+      timeoutMs: 30,
+      fetchLocalDataUrl: neverResolve,
+      writeWebRich: vi.fn(async () => {}),
+    });
+    expect(richRes.ok).toBe(false);
+    expect(richRes.error).toMatch(/超时/);
+    expect(document.querySelectorAll("iframe").length).toBe(0);
+
+    const imgRes = await copyOriginalImageToClipboard(
+      { localPath: "/Users/demo/hung.png" },
+      { isTauri: false, timeoutMs: 30, fetchLocalDataUrl: neverResolve, writeWebImageBlob: vi.fn(async () => {}) },
+    );
+    expect(imgRes.ok).toBe(false);
+    expect(imgRes.error).toMatch(/超时/);
+  });
+
+  it("P2-3: invokes navigator.clipboard.write synchronously with Promise-backed ClipboardItem and falls back on TypeError", async () => {
+    let resolveLocal!: (value: string) => void;
+    const deferredLocal = new Promise<string>((r) => { resolveLocal = r; });
+
+    const writtenCalls: Array<Record<string, unknown>> = [];
+    const write = vi.fn(async (items: Array<{ data: Record<string, unknown> }>) => {
+      for (const it of items) writtenCalls.push(it.data);
+    });
+    class PromiseFriendlyClipboardItem {
+      data: Record<string, unknown>;
+      constructor(data: Record<string, unknown>) { this.data = data; }
+    }
+    vi.stubGlobal("ClipboardItem", PromiseFriendlyClipboardItem);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+
+    try {
+      const pending = copyOriginalImageToClipboard(
+        { localPath: "/Users/demo/slow.png" },
+        { isTauri: false, fetchLocalDataUrl: () => deferredLocal },
+      );
+      expect(write).toHaveBeenCalledTimes(1);
+      resolveLocal(PNG_DATA_URL_R2);
+      const res = await pending;
+      expect(res.ok).toBe(true);
+      const resolvedBlob = await Promise.resolve(writtenCalls[0]!["image/png"]);
+      expect(resolvedBlob).toBeInstanceOf(Blob);
+
+      class SyncOnlyClipboardItem {
+        data: Record<string, Blob>;
+        constructor(data: Record<string, unknown>) {
+          for (const val of Object.values(data)) {
+            if (!(val instanceof Blob)) throw new TypeError("Promise not supported");
+          }
+          this.data = data as Record<string, Blob>;
+        }
+      }
+      vi.stubGlobal("ClipboardItem", SyncOnlyClipboardItem);
+      write.mockClear();
+      const fallbackRes = await copyRichContentToClipboard({
+        html: "<p>　　兼容旧版回退</p>",
+        isTauri: false,
+      });
+      expect(fallbackRes.ok).toBe(true);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

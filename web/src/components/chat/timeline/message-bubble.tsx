@@ -183,6 +183,11 @@ export const MessageBubble = memo(function MessageBubble({
           : "idle";
   const bubbleBlobTier = isLatestAssistant ? "hero" : "static";
   const copyable = getCopyableText(message);
+  const hasRichCopyContent = Boolean(
+    copyable ||
+      message.images?.length ||
+      message.blocks?.some((block) => block.type === "image"),
+  );
   const readable = !isUser && !isSystem && !isToolOnly && !streaming && message.status !== "error"
     ? getReadableText(message)
     : undefined;
@@ -533,8 +538,12 @@ export const MessageBubble = memo(function MessageBubble({
                       {formatUserClampToggleLabel(message.text, userExpanded)}
                     </button>
                   </>
-                ) : (
+                ) : isUser ? (
                   <MessageText text={message.text} streaming={streaming} />
+                ) : (
+                  <div data-rich-copy-surface="reply">
+                    <MessageText text={message.text} streaming={streaming} />
+                  </div>
                 )
               ) : null}
               {message.images?.length ? (
@@ -626,8 +635,8 @@ export const MessageBubble = memo(function MessageBubble({
                 复制
               </CopyButton>
             ) : null}
-            {!isUser && !isSystem && !isToolOnly && !streaming && copyable ? (
-              <RichCopyButton containerRef={bubbleElRef} markdown={copyable} />
+            {!isUser && !isSystem && !isToolOnly && !streaming && hasRichCopyContent ? (
+              <RichCopyButton message={message} />
             ) : null}
             {readable && speech ? (
               <button

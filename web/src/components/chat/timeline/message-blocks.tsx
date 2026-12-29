@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode, RefObject } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { atom, useAtomValue } from "jotai";
 import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
@@ -11,7 +11,7 @@ import {
 } from "@/stores/chat-runtime/retry-wait";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
 import { isProviderWaitNotice } from "@/lib/reasoning-filter";
-import { copyRichContentToClipboard } from "@/lib/rich-copy";
+import { buildAssistantRichCopySource, copyRichContentToClipboard } from "@/lib/rich-copy";
 import { isImeComposingKeyEvent, useEscDiscard } from "@/lib/use-esc-discard";
 import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
@@ -379,6 +379,14 @@ export function MessageBlocks({
   const cliDelegations = useAtomValue(sessionDelegations);
   const blocks = message.blocks ?? [];
   const items: ReactNode[] = [];
+  // 忽略尾部非实质 progress 块，防止思考过程中被 trailing progress 误判为已结束。
+  let lastSubstantiveIndex = -1;
+  for (let idx = blocks.length - 1; idx >= 0; idx -= 1) {
+    if (blocks[idx]?.type !== "progress") {
+      lastSubstantiveIndex = idx;
+      break;
+    }
+  }
   // 一段连续的工具调用 + 中间推理。正文、图片、委派卡、中途补充都会切断它。
   let pending: ActivityEntry[] = [];
   // 一段连续的 MoA 参考输出块，聚合渲染为一个 MoaTurnPanel。
@@ -481,7 +489,7 @@ export function MessageBlocks({
         pending.push({
           kind: "reasoning",
           text: block.text,
-          streaming: streaming && index === blocks.length - 1,
+          streaming: streaming && index === lastSubstantiveIndex,
         });
       }
       return;
@@ -491,8 +499,8 @@ export function MessageBlocks({
 
     if (block.type === "text") {
       items.push(
-        <div key={`text-${index}`} className={s.turnText}>
-          <MessageText text={block.text} streaming={streaming && index === blocks.length - 1} />
+        <div key={`text-${index}`} className={s.turnText} data-rich-copy-surface="reply">
+          <MessageText text={block.text} streaming={streaming && index === lastSubstantiveIndex} />
         </div>,
       );
       return;
@@ -559,22 +567,26 @@ export function MessageBlocks({
   return <>{items}</>;
 }
 
-function trimAsciiOuterWhitespace(value: string): string {
-  // 仅裁剪首尾 ASCII 空白，保留中文全角空格 `　　`（U+3000）与不换行空格（U+00A0）。
-  return value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, "");
+function trimOuterBlankLines(value: string): string {
+  // 仅裁剪首尾纯空行，保留中文全角空格 `　　`（U+3000）、`U+00A0` 与代码首行缩进空格/Tab。
+  return value.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, "");
+}
+
+function hasVisibleCopyText(value: string): boolean {
+  return !/^[ \t\n\r\f]*$/.test(value);
 }
 
 export function getCopyableText(message: ChatMessage): string | undefined {
   if (message.blocks?.length) {
     const parts = message.blocks
       .filter((block): block is Extract<typeof block, { type: "text" }> => block.type === "text")
-      .map((block) => trimAsciiOuterWhitespace(block.text))
-      .filter((part) => part.length > 0);
+      .map((block) => trimOuterBlankLines(block.text))
+      .filter(hasVisibleCopyText);
     return parts.length > 0 ? parts.join("\n\n") : undefined;
   }
   if (!message.text) return undefined;
-  const cleaned = trimAsciiOuterWhitespace(message.text);
-  return cleaned || undefined;
+  const cleaned = trimOuterBlankLines(message.text);
+  return hasVisibleCopyText(cleaned) ? cleaned : undefined;
 }
 
 export function getReadableText(message: ChatMessage): string | undefined {
@@ -589,60 +601,85 @@ export function getReadableText(message: ChatMessage): string | undefined {
   return message.text?.trim() || undefined;
 }
 
-export function RichCopyButton({
-  containerRef,
-  markdown,
-}: {
-  containerRef: RefObject<HTMLDivElement | null>;
-  markdown: string;
-}) {
+export function RichCopyButton({ message }: { message: ChatMessage }) {
   const [state, setState] = useState<"idle" | "copying" | "copied" | "error">("idle");
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  const cancelInFlight = () => {
+    reqSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
 
-  const scheduleReset = (ms: number) => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelInFlight();
+    };
+  }, []);
+
+  useEffect(() => {
+    cancelInFlight();
+    setState("idle");
+    setStatusNote(null);
+  }, [message.id]);
+
+  const scheduleReset = (ms: number, seq: number) => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       setState("idle");
-      setErrorText(null);
+      setStatusNote(null);
     }, ms);
   };
 
   const handleClick = async () => {
     if (state === "copying") return;
+    const seq = (reqSeqRef.current += 1);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setState("copying");
-    setErrorText(null);
-    const result = await copyRichContentToClipboard({
-      container: containerRef.current,
-      markdown,
-      plainText: markdown,
-    });
-    if (result.ok) {
-      setState("copied");
-      scheduleReset(1800);
-    } else {
+    setStatusNote(null);
+    try {
+      const { html, plainText } = buildAssistantRichCopySource(message);
+      const result = await copyRichContentToClipboard({
+        html,
+        plainText,
+        signal: controller.signal,
+        shouldCommit: () => mountedRef.current && reqSeqRef.current === seq,
+      });
+      if (!mountedRef.current || reqSeqRef.current !== seq || result.aborted) return;
+      if (result.ok) {
+        setState("copied");
+        const missing = result.missingImages ?? 0;
+        setStatusNote(missing > 0 ? `${missing} 张图片未能内联` : null);
+        scheduleReset(missing > 0 ? 3200 : 1800, seq);
+      } else {
+        setState("error");
+        setStatusNote(result.error ?? "当前环境不支持富文本剪贴板");
+        scheduleReset(3200, seq);
+      }
+    } catch {
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       setState("error");
-      setErrorText(result.error ?? "当前环境不支持富文本剪贴板");
-      scheduleReset(3200);
+      setStatusNote("富文本复制发生异常");
+      scheduleReset(3200, seq);
     }
   };
 
   const label =
-    state === "copying"
-      ? "复制中…"
-      : state === "copied"
-        ? "已复制富文本"
-        : state === "error"
-          ? "富文本不可用"
-          : "复制富文本";
+    state === "copying" ? "复制中…" : state === "copied" ? "已复制富文本" : state === "error" ? "富文本不可用" : "复制富文本";
 
   return (
     <>
@@ -651,15 +688,15 @@ export function RichCopyButton({
         data-testid="message-rich-copy-btn"
         data-copy-state={state}
         aria-label="复制富文本（公众号/小红书）"
-        title={errorText ?? "复制富文本（适配公众号 / 小红书）"}
+        title={statusNote ?? "复制富文本（适配公众号 / 小红书）"}
         disabled={state === "copying"}
         onClick={() => void handleClick()}
       >
         {label}
       </button>
-      {state === "error" && errorText ? (
-        <span className={b.richCopyError} role="status" aria-live="polite">
-          {errorText}
+      {statusNote && (state === "error" || state === "copied") ? (
+        <span className={state === "error" ? b.richCopyError : b.richCopyWarn} role="status" aria-live="polite">
+          {statusNote}
         </span>
       ) : null}
     </>
@@ -667,10 +704,7 @@ export function RichCopyButton({
 }
 
 export function InlineUserEditBox({
-  initialText,
-  disabled,
-  onSave,
-  onCancel,
+  initialText, disabled, onSave, onCancel,
 }: {
   initialText: string;
   disabled: boolean;
@@ -691,6 +725,12 @@ export function InlineUserEditBox({
 
   const canSubmit = draft.trim().length > 0 && !disabled;
   const escDiscard = useEscDiscard({ isDirty: draft !== initialText, onDiscard: onCancel });
+  useEffect(() => { escDiscard.reset(); }, [disabled, escDiscard.reset]);
+  const submitDraft = () => {
+    if (!canSubmit) return;
+    escDiscard.reset();
+    void Promise.resolve(onSave(draft.trim(), keepOriginal)).finally(() => escDiscard.reset());
+  };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isImeComposingKeyEvent(event, imeComposingRef.current)) return;
@@ -700,20 +740,17 @@ export function InlineUserEditBox({
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
       event.preventDefault();
-      void onSave(draft.trim(), keepOriginal);
+      submitDraft();
     }
   };
 
   return (
-    <div className={s.inlineEditBox} data-find-ignore="true">
+    <div className={s.inlineEditBox} data-find-ignore="true" data-inline-editor="true">
       <textarea
         ref={textareaRef}
         className={s.inlineEditTextarea}
         value={draft}
-        onChange={(event) => {
-          setDraft(event.target.value);
-          escDiscard.reset();
-        }}
+        onChange={(event) => { setDraft(event.target.value); escDiscard.reset(); }}
         onKeyDown={handleKeyDown}
         onCompositionStart={() => { imeComposingRef.current = true; }}
         onCompositionEnd={() => { imeComposingRef.current = false; }}
@@ -722,39 +759,17 @@ export function InlineUserEditBox({
       />
       <div className={s.inlineEditFooter}>
         <label className={s.inlineEditOption}>
-          <input
-            type="checkbox"
-            checked={keepOriginal}
-            onChange={(event) => setKeepOriginal(event.target.checked)}
-            disabled={disabled}
-          />
+          <input type="checkbox" checked={keepOriginal} onChange={(e) => setKeepOriginal(e.target.checked)} disabled={disabled} />
           <span>保留原对话为新分叉</span>
         </label>
         <div className={s.inlineEditButtons}>
           {escDiscard.hintText ? (
-            <span
-              className={b.inlineEditEscHint}
-              role="status"
-              aria-live="polite"
-              data-testid="inline-edit-esc-hint"
-            >
+            <span className={b.inlineEditEscHint} role="status" aria-live="polite" data-testid="inline-edit-esc-hint">
               {escDiscard.hintText}
             </span>
           ) : null}
-          <button
-            type="button"
-            className={s.inlineEditCancel}
-            onClick={onCancel}
-            disabled={disabled}
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            className={s.inlineEditSubmit}
-            onClick={() => void onSave(draft.trim(), keepOriginal)}
-            disabled={!canSubmit}
-          >
+          <button type="button" className={s.inlineEditCancel} onClick={onCancel} disabled={disabled}>取消</button>
+          <button type="button" className={s.inlineEditSubmit} onClick={submitDraft} disabled={!canSubmit}>
             {disabled ? "发送中…" : "保存并重发"}
           </button>
         </div>

@@ -34,7 +34,11 @@ function ImagePlaceholder({
   const safe = safeImageSrc(source);
 
   return (
-    <div className={s.imageFallback} role={reason === "failed" ? "alert" : "status"}>
+    <div
+      className={s.imageFallback}
+      data-image-fallback="true"
+      role={reason === "failed" ? "alert" : "status"}
+    >
       <DocImageBrokenIcon size={20} strokeWidth={1.8} aria-hidden="true" />
       <span className={s.imageFallbackBody}>
         <span className={s.imageFallbackTitle}>
@@ -66,6 +70,9 @@ export function MessageImage({ image }: MessageImageProps) {
   const [copyError, setCopyError] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const [localImage, setLocalImage] = useState<{
     key: string;
     src?: string;
@@ -102,12 +109,28 @@ export function MessageImage({ image }: MessageImageProps) {
   const resolvedLocal = localImage?.key === key ? localImage : undefined;
   const src = directSrc || resolvedLocal?.src;
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState("idle");
+    setCopyError(null);
+  }, [localPath, src]);
 
   if (localPath && !resolvedLocal?.failed && !src) {
     return <ImagePlaceholder image={image} reason="loading" />;
@@ -118,28 +141,40 @@ export function MessageImage({ image }: MessageImageProps) {
   if (failedSrc === src) return <ImagePlaceholder image={image} reason="failed" />;
 
   const handleCopyOriginal = async () => {
-    if (copyState === "copying") return;
+    const seq = (copySeqRef.current += 1);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setCopyState("copying");
     setCopyError(null);
-    const result = await copyOriginalImageToClipboard({
-      src,
-      localPath,
-      imgElement: imgRef.current,
-    });
+    const result = await copyOriginalImageToClipboard(
+      {
+        src,
+        localPath,
+        imgElement: imgRef.current,
+      },
+      {
+        signal: controller.signal,
+        shouldCommit: () => mountedRef.current && copySeqRef.current === seq,
+      },
+    );
+    if (!mountedRef.current || copySeqRef.current !== seq || result.aborted) return;
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     if (result.ok) {
       setCopyState("copied");
       copyTimerRef.current = window.setTimeout(() => {
         copyTimerRef.current = null;
-        setCopyState("idle");
+        if (mountedRef.current && copySeqRef.current === seq) setCopyState("idle");
       }, 1800);
     } else {
       setCopyState("error");
       setCopyError(result.error ?? "复制原图失败");
       copyTimerRef.current = window.setTimeout(() => {
         copyTimerRef.current = null;
-        setCopyState("idle");
-        setCopyError(null);
+        if (mountedRef.current && copySeqRef.current === seq) {
+          setCopyState("idle");
+          setCopyError(null);
+        }
       }, 2800);
     }
   };

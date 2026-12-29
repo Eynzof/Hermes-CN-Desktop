@@ -49,7 +49,7 @@ describe("ImageRenderer & ImageLightbox original image copy", () => {
     fireEvent.click(btn);
 
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
-    const blob = writtenItems[0]!["image/png"]!;
+    const blob = await Promise.resolve(writtenItems[0]!["image/png"]!);
     const bytes = await new Promise<Uint8Array>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
@@ -89,5 +89,132 @@ describe("ImageRenderer & ImageLightbox original image copy", () => {
     window.dispatchEvent(new Event("copy", { cancelable: true }));
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(btn.textContent).toContain("已复制原图"));
+  });
+});
+
+
+describe("ImageLightbox R2 selection, dedupe & stale-copy cancellation (P1-6, P2-1)", () => {
+  it("P2-1: does not hijack Cmd+C when two full-width spaces are selected, and allows immediate Cmd+C after switching image within 400ms", async () => {
+    const { write } = stubWebImageClipboard();
+    const { rerender } = render(
+      <ImageLightbox
+        items={[
+          { title: "图 A", src: PNG_DATA_URL },
+          { title: "图 B", src: `${PNG_DATA_URL}#b` },
+        ]}
+        index={0}
+        onIndexChange={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Non-collapsed whitespace selection ("　　") must NOT be hijacked
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      isCollapsed: false,
+      toString: () => "　　",
+    } as Selection);
+    fireEvent.keyDown(window, { key: "c", metaKey: true });
+    expect(write).not.toHaveBeenCalled();
+
+    // Clear selection: copy image A
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      isCollapsed: true,
+      toString: () => "",
+    } as Selection);
+    fireEvent.keyDown(window, { key: "c", metaKey: true });
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+
+    // Immediately switch to image B (<400ms) and press Cmd+C -> must NOT be swallowed by image A's dedupe window
+    rerender(
+      <ImageLightbox
+        items={[
+          { title: "图 A", src: PNG_DATA_URL },
+          { title: "图 B", src: `${PNG_DATA_URL}#b` },
+        ]}
+        index={1}
+        onIndexChange={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.keyDown(window, { key: "c", metaKey: true });
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+  });
+
+  it("P1-6: invalidates in-flight copy when switching image or unmounting so stale image never writes to clipboard", async () => {
+    const { write } = stubWebImageClipboard();
+    const pendingResolvers: Array<(val: { slug: string; version: number; path: string; mime_type: string; encoding: "base64"; content: string; size_bytes: number; sha256: string }) => void> = [];
+    const artifactsMod = await import("@/hooks/use-artifacts");
+    const getContentSpy = vi.spyOn(artifactsMod, "getArtifactContent").mockImplementation(
+      () => new Promise((resolve) => { pendingResolvers.push(resolve); }),
+    );
+    // Force TypeError fallback on ClipboardItem so write() only fires after async fetch finishes
+    class SyncOnlyClipboardItem {
+      data: Record<string, Blob>;
+      constructor(data: Record<string, unknown>) {
+        for (const v of Object.values(data)) {
+          if (!(v instanceof Blob)) throw new TypeError("sync only");
+        }
+        this.data = data as Record<string, Blob>;
+      }
+    }
+    vi.stubGlobal("ClipboardItem", SyncOnlyClipboardItem);
+
+    const { rerender, unmount } = render(
+      <ImageLightbox
+        items={[
+          { title: "旧图 A", src: "/api/artifacts/demo/versions/1/files/a.png" },
+          { title: "新图 B", src: "/api/artifacts/demo/versions/1/files/b.png" },
+        ]}
+        index={0}
+        onIndexChange={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("lightbox-image-copy-btn"));
+    await waitFor(() => expect(getContentSpy).toHaveBeenCalledTimes(1));
+
+    // Switch to image B while A is still in flight -> A must be invalidated
+    rerender(
+      <ImageLightbox
+        items={[
+          { title: "旧图 A", src: "/api/artifacts/demo/versions/1/files/a.png" },
+          { title: "新图 B", src: "/api/artifacts/demo/versions/1/files/b.png" },
+        ]}
+        index={1}
+        onIndexChange={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    pendingResolvers[0]!({
+      slug: "demo",
+      version: 1,
+      path: "a.png",
+      mime_type: "image/png",
+      encoding: "base64",
+      content: Buffer.from(PNG_BYTES).toString("base64"),
+      size_bytes: PNG_BYTES.length,
+      sha256: "deadbeef",
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(write).not.toHaveBeenCalled();
+
+    // Start copy on B then unmount before B resolves -> B must also be cancelled
+    fireEvent.click(screen.getByTestId("lightbox-image-copy-btn"));
+    await waitFor(() => expect(getContentSpy).toHaveBeenCalledTimes(2));
+    unmount();
+    pendingResolvers[1]!({
+      slug: "demo",
+      version: 1,
+      path: "b.png",
+      mime_type: "image/png",
+      encoding: "base64",
+      content: Buffer.from(PNG_BYTES).toString("base64"),
+      size_bytes: PNG_BYTES.length,
+      sha256: "deadbeef",
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(write).not.toHaveBeenCalled();
   });
 });

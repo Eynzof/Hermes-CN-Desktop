@@ -193,7 +193,7 @@ describe("MessageBubble P1-A quick wins", () => {
       await Promise.resolve();
     });
     expect(write).toHaveBeenCalledTimes(1);
-    const htmlBlob = written[0]!["text/html"]!;
+    const htmlBlob = await Promise.resolve(written[0]!["text/html"]!);
     const htmlText = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result ?? ""));
@@ -226,6 +226,67 @@ describe("MessageBubble P1-A quick wins", () => {
       </MemoryRouter>,
     );
     expect(screen.queryByTestId("message-rich-copy-btn")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it("P1-3 & P1-7: shows missingImages warning on RichCopyButton and clears Esc warning when saving a dirty edit fails", async () => {
+    const write = vi.fn(async () => {});
+    class FakeClipboardItem {
+      data: Record<string, unknown>;
+      constructor(data: Record<string, unknown>) { this.data = data; }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+
+    const assistantWithBadImg: ChatMessage = {
+      id: "a-missing-img",
+      role: "assistant",
+      createdAt: 2,
+      status: "complete",
+      blocks: [
+        { type: "text", text: "　　正文保留" },
+        { type: "image", image: { url: "data:image/svg+xml,<svg/>", alt: "矢量图" } },
+      ],
+    };
+    const { unmount } = render(
+      <MemoryRouter>
+        <MessageBubble message={assistantWithBadImg} messageIndex={0} />
+      </MemoryRouter>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("message-rich-copy-btn"));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("1 张图片未能内联")).toBeTruthy();
+    unmount();
+
+    const onEditResend = vi.fn().mockResolvedValue(false);
+    const onCancelEdit = vi.fn();
+    const userMsg: ChatMessage = { id: "u-save-fail", rowId: 4, role: "user", createdAt: 1, text: "旧提问" };
+    const plan = planTimelineMessageActions([userMsg], DEFAULT_MESSAGE_ACTION_CAPABILITIES).get(userMsg.id);
+    render(
+      <MemoryRouter>
+        <MessageBubble
+          message={userMsg}
+          messageIndex={0}
+          editing
+          actionPlan={plan}
+          onCancelEdit={onCancelEdit}
+          actions={{ capabilities: DEFAULT_MESSAGE_ACTION_CAPABILITIES, onEditResend }}
+        />
+      </MemoryRouter>,
+    );
+    const editor = screen.getByRole("textbox", { name: "编辑消息内容" });
+    fireEvent.change(editor, { target: { value: "修改后待保存" } });
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(screen.getByTestId("inline-edit-esc-hint").textContent).toBe("再次按 Esc 放弃修改");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存并重发" }));
+      await Promise.resolve();
+    });
+    expect(onEditResend).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("inline-edit-esc-hint")).toBeNull();
     vi.unstubAllGlobals();
   });
 });

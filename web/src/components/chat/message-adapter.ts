@@ -21,11 +21,13 @@ import type { AssistantTurnBlock } from "@/stores/chat";
 import { foldTurns, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
 import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatToolItem } from "./chat-types";
 import {
+  assistantTextFromParts,
   imagePartToEntry,
   imagesFromParts,
   mergeAssistantMessages,
   mergeParts,
   moaReferencePartToBlock,
+  normalizeAssistantText,
   normalizeContent,
   noticeTextFromParts,
   reasoningFromParts,
@@ -286,7 +288,9 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   }
 
   const content = textAndImagesFromStructuredContent(msg.content);
-  const rawNormalizedText = normalizeContent(content.text);
+  const rawNormalizedText = msg.role === "assistant"
+    ? normalizeAssistantText(content.text)
+    : normalizeContent(content.text);
   const isInterruptPlaceholder = isInterruptPlaceholderText(rawNormalizedText);
   const text = isInterruptPlaceholder
     ? undefined
@@ -528,7 +532,7 @@ function partsToBlocks(
   const blocks: AssistantTurnBlock[] = [];
   for (const part of message.parts) {
     if (part.type === "text") {
-      const normalized = normalizeContent(part.text);
+      const normalized = normalizeAssistantText(part.text);
       if (normalized && !isInterruptPlaceholderText(normalized)) {
         blocks.push({ type: "text", text: localizeReplyInlineSuffix(normalized) });
       }
@@ -685,7 +689,9 @@ export function hermesUIMessageToChatMessage(
   const includeProgress = msg.status === "streaming" && !isInterruptedActiveAssistant(msg, options);
   const rawText = msg.role === "system"
     ? noticeTextFromParts(msg.parts) ?? textFromParts(msg.parts)
-    : textFromParts(msg.parts);
+    : msg.role === "assistant"
+      ? assistantTextFromParts(msg.parts)
+      : textFromParts(msg.parts);
   const cleanedRawText =
     rawText && !isInterruptPlaceholderText(rawText)
       ? localizeReplyInlineSuffix(rawText)

@@ -136,3 +136,38 @@ describe("useEscDiscard", () => {
     expect(result.current.armed).toBe(false);
   });
 });
+
+
+describe("useEscDiscard R2 key-repeat & propagation guard (P1-7)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("swallows held-key Esc repeats (repeat=true) without confirming discard and stops propagation", () => {
+    const onDiscard = vi.fn();
+    const { result } = renderHook(() => useEscDiscard({ isDirty: true, onDiscard }));
+
+    const stopPropagation1 = vi.fn();
+    const first = { ...makeEscEvent(), repeat: false, stopPropagation: stopPropagation1 };
+    act(() => {
+      result.current.handleEscapeKeyDown(first);
+    });
+    expect(result.current.armed).toBe(true);
+    expect(stopPropagation1).toHaveBeenCalledTimes(1);
+    expect(onDiscard).not.toHaveBeenCalled();
+
+    const stopPropagationRepeat = vi.fn();
+    const repeated = { ...makeEscEvent(), repeat: true, stopPropagation: stopPropagationRepeat };
+    act(() => {
+      result.current.handleEscapeKeyDown(repeated);
+    });
+    expect(repeated.preventDefault).toHaveBeenCalledTimes(1);
+    expect(stopPropagationRepeat).toHaveBeenCalledTimes(1);
+    expect(onDiscard).not.toHaveBeenCalled();
+    expect(result.current.armed).toBe(true);
+  });
+});

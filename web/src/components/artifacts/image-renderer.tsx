@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   ChatCopyIcon,
   ChatExpandIcon,
@@ -11,7 +11,8 @@ import {
   ImResetIcon,
 } from "@hermes/icons";
 import { Dialog } from "@hermes/shared-ui";
-import { copyOriginalImageToClipboard } from "@/lib/rich-copy";
+import { ArtifactOwnerProfileContext } from "@/hooks/use-artifacts";
+import { copyOriginalImageToClipboard } from "@/lib/rich-copy.image";
 import s from "./artifacts.module.css";
 import ir from "./image-renderer.module.css";
 
@@ -29,53 +30,90 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+function hasActiveTextSelection(): boolean {
+  const sel = window.getSelection?.();
+  if (!sel) return false;
+  // 不可用 .trim()：仅选中全角空格（如 `　　`）同样属于非空选区，不能被图片快捷键劫持。
+  if (typeof sel.isCollapsed === "boolean") {
+    return !sel.isCollapsed || sel.toString().length > 0;
+  }
+  return sel.toString().length > 0;
+}
+
 function useOriginalImageCopy(src: string | undefined) {
+  const ownerProfile = useContext(ArtifactOwnerProfileContext);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const [state, setState] = useState<"idle" | "copying" | "copied" | "error">("idle");
   const [errorText, setErrorText] = useState<string | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    requestSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     setState("idle");
     setErrorText(null);
-  }, [src]);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  }, [ownerProfile, src]);
 
   const copy = useCallback(async () => {
     if (!src) return;
+    const seq = (requestSeqRef.current += 1);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setState("copying");
     setErrorText(null);
-    const result = await copyOriginalImageToClipboard({
-      src,
-      imgElement: imgRef.current,
-    });
+
+    const result = await copyOriginalImageToClipboard(
+      {
+        src,
+        profile: ownerProfile,
+        imgElement: imgRef.current,
+      },
+      {
+        signal: controller.signal,
+        shouldCommit: () => mountedRef.current && requestSeqRef.current === seq,
+      },
+    );
+    if (!mountedRef.current || requestSeqRef.current !== seq || result.aborted) return;
+
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     if (result.ok) {
       setState("copied");
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
-        setState("idle");
+        if (mountedRef.current && requestSeqRef.current === seq) setState("idle");
       }, 1800);
     } else {
       setState("error");
       setErrorText(result.error ?? "复制原图失败");
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
-        setState("idle");
-        setErrorText(null);
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          setState("idle");
+          setErrorText(null);
+        }
       }, 2800);
     }
-  }, [src]);
+  }, [ownerProfile, src]);
 
   const label =
     state === "copying"
@@ -104,7 +142,7 @@ export interface ImageLightboxProps {
 
 export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLightboxProps) {
   const [zoomIdx, setZoomIdx] = useState(2);
-  const lastShortcutCopyAtRef = useRef(0);
+  const lastShortcutCopyRef = useRef<{ src: string; at: number }>({ src: "", at: 0 });
   const clamped = Math.max(0, Math.min(index, items.length - 1));
   const current = items[clamped];
   const zoom = ZOOM_STEPS[zoomIdx] ?? 1;
@@ -113,13 +151,15 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
 
   const triggerShortcutCopy = useCallback(
     (event: Event) => {
-      if (!current?.src) return;
+      if (!current?.src || event.defaultPrevented) return;
       if (isEditableTarget(event.target)) return;
-      if (String(window.getSelection?.()?.toString?.() ?? "").trim()) return;
+      if (hasActiveTextSelection()) return;
       event.preventDefault();
       const now = Date.now();
-      if (now - lastShortcutCopyAtRef.current < SHORTCUT_COPY_DEDUPE_MS) return;
-      lastShortcutCopyAtRef.current = now;
+      const prev = lastShortcutCopyRef.current;
+      // 仅对同一张图的成对 keydown + copy 事件去重，切图后 400ms 内仍可立即复制新图。
+      if (prev.src === current.src && now - prev.at < SHORTCUT_COPY_DEDUPE_MS) return;
+      lastShortcutCopyRef.current = { src: current.src, at: now };
       void imageCopy.copy();
     },
     [current?.src, imageCopy],

@@ -50,3 +50,16 @@ describe("user-bubble-clamp boundaries", () => {
     expect(formatUserClampToggleLabel(singleLongLine, true)).toBe("收起");
   });
 });
+
+
+describe("user-bubble-clamp Unicode code-point counting (P2-6)", () => {
+  it("counts emoji by Unicode code points instead of UTF-16 surrogate length", () => {
+    const thousandEmoji = "😀".repeat(1000); // UTF-16 length = 2000, code points = 1000
+    expect(thousandEmoji.length).toBe(2000);
+    expect(shouldClampUserText(thousandEmoji)).toBe(false);
+
+    const overLimitEmoji = "😀".repeat(1601);
+    expect(shouldClampUserText(overLimitEmoji)).toBe(true);
+    expect(formatUserClampToggleLabel(overLimitEmoji, false)).toContain("1601");
+  });
+});

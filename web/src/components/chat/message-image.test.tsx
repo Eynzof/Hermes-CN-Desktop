@@ -100,7 +100,7 @@ describe("MessageImage original image copy", () => {
       expect(write).toHaveBeenCalledTimes(1);
     });
     const item = writtenItems[0] as FakeClipboardItem;
-    const blob = item.data["image/png"]!;
+    const blob = await Promise.resolve(item.data["image/png"]!);
     expect(blob).toBeInstanceOf(Blob);
     const bytes = await new Promise<Uint8Array>((resolve, reject) => {
       const reader = new FileReader();

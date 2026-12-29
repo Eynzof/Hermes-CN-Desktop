@@ -162,7 +162,8 @@
 /* 长用户气泡默认折叠预览 + 底部淡出与展开/收起按钮 */
 .userBubbleClamped {
   position: relative;
-  max-height: 288px;
+  max-height: calc(16em * var(--conversation-line-height, 1.78));
+  max-height: 16lh;
   overflow: hidden;
 }
 
@@ -191,7 +192,7 @@
   background: var(--h-user-bubble-code-bg);
   color: var(--h-user-bubble-fg);
   font-family: var(--h-font-cn);
-  font-size: 11px;
+  font-size: var(--h-font-size-xs);
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
@@ -204,16 +205,24 @@
 .inlineEditEscHint {
   color: var(--h-warn);
   font-family: var(--h-font-cn);
-  font-size: 11px;
+  font-size: var(--h-font-size-xs);
   line-height: 1.4;
   white-space: nowrap;
 }
 
-.richCopyError {
+.richCopyError,
+.richCopyWarn {
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--h-font-size-2xs);
+}
+
+.richCopyError {
   color: var(--h-err);
-  font-size: 10px;
+}
+
+.richCopyWarn {
+  color: var(--h-warn);
 }

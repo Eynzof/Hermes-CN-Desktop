@@ -15,6 +15,15 @@ export function normalizeContent(value: string | null | undefined): string | und
   return text ? text : undefined;
 }
 
+/**
+ * 规范化助手正文：不套用用户输入框附件/工作区剥离，完整保留段首全角空格
+ * `U+3000`、`U+00A0`、行首代码缩进与代码块内连续空行。
+ */
+export function normalizeAssistantText(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  return /^[ \t\n\r\f]*$/.test(value) ? undefined : value;
+}
+
 
 export function imagePartToEntry(part: HermesImagePart): ChatImageItem {
   const record = part as Record<string, unknown>;
@@ -48,6 +57,14 @@ export function textFromParts(parts: HermesMessagePart[]): string | undefined {
     .map((part) => part.text)
     .join("");
   return normalizeContent(text);
+}
+
+export function assistantTextFromParts(parts: HermesMessagePart[]): string | undefined {
+  const text = parts
+    .filter((part): part is Extract<HermesMessagePart, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+  return normalizeAssistantText(text);
 }
 
 export function reasoningFromParts(parts: HermesMessagePart[]): string | undefined {

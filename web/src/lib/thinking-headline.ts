@@ -82,10 +82,19 @@ function extractTailBlocks(text: string): TailBlock[] {
     const head = raw.slice(0, raw.length - HEADLINE_SCAN_CHARS);
     raw = raw.slice(-HEADLINE_SCAN_CHARS);
     const nl = raw.indexOf("\n");
-    const skipped = head + (nl >= 0 ? raw.slice(0, nl) : raw);
+    const skipped = head + (nl >= 0 ? raw.slice(0, nl) : "");
     const fenceCount = (skipped.match(/^\s*(?:```|~~~)/gm) ?? []).length;
     insideCode = fenceCount % 2 === 1;
-    raw = nl >= 0 ? raw.slice(nl + 1) : "";
+    if (nl >= 0) {
+      raw = raw.slice(nl + 1);
+    } else {
+      // 单行超 6,000 字符且无换行：从尾部切片第一个句末边界之后保留完整句子，避免整行被清空。
+      const firstBoundary = /[。！？]|[.!?…](?=\s|$)/.exec(raw);
+      if (firstBoundary) {
+        const after = raw.slice(firstBoundary.index + firstBoundary[0].length).trimStart();
+        if (after) raw = after;
+      }
+    }
   }
 
   const blocks: TailBlock[] = [];
@@ -248,7 +257,10 @@ function collectSettledCandidates(blocks: TailBlock[]): ScoredCandidate[] {
     const strippedLine = block.line.replace(LIST_MARK_RE, "");
     for (const part of splitSentences(strippedLine)) {
       const ok = acceptableHeadline(part.text);
-      if (!ok) continue;
+      if (!ok) {
+        candidates.push({ text: "", score: -2 });
+        continue;
+      }
       candidates.push({ text: ok.fitted, score: scoreThinkingSentence(ok.clean) });
     }
   }
@@ -260,6 +272,7 @@ function settledHeadline(text: string): string {
   const all = collectSettledCandidates(blocks);
   if (all.length === 0) return "";
 
+  // 严格仅在末尾最多 12 句内挑选；若全部是空泛过渡句/规则复述/噪声则回退默认文案，不再往前翻旧句。
   const tailWindow = all.slice(-THINKING_HEADLINE_LOOKBACK);
   let best: ScoredCandidate | null = null;
   for (const candidate of tailWindow) {
@@ -268,12 +281,6 @@ function settledHeadline(text: string): string {
       best = candidate;
     }
   }
-
-  if (best && best.score >= 1) return best.text;
-
-  // 尾巴 12 句全是旁枝/过渡/噪声时，尝试用更早的开头判断句兜底（绝不放规则复述或负分过渡句）。
-  const opening = all.find((item) => item.score >= 1);
-  if (opening) return opening.text;
 
   return best && best.score >= 0 ? best.text : "";
 }

@@ -84,3 +84,22 @@ describe("thinking-headline rule scoring (0 LLM calls)", () => {
     expect(transition).toBeGreaterThan(rule);
   });
 });
+
+
+describe("thinking-headline R2 strict tail-12 & long single-line boundaries", () => {
+  it("P2-5: returns empty when all last 12 sentences are empty transitions instead of resurrecting stale earlier findings", () => {
+    const staleOpening = "结论是早期缓存结构有问题，需要彻底重构。";
+    const twelveTransitions = Array.from(
+      { length: 12 },
+      (_, idx) => `好的，接下来让我来写第 ${idx + 1} 步代码。`,
+    );
+    expect(thinkingHeadline([staleOpening, ...twelveTransitions].join("\n"))).toBe("");
+  });
+
+  it("P2-5: retains complete trailing sentences on a single line exceeding 6,000 chars without newlines", () => {
+    const longSingleLine =
+      `${"前置推导过程非常冗长且没有换行，持续检查各个模块边界。".repeat(320)}根因在于重连状态机未重置游标。`;
+    expect(longSingleLine.length).toBeGreaterThan(6000);
+    expect(thinkingHeadline(longSingleLine)).toContain("根因在于重连状态机未重置游标");
+  });
+});

@@ -19,7 +19,7 @@
   background: color-mix(in srgb, var(--h-bg-elevated) 92%, transparent);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
-  font-size: 11px;
+  font-size: var(--h-font-size-xs);
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;

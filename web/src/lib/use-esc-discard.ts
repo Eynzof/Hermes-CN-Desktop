@@ -7,12 +7,15 @@ export const ESC_DISCARD_HINT_TEXT = "再次按 Esc 放弃修改";
 export interface EscapeKeyEventLike {
   key: string;
   keyCode?: number;
+  repeat?: boolean;
   isComposing?: boolean;
   nativeEvent?: {
     isComposing?: boolean;
     keyCode?: number;
+    repeat?: boolean;
   };
   preventDefault: () => void;
+  stopPropagation?: () => void;
 }
 
 export function isImeComposingKeyEvent(
@@ -35,6 +38,8 @@ export interface UseEscDiscardOptions {
   onDiscard: () => void;
   /** 二次按 Esc 确认窗口（默认 2500ms）。 */
   windowMs?: number;
+  /** 可选时钟注入（便于确定性测试）。 */
+  now?: () => number;
 }
 
 export interface UseEscDiscardResult {
@@ -47,16 +52,20 @@ export interface UseEscDiscardResult {
 /**
  * 2.5 秒二次 Esc 防误丢草稿 Hook：
  * - 忽略 IME 组合态 Esc（`isComposing || keyCode === 229`）
+ * - 长按触发的 `repeat === true` 消费事件但不确认放弃，防止长按 Esc 误丢草稿
  * - 无未保存改动时第 1 次 Esc 直接退出
- * - 有未保存改动时第 1 次 Esc 进入待确认态并展示内联提示，窗口期内第 2 次 Esc 才放弃退出
+ * - 有未保存改动时第 1 次 Esc 进入待确认态并记录绝对截止时间戳，窗口期内第 2 次非重复 Esc 才放弃退出
+ * - 已处理的 Esc 同步调用 `preventDefault()` 与 `stopPropagation()`，避免冒泡触发外层面板关闭
  */
 export function useEscDiscard({
   isDirty,
   onDiscard,
   windowMs = ESC_DISCARD_WINDOW_MS,
+  now = Date.now,
 }: UseEscDiscardOptions): UseEscDiscardResult {
   const [armed, setArmed] = useState(false);
   const armedRef = useRef(false);
+  const deadlineRef = useRef<number>(0);
   const timerRef = useRef<number | null>(null);
 
   const clearTimer = useCallback(() => {
@@ -69,6 +78,7 @@ export function useEscDiscard({
   const reset = useCallback(() => {
     clearTimer();
     armedRef.current = false;
+    deadlineRef.current = 0;
     setArmed(false);
   }, [clearTimer]);
 
@@ -86,6 +96,7 @@ export function useEscDiscard({
       if (isImeComposingKeyEvent(event, composingFlag)) return false;
 
       event.preventDefault();
+      event.stopPropagation?.();
 
       if (!isDirty) {
         reset();
@@ -93,7 +104,13 @@ export function useEscDiscard({
         return true;
       }
 
-      if (armedRef.current) {
+      // 长按 Esc 产生的重复 keydown 消费事件，绝不视作二次确认放弃。
+      if (event.repeat || event.nativeEvent?.repeat) {
+        return true;
+      }
+
+      const currentMs = now();
+      if (armedRef.current && currentMs <= deadlineRef.current) {
         reset();
         onDiscard();
         return true;
@@ -101,15 +118,17 @@ export function useEscDiscard({
 
       clearTimer();
       armedRef.current = true;
+      deadlineRef.current = currentMs + windowMs;
       setArmed(true);
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
         armedRef.current = false;
+        deadlineRef.current = 0;
         setArmed(false);
       }, windowMs);
       return true;
     },
-    [clearTimer, isDirty, onDiscard, reset, windowMs],
+    [clearTimer, isDirty, now, onDiscard, reset, windowMs],
   );
 
   return {

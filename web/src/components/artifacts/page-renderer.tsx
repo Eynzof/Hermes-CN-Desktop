@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ImDesktopIcon, ImMobileIcon, NavExternalIcon } from "@hermes/icons";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ChatCopyIcon, ImDesktopIcon, ImMobileIcon, NavExternalIcon } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { buildArtifactSandboxUrl, type ArtifactSandboxInfo } from "@hermes/protocol";
-import { openArtifactUrlInBrowser } from "@/hooks/use-artifacts";
+import {
+  ArtifactOwnerProfileContext,
+  getArtifactContent,
+  openArtifactUrlInBrowser,
+} from "@/hooks/use-artifacts";
+import { copyRichContentToClipboard } from "@/lib/rich-copy";
 import { runtime } from "@/lib/runtime";
 import {
   injectInlineHtmlTheme,
@@ -10,6 +15,7 @@ import {
   resolveArtifactThemeMode,
 } from "./artifact-theme";
 import s from "./artifacts.module.css";
+import ir from "./image-renderer.module.css";
 
 /**
  * Mandatory iframe sandbox flags for interactive HTML artifacts.
@@ -41,9 +47,26 @@ export function PageRenderer({
   onNotice,
 }: PageRendererProps) {
   const { config } = useTheme();
+  const ownerProfile = useContext(ArtifactOwnerProfileContext);
   const activeTheme = config.theme;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [richCopyState, setRichCopyState] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const copyTimerRef = useRef<number | null>(null);
+  const copyMountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const copyAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    copyMountedRef.current = true;
+    return () => {
+      copyMountedRef.current = false;
+      copySeqRef.current += 1;
+      copyAbortRef.current?.abort();
+      copyAbortRef.current = null;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Capture initial theme query params per artifact version so switching themes
   // pushes `postMessage` hot-updates instead of reloading the iframe.
@@ -113,6 +136,104 @@ export function PageRenderer({
     syncTheme();
   }, [syncTheme]);
 
+  useEffect(() => {
+    copySeqRef.current += 1;
+    copyAbortRef.current?.abort();
+    copyAbortRef.current = null;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setRichCopyState("idle");
+  }, [identityKey]);
+
+  const resolvePageRelativeAsset = useCallback(
+    async (rawSrc: string, signal?: AbortSignal): Promise<string | null> => {
+      if (!slug || !version) return null;
+      const cleaned = rawSrc.split(/[?#]/)[0]?.trim() ?? "";
+      if (!cleaned || cleaned.startsWith("/") || cleaned.includes("..")) return null;
+      const baseDir = entryFile.includes("/") ? entryFile.slice(0, entryFile.lastIndexOf("/") + 1) : "";
+      const targetPath = `${baseDir}${cleaned.replace(/^\.\//, "")}`;
+      const res = await getArtifactContent(slug, version, targetPath, ownerProfile ?? undefined, signal);
+      if (res.encoding === "base64" && res.content && res.mime_type?.startsWith("image/") && res.mime_type !== "image/svg+xml") {
+        return `data:${res.mime_type};base64,${res.content}`;
+      }
+      return null;
+    },
+    [entryFile, ownerProfile, slug, version],
+  );
+
+  const handleCopyRichText = async () => {
+    if (richCopyState === "copying") return;
+    const seq = (copySeqRef.current += 1);
+    copyAbortRef.current?.abort();
+    const controller = new AbortController();
+    copyAbortRef.current = controller;
+    setRichCopyState("copying");
+
+    try {
+      let sourceHtml = typeof htmlContent === "string" && htmlContent.trim() ? htmlContent : "";
+      if (!sourceHtml && slug && version) {
+        const fetched = await getArtifactContent(
+          slug,
+          version,
+          entryFile,
+          ownerProfile ?? undefined,
+          controller.signal,
+        );
+        if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+        sourceHtml = fetched.encoding === "utf-8" ? fetched.content : "";
+      }
+
+      if (!sourceHtml.trim()) {
+        setRichCopyState("error");
+        onNotice?.("error", "页面 HTML 内容尚未加载，暂无法复制富文本");
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          if (copyMountedRef.current && copySeqRef.current === seq) setRichCopyState("idle");
+        }, 3200);
+        return;
+      }
+
+      const result = await copyRichContentToClipboard({
+        html: sourceHtml,
+        allowStyleTags: true,
+        extractArticle: true,
+        signal: controller.signal,
+        shouldCommit: () => copyMountedRef.current && copySeqRef.current === seq,
+        resolveRelativeAsset: slug && version ? resolvePageRelativeAsset : undefined,
+      });
+      if (!copyMountedRef.current || copySeqRef.current !== seq || result.aborted) return;
+
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (result.ok) {
+        setRichCopyState("copied");
+        const missing = result.missingImages ?? 0;
+        onNotice?.(
+          "ok",
+          missing > 0
+            ? `已复制富文本（${missing} 张图片未能内联），可直接粘贴到公众号或小红书`
+            : "已复制富文本，可直接粘贴到公众号或小红书",
+        );
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          if (copyMountedRef.current && copySeqRef.current === seq) setRichCopyState("idle");
+        }, 1800);
+      } else {
+        setRichCopyState("error");
+        onNotice?.("error", result.error ?? "富文本复制失败");
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          if (copyMountedRef.current && copySeqRef.current === seq) setRichCopyState("idle");
+        }, 2800);
+      }
+    } catch (error) {
+      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      setRichCopyState("error");
+      onNotice?.("error", error instanceof Error ? error.message : "富文本复制失败");
+    }
+  };
+
   const handleOpenInBrowser = async () => {
     if (!sandboxUrl) return;
     try {
@@ -154,16 +275,37 @@ export function PageRenderer({
             <span className={s.assetBadge}>纯离线沙箱</span>
           ) : null}
         </div>
-        {showOpenInBrowser && sandboxUrl ? (
+        <div className={s.actionGroup}>
           <button
             type="button"
-            className={s.actionBtn}
-            onClick={() => void handleOpenInBrowser()}
+            className={`${s.actionBtn} ${ir.copyActionBtn}`}
+            data-testid="page-rich-copy-btn"
+            data-copy-state={richCopyState}
+            disabled={richCopyState === "copying"}
+            title="复制富文本（适配公众号 / 小红书）"
+            aria-label="复制富文本（公众号/小红书）"
+            onClick={() => void handleCopyRichText()}
           >
-            <NavExternalIcon size={12} aria-hidden="true" />
-            在浏览器中打开
+            <ChatCopyIcon size={12} aria-hidden="true" />
+            {richCopyState === "copying"
+              ? "复制中…"
+              : richCopyState === "copied"
+                ? "已复制富文本"
+                : richCopyState === "error"
+                  ? "复制失败"
+                  : "复制富文本"}
           </button>
-        ) : null}
+          {showOpenInBrowser && sandboxUrl ? (
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => void handleOpenInBrowser()}
+            >
+              <NavExternalIcon size={12} aria-hidden="true" />
+              在浏览器中打开
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div className={s.pageStage} data-viewport={viewport}>

@@ -2,9 +2,11 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore, Provider } from "jotai";
-import type { GatewayEvent } from "@hermes/protocol";
+import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
+import { showReasoningAtom } from "@/stores/ui";
 import type { ChatMessage } from "../chat-types";
+import { hermesUIMessageToChatMessage, storedMessageToChatMessage } from "../message-adapter";
 import {
   LONG_THINKING_THRESHOLD_S,
   getCopyableText,
@@ -466,5 +468,65 @@ describe("getCopyableText pure prose extraction", () => {
         reasoning: "仅思考字段",
       }),
     ).toBeUndefined();
+  });
+});
+
+
+describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () => {
+  it("P1-2: preserves leading U+3000, U+00A0, indented code, and triple newlines through adapter to getCopyableText", () => {
+    const rawAssistant =
+      "　　第一段缩进\u00A0\u00A0留白\n\n```ts\n    const a = 1;\n\n\n    const b = 2;\n```";
+
+    for (const status of ["streaming", "complete"] as const) {
+      const uiMsg: HermesUIMessage = {
+        id: `a-${status}`,
+        sessionId: "s1",
+        role: "assistant",
+        createdAt: 1000,
+        status,
+        parts: [{ type: "text", text: rawAssistant }],
+      };
+      const chatMsg = hermesUIMessageToChatMessage(uiMsg)!;
+      expect(getCopyableText(chatMsg)).toBe(rawAssistant);
+    }
+
+    const stored = storedMessageToChatMessage({
+      id: 7,
+      session_id: "s1",
+      role: "assistant",
+      content: rawAssistant,
+      timestamp: 100,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(getCopyableText(stored)).toBe(rawAssistant);
+
+    // Indented standalone code snippet must not lose leading spaces
+    const indentedOnly: ChatMessage = {
+      id: "indent-only",
+      role: "assistant",
+      createdAt: 1,
+      blocks: [{ type: "text", text: "    if (ok) return true;" }],
+    };
+    expect(getCopyableText(indentedOnly)).toBe("    if (ok) return true;");
+  });
+
+  it("P2-5: keeps ReasoningBlock in live streaming mode when only a trailing progress block follows it", () => {
+    const store = createStore();
+    store.set(showReasoningAtom, true);
+    const msg: ChatMessage = {
+      id: "reason-live",
+      role: "assistant",
+      createdAt: 1,
+      status: "streaming",
+      blocks: [
+        { type: "reasoning", text: "正在定位重连状态机游标丢失问题。" },
+        { type: "progress", text: "思考中" },
+      ],
+    };
+    render(
+      <Provider store={store}>
+        <MessageBlocks message={msg} streaming />
+      </Provider>,
+    );
+    expect(screen.getByRole("button").textContent).toContain("正在思考");
   });
 });
