@@ -191,6 +191,13 @@
   opacity: 0.52;
 }
 
+.bulkPrimary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--h-text) !important;
+}
+
 .bulkDanger {
   display: inline-flex;
   align-items: center;
@@ -431,7 +438,7 @@
   display: grid;
   grid-template-columns:
     minmax(0, 1fr)   /* title */
-    96px             /* source chip */
+    112px            /* source chip */
     200px            /* model */
     minmax(0, 180px) /* workspace */
     100px            /* updated */
@@ -445,7 +452,7 @@
   grid-template-columns:
     28px             /* select */
     minmax(0, 1fr)   /* title */
-    96px             /* source chip */
+    112px            /* source chip */
     200px            /* model */
     minmax(0, 180px) /* workspace */
     100px            /* updated */
@@ -604,6 +611,28 @@
 }
 
 /* source chip tones */
+.sourceCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  justify-self: start;
+}
+
+.profileChip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-size: 11px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
 .sourceChip {
   display: inline-flex;
   align-items: center;
@@ -637,6 +666,11 @@
 .sourceChip[data-tone="web"] {
   color: color-mix(in srgb, #5a89ff 45%, var(--h-text));
   background: color-mix(in srgb, #5a89ff 14%, transparent);
+}
+
+.sourceChip[data-tone="mobile"] {
+  color: var(--h-accent);
+  background: color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .sourceChip[data-tone="dashboard"] {

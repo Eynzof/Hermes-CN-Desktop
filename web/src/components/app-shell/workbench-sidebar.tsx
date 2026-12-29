@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -7,6 +7,7 @@ import type { SessionSummary } from "@hermes/protocol";
 import { useMoaPresetNames } from "@/hooks/use-moa-config";
 import { shouldTriggerArchiveUndoShortcut } from "@/stores/archive-undo";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
+import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -19,6 +20,11 @@ import {
   useUnarchiveSession,
 } from "@/hooks/use-sessions";
 import { explicitProfile, sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
+import {
+  attachConnectionFence, captureConnectionFence, isConnectionFenceValid, type BackendConnectionFence,
+} from "@/lib/connection-fence";
+import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
+import { isSessionUnread, markSessionRead } from "@/lib/session-unread";
 import { preloadRoute } from "@/lib/route-preload";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
@@ -31,9 +37,12 @@ import {
   type SessionVisualState,
 } from "@/lib/session-activity";
 import {
+  isLegacyBareKeyOwner,
+  isSessionPinned,
   readPinnedSessionIds,
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
+  unpinScopedSessions,
   unpinSessions,
 } from "@/lib/session-ui-state";
 import {
@@ -78,6 +87,7 @@ import {
   type PendingArchiveCommitMeta,
 } from "./use-pending-archive-queue";
 import { useSessionOrganize } from "./use-session-organize";
+import { useWorkbenchSessionFilters } from "./use-workbench-session-filters";
 import { mergeWorkbenchBotSessions } from "./workbench-bot-sessions";
 import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
 import { WorkbenchSessionRow } from "./workbench-session-row";
@@ -94,10 +104,7 @@ import {
 import {
   WORKBENCH_RECENT_LIMIT,
   isClosedHomeDraft,
-  matchesSessionQuery,
-  matchesStatusFilter,
   type WorkbenchRailView,
-  type WorkbenchSessionTypeFilter,
   type WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
 import s from "./workbench-sidebar.module.css";
@@ -117,14 +124,12 @@ export function WorkbenchSidebar({
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
   const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
+  const remoteActiveByKey = useAtomValue(gatewayActiveSessionsAtom);
   const queryClient = useQueryClient();
   const profile = useActiveProfileName();
   const profileDisplay = useProfileDisplayResolver();
 
   const [statusFilter, setStatusFilter] = useState<WorkbenchStatusFilter>("all");
-  const [sessionTypeFilter, setSessionTypeFilter] =
-    useState<WorkbenchSessionTypeFilter>("all");
-  const [searchQuery, setSearchQuery] = useState("");
   const [displayMode, setDisplayMode] = useState<WorkbenchDisplayMode>(readWorkbenchDisplayMode);
   const [sortMode, setSortMode] = useState<WorkbenchSortMode>(readWorkbenchSortMode);
   const [grouping, setGrouping] = useState<SessionGroupingStateV1>(readSessionGroupingState);
@@ -135,13 +140,8 @@ export function WorkbenchSidebar({
   const [folderModalState, setFolderModalState] = useState<FolderModalState>(null);
   const [deletingFolder, setDeletingFolder] = useState<SessionFolder | null>(null);
 
-  const handleDisplayModeChange = useCallback((next: WorkbenchDisplayMode) => {
-    setDisplayMode(writeWorkbenchDisplayMode(next));
-  }, []);
-
-  const handleSortModeChange = useCallback((next: WorkbenchSortMode) => {
-    setSortMode(writeWorkbenchSortMode(next));
-  }, []);
+  const handleDisplayModeChange = useCallback((next: WorkbenchDisplayMode) => setDisplayMode(writeWorkbenchDisplayMode(next)), []);
+  const handleSortModeChange = useCallback((next: WorkbenchSortMode) => setSortMode(writeWorkbenchSortMode(next)), []);
 
   const includeArchived = statusFilter === "archived";
   const { data, complete: allProfilesLoaded } = useAllProfilesSessions(
@@ -181,8 +181,8 @@ export function WorkbenchSidebar({
   );
 
   const visualInput = useMemo(
-    () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession }),
-    [cliDelegationsBySession, subagentsBySession, summaryBySession],
+    () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession, remoteActiveByKey }),
+    [cliDelegationsBySession, remoteActiveByKey, subagentsBySession, summaryBySession],
   );
 
   const activeSessionId = location.pathname.startsWith("/tasks/")
@@ -228,20 +228,34 @@ export function WorkbenchSidebar({
     ) {
       return;
     }
+    if (pinnedSessionIds.size === 0) return;
+    const conn = currentConnectionScope();
     const liveIds = new Set(mergedSessions.map((session) => session.id));
-    if (pinnedSessionIds.size > 0) {
-      const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
-      if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
+    const liveKeys = new Set(
+      mergedSessions.map((session) =>
+        scopedSessionKey({ id: session.id, profile: session.profile ?? sessionProfileOf(session.id) ?? profile, connection: conn }),
+      ),
+    );
+    const allowLegacyBare = isLegacyBareKeyOwner(undefined);
+    const staleEntries = Array.from(pinnedSessionIds).filter((entry) => {
+      const parsed = parseScopedSessionKey(entry);
+      if (parsed) return parsed.connection === conn && !liveKeys.has(entry);
+      return allowLegacyBare && !liveIds.has(entry);
+    });
+    if (staleEntries.length > 0) {
+      const next = unpinSessions(staleEntries);
+      setPinnedSessionIds((prev) =>
+        prev.size === next.size && Array.from(prev).every((k) => next.has(k)) ? prev : next,
+      );
     }
-  }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, mergedSessions]);
+  }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, mergedSessions, profile]);
 
-  const visualStateById = useMemo(() => {
+  const visualStateByKey = useMemo(() => {
     const map = new Map<string, SessionVisualState>();
     for (const sess of mergedSessions) {
       map.set(
-        sess.id,
-        botVisualStateBySessionId.get(sess.id) ??
-          deriveSessionVisualState(sess, visualInput),
+        sessionRowKey(sess),
+        botVisualStateBySessionId.get(sess.id) ?? deriveSessionVisualState(sess, visualInput),
       );
     }
     return map;
@@ -249,10 +263,10 @@ export function WorkbenchSidebar({
 
   const visualStateOf = useCallback(
     (sess: SessionSummary): SessionVisualState =>
-      visualStateById.get(sess.id) ??
+      visualStateByKey.get(sessionRowKey(sess)) ??
       botVisualStateBySessionId.get(sess.id) ??
       deriveSessionVisualState(sess, visualInput),
-    [botVisualStateBySessionId, visualInput, visualStateById],
+    [botVisualStateBySessionId, visualInput, visualStateByKey],
   );
 
   const ownerOf = useCallback(
@@ -262,7 +276,7 @@ export function WorkbenchSidebar({
 
   const summaryOf = useCallback(
     (sess: SessionSummary): string => {
-      const runtimeSummary = findSummaryForSession(sess.id, summaryBySession);
+      const runtimeSummary = findSummaryForSession(sess.id, summaryBySession, ownerOf(sess));
       const botAgent = botAgentBySessionId.get(sess.id);
       const text = resolveWorkbenchRowSummary(sess, visualStateOf(sess), {
         title: botAgent?.label,
@@ -270,7 +284,7 @@ export function WorkbenchSidebar({
       });
       return botAgent && text === "新对话" ? "常驻对话" : text;
     },
-    [botAgentBySessionId, summaryBySession, visualStateOf],
+    [botAgentBySessionId, ownerOf, summaryBySession, visualStateOf],
   );
 
   const folderById = useMemo(
@@ -284,10 +298,12 @@ export function WorkbenchSidebar({
     [grouping, ownerOf],
   );
 
-  const sessions = useMemo(() => mergedSessions.filter((sess) =>
-    !isClosedHomeDraft(sess) || sess.id === activeSessionId || pinnedSessionIds.has(sess.id) ||
-    botAgentBySessionId.has(sess.id) || folderIdOf(sess) || findSummaryForSession(sess.id, summaryBySession),
-  ), [activeSessionId, botAgentBySessionId, folderIdOf, mergedSessions, pinnedSessionIds, summaryBySession]);
+  const sessions = useMemo(() => mergedSessions.filter((sess) => {
+    const owner = ownerOf(sess);
+    return !isClosedHomeDraft(sess) || (owner === activeOwner && sess.id === activeSessionId) ||
+      isSessionPinned(sess.id, owner, pinnedSessionIds) ||
+      botAgentBySessionId.has(sess.id) || folderIdOf(sess) || findSummaryForSession(sess.id, summaryBySession, owner);
+  }), [activeOwner, activeSessionId, botAgentBySessionId, folderIdOf, mergedSessions, ownerOf, pinnedSessionIds, summaryBySession]);
 
   const folderNameOf = useCallback(
     (sess: SessionSummary): string | undefined => {
@@ -310,44 +326,17 @@ export function WorkbenchSidebar({
 
   const activeRailView = controlledRailView ?? routeRailView;
 
-  const liveCounts = useMemo(() => {
-    let running = 0;
-    let needsHuman = 0;
-    for (const sess of sessions) {
-      if (sess.archived) continue;
-      const st = visualStateOf(sess).status;
-      if (st === "needs_human") needsHuman += 1;
-      else if (st === "running" || st === "waiting") running += 1;
-    }
-    return { running, needsHuman, total: running + needsHuman };
-  }, [sessions, visualStateOf]);
-
-  const filteredSessions = useMemo(
-    () =>
-      sessions.filter((sess) => {
-        const vs = visualStateOf(sess);
-        if (!matchesStatusFilter(sess, vs, statusFilter)) return false;
-        const botAgent = botAgentBySessionId.get(sess.id);
-        if (sessionTypeFilter === "bot" && !botAgent) return false;
-        if (sessionTypeFilter === "regular" && botAgent) return false;
-        const owner = ownerOf(sess);
-        const display = profileDisplay.resolve(owner);
-        return matchesSessionQuery(sess, searchQuery, {
-          folderName: folderNameOf(sess),
-          profileLabel: display.label,
-          profileSlug: owner,
-          agentLabel: botAgent?.label,
-          agentHandle: botAgent?.handle,
-          moaPresetNames,
-        });
-      }),
-    [botAgentBySessionId, folderNameOf, moaPresetNames, ownerOf, profileDisplay, searchQuery, sessionTypeFilter, sessions, statusFilter, visualStateOf],
-  );
-
-  const isFilteredView =
-    statusFilter !== "all" ||
-    sessionTypeFilter !== "all" ||
-    searchQuery.trim().length > 0;
+  const resolveProfileLabel = useCallback((owner: string) => profileDisplay.resolve(owner).label, [profileDisplay]);
+  const {
+    sessionTypeFilter, setSessionTypeFilter,
+    originFilter, handleOriginFilterChange,
+    channelFilter, handleChannelFilterChange,
+    searchQuery, setSearchQuery,
+    showOriginFilter, availableChannels, filteredSessions, isFilteredView, liveCounts, resetFilters,
+  } = useWorkbenchSessionFilters({
+    sessions, statusFilter, setStatusFilter, visualStateOf,
+    botAgentBySessionId, ownerOf, folderNameOf, resolveProfileLabel, moaPresetNames,
+  });
 
   const { active, pinned: rawPinned, recent: rawNonPinned } = useMemo(
     () =>
@@ -404,8 +393,8 @@ export function WorkbenchSidebar({
       }
       const target = folderById.get(targetFolderId);
       if (!target) return;
-      if (pinnedSessionIds.has(sess.id)) {
-        setPinnedSessionIds(unpinSessions([sess.id]));
+      if (isSessionPinned(sess.id, owner, pinnedSessionIds)) {
+        setPinnedSessionIds(unpinScopedSessions([{ id: sess.id, profile: owner }]));
       }
       assignSessionToFolder(sess.id, targetFolderId, owner);
       showFeedbackToast(`已移入文件夹「${target.name}」`, "ok");
@@ -413,23 +402,15 @@ export function WorkbenchSidebar({
     [folderById, ownerOf, pinnedSessionIds, showFeedbackToast],
   );
 
-  const handleReorderPinnedTop = useCallback((nextTopIds: string[]) => {
-    savePinnedTopOrder(nextTopIds);
-  }, []);
-
+  const handleReorderPinnedTop = useCallback((nextTopIds: string[]) => savePinnedTopOrder(nextTopIds), []);
   const handleReorderGroup = useCallback(
     (groupKey: string, nextIds: string[]) => {
       saveFolderGroupSessionOrder(groupKey, nextIds);
-      if (sortMode !== "manual") {
-        setSortMode(writeWorkbenchSortMode("manual"));
-      }
+      if (sortMode !== "manual") setSortMode(writeWorkbenchSortMode("manual"));
     },
     [sortMode],
   );
-
-  const handleResetGroupOrder = useCallback((groupKey: string) => {
-    resetFolderGroupSessionOrder(groupKey);
-  }, []);
+  const handleResetGroupOrder = useCallback((groupKey: string) => resetFolderGroupSessionOrder(groupKey), []);
 
   const handleCopySessionId = useCallback(
     (sess: SessionSummary) => {
@@ -448,11 +429,18 @@ export function WorkbenchSidebar({
     return targets;
   }, [sessions, profile]);
 
+  const pendingArchiveFencesRef = useRef<Map<string, BackendConnectionFence>>(new Map());
+
   const handleCommitPendingArchive = useCallback(
     (key: string, meta: PendingArchiveCommitMeta) => {
+      const fence = pendingArchiveFencesRef.current.get(key);
+      pendingArchiveFencesRef.current.delete(key);
+      if (fence && !isConnectionFenceValid(fence, { checkAttachmentGen: true })) return;
       const target = archiveTargets.get(key);
       if (!target) return;
-      archiveSession.mutate(target);
+      const payload = { id: target.id, profile: target.profile };
+      if (fence) attachConnectionFence(payload, fence);
+      archiveSession.mutate(payload);
       if (!meta.fromFlush && target.profile === activeOwner && sessionIdMatches(activeSessionId, target.id)) {
         setActiveId(null);
         navigate("/");
@@ -462,13 +450,8 @@ export function WorkbenchSidebar({
   );
 
   const liveSessionIds = useMemo(() => new Set(archiveTargets.keys()), [archiveTargets]);
-  const {
-    pendingById: pendingArchiveById,
-    pendingIds: pendingArchiveIds,
-    scheduleArchive,
-    cancelArchive,
-    cancelLatestArchive,
-  } = usePendingArchiveQueue({ onCommit: handleCommitPendingArchive, liveSessionIds });
+  const { pendingById: pendingArchiveById, pendingIds: pendingArchiveIds, scheduleArchive, cancelArchive, cancelLatestArchive } =
+    usePendingArchiveQueue({ onCommit: handleCommitPendingArchive, liveSessionIds });
 
   // Allow ⌘Z / Ctrl+Z to cancel the most recent in-place pending archive while outside editable inputs.
   const hasPendingArchive = pendingArchiveIds.size > 0;
@@ -485,21 +468,33 @@ export function WorkbenchSidebar({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [cancelLatestArchive, hasPendingArchive]);
 
-  const handleScheduleArchive = useCallback(
-    (row: SessionSummary) => scheduleArchive(sessionRowKey(row)), [scheduleArchive],
-  );
-  const handleCancelPendingArchive = useCallback(
-    (row: SessionSummary) => cancelArchive(sessionRowKey(row)), [cancelArchive],
-  );
+  const handleScheduleArchive = useCallback((row: SessionSummary) => {
+    const key = sessionRowKey(row);
+    const fence = captureConnectionFence();
+    if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) return;
+    pendingArchiveFencesRef.current.set(key, fence);
+    scheduleArchive(key);
+  }, [scheduleArchive]);
+  const handleCancelPendingArchive = useCallback((row: SessionSummary) => {
+    const key = sessionRowKey(row);
+    pendingArchiveFencesRef.current.delete(key);
+    cancelArchive(key);
+  }, [cancelArchive]);
 
-  const onSessionsDeleted = useCallback(
-    (succeededIds: string[]) => {
-      if (succeededIds.some((id) => sessionIdMatches(activeSessionId, id))) {
+  const onSessionsDeletedTargets = useCallback(
+    (succeededTargets: ReadonlyArray<{ id: string; profile?: string }>) => {
+      if (
+        succeededTargets.some(
+          (target) =>
+            explicitProfile(target.profile) === activeOwner &&
+            sessionIdMatches(activeSessionId, target.id),
+        )
+      ) {
         setActiveId(null);
         navigate("/");
       }
     },
-    [activeSessionId, navigate, setActiveId],
+    [activeOwner, activeSessionId, navigate, setActiveId],
   );
 
   const rowActions = useSessionRowActions({
@@ -509,28 +504,16 @@ export function WorkbenchSidebar({
     resumeSession,
     archive: handleScheduleArchive,
     profile,
-    onDeleted: onSessionsDeleted,
+    onDeletedTargets: onSessionsDeletedTargets,
   });
 
   const handleDragStartItem = useCallback(() => {
     setSessionContextMenu(null);
     setFolderMenuAnchor(null);
   }, []);
-
-  const handleToggleFolderCollapsed = useCallback((folderId: string) => {
-    toggleFolderCollapsed(folderId);
-  }, []);
-
-  const handleExpandFolder = useCallback((folderId: string) => {
-    expandSessionFolder(folderId);
-  }, []);
-
-  const handleNewChatInFolder = useCallback(
-    (folder: SessionFolder) => {
-      navigate(folderNewChatRoute(folder));
-    },
-    [navigate],
-  );
+  const handleToggleFolderCollapsed = useCallback((folderId: string) => toggleFolderCollapsed(folderId), []);
+  const handleExpandFolder = useCallback((folderId: string) => expandSessionFolder(folderId), []);
+  const handleNewChatInFolder = useCallback((folder: SessionFolder) => navigate(folderNewChatRoute(folder)), [navigate]);
 
   const handleOpenFolderMenu = useCallback((folder: SessionFolder, x: number, y: number) => {
     setSessionContextMenu(null);
@@ -545,10 +528,11 @@ export function WorkbenchSidebar({
         if (created) {
           if (folderModalState.moveSessionAfterCreate) {
             const targetSess = folderModalState.moveSessionAfterCreate;
-            if (pinnedSessionIds.has(targetSess.id)) {
-              setPinnedSessionIds(unpinSessions([targetSess.id]));
+            const targetOwner = ownerOf(targetSess);
+            if (isSessionPinned(targetSess.id, targetOwner, pinnedSessionIds)) {
+              setPinnedSessionIds(unpinScopedSessions([{ id: targetSess.id, profile: targetOwner }]));
             }
-            assignSessionToFolder(targetSess.id, created.id, ownerOf(targetSess));
+            assignSessionToFolder(targetSess.id, created.id, targetOwner);
             showFeedbackToast(`已创建并移入「${created.name}」`, "ok");
           } else {
             showFeedbackToast(`已创建文件夹「${created.name}」`, "ok");
@@ -580,10 +564,14 @@ export function WorkbenchSidebar({
 
   const handleSelectSession = useCallback(
     (sess: SessionSummary) => {
+      const owner = ownerOf(sess);
+      if (isSessionUnread(sess)) {
+        void markSessionRead(queryClient, { id: sess.id, profile: owner });
+      }
       setActiveId(sess.id);
-      navigate(sessionRoute(sess.id, ownerOf(sess)));
+      navigate(sessionRoute(sess.id, owner));
     },
-    [navigate, ownerOf, setActiveId],
+    [navigate, ownerOf, queryClient, setActiveId],
   );
 
   const prewarmSession = useCallback(
@@ -637,7 +625,8 @@ export function WorkbenchSidebar({
         profileLabel={ownerDisplay?.label}
         profileSlug={crossProfile ? owner : undefined}
         botAgent={botAgent}
-        pinned={pinnedSessionIds.has(sess.id)}
+        pinned={isSessionPinned(sess.id, owner, pinnedSessionIds)}
+        unread={isSessionUnread(sess)}
         allowQuickArchive={botAgent ? false : opts.allowQuickArchive}
         actionsDisabled={
           isActive || rowActions.isDeleting || sessionBranch.branchingSessionId === sess.id
@@ -718,6 +707,13 @@ export function WorkbenchSidebar({
             onStatusFilterChange={setStatusFilter}
             sessionTypeFilter={sessionTypeFilter}
             onSessionTypeFilterChange={setSessionTypeFilter}
+            showOriginFilter={showOriginFilter}
+            originFilter={originFilter}
+            onOriginFilterChange={handleOriginFilterChange}
+            channelFilter={channelFilter}
+            onChannelFilterChange={handleChannelFilterChange}
+            availableChannels={availableChannels}
+            onResetFilters={resetFilters}
             displayMode={displayMode}
             onDisplayModeChange={handleDisplayModeChange}
             sortMode={sortMode}

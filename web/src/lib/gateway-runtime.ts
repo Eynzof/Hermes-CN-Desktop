@@ -22,7 +22,7 @@ import { eventReplayEpoch, type SessionOwner, type Frame } from "@hermes/gateway
 import { pausedDeliveriesAtom } from "@/stores/paused-deliveries";
 import { sessionOwnerKey } from "@/lib/connection-scope";
 import { attachedSessionOwner, getProfileSwitchGeneration, rememberSessionProfiles, wireProfile } from "@/lib/session-profile";
-import { gatewayEventChangesSessionList, invalidateSessionListQueries, syncSessionTitle } from "@/lib/session-query-sync";
+import { handleGatewaySessionListSync, invalidateSessionListQueries, resetSessionSyncOnGatewayDisconnect, syncSessionListsOnGatewayOpen, syncSessionTitle } from "@/lib/session-query-sync";
 import { installVisibleResync } from "@/lib/visible-resync";
 import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
 import {
@@ -150,9 +150,7 @@ function applyGatewayEventAndSync(
     }
     return;
   }
-  if (gatewayEventChangesSessionList(event)) {
-    void invalidateSessionListQueries(queryClient);
-  }
+  handleGatewaySessionListSync(event, store, queryClient);
   if (
     event.type === "session.updated" ||
     event.type === "message.complete" ||
@@ -437,7 +435,7 @@ async function performResume(
         }
         rememberSessionProfiles([[id, owner], [persistentId, owner], [gatewayId, owner]]);
         rememberSessionMapping(gatewayId, persistentId, owner, result);
-        mirrorSessionWorkspaceMapping(gatewayId, persistentId);
+        mirrorSessionWorkspaceMapping(gatewayId, persistentId, owner);
         if (!background || store.get(mountedSessionOwnerAtom)?.sessionIds.includes(id)) {
           store.set(gwSessionIdAtom, gatewayId);
         }
@@ -638,7 +636,7 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
 
     const { store, queryClient } = primaryLease(bridge);
     if (state === "open") {
-      void invalidateSessionListQueries(queryClient);
+      syncSessionListsOnGatewayOpen(store, queryClient);
       if (isFirstConnect) {
         isFirstConnect = false;
         if (!store.get(gwSessionIdAtom)) {
@@ -719,6 +717,7 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
     heldEvents.clear();
     needsResumeOnReopen = true;
     const { store } = primaryLease(bridge);
+    resetSessionSyncOnGatewayDisconnect(store);
     store.set(markStreamsReconnectingAtom);
   });
 

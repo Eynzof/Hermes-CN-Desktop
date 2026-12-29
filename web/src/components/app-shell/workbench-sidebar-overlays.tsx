@@ -1,5 +1,6 @@
 import type { SessionSummary } from "@hermes/protocol";
 import type { SessionFolder } from "@/lib/session-folders";
+import { isSessionPinned } from "@/lib/session-ui-state";
 import type {
   EffectiveOrganizeSelection,
   OrganizePlan,
@@ -113,11 +114,11 @@ export function WorkbenchSidebarOverlays({
           x={sessionContextMenu.x}
           y={sessionContextMenu.y}
           onClose={onCloseSessionContextMenu}
-          pinned={pinnedSessionIds.has(ctxSession.id)}
+          pinned={isSessionPinned(ctxSession.id, ctxSession.profile, pinnedSessionIds)}
           archived={Boolean(ctxSession.archived)}
           busy={ctxSessionBusy}
           disabled={rowActions.isDeleting || branchingSessionId === ctxSession.id}
-          onTogglePin={() => rowActions.togglePin(ctxSession.id)}
+          onTogglePin={() => rowActions.togglePin(ctxSession.id, ctxSession.profile)}
           onRename={() => rowActions.startRename(ctxSession)}
           onBranch={() => onBranchSession(ctxSession)}
           onCopySessionId={() => onCopySessionId(ctxSession)}

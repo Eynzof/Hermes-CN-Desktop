@@ -5,7 +5,10 @@ import {
   CtrlCheckIcon,
   CtrlChevronRightIcon,
   DocFilterIcon,
+  ImMobileIcon,
+  ImPlatformIcon,
   NavHistoryIcon,
+  resolveImPlatform,
 } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import type {
@@ -13,6 +16,7 @@ import type {
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
 import type {
+  WorkbenchChannelOption,
   WorkbenchSessionTypeFilter,
   WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
@@ -27,6 +31,9 @@ export interface WorkbenchFilterPopoverProps {
   onStatusFilterChange: (filter: WorkbenchStatusFilter) => void;
   sessionTypeFilter?: WorkbenchSessionTypeFilter;
   onSessionTypeFilterChange?: (filter: WorkbenchSessionTypeFilter) => void;
+  channelFilter?: string | null;
+  onChannelFilterChange?: (channel: string | null) => void;
+  availableChannels?: readonly WorkbenchChannelOption[];
   liveCounts: { running: number; needsHuman: number; total: number };
 }
 
@@ -57,6 +64,9 @@ export function WorkbenchFilterPopover({
   onStatusFilterChange,
   sessionTypeFilter = "all",
   onSessionTypeFilterChange,
+  channelFilter = null,
+  onChannelFilterChange,
+  availableChannels,
   liveCounts,
 }: WorkbenchFilterPopoverProps) {
   const navigate = useNavigate();
@@ -66,7 +76,8 @@ export function WorkbenchFilterPopover({
     displayMode !== "standard" ||
     sortMode !== "manual" ||
     statusFilter !== "all" ||
-    sessionTypeFilter !== "all";
+    sessionTypeFilter !== "all" ||
+    channelFilter !== null;
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -215,6 +226,51 @@ export function WorkbenchFilterPopover({
               })}
             </div>
           </div>
+
+          {onChannelFilterChange && availableChannels && availableChannels.length > 0 ? (
+            <div className={s.statusSection}>
+              <span className={s.rowLabel}>渠道筛选</span>
+              <div className={s.channelPills} role="radiogroup" aria-label="渠道筛选">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={channelFilter === null}
+                  className={s.channelPill}
+                  data-channel-filter="all"
+                  data-active={channelFilter === null ? "true" : undefined}
+                  onClick={() => onChannelFilterChange(null)}
+                >
+                  全部渠道
+                </button>
+                {availableChannels.map((channel) => {
+                  const active = channelFilter === channel.key;
+                  const imBrand = !channel.isMobile ? resolveImPlatform(channel.key) : null;
+                  return (
+                    <button
+                      key={channel.key}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={s.channelPill}
+                      data-channel-filter={channel.key}
+                      data-active={active ? "true" : undefined}
+                      onClick={() => onChannelFilterChange(active ? null : channel.key)}
+                    >
+                      {channel.isMobile ? (
+                        <ImMobileIcon size={12} aria-hidden="true" />
+                      ) : imBrand ? (
+                        <ImPlatformIcon platform={imBrand} size={12} aria-hidden="true" />
+                      ) : null}
+                      <span>{channel.label}</span>
+                      {channel.count > 0 ? (
+                        <span className={s.channelCount}>{channel.count}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
 
           <div className={s.divider} role="separator" />
 

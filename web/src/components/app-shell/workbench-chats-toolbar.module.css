@@ -74,6 +74,47 @@
   flex-shrink: 0;
 }
 
+.originFilterWrap {
+  padding: 0 8px 8px;
+  flex-shrink: 0;
+}
+
+.originSegmented {
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  gap: 4px;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
+}
+
+.originSegBtn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
+}
+
+.originSegBtn:hover {
+  color: var(--h-text);
+}
+
+.originSegBtn[data-active="true"] {
+  background: var(--h-bg-thumb);
+  color: var(--h-text);
+  box-shadow: var(--h-shadow-thumb);
+}
+
 .searchBox {
   position: relative;
   display: flex;

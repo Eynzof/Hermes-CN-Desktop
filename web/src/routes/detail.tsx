@@ -81,6 +81,7 @@ import { sessionOwnerKey } from "@/lib/connection-scope";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   readSessionTitleOverrides,
+  resolveSessionTitleOverride,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
@@ -104,6 +105,7 @@ import {
   resolveDetailTimelineStatus,
 } from "./detail-status";
 import { useDetailFindController } from "./use-detail-find-controller";
+import { useDetailOriginAndRead } from "./use-detail-origin-and-read";
 import { useDetailSendQueue } from "./use-detail-send-queue";
 import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
 import { QueuePanel } from "@/components/composer/queue-panel";
@@ -429,9 +431,9 @@ export function DetailRoute() {
   const [workspaceRecordVersion, setWorkspaceRecordVersion] = useState(0);
   useEffect(() => subscribeWorkspaceChanges(() => setWorkspaceRecordVersion((version) => version + 1)), []);
   const recordedWorkspace = useMemo(
-    () => resolveSessionWorkspace(null, [storedSessionId, restSessionId, taskId]),
+    () => resolveSessionWorkspace(null, [storedSessionId, restSessionId, taskId], ownerProfile),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 本地记录变了要重读
-    [restSessionId, storedSessionId, taskId, workspaceRecordVersion],
+    [ownerProfile, restSessionId, storedSessionId, taskId, workspaceRecordVersion],
   );
   const driftedFrom = healedWorkspaceOrigin(recordedWorkspace, backendWorkspace);
   const driftedFromStatus = useFolderStatus(driftedFrom, ownerProfile);
@@ -440,8 +442,8 @@ export function DetailRoute() {
     // The Projects view indexes sessions by their confirmed workspace.
     if (!storedSessionId || !backendWorkspace) return;
     if (driftedFrom && driftedFromStatus !== "ok") return;
-    rememberSessionWorkspace(storedSessionId, backendWorkspace);
-  }, [backendWorkspace, driftedFrom, driftedFromStatus, storedSessionId]);
+    rememberSessionWorkspace(storedSessionId, backendWorkspace, ownerProfile);
+  }, [backendWorkspace, driftedFrom, driftedFromStatus, ownerProfile, storedSessionId]);
   const sessionWorkspaceMissing = useFolderStatus(sessionWorkspace, ownerProfile) === "missing";
   // 文件夹不存在时不把它当工作区告诉模型，工具实际用的是内核的 cwd。
   const effectiveWorkspace = sessionWorkspaceMissing ? backendWorkspace : sessionWorkspace;
@@ -1100,9 +1102,9 @@ export function DetailRoute() {
     ? sessionDisplayTitle({
         id: sessionData?.id ?? sessionSummary?.id ?? taskId ?? "",
         title:
-          sessionTitleOverrides[sessionData?.id ?? ""] ??
-          sessionTitleOverrides[sessionSummary?.id ?? ""] ??
-          sessionTitleOverrides[restSessionId ?? ""] ??
+          resolveSessionTitleOverride(sessionTitleOverrides, sessionData?.id, ownerProfile) ??
+          resolveSessionTitleOverride(sessionTitleOverrides, sessionSummary?.id, ownerProfile) ??
+          resolveSessionTitleOverride(sessionTitleOverrides, restSessionId, ownerProfile) ??
           sessionData?.title ??
           sessionSummary?.title ?? liveTitle,
         preview: sessionData?.preview ?? sessionSummary?.preview,
@@ -1195,13 +1197,8 @@ export function DetailRoute() {
   );
 
   const setActiveArtifact = useSetAtom(activeArtifactSelectionAtom);
-  const openChatArtifact = useCallback((selection: ActiveArtifactSelection) => {
-    setActiveArtifact(selection);
-    preview.select("artifacts");
-  }, [preview, setActiveArtifact]);
-  const openSubagentPanel = useCallback(() => {
-    preview.select("subagents");
-  }, [preview]);
+  const openChatArtifact = useCallback((selection: ActiveArtifactSelection) => { setActiveArtifact(selection); preview.select("artifacts"); }, [preview, setActiveArtifact]);
+  const openSubagentPanel = useCallback(() => preview.select("subagents"), [preview]);
   const openTraceForMessage = useCallback(
     (target: { messageId?: string; turnIndex?: number }) => {
       setTraceFocus((prev) => ({ messageId: target.messageId, turnIndex: target.turnIndex, nonce: (prev?.nonce ?? 0) + 1 }));
@@ -1225,6 +1222,7 @@ export function DetailRoute() {
   });
 
   const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
+  const detailOriginBadge = useDetailOriginAndRead({ sessionId: restSessionId ?? taskId, profile: ownerProfile, sessionData, sessionSummary, pendingAdmissions: runtime.pendingAdmissions, hidden: Boolean(chatAgent) });
   const previewToggleTitle = formatPreviewToggleTitle(detectHostOS() === "macos", subagentActive);
 
   return (
@@ -1235,6 +1233,7 @@ export function DetailRoute() {
             title={title}
             sub={topBarSub}
             botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} motionState={chatBlobState} /> : undefined}
+            sourceIdentity={detailOriginBadge}
             moaIdentity={!chatAgent ? <SessionMoaHeaderPill selection={contextSelection} /> : undefined}
             previewOpen={Boolean(preview.panel)}
             previewToggleTitle={previewToggleTitle}

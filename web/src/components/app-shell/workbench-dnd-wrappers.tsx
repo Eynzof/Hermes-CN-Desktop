@@ -13,6 +13,7 @@ import {
   folderTopItemId,
   type SessionFolder,
 } from "@/lib/session-folders";
+import { scopedSessionKey } from "@/lib/session-key";
 import type { WorkbenchSemanticStatusInfo } from "@/lib/workbench-session-summary";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
@@ -28,8 +29,11 @@ export const ACTIVE_GROUP_KEY = "active";
 export const RECENT_GROUP_KEY = "recent";
 export const FOLDER_AUTO_EXPAND_MS = 500;
 
-export function sessionDragId(sessionId: string): string {
-  return `${SESSION_DRAG_PREFIX}${sessionId}`;
+export function sessionDragId(
+  sessionOrId: string | Pick<SessionSummary, "id" | "profile">,
+): string {
+  if (typeof sessionOrId === "string") return `${SESSION_DRAG_PREFIX}${sessionOrId}`;
+  return `${SESSION_DRAG_PREFIX}${scopedSessionKey({ id: sessionOrId.id, profile: sessionOrId.profile })}`;
 }
 
 export function folderTopDragId(folderId: string): string {
@@ -43,6 +47,7 @@ export function folderDropId(folderId: string): string {
 export interface SessionDragData {
   type: "session";
   sessionId: string;
+  sessionKey?: string;
   groupKey: string;
   currentFolderId: string | null;
   topItemId?: string;
@@ -76,7 +81,14 @@ export type WorkbenchDropAction =
   | { type: "move_to_folder"; session: SessionSummary; targetFolderId: string }
   | { type: "remove_from_folder"; session: SessionSummary }
   | { type: "reorder_pinned_top"; activeTopId: string; overTopId: string }
-  | { type: "reorder_group"; groupKey: string; activeSessionId: string; overSessionId: string }
+  | {
+      type: "reorder_group";
+      groupKey: string;
+      activeSessionId: string;
+      overSessionId: string;
+      activeSessionKey: string;
+      overSessionKey: string;
+    }
   | { type: "noop" };
 
 /**
@@ -220,10 +232,19 @@ export function resolveWorkbenchDragEnd(
   }
 
   // Reordering within the same group.
+  const activeKey =
+    activeData.sessionKey ??
+    scopedSessionKey({ id: activeData.sessionId, profile: activeData.session.profile });
+  const overKey =
+    overData.type === "session"
+      ? (overData.sessionKey ??
+        scopedSessionKey({ id: overData.sessionId, profile: overData.session.profile }))
+      : undefined;
   if (
     overData.type === "session" &&
     overData.groupKey === activeData.groupKey &&
-    overData.sessionId !== activeData.sessionId
+    overKey &&
+    overKey !== activeKey
   ) {
     if (
       activeData.groupKey === PINNED_TOP_GROUP_KEY &&
@@ -241,6 +262,8 @@ export function resolveWorkbenchDragEnd(
       groupKey: activeData.groupKey,
       activeSessionId: activeData.sessionId,
       overSessionId: overData.sessionId,
+      activeSessionKey: activeKey,
+      overSessionKey: overKey,
     };
   }
 
@@ -269,6 +292,7 @@ export function SortableSessionItem({
   const dragData: SessionDragData = {
     type: "session",
     sessionId: session.id,
+    sessionKey: scopedSessionKey({ id: session.id, profile: session.profile }),
     groupKey,
     currentFolderId,
     topItemId,
@@ -283,7 +307,7 @@ export function SortableSessionItem({
     transition,
     isDragging,
   } = useSortable({
-    id: sessionDragId(session.id),
+    id: sessionDragId(session),
     data: dragData,
     disabled,
   });

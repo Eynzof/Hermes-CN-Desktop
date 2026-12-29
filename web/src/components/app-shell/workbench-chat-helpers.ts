@@ -13,6 +13,14 @@ import { readUiValue, writeUiValue } from "@/lib/ui-store";
 export type WorkbenchRailView = "chats" | "agents" | "groups";
 export type WorkbenchStatusFilter = "all" | "active" | "needs_human" | "archived";
 export type WorkbenchSessionTypeFilter = "all" | "regular" | "bot";
+export type WorkbenchOriginFilter = "all" | "local" | "im";
+
+export interface WorkbenchChannelOption {
+  key: string;
+  label: string;
+  count: number;
+  isMobile?: boolean;
+}
 
 export const WORKBENCH_RECENT_LIMIT = 50;
 const COLLAPSED_PROJECTS_KEY = "hermes.workbench-collapsed-projects";

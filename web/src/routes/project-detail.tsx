@@ -12,6 +12,7 @@ import {
   NavProjectIcon,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useSessions } from "@/hooks/use-sessions";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { formatTokens, relativeTime } from "@/lib/format";
@@ -19,11 +20,11 @@ import { shortenPath } from "@/lib/paths";
 import { getSourceMeta } from "@/lib/source-meta";
 import {
   findWorkspaceProject,
-  normalizeWorkspacePath,
   readSessionWorkspaceMap,
   readWorkspaceProjects,
   removeWorkspaceProject,
   renameWorkspaceProject,
+  resolveSessionWorkspaceForOwner,
   subscribeWorkspaceChanges,
   type WorkspaceProject,
 } from "@/lib/workspaces";
@@ -98,6 +99,7 @@ export function ProjectDetailRoute() {
   // 不能再 decodeURIComponent（路径里有 % 时会抛 URIError，页面崩溃）。
   const params = useParams<{ workspacePath: string }>();
   const projectKey = (params.workspacePath ?? "").trim();
+  const activeProfile = useActiveProfileName();
   const { data, isLoading } = useSessions(200, 0);
   const [projects, setProjects] = useState<WorkspaceProject[]>(readWorkspaceProjects);
   const [sessionWorkspaceMap, setSessionWorkspaceMap] = useState(readSessionWorkspaceMap);
@@ -123,12 +125,18 @@ export function ProjectDetailRoute() {
     const all = data?.sessions ?? [];
     const matched: SessionSummary[] = [];
     for (const session of all) {
-      if (folders.has(normalizeWorkspacePath(sessionWorkspaceMap[session.id]))) {
+      const sessionWorkspace = resolveSessionWorkspaceForOwner(
+        sessionWorkspaceMap,
+        session.id,
+        session.cwd,
+        session.profile ?? activeProfile,
+      );
+      if (sessionWorkspace && folders.has(sessionWorkspace)) {
         matched.push(session);
       }
     }
     return matched.sort((a, b) => lastActivitySec(b) - lastActivitySec(a));
-  }, [data?.sessions, project, sessionWorkspaceMap]);
+  }, [activeProfile, data?.sessions, project, sessionWorkspaceMap]);
 
   const stats = useMemo(() => {
     const nowSec = Date.now() / 1000;

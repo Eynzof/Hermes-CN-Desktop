@@ -141,9 +141,10 @@ async function rememberPersistentSessionKey(gatewaySessionId: string) {
   try {
     const result = await requestSessionTitle(gatewaySessionId);
     if (result.session_key) {
-      rememberSessionProfiles([[result.session_key, sessionProfileOf(gatewaySessionId)]]);
+      const owner = sessionProfileOf(gatewaySessionId);
+      rememberSessionProfiles([[result.session_key, owner]]);
       rememberSessionAlias(gatewaySessionId, result.session_key);
-      mirrorSessionWorkspaceMapping(gatewaySessionId, result.session_key);
+      mirrorSessionWorkspaceMapping(gatewaySessionId, result.session_key, owner);
     }
   } catch {}
 }
@@ -732,7 +733,7 @@ export function useGateway() {
       if (result.session_key) {
         rememberSessionProfiles([[result.session_key, owner]]);
         rememberSessionAlias(sessionId, result.session_key);
-        mirrorSessionWorkspaceMapping(sessionId, result.session_key);
+        mirrorSessionWorkspaceMapping(sessionId, result.session_key, owner);
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["sessions"] }),

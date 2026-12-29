@@ -57,6 +57,8 @@ import {
   SlashExecResult,
   SessionCompressResult,
   SessionCreateResult,
+  SessionMessage,
+  SessionActiveListResult,
   SessionSummary,
   SessionUsageResult,
   StatusResponse,
@@ -1603,5 +1605,119 @@ describe("H192 route-guard-v1 protocol schemas", () => {
       expect(failedEv.payload?.route?.token).toBe(sampleRoute.token);
     }
     expect(parseGatewayEvent({ type: "turn.failed", session_id: "s1", payload: { code: 4009, route: sampleRoute } }).type).toBe("turn.failed");
+  });
+});
+
+describe("H220 / H229 session client_kind, unread, sessions.changed & active_list schemas", () => {
+  const baseSession = {
+    id: "sess-mobile-1",
+    model: "gemini-4-neon",
+    title: "Mobile session",
+    started_at: 1700000000,
+    ended_at: null,
+    message_count: 2,
+    input_tokens: 10,
+    output_tokens: 20,
+    estimated_cost_usd: null,
+  };
+
+  it("parses optional initiated_client_kind, last_client_kind, unread, and last_read_at while staying backward-compatible with old Core", () => {
+    const mobile = SessionSummary.parse({
+      ...baseSession,
+      initiated_client_kind: "mobile",
+      last_client_kind: "desktop",
+      unread: true,
+      last_read_at: 0,
+    });
+    expect(mobile.initiated_client_kind).toBe("mobile");
+    expect(mobile.last_client_kind).toBe("desktop");
+    expect(mobile.unread).toBe(true);
+    expect(mobile.last_read_at).toBe(0);
+
+    const detail = SessionDetail.parse({
+      ...baseSession,
+      initiated_client_kind: "mobile",
+      last_client_kind: "mobile",
+      unread: false,
+      last_read_at: 1700000500,
+    });
+    expect(detail.initiated_client_kind).toBe("mobile");
+    expect(detail.last_client_kind).toBe("mobile");
+    expect(detail.unread).toBe(false);
+
+    // Old Core (cn.16) omits all new optional fields cleanly
+    const legacy = SessionSummary.parse(baseSession);
+    expect(legacy.initiated_client_kind).toBeUndefined();
+    expect(legacy.last_client_kind).toBeUndefined();
+    expect(legacy.unread).toBeUndefined();
+    expect(legacy.last_read_at).toBeUndefined();
+
+    // Null or unknown future client_kind never crashes parse
+    const future = SessionSummary.parse({
+      ...baseSession,
+      initiated_client_kind: null,
+      last_client_kind: "watch",
+      last_read_at: null,
+    });
+    expect(future.initiated_client_kind).toBeUndefined();
+    expect(future.last_client_kind).toBe("watch");
+    expect(future.last_read_at).toBeNull();
+  });
+
+  it("parses optional client_kind on SessionMessage and omits it cleanly on legacy messages", () => {
+    const mobileMsg = SessionMessage.parse({
+      id: 1,
+      session_id: "sess-mobile-1",
+      role: "user",
+      content: "从手机发来的指令",
+      timestamp: 1700000100,
+      client_kind: "mobile",
+    });
+    expect(mobileMsg.client_kind).toBe("mobile");
+
+    const legacyMsg = SessionMessage.parse({
+      id: 2,
+      session_id: "sess-mobile-1",
+      role: "user",
+      content: "老内核消息",
+      timestamp: 1700000200,
+    });
+    expect(legacyMsg.client_kind).toBeUndefined();
+  });
+
+  it("parses sessions.changed GatewayKnownEvent with both structured deltas and legacy empty payload", () => {
+    const structured = GatewayKnownEvent.parse({
+      type: "sessions.changed",
+      payload: {
+        profiles: ["default", "work"],
+        changes: [
+          { profile: "default", seq: 12, session_ids: ["s1"], deleted_ids: ["s2"], full_refresh: false },
+          { profile: "work", seq: 4, full_refresh: true },
+        ],
+        broadcast_id: "epoch-1:9",
+      },
+    });
+    expect(structured.type).toBe("sessions.changed");
+    if (structured.type === "sessions.changed") {
+      expect(structured.payload?.profiles).toEqual(["default", "work"]);
+      expect(structured.payload?.changes?.[0]?.seq).toBe(12);
+    }
+
+    const legacyEmpty = GatewayKnownEvent.parse({
+      type: "sessions.changed",
+      payload: {},
+    });
+    expect(legacyEmpty.type).toBe("sessions.changed");
+  });
+
+  it("parses SessionActiveListResult", () => {
+    const parsed = SessionActiveListResult.parse({
+      sessions: [
+        { id: "s1", session_key: "s1", status: "working", source: "feishu", title: "飞书会话" },
+        { id: "s2", session_key: "s2", status: "waiting", source: "wechat" },
+      ],
+    });
+    expect(parsed.sessions).toHaveLength(2);
+    expect(parsed.sessions[1]?.status).toBe("waiting");
   });
 });

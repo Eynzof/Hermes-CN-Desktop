@@ -3,6 +3,7 @@ import type { MessagesResponse, SearchResult, SessionsResponse, SessionSummary }
 import { deleteJSON, fetchJSON } from "@/lib/transport";
 import { getDefaultStore } from "jotai";
 import {
+  archiveSessionsInBatches,
   deleteSessionsInBatches,
   fetchSessionsList,
   fetchSessionMessages,
@@ -10,6 +11,13 @@ import {
   withoutSearchResults,
   withoutSessions,
 } from "./use-sessions";
+import { scopedSessionKey } from "@/lib/session-key";
+import {
+  assignSessionToFolder,
+  createSessionFolder,
+  getSessionFolderId,
+  pruneDeletedScopedSessionsFromFolders,
+} from "@/lib/session-folders";
 import { activeProfileAtom } from "@/stores/ui";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { __resetSessionProfilesForTests, rememberSessionProfile, sessionProfileOf } from "@/lib/session-profile";
@@ -456,5 +464,117 @@ describe("多档案的对话", () => {
     // 别的档案还没读到：先只显示当前档案的，原样返回。
     expect(mergeProfileSessionLists([own, undefined], 50)).toBe(own);
     expect(mergeProfileSessionLists([undefined, work], 50)).toBeUndefined();
+  });
+});
+
+describe("P0-6 同名 session_id 跨档案批量删除、批量归档/取消归档与分组清理隔离 (#588)", () => {
+  beforeEach(() => {
+    mockFetchJSON.mockReset();
+    mockDeleteJSON.mockReset();
+    __resetUiStoreForTests();
+    __resetSessionProfilesForTests();
+    getDefaultStore().set(activeProfileAtom, "default");
+  });
+
+  it("deleteSessionsInBatches 保留不同档案下的同名 session_id，按档案分组路由且失败互不覆盖", async () => {
+    const calls: Array<[string, string | undefined]> = [];
+    const deleteOne = vi.fn(async (id: string, profile?: string) => {
+      calls.push([id, profile]);
+      if (profile === "beta" && id === "dup-1") {
+        throw new Error('HTTP 409: {"detail":"session_busy"}');
+      }
+    });
+
+    const result = await deleteSessionsInBatches(
+      [
+        { id: "dup-1", profile: "alpha" },
+        { id: "dup-1", profile: "beta" },
+        { id: "dup-1", profile: "alpha" }, // exact duplicate collapsed
+        { id: "a-only", profile: "alpha" },
+      ],
+      deleteOne,
+      1,
+    );
+
+    // Strictly grouped by profile: alpha's targets first, then beta's
+    expect(calls).toEqual([
+      ["dup-1", "alpha"],
+      ["a-only", "alpha"],
+      ["dup-1", "beta"],
+    ]);
+    expect(result.successCount).toBe(2);
+    expect(result.failureCount).toBe(1);
+    expect(result.succeededTargets).toMatchObject([
+      { id: "dup-1", profile: "alpha", key: scopedSessionKey({ id: "dup-1", profile: "alpha" }) },
+      { id: "a-only", profile: "alpha", key: scopedSessionKey({ id: "a-only", profile: "alpha" }) },
+    ]);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0]).toMatchObject({
+      id: "dup-1",
+      profile: "beta",
+      key: scopedSessionKey({ id: "dup-1", profile: "beta" }),
+    });
+  });
+
+  it("archiveSessionsInBatches 按档案分组批量归档/取消归档同名 session_id，上报进度与部分失败", async () => {
+    const archiveCalls: Array<{ id: string; profile: string; archived: boolean }> = [];
+    const progressEvents: Array<[number, number]> = [];
+    const archiveOne = vi.fn(async (id: string, profile: string, archived: boolean) => {
+      archiveCalls.push({ id, profile, archived });
+      if (profile === "beta" && id === "dup-1") {
+        throw new Error("HTTP 500: archive write failed");
+      }
+    });
+
+    const archivedResult = await archiveSessionsInBatches(
+      [
+        { id: "dup-1", profile: "alpha" },
+        { id: "dup-1", profile: "beta" },
+        { id: "a-2", profile: "alpha" },
+      ],
+      true,
+      archiveOne,
+      (done, total) => progressEvents.push([done, total]),
+    );
+
+    expect(archiveCalls).toEqual([
+      { id: "dup-1", profile: "alpha", archived: true },
+      { id: "a-2", profile: "alpha", archived: true },
+      { id: "dup-1", profile: "beta", archived: true },
+    ]);
+    expect(progressEvents).toEqual([
+      [1, 3],
+      [2, 3],
+      [3, 3],
+    ]);
+    expect(archivedResult.successCount).toBe(2);
+    expect(archivedResult.failureCount).toBe(1);
+    expect(archivedResult.succeededTargets.map((t) => `${t.profile}:${t.id}`)).toEqual([
+      "alpha:dup-1",
+      "alpha:a-2",
+    ]);
+    expect(archivedResult.failed[0]).toMatchObject({ id: "dup-1", profile: "beta" });
+
+    // Unarchive mode calls archived=false per profile
+    archiveCalls.length = 0;
+    const unarchivedResult = await archiveSessionsInBatches(
+      [{ id: "dup-1", profile: "alpha" }],
+      false,
+      archiveOne,
+    );
+    expect(archiveCalls).toEqual([{ id: "dup-1", profile: "alpha", archived: false }]);
+    expect(unarchivedResult.successCount).toBe(1);
+  });
+
+  it("pruneDeletedScopedSessionsFromFolders 仅清理被删档案的分组归属，保留其他档案同名会话", () => {
+    const folderA = createSessionFolder({ name: "档案A目录" })!;
+    const folderB = createSessionFolder({ name: "档案B目录" })!;
+    assignSessionToFolder("dup-1", folderA.id, "alpha");
+    assignSessionToFolder("dup-1", folderB.id, "beta");
+
+    pruneDeletedScopedSessionsFromFolders([{ id: "dup-1", profile: "alpha" }]);
+
+    expect(getSessionFolderId("dup-1", "alpha", { includeBareFallback: false })).toBeNull();
+    expect(getSessionFolderId("dup-1", "beta", { includeBareFallback: false })).toBe(folderB.id);
   });
 });

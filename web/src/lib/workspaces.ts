@@ -1,5 +1,9 @@
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { resolveSessionIdAliases } from "@/lib/session-map";
+import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
+import { launchProfile } from "@/lib/session-profile";
+import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
+import { collectScopedWorkspaceIds, isAmbiguousBareWorkspaceKey } from "@/lib/workspace-session-guard";
 import { runtime } from "@/lib/runtime";
 /**
  * 一个项目：名字 + 零到多个文件夹，其中一个是主文件夹（`path`）。
@@ -471,11 +475,12 @@ function readRawSessionWorkspaceMap(): Record<string, string> {
 
 function withSessionIdAliases(map: Record<string, string>): Record<string, string> {
   const expanded = { ...map };
+  const launchOwner = launchProfile();
+  const scopedIds = collectScopedWorkspaceIds(map, currentConnectionScope());
   for (const [sessionId, workspacePath] of Object.entries(map)) {
+    if (sessionId.startsWith("[") || isAmbiguousBareWorkspaceKey(sessionId, launchOwner, scopedIds)) continue;
     for (const alias of resolveSessionIdAliases(sessionId, { includeExpired: true })) {
-      if (!expanded[alias]) {
-        expanded[alias] = workspacePath;
-      }
+      if (!expanded[alias]) expanded[alias] = workspacePath;
     }
   }
   return expanded;
@@ -525,36 +530,84 @@ export function readSessionWorkspaceMap(): Record<string, string> {
   return withSessionIdAliases(readRawSessionWorkspaceMap());
 }
 
-export function rememberSessionWorkspace(sessionId: string | null | undefined, path: string): void {
+export function rememberSessionWorkspace(
+  sessionId: string | null | undefined,
+  path: string,
+  profile?: string | null,
+): void {
   const normalizedSessionId = sessionId?.trim();
   const normalizedPath = normalizeWorkspacePath(path);
   if (!normalizedSessionId || !normalizedPath) return;
 
   const map = readRawSessionWorkspaceMap();
+  const cleanProfile = profile?.trim();
+  const clearObsoleteBare = Boolean(cleanProfile && isLegacyBareKeyOwner(cleanProfile));
   const aliases = resolveSessionIdAliases(normalizedSessionId, { includeExpired: true });
   for (const alias of aliases.length > 0 ? aliases : [normalizedSessionId]) {
-    map[alias] = normalizedPath;
+    if (cleanProfile) {
+      map[scopedSessionKey({ id: alias, profile: cleanProfile })] = normalizedPath;
+      if (clearObsoleteBare) delete map[alias];
+    } else {
+      map[alias] = normalizedPath;
+    }
   }
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
   rememberRecentWorkspacePath(normalizedPath);
 }
 
+/** P0-6 profile-safe workspace lookup: exact composite key → backendCwd → unambiguous legacy bare key. */
+export function resolveSessionWorkspaceForOwner(
+  workspaceMap: Readonly<Record<string, string>>,
+  sessionId: string | null | undefined,
+  backendCwd: string | null | undefined,
+  profile?: string | null,
+): string {
+  const cleanId = sessionId?.trim();
+  if (cleanId) {
+    const scoped = normalizeWorkspacePath(workspaceMap[scopedSessionKey({ id: cleanId, profile })]);
+    if (scoped) return scoped;
+  }
+  const fromBackend = normalizeWorkspacePath(backendCwd);
+  if (fromBackend) return fromBackend;
+  if (cleanId && isLegacyBareKeyOwner(profile)) {
+    const scopedIds = collectScopedWorkspaceIds(workspaceMap, currentConnectionScope());
+    if (!isAmbiguousBareWorkspaceKey(cleanId, launchProfile(), scopedIds)) {
+      return normalizeWorkspacePath(workspaceMap[cleanId]);
+    }
+  }
+  return "";
+}
+
 /**
  * 对话的工作目录在内核里已经改好（`session.cwd.set` / `session.workspace.move`）后，
- * 把本地的对话 → 文件夹记录跟着改：这些 id 及其别名都指到新文件夹。
+ * 把本地的对话 → 文件夹记录跟着改：携带 `profile` 时只写 `(connection, profile, id)` 复合键，
+ * 不再写裸 `session_id -> cwd` 别名，避免跨档案同名会话串入工作区筛选。
  */
-export function moveSessionWorkspaces(sessionIds: Array<string | null | undefined>, path: string): void {
+export function moveSessionWorkspaces(
+  sessionIds: Array<string | null | undefined>,
+  path: string,
+  profile?: string | null,
+): void {
   const normalizedPath = normalizeWorkspacePath(path);
   if (!normalizedPath) return;
   const map = readRawSessionWorkspaceMap();
+  const cleanProfile = profile?.trim();
+  const clearObsoleteBare = Boolean(cleanProfile && isLegacyBareKeyOwner(cleanProfile));
   let changed = false;
   for (const sessionId of sessionIds) {
     const key = sessionId?.trim();
     if (!key) continue;
     const aliases = resolveSessionIdAliases(key, { includeExpired: true });
     for (const alias of [key, ...aliases]) {
-      if (map[alias] !== normalizedPath) {
-        map[alias] = normalizedPath;
+      const storageKey = cleanProfile
+        ? scopedSessionKey({ id: alias, profile: cleanProfile })
+        : alias;
+      if (map[storageKey] !== normalizedPath) {
+        map[storageKey] = normalizedPath;
+        changed = true;
+      }
+      if (clearObsoleteBare && alias in map) {
+        delete map[alias];
         changed = true;
       }
     }
@@ -563,13 +616,50 @@ export function moveSessionWorkspaces(sessionIds: Array<string | null | undefine
   rememberWorkspaceProject(normalizedPath);
 }
 
-/** 记录在这个文件夹下的对话 id（含别名）。 */
-export function sessionIdsInWorkspace(path: string): string[] {
+export interface WorkspaceSessionEntry {
+  sessionId: string;
+  profile?: string;
+  /** True when decoded from a composite `(connection, profile, sessionId)` storage key. */
+  scoped: boolean;
+}
+
+/**
+ * Decode stored workspace mappings for `path` scoped to the current connection,
+ * returning bare `sessionId` + optional owner `profile` (never serialized storage keys).
+ */
+export function sessionRefsInWorkspace(path: string): WorkspaceSessionEntry[] {
   const normalized = normalizeWorkspacePath(path);
   if (!normalized) return [];
-  return Object.entries(readRawSessionWorkspaceMap())
-    .filter(([, workspacePath]) => workspacePath === normalized)
-    .map(([sessionId]) => sessionId);
+  const rawMap = readRawSessionWorkspaceMap();
+  const conn = currentConnectionScope();
+  const allowBare = isLegacyBareKeyOwner(undefined);
+  const launchOwner = launchProfile();
+  const scopedIds = collectScopedWorkspaceIds(rawMap, conn);
+  const seen = new Set<string>();
+  const out: WorkspaceSessionEntry[] = [];
+  for (const [rawKey, workspacePath] of Object.entries(rawMap)) {
+    if (workspacePath !== normalized) continue;
+    const parsed = parseScopedSessionKey(rawKey);
+    if (parsed) {
+      if (parsed.connection !== conn) continue;
+      const dedupe = `${parsed.profile}\0${parsed.sessionId}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      out.push({ sessionId: parsed.sessionId, profile: parsed.profile, scoped: true });
+      continue;
+    }
+    if (!allowBare || isAmbiguousBareWorkspaceKey(rawKey, launchOwner, scopedIds)) continue;
+    const dedupe = `\0${rawKey}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    out.push({ sessionId: rawKey, scoped: false });
+  }
+  return out;
+}
+
+/** 记录在这个文件夹下的对话 id（已解码复合键，不再返回序列化存储键）。 */
+export function sessionIdsInWorkspace(path: string): string[] {
+  return Array.from(new Set(sessionRefsInWorkspace(path).map((entry) => entry.sessionId)));
 }
 
 /**
@@ -588,16 +678,23 @@ export function sessionIdsInWorkspace(path: string): string[] {
 export function resolveSessionWorkspace(
   backendCwd: string | null | undefined,
   sessionIds: Array<string | null | undefined>,
+  profile?: string | null,
 ): string {
   const fromBackend = normalizeWorkspacePath(backendCwd);
   if (fromBackend) return fromBackend;
 
   const map = readSessionWorkspaceMap();
+  const allowBare = isLegacyBareKeyOwner(profile);
+  const scopedIds = allowBare ? collectScopedWorkspaceIds(map, currentConnectionScope()) : undefined;
   for (const sessionId of sessionIds) {
     const key = sessionId?.trim();
     if (!key) continue;
-    const fromMap = normalizeWorkspacePath(map[key]);
-    if (fromMap) return fromMap;
+    const fromScoped = normalizeWorkspacePath(map[scopedSessionKey({ id: key, profile })]);
+    if (fromScoped) return fromScoped;
+    if (allowBare && !isAmbiguousBareWorkspaceKey(key, launchProfile(), scopedIds)) {
+      const fromMap = normalizeWorkspacePath(map[key]);
+      if (fromMap) return fromMap;
+    }
   }
   return "";
 }
@@ -605,20 +702,27 @@ export function resolveSessionWorkspace(
 export function mirrorSessionWorkspaceMapping(
   gatewaySessionId: string | null | undefined,
   persistentSessionId: string | null | undefined,
+  profile?: string | null,
 ): void {
   const gatewayId = gatewaySessionId?.trim();
   const persistentId = persistentSessionId?.trim();
   if (!gatewayId || !persistentId || gatewayId === persistentId) return;
-
   const map = readRawSessionWorkspaceMap();
-  const workspacePath = normalizeWorkspacePath(map[gatewayId] ?? map[persistentId]);
-  if (!workspacePath) return;
-
-  if (map[gatewayId] === workspacePath && map[persistentId] === workspacePath) {
-    return;
+  const cleanProfile = profile?.trim();
+  const keyA = cleanProfile ? scopedSessionKey({ id: gatewayId, profile: cleanProfile }) : gatewayId;
+  const keyB = cleanProfile ? scopedSessionKey({ id: persistentId, profile: cleanProfile }) : persistentId;
+  if (!cleanProfile) {
+    const scopedIds = collectScopedWorkspaceIds(map, currentConnectionScope());
+    const launchOwner = launchProfile();
+    if (
+      isAmbiguousBareWorkspaceKey(gatewayId, launchOwner, scopedIds) ||
+      isAmbiguousBareWorkspaceKey(persistentId, launchOwner, scopedIds)
+    ) return;
   }
-  map[gatewayId] = workspacePath;
-  map[persistentId] = workspacePath;
+  const workspacePath = normalizeWorkspacePath(map[keyA] ?? map[keyB]);
+  if (!workspacePath || (map[keyA] === workspacePath && map[keyB] === workspacePath)) return;
+  map[keyA] = workspacePath;
+  map[keyB] = workspacePath;
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
   rememberRecentWorkspacePath(workspacePath);
 }

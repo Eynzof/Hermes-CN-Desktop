@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  captureConnectionFence,
+  isConnectionFenceValid,
+  isConnectionTransitioning,
+  type BackendConnectionFence,
+} from "@/lib/connection-fence";
 
 /** Delayed archive undo countdown window (4000 ms). */
 export const ARCHIVE_COUNTDOWN_MS = 4_000;
@@ -17,6 +23,8 @@ export interface PendingArchiveEntry {
   phase: PendingArchivePhase;
   /** Whole remaining seconds shown in the tray (`4` -> `1`). */
   remainingSec: number;
+  /** Backend connection fence captured when the user queued the archive. */
+  fence?: BackendConnectionFence;
 }
 
 export interface PendingArchiveCommitMeta {
@@ -66,7 +74,8 @@ function clearSessionTimers(timers: SessionTimers | undefined): void {
  * - Cancelling restores the row losslessly with zero side effects;
  * - Multiple sessions count down independently without interfering;
  * - Expiring transitions through a smooth height-collapse phase before committing;
- * - Unmount / page unload flushes remaining un-cancelled entries idempotently.
+ * - Unmount / page unload flushes remaining un-cancelled entries idempotently;
+ * - Drops queued entries without committing if the backend connection transitions.
  */
 export function usePendingArchiveQueue({
   onCommit,
@@ -94,6 +103,11 @@ export function usePendingArchiveQueue({
       timersRef.current.delete(sessionId);
       pendingRef.current.delete(sessionId);
 
+      if (!isConnectionFenceValid(existing.fence, { checkAttachmentGen: true })) {
+        if (!fromFlush) publish();
+        return;
+      }
+
       if (committedRef.current.has(sessionId)) {
         if (!fromFlush) publish();
         return;
@@ -108,7 +122,10 @@ export function usePendingArchiveQueue({
   const scheduleArchive = useCallback(
     (sessionId: string) => {
       const cleanId = sessionId.trim();
-      if (!cleanId || pendingRef.current.has(cleanId)) return;
+      if (!cleanId || pendingRef.current.has(cleanId) || isConnectionTransitioning()) return;
+
+      const fence = captureConnectionFence();
+      if (!isConnectionFenceValid(fence, { checkAttachmentGen: true })) return;
 
       committedRef.current.delete(cleanId);
       const startedAt = Date.now();
@@ -118,6 +135,7 @@ export function usePendingArchiveQueue({
         durationMs,
         phase: "countdown",
         remainingSec: computeRemainingSec(startedAt, durationMs, startedAt),
+        fence,
       };
       pendingRef.current.set(cleanId, entry);
 
@@ -125,6 +143,13 @@ export function usePendingArchiveQueue({
       timers.countdown = window.setTimeout(() => {
         const current = pendingRef.current.get(cleanId);
         if (!current || current.phase !== "countdown") return;
+        if (!isConnectionFenceValid(current.fence, { checkAttachmentGen: true })) {
+          clearSessionTimers(timersRef.current.get(cleanId));
+          timersRef.current.delete(cleanId);
+          pendingRef.current.delete(cleanId);
+          publish();
+          return;
+        }
         pendingRef.current.set(cleanId, {
           ...current,
           phase: "collapsing",

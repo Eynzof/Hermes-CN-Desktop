@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 import { sessionRowKey } from "@/lib/session-profile";
+import { scopedSessionKey } from "@/lib/session-key";
+import { isSessionPinned } from "@/lib/session-ui-state";
 import {
   DndContext,
   DragOverlay,
@@ -36,6 +38,8 @@ import type {
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
 import type {
+  WorkbenchChannelOption,
+  WorkbenchOriginFilter,
   WorkbenchSessionTypeFilter,
   WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
@@ -83,6 +87,13 @@ export interface WorkbenchChatsPaneProps {
   onStatusFilterChange: (next: WorkbenchStatusFilter) => void;
   sessionTypeFilter?: WorkbenchSessionTypeFilter;
   onSessionTypeFilterChange?: (next: WorkbenchSessionTypeFilter) => void;
+  showOriginFilter?: boolean;
+  originFilter?: WorkbenchOriginFilter;
+  onOriginFilterChange?: (next: WorkbenchOriginFilter) => void;
+  channelFilter?: string | null;
+  onChannelFilterChange?: (next: string | null) => void;
+  availableChannels?: readonly WorkbenchChannelOption[];
+  onResetFilters?: () => void;
   displayMode: WorkbenchDisplayMode;
   onDisplayModeChange: (mode: WorkbenchDisplayMode) => void;
   sortMode: WorkbenchSortMode;
@@ -130,6 +141,13 @@ export function WorkbenchChatsPane({
   onStatusFilterChange,
   sessionTypeFilter,
   onSessionTypeFilterChange,
+  showOriginFilter,
+  originFilter,
+  onOriginFilterChange,
+  channelFilter,
+  onChannelFilterChange,
+  availableChannels,
+  onResetFilters,
   displayMode,
   onDisplayModeChange,
   sortMode,
@@ -254,14 +272,16 @@ export function WorkbenchChatsPane({
       if (action.type === "reorder_group") {
         const currentGroupSessions = groupSessionsByKey.get(action.groupKey);
         if (!currentGroupSessions) return;
-        const visibleIds = currentGroupSessions.map((item) => item.id);
-        const nextIds = reorderGroupSessionIds(
-          visibleIds,
-          action.activeSessionId,
-          action.overSessionId,
+        const visibleKeys = currentGroupSessions.map((item) =>
+          scopedSessionKey({ id: item.id, profile: item.profile }),
         );
-        if (nextIds) {
-          onReorderGroup(action.groupKey, nextIds);
+        const nextKeys = reorderGroupSessionIds(
+          visibleKeys,
+          action.activeSessionKey,
+          action.overSessionKey,
+        );
+        if (nextKeys) {
+          onReorderGroup(action.groupKey, nextKeys);
         }
       }
     },
@@ -278,14 +298,22 @@ export function WorkbenchChatsPane({
 
   const sessionDropIndicatorFor = (
     groupKey: string,
-    sessionId: string,
+    sessionKey: string,
     index: number,
     list: readonly SessionSummary[],
   ): "before" | "after" | null => {
     if (activeDrag?.type !== "session" || overData?.type !== "session") return null;
     if (activeDrag.groupKey !== groupKey || overData.groupKey !== groupKey) return null;
-    if (overData.sessionId !== sessionId || activeDrag.sessionId === sessionId) return null;
-    const activeIndex = list.findIndex((item) => item.id === activeDrag.sessionId);
+    const activeKey =
+      activeDrag.sessionKey ??
+      scopedSessionKey({ id: activeDrag.session.id, profile: activeDrag.session.profile });
+    const overKey =
+      overData.sessionKey ??
+      scopedSessionKey({ id: overData.session.id, profile: overData.session.profile });
+    if (overKey !== sessionKey || activeKey === sessionKey) return null;
+    const activeIndex = list.findIndex(
+      (item) => scopedSessionKey({ id: item.id, profile: item.profile }) === activeKey,
+    );
     if (activeIndex < 0) return null;
     return activeIndex < index ? "after" : "before";
   };
@@ -371,7 +399,7 @@ export function WorkbenchChatsPane({
   const pinnedTopSortableIds = useMemo(
     () =>
       pinnedTopItems.map((item) =>
-        item.type === "folder" ? folderTopDragId(item.folder.id) : sessionDragId(item.session.id),
+        item.type === "folder" ? folderTopDragId(item.folder.id) : sessionDragId(item.session),
       ),
     [pinnedTopItems],
   );
@@ -389,6 +417,12 @@ export function WorkbenchChatsPane({
         onStatusFilterChange={onStatusFilterChange}
         sessionTypeFilter={sessionTypeFilter}
         onSessionTypeFilterChange={onSessionTypeFilterChange}
+        showOriginFilter={showOriginFilter}
+        originFilter={originFilter}
+        onOriginFilterChange={onOriginFilterChange}
+        channelFilter={channelFilter}
+        onChannelFilterChange={onChannelFilterChange}
+        availableChannels={availableChannels}
         displayMode={displayMode}
         onDisplayModeChange={onDisplayModeChange}
         sortMode={sortMode}
@@ -422,9 +456,13 @@ export function WorkbenchChatsPane({
                   type="button"
                   className={s.sectionAction}
                   onClick={() => {
-                    onSearchQueryChange("");
-                    onStatusFilterChange("all");
-                    onSessionTypeFilterChange?.("all");
+                    if (onResetFilters) {
+                      onResetFilters();
+                    } else {
+                      onSearchQueryChange("");
+                      onStatusFilterChange("all");
+                      onSessionTypeFilterChange?.("all");
+                    }
                   }}
                 >
                   重置
@@ -461,7 +499,7 @@ export function WorkbenchChatsPane({
                   <span className={s.labelNum}>{active.length}</span>
                 </h2>
                 <SortableContext
-                  items={active.map((sess) => sessionDragId(sess.id))}
+                  items={active.map((sess) => sessionDragId(sess))}
                   strategy={verticalListSortingStrategy}
                 >
                   {active.map((sess) => (
@@ -586,7 +624,7 @@ export function WorkbenchChatsPane({
                     ) : null
                   ) : (
                     <SortableContext
-                      items={recent.map((sess) => sessionDragId(sess.id))}
+                      items={recent.map((sess) => sessionDragId(sess))}
                       strategy={verticalListSortingStrategy}
                     >
                       {recent.map((sess, index) => {
@@ -610,7 +648,7 @@ export function WorkbenchChatsPane({
                               disabled={Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
                               dropIndicator={sessionDropIndicatorFor(
                                 RECENT_GROUP_KEY,
-                                sess.id,
+                                scopedSessionKey({ id: sess.id, profile: sess.profile }),
                                 index,
                                 recent,
                               )}
@@ -633,7 +671,7 @@ export function WorkbenchChatsPane({
                   semanticStatus={resolveWorkbenchSemanticStatus(
                     activeDrag.session,
                     visualStateOf(activeDrag.session),
-                    pinnedSessionIds.has(activeDrag.session.id),
+                    isSessionPinned(activeDrag.session.id, activeDrag.session.profile, pinnedSessionIds),
                   )}
                   summary={summaryOf(activeDrag.session)}
                   targetBadgeText={overlayTargetBadgeText}

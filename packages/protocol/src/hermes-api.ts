@@ -10,6 +10,26 @@ const NullableStringAsEmpty = z.string().nullable().optional().transform((value)
 const NullishString = z.string().nullish().transform((value) => value ?? undefined);
 const NullishNumber = z.number().nullish().transform((value) => value ?? undefined);
 
+/** Known Core P-216 / H220 client_kind values, tolerant of future strings or null/omitted on older Core. */
+export type KnownClientKind = "mobile" | "desktop" | "web" | "cli";
+export type ClientKind = KnownClientKind | (string & {});
+const OptionalClientKind = z
+  .string()
+  .nullish()
+  .transform((value): ClientKind | undefined => {
+    const trimmed = value?.trim();
+    return trimmed ? (trimmed as ClientKind) : undefined;
+  });
+
+export const PendingAdmissionClient = z
+  .object({
+    name: z.string().optional(),
+    version: z.string().optional(),
+    kind: OptionalClientKind,
+  })
+  .passthrough();
+export type PendingAdmissionClient = z.infer<typeof PendingAdmissionClient>;
+
 function stringifyMessageContent(value: unknown): string | null {
   if (typeof value === "string") return value;
   if (value == null) return null;
@@ -230,6 +250,13 @@ export const SessionSummary = z.object({
   profile: z.string().optional(),
   provider: z.string().nullable().optional(),
   model_config: z.unknown().optional(),
+  // H220 / Core P-216: optional first/last known user client origin ("mobile" | "desktop" | "web" | "cli").
+  // Omitted on older Core (cn.16) — always optional for backward compatibility.
+  initiated_client_kind: OptionalClientKind,
+  last_client_kind: OptionalClientKind,
+  // H200 / Core read-state watermark: omitted on older Core.
+  unread: z.boolean().optional(),
+  last_read_at: z.number().nullable().optional(),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -369,6 +396,8 @@ export const SessionMessage = z.object({
   active: z.union([z.boolean(), z.number()]).optional(),
   compacted: z.union([z.boolean(), z.number()]).optional(),
   _compressed_summary: z.boolean().optional(),
+  // H220 / Core P-216: self-declared user message origin ("mobile" | "desktop" | "web" | "cli").
+  client_kind: OptionalClientKind,
 }).passthrough();
 export type SessionMessage = z.infer<typeof SessionMessage>;
 
@@ -472,6 +501,8 @@ export const HermesMessageMetadata = z
     executedRoute: ExecutedRoute.optional(),
     /** H192 仅在用户配置的 fallback_model/fallback_providers 接管时非空。 */
     fallbackFrom: FallbackFrom.nullish(),
+    /** H220 / Core P-216: user message origin ("mobile" | "desktop" | "web" | "cli"). */
+    clientKind: OptionalClientKind,
   })
   .passthrough();
 export type HermesMessageMetadata = z.infer<typeof HermesMessageMetadata>;
@@ -1616,6 +1647,53 @@ export const SessionTitleResult = z.object({
 }).passthrough();
 export type SessionTitleResult = z.infer<typeof SessionTitleResult>;
 
+export const SessionActiveListItem = z
+  .object({
+    id: z.string(),
+    session_key: z.string().optional(),
+    status: z.string(),
+    current: z.boolean().optional(),
+    source: z.string().nullable().optional(),
+    title: z.string().nullable().optional(),
+    model: z.string().nullable().optional(),
+    preview: z.string().nullable().optional(),
+    started_at: z.number().optional(),
+    last_active: z.number().optional(),
+    message_count: z.number().optional(),
+    profile: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type SessionActiveListItem = z.infer<typeof SessionActiveListItem>;
+
+export const SessionActiveListResult = z
+  .object({
+    sessions: z.array(SessionActiveListItem).default([]),
+  })
+  .passthrough();
+export type SessionActiveListResult = z.infer<typeof SessionActiveListResult>;
+
+export const ProfileSessionsChangePayload = z
+  .object({
+    profile: z.string(),
+    seq: z.number().optional(),
+    session_ids: z.array(z.string()).nullable().optional(),
+    deleted_ids: z.array(z.string()).nullable().optional(),
+    full_refresh: z.boolean().optional(),
+    tree_changed: z.boolean().optional(),
+  })
+  .passthrough();
+export type ProfileSessionsChangePayload = z.infer<typeof ProfileSessionsChangePayload>;
+
+export const SessionsChangedPayload = z
+  .object({
+    profiles: z.array(z.string()).nullable().optional(),
+    changes: z.array(ProfileSessionsChangePayload).nullable().optional(),
+    full_refresh: z.boolean().nullable().optional(),
+    broadcast_id: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type SessionsChangedPayload = z.infer<typeof SessionsChangedPayload>;
+
 // UI-only fields for the legacy dashboard. The canonical RPC contract lives in Core.
 export type PromptSubmitParams = import("@hermes/gateway-client").CanonicalSubmitParams & {
   client_message_id?: string;
@@ -2285,6 +2363,12 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
       error: z.string().optional(),
       result: z.record(z.unknown()).nullable().optional(),
     }).passthrough().optional(),
+  }).passthrough(),
+  // H200 / Core change_watcher: global sessions.changed broadcast (no session_id).
+  z.object({
+    type: z.literal("sessions.changed"),
+    session_id: z.string().optional(),
+    payload: SessionsChangedPayload.optional(),
   }).passthrough(),
 ]);
 export type GatewayKnownEvent = z.infer<typeof GatewayKnownEvent>;

@@ -14,6 +14,7 @@ import {
 import type { RuntimeControlResult, UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
 import { Alert, Button, LoadingIndicator, Select } from "@hermes/shared-ui";
 import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-presentation";
+import { runVerifiedConnectionSwitch } from "@/lib/connection-fence";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
 import {
@@ -234,12 +235,22 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
     setBusy("switch");
     setMessage(null);
     try {
-      const result = await desktop.applyConnectionConfig({ mode: "managed" });
-      if (!result.ok) throw new Error(result.error ?? "切换内置内核失败");
-      setMessage({ tone: "ok", text: "内置内核已启动，正在切换…" });
-      window.setTimeout(() => window.location.reload(), 350);
-    } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      const outcome = await runVerifiedConnectionSwitch({
+        targetMode: "managed",
+        apply: () => desktop.applyConnectionConfig!({ mode: "managed" }),
+        getConnectionConfig: desktop.getConnectionConfig?.bind(desktop),
+      });
+      if (outcome.outcome === "switched") {
+        setMessage({ tone: "ok", text: "内置内核已启动，正在切换…" });
+        window.setTimeout(() => window.location.reload(), 350);
+      } else if (outcome.outcome === "ambiguous_reload") {
+        const detail = outcome.error instanceof Error ? outcome.error.message : outcome.result?.error;
+        setMessage({ tone: "error", text: detail ? `${detail}（底层连接可能已切换，正在重新加载…）` : "底层连接状态已变更，正在重新加载界面…" });
+        window.setTimeout(() => window.location.reload(), 350);
+      } else {
+        const detail = outcome.error instanceof Error ? outcome.error.message : outcome.result?.error ?? "切换内置内核失败";
+        setMessage({ tone: "error", text: detail });
+      }
     } finally {
       setBusy(null);
     }

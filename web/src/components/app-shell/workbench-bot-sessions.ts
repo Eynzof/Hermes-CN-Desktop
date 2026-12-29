@@ -9,6 +9,7 @@ import {
   type Agent,
 } from "@/lib/bots/roster";
 import { sessionProfileOf } from "@/lib/session-profile";
+import { isSessionPinned, resolveSessionTitleOverride } from "@/lib/session-ui-state";
 import {
   isSessionActiveStatus,
   mergeLiveRuntimeSummaries,
@@ -88,7 +89,8 @@ export function mergeWorkbenchBotSessions(params: {
 
   const baseMerged = mergeLiveRuntimeSummaries(
     rawSessions.map((sess) => {
-      const override = titleOverrides[sess.id];
+      const owner = sess.profile ?? sessionProfileOf(sess.id) ?? activeProfile;
+      const override = resolveSessionTitleOverride(titleOverrides, sess.id, owner);
       return override ? { ...sess, title: override } : sess;
     }),
     summaryBySession,
@@ -116,7 +118,8 @@ export function mergeWorkbenchBotSessions(params: {
     const canonicalId = preferredBotSessionId(matchedAgent, sess.id) ?? sess.id;
     const isOpen = isAgentChatActive(matchedAgent, activeSessionId);
     const isPinned =
-      pinnedSessionIds.has(canonicalId) || pinnedSessionIds.has(sess.id);
+      isSessionPinned(canonicalId, matchedAgent.name, pinnedSessionIds) ||
+      isSessionPinned(sess.id, matchedAgent.name, pinnedSessionIds);
 
     // Respect hidden bots unless actively running, currently open, or pinned.
     if (matchedAgent.hidden && !isLive && !isOpen && !isPinned) {

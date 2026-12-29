@@ -101,7 +101,7 @@ export function UncategorizedDivider({
         <span className={s.iconBtnWrap}>
           <button
             type="button"
-            className={s.iconBtn}
+            className={s.organizeBtn}
             data-testid="uncategorized-organize-btn"
             data-analyzing={isAnalyzing ? "true" : undefined}
             aria-label={organizeLabel}
@@ -115,8 +115,9 @@ export function UncategorizedDivider({
                 <CtrlCloseIcon size={12} aria-hidden="true" />
               </>
             ) : (
-              <AiSkillsIcon size={16} aria-hidden="true" />
+              <AiSkillsIcon size={12} aria-hidden="true" />
             )}
+            <span className={s.organizeBtnText}>{isAnalyzing ? "取消" : "整理"}</span>
           </button>
           <span className={s.tooltip} role="tooltip">
             {organizeLabel}

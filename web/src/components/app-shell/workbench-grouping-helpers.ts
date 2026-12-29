@@ -69,16 +69,22 @@ export function buildWorkbenchGroupingLists({
     : ungrouped;
 
   const pinByEntryKey = new Map<string, SessionSummary>();
-  const pinTopIdBySessionId = new Map<string, string>();
+  const pinTopIdBySessionKey = new Map<string, string>();
   for (const sess of rawPinned) {
-    const compositeTopId = pinTopItemId(sessionFolderKey(sess.id, ownerOf(sess)));
+    const owner = ownerOf(sess);
+    const rowKey = sessionFolderKey(sess.id, owner);
+    const compositeTopId = pinTopItemId(rowKey);
     const bareTopId = pinTopItemId(sess.id);
     const matchedInOrder = grouping.pinnedTopOrder.includes(compositeTopId)
       ? compositeTopId
-      : bareTopId;
-    pinTopIdBySessionId.set(sess.id, matchedInOrder);
+      : grouping.pinnedTopOrder.includes(bareTopId)
+        ? bareTopId
+        : compositeTopId;
+    pinTopIdBySessionKey.set(rowKey, matchedInOrder);
     pinByEntryKey.set(compositeTopId, sess);
-    pinByEntryKey.set(bareTopId, sess);
+    if (!pinByEntryKey.has(bareTopId)) {
+      pinByEntryKey.set(bareTopId, sess);
+    }
   }
 
   const folderMap = new Map(grouping.folders.map((folder) => [folder.id, folder]));
@@ -101,23 +107,27 @@ export function buildWorkbenchGroupingLists({
       }
     } else if (entry.startsWith("pin:")) {
       const sess = pinByEntryKey.get(entry);
-      if (sess && !placedSessions.has(sess.id)) {
-        placedSessions.add(sess.id);
-        ordered.push({
-          type: "pin",
-          topId: pinTopIdBySessionId.get(sess.id) ?? entry,
-          session: sess,
-        });
+      if (sess) {
+        const rowKey = sessionFolderKey(sess.id, ownerOf(sess));
+        if (!placedSessions.has(rowKey)) {
+          placedSessions.add(rowKey);
+          ordered.push({
+            type: "pin",
+            topId: pinTopIdBySessionKey.get(rowKey) ?? entry,
+            session: sess,
+          });
+        }
       }
     }
   }
 
   const unplacedPins: PinnedTopRenderItem[] = [];
   for (const sess of rawPinned) {
-    if (!placedSessions.has(sess.id)) {
+    const rowKey = sessionFolderKey(sess.id, ownerOf(sess));
+    if (!placedSessions.has(rowKey)) {
       unplacedPins.push({
         type: "pin",
-        topId: pinTopIdBySessionId.get(sess.id) ?? pinTopItemId(sess.id),
+        topId: pinTopIdBySessionKey.get(rowKey) ?? pinTopItemId(rowKey),
         session: sess,
       });
     }

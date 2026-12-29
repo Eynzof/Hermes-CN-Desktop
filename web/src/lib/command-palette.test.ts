@@ -185,6 +185,35 @@ describe("command palette item building and filtering", () => {
     expect(groupLabels("token", items)).toContain("修复登录问题");
   });
 
+  it("keeps colliding session IDs distinct across profiles and indexes profile, channel, and mobile origin", () => {
+    const items = buildCommandPaletteItems({
+      activeProfile: "default",
+      resolveProfileLabel: (slug) => (slug === "work" ? "工作档案" : slug),
+      sessions: [
+        { ...session("dup-9", "默认本地会话", "本地内容"), profile: "default", source: "web" },
+        {
+          ...session("dup-9", "跨档手机飞书会话", "远程告警"),
+          profile: "work",
+          source: "feishu",
+          initiated_client_kind: "mobile",
+        },
+      ],
+    });
+
+    const sessionItems = items.filter((item) => item.group === "sessions");
+    expect(sessionItems).toHaveLength(2);
+    expect(new Set(sessionItems.map((item) => item.id)).size).toBe(2);
+
+    const workItem = sessionItems.find((item) => item.label === "跨档手机飞书会话");
+    expect(workItem?.action).toEqual({ type: "navigate", to: "/tasks/dup-9?profile=work" });
+    expect(workItem?.subtitle).toContain("工作档案");
+    expect(workItem?.subtitle).toContain("飞书");
+    expect(workItem?.subtitle).toContain("手机端");
+    expect(groupLabels("工作档案", items)).toContain("跨档手机飞书会话");
+    expect(groupLabels("手机端", items)).toContain("跨档手机飞书会话");
+    expect(groupLabels("飞书", items)).toContain("跨档手机飞书会话");
+  });
+
   it("matches projects by display name and absolute path", () => {
     const items = buildCommandPaletteItems({
       projects: [project("/Users/enzo/work/Hermes-CN-Desktop", "Hermes Desktop")],

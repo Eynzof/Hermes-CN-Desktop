@@ -218,6 +218,9 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
   if (typeof msg.token_count === "number") {
     metadata.usage = { tokensTotal: msg.token_count };
   }
+  if (typeof msg.client_kind === "string" && msg.client_kind.trim()) {
+    metadata.clientKind = msg.client_kind.trim();
+  }
   return metadata;
 }
 
@@ -841,6 +844,7 @@ export function hermesUIMessageToChatMessage(
     ...(msg.metadata?.moa ? { moa: msg.metadata.moa } : {}),
     ...(msg.metadata?.executedRoute ? { executedRoute: msg.metadata.executedRoute } : {}),
     ...(msg.metadata?.fallbackFrom ? { fallbackFrom: msg.metadata.fallbackFrom } : {}),
+    ...(msg.metadata?.clientKind ? { clientKind: msg.metadata.clientKind } : {}),
   };
   if (msg.status !== "streaming") settledChatMessageCache.set(msg, result);
   return result;

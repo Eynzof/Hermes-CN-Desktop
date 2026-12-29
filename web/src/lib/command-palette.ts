@@ -5,6 +5,8 @@ import { sessionDisplayTitle } from "@/lib/session-title";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { ARTIFACT_KIND_LABELS } from "@/components/artifacts/artifact-meta";
 import { sessionRoute } from "@/lib/session-profile";
+import { scopedSessionKey } from "@/lib/session-key";
+import { MOBILE_ORIGIN_LABEL, getSourceMeta, isImSession, isMobileSession } from "@/lib/source-meta";
 import { translateCategory, translateSkill } from "@/lib/skill-translations";
 import { folderNewChatRoute, type SessionFolder } from "@/lib/session-folders";
 import type { WorkspaceProject } from "@/lib/workspaces";
@@ -73,6 +75,8 @@ export interface CommandPaletteItem {
   keywords?: string[];
   icon: CommandPaletteIconKey;
   action: CommandPaletteAction;
+  /** Session ID when navigating to a conversation (syncs activeSessionIdAtom). */
+  sessionId?: string;
   /** Empty-query entries. Static commands and recent dynamic entities use this. */
   defaultVisible?: boolean;
   /** Lower values sort first inside a group for empty-query and equal-score matches. */
@@ -93,6 +97,8 @@ export interface CommandPaletteFileCandidate {
 
 interface BuildCommandPaletteItemsInput {
   sessions?: readonly SessionSummary[] | null;
+  activeProfile?: string;
+  resolveProfileLabel?: (profile: string) => string;
   folders?: readonly SessionFolder[] | null;
   projects?: readonly WorkspaceProject[] | null;
   skills?: readonly SkillInfo[] | null;
@@ -562,7 +568,11 @@ function makeNavigateItem(
   return { ...rest, action: { type: "navigate", to } };
 }
 
-function buildSessionItems(sessions: readonly SessionSummary[]): CommandPaletteItem[] {
+function buildSessionItems(
+  sessions: readonly SessionSummary[],
+  activeProfile?: string,
+  resolveProfileLabel?: (profile: string) => string,
+): CommandPaletteItem[] {
   return [...sessions]
     .sort((a, b) => lastActivitySec(b) - lastActivitySec(a))
     .slice(0, 200)
@@ -570,12 +580,29 @@ function buildSessionItems(sessions: readonly SessionSummary[]): CommandPaletteI
       const title = sessionDisplayTitle(session);
       const model = cleanText(session.model);
       const preview = stripMarkdownPreview(session.preview) || cleanText(session.preview);
+      const owner = session.profile?.trim() || activeProfile || "";
+      const crossProfile = Boolean(owner && activeProfile && owner !== activeProfile);
+      const profileLabel = crossProfile ? (resolveProfileLabel ? resolveProfileLabel(owner) : owner) : "";
+      const sourceMeta = getSourceMeta(session.source);
+      const channelLabel = isImSession(session) ? sourceMeta.label : "";
+      const mobileLabel = isMobileSession(session) ? MOBILE_ORIGIN_LABEL : "";
+      const key = scopedSessionKey({ id: session.id, profile: owner || undefined });
       return makeNavigateItem({
-        id: `session-${session.id}`,
+        id: `session-${key}`,
+        sessionId: session.id,
         group: "sessions",
         label: title,
-        subtitle: [model || "对话", preview].filter(Boolean).join(" · "),
-        keywords: [session.id, title, preview, model, "session", "chat", "conversation", "会话", "对话"].filter(Boolean),
+        subtitle: [
+          profileLabel,
+          channelLabel,
+          mobileLabel,
+          model || (!profileLabel && !channelLabel && !mobileLabel ? "对话" : ""),
+          preview,
+        ].filter(Boolean).join(" · "),
+        keywords: [
+          session.id, owner, profileLabel, sourceMeta.label, session.source ?? "", mobileLabel,
+          title, preview, model, "session", "chat", "conversation", "会话", "对话",
+        ].filter(Boolean),
         icon: "history",
         to: sessionRoute(session.id, session.profile),
         defaultVisible: index < 5,
@@ -715,6 +742,8 @@ export function buildArtifactItems(artifacts: readonly ArtifactSummary[]): Comma
 
 export function buildCommandPaletteItems({
   sessions,
+  activeProfile,
+  resolveProfileLabel,
   folders,
   projects,
   skills,
@@ -724,7 +753,7 @@ export function buildCommandPaletteItems({
   return [
     ...COMMAND_PALETTE_COMMANDS,
     ...buildArtifactItems(artifacts ?? []),
-    ...buildSessionItems(sessions ?? []),
+    ...buildSessionItems(sessions ?? [], activeProfile, resolveProfileLabel),
     ...buildFolderItems(folders ?? []),
     ...buildProjectItems(projects ?? []),
     ...buildSkillItems(skills ?? []),

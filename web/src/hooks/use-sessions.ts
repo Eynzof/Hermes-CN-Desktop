@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { fetchJSON, deleteJSON, postJSON } from "@/lib/transport";
+import { fetchJSON } from "@/lib/transport";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { evictTimelinePoolEntry } from "@/components/chat/timeline-pool";
 import {
@@ -52,15 +52,47 @@ import {
   wireProfile,
   withProfileQuery,
 } from "@/lib/session-profile";
-import { isSessionPinned, readSessionTitleOverrides, unpinSessions } from "@/lib/session-ui-state";
-import { pruneDeletedSessionsFromFolders, removeSessionFromGrouping } from "@/lib/session-folders";
+import {
+  isSessionPinned,
+  readSessionTitleOverrides,
+  resolveSessionTitleOverride,
+  unpinScopedSessions,
+} from "@/lib/session-ui-state";
+import { removeSessionFromGrouping } from "@/lib/session-folders";
+import { pruneDeletedScopedSessionsFromFolders } from "@/lib/session-folders-organize";
 import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive-undo";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { forgetRememberedChatSessions } from "@/lib/chat-route-memory";
-import { deleteSessionFenced, describeSessionMutationError, type SessionRef } from "@/lib/session-mutations";
+import { scopedSessionKey } from "@/lib/session-key";
+import {
+  captureConnectionFence,
+  isConnectionFenceValid,
+  isConnectionTransitioning,
+  isSameBackendHost,
+  onConnectionTransitionRecovered,
+  resolveAttachedConnectionFence,
+} from "@/lib/connection-fence";
+import {
+  DELETE_SESSION_CONCURRENCY,
+  archiveSessionRequest,
+  archiveSessionsInBatches,
+  captureRemovedArchiveCacheEntries,
+  deleteSessionRequest,
+  deleteSessionsInBatches,
+  describeArchiveFailure,
+  normalizeSessionTargets,
+  restoreRemovedArchiveCacheEntries,
+  type ArchiveSessionsFailure,
+  type ArchiveSessionsResult,
+  type ArchiveTargetRef,
+  type DeleteSessionsFailure,
+  type DeleteSessionsResult,
+  type NormalizedSessionTarget,
+  type RemovedArchiveCacheEntries,
+  type SessionTarget,
+} from "@/lib/session-bulk-ops";
 import {
   MessagesResponse,
-  MutationOkResponse,
   SearchResponse,
   SessionDetail,
   SessionsResponse,
@@ -68,25 +100,21 @@ import {
   type SessionSummary,
 } from "@hermes/protocol";
 
-// v1.0 内核在没有网关的 Desktop 后端里，每次删除都要拿 profile 的独占维护锁；
-// 并发删除会互相撞锁，返回 409 "Exclusive maintenance refused"。和上游 Desktop
-// 一样逐个删除。
-export const DELETE_SESSION_CONCURRENCY = 1;
+export {
+  DELETE_SESSION_CONCURRENCY,
+  archiveSessionsInBatches,
+  deleteSessionsInBatches,
+  describeArchiveFailure,
+  type ArchiveSessionsFailure,
+  type ArchiveSessionsResult,
+  type ArchiveTargetRef,
+  type DeleteSessionsFailure,
+  type DeleteSessionsResult,
+  type NormalizedSessionTarget,
+  type SessionTarget,
+};
 export const SESSIONS_API_PAGE_LIMIT = 100;
 const MAX_SESSION_LIST_PAGES = 100;
-
-export interface DeleteSessionsFailure {
-  id: string;
-  error: string;
-}
-
-export interface DeleteSessionsResult {
-  requestedIds: string[];
-  succeededIds: string[];
-  failed: DeleteSessionsFailure[];
-  successCount: number;
-  failureCount: number;
-}
 
 function hasAnyMessages(result: MessagesResponse): boolean {
   return result.ui_messages ? result.ui_messages.length > 0 : result.messages.length > 0;
@@ -150,6 +178,8 @@ export interface UseSessionsOptions {
   // `archived: true`) instead of stripping them. Defaults to false so the
   // sidebar and other callers keep the active-only list. See history page.
   includeArchived?: boolean;
+  /** Disable network fetching when another view owns the query (e.g. /history single vs all-profiles). */
+  enabled?: boolean;
 }
 
 interface FetchSessionsOptions extends UseSessionsOptions {
@@ -172,9 +202,16 @@ export function isUninitializedSessionStoreError(error: unknown): boolean {
   return /^HTTP 503:/.test(error.message) && /session store is not initialized/i.test(error.message);
 }
 
+function isRemoteConnection(): boolean {
+  return typeof window !== "undefined" && runtime.isRemote();
+}
+
 function sessionsPath(limit: number, offset: number, includeArchived: boolean, profile?: string | null): string {
+  const archiveParam = includeArchived
+    ? (isRemoteConnection() ? "&archived=include" : "&include_archived=true")
+    : "";
   return withProfileQuery(
-    `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`,
+    `/api/sessions?limit=${limit}&offset=${offset}&order=recent${archiveParam}`,
     profile,
   );
 }
@@ -261,7 +298,10 @@ function sessionsQuery(profile: string, limit: number, offset: number, includeAr
 export function useSessions(limit = 50, offset = 0, opts: UseProfileSessionsOptions = {}) {
   const active = useActiveProfileName();
   const profile = opts.profile?.trim() || active;
-  return useQuery<SessionsResponse>(sessionsQuery(profile, limit, offset, opts.includeArchived ?? false));
+  return useQuery<SessionsResponse>({
+    ...sessionsQuery(profile, limit, offset, opts.includeArchived ?? false),
+    enabled: opts.enabled ?? true,
+  });
 }
 
 /** 对话最近一次活动的时间，用来把几个档案的列表合在一起排序。 */
@@ -284,10 +324,9 @@ export function mergeProfileSessionLists(
   const seen = new Set<string>();
   const sessions: SessionSummary[] = [];
   for (const session of [own, ...loaded].flatMap((list) => list.sessions)) {
-    const owner = session.profile?.trim();
     // Preserve equal session IDs belonging to explicitly distinct profiles
-    // while still deduplicating identical rows with the same owner.
-    const dedupeKey = owner ? `${owner}:${session.id}` : session.id;
+    // while deduplicating identical rows via P0-6 composite key.
+    const dedupeKey = scopedSessionKey({ id: session.id, profile: session.profile });
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     sessions.push(session);
@@ -312,18 +351,19 @@ function pickQueryData<T>(results: ReadonlyArray<{ data: T | undefined }>): Arra
  */
 export function useAllProfilesSessions(limit = 50, opts: UseSessionsOptions = {}) {
   const includeArchived = opts.includeArchived ?? false;
+  const enabled = opts.enabled ?? true;
   const active = useActiveProfileName();
   const profilesQuery = useProfiles();
   const managed = runtime.isManaged();
   const others = useMemo(
-    () => managed
+    () => enabled && managed
       ? (profilesQuery.data ?? []).map((profile) => profile.name).filter((name) => name && name !== active)
       : [],
-    [active, managed, profilesQuery.data],
+    [active, enabled, managed, profilesQuery.data],
   );
-  const own = useSessions(limit, 0, { includeArchived });
+  const own = useSessions(limit, 0, { includeArchived, enabled });
   const otherData = useQueries({
-    queries: others.map((profile) => ({ ...sessionsQuery(profile, limit, 0, includeArchived), retry: 1 })),
+    queries: others.map((profile) => ({ ...sessionsQuery(profile, limit, 0, includeArchived), retry: 1, enabled })),
     combine: pickQueryData,
   });
   const data = useMemo(() => mergeProfileSessionLists([own.data, ...otherData], limit), [own.data, otherData, limit]);
@@ -429,69 +469,8 @@ function normalizeSessionIds(ids: Iterable<string>): string[] {
   });
 }
 
-/** 要删的对话：只给 id 时按记录找档案；列表行要连档案一起给（同一个 id 可能在几个档案里）。 */
-export type SessionTarget = string | SessionRef;
-
-function normalizeSessionTargets(targets: Iterable<SessionTarget>): Array<{ id: string; profile?: string }> {
-  const seen = new Set<string>();
-  return Array.from(targets).flatMap((target) => {
-    const id = (typeof target === "string" ? target : target.id).trim();
-    if (!id || seen.has(id)) return [];
-    seen.add(id);
-    const profile = typeof target === "string" ? undefined : target.profile?.trim() || undefined;
-    return [{ id, profile }];
-  });
-}
-
-// v1.0 内核的 DELETE 必须带 mutation-snapshot 读到的修改凭据，裸 DELETE 一律 409。
-async function deleteSessionRequest(id: string, profile?: string): Promise<void> {
-  await deleteSessionFenced({ id, profile });
-}
-
-export async function deleteSessionsInBatches(
-  ids: Iterable<SessionTarget>,
-  deleteOne: (id: string, profile?: string) => Promise<void> = deleteSessionRequest,
-  concurrency = DELETE_SESSION_CONCURRENCY,
-): Promise<DeleteSessionsResult> {
-  const targets = normalizeSessionTargets(ids);
-  const requestedIds = targets.map((target) => target.id);
-  const profileOf = new Map(targets.map((target) => [target.id, target.profile]));
-  const succeededIds: string[] = [];
-  const failed: DeleteSessionsFailure[] = [];
-  const workers = Math.max(1, Math.floor(concurrency));
-  let cursor = 0;
-
-  async function runWorker(): Promise<void> {
-    while (cursor < requestedIds.length) {
-      const id = requestedIds[cursor];
-      cursor += 1;
-      try {
-        await deleteOne(id, profileOf.get(id));
-        succeededIds.push(id);
-      } catch (error) {
-        failed.push({ id, error: describeSessionMutationError(error) });
-      }
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(workers, requestedIds.length) }, () => runWorker()),
-  );
-  const succeededSet = new Set(succeededIds);
-  const failedById = new Map(failed.map((item) => [item.id, item]));
-  const orderedSucceededIds = requestedIds.filter((id) => succeededSet.has(id));
-  const orderedFailed = requestedIds.flatMap((id) => {
-    const item = failedById.get(id);
-    return item ? [item] : [];
-  });
-
-  return {
-    requestedIds,
-    succeededIds: orderedSucceededIds,
-    failed: orderedFailed,
-    successCount: orderedSucceededIds.length,
-    failureCount: orderedFailed.length,
-  };
+function safeUnpinDeletedTargets(targets: readonly NormalizedSessionTarget[]): void {
+  if (targets.length > 0) unpinScopedSessions(targets);
 }
 
 export function withoutSessions(
@@ -523,9 +502,8 @@ export function withoutSearchResults(
 
 function removeDeletedSessionsFromCache(qc: QueryClient, ids: Iterable<SessionTarget>): void {
   const targets = normalizeSessionTargets(ids);
-  const cleanIds = targets.map((target) => target.id);
-  if (cleanIds.length === 0) return;
-  // 知道档案的只从那个档案的列表里拿掉：别的档案里同 id 的那份没删。
+  if (targets.length === 0) return;
+  // 知道档案的只从那个档案的列表和搜索缓存里拿掉：别的档案里同 id 的那份没删。
   const byProfile = new Map<string, string[]>();
   for (const target of targets) {
     const key = target.profile ?? "";
@@ -538,13 +516,31 @@ function removeDeletedSessionsFromCache(qc: QueryClient, ids: Iterable<SessionTa
     qc.setQueriesData<SessionsResponse>({ queryKey: profile ? ["sessions", profile] : ["sessions"] }, (data) =>
       withoutSessions(data, profileIds),
     );
+    qc.setQueriesData<{ results: SearchResult[] }>(
+      { queryKey: profile ? ["sessions-search", profile] : ["sessions-search"] },
+      (data) => withoutSearchResults(data, profileIds),
+    );
   }
-  qc.setQueriesData<{ results: SearchResult[] }>({ queryKey: ["sessions-search"] }, (data) =>
-    withoutSearchResults(data, cleanIds),
-  );
 }
 
-function invalidateSessionLists(qc: QueryClient): void {
+function invalidateSessionLists(qc: QueryClient, targets?: ReadonlyArray<{ profile?: string }>): void {
+  const scopes = new Set<string>();
+  let allScoped = Boolean(targets && targets.length > 0);
+  for (const target of targets ?? []) {
+    const profile = target.profile?.trim();
+    if (!profile) {
+      allScoped = false;
+      break;
+    }
+    scopes.add(profile);
+  }
+  if (allScoped && scopes.size > 0 && runtime.isManaged()) {
+    for (const scope of scopes) {
+      void qc.invalidateQueries({ queryKey: ["sessions", scope] });
+      void qc.invalidateQueries({ queryKey: ["sessions-search", scope] });
+    }
+    return;
+  }
   void qc.invalidateQueries({ queryKey: ["sessions"] });
   void qc.invalidateQueries({ queryKey: ["sessions-search"] });
 }
@@ -553,19 +549,22 @@ export function useDeleteSession() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (target: SessionTarget) => {
+      const fence = captureConnectionFence();
       const [ref] = normalizeSessionTargets([target]);
       if (!ref) throw new Error("缺少会话 ID");
-      await deleteSessionRequest(ref.id, ref.profile);
-      return ref;
+      await deleteSessionRequest(ref.id, ref.profile, fence);
+      return { ref, fence };
     },
-    onSuccess: (ref) => {
+    onSuccess: ({ ref, fence }) => {
+      if (!isConnectionFenceValid(fence)) return;
       forgetRememberedChatSessions([ref]);
-      unpinSessions([ref.id]);
-      pruneDeletedSessionsFromFolders([ref.id]);
+      safeUnpinDeletedTargets([ref]);
+      pruneDeletedScopedSessionsFromFolders([ref]);
       removeDeletedSessionsFromCache(qc, [ref]);
     },
-    onSettled: () => {
-      invalidateSessionLists(qc);
+    onSettled: (outcome) => {
+      if (outcome && !isConnectionFenceValid(outcome.fence)) return;
+      invalidateSessionLists(qc, outcome ? [outcome.ref] : undefined);
     },
   });
 }
@@ -574,18 +573,18 @@ export function useDeleteSessions() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (ids: Iterable<SessionTarget>) => deleteSessionsInBatches(ids),
-    onSuccess: (result, ids) => {
-      if (result.succeededIds.length > 0) {
-        const succeeded = new Set(result.succeededIds);
-        const deletedTargets = normalizeSessionTargets(ids).filter((target) => succeeded.has(target.id));
-        forgetRememberedChatSessions(deletedTargets);
-        unpinSessions(result.succeededIds);
-        pruneDeletedSessionsFromFolders(result.succeededIds);
-        removeDeletedSessionsFromCache(qc, deletedTargets);
+    onSuccess: (result) => {
+      if (!isConnectionFenceValid(result.fence)) return;
+      if (result.succeededTargets.length > 0) {
+        forgetRememberedChatSessions(result.succeededTargets);
+        safeUnpinDeletedTargets(result.succeededTargets);
+        pruneDeletedScopedSessionsFromFolders(result.succeededTargets);
+        removeDeletedSessionsFromCache(qc, result.succeededTargets);
       }
     },
-    onSettled: () => {
-      invalidateSessionLists(qc);
+    onSettled: (result) => {
+      if (result && !isConnectionFenceValid(result.fence)) return;
+      invalidateSessionLists(qc, result?.requestedTargets);
     },
   });
 }
@@ -611,29 +610,41 @@ interface ArchiveTarget {
 function useArchiveMutation(archived: boolean, recordUndoToast = false) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, profile }: ArchiveTarget) => {
-      const path = `/api/sessions/${encodeURIComponent(id)}/archive?profile=${encodeURIComponent(profile)}`;
-      return archived
-        ? postJSON(path, {}, MutationOkResponse)
-        : deleteJSON(path, undefined, MutationOkResponse);
+    mutationFn: async (target: ArchiveTarget) => {
+      const fence = resolveAttachedConnectionFence(target);
+      await archiveSessionRequest(target.id, target.profile, archived, fence);
+      return { fence };
     },
-    onMutate: async ({ id, profile, cacheProfile }) => {
+    onMutate: async (target) => {
+      const { id, profile, cacheProfile } = target;
+      const fence = resolveAttachedConnectionFence(target);
       const scope = runtime.isManaged() ? profile : cacheProfile?.trim() || launchProfile();
       const lists = { queryKey: ["sessions", scope] };
       const searches = { queryKey: ["sessions-search", scope] };
       const preserveBareKey = !canUseBareSessionKey(id, profile);
+      if (!isConnectionFenceValid(fence)) {
+        return {
+          fence,
+          skipped: true,
+          removed: { listRows: [], searchItems: [] } as RemovedArchiveCacheEntries,
+          lists,
+          searches,
+          preserveBareKey,
+          title: undefined,
+        };
+      }
       await Promise.all([qc.cancelQueries(lists), qc.cancelQueries(searches)]);
-      const sessionSnapshots = qc.getQueriesData<SessionsResponse>(lists);
-      const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>(searches);
-      qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
-      qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
+      const removed = captureRemovedArchiveCacheEntries(qc, lists, searches, id);
+      const validAfterCancel = isConnectionFenceValid(fence);
+      if (validAfterCancel) {
+        qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
+        qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
+      }
 
-      const snapshots = { sessionSnapshots, searchSnapshots, lists, searches, preserveBareKey };
+      const snapshots = { fence, skipped: !validAfterCancel, removed, lists, searches, preserveBareKey };
       if (!recordUndoToast) return { ...snapshots, title: undefined };
-      const row = sessionSnapshots
-        .map(([, data]) => data?.sessions.find((session) => session.id === id))
-        .find(Boolean);
-      const override = preserveBareKey ? undefined : readSessionTitleOverrides()[id];
+      const row = removed.listRows[0]?.row;
+      const override = resolveSessionTitleOverride(readSessionTitleOverrides(), id, profile);
       return {
         ...snapshots,
         title: row
@@ -641,7 +652,8 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
           : override ?? `对话 ${id.slice(0, 8)}`,
       };
     },
-    onSuccess: (_result, { id, profile }, context) => {
+    onSuccess: (result, { id, profile }, context) => {
+      if (!isConnectionFenceValid(result.fence)) return;
       if (!archived) {
         forgetArchivedSession(id, profile);
         return;
@@ -649,23 +661,29 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
       forgetRememberedChatSessions([{ id, profile }]);
       // An owner switch or a newly discovered duplicate can also happen in flight.
       const preserveBareKey = context?.preserveBareKey || !canUseBareSessionKey(id, profile);
-      const wasPinned = !preserveBareKey && isSessionPinned(id);
-      if (wasPinned) unpinSessions([id]);
+      const wasPinned = isSessionPinned(id, profile);
+      if (wasPinned) unpinScopedSessions([{ id, profile }]);
       const { previousFolderId } = removeSessionFromGrouping(id, profile, { preserveBareKey });
       if (context?.title !== undefined) {
         rememberArchivedSession({ sessionId: id, profile, title: context.title, wasPinned, previousFolderId });
       }
     },
-    onError: (_error, _target, context) => {
-      for (const [queryKey, data] of context?.sessionSnapshots ?? []) {
-        qc.setQueryData(queryKey, data);
+    onError: (_error, { id }, context) => {
+      if (!context || context.skipped) return;
+      const restore = () => {
+        if (!isSameBackendHost(context.fence)) return;
+        restoreRemovedArchiveCacheEntries(qc, context.removed, id);
+        void qc.invalidateQueries(context.lists);
+        void qc.invalidateQueries(context.searches);
+      };
+      if (isConnectionTransitioning()) {
+        onConnectionTransitionRecovered(context.fence, restore);
+        return;
       }
-      for (const [queryKey, data] of context?.searchSnapshots ?? []) {
-        qc.setQueryData(queryKey, data);
-      }
+      restore();
     },
     onSettled: (_result, _error, _target, context) => {
-      if (!context) return;
+      if (!context || context.skipped || !isSameBackendHost(context.fence)) return;
       void qc.invalidateQueries(context.lists);
       void qc.invalidateQueries(context.searches);
     },
@@ -678,4 +696,80 @@ export function useArchiveSession(options?: UseArchiveSessionOptions) {
 
 export function useUnarchiveSession() {
   return useArchiveMutation(false);
+}
+
+export interface BulkArchiveVariables {
+  targets: readonly { id: string; profile?: string | null; cacheProfile?: string }[];
+  archived: boolean;
+  onProgress?: (completed: number, total: number) => void;
+}
+
+/** GitHub #588: profile-scoped bulk archive / unarchive with optimistic cache updates. */
+export function useBulkArchiveSessions() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ targets, archived, onProgress }: BulkArchiveVariables) =>
+      archiveSessionsInBatches(targets, archived, undefined, onProgress),
+    onSuccess: (result) => {
+      if (!isConnectionFenceValid(result.fence)) return;
+      if (result.succeededTargets.length === 0) return;
+      const byScope = new Map<string, string[]>();
+      for (const target of result.succeededTargets) {
+        const scope = runtime.isManaged()
+          ? target.profile
+          : target.cacheProfile?.trim() || launchProfile();
+        byScope.set(scope, [...(byScope.get(scope) ?? []), target.id]);
+        if (result.archived) {
+          forgetRememberedChatSessions([{ id: target.id, profile: target.profile }]);
+          const preserveBareKey = !canUseBareSessionKey(target.id, target.profile);
+          if (isSessionPinned(target.id, target.profile)) {
+            unpinScopedSessions([{ id: target.id, profile: target.profile }]);
+          }
+          removeSessionFromGrouping(target.id, target.profile, { preserveBareKey });
+        } else {
+          forgetArchivedSession(target.id, target.profile);
+        }
+      }
+      for (const [scope, ids] of byScope) {
+        const idSet = new Set(ids);
+        for (const [queryKey, data] of qc.getQueriesData<SessionsResponse>({ queryKey: ["sessions", scope] })) {
+          if (!data) continue;
+          const isActiveOnly = queryKey[4] === "active";
+          if (isActiveOnly && result.archived) {
+            qc.setQueryData(queryKey, withoutSessions(data, ids));
+          } else {
+            qc.setQueryData(queryKey, {
+              ...data,
+              sessions: data.sessions.map((row) =>
+                idSet.has(row.id) ? { ...row, archived: result.archived } : row,
+              ),
+            });
+          }
+        }
+        qc.setQueriesData<{ results: SearchResult[] }>(
+          { queryKey: ["sessions-search", scope] },
+          (data) => (result.archived ? withoutSearchResults(data, ids) : data),
+        );
+      }
+    },
+    onSettled: (result) => {
+      if (result && !isConnectionFenceValid(result.fence)) return;
+      const scopes = new Set<string>();
+      for (const target of result?.requestedTargets ?? []) {
+        scopes.add(
+          runtime.isManaged()
+            ? target.profile
+            : target.cacheProfile?.trim() || launchProfile(),
+        );
+      }
+      if (scopes.size === 0) {
+        invalidateSessionLists(qc);
+        return;
+      }
+      for (const scope of scopes) {
+        void qc.invalidateQueries({ queryKey: ["sessions", scope] });
+        void qc.invalidateQueries({ queryKey: ["sessions-search", scope] });
+      }
+    },
+  });
 }

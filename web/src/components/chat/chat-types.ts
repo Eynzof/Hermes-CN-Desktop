@@ -1,4 +1,5 @@
 import type {
+  ClientKind,
   ExecutedRoute,
   FallbackFrom,
   HermesNoticeAction,
@@ -64,4 +65,6 @@ export interface ChatMessage {
   executedRoute?: ExecutedRoute;
   /** H192 non-null only when configured fallback_model/fallback_providers served the turn. */
   fallbackFrom?: FallbackFrom | null;
+  /** H220 phase 2: client kind that submitted this message (e.g. "mobile"). */
+  clientKind?: ClientKind;
 }

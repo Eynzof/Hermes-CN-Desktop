@@ -232,6 +232,11 @@ export interface RelocateSessionTarget {
   alias?: boolean;
 }
 
+export interface RelocateSessionResultRef {
+  sessionKey: string;
+  profile?: string;
+}
+
 export interface RelocateOutcome {
   /** 内核里已经改好的存档 id，本地记录一定要跟着改。 */
   moved: string[];
@@ -239,7 +244,11 @@ export interface RelocateOutcome {
   busy: string[];
   /** 内核里找不到的网关别名，忽略。 */
   notFound: string[];
-  failed: Array<{ sessionKey: string; message: string }>;
+  failed: Array<{ sessionKey: string; profile?: string; message: string }>;
+  /** 按 (profile, sessionKey) 区分的局部结果，避免跨档案同名会话互相遮蔽。 */
+  movedTargets?: RelocateSessionResultRef[];
+  busyTargets?: RelocateSessionResultRef[];
+  notFoundTargets?: RelocateSessionResultRef[];
   /** 内核规范化后的新文件夹路径。 */
   cwd: string;
 }
@@ -255,13 +264,26 @@ export async function relocateSessionWorkspaces(
   targets: RelocateSessionTarget[],
   cwd: string,
 ): Promise<RelocateOutcome> {
-  const outcome: RelocateOutcome = { moved: [], busy: [], notFound: [], failed: [], cwd: cwd.trim() };
+  const movedTargets: RelocateSessionResultRef[] = [];
+  const busyTargets: RelocateSessionResultRef[] = [];
+  const notFoundTargets: RelocateSessionResultRef[] = [];
+  const outcome: RelocateOutcome = {
+    moved: [],
+    busy: [],
+    notFound: [],
+    failed: [],
+    movedTargets,
+    busyTargets,
+    notFoundTargets,
+    cwd: cwd.trim(),
+  };
   const busyByProfile = new Map<string, Set<string>>();
   const seen = new Set<string>();
   let attempted = false;
   for (const target of targets) {
     const key = target.sessionKey.trim();
     const profile = target.profile ?? "";
+    const ownerRef: RelocateSessionResultRef = profile ? { sessionKey: key, profile } : { sessionKey: key };
     const identity = JSON.stringify([profile, key]);
     if (!key || seen.has(identity)) continue;
     seen.add(identity);
@@ -272,6 +294,7 @@ export async function relocateSessionWorkspaces(
     }
     if (busy.has(key)) {
       outcome.busy.push(key);
+      busyTargets.push(ownerRef);
       continue;
     }
     const first = !attempted;
@@ -284,19 +307,22 @@ export async function relocateSessionWorkspaces(
       });
       if (result?.cwd) outcome.cwd = result.cwd;
       outcome.moved.push(key);
+      movedTargets.push(ownerRef);
     } catch (error) {
       const code = rpcCode(error);
       if (first && code === CWD_MISSING) throw describeSessionWorkspaceError(error, "move", outcome.cwd);
       const failure = describeSessionWorkspaceError(error, "move", outcome.cwd);
       if (failure.reason === "busy") {
         outcome.busy.push(key);
+        busyTargets.push(ownerRef);
         continue;
       }
       if ((code === SESSION_NOT_FOUND || rpcReason(error) === "not_found") && target.alias) {
         outcome.notFound.push(key);
+        notFoundTargets.push(ownerRef);
         continue;
       }
-      outcome.failed.push({ sessionKey: key, message: failure.message });
+      outcome.failed.push({ ...ownerRef, message: failure.message });
     }
   }
   return outcome;

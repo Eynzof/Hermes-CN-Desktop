@@ -5,15 +5,20 @@ import {
   writeUiValue,
 } from "@/lib/ui-store";
 import {
+  extractBareSessionId,
   folderTopItemId,
   newSessionFolderId,
   normalizeSessionFolderName,
+  PIN_TOP_PREFIX,
   readSessionGroupingState,
   resolveSessionFolderId,
   sessionFolderKey,
   writeSessionGroupingState,
   type SessionFolder,
 } from "@/lib/session-folders";
+import { parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
+import { canUseBareSessionKey, explicitProfile } from "@/lib/session-profile";
+import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 
 export const UNCATEGORIZED_COLLAPSED_STORAGE_KEY = "hermes-cn-ui.uncategorizedCollapsed.v1";
 const UNCATEGORIZED_COLLAPSED_CHANGED_EVENT = "hermes-cn-ui.uncategorizedCollapsed.changed";
@@ -143,7 +148,9 @@ export function applySessionOrganizePlan(input: {
     const previousFolderId = resolveSessionFolderId(current, cleanId, owner);
     if (previousFolderId === targetFolderId) continue;
 
-    delete nextAssignments[cleanId];
+    if (isLegacyBareKeyOwner(owner)) {
+      delete nextAssignments[cleanId];
+    }
     nextAssignments[composite] = targetFolderId;
     movedKeys.add(composite);
     undoEntries.push({
@@ -187,7 +194,9 @@ export function undoSessionOrganizePlan(
     const currentFolderId = resolveSessionFolderId(current, entry.sessionId, entry.profile);
     if (currentFolderId !== entry.appliedFolderId) continue;
     const composite = sessionFolderKey(entry.sessionId, entry.profile);
-    delete nextAssignments[entry.sessionId];
+    if (isLegacyBareKeyOwner(entry.profile)) {
+      delete nextAssignments[entry.sessionId];
+    }
     if (entry.previousFolderId && validFolderIds.has(entry.previousFolderId)) {
       nextAssignments[composite] = entry.previousFolderId;
     } else {
@@ -203,4 +212,85 @@ export function undoSessionOrganizePlan(
     });
   }
   return restored;
+}
+
+/**
+ * P0-6 profile-safe folder pruning: deletes only the exact `(profile, sessionId)`
+ * grouping entries for deleted targets, preserving same-ID entries owned by other profiles.
+ */
+export function pruneDeletedScopedSessionsFromFolders(
+  targets: Iterable<{ id: string; profile?: string | null }>,
+): void {
+  const compositeKeys = new Set<string>();
+  const safeBareIds = new Set<string>();
+  for (const target of targets) {
+    const cleanId = target.id.trim();
+    if (!cleanId) continue;
+    const rawProfile = target.profile?.trim();
+    if (!rawProfile) {
+      safeBareIds.add(cleanId);
+      const defProfile = explicitProfile(undefined);
+      compositeKeys.add(sessionFolderKey(cleanId, defProfile));
+      compositeKeys.add(scopedSessionKey({ id: cleanId, profile: defProfile }));
+      continue;
+    }
+    compositeKeys.add(sessionFolderKey(cleanId, rawProfile));
+    compositeKeys.add(scopedSessionKey({ id: cleanId, profile: rawProfile }));
+    if (canUseBareSessionKey(cleanId, rawProfile) || isLegacyBareKeyOwner(rawProfile)) {
+      safeBareIds.add(cleanId);
+    }
+  }
+  if (compositeKeys.size === 0 && safeBareIds.size === 0) return;
+
+  const isBareEntry = (entry: string): boolean =>
+    !entry.includes("::") && !parseScopedSessionKey(entry);
+
+  const shouldRemove = (entry: string): boolean => {
+    if (compositeKeys.has(entry)) return true;
+    // Bare legacy keys have neither "::" nor composite JSON array format.
+    if (isBareEntry(entry) && safeBareIds.has(entry)) return true;
+    return false;
+  };
+
+  const current = readSessionGroupingState();
+  let changed = false;
+
+  const nextAssignments: Record<string, string> = {};
+  for (const [key, folderId] of Object.entries(current.assignments)) {
+    if (shouldRemove(key)) {
+      changed = true;
+    } else {
+      nextAssignments[key] = folderId;
+    }
+  }
+
+  const nextPinnedTopOrder = current.pinnedTopOrder.filter((entry) => {
+    if (!entry.startsWith(PIN_TOP_PREFIX)) return true;
+    const raw = entry.slice(PIN_TOP_PREFIX.length);
+    if (shouldRemove(raw)) {
+      changed = true;
+      return false;
+    }
+    return true;
+  });
+
+  const nextGroupOrder: Record<string, string[]> = {};
+  for (const [groupKey, ids] of Object.entries(current.groupSessionOrder)) {
+    const kept = ids.filter((entry) => {
+      if (shouldRemove(entry)) return false;
+      // Preserve entries referencing other profiles even if their bare ID matches.
+      if (!entry.includes("::") && safeBareIds.has(extractBareSessionId(entry))) return false;
+      return true;
+    });
+    if (kept.length !== ids.length) changed = true;
+    if (kept.length > 0) nextGroupOrder[groupKey] = kept;
+  }
+
+  if (!changed) return;
+  writeSessionGroupingState({
+    ...current,
+    assignments: nextAssignments,
+    pinnedTopOrder: nextPinnedTopOrder,
+    groupSessionOrder: nextGroupOrder,
+  });
 }
