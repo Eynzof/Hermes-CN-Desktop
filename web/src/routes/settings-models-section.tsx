@@ -73,6 +73,8 @@ import { providerIconBrand } from "@/components/brand/brand-icons";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { ModelCombobox } from "@/components/settings/model-combobox";
+import { ModelDiagnosticsPanel } from "@/components/settings/model-diagnostics-panel";
+import { isCleanModelUrl } from "@/lib/model-diagnostics";
 import { translateEnvCategory, translateEnvVar } from "@/lib/env-translations";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { isSyncableProviderEnvKey, syncDefaultModelToFollowingAgents } from "@/lib/bots/default-chief-of-staff";
@@ -894,11 +896,14 @@ function ModelsSectionInner({ profile }: { profile: string }) {
 
   // Switching to a different provider hides any stale "已保存" indicator.
   useEffect(() => {
-    probeGenerationRef.current += 1;
     setSavedFlashFor(null);
-    setProbeState(null);
     setProviderSaveError("");
   }, [selectedProvider?.id]);
+
+  useLayoutEffect(() => {
+    probeGenerationRef.current += 1;
+    setProbeState(null);
+  }, [selectedProvider?.id, selectedProvider?.apiMode, providerForm.baseUrl, providerForm.model, providerForm.apiKey]);
 
   const resolveProbeApiKey = useCallback(async (provider: ProviderPreset): Promise<string> => {
     const typedKey = providerForm.apiKey.trim();
@@ -1025,7 +1030,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     : "";
   // Base URL 的语义随接口格式变化（Anthropic 自动补 /v1/messages，OpenAI 补
   // /chat/completions），把最终请求端点直接摆给用户看，避免手改 URL 踩坑。
-  const selectedProviderEndpointPreview = selectedProvider
+  const selectedProviderEndpointPreview = selectedProvider && isCleanModelUrl(providerForm.baseUrl.trim() || selectedProvider.baseUrl)
     ? chatEndpointPreviewUrl(selectedProvider.apiMode, providerForm.baseUrl.trim() || selectedProvider.baseUrl)
     : "";
   const selectedProviderIsCurrent = Boolean(
@@ -2093,7 +2098,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                       <Button
                         variant="outline"
                         loading={probeForSelected?.status === "pending"}
-                        disabled={providerDeletePending || !canProbeSelected}
+                        disabled={providerDeletePending || !canProbeSelected || !selectedProviderEndpointPreview}
                         onClick={() => void handleProbe()}
                         title={
                           !usingSavedEndpoint && !providerForm.apiKey.trim() && !selectedProviderCanOmitApiKey
@@ -2114,6 +2119,13 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                         baseUrl={providerForm.baseUrl.trim() || selectedProvider.baseUrl}
                       />
                     )}
+                    <ModelDiagnosticsPanel
+                      providerId={selectedProvider.id} apiMode={selectedProvider.apiMode}
+                      baseUrl={providerForm.baseUrl} model={selectedProviderModel} apiKey={providerForm.apiKey}
+                      supportsModelListing={supportsModelListing || selectedProvider.id === "gemini" || !usingSavedEndpoint}
+                      disabled={providerDeletePending || !canProbeSelected}
+                      resolveApiKey={() => resolveProbeApiKey(selectedProvider)} isScopeActive={isScopeActive}
+                    />
                   </>
               </div>
             )}
@@ -2249,7 +2261,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
               {!customBaseUrlValid && (
                 <div className={s.modelPickerError}>Base URL 需要以 http:// 或 https:// 开头。</div>
               )}
-              {customBaseUrlValid && !customProviderIsLocal && customBaseUrl && (
+              {isCleanModelUrl(customBaseUrl) && !customProviderIsLocal && (
                 <div className={s.modelPickerHint}>
                   请求地址：<code>{chatEndpointPreviewUrl(customForm.apiMode, customBaseUrl)}</code>
                 </div>
@@ -2324,6 +2336,11 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                   )}
                 </>
               )}
+              <ModelDiagnosticsPanel
+                providerId="custom-draft" apiMode={customProviderIsLocal ? "chat_completions" : customForm.apiMode}
+                baseUrl={customForm.baseUrl} model={customForm.model} apiKey={customForm.apiKey}
+                isScopeActive={isScopeActive}
+              />
               {customSaveError && (
                 <div className={s.modelPickerError} role="alert">
                   出错了：{customSaveError}
@@ -2916,11 +2933,6 @@ function ProbeResultRow({ probe, baseUrl }: { probe: { status: "ok" | "error" | 
     return (
       <div className={s.desc} style={{ marginTop: 8 }}>
         ✓ 连接成功 · 延迟 {result.latency_ms} ms · 可用模型 {result.model_count} 个
-        {result.sample_models.length > 0 && (
-          <span style={{ marginLeft: 8, opacity: 0.7 }}>
-            （示例：{result.sample_models.slice(0, 3).join("、")}）
-          </span>
-        )}
       </div>
     );
   }
@@ -2932,11 +2944,11 @@ function ProbeResultRow({ probe, baseUrl }: { probe: { status: "ok" | "error" | 
     network: "网络连接失败",
     unknown: "未知错误",
   };
-  const kind = result?.error_kind ? kindLabel[result.error_kind] ?? result.error_kind : "请求失败";
+  const kind = kindLabel[result?.error_kind ?? ""] ?? "请求失败";
   const lanHint = localNetworkPermissionHint(errorText, baseUrl);
   return (
     <div className={s.desc} style={{ marginTop: 8, color: "var(--h-color-danger-fg)" }}>
-      ✗ {kind} · {errorText}
+      ✗ {kind}{result?.status_code ? ` · HTTP ${result.status_code}` : ""}
       {lanHint && <div style={{ marginTop: 4 }}>{lanHint}</div>}
     </div>
   );

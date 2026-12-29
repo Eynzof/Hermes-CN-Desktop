@@ -217,6 +217,25 @@ export interface ExternalRequestInit extends RequestInit {
   omitErrorBody?: boolean;
 }
 
+/** Diagnostics must inspect non-JSON/failed replies without logging provider data to debugBus. */
+export async function fetchExternalProbe(
+  path: string,
+  init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; signal?: AbortSignal },
+) {
+  const { signal, method, headers, body } = init;
+  throwIfAborted(signal);
+  const externalRequest = window.hermesDesktop?.externalRequest;
+  if (externalRequest) {
+    const result = await raceAbort(externalRequest({ path, method, headers, body: body ?? null }), signal);
+    return { status: result.status, headers: result.headers, body: result.body };
+  }
+  const response = await fetch(path, {
+    method, headers, body, signal: timeoutSignal(signal),
+    credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
+  });
+  return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() };
+}
+
 function sanitizeTransportText(text: string, redactSecrets?: readonly string[]): string {
   if (!text || !redactSecrets?.length) return text;
   let sanitized = text;

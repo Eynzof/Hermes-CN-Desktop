@@ -161,11 +161,66 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete window.hermesDesktop;
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
 describe("ModelsSection .env probe, modal errors & profile isolation (T1-1 / T1-3)", () => {
+  it("checks a draft before saving and discards results on protocol changes", async () => {
+    const externalRequest = vi.fn().mockResolvedValue({
+      ok: false, status: 401, headers: { "x-request-id": "req_draft97" }, body: "untrusted error",
+    });
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), externalRequest };
+    renderModels();
+    fireEvent.click(screen.getByTitle(/添加自定义服务商/));
+    const dialog = within(screen.getByRole("dialog", { name: "添加自定义服务商" }));
+    fireEvent.change(dialog.getByLabelText("Base URL"), { target: { value: "https://relay.test/v1" } });
+    fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "sk-draft" } });
+    fireEvent.change(dialog.getByRole("combobox"), { target: { value: "my-model" } });
+    fireEvent.keyDown(dialog.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(dialog.getByRole("button", { name: "开始诊断" }));
+    expect(await dialog.findByText("req_draft97")).toBeTruthy();
+    expect(dialog.queryByText(/untrusted error/)).toBeNull();
+    fireEvent.click(dialog.getByRole("radio", { name: /Anthropic/ }));
+    expect(dialog.queryByText("req_draft97")).toBeNull();
+    expect(mocks.saveConfigMutate).not.toHaveBeenCalled();
+    expect(mocks.revealEnv).not.toHaveBeenCalled();
+  });
+
+  it("diagnoses the selected Gemini endpoint with its saved key and invalidates both probes when edited", async () => {
+    mocks.envVars = { GEMINI_API_KEY: makeEnv() };
+    mocks.revealEnv.mockResolvedValue({ value: "AIza-real-key" });
+    const externalRequest = vi.fn().mockResolvedValue({
+      ok: false, status: 401, headers: { "x-request-id": "req_gemini123" }, body: "private error",
+    });
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), externalRequest };
+    renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    expect(await screen.findByText(/连接成功/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "开始诊断" }));
+    expect(await screen.findByText("req_gemini123")).toBeTruthy();
+    expect(externalRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "https://generativelanguage.googleapis.com/v1beta/models",
+      headers: expect.objectContaining({ "x-goog-api-key": "AIza-real-key" }),
+    }));
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://new.test/v1" } });
+    expect(screen.queryByText("req_gemini123")).toBeNull();
+    expect(screen.queryByText(/连接成功/)).toBeNull();
+    expect((screen.getByRole("button", { name: "开始诊断" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("does not finish an old quick test when the address changed while revealing the key", async () => {
+    mocks.envVars = { GEMINI_API_KEY: makeEnv() };
+    let resolve!: (result: { value: string }) => void;
+    mocks.revealEnv.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://other.test" } });
+    await act(async () => { resolve({ value: "old-key" }); });
+    expect(mocks.probeGemini).not.toHaveBeenCalled();
+  });
+
   it("reveals .env key before direct-probing Gemini, Anthropic relay, and Coding Plan instead of sending empty key (401)", async () => {
     mocks.envVars = {
       GEMINI_API_KEY: makeEnv("AIza***demo"),
@@ -328,7 +383,8 @@ describe("ModelsSection .env probe, modal errors & profile isolation (T1-1 / T1-
     renderModels();
     fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
 
-    expect(await screen.findByText(/\[REDACTED\]/)).toBeTruthy();
+    expect(await screen.findByText(/API Key 无效或没有权限.*401/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("invalid api key");
     expect(document.body.textContent).not.toContain("AIza-super-secret-env-key");
   });
 
