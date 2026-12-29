@@ -123,7 +123,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
     expect(result.original?.stored_session_id).toBe("orig-branch");
     expect(request).toHaveBeenLastCalledWith(
       "prompt.submit",
-      { session_id: "gw-1", text: "重发内容", submission_id: "req-1", profile: "default", attachments: [] },
+      { session_id: "gw-1", text: "重发内容", submission_id: "req-1", profile: "default" },
       { timeoutMs: 120_000 },
     );
   });
@@ -220,7 +220,6 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       {
         session_id: "gw-1",
         text: "编辑重发",
-        attachments: [],
         submission_id: "req-edit",
         expected_route: token,
         profile: "cfo",
@@ -312,7 +311,6 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       {
         session_id: "gw-1",
         text: "第二轮提问",
-        attachments: [],
         submission_id: "req-regen",
         expected_route: token,
         profile: "chief",
@@ -501,7 +499,6 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
         {
           session_id: "gw-1",
           text: "编辑后内容",
-          attachments: [],
           submission_id: "sub-post-2",
           expected_route: newToken,
           profile: "cfo",

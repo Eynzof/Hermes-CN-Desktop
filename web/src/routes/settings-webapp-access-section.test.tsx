@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QRCode from "qrcode";
 import * as api from "@/lib/webapp-access-api";
@@ -405,5 +406,41 @@ describe("WebappAccessSection", () => {
     };
     expect(api.verifyWebappServing(livePublicSubpath, "basic")).toBe(true);
     expect(api.resolveLiveWebappUrl(livePublicSubpath)).toBe("https://hermes.example.com/hermes/");
+  });
+
+  it("exposes the /mobile-access entry button and aligns honest sign-out & browser-only QR copy (H224)", async () => {
+    vi.spyOn(api, "fetchWebappAccessStatus").mockResolvedValue(servingLanStatus(9121));
+
+    function LocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="webapp-loc">{loc.pathname}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/webapp-access"]}>
+        <LocationProbe />
+        <Routes>
+          <Route path="/webapp-access" element={<WebappAccessSection pollDelayMs={1} />} />
+          <Route path="/mobile-access" element={<div data-testid="mobile-access-dest">MOBILE_ACCESS</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await screen.findByTestId("webapp-access-live-panel");
+
+    // Honest sign-out copy clarifies web + Password mobile sessions, cached titles, PKCE, and Choose Agents.
+    const honesty = screen.getByTestId("webapp-access-signout-honesty").textContent ?? "";
+    expect(honesty).toContain("Password");
+    expect(honesty).toContain("不会清除手机本地缓存的历史标题");
+    expect(honesty).toContain("PKCE");
+    expect(honesty).toContain("Choose Agents");
+
+    // QR caption never pretends to be an App auto-pairing code.
+    expect(await screen.findByText(/非 App 自动配对码/)).toBeTruthy();
+
+    // Entry CTA navigates directly to /mobile-access.
+    fireEvent.click(screen.getByRole("button", { name: "连接官方手机 App（含中文图文教程）" }));
+    expect(await screen.findByTestId("mobile-access-dest")).toBeTruthy();
+    expect(screen.getByTestId("webapp-loc").textContent).toBe("/mobile-access");
   });
 });

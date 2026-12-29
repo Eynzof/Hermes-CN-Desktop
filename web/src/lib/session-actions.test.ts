@@ -711,7 +711,7 @@ describe("session action adapter", () => {
     ).toEqual({
       kind: "send",
       method: "prompt.submit",
-      params: { session_id: "s1", text: "hi", attachments: [], submission_id: "sub-1", expected_route: token, profile: "cfo" },
+      params: { session_id: "s1", text: "hi", submission_id: "sub-1", expected_route: token, profile: "cfo" },
     });
     expect(
       translateCanonicalRequest(
@@ -722,7 +722,7 @@ describe("session action adapter", () => {
     ).toEqual({
       kind: "send",
       method: "prompt.submit",
-      params: { session_id: "s1", text: "hi", attachments: [], submission_id: "sub-2", profile: "cfo" },
+      params: { session_id: "s1", text: "hi", submission_id: "sub-2", profile: "cfo" },
     });
 
     expect(

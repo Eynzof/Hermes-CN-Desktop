@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import QRCode from "qrcode";
-import { ImNetworkIcon, SysFailIcon, SysSuccessIcon } from "@hermes/icons";
+import { CtrlChevronRightIcon, ImMobileIcon, ImNetworkIcon, SysFailIcon, SysSuccessIcon } from "@hermes/icons";
 import { Alert, Button, Input, LoadingIndicator } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
 import {
@@ -23,7 +24,43 @@ const VERIFY_POLL_INTERVAL_MS = 400;
 const VERIFY_POLL_ATTEMPTS = 25;
 
 const LAN_HTTP_CAVEAT =
-  "局域网纯 HTTP 地址下，浏览器会限制麦克风录音、剪贴板读取与系统通知权限；如需这些能力，可切换为自定义 HTTPS 反向代理或 Tailscale 地址。";
+  "局域网纯 HTTP 地址下，浏览器会限制麦克风录音、剪贴板读取与系统通知权限；手机开启代理或 VPN 时也可能中断局域网连接，建议改用自定义 HTTPS 反向代理或 Tailscale 地址。";
+
+const SIGN_OUT_HONESTY_NOTE =
+  "退出登录（强制全部设备下线）会立即结束网页端及 Password 密码直连的手机 App 会话，不会清除手机本地缓存的历史标题；原生 PKCE 登录相互独立。手机端 Choose Agents 关闭档案仅本地隐藏，不等于撤权。";
+
+function MobileAccessRouterButton() {
+  const navigate = useNavigate();
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      leadingIcon={<ImMobileIcon size={16} aria-hidden="true" />}
+      trailingIcon={<CtrlChevronRightIcon size={16} aria-hidden="true" />}
+      onClick={() => navigate("/mobile-access")}
+    >
+      连接官方手机 App（含中文图文教程）
+    </Button>
+  );
+}
+
+function MobileAccessEntryButton() {
+  const inRouter = useInRouterContext();
+  if (inRouter) return <MobileAccessRouterButton />;
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      leadingIcon={<ImMobileIcon size={16} aria-hidden="true" />}
+      trailingIcon={<CtrlChevronRightIcon size={16} aria-hidden="true" />}
+      onClick={() => {
+        window.location.hash = "#/mobile-access";
+      }}
+    >
+      连接官方手机 App（含中文图文教程）
+    </Button>
+  );
+}
 
 interface Notice {
   tone: "info" | "success" | "warning" | "error";
@@ -331,7 +368,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       const closed = res.revoked?.connections_closed ?? 0;
       setNotice({
         tone: "success",
-        text: `已吊销全部浏览器登录态并断开 ${closed} 条活动连接。`,
+        text: `已结束网页端及密码直连手机会话并断开 ${closed} 条活动连接；不清除手机本地缓存标题，原生 PKCE 登录保持独立。`,
       });
     } catch (error) {
       setNotice({ tone: "error", text: extractApiErrorMessage(error, "强制下线失败") });
@@ -484,6 +521,9 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
                   重置密码并停用
                 </Button>
               </div>
+              <div className={s.hint} data-testid="webapp-access-signout-honesty">
+                {SIGN_OUT_HONESTY_NOTE}
+              </div>
             </div>
           </div>
         )}
@@ -527,6 +567,9 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
                   重置密码并停用
                 </Button>
               </div>
+              <div className={s.hint} data-testid="webapp-access-signout-honesty">
+                {SIGN_OUT_HONESTY_NOTE}
+              </div>
             </div>
             {qrDataUrl && (
               <div className={s.qrBox}>
@@ -536,11 +579,21 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
                   alt="远程网页访问二维码"
                   data-testid="webapp-access-qr"
                 />
-                <span className={s.qrCaption}>手机扫码打开</span>
+                <span className={s.qrCaption}>仅用于手机浏览器打开中文网页版（非 App 自动配对码）</span>
               </div>
             )}
           </div>
         )}
+      </section>
+
+      <section className={s.mobileGuideBanner} data-testid="webapp-access-mobile-entry">
+        <div className={s.mobileGuideCopy}>
+          <h3 className={s.cardTitle}>官方手机 App 接入与诊断</h3>
+          <p className={s.cardSub}>
+            复用此处已启用的地址与账号密码直连官方 Hermes Agent App，含实时环境诊断、代理 / VPN 排障与 4 步离线中文图文教程。
+          </p>
+        </div>
+        <MobileAccessEntryButton />
       </section>
 
       <section className={s.card}>

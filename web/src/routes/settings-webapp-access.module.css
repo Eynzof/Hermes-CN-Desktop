@@ -170,6 +170,25 @@
 }
 
 .qrCaption {
-  font-size: 11px;
-  color: #52525b;
+  max-width: 144px;
+  text-align: center;
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+  color: var(--h-color-ink-600);
+}
+
+.mobileGuideBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-3);
+  padding: var(--h-space-4) var(--h-space-5);
+  border-radius: var(--h-radius-xl);
+  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line);
+}
+
+.mobileGuideCopy {
+  flex: 1 1 260px;
 }
