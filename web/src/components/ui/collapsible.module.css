@@ -1,57 +1,80 @@
 .collapsible {
-  --collapsible-duration: 200ms;
-  --collapsible-ease: cubic-bezier(0.4, 0, 0.2, 1);
-
   min-width: 0;
-  opacity: 0;
+  width: 100%;
   overflow: hidden;
-  transition:
-    height var(--collapsible-duration) var(--collapsible-ease),
-    opacity var(--collapsible-duration) var(--collapsible-ease);
+  /* Prevent native browser scroll-anchoring from picking inner nodes and fighting press_stays. */
+  overflow-anchor: none;
+  box-sizing: border-box;
 }
 
-.collapsible[data-speed="fast"] {
-  --collapsible-duration: 160ms;
+.collapsible[data-state="open"] {
+  overflow: visible;
 }
 
-.collapsible[data-visible="true"] {
-  opacity: 1;
+.collapsible[data-state="closing"] {
+  pointer-events: none;
 }
 
-/* Keep the children's margins in the measured height and clip only outside. */
+/* Monoid cuts_softly (cut_soft_most = 24px): active only while clipping with bottom overflow. */
+.collapsible[data-clipping="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0px,
+    #000 calc(100% - var(--disclosure-fade, 0px)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0px,
+    #000 calc(100% - var(--disclosure-fade, 0px)),
+    transparent 100%
+  );
+}
+
+/* Equivalent to Invar holds_whole + shrink(0): includes child margins and never squeezes width. */
 .collapsibleInner {
   display: flow-root;
-  min-height: 0;
+  width: 100%;
   min-width: 0;
-  transform: translateY(-8px);
-  transition: transform var(--collapsible-duration) var(--collapsible-ease);
+  flex-shrink: 0;
+  box-sizing: border-box;
 }
 
-.collapsible[data-visible="true"] > .collapsibleInner {
-  transform: translateY(0);
+/* Optional Monoid sf::fold_part_node look variables (only for non-tool mode="fold"). */
+.collapsible[data-mode="fold"] > .collapsibleInner {
+  opacity: var(--fold-opacity, 1);
+  transform-origin: 50% 0%;
+  transform: translate3d(0, var(--fold-ty, 0px), 0) scale(var(--fold-scale, 1));
 }
 
+/* Standalone chevron (external callers without lockstep progressTargetRef). */
 .chevron {
-  --collapsible-chevron-duration: 200ms;
-
   flex: 0 0 auto;
   display: inline-block;
-  transform: rotate(0deg);
+  transform-box: fill-box;
   transform-origin: center;
-  transition: transform var(--collapsible-chevron-duration) cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.chevron[data-speed="fast"] {
-  --collapsible-chevron-duration: 160ms;
+  transform: rotate(0deg);
+  transition:
+    transform 200ms var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1)),
+    color 140ms ease;
 }
 
 .chevron[data-open="true"] {
-  transform: rotate(90deg);
+  transform: rotate(var(--chevron-open-angle, 90deg));
+}
+
+/* Lockstep chevron: 100% driven by per-frame --disclosure-progress with zero competing CSS transform transition. */
+.chevron[data-lockstep="true"] {
+  transform: rotate(calc(var(--disclosure-progress, 0) * var(--chevron-open-angle, 90deg)));
+  transition: color 140ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .collapsible,
-  .collapsibleInner,
+  .collapsible[data-clipping="true"] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
   .chevron {
     transition: none;
   }

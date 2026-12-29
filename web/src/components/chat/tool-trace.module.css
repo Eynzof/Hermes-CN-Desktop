@@ -3,6 +3,8 @@
    严格遵循 4px 空间网格、柔和圆角 token 与 --h-* 色彩变量。 */
 
 .reasoning {
+  --disclosure-progress: 0;
+  width: 100%;
   max-width: 100%;
   margin-top: 4px;
 }
@@ -62,19 +64,15 @@
   color: var(--h-text-4);
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 160ms cubic-bezier(0.4, 0, 0.2, 1), color 140ms ease;
+  transform: rotate(calc(var(--disclosure-progress, 0) * var(--chevron-open-angle, 90deg)));
+  /* Driven per-frame by ancestor --disclosure-progress: no competing transform transition. */
+  transition: color 140ms ease;
 }
 
 .chevronSpacer {
   flex: 0 0 auto;
   width: 12px;
   height: 12px;
-}
-
-.reasoningSummary[data-open="true"] .chevron,
-.activitySummary[data-open="true"] .chevron,
-.toolRow[data-open="true"] .chevron {
-  transform: rotate(90deg);
 }
 
 .reasoningBody {
@@ -101,6 +99,7 @@
 }
 
 .activity {
+  --disclosure-progress: 0;
   width: 100%;
   max-width: 100%;
   color: var(--h-text-3);
@@ -246,6 +245,7 @@
 }
 
 .toolItem {
+  --disclosure-progress: 0;
   width: 100%;
   max-width: 100%;
 }
@@ -381,6 +381,7 @@
 }
 
 .detailSection {
+  --disclosure-progress: 0;
   display: flex;
   flex-direction: column;
 }
@@ -422,6 +423,13 @@
   font-weight: 500;
 }
 
+.detailHeadActions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .detailCopy {
   flex: 0 0 auto;
   border: 0;
@@ -461,8 +469,11 @@
   word-break: break-word;
 }
 
+.detailPre[data-long="true"],
 .detailPre[data-expanded="true"] {
   max-height: none;
+  overflow-y: visible;
+  overflow-x: auto;
 }
 
 .detailPre[data-mono="false"] {
@@ -474,17 +485,23 @@
 }
 
 .detailExpand {
-  align-self: flex-start;
-  margin: 0 12px 8px;
-  padding: 0;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
+  padding: 0 4px;
   color: var(--h-text-3);
   font-size: 11px;
+  line-height: 1.6;
   cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
 }
 
 .detailExpand:hover {
+  background: var(--h-fill-subtle);
   color: var(--h-text);
 }
 

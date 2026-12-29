@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject, WheelEvent } from "react";
+import { prefersReducedMotion } from "@/lib/monoid-move-motion";
 import type { ChatMessage } from "./chat-types";
 
 const useLayout = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -13,17 +14,6 @@ const MIN_SCROLL_DT_MS = 4;
 const MAX_SCROLL_DT_MS = 50;
 
 type ScrollMode = "following" | "reading" | "unread";
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
-}
 
 export function modeAfterScroll(mode: ScrollMode, distance: number, movement: number): ScrollMode {
   if (movement <= -UPWARD_DRAG_EPSILON_PX && distance > bottomTolerance) {
@@ -45,10 +35,27 @@ export function useTimelineScroll(
   const lastTop = useRef(0);
   const lastAppliedTopRef = useRef<number | null>(null);
   const navigationTarget = useRef<number | null>(null);
-  const isStreamingRef = useRef(latest?.status === "streaming");
-  isStreamingRef.current = latest?.status === "streaming";
+  const isStreaming = latest?.status === "streaming";
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
   const smoothRafRef = useRef<number | null>(null);
   const smoothLastTsRef = useRef(0);
+
+  // Mirror streaming status onto `[data-part="timeline-scroll"]` so `Collapsible`'s
+  // `press_stays` anchor immediately yields to streaming auto-follow instead of pulling
+  // `scrollTop` back up and tripping `movedUpFromApplied` into `reading` mode.
+  useLayout(() => {
+    const el = viewport.current;
+    if (!el) return;
+    if (isStreaming && !suspended) {
+      el.dataset.timelineStreaming = "true";
+    } else {
+      delete el.dataset.timelineStreaming;
+    }
+    return () => {
+      delete el.dataset.timelineStreaming;
+    };
+  }, [isStreaming, suspended, viewport]);
 
   const cancelSmoothFollow = useCallback(() => {
     if (smoothRafRef.current !== null && typeof window !== "undefined") {
@@ -83,6 +90,12 @@ export function useTimelineScroll(
   const followBottomOnResize = useCallback(() => {
     const el = viewport.current;
     if (!el || current.current !== "following") return;
+    // Do not catapult the clicked tool header upward when a user manually expands/collapses
+    // a disclosure in a finished chat (Monoid press_stays coordination).
+    if (el.dataset.disclosureAnimating && !isStreamingRef.current) {
+      cancelSmoothFollow();
+      return;
+    }
 
     const canAnimate =
       isStreamingRef.current &&

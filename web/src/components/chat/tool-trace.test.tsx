@@ -15,44 +15,85 @@ afterEach(() => {
 describe("SmoothCollapse", () => {
   const view = (open: boolean) => <SmoothCollapse open={open}>工具输出</SmoothCollapse>;
 
-  it("uses the fast pixel transition, reverses before unmount and waits for the final height", () => {
-    vi.useFakeTimers();
-    vi.spyOn(window, "getComputedStyle").mockReturnValue({ transitionDuration: "0.16s" } as CSSStyleDeclaration);
-    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(96);
+  it("drives Monoid Move(k=7.4) rAF spring with frame-1 launch, deferred unmount, and mid-close node preservation", () => {
+    let now = 1_000;
+    let nextId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+    const step = (dtMs: number) => {
+      now += dtMs;
+      const batch = Array.from(rafCallbacks.values());
+      rafCallbacks.clear();
+      batch.forEach((cb) => cb(now));
+    };
+
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.parentElement?.hasAttribute("data-collapsible")) {
+        return { top: 0, left: 0, bottom: 160, right: 300, width: 300, height: 160, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.hasAttribute("data-collapsible")) {
+        const h = Number.parseFloat(this.style.height);
+        return { top: 0, left: 0, bottom: Number.isFinite(h) ? h : 160, right: 300, width: 300, height: Number.isFinite(h) ? h : 160, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+
     const { container, rerender } = render(view(false));
     rerender(view(true));
     const el = container.querySelector<HTMLElement>("[data-collapsible]")!;
     expect(el.dataset.speed).toBe("fast");
+    expect(el.dataset.state).toBe("opening");
+    expect(el.dataset.durationMs).toBe("300");
     expect(el.style.height).toBe("0px");
-    act(() => vi.advanceTimersByTime(32));
-    expect(el.style.height).toBe("96px");
-    const endHeight = () => {
-      const event = new Event("transitionend");
-      Object.defineProperty(event, "propertyName", { value: "height" });
-      act(() => { el.dispatchEvent(event); });
-    };
-    endHeight();
+
+    // Frame 1 immediately advances (no 32ms double-rAF wait).
+    act(() => step(16));
+    expect(Number.parseFloat(el.style.height)).toBeGreaterThan(0);
+
+    // Finish open -> height: auto
+    act(() => step(300));
     expect(el.style.height).toBe("auto");
+    expect(el.dataset.state).toBe("open");
+
+    // Begin closing -> stays mounted + inert
     rerender(view(false));
-    expect(el.style.height).toBe("96px");
-    act(() => vi.advanceTimersByTime(64));
-    expect(el.style.height).toBe("0px");
-    vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ height: 48 } as DOMRect);
+    expect(el.dataset.state).toBe("closing");
+    expect(el.dataset.durationMs).toBe("300");
+    expect(el.hasAttribute("inert")).toBe(true);
+    act(() => step(96));
+    expect(el.isConnected).toBe(true);
+    expect(Number.parseFloat(el.style.height)).toBeGreaterThan(0);
+
+    // Reverse mid-close -> same DOM element survives and finishes open
     rerender(view(true));
-    expect(el.style.height).toBe("48px");
-    act(() => vi.advanceTimersByTime(260));
+    expect(el.dataset.state).toBe("opening");
+    expect(el.hasAttribute("inert")).toBe(false);
+    act(() => {
+      for (let i = 0; i < 30; i += 1) step(16);
+    });
     expect(el.style.height).toBe("auto");
     expect(el.isConnected).toBe(true);
+
+    // Full close converges and unmounts
     rerender(view(false));
-    act(() => vi.advanceTimersByTime(160));
+    act(() => step(150));
     expect(el.isConnected).toBe(true);
-    endHeight();
+    act(() => step(160));
     expect(el.isConnected).toBe(false);
   });
 
   it("removes closed details immediately when reduced motion is requested", () => {
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
-    vi.spyOn(window, "getComputedStyle").mockReturnValue({ transitionDuration: "0.16s" } as CSSStyleDeclaration);
     const { container, rerender } = render(view(true));
     rerender(view(false));
     expect(container.firstChild).toBeNull();
@@ -188,9 +229,9 @@ describe("ToolActivity (DSH Harness style)", () => {
     expect(pres.some((txt) => txt.includes("SOUL.md\naudio_cache\nauth.lock") && !txt.includes('"output"'))).toBe(true);
   });
 
-  it("folds very long tool outputs with an expand toggle", () => {
+  it("folds very long tool outputs with a pinned header toggle and 24px soft cut", () => {
     const lines = Array.from({ length: 30 }, (_, i) => `line-${i + 1}`).join("\n");
-    render(
+    const { container } = render(
       <ToolActivity
         entries={[
           {
@@ -210,13 +251,55 @@ describe("ToolActivity (DSH Harness style)", () => {
     fireEvent.click(screen.getByRole("button", { name: /运行命令/ }));
 
     const expandBtn = screen.getByRole("button", { name: "展开全部（共 30 行）" });
-    expect(screen.queryByText(/line-30/)).toBeNull();
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    // Button sits in the detail header alongside CopyButton so it never runs away on expand.
+    const detailSection = expandBtn.closest<HTMLElement>("[class*='detailSection']")!;
+    expect(expandBtn.closest("[class*='detailHead']")).not.toBeNull();
+    expect(detailSection.style.getPropertyValue("--disclosure-progress")).toBe("0");
+
+    const preCollapsible = detailSection.querySelector<HTMLElement>("[data-collapsible]")!;
+    expect(preCollapsible.dataset.state).toBe("closed");
+    expect(preCollapsible.style.height).toBe("240px");
+    expect(preCollapsible.dataset.clipping).toBe("true");
+    expect(preCollapsible.style.getPropertyValue("--disclosure-fade")).toBe("24px");
+
     fireEvent.click(expandBtn);
-    expect(screen.getByText(/line-30/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "收起输出" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起输出" }).getAttribute("aria-expanded")).toBe("true");
+    expect(preCollapsible.dataset.state).toBe("open");
+    expect(preCollapsible.style.height).toBe("auto");
+    expect(preCollapsible.hasAttribute("data-clipping")).toBe(false);
+    expect(detailSection.style.getPropertyValue("--disclosure-progress")).toBe("1");
+    expect(container.textContent).toContain("line-30");
   });
 
-  it("keeps a single persistent chevron icon on L1 and L2 tool rows and smoothly toggles collapsible containers", () => {
+  it("folds collapsed activityErrors inside a smooth collapsible without clobbering activity chevron progress", () => {
+    const { container } = render(
+      <ToolActivity
+        entries={[
+          {
+            kind: "tool",
+            tool: makeTool({
+              tool_id: "t-err",
+              name: "terminal",
+              status: "error",
+              arguments: { command: "exit 1" },
+              summary: JSON.stringify({ error: "command failed", exit_code: 1 }),
+            }),
+          },
+        ]}
+      />,
+    );
+
+    const activity = container.querySelector<HTMLElement>("[class*='activity']")!;
+    expect(activity.style.getPropertyValue("--disclosure-progress")).toBe("0");
+    const alert = screen.getByRole("alert");
+    expect(alert.closest("[data-collapsible]")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /终端命令失败/ }));
+    expect(activity.style.getPropertyValue("--disclosure-progress")).toBe("1");
+  });
+
+  it("keeps a single persistent lockstep chevron icon on L1 and L2 tool rows and updates --disclosure-progress", () => {
     const { container } = render(
       <ToolActivity
         entries={[
@@ -234,25 +317,32 @@ describe("ToolActivity (DSH Harness style)", () => {
     );
 
     const summaryBtn = screen.getByRole("button", { name: /运行了终端命令/ });
+    const activityRoot = summaryBtn.closest<HTMLElement>("[data-status]")!;
     const l1ChevronBefore = summaryBtn.querySelector('[data-hermes-icon="ctrl-chevron-right"]');
     expect(l1ChevronBefore).not.toBeNull();
+    expect(activityRoot.style.getPropertyValue("--disclosure-progress")).toBe("0");
 
     fireEvent.click(summaryBtn);
     expect(summaryBtn.getAttribute("data-open")).toBe("true");
-    // Same SVG node stays mounted for CSS rotation transition
+    expect(activityRoot.style.getPropertyValue("--disclosure-progress")).toBe("1");
+    // Same SVG node stays mounted for lockstep --disclosure-progress rotation
     expect(summaryBtn.querySelector('[data-hermes-icon="ctrl-chevron-right"]')).toBe(l1ChevronBefore);
 
     const cmdRow = screen.getByRole("button", { name: /运行命令/ });
+    const toolItemRoot = cmdRow.closest<HTMLElement>("[data-status]")!;
     const l2ChevronBefore = cmdRow.querySelector('[data-hermes-icon="ctrl-chevron-right"]');
     expect(l2ChevronBefore).not.toBeNull();
+    expect(toolItemRoot.style.getPropertyValue("--disclosure-progress")).toBe("0");
 
     fireEvent.click(cmdRow);
     expect(cmdRow.getAttribute("data-open")).toBe("true");
+    expect(toolItemRoot.style.getPropertyValue("--disclosure-progress")).toBe("1");
     expect(cmdRow.querySelector('[data-hermes-icon="ctrl-chevron-right"]')).toBe(l2ChevronBefore);
 
-    // With CSS disabled, the detail body is removed synchronously.
+    // With zero layout height in JSDOM, the detail body unmounts synchronously.
     fireEvent.click(cmdRow);
     expect(cmdRow.getAttribute("data-open")).toBe("false");
+    expect(toolItemRoot.style.getPropertyValue("--disclosure-progress")).toBe("0");
     expect(container.querySelector("pre")).toBeNull();
   });
 });
