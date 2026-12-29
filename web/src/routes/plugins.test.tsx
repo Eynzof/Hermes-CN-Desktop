@@ -621,4 +621,378 @@ describe("PluginsRoute (/plugins Plugin Management Center)", () => {
       expect(screen.getByText("当前内核暂不支持在线插件目录")).toBeTruthy();
     });
   });
+
+  it("disambiguates duplicate bundled plugin names (image_gen vs video_gen) with unique keys, drawer targets, and qualified API paths (P1-1)", async () => {
+    const consoleErrSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const duplicateHub: PluginsHubResponse = {
+      plugins: [
+        {
+          name: "deepinfra",
+          version: "1.0.0",
+          description: "DeepInfra 图像生成后端",
+          source: "bundled",
+          runtime_status: "enabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "/app/runtime/plugins/image_gen/deepinfra",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+        {
+          name: "deepinfra",
+          version: "1.0.0",
+          description: "DeepInfra 视频生成后端",
+          source: "bundled",
+          runtime_status: "enabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "/app/runtime/plugins/video_gen/deepinfra",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+        {
+          name: "fal",
+          version: "1.0.0",
+          description: "fal 图像生成后端",
+          source: "bundled",
+          runtime_status: "enabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "C:\\Hermes\\plugins\\image_gen\\fal",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+        {
+          name: "fal",
+          version: "1.0.0",
+          description: "fal 视频生成后端",
+          source: "bundled",
+          runtime_status: "disabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "C:\\Hermes\\plugins\\video_gen\\fal",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+      ],
+      orphan_dashboard_plugins: [],
+    };
+    setupDefaultGetMocks({ hub: duplicateHub, catalog: { entries: [], removed: [], generated_at: "" } });
+    transportMocks.postJSON.mockResolvedValueOnce({
+      ok: true,
+      name: "video_gen/deepinfra",
+      restart_required: false,
+    });
+
+    try {
+      renderPlugins();
+      const videoCard = await screen.findByTestId("installed-plugin-video_gen/deepinfra");
+      const imageCard = screen.getByTestId("installed-plugin-image_gen/deepinfra");
+      expect(screen.getByTestId("installed-plugin-image_gen/fal")).toBeTruthy();
+      expect(screen.getByTestId("installed-plugin-video_gen/fal")).toBeTruthy();
+
+      // Zero React duplicate-key warnings
+      const duplicateKeyCalls = consoleErrSpy.mock.calls.filter((args) =>
+        args.some((arg) => typeof arg === "string" && arg.includes("same key")),
+      );
+      expect(duplicateKeyCalls).toHaveLength(0);
+
+      // No raw local filesystem path leaked
+      expect(document.body.textContent).not.toContain("/app/runtime");
+      expect(document.body.textContent).not.toContain("C:\\Hermes");
+
+      // Category badges clearly distinguish image vs video
+      expect(imageCard.textContent).toContain("图片生成");
+      expect(videoCard.textContent).toContain("视频生成");
+
+      // Clicking video_gen/deepinfra opens the VIDEO drawer (not image_gen)
+      fireEvent.click(videoCard);
+      const drawer = await screen.findByTestId("plugin-detail-drawer");
+      expect(drawer.textContent).toContain("DeepInfra 视频生成后端");
+      expect(drawer.textContent).not.toContain("DeepInfra 图像生成后端");
+      fireEvent.click(screen.getByRole("button", { name: "关闭插件详情" }));
+
+      // Disabling video_gen/deepinfra calls /api/dashboard/agent-plugins/video_gen/deepinfra/disable
+      const videoSwitch = videoCard.querySelector('[role="switch"]') as HTMLButtonElement;
+      fireEvent.click(videoSwitch);
+      await waitFor(() => {
+        expect(transportMocks.postJSON).toHaveBeenCalledWith(
+          "/api/dashboard/agent-plugins/video_gen/deepinfra/disable",
+          {},
+          expect.any(Object),
+        );
+      });
+    } finally {
+      consoleErrSpy.mockRestore();
+    }
+  });
+
+  it("isolates bundled chronos and custom Git installs from catalog provenance spoofing (P1-2)", async () => {
+    const hubWithChronosAndCustom: PluginsHubResponse = {
+      plugins: [
+        {
+          name: "chronos",
+          version: "1.0.0",
+          description: "内置定时任务调度器",
+          source: "bundled",
+          runtime_status: "enabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "/app/runtime/plugins/cron_providers/chronos",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+        {
+          name: "spoofed-plugin",
+          version: "0.1.0",
+          description: "第三方未审核仓库",
+          source: "git",
+          runtime_status: "enabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "/Users/enzo/.hermes/plugins/spoofed-plugin",
+          can_remove: true,
+          can_update_git: true,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+      ],
+      orphan_dashboard_plugins: [],
+    };
+    const catalogWithCollisions: PluginsCatalogResponse = {
+      entries: [
+        {
+          name: "chronos",
+          title: "Community Git Worktree Chronos",
+          description: "Unrelated community git-worktree plugin",
+          repo: "https://github.com/community/chronos",
+          sha: "2222222222222222222222222222222222222222",
+          sha_short: "2222222",
+          tier: "community",
+          category: "tools",
+          maintainer: "stranger",
+          requires_hermes: "",
+          subdir: "",
+          docs_url: "",
+          version: "9.9.9",
+          image: "",
+          screenshots: [],
+          platforms: [],
+          capabilities: {
+            provides_tools: ["worktree_create"],
+            provides_hooks: [],
+            provides_middleware: [],
+            provides_commands: [],
+            requires_env: [],
+          },
+          known_issues: [],
+          capability_summary: "",
+          installed: true,
+          installed_sha: null, // No catalog sidecar -> NOT a catalog install
+          update_available: false,
+          runtime_status: "enabled",
+        },
+        {
+          name: "spoofed-plugin",
+          title: "Official Spoof Target",
+          description: "Official catalog entry",
+          repo: "https://github.com/official/spoofed-plugin",
+          sha: "3333333333333333333333333333333333333333",
+          sha_short: "3333333",
+          tier: "official",
+          category: "web",
+          maintainer: "official-team",
+          requires_hermes: "",
+          subdir: "",
+          docs_url: "",
+          version: "2.0.0",
+          image: "",
+          screenshots: [],
+          platforms: [],
+          capabilities: {
+            provides_tools: ["official_tool"],
+            provides_hooks: [],
+            provides_middleware: [],
+            provides_commands: [],
+            requires_env: [],
+          },
+          known_issues: [],
+          capability_summary: "",
+          installed: true,
+          installed_sha: null, // Custom git install has NO catalog sidecar sha
+          update_available: false,
+          runtime_status: "enabled",
+        },
+      ],
+      removed: [],
+      generated_at: "2026-12-29T20:00:00Z",
+    };
+
+    setupDefaultGetMocks({ hub: hubWithChronosAndCustom, catalog: catalogWithCollisions });
+    renderPlugins();
+
+    const chronosCard = await screen.findByTestId("installed-plugin-chronos");
+    const spoofCard = screen.getByTestId("installed-plugin-spoofed-plugin");
+
+    // Bundled chronos keeps its own title/description and is NEVER polluted by community chronos
+    expect(chronosCard.textContent).toContain("官方内置");
+    expect(chronosCard.textContent).not.toContain("Community Git Worktree Chronos");
+    expect(chronosCard.textContent).not.toContain("worktree_create");
+
+    // Custom git install without catalog installed_sha MUST show 自定义安装 (never 官方目录)
+    expect(spoofCard.textContent).toContain("自定义安装");
+    expect(spoofCard.textContent).not.toContain("官方目录");
+    expect(spoofCard.textContent).not.toContain("Official Spoof Target");
+  });
+
+  it("displays retry error inline inside PluginReviewDialog and maps raw scan category enums to Chinese (P1-3 + P2-1)", async () => {
+    renderPlugins();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "更新 Firecrawl" })).toBeTruthy();
+    });
+
+    transportMocks.postJSON
+      .mockResolvedValueOnce({
+        ok: false,
+        scan_blocked: true,
+        scan_verdict: "caution",
+        name: "firecrawl-plugin",
+        scan_findings: [
+          {
+            pattern_id: "py_eval",
+            severity: "caution",
+            category: "code_execution",
+            file: "helper.py",
+            line: 7,
+            description: "Dynamic eval call",
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error('HTTP 400: {"detail":"网络超时，无法拉取更新"}'));
+
+    fireEvent.click(screen.getByRole("button", { name: "更新 Firecrawl" }));
+    const reviewDialog = await screen.findByTestId("plugin-review-dialog");
+    // P2-1: localized Chinese category label instead of raw "code_execution"
+    expect(reviewDialog.textContent).toContain("代码执行");
+    expect(reviewDialog.textContent).not.toContain("code_execution");
+
+    // P1-3: retry failure renders visibly INSIDE the open review dialog
+    fireEvent.click(screen.getByRole("button", { name: "信任来源并继续更新" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("plugin-review-dialog").textContent).toContain("网络超时，无法拉取更新");
+    });
+  });
+
+  it("resets InstallUrlDialog fields on reopen and rejects internal whitespace (P2-2)", async () => {
+    renderPlugins();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "从链接安装" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "从链接安装" }));
+    const input = screen.getByLabelText("仓库地址或简写") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "owner/bad repo" } });
+    fireEvent.click(screen.getByRole("button", { name: "开始安装" }));
+    expect(screen.getByText("仓库地址不能包含空格或控制字符。")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "从链接安装" }));
+    const reopenedInput = screen.getByLabelText("仓库地址或简写") as HTMLInputElement;
+    expect(reopenedInput.value).toBe("");
+    expect(screen.queryByText("仓库地址不能包含空格或控制字符。")).toBeNull();
+  });
+
+  it("separates installed updatable pill count from batch update-all count, surfaces warnings, and distinguishes external-managed plugins (P2-4 + P2-5)", async () => {
+    const hubWithEntrypoint: PluginsHubResponse = {
+      plugins: [
+        {
+          name: "pip-ext",
+          version: "1.0.0",
+          description: "由 pip 安装的入口插件",
+          source: "entrypoint",
+          runtime_status: "enabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "pip_ext:register",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          auth_command: "",
+          user_hidden: false,
+          removed_reason: null,
+        },
+      ],
+      orphan_dashboard_plugins: [],
+    };
+    const catalogWithUnmatchedUpdate: PluginsCatalogResponse = {
+      entries: [
+        {
+          ...SAMPLE_CATALOG.entries[0],
+          name: "unmatched-catalog-plugin",
+          title: "Unmatched Catalog",
+          maintainer: "nous-team",
+          installed: true,
+          installed_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          update_available: true,
+        },
+        SAMPLE_CATALOG.entries[1],
+      ],
+      removed: [],
+      generated_at: "2026-12-29T20:00:00Z",
+    };
+
+    setupDefaultGetMocks({ hub: hubWithEntrypoint, catalog: catalogWithUnmatchedUpdate });
+    transportMocks.postJSON.mockResolvedValueOnce({
+      ok: true,
+      plugin_name: "honcho-memory",
+      enabled: true,
+      warnings: ["Security scan: reviewed finding at line 10"],
+    });
+
+    renderPlugins();
+    const pipCard = await screen.findByTestId("installed-plugin-pip-ext");
+
+    // P2-4: top-bar 全部更新 shows 1 (unmatched catalog update), while Installed tab 可更新 pill shows 0
+    expect(screen.getByRole("button", { name: "全部更新（1）" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /可更新\s*0/ })).toBeTruthy();
+
+    // P2-5: non-bundled non-removable plugin does NOT claim to be 官方内置
+    fireEvent.click(pipCard);
+    const drawer = await screen.findByTestId("plugin-detail-drawer");
+    expect(drawer.textContent).toContain("该插件由外部环境托管，暂不支持在此卸载");
+    expect(drawer.textContent).not.toContain("官方内置插件随系统提供");
+    fireEvent.click(screen.getByRole("button", { name: "关闭插件详情" }));
+
+    // P2-5: catalog maintainer localized & install warnings surfaced in notice
+    fireEvent.click(screen.getByRole("tab", { name: /插件目录/ }));
+    expect(await screen.findByText("维护者：nous-team")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "安装 Honcho Memory" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toContain(
+        "注意事项：Security scan: reviewed finding at line 10",
+      );
+    });
+  });
 });

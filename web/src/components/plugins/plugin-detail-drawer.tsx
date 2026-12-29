@@ -70,7 +70,8 @@ export function PluginDetailDrawer({
     : catalog
       ? catalog.title || catalog.name
       : "";
-  const slug = installed ? installed.name : catalog ? catalog.name : "";
+  const slug = installed ? installed.apiName : catalog ? catalog.name : "";
+  const busyKey = installed ? installed.id : catalog ? catalog.name : "";
   const description = installed ? installed.description : catalog?.description ?? "";
   const version = installed ? installed.version : catalog?.version ?? "";
   const capabilities = installed ? installed.capabilities : catalog?.capabilities;
@@ -79,7 +80,7 @@ export function PluginDetailDrawer({
   const platforms = installed ? installed.platforms : catalog?.platforms ?? [];
   const requiresHermes = installed ? installed.requiresHermes : catalog?.requires_hermes ?? "";
   const knownIssues = installed ? installed.knownIssues : catalog?.known_issues ?? [];
-  const isBusy = Boolean(slug && busyName === slug);
+  const isBusy = Boolean(busyKey && busyName === busyKey);
 
   const hasAnyCapabilities = Boolean(
     capabilities &&
@@ -146,6 +147,11 @@ export function PluginDetailDrawer({
                   <Badge size="sm" tone={installed.provenance === "catalog" ? "info" : "neutral"}>
                     {PROVENANCE_LABELS[installed.provenance]}
                   </Badge>
+                  {installed.bundledGroupLabel ? (
+                    <Badge size="sm" variant="outline">
+                      {installed.bundledGroupLabel}
+                    </Badge>
+                  ) : null}
                   {installed.catalogCategory ? (
                     <Badge size="sm" variant="outline">
                       {categoryLabel(installed.catalogCategory)}
@@ -343,7 +349,11 @@ export function PluginDetailDrawer({
                       卸载插件
                     </Button>
                   ) : (
-                    <span className={s.protectedHint}>官方内置插件随系统提供，不可卸载</span>
+                    <span className={s.protectedHint}>
+                      {installed.provenance === "bundled"
+                        ? "官方内置插件随系统提供，不可卸载"
+                        : "该插件由外部环境托管，暂不支持在此卸载"}
+                    </span>
                   )}
                 </div>
                 <div className={s.drawerFooterGroup}>

@@ -74,7 +74,9 @@ export interface DetectedHttpScanBlock {
 export function detectScanBlockFromHttpError(error: unknown): DetectedHttpScanBlock | null {
   const detail = extractPluginErrorDetail(error);
   if (!/security scan blocked plugin install/i.test(detail)) return null;
-  const verdict = /\bdangerous\b/i.test(detail) ? "dangerous" : "caution";
+  const verdict = /\bdangerous verdict\b|\bverdict:\s*dangerous\b/i.test(detail)
+    ? "dangerous"
+    : "caution";
   return { verdict, detail };
 }
 
@@ -95,8 +97,9 @@ export function usePluginsHub() {
 }
 
 export function usePluginsCatalog(enabled = true) {
+  const profile = useActiveProfileName();
   return useQuery<PluginsCatalogResponse>({
-    queryKey: [PLUGINS_CATALOG_QUERY_KEY],
+    queryKey: [PLUGINS_CATALOG_QUERY_KEY, profile],
     queryFn: ({ signal }) =>
       fetchJSON("/api/dashboard/plugins/catalog", { signal }, PluginsCatalogResponse),
     enabled,
@@ -107,8 +110,9 @@ export function usePluginsCatalog(enabled = true) {
 }
 
 export function usePluginAutoUpdate(enabled = true) {
+  const profile = useActiveProfileName();
   return useQuery<PluginAutoUpdateState>({
-    queryKey: [PLUGINS_AUTO_UPDATE_QUERY_KEY],
+    queryKey: [PLUGINS_AUTO_UPDATE_QUERY_KEY, profile],
     queryFn: ({ signal }) =>
       fetchJSON("/api/dashboard/plugins/auto-update", { signal }, PluginAutoUpdateState),
     enabled,
@@ -120,12 +124,13 @@ export function usePluginAutoUpdate(enabled = true) {
 
 export function useSetPluginAutoUpdate() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation<PluginAutoUpdateState, Error, boolean>({
     mutationFn: (enabled) =>
       putJSON("/api/dashboard/plugins/auto-update", { enabled }, PluginAutoUpdateState),
     onSuccess: (state) => {
-      qc.setQueryData([PLUGINS_AUTO_UPDATE_QUERY_KEY], state);
-      void qc.invalidateQueries({ queryKey: [PLUGINS_AUTO_UPDATE_QUERY_KEY] });
+      qc.setQueryData([PLUGINS_AUTO_UPDATE_QUERY_KEY, profile], state);
+      void qc.invalidateQueries({ queryKey: [PLUGINS_AUTO_UPDATE_QUERY_KEY, profile] });
     },
   });
 }

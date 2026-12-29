@@ -98,6 +98,14 @@ describe("use-plugins helpers and Core cn.17 endpoint contracts", () => {
       verdict: "dangerous",
     });
 
+    // P2-3: word "dangerous" inside scanned code snippet must NOT misclassify a caution verdict
+    const cautionWithDangerousWord = new Error(
+      'HTTP 400: {"detail":"Security scan blocked plugin install: Caution verdict requires confirmation\\n\\nhelper.py:8 avoid dangerous eval()"}',
+    );
+    expect(detectScanBlockFromHttpError(cautionWithDangerousWord)).toMatchObject({
+      verdict: "caution",
+    });
+
     expect(
       detectScanBlockFromHttpError(new Error('HTTP 400: {"detail":"Plugin already exists"}')),
     ).toBeNull();
@@ -142,6 +150,91 @@ describe("use-plugins helpers and Core cn.17 endpoint contracts", () => {
       expect.any(Object),
     );
     expect(autoHook.result.current.data).toEqual({ auto_apply: true, check_hours: 12 });
+  });
+
+  it("isolates catalog and auto-update query keys per active profile (P1-4)", async () => {
+    let activeProfile = "default";
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      if (path === "/api/dashboard/plugins/catalog") {
+        return {
+          entries: [
+            {
+              name: `entry-${activeProfile}`,
+              title: `Entry ${activeProfile}`,
+              description: "desc",
+              repo: "https://github.com/example/p",
+              sha: "1111111111111111111111111111111111111111",
+              sha_short: "1111111",
+              tier: "official",
+              category: "tools",
+              maintainer: "team",
+              requires_hermes: "",
+              subdir: "",
+              docs_url: "",
+              version: "1.0.0",
+              image: "",
+              screenshots: [],
+              platforms: [],
+              capabilities: {
+                provides_tools: [],
+                provides_hooks: [],
+                provides_middleware: [],
+                provides_commands: [],
+                requires_env: [],
+              },
+              known_issues: [],
+              capability_summary: "",
+              installed: activeProfile === "work",
+              installed_sha: activeProfile === "work" ? "1111111111111111111111111111111111111111" : null,
+              update_available: false,
+              runtime_status: activeProfile === "work" ? "enabled" : null,
+            },
+          ],
+          removed: [],
+          generated_at: "2026-12-29T00:00:00Z",
+        };
+      }
+      if (path === "/api/dashboard/plugins/auto-update") {
+        return { auto_apply: activeProfile === "work", check_hours: activeProfile === "work" ? 6 : 24 };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    const { Wrapper, qc, store } = makeWrapper("default");
+    const hook = renderHook(
+      () => ({
+        catalog: usePluginsCatalog(),
+        autoUpdate: usePluginAutoUpdate(),
+      }),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(() => expect(hook.result.current.catalog.isSuccess).toBe(true));
+    await waitFor(() => expect(hook.result.current.autoUpdate.isSuccess).toBe(true));
+    expect(hook.result.current.catalog.data?.entries[0]?.name).toBe("entry-default");
+    expect(hook.result.current.autoUpdate.data?.auto_apply).toBe(false);
+
+    // Switching active profile must NOT reuse the previous profile's cached catalog / auto-update
+    activeProfile = "work";
+    act(() => {
+      store.set(activeProfileAtom, "work");
+    });
+
+    await waitFor(() =>
+      expect(hook.result.current.catalog.data?.entries[0]?.name).toBe("entry-work"),
+    );
+    await waitFor(() => expect(hook.result.current.autoUpdate.data?.auto_apply).toBe(true));
+
+    expect(qc.getQueryData(["plugins-catalog", "default"])).toBeDefined();
+    expect(qc.getQueryData(["plugins-catalog", "work"])).toBeDefined();
+    expect(qc.getQueryData(["plugins-auto-update", "default"])).toEqual({
+      auto_apply: false,
+      check_hours: 24,
+    });
+    expect(qc.getQueryData(["plugins-auto-update", "work"])).toEqual({
+      auto_apply: true,
+      check_hours: 6,
+    });
   });
 
   it("executes enable/disable, install, update, update-all, delete, auto-update, and rescan mutations", async () => {

@@ -54,18 +54,19 @@ export function usePluginsController() {
 
   const [notice, setNotice] = useState<PluginNotice | null>(null);
   const [drawerKey, setDrawerKey] = useState<
-    { kind: "installed"; name: string } | { kind: "catalog"; name: string } | null
+    { kind: "installed"; id: string } | { kind: "catalog"; name: string } | null
   >(null);
   const [installUrlOpen, setInstallUrlOpen] = useState(false);
   const [installUrlError, setInstallUrlError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<InstalledPluginView | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [reviewPrompt, setReviewPrompt] = useState<PluginReviewPrompt | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
-  const [togglingName, setTogglingName] = useState<string | null>(null);
-  const [updatingName, setUpdatingName] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [installingKey, setInstallingKey] = useState<string | null>(null);
-  const [deletingName, setDeletingName] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const installedSummary = useMemo(
     () => buildInstalledPlugins(hubQuery.data, catalogQuery.data),
@@ -80,7 +81,7 @@ export function usePluginsController() {
   const drawerTarget: PluginDrawerTarget | null = useMemo(() => {
     if (!drawerKey) return null;
     if (drawerKey.kind === "installed") {
-      const found = installedSummary.items.find((item) => item.name === drawerKey.name);
+      const found = installedSummary.items.find((item) => item.id === drawerKey.id);
       return found ? { kind: "installed", plugin: found } : null;
     }
     const found = catalogEntries.find((entry) => entry.name === drawerKey.name);
@@ -90,9 +91,9 @@ export function usePluginsController() {
   const handleToggle = useCallback(
     async (plugin: InstalledPluginView, nextEnabled: boolean) => {
       setNotice(null);
-      setTogglingName(plugin.name);
+      setTogglingId(plugin.id);
       try {
-        const res = await toggleMut.mutateAsync({ name: plugin.name, enabled: nextEnabled });
+        const res = await toggleMut.mutateAsync({ name: plugin.apiName, enabled: nextEnabled });
         if (!res.ok) {
           setNotice({
             tone: "err",
@@ -114,7 +115,7 @@ export function usePluginsController() {
       } catch (err) {
         setNotice({ tone: "err", text: formatPluginError(err) });
       } finally {
-        setTogglingName(null);
+        setTogglingId(null);
       }
     },
     [toggleMut],
@@ -124,16 +125,20 @@ export function usePluginsController() {
     async (
       request: AgentPluginInstallRequest,
       displayName: string,
-      fromUrlDialog: boolean,
+      origin: "page" | "url-dialog" | "review-dialog",
     ) => {
       const key = request.catalog_name || request.identifier;
+      const fromUrlDialog = origin === "url-dialog";
+      const fromReviewDialog = origin === "review-dialog";
       setNotice(null);
       if (fromUrlDialog) setInstallUrlError(null);
+      if (fromReviewDialog) setReviewError(null);
       setInstallingKey(key);
       try {
         const res = await installMut.mutateAsync(request);
         if (res.consent_required) {
           if (fromUrlDialog) setInstallUrlOpen(false);
+          setReviewError(null);
           setReviewPrompt({
             kind: "consent",
             mode: "install",
@@ -152,6 +157,7 @@ export function usePluginsController() {
         }
         if (res.scan_blocked) {
           if (fromUrlDialog) setInstallUrlOpen(false);
+          setReviewError(null);
           setReviewPrompt({
             kind: "scan",
             mode: "install",
@@ -167,6 +173,7 @@ export function usePluginsController() {
         if (!res.ok) {
           const message = sanitizePluginMessage(res.error || "安装插件失败。");
           if (fromUrlDialog) setInstallUrlError(message);
+          else if (fromReviewDialog) setReviewError(message);
           else setNotice({ tone: "err", text: message });
           return;
         }
@@ -174,12 +181,16 @@ export function usePluginsController() {
         setInstallUrlOpen(false);
         setInstallUrlError(null);
         setReviewPrompt(null);
+        setReviewError(null);
 
         const installedName = res.plugin_name || displayName;
         const notes: string[] = [];
         if (res.enabled === false) notes.push("当前未启用，可在已安装列表开启");
         if (res.missing_env && res.missing_env.length > 0) {
           notes.push(`还需配置环境变量：${res.missing_env.join("、")}`);
+        }
+        if (res.warnings && res.warnings.length > 0) {
+          notes.push(`注意事项：${res.warnings.map(sanitizePluginMessage).join("；")}`);
         }
         if (res.restart_required) notes.push("重启内核后完全生效");
         const suffix = notes.length > 0 ? `（${notes.join("；")}）` : "";
@@ -196,6 +207,7 @@ export function usePluginsController() {
         const scanBlock = detectScanBlockFromHttpError(err);
         if (scanBlock) {
           if (fromUrlDialog) setInstallUrlOpen(false);
+          setReviewError(null);
           setReviewPrompt({
             kind: "scan",
             mode: "install",
@@ -210,6 +222,7 @@ export function usePluginsController() {
         }
         const message = formatPluginError(err);
         if (fromUrlDialog) setInstallUrlError(message);
+        else if (fromReviewDialog) setReviewError(message);
         else setNotice({ tone: "err", text: message });
       } finally {
         setInstallingKey(null);
@@ -220,26 +233,34 @@ export function usePluginsController() {
 
   const runUpdate = useCallback(
     async (
-      name: string,
+      apiName: string,
       displayName: string,
-      options?: { accept_capabilities?: boolean; force?: boolean },
+      options?: {
+        busyId?: string;
+        accept_capabilities?: boolean;
+        force?: boolean;
+        fromReviewDialog?: boolean;
+      },
     ) => {
+      const fromReviewDialog = Boolean(options?.fromReviewDialog);
       setNotice(null);
-      setUpdatingName(name);
+      if (fromReviewDialog) setReviewError(null);
+      setUpdatingId(options?.busyId ?? apiName);
       try {
         const res = await updateMut.mutateAsync({
-          name,
+          name: apiName,
           accept_capabilities: options?.accept_capabilities,
           force: options?.force,
         });
         if (res.consent_required) {
+          setReviewError(null);
           setReviewPrompt({
             kind: "consent",
             mode: "update",
-            pluginName: res.name || name,
+            pluginName: apiName,
             displayName,
             updateRequest: {
-              name,
+              name: apiName,
               accept_capabilities: options?.accept_capabilities,
               force: options?.force,
             },
@@ -251,13 +272,14 @@ export function usePluginsController() {
           return;
         }
         if (res.scan_blocked) {
+          setReviewError(null);
           setReviewPrompt({
             kind: "scan",
             mode: "update",
-            pluginName: res.name || name,
+            pluginName: apiName,
             displayName,
             updateRequest: {
-              name,
+              name: apiName,
               accept_capabilities: options?.accept_capabilities,
               force: options?.force,
             },
@@ -268,28 +290,34 @@ export function usePluginsController() {
           return;
         }
         if (!res.ok) {
-          setNotice({
-            tone: "err",
-            text: sanitizePluginMessage(res.error || `更新插件 ${displayName} 失败。`),
-          });
+          const message = sanitizePluginMessage(res.error || `更新插件 ${displayName} 失败。`);
+          if (fromReviewDialog) setReviewError(message);
+          else setNotice({ tone: "err", text: message });
           return;
         }
 
         setReviewPrompt(null);
+        setReviewError(null);
         if (res.unchanged) {
           setNotice({ tone: "ok", text: `插件 ${displayName} 已是最新版本。` });
         } else {
+          const warningSuffix =
+            res.warnings && res.warnings.length > 0
+              ? `（注意事项：${res.warnings.map(sanitizePluginMessage).join("；")}）`
+              : "";
           setNotice({
-            tone: res.restart_required ? "warn" : "ok",
+            tone: res.restart_required || warningSuffix ? "warn" : "ok",
             text: res.restart_required
-              ? `已更新插件 ${displayName}，重启内核或开启新对话后生效。`
-              : `已更新插件 ${displayName}。`,
+              ? `已更新插件 ${displayName}，重启内核或开启新对话后生效${warningSuffix}。`
+              : `已更新插件 ${displayName}${warningSuffix}。`,
           });
         }
       } catch (err) {
-        setNotice({ tone: "err", text: formatPluginError(err) });
+        const message = formatPluginError(err);
+        if (fromReviewDialog) setReviewError(message);
+        else setNotice({ tone: "err", text: message });
       } finally {
-        setUpdatingName(null);
+        setUpdatingId(null);
       }
     },
     [updateMut],
@@ -299,18 +327,28 @@ export function usePluginsController() {
     async (prompt: PluginReviewPrompt) => {
       if (prompt.kind === "scan" && prompt.verdict.toLowerCase() === "dangerous") {
         setReviewPrompt(null);
+        setReviewError(null);
         return;
       }
       if (prompt.mode === "update") {
         const nextOpts =
           prompt.kind === "consent"
-            ? { accept_capabilities: true, force: prompt.updateRequest?.force }
-            : { accept_capabilities: prompt.updateRequest?.accept_capabilities, force: true };
+            ? {
+                accept_capabilities: true,
+                force: prompt.updateRequest?.force,
+                fromReviewDialog: true,
+              }
+            : {
+                accept_capabilities: prompt.updateRequest?.accept_capabilities,
+                force: true,
+                fromReviewDialog: true,
+              };
         await runUpdate(prompt.pluginName, prompt.displayName, nextOpts);
         return;
       }
       if (!prompt.installRequest) {
         setReviewPrompt(null);
+        setReviewError(null);
         return;
       }
       if (prompt.kind === "consent") {
@@ -321,13 +359,13 @@ export function usePluginsController() {
             ? { capability_consent: { sha: prompt.sha, hash: prompt.capabilityHash } }
             : {}),
         };
-        await runInstall(nextReq, prompt.displayName, false);
+        await runInstall(nextReq, prompt.displayName, "review-dialog");
         return;
       }
       await runInstall(
         { ...prompt.installRequest, force: true },
         prompt.displayName,
-        false,
+        "review-dialog",
       );
     },
     [runInstall, runUpdate],
@@ -371,9 +409,9 @@ export function usePluginsController() {
   const handleConfirmDelete = useCallback(
     async (plugin: InstalledPluginView) => {
       setDeleteError(null);
-      setDeletingName(plugin.name);
+      setDeletingId(plugin.id);
       try {
-        const res = await removeMut.mutateAsync(plugin.name);
+        const res = await removeMut.mutateAsync(plugin.apiName);
         if (!res.ok) {
           setDeleteError(sanitizePluginMessage(res.error || "卸载插件失败。"));
           return;
@@ -381,7 +419,7 @@ export function usePluginsController() {
         setDeleteTarget(null);
         setDeleteError(null);
         setDrawerKey((current) =>
-          current?.kind === "installed" && current.name === plugin.name ? null : current,
+          current?.kind === "installed" && current.id === plugin.id ? null : current,
         );
         setNotice({
           tone: res.cleared_memory_provider ? "warn" : "ok",
@@ -392,7 +430,7 @@ export function usePluginsController() {
       } catch (err) {
         setDeleteError(formatPluginError(err));
       } finally {
-        setDeletingName(null);
+        setDeletingId(null);
       }
     },
     [removeMut],
@@ -434,7 +472,7 @@ export function usePluginsController() {
       void runInstall(
         { identifier: "", catalog_name: entry.name, enable: true },
         entry.title || entry.name,
-        false,
+        "page",
       );
     },
     [runInstall],
@@ -442,19 +480,19 @@ export function usePluginsController() {
 
   const handleUpdateCatalog = useCallback(
     (entry: PluginCatalogEntry) => {
-      void runUpdate(entry.name, entry.title || entry.name);
+      void runUpdate(entry.name, entry.title || entry.name, { busyId: entry.name });
     },
     [runUpdate],
   );
 
   const handleInstallUrlSubmit = useCallback(
     (request: AgentPluginInstallRequest) => {
-      void runInstall(request, request.identifier, true);
+      void runInstall(request, request.identifier, "url-dialog");
     },
     [runInstall],
   );
 
-  const drawerBusyName = togglingName || updatingName || installingKey || deletingName;
+  const drawerBusyName = togglingId || updatingId || installingKey || deletingId;
 
   return {
     hubQuery,
@@ -469,7 +507,7 @@ export function usePluginsController() {
     setNotice,
     drawerTarget,
     openInstalledDrawer: (plugin: InstalledPluginView) =>
-      setDrawerKey({ kind: "installed", name: plugin.name }),
+      setDrawerKey({ kind: "installed", id: plugin.id }),
     openCatalogDrawer: (entry: PluginCatalogEntry) =>
       setDrawerKey({ kind: "catalog", name: entry.name }),
     closeDrawer: () => setDrawerKey(null),
@@ -494,11 +532,15 @@ export function usePluginsController() {
       setDeleteTarget(null);
     },
     reviewPrompt,
-    closeReview: () => setReviewPrompt(null),
-    togglingName,
-    updatingName,
+    reviewError,
+    closeReview: () => {
+      setReviewError(null);
+      setReviewPrompt(null);
+    },
+    togglingId,
+    updatingId,
     installingKey,
-    deletingName,
+    deletingId,
     drawerBusyName,
     isUpdatingAll: updateAllMut.isPending,
     isSettingAutoUpdate: setAutoUpdateMut.isPending,
@@ -507,8 +549,8 @@ export function usePluginsController() {
     isReviewBusy: installMut.isPending || updateMut.isPending,
     handleToggle,
     handleUpdateInstalled: (plugin: InstalledPluginView) =>
-      void runUpdate(plugin.name, plugin.displayName),
-    handleReviewPluginByName: (name: string) => void runUpdate(name, name),
+      void runUpdate(plugin.apiName, plugin.displayName, { busyId: plugin.id }),
+    handleReviewPluginByName: (name: string) => void runUpdate(name, name, { busyId: name }),
     handleUpdateAll,
     handleConfirmDelete,
     handleAutoUpdateChange,

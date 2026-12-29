@@ -338,7 +338,7 @@ export function CatalogPanel({
                       <span className={s.catalogVersion}>v{entry.version}</span>
                     ) : null}
                     {entry.maintainer ? (
-                      <span className={s.catalogMaintainer}>by {entry.maintainer}</span>
+                      <span className={s.catalogMaintainer}>维护者：{entry.maintainer}</span>
                     ) : null}
                   </div>
                 </article>

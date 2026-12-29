@@ -88,7 +88,7 @@ function PluginsRouteInner({ profile }: { profile: string }) {
     { value: "all", label: "全部", count: installedSummary.items.length },
     { value: "enabled", label: "已启用", count: installedSummary.enabledCount },
     { value: "disabled", label: "已停用", count: installedSummary.disabledCount },
-    { value: "updatable", label: "可更新", count: installedSummary.updatableCount },
+    { value: "updatable", label: "可更新", count: installedSummary.installedUpdatableCount },
   ];
 
   return (
@@ -183,7 +183,7 @@ function PluginsRouteInner({ profile }: { profile: string }) {
 
             {profile !== "default" ? (
               <Alert tone="info" size="sm" icon={<SysInfoIcon size={16} />}>
-                当前正在查看档案「{profile}」的插件列表；安装、启停、更新与卸载操作会作用于当前服务档案。
+                当前正在查看档案「{profile}」的插件列表；在单档案外部内核下，安装、启停、更新与卸载操作会作用于其当前服务档案。
               </Alert>
             ) : null}
 
@@ -198,7 +198,7 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                           key={name}
                           variant="outline"
                           size="xs"
-                          loading={ctrl.updatingName === name}
+                          loading={ctrl.updatingId === name}
                           onClick={() => ctrl.handleReviewPluginByName(name)}
                         >
                           审核 {name}
@@ -321,11 +321,11 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                     <div className={s.installedList} data-testid="installed-plugins-list">
                       {filteredInstalled.map((plugin) => (
                         <PluginCard
-                          key={plugin.name}
+                          key={plugin.id}
                           plugin={plugin}
-                          toggling={ctrl.togglingName === plugin.name}
-                          updating={ctrl.updatingName === plugin.name}
-                          deleting={ctrl.deletingName === plugin.name}
+                          toggling={ctrl.togglingId === plugin.id}
+                          updating={ctrl.updatingId === plugin.id}
+                          deleting={ctrl.deletingId === plugin.id}
                           onSelect={ctrl.openInstalledDrawer}
                           onToggle={(item, next) => void ctrl.handleToggle(item, next)}
                           onUpdate={ctrl.handleUpdateInstalled}
@@ -343,7 +343,7 @@ function PluginsRouteInner({ profile }: { profile: string }) {
                 isError={ctrl.catalogQuery.isError}
                 unsupported={ctrl.catalogUnsupported}
                 errorText={ctrl.catalogQuery.isError ? formatPluginError(ctrl.catalogQuery.error) : ""}
-                busyCatalogName={ctrl.installingKey || ctrl.updatingName}
+                busyCatalogName={ctrl.installingKey || ctrl.updatingId}
                 onRetry={() => void ctrl.catalogQuery.refetch()}
                 onSelect={ctrl.openCatalogDrawer}
                 onInstall={ctrl.handleInstallCatalog}
@@ -376,13 +376,14 @@ function PluginsRouteInner({ profile }: { profile: string }) {
       <PluginReviewDialog
         prompt={ctrl.reviewPrompt}
         busy={ctrl.isReviewBusy}
+        error={ctrl.reviewError}
         onCancel={ctrl.closeReview}
         onConfirm={(prompt) => void ctrl.handleConfirmReview(prompt)}
       />
 
       <PluginDeleteDialog
         plugin={ctrl.deleteTarget}
-        busy={ctrl.deletingName !== null}
+        busy={ctrl.deletingId !== null}
         error={ctrl.deleteError}
         onClose={ctrl.closeDelete}
         onConfirm={(plugin) => void ctrl.handleConfirmDelete(plugin)}

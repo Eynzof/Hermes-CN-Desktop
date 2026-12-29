@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Alert, Button, Dialog, Input, Switch } from "@hermes/shared-ui";
 import { CtrlCloseIcon, SysShieldIcon } from "@hermes/icons";
 import type { AgentPluginInstallRequest } from "@hermes/protocol";
 import s from "./plugins-dialogs.module.css";
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const FORBIDDEN_IDENTIFIER_CHARS_RE = /\s|[\u0000-\u001f\u007f]/;
 
 export interface InstallUrlDialogProps {
   open: boolean;
@@ -26,11 +27,22 @@ export function InstallUrlDialog({
   const [enableAfterInstall, setEnableAfterInstall] = useState(true);
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setIdentifier("");
+    setRefSha("");
+    setEnableAfterInstall(true);
+    setValidationError(null);
+  }, [open]);
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     const trimmedId = identifier.trim();
     if (!trimmedId) {
       setValidationError("请输入 Git 仓库地址或 owner/repo 简写。");
+      return;
+    }
+    if (FORBIDDEN_IDENTIFIER_CHARS_RE.test(trimmedId)) {
+      setValidationError("仓库地址不能包含空格或控制字符。");
       return;
     }
     const trimmedRef = refSha.trim();

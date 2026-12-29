@@ -37,10 +37,20 @@ export function PluginCard({
         ? "info"
         : "neutral";
 
+  const actionTargetLabel =
+    plugin.isAmbiguousName && plugin.bundledGroupLabel
+      ? `${plugin.displayName}（${plugin.bundledGroupLabel}）`
+      : plugin.displayName;
+  const slugLabel = plugin.isAmbiguousName
+    ? plugin.apiName
+    : plugin.displayName !== plugin.name
+      ? plugin.name
+      : null;
+
   return (
     <article
       className={s.pluginCard}
-      data-testid={`installed-plugin-${plugin.name}`}
+      data-testid={`installed-plugin-${plugin.id}`}
       data-status={plugin.runtimeStatus}
       onClick={() => onSelect(plugin)}
     >
@@ -56,9 +66,7 @@ export function PluginCard({
           >
             <span className={s.cardTitle}>{plugin.displayName}</span>
           </button>
-          {plugin.displayName !== plugin.name ? (
-            <span className={s.cardSlug}>{plugin.name}</span>
-          ) : null}
+          {slugLabel ? <span className={s.cardSlug}>{slugLabel}</span> : null}
           {plugin.version ? (
             <Badge size="sm" variant="outline" tone="neutral">
               v{plugin.version}
@@ -67,6 +75,11 @@ export function PluginCard({
           <Badge size="sm" variant="soft" tone={provenanceTone}>
             {PROVENANCE_LABELS[plugin.provenance]}
           </Badge>
+          {plugin.bundledGroupLabel ? (
+            <Badge size="sm" variant="outline" tone="neutral">
+              {plugin.bundledGroupLabel}
+            </Badge>
+          ) : null}
           {plugin.runtimeStatus === "error" ? (
             <Badge size="sm" variant="soft" tone="danger">
               {runtimeStatusLabel("error")}
@@ -123,7 +136,7 @@ export function PluginCard({
             loading={updating}
             disabled={toggling || deleting}
             onClick={() => onUpdate(plugin)}
-            aria-label={`更新 ${plugin.displayName}`}
+            aria-label={`更新 ${actionTargetLabel}`}
           >
             更新
           </Button>
@@ -137,7 +150,7 @@ export function PluginCard({
             loading={deleting}
             disabled={toggling || updating}
             onClick={() => onRequestDelete(plugin)}
-            aria-label={`卸载 ${plugin.displayName}`}
+            aria-label={`卸载 ${actionTargetLabel}`}
           >
             卸载
           </Button>
@@ -146,7 +159,7 @@ export function PluginCard({
           size="md"
           checked={plugin.isEnabled}
           disabled={toggling || updating || deleting || Boolean(plugin.removedReason && !plugin.isEnabled)}
-          aria-label={`${plugin.isEnabled ? "停用" : "启用"} ${plugin.displayName}`}
+          aria-label={`${plugin.isEnabled ? "停用" : "启用"} ${actionTargetLabel}`}
           onCheckedChange={(checked) => onToggle(plugin, checked)}
         />
       </div>

@@ -84,11 +84,99 @@ export const PLATFORM_LABELS: Record<string, string> = {
   linux: "Linux",
 };
 
+export const BUNDLED_GROUP_LABELS: Record<string, string> = {
+  image_gen: "图片生成",
+  video_gen: "视频生成",
+  browser: "浏览器",
+  cron_providers: "定时调度",
+  dashboard_auth: "界面认证",
+  delegation: "任务委派",
+  platforms: "消息平台",
+  web: "联网检索",
+};
+
+export const SCAN_CATEGORY_LABELS: Record<string, string> = {
+  code_execution: "代码执行",
+  execution: "代码执行",
+  exfiltration: "数据外传风险",
+  credential_exposure: "凭据泄露风险",
+  destructive: "破坏性操作",
+  injection: "指令注入风险",
+  mining: "异常算力占用",
+  network: "网络外连行为",
+  obfuscation: "代码混淆",
+  persistence: "持久化驻留",
+  privilege_escalation: "权限提升",
+  structural: "结构合规提示",
+  supply_chain: "供应链风险",
+  traversal: "路径越界风险",
+  curl_pipe_shell: "远程脚本执行",
+  hermes_env_access: "敏感配置读取",
+  ssh_backdoor: "SSH 凭据修改",
+};
+
+const SCAN_SEVERITY_LABELS: Record<string, string> = {
+  dangerous: "高风险",
+  critical: "高危",
+  high: "高风险",
+  medium: "中风险",
+  caution: "需确认",
+  low: "低风险",
+  info: "提示",
+};
+
+export function scanCategoryLabel(category: string, severity: string): string {
+  const normalizedCat = category.trim().toLowerCase();
+  if (normalizedCat && SCAN_CATEGORY_LABELS[normalizedCat]) {
+    return SCAN_CATEGORY_LABELS[normalizedCat];
+  }
+  const normalizedSev = severity.trim().toLowerCase();
+  if (normalizedSev && SCAN_SEVERITY_LABELS[normalizedSev]) {
+    return SCAN_SEVERITY_LABELS[normalizedSev];
+  }
+  return "安全提示";
+}
+
+export interface ExtractedNestedPluginKey {
+  key: string;
+  category: string;
+  dir: string;
+}
+
+/**
+ * Extract `<category>/<dir>` from a Core plugin path ending in `/plugins/<category>/<dir>`
+ * (compatible with POSIX `/` and Windows `\`) without exposing the host filesystem path.
+ */
+export function extractNestedPluginKeyFromPath(rawPath: string): ExtractedNestedPluginKey | null {
+  const normalized = rawPath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return null;
+  const match = normalized.match(/(?:^|\/)plugins\/([^/]+)\/([^/]+)$/i);
+  if (!match) return null;
+  const category = match[1];
+  const dir = match[2];
+  if (!category || !dir || category === "." || category === ".." || dir === "." || dir === "..") {
+    return null;
+  }
+  return { key: `${category}/${dir}`, category, dir };
+}
+
+export function bundledGroupLabel(category: string): string {
+  return BUNDLED_GROUP_LABELS[category] ?? category;
+}
+
 export interface InstalledPluginView {
-  /** Canonical name sent to Core REST endpoints (may include `category/leaf`). */
+  /** Guaranteed unique identity for React keys, drawers, testids, and busy tracking. */
+  id: string;
+  /** Canonical name/key passed to Core REST endpoints (disambiguated `<category>/<dir>` when ambiguous). */
+  apiName: string;
+  /** Manifest name reported by Core hub. */
   name: string;
   /** Human-friendly display title (prefers catalog title / dashboard label / name). */
   displayName: string;
+  /** Optional bundled group label (e.g. 图片生成 / 视频生成) to distinguish same-named bundled plugins. */
+  bundledGroupLabel: string | null;
+  /** True when multiple installed rows share the same manifest `name`. */
+  isAmbiguousName: boolean;
   description: string;
   version: string;
   provenance: PluginProvenance;
@@ -120,6 +208,9 @@ export interface InstalledPluginsSummary {
   items: InstalledPluginView[];
   enabledCount: number;
   disabledCount: number;
+  /** Number of visible rows in the Installed tab that have updates available. */
+  installedUpdatableCount: number;
+  /** Total updatable count for the batch "Update all" action (including unmatched catalog entries). */
   updatableCount: number;
   /** Catalog entries marked installed+updatable that didn't match a hub row directly. */
   extraUpdatableCatalogNames: string[];
@@ -243,16 +334,23 @@ function mergeCapabilities(
 function findMatchingCatalogEntry(
   row: HubAgentPluginRow,
   catalogByName: Map<string, PluginCatalogEntry>,
-  installedCatalogEntries: readonly PluginCatalogEntry[],
+  verifiedInstalledCatalogEntries: readonly PluginCatalogEntry[],
 ): PluginCatalogEntry | null {
+  // Bundled plugins (e.g. cron_providers/chronos) must NEVER inherit community catalog metadata.
+  if (row.source === "bundled") return null;
+
+  // Explicit installer-owned catalog_name from Core wins when present.
   if (row.catalog_name && catalogByName.has(row.catalog_name)) {
     return catalogByName.get(row.catalog_name) ?? null;
   }
-  if (catalogByName.has(row.name)) {
-    return catalogByName.get(row.name) ?? null;
-  }
+
+  // Only match against catalog entries proven to be catalog-installed (`installed && installed_sha`),
+  // never falling back to the full 3,063-entry catalog or unverified name collisions.
+  const exact = verifiedInstalledCatalogEntries.find((entry) => entry.name === row.name);
+  if (exact) return exact;
+
   const leaf = row.name.includes("/") ? row.name.split("/").pop() ?? row.name : row.name;
-  const candidates = installedCatalogEntries.filter((entry) => {
+  const candidates = verifiedInstalledCatalogEntries.filter((entry) => {
     const n = entry.name.toLowerCase();
     const l = leaf.toLowerCase();
     return (
@@ -296,15 +394,28 @@ export function buildInstalledPlugins(
 ): InstalledPluginsSummary {
   const catalogEntries = catalog?.entries ?? [];
   const catalogByName = new Map<string, PluginCatalogEntry>();
-  const installedCatalogEntries: PluginCatalogEntry[] = [];
+  const verifiedInstalledCatalogEntries: PluginCatalogEntry[] = [];
   for (const entry of catalogEntries) {
     catalogByName.set(entry.name, entry);
-    if (entry.installed) installedCatalogEntries.push(entry);
+    if (entry.installed && Boolean(entry.installed_sha)) {
+      verifiedInstalledCatalogEntries.push(entry);
+    }
   }
 
+  const rawRows = hub?.plugins ?? [];
+  const nameCounts = new Map<string, number>();
+  for (const row of rawRows) {
+    nameCounts.set(row.name, (nameCounts.get(row.name) ?? 0) + 1);
+  }
+
+  const usedIds = new Set<string>();
   const matchedCatalogNames = new Set<string>();
-  const items: InstalledPluginView[] = (hub?.plugins ?? []).map((row) => {
-    const matched = findMatchingCatalogEntry(row, catalogByName, installedCatalogEntries);
+  const items: InstalledPluginView[] = rawRows.map((row, index) => {
+    const matched = findMatchingCatalogEntry(
+      row,
+      catalogByName,
+      verifiedInstalledCatalogEntries,
+    );
     if (matched) matchedCatalogNames.add(matched.name);
     const provenance = resolveProvenance(row, matched);
     const runtimeStatus = normalizeRuntimeStatus(row.runtime_status);
@@ -315,9 +426,25 @@ export function buildInstalledPlugins(
       row.dashboard_manifest?.label?.trim() ||
       row.name;
 
+    const isAmbiguousName = (nameCounts.get(row.name) ?? 0) > 1;
+    const nested = extractNestedPluginKeyFromPath(row.path);
+    const apiName = isAmbiguousName && nested ? nested.key : row.name;
+    const baseId = isAmbiguousName && nested ? nested.key : row.name;
+    const id = usedIds.has(baseId) ? `${baseId}#${index}` : baseId;
+    usedIds.add(id);
+
+    const groupLabel =
+      nested && (provenance === "bundled" || isAmbiguousName)
+        ? bundledGroupLabel(nested.category)
+        : null;
+
     return {
+      id,
+      apiName,
       name: row.name,
       displayName,
+      bundledGroupLabel: groupLabel,
+      isAmbiguousName,
       description: row.description.trim() || matched?.description.trim() || "",
       version: row.version.trim() || matched?.version.trim() || "",
       provenance,
@@ -349,27 +476,30 @@ export function buildInstalledPlugins(
   items.sort((a, b) => {
     const rankDiff = statusSortRank(a) - statusSortRank(b);
     if (rankDiff !== 0) return rankDiff;
-    return a.displayName.localeCompare(b.displayName, "zh-CN");
+    const nameDiff = a.displayName.localeCompare(b.displayName, "zh-CN");
+    if (nameDiff !== 0) return nameDiff;
+    return a.id.localeCompare(b.id, "zh-CN");
   });
 
-  const extraUpdatableCatalogNames = installedCatalogEntries
+  const extraUpdatableCatalogNames = verifiedInstalledCatalogEntries
     .filter((entry) => entry.update_available && !matchedCatalogNames.has(entry.name))
     .map((entry) => entry.name);
 
   let enabledCount = 0;
   let disabledCount = 0;
-  let updatableCount = extraUpdatableCatalogNames.length;
+  let installedUpdatableCount = 0;
   for (const item of items) {
     if (item.isEnabled) enabledCount += 1;
     else disabledCount += 1;
-    if (item.updateAvailable) updatableCount += 1;
+    if (item.updateAvailable) installedUpdatableCount += 1;
   }
 
   return {
     items,
     enabledCount,
     disabledCount,
-    updatableCount,
+    installedUpdatableCount,
+    updatableCount: installedUpdatableCount + extraUpdatableCatalogNames.length,
     extraUpdatableCatalogNames,
   };
 }
@@ -387,7 +517,9 @@ export function filterInstalledPlugins(
     if (!q) return true;
     return (
       item.name.toLowerCase().includes(q) ||
+      item.apiName.toLowerCase().includes(q) ||
       item.displayName.toLowerCase().includes(q) ||
+      (item.bundledGroupLabel?.toLowerCase().includes(q) ?? false) ||
       item.description.toLowerCase().includes(q) ||
       item.capabilities.provides_tools.some((tool) => tool.toLowerCase().includes(q)) ||
       item.capabilities.provides_hooks.some((hook) => hook.toLowerCase().includes(q))

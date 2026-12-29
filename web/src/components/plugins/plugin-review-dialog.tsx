@@ -3,6 +3,7 @@ import { CtrlCloseIcon, SysShieldAlertIcon, SysWarnIcon } from "@hermes/icons";
 import {
   SURFACE_DELTA_LABELS,
   capabilityLabel,
+  scanCategoryLabel,
   type PluginReviewPrompt,
 } from "./plugin-model";
 import s from "./plugins-dialogs.module.css";
@@ -10,6 +11,7 @@ import s from "./plugins-dialogs.module.css";
 export interface PluginReviewDialogProps {
   prompt: PluginReviewPrompt | null;
   busy: boolean;
+  error?: string | null;
   onCancel: () => void;
   onConfirm: (prompt: PluginReviewPrompt) => void;
 }
@@ -17,6 +19,7 @@ export interface PluginReviewDialogProps {
 export function PluginReviewDialog({
   prompt,
   busy,
+  error,
   onCancel,
   onConfirm,
 }: PluginReviewDialogProps) {
@@ -131,6 +134,8 @@ export function PluginReviewDialog({
               prompt.message ? (
                 <p className={s.intro}>{prompt.message}</p>
               ) : null}
+
+              {error ? <Alert tone="danger">{error}</Alert> : null}
             </div>
 
             <div className={s.dialogFoot}>
@@ -221,7 +226,7 @@ export function PluginReviewDialog({
                             : "warning"
                         }
                       >
-                        {finding.category || finding.severity}
+                        {scanCategoryLabel(finding.category, finding.severity)}
                       </Badge>
                       {finding.file ? (
                         <span className={s.reviewItemMeta}>
@@ -239,6 +244,8 @@ export function PluginReviewDialog({
             ) : prompt.message ? (
               <pre className={s.reviewRawDetail}>{prompt.message}</pre>
             ) : null}
+
+            {error ? <Alert tone="danger">{error}</Alert> : null}
           </div>
 
           <div className={s.dialogFoot}>
