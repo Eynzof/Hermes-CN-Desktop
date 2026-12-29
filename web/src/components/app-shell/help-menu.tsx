@@ -39,7 +39,6 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
         <button
           type="button"
           className={triggerClassName}
-          title="帮助与新手指南"
           aria-label="帮助与新手指南"
           data-testid="topbar-help-trigger"
           data-no-drag

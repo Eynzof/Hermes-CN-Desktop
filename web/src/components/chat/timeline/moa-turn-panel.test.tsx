@@ -126,14 +126,19 @@ describe("MoaTurnPanel", () => {
       />,
     );
 
-    // Collapsed by default
+    // Collapsed by default; uses unified CollapsibleChevron (P0-3)
+    const toggleBtn = screen.getByTestId("moa-expand-toggle");
+    const chevron = toggleBtn.querySelector('[data-collapsible-chevron="true"]');
+    expect(chevron).not.toBeNull();
+    expect(chevron?.getAttribute("data-open")).toBe("false");
     expect(screen.queryByTestId("moa-compare-grid")).toBeNull();
     expect(screen.getByTestId("moa-turn-panel").textContent).toContain("2 席独立参考已完成");
     expect(screen.getByTestId("moa-aggregator-divider").textContent).toContain("汇总裁决");
     expect(screen.getByTestId("moa-aggregator-divider").textContent).toContain("gemini-4-neon");
 
-    // Expand -> defaults to side-by-side comparison for 2 seats
-    fireEvent.click(screen.getByTestId("moa-expand-toggle"));
+    // Expand -> defaults to side-by-side comparison for 2 seats inside Collapsible
+    fireEvent.click(toggleBtn);
+    expect(chevron?.getAttribute("data-open")).toBe("true");
     expect(screen.getByTestId("moa-compare-grid")).toBeTruthy();
     expect(screen.getByTestId("moa-seat-pane-1").textContent).toContain("Neon 观点");
     expect(screen.getByTestId("moa-seat-pane-2").textContent).toContain("Astra 观点");

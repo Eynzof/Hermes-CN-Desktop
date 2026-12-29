@@ -9,7 +9,7 @@ import {
   formatRetryWaitLabel,
   retryWaitRemainingSeconds,
 } from "@/stores/chat-runtime/retry-wait";
-import { formatElapsedTimer, formatTokens } from "@/lib/format";
+import { formatTokens } from "@/lib/format";
 import { isProviderWaitNotice } from "@/lib/reasoning-filter";
 import { buildAssistantRichCopySource, copyRichContentToClipboard } from "@/lib/rich-copy";
 import { isImeComposingKeyEvent, useEscDiscard } from "@/lib/use-esc-discard";
@@ -280,10 +280,9 @@ export function ProgressBlock({
       ) : null}
       {tokenValue ? (
         <span className={s.thinkingMeta}>
-          <span>{formatTokens(tokenValue)} tokens</span>
+          <span>{formatTokens(tokenValue)} 词元</span>
         </span>
       ) : null}
-      <span className={s.thinkingTimer}>{formatElapsedTimer(elapsed)}</span>
     </div>
   );
 }

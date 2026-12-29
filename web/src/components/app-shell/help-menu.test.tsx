@@ -54,6 +54,10 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
       </MemoryRouter>,
     );
 
+    const trigger = screen.getByTestId("topbar-help-trigger");
+    expect(trigger.getAttribute("title")).toBeNull();
+    expect(trigger.getAttribute("aria-label")).toBe("帮助与新手指南");
+
     openMenu();
     const menu = screen.getByTestId("topbar-help-menu");
     expect(menu.textContent).not.toContain("老用户零打扰");
@@ -80,6 +84,10 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
         <HelpMenu />
       </MemoryRouter>,
     );
+
+    const trigger = screen.getByTestId("topbar-help-trigger");
+    expect(trigger.getAttribute("title")).toBeNull();
+    expect(trigger.getAttribute("aria-label")).toBe("帮助与新手指南");
 
     openMenu();
     fireEvent.click(screen.getByTestId("help-menu-bug-feedback"));

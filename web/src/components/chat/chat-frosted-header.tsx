@@ -85,7 +85,6 @@ export function ChatFrostedHeader({
             data-testid="chat-options-menu-trigger"
             data-active={menuOpen || checkpointsOpen ? "true" : undefined}
             aria-label="会话选项"
-            title="会话选项（审批模式 / 阅读宽度 / 文件检查点）"
             data-no-drag
           >
             <ChatMoreIcon size={20} aria-hidden="true" />

@@ -52,7 +52,7 @@
 
   .trigger[data-variant="underline"][data-state="active"] {
     color: var(--h-text);
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .trigger[data-variant="underline"][data-state="active"]::after {
@@ -74,7 +74,7 @@
   .trigger[data-variant="segmented"][data-state="active"] {
     background: var(--h-bg-elevated);
     color: var(--h-text);
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .trigger:hover:not(:disabled) {

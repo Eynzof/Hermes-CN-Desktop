@@ -21,6 +21,7 @@
   border-right: 1px solid var(--h-line);
   background: var(--h-bg-chrome);
   overflow-y: auto;
+  overflow-x: hidden;
   flex-shrink: 0;
   -webkit-user-select: none;
   user-select: none;
@@ -445,6 +446,8 @@
   font-size: 11.5px;
   color: var(--h-text-3);
   font-family: var(--h-font-cn);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .localContextWarning {
@@ -460,11 +463,13 @@
 }
 
 .btn, .btnPrimary, .btnDanger {
+  box-sizing: border-box;
+  height: var(--h-control-height-md);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 0 16px;
   border-radius: var(--h-radius-sm);
   font-size: 12px;
   cursor: pointer;
@@ -617,7 +622,7 @@
   display: grid;
   grid-template-columns: minmax(192px, 240px) minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
+  align-items: center;
   padding: 16px 20px;
   border-bottom: 1px solid var(--h-line-soft);
   background: transparent;
@@ -822,9 +827,9 @@
 .skinCopy {
   min-width: 0;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
 }
 
 .skinTitle {
@@ -958,6 +963,7 @@
   background: transparent;
   color: var(--h-text-2);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   font-family: var(--h-font-ui);
   transition: background 0.12s, color 0.12s, box-shadow 0.12s;
@@ -2097,6 +2103,10 @@
   cursor: pointer;
 }
 
+.linkNowrap {
+  white-space: nowrap;
+}
+
 .externalLink {
   display: inline;
   line-height: inherit;
@@ -2201,7 +2211,7 @@
   padding: 0 12px;
   font-family: var(--h-font-ui);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
   transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 .apiModeToggle button:hover {
@@ -2239,7 +2249,7 @@
   color: var(--h-text);
   background: var(--h-bg-thumb);
   box-shadow: var(--h-shadow-thumb);
-  font-weight: 600;
+  font-weight: 500;
 }
 .modelTopTab span {
   max-width: 220px;
@@ -2425,6 +2435,7 @@
   gap: 12px;
   padding: 16px 20px 4px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .customProviderHint {
@@ -2569,8 +2580,8 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: 36px;
-  padding: 8px 12px;
+  height: var(--h-control-height-md);
+  padding: 0 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
@@ -2594,6 +2605,11 @@
 }
 
 .providerGroupHeading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--catalog-sticky-bg, var(--h-bg-canvas));
+  padding: 4px 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--h-text-3);
@@ -3376,6 +3392,7 @@ button.providerWebsiteButton:hover {
   background: var(--h-color-bg-secondary-surface);
   color: var(--h-text-3);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   font-family: var(--h-font-cn);
   white-space: nowrap;
@@ -3389,7 +3406,7 @@ button.providerWebsiteButton:hover {
   color: var(--h-text);
   border-color: var(--h-line-strong);
   background: var(--h-fill-selected);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .configTabCount {
@@ -3437,6 +3454,7 @@ button.providerWebsiteButton:hover {
   background: transparent;
   color: var(--h-text-2);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   font-family: var(--h-font-ui);
   transition: background 0.12s, color 0.12s, box-shadow 0.12s;
@@ -3776,12 +3794,14 @@ button.providerWebsiteButton:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
   margin-top: 24px;
+  margin-bottom: 24px;
 }
 
 .connFooterSpacer {
-  margin-right: auto;
+  margin-right: 0;
 }
 
 .connResult {
@@ -3920,7 +3940,8 @@ button.providerWebsiteButton:hover {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  padding: 8px 12px;
+  height: var(--h-control-height-md);
+  padding: 0 12px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
@@ -3936,8 +3957,8 @@ button.providerWebsiteButton:hover {
 }
 
 .iconPlainButton {
-  width: var(--h-button-height-sm);
-  height: var(--h-button-height-sm);
+  width: var(--h-control-height-md);
+  height: var(--h-control-height-md);
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;

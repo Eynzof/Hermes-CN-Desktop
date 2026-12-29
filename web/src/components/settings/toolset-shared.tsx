@@ -137,7 +137,7 @@ export function InlineEnvKeyCard({
           type="button"
           variant="solid"
           tone="accent"
-          size="sm"
+          size="md"
           loading={saveToolsetEnv.isPending || setEnv.isPending}
           disabled={busy || !draft.trim()}
           onClick={() => void handleSave()}
@@ -149,7 +149,7 @@ export function InlineEnvKeyCard({
             type="button"
             variant="outline"
             tone="danger"
-            size="sm"
+            size="md"
             disabled={busy}
             onClick={() => setConfirmDelete((prev) => !prev)}
           >
