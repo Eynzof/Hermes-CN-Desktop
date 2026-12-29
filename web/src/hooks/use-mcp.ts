@@ -1,8 +1,14 @@
+import { useCallback, useState } from "react";
 import { getDefaultStore } from "jotai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
+import { runtime } from "@/lib/runtime";
+import type {
+  DiscoverLocalMcpResult,
+  ResolvedMcpServerPayload,
+} from "@/lib/tauri-bridge-parts/mcp-discovery";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { gwSessionIdAtom } from "@/stores/chat";
@@ -21,9 +27,46 @@ import {
 // 与只读的 fork 端点 /api/mcp-servers（health 面板用）相互独立。
 
 const SERVERS_KEY = "mcp-servers-full";
+const LOCAL_DISCOVERY_KEY = "mcp-local-discovery";
+
+export type McpServerCreatePayload = McpServerCreate & {
+  bearer_token?: string;
+};
+
+export function buildMcpCreatePayload(
+  resolved: ResolvedMcpServerPayload,
+): McpServerCreatePayload {
+  const name = resolved.name.trim();
+  if (resolved.transport === "http") {
+    const body: McpServerCreatePayload = {
+      name,
+      url: resolved.url?.trim(),
+    };
+    if (resolved.auth) body.auth = resolved.auth;
+    if (resolved.auth === "header" && resolved.bearerToken) {
+      body.bearer_token = resolved.bearerToken;
+    }
+    return body;
+  }
+
+  const body: McpServerCreatePayload = {
+    name,
+    command: resolved.command?.trim(),
+  };
+  if (resolved.args && resolved.args.length > 0) body.args = resolved.args;
+  if (resolved.env && Object.keys(resolved.env).length > 0) body.env = resolved.env;
+  return body;
+}
 
 const mcpPath = (name: string, suffix = "", profile?: string) =>
   withProfileQuery(`/api/mcp/servers/${encodeURIComponent(name)}${suffix}`, profile);
+
+export function createMcpServer(
+  body: McpServerCreatePayload,
+  profile?: string,
+): Promise<McpServer> {
+  return postJSON(withProfileQuery("/api/mcp/servers", profile), body, McpServer);
+}
 
 // GET /api/mcp/servers — 完整服务列表（env 已脱敏）。queryKey 含 profile，
 // 与 use-mcp-servers / use-profiles 的 profile-aware 失效保持一致。
@@ -47,11 +90,62 @@ export function useMcpServersFull() {
 export function useAddMcpServer() {
   const qc = useQueryClient();
   const profile = useActiveProfileName();
-  return useMutation<McpServer, Error, McpServerCreate>({
-    mutationFn: (body) =>
-      postJSON(withProfileQuery("/api/mcp/servers", profile), body, McpServer),
+  return useMutation<McpServer, Error, McpServerCreatePayload>({
+    mutationFn: (body) => createMcpServer(body, profile),
     onSuccess: () => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
   });
+}
+
+export function useInvalidateMcpServers() {
+  const qc = useQueryClient();
+  return useCallback(() => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }), [qc]);
+}
+
+export function useLocalMcpDiscovery() {
+  const qc = useQueryClient();
+  const profile = useActiveProfileName();
+  const [rescanning, setRescanning] = useState(false);
+
+  const bridge = typeof window !== "undefined" ? window.hermesDesktop?.mcpDiscovery : undefined;
+  const supported = Boolean(bridge) && !runtime.isRemote();
+
+  const query = useQuery<DiscoverLocalMcpResult>({
+    queryKey: [LOCAL_DISCOVERY_KEY, profile],
+    queryFn: () => bridge!.discover(false),
+    enabled: supported,
+    staleTime: 20_000,
+    gcTime: CONFIG_GC_TIME_MS,
+    retry: false,
+  });
+
+  const rescan = useCallback(async (): Promise<DiscoverLocalMcpResult | null> => {
+    const activeBridge =
+      typeof window !== "undefined" ? window.hermesDesktop?.mcpDiscovery : undefined;
+    if (!activeBridge || runtime.isRemote()) return null;
+    setRescanning(true);
+    try {
+      const fresh = await activeBridge.discover(true);
+      qc.setQueryData([LOCAL_DISCOVERY_KEY, profile], fresh);
+      return fresh;
+    } finally {
+      setRescanning(false);
+    }
+  }, [profile, qc]);
+
+  const enabled = supported && query.data?.enabled !== false;
+
+  return {
+    supported,
+    enabled,
+    isolated: query.data?.isolated === true,
+    servers: enabled ? (query.data?.servers ?? []) : [],
+    warnings: enabled ? (query.data?.warnings ?? []) : [],
+    isLoading: supported && query.isLoading,
+    isRescanning: rescanning,
+    hasScanned: supported && query.isFetched,
+    error: query.error,
+    rescan,
+  };
 }
 
 export function useRemoveMcpServer() {

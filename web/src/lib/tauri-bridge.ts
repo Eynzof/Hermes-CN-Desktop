@@ -7,6 +7,7 @@
 
 import { detectHostOS, runtime } from "./runtime";
 import { externalMemory } from "./tauri-bridge-parts/external-memory";
+import { mcpDiscovery } from "./tauri-bridge-parts/mcp-discovery";
 import { tauriRuntimeBridge } from "./tauri-bridge-parts/runtime-bridge";
 import type {
   ApiRequestInput,
@@ -256,6 +257,7 @@ const tauriBridge = {
 
   ...tauriRuntimeBridge,
   externalMemory,
+  mcpDiscovery,
 
   async readMemory() {
     return invokeCommand("read_memory");

@@ -27,6 +27,7 @@ pub mod kanban_events;
 pub mod local_gateways;
 pub mod local_subscriptions;
 pub mod log_export;
+pub mod mcp_discovery;
 pub mod memory;
 #[cfg(windows)]
 pub mod microphone;
