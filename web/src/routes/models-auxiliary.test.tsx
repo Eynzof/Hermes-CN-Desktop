@@ -154,7 +154,8 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     // Deprecated Core-ignored slots must not appear.
     expect(screen.queryByText(/auxiliary\.web_extract/)).toBeNull();
     expect(screen.queryByText("技能中心")).toBeNull();
-    expect(screen.getByText(/后台辅助任务（7 项）/)).toBeTruthy();
+    expect(screen.queryByText(/session_search/)).toBeNull();
+    expect(screen.getByText(/后台辅助任务（15 项）/)).toBeTruthy();
 
     // Batch reset wipes nested extra_body.provider.sort through Core _deep_merge.
     fireEvent.click(screen.getByRole("button", { name: /全部改回自动/ }));
@@ -223,5 +224,234 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     // Step 2 must still run within the same profile so disk does not stay at extra_body: "".
     await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(2));
     expect(persisted.auxiliary.title_generation.extra_body).toEqual({});
+  });
+
+  it("exposes all missing active Core slots grouped cleanly while preserving review.api_mode and background_review.enabled (T2-6)", async () => {
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://api.deepseek.com/v1",
+          api_mode: "anthropic_messages",
+        },
+        background_review: {
+          enabled: false,
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+        },
+      },
+    };
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
+      persisted = coreDeepMerge(persisted, patch);
+      return { ok: true };
+    });
+
+    render(
+      <MemoryRouter>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+
+    // Every active Core non-MoA owned slot must be selectable.
+    for (const id of [
+      "review",
+      "voice_chat",
+      "triage_specifier",
+      "kanban_decomposer",
+      "profile_describer",
+      "goal_judge",
+      "group_router",
+      "curator",
+      "monitor",
+      "background_review",
+      "memory_query_rewrite",
+      "tts_audio_tags",
+    ]) {
+      expect(document.getElementById(`auxiliary-${id}`)).toBeTruthy();
+    }
+    // Deprecated and MoA slots remain excluded from this page.
+    for (const hiddenId of ["web_extract", "session_search", "skills_hub", "moa_reference", "moa_aggregator"]) {
+      expect(document.getElementById(`auxiliary-${hiddenId}`)).toBeNull();
+    }
+
+    // Batch reset must NOT wipe review.api_mode or background_review.enabled.
+    fireEvent.click(screen.getByRole("button", { name: /全部改回自动/ }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalled());
+    expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages");
+    expect(persisted.auxiliary.background_review.enabled).toBe(false);
+
+    // Editing & saving review preserves api_mode (and lets user change it).
+    cleanup();
+    persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockClear();
+    render(<AuxiliarySlotEditor taskId="review" />);
+    const apiModeSelect = screen.getByLabelText("代码与会话审查接口协议") as HTMLSelectElement;
+    expect(apiModeSelect.value).toBe("anthropic_messages");
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(1));
+    expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages");
+
+    // Editing & saving background_review preserves enabled=false, and toggle can enable it.
+    cleanup();
+    persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockClear();
+    render(<AuxiliarySlotEditor taskId="background_review" />);
+    const bgToggle = screen.getByRole("switch", { name: /自动后台复盘/ });
+    expect(bgToggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(1));
+    expect(persisted.auxiliary.background_review.enabled).toBe(false);
+
+    fireEvent.click(bgToggle);
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(2));
+    expect(persisted.auxiliary.background_review.enabled).toBe(true);
+  });
+
+  it("protects dirty drafts across unrelated config refetches and does not yank user back to ?focus= on refetch (R3 P2)", async () => {
+    mocks.config = {
+      auxiliary: {
+        title_generation: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          timeout: 30,
+        },
+        curator: {
+          provider: "auto",
+          model: "",
+        },
+      },
+    };
+
+    // 1. Dirty draft in AuxiliarySlotEditor survives unrelated refetch.
+    const editorView = render(<AuxiliarySlotEditor taskId="title_generation" />);
+    const timeoutInput = screen.getByLabelText("标题生成超时") as HTMLInputElement;
+    expect(timeoutInput.value).toBe("30");
+    fireEvent.change(timeoutInput, { target: { value: "99" } });
+    expect(timeoutInput.value).toBe("99");
+
+    // Simulate unrelated refetch returning a fresh config object.
+    mocks.config = {
+      auxiliary: {
+        title_generation: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          timeout: 30,
+        },
+        curator: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+        },
+      },
+    };
+    editorView.rerender(<AuxiliarySlotEditor taskId="title_generation" />);
+    expect((screen.getByLabelText("标题生成超时") as HTMLInputElement).value).toBe("99");
+
+    // 2. ?focus=approval applies on navigation, but after user selects curator, config refetch must NOT yank back.
+    cleanup();
+    const routeView = render(
+      <MemoryRouter initialEntries={["/models/auxiliary?focus=approval"]}>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+    expect(document.getElementById("auxiliary-approval")?.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(document.getElementById("auxiliary-curator")!);
+    expect(document.getElementById("auxiliary-curator")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.getElementById("auxiliary-approval")?.getAttribute("aria-selected")).toBe("false");
+
+    // Unrelated config refetch arrives.
+    mocks.config = structuredClone(mocks.config);
+    routeView.rerender(
+      <MemoryRouter initialEntries={["/models/auxiliary?focus=approval"]}>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+    expect(document.getElementById("auxiliary-curator")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.getElementById("auxiliary-approval")?.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("preserves review.api_mode across Core drop_carried_route_state when resetting to auto or switching provider while still stripping stale credentials (P1-2)", async () => {
+    /** Exact replica of Core `config_route_guard.py::drop_carried_route_state`. */
+    const routeOf = (slot: Record<string, any>): [string, string] => {
+      const p = String(slot?.provider ?? "").trim().toLowerCase();
+      const u = String(slot?.base_url ?? "").trim().replace(/\/+$/, "").toLowerCase();
+      return [p === "auto" ? "" : p, u];
+    };
+    const corePutWithRouteGuard = (existing: Record<string, any>, patch: Record<string, any>) => {
+      const merged = coreDeepMerge(existing, patch);
+      const oldAux = existing.auxiliary ?? {};
+      const newAux = merged.auxiliary ?? {};
+      for (const task of Object.keys(newAux)) {
+        const oldSlot = oldAux[task];
+        const newSlot = newAux[task];
+        if (!oldSlot || !newSlot || typeof oldSlot !== "object" || typeof newSlot !== "object") continue;
+        const oldRoute = routeOf(oldSlot);
+        const newRoute = routeOf(newSlot);
+        if (oldRoute[0] === newRoute[0] && oldRoute[1] === newRoute[1]) continue;
+        const fields = oldRoute[0] === "" && oldRoute[1] === ""
+          ? ["key_env", "api_key_env", "api_mode"]
+          : ["api_key", "api", "key_env", "api_key_env", "api_mode"];
+        for (const field of fields) {
+          if (field in newSlot && newSlot[field] === oldSlot[field]) {
+            delete newSlot[field];
+          }
+        }
+      }
+      return merged;
+    };
+
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://api.deepseek.com/v1",
+          api_key: "sk-old-route-secret",
+          key_env: "OLD_KEY_ENV",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
+      persisted = corePutWithRouteGuard(persisted, patch);
+      return { ok: true };
+    });
+
+    // 1. Single-slot "改回自动" resets provider to auto, clears stale credentials, AND preserves review.api_mode!
+    render(<AuxiliarySlotEditor taskId="review" />);
+    fireEvent.click(screen.getByRole("button", { name: "改回自动" }));
+    await waitFor(() => expect(persisted.auxiliary.review.provider).toBe("auto"));
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    expect(persisted.auxiliary.review.key_env).toBeUndefined();
+    expect(persisted.auxiliary.review.api_key).toBe("");
+
+    // 2. Switching provider to auto via dropdown + Save also preserves review.api_mode while clearing key_env.
+    cleanup();
+    persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockClear();
+    render(<AuxiliarySlotEditor taskId="review" />);
+    fireEvent.change(screen.getByLabelText("代码与会话审查服务商"), { target: { value: "auto" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(persisted.auxiliary.review.provider).toBe("auto"));
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    expect(persisted.auxiliary.review.key_env).toBeUndefined();
+
+    // 3. Batch "全部改回自动" also preserves review.api_mode across Core route guard!
+    cleanup();
+    persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockClear();
+    render(
+      <MemoryRouter>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /全部改回自动/ }));
+    await waitFor(() => expect(persisted.auxiliary.review.provider).toBe("auto"));
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    expect(persisted.auxiliary.review.key_env).toBeUndefined();
   });
 });

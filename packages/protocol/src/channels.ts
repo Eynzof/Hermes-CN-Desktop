@@ -827,6 +827,10 @@ export interface BackupExportResult {
   error?: string;
 }
 
+export interface BackupImportInput {
+  preserveCronEnabled?: boolean;
+}
+
 export interface BackupImportResult {
   ok: boolean;
   canceled: boolean;
@@ -842,6 +846,8 @@ export interface BackupImportResult {
   warnings: string[];
   error?: string;
   recoveredPreviousProfile?: boolean;
+  pausedCronJobs?: number;
+  softSwitched?: boolean;
 }
 
 export interface YoloModeStatus {

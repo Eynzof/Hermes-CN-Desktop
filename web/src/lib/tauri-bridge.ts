@@ -23,6 +23,7 @@ import type {
   ApplyConnectionResult,
   ArtifactSandboxInfo,
   BackupExportResult,
+  BackupImportInput,
   BackupImportResult,
   ConfigMigrationImportInput,
   ConfigMigrationImportResult,
@@ -534,8 +535,8 @@ const tauriBridge = {
     return inv("backup_export_profile");
   },
 
-  async importProfileBackup(): Promise<BackupImportResult> {
-    return importProfileBackupWithTransition();
+  async importProfileBackup(input?: BackupImportInput): Promise<BackupImportResult> {
+    return importProfileBackupWithTransition(input);
   },
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {

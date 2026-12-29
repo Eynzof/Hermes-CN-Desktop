@@ -66,6 +66,30 @@ export function hasNonEmptyExtraBody(value: unknown): boolean {
   );
 }
 
+function normalizeAuxRouteProvider(value: unknown): string {
+  const provider = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return provider === "auto" ? "" : provider;
+}
+
+function normalizeAuxRouteBaseUrl(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/\/+$/, "").toLowerCase() : "";
+}
+
+/**
+ * Mirrors Core `config_route_guard.py::_route_of` so callers know when a provider/base_url
+ * change will trigger `drop_carried_route_state` (which strips `api_mode` alongside stale keys).
+ */
+export function hasAuxiliaryRouteChanged(
+  existingSlot: Record<string, unknown>,
+  nextProvider: string,
+  nextBaseUrl: string,
+): boolean {
+  return (
+    normalizeAuxRouteProvider(existingSlot.provider) !== normalizeAuxRouteProvider(nextProvider) ||
+    normalizeAuxRouteBaseUrl(existingSlot.base_url) !== normalizeAuxRouteBaseUrl(nextBaseUrl)
+  );
+}
+
 /**
  * Core's `PUT /api/config` recursively `_deep_merge`s dicts and rejects `unset` outside
  * `personalities` / `agent.personalities`. Detect when any previously persisted nested key in
@@ -104,6 +128,8 @@ export function auxiliaryFormFromConfig(
     apiKey: "",
     downloadTimeout: slot.download_timeout != null ? String(slot.download_timeout) : "",
     extraBody,
+    apiMode: typeof slot.api_mode === "string" ? slot.api_mode.trim() : "",
+    enabled: slot.enabled !== false,
   };
 }
 
@@ -115,6 +141,9 @@ export function buildAuxiliarySlotPatch(
   task: AuxiliaryTaskId,
   form: AuxiliaryTaskForm,
 ): { patch?: Record<string, any>; error?: string } {
+  const def = AUXILIARY_TASK_BY_ID[task];
+  const supportsTimeout = def?.supportsTimeout !== false;
+  const supportsExtraBody = def?.supportsExtraBody !== false;
   const existing = getAuxiliarySlot(config, task);
   const nextSlot: Record<string, any> = {
     ...existing,
@@ -123,15 +152,17 @@ export function buildAuxiliarySlotPatch(
     base_url: form.baseUrl.trim(),
   };
 
-  const timeoutRaw = form.timeout.trim();
-  if (timeoutRaw) {
-    const parsed = Number(timeoutRaw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return { error: "超时时间必须是大于 0 的数字（秒）。" };
+  if (supportsTimeout) {
+    const timeoutRaw = form.timeout.trim();
+    if (timeoutRaw) {
+      const parsed = Number(timeoutRaw);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        return { error: "超时时间必须是大于 0 的数字（秒）。" };
+      }
+      nextSlot.timeout = parsed;
+    } else {
+      nextSlot.timeout = null;
     }
-    nextSlot.timeout = parsed;
-  } else {
-    nextSlot.timeout = null;
   }
 
   if (task === "vision") {
@@ -147,23 +178,33 @@ export function buildAuxiliarySlotPatch(
     }
   }
 
+  if (def?.supportsApiMode && form.apiMode !== undefined) {
+    nextSlot.api_mode = form.apiMode.trim();
+  }
+
+  if (def?.supportsEnabledToggle && typeof form.enabled === "boolean") {
+    nextSlot.enabled = form.enabled;
+  }
+
   if (form.apiKey.trim()) {
     nextSlot.api_key = form.apiKey.trim();
   }
 
-  const extraRaw = form.extraBody.trim();
-  if (extraRaw) {
-    try {
-      const parsed = JSON.parse(extraRaw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return { error: "extra_body 必须是 JSON 对象。" };
+  if (supportsExtraBody) {
+    const extraRaw = form.extraBody.trim();
+    if (extraRaw) {
+      try {
+        const parsed = JSON.parse(extraRaw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { error: "extra_body 必须是 JSON 对象。" };
+        }
+        nextSlot.extra_body = parsed;
+      } catch {
+        return { error: "extra_body 不是合法的 JSON。" };
       }
-      nextSlot.extra_body = parsed;
-    } catch {
-      return { error: "extra_body 不是合法的 JSON。" };
+    } else if ("extra_body" in existing) {
+      nextSlot.extra_body = {};
     }
-  } else if ("extra_body" in existing) {
-    nextSlot.extra_body = {};
   }
 
   return {
@@ -176,7 +217,8 @@ export function buildAuxiliarySlotPatch(
 }
 
 /**
- * 重置辅助模型页自有的 8 项后台任务为自动，严禁覆盖已迁出的 vision / web_extract / compression。
+ * 重置辅助模型页自有的后台任务为自动，严禁覆盖已迁出的 vision / web_extract / compression，
+ * 且保留 review.api_mode、background_review.enabled 等槽位专属字段。
  */
 export function buildOwnedAuxiliaryResetPatch(): Record<string, any> {
   const auxiliary: Record<string, any> = {};
@@ -185,7 +227,7 @@ export function buildOwnedAuxiliaryResetPatch(): Record<string, any> {
       provider: "auto",
       model: "",
       base_url: "",
-      timeout: null,
+      ...(task.supportsTimeout !== false ? { timeout: null } : {}),
     };
   }
   return { auxiliary };
@@ -220,6 +262,9 @@ export function describeAuxiliarySlot(
   task: AuxiliaryTaskId,
 ): string {
   const slot = getAuxiliarySlot(config, task);
+  if (AUXILIARY_TASK_BY_ID[task]?.supportsEnabledToggle && slot.enabled === false) {
+    return "已关闭";
+  }
   const provider = typeof slot.provider === "string" && slot.provider.trim() ? slot.provider.trim() : "auto";
   if (provider === "auto") return "自动";
   const model = typeof slot.model === "string" && slot.model.trim() ? slot.model.trim() : "";

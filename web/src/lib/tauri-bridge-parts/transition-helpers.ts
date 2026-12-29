@@ -1,4 +1,5 @@
 import type {
+  BackupImportInput,
   BackupImportResult,
   ConfigMigrationImportInput,
   ConfigMigrationImportResult,
@@ -35,19 +36,28 @@ export async function refreshGatewayUrlWithTransition(options?: {
   return result;
 }
 
-export async function importProfileBackupWithTransition(): Promise<BackupImportResult> {
+async function invokeBackupImport(input?: BackupImportInput): Promise<BackupImportResult> {
+  const inv = await ensureInvoke();
+  const result = input
+    ? await inv<BackupImportResult>("backup_import_profile", { input })
+    : await inv<BackupImportResult>("backup_import_profile");
+  if (!result.softSwitched && (result.ok || result.recoveredPreviousProfile)) {
+    await refreshGatewayUrlWithTransition({ settleTransition: true }).catch((error) => {
+      console.warn("Failed to refresh the connection after backup import", error);
+    });
+  }
+  return result;
+}
+
+export async function importProfileBackupWithTransition(
+  input?: BackupImportInput,
+): Promise<BackupImportResult> {
+  if (window.__HERMES_RUNTIME__?.nativeGateway) {
+    return invokeBackupImport(input);
+  }
   return runWithRuntimeTransition(
     { kind: "backup-import", overlayMode: "when-offline", timeoutMs: 0 },
-    async () => {
-      const inv = await ensureInvoke();
-      const result = await inv<BackupImportResult>("backup_import_profile");
-      if (result.ok || result.recoveredPreviousProfile) {
-        await refreshGatewayUrlWithTransition({ settleTransition: true }).catch((error) => {
-          console.warn("Failed to refresh the connection after backup import", error);
-        });
-      }
-      return result;
-    },
+    () => invokeBackupImport(input),
   );
 }
 

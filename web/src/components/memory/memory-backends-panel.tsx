@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { Link } from "react-router-dom";
 import { AiDatabaseIcon, CtrlCheckIcon, ImRefreshIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
@@ -12,7 +13,11 @@ import {
   useSetupMemoryProvider,
   type VisibleMemoryProvider,
 } from "@/hooks/use-memory";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { useConfirm } from "@/lib/use-confirm";
+import { activeProfileAtom } from "@/stores/ui";
 import { MemoryProviderConfig } from "./memory-provider-config";
 import { MemoryProviderStatus } from "./memory-provider-status";
 import {
@@ -31,17 +36,41 @@ export interface MemoryBackendsPanelProps {
 }
 
 export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
+  const profile = useActiveProfileName();
+  return <MemoryBackendsPanelInner key={profile} profile={profile} view={view} />;
+}
+
+function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number, expectedStoreProfile: string) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === expectedStoreProfile,
+    [store],
+  );
   const isConfigView = view === "config";
   const selected: VisibleMemoryProvider = view === "config" ? "openviking" : view;
   const providersQuery = useMemoryProviders({ enabled: true });
   const supportedProviders = useSupportedMemoryProviders();
   const openVikingStatus = useMemoryProviderStatus("openviking", isConfigView || selected === "openviking");
   const hindsightStatus = useMemoryProviderStatus("hindsight", isConfigView || selected === "hindsight");
+  const { confirm } = useConfirm();
   const [actionError, setActionError] = useState("");
+  const [deactivating, setDeactivating] = useState(false);
+  const deactivatingRef = useRef(false);
   const configQuery = useMemoryProviderConfig(selected, !isConfigView);
   const saveConfig = useSaveMemoryProviderConfig();
   const setupProvider = useSetupMemoryProvider();
-  const setProvider = useSetMemoryProvider();
+  const setProvider = useSetMemoryProvider(profile);
 
   const statusQueries = useMemo(() => ({
     openviking: openVikingStatus,
@@ -50,6 +79,8 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
   const selectedStatusQuery = statusQueries[selected];
   const selectedStatus = selectedStatusQuery.data;
   const active = providersQuery.data?.active ?? "";
+  const hasActiveExternal = Boolean(active);
+  const isSelectedActive = active === selected || Boolean(selectedStatus?.active);
 
   const activeStatus = VISIBLE_MEMORY_PROVIDERS.includes(active as VisibleMemoryProvider)
     ? statusQueries[active as VisibleMemoryProvider].data
@@ -57,6 +88,8 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
   const activeMeta = VISIBLE_MEMORY_PROVIDERS.includes(active as VisibleMemoryProvider)
     ? MEMORY_BACKEND_META[active as VisibleMemoryProvider]
     : undefined;
+  const activeLabel = activeMeta?.label ?? (active || (!isConfigView && selectedStatus?.active ? MEMORY_BACKEND_META[selected].label : ""));
+  const canDeactivate = isConfigView ? hasActiveExternal : (hasActiveExternal || Boolean(selectedStatus?.active));
   const overallState = memoryBackendState(activeStatus);
   // D-0061: a profile already on a provider this kernel can no longer run (Hindsight on 0.23+)
   // has no card to switch from, so the config page offers the way back to built-in memory.
@@ -98,22 +131,70 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
 
   const handleActivate = async () => {
     if (!selectedStatus?.healthy) return;
+    const targetProfile = profile;
+    const capturedStoreProfile = store.get(activeProfileAtom);
+    const startGen = getProfileSwitchGeneration();
     setActionError("");
     try {
-      await setProvider.mutateAsync(selected);
+      await setProvider.mutateAsync({ provider: selected, profile: targetProfile });
+      if (!isScopeActive(startGen, capturedStoreProfile)) return;
       await Promise.all([providersQuery.refetch(), selectedStatusQuery.refetch()]);
     } catch (error) {
+      if (!isScopeActive(startGen, capturedStoreProfile)) return;
       setActionError(message(error));
     }
   };
 
   const handleUseBuiltin = async () => {
+    const capturedStoreProfile = store.get(activeProfileAtom);
+    const startGen = getProfileSwitchGeneration();
     setActionError("");
     try {
       await setProvider.mutateAsync("");
+      if (!isScopeActive(startGen, capturedStoreProfile)) return;
       await providersQuery.refetch();
     } catch (error) {
+      if (!isScopeActive(startGen, capturedStoreProfile)) return;
       setActionError(message(error));
+    }
+  };
+
+  const handleDeactivateExternal = async () => {
+    if (!canDeactivate || deactivatingRef.current || setProvider.isPending) return;
+    // Capture target profile, active provider, and switch generation BEFORE opening confirm
+    // so a soft profile switch while the dialog is open can never deactivate the new profile (P0-2).
+    const targetProfile = profile;
+    const capturedStoreProfile = initialStoreProfileRef.current;
+    const startGen = getProfileSwitchGeneration();
+    const capturedActiveProvider = active || (!isConfigView && selectedStatus?.active ? selected : "");
+    if (!capturedActiveProvider) return;
+    deactivatingRef.current = true;
+    setDeactivating(true);
+    try {
+      const confirmed = await confirm({
+        title: "停用外置记忆",
+        body: `停用「${activeLabel || "当前外置记忆后端"}」后，当前档案将切回仅使用内置记忆（MEMORY.md / USER.md）。已保存的外置后端配置不会被删除，后续可随时重新启用。`,
+        confirmLabel: "确认停用",
+        cancelLabel: "取消",
+        danger: true,
+      });
+      if (!confirmed || !isScopeActive(startGen, capturedStoreProfile)) return;
+      setActionError("");
+      await setProvider.mutateAsync({ provider: "", profile: targetProfile });
+      if (!isScopeActive(startGen, capturedStoreProfile)) return;
+      await Promise.all([
+        providersQuery.refetch(),
+        openVikingStatus.refetch(),
+        hindsightStatus.refetch(),
+      ]);
+    } catch (error) {
+      if (!isScopeActive(startGen, capturedStoreProfile)) return;
+      setActionError(message(error));
+    } finally {
+      deactivatingRef.current = false;
+      if (mountedRef.current) {
+        setDeactivating(false);
+      }
     }
   };
 
@@ -124,32 +205,48 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
           <div className={s.summaryIcon}><AiDatabaseIcon size={20} /></div>
           <div>
             <small>当前使用的后端</small>
-            <strong>{activeMeta?.label ?? "未使用外置后端"}</strong>
-            <span>{activeMeta ? overallState.label : "内置记忆照常可用"}</span>
+            <strong>{activeLabel || "未使用外置后端"}</strong>
+            <span>{activeMeta ? overallState.label : hasActiveExternal ? "外置后端已启用" : "内置记忆照常可用"}</span>
           </div>
           <div className={s.summaryCheck}>
             <small>总体状态</small>
-            <span className={s.stateBadge} data-tone={activeMeta ? overallState.tone : "muted"}>
-              {activeMeta ? overallState.label : "未配置"}
+            <span className={s.stateBadge} data-tone={activeMeta ? overallState.tone : hasActiveExternal ? "active" : "muted"}>
+              {activeMeta ? overallState.label : hasActiveExternal ? "已启用" : "未配置"}
             </span>
             <em>最后检查 {formatCheckedAt(activeStatus?.checked_at)}</em>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={openVikingStatus.isFetching || hindsightStatus.isFetching}
-            onClick={refreshAll}
-          >
-            <ImRefreshIcon size={12} /> 刷新全部
-          </Button>
+          <div className={s.summaryActions}>
+            {hasActiveExternal && !activeUnsupported && (
+              <Button
+                type="button"
+                variant="outline"
+                tone="danger"
+                size="sm"
+                loading={deactivating}
+                disabled={deactivating || setProvider.isPending}
+                onClick={() => void handleDeactivateExternal()}
+              >
+                停用外置记忆
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={openVikingStatus.isFetching || hindsightStatus.isFetching}
+              onClick={refreshAll}
+            >
+              <ImRefreshIcon size={12} /> 刷新全部
+            </Button>
+          </div>
         </header>
 
         <p className={s.backendIntro}>
           每个档案只能使用一个外置记忆后端。请先保存并检测，确认能连上后再设为当前使用；另一个后端的配置会保留。
         </p>
 
-        {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
+        {providersQuery.isError && <div className={s.inlineError} role="alert">记忆后端列表读取失败：{message(providersQuery.error)}</div>}
+        {actionError && !activeUnsupported && <div className={s.inlineError} role="alert">{actionError}</div>}
 
         {activeUnsupported && (
           <div className={s.offlineHint} role="alert">
@@ -206,17 +303,40 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
             <small>配置</small>
             <strong>{MEMORY_BACKEND_META[selected].label}</strong>
           </div>
-          <Button
-            type="button"
-            variant={selectedStatus?.active ? "outline" : "solid"}
-            tone={selectedStatus?.active ? "neutral" : "accent"}
-            size="sm"
-            disabled={Boolean(selectedStatus?.active) || !selectedStatus?.healthy || setProvider.isPending}
-            onClick={() => void handleActivate()}
-          >
-            {selectedStatus?.active ? <><CtrlCheckIcon size={12} /> 当前启用</> : "设为当前"}
-          </Button>
+          <div className={s.detailHeaderActions}>
+            {isSelectedActive ? (
+              <>
+                <span className={s.stateBadge} data-tone="active">
+                  <CtrlCheckIcon size={12} /> 当前启用
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  tone="danger"
+                  size="sm"
+                  loading={deactivating}
+                  disabled={deactivating || setProvider.isPending}
+                  onClick={() => void handleDeactivateExternal()}
+                >
+                  停用外置记忆
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                variant="solid"
+                tone="accent"
+                size="sm"
+                disabled={!selectedStatus?.healthy || setProvider.isPending || deactivating}
+                onClick={() => void handleActivate()}
+              >
+                设为当前
+              </Button>
+            )}
+          </div>
         </div>
+
+        {actionError && <div className={s.inlineError} role="alert">{actionError}</div>}
 
         {!selectedStatus?.reachable && selectedStatus?.configured && (
           <div className={s.offlineHint}>{MEMORY_BACKEND_META[selected].offlineHint}</div>
@@ -240,7 +360,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
           loading={configQuery.isLoading}
           saving={saveConfig.isPending}
           setupPending={setupProvider.isPending}
-          error={actionError || (configQuery.error ? message(configQuery.error) : undefined)}
+          error={configQuery.error ? message(configQuery.error) : undefined}
           onSave={handleSave}
           onSetup={handleSetup}
         />

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
+import { Link } from "react-router-dom";
 import {
   AiBackupIcon,
   DocDownloadIcon,
@@ -12,16 +13,21 @@ import {
 import type { BackupExportResult, BackupImportResult } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
+import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
+import { advanceProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { flushUiStore, reloadUiStore } from "@/lib/ui-store";
+import { setWebappActiveProfile } from "@/lib/webapp-auth";
+import { PROFILE_AWARE_QUERY_KEYS } from "@/hooks/use-profiles";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
-import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
+import { activeProfileAtom, managementProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import { BackupMigrationHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import settings from "./settings.module.css";
 import s from "./config-migration.module.css";
+import b from "./backup.module.css";
 
 function formatBytes(value: number | undefined): string {
   if (value == null) return "—";
@@ -54,9 +60,11 @@ export function BackupRoute() {
   const queryClient = useQueryClient();
   const resetGatewaySessions = useSetAtom(resetGatewaySessionsAtom);
   const setActiveProfile = useSetAtom(activeProfileAtom);
+  const setManagementProfile = useSetAtom(managementProfileAtom);
   const setSwitching = useSetAtom(profileSwitchingAtom);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [preserveCronEnabled, setPreserveCronEnabled] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [connectionWarning, setConnectionWarning] = useState("");
@@ -104,7 +112,8 @@ export function BackupRoute() {
     try {
       const api = window.hermesDesktop?.importProfileBackup;
       if (!api) throw new Error("导入备份只能在桌面端使用。");
-      const result = await api();
+      void flushUiStore().catch(() => {});
+      const result = await api({ preserveCronEnabled });
       setLastImport(result);
       if (result.canceled) {
         setMessage("已取消导入。");
@@ -112,16 +121,58 @@ export function BackupRoute() {
       }
       if (!result.ok && !result.recoveredPreviousProfile) throw new Error(result.error || "导入备份失败");
       const target = result.targetProfileName ?? "restored";
+
+      if (result.ok && result.softSwitched) {
+        const switchGeneration = advanceProfileSwitchGeneration();
+        setMessage(`已恢复到新档案 ${target}，并已完成软切换（不中断其他档案会话）。`);
+        setSwitching({
+          active: true,
+          title: "正在软切换到新恢复的档案…",
+          body: "正在载入新档案配置，其他档案正在进行的会话不会中断。",
+        });
+        try {
+          runtime.applyBackupImportResult(result);
+          for (const key of PROFILE_AWARE_QUERY_KEYS) {
+            void queryClient.cancelQueries({ queryKey: [key] });
+          }
+          await reloadUiStore({
+            expectedProfile: target,
+            isStale: () => !isCurrentProfileGeneration(switchGeneration),
+          });
+          if (!isCurrentProfileGeneration(switchGeneration)) return;
+          resetRememberedChatPaths();
+          setWebappActiveProfile(target);
+          setActiveProfile(target);
+          setManagementProfile(null);
+          await queryClient.invalidateQueries();
+        } catch (err) {
+          if (!isCurrentProfileGeneration(switchGeneration)) return;
+          setConnectionWarning(err instanceof Error ? `刷新档案状态失败：${err.message}` : "刷新档案状态失败。");
+        } finally {
+          if (isCurrentProfileGeneration(switchGeneration)) {
+            setSwitching({ active: false });
+          }
+        }
+        return;
+      }
+
       setMessage(result.ok ? `已恢复到新档案 ${target}。` : `备份已导入为档案 ${target}，但新档案没能启动，已切回原来的档案。`);
 
       // Native import owns the file picker and the offline restart transition.
       // Only block the UI once a restored or recovered profile needs reconnecting.
+      let switchGeneration: number | undefined;
       setSwitching({ active: true, title: "正在重新连接内核…", body: "正在载入档案配置。" });
       try {
         runtime.applyBackupImportResult(result);
         resetGatewaySessions();
-        if (result.ok && result.targetProfileName) setActiveProfile(result.targetProfileName);
+        if (result.ok && result.targetProfileName) {
+          switchGeneration = advanceProfileSwitchGeneration();
+          setWebappActiveProfile(result.targetProfileName);
+          setActiveProfile(result.targetProfileName);
+          setManagementProfile(null);
+        }
         const state = await verifyBackendVersion(result.apiBaseUrl, { connectionMode: runtime.getConnectionMode() });
+        if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;
         if (state.kind === "mismatch") {
           // The mismatch dialog initiates shutdown and throws to stop further requests.
           try { assertCompatible(); } catch { /* The native receipt is already recorded. */ }
@@ -133,13 +184,20 @@ export function BackupRoute() {
         }
         forceExistingGatewayReconnect(result.ok ? "backup-import" : "backup-import-recovery");
         if (result.ok) {
-          await reloadUiStore();
+          await reloadUiStore({
+            expectedProfile: target,
+            isStale: () => switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration),
+          });
+          if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;
           await queryClient.invalidateQueries();
         }
       } catch (err) {
+        if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;
         setConnectionWarning(err instanceof Error ? `重新连接内核失败：${err.message}` : "重新连接内核失败。");
       } finally {
-        setSwitching({ active: false });
+        if (switchGeneration === undefined || isCurrentProfileGeneration(switchGeneration)) {
+          setSwitching({ active: false });
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "导入备份失败");
@@ -186,6 +244,21 @@ export function BackupRoute() {
         备份文件里可能有 <code>.env</code>、OAuth 令牌、API Key 和对话记录，请妥善保管，不要随便发给别人。
       </Alert>
 
+      <label className={b.optionBox}>
+        <input
+          type="checkbox"
+          checked={preserveCronEnabled}
+          disabled={busy}
+          onChange={(event) => setPreserveCronEnabled(event.target.checked)}
+        />
+        <span className={b.optionText}>
+          <strong>容灾迁移：保留定时任务启用状态</strong>
+          <span>
+            默认不勾选。同机恢复为新档案时会自动暂停副本中已启用的定时任务，避免与原档案重复执行；仅在原机已停用或跨机容灾迁移时勾选。
+          </span>
+        </span>
+      </label>
+
       <div className={s.actions}>
         <Button type="button" variant="solid" tone="accent" onClick={exportBackup} loading={exporting} disabled={importing} leadingIcon={<DocDownloadIcon size={12} />}>
           导出当前档案备份
@@ -196,6 +269,16 @@ export function BackupRoute() {
       </div>
 
       {message && <Alert tone={lastExport?.ok || lastImport?.ok ? "success" : "neutral"} size="sm">{message}</Alert>}
+      {lastImport?.ok && (lastImport.pausedCronJobs ?? 0) > 0 && (
+        <Alert tone="info" size="sm">
+          <div className={b.cronNotice}>
+            <span>
+              已自动暂停 {lastImport.pausedCronJobs} 条定时任务，避免与原档案重复执行。如需继续运行，可按需手动恢复。
+            </span>
+            <Link to="/cron" className={b.cronLink}>前往定时任务</Link>
+          </div>
+        </Alert>
+      )}
       {lastImport?.recoveredPreviousProfile && lastImport.error && <Alert tone="warning" size="sm">{lastImport.error}</Alert>}
       {connectionWarning && <Alert tone="warning" size="sm">{connectionWarning}</Alert>}
       {error && <Alert tone="danger" size="sm">{error}</Alert>}
@@ -267,6 +350,20 @@ export function BackupRoute() {
             <div className={s.entryItem}>
               <span>恢复到档案</span>
               <span className={s.entryMeta}>{lastImport.targetProfileName}</span>
+            </div>
+            <div className={s.entryItem}>
+              <span>切换方式</span>
+              <span className={s.entryMeta}>
+                {lastImport.softSwitched ? "统一网关软切换（未重启内核）" : "重启内核切换"}
+              </span>
+            </div>
+            <div className={s.entryItem}>
+              <span>定时任务</span>
+              <span className={s.entryMeta}>
+                {(lastImport.pausedCronJobs ?? 0) > 0
+                  ? `已自动暂停 ${lastImport.pausedCronJobs} 条`
+                  : "未暂停"}
+              </span>
             </div>
             <div className={s.entryItem}>
               <span>导入文件</span>

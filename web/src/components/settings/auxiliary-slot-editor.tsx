@@ -11,6 +11,7 @@ import {
   buildAuxiliarySlotPatch,
   getAuxiliaryModelOptions,
   getAuxiliarySlot,
+  hasAuxiliaryRouteChanged,
   hasNonEmptyExtraBody,
   hasRemovedExtraBodyKeys,
   isLikelyVisionCapable,
@@ -69,19 +70,28 @@ function AuxiliarySlotEditorInner({
   }, [catalog.providers, config]);
 
   const savedForm = useMemo(() => auxiliaryFormFromConfig(config, taskId), [config, taskId]);
+  const savedFormKey = useMemo(() => JSON.stringify(savedForm), [savedForm]);
+  const prevSavedFormKeyRef = useRef(savedFormKey);
   const [form, setForm] = useState<AuxiliaryTaskForm>(savedForm);
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
-  // Sync form from server config without clearing the saved confirmation banner on post-save refetch.
+  // Sync form from server config only when the persisted value changes AND the
+  // user has no unsaved local draft (R3 P2). Comparing against prevSavedFormKeyRef
+  // also prevents post-save snap-back while the refetch is still in flight.
   useEffect(() => {
+    if (dirty || savedFormKey === prevSavedFormKeyRef.current) return;
+    prevSavedFormKeyRef.current = savedFormKey;
     setForm(savedForm);
-  }, [savedForm]);
+  }, [dirty, savedForm, savedFormKey]);
 
   const def = AUXILIARY_TASK_BY_ID[taskId];
+  const supportsTimeout = def.supportsTimeout !== false;
+  const supportsExtraBody = def.supportsExtraBody !== false;
   const existingSlot = getAuxiliarySlot(config, taskId);
   const hasInlineKey = Boolean(existingSlot.api_key);
-  const hasExtraBody = hasNonEmptyExtraBody(existingSlot.extra_body);
+  const hasExtraBody = supportsExtraBody && hasNonEmptyExtraBody(existingSlot.extra_body);
   const isAuto = form.provider === "auto";
   const canReset = !isAuto || hasInlineKey || Boolean(existingSlot.base_url) || hasExtraBody;
   const modelOptions = getAuxiliaryModelOptions(form.provider, allProviders, form.model);
@@ -89,6 +99,7 @@ function AuxiliarySlotEditorInner({
     taskId === "vision" && !isAuto && !isLikelyVisionCapable(form.provider, form.model, allProviders);
 
   const update = (patch: Partial<AuxiliaryTaskForm>) => {
+    setDirty(true);
     setSaved(false);
     setError("");
     setForm((prev) => ({ ...prev, ...patch }));
@@ -111,32 +122,44 @@ function AuxiliarySlotEditorInner({
           model: "",
           base_url: "",
           api_key: "",
-          extra_body: {},
+          ...(supportsExtraBody ? { extra_body: {} } : {}),
         }
       : patch.auxiliary[taskId];
-    const nextExtraBody = (baseSlot.extra_body && typeof baseSlot.extra_body === "object" && !Array.isArray(baseSlot.extra_body))
+    const nextExtraBody = supportsExtraBody && baseSlot.extra_body && typeof baseSlot.extra_body === "object" && !Array.isArray(baseSlot.extra_body)
       ? (baseSlot.extra_body as Record<string, unknown>)
       : {};
-    const hasRemovedKeys = hasRemovedExtraBodyKeys(existingSlot.extra_body, nextExtraBody);
+    const hasRemovedKeys = supportsExtraBody && hasRemovedExtraBodyKeys(existingSlot.extra_body, nextExtraBody);
     const hasPreservedExtraKeys = Object.keys(nextExtraBody).length > 0;
     if (hasRemovedKeys && hasPreservedExtraKeys) {
       setError("当前内核暂不支持原地删除 extra_body 中的部分字段（避免中断导致保留字段丢失）。请先点击「改回自动」或清空 extra_body 保存后，再重新填入需要保留的 JSON 字段。");
       return;
     }
     const needsFullClear = hasRemovedKeys && !hasPreservedExtraKeys;
+    const desiredApiMode = def.supportsApiMode ? (form.apiMode ?? "").trim() : "";
+    const nextBaseUrl = nextProvider === "auto" ? "" : form.baseUrl.trim();
+    // Core `config_route_guard.py::drop_carried_route_state` strips `api_mode` alongside old
+    // route credentials whenever provider/base_url changes. Let Step 1 clear stale credentials
+    // legitimately, then re-apply the user's explicit `api_mode` on the settled route (P1-2).
+    const needsApiModeReapply = Boolean(
+      desiredApiMode && hasAuxiliaryRouteChanged(existingSlot, nextProvider, nextBaseUrl),
+    );
     try {
       if (needsFullClear) {
         await patchConfig.mutateAsync({
           auxiliary: { [taskId]: { ...baseSlot, extra_body: "" } },
         });
-        if (!isSameProfileScope(startGen)) return;
-        await patchConfig.mutateAsync({
-          auxiliary: { [taskId]: { extra_body: {} } },
-        });
       } else {
         await patchConfig.mutateAsync({ auxiliary: { [taskId]: baseSlot } });
       }
+      if (needsFullClear || needsApiModeReapply) {
+        if (!isSameProfileScope(startGen)) return;
+        const followUp: Record<string, unknown> = {};
+        if (needsFullClear) followUp.extra_body = {};
+        if (needsApiModeReapply) followUp.api_mode = desiredApiMode;
+        await patchConfig.mutateAsync({ auxiliary: { [taskId]: followUp } });
+      }
       if (!isScopeActive(startGen)) return;
+      setDirty(false);
       setForm((prev) => ({
         ...prev,
         apiKey: "",
@@ -154,22 +177,45 @@ function AuxiliarySlotEditorInner({
     setError("");
     setSaved(false);
     const startGen = getProfileSwitchGeneration();
-    const resetSlot = {
+    // Preserve slot-specific fields like review.api_mode and background_review.enabled
+    // by omitting them from the deep-merge reset payload.
+    const resetSlot: Record<string, unknown> = {
       provider: "auto",
       model: "",
       base_url: "",
       api_key: "",
-      extra_body: hasExtraBody ? "" : {},
-      timeout: null,
+      ...(supportsExtraBody ? { extra_body: hasExtraBody ? "" : {} } : {}),
+      ...(supportsTimeout ? { timeout: null } : {}),
       ...(taskId === "vision" ? { download_timeout: null } : {}),
     };
+    const existingApiMode =
+      def.supportsApiMode && typeof existingSlot.api_mode === "string"
+        ? existingSlot.api_mode.trim()
+        : "";
+    const needsApiModeReapply = Boolean(
+      existingApiMode && hasAuxiliaryRouteChanged(existingSlot, "auto", ""),
+    );
     try {
       await patchConfig.mutateAsync({ auxiliary: { [taskId]: resetSlot } });
-      if (!isSameProfileScope(startGen)) return;
-      if (hasExtraBody) {
-        await patchConfig.mutateAsync({ auxiliary: { [taskId]: { extra_body: {} } } });
+      if (hasExtraBody || needsApiModeReapply) {
+        if (!isSameProfileScope(startGen)) return;
+        const followUp: Record<string, unknown> = {};
+        if (hasExtraBody) followUp.extra_body = {};
+        if (needsApiModeReapply) followUp.api_mode = existingApiMode;
+        await patchConfig.mutateAsync({ auxiliary: { [taskId]: followUp } });
       }
       if (!isScopeActive(startGen)) return;
+      setForm((prev) => ({
+        ...prev,
+        provider: "auto",
+        model: "",
+        baseUrl: "",
+        apiKey: "",
+        timeout: "",
+        downloadTimeout: "",
+        extraBody: "",
+      }));
+      setDirty(false);
       setSaved(true);
       onSaved?.();
     } catch (err) {
@@ -180,6 +226,29 @@ function AuxiliarySlotEditorInner({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      {def.supportsEnabledToggle ? (
+        <div className={s.row}>
+          <div className={s.rowText}>
+            <div className={s.rowLabel}>
+              <span>自动后台复盘</span>
+              <code className={s.mono}>auxiliary.{taskId}.enabled</code>
+            </div>
+            <div className={s.rowSub}>
+              关闭后不再在回合结束时自动派发后台复盘（手动 /refine 仍可用）。
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="自动后台复盘"
+            aria-checked={form.enabled !== false}
+            className={s.toggle}
+            data-on={form.enabled !== false ? "true" : undefined}
+            onClick={() => update({ enabled: !(form.enabled !== false) })}
+          />
+        </div>
+      ) : null}
+
       <div className={s.formGrid3}>
         <Field label="服务商">
           <Select
@@ -217,14 +286,29 @@ function AuxiliarySlotEditorInner({
           )}
         </Field>
 
-        <Field label={`超时（秒，默认 ${def.defaultTimeout}）`}>
-          <Input
-            aria-label={`${def.name}超时`}
-            value={form.timeout}
-            placeholder={String(def.defaultTimeout)}
-            onChange={(event) => update({ timeout: event.target.value })}
-          />
-        </Field>
+        {def.supportsApiMode ? (
+          <Field label="接口协议（api_mode）">
+            <Select
+              aria-label={`${def.name}接口协议`}
+              value={form.apiMode ?? ""}
+              onChange={(event) => update({ apiMode: event.target.value })}
+            >
+              <option value="">自动（跟随服务商）</option>
+              <option value="chat_completions">OpenAI Chat Completions</option>
+              <option value="anthropic_messages">Anthropic Messages</option>
+              <option value="codex_responses">OpenAI Responses</option>
+            </Select>
+          </Field>
+        ) : supportsTimeout ? (
+          <Field label={`超时（秒，默认 ${def.defaultTimeout}）`}>
+            <Input
+              aria-label={`${def.name}超时`}
+              value={form.timeout}
+              placeholder={String(def.defaultTimeout)}
+              onChange={(event) => update({ timeout: event.target.value })}
+            />
+          </Field>
+        ) : null}
       </div>
 
       {showVisionWarn ? (
@@ -237,7 +321,11 @@ function AuxiliarySlotEditorInner({
 
       <details className={s.collapse}>
         <summary className={s.collapseSummary}>
-          <span>高级设置（自定义 Base URL / 内联 API Key{taskId === "vision" ? " / 图片下载超时" : ""} / extra_body）</span>
+          <span>
+            高级设置（自定义 Base URL / 内联 API Key
+            {taskId === "vision" ? " / 图片下载超时" : ""}
+            {supportsExtraBody ? " / extra_body" : ""}）
+          </span>
           <span>展开</span>
         </summary>
         <div className={s.collapseBody}>
@@ -267,14 +355,16 @@ function AuxiliarySlotEditorInner({
               </Field>
             ) : null}
           </div>
-          <Field label="extra_body（JSON 对象，可选）">
-            <Textarea
-              rows={3}
-              value={form.extraBody}
-              placeholder='例如 {"temperature": 0.1}'
-              onChange={(event) => update({ extraBody: event.target.value })}
-            />
-          </Field>
+          {supportsExtraBody ? (
+            <Field label="extra_body（JSON 对象，可选）">
+              <Textarea
+                rows={3}
+                value={form.extraBody}
+                placeholder='例如 {"temperature": 0.1}'
+                onChange={(event) => update({ extraBody: event.target.value })}
+              />
+            </Field>
+          ) : null}
         </div>
       </details>
 

@@ -54,11 +54,20 @@ const listeners = new Set<Listener>();
 const keyListeners = new Map<string, Set<Listener>>();
 /** 每次（重新）加载存储加一：切换档案后存储换成了新档案的那份，缓存了旧内容的模块据此重读。 */
 let generation = 0;
+/** 每次发起 init/reload 单调递增，用于丢弃晚于新切档到达的过期 uiStoreSnapshot（P0-3）。 */
+let loadSeq = 0;
 let storeProfile: string | undefined;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let storeReadable = false;
 let initPromise: Promise<void> | null = null;
+
+export interface LoadUiStoreOptions {
+  /** 期望写入的档案名；若 snapshot 返回时运行时已切至其他档案则丢弃。 */
+  expectedProfile?: string;
+  /** 调用方提供的代次守卫；返回 true 时丢弃该次 snapshot。 */
+  isStale?: () => boolean;
+}
 
 interface DebouncedEntry {
   op: "set" | "remove";
@@ -172,10 +181,21 @@ function ensureUnloadFlush(): void {
   window.addEventListener("beforeunload", flushDebouncedUiWrites);
 }
 
-export async function initUiStore(): Promise<void> {
-  if (initialized) return;
-  if (initPromise) return initPromise;
-  initPromise = (async () => {
+export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
+  if (!options && initialized) return;
+  if (!options && initPromise) return initPromise;
+  const seq = ++loadSeq;
+  const expectedProfile = options?.expectedProfile?.trim() || currentRuntimeProfile();
+  const isSuperseded = () => {
+    if (seq !== loadSeq) return true;
+    if (options?.isStale?.()) return true;
+    const liveProfile = currentRuntimeProfile();
+    if (expectedProfile && liveProfile && liveProfile !== expectedProfile) return true;
+    return false;
+  };
+  let run: Promise<void> | null = null;
+  run = (async () => {
+    let nextKv: Record<string, unknown> = {};
     let readable = false;
     try {
       const native = bridge();
@@ -187,15 +207,15 @@ export async function initUiStore(): Promise<void> {
           snapshot.kv !== null &&
           !Array.isArray(snapshot.kv)
         ) {
-          kvCache = snapshot.kv;
+          nextKv = snapshot.kv;
           readable = true;
         } else {
-          kvCache = {};
+          nextKv = {};
           readable = false;
         }
       } else {
         // Web mode (or partial test stub without uiStoreSnapshot): load from localStorage backup.
-        kvCache = {};
+        nextKv = {};
         try {
           const backup = localStorage.getItem(UI_STORE_BACKUP_KEY);
           if (backup === null || backup === "") {
@@ -203,7 +223,7 @@ export async function initUiStore(): Promise<void> {
           } else {
             const parsed = JSON.parse(backup);
             if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-              kvCache = parsed as Record<string, unknown>;
+              nextKv = parsed as Record<string, unknown>;
               readable = true;
             } else {
               readable = false;
@@ -211,33 +231,40 @@ export async function initUiStore(): Promise<void> {
           }
         } catch {
           // Corrupted or unreadable backup — keep fail-closed readable=false.
-          kvCache = {};
+          nextKv = {};
           readable = false;
         }
       }
     } catch {
-      kvCache = {};
+      nextKv = {};
       readable = false;
-    } finally {
-      storeReadable = readable;
-      initialized = true;
-      storeProfile = currentRuntimeProfile();
-      generation += 1;
-      installGlobalUiStoreBridge();
-      notify();
     }
+    if (isSuperseded()) {
+      if (initPromise === run) {
+        initPromise = null;
+      }
+      return;
+    }
+    kvCache = nextKv;
+    storeReadable = readable;
+    initialized = true;
+    storeProfile = expectedProfile ?? currentRuntimeProfile();
+    generation += 1;
+    installGlobalUiStoreBridge();
+    notify();
   })();
-  return initPromise;
+  initPromise = run;
+  return run;
 }
 
-export async function reloadUiStore(): Promise<void> {
+export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void> {
   // Flush any pending debounced writes under their captured originating profile
   // before wiping/reloading `kvCache` for the newly active profile (#2).
   flushDebouncedUiWrites();
   initPromise = null;
   initialized = false;
   storeReadable = false;
-  await initUiStore();
+  await initUiStore(options);
 }
 
 /** Whether the UI store finished loading cleanly from disk/storage (false before init or after read error). */
@@ -358,6 +385,7 @@ export function __resetUiStoreForTests(
   storeReadable = options.readable ?? initialized;
   storeProfile = currentRuntimeProfile();
   generation += 1;
+  loadSeq += 1;
   initPromise = null;
   installGlobalUiStoreBridge();
   notify();

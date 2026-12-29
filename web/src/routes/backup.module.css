@@ -1,0 +1,54 @@
+.optionBox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--h-space-2);
+  margin: var(--h-space-3) 0;
+  padding: var(--h-space-3);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  cursor: pointer;
+}
+
+.optionBox input {
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.optionText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-1);
+  min-width: 0;
+}
+
+.optionText strong {
+  color: var(--h-text);
+  font-size: var(--h-font-size-sm);
+  font-weight: 600;
+}
+
+.optionText span {
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+}
+
+.cronNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-3);
+  flex-wrap: wrap;
+}
+
+.cronLink {
+  color: var(--h-accent);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cronLink:hover {
+  text-decoration: underline;
+}

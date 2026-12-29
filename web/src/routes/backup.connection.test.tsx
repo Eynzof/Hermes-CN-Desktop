@@ -110,3 +110,156 @@ it.each(["success", "recovered", "failed", "mismatch"])("保留原生恢复结�
   expect(screen.queryByText("导入备份失败")).toBeNull();
   expect(restore).toHaveBeenCalledTimes(1);
 });
+
+it("defaults preserveCronEnabled=false, allows disaster-recovery opt-in, and reports paused cron jobs with /cron link (B01)", async () => {
+  const restore = vi.fn().mockResolvedValue({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored-main",
+    importedEntries: ["config.yaml", "cron"],
+    fileCount: 12,
+    totalBytes: 4096,
+    warnings: [],
+    pausedCronJobs: 3,
+    softSwitched: true,
+  });
+  vi.spyOn(uiStore, "reloadUiStore").mockResolvedValue();
+  const store = mountBackup({ importProfileBackup: restore });
+  store.set(activeProfileAtom, "default");
+
+  const checkbox = screen.getByRole("checkbox", { name: /容灾迁移：保留定时任务启用状态/ }) as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+
+  // Default restore sends preserveCronEnabled: false.
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await screen.findByText(/已自动暂停 3 条定时任务/);
+  expect(restore).toHaveBeenCalledWith({ preserveCronEnabled: false });
+  const cronLink = screen.getByRole("link", { name: /前往定时任务/ });
+  expect(cronLink.getAttribute("href")).toBe("/cron");
+
+  // Opt-in disaster recovery sends preserveCronEnabled: true.
+  restore.mockClear();
+  restore.mockResolvedValueOnce({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored-dr",
+    importedEntries: ["config.yaml", "cron"],
+    fileCount: 12,
+    totalBytes: 4096,
+    warnings: [],
+    pausedCronJobs: 0,
+    softSwitched: true,
+  });
+  fireEvent.click(checkbox);
+  expect(checkbox.checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(restore).toHaveBeenCalledWith({ preserveCronEnabled: true }));
+});
+
+it("soft-switches on unified gateway without restarting or reconnecting WS, while syncing active profile and invalidating caches (T2-6)", async () => {
+  const gatewayClient = await import("@/lib/gateway-client");
+  const reconnectSpy = vi.spyOn(gatewayClient, "forceExistingGatewayReconnect");
+  const reloadSpy = vi.spyOn(uiStore, "reloadUiStore").mockResolvedValue();
+  vi.mocked(verifyBackendVersion).mockReset();
+
+  const restore = vi.fn().mockResolvedValue({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored-unified",
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    importedEntries: ["config.yaml"],
+    fileCount: 4,
+    totalBytes: 512,
+    warnings: [],
+    pausedCronJobs: 2,
+    softSwitched: true,
+  });
+
+  const qc = new QueryClient();
+  const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+  const store = createStore();
+  store.set(activeProfileAtom, "default");
+  Object.defineProperty(window, "hermesDesktop", { configurable: true, value: { importProfileBackup: restore } });
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><BackupRoute /></MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await screen.findByText(/已恢复到新档案 restored-unified/);
+  await waitFor(() => expect(store.get(activeProfileAtom)).toBe("restored-unified"));
+
+  // Soft-switch must NOT probe backend restart or force WS reconnect.
+  expect(verifyBackendVersion).not.toHaveBeenCalled();
+  expect(reconnectSpy).not.toHaveBeenCalled();
+  expect(reloadSpy).toHaveBeenCalled();
+  expect(screen.getByText("统一网关软切换（未重启内核）")).toBeTruthy();
+
+  // Must invalidate profiles + profile-aware queries (sessions/cron/memory/env/config).
+  const invalidatedKeys = invalidateSpy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey ?? "ALL"));
+  const hasFullInvalidate = invalidatedKeys.includes('"ALL"');
+  if (!hasFullInvalidate) {
+    for (const required of ["profiles", "profile-active", "sessions", "cron-jobs", "memory", "env"]) {
+      expect(invalidatedKeys.some((k) => k.includes(required))).toBe(true);
+    }
+  }
+});
+
+it("drops late backup soft-switch state updates if user switched to another profile while reloadUiStore was pending (P0-3)", async () => {
+  const { advanceProfileSwitchGeneration } = await import("@/lib/session-profile");
+  let resolveReload!: () => void;
+  vi.spyOn(uiStore, "reloadUiStore").mockImplementationOnce(
+    () => new Promise<void>((resolve) => { resolveReload = resolve; }),
+  );
+  const uiStoreSetKv = vi.fn().mockResolvedValue(true);
+  const restore = vi.fn().mockResolvedValue({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored",
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    importedEntries: ["config.yaml"],
+    fileCount: 4,
+    totalBytes: 512,
+    warnings: [],
+    pausedCronJobs: 0,
+    softSwitched: true,
+  });
+
+  const store = createStore();
+  store.set(activeProfileAtom, "default");
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: { importProfileBackup: restore, uiStoreSetKv },
+  });
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter><BackupRoute /></MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(resolveReload).toBeTypeOf("function"));
+
+  // While backup's reloadUiStore is pending, user soft-switches to `beta`.
+  advanceProfileSwitchGeneration();
+  store.set(activeProfileAtom, "beta");
+  if (window.__HERMES_RUNTIME__) {
+    window.__HERMES_RUNTIME__.currentProfile = "beta";
+  }
+
+  // Late backup reload resolves: must NOT roll activeProfileAtom back to `restored` or write restored into beta!
+  resolveReload();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(store.get(activeProfileAtom)).toBe("beta");
+  expect(uiStoreSetKv).not.toHaveBeenCalledWith(
+    expect.objectContaining({ key: "hermes.active-profile", value: "restored" }),
+  );
+});

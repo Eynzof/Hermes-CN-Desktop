@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useSetAtom } from "jotai";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useSetAtom, useStore } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import {
   AiMemoryIcon,
@@ -11,20 +11,30 @@ import {
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
+  DEFAULT_MEMORY_CHAR_LIMIT,
+  DEFAULT_USER_CHAR_LIMIT,
+  MAX_MEMORY_CHAR_LIMIT,
+  MAX_USER_CHAR_LIMIT,
+  MIN_MEMORY_CHAR_LIMIT,
+  MIN_USER_CHAR_LIMIT,
+  type MemoryCharLimitsPatch,
   useAddMemoryEntry,
   useMemory,
   useRemoveMemoryEntry,
   useRemoteMemorySummary,
+  useSaveMemoryCharLimits,
   useSaveUserProfile,
   useUpdateMemoryEntry,
 } from "@/hooks/use-memory";
 import hub from "@/components/settings/capability-hub.module.css";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
-import { Button, LoadingState } from "@hermes/shared-ui";
+import { Button, Input, LoadingState } from "@hermes/shared-ui";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
 import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
+import { activeProfileAtom } from "@/stores/ui";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
@@ -141,11 +151,31 @@ function RemoteMemoryRoute() {
 }
 
 function LocalMemoryRoute({ profile }: { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+
   const memoryQuery = useMemory();
-  const { data: config } = useConfig(true, profile);
+  const { data: config, isLoading: configLoading } = useConfig(true, profile);
+  const configReady = !configLoading && config !== undefined;
   const patchConfig = usePatchConfig(profile);
+  const saveCharLimits = useSaveMemoryCharLimits(profile);
   const memoryWriteEnabled = config?.memory?.memory_enabled !== false;
   const userProfileWriteEnabled = config?.memory?.user_profile_enabled !== false;
+  const writeApprovalEnabled = config?.memory?.write_approval === true;
   const pendingSummary = useMemoryPendingSummary();
   const openPendingDialog = useSetAtom(openPendingMemoryDialogAtom);
   const pendingCount = pendingSummary.data?.pendingCount ?? 0;
@@ -164,6 +194,25 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
   const [editContent, setEditContent] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const data = memoryQuery.data;
+  const savedMemoryCharLimit =
+    typeof config?.memory?.memory_char_limit === "number" &&
+    Number.isInteger(config.memory.memory_char_limit) &&
+    config.memory.memory_char_limit >= MIN_MEMORY_CHAR_LIMIT
+      ? config.memory.memory_char_limit
+      : (data?.memory.charLimit ?? DEFAULT_MEMORY_CHAR_LIMIT);
+  const savedUserCharLimit =
+    typeof config?.memory?.user_char_limit === "number" &&
+    Number.isInteger(config.memory.user_char_limit) &&
+    config.memory.user_char_limit >= MIN_USER_CHAR_LIMIT
+      ? config.memory.user_char_limit
+      : (data?.user.charLimit ?? DEFAULT_USER_CHAR_LIMIT);
+  const prevSavedMemoryLimitRef = useRef(savedMemoryCharLimit);
+  const prevSavedUserLimitRef = useRef(savedUserCharLimit);
+  const [memoryLimitDraft, setMemoryLimitDraft] = useState(() => String(savedMemoryCharLimit));
+  const [userLimitDraft, setUserLimitDraft] = useState(() => String(savedUserCharLimit));
+  const [memoryLimitDirty, setMemoryLimitDirty] = useState(false);
+  const [userLimitDirty, setUserLimitDirty] = useState(false);
+  const [limitsFeedback, setLimitsFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [userContent, setUserContent] = useState(() => data?.user.content ?? "");
   const [userDirty, setUserDirty] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
@@ -178,9 +227,79 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
   }, []);
 
   useEffect(() => {
+    if (memoryLimitDirty || savedMemoryCharLimit === prevSavedMemoryLimitRef.current) return;
+    prevSavedMemoryLimitRef.current = savedMemoryCharLimit;
+    setMemoryLimitDraft(String(savedMemoryCharLimit));
+  }, [memoryLimitDirty, savedMemoryCharLimit]);
+
+  useEffect(() => {
+    if (userLimitDirty || savedUserCharLimit === prevSavedUserLimitRef.current) return;
+    prevSavedUserLimitRef.current = savedUserCharLimit;
+    setUserLimitDraft(String(savedUserCharLimit));
+  }, [savedUserCharLimit, userLimitDirty]);
+
+  useEffect(() => {
     if (!data || userDirty) return;
     setUserContent(data.user.content);
   }, [data, userDirty]);
+
+  const handleSaveCharLimits = async () => {
+    if (!configReady) return;
+    setLimitsFeedback(null);
+    const patch: MemoryCharLimitsPatch = {};
+    if (memoryLimitDirty) {
+      const trimmedMem = memoryLimitDraft.trim();
+      const parsedMem = trimmedMem && /^\d+$/.test(trimmedMem) ? Number(trimmedMem) : NaN;
+      if (
+        !Number.isInteger(parsedMem) ||
+        parsedMem < MIN_MEMORY_CHAR_LIMIT ||
+        parsedMem > MAX_MEMORY_CHAR_LIMIT
+      ) {
+        setLimitsFeedback({
+          tone: "err",
+          text: `长期记忆字符上限必须是 ${MIN_MEMORY_CHAR_LIMIT}–${MAX_MEMORY_CHAR_LIMIT} 之间的整数（Core 默认 ${DEFAULT_MEMORY_CHAR_LIMIT}）。`,
+        });
+        return;
+      }
+      patch.memoryCharLimit = parsedMem;
+    }
+    if (userLimitDirty) {
+      const trimmedUser = userLimitDraft.trim();
+      const parsedUser = trimmedUser && /^\d+$/.test(trimmedUser) ? Number(trimmedUser) : NaN;
+      if (
+        !Number.isInteger(parsedUser) ||
+        parsedUser < MIN_USER_CHAR_LIMIT ||
+        parsedUser > MAX_USER_CHAR_LIMIT
+      ) {
+        setLimitsFeedback({
+          tone: "err",
+          text: `用户画像字符上限必须是 ${MIN_USER_CHAR_LIMIT}–${MAX_USER_CHAR_LIMIT} 之间的整数（Core 默认 ${DEFAULT_USER_CHAR_LIMIT}）。`,
+        });
+        return;
+      }
+      patch.userCharLimit = parsedUser;
+    }
+    if (patch.memoryCharLimit === undefined && patch.userCharLimit === undefined) {
+      return;
+    }
+    const startGen = getProfileSwitchGeneration();
+    try {
+      await saveCharLimits.mutateAsync(patch);
+      if (!isScopeActive(startGen)) return;
+      if (patch.memoryCharLimit !== undefined) {
+        prevSavedMemoryLimitRef.current = patch.memoryCharLimit;
+        setMemoryLimitDirty(false);
+      }
+      if (patch.userCharLimit !== undefined) {
+        prevSavedUserLimitRef.current = patch.userCharLimit;
+        setUserLimitDirty(false);
+      }
+      setLimitsFeedback({ tone: "ok", text: "容量上限已保存，新对话起生效。" });
+    } catch (err) {
+      if (!isScopeActive(startGen)) return;
+      setLimitsFeedback({ tone: "err", text: errorMessage(err) });
+    }
+  };
 
   const isLoading = memoryQuery.isLoading;
   const error =
@@ -288,7 +407,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                 className={hub.toggle}
                 aria-label="启用长期事实记忆"
                 data-on={memoryWriteEnabled ? "true" : undefined}
-                disabled={patchConfig.isPending}
+                disabled={!configReady || patchConfig.isPending}
                 onClick={() =>
                   patchConfig.mutate({
                     memory: { memory_enabled: !memoryWriteEnabled },
@@ -309,7 +428,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                 className={hub.toggle}
                 aria-label="启用用户画像"
                 data-on={userProfileWriteEnabled ? "true" : undefined}
-                disabled={patchConfig.isPending}
+                disabled={!configReady || patchConfig.isPending}
                 onClick={() =>
                   patchConfig.mutate({
                     memory: { user_profile_enabled: !userProfileWriteEnabled },
@@ -317,6 +436,126 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                 }
               />
             </div>
+            <div className={hub.row}>
+              <div className={hub.rowText}>
+                <div className={hub.rowLabel}>
+                  <span>写入前需审批</span>
+                  <code className={hub.mono}>memory.write_approval</code>
+                </div>
+                <div className={hub.rowSub}>
+                  开启后，前景写入会弹出确认提示，后台复盘提炼的记忆会暂存到待审批队列。
+                </div>
+              </div>
+              <button
+                type="button"
+                className={hub.toggle}
+                aria-label="写入前需审批"
+                aria-pressed={writeApprovalEnabled}
+                data-on={writeApprovalEnabled ? "true" : undefined}
+                disabled={!configReady || patchConfig.isPending}
+                onClick={() =>
+                  patchConfig.mutate({
+                    memory: { write_approval: !writeApprovalEnabled },
+                  })
+                }
+              />
+            </div>
+            <div className={hub.row}>
+              <div className={hub.rowText}>
+                <div className={hub.rowLabel}>
+                  <span>长期记忆字符上限</span>
+                  <code className={hub.mono}>memory.memory_char_limit</code>
+                </div>
+                <div className={hub.rowSub}>
+                  MEMORY.md 容量上限（Core 默认 {DEFAULT_MEMORY_CHAR_LIMIT} 字符，范围 {MIN_MEMORY_CHAR_LIMIT}–{MAX_MEMORY_CHAR_LIMIT}）。
+                </div>
+              </div>
+              <Input
+                type="number"
+                min={MIN_MEMORY_CHAR_LIMIT}
+                max={MAX_MEMORY_CHAR_LIMIT}
+                step={1}
+                inputMode="numeric"
+                aria-label="长期记忆字符上限"
+                placeholder={String(DEFAULT_MEMORY_CHAR_LIMIT)}
+                disabled={!configReady || saveCharLimits.isPending}
+                value={memoryLimitDraft}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setMemoryLimitDraft(next);
+                  setMemoryLimitDirty(next.trim() !== String(prevSavedMemoryLimitRef.current));
+                  setLimitsFeedback(null);
+                }}
+                style={{ width: 120 }}
+              />
+            </div>
+            <div className={hub.row}>
+              <div className={hub.rowText}>
+                <div className={hub.rowLabel}>
+                  <span>用户画像字符上限</span>
+                  <code className={hub.mono}>memory.user_char_limit</code>
+                </div>
+                <div className={hub.rowSub}>
+                  USER.md 容量上限（Core 默认 {DEFAULT_USER_CHAR_LIMIT} 字符，范围 {MIN_USER_CHAR_LIMIT}–{MAX_USER_CHAR_LIMIT}）。
+                </div>
+              </div>
+              <Input
+                type="number"
+                min={MIN_USER_CHAR_LIMIT}
+                max={MAX_USER_CHAR_LIMIT}
+                step={1}
+                inputMode="numeric"
+                aria-label="用户画像字符上限"
+                placeholder={String(DEFAULT_USER_CHAR_LIMIT)}
+                disabled={!configReady || saveCharLimits.isPending}
+                value={userLimitDraft}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setUserLimitDraft(next);
+                  setUserLimitDirty(next.trim() !== String(prevSavedUserLimitRef.current));
+                  setLimitsFeedback(null);
+                }}
+                style={{ width: 120 }}
+              />
+            </div>
+          </div>
+          {limitsFeedback ? (
+            <div
+              className={limitsFeedback.tone === "ok" ? hub.feedbackOk : hub.feedbackErr}
+              role={limitsFeedback.tone === "err" ? "alert" : "status"}
+            >
+              {limitsFeedback.text}
+            </div>
+          ) : null}
+          <div className={hub.rowActions}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={saveCharLimits.isPending}
+              disabled={!configReady || saveCharLimits.isPending || (!memoryLimitDirty && !userLimitDirty)}
+              onClick={() => void handleSaveCharLimits()}
+            >
+              保存容量上限
+            </Button>
+            {(memoryLimitDraft.trim() !== String(DEFAULT_MEMORY_CHAR_LIMIT) ||
+              userLimitDraft.trim() !== String(DEFAULT_USER_CHAR_LIMIT)) ? (
+              <Button
+                type="button"
+                variant="plain"
+                size="sm"
+                disabled={!configReady || saveCharLimits.isPending}
+                onClick={() => {
+                  setMemoryLimitDraft(String(DEFAULT_MEMORY_CHAR_LIMIT));
+                  setUserLimitDraft(String(DEFAULT_USER_CHAR_LIMIT));
+                  setMemoryLimitDirty(prevSavedMemoryLimitRef.current !== DEFAULT_MEMORY_CHAR_LIMIT);
+                  setUserLimitDirty(prevSavedUserLimitRef.current !== DEFAULT_USER_CHAR_LIMIT);
+                  setLimitsFeedback(null);
+                }}
+              >
+                填入默认（{DEFAULT_MEMORY_CHAR_LIMIT} / {DEFAULT_USER_CHAR_LIMIT}）
+              </Button>
+            ) : null}
           </div>
         </section>
 
@@ -343,7 +582,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
             <CapacityBar
               label="记忆"
               used={data.memory.charCount}
-              limit={data.memory.charLimit}
+              limit={savedMemoryCharLimit}
               action={(
                 <button
                   type="button"
@@ -356,12 +595,21 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                 </button>
               )}
             />
-            <CapacityBar label="用户画像" used={data.user.charCount} limit={data.user.charLimit} />
+            <CapacityBar label="用户画像" used={data.user.charCount} limit={savedUserCharLimit} />
           </div>
 
           {limitEditorOpen ? (
             <div className={s.limitDrawer}>
-              <MemoryLimitControl currentLimit={data.memory.charLimit} used={data.memory.charCount} />
+              <MemoryLimitControl
+                currentLimit={savedMemoryCharLimit}
+                used={data.memory.charCount}
+                profile={profile}
+                onSaved={(nextLimit) => {
+                  prevSavedMemoryLimitRef.current = nextLimit;
+                  setMemoryLimitDraft(String(nextLimit));
+                  setMemoryLimitDirty(false);
+                }}
+              />
             </div>
           ) : null}
 

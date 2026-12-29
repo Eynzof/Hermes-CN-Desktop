@@ -18,6 +18,7 @@ import type {
   ApplyConnectionResult,
   ArtifactSandboxInfo,
   BackupExportResult,
+  BackupImportInput,
   BackupImportResult,
   ConfigMigrationImportInput,
   ConfigMigrationImportResult,
@@ -615,7 +616,7 @@ declare global {
       installRuntimeUpdate?(): Promise<RuntimeInstallUpdateResult>;
       rollbackRuntime?(): Promise<RuntimeInstallUpdateResult>;
       exportProfileBackup?(): Promise<BackupExportResult>;
-      importProfileBackup?(): Promise<BackupImportResult>;
+      importProfileBackup?(input?: BackupImportInput): Promise<BackupImportResult>;
       switchProfile?(input: SwitchProfileInput): Promise<SwitchProfileResult>;
       getConnectionConfig?(): Promise<ConnectionConfigView>;
       saveConnectionConfig?(input: ConnectionConfigInput): Promise<ConnectionConfigView>;
@@ -863,6 +864,10 @@ export const runtime = {
   },
   applyBackupImportResult(result: BackupImportResult): void {
     if ((!result.ok && !result.recoveredPreviousProfile) || !window.__HERMES_RUNTIME__) return;
+    if (result.ok && result.softSwitched) {
+      if (result.targetProfileName) window.__HERMES_RUNTIME__.currentProfile = result.targetProfileName;
+      return;
+    }
     // Backup restore may have switched backend/profile; re-verify.
     resetVersionCheck();
     if (result.apiBaseUrl) {

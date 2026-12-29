@@ -15,6 +15,7 @@ import {
   buildOwnedAuxiliaryResetPatch,
   describeAuxiliarySlot,
   getAuxiliarySlot,
+  hasAuxiliaryRouteChanged,
   hasNonEmptyExtraBody,
 } from "@/lib/auxiliary-config";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
@@ -66,55 +67,113 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   const { data: config, isLoading } = useConfig(true, profile);
   const patchConfig = usePatchConfig(profile);
 
+  const locationKey = `${search}${hash}`;
+  const prevLocationKeyRef = useRef(locationKey);
+  const pendingFocusRef = useRef<AuxiliaryTaskId | null>(ownedTaskFromLocation(search, hash));
+
   const [selectedTask, setSelectedTask] = useState<AuxiliaryTaskId>(
     () => ownedTaskFromLocation(search, hash) ?? AUXILIARY_OWNED_TASKS[0].id,
   );
   const [resetFeedback, setResetFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
 
+  // Only react to actual route navigation changes so config refetches never yank
+  // the user back to the ?focus= slot after they manually selected another slot (R3 P2).
   useEffect(() => {
+    if (locationKey === prevLocationKeyRef.current) return;
+    prevLocationKeyRef.current = locationKey;
     const target = ownedTaskFromLocation(search, hash);
     if (!target) return;
     setSelectedTask(target);
-    if (isLoading || !config || typeof window === "undefined") return;
+    pendingFocusRef.current = target;
+  }, [hash, locationKey, search]);
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target || isLoading || !config || typeof window === "undefined") return;
     const rafHandle = window.requestAnimationFrame(() => {
+      if (pendingFocusRef.current !== target) return;
+      pendingFocusRef.current = null;
       const el = document.getElementById(`auxiliary-${target}`);
       if (!el) return;
       el.scrollIntoView?.({ behavior: "smooth", block: "center" });
       el.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(rafHandle);
-  }, [config, hash, isLoading, search]);
+  }, [config, isLoading, locationKey]);
+
+  const handleSelectTask = (taskId: AuxiliaryTaskId) => {
+    pendingFocusRef.current = null;
+    setSelectedTask(taskId);
+  };
 
   const visibleMigratedLinks = AUXILIARY_MIGRATED_TASK_LINKS.filter((item) => item.id !== "web_extract");
   const currentDef = AUXILIARY_TASK_BY_ID[selectedTask] ?? AUXILIARY_OWNED_TASKS[0];
-  const commonTasks = AUXILIARY_OWNED_TASKS.filter((task) => task.group === "common");
-  const advancedTasks = AUXILIARY_OWNED_TASKS.filter((task) => task.group === "advanced");
+  const taskGroups = [
+    {
+      label: "常用任务",
+      tasks: AUXILIARY_OWNED_TASKS.filter((task) => (task.category ?? task.group) === "common"),
+    },
+    {
+      label: "协作与路由",
+      tasks: AUXILIARY_OWNED_TASKS.filter((task) => task.category === "collaboration"),
+    },
+    {
+      label: "后台维护与增强",
+      tasks: AUXILIARY_OWNED_TASKS.filter(
+        (task) => task.category === "automation" || (!task.category && task.group === "advanced"),
+      ),
+    },
+  ].filter((group) => group.tasks.length > 0);
 
   const handleResetOwned = async () => {
     setResetFeedback(null);
     const startGen = getProfileSwitchGeneration();
-    const tasksWithExtraBody = AUXILIARY_OWNED_TASKS.filter((task) =>
-      hasNonEmptyExtraBody(getAuxiliarySlot(config, task.id).extra_body),
+    const tasksWithExtraBody = AUXILIARY_OWNED_TASKS.filter(
+      (task) =>
+        task.supportsExtraBody !== false &&
+        hasNonEmptyExtraBody(getAuxiliarySlot(config, task.id).extra_body),
     );
     const extraBodyTaskIds = new Set<string>(tasksWithExtraBody.map((task) => task.id));
     try {
-      // T5 guardrail: reset ONLY the background tasks owned by this page and clear inline secrets/extra_body.
+      // T5 guardrail: reset ONLY the background tasks owned by this page and clear inline secrets/extra_body
+      // without wiping slot-specific fields like review.api_mode or background_review.enabled.
       const basePatch = buildOwnedAuxiliaryResetPatch();
       const auxiliary = Object.fromEntries(
         Object.entries(basePatch.auxiliary as Record<string, Record<string, unknown>>).map(
-          ([taskId, slot]) => [
-            taskId,
-            { ...slot, api_key: "", extra_body: extraBodyTaskIds.has(taskId) ? "" : {} },
-          ],
+          ([taskId, slot]) => {
+            const def = AUXILIARY_TASK_BY_ID[taskId as AuxiliaryTaskId];
+            return [
+              taskId,
+              {
+                ...slot,
+                api_key: "",
+                ...(def?.supportsExtraBody !== false
+                  ? { extra_body: extraBodyTaskIds.has(taskId) ? "" : {} }
+                  : {}),
+              },
+            ];
+          },
         ),
       );
       await patchConfig.mutateAsync({ auxiliary });
-      if (!isSameProfileScope(startGen)) return;
-      if (tasksWithExtraBody.length > 0) {
-        const restoreEmptyExtraBody = Object.fromEntries(
-          tasksWithExtraBody.map((task) => [task.id, { extra_body: {} }]),
-        );
-        await patchConfig.mutateAsync({ auxiliary: restoreEmptyExtraBody });
+      const followUpAuxiliary: Record<string, Record<string, unknown>> = {};
+      for (const task of tasksWithExtraBody) {
+        followUpAuxiliary[task.id] = { ...(followUpAuxiliary[task.id] ?? {}), extra_body: {} };
+      }
+      for (const task of AUXILIARY_OWNED_TASKS) {
+        if (!task.supportsApiMode) continue;
+        const slot = getAuxiliarySlot(config, task.id);
+        const existingApiMode = typeof slot.api_mode === "string" ? slot.api_mode.trim() : "";
+        if (existingApiMode && hasAuxiliaryRouteChanged(slot, "auto", "")) {
+          followUpAuxiliary[task.id] = {
+            ...(followUpAuxiliary[task.id] ?? {}),
+            api_mode: existingApiMode,
+          };
+        }
+      }
+      if (Object.keys(followUpAuxiliary).length > 0) {
+        if (!isSameProfileScope(startGen)) return;
+        await patchConfig.mutateAsync({ auxiliary: followUpAuxiliary });
       }
       if (!isScopeActive(startGen)) return;
       setResetFeedback({
@@ -201,37 +260,27 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
 
             <div className={s.auxSplit}>
               <div className={s.auxList} role="listbox" aria-label="后台辅助任务列表">
-                <div className={s.sectionHeading}>常用任务</div>
-                {commonTasks.map((task) => (
-                  <button
-                    key={task.id}
-                    id={`auxiliary-${task.id}`}
-                    type="button"
-                    role="option"
-                    aria-selected={selectedTask === task.id}
-                    className={s.auxItem}
-                    data-active={selectedTask === task.id ? "true" : undefined}
-                    onClick={() => setSelectedTask(task.id)}
-                  >
-                    <span>{task.name}</span>
-                    <span className={s.auxItemVal}>{describeAuxiliarySlot(config, task.id)}</span>
-                  </button>
-                ))}
-                <div className={s.sectionHeading} style={{ marginTop: 8 }}>看板与维护</div>
-                {advancedTasks.map((task) => (
-                  <button
-                    key={task.id}
-                    id={`auxiliary-${task.id}`}
-                    type="button"
-                    role="option"
-                    aria-selected={selectedTask === task.id}
-                    className={s.auxItem}
-                    data-active={selectedTask === task.id ? "true" : undefined}
-                    onClick={() => setSelectedTask(task.id)}
-                  >
-                    <span>{task.name}</span>
-                    <span className={s.auxItemVal}>{describeAuxiliarySlot(config, task.id)}</span>
-                  </button>
+                {taskGroups.map((group, index) => (
+                  <div key={group.label} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <div className={s.sectionHeading} style={index > 0 ? { marginTop: 8 } : undefined}>
+                      {group.label}
+                    </div>
+                    {group.tasks.map((task) => (
+                      <button
+                        key={task.id}
+                        id={`auxiliary-${task.id}`}
+                        type="button"
+                        role="option"
+                        aria-selected={selectedTask === task.id}
+                        className={s.auxItem}
+                        data-active={selectedTask === task.id ? "true" : undefined}
+                        onClick={() => handleSelectTask(task.id)}
+                      >
+                        <span>{task.name}</span>
+                        <span className={s.auxItemVal}>{describeAuxiliarySlot(config, task.id)}</span>
+                      </button>
+                    ))}
+                  </div>
                 ))}
               </div>
 

@@ -414,4 +414,39 @@ describe("debounced writes across soft profile switch (#2)", () => {
     // Reloaded in-memory cache must hold `work`'s snapshot, never `default`'s draft.
     expect(readUiValue("draft", "")).toBe("work-saved");
   });
+
+  it("discards a delayed uiStoreSnapshot from an older reload after a newer profile reload commits (P0-3)", async () => {
+    let resolveRestored!: (snap: UiStoreSnapshot) => void;
+    let resolveBeta!: (snap: UiStoreSnapshot) => void;
+    const bridge = installBridge();
+    bridge.uiStoreSnapshot
+      .mockImplementationOnce(() => new Promise<UiStoreSnapshot>((resolve) => { resolveRestored = resolve; }))
+      .mockImplementationOnce(() => new Promise<UiStoreSnapshot>((resolve) => { resolveBeta = resolve; }));
+
+    (window as any).__HERMES_RUNTIME__ = { currentProfile: "restored" };
+    const { reloadUiStore, readUiValue, writeUiValue } = await loadUiStore();
+
+    // Start slow reload for `restored`.
+    const restoredReload = reloadUiStore();
+
+    // Before `restored` snapshot resolves, user soft-switches to `beta` and `beta` commits quickly.
+    (window as any).__HERMES_RUNTIME__.currentProfile = "beta";
+    const betaReload = reloadUiStore();
+    resolveBeta(fakeBridge({ kv: { theme: "beta-theme" } }));
+    await betaReload;
+    expect(readUiValue("theme", "")).toBe("beta-theme");
+
+    // Now the stale `restored` snapshot resolves late: it must be discarded completely.
+    resolveRestored(fakeBridge({ kv: { theme: "stale-restored-theme" } }));
+    await restoredReload;
+
+    expect(readUiValue("theme", "")).toBe("beta-theme");
+    // Subsequent UI writes must continue targeting `beta`, not `restored`.
+    writeUiValue("scale", "lg");
+    expect(bridge.uiStoreSetKv).toHaveBeenCalledWith({
+      key: "scale",
+      value: "lg",
+      profile: "beta",
+    });
+  });
 });

@@ -371,6 +371,31 @@ describe("isTauriDevMode", () => {
     await expect(window.hermesDesktop!.importProfileBackup!()).resolves.toBe(result);
   });
 
+  it("forwards preserveCronEnabled and skips gateway URL refresh on unified-gateway soft switch", async () => {
+    await installTauriBridge();
+    window.__HERMES_RUNTIME__!.nativeGateway = true;
+    const result = {
+      ok: true,
+      canceled: false,
+      targetProfileName: "restored-work",
+      softSwitched: true,
+      pausedCronJobs: 2,
+    };
+    mockInvoke.mockClear();
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "backup_import_profile") return result;
+      return {};
+    });
+
+    const returned = await window.hermesDesktop!.importProfileBackup!({ preserveCronEnabled: true });
+    expect(returned).toBe(result);
+    expect(mockInvoke).toHaveBeenCalledWith("backup_import_profile", {
+      input: { preserveCronEnabled: true },
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("refresh_gateway_url");
+    expect(mockInvoke).not.toHaveBeenCalledWith("refresh_gateway_url", undefined);
+  });
+
   it("mounts the renderer without waiting when the managed runtime is intentionally offline", async () => {
     (globalThis as any).window.__TAURI_INTERNALS__ = {};
     mockInvoke.mockImplementation((command: string) => {

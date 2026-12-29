@@ -143,6 +143,39 @@ describe("runtime.applyBackupImportResult", () => {
       currentProfile: "default",
     });
   });
+
+  it("updates only active profile on soft-switched backup import without replacing gateway URLs or token", () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      dashboardApiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      sessionToken: "keep-existing",
+      currentProfile: "default",
+      nativeGateway: true,
+    };
+
+    runtime.applyBackupImportResult({
+      ok: true,
+      canceled: false,
+      targetProfileName: "restored-work",
+      apiBaseUrl: "http://other",
+      gatewayUrl: "ws://other/api/ws",
+      importedEntries: ["config.yaml"],
+      fileCount: 1,
+      totalBytes: 64,
+      warnings: [],
+      softSwitched: true,
+      pausedCronJobs: 1,
+    });
+
+    expect(window.__HERMES_RUNTIME__).toMatchObject({
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      sessionToken: "keep-existing",
+      currentProfile: "restored-work",
+    });
+  });
 });
 
 describe("managed runtime control state", () => {

@@ -2,12 +2,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { putJSON } from "@/lib/transport";
 import { MemoryProvidersResponse } from "@hermes/protocol";
 import {
+  DEFAULT_MEMORY_CHAR_LIMIT,
+  DEFAULT_USER_CHAR_LIMIT,
   memoryCharLimitConfigPayload,
+  memoryCharLimitsConfigPayload,
   memoryProviderConfigPayload,
   memoryProviderConfigQueryKey,
   memoryProviderStatusQueryKey,
   saveMemoryCharLimit,
+  saveMemoryCharLimits,
   saveMemoryProviderConfig,
+  setMemoryProvider,
   toMemoryProvidersState,
 } from "./use-memory";
 
@@ -89,18 +94,58 @@ describe("memory provider hooks contract", () => {
     );
   });
 
-  it("rejects non-positive limits", () => {
+  it("rejects non-positive and >8000 limits to match Core config_env.py (1..=8000)", () => {
     expect(() => memoryCharLimitConfigPayload(0)).toThrow();
     expect(() => memoryCharLimitConfigPayload(-1)).toThrow();
     expect(() => memoryCharLimitConfigPayload(2200.5)).toThrow();
+    expect(() => memoryCharLimitConfigPayload(8001)).toThrow();
+    expect(memoryCharLimitConfigPayload(8000)).toEqual({
+      config: { memory: { memory_char_limit: 8000 } },
+    });
   });
 
-  it("accepts higher limits previously rejected by hard upper bound", () => {
-    // Regression: the old MAX_MEMORY_CHAR_LIMIT (8000) prevented users
-    // from matching a backend-configured higher limit via the UI.
-    expect(() => memoryCharLimitConfigPayload(20000)).not.toThrow();
-    expect(memoryCharLimitConfigPayload(20000)).toEqual({
-      config: { memory: { memory_char_limit: 20000 } },
+  it("validates and saves both memory_char_limit and user_char_limit with Core defaults 2200 / 1375 (T2-6)", async () => {
+    expect(DEFAULT_MEMORY_CHAR_LIMIT).toBe(2200);
+    expect(DEFAULT_USER_CHAR_LIMIT).toBe(1375);
+
+    expect(memoryCharLimitsConfigPayload({ memoryCharLimit: 3200, userCharLimit: 1800 })).toEqual({
+      config: { memory: { memory_char_limit: 3200, user_char_limit: 1800 } },
     });
+    expect(() => memoryCharLimitsConfigPayload({ memoryCharLimit: 0, userCharLimit: 1375 })).toThrow();
+    expect(() => memoryCharLimitsConfigPayload({ memoryCharLimit: 2200, userCharLimit: -5 })).toThrow();
+    expect(() => memoryCharLimitsConfigPayload({ memoryCharLimit: 2200, userCharLimit: 100.5 })).toThrow();
+    expect(() => memoryCharLimitsConfigPayload({ memoryCharLimit: 100001, userCharLimit: 1375 })).toThrow();
+
+    await saveMemoryCharLimits({ memoryCharLimit: 3000, userCharLimit: 1500 }, "work");
+    expect(mockPutJSON).toHaveBeenCalledWith(
+      "/api/config?profile=work",
+      { config: { memory: { memory_char_limit: 3000, user_char_limit: 1500 } } },
+      expect.anything(),
+    );
+  });
+
+  it("enforces Core 8000 upper bound on memory_char_limit and supports dirty-only partial patches (P1-3)", () => {
+    expect(() => memoryCharLimitConfigPayload(8000)).not.toThrow();
+    expect(() => memoryCharLimitConfigPayload(8001)).toThrow();
+    expect(() => memoryCharLimitsConfigPayload({ memoryCharLimit: 8001, userCharLimit: 1375 })).toThrow();
+    // Dirty-only user_char_limit patch must omit memory_char_limit completely.
+    expect(memoryCharLimitsConfigPayload({ userCharLimit: 2000 })).toEqual({
+      config: { memory: { user_char_limit: 2000 } },
+    });
+    // Dirty-only memory_char_limit patch must omit user_char_limit completely.
+    expect(memoryCharLimitsConfigPayload({ memoryCharLimit: 4444 })).toEqual({
+      config: { memory: { memory_char_limit: 4444 } },
+    });
+    // Empty patch must throw.
+    expect(() => memoryCharLimitsConfigPayload({})).toThrow();
+  });
+
+  it("sends PUT /api/memory/provider with explicit captured profile query (P0-2)", async () => {
+    await setMemoryProvider("", "alpha");
+    expect(mockPutJSON).toHaveBeenCalledWith(
+      "/api/memory/provider?profile=alpha",
+      { provider: "" },
+      expect.anything(),
+    );
   });
 });
