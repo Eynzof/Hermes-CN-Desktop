@@ -249,7 +249,13 @@ function readActiveProfileValue(): string {
     const webappProfile = getWebappActiveProfile();
     if (webappProfile) return webappProfile;
   }
-  return readUiValue("hermes.active-profile", "default");
+  const stored = readUiValue<string | undefined>("hermes.active-profile", undefined);
+  if (typeof stored === "string" && stored.trim()) return stored;
+  if (typeof window !== "undefined") {
+    const runtimeProfile = window.__HERMES_RUNTIME__?.currentProfile?.trim();
+    if (runtimeProfile) return runtimeProfile;
+  }
+  return "default";
 }
 
 const activeProfileBaseAtom = persistedUiBaseAtom<string>(

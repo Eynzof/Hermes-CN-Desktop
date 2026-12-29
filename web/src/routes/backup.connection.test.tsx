@@ -159,7 +159,7 @@ it("defaults preserveCronEnabled=false, allows disaster-recovery opt-in, and rep
 it("soft-switches on unified gateway without restarting or reconnecting WS, while syncing active profile and invalidating caches (T2-6)", async () => {
   const gatewayClient = await import("@/lib/gateway-client");
   const reconnectSpy = vi.spyOn(gatewayClient, "forceExistingGatewayReconnect");
-  const reloadSpy = vi.spyOn(uiStore, "reloadUiStore").mockResolvedValue();
+  const reloadSpy = vi.spyOn(uiStore, "reloadUiStoreForProfile");
   vi.mocked(verifyBackendVersion).mockReset();
 
   const restore = vi.fn().mockResolvedValue({
@@ -211,9 +211,9 @@ it("soft-switches on unified gateway without restarting or reconnecting WS, whil
 
 it("drops late backup soft-switch state updates if user switched to another profile while reloadUiStore was pending (P0-3)", async () => {
   const { advanceProfileSwitchGeneration } = await import("@/lib/session-profile");
-  let resolveReload!: () => void;
-  vi.spyOn(uiStore, "reloadUiStore").mockImplementationOnce(
-    () => new Promise<void>((resolve) => { resolveReload = resolve; }),
+  let resolveReload!: (result: uiStore.UiStoreLoadResult) => void;
+  vi.spyOn(uiStore, "reloadUiStoreForProfile").mockImplementationOnce(
+    () => new Promise<uiStore.UiStoreLoadResult>((resolve) => { resolveReload = resolve; }),
   );
   const uiStoreSetKv = vi.fn().mockResolvedValue(true);
   const restore = vi.fn().mockResolvedValue({
@@ -255,7 +255,7 @@ it("drops late backup soft-switch state updates if user switched to another prof
   }
 
   // Late backup reload resolves: must NOT roll activeProfileAtom back to `restored` or write restored into beta!
-  resolveReload();
+  resolveReload({ ok: false, reason: "stale" });
   await new Promise((resolve) => setTimeout(resolve, 20));
 
   expect(store.get(activeProfileAtom)).toBe("beta");
@@ -388,6 +388,266 @@ it("restart fallback loads target ui_store with restored profile override before
   expect(store.get(activeProfileAtom)).toBe("restored-work");
   expect(observedActive).toBe("restored-work");
   expect(uiStore.readUiValue("hermes.active-profile", "")).toBe("restored-work");
+
+  delete window.__HERMES_RUNTIME__;
+});
+
+it("drops a delayed soft-switched restore result delivered after a newer beta switch completes without relabeling beta or touching beta ui_store (R5 P0)", async () => {
+  const { advanceProfileSwitchGeneration } = await import("@/lib/session-profile");
+  const { runtime } = await import("@/lib/runtime");
+  const writes: Array<{ key: string; value: unknown; profile?: string }> = [];
+  let activeSnapshot = {
+    kv: { "hermes.active-profile": "alpha", owner: "alpha" } as Record<string, unknown>,
+    profile: "alpha",
+    profileGeneration: 8,
+  };
+  const uiStoreSnapshot = vi.fn(async () => ({
+    ...activeSnapshot,
+    kv: { ...activeSnapshot.kv },
+  }));
+  const uiStoreSetKv = vi.fn(async (payload: { key: string; value: unknown; profile?: string }) => {
+    writes.push(payload);
+    return true;
+  });
+  let resolveRestore!: (value: unknown) => void;
+  const restore = vi.fn(
+    () => new Promise((resolve) => { resolveRestore = resolve; }),
+  );
+  const fetchRuntimeConfig = vi.fn(async () => ({
+    currentProfile: activeSnapshot.profile,
+    profileGeneration: activeSnapshot.profileGeneration,
+    backendReady: true,
+    connectionMode: "managed" as const,
+  }));
+
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    connectionMode: "managed",
+    backendReady: true,
+    nativeGateway: true,
+    currentProfile: "alpha",
+    profileGeneration: 8,
+  } as any;
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: {
+      importProfileBackup: restore,
+      uiStoreSnapshot,
+      uiStoreSetKv,
+      fetchRuntimeConfig,
+    },
+  });
+  await uiStore.reloadUiStore({ expectedProfile: "alpha" });
+
+  const store = createStore();
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter><BackupRoute /></MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
+
+  // Before the held soft restore result delivers to BackupRoute, beta switch commits natively and in UI.
+  activeSnapshot = {
+    kv: { "hermes.active-profile": "beta", owner: "beta" },
+    profile: "beta",
+    profileGeneration: 10,
+  };
+  runtime.applySwitchProfileResult({
+    ok: true,
+    profileName: "beta",
+    softSwitched: true,
+    profileGeneration: 10,
+  } as any);
+  advanceProfileSwitchGeneration();
+  await uiStore.reloadUiStore({ expectedProfile: "beta" });
+  store.set(activeProfileAtom, "beta");
+  writes.length = 0;
+
+  // Now release the stale soft restore result (profileGeneration 9 < 10).
+  resolveRestore({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored-work",
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    importedEntries: ["config.yaml", "desktop-ui.sqlite"],
+    fileCount: 2,
+    totalBytes: 2048,
+    warnings: [],
+    pausedCronJobs: 1,
+    softSwitched: true,
+    profileGeneration: 9,
+  });
+
+  await waitFor(() =>
+    expect(screen.getByText(/已切换至其他档案|已保留当前档案/)).toBeTruthy(),
+  );
+  expect(store.get(activeProfileAtom)).toBe("beta");
+  expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("beta");
+  expect((window.__HERMES_RUNTIME__ as any)?.profileGeneration).toBe(10);
+  expect(uiStore.readUiValue("hermes.active-profile", "")).toBe("beta");
+  expect(uiStore.readUiValue("owner", "")).toBe("beta");
+  expect(writes).toEqual([]);
+  expect(store.get(profileSwitchingAtom).active).toBe(false);
+
+  delete window.__HERMES_RUNTIME__;
+});
+
+it("drops a delayed fallback restore result when authoritative native get_runtime_config is already on beta (R5 P0)", async () => {
+  const writes: Array<{ key: string; value: unknown; profile?: string }> = [];
+  const uiStoreSnapshot = vi.fn(async () => ({
+    kv: { "hermes.active-profile": "beta", owner: "beta" },
+    profile: "beta",
+    profileGeneration: 10,
+  }));
+  const uiStoreSetKv = vi.fn(async (payload: { key: string; value: unknown; profile?: string }) => {
+    writes.push(payload);
+    return true;
+  });
+  const fetchRuntimeConfig = vi.fn(async () => ({
+    currentProfile: "beta",
+    profileGeneration: 10,
+    backendReady: true,
+    connectionMode: "managed" as const,
+  }));
+  const restore = vi.fn(async () => ({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored-work",
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    importedEntries: ["config.yaml", "desktop-ui.sqlite"],
+    fileCount: 2,
+    totalBytes: 2048,
+    warnings: [],
+    pausedCronJobs: 1,
+    softSwitched: undefined,
+    profileGeneration: 9,
+  }));
+
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    connectionMode: "managed",
+    backendReady: true,
+    currentProfile: "beta",
+    profileGeneration: 10,
+  } as any;
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: {
+      importProfileBackup: restore,
+      uiStoreSnapshot,
+      uiStoreSetKv,
+      fetchRuntimeConfig,
+    },
+  });
+  await uiStore.reloadUiStore({ expectedProfile: "beta" });
+
+  const store = createStore();
+  store.set(activeProfileAtom, "beta");
+  writes.length = 0;
+
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter><BackupRoute /></MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() =>
+    expect(screen.getByText(/已切换至其他档案|已保留当前档案/)).toBeTruthy(),
+  );
+
+  expect(store.get(activeProfileAtom)).toBe("beta");
+  expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("beta");
+  expect(uiStore.readUiValue("owner", "")).toBe("beta");
+  expect(writes).toEqual([]);
+  expect(store.get(profileSwitchingAtom).active).toBe(false);
+
+  delete window.__HERMES_RUNTIME__;
+});
+
+it.each([
+  { mode: "rejected", setup: (fn: ReturnType<typeof vi.fn>) => fn.mockRejectedValueOnce(new Error("sqlite corrupt")) },
+  { mode: "malformed", setup: (fn: ReturnType<typeof vi.fn>) => fn.mockResolvedValueOnce({ kv: null }) },
+])("gates active-profile writes and shows an error alert when ui_store snapshot is $mode (R5 P2)", async ({ setup }) => {
+  const { useAtomValue } = await import("jotai");
+  const writes: Array<{ key: string; value: unknown; profile?: string }> = [];
+  const uiStoreSnapshot = vi.fn(async () => ({
+    kv: { "hermes.active-profile": "alpha" },
+    profile: "alpha",
+    profileGeneration: 8,
+  }));
+  const uiStoreSetKv = vi.fn(async (payload: { key: string; value: unknown; profile?: string }) => {
+    writes.push(payload);
+    return true;
+  });
+  const restore = vi.fn(async () => {
+    setup(uiStoreSnapshot);
+    return {
+      ok: true,
+      canceled: false,
+      targetProfileName: "restored-work",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      importedEntries: ["config.yaml", "desktop-ui.sqlite"],
+      fileCount: 2,
+      totalBytes: 2048,
+      warnings: [],
+      pausedCronJobs: 1,
+      softSwitched: undefined,
+      profileGeneration: 9,
+    };
+  });
+  vi.mocked(verifyBackendVersion).mockReset().mockResolvedValue({ kind: "ok", backendVersion: "1.0.8" });
+
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    connectionMode: "managed",
+    backendReady: true,
+    currentProfile: "alpha",
+    profileGeneration: 8,
+  } as any;
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: { importProfileBackup: restore, uiStoreSnapshot, uiStoreSetKv },
+  });
+  await uiStore.reloadUiStore({ expectedProfile: "alpha" });
+
+  const store = createStore();
+  let observedActive = "";
+  function ActiveSubscriber() {
+    observedActive = useAtomValue(activeProfileAtom);
+    return null;
+  }
+
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <BackupRoute />
+          <ActiveSubscriber />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+  await waitFor(() => expect(store.get(profileSwitchingAtom).active).toBe(false));
+
+  expect(uiStore.isUiStoreReady()).toBe(false);
+  expect(writes).toEqual([]);
+  expect(uiStore.readUiValue("hermes.active-profile", "")).toBe("");
+  expect(observedActive).toBe("restored-work");
+  expect(store.get(activeProfileAtom)).toBe("restored-work");
 
   delete window.__HERMES_RUNTIME__;
 });

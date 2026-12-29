@@ -13,10 +13,15 @@ import {
 import type { BackupExportResult, BackupImportResult } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
+import { applyRuntimeConfigUpdate } from "@/lib/runtime-transition";
 import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
-import { advanceProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
-import { flushUiStore, reloadUiStore } from "@/lib/ui-store";
+import {
+  advanceProfileSwitchGeneration,
+  getProfileSwitchGeneration,
+  isCurrentProfileGeneration,
+} from "@/lib/session-profile";
+import { flushUiStore, isUiStoreReady, reloadUiStoreForProfile } from "@/lib/ui-store";
 import { setWebappActiveProfile } from "@/lib/webapp-auth";
 import { PROFILE_AWARE_QUERY_KEYS } from "@/hooks/use-profiles";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
@@ -112,6 +117,7 @@ export function BackupRoute() {
     try {
       const api = window.hermesDesktop?.importProfileBackup;
       if (!api) throw new Error("导入备份只能在桌面端使用。");
+      const importStartSwitchGen = getProfileSwitchGeneration();
       void flushUiStore().catch(() => {});
       const result = await api({ preserveCronEnabled });
       setLastImport(result);
@@ -122,24 +128,77 @@ export function BackupRoute() {
       if (!result.ok && !result.recoveredPreviousProfile) throw new Error(result.error || "导入备份失败");
       const target = result.targetProfileName ?? "restored";
 
+      // Authoritative staleness check BEFORE applying runtime state, KV overrides, or
+      // activeProfileAtom so a delayed restore receipt can never supersede a newer switch (R5 P0).
+      const isSupersededLocally = () =>
+        !isCurrentProfileGeneration(importStartSwitchGen) ||
+        runtime.isProfileGenerationStale(result.profileGeneration);
+
+      const verifyAuthoritativeNative = async (expectedProfile?: string): Promise<boolean> => {
+        if (isSupersededLocally()) return false;
+        const fetcher = window.hermesDesktop?.fetchRuntimeConfig;
+        if (typeof fetcher === "function") {
+          const live = await fetcher();
+          if (isSupersededLocally()) return false;
+          const nativeGenStale =
+            typeof live?.profileGeneration === "number" &&
+            typeof result.profileGeneration === "number" &&
+            result.profileGeneration < live.profileGeneration;
+          const nativeProfileChanged = Boolean(
+            expectedProfile && live?.currentProfile && live.currentProfile !== expectedProfile,
+          );
+          if (nativeGenStale || nativeProfileChanged) {
+            if (window.__HERMES_RUNTIME__ && live) {
+              applyRuntimeConfigUpdate(window.__HERMES_RUNTIME__, live);
+            }
+            return false;
+          }
+        }
+        return !isSupersededLocally();
+      };
+
+      const expectedRestoredProfile = result.ok && result.targetProfileName ? result.targetProfileName : undefined;
+      if (!(await verifyAuthoritativeNative(expectedRestoredProfile))) {
+        setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+        return;
+      }
+
       if (result.ok && result.softSwitched) {
         // Unified Managed Gateway soft-switches in place with zero blocking overlay,
         // matching useSetActiveProfile() (#985) so a superseded restore can never wedge
         // profileSwitchingAtom in loading (R3 P1-1). Override cloned `hermes.active-profile`
         // before notify() so cloned SQLite state from the source profile never bounces UI (R4 P0).
         const switchGeneration = advanceProfileSwitchGeneration();
-        setMessage(`已恢复到新档案 ${target}，并已完成软切换（不中断其他档案会话）。`);
         try {
-          runtime.applyBackupImportResult(result);
+          if (window.__HERMES_RUNTIME__ && !runtime.applyBackupImportResult(result)) {
+            setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+            return;
+          }
           for (const key of PROFILE_AWARE_QUERY_KEYS) {
             void queryClient.cancelQueries({ queryKey: [key] });
           }
-          await reloadUiStore({
+          const storeLoad = await reloadUiStoreForProfile({
             expectedProfile: target,
-            isStale: () => !isCurrentProfileGeneration(switchGeneration),
+            expectedNativeGeneration: result.profileGeneration,
+            isStale: () =>
+              !isCurrentProfileGeneration(switchGeneration) ||
+              runtime.isProfileGenerationStale(result.profileGeneration),
             kvOverrides: { "hermes.active-profile": target },
           });
-          if (!isCurrentProfileGeneration(switchGeneration)) return;
+          if (
+            !isCurrentProfileGeneration(switchGeneration) ||
+            (!storeLoad.ok && storeLoad.reason === "stale") ||
+            runtime.isProfileGenerationStale(result.profileGeneration)
+          ) {
+            return;
+          }
+          if (!storeLoad.ok || !isUiStoreReady()) {
+            setError(
+              `备份已恢复为新档案 ${target}，但读取本地界面配置（ui_store）失败，已中止写入偏好状态，请刷新后重试。`,
+            );
+            return;
+          }
+          setMessage(`已恢复到新档案 ${target}，并已完成软切换（不中断其他档案会话）。`);
           resetRememberedChatPaths();
           setWebappActiveProfile(target);
           setActiveProfile(target);
@@ -152,8 +211,6 @@ export function BackupRoute() {
         return;
       }
 
-      setMessage(result.ok ? `已恢复到新档案 ${target}。` : `备份已导入为档案 ${target}，但新档案没能启动，已切回原来的档案。`);
-
       // Native import owns the file picker and the offline restart transition.
       // Only block the UI once a restored or recovered profile needs reconnecting.
       // Bind overlay cleanup to this specific overlayState instance so a superseded
@@ -162,7 +219,10 @@ export function BackupRoute() {
       const overlayState = { active: true, title: "正在重新连接内核…", body: "正在载入档案配置。" };
       setSwitching(overlayState);
       try {
-        runtime.applyBackupImportResult(result);
+        if (window.__HERMES_RUNTIME__ && !runtime.applyBackupImportResult(result)) {
+          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          return;
+        }
         resetGatewaySessions();
         if (result.ok && result.targetProfileName) {
           switchGeneration = advanceProfileSwitchGeneration();
@@ -170,16 +230,34 @@ export function BackupRoute() {
           // overridden to `target`, BEFORE calling `setActiveProfile(target)` — otherwise
           // `setActiveProfile` writes `target` into the departing profile's store and a later
           // reload of the cloned SQLite snapshot bounces the UI back to the source profile (R4 P0).
-          await reloadUiStore({
+          const storeLoad = await reloadUiStoreForProfile({
             expectedProfile: result.targetProfileName,
-            isStale: () => switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration),
+            expectedNativeGeneration: result.profileGeneration,
+            isStale: () =>
+              (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) ||
+              runtime.isProfileGenerationStale(result.profileGeneration),
             kvOverrides: { "hermes.active-profile": result.targetProfileName },
           });
-          if (!isCurrentProfileGeneration(switchGeneration)) return;
+          if (
+            !isCurrentProfileGeneration(switchGeneration) ||
+            (!storeLoad.ok && storeLoad.reason === "stale") ||
+            runtime.isProfileGenerationStale(result.profileGeneration)
+          ) {
+            return;
+          }
+          if (!storeLoad.ok || !isUiStoreReady()) {
+            setError(
+              `备份已恢复为新档案 ${target}，但读取本地界面配置（ui_store）失败，已中止写入偏好状态，请刷新后重试。`,
+            );
+            return;
+          }
+          setMessage(`已恢复到新档案 ${target}。`);
           resetRememberedChatPaths();
           setWebappActiveProfile(result.targetProfileName);
           setActiveProfile(result.targetProfileName);
           setManagementProfile(null);
+        } else {
+          setMessage(`备份已导入为档案 ${target}，但新档案没能启动，已切回原来的档案。`);
         }
         const state = await verifyBackendVersion(result.apiBaseUrl, { connectionMode: runtime.getConnectionMode() });
         if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;

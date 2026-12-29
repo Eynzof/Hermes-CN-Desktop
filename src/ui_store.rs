@@ -35,6 +35,11 @@ pub fn global_telemetry_prefs_path() -> PathBuf {
 #[serde(rename_all = "camelCase")]
 pub struct UiStoreSnapshot {
     pub kv: HashMap<String, Value>,
+    /// Authoritative profile owner and generation when read through `AppState` (R5 P0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -399,7 +404,11 @@ pub fn snapshot(hermes_home: &str) -> AppResult<UiStoreSnapshot> {
                 kv.insert(key, value);
             }
         }
-        Ok(UiStoreSnapshot { kv })
+        Ok(UiStoreSnapshot {
+            kv,
+            profile: None,
+            profile_generation: None,
+        })
     })
 }
 

@@ -364,13 +364,20 @@ export function applyRuntimeConfigUpdate(
   active: NonNullable<Window["__HERMES_RUNTIME__"]>,
   config: Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>,
   options?: { settleTransition?: boolean },
-): void {
+): boolean {
+  if (
+    typeof active.profileGeneration === "number" &&
+    typeof config.profileGeneration === "number" &&
+    config.profileGeneration < active.profileGeneration
+  ) {
+    return false;
+  }
   Object.assign(active, config);
   active.backendRestarting = config.backendRestarting === true;
   if (config.backendReady) {
     active.backendRecoveryReason = undefined;
     active.backendRecoveryDetail = undefined;
-    return;
+    return true;
   }
   if (
     config.backendReady === false &&
@@ -385,6 +392,7 @@ export function applyRuntimeConfigUpdate(
         desired === "running" ? "managed-backend-unreachable" : "managed-runtime-offline";
     }
   }
+  return true;
 }
 
 export function __resetRuntimeTransitionForTests(): void {

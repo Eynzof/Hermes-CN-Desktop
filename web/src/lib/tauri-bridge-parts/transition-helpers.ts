@@ -10,16 +10,29 @@ import {
   applyRuntimeConfigUpdate,
   runWithRuntimeTransition,
 } from "../runtime-transition";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "../session-profile";
 import { assertCompatible, verifyBackendVersion } from "../version-check";
 import { ensureInvoke, invokeCommand } from "./ipc-helpers";
 
 export async function refreshGatewayUrlWithTransition(options?: {
   settleTransition?: boolean;
 }): Promise<{ gatewayUrl: string; sessionToken?: string }> {
+  const startSwitchGen = getProfileSwitchGeneration();
   const result = await invokeCommand<{ gatewayUrl: string; sessionToken?: string }>("refresh_gateway_url");
   const config = await invokeCommand<Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>>("get_runtime_config");
   if (window.__HERMES_RUNTIME__) {
     const active = window.__HERMES_RUNTIME__;
+    const staleByNativeGen =
+      typeof active.profileGeneration === "number" &&
+      typeof config.profileGeneration === "number" &&
+      config.profileGeneration < active.profileGeneration;
+    const staleBySwitchGen =
+      !isCurrentProfileGeneration(startSwitchGen) &&
+      typeof config.profileGeneration !== "number" &&
+      Boolean(config.currentProfile && active.currentProfile && config.currentProfile !== active.currentProfile);
+    if (staleByNativeGen || staleBySwitchGen) {
+      return result;
+    }
     if (active.backendRecoveryReason === "managed-backend-unreachable" && config.backendReady) {
       // The native snapshot may still say ready after a child exits. Only
       // expose the workspace after probing the current process and version.
@@ -30,8 +43,10 @@ export async function refreshGatewayUrlWithTransition(options?: {
       if (checked.kind !== "ok") assertCompatible();
       active.backendRecoveryReason = undefined;
     }
-    applyRuntimeConfigUpdate(active, config, options);
-    window.dispatchEvent(new Event("hermes-runtime-changed"));
+    const applied = applyRuntimeConfigUpdate(active, config, options);
+    if (applied) {
+      window.dispatchEvent(new Event("hermes-runtime-changed"));
+    }
   }
   return result;
 }
@@ -42,9 +57,16 @@ async function invokeBackupImport(input?: BackupImportInput): Promise<BackupImpo
     ? await inv<BackupImportResult>("backup_import_profile", { input })
     : await inv<BackupImportResult>("backup_import_profile");
   if (!result.softSwitched && (result.ok || result.recoveredPreviousProfile)) {
-    await refreshGatewayUrlWithTransition({ settleTransition: true }).catch((error) => {
-      console.warn("Failed to refresh the connection after backup import", error);
-    });
+    const latestGen = window.__HERMES_RUNTIME__?.profileGeneration;
+    const alreadyStale =
+      typeof latestGen === "number" &&
+      typeof result.profileGeneration === "number" &&
+      result.profileGeneration < latestGen;
+    if (!alreadyStale) {
+      await refreshGatewayUrlWithTransition({ settleTransition: true }).catch((error) => {
+        console.warn("Failed to refresh the connection after backup import", error);
+      });
+    }
   }
   return result;
 }

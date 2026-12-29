@@ -504,6 +504,10 @@ const tauriBridge = {
     return window.__HERMES_RUNTIME__;
   },
 
+  fetchRuntimeConfig() {
+    return invokeCommand<Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>>("get_runtime_config");
+  },
+
   async refreshGatewayUrl(): Promise<{ gatewayUrl: string; sessionToken?: string }> {
     return refreshGatewayUrlWithTransition();
   },
@@ -1092,6 +1096,7 @@ export async function installTauriBridge(): Promise<void> {
     sessionToken?: string;
     kernelVersion?: string;
     currentProfile: string;
+    profileGeneration?: number;
     connectionMode?: "managed" | "local" | "remote";
     portable?: boolean;
     nativeGateway?: boolean;
@@ -1185,6 +1190,7 @@ export async function installTauriBridge(): Promise<void> {
     sessionToken: config.sessionToken,
     kernelVersion: config.kernelVersion,
     currentProfile: config.currentProfile,
+    profileGeneration: config.profileGeneration,
     connectionMode,
     portable: config.portable ?? false,
     nativeGateway: config.nativeGateway ?? false,

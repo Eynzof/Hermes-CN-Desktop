@@ -396,6 +396,120 @@ describe("isTauriDevMode", () => {
     expect(mockInvoke).not.toHaveBeenCalledWith("refresh_gateway_url", undefined);
   });
 
+  it("refuses stale get_runtime_config snapshot delivered after a newer beta switch during backup fallback refresh (R5 P0)", async () => {
+    await installTauriBridge();
+    window.dispatchEvent = vi.fn();
+    window.__HERMES_RUNTIME__!.currentProfile = "alpha";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 8;
+
+    let releaseStaleConfig!: (value: unknown) => void;
+    const staleImportResult = {
+      ok: true,
+      canceled: false,
+      targetProfileName: "restored-work",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      importedEntries: ["config.yaml"],
+      fileCount: 1,
+      totalBytes: 64,
+      warnings: [],
+      profileGeneration: 9,
+    };
+
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "backup_import_profile") return Promise.resolve(staleImportResult);
+      if (command === "refresh_gateway_url") {
+        return Promise.resolve({ gatewayUrl: "ws://127.0.0.1:49152/api/ws" });
+      }
+      if (command === "get_runtime_config") {
+        return new Promise((resolve) => { releaseStaleConfig = resolve; });
+      }
+      return Promise.resolve({});
+    });
+
+    const pendingImport = window.hermesDesktop!.importProfileBackup!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseStaleConfig).toBeTypeOf("function");
+
+    // Before the held get_runtime_config(restored-work, gen=9) delivers, beta switch commits at gen=10.
+    window.__HERMES_RUNTIME__!.currentProfile = "beta";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 10;
+
+    releaseStaleConfig({
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      currentProfile: "restored-work",
+      profileGeneration: 9,
+      backendReady: true,
+      connectionMode: "managed",
+    });
+
+    await pendingImport;
+    expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("beta");
+    expect((window.__HERMES_RUNTIME__ as any)?.profileGeneration).toBe(10);
+    expect(window.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it("keeps beta when refresh_gateway_url is held during fallback restore and releases after beta switch completes (R5 P0)", async () => {
+    await installTauriBridge();
+    window.dispatchEvent = vi.fn();
+    window.__HERMES_RUNTIME__!.currentProfile = "alpha";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 8;
+
+    let releaseRefresh!: (value: unknown) => void;
+    let currentRuntime = {
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      currentProfile: "restored-work",
+      profileGeneration: 9,
+      backendReady: true,
+      connectionMode: "managed",
+    };
+
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "backup_import_profile") {
+        return Promise.resolve({
+          ok: true,
+          canceled: false,
+          targetProfileName: "restored-work",
+          apiBaseUrl: "http://127.0.0.1:49152",
+          gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+          importedEntries: ["config.yaml"],
+          fileCount: 1,
+          totalBytes: 64,
+          warnings: [],
+          profileGeneration: 9,
+        });
+      }
+      if (command === "refresh_gateway_url") {
+        return new Promise((resolve) => { releaseRefresh = resolve; });
+      }
+      if (command === "get_runtime_config") {
+        return Promise.resolve({ ...currentRuntime });
+      }
+      return Promise.resolve({});
+    });
+
+    const pendingImport = window.hermesDesktop!.importProfileBackup!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseRefresh).toBeTypeOf("function");
+
+    // Beta switch completes while refresh_gateway_url is held.
+    currentRuntime = {
+      ...currentRuntime,
+      currentProfile: "beta",
+      profileGeneration: 10,
+    };
+    window.__HERMES_RUNTIME__!.currentProfile = "beta";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 10;
+
+    releaseRefresh({ gatewayUrl: "ws://127.0.0.1:49152/api/ws" });
+    const returned = await pendingImport;
+    expect(returned.profileGeneration).toBe(9);
+    expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("beta");
+    expect((window.__HERMES_RUNTIME__ as any)?.profileGeneration).toBe(10);
+  });
+
   it("mounts the renderer without waiting when the managed runtime is intentionally offline", async () => {
     (globalThis as any).window.__TAURI_INTERNALS__ = {};
     mockInvoke.mockImplementation((command: string) => {

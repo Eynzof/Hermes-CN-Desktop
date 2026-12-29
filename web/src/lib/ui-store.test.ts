@@ -449,4 +449,62 @@ describe("debounced writes across soft profile switch (#2)", () => {
       profile: "beta",
     });
   });
+
+  it("reloadUiStoreForProfile rejects mismatched snapshot owner/generation and blocks disk writes when snapshot fails or kv is null (R5 P0/P2)", async () => {
+    const bridge = installBridge();
+    (window as any).__HERMES_RUNTIME__ = { currentProfile: "restored-work", profileGeneration: 9 };
+    const {
+      reloadUiStoreForProfile,
+      isUiStoreReady,
+      readUiValue,
+      writeUiValue,
+    } = await loadUiStore();
+
+    // 1. Mismatched snapshot owner (`beta` gen 10) rejected as stale for `restored-work` gen 9.
+    bridge.uiStoreSnapshot.mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "beta", owner: "beta" },
+      profile: "beta",
+      profileGeneration: 10,
+    });
+    const stale = await reloadUiStoreForProfile({
+      expectedProfile: "restored-work",
+      expectedNativeGeneration: 9,
+      kvOverrides: { "hermes.active-profile": "restored-work" },
+    });
+    expect(stale).toEqual({ ok: false, reason: "stale" });
+
+    // 2. Malformed `{ kv: null }` returns explicit failure, skips kvOverrides, and gates persistence.
+    bridge.uiStoreSnapshot.mockResolvedValueOnce({ kv: null as any });
+    const bad = await reloadUiStoreForProfile({
+      expectedProfile: "restored-work",
+      expectedNativeGeneration: 9,
+      kvOverrides: { "hermes.active-profile": "restored-work" },
+    });
+    expect(bad).toMatchObject({ ok: false, reason: "invalid-snapshot" });
+    expect(isUiStoreReady()).toBe(false);
+    expect(readUiValue("hermes.active-profile", "")).toBe("");
+    writeUiValue("hermes.active-profile", "restored-work");
+    expect(bridge.uiStoreSetKv).not.toHaveBeenCalled();
+
+    // 3. Valid recovery re-enables hydration and persistence.
+    bridge.uiStoreSnapshot.mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "work" },
+      profile: "restored-work",
+      profileGeneration: 9,
+    });
+    const recovered = await reloadUiStoreForProfile({
+      expectedProfile: "restored-work",
+      expectedNativeGeneration: 9,
+      kvOverrides: { "hermes.active-profile": "restored-work" },
+    });
+    expect(recovered).toEqual({ ok: true, profile: "restored-work", profileGeneration: 9 });
+    expect(isUiStoreReady()).toBe(true);
+    expect(readUiValue("hermes.active-profile", "")).toBe("restored-work");
+    writeUiValue("hermes.active-profile", "restored-work");
+    expect(bridge.uiStoreSetKv).toHaveBeenCalledWith({
+      key: "hermes.active-profile",
+      value: "restored-work",
+      profile: "restored-work",
+    });
+  });
 });

@@ -139,6 +139,10 @@ pub struct BackupImportResult {
     /// without restarting the backend process or interrupting other profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soft_switched: Option<bool>,
+    /// Authoritative monotonic `AppState.profile_generation` committed by this
+    /// restore so delayed results can never supersede a newer profile switch (R5 P0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_generation: Option<u64>,
 }
 
 fn unix_timestamp() -> u64 {
@@ -1355,6 +1359,7 @@ struct SoftSwitchRestoreOutcome {
     ok: bool,
     api_base_url: Option<String>,
     gateway_url: Option<String>,
+    profile_generation: Option<u64>,
     warning: Option<String>,
     error: Option<String>,
 }
@@ -1519,6 +1524,7 @@ fn soft_switch_restored_profile(
             ok: false,
             api_base_url: None,
             gateway_url: None,
+            profile_generation: None,
             warning: None,
             error: Some(reason),
         });
@@ -1531,6 +1537,7 @@ fn soft_switch_restored_profile(
             ok: false,
             api_base_url: None,
             gateway_url: None,
+            profile_generation: None,
             warning: None,
             error: Some(reason),
         });
@@ -1542,6 +1549,7 @@ fn soft_switch_restored_profile(
         .profile_generation
         .checked_add(1)
         .expect("exhausted profile generations");
+    let committed_gen = inner.profile_generation;
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home_str;
     restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
@@ -1549,6 +1557,7 @@ fn soft_switch_restored_profile(
         ok: true,
         api_base_url: Some(inner.api_base_url.clone()),
         gateway_url: Some(inner.gateway_url.clone()),
+        profile_generation: Some(committed_gen),
         warning: sticky_warning,
         error: None,
     };
@@ -1561,14 +1570,19 @@ fn commit_restored_profile_state(
     state: &AppState,
     target_profile: &str,
     target_home: &str,
-) -> AppResult<()> {
+) -> AppResult<u64> {
     let sandbox_offline = crate::ui_store::artifact_sandbox_offline(target_home);
     let mut inner = state.inner.lock()?;
     inner.invalidate_backend();
+    inner.profile_generation = inner
+        .profile_generation
+        .checked_add(1)
+        .expect("exhausted profile generations");
+    let committed_gen = inner.profile_generation;
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
     restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
-    Ok(())
+    Ok(committed_gen)
 }
 
 #[derive(Debug, Clone)]
@@ -1850,7 +1864,8 @@ where
                        session_token: Option<String>,
                        error: Option<String>,
                        recovered_previous_profile: Option<bool>,
-                       soft_switched: Option<bool>| {
+                       soft_switched: Option<bool>,
+                       profile_generation: Option<u64>| {
         BackupImportResult {
             ok,
             canceled: false,
@@ -1868,6 +1883,7 @@ where
             recovered_previous_profile,
             paused_cron_jobs,
             soft_switched,
+            profile_generation,
         }
     };
 
@@ -1883,6 +1899,7 @@ where
             Some(reason),
             None,
             None,
+            None,
         ));
     }
 
@@ -1894,6 +1911,7 @@ where
                 None,
                 None,
                 Some(reason),
+                None,
                 None,
                 None,
             ));
@@ -1910,6 +1928,7 @@ where
                     None,
                     None,
                     Some(true),
+                    outcome.profile_generation,
                 );
                 if let Some(warning) = outcome.warning {
                     result.warnings.push(warning);
@@ -1934,6 +1953,7 @@ where
                     outcome.error,
                     None,
                     None,
+                    None,
                 ));
             }
             restart::stop_current_dashboard(state, &lock).await?;
@@ -1953,7 +1973,8 @@ where
                     write_active_profile_sticky(&base, &target_profile).err().map(|err| {
                         format!("已恢复并切换，但写入 active_profile 失败：{}", err)
                     });
-                commit_restored_profile_state(state, &target_profile, &target_home_string)?;
+                let committed_gen =
+                    commit_restored_profile_state(state, &target_profile, &target_home_string)?;
                 let mut result = base_result(
                     true,
                     respawn.api_base_url,
@@ -1962,24 +1983,29 @@ where
                     None,
                     None,
                     None,
+                    Some(committed_gen),
                 );
                 if let Some(warning) = sticky_warning {
                     result.warnings.push(warning);
                 }
                 Ok(result)
             }
-            RespawnOutcome::Recovered { error } => Ok(base_result(
-                false,
-                respawn.api_base_url,
-                respawn.gateway_url,
-                respawn.session_token,
-                Some(format!(
-                    "备份已恢复为 profile {}，但启动失败：{}。已恢复到原 profile {}。",
-                    target_profile, error, previous_profile
-                )),
-                Some(true),
-                None,
-            )),
+            RespawnOutcome::Recovered { error } => {
+                let recovered_gen = state.inner.lock().ok().map(|i| i.profile_generation);
+                Ok(base_result(
+                    false,
+                    respawn.api_base_url,
+                    respawn.gateway_url,
+                    respawn.session_token,
+                    Some(format!(
+                        "备份已恢复为 profile {}，但启动失败：{}。已恢复到原 profile {}。",
+                        target_profile, error, previous_profile
+                    )),
+                    Some(true),
+                    None,
+                    recovered_gen,
+                ))
+            }
             RespawnOutcome::Down {
                 error,
                 recovery_error,
@@ -1994,6 +2020,7 @@ where
                 )),
                 Some(false),
                 None,
+                None,
             )),
         },
         Err(err) => Ok(base_result(
@@ -2003,6 +2030,7 @@ where
             None,
             Some(format!("备份已恢复，但托管网关重启失败：{}", err)),
             Some(false),
+            None,
             None,
         )),
     }
@@ -3071,6 +3099,29 @@ mod tests {
             entries.is_empty(),
             "hidden staging dir with secrets must be discarded when LifecycleLock::acquire fails, found: {:?}",
             entries.iter().map(|e| e.path()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn r5_p0_commit_restored_profile_state_advances_profile_generation() {
+        let tmp = TempDir::new().unwrap();
+        let target_home = tmp.path().join("profiles/restored-work");
+        fs::create_dir_all(&target_home).unwrap();
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.current_profile = "alpha".to_string();
+            inner.profile_generation = 8;
+        }
+
+        commit_restored_profile_state(&state, "restored-work", &target_home.to_string_lossy())
+            .unwrap();
+
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.current_profile, "restored-work");
+        assert_eq!(
+            inner.profile_generation, 9,
+            "restart-fallback commit must monotonically advance profile_generation"
         );
     }
 }

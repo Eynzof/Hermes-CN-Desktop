@@ -2,6 +2,10 @@ import type { HermesMessageMetadata } from "@hermes/protocol";
 
 export interface UiStoreSnapshot {
   kv: Record<string, unknown>;
+  /** Authoritative profile owner stamped by Rust `AppState` (R5 P0). */
+  profile?: string;
+  /** Authoritative monotonic `profile_generation` stamped by Rust `AppState` (R5 P0). */
+  profileGeneration?: number;
 }
 
 export interface UiTurnStats {
@@ -60,11 +64,21 @@ let storeProfile: string | undefined;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let storeReadable = false;
-let initPromise: Promise<void> | null = null;
+let initPromise: Promise<UiStoreLoadResult> | null = null;
+
+export type UiStoreLoadResult =
+  | { ok: true; profile?: string; profileGeneration?: number }
+  | {
+      ok: false;
+      reason: "stale" | "snapshot-error" | "invalid-snapshot";
+      error?: string;
+    };
 
 export interface LoadUiStoreOptions {
   /** 期望写入的档案名；若 snapshot 返回时运行时已切至其他档案则丢弃。 */
   expectedProfile?: string;
+  /** 期望匹配的原生 profile_generation；若与 snapshot 或最新运行时不一致则丢弃（R5 P0）。 */
+  expectedNativeGeneration?: number;
   /** 调用方提供的代次守卫；返回 true 时丢弃该次 snapshot。 */
   isStale?: () => boolean;
   /**
@@ -126,6 +140,12 @@ function currentRuntimeProfile(): string | undefined {
   return name || undefined;
 }
 
+function currentRuntimeProfileGeneration(): number | undefined {
+  if (typeof window === "undefined") return undefined;
+  const gen = window.__HERMES_RUNTIME__?.profileGeneration;
+  return typeof gen === "number" ? gen : undefined;
+}
+
 function activeStoreProfile(): string | undefined {
   return storeProfile ?? currentRuntimeProfile();
 }
@@ -137,6 +157,11 @@ function commitPersistedKey(
   ownerProfile?: string,
   isCurrentGeneration = true,
 ): void {
+  // Fail-closed: once hydration explicitly ran and failed (`storeReadable === false`),
+  // refuse to persist writes to disk/storage until a valid reload succeeds (R5 P2).
+  if (initialized && !storeReadable) {
+    return;
+  }
   const native = bridge();
   if (op === "set" && typeof native?.uiStoreSetKv === "function") {
     const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
@@ -186,26 +211,73 @@ function ensureUnloadFlush(): void {
   window.addEventListener("beforeunload", flushDebouncedUiWrites);
 }
 
-export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
-  if (!options && initialized) return;
+function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadResult> {
+  if (!options && initialized) {
+    return Promise.resolve(
+      storeReadable
+        ? { ok: true, profile: storeProfile }
+        : { ok: false, reason: "invalid-snapshot" },
+    );
+  }
   if (!options && initPromise) return initPromise;
   const seq = ++loadSeq;
   const expectedProfile = options?.expectedProfile?.trim() || currentRuntimeProfile();
-  const isSuperseded = () => {
+  const explicitNativeGen =
+    typeof options?.expectedNativeGeneration === "number"
+      ? options.expectedNativeGeneration
+      : undefined;
+  const isSuperseded = (snapshotProfile?: string, snapshotGen?: number) => {
     if (seq !== loadSeq) return true;
     if (options?.isStale?.()) return true;
     const liveProfile = currentRuntimeProfile();
+    const liveNativeGen = currentRuntimeProfileGeneration();
     if (expectedProfile && liveProfile && liveProfile !== expectedProfile) return true;
+    if (expectedProfile && snapshotProfile && snapshotProfile !== expectedProfile) return true;
+    if (
+      typeof explicitNativeGen === "number" &&
+      typeof liveNativeGen === "number" &&
+      liveNativeGen > explicitNativeGen
+    ) {
+      return true;
+    }
+    if (
+      typeof explicitNativeGen === "number" &&
+      typeof snapshotGen === "number" &&
+      snapshotGen !== explicitNativeGen
+    ) {
+      return true;
+    }
+    if (
+      typeof snapshotGen === "number" &&
+      typeof liveNativeGen === "number" &&
+      snapshotGen < liveNativeGen
+    ) {
+      return true;
+    }
     return false;
   };
-  let run: Promise<void> | null = null;
-  run = (async () => {
+  let run: Promise<UiStoreLoadResult> | null = null;
+  run = (async (): Promise<UiStoreLoadResult> => {
     let nextKv: Record<string, unknown> = {};
     let readable = false;
+    let snapshotProfile: string | undefined;
+    let snapshotGen: number | undefined;
+    let failureReason: "snapshot-error" | "invalid-snapshot" = "invalid-snapshot";
+    let failureError: string | undefined;
     try {
       const native = bridge();
       if (typeof native?.uiStoreSnapshot === "function") {
         const snapshot = await native.uiStoreSnapshot();
+        if (snapshot && typeof snapshot === "object") {
+          snapshotProfile =
+            typeof snapshot.profile === "string" && snapshot.profile.trim()
+              ? snapshot.profile.trim()
+              : undefined;
+          snapshotGen =
+            typeof snapshot.profileGeneration === "number"
+              ? snapshot.profileGeneration
+              : undefined;
+        }
         if (
           snapshot &&
           typeof snapshot.kv === "object" &&
@@ -217,6 +289,7 @@ export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
         } else {
           nextKv = {};
           readable = false;
+          failureReason = "invalid-snapshot";
         }
       } else {
         // Web mode (or partial test stub without uiStoreSnapshot): load from localStorage backup.
@@ -232,47 +305,73 @@ export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
               readable = true;
             } else {
               readable = false;
+              failureReason = "invalid-snapshot";
             }
           }
-        } catch {
+        } catch (error) {
           // Corrupted or unreadable backup — keep fail-closed readable=false.
           nextKv = {};
           readable = false;
+          failureReason = "snapshot-error";
+          failureError = error instanceof Error ? error.message : String(error);
         }
       }
-    } catch {
+    } catch (error) {
       nextKv = {};
       readable = false;
+      failureReason = "snapshot-error";
+      failureError = error instanceof Error ? error.message : String(error);
     }
-    if (isSuperseded()) {
+    if (isSuperseded(snapshotProfile, snapshotGen)) {
       if (initPromise === run) {
         initPromise = null;
       }
-      return;
+      return { ok: false, reason: "stale" };
+    }
+    if (!readable) {
+      kvCache = {};
+      storeReadable = false;
+      initialized = true;
+      storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
+      generation += 1;
+      installGlobalUiStoreBridge();
+      notify();
+      return { ok: false, reason: failureReason, error: failureError };
     }
     if (options?.kvOverrides) {
       nextKv = { ...nextKv, ...clone(options.kvOverrides) };
     }
     kvCache = nextKv;
-    storeReadable = readable;
+    storeReadable = true;
     initialized = true;
-    storeProfile = expectedProfile ?? currentRuntimeProfile();
+    storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
     generation += 1;
     installGlobalUiStoreBridge();
     notify();
+    return { ok: true, profile: storeProfile, profileGeneration: snapshotGen };
   })();
   initPromise = run;
   return run;
 }
 
-export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void> {
+export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
+  await loadUiStoreInternal(options);
+}
+
+export async function reloadUiStoreForProfile(
+  options?: LoadUiStoreOptions,
+): Promise<UiStoreLoadResult> {
   // Flush any pending debounced writes under their captured originating profile
   // before wiping/reloading `kvCache` for the newly active profile (#2).
   flushDebouncedUiWrites();
   initPromise = null;
   initialized = false;
   storeReadable = false;
-  await initUiStore(options);
+  return loadUiStoreInternal(options);
+}
+
+export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void> {
+  await reloadUiStoreForProfile(options);
 }
 
 /** Whether the UI store finished loading cleanly from disk/storage (false before init or after read error). */

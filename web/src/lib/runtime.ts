@@ -160,6 +160,8 @@ export interface MemoryMutationResult {
 
 export interface UiStoreSnapshot {
   kv: Record<string, unknown>;
+  profile?: string;
+  profileGeneration?: number;
 }
 
 export interface UiTurnStats {
@@ -515,6 +517,8 @@ declare global {
       /** Kernel version from the active managed runtime install record. */
       kernelVersion?: string;
       currentProfile?: string;
+      /** Authoritative monotonic native profile_generation from AppState (R5 P0). */
+      profileGeneration?: number;
       /** "managed" for desktop-owned runtime, "local"/"remote" for attached backends. */
       connectionMode?: ConnectionMode;
       principal?: string;
@@ -610,6 +614,8 @@ declare global {
       hotUpdateBackend?(input: { sourceRoot?: string; skipGit?: boolean }): Promise<import("@hermes/protocol").HotUpdateBackendResult>;
       onHotUpdateProgress?(handler: (payload: import("@hermes/protocol").HotUpdateProgressPayload) => void): () => void;
       getRuntimeConfig?(): Window["__HERMES_RUNTIME__"];
+      /** Authoritative async IPC read of native AppState runtime config (R5 P0). */
+      fetchRuntimeConfig?(): Promise<Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>>;
       refreshGatewayUrl?(): Promise<{ gatewayUrl: string; sessionToken?: string }>;
       getRuntimeInfo?(): Promise<RuntimeInfo>;
       checkRuntimeUpdate?(): Promise<RuntimeUpdateCheckResult>;
@@ -823,11 +829,24 @@ export const runtime = {
     return window.__HERMES_RUNTIME__?.currentProfile ?? getWebappActiveProfile();
   },
 
+  isProfileGenerationStale(profileGeneration?: number): boolean {
+    const latest = window.__HERMES_RUNTIME__?.profileGeneration;
+    return (
+      typeof latest === "number" &&
+      typeof profileGeneration === "number" &&
+      profileGeneration < latest
+    );
+  },
+
   // 切换档案保留当前 GatewayLink、后端地址和认证状态。
-  applySwitchProfileResult(result: SwitchProfileResult): void {
-    if (result.ok && result.profileName && window.__HERMES_RUNTIME__) {
-      window.__HERMES_RUNTIME__.currentProfile = result.profileName;
+  applySwitchProfileResult(result: SwitchProfileResult): boolean {
+    if (!result.ok || !result.profileName || !window.__HERMES_RUNTIME__) return false;
+    if (this.isProfileGenerationStale(result.profileGeneration)) return false;
+    window.__HERMES_RUNTIME__.currentProfile = result.profileName;
+    if (typeof result.profileGeneration === "number") {
+      window.__HERMES_RUNTIME__.profileGeneration = result.profileGeneration;
     }
+    return true;
   },
 
   // After set_yolo_mode restarts the managed runtime, the session token rotated
@@ -862,22 +881,39 @@ export const runtime = {
     if (result.sessionToken) window.__HERMES_RUNTIME__.sessionToken = result.sessionToken;
     if (result.targetProfileName) window.__HERMES_RUNTIME__.currentProfile = result.targetProfileName;
   },
-  applyBackupImportResult(result: BackupImportResult): void {
-    if ((!result.ok && !result.recoveredPreviousProfile) || !window.__HERMES_RUNTIME__) return;
+  applyBackupImportResult(result: BackupImportResult): boolean {
+    if ((!result.ok && !result.recoveredPreviousProfile) || !window.__HERMES_RUNTIME__) return false;
+    const active = window.__HERMES_RUNTIME__;
+    if (this.isProfileGenerationStale(result.profileGeneration)) return false;
+    if (
+      result.ok &&
+      result.targetProfileName &&
+      typeof active.profileGeneration === "number" &&
+      typeof result.profileGeneration === "number" &&
+      result.profileGeneration === active.profileGeneration &&
+      active.currentProfile &&
+      active.currentProfile !== result.targetProfileName
+    ) {
+      return false;
+    }
+    if (typeof result.profileGeneration === "number") {
+      active.profileGeneration = result.profileGeneration;
+    }
     if (result.ok && result.softSwitched) {
-      if (result.targetProfileName) window.__HERMES_RUNTIME__.currentProfile = result.targetProfileName;
-      return;
+      if (result.targetProfileName) active.currentProfile = result.targetProfileName;
+      return true;
     }
     // Backup restore may have switched backend/profile; re-verify.
     resetVersionCheck();
     if (result.apiBaseUrl) {
-      if (window.__HERMES_RUNTIME__.apiBaseUrl) {
-        window.__HERMES_RUNTIME__.apiBaseUrl = result.apiBaseUrl;
+      if (active.apiBaseUrl) {
+        active.apiBaseUrl = result.apiBaseUrl;
       }
-      window.__HERMES_RUNTIME__.dashboardApiBaseUrl = result.apiBaseUrl;
+      active.dashboardApiBaseUrl = result.apiBaseUrl;
     }
-    if (result.gatewayUrl) window.__HERMES_RUNTIME__.gatewayUrl = result.gatewayUrl;
-    if (result.sessionToken) window.__HERMES_RUNTIME__.sessionToken = result.sessionToken;
-    if (result.ok && result.targetProfileName) window.__HERMES_RUNTIME__.currentProfile = result.targetProfileName;
+    if (result.gatewayUrl) active.gatewayUrl = result.gatewayUrl;
+    if (result.sessionToken) active.sessionToken = result.sessionToken;
+    if (result.ok && result.targetProfileName) active.currentProfile = result.targetProfileName;
+    return true;
   },
 };
