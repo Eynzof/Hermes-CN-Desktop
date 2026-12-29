@@ -1,7 +1,7 @@
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { resolveSessionIdAliases } from "@/lib/session-map";
 import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
-import { isSharedSessionId } from "@/lib/session-profile";
+import { isSharedSessionId, launchProfile } from "@/lib/session-profile";
 import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 import { runtime } from "@/lib/runtime";
 /**
@@ -541,10 +541,12 @@ export function rememberSessionWorkspace(
 
   const map = readRawSessionWorkspaceMap();
   const cleanProfile = profile?.trim();
+  const clearObsoleteBare = Boolean(cleanProfile && isLegacyBareKeyOwner(cleanProfile));
   const aliases = resolveSessionIdAliases(normalizedSessionId, { includeExpired: true });
   for (const alias of aliases.length > 0 ? aliases : [normalizedSessionId]) {
     if (cleanProfile) {
       map[scopedSessionKey({ id: alias, profile: cleanProfile })] = normalizedPath;
+      if (clearObsoleteBare) delete map[alias];
     } else {
       map[alias] = normalizedPath;
     }
@@ -596,6 +598,7 @@ export function moveSessionWorkspaces(
   if (!normalizedPath) return;
   const map = readRawSessionWorkspaceMap();
   const cleanProfile = profile?.trim();
+  const clearObsoleteBare = Boolean(cleanProfile && isLegacyBareKeyOwner(cleanProfile));
   let changed = false;
   for (const sessionId of sessionIds) {
     const key = sessionId?.trim();
@@ -607,6 +610,10 @@ export function moveSessionWorkspaces(
         : alias;
       if (map[storageKey] !== normalizedPath) {
         map[storageKey] = normalizedPath;
+        changed = true;
+      }
+      if (clearObsoleteBare && alias in map) {
+        delete map[alias];
         changed = true;
       }
     }
@@ -629,11 +636,13 @@ export interface WorkspaceSessionEntry {
 export function sessionRefsInWorkspace(path: string): WorkspaceSessionEntry[] {
   const normalized = normalizeWorkspacePath(path);
   if (!normalized) return [];
+  const rawMap = readRawSessionWorkspaceMap();
   const conn = currentConnectionScope();
   const allowBare = isLegacyBareKeyOwner(undefined);
+  const launchOwner = launchProfile();
   const seen = new Set<string>();
   const out: WorkspaceSessionEntry[] = [];
-  for (const [rawKey, workspacePath] of Object.entries(readRawSessionWorkspaceMap())) {
+  for (const [rawKey, workspacePath] of Object.entries(rawMap)) {
     if (workspacePath !== normalized) continue;
     const parsed = parseScopedSessionKey(rawKey);
     if (parsed) {
@@ -644,7 +653,9 @@ export function sessionRefsInWorkspace(path: string): WorkspaceSessionEntry[] {
       out.push({ sessionId: parsed.sessionId, profile: parsed.profile, scoped: true });
       continue;
     }
-    if (!allowBare) continue;
+    if (!allowBare || isSharedSessionId(rawKey)) continue;
+    // Owner's explicit scoped mapping (even to another path like /manual) supersedes any obsolete bare key.
+    if (scopedSessionKey({ id: rawKey, profile: launchOwner, connection: conn }) in rawMap) continue;
     const dedupe = `\0${rawKey}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);

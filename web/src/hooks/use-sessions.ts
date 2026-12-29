@@ -76,16 +76,19 @@ import {
   DELETE_SESSION_CONCURRENCY,
   archiveSessionRequest,
   archiveSessionsInBatches,
+  captureRemovedArchiveCacheEntries,
   deleteSessionRequest,
   deleteSessionsInBatches,
   describeArchiveFailure,
   normalizeSessionTargets,
+  restoreRemovedArchiveCacheEntries,
   type ArchiveSessionsFailure,
   type ArchiveSessionsResult,
   type ArchiveTargetRef,
   type DeleteSessionsFailure,
   type DeleteSessionsResult,
   type NormalizedSessionTarget,
+  type RemovedArchiveCacheEntries,
   type SessionTarget,
 } from "@/lib/session-bulk-ops";
 import {
@@ -623,8 +626,7 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
         return {
           fence,
           skipped: true,
-          sessionSnapshots: [] as Array<[readonly unknown[], SessionsResponse | undefined]>,
-          searchSnapshots: [] as Array<[readonly unknown[], { results: SearchResult[] } | undefined]>,
+          removed: { listRows: [], searchItems: [] } as RemovedArchiveCacheEntries,
           lists,
           searches,
           preserveBareKey,
@@ -632,27 +634,16 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
         };
       }
       await Promise.all([qc.cancelQueries(lists), qc.cancelQueries(searches)]);
-      const sessionSnapshots = qc.getQueriesData<SessionsResponse>(lists);
-      const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>(searches);
+      const removed = captureRemovedArchiveCacheEntries(qc, lists, searches, id);
       const validAfterCancel = isConnectionFenceValid(fence);
       if (validAfterCancel) {
         qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
         qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
       }
 
-      const snapshots = {
-        fence,
-        skipped: !validAfterCancel,
-        sessionSnapshots,
-        searchSnapshots,
-        lists,
-        searches,
-        preserveBareKey,
-      };
+      const snapshots = { fence, skipped: !validAfterCancel, removed, lists, searches, preserveBareKey };
       if (!recordUndoToast) return { ...snapshots, title: undefined };
-      const row = sessionSnapshots
-        .map(([, data]) => data?.sessions.find((session) => session.id === id))
-        .find(Boolean);
+      const row = removed.listRows[0]?.row;
       const override = resolveSessionTitleOverride(readSessionTitleOverrides(), id, profile);
       return {
         ...snapshots,
@@ -677,12 +668,11 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
         rememberArchivedSession({ sessionId: id, profile, title: context.title, wasPinned, previousFolderId });
       }
     },
-    onError: (_error, _target, context) => {
+    onError: (_error, { id }, context) => {
       if (!context || context.skipped) return;
       const restore = () => {
         if (!isSameBackendHost(context.fence)) return;
-        for (const [queryKey, data] of context.sessionSnapshots) qc.setQueryData(queryKey, data);
-        for (const [queryKey, data] of context.searchSnapshots) qc.setQueryData(queryKey, data);
+        restoreRemovedArchiveCacheEntries(qc, context.removed, id);
         void qc.invalidateQueries(context.lists);
         void qc.invalidateQueries(context.searches);
       };

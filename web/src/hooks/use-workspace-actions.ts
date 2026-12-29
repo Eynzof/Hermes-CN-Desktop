@@ -216,10 +216,9 @@ export function useWorkspaceActions() {
       rowsByBare.set(session.id, rowsByBare.has(session.id) ? null : session);
     }
     const lookupRow = (id: string, owner?: string): SessionSummary | undefined => {
-      if (owner) {
-        const exact = rowsByScoped.get(`${explicitProfile(owner)}\0${id}`);
-        if (exact) return exact;
-      }
+      // When owner is known, require an exact owner match so a visible row from
+      // another profile (e.g. default/id at /manual) never masks an off-page sibling.
+      if (owner) return rowsByScoped.get(`${explicitProfile(owner)}\0${id}`);
       return rowsByBare.get(id) ?? undefined;
     };
 
@@ -273,15 +272,13 @@ export function useWorkspaceActions() {
     } else {
       replaceWorkspaceProjectFolder(project.id, from, outcome.cwd);
     }
-    const movedSet = new Set(outcome.moved);
-    const notMovedSet = new Set([
-      ...outcome.busy,
-      ...outcome.notFound,
-      ...outcome.failed.map((f) => f.sessionKey),
-    ]);
+    const movedIdentitySet = new Set(
+      (outcome.movedTargets ?? []).map((item) => `${explicitProfile(item.profile)}\0${item.sessionKey}`),
+    );
     const movedByOwner = new Map<string, string[]>();
     for (const { target, owner } of targetEntries) {
-      if (!movedSet.has(target.sessionKey) || notMovedSet.has(target.sessionKey)) continue;
+      const wireIdentity = `${explicitProfile(target.profile)}\0${target.sessionKey}`;
+      if (!movedIdentitySet.has(wireIdentity)) continue;
       const ownerKey = owner?.trim() ?? "";
       movedByOwner.set(ownerKey, [...(movedByOwner.get(ownerKey) ?? []), target.sessionKey]);
     }

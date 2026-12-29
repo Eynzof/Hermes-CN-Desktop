@@ -50,7 +50,17 @@ function currentBackendFingerprint(): string {
 }
 
 function normalizeEndpointUrl(url: string | null | undefined): string {
-  return (url ?? "").trim().replace(/\/+$/, "").toLowerCase();
+  const trimmed = (url ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    // Align with connection-scope.ts & Rust src/connection.rs:430-452:
+    // lowercase protocol & host (origin) only; strictly preserve pathname & search case.
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin.toLowerCase()}${cleanPath}${parsed.search}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
 }
 
 /**

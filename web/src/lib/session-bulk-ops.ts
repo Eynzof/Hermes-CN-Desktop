@@ -15,7 +15,8 @@ import { runtime } from "@/lib/runtime";
 import { scopedSessionKey } from "@/lib/session-key";
 import { explicitProfile } from "@/lib/session-profile";
 import { deleteJSON, postJSON } from "@/lib/transport";
-import { MutationOkResponse } from "@hermes/protocol";
+import { MutationOkResponse, type SearchResult, type SessionSummary, type SessionsResponse } from "@hermes/protocol";
+import type { QueryClient } from "@tanstack/react-query";
 
 function isRemoteConnection(): boolean {
   return typeof window !== "undefined" && runtime.isRemote();
@@ -312,4 +313,55 @@ export function describeArchiveFailure(result: ArchiveSessionsResult): string | 
   const action = result.archived ? "归档" : "取消归档";
   const sample = result.failed[0]?.error ? `：${result.failed[0].error}` : "";
   return `已${action} ${result.successCount} 个对话，${result.failureCount} 个失败${sample}`;
+}
+
+export interface RemovedArchiveCacheEntries {
+  listRows: Array<{ queryKey: readonly unknown[]; row: SessionSummary; index: number }>;
+  searchItems: Array<{ queryKey: readonly unknown[]; items: SearchResult[] }>;
+}
+
+/** Capture only the target row(s) removed by an optimistic archive so rollback never overwrites sibling mutations. */
+export function captureRemovedArchiveCacheEntries(
+  qc: QueryClient,
+  lists: { queryKey: readonly unknown[] },
+  searches: { queryKey: readonly unknown[] },
+  id: string,
+): RemovedArchiveCacheEntries {
+  const listRows: RemovedArchiveCacheEntries["listRows"] = [];
+  for (const [queryKey, data] of qc.getQueriesData<SessionsResponse>(lists)) {
+    if (!data) continue;
+    const index = data.sessions.findIndex((session) => session.id === id);
+    if (index >= 0) listRows.push({ queryKey, row: data.sessions[index]!, index });
+  }
+  const searchItems: RemovedArchiveCacheEntries["searchItems"] = [];
+  for (const [queryKey, data] of qc.getQueriesData<{ results: SearchResult[] }>(searches)) {
+    const items = data?.results.filter((result) => result.session_id === id) ?? [];
+    if (items.length > 0) searchItems.push({ queryKey, items });
+  }
+  return { listRows, searchItems };
+}
+
+/** Surgically re-insert only the removed target row(s) while preserving sibling reads, renames, and arriving rows. */
+export function restoreRemovedArchiveCacheEntries(
+  qc: QueryClient,
+  removed: RemovedArchiveCacheEntries,
+  id: string,
+): void {
+  for (const { queryKey, row, index } of removed.listRows) {
+    qc.setQueryData<SessionsResponse>(queryKey, (current) => {
+      if (!current || current.sessions.some((s) => s.id === row.id)) return current;
+      const at = Math.min(index, current.sessions.length);
+      return {
+        ...current,
+        sessions: [...current.sessions.slice(0, at), row, ...current.sessions.slice(at)],
+        total: current.total + 1,
+      };
+    });
+  }
+  for (const { queryKey, items } of removed.searchItems) {
+    qc.setQueryData<{ results: SearchResult[] }>(queryKey, (current) => {
+      if (!current || current.results.some((r) => r.session_id === id)) return current;
+      return { ...current, results: [...items, ...current.results] };
+    });
+  }
 }
