@@ -125,6 +125,51 @@ export function showsUpdateIndicator(state: SoftwareUpdateState): boolean {
   return state.phase !== "idle" && state.phase !== "completed";
 }
 
+const PASSIVE_CHECK_ERROR_CODES = new Set([
+  "source_unconfigured",
+]);
+
+const CHECK_WARNING_DERIVED_ERROR_CODES = new Set([
+  "update_failed",
+  "incompatible",
+  "check_failed",
+  "network_error",
+  "offline",
+  "unauthorized",
+  "unauthenticated",
+  "forbidden",
+  "invite_required",
+]);
+
+/**
+ * 判断当前 `phase === "error"` 是否仅来自静默/被动检查更新阶段（无待装目标、无下载/安装进度）：
+ * - Rust `software_update_check` 失败时 `targets` 为空，并把 `warnings[0]` 写入 `error`
+ *   （未配置/无内测邀请为 `source_unconfigured`，离线/超时/缺 device ID 等为 `update_failed`）。
+ * - 若 `warnings` 中任一项包含 `verification_failed`（防止多组件检查掩盖签名校验失败），
+ *   或属于主动操作失败（下载、校验、安装、回滚、草稿保存、状态落盘）或已有待装 `targets`，均返回 false。
+ */
+export function isPassiveUpdateCheckError(state: SoftwareUpdateState): boolean {
+  if (state.phase !== "error") return false;
+  if (state.targets.length > 0) return false;
+  if (state.currentComponent != null || state.downloadedBytes > 0 || state.progress != null) {
+    return false;
+  }
+  if (state.warnings.some((w) => w.code.trim().toLowerCase() === "verification_failed")) {
+    return false;
+  }
+  const code = state.error?.code?.trim().toLowerCase();
+  if (!code) return false;
+  if (PASSIVE_CHECK_ERROR_CODES.has(code)) return true;
+  if (!CHECK_WARNING_DERIVED_ERROR_CODES.has(code)) return false;
+
+  const firstWarning = state.warnings[0];
+  return Boolean(
+    firstWarning &&
+      firstWarning.code.trim().toLowerCase() === code &&
+      firstWarning.detail === state.error?.detail,
+  );
+}
+
 export function updateImpact(state: SoftwareUpdateState): string {
   if (state.targets.some((target) => target.kind === "app")) return "下载期间可以继续使用，安装时需要重启应用。";
   if (state.targets.some((target) => target.kind === "runtime")) return "应用更新时会短暂重启内核，对话和设置将保留。";

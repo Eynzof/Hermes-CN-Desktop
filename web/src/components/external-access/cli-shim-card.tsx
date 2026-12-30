@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatCopyIcon, SysFailIcon, SysSuccessIcon } from "@hermes/icons";
 import { Alert, Badge, Button, CopyButton, type BadgeTone } from "@hermes/shared-ui";
 import {
@@ -38,6 +38,158 @@ function resolveBadge(status: ExternalAccessStatus): { tone: BadgeTone; label: s
   if (state === "conflict") return { tone: "warning", label: "存在同名冲突" };
   if (state === "broken") return { tone: "danger", label: "路径失效" };
   return { tone: "neutral", label: "未安装" };
+}
+
+interface CommandOverflowState {
+  hasOverflow: boolean;
+  left: boolean;
+  right: boolean;
+  thumbWidthPct: number;
+  thumbLeftPct: number;
+}
+
+const INITIAL_OVERFLOW: CommandOverflowState = {
+  hasOverflow: false,
+  left: false,
+  right: false,
+  thumbWidthPct: 100,
+  thumbLeftPct: 0,
+};
+
+function measureHorizontalOverflow(el: HTMLElement): CommandOverflowState {
+  const { clientWidth, scrollWidth, scrollLeft } = el;
+  if (clientWidth <= 0 || scrollWidth <= clientWidth + 1) {
+    return INITIAL_OVERFLOW;
+  }
+  const maxScroll = Math.max(1, scrollWidth - clientWidth);
+  const clampedScroll = Math.min(maxScroll, Math.max(0, scrollLeft));
+  const thumbWidthPct = Math.max(12, Math.min(100, (clientWidth / scrollWidth) * 100));
+  const thumbLeftPct = (clampedScroll / maxScroll) * (100 - thumbWidthPct);
+  return {
+    hasOverflow: true,
+    left: clampedScroll > 1,
+    right: clampedScroll < maxScroll - 1,
+    thumbWidthPct,
+    thumbLeftPct,
+  };
+}
+
+function CommandBarRow({
+  tag,
+  command,
+  barTestId,
+  codeTestId,
+}: {
+  tag: string;
+  command: string;
+  barTestId: string;
+  codeTestId: string;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [overflow, setOverflow] = useState<CommandOverflowState>(INITIAL_OVERFLOW);
+  const [scrolling, setScrolling] = useState(false);
+
+  const syncOverflow = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const next = measureHorizontalOverflow(el);
+    setOverflow((prev) =>
+      prev.hasOverflow === next.hasOverflow &&
+      prev.left === next.left &&
+      prev.right === next.right &&
+      Math.abs(prev.thumbWidthPct - next.thumbWidthPct) < 0.2 &&
+      Math.abs(prev.thumbLeftPct - next.thumbLeftPct) < 0.2
+        ? prev
+        : next,
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    syncOverflow();
+    const el = scrollRef.current;
+    if (!el) return;
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(syncOverflow) : null;
+    observer?.observe(el);
+    window.addEventListener("resize", syncOverflow);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", syncOverflow);
+    };
+  }, [command, syncOverflow]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) {
+        clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleScroll = () => {
+    syncOverflow();
+    setScrolling(true);
+    if (scrollTimerRef.current !== null) {
+      clearTimeout(scrollTimerRef.current);
+    }
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
+      setScrolling(false);
+    }, 900);
+  };
+
+  return (
+    <div
+      className={s.cmdBar}
+      data-testid={barTestId}
+      data-overflow-x={overflow.hasOverflow ? "true" : "false"}
+      data-scrolling={scrolling ? "true" : "false"}
+    >
+      <span className={s.cmdTag}>{tag}</span>
+      <div className={s.cmdScrollWrap}>
+        <div
+          ref={scrollRef}
+          className={s.cmdLeft}
+          tabIndex={overflow.hasOverflow ? 0 : undefined}
+          role="region"
+          aria-label={`${tag}命令`}
+          data-no-floating-scrollbar=""
+          data-overflow-left={overflow.left ? "true" : "false"}
+          data-overflow-right={overflow.right ? "true" : "false"}
+          onScroll={handleScroll}
+        >
+          <code className={s.cmdCode} data-testid={codeTestId} title={command}>
+            {command}
+          </code>
+        </div>
+        {overflow.hasOverflow ? (
+          <div
+            className={s.cmdScrollTrack}
+            data-testid={`${barTestId}-scroll-hint`}
+            aria-hidden="true"
+          >
+            <div
+              className={s.cmdScrollThumb}
+              style={{
+                width: `${overflow.thumbWidthPct}%`,
+                left: `${overflow.thumbLeftPct}%`,
+              }}
+            />
+          </div>
+        ) : null}
+      </div>
+      <CopyButton
+        text={command}
+        variant="outline"
+        size="xs"
+        statusIconSize={12}
+        leadingIcon={<ChatCopyIcon size={12} aria-hidden="true" />}
+      >
+        复制
+      </CopyButton>
+    </div>
+  );
 }
 
 export function CliShimCard({ status, nativeAvailable, onRefresh }: CliShimCardProps) {
@@ -337,41 +489,21 @@ export function CliShimCard({ status, nativeAvailable, onRefresh }: CliShimCardP
               ) : null}
             </div>
 
-            <div className={s.cmdBar} data-testid="cli-manual-path-bar">
-              <div className={s.cmdLeft}>
-                <span className={s.cmdTag}>手动 PATH</span>
-                <code className={s.cmdCode}>{manualPathCmd}</code>
-              </div>
-              <CopyButton
-                text={manualPathCmd}
-                variant="outline"
-                size="xs"
-                statusIconSize={12}
-                leadingIcon={<ChatCopyIcon size={12} aria-hidden="true" />}
-              >
-                复制
-              </CopyButton>
-            </div>
+            <CommandBarRow
+              tag="手动 PATH"
+              command={manualPathCmd}
+              barTestId="cli-manual-path-bar"
+              codeTestId="cli-manual-path-cmd"
+            />
           </>
         ) : null}
 
-        <div className={s.cmdBar}>
-          <div className={s.cmdLeft}>
-            <span className={s.cmdTag}>调用示例</span>
-            <code className={s.cmdCode} data-testid="cli-example-cmd">
-              {exampleCmd}
-            </code>
-          </div>
-          <CopyButton
-            text={exampleCmd}
-            variant="outline"
-            size="xs"
-            statusIconSize={12}
-            leadingIcon={<ChatCopyIcon size={12} aria-hidden="true" />}
-          >
-            复制
-          </CopyButton>
-        </div>
+        <CommandBarRow
+          tag="调用示例"
+          command={exampleCmd}
+          barTestId="cli-example-cmd-bar"
+          codeTestId="cli-example-cmd"
+        />
 
         {feedback ? (
           <div className={s.feedback} data-tone={feedback.tone} data-testid="cli-feedback">

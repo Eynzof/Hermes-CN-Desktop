@@ -5,18 +5,303 @@ import { stripMarkdownPreview } from "./strip-markdown-preview";
  *  (~15 Chinese characters or ~30 ASCII characters). */
 export const GENERATED_TITLE_MAX_WIDTH = 30;
 const DISPLAY_TITLE_MAX = 60;
+const PREVIEW_MARKDOWN_WINDOW = 2048;
 
 const SENTENCE_BREAK_RE = /[。！？；.!?]/;
 const CLAUSE_BREAK_RE = /[，、：,:;]/;
 const ASCII_WORD_CHAR_RE = /[A-Za-z0-9_-]/;
 const TRAILING_PUNCT_RE = /[，。！？；：、,.;:!?\-—·…\s]+$/;
 
+// 桌面端发信前注入的 `[Hermes UI Image]...[/Hermes UI Image]` 图片协议块，
+// 含多图、带/不带 `description:`、被 SQLite 折叠为空格或任意位置截断的半截残段。
+// 全部采用严格 O(N) 线性扫描与无回溯字符类，避免未闭合/超长空格输入触发 ReDoS。
+const IMAGE_OPEN_TAG = "[hermes ui image]";
+const IMAGE_MISSING_OPEN_TAG = "hermes ui image]";
+const IMAGE_CLOSE_TAG = "[/hermes ui image]";
+const WORKSPACE_OPEN_TAG = "[hermes ui workspace]";
+const WORKSPACE_CLOSE_TAG = "[/hermes ui workspace]";
+
+const IMAGE_FALLBACK_PREAMBLE_RE =
+  /\[The user attached an image[^\[\]]*\](?:\s*\[(?:If you need a closer look,? use|You can examine it with) vision_analyze (?:with |using )?image_url: [^\[\]\n]+\])?/gi;
+const IMAGE_ATTACHED_AT_RE = /\[Image attached at: [^\[\]\n]+\]/gi;
+const IMAGE_DIRECTIVE_LINE_RE = /^[ \t]*@image:(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)[ \t]*$/gm;
+const SCREENSHOT_PLACEHOLDER_LINE_RE = /^[ \t]*\[screenshot\][ \t]*$/gm;
+
 function compactText(value: string | null | undefined): string {
   return value?.replace(/\s+/g, " ").trim() ?? "";
 }
 
+function isWhitespaceChar(ch: string | undefined): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+}
+
+function skipWhitespace(text: string, start: number): number {
+  let i = start;
+  while (i < text.length && isWhitespaceChar(text[i])) i += 1;
+  return i;
+}
+
+function hasNonWhitespace(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (!isWhitespaceChar(text[i])) return true;
+  }
+  return false;
+}
+
+function stripTrailingEllipsis(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    if (value[end - 1] === "…") {
+      end -= 1;
+    } else if (
+      end >= 3 &&
+      value[end - 1] === "." &&
+      value[end - 2] === "." &&
+      value[end - 3] === "."
+    ) {
+      end -= 3;
+    } else {
+      break;
+    }
+  }
+  return value.slice(0, end);
+}
+
+function isEllipsisOnly(value: string): boolean {
+  if (!value) return false;
+  let hasEllipsis = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (ch === "…") {
+      hasEllipsis = true;
+    } else if (ch === ".") {
+      if (value[i + 1] === ".") hasEllipsis = true;
+    } else if (!isWhitespaceChar(ch)) {
+      return false;
+    }
+  }
+  return hasEllipsis;
+}
+
+/** O(1) 守卫：仅当未闭合标签后为协议字段/省略号/截断前缀时才按截断图片块剥离，不误删正常提问。 */
+function isTruncatedImageBlockTail(
+  text: string,
+  lower: string,
+  bodyStart: number,
+  hasPrecedingContent: boolean,
+): boolean {
+  const start = skipWhitespace(text, bodyStart);
+  if (start >= text.length) return !hasPrecedingContent;
+  if (lower.startsWith("name=", start) || lower.startsWith("description:", start)) {
+    return true;
+  }
+  const restLen = text.length - start;
+  if (restLen > 16) return false;
+  const trimmed = lower.slice(start).trimEnd();
+  if (!trimmed) return !hasPrecedingContent;
+  if (isEllipsisOnly(trimmed)) return true;
+  const core = stripTrailingEllipsis(trimmed);
+  return core.length > 0 && "name=".startsWith(core);
+}
+
+function extractImageBlockName(body: string, isTruncated: boolean): string {
+  const lower = body.toLowerCase();
+  let searchPos = 0;
+  let nameIdx = -1;
+  while (searchPos < lower.length) {
+    const found = lower.indexOf("name=", searchPos);
+    if (found === -1) break;
+    if (found === 0 || isWhitespaceChar(body[found - 1])) {
+      nameIdx = found;
+      break;
+    }
+    searchPos = found + 5;
+  }
+  if (nameIdx === -1) return "";
+
+  const valueStart = nameIdx + 5;
+  const newlineIdx = body.indexOf("\n", valueStart);
+  let candidate = body
+    .slice(valueStart, newlineIdx === -1 ? body.length : newlineIdx)
+    .trim();
+  if (!candidate || candidate.toLowerCase().startsWith("description:")) return "";
+
+  const closeTagStart = candidate.lastIndexOf("[/");
+  if (closeTagStart !== -1 && candidate.indexOf("]", closeTagStart) === -1) {
+    candidate = candidate.slice(0, closeTagStart).trimEnd();
+  }
+
+  const lowerCand = candidate.toLowerCase();
+  let descSearch = 0;
+  while (descSearch < lowerCand.length) {
+    const descIdx = lowerCand.indexOf("description:", descSearch);
+    if (descIdx === -1) break;
+    if (descIdx > 0 && isWhitespaceChar(candidate[descIdx - 1])) {
+      candidate = candidate.slice(0, descIdx).trimEnd();
+      break;
+    }
+    descSearch = descIdx + 12;
+  }
+
+  if (isTruncated) {
+    let lastSpace = -1;
+    for (let i = candidate.length - 1; i >= 0; i -= 1) {
+      if (isWhitespaceChar(candidate[i])) {
+        lastSpace = i;
+        break;
+      }
+    }
+    if (lastSpace > 0) {
+      const tokenCore = stripTrailingEllipsis(candidate.slice(lastSpace + 1)).toLowerCase();
+      if (tokenCore.length > 0 && "description:".startsWith(tokenCore)) {
+        candidate = candidate.slice(0, lastSpace).trimEnd();
+      }
+    }
+  }
+
+  candidate = stripTrailingEllipsis(candidate).trim();
+  const lowerFinal = candidate.toLowerCase();
+  if (!candidate || lowerFinal === "description" || lowerFinal === "description:") return "";
+  return candidate;
+}
+
+function sanitizeHermesUiImageText(value: string | null | undefined): {
+  hadImageBlock: boolean;
+  firstImageName: string;
+  text: string;
+} {
+  if (!value) {
+    return { hadImageBlock: false, firstImageName: "", text: "" };
+  }
+  const normalized = value.replace(/\r\n?/g, "\n");
+  const lower = normalized.toLowerCase();
+
+  let hadImageBlock = false;
+  let firstImageName = "";
+  const recordName = (body: string, isTruncated: boolean) => {
+    if (!firstImageName) {
+      firstImageName = extractImageBlockName(body, isTruncated);
+    }
+  };
+
+  const parts: string[] = [];
+  let hasVisiblePrefix = false;
+  let pos = 0;
+
+  // 处理偶发缺失首 `[` 的行首残留前缀（`Hermes UI Image]...`）。
+  const firstNonWs = skipWhitespace(normalized, 0);
+  if (lower.startsWith(IMAGE_MISSING_OPEN_TAG, firstNonWs)) {
+    const bodyStart = firstNonWs + IMAGE_MISSING_OPEN_TAG.length;
+    const closeIdx = lower.indexOf(IMAGE_CLOSE_TAG, bodyStart);
+    if (closeIdx !== -1) {
+      hadImageBlock = true;
+      recordName(normalized.slice(bodyStart, closeIdx), false);
+      parts.push("\n");
+      pos = closeIdx + IMAGE_CLOSE_TAG.length;
+    } else if (isTruncatedImageBlockTail(normalized, lower, bodyStart, false)) {
+      hadImageBlock = true;
+      recordName(normalized.slice(bodyStart), true);
+      pos = normalized.length;
+    }
+  }
+
+  // 严格 O(N) 单调指针配对 `[Hermes UI Image]` 与 `[/Hermes UI Image]`。
+  let openIdx = pos < normalized.length ? lower.indexOf(IMAGE_OPEN_TAG, pos) : -1;
+  let nextCloseIdx = pos < normalized.length ? lower.indexOf(IMAGE_CLOSE_TAG, pos) : -1;
+
+  while (openIdx !== -1) {
+    const before = normalized.slice(pos, openIdx);
+    if (before) {
+      parts.push(before);
+      if (!hasVisiblePrefix && hasNonWhitespace(before)) hasVisiblePrefix = true;
+    }
+    const bodyStart = openIdx + IMAGE_OPEN_TAG.length;
+    if (nextCloseIdx !== -1 && nextCloseIdx < bodyStart) {
+      nextCloseIdx = lower.indexOf(IMAGE_CLOSE_TAG, bodyStart);
+    }
+    const nextOpenIdx = lower.indexOf(IMAGE_OPEN_TAG, bodyStart);
+
+    if (nextCloseIdx !== -1) {
+      // 若两个开标签在闭合标签之前出现，且首个开标签后不以协议字段开头，则保留首个字面文本。
+      if (nextOpenIdx !== -1 && nextOpenIdx < nextCloseIdx) {
+        const afterFirst = skipWhitespace(normalized, bodyStart);
+        if (
+          !lower.startsWith("name=", afterFirst) &&
+          !lower.startsWith("description:", afterFirst)
+        ) {
+          const literal = normalized.slice(openIdx, bodyStart);
+          parts.push(literal);
+          hasVisiblePrefix = true;
+          pos = bodyStart;
+          openIdx = nextOpenIdx;
+          continue;
+        }
+      }
+      hadImageBlock = true;
+      recordName(normalized.slice(bodyStart, nextCloseIdx), false);
+      parts.push("\n");
+      pos = nextCloseIdx + IMAGE_CLOSE_TAG.length;
+      openIdx = lower.indexOf(IMAGE_OPEN_TAG, pos);
+      continue;
+    }
+
+    // 无后续闭合标签：仅满足截断协议块守卫时才剥离到串尾，否则保留原字面。
+    if (isTruncatedImageBlockTail(normalized, lower, bodyStart, hasVisiblePrefix)) {
+      hadImageBlock = true;
+      recordName(normalized.slice(bodyStart), true);
+      pos = normalized.length;
+      break;
+    }
+
+    parts.push(normalized.slice(openIdx, bodyStart));
+    hasVisiblePrefix = true;
+    pos = bodyStart;
+    openIdx = nextOpenIdx;
+  }
+
+  if (pos < normalized.length) {
+    parts.push(normalized.slice(pos));
+  }
+
+  let text = hadImageBlock ? parts.join("") : normalized;
+  if (hadImageBlock) {
+    text = text
+      .replace(IMAGE_FALLBACK_PREAMBLE_RE, " ")
+      .replace(IMAGE_ATTACHED_AT_RE, " ")
+      .replace(IMAGE_DIRECTIVE_LINE_RE, "")
+      .replace(SCREENSHOT_PLACEHOLDER_LINE_RE, "");
+  }
+
+  return { hadImageBlock, firstImageName, text };
+}
+
+function sliceForPreviewMarkdown(text: string): string {
+  if (text.length <= PREVIEW_MARKDOWN_WINDOW) return text;
+  // 线性跳过前置 `[Hermes UI Workspace]...[/Hermes UI Workspace]` 块后截取有界窗口，
+  // 保证超长或对抗输入传入 `stripMarkdownPreview` 时仍保持线性时间。
+  const lower = text.toLowerCase();
+  let start = skipWhitespace(text, 0);
+  while (lower.startsWith(WORKSPACE_OPEN_TAG, start)) {
+    const closeIdx = lower.indexOf(WORKSPACE_CLOSE_TAG, start + WORKSPACE_OPEN_TAG.length);
+    if (closeIdx === -1) return "";
+    start = skipWhitespace(text, closeIdx + WORKSPACE_CLOSE_TAG.length);
+  }
+  return text.slice(start, start + PREVIEW_MARKDOWN_WINDOW);
+}
+
 function previewText(value: string | null | undefined): string {
-  return stripMarkdownPreview(value) || compactText(value);
+  const imageSanitized = sanitizeHermesUiImageText(value);
+  if (imageSanitized.hadImageBlock) {
+    if (!isEllipsisOnly(imageSanitized.text)) {
+      const visible = stripMarkdownPreview(sliceForPreviewMarkdown(imageSanitized.text));
+      if (visible && !isEllipsisOnly(visible)) return visible;
+    }
+    return imageSanitized.firstImageName
+      ? `图片：${imageSanitized.firstImageName}`
+      : "图片对话";
+  }
+  const bounded = value ? sliceForPreviewMarkdown(value) : value;
+  return stripMarkdownPreview(bounded) || compactText(bounded);
 }
 
 /** CJK / fullwidth / wide Unicode code points count as 2 visual units; ASCII/halfwidth as 1. */
