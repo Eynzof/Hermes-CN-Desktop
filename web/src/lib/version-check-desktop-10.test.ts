@@ -7,7 +7,7 @@ import {
 } from "./version-compatibility";
 import { resetVersionCheck, verifyBackendVersion } from "./version-check";
 
-// Desktop 1.0 ships Core 1.0 (runtime-v1.0.3-cn.16) and accepts only the 1.0
+// Desktop 1.0 / 1.1 ship Core 1.0 (runtime-v1.0.3-cn.18 in v1.1.0) and accept only the 1.0
 // series, for the managed runtime and for attached servers alike.
 function stubTauriBackend(version: string) {
   vi.stubGlobal("window", {
@@ -33,7 +33,15 @@ describe("Desktop 1.0 compatibility", () => {
     vi.unstubAllGlobals();
   });
 
-  it("accepts Core 1.0 only", () => {
+  it("accepts Core 1.0 only for Desktop 1.0 and 1.1", () => {
+    expect(compatibilityRuleForDesktop("1.1.0")?.coreSeries).toEqual(["1.0"]);
+    expect(isDesktopCoreCompatible("1.1.0", "1.0.3")).toBe(true);
+    expect(isDesktopCoreCompatible("1.1.0-qa.1", "1.0.9")).toBe(true);
+    expect(isDesktopCoreCompatible("1.1.0", "0.23.6")).toBe(false);
+    expect(isDesktopCoreCompatible("1.1.0", "0.21.0")).toBe(false);
+    expect(externalCoreSeriesForDesktop("1.1.0")).toEqual(["1.0"]);
+    expect(expectedCoreSeriesLabel("1.1.0")).toBe("1.0.x");
+
     expect(compatibilityRuleForDesktop("1.0.0")?.coreSeries).toEqual(["1.0"]);
     expect(isDesktopCoreCompatible("1.0.0", "1.0.3")).toBe(true);
     expect(isDesktopCoreCompatible("1.0.0-qa.1", "1.0.9")).toBe(true);

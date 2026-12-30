@@ -23,7 +23,7 @@ on:
         required: true
       bundled_runtime_tag:
         description: "要内置的 Hermes-CN-Core runtime 固定 tag；禁止 latest"
-        default: "runtime-v1.0.3-cn.16"
+        default: "runtime-v1.0.3-cn.18"
         required: true
       bundled_runtime_channel:
         description: "固定 runtime tag 中的 manifest 渠道"
@@ -110,7 +110,7 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          INPUT_RUNTIME_TAG: ${{ github.event.inputs.bundled_runtime_tag || 'runtime-v1.0.3-cn.16' }}
+          INPUT_RUNTIME_TAG: ${{ github.event.inputs.bundled_runtime_tag || 'runtime-v1.0.3-cn.18' }}
           INPUT_RUNTIME_CHANNEL: ${{ inputs.bundled_runtime_channel }}
           RECOVERY_SOURCE_SHA: ${{ inputs.recovery_source_sha }}
           INPUT_CHANNEL: ${{ inputs.channel }}
@@ -174,8 +174,8 @@ jobs:
                 {
                   runner: "windows-latest",
                   cn19_manifest_sha256: "8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526",
-                  pinned_runtime_zip_sha256: "61e8889228dd4cf3e664146c7b10e19d73b78cfdf5787807d3d4dec0d11ad915",
-                  pinned_runtime_zip_size: 232552237,
+                  pinned_runtime_zip_sha256: "8f713965b3e0be9ed021c87007ef05160f3ec6f0c7c8c0d8cd63d8ff4102b81e",
+                  pinned_runtime_zip_size: 237647601,
                   target: "x86_64-pc-windows-msvc",
                   runtime_platform: "win32",
                   runtime_arch: "x64",
@@ -184,8 +184,8 @@ jobs:
                 {
                   runner: "macos-15",
                   cn19_manifest_sha256: "d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab",
-                  pinned_runtime_zip_sha256: "2f90d91018611a28e50725a488668d7d845dbdadda75a5f723f5b5309fa1b1d7",
-                  pinned_runtime_zip_size: 221814349,
+                  pinned_runtime_zip_sha256: "bba92320f585e8152780f40bd1a4e7919016f509c06e235068f9b8c68a078cef",
+                  pinned_runtime_zip_size: 226908876,
                   target: "aarch64-apple-darwin",
                   runtime_platform: "darwin",
                   runtime_arch: "arm64",
@@ -194,8 +194,8 @@ jobs:
                 {
                   runner: "macos-15-intel",
                   cn19_manifest_sha256: "fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef",
-                  pinned_runtime_zip_sha256: "7d69aa508792e64e33e883d54ea9ed4a1c039776774a1ab604e2f07f1a2af33e",
-                  pinned_runtime_zip_size: 216804380,
+                  pinned_runtime_zip_sha256: "24dd2bfe6fdc3f62bd64928d277feca9d94dd312dea9306dab32b550762c2dd3",
+                  pinned_runtime_zip_size: 221892789,
                   target: "x86_64-apple-darwin",
                   runtime_platform: "darwin",
                   runtime_arch: "x64",
@@ -206,8 +206,8 @@ jobs:
                 entries.push({
                   runner: "ubuntu-22.04",
                   cn19_manifest_sha256: "b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9",
-                  pinned_runtime_zip_sha256: "8939ca6857b825f7d093a602acf9103855189831a45d6a215f0846ae64b249fa",
-                  pinned_runtime_zip_size: 291666287,
+                  pinned_runtime_zip_sha256: "db7a8812b524bc68f0ee7704442db8ed320cb35333636d46219af46ca3e95716",
+                  pinned_runtime_zip_size: 296751251,
                   target: "x86_64-unknown-linux-gnu",
                   runtime_platform: "linux",
                   runtime_arch: "x64",
@@ -326,11 +326,10 @@ jobs:
           # the recovery checkout, whose older script has no --runtime-zip.
           node scripts/stage-dashboard-web-dist.mjs --source hermes-agent-cn-source \
             --runtime-zip "static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip"
-      # Desktop 1.0 ships runtime-v1.0.3-cn.16 (a pre-release, not latest): the
-      # staged zip must be byte-for-byte the accepted one, not just match its
-      # own manifest.
-      - name: Check bundled runtime-v1.0.3-cn.16 against its pinned sha256
-        if: needs.preflight.outputs.runtime_tag == 'runtime-v1.0.3-cn.16'
+      # Desktop 1.1 ships runtime-v1.0.3-cn.18: the staged zip must be
+      # byte-for-byte the accepted one, not just match its own manifest.
+      - name: Check bundled runtime-v1.0.3-cn.18 against its pinned sha256
+        if: needs.preflight.outputs.runtime_tag == 'runtime-v1.0.3-cn.18'
         shell: bash
         env:
           RUNTIME_ZIP: static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip

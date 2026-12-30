@@ -130,9 +130,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Eynzof/Hermes-CN-Core
-          # Pin the runtime this desktop release ships with (1.0 -> v1.0.3-cn.16);
-          # Core main is not the backend the release line talks to.
-          ref: runtime-v1.0.3-cn.16
+          # Pin the runtime-v1.0.3-cn.18 Core commit (1.1 -> v1.0.3-cn.18);
+          # switch to tag runtime-v1.0.3-cn.18 once the GA tag is published.
+          ref: 1f604c361e80adb00a071ac00c3ece4baa2af249
           path: Hermes-CN-Core
 
       - name: Verify Wander-Memory access is configured
