@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useAtomValue } from "jotai";
 import { useInRouterContext, useLocation } from "react-router-dom";
 import {
   CtrlChevronDownIcon,
@@ -21,8 +22,16 @@ import {
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
 import { sessionProfileOf, useSessionProfilesVersion } from "@/lib/session-profile";
+import {
+  artifactAutoOpenPreferenceAtom,
+  isSessionRailManuallyDismissed,
+  previewRailDismissedSessionsAtom,
+} from "@/stores/preview-rail";
 import { ARTIFACT_KIND_LABELS } from "./artifact-meta";
-import type { DetectedArtifactBlock } from "./artifact-detection";
+import {
+  isAutoOpenRenderableArtifact,
+  type DetectedArtifactBlock,
+} from "./artifact-detection";
 import s from "./artifacts.module.css";
 
 export interface ArtifactChatContextValue {
@@ -109,11 +118,13 @@ export const ArtifactChatContext = createContext<ArtifactChatContextValue | null
 // subsequent clicks jump straight to the persisted slug.
 const persistedSlugByKey = new Map<string, string>();
 const inFlightPersistKeys = new Set<string>();
+const autoOpenedArtifactKeys = new Set<string>();
 let artifactsEndpointUnavailable = false;
 
 export function resetArtifactCardPersistenceCacheForTests(): void {
   persistedSlugByKey.clear();
   inFlightPersistKeys.clear();
+  autoOpenedArtifactKeys.clear();
   artifactsEndpointUnavailable = false;
 }
 
@@ -142,20 +153,26 @@ export interface ArtifactCardProps {
 }
 
 /**
- * Compact inline chat card for threshold-exceeding HTML/SVG/Slides/Code fences.
+ * Compact inline chat card for threshold-exceeding HTML/JSX/Mermaid/SVG/Slides/Code fences.
  *
- * Strictly enforces `no-hijack`: NEVER auto-opens or switches `PreviewRail`
- * while streaming or upon completion. Only an explicit click opens the right
- * rail. Once complete, silently persists via idempotent `(session_id, content_hash)`
- * `POST /api/artifacts` (`source: "auto"`).
+ * Enforces anti-hijack etiquette: NEVER opens while streaming or on cold history
+ * mounts. When a live generation finishes for a renderable page/diagram artifact
+ * and the persistent auto-open preference is enabled, expands `PreviewRail` once
+ * unless the user manually collapsed the right rail during this session.
  */
 export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps) {
   const chatCtx = useContext(ArtifactChatContext);
+  const autoOpenEnabled = useAtomValue(artifactAutoOpenPreferenceAtom);
+  const dismissedSessions = useAtomValue(previewRailDismissedSessionsAtom);
   const { ownerProfile, resolved: ownershipResolved } = useSessionOwnership(
     chatCtx?.sessionId,
     chatCtx?.profile,
   );
   const [expanded, setExpanded] = useState(false);
+  const sawStreamingRef = useRef(Boolean(streaming || artifact.incomplete));
+  if (streaming || artifact.incomplete) {
+    sawStreamingRef.current = true;
+  }
   const persistKey =
     chatCtx?.sessionId && ownershipResolved
       ? `${ownerProfile}:${chatCtx.sessionId}:${artifact.contentHash}`
@@ -195,7 +212,13 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
         profile: ownerProfile,
         entry_file: artifact.entryFile,
         content: artifact.content,
-        language: artifact.kind === "code" ? artifact.language || null : null,
+        language:
+          artifact.kind === "code" ||
+          artifact.language === "jsx" ||
+          artifact.language === "tsx" ||
+          artifact.language === "mermaid"
+            ? artifact.language || null
+            : null,
         content_hash: artifact.contentHash,
       },
       ownerProfile,
@@ -236,17 +259,18 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
   ]);
 
   const isGenerating = streaming && artifact.incomplete;
-  const kindLabel = ARTIFACT_KIND_LABELS[artifact.kind];
+  const kindLabel =
+    artifact.language === "mermaid"
+      ? "Mermaid"
+      : artifact.language === "jsx" || artifact.language === "tsx"
+        ? artifact.language.toUpperCase()
+        : ARTIFACT_KIND_LABELS[artifact.kind];
 
-  const handleOpenPreview = () => {
-    if (!chatCtx) {
-      setExpanded((v) => !v);
-      return;
-    }
+  const buildSelection = useCallback((): ActiveArtifactSelection => {
     const slug = persistedSlug ?? (persistKey ? persistedSlugByKey.get(persistKey) ?? null : null);
     const persistentSessionId =
-      resolvePersistentSessionId(chatCtx.sessionId) ?? chatCtx.sessionId ?? null;
-    chatCtx.openArtifact({
+      resolvePersistentSessionId(chatCtx?.sessionId) ?? chatCtx?.sessionId ?? null;
+    return {
       slug,
       profile: ownerProfile,
       sessionId: persistentSessionId,
@@ -258,11 +282,59 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
         content: artifact.content,
         language: artifact.language || null,
         entryFile: artifact.entryFile,
-        sessionId: chatCtx.sessionId ?? null,
+        sessionId: chatCtx?.sessionId ?? null,
         profile: ownerProfile,
         contentHash: artifact.contentHash,
       },
-    });
+    };
+  }, [
+    artifact.content,
+    artifact.contentHash,
+    artifact.entryFile,
+    artifact.kind,
+    artifact.language,
+    artifact.title,
+    chatCtx?.sessionId,
+    ownerProfile,
+    persistKey,
+    persistedSlug,
+  ]);
+
+  // Optional auto-open ONLY after a live stream completes for a renderable
+  // page/diagram artifact, and NEVER after manual dismissal in this session.
+  useEffect(() => {
+    if (!chatCtx || !ownershipResolved || streaming || artifact.incomplete) return;
+    if (!sawStreamingRef.current) return;
+    if (!autoOpenEnabled || !isAutoOpenRenderableArtifact(artifact)) return;
+    const rawSessionId = chatCtx.sessionId ?? undefined;
+    const persistentSessionId = resolvePersistentSessionId(rawSessionId) ?? rawSessionId ?? null;
+    if (
+      isSessionRailManuallyDismissed(rawSessionId, dismissedSessions) ||
+      isSessionRailManuallyDismissed(persistentSessionId, dismissedSessions)
+    ) {
+      return;
+    }
+    const autoKey = `${ownerProfile}:${persistentSessionId ?? "none"}:${artifact.contentHash}`;
+    if (autoOpenedArtifactKeys.has(autoKey)) return;
+    autoOpenedArtifactKeys.add(autoKey);
+    chatCtx.openArtifact(buildSelection());
+  }, [
+    artifact,
+    autoOpenEnabled,
+    buildSelection,
+    chatCtx,
+    dismissedSessions,
+    ownerProfile,
+    ownershipResolved,
+    streaming,
+  ]);
+
+  const handleOpenPreview = () => {
+    if (!chatCtx) {
+      setExpanded((v) => !v);
+      return;
+    }
+    chatCtx.openArtifact(buildSelection());
   };
 
   return (
@@ -312,7 +384,7 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
               onClick={handleOpenPreview}
             >
               <NavExternalIcon size={12} aria-hidden="true" />
-              右栏预览
+              {artifact.language === "mermaid" ? "画布放大" : "右栏预览"}
             </button>
           ) : null}
           <button

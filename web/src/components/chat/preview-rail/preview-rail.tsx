@@ -8,7 +8,7 @@ import {
   type TransitionEvent as ReactTransitionEvent,
   type WheelEvent,
 } from "react";
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
   AiGitReviewIcon,
   AiTerminalIcon,
@@ -29,9 +29,11 @@ import {
 import {
   EMPTY_PREVIEW_RAIL_SELECTION,
   previewEditorDirtyAtom,
+  previewRailDismissedSessionsAtom,
   previewRailSelectionMapAtom,
   type PreviewRailSelection,
 } from "@/stores/preview-rail";
+import { resolvePersistentSessionId } from "@/lib/session-map";
 import { useConfirm } from "@/lib/use-confirm";
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import type { SubagentProgress } from "@/stores/subagents";
@@ -51,7 +53,12 @@ import {
   reduceRailMotionState,
   settleRailMotionState,
 } from "./preview-rail-motion";
-import { PanelResizeHandle, usePanelWidth } from "../panel-resize";
+import {
+  DEFAULT_MIN_PANEL_WIDTH,
+  PanelResizeHandle,
+  PREVIEW_RAIL_WIDTH_STORAGE_KEY,
+  usePanelWidth,
+} from "../panel-resize";
 import { runtime } from "@/lib/runtime";
 import {
   hasBlockingOverlay,
@@ -96,7 +103,7 @@ const WIDE_RAIL_TARGET = 920;
 const MIN_CHAT_COLUMN_WIDTH = 360;
 const MIN_EXPANDED_CHAT_COLUMN_WIDTH = 260;
 const WIDE_EXPANDED_THRESHOLD = 1000;
-const MIN_CLAMPED_RAIL_WIDTH = 240;
+const MIN_CLAMPED_RAIL_WIDTH = DEFAULT_MIN_PANEL_WIDTH;
 
 export type RailClampMode = "default" | "expanded";
 
@@ -171,18 +178,39 @@ export function PreviewRail({
   const shellRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
 
+  const setDismissedSessions = useSetAtom(previewRailDismissedSessionsAtom);
   const [isWide, setIsWide] = useState(false);
   const [hasUserDragged, setHasUserDragged] = useState(false);
   const [hostWidth, setHostWidth] = useState<number | undefined>(undefined);
   const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
   const maxDragWidth = clampRailWidth(840, hostWidth, "expanded");
-  const { width: draggedWidth, resizing, onResizeStart } = usePanelWidth(
+  const { width: draggedWidth, resizing, hasPersistedWidth, onResizeStart } = usePanelWidth(
     DEFAULT_RAIL_WIDTH,
     MIN_CLAMPED_RAIL_WIDTH,
     maxDragWidth,
+    { storageKey: PREVIEW_RAIL_WIDTH_STORAGE_KEY },
   );
-  const clampMode: RailClampMode = isWide || hasUserDragged ? "expanded" : "default";
+  const clampMode: RailClampMode = isWide || hasUserDragged || hasPersistedWidth ? "expanded" : "default";
   const targetWidth = clampRailWidth(isWide ? wideWidth : draggedWidth, hostWidth, clampMode);
+
+  // Record per-session manual collapse (open: true -> false within the same session)
+  // so artifact auto-open never steals focus again in this session.
+  const prevOpenStateRef = useRef<{ sessionId: string; open: boolean }>({
+    sessionId,
+    open: isOpen,
+  });
+  useEffect(() => {
+    const prev = prevOpenStateRef.current;
+    if (prev.sessionId === sessionId && prev.open && !isOpen) {
+      const persistentId = resolvePersistentSessionId(sessionId);
+      setDismissedSessions((map) => {
+        const next = { ...map, [sessionId]: true };
+        if (persistentId) next[persistentId] = true;
+        return next;
+      });
+    }
+    prevOpenStateRef.current = { sessionId, open: isOpen };
+  }, [isOpen, sessionId, setDismissedSessions]);
 
   const [motionState, setMotionState] = useState(() =>
     createInitialRailMotionState({

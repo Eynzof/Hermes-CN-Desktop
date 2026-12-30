@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PageRenderer } from "./page-renderer";
+import {
+  __resetDesktopPreviewBridgeForTests,
+  __setPreviewInvokeForTests,
+} from "@/lib/desktop-preview-bridge";
+import { PAGE_VIEWPORT_STORAGE_KEY, PageRenderer } from "./page-renderer";
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem(PAGE_VIEWPORT_STORAGE_KEY);
+  __resetDesktopPreviewBridgeForTests();
+  delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -183,5 +190,206 @@ describe("PageRenderer one-click rich-text copy", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("PageRenderer H279b canvas controls (viewports, fullscreen, console errors, snapshot, JSX)", () => {
+  it("persists 3-tier viewport selection (Desktop / Tablet 768px / Mobile 390px) to localStorage and keeps iframe border: 0", () => {
+    const first = render(
+      <PageRenderer
+        title="视口测试"
+        entryFile="index.html"
+        htmlContent="<!doctype html><html><body><p>ok</p></body></html>"
+      />,
+    );
+
+    const iframe = screen.getByTestId("artifact-page-iframe") as HTMLIFrameElement;
+    expect(iframe.getAttribute("data-viewport")).toBe("desktop");
+    expect(iframe.style.border).toMatch(/^0(?:px)?$/);
+
+    fireEvent.click(screen.getByRole("button", { name: /平板 768px/ }));
+    expect(iframe.getAttribute("data-viewport")).toBe("tablet");
+    expect(window.localStorage.getItem(PAGE_VIEWPORT_STORAGE_KEY)).toBe("tablet");
+
+    fireEvent.click(screen.getByRole("button", { name: /移动端 390px/ }));
+    expect(iframe.getAttribute("data-viewport")).toBe("mobile");
+    expect(window.localStorage.getItem(PAGE_VIEWPORT_STORAGE_KEY)).toBe("mobile");
+    first.unmount();
+
+    // Remounting restores persisted mobile viewport
+    render(
+      <PageRenderer
+        title="视口恢复"
+        entryFile="index.html"
+        htmlContent="<!doctype html><html><body><p>ok</p></body></html>"
+      />,
+    );
+    expect(screen.getByTestId("artifact-page-iframe").getAttribute("data-viewport")).toBe("mobile");
+  });
+
+  it("toggles fullscreen mode and exits on Escape", () => {
+    render(
+      <PageRenderer
+        title="全屏测试"
+        entryFile="index.html"
+        htmlContent="<!doctype html><html><body><p>ok</p></body></html>"
+      />,
+    );
+
+    const root = screen.getByTestId("page-renderer-root");
+    expect(root.getAttribute("data-fullscreen")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("page-fullscreen-btn"));
+    expect(root.getAttribute("data-fullscreen")).toBe("true");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(root.getAttribute("data-fullscreen")).toBeNull();
+  });
+
+  it("only accepts console error messages whose event.source strictly equals iframe.contentWindow", () => {
+    render(
+      <PageRenderer
+        title="控制台校验"
+        entryFile="index.html"
+        htmlContent="<!doctype html><html><body><p>ok</p></body></html>"
+      />,
+    );
+
+    const iframe = screen.getByTestId("artifact-page-iframe") as HTMLIFrameElement;
+    const realWin = { postMessage: vi.fn() } as unknown as Window;
+    const fakeWin = { postMessage: vi.fn() } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      value: realWin,
+    });
+
+    // Spoofed message from another source MUST be ignored!
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeWin,
+          data: {
+            type: "hermes:sandbox-console",
+            level: "error",
+            source: "console.error",
+            message: "spoofed error",
+          },
+        }),
+      );
+    });
+    expect(screen.queryByTestId("page-console-bar")).toBeNull();
+
+    // Legitimate message from iframe.contentWindow is recorded and expandable
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: realWin,
+          data: {
+            type: "hermes:sandbox-console",
+            level: "error",
+            source: "onerror",
+            message: "ReferenceError: foo is not defined",
+          },
+        }),
+      );
+    });
+
+    const bar = screen.getByTestId("page-console-bar");
+    expect(bar.textContent).toContain("控制台报错");
+    expect(bar.textContent).toContain("1");
+
+    // Expand collapsible error log
+    fireEvent.click(screen.getByTestId("page-console-toggle"));
+    expect(screen.getByText(/ReferenceError: foo is not defined/)).toBeTruthy();
+
+    // Clear logs hides bar
+    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    expect(screen.queryByTestId("page-console-bar")).toBeNull();
+  });
+
+  it("captures preview snapshot via desktopPreviewBridge and supports clipboard copy & PNG download", async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const mockInvoke = vi.fn(async (cmd: string) => {
+      if (cmd === "capture_preview_snapshot") {
+        return { pngBase64: "iVBORw0KGgo=", width: 500, height: 320 };
+      }
+      return null;
+    });
+    __setPreviewInvokeForTests(mockInvoke);
+
+    const write = vi.fn(async () => {});
+    class FakeClipboardItem {
+      data: Record<string, Blob | Promise<Blob>>;
+      constructor(data: Record<string, Blob | Promise<Blob>>) {
+        this.data = data;
+      }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+
+    const saveArtifactExport = vi.fn(async () => "/tmp/snapshot.png");
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      saveArtifactExport,
+    };
+
+    const onNotice = vi.fn();
+    render(
+      <PageRenderer
+        title="截图测试页"
+        entryFile="index.html"
+        htmlContent="<!doctype html><html><body><p>ok</p></body></html>"
+        onNotice={onNotice}
+      />,
+    );
+
+    const iframe = screen.getByTestId("artifact-page-iframe") as HTMLIFrameElement;
+    vi.spyOn(iframe, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 80, 500, 320),
+    );
+
+    fireEvent.click(screen.getByTestId("page-snapshot-btn"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("capture_preview_snapshot", {
+        input: expect.objectContaining({
+          x: 100,
+          y: 80,
+          width: 500,
+          height: 320,
+        }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("page-snapshot-save-btn")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("page-snapshot-save-btn"));
+    await waitFor(() => {
+      expect(saveArtifactExport).toHaveBeenCalledWith(expect.stringMatching(/\.png$/), "iVBORw0KGgo=");
+    });
+  });
+
+  it("compiles JSX/TSX entries lazily via jsx-sandbox-compiler into a CSP-hardened iframe", async () => {
+    render(
+      <PageRenderer
+        title="互动计数器"
+        entryFile="component.tsx"
+        htmlContent={`import React, { useState } from "react";
+export default function Counter() {
+  const [n, setN] = useState(0);
+  return <button onClick={() => setN(n + 1)}>{n}</button>;
+}`}
+      />,
+    );
+
+    const iframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    const srcDoc = iframe.getAttribute("srcdoc") ?? "";
+    expect(srcDoc.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(srcDoc).toContain("connect-src 'none'");
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
   });
 });

@@ -11,21 +11,15 @@ import {
 } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import {
-  ChatCopyIcon,
   ChatEditIcon,
   ChatWrapIcon,
-  CtrlCheckIcon,
   CtrlChevronUpIcon,
   CtrlMinusIcon,
   CtrlPlusIcon,
   DocCodeIcon,
   DocFileIcon,
   DocFolderIcon,
-  DocFolderOpenIcon,
   ImRefreshIcon,
-  NavExternalIcon,
-  SysShieldAlertIcon,
-  SysWarnIcon,
   UiEyeIcon,
 } from "@hermes/icons";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
@@ -57,6 +51,14 @@ import {
   FileEntryContextMenu,
   useFileEntryActions,
 } from "./file-entry-menu";
+import {
+  decodeSvgPreviewText,
+  detectRichWorkspaceFileKind,
+  FilePreviewRichBody,
+  ProtectedFileCard,
+  richModePreviewLabel,
+  supportsRichModeToggle,
+} from "./file-preview-tab-rich";
 import s from "./preview-rail.module.css";
 
 // Lazy-load the CodeMirror 6 editor chunk so opening chat detail without the
@@ -357,6 +359,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
             preview={preview}
             error={loadError}
             loading={loading}
+            reloadTick={reloadTick}
             onReload={() => setReloadTick((tick) => tick + 1)}
           />
         ) : (
@@ -377,117 +380,13 @@ function isTypableElement(el: Element | null): boolean {
   return (el as HTMLElement).isContentEditable === true;
 }
 
-function ProtectedFileCard({
-  kind,
-  path,
-  byteSize,
-  onAllowLossyView,
-}: {
-  kind: "binary" | "non-utf8";
-  path: string;
-  byteSize: number;
-  onAllowLossyView?: () => void;
-}) {
-  const [copiedPath, setCopiedPath] = useState(false);
-  const [openError, setOpenError] = useState<string | null>(null);
-  const canOpenExternally = typeof window.hermesDesktop?.openWorkspacePath === "function";
-  const folderPath = useMemo(() => parentDir(path), [path]);
-
-  const handleOpenExternal = useCallback(async (targetPath: string) => {
-    setOpenError(null);
-    try {
-      await window.hermesDesktop?.openWorkspacePath?.({ path: targetPath });
-    } catch (err) {
-      setOpenError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const handleCopyPath = useCallback(async () => {
-    try {
-      await navigator.clipboard?.writeText(path);
-      setCopiedPath(true);
-      window.setTimeout(() => setCopiedPath(false), 1500);
-    } catch {
-      // Clipboard unavailable in restricted context
-    }
-  }, [path]);
-
-  const isBinary = kind === "binary";
-
-  return (
-    <div className={s.protectedCard} role="status" data-protected-kind={kind}>
-      {isBinary ? (
-        <SysWarnIcon size={24} className={s.protectedIcon} aria-hidden />
-      ) : (
-        <SysShieldAlertIcon size={24} className={s.protectedIcon} aria-hidden />
-      )}
-      <div className={s.protectedTitle}>
-        {isBinary ? "二进制文件（只读保护）" : "非 UTF-8 编码文件（只读保护）"}
-      </div>
-      <p className={s.protectedBody}>
-        {isBinary
-          ? `检测到二进制内容（${formatBytes(byteSize)}）。为避免乱码和误写破坏原文件，内置代码编辑器不支持直接预览或编辑。`
-          : `检测到文件包含非法 UTF-8 字节（可能为 GBK、GB18030、UTF-16 等编码，大小 ${formatBytes(byteSize)}）。为避免乱码以及保存时破坏原编码，已锁定为只读保护模式。`}
-      </p>
-      <code className={s.protectedPath} title={path}>
-        {path}
-      </code>
-      <div className={s.protectedActions}>
-        {canOpenExternally ? (
-          <button
-            type="button"
-            className={s.protectedBtn}
-            data-variant="primary"
-            onClick={() => void handleOpenExternal(path)}
-          >
-            <NavExternalIcon size={12} aria-hidden />
-            使用外部程序打开
-          </button>
-        ) : null}
-        {canOpenExternally && folderPath ? (
-          <button
-            type="button"
-            className={s.protectedBtn}
-            onClick={() => void handleOpenExternal(folderPath)}
-          >
-            <DocFolderOpenIcon size={12} aria-hidden />
-            打开所在目录
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className={s.protectedBtn}
-          onClick={() => void handleCopyPath()}
-        >
-          {copiedPath ? <CtrlCheckIcon size={12} aria-hidden /> : <ChatCopyIcon size={12} aria-hidden />}
-          {copiedPath ? "已复制路径" : "复制文件路径"}
-        </button>
-        {!isBinary && onAllowLossyView ? (
-          <button
-            type="button"
-            className={s.protectedLinkBtn}
-            onClick={onAllowLossyView}
-          >
-            仍以有损只读模式查看
-          </button>
-        ) : null}
-      </div>
-      {openError ? <div className={s.protectedError}>外部打开失败：{openError}</div> : null}
-    </div>
-  );
-}
-
-// Read + in-place CodeMirror 6 spot editor for the selected file.
-// The live draft and the snapshot the user started from live in refs so typing
-// never re-renders this component — `dirty` flips only when crossing
-// clean↔dirty. Saving re-reads the disk first to detect stale-on-disk conflicts
-// before clobbering, and `keepLineEndings` preserves exact CRLF/LF line breaks.
 function FileViewer({
   path,
   workspaceRoot,
   preview,
   error,
   loading,
+  reloadTick,
   onReload,
 }: {
   path: string;
@@ -495,6 +394,7 @@ function FileViewer({
   preview: FilePreview | null;
   error: string | null;
   loading: boolean;
+  reloadTick: number;
   onReload: () => void;
 }) {
   const setEditorDirty = useSetAtom(previewEditorDirtyAtom);
@@ -554,15 +454,20 @@ function FileViewer({
   const languageLabel = useMemo(() => editorLanguageLabel(path), [path]);
 
   const isMarkdownText = classification?.kind === "text" && classification.isMarkdown;
+  const richKind = useMemo(() => detectRichWorkspaceFileKind(path), [path]);
+  const canToggleRichMode = isMarkdownText || supportsRichModeToggle(richKind);
+  const showingRichPreview =
+    richKind !== null && (!supportsRichModeToggle(richKind) || markdownMode === "preview");
 
-  // Determine whether the CodeMirror 6 surface is currently active so the wrap
-  // button only appears when a code/text editor view is on screen.
+  // Show the wrap toggle only when a CodeMirror surface is currently mounted.
   const showsCodeSurface =
     editing ||
-    classification?.kind === "large-readonly" ||
-    classification?.kind === "truncated-readonly" ||
-    (classification?.kind === "non-utf8" && allowLossyPreview) ||
-    (classification?.kind === "text" && (!classification.isMarkdown || markdownMode === "source"));
+    (!showingRichPreview &&
+      (richKind === "svg" ||
+        classification?.kind === "large-readonly" ||
+        classification?.kind === "truncated-readonly" ||
+        (classification?.kind === "non-utf8" && allowLossyPreview) ||
+        (classification?.kind === "text" && (!classification.isMarkdown || markdownMode === "source"))));
 
   const handleToggleWrap = useCallback(() => {
     setWrap((prev) => {
@@ -700,6 +605,35 @@ function FileViewer({
         <LoadingState variant="block" label="正在读取文件…" />
       ) : (
         <div className={s.notice}>暂无内容</div>
+      );
+    }
+    if (showingRichPreview && richKind) {
+      return (
+        <FilePreviewRichBody
+          kind={richKind}
+          path={path}
+          workspaceRoot={workspaceRoot}
+          preview={preview}
+          reloadTick={reloadTick}
+          onOpenExternal={canOpenExternally ? openPathExternal : undefined}
+        />
+      );
+    }
+    if (richKind === "svg" && markdownMode === "source") {
+      return (
+        <div className={s.codeSurface}>
+          <Suspense fallback={<LoadingState variant="block" label="正在加载代码编辑器…" />}>
+            <LazyCodeEditor
+              key={`${path}:svg-source`}
+              apiRef={editorApiRef}
+              value={decodeSvgPreviewText(preview)}
+              filePath={path}
+              readOnly
+              wrap={wrap}
+              ariaLabel="SVG 源码预览"
+            />
+          </Suspense>
+        </div>
       );
     }
 
@@ -913,7 +847,7 @@ function FileViewer({
         {loading && !editing ? <ImRefreshIcon size={12} aria-hidden /> : null}
 
         <span className={s.fileMetaActions}>
-          {classification?.kind === "image" ? (
+          {classification?.kind === "image" && richKind !== "svg" ? (
             <span className={s.segmented} role="group" aria-label="图片缩放">
               <button
                 type="button"
@@ -944,8 +878,8 @@ function FileViewer({
             </span>
           ) : null}
 
-          {!editing && isMarkdownText ? (
-            <span className={s.segmented} role="group" aria-label="Markdown 视图模式">
+          {!editing && canToggleRichMode ? (
+            <span className={s.segmented} role="group" aria-label="视图模式">
               <button
                 type="button"
                 className={s.metaSegmentBtn}
@@ -954,7 +888,7 @@ function FileViewer({
                 onClick={() => setMarkdownMode("preview")}
               >
                 <UiEyeIcon size={12} aria-hidden />
-                预览
+                {richModePreviewLabel(richKind)}
               </button>
               <button
                 type="button"

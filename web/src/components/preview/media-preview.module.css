@@ -1,0 +1,123 @@
+.root {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  overflow: hidden;
+}
+
+.toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  overflow: auto;
+  background: var(--h-bg-soft);
+}
+
+.video {
+  width: 100%;
+  max-width: 960px;
+  max-height: 100%;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-app);
+}
+
+.audioCard {
+  width: 100%;
+  max-width: 480px;
+  padding: 16px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.audioTitle {
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  color: var(--h-text-2);
+  word-break: break-all;
+  text-align: center;
+}
+
+.audio {
+  width: 100%;
+}
+
+.errorBox {
+  max-width: 440px;
+  padding: 16px;
+  border: 1px solid var(--h-warn-border);
+  border-radius: var(--h-radius-md);
+  background: var(--h-warn-soft);
+  color: var(--h-text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.errorTitle {
+  font-weight: 600;
+  color: var(--h-warn);
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-elevated);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.actionBtn:hover {
+  border-color: var(--h-accent-border);
+  background: var(--h-fill-subtle);
+}

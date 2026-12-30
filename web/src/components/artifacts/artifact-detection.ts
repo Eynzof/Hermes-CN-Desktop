@@ -12,10 +12,14 @@ import type { ArtifactKind } from "@hermes/protocol";
 export const HTML_DOC_MIN_CHARS = 160;
 export const STREAMING_HTML_DOC_MIN_CHARS = 600;
 export const HTML_FRAGMENT_MIN_CHARS = 1200;
+export const JSX_COMPONENT_MIN_CHARS = 120;
 export const SVG_MIN_CHARS = 1200;
 export const CODE_MIN_LINES = 48;
 export const CODE_MIN_CHARS = 3000;
 export const MULTI_LANGUAGE_SHOWCASE_MIN_LANGS = 3;
+
+const MERMAID_HEADER_RE =
+  /^(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|journey|gitGraph|mindmap|timeline|quadrantChart|xychart(?:-beta)?|sankey(?:-beta)?|block-beta|requirementDiagram|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|kanban|packet-beta|architecture-beta|radar-beta|zenuml)\b/;
 
 const EXCLUDED_CODE_LANGS = new Set([
   "mermaid",
@@ -98,25 +102,71 @@ export type MarkdownArtifactSegment =
   | { type: "artifact"; artifact: DetectedArtifactBlock };
 
 export function defaultEntryFileForArtifact(kind: ArtifactKind, language?: string): string {
+  const normalized = (language ?? "").trim().toLowerCase();
   switch (kind) {
     case "page":
+      if (normalized === "tsx") return "component.tsx";
+      if (normalized === "jsx") return "component.jsx";
       return "index.html";
     case "slides":
       return "slides.md";
     case "svg":
       return "graphic.svg";
     case "markdown":
+      if (normalized === "mermaid" || normalized === "mmd") return "diagram.mmd";
       return "doc.md";
     case "files":
       return "asset.json";
     case "code": {
-      const normalized = (language ?? "").trim().toLowerCase();
       const ext = EXT_BY_LANGUAGE[normalized] ?? "txt";
       return ext === "dockerfile" ? "Dockerfile" : `snippet.${ext}`;
     }
     default:
       return "artifact.txt";
   }
+}
+
+export function isMermaidDiagramSource(content: string): boolean {
+  const lines = content.split(/\r?\n/);
+  let inFrontmatter = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) continue;
+    if (i === 0 && trimmed === "---") {
+      inFrontmatter = true;
+      continue;
+    }
+    if (inFrontmatter) {
+      if (trimmed === "---") inFrontmatter = false;
+      continue;
+    }
+    if (trimmed.startsWith("%%")) continue;
+    return MERMAID_HEADER_RE.test(trimmed);
+  }
+  return false;
+}
+
+export function isRenderableJsxComponent(content: string): boolean {
+  const trimmed = content.trim();
+  if (trimmed.length < JSX_COMPONENT_MIN_CHARS) return false;
+  const hasJsxMarkup = /<[A-Za-z][A-Za-z0-9._-]*(?:\s[^<>]*?)?\/?>|<>/.test(trimmed);
+  if (!hasJsxMarkup) return false;
+  return /\bexport\s+default\b|\bexport\s+(?:function|const)\s+[A-Z]|\bfunction\s+[A-Z][A-Za-z0-9_]*\s*\(|\bconst\s+[A-Z][A-Za-z0-9_]*\s*=|createRoot\s*\(/.test(
+    trimmed,
+  );
+}
+
+/**
+ * Only final renderable page/diagram artifacts qualify for optional right-rail
+ * auto-open. Regular long code snippets never auto-open the canvas.
+ */
+export function isAutoOpenRenderableArtifact(
+  artifact: Pick<DetectedArtifactBlock, "kind" | "language">,
+): boolean {
+  if (artifact.kind === "page" || artifact.kind === "svg" || artifact.kind === "slides") {
+    return true;
+  }
+  return artifact.kind === "markdown" && artifact.language === "mermaid";
 }
 
 /**
@@ -154,6 +204,20 @@ function stripHtmlTags(raw: string): string {
 
 function inferArtifactTitle(kind: ArtifactKind, language: string, content: string): string {
   if (kind === "page") {
+    if (language === "jsx" || language === "tsx") {
+      const compMatch = content.match(
+        /(?:export\s+default\s+)?(?:function|const)\s+([A-Z][A-Za-z0-9_]{1,48})\b/,
+      );
+      if (compMatch?.[1]) {
+        return `${compMatch[1]} · ${language.toUpperCase()}`;
+      }
+      const h1Match = content.match(/<h1[^>]*>([\s\S]{1,120}?)<\/h1>/i);
+      if (h1Match) {
+        const cleaned = stripHtmlTags(h1Match[1]);
+        if (cleaned) return cleaned;
+      }
+      return `${language.toUpperCase()} 交互组件`;
+    }
     const titleMatch = content.match(/<title[^>]*>([\s\S]{1,120}?)<\/title>/i);
     if (titleMatch) {
       const cleaned = stripHtmlTags(titleMatch[1]);
@@ -165,6 +229,20 @@ function inferArtifactTitle(kind: ArtifactKind, language: string, content: strin
       if (cleaned) return cleaned;
     }
     return "交互页面";
+  }
+
+  if (kind === "markdown" && language === "mermaid") {
+    const titleMatch = content.match(/^\s*(?:title\s+|%%\s*title\s*:\s*)(.+)$/im);
+    if (titleMatch?.[1]?.trim()) {
+      return titleMatch[1].trim().slice(0, 80);
+    }
+    if (/^\s*sequenceDiagram\b/m.test(content)) return "时序图 · Mermaid";
+    if (/^\s*(?:graph|flowchart)\b/m.test(content)) return "流程图 · Mermaid";
+    if (/^\s*stateDiagram\b/m.test(content)) return "状态图 · Mermaid";
+    if (/^\s*classDiagram\b/m.test(content)) return "类图 · Mermaid";
+    if (/^\s*erDiagram\b/m.test(content)) return "实体关系图 · Mermaid";
+    if (/^\s*gantt\b/m.test(content)) return "甘特图 · Mermaid";
+    return "图表 · Mermaid";
   }
 
   if (kind === "svg") {
@@ -259,6 +337,38 @@ export function classifyArtifactFence(
       language,
       content,
       entryFile: defaultEntryFileForArtifact(kind),
+      lineCount,
+      charCount,
+      contentHash: computeArtifactContentHash(kind, content),
+      incomplete: Boolean(options?.incomplete),
+    };
+  }
+
+  // 2b. Renderable JSX / TSX component -> kind "page" compiled offline via sucrase
+  if ((language === "jsx" || language === "tsx") && isRenderableJsxComponent(trimmed)) {
+    const kind: ArtifactKind = "page";
+    return {
+      kind,
+      title: inferArtifactTitle(kind, language, content),
+      language,
+      content,
+      entryFile: defaultEntryFileForArtifact(kind, language),
+      lineCount,
+      charCount,
+      contentHash: computeArtifactContentHash(kind, content),
+      incomplete: Boolean(options?.incomplete),
+    };
+  }
+
+  // 2c. Valid Mermaid diagram -> kind "markdown" (language "mermaid") for one-click canvas zoom
+  if ((language === "mermaid" || language === "mmd") && isMermaidDiagramSource(trimmed)) {
+    const kind: ArtifactKind = "markdown";
+    return {
+      kind,
+      title: inferArtifactTitle(kind, "mermaid", content),
+      language: "mermaid",
+      content,
+      entryFile: defaultEntryFileForArtifact(kind, "mermaid"),
       lineCount,
       charCount,
       contentHash: computeArtifactContentHash(kind, content),

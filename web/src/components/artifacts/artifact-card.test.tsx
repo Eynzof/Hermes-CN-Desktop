@@ -10,6 +10,11 @@ import {
 } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import {
+  __resetPreviewRailAutoOpenStateForTests,
+  artifactAutoOpenPreferenceAtom,
+  markSessionRailManuallyDismissed,
+} from "@/stores/preview-rail";
+import {
   classifyArtifactFence,
   splitMarkdownWithArtifacts,
 } from "./artifact-detection";
@@ -32,6 +37,7 @@ import { postJSON } from "@/lib/transport";
 afterEach(() => {
   cleanup();
   resetArtifactCardPersistenceCacheForTests();
+  __resetPreviewRailAutoOpenStateForTests();
   getDefaultStore().set(activeProfileAtom, "default");
   __resetSessionProfilesForTests();
   vi.clearAllMocks();
@@ -109,7 +115,7 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
   const detected = classifyArtifactFence("html", sampleHtml)!;
   const block = { ...detected, rawFence: `\`\`\`html\n${sampleHtml}\n\`\`\`` };
 
-  it("never auto-opens PreviewRail during streaming or after completion (strict no-hijack)", async () => {
+  it("auto-opens once on live completion for renderable page, never hijacks during streaming or after manual session collapse", async () => {
     const openArtifact = vi.fn();
     vi.mocked(postJSON).mockResolvedValue({
       slug: "auto-abc123def456",
@@ -148,7 +154,7 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
     expect(openArtifact).not.toHaveBeenCalled();
     expect(postJSON).not.toHaveBeenCalled();
 
-    // After streaming finishes: silently persists once, still NO hijack!
+    // After streaming finishes: persists once AND auto-opens once (default preference ON).
     rerender(
       <ArtifactChatContext.Provider
         value={{ sessionId: "sess-1", sessionTitle: "测试会话", openArtifact }}
@@ -170,17 +176,85 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
       }),
       expect.anything(),
     );
-    expect(openArtifact).not.toHaveBeenCalled();
-
-    // Only explicit user click opens PreviewRail with the persisted slug.
-    fireEvent.click(screen.getByRole("button", { name: /打开产物预览：可视化报表/ }));
     expect(openArtifact).toHaveBeenCalledTimes(1);
-    expect(openArtifact).toHaveBeenCalledWith(
+
+    // Explicit user click opens PreviewRail with the persisted slug.
+    fireEvent.click(screen.getByRole("button", { name: /打开产物预览：可视化报表/ }));
+    expect(openArtifact).toHaveBeenCalledTimes(2);
+    expect(openArtifact).toHaveBeenLastCalledWith(
       expect.objectContaining({
         slug: "auto-abc123def456",
         view: "preview",
       }),
     );
+  });
+
+  it("never auto-opens after user manually collapses the right rail in this session or turns off the preference", async () => {
+    const openArtifact = vi.fn();
+    vi.mocked(postJSON).mockResolvedValue({
+      slug: "auto-suppressed",
+      title: "可视化报表",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-dismissed",
+      session_title: "手动收起会话",
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: sampleHtml.length,
+      file_count: 1,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-26T10:00:00Z",
+      versions: [],
+      current_files: [],
+    });
+
+    // User manually collapsed the rail during this session -> must NOT steal focus!
+    markSessionRailManuallyDismissed("sess-dismissed");
+    const first = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-dismissed", sessionTitle: "手动收起会话", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: true }} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    first.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-dismissed", sessionTitle: "手动收起会话", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => expect(postJSON).toHaveBeenCalledTimes(1));
+    expect(openArtifact).not.toHaveBeenCalled();
+    first.unmount();
+
+    // Turning off the persistent preference also suppresses auto-open in a fresh session
+    getDefaultStore().set(artifactAutoOpenPreferenceAtom, false);
+    const second = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-pref-off", sessionTitle: "关闭自动展开", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: true }} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    second.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-pref-off", sessionTitle: "关闭自动展开", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => expect(postJSON).toHaveBeenCalledTimes(2));
+    expect(openArtifact).not.toHaveBeenCalled();
+    second.unmount();
   });
 
   it("persists and deduplicates cross-profile session artifacts under the session owner profile", async () => {
