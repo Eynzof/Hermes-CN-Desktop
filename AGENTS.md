@@ -55,9 +55,8 @@ Hermes-CN-Desktop/
 
 ### 仓库技能
 
-- 项目结构：`/.codex/skills/project-structure/SKILL.md`
-- 双仓库联合验证：`/.codex/skills/desktop-dual-repo-test/SKILL.md`
-- 正式发版必须按顺序执行：**先过** `/.codex/skills/desktop-release-preflight/SKILL.md`，**再做** `/.codex/skills/desktop-release-sync-landing/SKILL.md`。
+- 双仓库联合验证：`.codex/skills/desktop-dual-repo-test/SKILL.md`
+- 正式发版必须按顺序执行：**先过** `.codex/skills/desktop-release-preflight/SKILL.md`，**再做** `.codex/skills/desktop-release-sync-landing/SKILL.md`。
 - 只要 **stable 正式公开版本** 变化，必须同步 `Hermes-Agent-CN-Community/hermes-agent-cn-desktop-landing` 更新官网版本与 `https://desktop.hermesagent.org.cn/latest.json`（下载链接指向 CNB 公开 Release）；**RC / beta / alpha / canary 预发布版本禁止修改官网或让公开 `latest.json` 指向预发布版**。
 
 ## 启动、验证与打包
