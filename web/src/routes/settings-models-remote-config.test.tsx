@@ -6,6 +6,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_PROVIDER_CATALOG } from "@/lib/provider-catalog";
 import {
+  DISMISSED_RECOMMENDATIONS_KEY,
+  HIDE_COMMUNITY_RECOMMENDATIONS_KEY,
   readHideCommunityRecommendations,
   writeHideCommunityRecommendations,
 } from "@/lib/recommendations";
@@ -13,7 +15,7 @@ import {
   __resetRemoteConfigClientForTests,
   __setRemoteConfigIdentityOverrideForTests,
 } from "@/lib/remote-config";
-import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { ModelsSection } from "./settings-models-section";
 import { SecuritySection } from "./settings-sections/general-and-approval";
@@ -128,37 +130,34 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("ModelsSection & SecuritySection community promo toggle and brand isolation", () => {
-  it("hides models.header_banner and partner promo badges when global switch is OFF and falls back to plain websiteUrl", () => {
+describe("ModelsSection & SecuritySection community promos and brand isolation", () => {
+  it("keeps models.header_banner and partner promo badges visible on Community builds even when legacy hide-all or plain-number dismiss records exist", () => {
     const packy = BUILTIN_PROVIDER_CATALOG.providers.find((p) => p.id === "packycode")!;
     expect(packy.promotion?.url).toBeTruthy();
     expect(packy.websiteUrl).toBeTruthy();
 
-    // Default ON: banner and partner badges visible, website button uses promotion.url
-    const first = renderWithProviders(<ModelsSection />);
+    // Seed legacy global hide-all flags and legacy plain-number dismiss entry
+    localStorage.setItem(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, "true");
+    writeUiValue(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, true);
+    writeHideCommunityRecommendations(true);
+    localStorage.setItem(
+      DISMISSED_RECOMMENDATIONS_KEY,
+      JSON.stringify({ "rec-models-transit-guide-2026": 1 }),
+    );
+    expect(readHideCommunityRecommendations()).toBe(false);
+
+    renderWithProviders(<ModelsSection />);
     expect(screen.getByTestId("placement-slot-models.header_banner")).toBeTruthy();
+    expect(screen.queryByText("关闭所有社区推荐")).toBeNull();
     expect(screen.getAllByText("合作").length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByTitle(`打开 ${packy.name} 官网`));
     expect(mocks.reportPromoClick).toHaveBeenCalledWith("packycode");
     expect(mocks.openExternalUrl).toHaveBeenCalledWith(packy.promotion!.url);
-
-    first.unmount();
-    mocks.openExternalUrl.mockReset();
-    mocks.reportPromoClick.mockReset();
-
-    // Toggle global switch OFF: banner & all "合作" badges disappear, website button falls back to plain websiteUrl!
-    writeHideCommunityRecommendations(true);
-    renderWithProviders(<ModelsSection />);
-    expect(screen.queryByTestId("placement-slot-models.header_banner")).toBeNull();
-    expect(screen.queryAllByText("合作")).toHaveLength(0);
-
-    fireEvent.click(screen.getByTitle(`打开 ${packy.name} 官网`));
-    expect(mocks.reportPromoClick).not.toHaveBeenCalled();
-    expect(mocks.openExternalUrl).toHaveBeenCalledWith(packy.websiteUrl);
   });
 
-  it("hides models.header_banner, partner promo badges, and SecuritySection toggle on Enterprise / Pure builds", () => {
+  it("hides models.header_banner, partner promo badges, and falls back to plain websiteUrl on Enterprise / Pure builds", () => {
+    const packy = BUILTIN_PROVIDER_CATALOG.providers.find((p) => p.id === "packycode")!;
     __setRemoteConfigIdentityOverrideForTests({
       communityFeaturesEnabled: false,
       remoteConfigManifestUrl: "",
@@ -173,17 +172,15 @@ describe("ModelsSection & SecuritySection community promo toggle and brand isola
     expect(screen.queryByTestId("placement-slot-models.header_banner")).toBeNull();
     expect(screen.queryAllByText("合作")).toHaveLength(0);
     expect(screen.queryByText("显示社区服务商推荐")).toBeNull();
+
+    fireEvent.click(screen.getByTitle(`打开 ${packy.name} 官网`));
+    expect(mocks.reportPromoClick).not.toHaveBeenCalled();
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith(packy.websiteUrl);
   });
 
-  it("renders '显示社区服务商推荐' toggle in SecuritySection and persists OFF across storage layers", () => {
+  it("does not render '显示社区服务商推荐' global toggle in SecuritySection on Community builds", () => {
     renderWithProviders(<SecuritySection showHeading={false} />);
-    const rowLabel = screen.getByText("显示社区服务商推荐");
-    const rowEl = rowLabel.closest("[class]")?.parentElement?.parentElement;
-    expect(rowEl).toBeTruthy();
-
-    // Click the "关闭" button in the community recommendations row (2nd "关闭" button after telemetry)
-    const offButtons = screen.getAllByRole("button", { name: "关闭" });
-    fireEvent.click(offButtons[offButtons.length - 1]!);
-    expect(readHideCommunityRecommendations()).toBe(true);
+    expect(screen.getByText("使用统计")).toBeTruthy();
+    expect(screen.queryByText("显示社区服务商推荐")).toBeNull();
   });
 });

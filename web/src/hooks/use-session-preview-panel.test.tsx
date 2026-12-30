@@ -3,7 +3,8 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useSessionPreviewPanel } from "./use-session-preview-panel";
+import { writeUiValue } from "@/lib/ui-store";
+import { previewPanelStorageKey, useSessionPreviewPanel } from "./use-session-preview-panel";
 
 afterEach(cleanup);
 function mount(entry: string, id: string) {
@@ -28,14 +29,31 @@ describe("conversation preview panel", () => {
     const next = mount("/?tag=keep", "close-A");
     expect(next.result.current.panel).toBeNull();
     next.rerender({ profile: "default", session: "open-B" });
-    act(() => next.result.current.select("review"));
+    act(() => next.result.current.select("artifacts"));
     act(() => next.result.current.navigate("/"));
     next.rerender({ profile: "default", session: "close-A" });
     expect(next.result.current.panel).toBeNull();
     next.rerender({ profile: "default", session: "open-B" });
-    expect(next.result.current.panel).toBe("review");
-    act(() => next.result.current.navigate("/?panel=terminal"));
-    expect(next.result.current.panel).toBe("terminal");
+    expect(next.result.current.panel).toBe("artifacts");
+    act(() => next.result.current.navigate("/?panel=subagents"));
+    expect(next.result.current.panel).toBe("subagents");
+  });
+
+  it("falls back legacy persisted or deep-linked review/terminal panels to files", () => {
+    writeUiValue(previewPanelStorageKey("default", "legacy-review"), "review");
+    const reviewView = mount("/", "legacy-review");
+    expect(reviewView.result.current.panel).toBe("files");
+    reviewView.unmount();
+
+    writeUiValue(previewPanelStorageKey("default", "legacy-terminal"), "terminal");
+    const terminalView = mount("/", "legacy-terminal");
+    expect(terminalView.result.current.panel).toBe("files");
+
+    act(() => terminalView.result.current.navigate("/?panel=review"));
+    expect(terminalView.result.current.panel).toBe("files");
+
+    act(() => terminalView.result.current.navigate("/?panel=terminal"));
+    expect(terminalView.result.current.panel).toBe("files");
   });
 
   it("isolates the same session id between profiles and connections", () => {

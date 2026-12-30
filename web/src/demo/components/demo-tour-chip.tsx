@@ -19,9 +19,9 @@ export const DEMO_TOUR_STOPS: readonly DemoTourStop[] = [
     label: "研发与产物",
     path: "/tasks/demo-dev-feature?panel=artifacts",
     match: (p) => p === "/tasks/demo-dev-feature",
-    hint: "看 Monoid 工具链、右侧 HTML 交互预览与 Git Diff 改动审查",
+    hint: "看 Monoid 工具链、右侧 HTML 交互预览与工作区文件浏览",
     quickLinks: [
-      { label: "查看 Git 改动", path: "/tasks/demo-dev-feature?panel=review" },
+      { label: "查看工作区文件", path: "/tasks/demo-dev-feature?panel=files" },
       { label: "打开产物库", path: "/artifacts" },
     ],
   },

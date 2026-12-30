@@ -8,6 +8,7 @@ import { PlacementSlot } from "./placement-slot";
 import {
   DISMISSED_RECOMMENDATIONS_KEY,
   HIDE_COMMUNITY_RECOMMENDATIONS_KEY,
+  RECOMMENDATION_DISMISS_TTL_MS,
   hideCommunityRecommendationsAtom,
   readDismissedRecommendations,
   readHideCommunityRecommendations,
@@ -18,7 +19,7 @@ import {
   getRemoteConfigState,
   setRemoteConfigState,
 } from "@/lib/remote-config";
-import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
 import { VoiceSettingsView } from "@/routes/voice-view";
 import { voiceProviderOptions, voiceSettingsDraftFromConfig } from "@/lib/voice-config";
 
@@ -125,7 +126,9 @@ afterEach(() => {
 });
 
 describe("PlacementSlot & recommendations controls", () => {
-  it("renders bundled web_search.top card, enforces max 1 card by priority, and supports single-card dismiss", () => {
+  it("does not render '关闭所有社区推荐' and dismisses only the clicked card for 7 days (restoring at 7d or revision bump)", () => {
+    const t0 = Date.parse("2026-12-30T08:00:00Z");
+    const store = createStore();
     setRemoteConfigState((prev) => ({
       ...prev,
       recommendations: {
@@ -155,40 +158,103 @@ describe("PlacementSlot & recommendations controls", () => {
       },
     }));
 
-    withStore(<PlacementSlot slot="web_search.top" />);
+    const { rerender } = withStore(
+      <>
+        <PlacementSlot slot="web_search.top" now={t0} />
+        <PlacementSlot slot="models.header_banner" variant="compact" now={t0} />
+      </>,
+      store,
+    );
+
     expect(screen.getByText("AgentKey")).toBeTruthy();
     expect(screen.queryByText("低优先级伙伴")).toBeNull();
+    expect(screen.getByTestId("placement-slot-models.header_banner")).toBeTruthy();
+    // Global hide-all button MUST NOT be rendered anywhere
+    expect(screen.queryByText("关闭所有社区推荐")).toBeNull();
+    expect(screen.queryByTestId("placement-hide-all-web_search.top")).toBeNull();
+    expect(screen.queryByTestId("placement-hide-all-models.header_banner")).toBeNull();
 
-    // Dismiss top card -> persists to localStorage + ui-store and surfaces next eligible card
-    fireEvent.click(screen.getByLabelText("隐藏这条推荐"));
-    expect(readDismissedRecommendations()["rec-web-agentkey-2026"]).toBe(1);
+    const dismissBtn = screen.getByTestId("placement-dismiss-rec-web-agentkey-2026");
+    expect(dismissBtn.getAttribute("aria-label")).toBe("7 天内不再显示");
+    expect(dismissBtn.getAttribute("title")).toBe("7 天内不再显示");
+
+    // Dismiss top card -> persists 7-day record, hides only this card, leaves other slots untouched
+    fireEvent.click(dismissBtn);
+    const expectedUntil = t0 + RECOMMENDATION_DISMISS_TTL_MS;
+    expect(readDismissedRecommendations()["rec-web-agentkey-2026"]).toEqual({
+      revision: 1,
+      dismissedUntilMs: expectedUntil,
+    });
     expect(JSON.parse(localStorage.getItem(DISMISSED_RECOMMENDATIONS_KEY) || "{}")).toEqual({
-      "rec-web-agentkey-2026": 1,
+      "rec-web-agentkey-2026": {
+        revision: 1,
+        dismissedUntilMs: expectedUntil,
+      },
     });
     expect(screen.queryByText("AgentKey")).toBeNull();
     expect(screen.getByText("低优先级伙伴")).toBeTruthy();
+    expect(screen.getByTestId("placement-slot-models.header_banner")).toBeTruthy();
+
+    // Still hidden at 6d 23h 59m 59.999s (now + 7d - 1ms)
+    rerender(
+      <JotaiProvider store={store}>
+        <PlacementSlot slot="web_search.top" now={expectedUntil - 1} />
+        <PlacementSlot slot="models.header_banner" variant="compact" now={expectedUntil - 1} />
+      </JotaiProvider>,
+    );
+    expect(screen.queryByText("AgentKey")).toBeNull();
+    expect(screen.getByText("低优先级伙伴")).toBeTruthy();
+
+    // Automatically reappears at exact 7d (now + 7d)
+    rerender(
+      <JotaiProvider store={store}>
+        <PlacementSlot slot="web_search.top" now={expectedUntil} />
+        <PlacementSlot slot="models.header_banner" variant="compact" now={expectedUntil} />
+      </JotaiProvider>,
+    );
+    expect(screen.getByText("AgentKey")).toBeTruthy();
+
+    // Within 7d, bumping revision also restores the card immediately
+    setRemoteConfigState((prev) => ({
+      ...prev,
+      recommendations: {
+        ...prev.recommendations,
+        placements: prev.recommendations.placements.map((p) =>
+          p.id === "rec-web-agentkey-2026" ? { ...p, revision: 2 } : p,
+        ),
+      },
+    }));
+    rerender(
+      <JotaiProvider store={store}>
+        <PlacementSlot slot="web_search.top" now={t0 + 60_000} />
+      </JotaiProvider>,
+    );
+    expect(screen.getByText("AgentKey")).toBeTruthy();
   });
 
-  it("hides all slots immediately when clicking '关闭所有社区推荐' or toggling global switch", () => {
+  it("ignores legacy hide-all flags and legacy plain-number dismiss entries on Community builds", () => {
+    const t0 = Date.parse("2026-12-30T08:00:00Z");
+    localStorage.setItem(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, "true");
+    writeUiValue(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, true);
+    localStorage.setItem(
+      DISMISSED_RECOMMENDATIONS_KEY,
+      JSON.stringify({ "rec-web-agentkey-2026": 1 }),
+    );
+    writeUiValue(DISMISSED_RECOMMENDATIONS_KEY, { "rec-models-transit-guide-2026": 1 });
+
     const store = createStore();
     withStore(
       <>
-        <PlacementSlot slot="web_search.top" />
-        <PlacementSlot slot="models.header_banner" variant="compact" />
+        <PlacementSlot slot="web_search.top" now={t0} />
+        <PlacementSlot slot="models.header_banner" variant="compact" now={t0} />
       </>,
       store,
     );
 
     expect(screen.getByTestId("placement-slot-web_search.top")).toBeTruthy();
     expect(screen.getByTestId("placement-slot-models.header_banner")).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("placement-hide-all-web_search.top"));
-
-    expect(screen.queryByTestId("placement-slot-web_search.top")).toBeNull();
-    expect(screen.queryByTestId("placement-slot-models.header_banner")).toBeNull();
-    expect(readHideCommunityRecommendations()).toBe(true);
-    expect(localStorage.getItem(HIDE_COMMUNITY_RECOMMENDATIONS_KEY)).toBe("true");
-    expect(store.get(hideCommunityRecommendationsAtom)).toBe(true);
+    expect(readHideCommunityRecommendations()).toBe(false);
+    expect(store.get(hideCommunityRecommendationsAtom)).toBe(false);
   });
 
   it("hides everything on Enterprise / Pure builds (communityFeaturesEnabled === false)", () => {
@@ -272,19 +338,19 @@ describe("PlacementSlot & recommendations controls", () => {
     );
   });
 
-  it("hides community recommendations and promo badges when global switch is OFF or Enterprise build", async () => {
+  it("keeps community recommendations visible on Community builds and hides them on Enterprise / Pure builds", async () => {
     const { areCommunityRecommendationsVisible } = await import("@/lib/recommendations");
-    // Community build + toggle ON -> promos visible
+    // Community build -> promos remain visible even if a legacy boolean flag is passed
     expect(areCommunityRecommendationsVisible(false)).toBe(true);
-    // Community build + toggle OFF -> promos hidden
-    expect(areCommunityRecommendationsVisible(true)).toBe(false);
-    // Enterprise / Pure build -> promos ALWAYS hidden regardless of user toggle
+    expect(areCommunityRecommendationsVisible(true)).toBe(true);
+    // Enterprise / Pure build -> promos ALWAYS hidden
     __setRemoteConfigIdentityOverrideForTests({
       communityFeaturesEnabled: false,
       remoteConfigManifestUrl: "",
       remoteConfigCanaryManifestUrl: "",
     });
     expect(areCommunityRecommendationsVisible(false)).toBe(false);
+    expect(areCommunityRecommendationsVisible(true)).toBe(false);
   });
 
   it("renders all 4 Landing recommendations targeting darwin-arm64/x64/win32-x64/linux-x64 on darwin-arm64, supports OS-only fallback, and isolates mismatched arch (P1-3)", async () => {
