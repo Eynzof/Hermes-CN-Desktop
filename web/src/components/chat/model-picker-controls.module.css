@@ -8,10 +8,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid color-mix(in srgb, var(--h-warn) 34%, var(--h-line));
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  background: color-mix(in srgb, var(--h-warn-soft) 55%, var(--h-bg-pane));
-  color: var(--h-text-2);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
   font-size: 11px;
   line-height: 1.45;
   padding: 8px;
@@ -35,7 +36,7 @@
   align-items: center;
   gap: 4px;
   min-height: 24px;
-  border: 1px solid color-mix(in srgb, var(--h-warn) 38%, var(--h-line));
+  border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text);

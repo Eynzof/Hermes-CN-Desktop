@@ -5,6 +5,7 @@ import {
   CtrlChevronRightIcon,
   CtrlCloseIcon,
   ImMobileIcon,
+  SysWarnIcon,
 } from "@hermes/icons";
 import { Alert, Badge, Button, Dialog } from "@hermes/shared-ui";
 import {
@@ -134,7 +135,12 @@ export function MobileGuideViewer({ liveUrl, onOpenWebappFallback }: MobileGuide
                     </li>
                   ))}
                 </ul>
-                {step.caution ? <div className={s.cautionBox}>{step.caution}</div> : null}
+                {step.caution ? (
+                  <div className={s.cautionBox}>
+                    <SysWarnIcon size={16} className={s.cautionIcon} aria-hidden="true" />
+                    <span>{step.caution}</span>
+                  </div>
+                ) : null}
               </div>
             </div>
           </article>
@@ -194,7 +200,10 @@ export function MobileGuideViewer({ liveUrl, onOpenWebappFallback }: MobileGuide
                         ))}
                       </ul>
                       {activeStep.caution ? (
-                        <div className={s.cautionBox}>{activeStep.caution}</div>
+                        <div className={s.cautionBox}>
+                          <SysWarnIcon size={16} className={s.cautionIcon} aria-hidden="true" />
+                          <span>{activeStep.caution}</span>
+                        </div>
                       ) : null}
                     </div>
                   </div>

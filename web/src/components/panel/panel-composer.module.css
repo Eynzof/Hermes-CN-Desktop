@@ -6,8 +6,9 @@
   margin-bottom: 8px;
   padding: 8px 12px;
   border-radius: var(--h-radius-sm);
-  border: 1px solid var(--h-warn-border);
-  background: var(--h-warn-soft);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
   color: var(--h-text);
   font-size: 12px;
 }
@@ -17,8 +18,13 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  color: var(--h-warn);
+  color: var(--h-text);
   font-weight: 500;
+}
+
+.noModelText svg {
+  flex: 0 0 auto;
+  color: var(--h-color-warning-fg);
 }
 
 .noModelActions {

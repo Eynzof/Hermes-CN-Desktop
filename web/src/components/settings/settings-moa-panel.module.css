@@ -526,8 +526,9 @@
 }
 
 .hintBox[data-tone="warning"] {
-  border-color: var(--h-color-warning-border);
-  background: var(--h-color-warning-bg);
+  border-color: var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
   color: var(--h-color-fg-default);
 }
 

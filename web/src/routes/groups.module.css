@@ -65,23 +65,41 @@
   gap: 8px;
   padding: 12px 12px;
   border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-line-strong);
   border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
   color: var(--h-text);
   font-size: 13px;
 }
 
+.bannerIcon {
+  flex: 0 0 auto;
+  color: var(--h-color-fg-subtle);
+}
+
 .banner[data-tone="info"] {
+  border-left-color: var(--h-color-info-fg);
   background: var(--h-bg-soft);
 }
 
 .banner[data-tone="warn"] {
-  border-color: var(--h-warn-border, var(--h-warn));
-  background: var(--h-warn-soft, var(--h-bg-soft));
+  border-color: var(--h-line);
+  border-left-color: var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
+}
+
+.banner[data-tone="warn"] .bannerIcon {
+  color: var(--h-color-warning-fg);
 }
 
 .banner[data-tone="error"] {
-  border-color: var(--h-err-border, var(--h-err));
-  background: var(--h-err-soft, var(--h-bg-soft));
+  border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
+  border-left-color: var(--h-status-danger-dot);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+}
+
+.banner[data-tone="error"] .bannerIcon {
+  color: var(--h-color-danger-fg);
 }
 
 .bannerDetail {

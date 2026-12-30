@@ -31,6 +31,7 @@ import {
   type ArtifactCategoryFilter,
 } from "./artifact-meta";
 import { ArtifactRenderer } from "./artifact-renderer";
+import { ArtifactsDrawerHeader, ArtifactsDrawerShell } from "./artifacts-drawer-shell";
 import { ArtifactThumbnail } from "./artifact-thumbnail";
 import {
   formatCardMetaParts,
@@ -69,6 +70,16 @@ export function ArtifactsLibrary() {
   });
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState<number | undefined>(undefined);
+  const [drawerResizing, setDrawerResizing] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const closingSnapshotRef = useRef<{
+    slug: string;
+    profile: string;
+    detail: ArtifactDetail | null;
+    version: number | null;
+    view: ArtifactViewMode;
+  } | null>(null);
   const [knownProjectsState, setKnownProjectsState] = useState<{ profile: string; list: string[] }>({
     profile: libraryProfile,
     list: [],
@@ -359,7 +370,34 @@ export function ArtifactsLibrary() {
     }
   };
 
+  useEffect(() => {
+    const el = workspaceRef.current;
+    if (!el || typeof window === "undefined") return;
+    const sync = () => {
+      if (el.clientWidth > 0) setWorkspaceWidth(el.clientWidth);
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    return () => {
+      window.removeEventListener("resize", sync);
+      ro?.disconnect();
+    };
+  }, [capabilities.artifactsSupported, capabilities.isChecking, capabilities.needsKernelUpgrade]);
+
   const isSplit = Boolean(selectedSlug);
+  if (selectedSlug) {
+    const activeDetail =
+      detailQuery.data && detailQuery.data.slug === selectedSlug ? detailQuery.data : null;
+    closingSnapshotRef.current = {
+      slug: selectedSlug,
+      profile: libraryProfile,
+      detail: activeDetail ?? (closingSnapshotRef.current?.slug === selectedSlug ? closingSnapshotRef.current.detail : null),
+      version: selectedVersion,
+      view: drawerView,
+    };
+  }
 
   return (
     <div className={s.page} data-testid="artifacts-library-page">
@@ -506,8 +544,12 @@ export function ArtifactsLibrary() {
             </div>
           ) : null}
 
-          <div className={s.workspace}>
-            <main className={s.listPane} data-split={isSplit ? "true" : undefined}>
+          <div ref={workspaceRef} className={s.workspace}>
+            <main
+              className={s.listPane}
+              data-split={isSplit ? "true" : undefined}
+              data-resizing={drawerResizing ? "true" : undefined}
+            >
               {listQuery.isLoading ? (
                 <LoadingState variant="block" label="正在加载产物库…" />
               ) : listQuery.isError && items.length === 0 ? (
@@ -669,53 +711,69 @@ export function ArtifactsLibrary() {
               ) : null}
             </main>
 
-            {selectedSlug ? (
-              <aside className={s.drawer} aria-label="产物预览抽屉" data-testid="artifacts-preview-drawer">
-                <div className={s.drawerHeader}>
-                  <div className={s.drawerTitleBlock}>
-                    <div className={s.drawerTitle}>
-                      {detailQuery.data?.title ?? selectedSlug}
-                    </div>
-                    <div className={s.drawerSub}>
-                      {detailQuery.data
-                        ? `${ARTIFACT_KIND_LABELS[detailQuery.data.kind]} · ${detailQuery.data.entry_file} · ${formatBytes(detailQuery.data.size_bytes)}`
-                        : "加载详情中…"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={s.closeBtn}
-                    aria-label="关闭预览抽屉"
-                    onClick={() => selectArtifact(null)}
-                  >
-                    <CtrlCloseIcon size={16} aria-hidden="true" />
-                  </button>
-                </div>
+            <ArtifactsDrawerShell
+              activeKey={selectedSlug}
+              workspaceWidth={workspaceWidth}
+              onResizingChange={setDrawerResizing}
+              renderContent={(displayedSlug) => {
+                const isLive = selectedSlug === displayedSlug;
+                const snapshot =
+                  closingSnapshotRef.current?.slug === displayedSlug
+                    ? closingSnapshotRef.current
+                    : null;
+                const shownDetail = isLive
+                  ? detailQuery.data?.slug === displayedSlug
+                    ? detailQuery.data
+                    : null
+                  : snapshot?.detail ?? null;
+                const shownProfile = isLive ? libraryProfile : snapshot?.profile ?? libraryProfile;
+                const shownVersion = isLive ? selectedVersion : snapshot?.version ?? null;
+                const shownView = isLive ? drawerView : snapshot?.view ?? "preview";
+                const fallbackItem = items.find((item) => item.slug === displayedSlug);
 
-                {detailQuery.isLoading ? (
-                  <LoadingState variant="block" label="正在加载产物详情…" />
-                ) : detailQuery.isError ? (
-                  <div className={s.emptyPane}>
-                    <div className={s.emptyTitle}>无法加载该产物</div>
-                    <div className={s.emptyDesc}>
-                      {detailQuery.error instanceof Error ? detailQuery.error.message : "未知错误"}
-                    </div>
-                  </div>
-                ) : detailQuery.data && detailQuery.data.slug === selectedSlug ? (
-                  <ArtifactRenderer
-                    key={`${libraryProfile}:${detailQuery.data.slug}`}
-                    artifact={detailQuery.data}
-                    profile={libraryProfile}
-                    version={selectedVersion}
-                    onVersionChange={setSelectedVersion}
-                    view={drawerView}
-                    onViewChange={setDrawerView}
-                    showBackToSession
-                    onDelete={(art) => void handleDelete(art, libraryProfile)}
-                  />
-                ) : null}
-              </aside>
-            ) : null}
+                const headerTitle = shownDetail?.title ?? fallbackItem?.title ?? displayedSlug;
+                const headerSub = shownDetail
+                  ? `${ARTIFACT_KIND_LABELS[shownDetail.kind]} · ${shownDetail.entry_file} · ${formatBytes(shownDetail.size_bytes)}`
+                  : isLive
+                    ? "加载详情中…"
+                    : "";
+
+                return (
+                  <>
+                    <ArtifactsDrawerHeader
+                      title={headerTitle}
+                      subtitle={headerSub}
+                      onClose={() => selectArtifact(null)}
+                    />
+
+                    {isLive && detailQuery.isLoading ? (
+                      <LoadingState variant="block" label="正在加载产物详情…" />
+                    ) : isLive && detailQuery.isError ? (
+                      <div className={s.emptyPane}>
+                        <div className={s.emptyTitle}>无法加载该产物</div>
+                        <div className={s.emptyDesc}>
+                          {detailQuery.error instanceof Error
+                            ? detailQuery.error.message
+                            : "未知错误"}
+                        </div>
+                      </div>
+                    ) : shownDetail ? (
+                      <ArtifactRenderer
+                        key={`${shownProfile}:${shownDetail.slug}`}
+                        artifact={shownDetail}
+                        profile={shownProfile}
+                        version={shownVersion}
+                        onVersionChange={setSelectedVersion}
+                        view={shownView}
+                        onViewChange={setDrawerView}
+                        showBackToSession
+                        onDelete={(art) => void handleDelete(art, shownProfile)}
+                      />
+                    ) : null}
+                  </>
+                );
+              }}
+            />
           </div>
 
           {lightboxIndex !== null && imageItems.length > 0 ? (

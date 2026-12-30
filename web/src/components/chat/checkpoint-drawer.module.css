@@ -539,28 +539,34 @@
   gap: 4px;
   padding: 12px;
   border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-line-strong);
   border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
   font-size: 12px;
   line-height: 1.55;
   white-space: pre-line;
 }
 
 .feedbackBanner[data-tone="success"] {
-  background: var(--h-color-success-bg);
-  border-color: var(--h-color-success-border);
-  color: var(--h-color-success-fg);
+  background: var(--h-bg-soft);
+  border-color: var(--h-line);
+  border-left-color: var(--h-status-success-dot);
+  color: var(--h-text);
 }
 
 .feedbackBanner[data-tone="warning"] {
-  background: var(--h-color-warning-bg);
-  border-color: var(--h-color-warning-border);
-  color: var(--h-color-warning-fg);
+  background: var(--h-bg-soft);
+  border-color: var(--h-line);
+  border-left-color: var(--h-status-warning-dot);
+  color: var(--h-text);
 }
 
 .feedbackBanner[data-tone="error"] {
-  background: var(--h-color-danger-bg);
-  border-color: var(--h-color-danger-border);
-  color: var(--h-color-danger-fg);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+  border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
+  border-left-color: var(--h-status-danger-dot);
+  color: var(--h-text);
 }
 
 .feedbackHeadline {
