@@ -65,6 +65,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial]
     fn competing_operations_are_rejected_and_drop_releases_guard() {
         let operation = UpdateOperation::begin().unwrap();
         assert!(UpdateOperation::begin().is_err());

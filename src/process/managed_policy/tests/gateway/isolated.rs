@@ -156,7 +156,7 @@ async fn boot_switch_restart_update_and_rollback_stay_on_the_registered_root() {
     fs::create_dir_all(previous.parent().unwrap()).unwrap();
     fs::copy(&cli, &previous).unwrap();
     runtime::write_test_current_record(&previous);
-    let update = round3::signed_update(&fs::read_to_string(cli).unwrap());
+    let (update, _key) = round3::signed_update(&fs::read_to_string(cli).unwrap());
     let a = root("a", URL);
     fs::write(f.base.join(".env"), "HERMES_TEST_SHARED_SECRET=marker\n").unwrap();
     fs::write(f.base.join("active_profile"), "work").unwrap();

@@ -12,19 +12,15 @@
 //!   "releaseManifestUrl": "https://desktop.hermesagent.org.cn/latest.json",
 //!   "runtimeBaseUrl": "https://desktop.hermesagent.org.cn/runtime",
 //!   "runtimeManifestUrl": "",
-//!   "runtimePublicKeyPem": "",
 //!   "timeoutSeconds": 10,
-//!   "verifySha256": true,
-//!   "verifySignature": true,
 //!   "mirrors": []
 //! }
 //! ```
 //!
-//! Cascade (highest → lowest):
-//!   1. `update-config.json` (file, optional; missing/corrupt → defaults +
+//! Download source cascade (highest → lowest):
+//!   1. Runtime env `HERMES_UPDATE_*`
+//!   2. `update-config.json` (file, optional; missing/corrupt → defaults +
 //!      `configError` surfaced via `get_update_config`, never blocks startup)
-//!   2. Runtime env `HERMES_UPDATE_*` (new, aligned with the existing
-//!      `HERMES_RUNTIME_UPDATE_*` overrides)
 //!   3. Build-time AppIdentity defaults
 
 use crate::identity::APP_IDENTITY;
@@ -59,6 +55,8 @@ pub struct UpdateMirror {
 }
 
 /// The persisted, user-editable update source configuration.
+/// Both IPC and disk use this type. Serde ignores legacy trust fields on
+/// input, so older clients can submit a full snapshot without changing policy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateConfig {
@@ -74,10 +72,7 @@ pub struct UpdateConfig {
     pub release_manifest_url: String,
     pub runtime_base_url: String,
     pub runtime_manifest_url: String,
-    pub runtime_public_key_pem: String,
     pub timeout_seconds: u64,
-    pub verify_sha256: bool,
-    pub verify_signature: bool,
     pub mirrors: Vec<UpdateMirror>,
 }
 
@@ -100,10 +95,7 @@ impl Default for UpdateConfig {
             release_manifest_url: DEFAULT_RELEASE_MANIFEST_URL.to_string(),
             runtime_base_url: DEFAULT_RUNTIME_BASE_URL.to_string(),
             runtime_manifest_url: String::new(),
-            runtime_public_key_pem: String::new(),
             timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
-            verify_sha256: true,
-            verify_signature: true,
             mirrors: Vec::new(),
         }
     }
@@ -191,19 +183,10 @@ pub fn apply_env_overrides(base: &UpdateConfig) -> UpdateConfig {
     if let Some(v) = read_env_trimmed("HERMES_UPDATE_RUNTIME_MANIFEST_URL") {
         cfg.runtime_manifest_url = v;
     }
-    if let Some(v) = read_env_trimmed("HERMES_UPDATE_RUNTIME_PUBLIC_KEY_PEM") {
-        cfg.runtime_public_key_pem = v;
-    }
     if let Some(v) = read_env_trimmed("HERMES_UPDATE_TIMEOUT_SECONDS") {
         if let Ok(secs) = v.parse::<u64>() {
             cfg.timeout_seconds = secs.clamp(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS);
         }
-    }
-    if let Some(v) = read_env_trimmed("HERMES_UPDATE_VERIFY_SHA256") {
-        cfg.verify_sha256 = v == "1" || v.eq_ignore_ascii_case("true");
-    }
-    if let Some(v) = read_env_trimmed("HERMES_UPDATE_VERIFY_SIGNATURE") {
-        cfg.verify_signature = v == "1" || v.eq_ignore_ascii_case("true");
     }
     cfg
 }
@@ -363,6 +346,7 @@ pub fn save_to(path: &Path, config: &UpdateConfig) -> Result<PathBuf, String> {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateConfigSnapshot {
     pub ok: bool,
+    #[serde(serialize_with = "serialize_renderer_config")]
     pub config: UpdateConfig,
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -372,6 +356,30 @@ pub struct UpdateConfigSnapshot {
     pub effective_release_manifest_url: String,
     pub effective_runtime_manifest_url: Option<String>,
     pub effective_runtime_public_key_pem: Option<String>,
+}
+
+/// Preserve the renderer's wire format without putting trust fields in
+/// the editable config or returning any actual key material.
+fn serialize_renderer_config<S: serde::Serializer>(
+    config: &UpdateConfig,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RendererConfig<'a> {
+        #[serde(flatten)]
+        source: &'a UpdateConfig,
+        runtime_public_key_pem: &'static str,
+        verify_sha256: bool,
+        verify_signature: bool,
+    }
+    RendererConfig {
+        source: config,
+        runtime_public_key_pem: "",
+        verify_sha256: true,
+        verify_signature: true,
+    }
+    .serialize(serializer)
 }
 
 fn snapshot(load: &UpdateConfigLoad) -> UpdateConfigSnapshot {
@@ -392,11 +400,7 @@ fn snapshot(load: &UpdateConfigLoad) -> UpdateConfigSnapshot {
         } else {
             Some(cfg.runtime_manifest_url.clone())
         },
-        effective_runtime_public_key_pem: if cfg.runtime_public_key_pem.trim().is_empty() {
-            None
-        } else {
-            Some("[configured]".to_string())
-        },
+        effective_runtime_public_key_pem: None,
     }
 }
 
@@ -522,10 +526,41 @@ pub fn get_update_credential_status() -> UpdateCredentialStatus {
 }
 
 #[cfg(test)]
+pub(crate) use tests::UpdateTestEnv;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::runtime::RUNTIME_ROOT_ENV;
     use pretty_assertions::assert_eq;
+    use serde_json::{json, Value};
     use tempfile::TempDir;
+
+    // Keep overrides scoped to a #[serial] test, including on panic.
+    pub(crate) struct UpdateTestEnv(&'static str, Option<std::ffi::OsString>);
+
+    impl UpdateTestEnv {
+        pub(crate) fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let guard = Self(name, std::env::var_os(name));
+            std::env::set_var(name, value);
+            guard
+        }
+
+        pub(crate) fn unset(name: &'static str) -> Self {
+            let guard = Self(name, std::env::var_os(name));
+            std::env::remove_var(name);
+            guard
+        }
+    }
+
+    impl Drop for UpdateTestEnv {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(value) => std::env::set_var(self.0, value),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
 
     fn write_config(dir: &TempDir, json: &str) -> PathBuf {
         let path = dir.path().join(UPDATE_CONFIG_FILE);
@@ -542,8 +577,6 @@ mod tests {
         assert_eq!(cfg.release_manifest_url, DEFAULT_RELEASE_MANIFEST_URL);
         assert_eq!(cfg.runtime_base_url, DEFAULT_RUNTIME_BASE_URL);
         assert_eq!(cfg.timeout_seconds, 10);
-        assert!(cfg.verify_sha256);
-        assert!(cfg.verify_signature);
     }
 
     #[test]
@@ -600,7 +633,9 @@ mod tests {
               "runtimeBaseUrl": "https://example.com/runtime",
               "runtimeManifestUrl": "https://example.com/runtime/beta-win32-x64.json",
               "timeoutSeconds": 20,
-              "verifySignature": false
+              "runtimePublicKeyPem": "untrusted",
+              "verifySignature": false,
+              "verifySha256": false
             }"#,
         );
         let load = load_from(&path);
@@ -619,7 +654,104 @@ mod tests {
             "https://example.com/runtime/beta-win32-x64.json"
         );
         assert_eq!(load.config.timeout_seconds, 20);
-        assert!(!load.config.verify_signature);
+        assert_no_trust_fields(&serde_json::to_value(load.config).unwrap());
+    }
+
+    fn assert_no_trust_fields(config: &Value) {
+        for name in ["runtimePublicKeyPem", "verifySignature", "verifySha256"] {
+            assert!(config.get(name).is_none(), "unexpected setting: {name}");
+        }
+    }
+
+    fn assert_safe_snapshot(snapshot: &UpdateConfigSnapshot) -> Value {
+        assert!(snapshot.ok && snapshot.config_error.is_none());
+        assert!(snapshot.effective_runtime_public_key_pem.is_none());
+        let config = serde_json::to_value(snapshot).unwrap()["config"].clone();
+        assert_eq!(config["runtimePublicKeyPem"], "");
+        assert_eq!(config["verifySignature"], true);
+        assert_eq!(config["verifySha256"], true);
+        config
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn set_update_config_cannot_turn_off_verification() {
+        let dir = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, dir.path());
+        let input = serde_json::from_value(json!({"config": {
+            "verifySignature": false, "verifySha256": false
+        }}))
+        .unwrap();
+        let saved = serde_json::to_value(set_update_config(input).unwrap()).unwrap();
+        let config = &saved["config"];
+        assert_eq!(
+            (&config["verifySignature"], &config["verifySha256"]),
+            (&json!(true), &json!(true))
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn set_update_config_strips_trust_fields_from_ipc_and_disk() {
+        let dir = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, dir.path());
+        let input = serde_json::from_value(json!({"config": {
+            "runtimePublicKeyPem": "untrusted",
+            "verifySignature": false,
+            "verifySha256": false,
+            "channel": "canary"
+        }}))
+        .unwrap();
+        let saved = set_update_config(input).unwrap();
+        let disk: Value = serde_json::from_slice(&fs::read(update_config_path()).unwrap()).unwrap();
+        assert_eq!(disk["channel"], "canary");
+        assert_no_trust_fields(&disk);
+        assert_eq!(
+            assert_safe_snapshot(&saved),
+            assert_safe_snapshot(&get_update_config())
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_settings_round_trip_with_or_without_legacy_trust_fields() {
+        let dir = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, dir.path());
+        for initial in [
+            json!({"channel": "stable"}),
+            json!({"channel": "stable", "runtimePublicKeyPem": "legacy",
+                   "verifySignature": false, "verifySha256": false}),
+        ] {
+            write_config(&dir, &initial.to_string());
+            let mut draft = assert_safe_snapshot(&get_update_config());
+            draft["channel"] = json!("beta");
+            draft["runtimeBaseUrl"] = json!("https://mirror.example/runtime");
+            draft["mirrors"] = json!([{
+                "label": "mirror",
+                "runtimeBaseUrl": draft["runtimeBaseUrl"],
+                "releaseManifestUrl": "https://mirror.example/latest.json"
+            }]);
+            let input = serde_json::from_value(json!({"config": draft})).unwrap();
+            assert_eq!(
+                assert_safe_snapshot(&set_update_config(input).unwrap()),
+                draft
+            );
+            assert_eq!(assert_safe_snapshot(&get_update_config()), draft);
+            let persisted = load_optional().unwrap();
+            assert_no_trust_fields(&serde_json::to_value(persisted).unwrap());
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn legacy_update_env_cannot_override_verification() {
+        let dir = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, dir.path());
+        let _key = UpdateTestEnv::set("HERMES_UPDATE_RUNTIME_PUBLIC_KEY_PEM", "untrusted");
+        let _signature = UpdateTestEnv::set("HERMES_UPDATE_VERIFY_SIGNATURE", "0");
+        let _hash = UpdateTestEnv::set("HERMES_UPDATE_VERIFY_SHA256", "false");
+        write_config(&dir, "{}");
+        assert_safe_snapshot(&get_update_config());
     }
 
     #[test]

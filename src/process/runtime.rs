@@ -1352,19 +1352,9 @@ pub(crate) fn configured_manifest_url() -> Option<String> {
     ))
 }
 
+/// A user-selected download source must never select its own signing key.
+/// Only process environment overrides and the build identity are trusted.
 pub(crate) fn configured_public_key() -> Option<String> {
-    // 0. User-editable `update-config.json` layer: `runtimePublicKeyPem`
-    //    overrides the baked/fallback key. Only active when the file exists
-    //    and parses, so the legacy cascade below is untouched otherwise.
-    {
-        if let Some(cfg) = crate::update_config::load_optional() {
-            let pem = cfg.runtime_public_key_pem.trim().replace("\\n", "\n");
-            if !pem.is_empty() {
-                return Some(pem);
-            }
-        }
-    }
-
     // 1. PEM via runtime env (highest precedence)
     if let Ok(direct) = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM") {
         let pem = direct.trim().replace("\\n", "\n");
@@ -3802,6 +3792,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::update_config::UpdateTestEnv;
     use base64::Engine;
     use ed25519_dalek::pkcs8::EncodePublicKey;
     use ed25519_dalek::{Signer, SigningKey};
@@ -6412,21 +6403,97 @@ esac
 
     #[test]
     #[serial]
-    fn public_key_uses_explicit_env_when_set() {
-        clear_runtime_env();
-        let custom = "-----BEGIN PUBLIC KEY-----\nCUSTOM\n-----END PUBLIC KEY-----";
-        std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", custom);
-        assert_eq!(configured_public_key().as_deref(), Some(custom));
-        clear_runtime_env();
+    fn public_key_ignores_disk_key_and_rejects_self_signed_manifest() {
+        let root = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let _pem = UpdateTestEnv::unset("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
+        let _file = UpdateTestEnv::unset("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_FILE");
+        let _url = UpdateTestEnv::unset("HERMES_RUNTIME_UPDATE_MANIFEST_URL");
+        let _source = UpdateTestEnv::unset("HERMES_UPDATE_RUNTIME_MANIFEST_URL");
+        let url = "https://mirror.example/runtime.json";
+        let (key, pem) = test_keypair();
+        write_json_file(
+            &crate::update_config::update_config_path(),
+            &serde_json::json!({
+                "runtimeManifestUrl": url, "runtimePublicKeyPem": pem,
+                "verifySignature": false, "verifySha256": false
+            }),
+        )
+        .unwrap();
+        assert_eq!(configured_manifest_url().as_deref(), Some(url));
+        let mut manifest = fixture_manifest();
+        sign_manifest(&key, &mut manifest);
+        verify_signature_with_key(&manifest, &pem).unwrap();
+        assert!(verify_signature(&manifest).is_err());
+        let baked = crate::identity::APP_IDENTITY.runtime_public_key_pem;
+        assert_eq!(
+            configured_public_key(),
+            (!baked.is_empty()).then(|| baked.replace("\\n", "\n"))
+        );
     }
 
     #[test]
     #[serial]
-    fn public_key_falls_back_to_hardcoded() {
-        clear_runtime_env();
-        let pem = configured_public_key().unwrap();
-        assert!(pem.contains("BEGIN PUBLIC KEY"));
-        assert!(pem.contains("END PUBLIC KEY"));
+    fn public_key_uses_trusted_env_pem_then_file() {
+        let root = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let _pem = UpdateTestEnv::unset("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
+        let (key, pem) = test_keypair();
+        let key_file = root.path().join("key.pem");
+        fs::write(&key_file, &pem).unwrap();
+        let _file = UpdateTestEnv::set("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_FILE", &key_file);
+        let mut manifest = fixture_manifest();
+        sign_manifest(&key, &mut manifest);
+        verify_signature(&manifest).unwrap();
+
+        let direct = SigningKey::from_bytes(&[9; 32]);
+        let direct_pem = direct
+            .verifying_key()
+            .to_public_key_pem(Default::default())
+            .unwrap();
+        std::env::set_var(
+            "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM",
+            direct_pem.replace('\n', "\\n"),
+        );
+        assert!(verify_signature(&manifest).is_err());
+        sign_manifest(&direct, &mut manifest);
+        verify_signature(&manifest).unwrap();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn prepared_runtime_enforces_signature_and_sha256_with_disabled_config_flags() {
+        let root = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let (key, pem) = test_keypair();
+        let _pem = UpdateTestEnv::set("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
+        write_json_file(
+            &crate::update_config::update_config_path(),
+            &serde_json::json!({
+                "verifySignature": false, "verifySha256": false
+            }),
+        )
+        .unwrap();
+        let mut manifest = fixture_manifest();
+        manifest.platform = current_platform().into();
+        manifest.arch = current_arch().into();
+        manifest.kernel_version = "1.0.3".into();
+        manifest.runtime_version = "1.0.3-cn.17".into();
+        manifest.runtime_revision = 17;
+        manifest.sha256 = sha256_hex(b"expected archive");
+        fs::create_dir_all(downloads_root()).unwrap();
+        fs::write(downloads_root().join("1.0.3-cn.17.zip"), b"changed archive").unwrap();
+
+        sign_manifest(&SigningKey::from_bytes(&[9; 32]), &mut manifest);
+        let invalid = apply_prepared_runtime(manifest.clone()).await;
+        assert_eq!(invalid.error.as_deref(), Some("更新包签名校验失败"));
+        sign_manifest(&key, &mut manifest);
+        let corrupt = apply_prepared_runtime(manifest).await;
+        assert_eq!(
+            corrupt.error.as_deref(),
+            Some("Runtime artifact SHA-256 mismatch")
+        );
+        assert!(read_current_record().is_none());
     }
 
     fn seed_test_version_on_disk(
