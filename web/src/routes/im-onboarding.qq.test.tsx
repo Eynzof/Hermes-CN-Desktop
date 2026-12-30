@@ -117,6 +117,7 @@ beforeEach(() => {
     if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing" || path.startsWith("/api/pairing?")) return pairingPayload as never;
+    if (path.startsWith("/api/config")) return { stt: { enabled: true } } as never;
     throw new Error(`unexpected ${path}`);
   });
   vi.mocked(postJSON).mockResolvedValue({ ok: true } as never);
@@ -183,7 +184,7 @@ const confirmed = polled("confirmed", "QQ 机器人已扫码确认，正在校�
 });
 
 async function startQr() {
-  fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+  fireEvent.click((await screen.findAllByRole("button", { name: "开始扫码" }))[0]!);
   await waitFor(() => expect(desktop.imOnboardingBegin).toHaveBeenCalledWith({ platform: "qqbot" }));
   const check = await screen.findByRole("button", { name: "立即检查" });
   await waitFor(() => expect((check as HTMLButtonElement).disabled).toBe(false));
@@ -206,7 +207,7 @@ describe("QQ 能力探测与旧内核守卫", () => {
 
   it("新内核支持时在横向 Tab 栏显示 QQ 入口并渲染 /im/qq 页面", async () => {
     open();
-    await screen.findByText(/手机 QQ 扫码一键绑定机器人/);
+    await screen.findByText(/用手机 QQ 扫一扫/);
     expect(screen.getByRole("tab", { name: "QQ" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText(/扫码绑定会自动把你的 QQ 加入允许列表/)).toBeTruthy();
   });
@@ -217,7 +218,7 @@ describe("QQ 能力探测与旧内核守卫", () => {
   ])("%s：隐藏横向 Tab 入口且直接访问 /im/qq 重定向到飞书", async (_name, reply) => {
     platforms = reply;
     open("/im/qq");
-    await screen.findByRole("heading", { name: /飞书\s*接入/ });
+    await screen.findByRole("heading", { name: "飞书" });
     expect(screen.queryByRole("tab", { name: "QQ" })).toBeNull();
   });
 
@@ -265,7 +266,7 @@ describe("QQ 扫码与手填兜底", () => {
   it("扫码接口出错时自动展开手动填写与 3 条开放平台避坑提示，支持手填 AppID / AppSecret 保存", async () => {
     desktop.imOnboardingBegin.mockRejectedValueOnce(new Error("连不上 QQ 开放平台，请检查网络或代理后重试。"));
     open();
-    fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+    fireEvent.click((await screen.findAllByRole("button", { name: "开始扫码" }))[0]!);
     await screen.findByText(/扫码绑定暂时不可用，已为你展开手动填写/);
     expect(screen.getByText(/QQ 开放平台配置避坑提示/)).toBeTruthy();
     expect(screen.getByText(/开发管理 → IP 白名单/)).toBeTruthy();
@@ -342,9 +343,9 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
       qqGroupPolicy: "pairing",
     });
     open();
-    const toggle = (await screen.findByRole("checkbox", { name: /允许在 QQ 群聊中/ })) as HTMLInputElement;
+    const toggle = (await screen.findByRole("switch", { name: /允许在 QQ 群聊中/ })) as HTMLButtonElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
-    expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
 
     await waitFor(() =>
@@ -360,6 +361,18 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
   });
 
   it("展示配对审批列表并以 platform=qqbot 审批 QQ 私聊用户", async () => {
+    desktop.imOnboardingState.mockResolvedValue({
+      platform: "qqbot",
+      currentProfile: "default",
+      hermesHome: "/tmp/hh",
+      envPath: "/tmp/hh/.env",
+      configured: {
+        QQ_APP_ID: { isSet: true, redactedValue: "••000888" },
+        QQ_CLIENT_SECRET: { isSet: true, redactedValue: "••••9876" },
+      },
+      openToAll: false,
+      qqGroupPolicy: "pairing",
+    });
     pairingPayload = {
       pending: [
         {
@@ -401,7 +414,7 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
       qqGroupPolicy: "pairing",
     });
     open();
-    await screen.findByText("现在所有人都能用");
+    await screen.findByText("已开放所有人");
     expect(screen.getByText(/QQ允许所有人/)).toBeTruthy();
     expect(screen.getAllByText(/免公网 IP 纯出站长连接/).length).toBeGreaterThan(0);
     expect(screen.getByText(/自动兼容纯文本，免 Markdown 模板权限/)).toBeTruthy();
@@ -427,7 +440,7 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
       wecomGroupPolicy: "pairing",
     });
     const wecom = open("/im/wecom", store);
-    await screen.findByText(/扫码创建企业微信智能机器人/);
+    await screen.findByText(/用手机企业微信扫一扫/);
     expect(screen.queryByText("QQ 二维码状态隔离校验")).toBeNull();
     wecom.unmount();
 
@@ -495,6 +508,8 @@ describe("QQ 诊断错误映射与侧栏检查", () => {
       ],
     });
     open();
+    await screen.findByText("QQ 机器人未开通私聊或群聊 @ 事件权限（4014）");
+    fireEvent.click(screen.getByRole("button", { name: /连接详情/ }));
     await waitFor(() =>
       expect(screen.getAllByText("QQ 机器人未开通私聊或群聊 @ 事件权限（4014）")).toHaveLength(2),
     );

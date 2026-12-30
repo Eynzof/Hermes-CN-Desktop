@@ -126,7 +126,7 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
     // Step 1: Begin and confirm QR on Profile A.
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => {
@@ -141,7 +141,7 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalledTimes(2));
 
     // Step 3: Click Re-scan on Profile B and let Begin fail.
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(2));
 
     // Old Profile A flow must be cleared immediately; Save button is disabled
@@ -214,7 +214,7 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
     // Step 1: Begin and confirm QR on Profile A.
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => {
@@ -229,7 +229,7 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalledTimes(2));
 
     // Step 3: Click Re-scan on Profile B and let Begin fail.
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(2));
 
     // Old Profile A flow must be cleared immediately; Save button is disabled
@@ -303,9 +303,9 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     );
     rootEl = container;
 
-    // Open Weixin advanced manual fields and enter Profile A credentials.
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
-    const advancedPanel = container.querySelector('[data-open="true"]')!;
+    // Open Weixin manual credentials panel and enter Profile A credentials.
+    fireEvent.click(screen.getByRole("button", { name: /手动恢复旧配置/ }));
+    const advancedPanel = container.querySelector('[data-collapsible="true"][data-open="true"]')!;
     const [accountInput, tokenInput] = Array.from(advancedPanel.querySelectorAll("input")) as HTMLInputElement[];
     fireEvent.change(accountInput!, { target: { value: "wx-account-a" } });
     fireEvent.change(tokenInput!, { target: { value: "wx-token-a" } });
@@ -321,9 +321,9 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     expect(layoutSnapshotsOnWork[0]).not.toContain("wx-account-a");
     expect(layoutSnapshotsOnWork[0]).not.toContain("wx-token-a");
 
-    // Re-open advanced panel on Profile B: manual credentials must be cleared.
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
-    const nextAdvancedPanel = container.querySelector('[data-open="true"]')!;
+    // Re-open manual credentials panel on Profile B: manual credentials must be cleared.
+    fireEvent.click(screen.getByRole("button", { name: /手动恢复旧配置/ }));
+    const nextAdvancedPanel = container.querySelector('[data-collapsible="true"][data-open="true"]')!;
     const [nextAccountInput, nextTokenInput] = Array.from(nextAdvancedPanel.querySelectorAll("input")) as HTMLInputElement[];
     expect(nextAccountInput!.value).toBe("");
     expect(nextTokenInput!.value).toBe("");

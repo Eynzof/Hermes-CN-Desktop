@@ -15,6 +15,23 @@ import { ConfirmProvider } from "@/lib/use-confirm";
 import { FeishuRoute } from "./feishu";
 import { WeixinRoute } from "./weixin";
 
+function openManualCredentialsPanel() {
+  const btn =
+    screen.queryByRole("button", { name: /手动恢复旧配置/ }) ??
+    screen.getByRole("button", { name: /连接详情/ });
+  if (btn.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(btn);
+  }
+}
+
+function startQrScan() {
+  const rescan = screen.queryByRole("button", { name: "重新扫码" });
+  if (rescan && !screen.queryByRole("button", { name: "开始扫码" })) {
+    fireEvent.click(rescan);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
+}
+
 vi.mock("@/hooks/use-status", () => ({
   useStatus: () => ({ data: { gateway_running: true, gateway_state: "running", platforms: [] } }),
 }));
@@ -126,7 +143,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
     // User switches DM policy to open without re-scanning QR or typing manual credentials.
-    fireEvent.click(screen.getByRole("button", { name: /所有私聊都可用/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: "所有私聊" }));
     const saveBtn = screen.getByRole("button", { name: /保存设置并重启网关|重新启动网关/ });
     expect((saveBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(saveBtn);
@@ -208,18 +225,18 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
     // 1. Scan & confirm QR (auto-selects "scanned" policy).
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    startQrScan();
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => expect(screen.getByText(/扫码结果/)).toBeTruthy());
 
-    // 2. Switch to "只允许指定用户" and type a manual open_id.
-    fireEvent.click(screen.getByRole("button", { name: /只允许指定用户/ }));
+    // 2. Switch to "仅限名单" and type a manual open_id.
+    fireEvent.click(screen.getByRole("radio", { name: /仅限名单/ }));
     const manualInput = screen.getByPlaceholderText("ou_xxx,ou_yyy");
     fireEvent.change(manualInput, { target: { value: "ou_stale_intruder, ou_other" } });
 
-    // 3. Switch back to "只允许扫码用户" (hiding the manual input) and save.
-    fireEvent.click(screen.getByRole("button", { name: /只允许扫码用户/ }));
+    // 3. Switch back to "仅限扫码本人" (hiding the manual input) and save.
+    fireEvent.click(screen.getByRole("radio", { name: /仅限扫码本人/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
 
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
@@ -267,7 +284,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     expect(banner.textContent).toContain("不会");
     expect(imOnboardingState).not.toHaveBeenCalled();
 
-    const qrBtn = screen.getByRole("button", { name: "生成二维码" }) as HTMLButtonElement;
+    const qrBtn = screen.getByRole("button", { name: "开始扫码" }) as HTMLButtonElement;
     expect(qrBtn.disabled).toBe(true);
     expect(imOnboardingBegin).not.toHaveBeenCalled();
     expect(imOnboardingApply).not.toHaveBeenCalled();
@@ -321,9 +338,8 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
-    // Open advanced panel and enable group chat without scanning a QR code.
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
-    const groupToggle = screen.getByRole("checkbox", { name: /允许在群聊里/ });
+    // Enable group chat directly on AccessControlCard without scanning a QR code.
+    const groupToggle = await screen.findByRole("switch", { name: /允许在群聊中/ });
     fireEvent.click(groupToggle);
 
     const saveBtn = screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }) as HTMLButtonElement;
@@ -350,7 +366,16 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       currentProfile: "default",
       hermesHome: "/fake/home",
       envPath: "/fake/home/.env",
-      configured: {},
+      configured:
+        platform === "feishu"
+          ? {
+              FEISHU_APP_ID: { isSet: true, redactedValue: "cli_••saved" },
+              FEISHU_APP_SECRET: { isSet: true, redactedValue: "••••sec" },
+            }
+          : {
+              WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••saved" },
+              WEIXIN_TOKEN: { isSet: true, redactedValue: "••••tok" },
+            },
       feishuGroupPolicy: "disabled",
     }));
 
@@ -374,7 +399,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
         </QueryClientProvider>
       </Provider>,
     );
-    expect(screen.getByRole("region", { name: "飞书使用申请" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "飞书使用申请" })).toBeTruthy();
     unmount();
 
     const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -389,7 +414,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
         </QueryClientProvider>
       </Provider>,
     );
-    expect(screen.getByRole("region", { name: "微信使用申请" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "微信使用申请" })).toBeTruthy();
   });
 
   it("P1-4: Feishu QR reconnect restores enabled:true while policy-only save keeps disabled intact", async () => {
@@ -460,13 +485,13 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
     // 1. Policy-only save with saved credentials must NOT send PUT enabled:true.
-    fireEvent.click(screen.getByRole("button", { name: /需要确认再放行/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: /需我批准/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
     expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
 
     // 2. Deliberate QR reconnect MUST send PUT /api/messaging/platforms/feishu?profile=default { enabled: true }.
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    startQrScan();
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => expect(screen.getByText(/扫码结果/)).toBeTruthy());
@@ -584,7 +609,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
     // 1. P1-6: Typing only accountId without token in advanced form MUST block save (never fall back to saved bot).
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     const accountInput = screen.getByLabelText(/微信接入账号/) as HTMLInputElement;
     fireEvent.change(accountInput, { target: { value: "wx_partial_only" } });
     const partialSaveBtn = screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关|重新启动网关/ }) as HTMLButtonElement;
@@ -595,7 +620,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
 
     // 2. P1-5 & P1-4: QR scan switches to a new bot -> must NOT write WEIXIN_HOME_CHANNEL,
     // MUST restore enabled:true, AND MUST DELETE /api/messaging/home-channel?profile=default&platform=weixin.
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    startQrScan();
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => expect(screen.getByText(/已拿到微信扫码信息/)).toBeTruthy());
@@ -621,7 +646,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     // 3. P1-4 & P1-5: Subsequent policy change on the SAME QR page after consuming QR flow
     // must keep WEIXIN_HOME_CHANNEL omitted, pass flowId: undefined, and issue 0 additional enable PUTs.
     vi.mocked(putJSON).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: /需要确认再放行/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: /需我批准/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
     expect(imOnboardingApply.mock.calls[1]![0].flowId).toBeUndefined();
@@ -675,8 +700,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /允许在群聊里/ }));
+    fireEvent.click(await screen.findByRole("switch", { name: /允许在群聊中/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关/ }));
 
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
@@ -800,7 +824,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "wx_new_bot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new_bot" } });
     fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
@@ -878,13 +902,13 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    startQrScan();
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => expect(screen.getByText(/已拿到微信扫码信息/)).toBeTruthy());
 
     // Open advanced manual form and enter ONLY accountId -> must block Save instead of silently using QR flowId!
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "wx_manual_override" } });
     expect(screen.getByTestId("weixin-partial-manual-error")).toBeTruthy();
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关|保存设置并重启网关|重新启动网关/ }) as HTMLButtonElement;
@@ -892,7 +916,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
 
     // Now supply token as well and switch to pairing -> must submit manualCredentials with flowId: undefined!
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_manual_override" } });
-    fireEvent.click(screen.getByRole("button", { name: /需要确认再放行/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /陌生人先申请我批准|需我批准/ }));
     expect(saveBtn.disabled).toBe(false);
     fireEvent.click(saveBtn);
 
@@ -976,7 +1000,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
 
     // 1. Scan & save -> enable PUT returns 503 -> P2-1 surfaces visible error + retry button!
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    startQrScan();
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => expect(screen.getByText(/扫码结果/)).toBeTruthy());
@@ -990,8 +1014,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     // 2. Same mounted page: toggle group chat policy & save again -> flowId MUST be consumed (undefined)
     // and ZERO additional enable PUTs may be sent!
     vi.mocked(putJSON).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /允许在群聊里/ }));
+    fireEvent.click(await screen.findByRole("switch", { name: /允许在群聊中/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
     expect(imOnboardingApply.mock.calls[1]![0].flowId).toBeUndefined();
@@ -1034,7 +1057,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
 
@@ -1143,7 +1166,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -1156,7 +1179,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     expect(putBodies).toEqual([{ enabled: false }]);
 
     // Subsequent policy-only save on the same page MUST preserve the warning/retry and send 0 enable PUTs.
-    fireEvent.click(screen.getByRole("button", { name: /所有私聊都可用/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: /所有私聊/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
     expect(screen.getByTestId("weixin-home-clear-error")).toBeTruthy();
@@ -1226,7 +1249,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
 
     // 1. Invalid bad/id -> blocked pre-flight: 0 DELETE, 0 PUT, 0 Rust apply!
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "bad/id" } });
@@ -1321,16 +1344,16 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
     // 1. Confirm QR without saving it.
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    startQrScan();
     await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => expect(screen.getByText(/已拿到微信扫码信息/)).toBeTruthy());
 
     // 2. Override with manual intendedbot and save.
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "intendedbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_intended" } });
-    fireEvent.click(screen.getByRole("button", { name: /需要确认再放行/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /陌生人先申请我批准|需我批准/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
@@ -1338,7 +1361,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     // 3. Subsequent policy edit on the SAME page MUST keep manual bot: flowId undefined, 0 DELETE, 0 enable PUT!
     vi.mocked(putJSON).mockClear();
     vi.mocked(deleteJSON).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: /所有私聊都可用/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: /所有私聊/ }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
     expect(imOnboardingApply.mock.calls[1]![0].flowId).toBeUndefined();
@@ -1410,7 +1433,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(feishuState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    startQrScan();
     await waitFor(() => expect(feishuBegin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
     await waitFor(() => expect(screen.getByText(/扫码结果/)).toBeTruthy());
@@ -1508,7 +1531,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(wxState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const wxSaveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -1610,7 +1633,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       );
 
       await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+      openManualCredentialsPanel();
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "old_or_new_bot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_x" } });
       const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -1719,7 +1742,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -1813,7 +1836,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn1 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -1844,7 +1867,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     await screen.findByTestId("weixin-home-clear-error");
 
     // Re-entering the SAME newbot MUST NOT bypass cleanup to enable with old-weixin!
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn2 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -1877,7 +1900,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn3 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -1981,7 +2004,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(stateA).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtnA = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2078,7 +2101,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(stateB).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtnB = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2179,7 +2202,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2217,7 +2240,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn2 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2305,7 +2328,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2402,7 +2425,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2446,7 +2469,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn2 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2547,7 +2570,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn1 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2599,7 +2622,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       written: { WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••new", fingerprint: newBotFp } },
       restart: { requested: true, ok: true, message: "ok" },
     }));
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn2 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2632,7 +2655,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
         </Provider>,
       );
       await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+      openManualCredentialsPanel();
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
       const saveBtnB = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2759,7 +2782,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     );
 
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2869,7 +2892,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn1 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -2918,7 +2941,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn2 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3036,7 +3059,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn1 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3079,7 +3102,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn2 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3201,7 +3224,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn1 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3238,7 +3261,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await screen.findByTestId("weixin-home-clear-error");
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn2 = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3335,7 +3358,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3347,14 +3370,14 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     vi.mocked(putJSON).mockRejectedValueOnce(new Error('HTTP 503: {"detail":"pause busy"}'));
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "thirdbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_third" } });
-    fireEvent.click(saveBtn);
+    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
     await screen.findByTestId("weixin-pause-error");
     expect(window.localStorage.length).toBeGreaterThan(0);
 
     // 3. Attempt thirdbot again -> pause succeeds, Rust apply fails -> newbot's recovery record MUST STILL survive!
     vi.mocked(putJSON).mockResolvedValue({ ok: true, platform: "weixin", hot_served: true, live: { applied: true } } as never);
     imOnboardingApply.mockRejectedValueOnce(new Error("directory exists at account path"));
-    fireEvent.click(saveBtn);
+    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
     expect(window.localStorage.length).toBeGreaterThan(0);
 
@@ -3469,7 +3492,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3484,7 +3507,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     vi.mocked(deleteJSON).mockReset();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
-    fireEvent.click(saveBtn);
+    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
 
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
     await screen.findByTestId("weixin-home-clear-error");
@@ -3589,7 +3612,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3693,7 +3716,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
         </Provider>,
       );
       await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+      openManualCredentialsPanel();
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
       const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3706,7 +3729,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       vi.mocked(deleteJSON).mockReset();
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
-      fireEvent.click(saveBtn);
+      fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
       await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
       await new Promise((r) => setTimeout(r, 25));
       expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
@@ -3807,7 +3830,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
         </Provider>,
       );
       await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+      openManualCredentialsPanel();
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
       const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3829,7 +3852,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       });
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
-      fireEvent.click(saveBtn);
+      fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
       await waitFor(() => expect(releasePostApplyState).toBeTypeOf("function"));
       view1.unmount();
       releasePostApplyState!();
@@ -3939,7 +3962,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
         </Provider>,
       );
       await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+      openManualCredentialsPanel();
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
       const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
@@ -3956,9 +3979,10 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
 
       // Now manually re-enter same newbot without Web Crypto -> MUST preserve new-topic with 0 DELETE!
+      openManualCredentialsPanel();
       fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
       fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
-      fireEvent.click(saveBtn);
+      fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
       await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
       await new Promise((r) => setTimeout(r, 25));
       expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
@@ -4057,7 +4081,7 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
       </Provider>,
     );
     await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    openManualCredentialsPanel();
     fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
     const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;

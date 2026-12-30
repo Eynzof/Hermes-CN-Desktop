@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   HOME_CHANNEL_CAPABILITY_KEYS,
   type HomeChannelCandidate,
+  type HomeChannelCapabilityKey,
   type HomeChannelReachability,
   type HomeChannelReasons,
   type ImPlatform,
@@ -33,7 +34,13 @@ import { runtime } from "@/lib/runtime";
 import { useConfirm } from "@/lib/use-confirm";
 import s from "./home-channel-card.module.css";
 
-function ReachabilityStrip({
+const DISPLAY_CAPABILITY_LABELS: Record<HomeChannelCapabilityKey, string> = {
+  cron: HOME_CHANNEL_CAPABILITY_LABELS.cron,
+  send_message: HOME_CHANNEL_CAPABILITY_LABELS.send_message,
+  notices: "系统通知",
+};
+
+function CapabilityDotsStrip({
   reachability,
   reasons,
   label,
@@ -42,40 +49,63 @@ function ReachabilityStrip({
   reasons: HomeChannelReasons;
   label: string;
 }) {
+  const unavailableReasons = HOME_CHANNEL_CAPABILITY_KEYS.flatMap((key) => {
+    if (reachability[key]) return [];
+    const reason = homeChannelReasonText(reasons[key]);
+    return reason ? [{ key, label: DISPLAY_CAPABILITY_LABELS[key], reason }] : [];
+  });
+
   return (
-    <div className={s.capGrid} role="list" aria-label={label}>
-      {HOME_CHANNEL_CAPABILITY_KEYS.map((key) => {
-        const ok = reachability[key];
-        const reason = ok ? null : homeChannelReasonText(reasons[key]);
-        return (
-          <div className={s.capItem} data-ok={ok ? "true" : "false"} role="listitem" key={key}>
-            <div className={s.capHead}>
-              <b>{HOME_CHANNEL_CAPABILITY_LABELS[key]}</b>
-              <span className={s.capStatus}>{ok ? "可用" : "不可用"}</span>
-            </div>
-            {reason ? <span className={s.capReason}>{reason}</span> : null}
-          </div>
-        );
-      })}
+    <div className={s.capBlock}>
+      <div className={s.capRow} role="list" aria-label={label}>
+        {HOME_CHANNEL_CAPABILITY_KEYS.map((key) => {
+          const ok = reachability[key];
+          return (
+            <span
+              className={s.capBadge}
+              data-ok={ok ? "true" : "false"}
+              role="listitem"
+              key={key}
+            >
+              <span
+                className={s.capDot}
+                data-tone={ok ? "ok" : "warn"}
+                aria-hidden="true"
+              />
+              <span>{DISPLAY_CAPABILITY_LABELS[key]}</span>
+            </span>
+          );
+        })}
+      </div>
+      {unavailableReasons.length > 0 ? (
+        <ul className={s.reasonList}>
+          {unavailableReasons.map((item) => (
+            <li key={item.key}>
+              <b>{item.label}：</b>
+              <span>{item.reason}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }
 
 function candidateOptionLabel(candidate: HomeChannelCandidate): string {
   const parts = [candidate.name];
-  if (candidate.name !== candidate.chat_id) {
-    parts.push(candidate.chat_id);
-  }
   if (candidate.thread_id) {
     parts.push(`话题 ${candidate.thread_id}`);
-  }
-  if (candidate.chat_type === "route") {
+  } else if (candidate.name !== candidate.chat_id && candidate.chat_type === "route") {
     parts.push("精确路由");
   }
   if (!hasAnyReachableCapability(candidate.reachability)) {
     parts.push("当前不可达");
   }
   return parts.join(" · ");
+}
+
+function hasAnyUnavailableCapability(reachability: HomeChannelReachability): boolean {
+  return !reachability.cron || !reachability.send_message || !reachability.notices;
 }
 
 export interface HomeChannelCardProps {
@@ -226,6 +256,12 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
     }
   };
 
+  const showSelectedReachability =
+    Boolean(selectedCandidate) &&
+    (effectiveSelectedKey !== currentHomeKey ||
+      !currentHome ||
+      hasAnyUnavailableCapability(selectedCandidate!.reachability));
+
   return (
     <section
       className={s.card}
@@ -233,20 +269,18 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
       data-testid={`home-channel-card-${platform}`}
     >
       <div className={s.head}>
-        <div className={s.headCopy}>
-          <h3>默认通知频道</h3>
-          <p>
-            决定定时任务汇报、主动消息与系统通知默认发往哪个 {label} 对话（当前档案：{displayProfile}）。
-          </p>
+        <div className={s.titleGroup}>
+          <h3>默认主通道</h3>
+          <code className={s.codeTag}>/sethome</code>
         </div>
         {!channelsQuery.unsupported ? (
           <button
             type="button"
-            className={s.btn}
+            className={`${s.btn} ${s.ghost}`}
             onClick={() => void channelsQuery.refetch()}
             disabled={channelsQuery.isFetching || busy}
           >
-            <ImRefreshIcon size={16} aria-hidden="true" />
+            <ImRefreshIcon size={12} aria-hidden="true" />
             刷新
           </button>
         ) : null}
@@ -259,12 +293,12 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
         </div>
       ) : channelsQuery.isLoading ? (
         <div className={s.notice} role="status">
-          <span>正在读取 {label} 的默认通知频道与候选对话…</span>
+          <span>正在读取 {label} 的默认主通道与候选对话…</span>
         </div>
       ) : channelsQuery.isError ? (
         <div className={s.notice} data-tone="error" role="alert">
           <SysFailIcon size={16} aria-hidden="true" />
-          <span>{channelsQuery.parsedError?.message ?? "读取默认通知频道失败，请稍后重试。"}</span>
+          <span>{channelsQuery.parsedError?.message ?? "读取默认主通道失败，请稍后重试。"}</span>
         </div>
       ) : (
         <>
@@ -288,25 +322,28 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                   </div>
                   <button
                     type="button"
-                    className={`${s.btn} ${s.danger}`}
+                    className={`${s.btn} ${s.clearBtn}`}
+                    aria-label="清空默认通知频道"
                     onClick={() => void handleClear()}
                     disabled={isRemote || busy}
                   >
-                    {clearHome.isPending ? "正在清空…" : "清空默认通知频道"}
+                    {clearHome.isPending ? "清空中…" : "清空"}
                   </button>
                 </div>
-                <div className={s.idRow}>
-                  <span>
-                    会话 ID：<code>{currentHome.chat_id}</code>
-                  </span>
-                  {currentHome.thread_id ? (
+                {currentHome.thread_id || !currentHomeInCandidates ? (
+                  <div className={s.idRow}>
                     <span>
-                      话题 ID：<code>{currentHome.thread_id}</code>
+                      会话：<code>{currentHome.chat_id}</code>
                     </span>
-                  ) : null}
-                </div>
+                    {currentHome.thread_id ? (
+                      <span>
+                        话题：<code>{currentHome.thread_id}</code>
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
                 {row ? (
-                  <ReachabilityStrip
+                  <CapabilityDotsStrip
                     reachability={row.reachability}
                     reasons={row.reasons}
                     label="当前默认通知频道能力状态"
@@ -314,7 +351,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                 ) : null}
                 {!currentHomeInCandidates ? (
                   <p className={s.footnote}>
-                    当前默认通知频道未出现在近期候选列表中（可能超出列表上限），仍保持当前绑定，可直接保留或清空。
+                    当前默认主通道未出现在近期候选列表中（可能超出列表上限），仍保持当前绑定，可直接保留或清空。
                   </p>
                 ) : null}
               </>
@@ -335,8 +372,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
           <div className={s.pickerBlock}>
             {candidates.length > 0 ? (
               <>
-                <label className={s.pickerLabel}>
-                  <span>选择或更换默认通知频道</span>
+                <div className={s.pickerRow}>
                   <select
                     className={s.select}
                     aria-label={`${label} 默认通知频道候选目标`}
@@ -360,31 +396,30 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                       );
                     })}
                   </select>
-                </label>
+                  <button
+                    type="button"
+                    className={`${s.btn} ${s.primary}`}
+                    aria-label="设为默认通知频道"
+                    onClick={() => void handleSave()}
+                    disabled={!canSaveSelected}
+                  >
+                    {setHome.isPending ? "保存中…" : "保存"}
+                  </button>
+                </div>
 
-                {selectedCandidate ? (
-                  <ReachabilityStrip
+                {showSelectedReachability && selectedCandidate ? (
+                  <CapabilityDotsStrip
                     reachability={selectedCandidate.reachability}
                     reasons={selectedCandidate.reasons}
                     label="所选候选目标能力状态"
                   />
                 ) : null}
 
-                <div className={s.actions}>
-                  <button
-                    type="button"
-                    className={`${s.btn} ${s.primary}`}
-                    onClick={() => void handleSave()}
-                    disabled={!canSaveSelected}
-                  >
-                    {setHome.isPending ? "正在保存…" : "设为默认通知频道"}
-                  </button>
-                  {selectedCandidate && !hasAnyReachableCapability(selectedCandidate.reachability) ? (
-                    <span className={s.footnote}>
-                      该候选的三项能力均不可用，暂时不能设为默认通知频道。
-                    </span>
-                  ) : null}
-                </div>
+                {selectedCandidate && !hasAnyReachableCapability(selectedCandidate.reachability) ? (
+                  <span className={s.footnote}>
+                    该候选的三项能力均不可用，暂时不能设为默认主通道。
+                  </span>
+                ) : null}
               </>
             ) : (
               <p className={s.footnote}>
@@ -392,6 +427,10 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
               </p>
             )}
           </div>
+
+          <p className={s.tipLine}>
+            定时任务汇报与主动通知发往这里，也可在{label}对话中发 <code>/sethome</code> 切换。
+          </p>
 
           {feedback ? (
             <div className={s.notice} data-tone={feedback.tone} role="status">
@@ -405,7 +444,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
               <div className={s.headCopy}>
                 <span>{actionError.message}</span>
                 {actionError.reachability && actionError.reasons ? (
-                  <ReachabilityStrip
+                  <CapabilityDotsStrip
                     reachability={actionError.reachability}
                     reasons={actionError.reasons}
                     label="失败原因能力明细"

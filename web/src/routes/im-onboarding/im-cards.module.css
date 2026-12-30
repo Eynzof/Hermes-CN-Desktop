@@ -1,0 +1,61 @@
+/* Connected-state card layouts & controls for /im/* routes */
+
+.toggleGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.toggleTile { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-radius: var(--h-radius-sm); background: var(--h-bg-soft); border: 1px solid var(--h-line-soft); min-width: 0; }
+.toggleCopy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.toggleTitle { font-size: 12.5px; font-weight: 500; color: var(--h-text); line-height: 1.35; }
+.toggleDesc { font-size: 11.5px; color: var(--h-text-3); line-height: 1.45; }
+.browserFallbackRow { padding: 12px; border-radius: var(--h-radius-sm); background: var(--h-bg-soft); border: 1px solid var(--h-line-soft); font-size: 12px; color: var(--h-text-2); line-height: 1.5; }
+
+.pairingRegion { display: flex; flex-direction: column; gap: 8px; }
+.pairingList { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.pairingItem { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: var(--h-radius-sm); background: var(--h-warn-soft); border: 1px solid var(--h-warn-border); }
+.pairingWho { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pairingWho b { font-size: 12.5px; font-weight: 600; color: var(--h-text); }
+.pairingWho span { font-size: 11.5px; color: var(--h-text-2); }
+.pairingEmpty { margin: 0; padding: 8px 12px; border-radius: var(--h-radius-sm); background: var(--h-bg-soft); border: 1px dashed var(--h-line); font-size: 11.5px; color: var(--h-text-3); line-height: 1.5; }
+.approvedLine { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--h-text-3); }
+.approvedLine > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.allowlistManager { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--h-radius-sm); background: var(--h-bg-soft); border: 1px solid var(--h-line-soft); }
+.compactField { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--h-text-2); }
+.compactField input { width: 100%; height: var(--h-button-height-sm); border: 1px solid var(--h-line); border-radius: var(--h-radius-sm); background: var(--h-bg-input); color: var(--h-text); padding: 0 8px; font-family: var(--h-font-ui); font-size: 12px; }
+.compactField small { font-size: 11px; color: var(--h-text-3); line-height: 1.45; }
+.policySaveBar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-radius: var(--h-radius-sm); background: var(--h-bg-soft); border: 1px solid var(--h-line); }
+.policySaveHint { font-size: 11.5px; color: var(--h-text-2); }
+.groupSwitchRow { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--h-line-soft); }
+.groupSwitchRow[data-dashed="true"] { border-top-style: dashed; }
+.groupSwitchText { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.groupSwitchText b { font-size: 12px; font-weight: 500; color: var(--h-text); }
+.groupSwitchText small { font-size: 11px; color: var(--h-text-3); line-height: 1.45; }
+
+.featureGrid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.featureGrid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.featureTile { padding: 12px; border-radius: var(--h-radius-sm); background: var(--h-bg-soft); border: 1px solid var(--h-line-soft); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.featureTileTop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.featureTileTitle { font-size: 12.5px; font-weight: 600; color: var(--h-text); line-height: 1.35; }
+.featureTileDesc { margin: 0; font-size: 11.5px; color: var(--h-text-3); line-height: 1.5; }
+.featureTileDesc code, .voiceStrip code { font-family: var(--h-font-mono); font-size: 11px; padding: 0 4px; border-radius: var(--h-radius-xs); background: var(--h-bg-chip); color: var(--h-text-2); }
+.voiceStrip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding-top: 8px; border-top: 1px solid var(--h-line-soft); font-size: 11.5px; color: var(--h-text-3); }
+.voiceStripLeft { display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 1.5; }
+.voiceStripLeft strong { color: var(--h-text-2); }
+
+.detailsCard { background: var(--h-bg-pane); border: 1px solid var(--h-line); border-radius: var(--h-radius-md); box-shadow: var(--h-shadow-rest); overflow: hidden; }
+.detailsBar { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.detailsToggle { border: 0; background: transparent; padding: 0; display: inline-flex; align-items: center; gap: 8px; font-family: var(--h-font-ui); font-size: 12.5px; font-weight: 500; color: var(--h-text-2); cursor: pointer; text-align: left; }
+.detailsToggle:hover { color: var(--h-text); }
+.detailsQuickActions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.detailsBody { display: flex; flex-direction: column; gap: 16px; padding: 16px; border-top: 1px solid var(--h-line-soft); }
+.summaryGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.summaryCell { padding: 8px 12px; border-radius: var(--h-radius-sm); background: var(--h-bg-soft); border: 1px solid var(--h-line-soft); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.summaryCell span { font-size: 11px; color: var(--h-text-3); }
+.summaryCell b { font-size: 12.5px; font-weight: 500; color: var(--h-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 1232px) {
+  .featureGrid3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container section-body (max-width: 760px) {
+  .toggleGrid,
+  .featureGrid3,
+  .featureGrid2 { grid-template-columns: 1fr; }
+}

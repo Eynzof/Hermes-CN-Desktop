@@ -111,6 +111,7 @@ beforeEach(() => {
     if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing" || path.startsWith("/api/pairing?")) return pairingPayload as never;
+    if (path.startsWith("/api/config")) return { streaming: { enabled: false }, display: { platforms: {} } } as never;
     throw new Error(`unexpected ${path}`);
   });
   vi.mocked(postJSON).mockResolvedValue({ ok: true } as never);
@@ -177,7 +178,7 @@ const confirmed = polled("confirmed", "智能机器人已经创建好。", {
 });
 
 async function startQr() {
-  fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+  fireEvent.click((await screen.findAllByRole("button", { name: "开始扫码" }))[0]!);
   await waitFor(() => expect(desktop.imOnboardingBegin).toHaveBeenCalledWith({ platform: "wecom" }));
   const check = await screen.findByRole("button", { name: "立即检查" });
   await waitFor(() => expect((check as HTMLButtonElement).disabled).toBe(false));
@@ -200,9 +201,9 @@ describe("企业微信能力探测与旧内核守卫", () => {
 
   it("新内核支持时在横向 Tab 栏显示企业微信入口并渲染 /im/wecom 页面", async () => {
     open();
-    await screen.findByText(/扫码创建企业微信智能机器人/);
+    await screen.findByText(/用手机企业微信扫一扫/);
     expect(screen.getByRole("tab", { name: "企业微信" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByText(/企业微信扫码不返回个人账号/)).toBeTruthy();
+    expect(screen.getAllByText(/企业微信扫码不返回个人账号/).length).toBeGreaterThan(0);
   });
 
   it.each([
@@ -211,7 +212,7 @@ describe("企业微信能力探测与旧内核守卫", () => {
   ])("%s：隐藏横向 Tab 入口且直接访问 /im/wecom 重定向到飞书", async (_name, reply) => {
     platforms = reply;
     open("/im/wecom");
-    await screen.findByRole("heading", { name: /飞书\s*接入/ });
+    await screen.findByRole("heading", { name: "飞书" });
     expect(screen.queryByRole("tab", { name: "企业微信" })).toBeNull();
   });
 
@@ -259,7 +260,7 @@ describe("企业微信扫码与手填兜底", () => {
   it("扫码接口出错时自动展开手动填写入口，支持手填 Bot ID / Secret 验证并保存", async () => {
     desktop.imOnboardingBegin.mockRejectedValueOnce(new Error("连不上企业微信，请检查网络。"));
     open();
-    fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+    fireEvent.click((await screen.findAllByRole("button", { name: "开始扫码" }))[0]!);
     await screen.findByText(/扫码创建暂时不可用，已为你展开手动填写/);
     expect(document.body.textContent).not.toContain("`");
     const codeTexts = Array.from(document.querySelectorAll("code")).map((el) => el.textContent);
@@ -332,9 +333,9 @@ describe("群聊开关、配对审批与放开提醒", () => {
       wecomGroupPolicy: "pairing",
     });
     open();
-    const toggle = (await screen.findByRole("checkbox", { name: /允许在群聊中/ })) as HTMLInputElement;
+    const toggle = (await screen.findByRole("switch", { name: /允许在群聊中/ })) as HTMLButtonElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
-    expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
 
     await waitFor(() =>
@@ -350,6 +351,18 @@ describe("群聊开关、配对审批与放开提醒", () => {
   });
 
   it("展示配对审批列表并支持一键允许企业微信私聊用户", async () => {
+    desktop.imOnboardingState.mockResolvedValue({
+      platform: "wecom",
+      currentProfile: "default",
+      hermesHome: "/tmp/hh",
+      envPath: "/tmp/hh/.env",
+      configured: {
+        WECOM_BOT_ID: { isSet: true, redactedValue: "weco…1001" },
+        WECOM_SECRET: { isSet: true, redactedValue: "••••9876" },
+      },
+      openToAll: false,
+      wecomGroupPolicy: "pairing",
+    });
     pairingPayload = {
       pending: [
         {
@@ -391,7 +404,7 @@ describe("群聊开关、配对审批与放开提醒", () => {
       wecomGroupPolicy: "pairing",
     });
     open();
-    await screen.findByText("现在所有人都能用");
+    await screen.findByText("已开放所有人");
     expect(screen.getByText(/企业微信允许所有人/)).toBeTruthy();
     expect(screen.getAllByText(/原生流式/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/单连接限制/).length).toBeGreaterThan(0);
@@ -467,6 +480,8 @@ describe("企业微信诊断错误映射与侧栏检查", () => {
       ],
     });
     open();
+    await screen.findByText("企业微信连接被另一端顶掉了");
+    fireEvent.click(screen.getByRole("button", { name: /连接详情/ }));
     await waitFor(() => expect(screen.getAllByText("企业微信连接被另一端顶掉了")).toHaveLength(2));
     expect(screen.queryByText(/disconnected_event/)).toBeNull();
 
@@ -499,13 +514,13 @@ describe("企业微信诊断错误映射与侧栏检查", () => {
 
     open();
     // 1. Policy-only toggle (saveSettings) must NOT send PUT { enabled: true }.
-    const groupCheckbox = await screen.findByRole("checkbox", { name: /允许在群聊中/ });
-    fireEvent.click(groupCheckbox);
+    const groupSwitch = await screen.findByRole("switch", { name: /允许在群聊中/ });
+    fireEvent.click(groupSwitch);
     await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1));
     expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
 
     // 2. Deliberate manual credential save MUST restore enabled:true.
-    fireEvent.click(screen.getByRole("button", { name: /已有智能机器人？手动填写/ }));
+    fireEvent.click(screen.getByRole("button", { name: /连接详情/ }));
     fireEvent.change(screen.getByLabelText(/Bot ID/), { target: { value: "bot_reconnected" } });
     fireEvent.change(screen.getByLabelText(/Secret/), { target: { value: "sec_reconnected" } });
     fireEvent.click(screen.getByRole("button", { name: "验证并保存" }));
