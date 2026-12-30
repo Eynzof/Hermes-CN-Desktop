@@ -100,3 +100,64 @@ test("validateOptions rejects missing token, invalid repo slugs, out-of-range tt
   assert.throws(() => validateOptions({ ...base, ttl: 181 }, "tok"), /ttl/);
   assert.throws(() => validateOptions({ ...base, cnbApiBase: "http://api.cnb.cool" }, "tok"), /HTTPS/);
 });
+
+test("syncReleaseToCnb patches existing CNB release metadata from --body-file or GitHub Release in --metadata-only mode", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "hermes-cnb-meta-test-"));
+  try {
+    const notesPath = path.join(dir, "v1.0.8.md");
+    writeFileSync(notesPath, "# Hermes Agent 中文社区桌面版 v1.0.8\n\n## 核心亮点\n- 全新三栏工作台\n");
+
+    const patchedPayloads = [];
+    const fetchImpl = async (url, init = {}) => {
+      const target = String(url);
+      const method = init.method || "GET";
+      if (method === "GET" && target.endsWith("/-/releases/tags/v1.0.8")) {
+        return new Response(
+          JSON.stringify({ id: "rel-88", tag_name: "v1.0.8", name: "v1.0.8", body: "Mirrored signed release v1.0.8.", assets: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (method === "PATCH" && target.endsWith("/-/releases/rel-88")) {
+        assert.equal(init.headers.Authorization, "Bearer test-cnb-token");
+        patchedPayloads.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ id: "rel-88" }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${target}`);
+    };
+
+    const opts = parseArgs([
+      "--cnb-repo", "hermesagent-cn/Hermes-CN-Desktop",
+      "--tag", "v1.0.8",
+      "--name", "Hermes Agent 中文社区桌面版 v1.0.8",
+      "--body-file", notesPath,
+      "--metadata-only",
+    ]);
+    const res = await syncReleaseToCnb(opts, "test-cnb-token", { fetchImpl });
+    assert.equal(res.releaseId, "rel-88");
+    assert.equal(res.metadataUpdated, true);
+    assert.equal(res.uploaded.length, 0);
+    assert.equal(patchedPayloads.length, 1);
+    assert.equal(patchedPayloads[0].name, "Hermes Agent 中文社区桌面版 v1.0.8");
+    assert.match(patchedPayloads[0].body, /全新三栏工作台/);
+
+    // Inherit metadata from GitHub Release when --github-repo is provided
+    const ghOpts = parseArgs([
+      "--cnb-repo", "hermesagent-cn/Hermes-CN-Desktop",
+      "--github-repo", "Eynzof/Hermes-CN-Desktop",
+      "--tag", "v1.0.8",
+      "--metadata-only",
+    ]);
+    const ghRes = await syncReleaseToCnb(ghOpts, "test-cnb-token", {
+      fetchImpl,
+      fetchGithubMeta: () => ({
+        name: "Hermes Agent 中文社区桌面版 v1.0.8",
+        body: "## 核心亮点\n- 来自 GitHub Release 的正式说明",
+      }),
+    });
+    assert.equal(ghRes.metadataUpdated, true);
+    assert.equal(patchedPayloads.length, 2);
+    assert.match(patchedPayloads[1].body, /来自 GitHub Release 的正式说明/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

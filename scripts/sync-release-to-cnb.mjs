@@ -46,9 +46,11 @@ export function parseArgs(argv) {
     tag: "",
     name: "",
     body: "",
+    bodyFile: "",
     targetCommitish: "main",
     prerelease: false,
     overwrite: false,
+    metadataOnly: false,
     ttl: 0,
     assetsDir: "",
     githubRepo: "",
@@ -62,9 +64,11 @@ export function parseArgs(argv) {
     else if (arg === "--tag") opts.tag = argv[++i] || "";
     else if (arg === "--name") opts.name = argv[++i] || "";
     else if (arg === "--body") opts.body = argv[++i] || "";
+    else if (arg === "--body-file") opts.bodyFile = argv[++i] || "";
     else if (arg === "--target-commitish") opts.targetCommitish = argv[++i] || "main";
     else if (arg === "--prerelease") opts.prerelease = true;
     else if (arg === "--overwrite") opts.overwrite = true;
+    else if (arg === "--metadata-only") opts.metadataOnly = true;
     else if (arg === "--ttl") opts.ttl = Number(argv[++i]);
     else if (arg === "--assets-dir") opts.assetsDir = argv[++i] || "";
     else if (arg === "--github-repo") opts.githubRepo = argv[++i] || "";
@@ -82,10 +86,17 @@ export function validateOptions(opts, token) {
     Number.isInteger(opts.ttl) && opts.ttl >= 0 && opts.ttl <= MAX_TTL_DAYS,
     `ttl must be an integer between 0 and ${MAX_TTL_DAYS} (0 = permanent)`,
   );
-  assert(
-    Boolean(opts.assetsDir) !== Boolean(opts.githubRepo),
-    "Specify exactly one of --assets-dir or --github-repo",
-  );
+  if (opts.metadataOnly) {
+    assert(
+      Boolean(opts.githubRepo || opts.name || opts.body || opts.bodyFile),
+      "--metadata-only requires --github-repo or explicit --name / --body / --body-file",
+    );
+  } else {
+    assert(
+      Boolean(opts.assetsDir) !== Boolean(opts.githubRepo),
+      "Specify exactly one of --assets-dir or --github-repo",
+    );
+  }
   for (const [label, value] of [
     ["cnbApiBase", opts.cnbApiBase],
     ["cnbWebBase", opts.cnbWebBase],
@@ -105,6 +116,22 @@ function cnbHeaders(token, hasJson = false) {
   return headers;
 }
 
+export function fetchGithubReleaseMetadata(githubRepo, tag) {
+  const view = spawnSync(
+    "gh",
+    ["release", "view", tag, "--repo", githubRepo, "--json", "name,body"],
+    { encoding: "utf8" },
+  );
+  if (view.status !== 0) {
+    throw new Error(`gh release view failed for ${githubRepo}@${tag}: ${view.stderr || view.stdout || view.error}`);
+  }
+  const parsed = JSON.parse(view.stdout);
+  return {
+    name: typeof parsed.name === "string" ? parsed.name.trim() : "",
+    body: typeof parsed.body === "string" ? parsed.body.trim() : "",
+  };
+}
+
 export async function ensureCnbRelease(opts, token, fetchImpl = fetch) {
   const tagUrl = `${opts.cnbApiBase}/${opts.cnbRepo}/-/releases/tags/${encodeURIComponent(opts.tag)}`;
   const existing = await fetchImpl(tagUrl, {
@@ -112,7 +139,24 @@ export async function ensureCnbRelease(opts, token, fetchImpl = fetch) {
     headers: cnbHeaders(token),
   });
   if (existing.status === 200) {
-    return existing.json();
+    const release = await existing.json();
+    const patch = {};
+    if (opts.name && opts.name !== release.name) patch.name = opts.name;
+    if (opts.body && opts.body !== release.body) patch.body = opts.body;
+    if (Object.keys(patch).length > 0 && release?.id) {
+      const patchUrl = `${opts.cnbApiBase}/${opts.cnbRepo}/-/releases/${encodeURIComponent(String(release.id))}`;
+      const patched = await fetchImpl(patchUrl, {
+        method: "PATCH",
+        headers: cnbHeaders(token, true),
+        body: JSON.stringify(patch),
+      });
+      if (!patched.ok) {
+        const errText = await patched.text();
+        throw new Error(`CNB patch release ${opts.tag} failed (${patched.status}): ${errText}`);
+      }
+      return { ...release, ...patch, metadataUpdated: true };
+    }
+    return { ...release, metadataUpdated: false };
   }
   if (existing.status !== 404) {
     const errText = await existing.text();
@@ -137,7 +181,7 @@ export async function ensureCnbRelease(opts, token, fetchImpl = fetch) {
     const errText = await created.text();
     throw new Error(`CNB create release ${opts.tag} failed (${created.status}): ${errText}`);
   }
-  return created.json();
+  return { ...(await created.json()), metadataUpdated: true };
 }
 
 export async function uploadAssetToCnb(opts, token, releaseId, filePath, fetchImpl = fetch) {
@@ -212,17 +256,44 @@ export async function uploadAssetToCnb(opts, token, releaseId, filePath, fetchIm
   return { assetName, size, sha256, publicUrl };
 }
 
-export async function syncReleaseToCnb(opts, token, { fetchImpl = fetch } = {}) {
-  validateOptions(opts, token);
+export async function syncReleaseToCnb(
+  opts,
+  token,
+  { fetchImpl = fetch, fetchGithubMeta = fetchGithubReleaseMetadata } = {},
+) {
+  const resolved = { ...opts };
+  if (resolved.bodyFile) {
+    resolved.body = readFileSync(resolved.bodyFile, "utf8").trim();
+  }
+  validateOptions(resolved, token);
 
-  let dir = opts.assetsDir;
+  if (resolved.githubRepo && (!resolved.name || !resolved.body)) {
+    const ghMeta = fetchGithubMeta(resolved.githubRepo, resolved.tag);
+    if (!resolved.name && ghMeta.name) resolved.name = ghMeta.name;
+    if (!resolved.body && ghMeta.body) resolved.body = ghMeta.body;
+  }
+
+  if (resolved.metadataOnly) {
+    const release = await ensureCnbRelease(resolved, token, fetchImpl);
+    assert(release?.id, `CNB release response missing id for ${resolved.tag}`);
+    return {
+      cnbRepo: resolved.cnbRepo,
+      tag: resolved.tag,
+      releaseId: String(release.id),
+      metadataUpdated: Boolean(release.metadataUpdated),
+      uploaded: [],
+      skipped: [],
+    };
+  }
+
+  let dir = resolved.assetsDir;
   let tempDir = "";
   try {
-    if (opts.githubRepo) {
+    if (resolved.githubRepo) {
       tempDir = mkdtempSync(path.join(tmpdir(), "hermes-cnb-sync-"));
       const dl = spawnSync(
         "gh",
-        ["release", "download", opts.tag, "--repo", opts.githubRepo, "--dir", tempDir],
+        ["release", "download", resolved.tag, "--repo", resolved.githubRepo, "--dir", tempDir],
         { encoding: "utf8" },
       );
       if (dl.status !== 0) {
@@ -236,25 +307,26 @@ export async function syncReleaseToCnb(opts, token, { fetchImpl = fetch } = {}) 
       .sort();
     assert(entries.length > 0, `No uploadable files found in ${dir}`);
 
-    const release = await ensureCnbRelease(opts, token, fetchImpl);
-    assert(release?.id, `CNB release response missing id for ${opts.tag}`);
+    const release = await ensureCnbRelease(resolved, token, fetchImpl);
+    assert(release?.id, `CNB release response missing id for ${resolved.tag}`);
     const existingNames = new Set((release.assets || []).map((a) => a.name));
 
     const uploaded = [];
     const skipped = [];
     for (const name of entries) {
-      if (!opts.overwrite && existingNames.has(name)) {
+      if (!resolved.overwrite && existingNames.has(name)) {
         skipped.push(name);
         continue;
       }
-      const res = await uploadAssetToCnb(opts, token, String(release.id), path.join(dir, name), fetchImpl);
+      const res = await uploadAssetToCnb(resolved, token, String(release.id), path.join(dir, name), fetchImpl);
       uploaded.push(res);
     }
 
     return {
-      cnbRepo: opts.cnbRepo,
-      tag: opts.tag,
+      cnbRepo: resolved.cnbRepo,
+      tag: resolved.tag,
       releaseId: String(release.id),
+      metadataUpdated: Boolean(release.metadataUpdated),
       uploaded,
       skipped,
     };

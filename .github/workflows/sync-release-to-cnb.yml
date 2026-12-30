@@ -48,6 +48,11 @@ on:
         required: false
         default: false
         type: boolean
+      metadata_only:
+        description: "Sync only release title and notes from GitHub Release without re-downloading assets"
+        required: false
+        default: false
+        type: boolean
   workflow_call:
     inputs:
       source_repo:
@@ -65,6 +70,10 @@ on:
         default: false
         type: boolean
       overwrite:
+        required: false
+        default: false
+        type: boolean
+      metadata_only:
         required: false
         default: false
         type: boolean
@@ -101,6 +110,7 @@ jobs:
           TTL_DAYS: ${{ inputs.ttl_days || '0' }}
           PRERELEASE: ${{ inputs.prerelease }}
           OVERWRITE: ${{ inputs.overwrite }}
+          METADATA_ONLY: ${{ inputs.metadata_only }}
         run: |
           set -euo pipefail
           if [[ -z "$CNB_RELEASE_TOKEN" ]]; then
@@ -122,6 +132,9 @@ jobs:
           fi
           if [[ "$OVERWRITE" == "true" ]]; then
             extra_args+=(--overwrite)
+          fi
+          if [[ "$METADATA_ONLY" == "true" ]]; then
+            extra_args+=(--metadata-only)
           fi
           node scripts/sync-release-to-cnb.mjs \
             --cnb-repo "$TARGET_CNB_REPO" \

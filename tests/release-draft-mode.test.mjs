@@ -111,3 +111,23 @@ test("release workflow enables pnpm cache only after pnpm/action-setup in jobs t
     }
   }
 });
+
+test("release workflow validates, renders, and syncs curated release notes without hardcoded placeholders", () => {
+  const rawWorkflow = readFileSync(new URL("../.github/workflows/release-desktop.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    rawWorkflow,
+    /固定\s*Desktop\/Core\/Runtime\s*输入构建/,
+    "release-desktop.yml must not reintroduce the old one-line placeholder release notes",
+  );
+  const preflightMeta = preflight.steps.find(step => step.id === "meta");
+  assert.match(preflightMeta?.run ?? "", /scripts\/release-notes\.mjs validate/);
+  const renderStep = draft.steps.find(step => step.name === "Render release notes for draft");
+  assert.ok(renderStep, "prepare-draft must render release notes before draft creation");
+  assert.match(renderStep.run ?? "", /scripts\/release-notes\.mjs render/);
+  const createDraft = draft.steps.find(step => step.name === "Create private draft from the pinned source SHA");
+  assert.match(createDraft?.run ?? "", /--notes-file "\$RUNNER_TEMP\/release-notes\.md"/);
+  const verifyStep = release.steps.find(step => step.name === "Verify the exact accepted candidate and immutable source");
+  assert.match(verifyStep?.run ?? "", /scripts\/release-notes\.mjs validate-body/);
+  const cnbSync = release.steps.find(step => step.id === "cnb_sync");
+  assert.match(cnbSync?.run ?? "", /--body-file "\$RUNNER_TEMP\/release-body\.md"/);
+});
