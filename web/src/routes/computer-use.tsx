@@ -23,13 +23,15 @@ import s from "./computer-use.module.css";
 
 type InstallMode = "idle" | "native" | "post-setup";
 
+const POST_SETUP_ACTION_KEY = ["actions", "tools-post-setup", "computer-use"] as const;
+const GRANT_ACTION_KEY = ["actions", "computer-use-grant"] as const;
+
 export function ComputerUseRoute() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const profile = useActiveProfileName();
   const backendReady = runtime.isBackendReady();
-  const isRemote = runtime.isRemote();
-  const isTauriLocal = runtime.platform === "tauri" && !isRemote;
+  const isManagedDesktop = cu.isManagedDesktopMode();
 
   const { data: config, isLoading: configLoading } = useConfig();
   const { data: configDefaults } = useConfigDefaults();
@@ -48,7 +50,7 @@ export function ComputerUseRoute() {
   const driverInfoQuery = useQuery({
     queryKey: ["computer-use", "driver-info"],
     queryFn: () => cu.fetchComputerUseDriverInfo(),
-    enabled: isTauriLocal,
+    enabled: isManagedDesktop,
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -95,8 +97,31 @@ export function ComputerUseRoute() {
     [],
   );
 
+  const status = statusQuery.data;
+  const driverInfo = isManagedDesktop ? (driverInfoQuery.data ?? null) : null;
+  const effectivePlatform = cu.resolveEffectivePlatform(status, driverInfo);
+  const platformLabel = cu.formatDriverPlatformLabel(
+    effectivePlatform,
+    driverInfo?.arch ?? window.__HERMES_RUNTIME__?.hostArch,
+  );
+
+  const canGrant = Boolean(status?.can_grant);
+  const installedByDesktop = Boolean(driverInfo?.installedByDesktop && isManagedDesktop);
+  const coreDetectedInstalled = Boolean(status?.installed);
+  const driverInstalled = coreDetectedInstalled || installedByDesktop;
+  const pendingGatewayEnv =
+    isManagedDesktop &&
+    (needsRestartNotice ||
+      (installedByDesktop && !coreDetectedInstalled) ||
+      (installedByDesktop && driverInfo?.activeGatewayHasManagedEnv === false));
+  const masterToggleBlockedByRestart =
+    isManagedDesktop && (needsRestartNotice || (installedByDesktop && !coreDetectedInstalled));
+  const canToggleMaster = driverInstalled && coreDetectedInstalled && !masterToggleBlockedByRestart;
+  const toolsetRow = toolsets?.find((item) => item.name === "computer_use");
+  const toolsetEnabled = toolsetRow ? toolsetRow.enabled : driverInstalled;
+
   const postSetupStatusQuery = useQuery({
-    queryKey: ["actions", "tools-post-setup", "computer-use"],
+    queryKey: POST_SETUP_ACTION_KEY,
     queryFn: ({ signal }) => cu.fetchComputerUsePostSetupStatus(signal),
     enabled: watchingPostSetup && backendReady,
     retry: false,
@@ -110,6 +135,14 @@ export function ComputerUseRoute() {
       postSetupWasRunningRef.current = false;
       return;
     }
+    if (postSetupStatusQuery.isError) {
+      postSetupWasRunningRef.current = false;
+      setWatchingPostSetup(false);
+      setInstallMode("idle");
+      setActionNotice(null);
+      setActionError(cu.resolveComputerUseError(postSetupStatusQuery.error, "查询后端驱动安装进度失败"));
+      return;
+    }
     if (postSetupRunning) {
       postSetupWasRunningRef.current = true;
       return;
@@ -120,18 +153,23 @@ export function ComputerUseRoute() {
       postSetupWasRunningRef.current = false;
       setWatchingPostSetup(false);
       setInstallMode("idle");
-      const failed =
-        (typeof data.exit_code === "number" && data.exit_code !== 0) ||
-        Boolean(data.error) ||
-        ["failed", "error"].includes((data.status ?? "").toLowerCase());
-      if (failed) setActionError(data.error || "后端驱动安装未完成，请展开日志或重试");
-      else setActionNotice("驱动安装已完成");
-      void refreshAll();
+      const failMsg = cu.resolveActionFailure(data, "后端驱动安装未完成，请展开日志或重试");
+      if (failMsg) {
+        setActionNotice(null);
+        setActionError(failMsg);
+        void refreshAll();
+      } else {
+        const finalize = !toolsetEnabled
+          ? toggleToolset.mutateAsync({ name: "computer_use", enabled: true }).catch(() => {})
+          : Promise.resolve();
+        setActionNotice("驱动安装已完成");
+        void finalize.finally(() => void refreshAll());
+      }
     }
-  }, [postSetupRunning, postSetupStatusQuery.data, refreshAll, watchingPostSetup]);
+  }, [postSetupRunning, postSetupStatusQuery.data, postSetupStatusQuery.error, postSetupStatusQuery.isError, refreshAll, toggleToolset, toolsetEnabled, watchingPostSetup]);
 
   const grantStatusQuery = useQuery({
-    queryKey: ["actions", "computer-use-grant"],
+    queryKey: GRANT_ACTION_KEY,
     queryFn: ({ signal }) => cu.fetchComputerUseGrantActionStatus(signal),
     enabled: watchingGrant && backendReady,
     retry: false,
@@ -145,6 +183,13 @@ export function ComputerUseRoute() {
       grantWasRunningRef.current = false;
       return;
     }
+    if (grantStatusQuery.isError) {
+      grantWasRunningRef.current = false;
+      setWatchingGrant(false);
+      setActionNotice(null);
+      setActionError(cu.resolveComputerUseError(grantStatusQuery.error, "查询系统权限授权状态失败"));
+      return;
+    }
     if (grantActionRunning) {
       grantWasRunningRef.current = true;
       return;
@@ -155,31 +200,17 @@ export function ComputerUseRoute() {
       grantWasRunningRef.current = false;
       setWatchingGrant(false);
       void qc.invalidateQueries({ queryKey: ["computer-use", "status"] });
-      if (data.error) setActionError(data.error);
-      else setActionNotice("已刷新系统权限状态");
+      const failMsg = cu.resolveActionFailure(data, "系统权限授权失败");
+      if (failMsg) {
+        setActionNotice(null);
+        setActionError(failMsg);
+      } else {
+        setActionNotice("已刷新系统权限状态");
+      }
     }
-  }, [grantActionRunning, grantStatusQuery.data, qc, watchingGrant]);
+  }, [grantActionRunning, grantStatusQuery.data, grantStatusQuery.error, grantStatusQuery.isError, qc, watchingGrant]);
 
-  const status = statusQuery.data;
-  const driverInfo = driverInfoQuery.data ?? null;
-  const effectivePlatform = cu.resolveEffectivePlatform(status, driverInfo);
-  const platformLabel = cu.formatDriverPlatformLabel(
-    effectivePlatform,
-    driverInfo?.arch ?? window.__HERMES_RUNTIME__?.hostArch,
-  );
-
-  const canGrant = Boolean(status?.can_grant);
-  const installedByDesktop = Boolean(driverInfo?.installedByDesktop && isTauriLocal);
-  const coreDetectedInstalled = Boolean(status?.installed);
-  const driverInstalled = coreDetectedInstalled || installedByDesktop;
-  const pendingGatewayEnv =
-    needsRestartNotice ||
-    (installedByDesktop && !coreDetectedInstalled) ||
-    (installedByDesktop && driverInfo?.activeGatewayHasManagedEnv === false);
   const isInstalling = installMode !== "idle" || watchingPostSetup || postSetupRunning;
-
-  const toolsetRow = toolsets?.find((item) => item.name === "computer_use");
-  const toolsetEnabled = toolsetRow ? toolsetRow.enabled : driverInstalled;
 
   const accessibilityGranted = status?.accessibility === true;
   const screenRecordingGranted = status?.screen_recording === true;
@@ -195,8 +226,7 @@ export function ComputerUseRoute() {
   const readiness = {
     isInstalling,
     driverInstalled,
-    installedByDesktop,
-    coreDetectedInstalled,
+    pendingGatewayEnv,
     toolsetEnabled,
     needsPermissions,
     driverReady,
@@ -210,7 +240,6 @@ export function ComputerUseRoute() {
   const resolvedInstalledPath =
     (installedByDesktop ? driverInfo?.managedBinaryPath : null) ??
     cu.extractStatusBinaryPath(status) ??
-    driverInfo?.managedBinaryPath ??
     "外部环境 PATH";
 
   const noOverlay = cu.resolveNoOverlayValue(config, effectivePlatform);
@@ -226,17 +255,16 @@ export function ComputerUseRoute() {
     setInstallProgress(null);
     setActionError(null);
     setActionNotice(null);
+    postSetupWasRunningRef.current = false;
+    qc.removeQueries({ queryKey: POST_SETUP_ACTION_KEY });
     try {
       await cu.startComputerUsePostSetup(profile);
       setWatchingPostSetup(true);
-      if (!toolsetEnabled) {
-        void toggleToolset.mutateAsync({ name: "computer_use", enabled: true }).catch(() => {});
-      }
     } catch (error) {
       setInstallMode("idle");
       setActionError(cu.resolveComputerUseError(error, "启动后端驱动安装失败"));
     }
-  }, [profile, toggleToolset, toolsetEnabled]);
+  }, [profile, qc]);
 
   const handleInstall = useCallback(
     async (force = false) => {
@@ -244,9 +272,10 @@ export function ComputerUseRoute() {
       setActionError(null);
       setActionNotice(null);
 
-      // Frozen Core only supports `chromium` in post-setup; in Tauri local mode,
-      // driver installation MUST go through H290-rust native IPC.
-      if (!isTauriLocal) {
+      // Frozen Core only supports `chromium` in post-setup; in Tauri managed mode,
+      // driver installation MUST go through H290-rust native IPC. Attached local/remote
+      // and web modes use Core post-setup on the connected backend.
+      if (!isManagedDesktop) {
         await startPostSetupFallback();
         return;
       }
@@ -263,8 +292,9 @@ export function ComputerUseRoute() {
       try {
         const result = await cu.installComputerUseDriverNative({ force });
         if (!result.ok) throw new Error("驱动安装返回失败状态");
-        if (result.needsGatewayRestart) setNeedsRestartNotice(true);
-        if (!toolsetEnabled) {
+        if (result.needsGatewayRestart) {
+          setNeedsRestartNotice(true);
+        } else if (!toolsetEnabled) {
           await toggleToolset.mutateAsync({ name: "computer_use", enabled: true }).catch(() => {});
         }
         await refreshAll();
@@ -286,7 +316,7 @@ export function ComputerUseRoute() {
         setInstallMode((prev) => (prev === "native" ? "idle" : prev));
       }
     },
-    [isInstalling, isTauriLocal, refreshAll, startPostSetupFallback, toggleToolset, toolsetEnabled],
+    [isInstalling, isManagedDesktop, refreshAll, startPostSetupFallback, toggleToolset, toolsetEnabled],
   );
 
   const handleUninstall = useCallback(async () => {
@@ -311,7 +341,7 @@ export function ComputerUseRoute() {
   }, [installedByDesktop, isInstalling, refreshAll, toggleToolset, toolsetEnabled, uninstalling]);
 
   const handleMasterToggle = useCallback(async () => {
-    if (!driverInstalled || toggleToolset.isPending || isInstalling || uninstalling) return;
+    if (!canToggleMaster || toggleToolset.isPending || isInstalling || uninstalling) return;
     setActionError(null);
     setActionNotice(null);
     try {
@@ -320,7 +350,7 @@ export function ComputerUseRoute() {
     } catch (error) {
       setActionError(cu.resolveComputerUseError(error, "切换电脑操控开关失败"));
     }
-  }, [driverInstalled, isInstalling, toggleToolset, toolsetEnabled, uninstalling]);
+  }, [canToggleMaster, isInstalling, toggleToolset, toolsetEnabled, uninstalling]);
 
   const handleToggleNoOverlay = useCallback(async () => {
     if (patchConfig.isPending) return;
@@ -339,20 +369,22 @@ export function ComputerUseRoute() {
     setRechecking(true);
     setActionError(null);
     try {
-      await Promise.all([statusQuery.refetch(), isTauriLocal ? driverInfoQuery.refetch() : Promise.resolve()]);
+      await Promise.all([statusQuery.refetch(), isManagedDesktop ? driverInfoQuery.refetch() : Promise.resolve()]);
       setActionNotice("已完成驱动状态检测");
     } catch (error) {
       setActionError(cu.resolveComputerUseError(error, "检测驱动状态失败"));
     } finally {
       setRechecking(false);
     }
-  }, [driverInfoQuery, isTauriLocal, rechecking, statusQuery]);
+  }, [driverInfoQuery, isManagedDesktop, rechecking, statusQuery]);
 
   const handleGrantPermissions = useCallback(async () => {
     if (!canGrant || !coreDetectedInstalled || grantSubmitting || watchingGrant) return;
     setActionError(null);
     setActionNotice(null);
     setGrantSubmitting(true);
+    grantWasRunningRef.current = false;
+    qc.removeQueries({ queryKey: GRANT_ACTION_KEY });
     try {
       await cu.requestComputerUsePermissionsGrant(profile);
       setWatchingGrant(true);
@@ -362,7 +394,7 @@ export function ComputerUseRoute() {
     } finally {
       setGrantSubmitting(false);
     }
-  }, [canGrant, coreDetectedInstalled, grantSubmitting, profile, watchingGrant]);
+  }, [canGrant, coreDetectedInstalled, grantSubmitting, profile, qc, watchingGrant]);
 
   const handleCopyTcc = useCallback(() => {
     if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(cu.TCC_RESET_COMMAND).catch(() => {});
@@ -372,12 +404,17 @@ export function ComputerUseRoute() {
   }, []);
 
   const handleRestartManagedRuntime = useCallback(async () => {
+    if (!isManagedDesktop) return;
     const restart = window.hermesDesktop?.restartManagedRuntime;
     if (!restart || restartingRuntime) return;
     setRestartingRuntime(true);
     setActionError(null);
+    setActionNotice(null);
     try {
-      await restart();
+      const result = await restart();
+      if (!result?.ok) {
+        throw new Error(result?.error || "重启内置内核失败");
+      }
       setNeedsRestartNotice(false);
       await refreshAll();
       setActionNotice("内置内核已重启，驱动状态已更新");
@@ -386,7 +423,7 @@ export function ComputerUseRoute() {
     } finally {
       setRestartingRuntime(false);
     }
-  }, [refreshAll, restartingRuntime]);
+  }, [isManagedDesktop, refreshAll, restartingRuntime]);
 
   const postSetupLogText = postSetupStatusQuery.data?.lines?.length
     ? postSetupStatusQuery.data.lines.join("\n")
@@ -427,12 +464,18 @@ export function ComputerUseRoute() {
                   type="button"
                   className={s.toggle}
                   role="switch"
-                  aria-checked={toolsetEnabled && driverInstalled}
+                  aria-checked={toolsetEnabled && canToggleMaster}
                   aria-label="启用电脑操控"
-                  title={!driverInstalled ? "请先安装驱动后再启用" : undefined}
+                  title={
+                    !driverInstalled
+                      ? "请先安装驱动后再启用"
+                      : masterToggleBlockedByRestart
+                        ? "请先重启内置内核使驱动生效后再启用"
+                        : undefined
+                  }
                   data-testid="computer-use-master-toggle"
-                  data-on={toolsetEnabled && driverInstalled ? "true" : undefined}
-                  disabled={!driverInstalled || toggleToolset.isPending || isInstalling || uninstalling}
+                  data-on={toolsetEnabled && canToggleMaster ? "true" : undefined}
+                  disabled={!canToggleMaster || toggleToolset.isPending || isInstalling || uninstalling}
                   onClick={() => void handleMasterToggle()}
                 />
               </div>
@@ -573,7 +616,7 @@ export function ComputerUseRoute() {
                     tone="warning"
                     layout="inline"
                     data-testid="computer-use-restart-notice"
-                    actions={window.hermesDesktop?.restartManagedRuntime ? <Button type="button" variant="solid" tone="accent" size="xs" loading={restartingRuntime} onClick={() => void handleRestartManagedRuntime()}>重启内置内核</Button> : undefined}
+                    actions={isManagedDesktop && window.hermesDesktop?.restartManagedRuntime ? <Button type="button" variant="solid" tone="accent" size="xs" loading={restartingRuntime} onClick={() => void handleRestartManagedRuntime()}>重启内置内核</Button> : undefined}
                   >
                     <p>托管驱动已写入本地，重启内置内核后即可生效。</p>
                   </Alert>

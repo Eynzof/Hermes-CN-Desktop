@@ -271,15 +271,18 @@ export function isUnsupportedDesktopIpcError(error: unknown): boolean {
   );
 }
 
-export function canUseNativeComputerUseDriver(): boolean {
+export function isManagedDesktopMode(): boolean {
   if (typeof window === "undefined") return false;
-  if (runtime.platform !== "tauri" || runtime.isRemote()) return false;
+  return runtime.platform === "tauri" && runtime.isManaged();
+}
+
+export function canUseNativeComputerUseDriver(): boolean {
+  if (!isManagedDesktopMode()) return false;
   return typeof window.hermesDesktop?.computerUseInstallDriver === "function";
 }
 
 export async function fetchComputerUseDriverInfo(): Promise<ComputerUseDriverInfo | null> {
-  if (typeof window === "undefined") return null;
-  if (runtime.platform !== "tauri" || runtime.isRemote()) return null;
+  if (!isManagedDesktopMode()) return null;
   const fn = window.hermesDesktop?.computerUseDriverInfo;
   if (typeof fn !== "function") return null;
   try {
@@ -384,7 +387,56 @@ export function formatVersionTag(version?: string | null): string | null {
   const clean = (version ?? "").trim();
   if (!clean) return null;
   if (clean.toLowerCase().startsWith("cua-driver")) return clean;
-  return clean.startsWith("v") ? `cua-driver ${clean}` : `cua-driver v${clean}`;
+  if (/^v?\d+\.\d+(?:\.\d+)?(?:[-+.\w]*)?$/i.test(clean)) {
+    return clean.startsWith("v") || clean.startsWith("V")
+      ? `cua-driver ${clean}`
+      : `cua-driver v${clean}`;
+  }
+  return clean;
+}
+
+export function extractActionLogTail(
+  data?: { lines?: string[]; output?: string } | null,
+): string | null {
+  if (!data) return null;
+  if (Array.isArray(data.lines)) {
+    for (let i = data.lines.length - 1; i >= 0; i -= 1) {
+      const line = data.lines[i]?.trim();
+      if (line) return line;
+    }
+  }
+  if (typeof data.output === "string") {
+    const parts = data.output.split(/\r?\n/);
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const line = parts[i]?.trim();
+      if (line) return line;
+    }
+  }
+  return null;
+}
+
+export function resolveActionFailure(
+  data: {
+    status?: string;
+    exit_code?: number | null;
+    lines?: string[];
+    output?: string;
+    error?: string | null;
+  },
+  fallback: string,
+): string | null {
+  const failed =
+    (typeof data.exit_code === "number" && data.exit_code !== 0) ||
+    Boolean(data.error) ||
+    ["failed", "error"].includes((data.status ?? "").toLowerCase());
+  if (!failed) return null;
+  const tail = extractActionLogTail(data);
+  if (data.error && data.error.trim()) return data.error.trim();
+  if (tail) return tail;
+  if (typeof data.exit_code === "number" && data.exit_code !== 0) {
+    return `${fallback}（退出码 ${data.exit_code}）`;
+  }
+  return fallback;
 }
 
 export function computeInstallProgressView(
@@ -508,8 +560,7 @@ export interface ComputerUseBadgeMeta {
 export interface ComputerUseReadinessInput {
   isInstalling: boolean;
   driverInstalled: boolean;
-  installedByDesktop: boolean;
-  coreDetectedInstalled: boolean;
+  pendingGatewayEnv: boolean;
   toolsetEnabled: boolean;
   needsPermissions: boolean;
   driverReady: boolean;
@@ -520,7 +571,7 @@ export interface ComputerUseReadinessInput {
 export function resolveOverviewBadge(input: ComputerUseReadinessInput): ComputerUseBadgeMeta {
   if (input.isInstalling) return { text: "安装中", tone: "info" };
   if (!input.driverInstalled) return { text: "未安装", tone: "neutral" };
-  if (input.installedByDesktop && !input.coreDetectedInstalled) return { text: "待重启内核", tone: "warn" };
+  if (input.pendingGatewayEnv) return { text: "待重启内核", tone: "warn" };
   if (!input.toolsetEnabled) return { text: "已停用", tone: "neutral" };
   if (input.needsPermissions) return { text: "需授权", tone: "warn" };
   if (input.statusError || input.statusReady === false) return { text: "检测异常", tone: "err" };
@@ -531,7 +582,7 @@ export function resolveOverviewBadge(input: ComputerUseReadinessInput): Computer
 export function resolveDriverCardBadge(input: ComputerUseReadinessInput): ComputerUseBadgeMeta {
   if (input.isInstalling) return { text: "安装中", tone: "info" };
   if (!input.driverInstalled) return { text: "未安装", tone: "neutral" };
-  if (input.installedByDesktop && !input.coreDetectedInstalled) return { text: "已安装 · 待重启内核", tone: "warn" };
+  if (input.pendingGatewayEnv) return { text: "已安装 · 待重启内核", tone: "warn" };
   if (input.needsPermissions) return { text: "已安装 · 待授权", tone: "warn" };
   if (input.statusError || input.statusReady === false) return { text: "检测异常", tone: "err" };
   if (input.driverReady) return { text: "运行正常", tone: "ok" };
@@ -549,4 +600,3 @@ export function resolveComputerUseError(error: unknown, fallback: string): strin
   if (typeof error === "string" && error.trim()) return error;
   return fallback;
 }
-

@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   TCC_RESET_COMMAND,
+  formatVersionTag,
   type ComputerUseDriverInfo,
   type ComputerUseInstallProgressPayload,
   type ComputerUseStatus,
@@ -105,8 +106,10 @@ interface MockBackendState {
   status: ComputerUseStatus;
   config: Record<string, any>;
   toolsetEnabled: boolean;
-  postSetupStatus: { running: boolean; status: string; exit_code?: number | null; lines?: string[]; error?: string | null };
-  grantStatus: { running: boolean; status: string; exit_code?: number | null; error?: string | null };
+  postSetupStatus: { running: boolean; status?: string; exit_code?: number | null; lines?: string[]; error?: string | null };
+  grantStatus: { running: boolean; status?: string; exit_code?: number | null; lines?: string[]; error?: string | null };
+  postSetupStatusError?: Error | null;
+  grantStatusError?: Error | null;
 }
 
 function wireBackend(state: MockBackendState) {
@@ -128,8 +131,14 @@ function wireBackend(state: MockBackendState) {
         },
       ];
     }
-    if (path.startsWith("/api/actions/tools-post-setup/status")) return state.postSetupStatus;
-    if (path.startsWith("/api/actions/computer-use-grant/status")) return state.grantStatus;
+    if (path.startsWith("/api/actions/tools-post-setup/status")) {
+      if (state.postSetupStatusError) throw state.postSetupStatusError;
+      return state.postSetupStatus;
+    }
+    if (path.startsWith("/api/actions/computer-use-grant/status")) {
+      if (state.grantStatusError) throw state.grantStatusError;
+      return state.grantStatus;
+    }
     return {};
   });
 
@@ -418,7 +427,7 @@ describe("ComputerUseRoute", () => {
     expect(screen.getByTestId("loc").textContent).toBe("/security");
   });
 
-  it("falls back to Core post-setup in browser/remote mode without crashing", async () => {
+  it("falls back to Core post-setup in browser/remote mode and enables toolset only after post-setup succeeds", async () => {
     window.__HERMES_RUNTIME__ = {
       platform: "web",
       connectionMode: "remote",
@@ -454,6 +463,80 @@ describe("ComputerUseRoute", () => {
 
     expect(await screen.findByTestId("computer-use-post-setup-log")).toBeTruthy();
     expect(screen.getByTestId("computer-use-post-setup-log").textContent).toContain("Downloading cua-driver...");
+    // Must NOT fire PUT /api/tools/toolsets/computer_use concurrently while post-setup is still running.
+    expect(transportMocks.putJSON).not.toHaveBeenCalledWith(
+      "/api/tools/toolsets/computer_use",
+      expect.anything(),
+      expect.anything(),
+    );
+
+    // Once post-setup finishes with exit_code: 0, toolset is enabled cleanly.
+    cleanup();
+    transportMocks.putJSON.mockClear();
+    state.postSetupStatus = { running: false, exit_code: 0, lines: ["Installed cua-driver"] };
+    renderComputerUse();
+    fireEvent.click(await screen.findByTestId("computer-use-install-btn"));
+    await waitFor(() => {
+      expect(transportMocks.putJSON).toHaveBeenCalledWith(
+        "/api/tools/toolsets/computer_use",
+        { enabled: true, profile: "default" },
+        expect.anything(),
+      );
+    });
+  });
+
+  it("treats Tauri attached local mode as non-managed: never invokes managed IPC or shows managed restart/uninstall controls", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "local",
+      backendReady: true,
+      currentProfile: "default",
+      hostPlatform: "win32",
+      hostArch: "x64",
+    };
+
+    const state: MockBackendState = {
+      status: makeStatus({ platform: "win32", installed: false, can_grant: false }),
+      config: { approvals: { mode: "smart" } },
+      toolsetEnabled: false,
+      postSetupStatus: { running: true, status: "running", lines: ["Installing on local backend..."] },
+      grantStatus: { running: false, status: "idle" },
+    };
+    wireBackend(state);
+
+    const driverInfoMock = vi.fn().mockResolvedValue({ ...WIN_DRIVER_INFO, installedByDesktop: true, activeGatewayHasManagedEnv: false });
+    const installMock = vi.fn();
+    const uninstallMock = vi.fn();
+    const restartMock = vi.fn();
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      computerUseDriverInfo: driverInfoMock,
+      computerUseInstallDriver: installMock,
+      computerUseUninstallDriver: uninstallMock,
+      onComputerUseInstallProgress: vi.fn(() => () => {}),
+      restartManagedRuntime: restartMock,
+    };
+
+    renderComputerUse();
+
+    const installBtn = await screen.findByTestId("computer-use-install-btn");
+    expect(driverInfoMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("computer-use-restart-notice")).toBeNull();
+    expect(screen.queryByTestId("computer-use-uninstall-btn")).toBeNull();
+
+    fireEvent.click(installBtn);
+    await waitFor(() => {
+      expect(transportMocks.postJSON).toHaveBeenCalledWith(
+        "/api/tools/toolsets/computer_use/post-setup",
+        { key: "cua_driver", profile: "default" },
+        expect.anything(),
+      );
+    });
+    expect(installMock).not.toHaveBeenCalled();
+    expect(uninstallMock).not.toHaveBeenCalled();
+    expect(restartMock).not.toHaveBeenCalled();
   });
 
   it("links master toggle and uninstall for desktop-managed driver, and protects external installs from uninstall", async () => {
@@ -514,7 +597,7 @@ describe("ComputerUseRoute", () => {
       expect(screen.getByTestId("computer-use-uninstalled-view")).toBeTruthy();
     });
 
-    // External-managed install: hide uninstall button and display honest notice
+    // External-managed install: hide uninstall button, show honest management note, and NEVER fabricate managedBinaryPath
     cleanup();
     state.status = makeStatus({
       platform: "win32",
@@ -522,7 +605,7 @@ describe("ComputerUseRoute", () => {
       version: "0.52.0",
       ready: true,
       can_grant: false,
-      source: { binary: "C:\\tools\\cua-driver.exe" },
+      source: null,
     });
     currentDriverInfo = { ...WIN_DRIVER_INFO, installedByDesktop: false };
 
@@ -530,44 +613,181 @@ describe("ComputerUseRoute", () => {
     expect(await screen.findByTestId("computer-use-installed-view")).toBeTruthy();
     expect(screen.queryByTestId("computer-use-uninstall-btn")).toBeNull();
     expect(screen.getByTestId("computer-use-management-note").textContent).toContain("外部环境管理");
+    expect(screen.getByText("外部环境 PATH")).toBeTruthy();
+    expect(screen.queryByText(WIN_DRIVER_INFO.managedBinaryPath)).toBeNull();
   });
 
-  it("shows gateway restart action when installed driver requires managed gateway env reload", async () => {
+  it("blocks master toggle and auto-enable when needsGatewayRestart is true, and validates RuntimeControlResult.ok on restart", async () => {
     const state: MockBackendState = {
       status: makeStatus({ platform: "win32", installed: false, can_grant: false }),
       config: { approvals: { mode: "smart" } },
-      toolsetEnabled: true,
+      toolsetEnabled: false,
       postSetupStatus: { running: false, status: "idle" },
       grantStatus: { running: false, status: "idle" },
     };
     wireBackend(state);
 
+    let driverInfo: ComputerUseDriverInfo = { ...WIN_DRIVER_INFO, installedByDesktop: false, activeGatewayHasManagedEnv: false };
+    let restartResult: { ok: boolean; error?: string } = { ok: false, error: "gateway stop timeout" };
     const restartManagedRuntime = vi.fn().mockImplementation(async () => {
-      state.status = makeStatus({ platform: "win32", installed: true, version: "0.52.0", ready: true });
-      return { ok: true };
+      if (restartResult.ok) {
+        driverInfo = { ...WIN_DRIVER_INFO, installedByDesktop: true, activeGatewayHasManagedEnv: true };
+        state.status = makeStatus({ platform: "win32", installed: true, version: "0.52.0", ready: true });
+      }
+      return restartResult;
     });
 
     window.hermesDesktop = {
       windowType: "tauri",
       request: vi.fn(),
-      computerUseDriverInfo: vi.fn().mockResolvedValue({
-        ...WIN_DRIVER_INFO,
-        installedByDesktop: true,
-        activeGatewayHasManagedEnv: false,
+      computerUseDriverInfo: vi.fn().mockImplementation(async () => driverInfo),
+      computerUseInstallDriver: vi.fn().mockImplementation(async () => {
+        driverInfo = { ...WIN_DRIVER_INFO, installedByDesktop: true, activeGatewayHasManagedEnv: false };
+        return {
+          ok: true,
+          binaryPath: WIN_DRIVER_INFO.managedBinaryPath,
+          version: "0.52.0",
+          source: "mirror",
+          sha256Verified: true,
+          needsGatewayRestart: true,
+        };
       }),
-      computerUseInstallDriver: vi.fn(),
       computerUseUninstallDriver: vi.fn(),
       onComputerUseInstallProgress: vi.fn(() => () => {}),
       restartManagedRuntime,
     };
 
     renderComputerUse();
+    fireEvent.click(await screen.findByTestId("computer-use-install-btn"));
 
     const restartNotice = await screen.findByTestId("computer-use-restart-notice");
     expect(restartNotice.textContent).toContain("重启内置内核");
+    // Must NOT auto-enable toolset before restart, and master switch must remain disabled.
+    expect(transportMocks.putJSON).not.toHaveBeenCalledWith(
+      "/api/tools/toolsets/computer_use",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect((screen.getByTestId("computer-use-master-toggle") as HTMLButtonElement).disabled).toBe(true);
+
+    // Failed restart (`ok: false`) must report the error and keep the restart banner intact.
+    fireEvent.click(screen.getByRole("button", { name: "重启内置内核" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("gateway stop timeout");
+    expect(screen.getByTestId("computer-use-restart-notice")).toBeTruthy();
+
+    // Successful restart (`ok: true`) clears the banner and unlocks the master switch.
+    restartResult = { ok: true };
     fireEvent.click(screen.getByRole("button", { name: "重启内置内核" }));
     await waitFor(() => {
-      expect(restartManagedRuntime).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("computer-use-restart-notice")).toBeNull();
     });
+    expect((screen.getByTestId("computer-use-master-toggle") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("handles non-zero grant exit_code, polling isError unlock, and clears stale grant cache on retry", async () => {
+    window.__HERMES_RUNTIME__!.hostPlatform = "darwin";
+    window.__HERMES_RUNTIME__!.hostArch = "arm64";
+
+    const state: MockBackendState = {
+      status: makeStatus({
+        platform: "darwin",
+        installed: true,
+        version: "0.52.0",
+        ready: false,
+        can_grant: true,
+        accessibility: false,
+        screen_recording: false,
+      }),
+      config: { approvals: { mode: "smart" } },
+      toolsetEnabled: true,
+      postSetupStatus: { running: false },
+      grantStatus: {
+        running: false,
+        exit_code: 2,
+        lines: ["Launching CuaDriver...", "cua-driver: permission grant denied"],
+      },
+    };
+    wireBackend(state);
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      computerUseDriverInfo: vi.fn().mockResolvedValue(MAC_DRIVER_INFO),
+      computerUseInstallDriver: vi.fn(),
+      computerUseUninstallDriver: vi.fn(),
+      onComputerUseInstallProgress: vi.fn(() => () => {}),
+    };
+
+    renderComputerUse();
+
+    // Attempt 1: non-zero exit_code without `error` field must show tail line error (not false success).
+    const grantBtn = await screen.findByTestId("computer-use-grant-btn");
+    fireEvent.click(grantBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("cua-driver: permission grant denied");
+    });
+    expect(screen.queryByTestId("computer-use-notice")).toBeNull();
+
+    // Attempt 2: poll request throws (isError) -> clears stale cache, unlocks button, and surfaces error.
+    state.grantStatusError = new Error("status endpoint 500");
+    fireEvent.click(screen.getByTestId("computer-use-grant-btn"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("status endpoint 500");
+    });
+    expect((screen.getByTestId("computer-use-grant-btn") as HTMLButtonElement).disabled).toBe(false);
+
+    // Attempt 3: fresh poll succeeds after removing prior error cache.
+    state.grantStatusError = null;
+    state.grantStatus = { running: false, exit_code: 0, lines: ["Granted"] };
+    fireEvent.click(screen.getByTestId("computer-use-grant-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("computer-use-notice").textContent).toContain("已刷新系统权限状态");
+    });
+  });
+
+  it("unlocks post-setup install state on polling isError and clears stale post-setup cache on retry", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "remote",
+      backendReady: true,
+      currentProfile: "default",
+    };
+
+    const state: MockBackendState = {
+      status: makeStatus({ platform: "linux", installed: false, can_grant: false }),
+      config: { approvals: { mode: "smart" } },
+      toolsetEnabled: false,
+      postSetupStatus: { running: false, exit_code: 0 },
+      postSetupStatusError: new Error("post-setup poll 503"),
+      grantStatus: { running: false },
+    };
+    wireBackend(state);
+
+    renderComputerUse();
+
+    // Polling error unlocks installing state and surfaces alert.
+    fireEvent.click(await screen.findByTestId("computer-use-install-btn"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("post-setup poll 503");
+    });
+    expect(await screen.findByTestId("computer-use-uninstalled-view")).toBeTruthy();
+
+    // Retry clears stale cache and completes cleanly.
+    state.postSetupStatusError = null;
+    state.postSetupStatus = { running: false, exit_code: 0, lines: ["Installed"] };
+    fireEvent.click(screen.getByTestId("computer-use-install-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("computer-use-notice").textContent).toContain("驱动安装已完成");
+    });
+  });
+
+  it("formats pure version numbers with cua-driver prefix while preserving custom backend display names", () => {
+    expect(formatVersionTag("0.52.0")).toBe("cua-driver v0.52.0");
+    expect(formatVersionTag("v0.52.0")).toBe("cua-driver v0.52.0");
+    expect(formatVersionTag("cua-driver 0.52.0")).toBe("cua-driver 0.52.0");
+    expect(formatVersionTag("Custom Provider (computer_use.backend: custom)")).toBe(
+      "Custom Provider (computer_use.backend: custom)",
+    );
   });
 });

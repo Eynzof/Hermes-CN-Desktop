@@ -334,9 +334,9 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-
     expect(screen.getByRole("link", { name: "微信" }).querySelector('svg[data-im-platform="weixin"]')).not.toBeNull();
     expect(screen.getByRole("link", { name: "钉钉" }).querySelector('svg[data-im-platform="dingtalk"]')).not.toBeNull();
     expect(screen.getByRole("link", { name: "QQ" }).querySelector('svg[data-im-platform="qq"]')).not.toBeNull();
-    expect(screen.getByRole("link", { name: "Telegram" }).querySelector('svg[data-im-platform="telegram"]')).not.toBeNull();
+    expect(screen.queryByRole("link", { name: "Telegram" })).toBeNull();
     expect(screen.getByRole("link", { name: "消息接入" }).getAttribute("title")).toBe(
-      "接入飞书、微信、钉钉、企业微信、QQ 或 Telegram，在聊天工具里和 Hermes 对话",
+      "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话",
     );
     expect(screen.queryByRole("link", { name: "企业微信" })).toBeNull();
 

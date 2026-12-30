@@ -74,6 +74,7 @@ export const RESERVED_COMMUNITY_ROUTE_PREFIXES: ReadonlySet<string> = new Set([
   "subscriptions",
   "web",
   "browser",
+  "computer-use",
   "vision",
   "image-gen",
   "voice",
