@@ -3,6 +3,12 @@ import { useInRouterContext, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon, ImResetIcon, NavExternalIcon } from "@hermes/icons";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import {
+  ErrorHintsCard,
+  inferRemoteErrorSource,
+} from "@/components/remote-config/error-hints-card";
+import type { RemoteErrorContext } from "@/lib/error-hints";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import {
   errorNoticeSignature,
   presentError,
   type ErrorPresentationAction,
@@ -222,6 +228,8 @@ export interface ErrorNoticeProps {
   compressDisabled?: boolean;
   /** Optional custom navigation handler for in-app routes. */
   onNavigate?: (to: string) => void;
+  /** Optional explicit remote-config error source (defaults to heuristic inference). */
+  errorSource?: RemoteErrorContext["source"];
 }
 
 export function ErrorNotice({
@@ -233,6 +241,7 @@ export function ErrorNotice({
   onCompress,
   compressDisabled,
   onNavigate,
+  errorSource,
 }: ErrorNoticeProps) {
   const [compressFeedback, setCompressFeedback] = useState("");
   const shown = presentError(text);
@@ -358,6 +367,22 @@ export function ErrorNotice({
         <div className={ns.actionFeedback} role="status" data-testid="error-compress-feedback">
           {compressFeedback}
         </div>
+      ) : null}
+      {!isSettled ? (
+        <>
+          <ErrorHintsCard
+            source={errorSource ?? inferRemoteErrorSource(text)}
+            message={text}
+            onNavigate={onNavigate}
+          />
+          <PlacementSlot
+            slot="error.recovery"
+            variant="compact"
+            requireVerified
+            onNavigate={onNavigate}
+            className={ns.recoverySlot}
+          />
+        </>
       ) : null}
     </div>
   );

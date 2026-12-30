@@ -1,31 +1,52 @@
 import { useState } from "react";
-import { Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
-import type { McpServerCreate } from "@hermes/protocol";
+import { NavExternalIcon } from "@hermes/icons";
+import { Alert, Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
+import { isPublicHttpsUrl, type McpServerCreate } from "@hermes/protocol";
 import { useAddMcpServer } from "@/hooks/use-mcp";
+import { openExternalUrl } from "@/lib/external-links";
 import { McpDialogShell } from "./mcp-dialog-shell";
 import { errText, parseArgs, parseEnv } from "./parse";
 import s from "./mcp.module.css";
 
 type Transport = "http" | "stdio";
 
+export interface McpAddDialogInitialValues {
+  name?: string;
+  transport?: Transport;
+  url?: string;
+  authHint?: string;
+  headerName?: string;
+  envKeyHint?: string;
+  docsUrl?: string;
+}
+
 export function McpAddDialog({
   existingNames,
+  initialValues,
   onClose,
   onSaved,
 }: {
   existingNames: string[];
+  initialValues?: McpAddDialogInitialValues;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const add = useAddMcpServer();
-  const [name, setName] = useState("");
-  const [transport, setTransport] = useState<Transport>("http");
+  const [name, setName] = useState(initialValues?.name ?? "");
+  const [transport, setTransport] = useState<Transport>(initialValues?.transport ?? "http");
   const [auth, setAuth] = useState("");
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState(initialValues?.url ?? "");
   const [command, setCommand] = useState("");
   const [args, setArgs] = useState("");
   const [env, setEnv] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const prefillDocsUrl =
+    initialValues?.docsUrl && isPublicHttpsUrl(initialValues.docsUrl)
+      ? initialValues.docsUrl
+      : undefined;
+  const hasPrefillHint = Boolean(
+    initialValues?.authHint || initialValues?.headerName || initialValues?.envKeyHint || prefillDocsUrl,
+  );
 
   const submit = () => {
     setError(null);
@@ -103,6 +124,31 @@ export function McpAddDialog({
           disabled={add.isPending}
         />
       </Field>
+
+      {hasPrefillHint ? (
+        <Alert
+          tone="info"
+          size="sm"
+          actions={
+            prefillDocsUrl ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                trailingIcon={<NavExternalIcon size={12} />}
+                onClick={() => void openExternalUrl(prefillDocsUrl)}
+              >
+                查看接入文档
+              </Button>
+            ) : undefined
+          }
+        >
+          已预填推荐远程服务的名称与地址，请核对后再点击「添加」。
+          {initialValues?.authHint ? ` 认证说明：${initialValues.authHint}` : ""}
+          {initialValues?.headerName ? ` 请求头：${initialValues.headerName}。` : ""}
+          {initialValues?.envKeyHint ? ` 环境变量提示：${initialValues.envKeyHint}。` : ""}
+        </Alert>
+      ) : null}
 
       <Field label="传输方式">
         <Select

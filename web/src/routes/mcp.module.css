@@ -141,3 +141,7 @@
   margin: 0;
   color: var(--h-text-2);
 }
+
+.slot {
+  margin-bottom: 16px;
+}

@@ -38,6 +38,8 @@ export interface PlacementSlotProps {
   onNavigate?: (target: string) => void;
   /** Compact variant suitable for sidebars/banners like `models.header_banner`. */
   variant?: "card" | "compact";
+  /** Require cryptographically verified recommendations before rendering any action type. */
+  requireVerified?: boolean;
   /** Optional timestamp override for deterministic expiry tests. */
   now?: number;
   className?: string;
@@ -87,6 +89,7 @@ function PlacementSlotInner({
   onApplyPreset,
   onNavigate,
   variant = "card",
+  requireVerified = false,
   now,
   className,
 }: PlacementSlotProps) {
@@ -106,16 +109,19 @@ function PlacementSlotInner({
   );
   const channel = useMemo(() => resolveRemoteConfigChannel(), []);
 
-  const item = selectPlacementForSlot(feed.placements, slot, {
-    configured,
-    appVersion: DESKTOP_VERSION,
-    coreVersion: resolvedCoreVersion,
-    platform,
-    channel,
-    dismissed,
-    allowApplyPreset: verified,
-    now,
-  });
+  const item =
+    requireVerified && !verified
+      ? null
+      : selectPlacementForSlot(feed.placements, slot, {
+          configured,
+          appVersion: DESKTOP_VERSION,
+          coreVersion: resolvedCoreVersion,
+          platform,
+          channel,
+          dismissed,
+          allowApplyPreset: verified,
+          now,
+        });
 
   if (!item) return null;
 

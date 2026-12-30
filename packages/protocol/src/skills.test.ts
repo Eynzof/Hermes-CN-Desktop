@@ -5,10 +5,13 @@ import {
   SkillContentResponse,
   SkillContentUpdateRequest,
   SkillDeleteResponse,
+  SkillHubInstallResponse,
   SkillInfo,
   SkillLockRequest,
   SkillLockResponse,
   SkillWriteResponse,
+  SkillsHubSearchResponse,
+  SkillsHubSourcesResponse,
   SkillsResponse,
 } from "./skills";
 
@@ -160,5 +163,78 @@ describe("Skills protocol schemas (Core P-215 / #334)", () => {
     });
     expect(writeResult.success).toBe(true);
     expect(writeResult.system_prompt_preview).toContain("Updated.");
+  });
+
+  it("parses D6 cn-registry hub sources, localized search results, and hub install responses", () => {
+    const sources = SkillsHubSourcesResponse.parse({
+      sources: [
+        {
+          id: "cn-registry",
+          label: "中文社区技能库",
+          available: true,
+          searchable: true,
+          count: 12,
+          stale_expired: false,
+          revoked: [
+            {
+              identifier: "cn/bad-skill",
+              name: "bad-skill",
+              action: "disable",
+              reason_zh: "存在安全风险，已撤回",
+              issued_at: "2026-12-31T00:00:00Z",
+            },
+          ],
+        },
+      ],
+      index_available: false,
+      featured: [],
+      installed: { "cn/daily-digest": { name: "daily-digest" } },
+    });
+    expect(sources.sources[0]).toMatchObject({
+      id: "cn-registry",
+      available: true,
+      count: 12,
+      stale_expired: false,
+    });
+    expect(sources.sources[0]?.revoked[0]?.reason_zh).toBe("存在安全风险，已撤回");
+
+    const search = SkillsHubSearchResponse.parse({
+      results: [
+        {
+          name: "daily-digest",
+          description: "Daily news digest",
+          source: "cn-registry",
+          identifier: "cn/daily-digest",
+          trust_level: "trusted",
+          tags: ["news", "cn"],
+          title_zh: "每日资讯速览",
+          summary_zh: "自动汇总关注领域的中文日报",
+          category: "productivity",
+          bundled: false,
+          version: "1.2.0",
+          license: "MIT",
+          stale_expired: false,
+        },
+      ],
+      source_counts: { "cn-registry": 1 },
+      timed_out: [],
+      installed: {},
+    });
+    expect(search.results[0]).toMatchObject({
+      title_zh: "每日资讯速览",
+      summary_zh: "自动汇总关注领域的中文日报",
+      version: "1.2.0",
+      license: "MIT",
+      bundled: false,
+      stale_expired: false,
+    });
+
+    const installRes = SkillHubInstallResponse.parse({
+      ok: true,
+      pid: 42100,
+      name: "skills-install-cn-daily-digest-1234abcd",
+    });
+    expect(installRes.ok).toBe(true);
+    expect(installRes.name).toBe("skills-install-cn-daily-digest-1234abcd");
   });
 });

@@ -171,6 +171,11 @@
   overflow: hidden;
 }
 
+.sidebarFooterSlot {
+  flex: 0 0 auto;
+  margin: 8px;
+}
+
 .mainSlot {
   grid-column: 2;
   grid-row: 1;

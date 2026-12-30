@@ -605,7 +605,13 @@ export function SkillsRoute() {
           }}
         />
       ) : tab === "market" ? (
-        <SkillMarket />
+        <SkillMarket
+          profileOverride={scope}
+          onOpenInstalledSkill={(name) => {
+            ensureExpanded("user", resolveSkillCategory(name, skillsRef.current?.find((sk) => sk.name === name)?.category));
+            setTab("user"); syncUrlTab("user"); setFilter("all"); setSearch(""); setSelectedName(name);
+          }}
+        />
       ) : tab === "stats" ? (
         <SkillUsageStats profileOverride={scope} />
       ) : isLoading ? (

@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -216,6 +217,7 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
         <LoadingState variant="page" label="正在加载图片生成配置…" />
       ) : (
         <div className={s.page}>
+          <PlacementSlot slot="image_gen.top" requireVerified configured={derivedChannelMode !== "off"} />
           <section className={s.card}>
             <h3 className={s.cardTitle}>生图服务通道</h3>
             <div className={s.choiceGrid3}>

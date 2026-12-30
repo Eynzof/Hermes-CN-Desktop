@@ -7,6 +7,11 @@ import type { useBtwSession } from "@/components/chat/btw-session";
 import { PausedDeliveryBanner } from "@/components/chat/paused-delivery-banner";
 import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import { QueuePanel } from "@/components/composer/queue-panel";
+import {
+  ErrorHintsCard,
+  inferRemoteErrorSource,
+} from "@/components/remote-config/error-hints-card";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import type { useDetailSendQueue } from "./use-detail-send-queue";
 import s from "./detail.module.css";
 
@@ -35,6 +40,21 @@ export function DetailComposerBanners({
   composerLocked,
   imSurfaceDock,
 }: DetailComposerBannersProps) {
+  const visibleMismatchError =
+    routeMismatchRecovery.mismatch && routeMismatchRecovery.error
+      ? routeMismatchRecovery.error
+      : null;
+  const visibleUnarchiveError =
+    !composerLocked && sendQueue.isArchived && sendQueue.unarchiveError
+      ? sendQueue.unarchiveError
+      : null;
+  const visibleQueueError =
+    !composerLocked && sendQueue.queuedPrompts.length > 0 && sendQueue.drainError
+      ? sendQueue.drainError
+      : null;
+  const activeBannerError =
+    visibleMismatchError || visibleUnarchiveError || visibleQueueError || null;
+
   return (
     <>
       {visibleRouteConflict ? (
@@ -83,6 +103,15 @@ export function DetailComposerBanners({
           onEdit={sendQueue.onQueueEdit}
           onDelete={sendQueue.onQueueDelete}
         />
+      ) : null}
+      {activeBannerError ? (
+        <>
+          <ErrorHintsCard
+            source={inferRemoteErrorSource(activeBannerError)}
+            message={activeBannerError}
+          />
+          <PlacementSlot slot="error.recovery" variant="compact" requireVerified />
+        </>
       ) : null}
       {stopWaiting ? <div className={s.stopStatus} role="status">正在停止…</div> : null}
       <BtwPanel

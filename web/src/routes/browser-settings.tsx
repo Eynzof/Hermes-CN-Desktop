@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { WebBrowserHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -65,6 +66,10 @@ export function BrowserSettingsRoute() {
   const [actionError, setActionError] = useState("");
   const [actionSaved, setActionSaved] = useState("");
   const [cdpDraft, setCdpDraft] = useState<string | null>(null);
+  const [pendingPreset, setPendingPreset] = useState<{
+    providerName: string;
+    sourceTitle: string;
+  } | null>(null);
 
   const setupStatus = useToolsPostSetupStatus(watchingSetup);
   const setupRunning = isPostSetupRunning(setupStatus.data);
@@ -198,6 +203,65 @@ export function BrowserSettingsRoute() {
 
           {actionError ? <div className={s.feedbackErr} role="alert">{actionError}</div> : null}
           {actionSaved ? <div className={s.feedbackOk}>{actionSaved}</div> : null}
+
+          <PlacementSlot
+            slot="browser.cloud"
+            requireVerified
+            configured={cloudRows.some((row) => row.is_active && row.status === "ready")}
+            onApplyPreset={(preset, item) => {
+              if (preset.kind !== "browser_toolset") return;
+              const target = providers.find(
+                (row) => row.name.toLowerCase() === preset.providerName.toLowerCase(),
+              );
+              setActionError("");
+              setActionSaved("");
+              if (target) {
+                // Draft-only safety boundary: never commit provider selection automatically.
+                setPendingPreset({ providerName: target.name, sourceTitle: item.title });
+              } else {
+                setActionError(`当前内核未提供推荐的云浏览器通道「${preset.providerName}」。`);
+              }
+            }}
+          />
+
+          {pendingPreset ? (
+            <Alert
+              tone="info"
+              layout="inline"
+              data-testid="browser-preset-draft-banner"
+              actions={(
+                <div className={s.rowActions}>
+                  <Button
+                    type="button"
+                    variant="solid"
+                    tone="accent"
+                    size="xs"
+                    disabled={selectProvider.isPending}
+                    onClick={() => {
+                      const next = pendingPreset;
+                      setPendingPreset(null);
+                      void handleSelect(next.providerName);
+                    }}
+                  >
+                    确认切换
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setPendingPreset(null)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              )}
+            >
+              <p>
+                已预选来自「{pendingPreset.sourceTitle}」的推荐方案：将云浏览器通道切换为{" "}
+                <strong>{pendingPreset.providerName}</strong>。确认后生效。
+              </p>
+            </Alert>
+          ) : null}
 
           <section className={s.card}>
             {localRows.length > 0 ? (

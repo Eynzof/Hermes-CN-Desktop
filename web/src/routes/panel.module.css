@@ -115,3 +115,7 @@
   opacity: 0;
   pointer-events: none;
 }
+
+.emptyStateSlot {
+  margin-top: 12px;
+}

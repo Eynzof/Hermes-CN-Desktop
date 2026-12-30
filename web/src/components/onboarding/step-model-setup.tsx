@@ -13,7 +13,7 @@ import { openExternalUrl } from "@/lib/external-links";
 import { syncDefaultModelToFollowingAgents } from "@/lib/bots/default-chief-of-staff";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { RECOMMENDED_LOCAL_CONTEXT_LENGTH } from "@/lib/local-provider-context";
-import { hasConfiguredModel, translateOnboardingProbeError } from "@/lib/onboarding-state";
+import { hasConfiguredModel } from "@/lib/onboarding-state";
 import {
   customProviderPresetsFromConfig,
   desktopRuntimeProvider, detectCustomApiModeFromUrl, getProviderCredentialPreview,
@@ -30,9 +30,10 @@ import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuer
 import { fetchJSON } from "@/lib/transport";
 import { activeProfileAtom } from "@/stores/ui";
 import { OAuthProvidersSection } from "@/routes/settings-oauth-section";
-import { findCatalogProvider, formatFriendlyModelLabel, isCatalogModelAvailable, isWritableEnvKey, ONBOARDING_CODING_PLANS, ONBOARDING_DIRECT_PROVIDERS, ONBOARDING_LOCAL_PRESETS } from "./onboarding-presets";
-import { CustomEndpointForm, LocalModelForm, ModelProbeRow, type ProbeFeedback } from "./step-model-extra-paths";
+import { findCatalogProvider, formatFriendlyModelLabel, isCatalogModelAvailable, isValidHttpUrl, isWritableEnvKey, ONBOARDING_CODING_PLANS, ONBOARDING_DIRECT_PROVIDERS, ONBOARDING_LOCAL_PRESETS, resolveOnboardingPresetPath } from "./onboarding-presets";
+import { buildOnboardingProbeErrorFeedback, CustomEndpointForm, LocalModelForm, ModelProbeRow, type ProbeFeedback } from "./step-model-extra-paths";
 import { LocalDiscoveryCard } from "./local-discovery-card";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import s from "./onboarding-steps.module.css";
 
 const OAUTH_FALLBACK_MODELS: Record<string, string> = {
@@ -50,15 +51,6 @@ export interface StepModelSetupProps {
   onBack: () => void;
   onSkip: () => void;
   onSaved: () => void;
-}
-
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
 }
 
 export function StepModelSetup(props: StepModelSetupProps) {
@@ -329,12 +321,12 @@ function StepModelSetupInner({
           const catalogModel = activeCatalogPreset.models.find((m) => m.id === targetModel);
           setProbe({ status: "ok", modelLabel: formatFriendlyModelLabel(targetModel, catalogModel?.label), latencyMs: result.latency_ms });
         } else {
-          setProbe({ status: "error", message: translateOnboardingProbeError(result) });
+          setProbe(buildOnboardingProbeErrorFeedback(result));
         }
       } catch (error) {
         if (!isProbeValid()) { if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" }); return; }
         const rawErr = error instanceof Error ? error.message : String(error);
-        setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, submittedSecrets))) });
+        setProbe(buildOnboardingProbeErrorFeedback(null, new Error(redactProbeSecret(rawErr, submittedSecrets))));
       }
       return;
     }
@@ -367,7 +359,7 @@ function StepModelSetupInner({
       if (result.ok) {
         setProbe({ status: "ok", modelLabel: model, latencyMs: result.latency_ms });
       } else {
-        setProbe({ status: "error", message: translateOnboardingProbeError(result) });
+        setProbe(buildOnboardingProbeErrorFeedback(result));
       }
     } catch (error) {
       if (!isScopeActive(startGen) || selectionEpochRef.current !== startEpoch || probeOpRef.current !== opId) {
@@ -375,7 +367,7 @@ function StepModelSetupInner({
         return;
       }
       const rawErr = error instanceof Error ? error.message : String(error);
-      setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, key))) });
+      setProbe(buildOnboardingProbeErrorFeedback(null, new Error(redactProbeSecret(rawErr, key))));
     }
   };
 
@@ -551,6 +543,12 @@ function StepModelSetupInner({
         <h1>给 Hermes 接通一个 AI 大脑</h1>
         <p>只需选择最顺手的一种方式，随时可在「配置 → 模型」新增或切换其他模型。</p>
       </div>
+      <PlacementSlot slot="onboarding.model_setup" variant="compact" requireVerified configured={alreadyConfigured} onApplyPreset={(preset) => {
+        if (preset.kind !== "select_model_provider") return;
+        const targetPath = resolveOnboardingPresetPath(preset.providerId);
+        if (targetPath === "direct") { switchPath("direct"); setDirectProviderId(preset.providerId); setDirectTouched(true); }
+        else if (targetPath === "subscription") { switchPath("subscription"); setCodingPlanId(preset.providerId); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }
+      }} />
 
       <LocalDiscoveryCard
         variant="onboarding"

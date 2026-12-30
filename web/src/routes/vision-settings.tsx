@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, LoadingState, Select } from "@hermes/shared-ui";
 import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { useConfig, useModelInfo, usePatchConfig } from "@/hooks/use-config";
 import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
@@ -129,6 +130,11 @@ export function VisionSettingsRoute() {
         <LoadingState variant="page" label="正在加载图片理解配置…" />
       ) : (
         <div className={s.page}>
+          <PlacementSlot
+            slot="vision.auxiliary"
+            requireVerified
+            configured={Boolean(primaryVision === true || config.auxiliary?.vision?.model)}
+          />
           <Alert
             tone={primaryVision === true ? "success" : "warning"}
             layout="inline"

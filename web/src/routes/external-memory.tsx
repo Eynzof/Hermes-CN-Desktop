@@ -4,6 +4,7 @@ import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support
 import { MemoryBackendsPanel } from "@/components/memory/memory-backends-panel";
 import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { MEMORY_BACKEND_META } from "@/components/memory/memory-backend-utils";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
@@ -55,6 +56,7 @@ export function ExternalMemoryRoute({ page }: ExternalMemoryRouteProps) {
         description={copy.description}
       />
       <div className={s.externalMemoryPage}>
+        <PlacementSlot slot="memory.external" requireVerified className={s.slot} />
         <MemoryBackendsPanel view={page} />
       </div>
     </SectionShell>
