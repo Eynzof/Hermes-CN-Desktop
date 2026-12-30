@@ -108,29 +108,6 @@
   overflow-x: hidden;
   padding: 8px 12px 16px 0;
 }
-.groupHead {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 16px 8px 4px;
-  font-size: 11px;
-  color: var(--h-text-3);
-}
-.groupHeadCn {
-  color: var(--h-text-2);
-  text-transform: none;
-  letter-spacing: 0;
-  font-size: 11px;
-  font-weight: 600;
-}
-.groupHeadEn {
-  color: var(--h-text-3);
-}
-.groupHeadNum {
-  font-family: var(--h-font-mono);
-  margin-left: auto;
-}
-
 .groupSwitch {
   height: 20px;
   padding: 0 8px;
@@ -140,9 +117,16 @@
   color: var(--h-text-2);
   font: inherit;
   letter-spacing: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 .groupSwitch:hover:not(:disabled) {
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+.groupSwitch:focus-visible {
+  border-color: var(--h-accent-border);
   background: var(--h-bg-chip);
   color: var(--h-text);
 }
