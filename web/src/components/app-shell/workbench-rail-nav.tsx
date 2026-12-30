@@ -40,6 +40,7 @@ import {
   type HermesIconComponent,
 } from "@hermes/icons";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
+import { useGroupPrefetchHandlers } from "@/hooks/use-group-prefetch";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
 import {
@@ -216,6 +217,7 @@ interface SortableRailButtonProps {
   onClick: () => void;
   onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
   onPreload?: () => void;
+  onCancelPreload?: () => void;
 }
 
 function SortableRailButton({
@@ -231,6 +233,7 @@ function SortableRailButton({
   onClick,
   onContextMenu,
   onPreload,
+  onCancelPreload,
 }: SortableRailButtonProps) {
   const {
     attributes,
@@ -289,7 +292,9 @@ function SortableRailButton({
         onContextMenu={onContextMenu}
         onPointerEnter={handlePointerEnter}
         onMouseEnter={onPreload}
+        onMouseLeave={onCancelPreload}
         onFocus={handleFocus}
+        onBlur={onCancelPreload}
         data-no-drag
       >
         <span
@@ -361,6 +366,7 @@ export function WorkbenchRailNav({
   const extensionRouteActive = useIsWorkbenchExtensionActive();
   const hasAccountSlots = useHasWorkbenchAccountSlots();
   const activeProfile = useActiveProfileName();
+  const groupPrefetch = useGroupPrefetchHandlers();
   const passiveAgents = usePassiveAgents();
   useRememberChatRoute(activeProfile);
   useRememberAgentRoute(activeProfile);
@@ -712,7 +718,12 @@ export function WorkbenchRailNav({
                       advancedStatusDot={advancedStatusDot}
                       onClick={() => handlePrimaryClick(item)}
                       onContextMenu={(event) => handleOpenContextMenu(item.id, event)}
-                      onPreload={() => preloadRoute(destinationFor(item))}
+                      onPreload={() => {
+                        const dest = destinationFor(item);
+                        if (item.id === "groups") groupPrefetch.enterGroupsNav(dest);
+                        else preloadRoute(dest);
+                      }}
+                      onCancelPreload={item.id === "groups" ? groupPrefetch.cancelGroupsNav : undefined}
                     />
                   </div>
                 </Fragment>

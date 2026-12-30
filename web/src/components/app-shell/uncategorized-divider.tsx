@@ -1,6 +1,5 @@
 import {
   AiSkillsIcon,
-  CtrlCloseIcon,
   CtrlPlusIcon,
   SysWarnIcon,
 } from "@hermes/icons";
@@ -109,14 +108,15 @@ export function UncategorizedDivider({
             onClick={isAnalyzing ? onCancelOrganize : onTriggerOrganize}
           >
             {isAnalyzing ? (
-              <>
-                <span className={s.spinnerRing} aria-hidden="true" />
-                <CtrlCloseIcon size={12} aria-hidden="true" />
-              </>
+              <span
+                className={s.spinnerRing}
+                data-testid="uncategorized-organize-spinner"
+                aria-hidden="true"
+              />
             ) : (
               <AiSkillsIcon size={12} aria-hidden="true" />
             )}
-            <span className={s.organizeBtnText}>{isAnalyzing ? "取消" : "整理"}</span>
+            <span className={s.organizeBtnText}>{isAnalyzing ? "整理中" : "整理"}</span>
           </button>
           <span className={s.tooltip} role="tooltip">
             {organizeLabel}

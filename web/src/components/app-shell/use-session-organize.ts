@@ -199,7 +199,7 @@ export function useSessionOrganize({
           showRichToast({ text: "连接环境已切换，已取消本次整理方案", tone: "error" }, 3200);
           return;
         }
-        showRichToast({ text: formatOrganizeErrorMessage(error), tone: "error" }, 4500);
+        showRichToast({ text: formatOrganizeErrorMessage(error), tone: "error" }, 6000);
       });
   }, [
     cancelOrganize,

@@ -51,6 +51,10 @@
   gap: 8px;
 }
 
+.cardActions {
+  margin-top: 16px;
+}
+
 .grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -233,6 +237,15 @@
   display: grid;
   gap: 8px;
   min-width: 0;
+}
+
+.card > .field + .field,
+.card > .field + .formGrid,
+.card > .formGrid + .field,
+.card > .formGrid + .formGrid,
+.card > .field + .providerNotice,
+.card > .formGrid + .providerNotice {
+  margin-top: 12px;
 }
 
 .field label {

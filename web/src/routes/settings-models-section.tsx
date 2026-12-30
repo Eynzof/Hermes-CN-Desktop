@@ -85,7 +85,6 @@ import { openExternalUrl } from "@/lib/external-links";
 import {
   getLocalContextWarning,
   HERMES_CONTEXT_REQUIREMENTS_URL,
-  HERMES_PROVIDER_CONTEXT_URL,
   RECOMMENDED_LOCAL_CONTEXT_LENGTH,
 } from "@/lib/local-provider-context";
 import type { EnvVarInfo } from "@hermes/protocol";
@@ -133,34 +132,28 @@ const PROVIDER_ACTION_LOADING_MIN_MS = 150;
 const PROVIDER_ORDER_SAVE_DEBOUNCE_MS = 320;
 const EMPTY_ENV_VARS: Record<string, EnvVarInfo> = {};
 
-const LOCAL_PROVIDER_DOC_LINKS = [
-  { label: "快速上手", url: HERMES_CONTEXT_REQUIREMENTS_URL },
-  { label: "服务商配置指南", url: HERMES_PROVIDER_CONTEXT_URL },
-] as const;
-
 function LocalProviderDocLinks() {
   return (
-    <div className={s.localProviderDocLinks}>
-      {LOCAL_PROVIDER_DOC_LINKS.map((item) => (
-        <div key={item.url} className={s.localProviderDocLinkRow}>
-          <a
-            className={s.link}
-            href={item.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(event) => {
-              event.preventDefault();
-              void openExternalUrl(item.url);
-            }}
-          >
-            {item.label} ↗
-          </a>
-          <code className={s.localProviderDocUrl}>{item.url}</code>
-          <CopyButton className={s.localProviderDocCopy} text={item.url} showStatusIcon={false}>
-            复制
-          </CopyButton>
-        </div>
-      ))}
+    <div className={split.localDocActions}>
+      <a
+        className={split.localDocActionBtn}
+        href={HERMES_CONTEXT_REQUIREMENTS_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(event) => {
+          event.preventDefault();
+          void openExternalUrl(HERMES_CONTEXT_REQUIREMENTS_URL);
+        }}
+      >
+        打开快速上手文档 ↗
+      </a>
+      <CopyButton
+        className={split.localDocActionBtn}
+        text={HERMES_CONTEXT_REQUIREMENTS_URL}
+        showStatusIcon={false}
+      >
+        复制文档链接
+      </CopyButton>
     </div>
   );
 }
@@ -419,6 +412,15 @@ function isLocalProviderBaseUrl(baseUrl: string): boolean {
   }
 }
 
+function isLocalCatalogProvider(
+  provider: ProviderPreset,
+  config: Record<string, any> | undefined,
+): boolean {
+  if (provider.vendor === "本地部署") return true;
+  const entry = getProviderEntry(config, provider.id);
+  return isLocalProviderBaseUrl(String(entry.base_url || entry.api || provider.baseUrl || ""));
+}
+
 function isValidProviderBaseUrl(baseUrl: string): boolean {
   try {
     const url = new URL(baseUrl);
@@ -554,7 +556,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   // 变量」一致，避免模型页过长）。key 为分区 category。
   const [expandedEnvGroups, setExpandedEnvGroups] = useState<Record<string, boolean>>({});
   const [providerSearch, setProviderSearch] = useState("");
-  const [providerGroupFilter, setProviderGroupFilter] = useState<"all" | "configured" | "official" | "plan" | "relay">("all");
+  const [providerGroupFilter, setProviderGroupFilter] = useState<"all" | "configured" | "official" | "plan" | "relay" | "local">("all");
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customProviderMode, setCustomProviderMode] = useState<CustomProviderMode>("custom");
   const [customForm, setCustomForm] = useState(() => initialCustomProviderForm("custom"));
@@ -692,20 +694,24 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     let plan = 0;
     let relay = 0;
     let configured = 0;
+    let local = 0;
     for (const provider of orderedProviders) {
       const g = classifyProviderGroup(provider);
       if (g === "plan") plan += 1;
       else if (g === "relay") relay += 1;
       else official += 1;
       if (providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)) configured += 1;
+      if (isLocalCatalogProvider(provider, config)) local += 1;
     }
-    return { all: orderedProviders.length, configured, official, plan, relay };
+    return { all: orderedProviders.length, configured, official, plan, relay, local };
   }, [config, orderedProviders, resolvedEnvVars]);
   const filteredProviders = useMemo(() => {
     const query = providerSearch.trim().toLowerCase();
     return orderedProviders.filter((provider) => {
       if (providerGroupFilter === "configured") {
         if (!providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)) return false;
+      } else if (providerGroupFilter === "local") {
+        if (!isLocalCatalogProvider(provider, config)) return false;
       } else if (providerGroupFilter !== "all") {
         if (classifyProviderGroup(provider) !== providerGroupFilter) return false;
       }
@@ -1670,9 +1676,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   const customProviderIsLocal = customProviderMode === "local";
   const customProviderIsAnthropic = !customProviderIsLocal && customForm.apiMode === "anthropic_messages";
   const customProviderTitle = customProviderIsLocal ? "添加本地部署服务商" : "添加自定义服务商";
-  const customProviderHint = customProviderIsLocal
-    ? "适用于 LM Studio、Ollama、vLLM、llama.cpp 等本地 OpenAI 兼容服务。请先启动服务、加载模型，并把上下文窗口设到 64K 以上；然后填写地址，刷新模型列表，选好默认模型。"
-    : "填好接口格式、Base URL 和 API Key，然后刷新模型列表、选好默认模型。服务商不提供模型列表时，也可以手动输入。支持 OpenAI 兼容服务和 Anthropic 格式的 Claude Code 中转站。";
+  const customProviderHint =
+    "填好接口格式、Base URL 和 API Key，然后刷新模型列表、选好默认模型。服务商不提供模型列表时，也可以手动输入。支持 OpenAI 兼容服务和 Anthropic 格式的 Claude Code 中转站。";
   const customProviderPlaceholders = customProviderIsLocal
     ? {
         name: "例如：LM Studio",
@@ -1696,10 +1701,46 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           apiKey: "可选，也可以之后再填",
           contextWindow: "自动",
         };
+  const renderProviderCard = (provider: ProviderPreset, reorderable: boolean) => (
+    <SortableProviderPresetCard
+      key={provider.id}
+      provider={provider}
+      active={Boolean(selectedProviderId || currentProviderId) && selectedProvider?.id === provider.id}
+      configured={providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
+      envPending={envPending}
+      current={currentProviderId === provider.id}
+      canReorder={reorderable}
+      showPromoBadges={showCommunityPromos}
+      onSelect={selectProvider}
+      onKeyDown={handleProviderRowKeyDown}
+    />
+  );
   const customLocalContextWarning = getLocalContextWarning({
     isLocalProvider: customProviderIsLocal,
     configuredContextWindow: customForm.contextWindow,
   });
+  const addProviderCards = (
+    <>
+      <button
+        type="button"
+        className={`${s.presetCard} ${s.presetCardAdd}`}
+        onClick={() => openCustomProviderForm("custom")}
+        title="添加自定义服务商（支持 OpenAI 兼容、Responses 和 Anthropic 格式的 Claude Code 中转）"
+      >
+        <span className={s.presetCardAddIcon} aria-hidden>＋</span>
+        <span className={s.presetCardName}>自定义</span>
+      </button>
+      <button
+        type="button"
+        className={`${s.presetCard} ${s.presetCardAdd}`}
+        onClick={() => openCustomProviderForm("local")}
+        title="添加本地部署的 OpenAI 兼容服务"
+      >
+        <span className={s.presetCardAddIcon} aria-hidden><ModelBrandIcon brand="local" size={16} /></span>
+        <span className={s.presetCardName}>本地部署</span>
+      </button>
+    </>
+  );
 
   return (
     <div className={s.modelsSettings}>
@@ -1773,6 +1814,17 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                     onChange={(event) => setProviderSearch(event.target.value)}
                     placeholder="搜索服务商…"
                   />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={split.localQuickBtn}
+                    data-testid="models-toolbar-local-btn"
+                    onClick={() => openCustomProviderForm("local")}
+                    title="添加本地部署的 OpenAI 兼容服务"
+                  >
+                    <ModelBrandIcon brand="local" size={16} aria-hidden="true" />
+                    <span>本地部署</span>
+                  </Button>
                   <Button variant="outline" onClick={handleCatalogRefresh}>刷新预设</Button>
                 </div>
               </div>
@@ -1784,6 +1836,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                     ["official", "官方直连"],
                     ["plan", "按月套餐"],
                     ["relay", "中转与聚合"],
+                    ["local", "本地部署"],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -1799,7 +1852,38 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 ))}
               </div>
               <div className={split.catalogScroll}>
-              {filteredProviders.length > 0 ? (
+              {providerGroupFilter === "local" ? (
+                <>
+                  <div className={split.localGuideBanner} data-testid="models-local-guide-banner">
+                    <div className={split.localGuideCopy}>
+                      <strong>本地部署模型（OpenAI 兼容接口）</strong>
+                      <span>支持 LM Studio、Ollama、vLLM、llama.cpp 等本机服务，要求模型上下文 ≥ 64K。</span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="solid"
+                      tone="accent"
+                      onClick={() => openCustomProviderForm("local")}
+                    >
+                      添加本地部署服务商
+                    </Button>
+                  </div>
+                  {filteredProviders.length > 0 ? (
+                    <div className={s.providerGroupSection}>
+                      <div className={s.providerGroupHeading}>已添加的本地部署服务商</div>
+                      <div className={split.catalogGrid}>
+                        {filteredProviders.map((provider) => renderProviderCard(provider, false))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className={s.providerPresetEmpty}>
+                      {providerSearch.trim()
+                        ? "没有找到匹配的本地部署服务商"
+                        : "暂未添加本地部署服务商，点击上方「添加本地部署服务商」即可一键套用引擎预设。"}
+                    </div>
+                  )}
+                </>
+              ) : filteredProviders.length > 0 ? (
                 <DndContext
                   sensors={providerDndSensors}
                   collisionDetection={closestCenter}
@@ -1813,42 +1897,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                       <div key={group.id} className={s.providerGroupSection}>
                         <div className={s.providerGroupHeading}>{group.label}</div>
                         <div className={split.catalogGrid}>
-                          {groupIndex === 0 ? (
-                            <>
-                              <button
-                                type="button"
-                                className={`${s.presetCard} ${s.presetCardAdd}`}
-                                onClick={() => openCustomProviderForm("custom")}
-                                title="添加自定义服务商（支持 OpenAI 兼容、Responses 和 Anthropic 格式的 Claude Code 中转）"
-                              >
-                                <span className={s.presetCardAddIcon} aria-hidden>＋</span>
-                                <span className={s.presetCardName}>自定义</span>
-                              </button>
-                              <button
-                                type="button"
-                                className={`${s.presetCard} ${s.presetCardAdd}`}
-                                onClick={() => openCustomProviderForm("local")}
-                                title="添加本地部署的 OpenAI 兼容服务"
-                              >
-                                <span className={s.presetCardAddIcon} aria-hidden><ModelBrandIcon brand="local" size={16} /></span>
-                                <span className={s.presetCardName}>本地部署</span>
-                              </button>
-                            </>
-                          ) : null}
-                          {group.items.map((provider) => (
-                            <SortableProviderPresetCard
-                              key={provider.id}
-                              provider={provider}
-                              active={Boolean(selectedProviderId || currentProviderId) && selectedProvider?.id === provider.id}
-                              configured={providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
-                              envPending={envPending}
-                              current={currentProviderId === provider.id}
-                              canReorder={canReorderProviders}
-                              showPromoBadges={showCommunityPromos}
-                              onSelect={selectProvider}
-                              onKeyDown={handleProviderRowKeyDown}
-                            />
-                          ))}
+                          {groupIndex === 0 ? addProviderCards : null}
+                          {group.items.map((provider) => renderProviderCard(provider, canReorderProviders))}
                         </div>
                       </div>
                     ))}
@@ -1856,24 +1906,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 </DndContext>
               ) : (
                 <div className={split.catalogGrid}>
-                  <button
-                    type="button"
-                    className={`${s.presetCard} ${s.presetCardAdd}`}
-                    onClick={() => openCustomProviderForm("custom")}
-                    title="添加自定义服务商（支持 OpenAI 兼容、Responses 和 Anthropic 格式的 Claude Code 中转）"
-                  >
-                    <span className={s.presetCardAddIcon} aria-hidden>＋</span>
-                    <span className={s.presetCardName}>自定义</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`${s.presetCard} ${s.presetCardAdd}`}
-                    onClick={() => openCustomProviderForm("local")}
-                    title="添加本地部署的 OpenAI 兼容服务"
-                  >
-                    <span className={s.presetCardAddIcon} aria-hidden><ModelBrandIcon brand="local" size={16} /></span>
-                    <span className={s.presetCardName}>本地部署</span>
-                  </button>
+                  {addProviderCards}
                   <div className={s.providerPresetEmpty}>没有找到匹配的服务商</div>
                 </div>
               )}
@@ -2211,7 +2244,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
         <Dialog.Portal>
           <Dialog.Overlay className={s.customProviderBackdrop} />
           <Dialog.Content
-            className={s.customProviderModal}
+            className={customProviderIsLocal ? `${s.customProviderModal} ${split.localProviderModal}` : s.customProviderModal}
+            data-layout={customProviderIsLocal ? "local-two-column" : "custom-single-column"}
             aria-describedby={undefined}
             onPointerDownOutside={(event) => event.preventDefault()}
             onInteractOutside={(event) => event.preventDefault()}
@@ -2232,186 +2266,198 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 ×
               </button>
             </div>
-            <div className={s.customProviderBody}>
-              <p className={s.customProviderHint}>
-                {customProviderHint}
-              </p>
-              {customProviderIsLocal && (
-                <>
-                  <div className={s.localProviderContextNotice}>
-                    <strong>本地模型的上下文至少要 64K</strong>
-                    <p>
-                      Hermes Agent 不支持上下文低于 64,000 Token 的模型。建议在本地服务和下方“上下文窗口”里都设为{" "}
-                      {RECOMMENDED_LOCAL_CONTEXT_LENGTH.toLocaleString()}，然后在 LM Studio、Ollama、vLLM 或 llama.cpp 中重新加载模型。
-                    </p>
-                    <LocalProviderDocLinks />
+            <div className={customProviderIsLocal ? split.localModalBody : s.customProviderBody}>
+              <div className={customProviderIsLocal ? split.localModalGrid : split.customModalStack}>
+                {customProviderIsLocal ? (
+                  <div className={split.localModalLeft}>
+                    <div className={split.localNoticeCard}>
+                      <strong>本地模型的上下文至少要 64K</strong>
+                      <p>
+                        Hermes Agent 不支持上下文低于 64,000 Token 的模型。请在本地引擎与右侧“上下文窗口”里都设为{" "}
+                        {RECOMMENDED_LOCAL_CONTEXT_LENGTH.toLocaleString()}，并重新加载模型。
+                      </p>
+                      <LocalProviderDocLinks />
+                    </div>
+                    <div className={split.localPresetSectionHead}>常用本地引擎预设（点击自动填表）</div>
+                    <div className={split.localPresetGrid} aria-label="常用本地部署端点">
+                      {LOCAL_PROVIDER_PRESETS.map((preset) => {
+                        const selected = Boolean(customBaseUrl) &&
+                          normalizeProviderBaseUrl(customBaseUrl) === normalizeProviderBaseUrl(preset.baseUrl);
+                        return (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            className={split.localPresetCard}
+                            data-selected={selected ? "true" : undefined}
+                            aria-pressed={selected}
+                            onClick={() => applyLocalProviderPreset(preset)}
+                          >
+                            <div className={split.localPresetHead}>
+                              <strong>{preset.name}</strong>
+                              {selected ? <span className={split.localPresetSelectedTag}>已选</span> : null}
+                            </div>
+                            <code>{preset.baseUrl}</code>
+                            <span>{preset.tutorial}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className={s.localProviderGuide} aria-label="常用本地部署端点">
-                    {LOCAL_PROVIDER_PRESETS.map((preset) => (
-                      <button
-                        key={preset.name}
-                        type="button"
-                        className={s.localProviderCard}
-                        onClick={() => applyLocalProviderPreset(preset)}
-                      >
-                        <strong>{preset.name}</strong>
-                        <code>{preset.baseUrl}</code>
-                        <span>{preset.tutorial}</span>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-              <Field label="名称" className={s.fieldRow}>
-                <Input
-                  aria-label="名称"
-                  value={customForm.name}
-                  placeholder={customProviderPlaceholders.name}
-                  autoFocus
-                  onChange={(e) => setCustomForm((p) => ({ ...p, name: e.target.value }))}
-                />
-              </Field>
-              {!customProviderIsLocal && (
-                <Field label="接口格式" className={s.fieldRow}>
-                  <div className={s.apiModeToggle} role="radiogroup" aria-label="接口格式">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={customForm.apiMode === "chat_completions"}
-                      data-active={customForm.apiMode === "chat_completions"}
-                      onClick={() => setCustomForm((p) => ({ ...p, apiMode: "chat_completions", apiModeTouched: true }))}
-                    >
-                      OpenAI 兼容
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={customForm.apiMode === "anthropic_messages"}
-                      data-active={customForm.apiMode === "anthropic_messages"}
-                      onClick={() => setCustomForm((p) => ({ ...p, apiMode: "anthropic_messages", apiModeTouched: true }))}
-                    >
-                      Anthropic (Claude Code)
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={customForm.apiMode === "codex_responses"}
-                      data-active={customForm.apiMode === "codex_responses"}
-                      onClick={() => setCustomForm((p) => ({ ...p, apiMode: "codex_responses", apiModeTouched: true }))}
-                    >
-                      OpenAI Responses
-                    </button>
-                  </div>
-                </Field>
-              )}
-              <Field label="Base URL" className={s.fieldRow}>
-                <Input
-                  aria-label="Base URL"
-                  mono
-                  value={customForm.baseUrl}
-                  placeholder={customProviderPlaceholders.baseUrl}
-                  onChange={(e) => {
-                    const baseUrl = e.target.value;
-                    setCustomForm((p) => ({
-                      ...p,
-                      baseUrl,
-                      // 未手动选过格式时，按 URL 特征（/anthropic 后缀）自动预选，
-                      // 与 Core 端 _detect_api_mode_for_url 的中转站规则一致。
-                      ...(customProviderIsLocal || p.apiModeTouched
-                        ? {}
-                        : { apiMode: detectCustomApiModeFromUrl(baseUrl) }),
-                    }));
-                  }}
-                />
-              </Field>
-              {!customBaseUrlValid && (
-                <div className={s.modelPickerError}>Base URL 需要以 http:// 或 https:// 开头。</div>
-              )}
-              {isCleanModelUrl(customBaseUrl) && !customProviderIsLocal && (
-                <div className={s.modelPickerHint}>
-                  请求地址：<code>{chatEndpointPreviewUrl(customForm.apiMode, customBaseUrl)}</code>
-                </div>
-              )}
-              {customBaseUrlValid && duplicateBaseUrlProvider && (
-                <div className={s.modelPickerHint}>
-                  “{duplicateBaseUrlProvider.name}”已经在用这个 Base URL。如果只是想换模型，直接编辑它就行。
-                </div>
-              )}
-              <Field label="API Key" className={s.fieldRow}>
-                <Input
-                  aria-label="API Key"
-                  mono
-                  type="password"
-                  value={customForm.apiKey}
-                  placeholder={customProviderPlaceholders.apiKey}
-                  onChange={(e) => setCustomForm((p) => ({ ...p, apiKey: e.target.value }))}
-                />
-              </Field>
-              <div className={s.modelPickerHint}>
-                有些服务商要先填好 API Key 才能获取模型列表。
-              </div>
-              <div className={s.fieldRow}>
-                <div className={s.fieldLabel}>默认模型</div>
-                <div className={s.modelPickerRow}>
-                  <ModelCombobox
-                    label="默认模型"
-                    value={customForm.model}
-                    options={customModelOptions}
-                    provider={customForm.name}
-                    baseUrl={customForm.baseUrl}
-                    placeholder={customProviderPlaceholders.model}
-                    onChange={(model) => setCustomForm((p) => ({ ...p, model }))}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    loading={customModelsQuery.isFetching}
-                    disabled={!customBaseUrl || !customBaseUrlValid}
-                    onClick={() => void customModelsQuery.refetch()}
-                    title="从服务商读取模型列表"
-                  >
-                    {customRefreshLabel}
-                  </Button>
-                </div>
-              </div>
-              {customRefreshErrorText && (
-                <div className={s.modelPickerError}>{customRefreshErrorText}</div>
-              )}
-              {customModelsQuery.data?.models.length === 0 && (
-                <div className={s.modelPickerHint}>服务商没有返回任何模型，可以手动输入模型 ID。</div>
-              )}
-              {customProviderIsLocal && (
-                <>
-                  <Field label="上下文窗口" className={s.fieldRow}>
+                ) : (
+                  <p className={s.customProviderHint}>{customProviderHint}</p>
+                )}
+                <div className={customProviderIsLocal ? split.localModalRight : split.customModalStack}>
+                  <Field label="名称" className={s.fieldRow}>
                     <Input
-                      aria-label="上下文窗口"
-                      mono
-                      inputMode="numeric"
-                      value={customForm.contextWindow}
-                      placeholder={customProviderPlaceholders.contextWindow}
-                      onChange={(e) => setCustomForm((p) => ({ ...p, contextWindow: e.target.value }))}
+                      aria-label="名称"
+                      value={customForm.name}
+                      placeholder={customProviderPlaceholders.name}
+                      autoFocus
+                      onChange={(e) => setCustomForm((p) => ({ ...p, name: e.target.value }))}
                     />
                   </Field>
-                  <div className={s.modelPickerHint}>
-                    这个值保存在桌面端。请确认本地服务加载模型时，上下文也设成了相同或更大的值。
-                  </div>
-                  {customLocalContextWarning && (
-                    <div className={s.localContextWarning} role="alert">
-                      {customLocalContextWarning.message}
+                  {!customProviderIsLocal && (
+                    <Field label="接口格式" className={s.fieldRow}>
+                      <div className={s.apiModeToggle} role="radiogroup" aria-label="接口格式">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={customForm.apiMode === "chat_completions"}
+                          data-active={customForm.apiMode === "chat_completions"}
+                          onClick={() => setCustomForm((p) => ({ ...p, apiMode: "chat_completions", apiModeTouched: true }))}
+                        >
+                          OpenAI 兼容
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={customForm.apiMode === "anthropic_messages"}
+                          data-active={customForm.apiMode === "anthropic_messages"}
+                          onClick={() => setCustomForm((p) => ({ ...p, apiMode: "anthropic_messages", apiModeTouched: true }))}
+                        >
+                          Anthropic (Claude Code)
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={customForm.apiMode === "codex_responses"}
+                          data-active={customForm.apiMode === "codex_responses"}
+                          onClick={() => setCustomForm((p) => ({ ...p, apiMode: "codex_responses", apiModeTouched: true }))}
+                        >
+                          OpenAI Responses
+                        </button>
+                      </div>
+                    </Field>
+                  )}
+                  <Field label="Base URL" className={s.fieldRow}>
+                    <Input
+                      aria-label="Base URL"
+                      mono
+                      value={customForm.baseUrl}
+                      placeholder={customProviderPlaceholders.baseUrl}
+                      onChange={(e) => {
+                        const baseUrl = e.target.value;
+                        setCustomForm((p) => ({
+                          ...p,
+                          baseUrl,
+                          // 未手动选过格式时，按 URL 特征（/anthropic 后缀）自动预选，
+                          // 与 Core 端 _detect_api_mode_for_url 的中转站规则一致。
+                          ...(customProviderIsLocal || p.apiModeTouched
+                            ? {}
+                            : { apiMode: detectCustomApiModeFromUrl(baseUrl) }),
+                        }));
+                      }}
+                    />
+                  </Field>
+                  {!customBaseUrlValid && (
+                    <div className={s.modelPickerError}>Base URL 需要以 http:// 或 https:// 开头。</div>
+                  )}
+                  {isCleanModelUrl(customBaseUrl) && !customProviderIsLocal && (
+                    <div className={s.modelPickerHint}>
+                      请求地址：<code>{chatEndpointPreviewUrl(customForm.apiMode, customBaseUrl)}</code>
                     </div>
                   )}
-                </>
-              )}
-              <ModelDiagnosticsPanel
-                providerId="custom-draft" apiMode={customProviderIsLocal ? "chat_completions" : customForm.apiMode}
-                baseUrl={customForm.baseUrl} model={customForm.model} apiKey={customForm.apiKey}
-                isScopeActive={isScopeActive}
-              />
-              {customSaveError && (
-                <div className={s.modelPickerError} role="alert">
-                  出错了：{customSaveError}
+                  {customBaseUrlValid && duplicateBaseUrlProvider && (
+                    <div className={s.modelPickerHint}>
+                      “{duplicateBaseUrlProvider.name}”已经在用这个 Base URL。如果只是想换模型，直接编辑它就行。
+                    </div>
+                  )}
+                  <Field label="API Key" className={s.fieldRow}>
+                    <Input
+                      aria-label="API Key"
+                      mono
+                      type="password"
+                      value={customForm.apiKey}
+                      placeholder={customProviderPlaceholders.apiKey}
+                      onChange={(e) => setCustomForm((p) => ({ ...p, apiKey: e.target.value }))}
+                    />
+                  </Field>
+                  {!customProviderIsLocal && (
+                    <div className={s.modelPickerHint}>
+                      有些服务商要先填好 API Key 才能获取模型列表。
+                    </div>
+                  )}
+                  <div className={s.fieldRow}>
+                    <div className={s.fieldLabel}>默认模型</div>
+                    <div className={s.modelPickerRow}>
+                      <ModelCombobox
+                        label="默认模型"
+                        value={customForm.model}
+                        options={customModelOptions}
+                        provider={customForm.name}
+                        baseUrl={customForm.baseUrl}
+                        placeholder={customProviderPlaceholders.model}
+                        onChange={(model) => setCustomForm((p) => ({ ...p, model }))}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        loading={customModelsQuery.isFetching}
+                        disabled={!customBaseUrl || !customBaseUrlValid}
+                        onClick={() => void customModelsQuery.refetch()}
+                        title="从服务商读取模型列表"
+                      >
+                        {customRefreshLabel}
+                      </Button>
+                    </div>
+                  </div>
+                  {customRefreshErrorText && (
+                    <div className={s.modelPickerError}>{customRefreshErrorText}</div>
+                  )}
+                  {customModelsQuery.data?.models.length === 0 && (
+                    <div className={s.modelPickerHint}>服务商没有返回任何模型，可以手动输入模型 ID。</div>
+                  )}
+                  {customProviderIsLocal && (
+                    <>
+                      <Field label="上下文窗口" className={s.fieldRow}>
+                        <Input
+                          aria-label="上下文窗口"
+                          mono
+                          inputMode="numeric"
+                          value={customForm.contextWindow}
+                          placeholder={customProviderPlaceholders.contextWindow}
+                          onChange={(e) => setCustomForm((p) => ({ ...p, contextWindow: e.target.value }))}
+                        />
+                      </Field>
+                      {customLocalContextWarning && (
+                        <div className={s.localContextWarning} role="alert">
+                          {customLocalContextWarning.message}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  <ModelDiagnosticsPanel
+                    providerId="custom-draft" apiMode={customProviderIsLocal ? "chat_completions" : customForm.apiMode}
+                    baseUrl={customForm.baseUrl} model={customForm.model} apiKey={customForm.apiKey}
+                    isScopeActive={isScopeActive}
+                  />
+                  {customSaveError && (
+                    <div className={s.modelPickerError} role="alert">
+                      出错了：{customSaveError}
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
             <div className={s.customProviderActions}>
               <Button type="button" variant="outline" onClick={closeCustomForm}>取消</Button>

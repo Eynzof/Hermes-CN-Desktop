@@ -152,7 +152,11 @@ function GroupRoom() {
   }, []);
   const { controls: speech } = useSpeechPlayback();
 
-  const room = state.data?.room;
+  const fallbackRoom = useMemo(
+    () => knownRooms?.find((candidate) => candidate.room_id === roomId && candidate.disbanded_at == null),
+    [knownRooms, roomId],
+  );
+  const room = state.data?.room ?? (state.isLoading ? fallbackRoom : undefined);
   const members = useMemo(() => room?.members ?? [], [room?.members]);
   const events = log.data?.events;
   const items = useMemo(
@@ -356,7 +360,7 @@ function GroupRoom() {
 
   if (!roomId) return null;
 
-  if (state.isLoading || (log.isLoading && !log.data)) {
+  if (!room && state.isLoading) {
     return (
       <main className={s.page}>
         <div className={s.mainPane}>
@@ -470,7 +474,11 @@ function GroupRoom() {
             }}
           >
             <div className={s.column}>
-              {log.isError && logMissing ? (
+              {log.isLoading && !log.data ? (
+                <div className={s.intro} data-testid="group-log-loading">
+                  <LoadingIndicator size="sm" />
+                </div>
+              ) : log.isError && logMissing ? (
                 <div className={s.intro} role="alert">
                   <p>聊天记录没有加载出来：{groupErrorText(log.error)}</p>
                   <Button size="sm" variant="outline" disabled={log.isFetching} onClick={() => void log.refetch()}>

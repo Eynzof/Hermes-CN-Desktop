@@ -218,9 +218,10 @@
 }
 
 .spinnerRing {
-  position: absolute;
-  width: 20px;
-  height: 20px;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   border: 1.5px solid var(--h-line-strong);
   border-top-color: var(--h-text);

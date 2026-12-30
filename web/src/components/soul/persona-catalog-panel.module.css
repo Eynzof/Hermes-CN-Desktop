@@ -124,8 +124,7 @@
   gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-bottom: 4px;
-  scrollbar-width: thin;
+  padding-bottom: 12px;
   max-width: 100%;
   min-width: 0;
 }

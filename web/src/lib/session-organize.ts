@@ -14,6 +14,8 @@ export const MAX_ORGANIZE_REQUEST_SESSIONS = 60;
 export const MAX_ORGANIZE_REQUEST_FOLDERS = 100;
 export const MAX_ORGANIZE_NEW_FOLDERS = 12;
 export const MAX_ORGANIZE_FOLDER_NAME_LEN = 40;
+export const MODEL_UNAVAILABLE_FALLBACK_NOTICE =
+  "当前模型暂时不可用（连不上或未配置可用模型），已改用本地目录与关键词生成整理建议；也可切到可用模型后重试。";
 
 export interface OrganizeProposedFolder {
   /** Stable key inside the preview dialog (matches original AI-suggested name). */
@@ -180,13 +182,26 @@ function extractHttpStatus(error: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
+function isModelUnavailableOrNetworkError(error: unknown): boolean {
+  if (isAbortError(error) || isConnectionSwitchedError(error)) return false;
+  const status = extractHttpStatus(error);
+  if (status === 401 || status === 403) return false;
+  if (status === 502 || status === 503 || status === 504) return true;
+  if (status !== null) return false;
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return /timeout|timed out|failed to fetch|fetch failed|load failed|network|econnrefused|econnreset|enotfound|unreachable|connection|socket/i.test(msg);
+}
+
 export function formatOrganizeErrorMessage(error: unknown): string {
   const status = extractHttpStatus(error);
   if (status === 503) {
-    return "当前没有可用于整理的文本模型，请先在设置中配置模型后重试。";
+    return "当前没有可用于整理的文本模型，且本地未能自动归类，请先在设置中配置模型后重试。";
   }
-  if (status === 502 || status === 504) {
-    return "整理方案生成失败或模型返回格式异常，请稍后重试。";
+  if (status === 502) {
+    return "整理方案生成失败：当前模型服务不可达或返回异常，且本地未能自动归类，请检查模型配置后重试。";
+  }
+  if (status === 504) {
+    return "整理方案生成失败：模型响应超时，且本地未能自动归类，请检查模型连接后重试。";
   }
   if (status === 401 || status === 403) {
     return "当前会话鉴权已失效，请刷新或重连后端后重试。";
@@ -196,9 +211,9 @@ export function formatOrganizeErrorMessage(error: unknown): string {
   }
   const msg = error instanceof Error ? error.message : String(error ?? "");
   if (/timeout|timed out/i.test(msg)) {
-    return "分析超时，请稍后重试。";
+    return "分析超时且本地未能自动归类，请检查模型连接后重试。";
   }
-  return "暂时没能生成整理方案，请检查后端连接后重试。";
+  return "当前模型或后端连接不可达，且本地未能自动归类，请检查网络与模型配置后重试。";
 }
 
 function sanitizeApiPlan(
@@ -327,6 +342,7 @@ export function buildLocalHeuristicOrganizePlan(
   folders: readonly SessionFolder[],
   sessions: readonly SessionSummary[],
   ownerOf: (sess: SessionSummary) => string,
+  fallbackNotice = "当前内核版本暂不支持 AI 智能整理接口，已使用本地目录与关键词启发式生成建议。",
 ): OrganizePlan {
   const limited = sessions.slice(0, MAX_ORGANIZE_REQUEST_SESSIONS);
   const existingByLower = new Map(folders.map((f) => [f.name.trim().toLowerCase(), f]));
@@ -479,7 +495,7 @@ export function buildLocalHeuristicOrganizePlan(
     moves,
     model: null,
     source: "local_fallback",
-    fallbackNotice: "当前内核版本暂不支持 AI 智能整理接口，已使用本地目录与关键词启发式生成建议。",
+    fallbackNotice,
   };
 }
 
@@ -534,6 +550,15 @@ async function requestSingleProfileOrganizePlan(
     const status = extractHttpStatus(error);
     if (status === 404 || status === 405 || status === 501) {
       return buildLocalHeuristicOrganizePlan(folders, bounded, ownerOf);
+    }
+    if (isModelUnavailableOrNetworkError(error)) {
+      const localPlan = buildLocalHeuristicOrganizePlan(
+        folders,
+        bounded,
+        ownerOf,
+        MODEL_UNAVAILABLE_FALLBACK_NOTICE,
+      );
+      if (localPlan.moves.length > 0) return localPlan;
     }
     throw error;
   }
@@ -627,21 +652,32 @@ export async function requestSessionOrganizePlan(
   }
 
   const plans: OrganizePlan[] = [];
+  let firstFallbackError: unknown = null;
   for (const [bucketProfile, bucketSessions] of entries) {
     assertConnectionFence(fence, { checkAttachmentGen: true });
-    const plan = await requestSingleProfileOrganizePlan(
-      folders,
-      bucketSessions,
-      () => bucketProfile,
-      locale,
-      bucketProfile,
-      input.signal,
-      fence,
-    );
-    plans.push(plan);
+    try {
+      plans.push(
+        await requestSingleProfileOrganizePlan(
+          folders,
+          bucketSessions,
+          () => bucketProfile,
+          locale,
+          bucketProfile,
+          input.signal,
+          fence,
+        ),
+      );
+    } catch (error) {
+      if (!isModelUnavailableOrNetworkError(error)) throw error;
+      if (firstFallbackError === null) firstFallbackError = error;
+    }
   }
   assertConnectionFence(fence, { checkAttachmentGen: true });
-  return mergePerProfileOrganizePlans(plans);
+  const merged = mergePerProfileOrganizePlans(plans);
+  if (merged.moves.length === 0 && firstFallbackError !== null) {
+    throw firstFallbackError;
+  }
+  return merged;
 }
 
 /**

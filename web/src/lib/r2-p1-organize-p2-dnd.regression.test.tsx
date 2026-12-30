@@ -18,6 +18,10 @@ vi.mock("@/lib/transport", () => transport);
 
 import { useSessionOrganize } from "@/components/app-shell/use-session-organize";
 import {
+  MODEL_UNAVAILABLE_FALLBACK_NOTICE,
+  requestSessionOrganizePlan,
+} from "@/lib/session-organize";
+import {
   resolveWorkbenchDragEnd,
   type SessionDragData,
 } from "@/components/app-shell/workbench-dnd-wrappers";
@@ -179,5 +183,49 @@ describe("R2 P1-4 & P2 regressions: organize preview membership/epoch guards and
     const sorted = applyGroupSessionOrder([defaultDup, alphaDup], nextOrder!);
     expect(sorted.map((s) => `${s.profile}:${s.id}`)).toEqual(["alpha:dup", "default:dup"]);
     expect(hasCustomGroupOrder({ recent: nextOrder! }, "recent", [defaultDup, alphaDup])).toBe(true);
+  });
+
+  it("H261 Item 9: falls back to local heuristic on 504/network timeout and partial multi-profile 502 while preserving 403 rejection", async () => {
+    (window as Window & { __HERMES_RUNTIME__?: Record<string, unknown> }).__HERMES_RUNTIME__ = {
+      connectionMode: "managed",
+      backendReady: true,
+    };
+    const folder = createSessionFolder({ name: "Strata", defaultCwd: "/work/strata" })!;
+    const s1 = { ...makeSession("m1", "default", "Strata 排查"), cwd: "/work/strata" };
+    const s2 = { ...makeSession("m2", "alpha", "随便聊聊") };
+
+    // Network timeout -> falls back to local heuristic when moves > 0
+    transport.fetchJSON.mockRejectedValueOnce(new Error("request timed out"));
+    const timeoutPlan = await requestSessionOrganizePlan({
+      folders: [folder],
+      sessions: [s1],
+      ownerOf: (s) => s.profile ?? "default",
+      profile: "default",
+    });
+    expect(timeoutPlan.source).toBe("local_fallback");
+    expect(timeoutPlan.fallbackNotice).toBe(MODEL_UNAVAILABLE_FALLBACK_NOTICE);
+    expect(timeoutPlan.moves.map((m) => m.sessionId)).toEqual(["m1"]);
+
+    // Multi-profile 502: default has 1 local match, alpha has 0 -> keeps default's local fallback plan
+    transport.fetchJSON.mockRejectedValue(new Error("HTTP 502: Bad Gateway"));
+    const multiPlan = await requestSessionOrganizePlan({
+      folders: [folder],
+      sessions: [s1, s2],
+      ownerOf: (s) => s.profile ?? "default",
+      profile: "default",
+    });
+    expect(multiPlan.source).toBe("local_fallback");
+    expect(multiPlan.moves.map((m) => `${m.profile}:${m.sessionId}`)).toEqual(["default:m1"]);
+
+    // 403 Forbidden MUST reject instead of falling back
+    transport.fetchJSON.mockRejectedValueOnce(new Error("HTTP 403: Forbidden"));
+    await expect(
+      requestSessionOrganizePlan({
+        folders: [folder],
+        sessions: [s1],
+        ownerOf: (s) => s.profile ?? "default",
+        profile: "default",
+      }),
+    ).rejects.toThrow("HTTP 403");
   });
 });

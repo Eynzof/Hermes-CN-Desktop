@@ -265,4 +265,52 @@ describe("侧栏未归类分割线、折叠胶囊与一键整理闭环 (H153)", 
       "当前内核版本暂不支持",
     );
   });
+
+  it("Item 9: 模型 502/503/504 或网络超时且本地可聚类时直接打开整理建议弹窗；无聚类时显示清晰错误；401/403 严禁降级", async () => {
+    // 1. 502 APIConnectionError with groupable sessions -> opens OrganizeSessionsModal with honest fallbackNotice
+    mocks.sessions = [
+      makeSession("s1", "Strata 模型排障记录", { cwd: "/work/strata" }),
+      makeSession("s2", "Strata 接口超时分析", { cwd: "/work/strata" }),
+    ];
+    mocks.fetchJSON.mockRejectedValueOnce(new Error("HTTP 502: APIConnectionError"));
+
+    renderSidebar();
+    fireEvent.click(screen.getByTestId("uncategorized-organize-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("organize-sessions-modal")).toBeTruthy();
+    });
+    expect(screen.getByTestId("organize-fallback-banner").textContent).toBe(
+      "当前模型暂时不可用（连不上或未配置可用模型），已改用本地目录与关键词生成整理建议；也可切到可用模型后重试。",
+    );
+
+    // 2. 503 with single unclusterable session -> does NOT open modal, shows explicit error toast
+    cleanup();
+    mocks.sessions = [makeSession("solo-1", "随便聊聊今天天气")];
+    mocks.fetchJSON.mockRejectedValueOnce(new Error("HTTP 503: no provider configured"));
+
+    renderSidebar();
+    fireEvent.click(screen.getByTestId("uncategorized-organize-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workbench-feedback-toast").textContent).toContain("没有可用于整理");
+    });
+    expect(screen.queryByTestId("organize-sessions-modal")).toBeNull();
+
+    // 3. 401/403 auth failure -> NEVER falls back to local heuristic even with groupable sessions
+    cleanup();
+    mocks.sessions = [
+      makeSession("s1", "Strata 模型排障记录", { cwd: "/work/strata" }),
+      makeSession("s2", "Strata 接口超时分析", { cwd: "/work/strata" }),
+    ];
+    mocks.fetchJSON.mockRejectedValueOnce(new Error("HTTP 401: Unauthorized"));
+
+    renderSidebar();
+    fireEvent.click(screen.getByTestId("uncategorized-organize-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workbench-feedback-toast").textContent).toContain("鉴权已失效");
+    });
+    expect(screen.queryByTestId("organize-sessions-modal")).toBeNull();
+  });
 });

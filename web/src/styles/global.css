@@ -42,7 +42,6 @@
     text-spacing-trim: trim-start;
     text-autospace: var(--h-text-autospace);
     line-break: strict;
-    hanging-punctuation: first allow-end last;
     font-kerning: normal;
     /* Keep Chinese punctuation in its native full-width form. `proportional-width`
        makes `，。；：` render like narrow Latin punctuation in WebView fonts. */
@@ -65,7 +64,6 @@
     text-spacing-trim: trim-start;
     text-autospace: var(--h-text-autospace);
     line-break: strict;
-    hanging-punctuation: first allow-end last;
   }
 
   :where(input, textarea, button, select) {
