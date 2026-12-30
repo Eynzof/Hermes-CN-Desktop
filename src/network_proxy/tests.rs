@@ -314,3 +314,103 @@ fn gateway_star_is_exclusive_and_raw_values_never_enter_the_snapshot() {
         }
     }
 }
+
+// Seed the pool as it was before a proxy was enabled. Only this isolated
+// child sees the new system settings, and only loopback receives traffic.
+#[tokio::test]
+#[serial_test::serial]
+async fn system_status_and_explicit_refresh_follow_runtime_changes() {
+    use crate::{commands::proxy, state::AppState};
+    use tauri::Manager;
+    use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+    let marker = "HERMES_TEST_PROXY_REFRESH";
+    if std::env::var_os(marker).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(path("/refreshed"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+        cmd.hide_console_window();
+        cmd.args([
+            "--exact",
+            "network_proxy::tests::system_status_and_explicit_refresh_follow_runtime_changes",
+            "--nocapture",
+        ])
+        .env(marker, "1")
+        .env(runtime::RUNTIME_ROOT_ENV, root.path())
+        .env_remove("REQUEST_METHOD")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env("HTTP_PROXY", server.uri())
+        .env("HTTPS_PROXY", server.uri());
+        assert!(cmd.status().await.unwrap().success());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        return;
+    }
+
+    let app = tauri::test::mock_app();
+    app.manage(AppState::new());
+    app.manage(NetworkProxyState::default());
+    let prefs = settings_path(&runtime::hermes_home_dir());
+    let config = Config::default();
+    let system = System::default();
+    let stale = Arc::new(Snapshot {
+        path: prefs.clone(),
+        clients: Clients::new(&Routes::new(&config, &system).unwrap()).unwrap(),
+        config: config.clone(),
+        version: 1,
+        system,
+    });
+    let seed = || *STORE.0.write().unwrap() = Some(stale.clone());
+    seed();
+    let status = serde_json::to_value(proxy::proxy_get_status(app.state()).await.unwrap()).unwrap();
+    assert!(Arc::ptr_eq(&STORE.read(prefs.clone()).unwrap(), &stale));
+    let live = System::read();
+    assert_eq!(
+        status["system"],
+        serde_json::to_value(live.summary()).unwrap()
+    );
+    assert!(!prefs.exists());
+    let target = url::Url::parse("http://provider.invalid/refreshed").unwrap();
+    for reset in [false, true] {
+        seed();
+        if reset {
+            proxy::proxy_reset_to_system(app.state(), app.state(), None)
+                .await
+                .unwrap();
+        } else {
+            proxy::proxy_save_config(
+                app.state(),
+                app.state(),
+                serde_json::to_value(&config).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let active = STORE.read(prefs.clone()).unwrap();
+        assert_eq!(active.version, stale.version + 1);
+        assert!(active.system == live);
+        let routes = Routes::new(&active.config, &active.system).unwrap();
+        assert!(routes.select(&target).is_some());
+        assert_eq!(
+            active
+                .clients
+                .external
+                .get(target.clone())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        // An unchanged system should keep both the pool and the version.
+        proxy::proxy_reset_to_system(app.state(), app.state(), None)
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&active, &STORE.read(prefs.clone()).unwrap()));
+    }
+}

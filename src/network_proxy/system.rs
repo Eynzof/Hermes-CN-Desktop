@@ -11,7 +11,7 @@ use system_configuration::core_foundation::{
 };
 use url::Url;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub(super) struct System {
     pub http: Option<Url>,
     pub https: Option<Url>,
@@ -31,21 +31,29 @@ pub(crate) struct Summary {
     pac_or_complex: bool,
 }
 
+impl Summary {
+    pub fn read() -> Self {
+        System::read().summary()
+    }
+}
+
 impl System {
     pub fn read() -> Self {
-        let mut settings = platform();
-        settings.os_configured =
-            settings.http.is_some() || settings.https.is_some() || settings.complex;
+        Self::read_with(platform(), |key| std::env::var_os(key))
+    }
+
+    fn read_with(mut settings: Self, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        settings.os_configured = settings.has_platform_proxy();
         for key in ["NO_PROXY", "no_proxy"] {
-            if let Ok(list) = std::env::var(key) {
+            if let Some(list) = var(key).and_then(|v| v.into_string().ok()) {
                 settings.add_bypass(&list);
             }
         }
-        if std::env::var_os("REQUEST_METHOD").is_none() {
+        if var("REQUEST_METHOD").is_none() {
             let get = |key: &str| {
                 [key.to_string(), key.to_ascii_lowercase()]
                     .iter()
-                    .filter_map(|name| std::env::var(name).ok())
+                    .filter_map(|name| var(name).and_then(|v| v.into_string().ok()))
                     .find(|value| !value.trim().is_empty())
             };
             let all = get("ALL_PROXY");
@@ -63,8 +71,16 @@ impl System {
         settings
     }
 
+    fn has_platform_proxy(&self) -> bool {
+        self.http.is_some() || self.https.is_some() || self.complex
+    }
+
     pub fn summary(&self) -> Summary {
-        let complex = self.complex || self.invalid || self.http != self.https;
+        // One environment variable applies only to its own protocol. Platform
+        // readers flag partial OS configurations separately.
+        let complex = self.complex
+            || self.invalid
+            || matches!((&self.http, &self.https), (Some(a), Some(b)) if a != b);
         let source = match (self.environment, self.os_configured) {
             (true, true) => "mixed",
             (true, false) => "environment",
@@ -83,6 +99,7 @@ impl System {
             scheme: self
                 .http
                 .as_ref()
+                .or(self.https.as_ref())
                 .filter(|_| !complex)
                 .map(|u| u.scheme().to_owned()),
             pac_or_complex: complex,
@@ -115,7 +132,15 @@ pub(super) fn exception(item: &str) -> Option<String> {
         return Some("*".to_owned());
     }
     if let Some((ip, prefix)) = item.split_once('/') {
-        let ip = ip.parse::<std::net::IpAddr>().ok()?;
+        // macOS abbreviates IPv4 networks (e.g. 169.254/16). Keep the
+        // strict IP parser for all octets and never pad an IPv6 literal.
+        let ip = if ip.contains(':') {
+            std::net::IpAddr::V6(ip.parse().ok()?)
+        } else {
+            let missing = 4usize.checked_sub(ip.split('.').count())?;
+            let full = format!("{ip}{}", ".0".repeat(missing));
+            std::net::IpAddr::V4(full.parse().ok()?)
+        };
         let prefix = prefix.parse::<u8>().ok()?;
         return (prefix <= if ip.is_ipv4() { 32 } else { 128 }).then(|| format!("{ip}/{prefix}"));
     }
@@ -282,13 +307,110 @@ fn mac_system(settings: &Settings) -> System {
         complex,
         ..Default::default()
     };
-    result.add_bypass(&mac_exceptions(settings));
+    // macOS supplies default exceptions even when all proxies are off.
+    if result.has_platform_proxy() {
+        result.add_bypass(&mac_exceptions(settings));
+    }
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abbreviated_ipv4_cidrs_are_padded_only_in_network_exceptions() {
+        for (raw, expected) in [
+            ("169.254/16", "169.254.0.0/16"),
+            ("127/8", "127.0.0.0/8"),
+            ("10/8", "10.0.0.0/8"),
+            ("192.168/16", "192.168.0.0/16"),
+            ("192.168.12/24", "192.168.12.0/24"),
+            ("192.168.12.1/32", "192.168.12.1/32"),
+            ("fc00::/7", "fc00::/7"),
+        ] {
+            assert_eq!(exception(raw).as_deref(), Some(expected), "{raw}");
+        }
+        for raw in [
+            "127/33",
+            "169..254/16",
+            "192.168./16",
+            "001/8",
+            "256/8",
+            "10.2.3.4.5/8",
+            "1e3/24",
+            "::/129",
+            "/0",
+        ] {
+            assert!(exception(raw).is_none(), "{raw}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_defaults(enabled: bool) -> Settings {
+        CFDictionary::from_CFType_pairs(&[
+            (
+                CFString::new("HTTPEnable"),
+                CFNumber::from(i32::from(enabled)).as_CFType(),
+            ),
+            (
+                CFString::new("HTTPProxy"),
+                CFString::new("127.0.0.1").as_CFType(),
+            ),
+            (CFString::new("HTTPPort"), CFNumber::from(7890).as_CFType()),
+            (
+                CFString::new("HTTPSEnable"),
+                CFNumber::from(i32::from(enabled)).as_CFType(),
+            ),
+            (
+                CFString::new("HTTPSProxy"),
+                CFString::new("127.0.0.1").as_CFType(),
+            ),
+            (CFString::new("HTTPSPort"), CFNumber::from(7890).as_CFType()),
+            (
+                CFString::new("ExceptionsList"),
+                CFArray::from_CFTypes(&[CFString::new("*.local"), CFString::new("169.254/16")])
+                    .as_CFType(),
+            ),
+        ])
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_default_exceptions_do_not_enable_a_proxy() {
+        let settings = System::read_with(mac_system(&mac_defaults(false)), |_| None);
+        let view = settings.summary();
+        assert!(!view.configured);
+        assert_eq!(view.source, "none");
+        assert!(!view.pac_or_complex);
+        assert!(settings.bypass.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_default_exceptions_preserve_a_shared_http_proxy() {
+        let settings = System::read_with(mac_system(&mac_defaults(true)), |_| None);
+        let view = settings.summary();
+        assert!(view.configured);
+        assert_eq!(view.source, "macos");
+        assert_eq!(view.scheme.as_deref(), Some("http"));
+        assert!(!view.pac_or_complex);
+        assert_eq!(settings.bypass, [".local", "169.254.0.0/16"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_default_exceptions_with_http_env_are_environment_only() {
+        let settings = System::read_with(mac_system(&mac_defaults(false)), |name| {
+            (name == "HTTP_PROXY").then(|| "http://127.0.0.1:7890".into())
+        });
+        let view = settings.summary();
+        assert_eq!(view.source, "environment");
+        assert!(view.configured);
+        assert!(!view.pac_or_complex);
+        assert_eq!(view.scheme.as_deref(), Some("http"));
+        assert!(settings.https.is_none());
+    }
 
     #[test]
     fn windows_server_list_selects_only_the_https_proxy() {

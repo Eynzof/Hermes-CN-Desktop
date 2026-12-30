@@ -135,11 +135,65 @@ async fn socks5_draft_sends_hostname_to_proxy() {
     .unwrap();
     let value = serde_json::to_value(result.unwrap()).unwrap();
     assert_eq!(value["route"], "proxy");
-    assert_ne!(value["status"], "ok");
+    assert_eq!(value["status"], "proxy_unreachable");
 }
 
 #[tokio::test]
-async fn https_proxy_begins_with_tls_and_never_downgrades() {
+async fn socks5_closed_port_is_unreachable() {
+    use hermes_agent_cn::commands::proxy::proxy_test_draft;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let out = serde_json::to_value(
+        proxy_test_draft(manual("socks5", port), "xai".into())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["route"], "proxy");
+    assert_eq!(out["status"], "proxy_unreachable");
+}
+
+async fn check_socks5_method(reply: [u8; 2], expected: &str) {
+    use hermes_agent_cn::commands::proxy::proxy_test_draft;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let responder = async {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let mut greeting = [0; 3];
+        conn.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+        conn.write_all(&reply).await.unwrap();
+    };
+    let request = proxy_test_draft(manual("socks5", port), "duckduckgo".into());
+    let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(request, responder)
+    })
+    .await
+    .unwrap();
+    let out = serde_json::to_value(result.unwrap()).unwrap();
+    assert_eq!(out["route"], "proxy");
+    assert_eq!(out["status"], expected);
+    assert!(!out.to_string().contains("127.0.0.1"));
+}
+
+#[tokio::test]
+async fn socks5_no_acceptable_authentication_is_auth_required() {
+    check_socks5_method([5, 0xff], "proxy_auth_required").await;
+}
+
+#[tokio::test]
+async fn socks5_username_password_selection_is_auth_required() {
+    check_socks5_method([5, 2], "proxy_auth_required").await;
+}
+
+#[tokio::test]
+async fn socks5_invalid_version_is_protocol_mismatch() {
+    check_socks5_method([4, 0], "protocol_mismatch").await;
+}
+
+async fn check_https_proxy(reply: &[u8], expected: &str) {
     use hermes_agent_cn::commands::proxy::proxy_test_draft;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -151,7 +205,7 @@ async fn https_proxy_begins_with_tls_and_never_downgrades() {
         let mut payload = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
         stream.read_exact(&mut payload).await.unwrap();
         assert_eq!(payload[0], 1);
-        stream.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap(); // fatal handshake failure
+        stream.write_all(reply).await.unwrap();
     };
     let draft = proxy_test_draft(
         manual("https", proxy.local_addr().unwrap().port()),
@@ -164,8 +218,22 @@ async fn https_proxy_begins_with_tls_and_never_downgrades() {
     .unwrap();
     let out = serde_json::to_value(out.unwrap()).unwrap();
     assert_eq!(out["route"], "proxy");
-    assert_ne!(out["status"], "ok");
+    assert_eq!(out["status"], expected);
     assert!(!out.to_string().contains("127.0.0.1"));
+}
+
+#[tokio::test]
+async fn https_proxy_begins_with_tls_and_never_downgrades() {
+    check_https_proxy(&[21, 3, 3, 0, 2, 2, 40], "tls_error").await; // fatal handshake failure
+}
+
+#[tokio::test]
+async fn https_proxy_on_cleartext_port_is_protocol_mismatch() {
+    check_https_proxy(
+        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+        "protocol_mismatch",
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -61,7 +61,7 @@ async fn status(
         config: snapshot.config.clone(),
         saved_version: snapshot.version,
         desktop_version: snapshot.version,
-        system: snapshot.summary(),
+        system: Summary::read(),
         conflicts: gateway::conflicts(home),
         managed,
         gateway_running: running,
@@ -146,7 +146,7 @@ async fn save(
     };
     let config = config.unwrap_or_default();
     let next = match &before {
-        Some(old) if old.config == config => old.clone(),
+        Some(old) if old.can_reuse(&config) => old.clone(),
         _ => STORE.publish(path, config, before.as_ref().map_or(2, |s| s.version + 1))?,
     };
     let mut report = status(state, &home, &next).await?;

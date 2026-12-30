@@ -87,6 +87,12 @@ impl Snapshot {
         self.system.summary()
     }
 
+    // Explicitly saving System (including Reset) is how the user applies
+    // changed OS settings. A true no-op must not prompt a gateway restart.
+    pub fn can_reuse(&self, config: &Config) -> bool {
+        self.config == *config && (config.mode != Mode::System || self.system == System::read())
+    }
+
     fn load(path: PathBuf) -> Result<Self, &'static str> {
         let Some(bytes) = store_atomic::read_regular(&path).map_err(|_| "proxy_read_failed")?
         else {

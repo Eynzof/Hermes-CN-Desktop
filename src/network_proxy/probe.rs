@@ -35,31 +35,39 @@ fn classify(err: &reqwest::Error) -> Status {
     if err.is_timeout() {
         return Status::Timeout;
     }
+    // Connectors can wrap a TLS or SOCKS failure in a generic connection
+    // error. Prefer the innermost recognized cause and expose only its code.
+    let mut status = Status::ProxyUnreachable;
     let mut source = err.source();
     while let Some(cause) = source {
         let message = cause.to_string().to_ascii_lowercase();
         if message.contains("proxy authorization required")
             || message.contains("proxy authentication required")
+            || message.contains("does not support user/pass authentication")
+            || message.contains("implements authentication incorrectly")
+            || message.contains("credentials not accepted")
         {
-            return Status::ProxyAuthRequired;
-        }
-        if message.contains("certificate")
+            status = Status::ProxyAuthRequired;
+        } else if message.contains("corrupt message")
+            || message.contains("invalidcontenttype")
+            || message.contains("failed parsing server response")
+            || message.contains("tunnel error: unsuccessful")
+            || message.contains("invalid version")
+        {
+            status = Status::ProtocolMismatch;
+        } else if message.contains("certificate")
             || message.contains("tls")
             || message.contains("ssl")
             || message.contains("fatal alert")
             || message.contains("handshakefailure")
         {
-            return Status::TlsError;
-        }
-        if message.contains("tunnel error: unsuccessful")
-            || message.contains("socks")
-            || message.contains("invalid version")
-        {
-            return Status::ProtocolMismatch;
+            status = Status::TlsError;
+        } else if message.contains("failed to create underlying connection") {
+            status = Status::ProxyUnreachable;
         }
         source = cause.source();
     }
-    Status::ProxyUnreachable
+    status
 }
 
 pub(crate) async fn run(config: Config, target: String) -> Result<Probe, &'static str> {
