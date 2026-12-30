@@ -639,10 +639,11 @@ export function formatOperationError(
   actionOrFallback?: string,
   domain: "operation" | "connection" = "operation",
 ): string {
+  const isFallbackSentence = Boolean(actionOrFallback && /(?:失败|出错|无法)/.test(actionOrFallback));
   const normalized = classifyOperationError(error, {
     domain,
-    action: actionOrFallback && !/[失败出错无法]/.test(actionOrFallback) ? actionOrFallback : undefined,
-    fallbackTitle: actionOrFallback && /[失败出错无法]/.test(actionOrFallback) ? actionOrFallback : undefined,
+    action: actionOrFallback && !isFallbackSentence ? actionOrFallback : undefined,
+    fallbackTitle: actionOrFallback && isFallbackSentence ? actionOrFallback : undefined,
   });
   return normalized.title;
 }

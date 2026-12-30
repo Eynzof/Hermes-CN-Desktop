@@ -79,6 +79,9 @@ describe("classifyOperationError (strict domain split)", () => {
     expect(res.title).toBe("读取文件失败，请稍后重试");
     expect(res.detail).toContain("ENOENT");
     expect(formatOperationError(raw, "读取文件")).toBe("读取文件失败，请稍后重试");
+    // Actions containing the single char "出" or "法" (e.g. 导出 / 退出登录) must still act as action verbs.
+    expect(formatOperationError(raw, "导出备份")).toBe("导出备份失败，请稍后重试");
+    expect(formatOperationError(raw, "退出登录", "connection")).toBe("退出登录失败，请稍后重试");
   });
 
   it("passes through clean Chinese errors but rejects Chinese prefixes with English os error tails", () => {
