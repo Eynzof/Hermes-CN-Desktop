@@ -1,0 +1,718 @@
+/* One-shot GPU-composited hover micro-motion for all 19 Config rail shortcuts.
+   Every selector is anchored to the exact SVG `<g>` structure in packages/icons/src/icons/.
+   Container durations stay in 420ms-460ms (< 520ms fallback timer) so onAnimationEnd
+   on event.currentTarget resets cleanly; all child animations finish <= container duration. */
+
+.shortcutIcon {
+  --rail-shortcut-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 1. 能力 (DocTreeIcon — no tone layer; g:last-child has [1]=branches, [2]=spine) */
+.shortcutIcon[data-icon-anim="shortcut:capabilities"][data-icon-animating="true"] {
+  transform-origin: 25% center;
+  animation: railShortcutCapabilities 420ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:capabilities"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: railShortcutCapabilitiesBranches 380ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:capabilities"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: railShortcutCapabilitiesSpine 340ms var(--rail-shortcut-ease) 1;
+}
+
+/* 2. 模型 (AiModelIcon — tone [1]=core; stroke [1]=body, [2]=core, [3]=pins) */
+.shortcutIcon[data-icon-anim="shortcut:models"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutModels 440ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:models"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:models"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutModelsCore 400ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:models"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutModelsPins 380ms var(--rail-shortcut-ease) 1;
+}
+
+/* 3. 记忆 (AiMemoryIcon — tone [1]=brain; stroke [1]=center, [2]=left, [3]=right, [4]=synapses) */
+.shortcutIcon[data-icon-anim="shortcut:memory"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutMemory 460ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:memory"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: railShortcutMemoryLeft 400ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:memory"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: railShortcutMemoryRight 400ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:memory"][data-icon-animating="true"] svg > g:last-child > :nth-child(4) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMemorySynapse 420ms var(--rail-shortcut-ease) 1;
+}
+
+/* 4. 联网 (ImNetworkIcon — tone [1..3]=nodes; stroke [1..3]=nodes, [4]=edges, [5]=hub dot) */
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutWeb 460ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] svg > g:last-child > :nth-child(5) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutWebHub 340ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutWebNodePop 340ms var(--rail-shortcut-ease) 20ms 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] svg > g:first-child > :nth-child(2),
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutWebNodePop 340ms var(--rail-shortcut-ease) 65ms 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] svg > g:first-child > :nth-child(3),
+.shortcutIcon[data-icon-anim="shortcut:web"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutWebNodePop 340ms var(--rail-shortcut-ease) 110ms 1;
+}
+
+/* 5. 浏览器 (ImDesktopIcon — tone [1]=screen; stroke [1]=screen, [2]=stand) */
+.shortcutIcon[data-icon-anim="shortcut:browser"][data-icon-animating="true"] {
+  transform-origin: center bottom;
+  animation: railShortcutBrowser 420ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:browser"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:browser"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: railShortcutBrowserScreen 390ms var(--rail-shortcut-ease) 1;
+}
+
+/* 6. 视觉 (DocImageIcon — tone [1]=mountains; stroke [1]=frame, [2]=mountains, [3]=sun dot) */
+.shortcutIcon[data-icon-anim="shortcut:vision"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutVision 440ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:vision"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutVisionDot 400ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:vision"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:vision"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: railShortcutVisionPeaks 380ms var(--rail-shortcut-ease) 1;
+}
+
+/* 7. 生图 (ChatImageAddIcon — tone [1]=mountains; stroke [1]=frame, [2]=mountains, [3]=sun, [4]=plus) */
+.shortcutIcon[data-icon-anim="shortcut:image-gen"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutImageGen 450ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:image-gen"][data-icon-animating="true"] svg > g:last-child > :nth-child(4) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutImageGenPlus 420ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:image-gen"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutImageGenSun 360ms var(--rail-shortcut-ease) 40ms 1;
+}
+
+/* 8. 语音 (AiVoiceIcon — tone [1]=mic; stroke [1]=mic, [2]=cradle arc, [3]=stand) */
+.shortcutIcon[data-icon-anim="shortcut:voice"][data-icon-animating="true"] {
+  transform-origin: center bottom;
+  animation: railShortcutVoice 440ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:voice"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:voice"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: railShortcutVoiceMic 420ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:voice"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: railShortcutVoiceArc 380ms var(--rail-shortcut-ease) 30ms 1;
+}
+
+/* 9. 技能 (AiSkillsIcon — tone [1]=main star; stroke [1]=main star, [2]=top sparkle, [3]=bottom sparkle) */
+.shortcutIcon[data-icon-anim="shortcut:skills"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutSkills 460ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:skills"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:skills"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutSkillsStar 420ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:skills"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutSkillsTwinkle 340ms var(--rail-shortcut-ease) 40ms 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:skills"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutSkillsTwinkle 340ms var(--rail-shortcut-ease) 100ms 1;
+}
+
+/* 10. MCP (AiMcpIcon — tone [1..2]=nodes; stroke [1..2]=nodes, [3..4]=wires, [5..6]=dots) */
+.shortcutIcon[data-icon-anim="shortcut:mcp"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutMcp 460ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:mcp"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:mcp"][data-icon-animating="true"] svg > g:last-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:mcp"][data-icon-animating="true"] svg > g:last-child > :nth-child(5) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMcpNodeA 380ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:mcp"][data-icon-animating="true"] svg > g:first-child > :nth-child(2),
+.shortcutIcon[data-icon-anim="shortcut:mcp"][data-icon-animating="true"] svg > g:last-child > :nth-child(2),
+.shortcutIcon[data-icon-anim="shortcut:mcp"][data-icon-animating="true"] svg > g:last-child > :nth-child(6) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMcpNodeB 380ms var(--rail-shortcut-ease) 60ms 1;
+}
+
+/* 11. 插件 (DocBundleIcon — tone [1]=top diamond; stroke [1]=top, [2]=mid, [3]=bottom) */
+.shortcutIcon[data-icon-anim="shortcut:plugins"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutPlugins 460ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:plugins"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:plugins"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutPluginsTop 380ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:plugins"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutPluginsMid 360ms var(--rail-shortcut-ease) 45ms 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:plugins"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutPluginsBase 340ms var(--rail-shortcut-ease) 90ms 1;
+}
+
+/* 12. 编程 (AiCodingAgentIcon — tone [1]=frame; stroke [1]=frame, [2]=brackets, [3]=slash) */
+.shortcutIcon[data-icon-anim="shortcut:coding-agents"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutCodingAgents 440ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:coding-agents"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutCodingBrackets 380ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:coding-agents"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutCodingSlash 360ms var(--rail-shortcut-ease) 45ms 1;
+}
+
+/* 13. 消息 (ImChatMultiIcon — tone [1]=front bubble; stroke [1]=front bubble, [2]=reply bubble) */
+.shortcutIcon[data-icon-anim="shortcut:im"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutIm 460ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:im"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:im"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: 20% 85%;
+  animation: railShortcutImBubbleLead 360ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:im"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: 80% 85%;
+  animation: railShortcutImBubbleReply 360ms var(--rail-shortcut-ease) 70ms 1;
+}
+
+/* 14. 手机 (ImMobileIcon — tone [1]=body; stroke [1]=body, [2]=home indicator) */
+.shortcutIcon[data-icon-anim="shortcut:mobile-access"][data-icon-animating="true"] {
+  transform-origin: center 75%;
+  animation: railShortcutMobileAccess 420ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:mobile-access"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMobileBar 360ms var(--rail-shortcut-ease) 1;
+}
+
+/* 15. 定时 (AiCronIcon — tone [1]=header, [2]=dial; stroke [1]=frame, [2]=rings, [3]=dial, [4]=hands) */
+.shortcutIcon[data-icon-anim="shortcut:cron"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutCron 450ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:cron"][data-icon-animating="true"] svg > g:first-child > :nth-child(2),
+.shortcutIcon[data-icon-anim="shortcut:cron"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutCronDial 380ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:cron"][data-icon-animating="true"] svg > g:last-child > :nth-child(4) {
+  transform-box: fill-box;
+  transform-origin: 20% 60%;
+  animation: railShortcutCronHands 400ms var(--rail-shortcut-ease) 1;
+}
+
+/* 16. 档案 (AiProfilesIcon — tone [1]=front card; stroke [1]=front card, [2]=back card, [3]=lines) */
+.shortcutIcon[data-icon-anim="shortcut:profiles"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutProfiles 440ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:profiles"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: left bottom;
+  animation: railShortcutProfilesBack 400ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:profiles"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:profiles"][data-icon-animating="true"] svg > g:last-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:profiles"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutProfilesFront 380ms var(--rail-shortcut-ease) 1;
+}
+
+/* 17. 人格 (AiSoulIcon — tone [1]=body; stroke [1]=body, [2]=left eye, [3]=right eye) */
+.shortcutIcon[data-icon-anim="shortcut:soul"][data-icon-animating="true"] {
+  transform-origin: center 65%;
+  animation: railShortcutSoul 460ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:soul"][data-icon-animating="true"] svg > g:last-child > :nth-child(2),
+.shortcutIcon[data-icon-anim="shortcut:soul"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutSoulBlink 380ms ease-in-out 1;
+}
+
+/* 18. 备份 (AiBackupIcon — tone [1]=box; stroke [1]=box, [2]=lid, [3]=sync arrows) */
+.shortcutIcon[data-icon-anim="shortcut:backup"][data-icon-animating="true"] {
+  transform-origin: center bottom;
+  animation: railShortcutBackup 440ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:backup"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutBackupArrows 400ms var(--rail-shortcut-ease) 1;
+}
+
+/* 19. 迁移 (AiMigrationIcon — tone [1..2]=cards; stroke [1..2]=cards, [3]=right arrow, [4]=left arrow) */
+.shortcutIcon[data-icon-anim="shortcut:config-migration"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutMigration 450ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:config-migration"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMigrationRight 380ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:config-migration"][data-icon-animating="true"] svg > g:last-child > :nth-child(4) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMigrationLeft 380ms var(--rail-shortcut-ease) 40ms 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:config-migration"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:config-migration"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMigrationCardA 380ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:config-migration"][data-icon-animating="true"] svg > g:first-child > :nth-child(2),
+.shortcutIcon[data-icon-anim="shortcut:config-migration"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutMigrationCardB 380ms var(--rail-shortcut-ease) 40ms 1;
+}
+
+/* ── Keyframes: Config Shortcuts ── */
+
+@keyframes railShortcutCapabilities {
+  0%, 100% { transform: translateX(0) scale(1); }
+  36% { transform: translateX(3%) scale(1.03); }
+}
+
+@keyframes railShortcutCapabilitiesBranches {
+  0%, 100% { transform: scaleX(1) translateX(0); }
+  28% { transform: scaleX(0.84) translateX(-4%); }
+  68% { transform: scaleX(1.06) translateX(2%); }
+}
+
+@keyframes railShortcutCapabilitiesSpine {
+  0%, 100% { transform: scaleY(1); }
+  35% { transform: scaleY(0.88); }
+  72% { transform: scaleY(1.04); }
+}
+
+@keyframes railShortcutModels {
+  0%, 100% { transform: translateY(0) scale(1); }
+  34% { transform: translateY(-6%) scale(1.04); }
+  72% { transform: translateY(1%) scale(0.99); }
+}
+
+@keyframes railShortcutModelsCore {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  38% { transform: scale(1.22) rotate(12deg); }
+  74% { transform: scale(0.95) rotate(-3deg); }
+}
+
+@keyframes railShortcutModelsPins {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.06); }
+}
+
+@keyframes railShortcutMemory {
+  0%, 100% { transform: translateY(0) scale(1); }
+  38% { transform: translateY(-4%) scale(1.05); }
+  74% { transform: translateY(1%) scale(0.99); }
+}
+
+@keyframes railShortcutMemoryLeft {
+  0%, 100% { transform: translateX(0) scale(1); }
+  40% { transform: translateX(-4%) scale(1.04); }
+}
+
+@keyframes railShortcutMemoryRight {
+  0%, 100% { transform: translateX(0) scale(1); }
+  40% { transform: translateX(4%) scale(1.04); }
+}
+
+@keyframes railShortcutMemorySynapse {
+  0%, 100% { transform: scale(1); opacity: 0.6; }
+  32% { transform: scale(0.92); opacity: 0.4; }
+  62% { transform: scale(1.08); opacity: 1; }
+}
+
+@keyframes railShortcutWeb {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  36% { transform: rotate(-4deg) scale(1.03); }
+  72% { transform: rotate(3deg) scale(1); }
+}
+
+@keyframes railShortcutWebHub {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.45); }
+}
+
+@keyframes railShortcutWebNodePop {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.16); }
+  74% { transform: scale(0.96); }
+}
+
+@keyframes railShortcutBrowser {
+  0%, 100% { transform: scale(1); }
+  38% { transform: scale(1.03); }
+}
+
+@keyframes railShortcutBrowserScreen {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
+  36% { transform: translateY(-9%) rotate(-2.5deg) scale(1.04); }
+  72% { transform: translateY(2%) rotate(1deg) scale(0.99); }
+}
+
+@keyframes railShortcutVision {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  36% { transform: scale(1.04) rotate(-2deg); }
+  74% { transform: scale(0.99) rotate(1deg); }
+}
+
+@keyframes railShortcutVisionDot {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  42% { transform: translate(24%, -22%) scale(1.35); }
+  76% { transform: translate(-4%, 4%) scale(0.96); }
+}
+
+@keyframes railShortcutVisionPeaks {
+  0%, 100% { transform: scaleY(1); }
+  40% { transform: scaleY(1.14); }
+  74% { transform: scaleY(0.97); }
+}
+
+@keyframes railShortcutImageGen {
+  0%, 100% { transform: translateY(0) scale(1); }
+  38% { transform: translateY(-5%) scale(1.03); }
+}
+
+@keyframes railShortcutImageGenPlus {
+  0% { transform: rotate(0deg) scale(1); }
+  48% { transform: rotate(90deg) scale(1.24); }
+  100% { transform: rotate(90deg) scale(1); }
+}
+
+@keyframes railShortcutImageGenSun {
+  0%, 100% { transform: scale(1); }
+  44% { transform: scale(1.32); }
+}
+
+@keyframes railShortcutVoice {
+  0%, 100% { transform: scale(1); }
+  38% { transform: scale(1.03); }
+}
+
+@keyframes railShortcutVoiceMic {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  30% { transform: translateY(-14%) scaleY(1.08); }
+  62% { transform: translateY(4%) scaleY(0.95); }
+  82% { transform: translateY(-5%) scaleY(1.02); }
+}
+
+@keyframes railShortcutVoiceArc {
+  0%, 100% { transform: scaleX(1); }
+  42% { transform: scaleX(1.1); }
+  76% { transform: scaleX(0.97); }
+}
+
+@keyframes railShortcutSkills {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  38% { transform: rotate(-3deg) scale(1.04); }
+}
+
+@keyframes railShortcutSkillsStar {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  40% { transform: rotate(24deg) scale(1.1); }
+  76% { transform: rotate(-6deg) scale(0.98); }
+}
+
+@keyframes railShortcutSkillsTwinkle {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  28% { transform: scale(0.55); opacity: 0.35; }
+  64% { transform: scale(1.3); opacity: 1; }
+}
+
+@keyframes railShortcutMcp {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  38% { transform: rotate(2deg) scale(1.03); }
+}
+
+@keyframes railShortcutMcpNodeA {
+  0%, 100% { transform: translate(0, 0); }
+  36% { transform: translate(-6%, 6%); }
+  72% { transform: translate(4%, -4%); }
+}
+
+@keyframes railShortcutMcpNodeB {
+  0%, 100% { transform: translate(0, 0); }
+  36% { transform: translate(6%, -6%); }
+  72% { transform: translate(-4%, 4%); }
+}
+
+@keyframes railShortcutPlugins {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.03); }
+}
+
+@keyframes railShortcutPluginsTop {
+  0%, 100% { transform: translateY(0); }
+  38% { transform: translateY(-16%); }
+  74% { transform: translateY(3%); }
+}
+
+@keyframes railShortcutPluginsMid {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-8%); }
+}
+
+@keyframes railShortcutPluginsBase {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(10%); }
+}
+
+@keyframes railShortcutCodingAgents {
+  0%, 100% { transform: translateY(0) scale(1); }
+  38% { transform: translateY(-4%) scale(1.03); }
+}
+
+@keyframes railShortcutCodingBrackets {
+  0%, 100% { transform: scaleX(1); }
+  40% { transform: scaleX(1.16); }
+  76% { transform: scaleX(0.95); }
+}
+
+@keyframes railShortcutCodingSlash {
+  0%, 100% { transform: rotate(0deg) scaleY(1); }
+  40% { transform: rotate(-14deg) scaleY(1.12); }
+  76% { transform: rotate(4deg) scaleY(0.98); }
+}
+
+@keyframes railShortcutIm {
+  0%, 100% { transform: scale(1); }
+  38% { transform: scale(1.03); }
+}
+
+@keyframes railShortcutImBubbleLead {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  38% { transform: translate(-4%, -7%) rotate(-5deg); }
+  74% { transform: translate(1%, 1%) rotate(1.5deg); }
+}
+
+@keyframes railShortcutImBubbleReply {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  38% { transform: translate(6%, -7%) rotate(5deg); }
+  74% { transform: translate(-1%, 1%) rotate(-1.5deg); }
+}
+
+@keyframes railShortcutMobileAccess {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  22% { transform: rotate(-7deg) scale(1.04); }
+  46% { transform: rotate(6.5deg) scale(1.04); }
+  68% { transform: rotate(-4deg) scale(1.02); }
+  86% { transform: rotate(2deg) scale(1); }
+}
+
+@keyframes railShortcutMobileBar {
+  0%, 100% { transform: translateY(0) scaleX(1); }
+  42% { transform: translateY(-40%) scaleX(1.3); }
+}
+
+@keyframes railShortcutCron {
+  0%, 100% { transform: translateY(0) scale(1); }
+  38% { transform: translateY(-4%) scale(1.03); }
+}
+
+@keyframes railShortcutCronDial {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.1); }
+}
+
+@keyframes railShortcutCronHands {
+  0%, 100% { transform: rotate(0deg); }
+  44% { transform: rotate(42deg); }
+  78% { transform: rotate(-6deg); }
+}
+
+@keyframes railShortcutProfiles {
+  0%, 100% { transform: scale(1); }
+  38% { transform: scale(1.03); }
+}
+
+@keyframes railShortcutProfilesBack {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  40% { transform: translate(8%, -10%) rotate(4deg); }
+  76% { transform: translate(-1%, 1%) rotate(-1deg); }
+}
+
+@keyframes railShortcutProfilesFront {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  40% { transform: translate(-4%, 4%) rotate(-2deg); }
+}
+
+@keyframes railShortcutSoul {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
+  34% { transform: translateY(-10%) rotate(-4deg) scale(1.04); }
+  68% { transform: translateY(2%) rotate(3deg) scale(0.99); }
+}
+
+@keyframes railShortcutSoulBlink {
+  0%, 34%, 72%, 100% { transform: scaleY(1); }
+  52% { transform: scaleY(0.15); }
+}
+
+@keyframes railShortcutBackup {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  34% { transform: translateY(-5%) scaleY(1.03); }
+  68% { transform: translateY(4%) scaleY(0.96); }
+}
+
+@keyframes railShortcutBackupArrows {
+  0%, 100% { transform: translateY(0) scale(1); }
+  38% { transform: translateY(-16%) scale(1.06); }
+  72% { transform: translateY(10%) scale(0.98); }
+}
+
+@keyframes railShortcutMigration {
+  0%, 100% { transform: scale(1); }
+  38% { transform: scale(1.03); }
+}
+
+@keyframes railShortcutMigrationRight {
+  0%, 100% { transform: translateX(0); }
+  42% { transform: translateX(28%); }
+  76% { transform: translateX(-5%); }
+}
+
+@keyframes railShortcutMigrationLeft {
+  0%, 100% { transform: translateX(0); }
+  42% { transform: translateX(-28%); }
+  76% { transform: translateX(5%); }
+}
+
+@keyframes railShortcutMigrationCardA {
+  0%, 100% { transform: translate(0, 0); }
+  42% { transform: translate(5%, -4%); }
+}
+
+@keyframes railShortcutMigrationCardB {
+  0%, 100% { transform: translate(0, 0); }
+  42% { transform: translate(-5%, 4%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shortcutIcon[data-icon-anim][data-icon-animating="true"],
+  .shortcutIcon[data-icon-anim][data-icon-animating="true"] svg > g > * {
+    animation: none !important;
+    will-change: auto;
+  }
+}

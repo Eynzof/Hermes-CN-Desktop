@@ -145,15 +145,18 @@ describe("top tab return path (#162 + H241 pinned shortcut isolation)", () => {
     expect(topTabDestination("default", tab("workbench"), "/models")).toBe("/tasks/abc");
   });
 
-  it("skips pinned shortcut routes (/models, /skills) when recording 02 config tab memory", () => {
+  it("skips pinned shortcut routes (/models, /skills, /im, /profiles, /mcp) when recording 02 config tab memory", () => {
     resetTopTabMemoryForTests();
-    rememberTopTabPath("default", "/mcp");
+    rememberTopTabPath("default", "/web");
     rememberTopTabPath("default", "/models");
     rememberTopTabPath("default", "/skills");
-    // Config tab still returns to last unpinned config page (/mcp) rather than /models or /skills
-    expect(topTabDestination("default", tab("skills"), "/")).toBe("/mcp");
-    // Even while standing on /models (owned by pinned shortcut), clicking 配置 goes to /mcp
-    expect(topTabDestination("default", tab("skills"), "/models")).toBe("/mcp");
+    rememberTopTabPath("default", "/im/feishu");
+    rememberTopTabPath("default", "/profiles");
+    rememberTopTabPath("default", "/mcp");
+    // Config tab still returns to last unpinned config page (/web) rather than default pinned shortcuts
+    expect(topTabDestination("default", tab("skills"), "/")).toBe("/web");
+    // Even while standing on /models (owned by pinned shortcut), clicking 配置 goes to /web
+    expect(topTabDestination("default", tab("skills"), "/models")).toBe("/web");
   });
 
   it("defaults 02 config to /capabilities and 03 advanced to /common", () => {

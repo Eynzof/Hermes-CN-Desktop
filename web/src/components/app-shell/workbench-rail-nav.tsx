@@ -103,6 +103,8 @@ import {
   useIsWorkbenchExtensionActive,
 } from "./workbench-extension-slots";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
+import smAdvanced from "./rail-shortcut-motion-advanced.module.css";
+import smConfig from "./rail-shortcut-motion-config.module.css";
 import s from "./workbench-rail-nav.module.css";
 
 interface RailRenderDef {
@@ -114,6 +116,7 @@ interface RailRenderDef {
   railView?: WorkbenchRailView;
   topTab?: "skills" | "advanced";
   shortcutId?: RailShortcutId;
+  shortcutSection?: "config" | "advanced";
 }
 
 const RAIL_CORE_DEFS: Record<RailCoreItemId, RailRenderDef> = {
@@ -137,6 +140,7 @@ function resolveRailRenderDef(itemId: RailNavItemId): RailRenderDef {
       icon: def.icon,
       path: def.path,
       shortcutId,
+      shortcutSection: def.section,
     };
   }
   return RAIL_CORE_DEFS[itemId as RailCoreItemId];
@@ -264,6 +268,12 @@ function SortableRailButton({
   };
 
   const Icon = item.icon;
+  const iconClassName =
+    item.shortcutSection === "config"
+      ? `${s.railBtnIcon} ${smConfig.shortcutIcon}`
+      : item.shortcutSection === "advanced"
+        ? `${s.railBtnIcon} ${smAdvanced.shortcutIcon}`
+        : s.railBtnIcon;
   const { role: _role, tabIndex: _tabIndex, ...dragAria } = attributes;
   const buttonTitle =
     item.id === "advanced" && advancedStatusDot
@@ -298,7 +308,7 @@ function SortableRailButton({
         data-no-drag
       >
         <span
-          className={s.railBtnIcon}
+          className={iconClassName}
           data-icon-anim={item.id}
           data-icon-animating={iconMotion.animating ? "true" : undefined}
           onAnimationEnd={iconMotion.onAnimationEnd}

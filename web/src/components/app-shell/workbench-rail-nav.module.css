@@ -355,11 +355,9 @@
   animation: railIconGearSpin 440ms cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
-/* 8. Pinned shortcuts — subtle buoyant lift on hover */
-.railBtnIcon[data-icon-anim^="shortcut:"][data-icon-animating="true"] {
-  transform-origin: center;
-  animation: railIconSubtleLift 440ms cubic-bezier(0.22, 1, 0.36, 1) 1;
-}
+/* 8. Pinned shortcuts — dedicated per-icon gestures live in
+   rail-shortcut-motion-config.module.css (19 Config icons) and
+   rail-shortcut-motion-advanced.module.css (17 Advanced icons). */
 
 .railLiveDot,
 .kernelStatusDot {
@@ -657,6 +655,19 @@
   }
 }
 
+/* Compact vertical density on short desktop viewports (e.g. 960x680 minimum
+   window) so all 12 default rail entries fit without vertical clipping or scroll. */
+@media (max-height: 736px) {
+  .railGroupDivider {
+    margin: 4px 0;
+  }
+
+  .railBtn {
+    height: 44px;
+    padding: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .railBtn,
   .railBtn::before {
@@ -675,9 +686,9 @@
     animation: none;
   }
 
-  .railBtnIcon[data-icon-animating="true"],
-  .railBtnIcon[data-icon-animating="true"] svg g > * {
-    animation: none;
+  .railBtnIcon[data-icon-anim][data-icon-animating="true"],
+  .railBtnIcon[data-icon-anim][data-icon-animating="true"] svg g > * {
+    animation: none !important;
     will-change: auto;
   }
 

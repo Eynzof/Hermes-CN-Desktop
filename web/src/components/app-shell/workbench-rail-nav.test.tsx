@@ -121,7 +121,7 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     __resetUiStoreForTests();
   });
 
-  it("renders Scheme A default order (对话→智能体→群聊→产物库→看板 | 模型→技能 | 配置→高级), hides 知识库, and removes permanent 重启 button", () => {
+  it("renders Scheme A default order (对话→智能体→群聊→产物库→看板 | 模型→技能→消息→档案→MCP | 配置→高级), hides 知识库, and removes permanent 重启 button", () => {
     railState.pendingMemoryCount = 4;
     const { container } = renderRail("/");
 
@@ -136,6 +136,9 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       "看板",
       "模型",
       "技能",
+      "消息",
+      "档案",
+      "MCP",
       "配置",
       "高级",
     ]);
@@ -274,6 +277,9 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       "kanban",
       "shortcut:models",
       "shortcut:skills",
+      "shortcut:im",
+      "shortcut:profiles",
+      "shortcut:mcp",
       "config",
       "advanced",
     ]);
@@ -338,6 +344,9 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       ["看板", "kanban"],
       ["模型", "shortcut:models"],
       ["技能", "shortcut:skills"],
+      ["消息", "shortcut:im"],
+      ["档案", "shortcut:profiles"],
+      ["MCP", "shortcut:mcp"],
       ["配置", "config"],
       ["高级", "advanced"],
     ] as Array<[string, string]>) {
@@ -346,6 +355,12 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       expect(iconWrap).not.toBeNull();
       fireEvent.pointerEnter(btn, { pointerType: "mouse" });
       expect(iconWrap.getAttribute("data-icon-animating")).toBe("true");
+      // Bubbled child SVG animationEnd must not prematurely cancel the container animation.
+      const svgChild = iconWrap.querySelector("svg g > *") as Element | null;
+      if (svgChild) {
+        fireEvent.animationEnd(svgChild);
+        expect(iconWrap.getAttribute("data-icon-animating")).toBe("true");
+      }
       fireEvent.animationEnd(iconWrap);
       expect(iconWrap.getAttribute("data-icon-animating")).toBeNull();
     }
@@ -377,19 +392,25 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     });
   });
 
-  it("declares token-driven styles and zero hardcoded color literals in CSS", () => {
-    const cssPath = path.resolve(
-      process.cwd(),
+  it("declares token-driven styles and zero hardcoded color literals across rail CSS modules", () => {
+    const cssFiles = [
       "src/components/app-shell/workbench-rail-nav.module.css",
-    );
-    const css = fs.readFileSync(cssPath, "utf8");
+      "src/components/app-shell/rail-shortcut-motion-config.module.css",
+      "src/components/app-shell/rail-shortcut-motion-advanced.module.css",
+    ];
+    const mainCss = fs.readFileSync(path.resolve(process.cwd(), cssFiles[0]), "utf8");
 
-    expect(css).toContain("--rail-hover-duration: 140ms;");
-    expect(css).toContain("color-mix(in srgb, var(--h-sidebar-fg-active) 7%, transparent)");
-    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
-    expect(css).toContain('[data-icon-anim^="shortcut:"]');
-    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-    expect(css).not.toMatch(/\brgba?\s*\(/);
+    expect(mainCss).toContain("--rail-hover-duration: 140ms;");
+    expect(mainCss).toContain("color-mix(in srgb, var(--h-sidebar-fg-active) 7%, transparent)");
+    expect(mainCss).toContain("@media (max-height: 736px)");
+    expect(mainCss).not.toContain('[data-icon-anim^="shortcut:"]');
+
+    for (const rel of cssFiles) {
+      const css = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
+      expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+      expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(css).not.toMatch(/\brgba?\s*\(/);
+    }
   });
 
   it("remembers last chat route and group route across tab switches and clears on forget/profile/connection change", () => {

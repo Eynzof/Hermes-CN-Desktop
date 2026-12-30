@@ -61,6 +61,9 @@ export const RAIL_NAV_WORKBENCH_IDS: readonly RailWorkbenchItemId[] = [
 export const RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS: readonly RailShortcutId[] = [
   "models",
   "skills",
+  "im",
+  "profiles",
+  "mcp",
 ];
 
 export const RAIL_NAV_SYSTEM_IDS: readonly RailSystemItemId[] = [
@@ -214,8 +217,8 @@ export function normalizeRailNavOrder(
 
 /**
  * Migrate a legacy v1 core-only order array to v2 by preserving the user's custom
- * drag order and inserting default pinned shortcuts (`models`, `skills`) right before
- * the first system entry (`config` / `advanced`).
+ * drag order and inserting default pinned shortcuts (`models`, `skills`, `im`,
+ * `profiles`, `mcp`) right before the first system entry (`config` / `advanced`).
  */
 export function migrateV1RailNavOrder(rawV1: unknown): RailNavConfigV2 {
   const coreOnly = normalizeRailNavOrder(rawV1, []);
