@@ -130,10 +130,33 @@ describe("群聊时间线的消息操作", () => {
     expect(speaking.onStop).toHaveBeenCalled();
   });
 
-  it("点成员头像弹出资料卡，「@ 此成员」交给输入框", () => {
+  it("点成员头像弹出资料卡，6 个操作均为同级 20px 图标按钮，「@ 此成员」交给输入框", () => {
     const props = renderTimeline();
     fireEvent.click(screen.getByRole("button", { name: "查看 Alice 的资料" }));
     const card = screen.getByRole("dialog", { name: "Alice 资料卡" });
+    const buttons = within(card).getAllByRole("button");
+    const expected = [
+      { label: "@ 此成员", icon: "chat-mention" },
+      { label: "发消息", icon: "im-chat-bubble" },
+      { label: "编辑资料", icon: "chat-edit" },
+      { label: "编辑人格", icon: "ai-soul" },
+      { label: "模型设置", icon: "ai-model" },
+      { label: "管理技能", icon: "ai-skills" },
+    ];
+    expect(buttons).toHaveLength(6);
+    const parent = buttons[0]!.parentElement;
+    const className = buttons[0]!.className;
+    expected.forEach(({ label, icon }, index) => {
+      const btn = buttons[index]!;
+      expect(btn.textContent).toBe(label);
+      expect(btn.parentElement).toBe(parent);
+      expect(btn.className).toBe(className);
+      const svg = btn.querySelector("svg");
+      expect(svg).toBeTruthy();
+      expect(svg!.getAttribute("data-hermes-icon")).toBe(icon);
+      expect(svg!.getAttribute("width")).toBe("20");
+      expect(svg!.getAttribute("height")).toBe("20");
+    });
     fireEvent.click(within(card).getByRole("button", { name: "@ 此成员" }));
     expect(props.onMention).toHaveBeenCalledWith("alice");
   });

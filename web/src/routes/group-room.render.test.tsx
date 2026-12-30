@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
@@ -256,17 +256,22 @@ describe("群聊页面", () => {
     expect(screen.getByRole("dialog", { name: "编辑智能体" }).textContent).toContain("还不是智能体");
   });
 
-  it("档案已经删掉的成员：资料卡只能 @，发消息和编辑资料不可用", () => {
+  it("档案已经删掉的成员：资料卡只能 @，其余 5 个同级图标按钮不可用", () => {
     h.profiles = [profile("bob", "")];
     h.agents = [];
     renderRoom();
     fireEvent.click(screen.getByRole("button", { name: /alice/ }));
-    expect((screen.getByRole("button", { name: "发消息" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "编辑资料" }) as HTMLButtonElement).disabled).toBe(true);
+    const card = screen.getByRole("dialog", { name: "alice 资料卡" });
+    expect((within(card).getByRole("button", { name: "@ 此成员" }) as HTMLButtonElement).disabled).toBe(false);
+    for (const label of ["发消息", "编辑资料", "编辑人格", "模型设置", "管理技能"]) {
+      const btn = within(card).getByRole("button", { name: label }) as HTMLButtonElement;
+      expect(btn.disabled).toBe(true);
+      expect(btn.querySelector("svg")?.getAttribute("width")).toBe("20");
+    }
     expect(screen.getByText(/这个档案已经不在了/)).toBeTruthy();
   });
 
-  it("主档案还不是智能体：资料卡不给「编辑资料」（会把主档案变成智能体），人格和模型照常；已经是智能体就给", () => {
+  it("主档案还不是智能体：资料卡不给「编辑资料」（会把主档案变成智能体），其余 5 个同级图标按钮照常；已经是智能体就给", () => {
     const withHermes = { ...room, members: [...room.members, { member_id: "hermes", profile: "default", handle: "hermes" }] };
     h.state = { ...okState(), data: { room: withHermes, context: { routing: "everyone" } } };
     const main = { ...profile("default", "主档案"), isDefault: true };
@@ -274,10 +279,16 @@ describe("群聊页面", () => {
     renderRoom();
     fireEvent.click(screen.getByRole("button", { name: "Hermes" }));
     const card = screen.getByRole("dialog", { name: "Hermes 资料卡" });
-    expect(screen.queryByRole("button", { name: "编辑资料" })).toBeNull();
-    expect(screen.getByRole("button", { name: "@ 此成员" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "编辑人格" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "模型设置" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "编辑资料" })).toBeNull();
+    const buttons = within(card).getAllByRole("button");
+    expect(buttons).toHaveLength(5);
+    const parent = buttons[0]!.parentElement;
+    for (const label of ["@ 此成员", "发消息", "编辑人格", "模型设置", "管理技能"]) {
+      const btn = within(card).getByRole("button", { name: label });
+      expect(btn.parentElement).toBe(parent);
+      expect(btn.querySelector("svg")?.getAttribute("width")).toBe("20");
+      expect(btn.querySelector("svg")?.getAttribute("height")).toBe("20");
+    }
     expect(card.textContent).toContain("default");
     cleanup();
 

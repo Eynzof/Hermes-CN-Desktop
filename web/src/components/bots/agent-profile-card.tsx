@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { useSetAtom } from "jotai";
 import {
   AiModelIcon,
+  AiSkillsIcon,
   AiSoulIcon,
   ChatEditIcon,
   ChatMentionIcon,
@@ -119,9 +120,9 @@ export function AgentDialogsProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** 卡片底部一排大按钮。 */
-export type AgentCardAction = "mention" | "chat" | "edit" | "soul" | "model";
-/** 大按钮下面的一行文字链接。 */
+/** 卡片底部图标按钮。 */
+export type AgentCardAction = "mention" | "chat" | "edit" | "soul" | "model" | "skills";
+/** 图标按钮下面的一行文字链接。 */
 export type AgentCardLink = "soul" | "model" | "skills" | "profiles";
 
 const ACTION_LABEL: Record<AgentCardAction, string> = {
@@ -130,6 +131,7 @@ const ACTION_LABEL: Record<AgentCardAction, string> = {
   edit: "编辑资料",
   soul: "编辑人格",
   model: "模型设置",
+  skills: "管理技能",
 };
 
 const LINK_LABEL: Record<AgentCardLink, string> = {
@@ -151,6 +153,8 @@ function ActionIcon({ action }: { action: AgentCardAction }) {
       return <AiSoulIcon size={20} aria-hidden />;
     case "model":
       return <AiModelIcon size={20} aria-hidden />;
+    case "skills":
+      return <AiSkillsIcon size={20} aria-hidden />;
   }
 }
 

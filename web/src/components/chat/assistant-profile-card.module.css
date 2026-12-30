@@ -107,28 +107,43 @@
 }
 
 .actions {
-  display: flex;
-  align-items: stretch;
-  justify-content: space-around;
+  /* 3 列等宽网格（文案字数不同，统一由网格保证各行各列按钮等宽等高）。 */
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 4px;
   padding: 4px 0 8px;
 }
 
 .action {
-  /* flex: 1 让三个按钮等宽均分整行（文案字数不同，交给弹性布局对齐）。 */
-  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   border: 0;
   background: transparent;
   color: var(--h-accent);
   font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
   padding: 8px 8px;
   border-radius: var(--h-radius-sm);
   cursor: pointer;
 }
 
-.action:hover {
+.action svg {
+  flex: 0 0 auto;
+}
+
+.action:hover:not(:disabled) {
   background: var(--h-bg-soft);
+}
+
+.action:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
