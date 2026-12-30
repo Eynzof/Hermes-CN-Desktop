@@ -101,6 +101,7 @@ export const RESERVED_COMMUNITY_ROUTE_PREFIXES: ReadonlySet<string> = new Set([
   "config",
   "connection",
   "webapp-access",
+  "external-access",
   "mobile-access",
   "kernel",
   "background",

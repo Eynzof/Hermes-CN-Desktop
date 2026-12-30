@@ -149,6 +149,8 @@ function renderWithRoutes(initialEntry: string) {
               <Route path="/security" element={<AdvancedRoute />} />
               <Route path="/config" element={<AdvancedRoute />} />
               <Route path="/connection" element={<AdvancedRoute />} />
+              <Route path="/webapp-access" element={<AdvancedRoute />} />
+              <Route path="/external-access" element={<AdvancedRoute />} />
               <Route path="/kernel" element={<AdvancedRoute />} />
               <Route path="/env" element={<AdvancedRoute />} />
               <Route path="/about" element={<AdvancedRoute />} />
@@ -199,7 +201,7 @@ afterEach(() => {
 describe("H177/H180 advanced IA routing, splits, and backward compatibility", () => {
   it("registers /security in route preload alongside all 14 canonical routes", () => {
     expect(routeKeyForPath("/security")).toBe("advanced");
-    for (const p of ["/common", "/theme", "/notifications", "/connection", "/kernel", "/config", "/env", "/about"]) {
+    for (const p of ["/common", "/theme", "/notifications", "/connection", "/webapp-access", "/external-access", "/kernel", "/config", "/env", "/about"]) {
       expect(routeKeyForPath(p)).toBe("advanced");
     }
     expect(routeKeyForPath("/background")).toBe("background");
@@ -217,6 +219,7 @@ describe("H177/H180 advanced IA routing, splits, and backward compatibility", ()
     ["/advanced/security", "/security"],
     ["/advanced/config", "/config"],
     ["/advanced/connection", "/connection"],
+    ["/advanced/external-access", "/external-access"],
     ["/advanced/kernel", "/kernel"],
     ["/advanced/env", "/env"],
     ["/advanced/about", "/about"],

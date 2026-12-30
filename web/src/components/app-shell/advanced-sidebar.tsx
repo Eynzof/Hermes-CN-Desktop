@@ -8,6 +8,7 @@ import {
   ImDriveIcon,
   ImGatewayIcon,
   ImNetworkIcon,
+  NavExternalIcon,
   SysAnalyticsIcon,
   SysDebugIcon,
   SysEnvIcon,
@@ -78,6 +79,13 @@ export const CONNECTION_ACCESS_SUB_ITEMS: readonly AdvancedSubItem[] = [
     icon: ImNetworkIcon,
     title: "配置局域网或 HTTPS 远程浏览器访问与账号密码",
     matches: (p) => isRoute(p, "/webapp-access"),
+  },
+  {
+    label: "外部工具接入",
+    path: "/external-access",
+    icon: NavExternalIcon,
+    title: "配置系统命令、MCP、ACP 与本地 OpenAI 接口",
+    matches: (p) => isRoute(p, "/external-access"),
   },
 ];
 
