@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetRailNavOrderForTests,
   readPinnedRailShortcuts,
@@ -20,6 +20,7 @@ import {
 import { TOP_TABS } from "./use-active-top-tab";
 
 const mocks = vi.hoisted(() => ({
+  activeProfile: "default",
   pendingCount: 0,
   supportedProviders: ["openviking", "hindsight"] as Array<"openviking" | "hindsight">,
   imCapabilities: { dingtalk: true, wecom: true, qqbot: true } as
@@ -34,7 +35,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
-  useActiveProfileName: () => "default",
+  useActiveProfileName: () => mocks.activeProfile,
 }));
 
 vi.mock("@/hooks/use-memory-pending", () => ({
@@ -65,8 +66,14 @@ function renderSidebar(route: string, withQueryClient = true) {
 }
 
 describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding subtrees", () => {
+  beforeEach(() => {
+    window.__HERMES_RUNTIME__ = { platform: "tauri" };
+  });
+
   afterEach(() => {
     cleanup();
+    delete window.__HERMES_RUNTIME__;
+    mocks.activeProfile = "default";
     mocks.pendingCount = 0;
     mocks.supportedProviders = ["openviking", "hindsight"];
     mocks.imCapabilities = { dingtalk: true, wecom: true, qqbot: true };
@@ -260,8 +267,8 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
     const memoryIcons = memoryLinks.map((a) => a.querySelector("svg")?.getAttribute("data-hermes-icon"));
     expect(memoryIcons).toEqual([
       "ai-memory",
-      "im-connect",
       "ui-sliders",
+      "im-connect",
       "ai-database",
       "ai-memory-ext",
     ]);
@@ -339,5 +346,59 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
     renderSidebar("/plugins?tab=catalog");
     expect(screen.getByRole("link", { name: "插件目录" }).getAttribute("data-active")).toBe("true");
     expect(screen.getByRole("link", { name: "已安装" }).getAttribute("data-active")).toBeNull();
+  });
+
+  it("P0: never shows a false green dot on 飞书 when gateway_platforms contains api_server running or unknown keys", () => {
+    mocks.statusData.gateway_platforms = {
+      api_server: { state: "running" },
+      web: { state: "connected" },
+      unknown_channel: { state: "online" },
+    };
+    renderSidebar("/im/feishu");
+
+    expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-weixin")).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-dingtalk")).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-wecom")).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-qq")).toBeNull();
+  });
+
+  it("P0: isolates bare default gateway_platforms keys so non-default profiles never inherit false online dots", () => {
+    mocks.activeProfile = "work";
+    mocks.statusData.gateway_platforms = {
+      feishu: { state: "connected" },
+      api_server: { state: "running" },
+    };
+    renderSidebar("/im/feishu");
+
+    // Non-default profile "work" must NOT read bare "feishu" from default profile.
+    expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
+
+    // Only explicit "work:*" entries apply to profile "work".
+    cleanup();
+    mocks.statusData.gateway_platforms = {
+      feishu: { state: "connected" },
+      "work:weixin": { state: "connected" },
+    };
+    renderSidebar("/im/feishu");
+    expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
+    expect(screen.getByTestId("sidebar-im-online-dot-weixin")).toBeTruthy();
+  });
+
+  it("P1: aligns 记忆系统 subtree order with MEMORY_SYSTEM_TABS and hides 跨工具记忆 on web platform", () => {
+    renderSidebar("/memory");
+    const desktopLabels = Array.from(
+      screen.getByTestId("sidebar-subtree-memory").querySelectorAll("a"),
+    ).map((a) => a.textContent?.trim());
+    expect(desktopLabels).toEqual(["内置记忆", "外置记忆", "跨工具记忆", "OpenViking", "Hindsight"]);
+
+    cleanup();
+    window.__HERMES_RUNTIME__ = { platform: "web" };
+    renderSidebar("/memory");
+    const webLabels = Array.from(
+      screen.getByTestId("sidebar-subtree-memory").querySelectorAll("a"),
+    ).map((a) => a.textContent?.trim());
+    expect(webLabels).toEqual(["内置记忆", "外置记忆", "OpenViking", "Hindsight"]);
+    expect(screen.queryByRole("link", { name: "跨工具记忆" })).toBeNull();
   });
 });

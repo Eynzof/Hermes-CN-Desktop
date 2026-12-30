@@ -20,15 +20,14 @@ export interface MemorySystemTabMeta {
   label: string;
   path: string;
   icon: HermesIconComponent;
+  desktopOnly?: boolean;
   provider?: "openviking" | "hindsight";
 }
 
 export const MEMORY_SYSTEM_TABS: readonly MemorySystemTabMeta[] = [
   { value: "memory", label: "内置记忆", path: "/memory", icon: AiMemoryIcon },
   { value: "config", label: "外置记忆", path: "/memconfig", icon: UiSlidersIcon },
-  ...(runtime.platform === "tauri" ? [
-    { value: "bridge" as const, label: "跨工具记忆", path: "/memory/bridge", icon: ImConnectIcon },
-  ] : []),
+  { value: "bridge", label: "跨工具记忆", path: "/memory/bridge", icon: ImConnectIcon, desktopOnly: true },
   { value: "openviking", label: "OpenViking", path: "/openviking", icon: AiDatabaseIcon, provider: "openviking" },
   { value: "hindsight", label: "Hindsight", path: "/hindsight", icon: AiMemoryExtIcon, provider: "hindsight" },
 ];
@@ -52,9 +51,13 @@ function MemorySystemTabsInner({ active, end }: MemorySystemTabsProps) {
   const pendingSummary = useMemoryPendingSummary();
   const pendingCount = pendingSummary.data?.pendingCount ?? 0;
 
+  const isDesktop = runtime.platform === "tauri";
+
   const items = useMemo<readonly PageTabItem<MemorySystemTabId>[]>(() => {
     return MEMORY_SYSTEM_TABS.filter(
-      (tab) => !tab.provider || supported.includes(tab.provider),
+      (tab) =>
+        (!tab.desktopOnly || isDesktop) &&
+        (!tab.provider || supported.includes(tab.provider)),
     ).map((tab) => {
       const Icon = tab.icon;
       return {
@@ -69,7 +72,7 @@ function MemorySystemTabsInner({ active, end }: MemorySystemTabsProps) {
             : undefined,
       };
     });
-  }, [pendingCount, supported]);
+  }, [isDesktop, pendingCount, supported]);
 
   return (
     <PageTabs

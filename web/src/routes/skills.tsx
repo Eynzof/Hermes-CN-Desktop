@@ -158,13 +158,16 @@ export function SkillsRoute() {
   const expectedUrlTabRef = useRef<Tab | null>(null);
   const effectiveUrlTabRef = useRef<Tab>(effectiveUrlTab);
   effectiveUrlTabRef.current = effectiveUrlTab;
-  const syncUrlTab = useCallback((nextTab: Tab) => {
+  const syncUrlTab = useCallback((nextTab: Tab, opts?: { stripSkill?: boolean }) => {
     expectedUrlTabRef.current = effectiveUrlTabRef.current === nextTab ? null : nextTab;
     setSearchParams((prev) => {
       const want = nextTab === "builtin" ? null : nextTab;
-      if (prev.get("tab") === want) return prev;
+      const tabSame = prev.get("tab") === want;
+      const skillSame = !opts?.stripSkill || !prev.has("skill");
+      if (tabSame && skillSame) return prev;
       const next = new URLSearchParams(prev);
       if (want) next.set("tab", want); else next.delete("tab");
+      if (opts?.stripSkill) next.delete("skill");
       return next;
     }, { replace: true });
   }, [setSearchParams]);
@@ -343,11 +346,10 @@ export function SkillsRoute() {
         pendingDeepLinkSkillRef.current = null;
         const nextTab: Tab = isUserSkill(target) ? "user" : "builtin";
         setTab(nextTab);
-        syncUrlTab(nextTab);
         setFilter("all");
         setSearch("");
         setSelectedName(target.name);
-        stripSkillQuery();
+        syncUrlTab(nextTab, { stripSkill: true });
       },
       () => {
         pendingDeepLinkSkillRef.current = null;

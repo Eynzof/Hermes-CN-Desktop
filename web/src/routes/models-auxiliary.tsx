@@ -252,12 +252,17 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   };
 
   return (
-    <SectionShell title="辅助模型" sub={sub} tabs={<ModelsHubTabs active="auxiliary" counts={counts} />}>
+    <SectionShell
+      title="辅助模型"
+      sub={sub}
+      tabs={<ModelsHubTabs active="auxiliary" counts={counts} />}
+      fitViewport
+    >
       {isLoading || !config ? (
         <LoadingState variant="page" label="正在加载辅助模型配置…" />
       ) : (
-        <div className={s.page}>
-          <section className={s.card}>
+        <div className={`${s.page} ${s.auxPage}`}>
+          <section className={`${s.card} ${s.auxMigratedCard}`}>
             <div className={s.cardHead}>
               <div className={s.cardHeadMeta}>
                 <h3 className={s.cardTitle}>由专用页面管理的辅助任务</h3>
@@ -266,9 +271,9 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                 </p>
               </div>
             </div>
-            <div>
+            <div className={s.auxMigratedGrid}>
               {visibleMigratedLinks.map((item) => (
-                <div key={item.id} className={s.row}>
+                <div key={item.id} className={s.auxMigratedItem}>
                   <div className={s.rowText}>
                     <div className={s.rowLabel}>
                       <span>{item.name}</span>
@@ -291,7 +296,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
             </div>
           </section>
 
-          <section className={s.card}>
+          <section className={`${s.card} ${s.auxMainCard}`}>
             <div className={s.cardHead}>
               <div className={s.cardHeadMeta}>
                 <h3 className={s.cardTitle}>后台辅助任务（{AUXILIARY_OWNED_TASKS.length} 项）</h3>
@@ -321,12 +326,15 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
             ) : null}
 
             <div className={s.auxSplit}>
-              <div className={s.auxList} role="listbox" aria-label="后台辅助任务列表">
-                {taskGroups.map((group, index) => (
-                  <div key={group.label} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    <div className={s.sectionHeading} style={index > 0 ? { marginTop: 8 } : undefined}>
-                      {group.label}
-                    </div>
+              <div
+                className={s.auxListPane}
+                data-testid="aux-list-pane"
+                role="listbox"
+                aria-label="后台辅助任务列表"
+              >
+                {taskGroups.map((group) => (
+                  <div key={group.label} className={s.auxGroup}>
+                    <div className={s.sectionHeading}>{group.label}</div>
                     {group.tasks.map((task) => (
                       <button
                         key={task.id}
@@ -346,7 +354,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                 ))}
               </div>
 
-              <div className={s.card}>
+              <div className={`${s.card} ${s.auxDetailPane}`} data-testid="aux-detail-pane">
                 <div className={s.cardHead}>
                   <div className={s.cardHeadMeta}>
                     <h4 className={s.cardTitle}>{currentDef.name}</h4>

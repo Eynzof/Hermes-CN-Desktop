@@ -16,6 +16,9 @@ import { ModelsMoaRoute } from "./models-moa";
 import { WebSearchRoute } from "./web-search";
 import { EnvVarsSection } from "./env-vars";
 import { AdvancedRoute } from "./advanced";
+import { MemoryRoute } from "./memory";
+import { MemoryBridgeRoute } from "./memory-bridge";
+import { ExternalMemoryRoute } from "./external-memory";
 
 const patchConfigMock = vi.fn().mockResolvedValue({ ok: true });
 const selectProviderMock = vi.fn().mockResolvedValue({ ok: true });
@@ -128,7 +131,50 @@ vi.mock("@/hooks/use-toolset-config", () => ({
 }));
 
 vi.mock("@/hooks/use-memory", () => ({
+  DEFAULT_MEMORY_CHAR_LIMIT: 2200,
+  DEFAULT_USER_CHAR_LIMIT: 1375,
+  MAX_MEMORY_CHAR_LIMIT: 20000,
+  MAX_USER_CHAR_LIMIT: 10000,
+  MIN_MEMORY_CHAR_LIMIT: 200,
+  MIN_USER_CHAR_LIMIT: 200,
   useMemoryProviders: () => ({ data: { active: "", options: [] }, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() }),
+  useMemory: () => ({
+    data: {
+      memory: { content: "", exists: true, lastModified: 1700000000, entries: [], charCount: 0, charLimit: 2200 },
+      user: { content: "", exists: true, lastModified: 1700000000, charCount: 0, charLimit: 1375 },
+      stats: { totalSessions: 0, totalMessages: 0 },
+    },
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useRemoteMemorySummary: () => ({
+    data: { active: "", builtin_files: { memory: 12, user: 8 }, pending_count: 0 },
+    isPending: false,
+    isFetching: false,
+    isSuccess: true,
+    isError: false,
+    refetch: vi.fn(),
+  }),
+  useAddMemoryEntry: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+  useUpdateMemoryEntry: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+  useRemoveMemoryEntry: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+  useSaveUserProfile: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+  useSaveMemoryCharLimits: () => ({ mutateAsync: vi.fn(), isPending: false }),
+}));
+
+vi.mock("@/hooks/use-memory-pending", () => ({
+  useMemoryPendingSummary: () => ({ data: { pendingCount: 0 }, refetch: vi.fn() }),
+}));
+
+vi.mock("@/components/memory/memory-bridge", () => ({
+  MemoryBridgePage: () => <div data-testid="memory-bridge-stub">BRIDGE</div>,
+}));
+
+vi.mock("@/components/memory/memory-backends-panel", () => ({
+  MemoryBackendsPanel: ({ view }: { view: string }) => <div data-testid={`memory-backend-${view}`}>{view}</div>,
 }));
 
 vi.mock("@/hooks/use-memory-provider-support", () => ({
@@ -186,6 +232,10 @@ function renderRoutes(initialEntry: string) {
           <Route path="/image-gen" element={<div data-testid="image-gen-target">IMAGE_GEN</div>} />
           <Route path="/env-vars" element={<EnvVarsSection />} />
           <Route path="/config" element={<AdvancedRoute />} />
+          <Route path="/memory" element={<MemoryRoute />} />
+          <Route path="/memory/bridge" element={<MemoryBridgeRoute />} />
+          <Route path="/memconfig" element={<ExternalMemoryRoute page="config" />} />
+          <Route path="/openviking" element={<ExternalMemoryRoute page="openviking" />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -294,5 +344,48 @@ describe("Config & Capability IA integration and guardrails", () => {
     expect(screen.getByText(/确定删除/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
     expect(deleteEnvMock).toHaveBeenCalledWith("FIRECRAWL_API_KEY");
+  });
+
+  it("P1: restores MemorySystemTabs across all 5 memory routes (local/remote /memory, /memory/bridge, /memconfig, /openviking) without duplicating refresh", () => {
+    const routes: Array<[string, string]> = [
+      ["/memory", "内置记忆"],
+      ["/memory/bridge", "跨工具记忆"],
+      ["/memconfig", "外置记忆"],
+      ["/openviking", "OpenViking"],
+    ];
+
+    for (const [path, activeLabel] of routes) {
+      cleanup();
+      renderRoutes(path);
+      const tablist = screen.getByRole("tablist", { name: "记忆系统" });
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      expect(tabs.map((el) => el.textContent?.trim()), path).toEqual([
+        "内置记忆",
+        "外置记忆",
+        "跨工具记忆",
+        "OpenViking",
+      ]);
+      expect(screen.getByRole("tab", { name: activeLabel }).getAttribute("aria-selected"), path).toBe("true");
+      for (const tab of tabs) {
+        expect(tab.querySelector("svg"), `${path} icon`).not.toBeNull();
+      }
+      if (path === "/memory") {
+        // Inline refresh button lives inside the card header; must not be duplicated in MemorySystemTabs.
+        expect(screen.getAllByRole("button", { name: "刷新" })).toHaveLength(1);
+      }
+    }
+
+    // Remote memory mode also renders MemorySystemTabs with a single refresh button.
+    cleanup();
+    (window as any).__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "remote",
+      backendReady: true,
+      currentProfile: "default",
+    };
+    renderRoutes("/memory");
+    expect(screen.getByRole("tablist", { name: "记忆系统" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "内置记忆" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getAllByRole("button", { name: "刷新" })).toHaveLength(1);
   });
 });

@@ -40,7 +40,8 @@ import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import { useStatus } from "@/hooks/use-status";
-import { imPlatformRoute, platformHealthTone } from "@/lib/background-service";
+import { platformHealthTone } from "@/lib/background-service";
+import { runtime } from "@/lib/runtime";
 import type { RailShortcutId } from "@/lib/rail-nav-order";
 import { isModelsHubRoute } from "./config-hub-tabs";
 import {
@@ -77,6 +78,7 @@ export interface CapabilitySubItem {
   icon?: HermesIconComponent;
   imBrand?: ImPlatformBrandId;
   capabilityKey?: "dingtalk" | "wecom" | "qqbot";
+  desktopOnly?: boolean;
   title?: string;
   provider?: "openviking" | "hindsight";
   matches?: (pathname: string, search: string) => boolean;
@@ -105,8 +107,8 @@ export const MODEL_SUB_ITEMS: readonly CapabilitySubItem[] = [
 
 export const MEMORY_SUB_ITEMS: readonly CapabilitySubItem[] = [
   { label: "内置记忆", path: "/memory", icon: AiMemoryIcon, title: "管理 MEMORY.md 与 USER.md 长期记忆", matches: (p) => p === "/memory" },
-  { label: "跨工具记忆", path: "/memory/bridge", icon: ImConnectIcon, title: "桥接本机 Claude Code / Codex / Gemini 等工具记忆", matches: (p) => isRoute(p, "/memory/bridge") },
   { label: "外置记忆", path: "/memconfig", icon: UiSlidersIcon, title: "配置外置记忆后端与连接状态", matches: (p) => isRoute(p, "/memconfig") },
+  { label: "跨工具记忆", path: "/memory/bridge", icon: ImConnectIcon, desktopOnly: true, title: "桥接本机 Claude Code / Codex / Gemini 等工具记忆", matches: (p) => isRoute(p, "/memory/bridge") },
   { label: "OpenViking", path: "/openviking", icon: AiDatabaseIcon, provider: "openviking", title: "OpenViking 外置记忆连接与监控", matches: (p) => isRoute(p, "/openviking") },
   { label: "Hindsight", path: "/hindsight", icon: AiMemoryExtIcon, provider: "hindsight", title: "Hindsight 外置记忆连接与监控", matches: (p) => isRoute(p, "/hindsight") },
 ];
@@ -192,6 +194,18 @@ const EXPANDABLE_CAPABILITY_ITEMS: readonly CapabilityItem[] = CAPABILITY_SECTIO
   section.items.filter((item) => Boolean(item.children?.length)),
 );
 
+const IM_PLATFORM_PATH_BY_KEY: Readonly<Record<string, string>> = {
+  feishu: "/im/feishu",
+  lark: "/im/feishu",
+  weixin: "/im/weixin",
+  wechat: "/im/weixin",
+  dingtalk: "/im/dingtalk",
+  wecom: "/im/wecom",
+  wework: "/im/wecom",
+  qq: "/im/qq",
+  qqbot: "/im/qq",
+};
+
 function isImPlatformConnected(
   gatewayPlatforms: Record<string, { state?: string | null }> | undefined,
   subPath: string,
@@ -199,18 +213,19 @@ function isImPlatformConnected(
 ): boolean {
   if (!gatewayPlatforms) return false;
   const normalizedProfile = activeProfile.trim().toLowerCase() || "default";
-  const hasProfileScoped = Object.keys(gatewayPlatforms).some((key) =>
-    key.trim().toLowerCase().startsWith(`${normalizedProfile}:`),
-  );
   for (const [rawKey, info] of Object.entries(gatewayPlatforms)) {
     const trimmed = rawKey.trim().toLowerCase();
     const colonIdx = trimmed.lastIndexOf(":");
+    let bareKey: string;
     if (colonIdx >= 0) {
       if (trimmed.slice(0, colonIdx) !== normalizedProfile) continue;
-    } else if (normalizedProfile !== "default" && hasProfileScoped) {
-      continue;
+      bareKey = trimmed.slice(colonIdx + 1).trim();
+    } else {
+      if (normalizedProfile !== "default") continue;
+      bareKey = trimmed;
     }
-    if (imPlatformRoute(rawKey) !== subPath) continue;
+    const mappedPath = IM_PLATFORM_PATH_BY_KEY[bareKey];
+    if (!mappedPath || mappedPath !== subPath) continue;
     if (platformHealthTone(info?.state) === "ok") return true;
   }
   return false;
@@ -279,7 +294,12 @@ function SupportedMemorySubtree({
   getPrefetchHandlers: ReturnType<typeof useRoutePrefetchHandlers>;
 }) {
   const supported = useSupportedMemoryProviders();
-  const visible = items.filter((sub) => !sub.provider || supported.includes(sub.provider));
+  const isDesktop = runtime.platform === "tauri";
+  const visible = items.filter(
+    (sub) =>
+      (!sub.desktopOnly || isDesktop) &&
+      (!sub.provider || supported.includes(sub.provider)),
+  );
   return (
     <div className={s.subList} data-testid="sidebar-subtree-memory">
       {visible.map((sub) => {
@@ -437,7 +457,12 @@ function CapabilityNavItemRow({
           ) : (
             <div className={s.subList} data-testid={`sidebar-subtree-${item.shortcutId}`}>
               {item.children
-                .filter((sub) => !sub.provider && !sub.capabilityKey)
+                .filter(
+                  (sub) =>
+                    !sub.provider &&
+                    !sub.capabilityKey &&
+                    (!sub.desktopOnly || runtime.platform === "tauri"),
+                )
                 .map((sub) => {
                   const subActive = sub.matches
                     ? sub.matches(pathname, search)

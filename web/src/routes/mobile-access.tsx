@@ -97,7 +97,7 @@ function SafeNavigateButton(props: {
 export interface MobileAccessRouteProps {
   /** When rendered inside OfflineShell (Core stopped), keep the 4-step offline guide directly usable. */
   offlineMode?: boolean;
-  /** Hide online-only EngineTabs when rendered outside the online AppShell. */
+  /** Hide online-only ConnectionAccessTabs when rendered outside the online AppShell. */
   showHubTabs?: boolean;
 }
 

@@ -315,4 +315,36 @@ describe("SkillsRoute query cleanup, error retry, toggle guard, and copy notice"
     expect(screen.getByRole("tab", { name: /内置技能/ }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("location-search").textContent).toBe("");
   });
+
+  it("P1: resolves /skills?skill=<user-skill> atomically into ?tab=user without wedging subsequent sidebar L3 navigation", async () => {
+    const { CapabilitySidebar } = await import("@/components/app-shell/capability-sidebar");
+    state.skills = [
+      { name: "alpha-skill", description: "Alpha", category: "productivity", enabled: true, provenance: "bundled" },
+      { name: "my-user-skill", description: "Mine", category: "productivity", enabled: true, provenance: "agent" },
+    ];
+
+    render(
+      <MemoryRouter initialEntries={["/skills?skill=my-user-skill"]}>
+        <LocationProbe />
+        <CapabilitySidebar />
+        <ConfirmProvider>
+          <SkillsRoute />
+        </ConfirmProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search").textContent).toBe("?tab=user");
+    });
+    expect(screen.getByRole("tab", { name: /我的技能/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("link", { name: "我的技能" }).getAttribute("data-active")).toBe("true");
+
+    // Subsequent click on sidebar L3 item must work cleanly (expectedUrlTabRef not wedged!)
+    fireEvent.click(screen.getByRole("link", { name: "官方技能库" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search").textContent).toBe("?tab=official");
+      expect(screen.getByRole("tab", { name: /官方技能库/ }).getAttribute("aria-selected")).toBe("true");
+    });
+    expect(screen.getByRole("link", { name: "官方技能库" }).getAttribute("data-active")).toBe("true");
+  });
 });
