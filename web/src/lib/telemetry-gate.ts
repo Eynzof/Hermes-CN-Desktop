@@ -1,21 +1,82 @@
-// Shared low-level telemetry privacy & lifecycle gate.
-// Kept dependency-light so `telemetry.ts`, `telemetry-features.ts`, and
-// `telemetry-stability.ts` share one toggleEpoch and one fail-closed guard
-// without creating circular imports. Defensive against partial test mocks of
-// `@/lib/runtime` and `@/lib/ui-store`.
-import { isDemoMode } from "@/demo/flag";
+// Shared low-level telemetry privacy, build-isolation, route, and lifecycle gate.
+// Kept dependency-light (Layer 0) so `telemetry-store.ts`, `telemetry-features.ts`,
+// `telemetry-stability.ts`, `telemetry-payloads.ts`, and `telemetry.ts` share one
+// toggleEpoch and one fail-closed guard without circular imports. Defensive against
+// partial test mocks of `@/demo/flag`, `@/lib/runtime`, and `@/lib/ui-store`.
+import * as demoFlag from "@/demo/flag";
 import { runtime } from "./runtime";
 import * as uiStore from "./ui-store";
-
-const DEFAULT_TELEMETRY_URL = __DESKTOP_IDENTITY__.telemetryUrl;
 
 /** 上报格式版本（v3：接入上海轻量 Hub，新增 51 项功能聚合、更新结果与稳定性错误码）。 */
 export const TELEMETRY_SCHEMA_VERSION = 3;
 
 export const TELEMETRY_ENABLED_KEY = "hermes.telemetry-enabled";
-export const TELEMETRY_PRIVACY_URL = "https://hermesagent.org.cn/privacy";
 
+/**
+ * Compile-time brand isolation: isolated builds (`communityFeaturesEnabled === false`)
+ * dead-code-eliminate the community privacy host literal from the bundle.
+ */
+export const TELEMETRY_PRIVACY_URL = __DESKTOP_IDENTITY__.communityFeaturesEnabled
+  ? "https://hermesagent.org.cn/privacy"
+  : "";
+
+export type TelemetryIdentitySlice = Pick<
+  typeof __DESKTOP_IDENTITY__,
+  "communityFeaturesEnabled" | "telemetryUrl"
+>;
+
+let testIdentityOverride: TelemetryIdentitySlice | null = null;
 let toggleEpoch = 0;
+let routeContext: { pathname: string; search: string } | null = null;
+const gateChangeListeners = new Set<() => void>();
+let demoGateSubscribed = false;
+
+export function safeIsDemoMode(): boolean {
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(demoFlag, "isDemoMode") &&
+      typeof demoFlag.isDemoMode === "function" &&
+      demoFlag.isDemoMode()
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function notifyTelemetryGateChanged(): void {
+  for (const listener of gateChangeListeners) {
+    try {
+      listener();
+    } catch {
+      // Keep subscribers isolated.
+    }
+  }
+}
+
+function ensureDemoGateSubscription(): void {
+  if (demoGateSubscribed) return;
+  demoGateSubscribed = true;
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(demoFlag, "subscribeDemoMode") &&
+      typeof demoFlag.subscribeDemoMode === "function"
+    ) {
+      demoFlag.subscribeDemoMode(() => {
+        notifyTelemetryGateChanged();
+      });
+    }
+  } catch {
+    // Ignore partial mocks.
+  }
+}
+
+export function subscribeTelemetryGateChange(listener: () => void): () => void {
+  ensureDemoGateSubscription();
+  gateChangeListeners.add(listener);
+  return () => {
+    gateChangeListeners.delete(listener);
+  };
+}
 
 export function getTelemetryToggleEpoch(): number {
   return toggleEpoch;
@@ -23,69 +84,246 @@ export function getTelemetryToggleEpoch(): number {
 
 export function bumpTelemetryToggleEpoch(): number {
   toggleEpoch += 1;
+  notifyTelemetryGateChanged();
   return toggleEpoch;
 }
 
+/**
+ * Pure URL resolver for a given desktop identity.
+ * P1-3: Isolated identities (`!communityFeaturesEnabled`, including Pure,
+ * Enterprise, custom Bundle ID, and non-official UI/runtime base URLs) MUST
+ * unconditionally resolve to `""` BEFORE consulting `VITE_HERMES_TELEMETRY_URL`.
+ */
+export function resolveTelemetryUrlForIdentity(
+  identity: TelemetryIdentitySlice,
+  envOverride: string | undefined,
+): string {
+  if (!identity.communityFeaturesEnabled) return "";
+  return typeof envOverride === "string" && envOverride.trim()
+    ? envOverride.trim()
+    : identity.telemetryUrl;
+}
+
 export function resolveTelemetryUrl(): string {
-  const override = import.meta.env.VITE_HERMES_TELEMETRY_URL;
-  return typeof override === "string" && override.trim()
-    ? override.trim()
-    : DEFAULT_TELEMETRY_URL;
+  if (!__DESKTOP_IDENTITY__.communityFeaturesEnabled && !import.meta.env.VITEST) {
+    return "";
+  }
+  const identity = testIdentityOverride ?? __DESKTOP_IDENTITY__;
+  return resolveTelemetryUrlForIdentity(identity, import.meta.env.VITE_HERMES_TELEMETRY_URL);
+}
+
+export function __setDesktopIdentityForTests(identity: TelemetryIdentitySlice | null): void {
+  testIdentityOverride = identity;
+  notifyTelemetryGateChanged();
 }
 
 export function safeUiStoreGeneration(): number {
-  return Object.prototype.hasOwnProperty.call(uiStore, "uiStoreGeneration") &&
-    typeof uiStore.uiStoreGeneration === "function"
-    ? uiStore.uiStoreGeneration()
-    : 0;
+  try {
+    return Object.prototype.hasOwnProperty.call(uiStore, "uiStoreGeneration") &&
+      typeof uiStore.uiStoreGeneration === "function"
+      ? uiStore.uiStoreGeneration()
+      : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export function safeIsUiStoreReady(): boolean {
-  if (
-    Object.prototype.hasOwnProperty.call(uiStore, "isUiStoreReady") &&
-    typeof uiStore.isUiStoreReady === "function"
-  ) {
-    return uiStore.isUiStoreReady();
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(uiStore, "isUiStoreReady") &&
+      typeof uiStore.isUiStoreReady === "function"
+    ) {
+      return uiStore.isUiStoreReady();
+    }
+  } catch {
+    // Fail closed.
   }
   return false;
 }
 
 export function safeReadUiValue<T>(key: string, fallback: T): T {
-  return Object.prototype.hasOwnProperty.call(uiStore, "readUiValue") &&
-    typeof uiStore.readUiValue === "function"
-    ? uiStore.readUiValue(key, fallback)
-    : fallback;
+  try {
+    return Object.prototype.hasOwnProperty.call(uiStore, "readUiValue") &&
+      typeof uiStore.readUiValue === "function"
+      ? uiStore.readUiValue(key, fallback)
+      : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 export function safeWriteUiValue(key: string, value: unknown): boolean {
-  return Object.prototype.hasOwnProperty.call(uiStore, "writeUiValue") &&
-    typeof uiStore.writeUiValue === "function"
-    ? uiStore.writeUiValue(key, value)
-    : false;
+  try {
+    return Object.prototype.hasOwnProperty.call(uiStore, "writeUiValue") &&
+      typeof uiStore.writeUiValue === "function"
+      ? uiStore.writeUiValue(key, value)
+      : false;
+  } catch {
+    return false;
+  }
 }
 
 export function safeRemoveUiValue(key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(uiStore, "removeUiValue") &&
-    typeof uiStore.removeUiValue === "function"
-    ? uiStore.removeUiValue(key)
-    : false;
+  try {
+    return Object.prototype.hasOwnProperty.call(uiStore, "removeUiValue") &&
+      typeof uiStore.removeUiValue === "function"
+      ? uiStore.removeUiValue(key)
+      : false;
+  } catch {
+    return false;
+  }
+}
+
+export function safeSubscribeUiStore(listener: () => void): () => void {
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(uiStore, "subscribeUiStore") &&
+      typeof uiStore.subscribeUiStore === "function"
+    ) {
+      return uiStore.subscribeUiStore(listener);
+    }
+  } catch {
+    // Ignore partial test mocks.
+  }
+  return () => {};
+}
+
+export function safeAddWindowListener(event: string, listener: EventListener): boolean {
+  try {
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener(event, listener);
+      return true;
+    }
+  } catch {
+    // Ignore restricted/partial test windows.
+  }
+  return false;
+}
+
+export function safeRemoveWindowListener(event: string, listener: EventListener): void {
+  try {
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener(event, listener);
+    }
+  } catch {
+    // Ignore restricted/partial test windows.
+  }
+}
+
+export function safeAddDocumentListener(event: string, listener: EventListener): boolean {
+  try {
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener(event, listener);
+      return true;
+    }
+  } catch {
+    // Ignore restricted/partial test documents.
+  }
+  return false;
+}
+
+function normalizePath(raw: string): string {
+  const clean = (raw || "").split(/[?#]/, 1)[0]!.replace(/\/+$/, "");
+  return clean || "/";
+}
+
+function isNonReplayGuidePath(pathname: string, search: string): boolean {
+  if (normalizePath(pathname) !== "/guide") return false;
+  try {
+    return new URLSearchParams(search).get("replay") !== "1";
+  } catch {
+    return true;
+  }
+}
+
+function isWindowOnNonReplayGuideRoute(): boolean {
+  try {
+    if (typeof window === "undefined" || !window.location) return false;
+    const hash = typeof window.location.hash === "string" ? window.location.hash : "";
+    if (hash.startsWith("#/")) {
+      const qIdx = hash.indexOf("?");
+      const hashPath = qIdx >= 0 ? hash.slice(1, qIdx) : hash.slice(1);
+      const hashSearch = qIdx >= 0 ? hash.slice(qIdx) : "";
+      if (isNonReplayGuidePath(hashPath, hashSearch)) return true;
+    }
+    const pathname = typeof window.location.pathname === "string" ? window.location.pathname : "";
+    const search = typeof window.location.search === "string" ? window.location.search : "";
+    return isNonReplayGuidePath(pathname, search);
+  } catch {
+    return false;
+  }
+}
+
+/** Sync active React Router location so MemoryRouter / HashRouter share one guide gate. */
+export function setTelemetryRouteContext(pathname: string, search = ""): void {
+  const prevBlocked = isTelemetryGuideBlocked();
+  routeContext = { pathname, search };
+  if (prevBlocked !== isTelemetryGuideBlocked()) {
+    notifyTelemetryGateChanged();
+  }
+}
+
+export function clearTelemetryRouteContext(): void {
+  const prevBlocked = isTelemetryGuideBlocked();
+  routeContext = null;
+  if (prevBlocked !== isTelemetryGuideBlocked()) {
+    notifyTelemetryGateChanged();
+  }
+}
+
+/**
+ * Shared first-run onboarding gate (P1-2): true while runtime `guideState` is
+ * `"pending"` OR while still on non-replay `/guide` (covering the async gap
+ * between persisting completion and navigating away from `#/guide`).
+ */
+export function isTelemetryGuideBlocked(): boolean {
+  const guidePending =
+    runtime && typeof runtime.getGuideState === "function"
+      ? runtime.getGuideState() === "pending"
+      : typeof window !== "undefined" && window.__HERMES_RUNTIME__?.guideState === "pending";
+  if (guidePending) return true;
+  if (routeContext) {
+    return isNonReplayGuidePath(routeContext.pathname, routeContext.search);
+  }
+  return isWindowOnNonReplayGuideRoute();
 }
 
 export function isTelemetryEnabled(): boolean {
   // Fail closed while Demo Mode is active, telemetry endpoint is disabled
   // (Enterprise / Pure / non-official builds), or ui-store is not yet ready.
-  if (isDemoMode() || !resolveTelemetryUrl() || !safeIsUiStoreReady()) return false;
+  if (safeIsDemoMode() || !resolveTelemetryUrl() || !safeIsUiStoreReady()) return false;
   const explicit = safeReadUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined);
   return explicit === undefined || explicit === true;
 }
 
-export function isTelemetryGuideBlocked(): boolean {
-  if (runtime && typeof runtime.getGuideState === "function") {
-    return runtime.getGuideState() === "pending";
-  }
-  return typeof window !== "undefined" && window.__HERMES_RUNTIME__?.guideState === "pending";
+export function canRecordTelemetry(): boolean {
+  return !safeIsDemoMode() && !isTelemetryGuideBlocked() && isTelemetryEnabled();
 }
 
-export function canRecordTelemetry(): boolean {
-  return !isDemoMode() && !isTelemetryGuideBlocked() && isTelemetryEnabled();
+/** Returns true for IPv4, IPv6, bracketed IPv6, or colon-bearing IP literals. */
+export function isIpLiteral(raw: string): boolean {
+  const value = raw.trim().replace(/^\[|\]$/g, "");
+  if (!value) return false;
+  if (value.includes(":")) return true;
+  const parts = value.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every((part) => /^(?:0|[0-9]{1,3})$/.test(part) && Number(part) <= 255);
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FALLBACK_ID_PATTERN = /^[a-z0-9]{6,16}-[a-z0-9]{4,16}$/;
+
+/** Validates that a restored monthly device_id matches our client-generated format. */
+export function isValidGeneratedDeviceId(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  const id = raw.trim();
+  if (!id || id.length > 64 || isIpLiteral(id)) return false;
+  return UUID_PATTERN.test(id) || FALLBACK_ID_PATTERN.test(id);
+}
+
+export function __resetTelemetryGateForTests(): void {
+  testIdentityOverride = null;
+  routeContext = null;
+  notifyTelemetryGateChanged();
 }

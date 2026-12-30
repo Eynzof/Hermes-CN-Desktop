@@ -167,6 +167,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
     const noticeKey = promptNoticeKey(ownerProfile, target.sessionId, userId);
     let pendingSubmission: string | undefined;
     let optimisticSessionId = target.kind === "new" ? sessionId : undefined;
+    let attachmentTelemetryRecorded = false;
     const paths = new Map<string, string>();
     const files = new Map<string, FileAttachResult>();
     function requireOriginalProfile() {
@@ -412,10 +413,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           readImageBytes: readImageBytesFromPath,
           readFileDataUrl,
           detectDroppedPath: (sid, p) => detectDroppedPath(sid, p, stagingProfile),
-          uploadFile: (sid, file, onProgress) => {
-            recordFeatureUsed("chat_attachment");
-            return uploadAttachmentFile(sid, file, onProgress, stagingProfile);
-          },
+          uploadFile: (sid, file, onProgress) => uploadAttachmentFile(sid, file, onProgress, stagingProfile),
           onAttachmentUpdate(id, patch) {
             if (patch.uploadedPath) paths.set(id, patch.uploadedPath);
             if (!retry) controls.updateAttachment(id, patch);
@@ -440,6 +438,10 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         const prepared = await preparation.finally(() => {
           if (staging === preparation) staging = undefined;
         });
+        if (!attachmentTelemetryRecorded && payload.attachments.length > 0) {
+          attachmentTelemetryRecorded = true;
+          recordFeatureUsed("chat_attachment");
+        }
         dispatch.beforeSend();
         const liveRouteRecord = readSessionRouteFromStore(store, stagingProfile, [
           sessionId,

@@ -26,7 +26,7 @@ import { readSessionModelOverride } from "@/lib/session-model-override";
 import { readLastUsedModel } from "@/lib/last-used-model";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { routeSubagentGatewayEventAtom } from "@/stores/subagents";
-import { trackChatPromptSubmission, trackCompletedTurnProvider, trackSwarmModeChange, trackTurnStabilityError } from "@/lib/telemetry-hooks";
+import { trackChatPromptSubmission, trackCompletedTurnProvider, trackSwarmModeChange, trackToolExecutionStart, trackTurnStabilityError } from "@/lib/telemetry-hooks";
 import { clearSettledDecisionsForSessionAtom, shouldClearSettledOnTurnTransition } from "./settled-decisions";
 import {
   createEmptyChatRuntime,
@@ -463,7 +463,7 @@ export const startPromptAtom = atom(
     if (params.ownerProfile && owner && owner !== params.ownerProfile) throw new Error("当前对话已切换");
     set(clearSettledDecisionsForSessionAtom, { profile: params.ownerProfile ?? owner, sessionId: params.sessionId });
     const now = params.now ?? Date.now();
-    trackChatPromptSubmission(params.text, params.images?.length ?? 0); const assistantId = assistantClientId(now);
+    trackChatPromptSubmission(params.text, params.retry); const assistantId = assistantClientId(now);
     const userParts: HermesMessagePart[] = [];
     if (params.text) userParts.push({ type: "text", text: params.text });
     for (const image of params.images ?? []) {
@@ -805,6 +805,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
       : pruneIdleSessionRuntimes(updated, [activeGwId, event.session_id]);
   });
   const after = get(chatRuntimeBySessionAtom)[event.session_id];
+  if (event.type === "tool.start" && after !== before) trackToolExecutionStart(event.payload);
   if (interrupted && !after?.interrupted) {
     stop.finish("finished");
   }

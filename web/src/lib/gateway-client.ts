@@ -270,7 +270,7 @@ export class GatewayClient {
       if (this.ws) {
         this.ws = null;
         this.rejectPending("WebSocket closed");
-        this.emitDisconnect();
+        this.emitDisconnect(true);
       }
       try {
         assertCompatible();
@@ -346,7 +346,7 @@ export class GatewayClient {
             type: "gateway.auth_required",
             payload: { code, reason: ev?.reason ?? null },
           } as unknown as GatewayEvent);
-          this.emitDisconnect();
+          this.emitDisconnect(false, "ws_auth_failed");
           return;
         }
 
@@ -405,8 +405,8 @@ export class GatewayClient {
     this.openServerRequests.clear();
   }
 
-  private emitDisconnect() {
-    recordStabilityError("ws_disconnect", "ws_connection_lost");
+  private emitDisconnect(deliberate = false, errorCode = "ws_connection_lost") {
+    if (!deliberate) recordStabilityError("ws_disconnect", errorCode);
     this.canonical.resetSubscriptions();
     invalidateAttachedSessions();
     this.emit({
@@ -718,7 +718,7 @@ export class GatewayClient {
     this.cleanupWakeListeners = null;
   }
 
-  private handleWake(_reason: string, forceful: boolean, manual = false): void {
+  private handleWake(reason: string, forceful: boolean, manual = false): void {
     if (!manual && (!this.autoReconnect || this.intentionalClose || this.authSuspended)) return;
 
     if (!manual && this.ws?.readyState === WebSocket.OPEN) {
@@ -734,7 +734,7 @@ export class GatewayClient {
 
     if (this.ws || this.connectPromise) {
       this.detachSocket("WebSocket connection lost", "closed");
-      this.emitDisconnect();
+      this.emitDisconnect(manual && reason !== "liveness");
     }
 
     this.connect().catch(() => {});

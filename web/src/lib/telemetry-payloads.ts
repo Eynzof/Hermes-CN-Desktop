@@ -13,11 +13,12 @@ import {
   type ProfileCountBucket,
   type TelemetryFeatureItem,
 } from "./telemetry-features";
-import { TELEMETRY_SCHEMA_VERSION } from "./telemetry-gate";
+import { isIpLiteral, TELEMETRY_SCHEMA_VERSION } from "./telemetry-gate";
 import {
   classifyMirrorSource,
   MAX_STABILITY_BUCKETS,
   sanitizeStabilityErrorCode,
+  sanitizeUpdateErrorCode,
   type StabilityCategory,
   type StabilityErrorBucket,
   type UpdateMirrorSource,
@@ -35,7 +36,6 @@ const MAX_UPDATE_BYTES = 2_147_483_648;
 
 const VERSION_PATTERN =
   /^(unknown|v?[0-9]{1,6}([.][0-9]{1,6}){0,3}([+-]((alpha|beta|rc|dev|pre|cn|stable|nightly|preview|canary|prototype|hotfix)[0-9]*|[0-9]+)([.][0-9]+){0,3}){0,2})$/;
-const CODE_PATTERN = /^[a-z0-9_]{1,48}$/;
 
 const VALID_ARCH = new Set(["x86_64", "amd64", "arm64", "aarch64", "x64", "x86", "arm", "ia32", "unknown"]);
 const VALID_INSTALL_KIND = new Set(["installed", "portable", "unknown"]);
@@ -164,12 +164,9 @@ export type TelemetryPayload =
   | UpdateOutcomeTelemetryPayload
   | StabilityDailyTelemetryPayload;
 
-function isIpLiteral(value: string): boolean {
-  if (!value) return false;
-  if (value.includes(":")) return true;
-  const parts = value.split(".");
-  if (parts.length !== 4) return false;
-  return parts.every((part) => /^(?:0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
+function safeSerializedProvider(raw: string | undefined | null): string {
+  const resolved = telemetryProvider(raw);
+  return isIpLiteral(resolved) ? "other" : resolved;
 }
 
 /** Matches server `report.go` `versionPattern` + IP-literal rejection. */
@@ -215,15 +212,28 @@ export function telemetryCoreVersion(): string | undefined {
   return sanitized === "unknown" ? undefined : sanitized;
 }
 
-export function telemetryColdStartBucket(): TelemetryColdStartBucket | undefined {
+let capturedColdStartBucket: TelemetryColdStartBucket | undefined;
+
+/** Capture startup cold-start bucket ONCE at initial readiness (never document age on day 2+). */
+export function captureColdStartBucketOnce(): TelemetryColdStartBucket | undefined {
+  if (capturedColdStartBucket !== undefined) return capturedColdStartBucket;
   if (typeof performance === "undefined" || typeof performance.now !== "function") return undefined;
   const elapsed = performance.now();
   if (!Number.isFinite(elapsed) || elapsed < 0) return undefined;
-  if (elapsed < 1_000) return "lt_1s";
-  if (elapsed < 3_000) return "1_3s";
-  if (elapsed < 5_000) return "3_5s";
-  if (elapsed < 10_000) return "5_10s";
-  return "10s_plus";
+  if (elapsed < 1_000) capturedColdStartBucket = "lt_1s";
+  else if (elapsed < 3_000) capturedColdStartBucket = "1_3s";
+  else if (elapsed < 5_000) capturedColdStartBucket = "3_5s";
+  else if (elapsed < 10_000) capturedColdStartBucket = "5_10s";
+  else capturedColdStartBucket = "10s_plus";
+  return capturedColdStartBucket;
+}
+
+export function telemetryColdStartBucket(): TelemetryColdStartBucket | undefined {
+  return capturedColdStartBucket;
+}
+
+export function __resetColdStartBucketForTests(): void {
+  capturedColdStartBucket = undefined;
 }
 
 export function telemetryBootstrapOutcome(): TelemetryBootstrapOutcome | undefined {
@@ -273,7 +283,7 @@ export function buildTelemetryPayload(
   pingContext?: TelemetryPingContext,
 ): BasicTelemetryPayload {
   if (event === "promo_click") {
-    const provider = providerId ? telemetryProvider(providerId) : undefined;
+    const provider = providerId ? safeSerializedProvider(providerId) : undefined;
     return {
       event,
       ...basePayload(deviceId),
@@ -309,10 +319,17 @@ export function buildTelemetryPayload(
   };
 }
 
-function tokenMetric(value: number | null | undefined): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.trunc(value)
-    : 0;
+function safeTokenMetric(value: number | null | undefined): number | null {
+  if (value === null || value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  const truncated = Math.trunc(value);
+  return Number.isSafeInteger(truncated) ? truncated : null;
+}
+
+function safeAdd(a: number, b: number): number | null {
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < 0) return null;
+  const sum = a + b;
+  return Number.isSafeInteger(sum) ? sum : null;
 }
 
 function emptyTokenUsageMetrics(): TokenUsageTelemetryMetrics {
@@ -344,33 +361,84 @@ function isFailedTurn(stat: UiTurnStats): boolean {
   return status === "error" || status === "failed" || finish === "error";
 }
 
-function tokensForStat(stat: UiTurnStats): TokenUsageTelemetryMetrics {
-  const input = tokenMetric(stat.tokensInput);
-  const output = statOutputTokens(stat);
-  const total = tokenMetric(stat.tokensTotal) || input + output + tokenMetric(stat.cacheRead) + tokenMetric(stat.cacheWrite);
+function tokensForStat(stat: UiTurnStats): TokenUsageTelemetryMetrics | null {
+  const input = safeTokenMetric(stat.tokensInput);
+  const rawOutput = statOutputTokens(stat);
+  const output = safeTokenMetric(rawOutput);
+  const explicitTotal = safeTokenMetric(stat.tokensTotal);
+  const cacheRead = safeTokenMetric(stat.cacheRead);
+  const cacheWrite = safeTokenMetric(stat.cacheWrite);
+  const reasoning = safeTokenMetric(stat.reasoningTokens);
+  const apiCalls = safeTokenMetric(stat.apiCalls);
+  if (
+    input === null ||
+    output === null ||
+    explicitTotal === null ||
+    cacheRead === null ||
+    cacheWrite === null ||
+    reasoning === null ||
+    apiCalls === null
+  ) {
+    return null;
+  }
+  let total = explicitTotal;
+  if (total === 0) {
+    const s1 = safeAdd(input, output);
+    const s2 = s1 === null ? null : safeAdd(s1, cacheRead);
+    const s3 = s2 === null ? null : safeAdd(s2, cacheWrite);
+    if (s3 === null) return null;
+    total = s3;
+  }
   return {
     input_tokens: input,
     output_tokens: output,
     total_tokens: total,
-    cache_read_tokens: tokenMetric(stat.cacheRead),
-    cache_write_tokens: tokenMetric(stat.cacheWrite),
-    reasoning_tokens: tokenMetric(stat.reasoningTokens),
-    api_calls: tokenMetric(stat.apiCalls),
+    cache_read_tokens: cacheRead,
+    cache_write_tokens: cacheWrite,
+    reasoning_tokens: reasoning,
+    api_calls: apiCalls,
     turns: 1,
     failed_turns: isFailedTurn(stat) ? 1 : 0,
   };
 }
 
-function addMetrics(target: TokenUsageTelemetryMetrics, source: TokenUsageTelemetryMetrics): void {
-  target.input_tokens += source.input_tokens;
-  target.output_tokens += source.output_tokens;
-  target.total_tokens += source.total_tokens;
-  target.cache_read_tokens += source.cache_read_tokens;
-  target.cache_write_tokens += source.cache_write_tokens;
-  target.reasoning_tokens += source.reasoning_tokens;
-  target.api_calls += source.api_calls;
-  target.turns += source.turns;
-  target.failed_turns += source.failed_turns;
+function tryAddMetrics(
+  target: TokenUsageTelemetryMetrics,
+  source: TokenUsageTelemetryMetrics,
+): TokenUsageTelemetryMetrics | null {
+  const input_tokens = safeAdd(target.input_tokens, source.input_tokens);
+  const output_tokens = safeAdd(target.output_tokens, source.output_tokens);
+  const total_tokens = safeAdd(target.total_tokens, source.total_tokens);
+  const cache_read_tokens = safeAdd(target.cache_read_tokens, source.cache_read_tokens);
+  const cache_write_tokens = safeAdd(target.cache_write_tokens, source.cache_write_tokens);
+  const reasoning_tokens = safeAdd(target.reasoning_tokens, source.reasoning_tokens);
+  const api_calls = safeAdd(target.api_calls, source.api_calls);
+  const turns = safeAdd(target.turns, source.turns);
+  const failed_turns = safeAdd(target.failed_turns, source.failed_turns);
+  if (
+    input_tokens === null ||
+    output_tokens === null ||
+    total_tokens === null ||
+    cache_read_tokens === null ||
+    cache_write_tokens === null ||
+    reasoning_tokens === null ||
+    api_calls === null ||
+    turns === null ||
+    failed_turns === null
+  ) {
+    return null;
+  }
+  return {
+    input_tokens,
+    output_tokens,
+    total_tokens,
+    cache_read_tokens,
+    cache_write_tokens,
+    reasoning_tokens,
+    api_calls,
+    turns,
+    failed_turns,
+  };
 }
 
 function providerForStat(stat: UiTurnStats): string {
@@ -378,7 +446,7 @@ function providerForStat(stat: UiTurnStats): string {
     | Record<string, unknown>
     | undefined;
   const raw = stat.provider || (typeof turnUsage?.provider === "string" ? turnUsage.provider : "");
-  return telemetryProvider(raw);
+  return safeSerializedProvider(raw);
 }
 
 export interface UsagePeriod {
@@ -388,7 +456,7 @@ export interface UsagePeriod {
 }
 
 export function createTokenUsageAggregator() {
-  const totals = emptyTokenUsageMetrics();
+  let totals = emptyTokenUsageMetrics();
   const byModel = new Map<string, TokenUsageTelemetryModel>();
   const seen = new Set<string>();
 
@@ -399,14 +467,19 @@ export function createTokenUsageAggregator() {
         if (seen.has(stat.id)) continue;
         seen.add(stat.id);
       }
+      // Quarantine rows whose individual values or cumulative sums would exceed
+      // MAX_SAFE_INTEGER while guaranteeing `sum(models[k]) <= totals[k]`.
       const metrics = tokensForStat(stat);
+      if (!metrics) continue;
       const model = normalizeModelName(stat.model);
       const provider = providerForStat(stat);
       const key = `${provider}:${model}`;
       const existing = byModel.get(key) ?? { ...emptyTokenUsageMetrics(), provider, model };
-      addMetrics(existing, metrics);
-      byModel.set(key, existing);
-      addMetrics(totals, metrics);
+      const nextModelMetrics = tryAddMetrics(existing, metrics);
+      const nextTotals = tryAddMetrics(totals, metrics);
+      if (!nextModelMetrics || !nextTotals) continue;
+      byModel.set(key, { ...nextModelMetrics, provider, model });
+      totals = nextTotals;
     }
   }
 
@@ -436,6 +509,26 @@ export function buildTokenUsageTelemetryPayload(
   const aggregate = createTokenUsageAggregator();
   aggregate.add(rows);
   return aggregate.payload(input);
+}
+
+export function buildTokenUsagePayloadFromFrozen(input: {
+  deviceId: string;
+  periodStartMs: number;
+  periodEndMs: number;
+  totals: TokenUsageTelemetryMetrics;
+  models: TokenUsageTelemetryModel[];
+}): TokenUsageDailyTelemetryPayload | null {
+  if (!input.totals || input.totals.turns <= 0) return null;
+  const start = safeIntRange(input.periodStartMs, 0, Number.MAX_SAFE_INTEGER);
+  const end = Math.max(start, safeIntRange(input.periodEndMs, 0, Number.MAX_SAFE_INTEGER));
+  return {
+    event: "token_usage_daily",
+    ...basePayload(input.deviceId),
+    period_start_ms: start,
+    period_end_ms: end,
+    totals: input.totals,
+    models: input.models.slice(0, MAX_TOKEN_USAGE_MODELS),
+  };
 }
 
 export interface FeatureUsagePayloadInput {
@@ -508,8 +601,7 @@ export function buildUpdateOutcomePayload(
   ) {
     return null;
   }
-  const rawCode = typeof input.errorCode === "string" ? input.errorCode.trim().toLowerCase() : "";
-  const errorCode = rawCode && CODE_PATTERN.test(rawCode) ? rawCode : undefined;
+  const errorCode = sanitizeUpdateErrorCode(input.errorCode);
   return {
     event: "update_outcome",
     ...basePayload(deviceId),

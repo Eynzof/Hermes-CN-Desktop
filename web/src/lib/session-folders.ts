@@ -420,6 +420,12 @@ export function readSessionGroupingState(): SessionGroupingStateV1 {
   return state;
 }
 
+/** Pure read-only snapshot getter: never migrates legacy workspaces or writes to ui-store. */
+export function peekSessionGroupingStateReadOnly(): SessionGroupingStateV1 {
+  const raw = peekUiValue(foldersStorageKey());
+  return raw === undefined ? createEmptySessionGroupingState() : normalizeSessionGroupingState(raw);
+}
+
 export function subscribeSessionFoldersChanges(listener: () => void): () => void {
   const unsubKey = subscribeUiKey(foldersStorageKey(), listener);
   const unsubAll = subscribeUiStore(listener);

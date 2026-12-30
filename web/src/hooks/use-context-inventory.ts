@@ -10,7 +10,7 @@ import {
 } from "@/lib/context-inventory";
 import { fetchJSON, putJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
-import { trackToolsetFeatureAction } from "@/lib/telemetry-hooks";
+import { trackToolsetConfigured } from "@/lib/telemetry-hooks";
 
 /** 弹层要看哪个对话、在那里能做什么。由放输入框的页面提供。 */
 export interface ContextInspector {
@@ -36,10 +36,14 @@ export const CONTEXT_INVENTORY_KEY = "context-inventory";
  */
 export function useContextInventory(inspector: ContextInspector, open: boolean, busy: boolean) {
   const qc = useQueryClient();
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpenRef.current) recordFeatureUsed("model_context");
+    wasOpenRef.current = open;
+  }, [open]);
   const query = useQuery<ContextInventoryState>({
     queryKey: [CONTEXT_INVENTORY_KEY, inspector.key, inspector.revision ?? 0],
     queryFn: async () => {
-      recordFeatureUsed("model_context");
       const sessionId = await inspector.resolveSession();
       return sessionId ? fetchContextInventory(sessionId, inspector.profile) : { status: "empty" };
     },
@@ -105,7 +109,7 @@ export function useToggleToolset(profile?: string) {
         MutationOkResponse,
       ),
     onSuccess: (_res, vars) => {
-      trackToolsetFeatureAction(vars.name);
+      trackToolsetConfigured(vars.name, vars.enabled);
       void qc.invalidateQueries({ queryKey: ["config"] });
       return qc.invalidateQueries({ queryKey: ["toolsets"] });
     },

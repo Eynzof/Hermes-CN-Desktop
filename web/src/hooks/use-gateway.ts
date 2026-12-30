@@ -119,6 +119,21 @@ import {
 import { beginStoppingTurnAtom, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { activeProfileAtom, sessionTipRedirectAtom } from "@/stores/ui";
 
+const trackedSessionCompress: typeof requestSessionCompress = (...args) => {
+  recordFeatureUsed("model_context");
+  return requestSessionCompress(...args);
+};
+
+const trackedExecSlashCommand: typeof requestExecSlashCommand = (...args) => {
+  recordFeatureUsed("chat_slash_cmd");
+  return requestExecSlashCommand(...args);
+};
+
+const trackedProbeProvider: typeof requestProbeProvider = (...args) => {
+  recordFeatureUsed("model_speed_test");
+  return requestProbeProvider(...args);
+};
+
 export {
   activeSessionNeedsResync,
   reattachActiveSessionAfterReconnect,
@@ -602,6 +617,7 @@ export function useGateway() {
         key: "model",
         value: buildGatewayModelConfigValue(model, provider),
       });
+      recordFeatureUsed("chat_model_switch");
       invalidateModelOptionsCache();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["sessions"] }),
@@ -626,7 +642,6 @@ export function useGateway() {
         ...(ownerProfile ? { profile: ownerProfile } : {}),
       });
       setPickedEffort([sessionId], effort);
-      recordFeatureUsed("chat_model_switch");
       void queryClient.invalidateQueries({ queryKey: ["session"] });
       return result;
     },
@@ -806,17 +821,11 @@ export function useGateway() {
     resumeSession,
     sendPrompt,
     getSessionUsage: requestSessionUsage,
-    compressSession: (...args: Parameters<typeof requestSessionCompress>) => {
-      recordFeatureUsed("model_context");
-      return requestSessionCompress(...args);
-    },
+    compressSession: trackedSessionCompress,
     getModelOptions: requestModelOptions,
     completeSlash: requestCompleteSlash,
     getCommandsCatalog: requestCommandsCatalog,
-    execSlashCommand: (...args: Parameters<typeof requestExecSlashCommand>) => {
-      recordFeatureUsed("chat_slash_cmd");
-      return requestExecSlashCommand(...args);
-    },
+    execSlashCommand: trackedExecSlashCommand,
     completePath: requestCompletePath,
     dispatchCommand: requestDispatchCommand,
     branchLiveSession,
@@ -827,10 +836,7 @@ export function useGateway() {
     rollbackDiff: requestRollbackDiff,
     rollbackRestore: requestRollbackRestore,
     rollbackSessionDiff: requestRollbackSessionDiff,
-    probeProvider: (...args: Parameters<typeof requestProbeProvider>) => {
-      recordFeatureUsed("model_speed_test");
-      return requestProbeProvider(...args);
-    },
+    probeProvider: trackedProbeProvider,
     listProviderModels: requestListProviderModels,
     setSessionModel,
     setRuntimeModel,
@@ -839,18 +845,9 @@ export function useGateway() {
     getSessionYolo,
     setSessionYolo,
     setSessionSwarmMode,
-    attachImage: (...args: Parameters<typeof requestAttachImage>) => {
-      recordFeatureUsed("chat_attachment");
-      return requestAttachImage(...args);
-    },
-    attachImageBytes: (...args: Parameters<typeof requestAttachImageBytes>) => {
-      recordFeatureUsed("chat_attachment");
-      return requestAttachImageBytes(...args);
-    },
-    attachFile: (...args: Parameters<typeof requestAttachFile>) => {
-      recordFeatureUsed("chat_attachment");
-      return requestAttachFile(...args);
-    },
+    attachImage: requestAttachImage,
+    attachImageBytes: requestAttachImageBytes,
+    attachFile: requestAttachFile,
     detectDroppedPath: requestDetectDroppedPath,
     interruptSession,
     retryNowSession,

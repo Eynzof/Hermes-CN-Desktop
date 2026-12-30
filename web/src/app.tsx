@@ -17,6 +17,8 @@ import {
   sendTelemetryPingIfDue,
   sendTokenUsageTelemetryIfDue,
 } from "@/lib/telemetry";
+import { captureColdStartBucketOnce } from "@/lib/telemetry-payloads";
+import { clearTelemetryRouteContext, setTelemetryRouteContext } from "@/lib/telemetry-gate";
 import { useRouteVisitTelemetry } from "@/lib/telemetry-hooks";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { GatewayRuntime } from "@/components/gateway-runtime";
@@ -286,6 +288,11 @@ export function App() {
   }, [platform, store]);
 
   const location = useLocation();
+  setTelemetryRouteContext(location.pathname, location.search);
+  useEffect(() => () => clearTelemetryRouteContext(), []);
+  useEffect(() => {
+    if (backendReady) captureColdStartBucketOnce();
+  }, [backendReady]);
   const isGuide = location.pathname === "/guide";
   const isFirstRunGuide =
     guideState === "pending" ||

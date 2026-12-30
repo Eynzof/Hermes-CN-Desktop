@@ -2,19 +2,32 @@
 //
 // Strict parity with `hermes-hub-infra/internal/telemetry/report.go` & `docs/PROTOCOL.md`.
 // Only closed-enum snake_case error codes are ever recorded — zero stack traces,
-// raw messages, URLs, paths, or user content.
-import type { SoftwareUpdateState } from "@hermes/protocol";
-import { isDemoMode } from "@/demo/flag";
+// raw messages, URLs, paths, or user content. Persists device-wide inside global `v3`
+// storage (`hermes.telemetry-monthly-id`) so opt-out and delivery stay uniform across
+// profiles (P1-1), freezes pending batches across lost responses (P1-4), and cancels
+// active update stages on any gate change (P1-2).
+import type { SoftwareUpdateComponent, SoftwareUpdateState } from "@hermes/protocol";
 import {
   canRecordTelemetry,
-  safeReadUiValue,
-  safeRemoveUiValue,
+  getTelemetryToggleEpoch,
+  safeAddDocumentListener,
+  safeAddWindowListener,
   safeUiStoreGeneration,
-  safeWriteUiValue,
+  subscribeTelemetryGateChange,
 } from "./telemetry-gate";
+import {
+  LEGACY_STABILITY_BUCKET_KEY,
+  LEGACY_STABILITY_LAST_REPORTED_KEY,
+  randomBatchId,
+  readGlobalV3State,
+  updateGlobalV3State,
+  type StoredPendingStabilityBatch,
+  type StoredStabilityBucket,
+} from "./telemetry-store";
 
-export const TELEMETRY_STABILITY_BUCKET_KEY = "hermes.telemetry-stability-bucket";
-export const TELEMETRY_STABILITY_LAST_REPORTED_KEY = "hermes.telemetry-stability-last-reported-at";
+/** Legacy per-profile keys retained only as exported references / cleanup targets. */
+export const TELEMETRY_STABILITY_BUCKET_KEY = LEGACY_STABILITY_BUCKET_KEY;
+export const TELEMETRY_STABILITY_LAST_REPORTED_KEY = LEGACY_STABILITY_LAST_REPORTED_KEY;
 export const TELEMETRY_STABILITY_FLUSH_INTERVAL_MS = 60_000;
 export const MAX_STABILITY_BUCKETS = 16;
 export const MAX_STABILITY_COUNT = 9_999;
@@ -31,7 +44,17 @@ export type StabilityCategory =
   | "ws_disconnect"
   | "turn_error";
 
-export const STABILITY_ERROR_CODES = new Set<string>([
+export const UPDATE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "update_check_failed",
+  "update_download_failed",
+  "update_verify_failed",
+  "update_install_failed",
+  "update_bridge_error",
+  "update_draft_save_failed",
+  "update_unknown_error",
+]);
+
+export const STABILITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "render_error",
   "type_error",
   "range_error",
@@ -52,13 +75,7 @@ export const STABILITY_ERROR_CODES = new Set<string>([
   "turn_unknown_error",
   "core_unreachable",
   "core_crash_exit",
-  "update_check_failed",
-  "update_download_failed",
-  "update_verify_failed",
-  "update_install_failed",
-  "update_bridge_error",
-  "update_draft_save_failed",
-  "update_unknown_error",
+  ...UPDATE_ERROR_CODES,
   "unknown_error",
 ]);
 
@@ -88,12 +105,37 @@ export interface UpdateOutcomeInput {
   errorCode?: string | null;
 }
 
+function safeHostname(raw: string | undefined): string {
+  if (!raw) return "";
+  try {
+    return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+// Compile-time brand isolation: derive official mirror hostnames strictly from
+// `__DESKTOP_IDENTITY__` when `communityFeaturesEnabled === true` so isolated
+// builds embed zero brand host literals in this module.
+const OFFICIAL_HUB_HOST = __DESKTOP_IDENTITY__.communityFeaturesEnabled
+  ? safeHostname(__DESKTOP_IDENTITY__.telemetryUrl)
+  : "";
+const OFFICIAL_R2_HOST = __DESKTOP_IDENTITY__.communityFeaturesEnabled
+  ? safeHostname(__DESKTOP_IDENTITY__.downloadUrl || __DESKTOP_IDENTITY__.aboutUrl)
+  : "";
+
 export function sanitizeStabilityErrorCode(code: unknown): string {
   const normalized = typeof code === "string" ? code.trim().toLowerCase() : "";
   if (STABILITY_ERROR_CODES.has(normalized) && CODE_PATTERN.test(normalized)) {
     return normalized;
   }
   return "unknown_error";
+}
+
+export function sanitizeUpdateErrorCode(code: unknown): string | undefined {
+  const normalized = typeof code === "string" ? code.trim().toLowerCase() : "";
+  if (!normalized) return undefined;
+  return UPDATE_ERROR_CODES.has(normalized) ? normalized : "update_unknown_error";
 }
 
 export function classifyFrontendBoundaryError(error: unknown): string {
@@ -127,9 +169,13 @@ export function classifyMirrorSource(raw: unknown): UpdateMirrorSource {
   const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (!value) return "unknown";
   if (value.includes("cnb")) return "cnb";
-  if (value.includes("r2") || value.includes("cloudflare") || value.includes("hermesagent.org.cn")) return "r2";
+  if (value.includes("r2") || value.includes("cloudflare") || (OFFICIAL_R2_HOST && value.includes(OFFICIAL_R2_HOST))) {
+    return "r2";
+  }
   if (value.includes("github")) return "github";
-  if (value.includes("hub") || value.includes("wanderminds")) return "hub";
+  if (value.includes("hub") || (OFFICIAL_HUB_HOST && value.includes(OFFICIAL_HUB_HOST))) {
+    return "hub";
+  }
   return "unknown";
 }
 
@@ -160,9 +206,9 @@ function bucketKey(category: StabilityCategory, errorCode: string): string {
   return `${category}:${errorCode}`;
 }
 
-let stabilityMemory = new Map<string, StabilityErrorBucket>();
-let hydratedGeneration = -1;
-let dirty = false;
+let dirtyDeltas = new Map<string, StabilityErrorBucket>();
+let dirtyEpoch = -1;
+let dirtyGeneration = -1;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let lifecycleInstalled = false;
 
@@ -173,65 +219,101 @@ function cancelPersistTimer(): void {
   }
 }
 
-function hydrateIfNeeded(): void {
-  if (isDemoMode()) return;
-  const currentGen = safeUiStoreGeneration();
-  if (hydratedGeneration === currentGen) return;
-  hydratedGeneration = currentGen;
-  stabilityMemory = new Map();
-  dirty = false;
-  cancelPersistTimer();
+function syncDirtyState(): void {
+  const epoch = getTelemetryToggleEpoch();
+  const gen = safeUiStoreGeneration();
+  if (dirtyEpoch !== epoch || dirtyGeneration !== gen) {
+    cancelPersistTimer();
+    dirtyDeltas.clear();
+    dirtyEpoch = epoch;
+    dirtyGeneration = gen;
+  }
+}
 
-  const raw = safeReadUiValue<unknown>(TELEMETRY_STABILITY_BUCKET_KEY, null);
-  if (!Array.isArray(raw)) return;
+function parseStoredBuckets(raw: readonly StoredStabilityBucket[] | undefined): Map<string, StabilityErrorBucket> {
+  const out = new Map<string, StabilityErrorBucket>();
+  if (!Array.isArray(raw)) return out;
   for (const item of raw) {
-    if (stabilityMemory.size >= MAX_STABILITY_BUCKETS) break;
+    if (out.size >= MAX_STABILITY_BUCKETS) break;
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    if (typeof rec.category !== "string" || !VALID_STABILITY_CATEGORIES.has(rec.category)) continue;
-    const category = rec.category as StabilityCategory;
-    const errorCode = sanitizeStabilityErrorCode(rec.error_code);
-    const count = clampCount(rec.count);
+    if (typeof item.category !== "string" || !VALID_STABILITY_CATEGORIES.has(item.category)) continue;
+    const category = item.category as StabilityCategory;
+    const errorCode = sanitizeStabilityErrorCode(item.error_code);
+    const count = clampCount(item.count);
     if (count < 1) continue;
     const key = bucketKey(category, errorCode);
-    const prev = stabilityMemory.get(key);
-    stabilityMemory.set(key, {
+    const prev = out.get(key);
+    out.set(key, {
       category,
       error_code: errorCode,
       count: clampCount((prev?.count ?? 0) + count),
     });
   }
+  return out;
 }
 
-function serializeBuckets(): StabilityErrorBucket[] {
-  return [...stabilityMemory.values()]
+function mergeWithDirtyDeltas(base: Map<string, StabilityErrorBucket>): Map<string, StabilityErrorBucket> {
+  syncDirtyState();
+  const merged = new Map<string, StabilityErrorBucket>();
+  for (const [k, v] of base) merged.set(k, { ...v });
+  for (const [k, delta] of dirtyDeltas) {
+    const existing = merged.get(k);
+    if (!existing && merged.size >= MAX_STABILITY_BUCKETS) continue;
+    merged.set(k, {
+      category: delta.category,
+      error_code: delta.error_code,
+      count: clampCount((existing?.count ?? 0) + delta.count),
+    });
+  }
+  return merged;
+}
+
+function serializeBucketMap(map: ReadonlyMap<string, StabilityErrorBucket>): StabilityErrorBucket[] {
+  return [...map.values()]
     .filter((entry) => entry.count >= 1)
     .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category) || a.error_code.localeCompare(b.error_code))
     .slice(0, MAX_STABILITY_BUCKETS);
 }
 
-export function flushStabilityTelemetryBucket(): void {
+export function flushStabilityTelemetryBucket(now = Date.now()): void {
   cancelPersistTimer();
-  if (!dirty || !canRecordTelemetry()) return;
-  if (hydratedGeneration !== safeUiStoreGeneration()) return;
-  dirty = false;
-  safeWriteUiValue(TELEMETRY_STABILITY_BUCKET_KEY, serializeBuckets());
+  try {
+    syncDirtyState();
+    if (dirtyDeltas.size === 0 || !canRecordTelemetry()) return;
+    const snapshot = new Map(dirtyDeltas);
+    const wrote = updateGlobalV3State((current) => {
+      const base = parseStoredBuckets(current.stability);
+      for (const [k, delta] of snapshot) {
+        const existing = base.get(k);
+        if (!existing && base.size >= MAX_STABILITY_BUCKETS) continue;
+        base.set(k, {
+          category: delta.category,
+          error_code: delta.error_code,
+          count: clampCount((existing?.count ?? 0) + delta.count),
+        });
+      }
+      return { ...current, stability: serializeBucketMap(base) };
+    }, now);
+    if (wrote) dirtyDeltas.clear();
+  } catch {}
 }
 
 function ensureLifecycleFlush(): void {
-  if (lifecycleInstalled || typeof window === "undefined") return;
-  lifecycleInstalled = true;
-  window.addEventListener("pagehide", flushStabilityTelemetryBucket);
-  window.addEventListener("beforeunload", flushStabilityTelemetryBucket);
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") flushStabilityTelemetryBucket();
-    });
-  }
+  if (lifecycleInstalled) return;
+  const onFlush = () => flushStabilityTelemetryBucket();
+  const winInstalled =
+    safeAddWindowListener("pagehide", onFlush) && safeAddWindowListener("beforeunload", onFlush);
+  safeAddDocumentListener("visibilitychange", () => {
+    try {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        flushStabilityTelemetryBucket();
+      }
+    } catch {}
+  });
+  if (winInstalled) lifecycleInstalled = true;
 }
 
 function schedulePersist(): void {
-  dirty = true;
   ensureLifecycleFlush();
   if (persistTimer !== null) return;
   persistTimer = setTimeout(() => {
@@ -240,31 +322,31 @@ function schedulePersist(): void {
   }, TELEMETRY_STABILITY_FLUSH_INTERVAL_MS);
 }
 
-/** Record a closed-enum stability error counter into the bounded local bucket. */
+/** Record a closed-enum stability error counter into the bounded device-wide bucket. */
 export function recordStabilityError(category: StabilityCategory, errorCode: string): void {
-  if (!VALID_STABILITY_CATEGORIES.has(category) || !canRecordTelemetry()) return;
-  hydrateIfNeeded();
-  const safeCode = sanitizeStabilityErrorCode(errorCode);
-  const key = bucketKey(category, safeCode);
-  const existing = stabilityMemory.get(key);
-  if (!existing && stabilityMemory.size >= MAX_STABILITY_BUCKETS) return;
-  stabilityMemory.set(key, {
-    category,
-    error_code: safeCode,
-    count: clampCount((existing?.count ?? 0) + 1),
-  });
-  schedulePersist();
+  try {
+    if (!VALID_STABILITY_CATEGORIES.has(category) || !canRecordTelemetry()) return;
+    syncDirtyState();
+    const safeCode = sanitizeStabilityErrorCode(errorCode);
+    const key = bucketKey(category, safeCode);
+    const combined = mergeWithDirtyDeltas(parseStoredBuckets(readGlobalV3State().stability));
+    if (!combined.has(key) && combined.size >= MAX_STABILITY_BUCKETS) return;
+    const prev = dirtyDeltas.get(key);
+    dirtyDeltas.set(key, {
+      category,
+      error_code: safeCode,
+      count: clampCount((prev?.count ?? 0) + 1),
+    });
+    schedulePersist();
+  } catch {}
 }
 
 export function clearStabilityTelemetryState(): void {
   cancelPersistTimer();
-  stabilityMemory.clear();
-  dirty = false;
-  hydratedGeneration = safeUiStoreGeneration();
-  if (!isDemoMode()) {
-    safeRemoveUiValue(TELEMETRY_STABILITY_BUCKET_KEY);
-    safeRemoveUiValue(TELEMETRY_STABILITY_LAST_REPORTED_KEY);
-  }
+  dirtyDeltas.clear();
+  dirtyEpoch = getTelemetryToggleEpoch();
+  dirtyGeneration = safeUiStoreGeneration();
+  invalidateActiveUpdateStage();
 }
 
 export function snapshotStabilityErrorsForReport(): {
@@ -272,8 +354,8 @@ export function snapshotStabilityErrorsForReport(): {
   counts: Record<string, number>;
 } {
   if (!canRecordTelemetry()) return { errors: [], counts: {} };
-  hydrateIfNeeded();
-  const errors = serializeBuckets();
+  const merged = mergeWithDirtyDeltas(parseStoredBuckets(readGlobalV3State().stability));
+  const errors = serializeBucketMap(merged);
   const counts: Record<string, number> = {};
   for (const item of errors) {
     counts[bucketKey(item.category, item.error_code)] = item.count;
@@ -281,32 +363,101 @@ export function snapshotStabilityErrorsForReport(): {
   return { errors, counts };
 }
 
-export function acknowledgeStabilityErrorsFlushed(
-  flushedCounts: Readonly<Record<string, number>>,
-): void {
-  if (!canRecordTelemetry()) return;
-  hydrateIfNeeded();
-  for (const [key, delta] of Object.entries(flushedCounts)) {
-    const existing = stabilityMemory.get(key);
-    if (!existing) continue;
-    const remaining = existing.count - clampCount(delta);
-    if (remaining <= 0) stabilityMemory.delete(key);
-    else stabilityMemory.set(key, { ...existing, count: remaining });
-  }
-  cancelPersistTimer();
-  dirty = false;
-  safeWriteUiValue(TELEMETRY_STABILITY_BUCKET_KEY, serializeBuckets());
+/** Freeze a bounded pending stability batch inside global `v3` storage (P1-4). */
+export function freezeStabilityPendingBatch(input: {
+  periodStartMs: number;
+  periodEndMs: number;
+  now: number;
+}): StoredPendingStabilityBatch | null {
+  if (!canRecordTelemetry()) return null;
+  flushStabilityTelemetryBucket(input.now);
+  const existingPending = readGlobalV3State().stabilityPending;
+  if (existingPending) return existingPending;
+
+  const { errors } = snapshotStabilityErrorsForReport();
+  if (errors.length === 0) return null;
+
+  const batch: StoredPendingStabilityBatch = {
+    batchId: randomBatchId(),
+    periodStartMs: input.periodStartMs,
+    periodEndMs: input.periodEndMs,
+    errors: errors.map((e) => ({ ...e })),
+  };
+
+  const froze = updateGlobalV3State((current) => {
+    if (current.stabilityPending) return current;
+    const live = parseStoredBuckets(current.stability);
+    for (const item of batch.errors) {
+      if (!VALID_STABILITY_CATEGORIES.has(item.category)) continue;
+      const key = bucketKey(item.category as StabilityCategory, sanitizeStabilityErrorCode(item.error_code));
+      const existing = live.get(key);
+      if (!existing) continue;
+      const remaining = existing.count - clampCount(item.count);
+      if (remaining <= 0) live.delete(key);
+      else live.set(key, { ...existing, count: remaining });
+    }
+    return {
+      ...current,
+      stability: serializeBucketMap(live),
+      stabilityPending: batch,
+    };
+  }, input.now);
+
+  return froze ? (readGlobalV3State().stabilityPending ?? batch) : null;
+}
+
+export function acknowledgeStabilityPendingBatch(batchId: string, now = Date.now()): boolean {
+  if (!canRecordTelemetry()) return false;
+  let acked = false;
+  updateGlobalV3State((current) => {
+    const pending = current.stabilityPending;
+    if (!pending || pending.batchId !== batchId) return current;
+    acked = true;
+    const nextCursor = Math.max(current.stabilityLastSentAt ?? 0, pending.periodEndMs);
+    const { stabilityPending: _p, stabilityRetry: _r, ...rest } = current;
+    return { ...rest, stabilityLastSentAt: nextCursor };
+  }, now);
+  return acked;
 }
 
 // ── Software Update State Machine Observer ──────────────────────────────────
 
-let activeUpdateStage: { stage: UpdateOutcomeStage; startedAt: number; component: UpdateOutcomeComponent } | null = null;
+let activeUpdateStage: {
+  stage: UpdateOutcomeStage;
+  startedAt: number;
+  component: UpdateOutcomeComponent;
+  explicitComponent: boolean;
+} | null = null;
+let pendingCheckComponent: UpdateOutcomeComponent | null = null;
+let gateUnsubscribed = false;
 
-function resolveUpdateComponent(state: SoftwareUpdateState): UpdateOutcomeComponent {
-  const raw = (state.currentComponent ?? state.targets[0]?.kind ?? "shell").toLowerCase();
-  if (raw === "runtime") return "runtime";
-  if (raw === "ui") return "ui";
-  return "shell";
+export function invalidateActiveUpdateStage(): void {
+  activeUpdateStage = null;
+  pendingCheckComponent = null;
+}
+
+function ensureUpdateGateSubscription(): void {
+  if (gateUnsubscribed) return;
+  gateUnsubscribed = true;
+  subscribeTelemetryGateChange(() => {
+    invalidateActiveUpdateStage();
+  });
+}
+
+function explicitComponentOf(raw: unknown): UpdateOutcomeComponent | null {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (value === "runtime") return "runtime";
+  if (value === "ui") return "ui";
+  if (value === "app" || value === "shell") return "shell";
+  return null;
+}
+
+function resolveStateComponent(state: SoftwareUpdateState): { component: UpdateOutcomeComponent; explicit: boolean } {
+  const fromCurrent = explicitComponentOf(state.currentComponent);
+  if (fromCurrent) return { component: fromCurrent, explicit: true };
+  const fromTarget = explicitComponentOf(state.targets[0]?.kind);
+  if (fromTarget) return { component: fromTarget, explicit: true };
+  return { component: "shell", explicit: false };
 }
 
 function phaseToStage(phase: SoftwareUpdateState["phase"]): UpdateOutcomeStage | null {
@@ -316,37 +467,91 @@ function phaseToStage(phase: SoftwareUpdateState["phase"]): UpdateOutcomeStage |
   return null;
 }
 
+/** Remember which component was requested in `checkSoftwareUpdate(component)`. */
+export function markSoftwareUpdateCheckRequested(component: SoftwareUpdateComponent = "all"): void {
+  ensureUpdateGateSubscription();
+  if (!canRecordTelemetry()) {
+    pendingCheckComponent = null;
+    return;
+  }
+  pendingCheckComponent = explicitComponentOf(component);
+}
+
 /**
- * Pure transition observer called from `acceptSoftwareUpdateState(next)`.
- * Returns an `UpdateOutcomeInput` whenever an active check/download/install
- * stage reaches a terminal outcome (`success`, `failed`, or `cancelled`).
+ * Transition observer called from `acceptSoftwareUpdateState(next)`.
+ * - Enforces eligible start & gate continuity (P1-2): never tracks or emits when
+ *   telemetry is blocked (including non-replay `#/guide`), and requires an eligible
+ *   start for every terminal outcome.
+ * - Carries requested check component and tracks same-phase component switches.
  */
 export function observeSoftwareUpdateTransition(
   prev: SoftwareUpdateState,
   next: SoftwareUpdateState,
   now = Date.now(),
 ): UpdateOutcomeInput | null {
-  if (prev.phase === next.phase) return null;
-
-  const nextStage = phaseToStage(next.phase);
-  if (nextStage) {
-    activeUpdateStage = {
-      stage: nextStage,
-      startedAt: now,
-      component: resolveUpdateComponent(next),
-    };
+  ensureUpdateGateSubscription();
+  if (!canRecordTelemetry()) {
+    invalidateActiveUpdateStage();
     return null;
   }
 
   const prevStage = phaseToStage(prev.phase);
-  if (!prevStage) return null;
+  const nextStage = phaseToStage(next.phase);
 
-  const startedAt = activeUpdateStage?.stage === prevStage ? activeUpdateStage.startedAt : now;
-  const component =
-    activeUpdateStage?.stage === prevStage
+  // Follow same-phase component changes (e.g. downloading runtime -> downloading ui).
+  if (prev.phase === next.phase) {
+    if (nextStage && activeUpdateStage && activeUpdateStage.stage === nextStage) {
+      const nextExplicit = explicitComponentOf(next.currentComponent);
+      if (nextExplicit && nextExplicit !== activeUpdateStage.component) {
+        const finished = activeUpdateStage;
+        activeUpdateStage = {
+          stage: nextStage,
+          startedAt: now,
+          component: nextExplicit,
+          explicitComponent: true,
+        };
+        return {
+          component: finished.component,
+          stage: finished.stage,
+          outcome: "success",
+          mirrorSource: prev.downloadSource ?? next.downloadSource,
+          durationMs: Math.max(0, Math.min(3_600_000, Math.trunc(now - finished.startedAt))),
+          bytes: Math.max(0, Math.min(2_147_483_648, Math.trunc(prev.downloadedBytes || 0))),
+        };
+      }
+    }
+    return null;
+  }
+
+  if (nextStage) {
+    const resolved = resolveStateComponent(next);
+    const component =
+      nextStage === "check" && !resolved.explicit && pendingCheckComponent
+        ? pendingCheckComponent
+        : resolved.component;
+    const explicitComponent =
+      resolved.explicit || (nextStage === "check" && pendingCheckComponent !== null);
+    activeUpdateStage = { stage: nextStage, startedAt: now, component, explicitComponent };
+    return null;
+  }
+
+  // Require an eligible start for any terminal outcome.
+  if (!prevStage || !activeUpdateStage || activeUpdateStage.stage !== prevStage) {
+    invalidateActiveUpdateStage();
+    return null;
+  }
+
+  const startedAt = activeUpdateStage.startedAt;
+  const nextExplicit = explicitComponentOf(next.currentComponent);
+  const nextResolved = resolveStateComponent(next);
+  const component: UpdateOutcomeComponent = nextExplicit
+    ? nextExplicit
+    : activeUpdateStage.explicitComponent
       ? activeUpdateStage.component
-      : resolveUpdateComponent(next.targets.length > 0 ? next : prev);
-  activeUpdateStage = null;
+      : nextResolved.explicit
+        ? nextResolved.component
+        : activeUpdateStage.component;
+  invalidateActiveUpdateStage();
 
   const durationMs = Math.max(0, Math.min(3_600_000, Math.trunc(now - startedAt)));
   const bytes = Math.max(0, Math.min(2_147_483_648, Math.trunc(next.downloadedBytes || prev.downloadedBytes || 0)));
@@ -395,8 +600,8 @@ export function observeSoftwareUpdateTransition(
 
 export function __resetStabilityTelemetryForTests(): void {
   cancelPersistTimer();
-  stabilityMemory.clear();
-  dirty = false;
-  hydratedGeneration = -1;
-  activeUpdateStage = null;
+  dirtyDeltas.clear();
+  dirtyEpoch = -1;
+  dirtyGeneration = -1;
+  invalidateActiveUpdateStage();
 }

@@ -1,5 +1,4 @@
 import type { ComposerModelSelection } from "@/components/chat/composer-types";
-import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 // Carries the picker selection across the panel composer → detail navigation.
 // This is intentionally renderer-memory only: overrides should die with the
@@ -37,7 +36,6 @@ export function rememberSessionModelOverride(
 ): void {
   if (!sessionId || !isValid(selection)) return;
   overrides.set(sessionId, { ...selection });
-  recordFeatureUsed("chat_model_switch");
 }
 
 export function readSessionModelOverride(sessionId: string): ComposerModelSelection | null {

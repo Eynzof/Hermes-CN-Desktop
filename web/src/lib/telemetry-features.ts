@@ -2,24 +2,30 @@
 //
 // Strict 1:1 parity with `hermes-hub-infra/internal/telemetry/catalog.go:5-57` and
 // `docs/PROTOCOL.md`. Never records custom names, prompts, URLs, session IDs,
-// project IDs, or local paths. Zero writes in Demo Mode (H258), while opt-out is
-// active, or before first-run onboarding finishes (#962).
-import { isDemoMode } from "@/demo/flag";
-import { queryClient } from "./query-client";
-import { readSessionGroupingState } from "./session-folders";
-import { canonicalChannelKey, isMobileSession, parseStatusPlatformChannelKey } from "./source-meta";
+// project IDs, or local paths. Persists device-wide inside global `v3` storage
+// (`hermes.telemetry-monthly-id`) so opt-out and delivery stay uniform across
+// all profiles (P1-1), freezes pending batches across lost responses (P1-4),
+// and guarantees zero writes in Demo Mode (H258) or first-run onboarding (#962).
 import {
   canRecordTelemetry,
-  safeReadUiValue,
-  safeRemoveUiValue,
+  getTelemetryToggleEpoch,
+  safeAddDocumentListener,
+  safeAddWindowListener,
   safeUiStoreGeneration,
-  safeWriteUiValue,
 } from "./telemetry-gate";
-import { verifyWebappServing, type WebappAccessStatus } from "./webapp-access-api";
-import { readWorkspaceProjects } from "./workspaces";
+import {
+  LEGACY_FEATURE_BUCKET_KEY,
+  LEGACY_FEATURE_LAST_REPORTED_KEY,
+  randomBatchId,
+  readGlobalV3State,
+  updateGlobalV3State,
+  type StoredFeatureBucketEntry,
+  type StoredPendingFeatureBatch,
+} from "./telemetry-store";
 
-export const TELEMETRY_FEATURE_BUCKET_KEY = "hermes.telemetry-feature-bucket";
-export const TELEMETRY_FEATURE_LAST_REPORTED_KEY = "hermes.telemetry-feature-usage-last-reported-at";
+/** Legacy per-profile keys retained only as exported references / cleanup targets. */
+export const TELEMETRY_FEATURE_BUCKET_KEY = LEGACY_FEATURE_BUCKET_KEY;
+export const TELEMETRY_FEATURE_LAST_REPORTED_KEY = LEGACY_FEATURE_LAST_REPORTED_KEY;
 export const TELEMETRY_FEATURE_FLUSH_INTERVAL_MS = 60_000;
 export const TELEMETRY_VISIT_DWELL_MS = 3_000;
 export const MAX_FEATURE_COUNT = 9_999;
@@ -40,12 +46,7 @@ const VALID_ITEM_COUNT_BUCKETS = new Set<string>(["0", "1", "2-5", "6+"]);
 
 /**
  * Exact 51-item closed-enum catalog matching `hermes-hub-infra/internal/telemetry/catalog.go`.
- * - workbench: 15
- * - collab: 6
- * - im: 7
- * - extensions: 5
- * - capabilities: 10
- * - system: 8
+ * - workbench: 15, collab: 6, im: 7, extensions: 5, capabilities: 10, system: 8
  */
 export const TELEMETRY_FEATURE_GROUPS = {
   chat_standard: "workbench",
@@ -128,6 +129,13 @@ export interface FeatureSnapshotResult {
   counts: Record<string, { used: number; visit: number }>;
 }
 
+interface FeatureDirtyDelta {
+  used: number;
+  visit: number;
+  configured?: boolean;
+  bucket?: ItemCountBucket;
+}
+
 export function isTelemetryFeatureId(value: unknown): value is TelemetryFeatureId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(TELEMETRY_FEATURE_GROUPS, value);
 }
@@ -157,9 +165,9 @@ export function toProfileCountBucket(count: number): ProfileCountBucket | undefi
   return "4+";
 }
 
-let memoryBucket = new Map<TelemetryFeatureId, FeatureBucketEntry>();
-let hydratedGeneration = -1;
-let dirty = false;
+let dirtyDeltas = new Map<TelemetryFeatureId, FeatureDirtyDelta>();
+let dirtyEpoch = -1;
+let dirtyGeneration = -1;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let lifecycleInstalled = false;
 
@@ -170,65 +178,106 @@ function cancelPersistTimer(): void {
   }
 }
 
-function hydrateFromUiStoreIfNeeded(): void {
-  if (isDemoMode()) return;
-  const currentGen = safeUiStoreGeneration();
-  if (hydratedGeneration === currentGen) return;
-  hydratedGeneration = currentGen;
-  memoryBucket = new Map();
-  dirty = false;
-  cancelPersistTimer();
+function syncDirtyState(): void {
+  const epoch = getTelemetryToggleEpoch();
+  const gen = safeUiStoreGeneration();
+  if (dirtyEpoch !== epoch || dirtyGeneration !== gen) {
+    cancelPersistTimer();
+    dirtyDeltas.clear();
+    dirtyEpoch = epoch;
+    dirtyGeneration = gen;
+  }
+}
 
-  const raw = safeReadUiValue<unknown>(TELEMETRY_FEATURE_BUCKET_KEY, null);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+function parseStoredFeatures(
+  raw: Readonly<Record<string, StoredFeatureBucketEntry>> | undefined,
+): Map<TelemetryFeatureId, FeatureBucketEntry> {
+  const out = new Map<TelemetryFeatureId, FeatureBucketEntry>();
+  if (!raw || typeof raw !== "object") return out;
+  for (const [key, value] of Object.entries(raw)) {
     if (!isTelemetryFeatureId(key) || !value || typeof value !== "object" || Array.isArray(value)) continue;
-    const entry = value as Record<string, unknown>;
+    const used = clampFeatureCount(value.used);
+    const visit = clampFeatureCount(value.visit);
+    const configured = value.configured === true;
+    const bucket = sanitizeItemCountBucket(value.bucket);
+    if (used === 0 && visit === 0 && !configured && bucket === undefined) continue;
+    out.set(key, { used, visit, configured, ...(bucket ? { bucket } : {}) });
+  }
+  return out;
+}
+
+function mergeWithDirtyDeltas(
+  base: Map<TelemetryFeatureId, FeatureBucketEntry>,
+): Map<TelemetryFeatureId, FeatureBucketEntry> {
+  syncDirtyState();
+  const merged = new Map<TelemetryFeatureId, FeatureBucketEntry>();
+  for (const [id, entry] of base) merged.set(id, { ...entry });
+  for (const [id, delta] of dirtyDeltas) {
+    const existing = merged.get(id) ?? { used: 0, visit: 0, configured: false };
+    const used = clampFeatureCount(existing.used + delta.used);
+    const visit = clampFeatureCount(existing.visit + delta.visit);
+    const configured = delta.configured !== undefined ? delta.configured : existing.configured;
+    const bucket = delta.bucket !== undefined ? delta.bucket : existing.bucket;
+    if (used === 0 && visit === 0 && !configured && bucket === undefined) merged.delete(id);
+    else merged.set(id, { used, visit, configured, ...(bucket ? { bucket } : {}) });
+  }
+  return merged;
+}
+
+function serializeFeatureMap(
+  map: ReadonlyMap<TelemetryFeatureId, FeatureBucketEntry>,
+): Record<string, StoredFeatureBucketEntry> {
+  const out: Record<string, StoredFeatureBucketEntry> = {};
+  for (const [id, entry] of map) {
     const used = clampFeatureCount(entry.used);
     const visit = clampFeatureCount(entry.visit);
     const configured = entry.configured === true;
     const bucket = sanitizeItemCountBucket(entry.bucket);
     if (used === 0 && visit === 0 && !configured && bucket === undefined) continue;
-    memoryBucket.set(key, { used, visit, configured, ...(bucket ? { bucket } : {}) });
-  }
-}
-
-function serializeBucket(): Record<string, FeatureBucketEntry> {
-  const out: Record<string, FeatureBucketEntry> = {};
-  for (const [id, entry] of memoryBucket) {
-    if (entry.used === 0 && entry.visit === 0 && !entry.configured && entry.bucket === undefined) continue;
-    out[id] = {
-      used: clampFeatureCount(entry.used),
-      visit: clampFeatureCount(entry.visit),
-      configured: entry.configured === true,
-      ...(entry.bucket ? { bucket: entry.bucket } : {}),
-    };
+    out[id] = { used, visit, configured, ...(bucket ? { bucket } : {}) };
   }
   return out;
 }
 
-export function flushFeatureTelemetryBucket(): void {
+export function flushFeatureTelemetryBucket(now = Date.now()): void {
   cancelPersistTimer();
-  if (!dirty || !canRecordTelemetry()) return;
-  if (hydratedGeneration !== safeUiStoreGeneration()) return;
-  dirty = false;
-  safeWriteUiValue(TELEMETRY_FEATURE_BUCKET_KEY, serializeBucket());
+  try {
+    syncDirtyState();
+    if (dirtyDeltas.size === 0 || !canRecordTelemetry()) return;
+    const snapshot = new Map(dirtyDeltas);
+    const wrote = updateGlobalV3State((current) => {
+      const base = parseStoredFeatures(current.features);
+      for (const [id, delta] of snapshot) {
+        const existing = base.get(id) ?? { used: 0, visit: 0, configured: false };
+        const used = clampFeatureCount(existing.used + delta.used);
+        const visit = clampFeatureCount(existing.visit + delta.visit);
+        const configured = delta.configured !== undefined ? delta.configured : existing.configured;
+        const bucket = delta.bucket !== undefined ? delta.bucket : existing.bucket;
+        if (used === 0 && visit === 0 && !configured && bucket === undefined) base.delete(id);
+        else base.set(id, { used, visit, configured, ...(bucket ? { bucket } : {}) });
+      }
+      return { ...current, features: serializeFeatureMap(base) };
+    }, now);
+    if (wrote) dirtyDeltas.clear();
+  } catch {}
 }
 
 function ensureLifecycleFlush(): void {
-  if (lifecycleInstalled || typeof window === "undefined") return;
-  lifecycleInstalled = true;
-  window.addEventListener("pagehide", flushFeatureTelemetryBucket);
-  window.addEventListener("beforeunload", flushFeatureTelemetryBucket);
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") flushFeatureTelemetryBucket();
-    });
-  }
+  if (lifecycleInstalled) return;
+  const onFlush = () => flushFeatureTelemetryBucket();
+  const winInstalled =
+    safeAddWindowListener("pagehide", onFlush) && safeAddWindowListener("beforeunload", onFlush);
+  safeAddDocumentListener("visibilitychange", () => {
+    try {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        flushFeatureTelemetryBucket();
+      }
+    } catch {}
+  });
+  if (winInstalled) lifecycleInstalled = true;
 }
 
 function schedulePersist(): void {
-  dirty = true;
   ensureLifecycleFlush();
   if (persistTimer !== null) return;
   persistTimer = setTimeout(() => {
@@ -237,13 +286,22 @@ function schedulePersist(): void {
   }, TELEMETRY_FEATURE_FLUSH_INTERVAL_MS);
 }
 
-function ensureEntry(featureId: TelemetryFeatureId): FeatureBucketEntry {
-  let entry = memoryBucket.get(featureId);
-  if (!entry) {
-    entry = { used: 0, visit: 0, configured: false };
-    memoryBucket.set(featureId, entry);
+function ensureDelta(featureId: TelemetryFeatureId): FeatureDirtyDelta {
+  syncDirtyState();
+  let delta = dirtyDeltas.get(featureId);
+  if (!delta) {
+    delta = { used: 0, visit: 0 };
+    dirtyDeltas.set(featureId, delta);
   }
-  return entry;
+  return delta;
+}
+
+function currentCombinedMap(): Map<TelemetryFeatureId, FeatureBucketEntry> {
+  return mergeWithDirtyDeltas(parseStoredFeatures(readGlobalV3State().features));
+}
+
+export function getLiveFeatureUsedCount(featureId: TelemetryFeatureId): number {
+  return currentCombinedMap().get(featureId)?.used ?? 0;
 }
 
 /** Record a real user interaction for one of the 51 closed-enum features. */
@@ -251,22 +309,24 @@ export function recordFeatureUsed(
   featureId: TelemetryFeatureId,
   itemCountBucket?: ItemCountBucket,
 ): void {
-  if (!isTelemetryFeatureId(featureId) || !canRecordTelemetry()) return;
-  hydrateFromUiStoreIfNeeded();
-  const entry = ensureEntry(featureId);
-  entry.used = clampFeatureCount(entry.used + 1);
-  const bucket = sanitizeItemCountBucket(itemCountBucket);
-  if (bucket !== undefined) entry.bucket = bucket;
-  schedulePersist();
+  try {
+    if (!isTelemetryFeatureId(featureId) || !canRecordTelemetry()) return;
+    const delta = ensureDelta(featureId);
+    delta.used = clampFeatureCount(delta.used + 1);
+    const bucket = sanitizeItemCountBucket(itemCountBucket);
+    if (bucket !== undefined) delta.bucket = bucket;
+    schedulePersist();
+  } catch {}
 }
 
 /** Record a valid page visit (>= 3s dwell on a canonical route). */
 export function recordFeatureVisit(featureId: TelemetryFeatureId): void {
-  if (!isTelemetryFeatureId(featureId) || !canRecordTelemetry()) return;
-  hydrateFromUiStoreIfNeeded();
-  const entry = ensureEntry(featureId);
-  entry.visit = clampFeatureCount(entry.visit + 1);
-  schedulePersist();
+  try {
+    if (!isTelemetryFeatureId(featureId) || !canRecordTelemetry()) return;
+    const delta = ensureDelta(featureId);
+    delta.visit = clampFeatureCount(delta.visit + 1);
+    schedulePersist();
+  } catch {}
 }
 
 /** Update configured state (and optional coarse scale bucket) for a feature. */
@@ -275,88 +335,121 @@ export function setFeatureConfigured(
   configured: boolean,
   itemCountBucket?: ItemCountBucket,
 ): void {
-  if (!isTelemetryFeatureId(featureId) || !canRecordTelemetry()) return;
-  hydrateFromUiStoreIfNeeded();
-  const nextConfigured = configured === true;
-  const bucket = sanitizeItemCountBucket(itemCountBucket);
-  const existing = memoryBucket.get(featureId);
-  if (!existing && !nextConfigured && bucket === undefined) return;
-  const entry = existing ?? ensureEntry(featureId);
-  if (entry.configured === nextConfigured && (bucket === undefined || entry.bucket === bucket)) {
-    return;
-  }
-  entry.configured = nextConfigured;
-  if (bucket !== undefined) entry.bucket = bucket;
-  schedulePersist();
+  try {
+    if (!isTelemetryFeatureId(featureId) || !canRecordTelemetry()) return;
+    const nextConfigured = configured === true;
+    const bucket = sanitizeItemCountBucket(itemCountBucket);
+    const current = currentCombinedMap().get(featureId);
+    if (!current && !nextConfigured && bucket === undefined) return;
+    if (
+      current &&
+      current.configured === nextConfigured &&
+      (bucket === undefined || current.bucket === bucket)
+    ) {
+      return;
+    }
+    const delta = ensureDelta(featureId);
+    delta.configured = nextConfigured;
+    if (bucket !== undefined) delta.bucket = bucket;
+    schedulePersist();
+  } catch {}
 }
 
-/** Immediately wipe in-memory + persisted feature counters and cursor (opt-out). */
+/** Immediately wipe in-memory dirty deltas & timers (global storage cleared by telemetry-store). */
 export function clearFeatureTelemetryState(): void {
   cancelPersistTimer();
-  memoryBucket.clear();
-  dirty = false;
-  hydratedGeneration = safeUiStoreGeneration();
-  if (!isDemoMode()) {
-    safeRemoveUiValue(TELEMETRY_FEATURE_BUCKET_KEY);
-    safeRemoveUiValue(TELEMETRY_FEATURE_LAST_REPORTED_KEY);
-  }
+  dirtyDeltas.clear();
+  dirtyEpoch = getTelemetryToggleEpoch();
+  dirtyGeneration = safeUiStoreGeneration();
 }
 
-/** Build deterministic, server-validated feature list plus flushed count snapshot. */
+/** Build deterministic, server-validated feature list from live global bucket + dirty deltas. */
 export function snapshotFeatureTelemetryForReport(): FeatureSnapshotResult {
   if (!canRecordTelemetry()) return { items: [], counts: {} };
-  hydrateFromUiStoreIfNeeded();
+  const combined = currentCombinedMap();
   const items: TelemetryFeatureItem[] = [];
   const counts: Record<string, { used: number; visit: number }> = {};
-  const ids = [...memoryBucket.keys()].sort();
+  const ids = [...combined.keys()].sort();
   for (const id of ids) {
     if (items.length >= MAX_FEATURES_PER_REPORT) break;
     if (!isTelemetryFeatureId(id)) continue;
-    const entry = memoryBucket.get(id);
+    const entry = combined.get(id);
     if (!entry) continue;
     const used = clampFeatureCount(entry.used);
     const visit = clampFeatureCount(entry.visit);
     const configured = entry.configured === true;
     if (used === 0 && visit === 0 && !configured) continue;
-    const item: TelemetryFeatureItem = {
+    items.push({
       feature_id: id,
       feature_group: TELEMETRY_FEATURE_GROUPS[id],
       used_count: used,
       visit_count: visit,
       configured,
       ...(entry.bucket ? { item_count_bucket: entry.bucket } : {}),
-    };
-    items.push(item);
-    if (used > 0 || visit > 0) {
-      counts[id] = { used, visit };
-    }
+    });
+    if (used > 0 || visit > 0) counts[id] = { used, visit };
   }
   return { items, counts };
 }
 
 /**
- * Subtract flushed counts ONLY after the server confirmed HTTP 200 `{}` and
- * `toggleEpoch` has not changed. Preserves any events recorded while the POST
- * was in flight and retains `configured` state for subsequent daily snapshots.
+ * Freeze a bounded pending `feature_usage_daily` batch inside global `v3` storage
+ * and subtract its frozen counts from the live incremental bucket atomically (P1-4).
  */
-export function acknowledgeFeatureTelemetryFlushed(
-  flushedCounts: Readonly<Record<string, { used: number; visit: number }>>,
-): void {
-  if (!canRecordTelemetry()) return;
-  hydrateFromUiStoreIfNeeded();
-  for (const [id, delta] of Object.entries(flushedCounts)) {
-    if (!isTelemetryFeatureId(id)) continue;
-    const entry = memoryBucket.get(id);
-    if (!entry) continue;
-    entry.used = Math.max(0, clampFeatureCount(entry.used) - clampFeatureCount(delta.used));
-    entry.visit = Math.max(0, clampFeatureCount(entry.visit) - clampFeatureCount(delta.visit));
-    if (entry.used === 0 && entry.visit === 0 && !entry.configured) {
-      memoryBucket.delete(id);
+export function freezeFeaturePendingBatch(input: {
+  periodStartMs: number;
+  periodEndMs: number;
+  installKind?: string;
+  connectionMode?: string;
+  profileCountBucket?: ProfileCountBucket;
+  now: number;
+}): StoredPendingFeatureBatch | null {
+  if (!canRecordTelemetry()) return null;
+  flushFeatureTelemetryBucket(input.now);
+  const existingPending = readGlobalV3State().featurePending;
+  if (existingPending) return existingPending;
+
+  const { items } = snapshotFeatureTelemetryForReport();
+  const batch: StoredPendingFeatureBatch = {
+    batchId: randomBatchId(),
+    periodStartMs: input.periodStartMs,
+    periodEndMs: input.periodEndMs,
+    items: items.map((item) => ({ ...item })),
+    ...(input.installKind ? { installKind: input.installKind } : {}),
+    ...(input.connectionMode ? { connectionMode: input.connectionMode } : {}),
+    ...(input.profileCountBucket ? { profileCountBucket: input.profileCountBucket } : {}),
+  };
+
+  const froze = updateGlobalV3State((current) => {
+    if (current.featurePending) return current;
+    const live = parseStoredFeatures(current.features);
+    for (const item of batch.items) {
+      if (!isTelemetryFeatureId(item.feature_id)) continue;
+      const entry = live.get(item.feature_id);
+      if (!entry) continue;
+      entry.used = Math.max(0, clampFeatureCount(entry.used) - clampFeatureCount(item.used_count));
+      entry.visit = Math.max(0, clampFeatureCount(entry.visit) - clampFeatureCount(item.visit_count));
+      if (entry.used === 0 && entry.visit === 0 && !entry.configured) live.delete(item.feature_id);
     }
-  }
-  cancelPersistTimer();
-  dirty = false;
-  safeWriteUiValue(TELEMETRY_FEATURE_BUCKET_KEY, serializeBucket());
+    return { ...current, features: serializeFeatureMap(live), featurePending: batch };
+  }, input.now);
+
+  return froze ? (readGlobalV3State().featurePending ?? batch) : null;
+}
+
+/** Clear ONLY the acknowledged pending batch and advance cursor to its frozen periodEndMs. */
+export function acknowledgeFeaturePendingBatch(batchId: string, now = Date.now()): boolean {
+  if (!canRecordTelemetry()) return false;
+  let acked = false;
+  updateGlobalV3State((current) => {
+    const pending = current.featurePending;
+    if (!pending || pending.batchId !== batchId) return current;
+    acked = true;
+    const nextCursor = Math.max(current.featureLastSentAt ?? 0, pending.periodEndMs);
+    const { featurePending: _p, featureRetry: _r, ...rest } = current;
+    return { ...rest, featureLastSentAt: nextCursor };
+  }, now);
+  return acked;
 }
 
 /**
@@ -404,310 +497,9 @@ export function resolveRouteFeatureId(pathname: string): TelemetryFeatureId | nu
   return null;
 }
 
-const IM_PLATFORM_TO_FEATURE: Readonly<Record<string, TelemetryFeatureId>> = {
-  feishu: "im_feishu",
-  lark: "im_feishu",
-  weixin: "im_weixin",
-  wechat: "im_weixin",
-  dingtalk: "im_dingtalk",
-  wecom: "im_wecom",
-  qq: "im_qq",
-  qqbot: "im_qq",
-};
-
-function firstCachedData<T>(prefix: readonly unknown[]): T | undefined {
-  try {
-    for (const [, data] of queryClient.getQueriesData<T>({ queryKey: prefix })) {
-      if (data !== undefined && data !== null) return data;
-    }
-  } catch {
-    // Ignore cache inspection errors.
-  }
-  return undefined;
-}
-
-function sessionTimestampMs(session: Record<string, unknown>): number | null {
-  for (const key of ["ended_at", "updated_at", "started_at"]) {
-    const value = session[key];
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-      return value > 100_000_000_000 ? value : value * 1000;
-    }
-    if (typeof value === "string" && value.trim()) {
-      const parsed = Date.parse(value);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    }
-  }
-  return null;
-}
-
-/**
- * Read-only capability snapshot invoked once right before the 24h rollup.
- * Reads ONLY already-cached TanStack Query data and local `ui-store` state —
- * issues zero network requests and extracts only booleans & coarse buckets.
- */
-export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
-  profileCountBucket?: ProfileCountBucket;
-} {
-  if (!canRecordTelemetry()) return {};
-  let profileCountBucket: ProfileCountBucket | undefined;
-
-  try {
-    const folders = readSessionGroupingState().folders;
-    setFeatureConfigured("chat_folders", folders.length > 0, toItemCountBucket(folders.length));
-  } catch {}
-
-  try {
-    const projects = readWorkspaceProjects();
-    setFeatureConfigured("projects", projects.length > 0, toItemCountBucket(projects.length));
-  } catch {}
-
-  try {
-    const profiles = firstCachedData<Array<{ name?: string }>>(["profiles"]);
-    if (Array.isArray(profiles) && profiles.length > 0) {
-      profileCountBucket = toProfileCountBucket(profiles.length);
-      setFeatureConfigured("profiles_multi", profiles.length >= 2, toItemCountBucket(profiles.length));
-    }
-  } catch {}
-
-  try {
-    const roster = firstCachedData<Array<Record<string, unknown>>>(["agents", "roster"]);
-    if (Array.isArray(roster)) {
-      const agentCount = roster.filter((row) => Boolean(row && (row.botMeta || row.bot_meta || row.isAgent))).length;
-      setFeatureConfigured("agents_multi", agentCount > 0, toItemCountBucket(agentCount));
-    }
-  } catch {}
-
-  try {
-    const rooms = firstCachedData<Array<{ disbanded_at?: unknown }>>(["groups", "list"]);
-    if (Array.isArray(rooms)) {
-      const liveCount = rooms.filter((room) => room && room.disbanded_at == null).length;
-      setFeatureConfigured("groups_chat", liveCount > 0, toItemCountBucket(liveCount));
-    }
-  } catch {}
-
-  try {
-    const boardsData = firstCachedData<{ boards?: unknown[] }>(["kanban", "boards"]);
-    if (Array.isArray(boardsData?.boards)) {
-      setFeatureConfigured("kanban", boardsData.boards.length > 0, toItemCountBucket(boardsData.boards.length));
-    }
-  } catch {}
-
-  try {
-    const skills = firstCachedData<Array<{ enabled?: boolean }>>(["skills"]);
-    if (Array.isArray(skills)) {
-      const enabledCount = skills.filter((item) => item?.enabled === true).length;
-      setFeatureConfigured("skills", enabledCount > 0, toItemCountBucket(enabledCount));
-    }
-  } catch {}
-
-  try {
-    const mcpServers = firstCachedData<Array<{ enabled?: boolean }>>(["mcp-servers-full"]);
-    if (Array.isArray(mcpServers)) {
-      const enabledCount = mcpServers.filter((item) => item?.enabled !== false).length;
-      setFeatureConfigured("mcp", enabledCount > 0, toItemCountBucket(enabledCount));
-    }
-  } catch {}
-
-  try {
-    const pluginsHub = firstCachedData<{ installed?: Array<{ enabled?: boolean }>; plugins?: Array<{ enabled?: boolean }> }>(["plugins-hub"]);
-    const list = pluginsHub?.installed ?? pluginsHub?.plugins;
-    if (Array.isArray(list)) {
-      const enabledCount = list.filter((item) => item?.enabled === true).length;
-      setFeatureConfigured("plugins", enabledCount > 0, toItemCountBucket(enabledCount));
-    }
-  } catch {}
-
-  try {
-    const jobs = firstCachedData<Array<{ enabled?: boolean }>>(["cron-jobs"]);
-    if (Array.isArray(jobs)) {
-      const enabledCount = jobs.filter((item) => item?.enabled === true).length;
-      setFeatureConfigured("cron", enabledCount > 0, toItemCountBucket(enabledCount));
-    }
-  } catch {}
-
-  try {
-    const codingCheck = firstCachedData<{ agents?: Array<{ installed?: boolean; available?: boolean }> }>(["desktop-coding-agents-check"]);
-    if (Array.isArray(codingCheck?.agents)) {
-      const installedCount = codingCheck.agents.filter((a) => a?.installed || a?.available).length;
-      setFeatureConfigured("coding_agents", installedCount > 0, toItemCountBucket(installedCount));
-    }
-  } catch {}
-
-  try {
-    const oauthProviders = firstCachedData<Array<{ authenticated?: boolean; connected?: boolean; logged_in?: boolean }>>(["oauth-providers"]);
-    if (Array.isArray(oauthProviders)) {
-      const connectedCount = oauthProviders.filter((p) => p?.authenticated || p?.connected || p?.logged_in).length;
-      setFeatureConfigured("model_oauth_sub", connectedCount > 0, toItemCountBucket(connectedCount));
-    }
-  } catch {}
-
-  try {
-    const moaConfig = firstCachedData<{ presets?: Record<string, unknown> }>(["moa-config"]);
-    if (moaConfig?.presets && typeof moaConfig.presets === "object") {
-      const presetCount = Object.keys(moaConfig.presets).length;
-      setFeatureConfigured("model_moa", presetCount > 0, toItemCountBucket(presetCount));
-    }
-  } catch {}
-
-  try {
-    const modelInfo = firstCachedData<{ provider?: string }>(["model-info"]);
-    const provider = (modelInfo?.provider ?? "").trim().toLowerCase();
-    if (provider) {
-      setFeatureConfigured("model_local_llm", provider === "ollama" || provider === "lmstudio");
-    }
-  } catch {}
-
-  try {
-    const config = firstCachedData<Record<string, unknown>>(["config"]);
-    if (config && typeof config === "object") {
-      const mem = config.memory as Record<string, unknown> | undefined;
-      if (mem && typeof mem === "object") {
-        const memEnabled = mem.memory_enabled !== false || mem.user_profile_enabled !== false;
-        setFeatureConfigured("memory_builtin", memEnabled);
-      }
-      const stt = config.stt as Record<string, unknown> | undefined;
-      if (stt && typeof stt === "object") {
-        setFeatureConfigured("chat_voice_stt", stt.enabled !== false && Boolean(stt.provider));
-      }
-      const voice = config.voice as Record<string, unknown> | undefined;
-      if (voice && typeof voice === "object") {
-        setFeatureConfigured("chat_voice_tts", voice.auto_tts === true || Boolean(voice.tts_provider));
-      }
-    }
-  } catch {}
-
-  try {
-    const toolsets = firstCachedData<Array<{ name?: string; enabled?: boolean; configured?: boolean }>>(["toolsets"]);
-    if (Array.isArray(toolsets)) {
-      const byName = new Map(toolsets.map((t) => [t.name, t]));
-      const webTool = byName.get("web");
-      if (webTool) setFeatureConfigured("web_search", Boolean(webTool.enabled && webTool.configured !== false));
-      const browserTool = byName.get("browser");
-      if (browserTool) setFeatureConfigured("browser_auto", Boolean(browserTool.enabled && browserTool.configured !== false));
-      const imageGenTool = byName.get("image_gen");
-      if (imageGenTool) setFeatureConfigured("image_gen", Boolean(imageGenTool.enabled && imageGenTool.configured !== false));
-    }
-  } catch {}
-
-  try {
-    const memProviders = firstCachedData<{ active?: string }>(["memory-providers"]);
-    if (memProviders && typeof memProviders.active === "string") {
-      setFeatureConfigured("memory_external", memProviders.active.trim().length > 0);
-    }
-  } catch {}
-
-  try {
-    const soul = firstCachedData<{ exists?: boolean; content?: string }>(["soul"]);
-    if (soul) {
-      setFeatureConfigured("soul_persona", Boolean(soul.exists && soul.content?.trim()));
-    }
-  } catch {}
-
-  try {
-    const bg = firstCachedData<{
-      settings?: { closeToTray?: boolean; preventSleep?: boolean; keepGatewayAlive?: boolean };
-      autostart?: { enabled?: boolean };
-    }>(["background-service"]);
-    if (bg) {
-      const enabled = Boolean(
-        bg.autostart?.enabled ||
-        bg.settings?.closeToTray ||
-        bg.settings?.keepGatewayAlive ||
-        bg.settings?.preventSleep,
-      );
-      setFeatureConfigured("background_daemon", enabled);
-    }
-  } catch {}
-
-  try {
-    const webapp = firstCachedData<WebappAccessStatus>(["webapp-access-status"]);
-    if (webapp) {
-      setFeatureConfigured("mobile_web_access", Boolean(webapp.enabled || verifyWebappServing(webapp)));
-    }
-  } catch {}
-
-  try {
-    const status = firstCachedData<{
-      gateway_platforms?: Record<string, unknown>;
-      platforms?: Array<{ platform?: string; configured?: boolean; enabled?: boolean }>;
-    }>(["status"]);
-    const configuredIm = new Set<TelemetryFeatureId>();
-    if (status?.gateway_platforms && typeof status.gateway_platforms === "object") {
-      for (const key of Object.keys(status.gateway_platforms)) {
-        const canonical = parseStatusPlatformChannelKey(key);
-        const featureId = canonical ? IM_PLATFORM_TO_FEATURE[canonical] : undefined;
-        if (featureId) configuredIm.add(featureId);
-      }
-    }
-    if (Array.isArray(status?.platforms)) {
-      for (const entry of status.platforms) {
-        if (!entry?.configured && !entry?.enabled) continue;
-        const canonical = canonicalChannelKey(entry.platform);
-        const featureId = IM_PLATFORM_TO_FEATURE[canonical];
-        if (featureId) configuredIm.add(featureId);
-      }
-    }
-    for (const featureId of configuredIm) {
-      setFeatureConfigured(featureId, true, "1");
-    }
-  } catch {}
-
-  try {
-    const homeChannels = firstCachedData<{ platforms?: Array<{ home_channel?: unknown }> }>(["messaging-channels"]);
-    if (Array.isArray(homeChannels?.platforms)) {
-      const homeCount = homeChannels.platforms.filter((p) => Boolean(p?.home_channel)).length;
-      setFeatureConfigured("im_home_channel", homeCount > 0, toItemCountBucket(homeCount));
-    }
-  } catch {}
-
-  // Detect 24h IM & mobile activity from cached sessions without making extra network calls.
-  try {
-    const cutoff = now - 24 * 60 * 60 * 1000;
-    const activeImCounts = new Map<TelemetryFeatureId, number>();
-    let mobileActive = 0;
-    const seenSessionIds = new Set<string>();
-    for (const [, data] of queryClient.getQueriesData<unknown>({ queryKey: ["sessions"] })) {
-      const sessions = Array.isArray(data)
-        ? data
-        : data && typeof data === "object" && Array.isArray((data as { sessions?: unknown[] }).sessions)
-          ? (data as { sessions: unknown[] }).sessions
-          : [];
-      for (const raw of sessions) {
-        if (!raw || typeof raw !== "object") continue;
-        const session = raw as Record<string, unknown>;
-        const sid = typeof session.id === "string" ? session.id : "";
-        if (sid) {
-          if (seenSessionIds.has(sid)) continue;
-          seenSessionIds.add(sid);
-        }
-        const ts = sessionTimestampMs(session);
-        if (ts !== null && ts < cutoff) continue;
-        const canonical = canonicalChannelKey(typeof session.source === "string" ? session.source : "");
-        const imFeature = IM_PLATFORM_TO_FEATURE[canonical];
-        if (imFeature) {
-          activeImCounts.set(imFeature, (activeImCounts.get(imFeature) ?? 0) + 1);
-        }
-        if (isMobileSession(session as { source?: string; initiated_client_kind?: string; last_client_kind?: string })) {
-          mobileActive += 1;
-        }
-      }
-    }
-    for (const [featureId, count] of activeImCounts) {
-      if (count > 0 && (memoryBucket.get(featureId)?.used ?? 0) === 0) {
-        recordFeatureUsed(featureId, toItemCountBucket(count));
-      }
-    }
-    if (mobileActive > 0 && (memoryBucket.get("mobile_web_access")?.used ?? 0) === 0) {
-      recordFeatureUsed("mobile_web_access", toItemCountBucket(mobileActive));
-    }
-  } catch {}
-
-  return { profileCountBucket };
-}
-
 export function __resetFeatureTelemetryForTests(): void {
   cancelPersistTimer();
-  memoryBucket.clear();
-  dirty = false;
-  hydratedGeneration = -1;
+  dirtyDeltas.clear();
+  dirtyEpoch = -1;
+  dirtyGeneration = -1;
 }

@@ -5,7 +5,7 @@ import { runtime } from "./runtime";
 import { forceExistingGatewayReconnect } from "./gateway-client";
 import { queryClient } from "./query-client";
 import { reportUpdateOutcome } from "./telemetry";
-import { observeSoftwareUpdateTransition } from "./telemetry-stability";
+import { markSoftwareUpdateCheckRequested, observeSoftwareUpdateTransition } from "./telemetry-stability";
 
 export const UPDATE_REMINDER_KEY = "software-update.remind-after";
 export const UPDATE_ROUTE_KEY = "software-update.return-route";
@@ -45,8 +45,10 @@ async function invoke(operation: (() => Promise<SoftwareUpdateState>) | undefine
 }
 
 export const refreshSoftwareUpdate = () => invoke(window.hermesDesktop?.softwareUpdateSnapshot);
-export const checkSoftwareUpdate = (component: SoftwareUpdateComponent = "all") =>
-  invoke(window.hermesDesktop?.softwareUpdateCheck ? () => window.hermesDesktop!.softwareUpdateCheck!(component) : undefined);
+export const checkSoftwareUpdate = (component: SoftwareUpdateComponent = "all") => {
+  markSoftwareUpdateCheckRequested(component);
+  return invoke(window.hermesDesktop?.softwareUpdateCheck ? () => window.hermesDesktop!.softwareUpdateCheck!(component) : undefined);
+};
 export const downloadSoftwareUpdate = () => invoke(window.hermesDesktop?.softwareUpdateDownload);
 export const cancelSoftwareUpdate = () => invoke(window.hermesDesktop?.softwareUpdateCancel);
 

@@ -13,7 +13,7 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
-import { trackToolsetFeatureAction } from "@/lib/telemetry-hooks";
+import { trackToolsetConfigured } from "@/lib/telemetry-hooks";
 
 export type ConfigurableToolsetName = "web" | "browser" | "image_gen" | "vision" | "tts" | "stt";
 
@@ -70,7 +70,7 @@ export function useSelectToolsetProvider(name: ConfigurableToolsetName, profileO
         ToolsetProviderSelectResponse,
       ),
     onSuccess: () => {
-      trackToolsetFeatureAction(name);
+      trackToolsetConfigured(name, true);
       void qc.invalidateQueries({ queryKey: ["toolsets"] });
       void qc.invalidateQueries({ queryKey: ["config"] });
     },
@@ -89,7 +89,7 @@ export function useSelectToolsetModel(name: "image_gen", profileOverride?: strin
         MutationOkResponse,
       ),
     onSuccess: () => {
-      trackToolsetFeatureAction(name);
+      trackToolsetConfigured(name, true);
       void qc.invalidateQueries({ queryKey: ["toolsets"] });
       void qc.invalidateQueries({ queryKey: ["config"] });
     },
@@ -108,7 +108,7 @@ export function useSaveToolsetEnv(name: ConfigurableToolsetName, profileOverride
         ToolsetEnvUpdateResponse,
       ),
     onSuccess: () => {
-      trackToolsetFeatureAction(name);
+      trackToolsetConfigured(name, true);
       void qc.invalidateQueries({ queryKey: ["env"] });
       void qc.invalidateQueries({ queryKey: ["toolsets"] });
       void qc.invalidateQueries({ queryKey: ["config"] });

@@ -201,7 +201,6 @@ export async function listArtifacts(
 }
 
 export async function getArtifactDetail(slug: string, profile?: string, signal?: AbortSignal): Promise<ArtifactDetail> {
-  recordFeatureUsed("artifacts_hub");
   return fetchJSON(`/api/artifacts/${encodeURIComponent(slug)}${buildQuery({ profile: wireProfile(profile) })}`, { signal }, ArtifactDetail);
 }
 

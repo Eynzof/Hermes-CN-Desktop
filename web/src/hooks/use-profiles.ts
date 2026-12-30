@@ -20,6 +20,7 @@ import {
 import { flushUiStore, isUiStoreReady, reloadUiStoreForProfile } from "@/lib/ui-store";
 import { isProfileGenerationSupersededByLock } from "@/lib/runtime-transition";
 import { isValidWebappProfileName, setWebappActiveProfile } from "@/lib/webapp-auth";
+import { flushAllTelemetryBucketsNow } from "@/lib/telemetry";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   activeProfileAtom,
@@ -227,7 +228,7 @@ export function useSetActiveProfile() {
       runtime.isProfileGenerationStale(expectedNativeGeneration) ||
       isProfileGenerationSupersededByLock(expectedNativeGeneration)
     ) {
-      return;
+      return false;
     }
     const storeLoad = await reloadUiStoreForProfile({
       expectedProfile: name,
@@ -244,7 +245,7 @@ export function useSetActiveProfile() {
       runtime.isProfileGenerationStale(expectedNativeGeneration) ||
       isProfileGenerationSupersededByLock(expectedNativeGeneration)
     ) {
-      return;
+      return false;
     }
     resetRememberedChatPaths();
     // 1) 同步 atom：所有 queryKey 含 profileId 的 hook 会自动以新 key 抓数据
@@ -257,12 +258,14 @@ export function useSetActiveProfile() {
     for (const key of PROFILE_AWARE_QUERY_KEYS) {
       qc.invalidateQueries({ queryKey: [key] });
     }
+    return true;
   };
 
   const mutation = useMutation<SwitchProfileMutationResult, Error, string>({
     mutationFn: async (name: string) => {
-      // Flush pending debounced UI store writes (drafts, preferences) to the
+      // Flush pending telemetry counters + debounced UI store writes to the
       // departing profile before switching `hermes_home` in Rust (#2).
+      flushAllTelemetryBucketsNow();
       await flushUiStore().catch(() => {});
       const desktop = window.hermesDesktop;
       let nativeProfileGeneration: number | undefined;
@@ -305,8 +308,8 @@ export function useSetActiveProfile() {
     },
     onSuccess: async (result, name) => {
       if (result.stale) return;
-      recordFeatureUsed("profiles_multi");
-      await syncProfileCaches(name, result.switchGeneration, result.nativeProfileGeneration);
+      const switched = await syncProfileCaches(name, result.switchGeneration, result.nativeProfileGeneration);
+      if (switched) recordFeatureUsed("profiles_multi");
     },
   });
 
