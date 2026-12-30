@@ -37,8 +37,6 @@ const UNTRACKED_LINE_COUNT_MAX_BYTES: u64 = 1024 * 1024;
 /// Hard deadline for a git/gh subprocess — a hung child (credential prompt that
 /// slipped through, network stall) is killed instead of wedging the pane.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
-/// `try_wait` polling interval while a child runs under the timeout.
-const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 // ── IPC payloads ─────────────────────────────────────────────────────────────
 
@@ -51,9 +49,13 @@ pub struct ReviewFile {
     /// Single-letter git status (`M`/`A`/`D`/`R`/`?` …).
     pub status: String,
     pub staged: bool,
+    pub has_staged: bool,
+    pub has_unstaged: bool,
+    pub has_both_zones: bool,
+    pub sensitive: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewList {
     pub files: Vec<ReviewFile>,
@@ -62,6 +64,7 @@ pub struct ReviewList {
     /// Whether the path is inside a git work tree; the pane's "not a repo"
     /// empty state keys off this instead of guessing from an empty list.
     pub is_repo: bool,
+    pub sensitive_files: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,7 +79,7 @@ pub struct CommitContext {
     pub recent: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrInfo {
     pub url: String,
@@ -84,12 +87,18 @@ pub struct PrInfo {
     pub number: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShipInfo {
     /// gh is installed AND authenticated (the PR action can run).
     pub gh_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gh_error: Option<String>,
     pub pr: Option<PrInfo>,
+    pub branch: Option<String>,
+    pub ahead_count: u32,
+    pub last_commit_summary: Option<ship::CommitSummary>,
+    pub ci_checks: Option<ship::CiChecks>,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,6 +127,8 @@ pub struct ReviewDiffInput {
     pub base_ref: Option<String>,
     #[serde(default)]
     pub staged: bool,
+    #[serde(default)]
+    pub full: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -182,9 +193,26 @@ fn augmented_path() -> Option<String> {
 /// fast instead of hanging on a hidden prompt. `LC_ALL=C` pins the child's
 /// locale: error-string matching and porcelain parsing must not depend on a
 /// localized git (a Chinese git emits translated messages).
-fn command(program: &str, cwd: &Path) -> Command {
+fn command(program: impl AsRef<std::ffi::OsStr>, cwd: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd);
+    // Do not inherit a parent hook's repository, index, or config override.
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    ] {
+        cmd.env_remove(key);
+    }
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("LC_ALL", "C");
     if let Some(path) = augmented_path() {
@@ -201,114 +229,15 @@ fn command(program: &str, cwd: &Path) -> Command {
     cmd
 }
 
-/// The single entry for building `git` argv. `-c core.quotepath=false` keeps
-/// non-ASCII paths raw in `--numstat`/diff output so they match the unquoted
-/// paths from `status -z` (a quoted `"\344\270\255..."` row would never join).
-fn git_command(cwd: &Path, args: &[&str]) -> Command {
-    let mut cmd = command("git", cwd);
-    cmd.args(["-c", "core.quotepath=false"]);
-    cmd.args(args);
-    cmd
-}
-
-/// `Command::output()` with a hard timeout. Spawns with piped stdio, drains
-/// stdout/stderr on background threads (draining inline would deadlock once a
-/// pipe fills), and polls `try_wait` until `timeout`, then kills the child and
-/// reports `ErrorKind::TimedOut`. The synchronous API has no native timeout.
-fn output_with_timeout(
-    mut cmd: Command,
-    timeout: Duration,
-) -> std::io::Result<std::process::Output> {
-    use std::io::Read;
-    use std::process::Stdio;
-
-    cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
-
-    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
-            }
-            buf
-        })
-    }
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait(); // reap; closes the pipes so the readers finish
-            let _ = stdout.join();
-            let _ = stderr.join();
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "命令执行超时，已终止",
-            ));
-        }
-        std::thread::sleep(CHILD_POLL_INTERVAL);
-    };
-
-    Ok(std::process::Output {
-        status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
-    })
-}
-
-/// Run `git` and require success — stdout on exit 0, else `AppError::Git(stderr)`.
-/// Used by mutations.
-fn run_git(cwd: &Path, args: &[&str]) -> AppResult<String> {
-    let output = output_with_timeout(git_command(cwd, args), CHILD_TIMEOUT).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::TimedOut {
-            AppError::Git("git 命令超时".to_string())
-        } else {
-            AppError::Git(format!("failed to run git: {e}"))
-        }
-    })?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(AppError::Git(stderr.trim().to_string()))
-    }
-}
+mod process;
+#[cfg(test)]
+use process::output_with_timeout;
+use process::{git_command, run_git};
 
 /// Run `git` for a read: stdout on success, `""` on any failure. Lets reads
 /// degrade silently on a non-repo / missing ref.
 fn run_git_ok(cwd: &Path, args: &[&str]) -> String {
     run_git(cwd, args).unwrap_or_default()
-}
-
-/// Run `git` and return stdout regardless of exit code (`git diff --no-index`
-/// exits non-zero by design when files differ, yet still emits the diff).
-fn run_git_capture(cwd: &Path, args: &[&str]) -> String {
-    match output_with_timeout(git_command(cwd, args), CHILD_TIMEOUT) {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
-        Err(_) => String::new(),
-    }
-}
-
-/// Run the `gh` CLI. Returns `(ok, stdout)` so callers branch on
-/// availability/auth without a throw. gh missing/unauthed/hung → `(false, "")`.
-fn run_gh(cwd: &Path, args: &[&str]) -> (bool, String) {
-    let mut cmd = command("gh", cwd);
-    cmd.args(args);
-    match output_with_timeout(cmd, CHILD_TIMEOUT) {
-        Ok(output) => (
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        ),
-        Err(_) => (false, String::new()),
-    }
 }
 
 /// Validate the repo path: canonicalize and require an existing directory.
@@ -342,49 +271,8 @@ fn ensure_safe_ref(reference: &str) -> AppResult<()> {
 
 // ── Parsing helpers ──────────────────────────────────────────────────────────
 
-/// `git` reports renames as `old => new` (and the `dir/{old => new}/f` brace
-/// form in `--numstat`, or `old -> new` in porcelain); resolve to the NEW path so
-/// a row addresses the real file for diff/stage. Mirrors `resolveRenamePath`.
-fn resolve_rename_path(raw: &str) -> String {
-    let path = raw.trim();
-
-    // Brace form from `--numstat`: `dir/{old => new}/file`.
-    if let (Some(open), Some(close)) = (path.find('{'), path.find('}')) {
-        if open < close {
-            let inner = &path[open + 1..close];
-            if let Some(arrow) = inner.find(" => ") {
-                let to = &inner[arrow + 4..];
-                let combined = format!("{}{}{}", &path[..open], to, &path[close + 1..]);
-                return collapse_slashes(&combined);
-            }
-        }
-    }
-
-    for sep in [" -> ", " => "] {
-        if let Some(idx) = path.rfind(sep) {
-            return path[idx + sep.len()..].trim().to_string();
-        }
-    }
-
-    path.to_string()
-}
-
-fn collapse_slashes(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut prev_slash = false;
-    for ch in path.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                out.push(ch);
-            }
-            prev_slash = true;
-        } else {
-            out.push(ch);
-            prev_slash = false;
-        }
-    }
-    out
-}
+mod changes;
+use changes::{numstat_map, review_list_impl, review_root, sensitive, status_entries};
 
 /// A status file's single-letter classification, preferring the staged (index)
 /// code over the worktree code; untracked wins. Mirrors `statusLetter`.
@@ -405,81 +293,13 @@ fn is_staged(x: char) -> bool {
     x != ' ' && x != '?'
 }
 
-/// Parse `git status --porcelain=v1 -z` into `(index, worktree, new_path)` rows.
-/// The `-z` format avoids path quoting and puts the rename's NEW path in the
-/// record itself (the following NUL field is the old path, which we skip).
-/// `-uall` expands untracked directories into individual files instead of a
-/// single collapsed `dir/` row.
-fn status_entries(cwd: &Path) -> Vec<(char, char, String)> {
-    let raw = run_git_capture(cwd, &["status", "--porcelain=v1", "-z", "-uall"]);
-    let mut fields = raw.split('\0');
-    let mut entries = Vec::new();
-
-    while let Some(field) = fields.next() {
-        if field.len() < 3 {
-            continue;
-        }
-        let mut chars = field.chars();
-        let x = chars.next().unwrap_or(' ');
-        let y = chars.next().unwrap_or(' ');
-        // `get` (not slicing) so a multibyte char straddling index 3 can't panic.
-        let Some(path) = field.get(3..).map(str::to_string) else {
-            continue;
-        };
-        let is_rename = matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C');
-        if is_rename {
-            // The next NUL field is the rename's original path; consume it.
-            fields.next();
-        }
-        entries.push((x, y, path));
-    }
-
-    entries
-}
-
-/// Untracked paths from a status scan (`??` rows).
-fn untracked_paths(cwd: &Path) -> Vec<String> {
-    status_entries(cwd)
-        .into_iter()
-        .filter(|(x, y, _)| *x == '?' || *y == '?')
-        .map(|(_, _, path)| path)
-        .collect()
-}
-
-/// `git diff --numstat <args>` → `path → (added, removed)`. Binary files report
-/// `-`, parsed as 0.
-fn numstat_map(cwd: &Path, args: &[&str]) -> HashMap<String, (u64, u64)> {
-    let mut full = vec!["diff", "--numstat"];
-    full.extend_from_slice(args);
-    let out = run_git_ok(cwd, &full);
-
-    let mut map = HashMap::new();
-    for line in out.lines() {
-        let mut parts = line.splitn(3, '\t');
-        let added = parts.next().unwrap_or("");
-        let removed = parts.next().unwrap_or("");
-        let path = parts.next().unwrap_or("");
-        if path.is_empty() {
-            continue;
-        }
-        map.insert(
-            resolve_rename_path(path),
-            (
-                added.parse::<u64>().unwrap_or(0),
-                removed.parse::<u64>().unwrap_or(0),
-            ),
-        );
-    }
-    map
-}
-
 /// Untracked files carry no `--numstat`; count insertions from disk so the tree
 /// can show +N for a new file. Insertions = newline count, plus one for a final
 /// unterminated line. Binary (NUL byte) or oversized → 0. Mirrors
 /// `untrackedInsertions`.
 fn untracked_insertions(cwd: &Path, rel_path: &str) -> u64 {
     let full = cwd.join(rel_path);
-    let Ok(meta) = fs::metadata(&full) else {
+    let Ok(meta) = fs::symlink_metadata(&full) else {
         return 0;
     };
     if !meta.is_file() || meta.len() > UNTRACKED_LINE_COUNT_MAX_BYTES {
@@ -563,13 +383,8 @@ fn has_upstream(cwd: &Path) -> bool {
     .is_ok()
 }
 
-/// Count of staged files (index has entries vs HEAD).
-fn staged_count(cwd: &Path) -> usize {
-    run_git_ok(cwd, &["diff", "--cached", "--name-only"])
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .count()
-}
+mod mutations;
+use mutations::{review_commit_impl, review_revert_impl, staged_paths, CommitResult};
 
 /// Push the current branch, setting upstream on the first push. Mirrors the
 /// `reviewPush` / `reviewCommit` push tail.
@@ -578,162 +393,48 @@ fn push_current(cwd: &Path) -> AppResult<()> {
         run_git(cwd, &["push"])?;
     } else if let Some(branch) = current_branch(cwd) {
         run_git(cwd, &["push", "-u", "origin", &branch])?;
+    } else {
+        return Err(AppError::Git(
+            "没有可推送的本地分支，请先切换分支并提交。".into(),
+        ));
     }
     Ok(())
 }
 
 // ── Core review ops (AppHandle-free, unit-testable) ──────────────────────────
 
-fn review_list_impl(repo_path: &str, scope: &str, base_ref: Option<&str>) -> ReviewList {
-    let empty = |is_repo: bool| ReviewList {
-        files: Vec::new(),
-        base: None,
-        is_repo,
-    };
-
-    let Ok(cwd) = resolve_repo_dir(repo_path) else {
-        return empty(false);
-    };
-
-    // Distinguish "not a repo" from "clean repo" so the pane's empty state is
-    // honest (the frontend renders "不是 git 仓库" only when this is false).
-    if run_git_ok(&cwd, &["rev-parse", "--is-inside-work-tree"]).trim() != "true" {
-        return empty(false);
-    }
-
-    if scope == "branch" || scope == "lastTurn" {
-        let base = if scope == "branch" {
-            branch_base(&cwd)
-        } else {
-            base_ref.map(|s| s.to_string())
-        };
-        let Some(base) = base else {
-            return empty(true);
-        };
-
-        let range = if scope == "branch" {
-            format!("{base}...HEAD")
-        } else {
-            base.clone()
-        };
-
-        let counts = numstat_map(&cwd, &[&range]);
-        let mut files: Vec<ReviewFile> = counts
-            .into_iter()
-            .map(|(path, (added, removed))| ReviewFile {
-                path,
-                added,
-                removed,
-                status: "M".to_string(),
-                staged: false,
-            })
-            .collect();
-
-        // "Last turn" also surfaces files created since the baseline (untracked).
-        if scope == "lastTurn" {
-            for path in untracked_paths(&cwd) {
-                if !files.iter().any(|f| f.path == path) {
-                    files.push(ReviewFile {
-                        path,
-                        added: 0,
-                        removed: 0,
-                        status: "?".to_string(),
-                        staged: false,
-                    });
-                }
-            }
-        }
-
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        fill_untracked_counts(&cwd, &mut files);
-        return ReviewList {
-            files,
-            base: Some(base),
-            is_repo: true,
-        };
-    }
-
-    // Default: uncommitted (staged + unstaged + untracked), one row per path.
-    let staged = numstat_map(&cwd, &["--cached"]);
-    let unstaged = numstat_map(&cwd, &[]);
-
-    let mut files: Vec<ReviewFile> = status_entries(&cwd)
-        .into_iter()
-        .map(|(x, y, raw)| {
-            let path = resolve_rename_path(&raw);
-            let sc = staged.get(&path).copied().unwrap_or((0, 0));
-            let uc = unstaged.get(&path).copied().unwrap_or((0, 0));
-            ReviewFile {
-                added: sc.0 + uc.0,
-                removed: sc.1 + uc.1,
-                status: status_letter(x, y),
-                staged: is_staged(x),
-                path,
-            }
-        })
-        .collect();
-
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    fill_untracked_counts(&cwd, &mut files);
-    ReviewList {
-        files,
-        base: None,
-        is_repo: true,
-    }
-}
-
-fn review_diff_impl(
-    repo_path: &str,
-    file_path: &str,
-    scope: &str,
-    base_ref: Option<&str>,
-    staged: bool,
-) -> String {
-    let Ok(cwd) = resolve_repo_dir(repo_path) else {
-        return String::new();
-    };
-
-    if scope == "branch" {
-        return match branch_base(&cwd) {
-            Some(base) => run_git_ok(&cwd, &["diff", &format!("{base}...HEAD"), "--", file_path]),
-            None => String::new(),
-        };
-    }
-
-    if scope == "lastTurn" {
-        return match base_ref {
-            Some(base) => run_git_ok(&cwd, &["diff", base, "--", file_path]),
-            None => String::new(),
-        };
-    }
-
-    if staged {
-        return run_git_ok(&cwd, &["diff", "--cached", "--", file_path]);
-    }
-
-    let worktree = run_git_ok(&cwd, &["diff", "--", file_path]);
-    if !worktree.trim().is_empty() {
-        return worktree;
-    }
-
-    // Untracked file: synthesize an all-add diff via --no-index (exits non-zero
-    // by design when files differ, so capture stdout regardless).
-    run_git_capture(&cwd, &["diff", "--no-index", "--", "/dev/null", file_path])
-}
+mod diff;
+use diff::{review_diff_impl, ReviewDiff};
 
 fn commit_context_impl(repo_path: &str) -> CommitContext {
-    let Ok(cwd) = resolve_repo_dir(repo_path) else {
+    let Ok(cwd) = review_root(repo_path) else {
         return CommitContext {
             diff: String::new(),
             recent: String::new(),
         };
     };
-
-    // What will land: staged changes if any, otherwise all tracked changes vs HEAD.
-    let raw_diff = if staged_count(&cwd) > 0 {
-        run_git_ok(&cwd, &["diff", "--cached"])
+    // Exclude sensitive content from commit-message generation too. Limit
+    // capture before decoding rather than buffering an unbounded patch.
+    let staged = staged_paths(&cwd).is_ok_and(|paths| !paths.is_empty());
+    let entries = status_entries(&cwd).unwrap_or_default();
+    let mut args = vec!["diff", if staged { "--cached" } else { "HEAD" }, "--"];
+    args.extend(
+        entries
+            .iter()
+            .filter(|e| !e.untracked() && !sensitive(&e.path) && (!staged || is_staged(e.x)))
+            .map(|e| e.path.as_str()),
+    );
+    let raw_diff = if args.len() > 3 {
+        git_command(&cwd, &args)
+            .ok()
+            .and_then(|cmd| {
+                process::capture(cmd, CHILD_TIMEOUT, COMMIT_CONTEXT_DIFF_MAX_CHARS * 4 + 1).ok()
+            })
+            .filter(|(out, _)| out.status.success())
+            .map(|(out, _)| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default()
     } else {
-        run_git_ok(&cwd, &["diff", "HEAD"])
+        String::new()
     };
     let mut diff = cap_text(
         &raw_diff,
@@ -742,7 +443,11 @@ fn commit_context_impl(repo_path: &str) -> CommitContext {
     );
 
     // Untracked files have no diff — list them so new files aren't invisible.
-    let untracked = untracked_paths(&cwd);
+    let untracked: Vec<_> = entries
+        .iter()
+        .filter(|e| e.untracked() && !sensitive(&e.path))
+        .map(|e| &e.path)
+        .collect();
     if !untracked.is_empty() {
         let visible = untracked
             .iter()
@@ -769,54 +474,11 @@ fn commit_context_impl(repo_path: &str) -> CommitContext {
     CommitContext { diff, recent }
 }
 
-fn ship_info_impl(repo_path: &str) -> ShipInfo {
-    let Ok(cwd) = resolve_repo_dir(repo_path) else {
-        return ShipInfo {
-            gh_ready: false,
-            pr: None,
-        };
-    };
-
-    let (auth_ok, _) = run_gh(&cwd, &["auth", "status"]);
-    if !auth_ok {
-        return ShipInfo {
-            gh_ready: false,
-            pr: None,
-        };
-    }
-
-    let (view_ok, stdout) = run_gh(&cwd, &["pr", "view", "--json", "url,state,number"]);
-    if !view_ok {
-        // gh exits non-zero when no PR exists for the branch — that's not an error.
-        return ShipInfo {
-            gh_ready: true,
-            pr: None,
-        };
-    }
-
-    let pr = serde_json::from_str::<serde_json::Value>(&stdout)
-        .ok()
-        .and_then(|value| {
-            let url = value.get("url")?.as_str()?.to_string();
-            if url.is_empty() {
-                return None;
-            }
-            Some(PrInfo {
-                url,
-                state: value
-                    .get("state")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                number: value.get("number").and_then(|n| n.as_i64()).unwrap_or(0),
-            })
-        });
-
-    ShipInfo { gh_ready: true, pr }
-}
+mod ship;
+use ship::{run_gh, ship_info_impl};
 
 fn review_stage_impl(repo_path: &str, file_path: Option<&str>) -> AppResult<OkFlag> {
-    let cwd = resolve_repo_dir(repo_path)?;
+    let cwd = review_root(repo_path)?;
     match file_path {
         Some(path) => run_git(&cwd, &["add", "--", path])?,
         None => run_git(&cwd, &["add", "-A"])?,
@@ -825,28 +487,11 @@ fn review_stage_impl(repo_path: &str, file_path: Option<&str>) -> AppResult<OkFl
 }
 
 fn review_unstage_impl(repo_path: &str, file_path: Option<&str>) -> AppResult<OkFlag> {
-    let cwd = resolve_repo_dir(repo_path)?;
+    let cwd = review_root(repo_path)?;
     match file_path {
         Some(path) => run_git(&cwd, &["reset", "-q", "HEAD", "--", path])?,
         None => run_git(&cwd, &["reset", "-q", "HEAD"])?,
     };
-    Ok(OkFlag { ok: true })
-}
-
-fn review_revert_impl(repo_path: &str, file_path: Option<&str>) -> AppResult<OkFlag> {
-    let cwd = resolve_repo_dir(repo_path)?;
-    // Destructive: restore tracked files and remove untracked ones. Errors are
-    // swallowed (mirrors the upstream `.catch`) so a partial revert still runs.
-    match file_path {
-        Some(path) => {
-            let _ = run_git(&cwd, &["checkout", "HEAD", "--", path]);
-            let _ = run_git(&cwd, &["clean", "-fd", "--", path]);
-        }
-        None => {
-            let _ = run_git(&cwd, &["checkout", "HEAD", "--", "."]);
-            let _ = run_git(&cwd, &["clean", "-fd"]);
-        }
-    }
     Ok(OkFlag { ok: true })
 }
 
@@ -862,23 +507,9 @@ fn review_rev_parse_impl(repo_path: &str, reference: Option<&str>) -> AppResult<
     Ok(if sha.is_empty() { None } else { Some(sha) })
 }
 
-fn review_commit_impl(repo_path: &str, message: &str, push: bool) -> AppResult<OkFlag> {
-    let cwd = resolve_repo_dir(repo_path)?;
-    // Mirror VS Code: nothing staged → "commit all" (stage everything first).
-    if staged_count(&cwd) == 0 {
-        run_git(&cwd, &["add", "-A"])?;
-    }
-    run_git(&cwd, &["commit", "-m", message])?;
-    if push {
-        push_current(&cwd)?;
-    }
-    Ok(OkFlag { ok: true })
-}
-
 // ── Tauri commands ───────────────────────────────────────────────────────────
 //
-// All async: Tauri v2 runs async commands on its runtime thread pool, so the
-// blocking subprocess work below never stalls the main (UI) thread.
+// Keep blocking child processes off the UI and async executor threads.
 
 #[tauri::command]
 pub async fn git_review_list(
@@ -889,29 +520,26 @@ pub async fn git_review_list(
     if let Some(reference) = input.base_ref.as_deref() {
         ensure_safe_ref(reference)?;
     }
-    Ok(review_list_impl(
-        &input.repo_path,
-        &input.scope,
-        input.base_ref.as_deref(),
-    ))
+    run_blocking_git(move || {
+        Ok(review_list_impl(
+            &input.repo_path,
+            &input.scope,
+            input.base_ref.as_deref(),
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn git_review_diff(
     input: ReviewDiffInput,
     state: State<'_, AppState>,
-) -> AppResult<String> {
+) -> AppResult<ReviewDiff> {
     require_local_git(&state)?;
     if let Some(reference) = input.base_ref.as_deref() {
         ensure_safe_ref(reference)?;
     }
-    Ok(review_diff_impl(
-        &input.repo_path,
-        &input.file_path,
-        &input.scope,
-        input.base_ref.as_deref(),
-        input.staged,
-    ))
+    run_blocking_git(move || Ok(review_diff_impl(&input))).await
 }
 
 #[tauri::command]
@@ -920,7 +548,7 @@ pub async fn git_review_stage(
     state: State<'_, AppState>,
 ) -> AppResult<OkFlag> {
     require_local_git(&state)?;
-    review_stage_impl(&input.repo_path, input.file_path.as_deref())
+    run_blocking_git(move || review_stage_impl(&input.repo_path, input.file_path.as_deref())).await
 }
 
 #[tauri::command]
@@ -929,7 +557,8 @@ pub async fn git_review_unstage(
     state: State<'_, AppState>,
 ) -> AppResult<OkFlag> {
     require_local_git(&state)?;
-    review_unstage_impl(&input.repo_path, input.file_path.as_deref())
+    run_blocking_git(move || review_unstage_impl(&input.repo_path, input.file_path.as_deref()))
+        .await
 }
 
 #[tauri::command]
@@ -938,7 +567,7 @@ pub async fn git_review_revert(
     state: State<'_, AppState>,
 ) -> AppResult<OkFlag> {
     require_local_git(&state)?;
-    review_revert_impl(&input.repo_path, input.file_path.as_deref())
+    run_blocking_git(move || review_revert_impl(&input.repo_path, input.file_path.as_deref())).await
 }
 
 #[tauri::command]
@@ -947,16 +576,17 @@ pub async fn git_review_rev_parse(
     state: State<'_, AppState>,
 ) -> AppResult<Option<String>> {
     require_local_git(&state)?;
-    review_rev_parse_impl(&input.repo_path, input.reference.as_deref())
+    run_blocking_git(move || review_rev_parse_impl(&input.repo_path, input.reference.as_deref()))
+        .await
 }
 
 #[tauri::command]
 pub async fn git_review_commit(
     input: ReviewCommitInput,
     state: State<'_, AppState>,
-) -> AppResult<OkFlag> {
+) -> AppResult<CommitResult> {
     require_local_git(&state)?;
-    review_commit_impl(&input.repo_path, &input.message, input.push)
+    run_blocking_git(move || review_commit_impl(&input.repo_path, &input.message, input.push)).await
 }
 
 #[tauri::command]
@@ -965,7 +595,7 @@ pub async fn git_review_commit_context(
     state: State<'_, AppState>,
 ) -> AppResult<CommitContext> {
     require_local_git(&state)?;
-    Ok(commit_context_impl(&input.repo_path))
+    run_blocking_git(move || Ok(commit_context_impl(&input.repo_path))).await
 }
 
 #[tauri::command]
@@ -974,9 +604,12 @@ pub async fn git_review_push(
     state: State<'_, AppState>,
 ) -> AppResult<OkFlag> {
     require_local_git(&state)?;
-    let cwd = resolve_repo_dir(&input.repo_path)?;
-    push_current(&cwd)?;
-    Ok(OkFlag { ok: true })
+    run_blocking_git(move || {
+        let cwd = resolve_repo_dir(&input.repo_path)?;
+        push_current(&cwd)?;
+        Ok(OkFlag { ok: true })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -985,7 +618,14 @@ pub async fn git_review_ship_info(
     state: State<'_, AppState>,
 ) -> AppResult<ShipInfo> {
     require_local_git(&state)?;
-    Ok(ship_info_impl(&input.repo_path))
+    run_blocking_git(move || {
+        Ok(ship_info_impl(
+            &input.repo_path,
+            Path::new("gh"),
+            Duration::from_secs(4),
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -994,22 +634,23 @@ pub async fn git_review_create_pr(
     state: State<'_, AppState>,
 ) -> AppResult<CreatePrResult> {
     require_local_git(&state)?;
-    let cwd = resolve_repo_dir(&input.repo_path)?;
-    // Push first so gh has a remote ref (best-effort, like upstream).
-    let _ = push_current(&cwd);
-    let (ok, stdout) = run_gh(&cwd, &["pr", "create", "--fill"]);
-    if !ok {
-        return Err(AppError::Git(
-            "执行 gh pr create 失败，请确认已安装并登录 GitHub CLI（gh）。".to_string(),
-        ));
-    }
-    let url = stdout
-        .trim()
-        .lines()
-        .rfind(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .to_string();
-    Ok(CreatePrResult { url })
+    run_blocking_git(move || {
+        let cwd = resolve_repo_dir(&input.repo_path)?;
+        push_current(&cwd)?;
+        let stdout = run_gh(
+            command("gh", &cwd),
+            &["pr", "create", "--fill"],
+            CHILD_TIMEOUT,
+        )?;
+        let url = stdout
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .ok_or_else(|| AppError::Git("gh 未返回拉取请求地址".into()))?
+            .trim()
+            .to_string();
+        Ok(CreatePrResult { url })
+    })
+    .await
 }
 
 // ── Worktree / branch / status ops (issue #327) ──────────────────────────────
@@ -1539,7 +1180,7 @@ fn repo_status_impl(repo_path: &str) -> Option<RepoStatus> {
         return None;
     }
 
-    let entries = status_entries(&cwd);
+    let entries = status_entries(&cwd).ok()?;
     let branch = current_branch(&cwd);
     let detached = branch.is_none();
 
@@ -1547,7 +1188,7 @@ fn repo_status_impl(repo_path: &str) -> Option<RepoStatus> {
     let mut unstaged = 0u64;
     let mut untracked = 0u64;
     let mut conflicted = 0u64;
-    for (x, y, _) in &entries {
+    for changes::Entry { x, y, .. } in &entries {
         if is_staged(*x) {
             staged += 1;
         }
@@ -1567,9 +1208,9 @@ fn repo_status_impl(repo_path: &str) -> Option<RepoStatus> {
     let counts = numstat_map(&cwd, &["HEAD"]);
     let mut added: u64 = counts.values().map(|(a, _)| *a).sum();
     let removed: u64 = counts.values().map(|(_, d)| *d).sum();
-    for (x, y, path) in &entries {
-        if *x == '?' || *y == '?' {
-            added += untracked_insertions(&cwd, path);
+    for entry in &entries {
+        if entry.untracked() {
+            added += untracked_insertions(&cwd, &entry.path);
         }
     }
 
@@ -1696,6 +1337,8 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
+    mod review;
+
     fn git(dir: &Path, args: &[&str]) {
         // Isolate test-driven git calls from the host's global/system config.
         let mut cmd = command("git", dir);
@@ -1731,15 +1374,6 @@ mod tests {
         git(path, &["add", "-A"]);
         git(path, &["commit", "-q", "-m", "init"]);
         dir
-    }
-
-    #[test]
-    fn resolve_rename_path_handles_arrow_and_brace_forms() {
-        assert_eq!(resolve_rename_path("plain.rs"), "plain.rs");
-        assert_eq!(resolve_rename_path("old.rs -> new.rs"), "new.rs");
-        assert_eq!(resolve_rename_path("old.rs => new.rs"), "new.rs");
-        assert_eq!(resolve_rename_path("src/{old => new}/f.rs"), "src/new/f.rs");
-        assert_eq!(resolve_rename_path("{a => b}"), "b");
     }
 
     #[test]
@@ -1853,6 +1487,17 @@ mod tests {
         assert!(ctx.recent.contains("更新 README"));
     }
 
+    fn legacy_diff(repo: &str, path: &str) -> String {
+        let input: ReviewDiffInput = serde_json::from_value(serde_json::json!({
+            "repoPath": repo, "filePath": path, "scope": "uncommitted"
+        }))
+        .unwrap();
+        let ReviewDiff::Legacy(text) = review_diff_impl(&input) else {
+            panic!("expected legacy text")
+        };
+        text
+    }
+
     #[test]
     fn review_diff_shows_worktree_change_and_untracked_all_add() {
         let dir = init_repo();
@@ -1860,10 +1505,10 @@ mod tests {
         fs::write(dir.path().join("README.md"), "hello\nplus\n").unwrap();
         fs::write(dir.path().join("new.txt"), "brand\nnew\n").unwrap();
 
-        let tracked = review_diff_impl(&repo, "README.md", "uncommitted", None, false);
+        let tracked = legacy_diff(&repo, "README.md");
         assert!(tracked.contains("+plus"), "worktree diff: {tracked}");
 
-        let untracked = review_diff_impl(&repo, "new.txt", "uncommitted", None, false);
+        let untracked = legacy_diff(&repo, "new.txt");
         assert!(untracked.contains("+brand"), "all-add diff: {untracked}");
         assert!(untracked.contains("+new"));
     }
@@ -1896,7 +1541,7 @@ mod tests {
         assert!(list.files.is_empty());
         assert!(!list.is_repo, "non-repo dir is flagged");
         assert_eq!(commit_context_impl(&repo).diff, "");
-        assert!(review_diff_impl(&repo, "x", "uncommitted", None, false).is_empty());
+        assert!(legacy_diff(&repo, "x").is_empty());
     }
 
     #[test]
@@ -2222,7 +1867,7 @@ mod tests {
     fn output_with_timeout_collects_output_on_normal_exit() {
         let dir = init_repo();
         let out = output_with_timeout(
-            git_command(dir.path(), &["rev-parse", "--is-inside-work-tree"]),
+            git_command(dir.path(), &["rev-parse", "--is-inside-work-tree"]).unwrap(),
             CHILD_TIMEOUT,
         )
         .unwrap();
