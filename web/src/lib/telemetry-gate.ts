@@ -370,6 +370,94 @@ export function isTelemetryGuideBlocked(): boolean {
   return isWindowOnNonReplayGuideRoute();
 }
 
+export interface TelemetryEnvironmentContext {
+  disableEnv?: unknown;
+  webdriver?: boolean;
+  isDev?: boolean;
+  isVitest?: boolean;
+  telemetryUrlOverride?: unknown;
+}
+
+const TELEMETRY_DISABLE_ENV_VALUES = new Set(["1", "true", "yes", "on"]);
+
+/**
+ * Fail-closed environment gate suppressing telemetry in CI/E2E, automated browsers,
+ * and unconfigured Vite dev servers without touching the UI toggle (`isTelemetryEnabled()`).
+ */
+export function isTelemetryEnvironmentSuppressed(
+  ctx: TelemetryEnvironmentContext = {},
+): boolean {
+  let disableEnv: unknown;
+  if ("disableEnv" in ctx) {
+    disableEnv = ctx.disableEnv;
+  } else {
+    try {
+      disableEnv = import.meta.env.VITE_HERMES_DISABLE_TELEMETRY;
+    } catch {
+      return true;
+    }
+  }
+  if (disableEnv === true) return true;
+  if (
+    typeof disableEnv === "string" &&
+    TELEMETRY_DISABLE_ENV_VALUES.has(disableEnv.trim().toLowerCase())
+  ) {
+    return true;
+  }
+
+  let webdriver: boolean;
+  if ("webdriver" in ctx) {
+    webdriver = ctx.webdriver === true;
+  } else {
+    try {
+      webdriver = typeof navigator !== "undefined" && navigator.webdriver === true;
+    } catch {
+      return true;
+    }
+  }
+  if (webdriver) return true;
+
+  let isDev: boolean;
+  if ("isDev" in ctx) {
+    isDev = Boolean(ctx.isDev);
+  } else {
+    try {
+      isDev = Boolean(import.meta.env.DEV);
+    } catch {
+      return true;
+    }
+  }
+
+  let isVitest: boolean;
+  if ("isVitest" in ctx) {
+    isVitest = Boolean(ctx.isVitest);
+  } else {
+    try {
+      isVitest = Boolean(import.meta.env.VITEST);
+    } catch {
+      return true;
+    }
+  }
+
+  if (isDev && !isVitest) {
+    let telemetryUrlOverride: unknown;
+    if ("telemetryUrlOverride" in ctx) {
+      telemetryUrlOverride = ctx.telemetryUrlOverride;
+    } else {
+      try {
+        telemetryUrlOverride = import.meta.env.VITE_HERMES_TELEMETRY_URL;
+      } catch {
+        return true;
+      }
+    }
+    const hasExplicitOverride =
+      typeof telemetryUrlOverride === "string" && telemetryUrlOverride.trim().length > 0;
+    if (!hasExplicitOverride) return true;
+  }
+
+  return false;
+}
+
 export function isTelemetryEnabled(): boolean {
   // Fail closed while Demo Mode is active, telemetry endpoint is disabled
   // (Enterprise / Pure / non-official builds), or ui-store is not yet ready.
@@ -379,7 +467,12 @@ export function isTelemetryEnabled(): boolean {
 }
 
 export function canRecordTelemetry(): boolean {
-  return !safeIsDemoMode() && !isTelemetryGuideBlocked() && isTelemetryEnabled();
+  return (
+    !safeIsDemoMode() &&
+    !isTelemetryGuideBlocked() &&
+    !isTelemetryEnvironmentSuppressed() &&
+    isTelemetryEnabled()
+  );
 }
 
 /** Returns true for IPv4, IPv6, bracketed IPv6, or colon-bearing IP literals. */

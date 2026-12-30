@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SequencedTerminalEventPayload, TerminalAttachResult } from "@/lib/terminal-bridge";
 
 const writeSpy = vi.fn(async () => true);
 const attachSpy = vi.fn<() => Promise<TerminalAttachResult>>();
+const clipboardSpy = vi.fn(async () => true);
 let outputHandler: ((event: SequencedTerminalEventPayload) => void) | null = null;
+let mockSelectionText = "";
+let selectionChangeHandler: (() => void) | null = null;
 const oscHandlers = new Map<number, (data: string) => boolean>();
 
 vi.mock("@hermes/shared-ui", async () => {
@@ -36,19 +39,26 @@ vi.mock("@xterm/xterm", () => ({
     loadAddon() {}
     open() {}
     attachCustomKeyEventHandler() {}
-    onSelectionChange() {
-      return { dispose() {} };
+    onSelectionChange(cb: () => void) {
+      selectionChangeHandler = cb;
+      return {
+        dispose() {
+          if (selectionChangeHandler === cb) selectionChangeHandler = null;
+        },
+      };
     }
     onData() {
       return { dispose() {} };
     }
     getSelection() {
-      return "";
+      return mockSelectionText;
     }
     hasSelection() {
-      return false;
+      return mockSelectionText.length > 0;
     }
-    clearSelection() {}
+    clearSelection() {
+      mockSelectionText = "";
+    }
     clear() {}
     focus() {}
     write(data: string, callback?: () => void) {
@@ -137,6 +147,7 @@ vi.mock("@/lib/terminal-bridge", async () => {
   return {
     ...actual,
     terminalBridge: mockBridge,
+    writeTerminalClipboardText: (...args: unknown[]) => clipboardSpy(...(args as [])),
     attachTerminalStream: (opts: Parameters<typeof actual.attachTerminalStream>[0]) =>
       actual.attachTerminalStream({ ...opts, bridge: mockBridge }),
     startAndAttachTerminalStream: (
@@ -150,6 +161,10 @@ import { EmbeddedTerminal } from "./embedded-terminal";
 beforeEach(() => {
   writeSpy.mockClear();
   attachSpy.mockReset();
+  clipboardSpy.mockReset();
+  clipboardSpy.mockResolvedValue(true);
+  mockSelectionText = "";
+  selectionChangeHandler = null;
   oscHandlers.clear();
   outputHandler = null;
 });
@@ -277,5 +292,69 @@ describe("EmbeddedTerminal OSC 10/11 replay suppression (H285b R1 fix)", () => {
     });
 
     expect(writeSpy).not.toHaveBeenCalled();
+  });
+
+  it("RC1-P2-03: notifies ⌘C on macOS and Ctrl+C on Windows when selection clipboard write fails", async () => {
+    const platformDesc = Object.getOwnPropertyDescriptor(navigator, "platform");
+    const uaDesc = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    const setHost = (platform: string, userAgent: string) => {
+      Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
+    };
+
+    attachSpy.mockResolvedValue({
+      terminalId: "pty-copy-1",
+      hermesHome: "/Users/test/runtime/hermes-home",
+      hermesBin: "/Users/test/runtime/desktop-bin/hermes",
+      hermesReady: true,
+      alive: true,
+      exitCode: null,
+      lastSeq: 1,
+      truncated: false,
+      chunks: [],
+    });
+    clipboardSpy.mockResolvedValue(false);
+
+    try {
+      setHost("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+      const macNotify = vi.fn();
+      const macView = render(
+        <JotaiProvider store={createStore()}>
+          <EmbeddedTerminal existingTerminalId="pty-copy-1" active onNotify={macNotify} />
+        </JotaiProvider>,
+      );
+      await waitFor(() => expect(attachSpy).toHaveBeenCalledTimes(1));
+      act(() => {
+        mockSelectionText = "error stack";
+        selectionChangeHandler?.();
+      });
+      fireEvent.click(screen.getByTestId("terminal-ask-assistant-pill"));
+      await waitFor(() => {
+        expect(macNotify).toHaveBeenCalledWith("复制失败，请按 ⌘C 重试");
+      });
+      macView.unmount();
+
+      setHost("Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+      const winNotify = vi.fn();
+      const winView = render(
+        <JotaiProvider store={createStore()}>
+          <EmbeddedTerminal existingTerminalId="pty-copy-1" active onNotify={winNotify} />
+        </JotaiProvider>,
+      );
+      await waitFor(() => expect(attachSpy).toHaveBeenCalledTimes(2));
+      act(() => {
+        mockSelectionText = "error stack";
+        selectionChangeHandler?.();
+      });
+      fireEvent.click(screen.getByTestId("terminal-ask-assistant-pill"));
+      await waitFor(() => {
+        expect(winNotify).toHaveBeenCalledWith("复制失败，请按 Ctrl+C 重试");
+      });
+      expect(winNotify.mock.calls[0]?.[0]).not.toContain("⌘");
+      winView.unmount();
+    } finally {
+      if (platformDesc) Object.defineProperty(navigator, "platform", platformDesc);
+      if (uaDesc) Object.defineProperty(navigator, "userAgent", uaDesc);
+    }
   });
 });

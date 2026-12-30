@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChatSaveIcon, CtrlCheckIcon, SysFailIcon } from "@hermes/icons";
-import type { ImPlatform, PairingUser } from "@hermes/protocol";
+import type { PairingUser } from "@hermes/protocol";
 import { SegmentedControl, Switch, type SegmentedOption } from "@hermes/shared-ui";
 import { approveErrorText } from "@/components/pairing/pairing-requests";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useApprovePairing, usePairing } from "@/hooks/use-pairing";
-import { IM_PLATFORM_LABELS } from "@/lib/im-onboarding-diagnostics";
+import { IM_PLATFORM_LABELS, type ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import {
   captureWriteFence,
@@ -43,6 +43,8 @@ export interface EditablePolicyProps {
   onAllowedUsersChange: (next: string) => void;
   allowlistPlaceholder: string;
   allowlistHint: string;
+  /** Optional inline validation error displayed below the allowlist input. */
+  allowlistError?: string | null;
   /** Optional extra note inside allowlist manager (e.g., include scanned user checkbox). */
   allowlistExtra?: ReactNode;
 }
@@ -60,7 +62,7 @@ export interface GroupChatControlProps {
 }
 
 export interface AccessControlCardProps {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   /** Feishu & Weixin expose 3-way policy selector; DingTalk / WeCom / QQ use pairing + openToAll notice. */
   editablePolicy?: EditablePolicyProps;
   /** For pairing-only platforms (DingTalk / WeCom / QQ). */
@@ -166,7 +168,15 @@ export function AccessControlCard({
             value={editablePolicy.value}
             options={POLICY_OPTIONS}
             onValueChange={(next) => {
-              if (!isRemote) editablePolicy.onChange(next);
+              if (isRemote) return;
+              if (
+                next === "allowlist" &&
+                !editablePolicy.allowedUsersInput.trim() &&
+                !editablePolicy.allowlistSummary
+              ) {
+                setManageOpen(true);
+              }
+              editablePolicy.onChange(next);
             }}
           />
         ) : pairingModeBadge ? (
@@ -301,6 +311,11 @@ export function AccessControlCard({
                 spellCheck={false}
               />
               <small>{editablePolicy.allowlistHint}</small>
+              {editablePolicy.allowlistError ? (
+                <span className={s.inlineError} role="alert">
+                  {editablePolicy.allowlistError}
+                </span>
+              ) : null}
             </label>
           </div>
         </Collapsible>

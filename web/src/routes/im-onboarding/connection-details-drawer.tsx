@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
-import type { ImPlatform, MessagingPlatformInfo } from "@hermes/protocol";
+import type { MessagingPlatformInfo } from "@hermes/protocol";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
-import type { ImDiagnosticBundle } from "@/lib/im-onboarding-diagnostics";
+import type { ImDiagnosticBundle, ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import s from "../im-onboarding.module.css";
 import c from "./im-cards.module.css";
@@ -13,7 +13,7 @@ export interface CredentialSummaryRow {
 }
 
 export interface ConnectionDetailsDrawerProps {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   platformLabel: string;
   /** Single-line collapsed summary label. */
   summaryLabel: string;

@@ -41,6 +41,9 @@ sha2 = "0.10"
 aes-gcm = "0.10"
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
 zip = "2"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 regex = "1"
 log = "0.4"

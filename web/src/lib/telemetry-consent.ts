@@ -4,6 +4,7 @@ import { readUiValue, writeUiValue } from "./ui-store";
 import {
   bumpTelemetryToggleEpoch,
   getTelemetryToggleEpoch,
+  isTelemetryEnvironmentSuppressed,
   isTelemetryGuideBlocked,
   safeHasNativeUiKvPersistence,
   safeIsDemoMode,
@@ -110,7 +111,7 @@ export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): 
     if (!safeHasNativeUiKvPersistence()) {
       runWithTelemetryScrubberPaused(() => {
         clearAllGlobalTelemetryStorage();
-        if (!isTelemetryGuideBlocked()) {
+        if (!isTelemetryGuideBlocked() && !isTelemetryEnvironmentSuppressed()) {
           writeUiValue(USAGE_MIN_ALLOWED_KEY, now);
           writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, now);
           resetGlobalTelemetryStateForReenable(now, prevId);
@@ -146,7 +147,7 @@ export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): 
           }
         }
         if (!stillCurrent()) return;
-        if (!isTelemetryGuideBlocked()) {
+        if (!isTelemetryGuideBlocked() && !isTelemetryEnvironmentSuppressed()) {
           if (!(await safeWriteUiValueDurable(USAGE_MIN_ALLOWED_KEY, now)) || !stillCurrent()) {
             rollbackToDisabled();
             return;

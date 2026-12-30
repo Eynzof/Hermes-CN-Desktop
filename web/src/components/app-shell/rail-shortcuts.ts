@@ -23,6 +23,7 @@ import {
   ImGatewayIcon,
   ImMobileIcon,
   ImNetworkIcon,
+  NavWorkbenchIcon,
   SysAnalyticsIcon,
   SysDebugIcon,
   SysEnvIcon,
@@ -118,6 +119,15 @@ export const RAIL_SHORTCUT_DEFS: Record<RailShortcutId, RailShortcutDef> = {
     icon: ImDesktopIcon,
     section: "config",
     matches: (p) => isRoute(p, "/browser"),
+  },
+  "computer-use": {
+    id: "computer-use",
+    label: "操控",
+    fullLabel: "电脑操控",
+    path: "/computer-use",
+    icon: NavWorkbenchIcon,
+    section: "config",
+    matches: (p) => isRoute(p, "/computer-use"),
   },
   vision: {
     id: "vision",

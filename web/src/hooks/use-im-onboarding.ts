@@ -8,6 +8,7 @@ import {
   withProfileQuery,
 } from "@/lib/session-profile";
 import { fetchJSON, postJSON, raceAbort } from "@/lib/transport";
+import type { ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import type {
   ImOnboardingApplyInput,
   ImOnboardingApplyResult,
@@ -198,7 +199,7 @@ export function useMessagingPlatforms() {
   });
 }
 
-export function useMessagingPlatform(platform: ImPlatform) {
+export function useMessagingPlatform(platform: ImOnboardingPlatform) {
   const qc = useQueryClient();
   const profile = useActiveProfileName();
   const query = useQuery<MessagingPlatformInfo[], Error, MessagingPlatformInfo | null>({
@@ -256,17 +257,21 @@ const DINGTALK_REQUIRED_KEY = "DINGTALK_DM_POLICY";
 const WECOM_REQUIRED_KEY = "WECOM_SECRET";
 /** cn.14 补丁（P-185）后 QQ 插件才在 env_vars 暴露 QQ_DM_POLICY；旧内核 cn.13 中无此键。 */
 const QQBOT_REQUIRED_KEY = "QQ_DM_POLICY";
+/** 内置 Telegram 插件打包完整时，platforms 返回 telegram 且声明必填 TELEGRAM_BOT_TOKEN。 */
+const TELEGRAM_REQUIRED_KEY = "TELEGRAM_BOT_TOKEN";
 
 export interface ImPlatformCapabilities {
   dingtalk: boolean;
   wecom: boolean;
   qqbot: boolean;
+  telegram: boolean;
 }
 
 const UNSUPPORTED_CAPABILITIES: ImPlatformCapabilities = {
   dingtalk: false,
   wecom: false,
   qqbot: false,
+  telegram: false,
 };
 
 export function kernelSupportsDingtalk(platforms: readonly MessagingPlatformInfo[]): boolean {
@@ -289,6 +294,14 @@ export function kernelSupportsQqbot(platforms: readonly MessagingPlatformInfo[])
   );
 }
 
+export function kernelSupportsTelegram(platforms: readonly MessagingPlatformInfo[]): boolean {
+  return platforms.some(
+    (item) =>
+      item.id === "telegram" &&
+      item.env_vars.some((field) => field.key === TELEGRAM_REQUIRED_KEY && field.required === true),
+  );
+}
+
 export function detectImPlatformCapabilities(
   platforms: readonly MessagingPlatformInfo[],
 ): ImPlatformCapabilities {
@@ -296,6 +309,7 @@ export function detectImPlatformCapabilities(
     dingtalk: kernelSupportsDingtalk(platforms),
     wecom: kernelSupportsWecom(platforms),
     qqbot: kernelSupportsQqbot(platforms),
+    telegram: kernelSupportsTelegram(platforms),
   };
 }
 
@@ -329,7 +343,12 @@ export function useQqbotSupported(): boolean | undefined {
   return useImPlatformCapabilities()?.qqbot;
 }
 
-export function useTestMessagingPlatform(platform: ImPlatform) {
+/** 当前内核能不能用 Telegram 接入。`undefined` = 还没读到；旧内核未暴露 telegram 平台及必填 Token 时返回 false。 */
+export function useTelegramSupported(): boolean | undefined {
+  return useImPlatformCapabilities()?.telegram;
+}
+
+export function useTestMessagingPlatform(platform: ImOnboardingPlatform) {
   const qc = useQueryClient();
   const profile = useActiveProfileName();
   return useMutation<MessagingPlatformTestResponseType, Error, void>({

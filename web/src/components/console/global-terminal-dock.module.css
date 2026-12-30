@@ -1,4 +1,4 @@
-/* Global persistent terminal dock (drawer + maximized + unified /console canvas). */
+/* Global persistent terminal dock (unified /console canvas; bottom drawer & maximized modes retired in #1085). */
 
 .dock {
   display: flex;
@@ -15,20 +15,6 @@
   display: none;
 }
 
-.dock[data-mode="drawer"] {
-  flex: 0 0 auto;
-  border-top: 1px solid var(--h-line-strong);
-  box-shadow: var(--h-shadow-raised);
-  z-index: 16;
-}
-
-.dock[data-mode="maximized"] {
-  position: absolute;
-  inset: 0;
-  z-index: var(--h-z-terminal-max, 28);
-  background: var(--h-bg-canvas);
-}
-
 .dock[data-mode="console"] {
   position: absolute;
   top: var(--h-console-host-top, 84px);
@@ -37,39 +23,6 @@
   bottom: 0;
   z-index: 18;
   background: var(--h-bg-canvas);
-}
-
-.dock[data-resizing="true"] {
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.resizeHandle {
-  position: absolute;
-  top: -4px;
-  left: 0;
-  right: 0;
-  height: 8px;
-  cursor: row-resize;
-  touch-action: none;
-  z-index: 24;
-}
-
-.resizeHandle::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 4px;
-  height: 1px;
-  background: transparent;
-  transition: background-color 140ms ease;
-  pointer-events: none;
-}
-
-.resizeHandle:hover::after,
-.dock[data-resizing="true"] .resizeHandle::after {
-  background: var(--h-accent-border);
 }
 
 .header {
@@ -84,12 +37,6 @@
   background: var(--h-bg-pane);
   flex-shrink: 0;
   box-sizing: border-box;
-}
-
-.dock[data-mode="maximized"] .header {
-  height: var(--h-shell-top-strip-h);
-  min-height: var(--h-shell-top-strip-h);
-  padding-right: calc(var(--h-floating-toolbar-w, 248px) + 20px);
 }
 
 .tabsTrack {

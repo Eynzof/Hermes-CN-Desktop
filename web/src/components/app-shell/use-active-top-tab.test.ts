@@ -101,10 +101,12 @@ describe("TOP_TABS", () => {
     ]);
   });
 
-  it("keeps split media routes (vision, image-gen, voice) under the 02 config tab", () => {
+  it("keeps split media and computer-use routes under the 02 config tab", () => {
+    expect(tabFor("/computer-use")).toBe("skills");
     expect(tabFor("/vision")).toBe("skills");
     expect(tabFor("/image-gen")).toBe("skills");
     expect(tabFor("/voice")).toBe("skills");
+    expect(CONFIG_ITEMS.some((item) => item.label === "电脑操控" && item.path === "/computer-use")).toBe(true);
     expect(CONFIG_ITEMS.some((item) => item.label === "图片理解" && item.path === "/vision")).toBe(true);
     expect(CONFIG_ITEMS.some((item) => item.label === "图片生成" && item.path === "/image-gen")).toBe(true);
     expect(CONFIG_ITEMS.some((item) => item.label === "语音" && item.path === "/voice")).toBe(true);

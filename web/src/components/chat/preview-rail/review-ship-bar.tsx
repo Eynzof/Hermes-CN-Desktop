@@ -9,7 +9,7 @@ import {
   SysShieldAlertIcon,
 } from "@hermes/icons";
 import { LoadingIndicator, Select } from "@hermes/shared-ui";
-import type { ReviewFile, ReviewShipInfo } from "@/lib/runtime";
+import { detectHostOS, type ReviewFile, type ReviewShipInfo } from "@/lib/runtime";
 import type { CommitAction } from "@/hooks/use-review";
 import s from "./review-ship-bar.module.css";
 
@@ -135,6 +135,7 @@ export function ReviewShipBar({
   onAskAgentFix,
 }: ReviewShipBarProps) {
   const [ciExpanded, setCiExpanded] = useState(true);
+  const isMac = detectHostOS() === "macos";
   const aheadCount = shipInfo.aheadCount ?? 0;
   const hasPr = Boolean(shipInfo.pr?.url);
   const prNumber = shipInfo.pr?.number;
@@ -255,7 +256,7 @@ export function ReviewShipBar({
                     if (canCommit) onCommit(commitDefault);
                   }
                 }}
-                placeholder="输入提交说明（⌘Enter 提交）"
+                placeholder={isMac ? "输入提交说明（⌘Enter 提交）" : "输入提交说明（Ctrl+Enter 提交）"}
                 aria-label="提交说明"
                 data-testid="review-commit-input"
                 spellCheck={false}

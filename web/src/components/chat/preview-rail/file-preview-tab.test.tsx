@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -458,5 +460,96 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
     await waitFor(() => {
       expect(onSelectFile).toHaveBeenCalledWith("/ws/main.rs");
     });
+  });
+
+  it("RC1-P1-04: keeps fileMeta single-line and action controls invariant when toggling Markdown/CSV preview <-> source by placing wrap toggle in dedicated code toolbar", async () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/preview-rail/preview-rail.module.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.fileMeta\s*\{[^}]*flex-wrap:\s*nowrap;/s);
+
+    installBridge({
+      "/ws/notes.md": {
+        text: "# Heading\n\nParagraph text.\n",
+        byteSize: 28,
+        binary: false,
+        truncated: false,
+      },
+      "/ws/metrics.csv": {
+        text: "name,value\nalpha,10\nbeta,20\n",
+        byteSize: 28,
+        binary: false,
+        truncated: false,
+      },
+    });
+
+    // 1. Markdown: preview <-> source keeps fileMetaActions children identical and mounts wrap in file-code-toolbar
+    const mdView = renderTab("/ws/notes.md");
+    await screen.findByTestId("markdown-rendered");
+    const mdMeta = screen.getByTestId("file-meta-bar");
+    const mdActions = screen.getByTestId("file-meta-actions");
+    const mdButtonsBefore = Array.from(mdActions.querySelectorAll("button")).map((b) => b.textContent);
+    expect(screen.queryByTestId("file-code-toolbar")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "源码" }));
+    await findMountedEditor();
+    const mdButtonsAfter = Array.from(mdActions.querySelectorAll("button")).map((b) => b.textContent);
+    expect(mdButtonsAfter).toEqual(mdButtonsBefore);
+    const mdCodeToolbar = screen.getByTestId("file-code-toolbar");
+    expect(mdMeta.contains(mdCodeToolbar)).toBe(false);
+    expect(mdCodeToolbar.contains(screen.getByRole("button", { name: "自动换行" }))).toBe(true);
+    mdView.unmount();
+
+    // 2. CSV: 表格 <-> 源码 keeps fileMetaActions children identical and mounts wrap in file-code-toolbar
+    const csvView = renderTab("/ws/metrics.csv");
+    const csvSourceBtn = await screen.findByRole("button", { name: "源码" });
+    const csvMeta = screen.getByTestId("file-meta-bar");
+    const csvActions = screen.getByTestId("file-meta-actions");
+    const csvButtonsBefore = Array.from(csvActions.querySelectorAll("button")).map((b) => b.textContent);
+    expect(screen.queryByTestId("file-code-toolbar")).toBeNull();
+
+    fireEvent.click(csvSourceBtn);
+    await findMountedEditor();
+    const csvButtonsAfter = Array.from(csvActions.querySelectorAll("button")).map((b) => b.textContent);
+    expect(csvButtonsAfter).toEqual(csvButtonsBefore);
+    const csvCodeToolbar = screen.getByTestId("file-code-toolbar");
+    expect(csvMeta.contains(csvCodeToolbar)).toBe(false);
+    expect(csvCodeToolbar.contains(screen.getByRole("button", { name: /^(自动换行|横向滚动)$/ }))).toBe(true);
+    csvView.unmount();
+  });
+
+  it("RC1-P2-03: renders platform-specific Save shortcut tooltip (⌘S on macOS, Ctrl+S on Windows)", async () => {
+    const platformDesc = Object.getOwnPropertyDescriptor(navigator, "platform");
+    const uaDesc = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    const setHost = (platform: string, userAgent: string) => {
+      Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
+    };
+
+    installBridge({
+      "/ws/app.ts": { text: "const x = 1;\n", byteSize: 13, binary: false, truncated: false },
+    });
+
+    try {
+      setHost("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+      const macView = renderTab("/ws/app.ts");
+      await findMountedEditor();
+      fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+      expect(screen.getByRole("button", { name: "保存" }).getAttribute("title")).toBe("保存（⌘S）");
+      macView.unmount();
+
+      setHost("Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+      const winView = renderTab("/ws/app.ts");
+      await findMountedEditor();
+      fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+      const saveTitle = screen.getByRole("button", { name: "保存" }).getAttribute("title") ?? "";
+      expect(saveTitle).toBe("保存（Ctrl+S）");
+      expect(saveTitle).not.toContain("⌘");
+      winView.unmount();
+    } finally {
+      if (platformDesc) Object.defineProperty(navigator, "platform", platformDesc);
+      if (uaDesc) Object.defineProperty(navigator, "userAgent", uaDesc);
+    }
   });
 });

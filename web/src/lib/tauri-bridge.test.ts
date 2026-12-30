@@ -27,9 +27,15 @@ vi.mock("./gateway-client", () => ({
 const mockInvoke = vi.fn();
 const mockFileDropUnlisten = vi.fn();
 let managedRuntimeChangedHandler: (() => void) | undefined;
+let computerUseProgressHandler: ((event: { payload: unknown }) => void) | undefined;
+const mockComputerUseUnlisten = vi.fn();
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (event: string, handler: () => void) => {
+  listen: vi.fn(async (event: string, handler: any) => {
     if (event === "managed-runtime-changed") managedRuntimeChangedHandler = handler;
+    if (event === "computer-use:install-progress") {
+      computerUseProgressHandler = handler;
+      return mockComputerUseUnlisten;
+    }
     return () => {};
   }),
 }));
@@ -60,6 +66,8 @@ beforeEach(() => {
   gatewaySwitchMocks.reconnect.mockReset();
   __resetUiStoreForTests();
   managedRuntimeChangedHandler = undefined;
+  computerUseProgressHandler = undefined;
+  mockComputerUseUnlisten.mockReset();
   mockInvoke.mockReset();
   mockFileDropUnlisten.mockReset();
   mockOnDragDropEvent.mockClear();
@@ -854,5 +862,50 @@ describe("isTauriDevMode", () => {
       kernelVersion: "0.21.1",
       dashboardApiBaseUrl: "http://127.0.0.1:9120",
     });
+  });
+
+  it("exposes computer-use driver info/install/uninstall commands and install-progress events through Tauri IPC", async () => {
+    await installTauriBridge();
+    mockInvoke.mockClear();
+
+    await window.hermesDesktop?.computerUseDriverInfo?.();
+    await window.hermesDesktop?.computerUseInstallDriver?.();
+    await window.hermesDesktop?.computerUseInstallDriver?.({ force: true });
+    await window.hermesDesktop?.computerUseUninstallDriver?.();
+
+    expect(mockInvoke.mock.calls).toEqual([
+      ["computer_use_driver_info", undefined],
+      ["computer_use_install_driver", { force: false }],
+      ["computer_use_install_driver", { force: true }],
+      ["computer_use_uninstall_driver", undefined],
+    ]);
+
+    const events: unknown[] = [];
+    const unlisten = window.hermesDesktop?.onComputerUseInstallProgress?.((payload) => {
+      events.push(payload);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    computerUseProgressHandler?.({
+      payload: {
+        stage: "downloading",
+        source: "mirror",
+        downloadedBytes: 1024,
+        totalBytes: 4096,
+        message: "downloading",
+      },
+    });
+    expect(events).toEqual([
+      {
+        stage: "downloading",
+        source: "mirror",
+        downloadedBytes: 1024,
+        totalBytes: 4096,
+        message: "downloading",
+      },
+    ]);
+
+    unlisten?.();
+    expect(mockComputerUseUnlisten).toHaveBeenCalledTimes(1);
   });
 });

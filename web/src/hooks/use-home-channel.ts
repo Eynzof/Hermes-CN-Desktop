@@ -4,14 +4,15 @@ import {
   HomeChannelMutationResponse,
   MessagingChannelsResponse,
   MessagingPlatformUpdateResponse,
+  MutationOkResponse,
   type HomeChannelMutationResponse as HomeChannelMutationResponseType,
-  type ImPlatform,
   type MessagingChannelsResponse as MessagingChannelsResponseType,
   type MessagingPlatformInfo,
   type MessagingPlatformUpdateResponse as MessagingPlatformUpdateResponseType,
   type SetHomeChannelInput,
   type StatusResponse,
 } from "@hermes/protocol";
+import type { ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   buildDeleteHomeChannelUrl,
@@ -27,6 +28,7 @@ import {
 import {
   getProfileSwitchGeneration,
   isCurrentProfileGeneration,
+  withProfileQuery,
 } from "@/lib/session-profile";
 import { deleteJSON, fetchJSON, putJSON } from "@/lib/transport";
 import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
@@ -263,7 +265,7 @@ export interface EnablePlatformVariables extends WriteFenceInput {
  * Updates `enabled` in Core's `config.yaml` for a platform without modifying `.env` credentials
  * (used to restore `enabled: true` after deliberate reconnect or pause before lossless bot swap).
  */
-export function useEnableMessagingPlatform(platform: ImPlatform) {
+export function useEnableMessagingPlatform(platform: ImOnboardingPlatform) {
   const qc = useQueryClient();
   const activeProfile = useActiveProfileName();
   const remoteError = makeRemoteError(REMOTE_ENABLE_BLOCKED_MSG);
@@ -302,6 +304,12 @@ export function useEnableMessagingPlatform(platform: ImPlatform) {
   });
 }
 
+export const TELEGRAM_HIDDEN_DISCONNECT_ENV_KEYS = [
+  "TELEGRAM_PROXY",
+  "TELEGRAM_ALLOW_ALL_USERS",
+  "TELEGRAM_REQUIRE_MENTION",
+] as const;
+
 export interface DisconnectPlatformVariables extends WriteFenceInput {
   platformInfo?: MessagingPlatformInfo | null;
   profile?: string;
@@ -312,9 +320,11 @@ export interface DisconnectPlatformResult {
   homeChannelCleared: boolean;
   homeChannelUnsupported: boolean;
   homeChannelWarning: string | null;
+  hiddenEnvCleared: boolean;
+  hiddenEnvWarning: string | null;
 }
 
-export function useDisconnectMessagingPlatform(platform: ImPlatform) {
+export function useDisconnectMessagingPlatform(platform: ImOnboardingPlatform) {
   const qc = useQueryClient();
   const activeProfile = useActiveProfileName();
   const remoteError = makeRemoteError(REMOTE_DISCONNECT_BLOCKED_MSG);
@@ -368,8 +378,49 @@ export function useDisconnectMessagingPlatform(platform: ImPlatform) {
         }
       }
 
+      let hiddenEnvCleared = true;
+      let hiddenEnvWarning: string | null = null;
+      if (platform === "telegram") {
+        const failedKeys: string[] = [];
+        const failedReasons: string[] = [];
+        for (const key of TELEGRAM_HIDDEN_DISCONNECT_ENV_KEYS) {
+          await verifyFenceBeforeWrite(fence, remoteError);
+          try {
+            await deleteJSON(
+              pinNativeWritePath(fence, withProfileQuery("/api/env", targetProfile)),
+              { key },
+              MutationOkResponse,
+            );
+          } catch (error) {
+            if (isFenceAbortError(error)) {
+              throw makeStaleAbortError();
+            }
+            const msg = error instanceof Error ? error.message : String(error ?? "");
+            if (!/^HTTP\s+404\b/i.test(msg.trim())) {
+              failedKeys.push(key);
+              if (msg.trim() && !failedReasons.includes(msg.trim())) {
+                failedReasons.push(msg.trim());
+              }
+            }
+          }
+        }
+        if (failedKeys.length > 0) {
+          hiddenEnvCleared = false;
+          hiddenEnvWarning = `未能清理隐藏配置项（${failedKeys.join("、")}）${
+            failedReasons.length > 0 ? `：${failedReasons[0]}` : ""
+          }`;
+        }
+      }
+
       assertWriteFence(fence, remoteError);
-      return { updateResult, homeChannelCleared, homeChannelUnsupported, homeChannelWarning };
+      return {
+        updateResult,
+        homeChannelCleared,
+        homeChannelUnsupported,
+        homeChannelWarning,
+        hiddenEnvCleared,
+        hiddenEnvWarning,
+      };
     },
     onSuccess: (_data, variables) => {
       const originConn =
@@ -398,7 +449,9 @@ export function useDisconnectMessagingPlatform(platform: ImPlatform) {
         qc.invalidateQueries({ queryKey: ["im-onboarding", platform, targetProfile], refetchType: "active" });
         qc.invalidateQueries({ queryKey: ["messaging-platforms", targetProfile], refetchType: "active" });
         qc.invalidateQueries({ queryKey: ["status", targetProfile], refetchType: "active" });
+        qc.invalidateQueries({ queryKey: ["env", targetProfile] });
         qc.invalidateQueries({ queryKey: ["env"] });
+        qc.invalidateQueries({ queryKey: ["config", targetProfile] });
         qc.invalidateQueries({ queryKey: ["pairing", targetProfile] });
       }
     },

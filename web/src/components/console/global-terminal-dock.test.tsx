@@ -385,4 +385,62 @@ describe("TerminalWorkspace unified /console & right-rail surface (V2.1)", () =>
     expect(activeMatch![1]).not.toMatch(/font-weight\s*:/);
     expect(css).toMatch(/\.termTab\s*\{[^}]*font-weight:\s*500;/s);
   });
+
+  it("RC1-P2-03: shows ⌘ shortcuts on macOS and Ctrl shortcuts (zero ⌘) on Windows in TerminalWorkspace tooltips", async () => {
+    const platformDesc = Object.getOwnPropertyDescriptor(navigator, "platform");
+    const uaDesc = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    const setHost = (platform: string, userAgent: string) => {
+      Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
+    };
+
+    try {
+      setHost("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+      const macStore = createStore();
+      const macView = render(
+        <JotaiProvider store={macStore}>
+          <MemoryRouter initialEntries={["/console"]}>
+            <TerminalWorkspace variant="console" />
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+      expect(screen.getByTestId("terminal-font-stepper").getAttribute("title")).toContain("⌘- / ⌘+ / ⌘0");
+      expect(screen.getByTestId("terminal-search-btn").getAttribute("title")).toContain("⌘F");
+      macView.unmount();
+
+      setHost("Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+      const winStore = createStore();
+      const winView = render(
+        <JotaiProvider store={winStore}>
+          <MemoryRouter initialEntries={["/console"]}>
+            <TerminalWorkspace variant="console" />
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+      const stepperTitle = screen.getByTestId("terminal-font-stepper").getAttribute("title") ?? "";
+      const searchTitle = screen.getByTestId("terminal-search-btn").getAttribute("title") ?? "";
+      expect(stepperTitle).toContain("Ctrl+- / Ctrl++ / Ctrl+0");
+      expect(stepperTitle).not.toContain("⌘");
+      expect(searchTitle).toContain("Ctrl+F");
+      expect(searchTitle).not.toContain("⌘");
+      winView.unmount();
+    } finally {
+      if (platformDesc) Object.defineProperty(navigator, "platform", platformDesc);
+      if (uaDesc) Object.defineProperty(navigator, "userAgent", uaDesc);
+    }
+  });
+
+  it("RC1-P3-03: removes retired drawer/maximized/resizeHandle dead rules from global-terminal-dock.module.css while retaining .dock, closed, and console rules", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/console/global-terminal-dock.module.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.dock\s*\{/);
+    expect(css).toMatch(/\.dock\[data-mode="closed"\]/);
+    expect(css).toMatch(/\.dock\[data-mode="console"\]/);
+    expect(css).not.toMatch(/\.dock\[data-mode="drawer"\]/);
+    expect(css).not.toMatch(/\.dock\[data-mode="maximized"\]/);
+    expect(css).not.toMatch(/\.resizeHandle\b/);
+    expect(css).not.toMatch(/\.dock\[data-resizing="true"\]/);
+  });
 });

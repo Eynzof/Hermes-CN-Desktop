@@ -37,6 +37,9 @@ export default defineConfig({
       reuseExistingServer: true,
       stdout: "pipe",
       stderr: "pipe",
+      // Prevent Playwright CI/local E2E from posting fake pings to the
+      // production telemetry Hub.
+      env: { VITE_HERMES_DISABLE_TELEMETRY: "1" },
     },
   ],
 });

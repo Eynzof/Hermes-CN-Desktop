@@ -62,7 +62,7 @@ import {
   useRightPanelLayout,
   type RightPanelOverlayState,
 } from "../use-right-panel-layout";
-import { runtime } from "@/lib/runtime";
+import { detectHostOS, runtime } from "@/lib/runtime";
 import {
   hasBlockingOverlay,
   isEditableTarget,
@@ -178,6 +178,7 @@ export function PreviewRail({
   const isOpen = open ?? Boolean(normalizedActive);
   const editorDirty = useAtomValue(previewEditorDirtyAtom);
   const remote = runtime.isRemote();
+  const isMac = detectHostOS() === "macos";
   const { confirm } = useConfirm();
   const tabsRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -200,6 +201,7 @@ export function PreviewRail({
   const layout = useRightPanelLayout({
     containerRef: shellRef,
     open: isOpen,
+    variantResetKey: sessionId,
     onAutoDismiss: onClose,
     preferredWidth,
     isWide,
@@ -384,7 +386,7 @@ export function PreviewRail({
       hostWidth: layout.hostWidth,
       preferredWidth,
       isWide: nextWide,
-      variant: displayPanel === "artifacts" ? "artifacts" : "default",
+      variant: layout.effectiveVariant,
       fallbackWidth: DEFAULT_RAIL_WIDTH,
       minPanelWidth: MIN_CLAMPED_RAIL_WIDTH,
       maxPanelWidth: WIDE_RAIL_TARGET,
@@ -393,7 +395,7 @@ export function PreviewRail({
     const durationMs = railMoveDurationMs(Math.abs(nextLayout.renderedWidth - targetWidth));
     setIsWide(nextWide);
     setMotionState((current) => ({ ...current, durationMs }));
-  }, [displayPanel, isWide, layout.canToggleWide, layout.hostWidth, preferredWidth, targetWidth]);
+  }, [isWide, layout.canToggleWide, layout.effectiveVariant, layout.hostWidth, preferredWidth, targetWidth]);
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent) => {
@@ -467,7 +469,9 @@ export function PreviewRail({
                       ? "连接远程 Hermes 时无法使用本机改动"
                       : "连接远程 Hermes 时无法使用本机文件"
                   : key === "find"
-                    ? "查找当前会话（⌘F）"
+                    ? isMac
+                      ? "查找当前会话（⌘F）"
+                      : "查找当前会话（Ctrl+F）"
                     : key === "subagents" && subagentActive > 0
                       ? `子 Agent（${subagentActive} 个运行中）`
                       : undefined;

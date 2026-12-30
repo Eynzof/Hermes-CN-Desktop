@@ -14,6 +14,7 @@ import {
 export const FEISHU_DEVELOPER_URL = "https://open.feishu.cn/app";
 export const DINGTALK_DEVELOPER_URL = "https://open-dev.dingtalk.com/";
 export const QQ_OPEN_PLATFORM_URL = "https://q.qq.com";
+export const TELEGRAM_BOTFATHER_URL = "https://t.me/BotFather";
 
 export function FeishuConsoleGuide({
   groupEnabled,
@@ -294,6 +295,61 @@ export function WecomSetupGuide() {
           </div>
           <p className={s.stepBoxDesc}>
             群聊支持 <code>@机器人</code> 触发（群聊仅支持被动回复）；图片 ≤ 10MB、文件 ≤ 20MB、MP4 视频 ≤ 10MB。
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function TelegramConsoleGuide() {
+  return (
+    <section className={s.card} aria-label="Telegram 机器人创建指引">
+      <div className={s.cardHead}>
+        <div className={s.cardHeadCopy}>
+          <h3 className={s.cardTitle}>3 步从 @BotFather 获取 Bot Token</h3>
+          <p className={s.cardSub}>
+            纯出站轮询连接，无需公网域名或 Webhook 回调；Bot Token 仅保存在当前档案中。
+          </p>
+        </div>
+        <button
+          type="button"
+          className={s.btn}
+          onClick={() => openExternal(TELEGRAM_BOTFATHER_URL)}
+        >
+          <span>打开 @BotFather</span>
+          <NavExternalIcon size={12} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className={s.steps3}>
+        <div className={s.stepBox}>
+          <div className={s.stepBoxHead}>
+            <span className={s.stepBoxNum}>1</span>
+            <span className={s.stepBoxTitle}>打开 @BotFather</span>
+          </div>
+          <p className={s.stepBoxDesc}>
+            在 Telegram 搜索带官方认证标的 <code>@BotFather</code> 并开启对话，或直接点击右上角按钮打开。
+          </p>
+        </div>
+
+        <div className={s.stepBox}>
+          <div className={s.stepBoxHead}>
+            <span className={s.stepBoxNum}>2</span>
+            <span className={s.stepBoxTitle}>创建机器人</span>
+          </div>
+          <p className={s.stepBoxDesc}>
+            发送 <code>/newbot</code>，按提示设置机器人显示名称和以 <code>bot</code> 结尾的用户名。
+          </p>
+        </div>
+
+        <div className={s.stepBox}>
+          <div className={s.stepBoxHead}>
+            <span className={s.stepBoxNum}>3</span>
+            <span className={s.stepBoxTitle}>复制 Bot Token 并保存</span>
+          </div>
+          <p className={s.stepBoxDesc}>
+            复制形如 <code>123456789:ABC...</code> 的令牌粘贴到上方表单，保存后私聊机器人发一句你好即可验证。
           </p>
         </div>
       </div>

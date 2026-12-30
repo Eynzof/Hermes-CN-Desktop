@@ -24,8 +24,8 @@ const mocks = vi.hoisted(() => ({
   activeProfile: "default",
   pendingCount: 0,
   supportedProviders: ["openviking", "hindsight"] as Array<"openviking" | "hindsight">,
-  imCapabilities: { dingtalk: true, wecom: true, qqbot: true } as
-    | { dingtalk: boolean; wecom: boolean; qqbot: boolean }
+  imCapabilities: { dingtalk: true, wecom: true, qqbot: true, telegram: true } as
+    | { dingtalk: boolean; wecom: boolean; qqbot: boolean; telegram: boolean }
     | undefined,
   messagingPlatforms: undefined as MessagingPlatformInfo[] | undefined,
   messagingPlatformsError: false,
@@ -72,7 +72,7 @@ function renderSidebar(route: string, withQueryClient = true) {
   return render(<QueryClientProvider client={client}>{tree}</QueryClientProvider>);
 }
 
-describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expanding subtrees", () => {
+describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-expanding subtrees", () => {
   beforeEach(() => {
     window.__HERMES_RUNTIME__ = { platform: "tauri" };
   });
@@ -83,7 +83,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     mocks.activeProfile = "default";
     mocks.pendingCount = 0;
     mocks.supportedProviders = ["openviking", "hindsight"];
-    mocks.imCapabilities = { dingtalk: true, wecom: true, qqbot: true };
+    mocks.imCapabilities = { dingtalk: true, wecom: true, qqbot: true, telegram: true };
     mocks.messagingPlatforms = undefined;
     mocks.messagingPlatformsError = false;
     mocks.statusData = {
@@ -95,13 +95,14 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     __resetRailNavOrderForTests();
   });
 
-  it("exposes 5 IM platform tabs in order for the horizontal tab panel", () => {
+  it("exposes 6 IM platform tabs in order for the horizontal tab panel", () => {
     expect(IM_PLATFORM_TABS.map((item) => [item.label, item.path, item.brand])).toEqual([
       ["飞书", "/im/feishu", "feishu"],
       ["微信", "/im/weixin", "weixin"],
       ["钉钉", "/im/dingtalk", "dingtalk"],
       ["企业微信", "/im/wecom", "wecom"],
       ["QQ", "/im/qq", "qq"],
+      ["Telegram", "/im/telegram", "telegram"],
     ]);
   });
 
@@ -118,6 +119,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
       "/subscriptions",
       "/web",
       "/browser",
+      "/computer-use",
       "/vision",
       "/image-gen",
       "/voice",
@@ -145,7 +147,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     }
   });
 
-  it("organizes 02 configuration sidebar into 4 clean groups and 19 visible top-level items", () => {
+  it("organizes 02 configuration sidebar into 4 clean groups and 20 visible top-level items", () => {
     expect(CAPABILITY_SECTIONS.map((s) => s.label)).toEqual([
       "核心与模型",
       "联网与多模态",
@@ -160,6 +162,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     expect(WEB_MULTIMODAL_ITEMS.map((item) => [item.label, item.path])).toEqual([
       ["联网检索", "/web"],
       ["浏览器自动化", "/browser"],
+      ["电脑操控", "/computer-use"],
       ["图片理解", "/vision"],
       ["图片生成", "/image-gen"],
       ["语音", "/voice"],
@@ -186,6 +189,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     ["/capabilities", "能力总览"],
     ["/web", "联网检索"],
     ["/browser", "浏览器自动化"],
+    ["/computer-use", "电脑操控"],
     ["/vision", "图片理解"],
     ["/image-gen", "图片生成"],
     ["/voice", "语音"],
@@ -316,7 +320,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
   });
 
   it("auto-expands 消息接入 subtree with ImPlatformIcon, capability gating, connected green dot, and QueryClient-free fallback", () => {
-    mocks.imCapabilities = { dingtalk: true, wecom: false, qqbot: true };
+    mocks.imCapabilities = { dingtalk: true, wecom: false, qqbot: true, telegram: false };
     mocks.messagingPlatforms = [
       MessagingPlatformInfo.parse({ id: "feishu", name: "Feishu", enabled: true, configured: true, gateway_running: true, state: "connected" }),
       MessagingPlatformInfo.parse({ id: "qqbot", name: "QQ", enabled: true, configured: true, gateway_running: true, state: "running" }),
@@ -331,6 +335,10 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     expect(screen.getByRole("link", { name: "微信" }).querySelector('svg[data-im-platform="weixin"]')).not.toBeNull();
     expect(screen.getByRole("link", { name: "钉钉" }).querySelector('svg[data-im-platform="dingtalk"]')).not.toBeNull();
     expect(screen.getByRole("link", { name: "QQ" }).querySelector('svg[data-im-platform="qq"]')).not.toBeNull();
+    expect(screen.queryByRole("link", { name: "Telegram" })).toBeNull();
+    expect(screen.getByRole("link", { name: "消息接入" }).getAttribute("title")).toBe(
+      "接入飞书、微信、钉钉、企业微信、QQ 或 Telegram，在聊天工具里和 Hermes 对话",
+    );
     expect(screen.queryByRole("link", { name: "企业微信" })).toBeNull();
 
     expect(screen.getByTestId("sidebar-im-online-dot-feishu")).toBeTruthy();
@@ -403,6 +411,34 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     expect(screen.queryByTestId("sidebar-im-online-dot-dingtalk")).toBeNull();
     expect(screen.queryByTestId("sidebar-im-online-dot-wecom")).toBeNull();
     expect(screen.queryByTestId("sidebar-im-online-dot-qq")).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-telegram")).toBeNull();
+  });
+
+  it("shows Telegram under 消息接入 with online dot when imCapabilities.telegram is true and hides it when false", () => {
+    mocks.imCapabilities = { dingtalk: false, wecom: false, qqbot: false, telegram: true };
+    mocks.messagingPlatforms = [
+      MessagingPlatformInfo.parse({
+        id: "telegram",
+        name: "Telegram",
+        enabled: true,
+        configured: true,
+        gateway_running: true,
+        state: "connected",
+      }),
+    ];
+    renderSidebar("/im/telegram");
+
+    const telegramLink = screen.getByRole("link", { name: "Telegram" });
+    expect(telegramLink.getAttribute("href")).toBe("/im/telegram");
+    expect(telegramLink.getAttribute("data-active")).toBe("true");
+    expect(telegramLink.querySelector('svg[data-im-platform="telegram"]')).not.toBeNull();
+    expect(screen.getByTestId("sidebar-im-online-dot-telegram")).toBeTruthy();
+
+    cleanup();
+    mocks.imCapabilities = { dingtalk: false, wecom: false, qqbot: false, telegram: false };
+    renderSidebar("/im/telegram");
+    expect(screen.queryByRole("link", { name: "Telegram" })).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-telegram")).toBeNull();
   });
 
   it("P0: isolates per-profile messaging platforms and never lets non-default profiles fall back to status.gateway_platforms", () => {

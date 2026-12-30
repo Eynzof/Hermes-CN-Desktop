@@ -39,10 +39,11 @@ import {
   IM_PLATFORM_LABELS,
   platformStateLabel,
   type ImDiagnosticBundle,
+  type ImOnboardingPlatform,
 } from "@/lib/im-onboarding-diagnostics";
 import s from "../im-onboarding.module.css";
 
-export type ImSection = ImPlatform;
+export type ImSection = ImOnboardingPlatform;
 export type DmPolicy = "scanned" | "pairing" | "allowlist" | "open" | "disabled";
 
 export const FEISHU_REQUIRED_SCOPES = [
@@ -98,6 +99,7 @@ export function sectionFromPath(pathname: string): ImSection | null {
   if (pathname === "/im/dingtalk") return "dingtalk";
   if (pathname === "/im/wecom") return "wecom";
   if (pathname === "/im/qq" || pathname === "/im/qqbot") return "qqbot";
+  if (pathname === "/im/telegram") return "telegram";
   return null;
 }
 

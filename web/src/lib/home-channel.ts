@@ -7,11 +7,11 @@ import {
   type HomeChannelReachability,
   type HomeChannelReasons,
   type HomeChannelSource,
-  type ImPlatform,
   type MessagingPlatformInfo,
   type SetHomeChannelInput,
   type SetHomeChannelPayload,
 } from "@hermes/protocol";
+import type { ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 
 export const HOME_CHANNEL_CAPABILITY_LABELS: Record<HomeChannelCapabilityKey, string> = {
   cron: "定时任务投递",
@@ -418,7 +418,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
  * Intersecting this explicit allowlist against `platformInfo.env_vars` guarantees we
  * never send HTTP 400 undeclared keys AND never delete another integration's secrets.
  */
-const PLATFORM_CLEAR_ENV_ALLOWLIST: Record<ImPlatform, readonly string[]> = {
+const PLATFORM_CLEAR_ENV_ALLOWLIST: Record<ImOnboardingPlatform, readonly string[]> = {
   feishu: [
     "FEISHU_APP_ID",
     "FEISHU_APP_SECRET",
@@ -474,14 +474,26 @@ const PLATFORM_CLEAR_ENV_ALLOWLIST: Record<ImPlatform, readonly string[]> = {
     "QQBOT_HOME_CHANNEL_NAME",
     "QQBOT_HOME_CHANNEL_THREAD_ID",
   ],
+  telegram: [
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_ALLOWED_USERS",
+    "TELEGRAM_ALLOW_ALL_USERS",
+    "TELEGRAM_PROXY",
+    "TELEGRAM_REQUIRE_MENTION",
+    "TELEGRAM_WEBHOOK_SECRET",
+    "TELEGRAM_HOME_CHANNEL",
+    "TELEGRAM_HOME_CHANNEL_NAME",
+    "TELEGRAM_HOME_CHANNEL_THREAD_ID",
+  ],
 };
 
-const PLATFORM_MINIMAL_REQUIRED_KEYS: Record<ImPlatform, readonly string[]> = {
+const PLATFORM_MINIMAL_REQUIRED_KEYS: Record<ImOnboardingPlatform, readonly string[]> = {
   feishu: ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
   weixin: ["WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"],
   dingtalk: ["DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"],
   wecom: ["WECOM_BOT_ID", "WECOM_SECRET"],
   qqbot: ["QQ_APP_ID", "QQ_CLIENT_SECRET"],
+  telegram: ["TELEGRAM_BOT_TOKEN"],
 };
 
 /**
@@ -491,7 +503,7 @@ const PLATFORM_MINIMAL_REQUIRED_KEYS: Record<ImPlatform, readonly string[]> = {
  * (never auto-sweeping unknown `required` / `is_password` fields from sibling integrations).
  */
 export function resolvePlatformClearEnvKeys(
-  platform: ImPlatform,
+  platform: ImOnboardingPlatform,
   platformInfo?: MessagingPlatformInfo | null,
 ): string[] {
   const allowlist = PLATFORM_CLEAR_ENV_ALLOWLIST[platform];

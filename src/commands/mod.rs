@@ -7,6 +7,7 @@ pub mod backup;
 pub mod browser_companion;
 pub mod clipboard_files;
 pub mod coding_agents;
+pub mod computer_use;
 pub mod config_migration;
 pub mod connection;
 pub mod connection_auth;

@@ -363,16 +363,17 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 4px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--h-line-soft);
   color: var(--h-text-3);
   font-size: 11px;
+  overflow: hidden;
 }
 
 .fileMetaName {
-  flex: 1 1 80px;
+  flex: 1 1 0%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -381,12 +382,10 @@
   color: var(--h-text-2);
 }
 
-.fileMetaSize {
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
+.fileMetaSize { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .langBadge {
+  flex: 0 0 auto;
   padding: 0 4px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-xs);
@@ -398,12 +397,11 @@
   white-space: nowrap;
 }
 
-.fileMetaActions {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-left: auto;
+.fileMetaActions { flex: 0 0 auto; display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; margin-left: auto; }
+
+.codeSubBar {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  padding: 4px 12px; border-bottom: 1px solid var(--h-line-soft); background: var(--h-bg-soft);
 }
 
 .metaToggleBtn,
