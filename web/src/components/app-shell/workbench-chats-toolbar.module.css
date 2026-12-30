@@ -80,7 +80,8 @@
 }
 
 .originSegmented {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
   padding: 4px;
   gap: 4px;
@@ -89,12 +90,13 @@
 }
 
 .originSegBtn {
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   height: 24px;
-  padding: 0 4px;
+  padding: 0;
   border: 0;
   border-radius: var(--h-radius-sm);
+  box-sizing: border-box;
   background: transparent;
   color: var(--h-text-2);
   font-family: var(--h-font-ui);
