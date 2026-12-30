@@ -7,7 +7,6 @@
     "dev": "vite",
     "build": "vite build",
     "build:desktop": "vite build --base=./",
-    "lint": "eslint src vite.config.ts",
     "preview": "vite preview",
     "test:unit": "vitest run",
     "typecheck": "tsc --noEmit"

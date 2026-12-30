@@ -1,8 +1,9 @@
 # End-to-end suite: real web UI -> real Core backend -> local fake model.
 #
 # Single-slot workflow to avoid multiplying runner queue demand.
-# - On PRs targeting `main`: runs only when labeled `ci:e2e` (maintainers run
-#   full 2-shard E2E locally via `pnpm verify -- --e2e` before merge).
+# - On PRs targeting `main`: runs automatically when labeled `ci:e2e` OR when
+#   high-risk layout/shell/E2E/gateway-client paths change (unless the exact PR
+#   head tree already passed verified local E2E via `hermes/local-e2e`).
 # - On PRs targeting `release/**`, `push: main` (newest merge only), and
 #   `workflow_dispatch`: runs automatically.
 # - On `push: main`: skips early when `hermes/local-e2e` already recorded a
@@ -25,12 +26,93 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare:
+    name: web e2e gate
+    runs-on: ubuntu-latest
+    outputs:
+      run_e2e: ${{ steps.gate.outputs.run_e2e }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - name: Checkout target commit
+        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check local E2E tree dedupe
+        id: dedupe
+        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/ci-tree-status.mjs check --context hermes/local-e2e --sha "$TARGET_SHA"
+
+      - name: Decide whether full Playwright E2E must run
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HAS_E2E_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e') }}
+          LOCAL_E2E_SKIP: ${{ steps.dedupe.outputs.skip }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "reason=workflow_dispatch" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            if [ "$LOCAL_E2E_SKIP" = "true" ]; then
+              echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+              echo "reason=local-e2e-tree-dedupe" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+              echo "reason=push-main" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$BASE_REF" != "main" ]; then
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "reason=release-branch-pr" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$HAS_E2E_LABEL" = "true" ]; then
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "reason=ci-e2e-label" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed_files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename')"
+          high_risk_re='^(e2e/|\.github/workflows/web-e2e\.yml$|web/src/components/app-shell/|web/src/components/chat/preview-rail/|web/src/components/chat/use-right-panel-layout\.|web/src/components/chat/checkpoint-drawer|web/src/components/chat/group-collab-rail/|web/src/components/artifacts/artifacts-drawer-shell|web/src/routes/detail\.|packages/shared-ui/src/tokens/(spacing|z-index)\.css$|packages/gateway-client/src/)'
+          matched="$(printf '%s\n' "$changed_files" | grep -E "$high_risk_re" || true)"
+          if [ -z "$matched" ]; then
+            echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+            echo "reason=non-high-risk-pr" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "High-risk E2E paths touched:"
+          printf '%s\n' "$matched" | head -n 20
+          if [ "$LOCAL_E2E_SKIP" = "true" ]; then
+            echo "Exact PR head tree already verified by hermes/local-e2e; skipping duplicate cloud E2E."
+            echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+            echo "reason=high-risk-pr-local-e2e-dedupe" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "reason=high-risk-paths" >> "$GITHUB_OUTPUT"
+          fi
+
   e2e:
     name: e2e
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.base_ref != 'main' ||
-      contains(github.event.pull_request.labels.*.name, 'ci:e2e')
+    needs: prepare
+    if: needs.prepare.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
     env:
       # Wander-Memory is hidden in the 0.9.x/1.0.x release line, so its spec is off.
@@ -44,15 +126,7 @@ jobs:
         with:
           path: Hermes-CN-Desktop
 
-      - name: Check if merged tree already passed local E2E
-        id: dedupe
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci-tree-status.mjs check --context hermes/local-e2e
-
       - name: Checkout Core backend
-        if: steps.dedupe.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           repository: Eynzof/Hermes-CN-Core
@@ -62,7 +136,7 @@ jobs:
           path: Hermes-CN-Core
 
       - name: Verify Wander-Memory access is configured
-        if: steps.dedupe.outputs.skip != 'true' && env.WANDER_MEMORY_E2E == 'true'
+        if: env.WANDER_MEMORY_E2E == 'true'
         env:
           WANDER_MEMORY_DEPLOY_KEY: ${{ secrets.WANDER_MEMORY_DEPLOY_KEY }}
         run: |
@@ -72,7 +146,7 @@ jobs:
           fi
 
       - name: Checkout Wander-Memory backend
-        if: steps.dedupe.outputs.skip != 'true' && env.WANDER_MEMORY_E2E == 'true'
+        if: env.WANDER_MEMORY_E2E == 'true'
         uses: actions/checkout@v4
         with:
           repository: Wander-Minds/Wander-Memory
@@ -82,12 +156,10 @@ jobs:
           persist-credentials: false
 
       - uses: pnpm/action-setup@v4
-        if: steps.dedupe.outputs.skip != 'true'
         with:
           version: 9.15.0
 
       - uses: actions/setup-node@v4
-        if: steps.dedupe.outputs.skip != 'true'
         with:
           # 22, not 20: the protocol smoke uses the global WebSocket, which only
           # exists from Node 21+ (Node 20 -> "WebSocket is not defined").
@@ -96,24 +168,22 @@ jobs:
           cache-dependency-path: Hermes-CN-Desktop/pnpm-lock.yaml
 
       - name: Set up Python for Wander-Memory
-        if: steps.dedupe.outputs.skip != 'true' && env.WANDER_MEMORY_E2E == 'true'
+        if: env.WANDER_MEMORY_E2E == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.14"
 
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
-        if: steps.dedupe.outputs.skip != 'true'
         with:
           version: "0.13.5"
           cache-dependency-glob: Hermes-CN-Core/uv.lock
 
       - name: Install Core from its lockfile
-        if: steps.dedupe.outputs.skip != 'true'
         working-directory: Hermes-CN-Core
         run: uv sync --locked --extra all
 
       - name: Install Wander-Memory (Python) into .venv
-        if: steps.dedupe.outputs.skip != 'true' && env.WANDER_MEMORY_E2E == 'true'
+        if: env.WANDER_MEMORY_E2E == 'true'
         working-directory: Wander-Memory
         run: |
           python -m venv .venv
@@ -121,11 +191,9 @@ jobs:
           .venv/bin/pip install -e .
 
       - name: Install desktop deps
-        if: steps.dedupe.outputs.skip != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Cache Playwright Chromium browser
-        if: steps.dedupe.outputs.skip != 'true'
         id: playwright-cache
         uses: actions/cache@v4
         with:
@@ -133,7 +201,6 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('Hermes-CN-Desktop/e2e/package.json', 'Hermes-CN-Desktop/pnpm-lock.yaml') }}
 
       - name: Install Playwright Chromium
-        if: steps.dedupe.outputs.skip != 'true'
         run: |
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
             pnpm --filter @hermes/e2e exec playwright install-deps chromium
@@ -143,7 +210,6 @@ jobs:
 
       # Fast browserless gate first — fails in seconds if the backend loop broke.
       - name: Protocol smoke
-        if: steps.dedupe.outputs.skip != 'true'
         env:
           E2E_RUNTIME_DIR: /tmp/e2e-protocol-smoke
           E2E_FAKE_MODEL_PORT: "18099"
@@ -174,11 +240,10 @@ jobs:
           node e2e/harness/protocol-smoke.mjs
 
       - name: Playwright E2E
-        if: steps.dedupe.outputs.skip != 'true'
         run: pnpm --filter @hermes/e2e test
 
       - name: Upload report
-        if: ${{ !cancelled() && steps.dedupe.outputs.skip != 'true' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
