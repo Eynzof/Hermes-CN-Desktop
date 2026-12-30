@@ -114,3 +114,40 @@ test("QA and release desktop workflows keep distinct Rust cache prefixes and sav
   assert.equal(qaCache.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}");
   assert.equal(relCache.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}");
 });
+
+test("web-e2e auto-triggers on high-risk layout/E2E paths while keeping read-only permissions and local-e2e dedupe", () => {
+  const wf = loadWorkflow("web-e2e.yml");
+  assert.deepEqual(wf.permissions, { contents: "read" });
+  assert.equal(wf.concurrency?.["cancel-in-progress"], true);
+
+  const { prepare, e2e } = wf.jobs;
+  assert.ok(prepare && e2e, "web-e2e.yml must define prepare and e2e jobs");
+  assert.equal(prepare.permissions, undefined);
+  assert.equal(e2e.permissions, undefined);
+  assert.equal(e2e.needs, "prepare");
+  assert.equal(e2e.if, "needs.prepare.outputs.run_e2e == 'true'");
+
+  const prepareRuns = prepare.steps.map((s) => s.run ?? "").join("\n");
+  assert.match(prepareRuns, /ci-tree-status\.mjs check --context hermes\/local-e2e/);
+  assert.match(prepareRuns, /preview-rail\//);
+  assert.match(prepareRuns, /use-right-panel-layout/);
+  assert.match(prepareRuns, /app-shell\//);
+});
+
+test("workspace package.json files do not keep unbacked eslint shell scripts", () => {
+  for (const rel of [
+    "../package.json",
+    "../web/package.json",
+    "../packages/gateway-client/package.json",
+    "../packages/protocol/package.json",
+    "../packages/shared-ui/package.json",
+  ]) {
+    const pkg = JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
+    const lintScript = pkg.scripts?.lint ?? "";
+    assert.doesNotMatch(
+      lintScript,
+      /\beslint\b/,
+      `${rel} must not declare an unbacked eslint script`,
+    );
+  }
+});

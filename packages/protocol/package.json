@@ -6,7 +6,6 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "scripts": {
-    "lint": "eslint src",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run"
   },

@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 // 实机浏览器动画对称性验证：
 // 1. 打开与收起 PreviewRail 时，外层 shell 的 computed transitionDuration 与 transitionTimingFunction 完全一致
-//    （对齐 AFK-surf/monoid Move 临界阻尼弹簧 k=7.4，480px 下 move_ms(480)=350ms）。
-// 2. 打开与收起中途帧几何位移对称，无过冲、无首帧跳变，且内层面板始终锁定 480px 不挤压重排。
+//    （对齐 AFK-surf/monoid Move 临界阻尼弹簧 k=7.4，360–480px 动态分栏宽度下 move_ms=350ms）。
+// 2. 打开与收起中途帧几何位移对称，无过冲、无首帧跳变，且内层面板始终锁定当前分栏目标宽度不挤压重排。
 // 3. 收起过程不会在 0ms 提前卸载内层内容，仅在过渡完成后卸载。
 // 4. 拖拽调宽期间禁用过渡（transitionDuration === "0s"），宽屏切换顺滑，prefers-reduced-motion 立即降级。
 
@@ -264,15 +264,22 @@ test.describe("PreviewRail 展开/收起动画对称性（Monoid Move 对齐）"
     await expect(shell).toHaveAttribute("data-state", "closed");
     await expect(page.getByRole("complementary", { name: "预览面板" })).toHaveCount(0);
 
-    // 1. Capture OPEN (0 -> 480px)
+    // 1. Capture OPEN (0 -> dynamic split default width)
     const openCapture = await captureRailTransition(page, "opening");
     await expect(shell).toHaveAttribute("data-state", "open");
     await expect(page.getByRole("complementary", { name: "预览面板" })).toBeVisible();
 
-    // 2. Capture CLOSE (480 -> 0px)
+    // 2. Capture CLOSE (settled width -> 0px)
     const closeCapture = await captureRailTransition(page, "closing");
     await expect(shell).toHaveAttribute("data-state", "closed");
     await expect(page.getByRole("complementary", { name: "预览面板" })).toHaveCount(0);
+
+    // Settled open state establishes the responsive split target width (360–480px at 1280px viewport).
+    const openEnd = openCapture.samples[openCapture.samples.length - 1]!;
+    const targetWidth = openEnd.shellWidth;
+    expect(targetWidth).toBeGreaterThanOrEqual(320);
+    expect(targetWidth).toBeLessThanOrEqual(600);
+    expect(openEnd.overflow).toBe("visible");
 
     // Computed transitionDuration & transitionTimingFunction must match 100% symmetrically.
     const openWidthDur = openCapture.duration.split(",")[0]?.trim();
@@ -285,42 +292,43 @@ test.describe("PreviewRail 展开/收起动画对称性（Monoid Move 对齐）"
     expect(openTiming).toContain("linear(");
     expect(closeTiming).toBe(openTiming);
 
-    // Open must produce genuine mid-flight width frames (0 < w < 480) with inner width locked at 480px.
-    const openMid = openCapture.samples.filter((f) => f.shellWidth > 20 && f.shellWidth < 460);
+    // Open must produce genuine mid-flight width frames (0 < w < targetWidth) with inner width locked at targetWidth.
+    const openMid = openCapture.samples.filter(
+      (f) => f.shellWidth > 20 && f.shellWidth < targetWidth - 20,
+    );
     expect(openMid.length).toBeGreaterThanOrEqual(3);
     for (const frame of openMid) {
       expect(frame.innerPresent).toBe(true);
       expect(frame.innerWidth).not.toBeNull();
-      expect(Math.abs((frame.innerWidth ?? 0) - 480)).toBeLessThan(1.5);
+      expect(Math.abs((frame.innerWidth ?? 0) - targetWidth)).toBeLessThan(1.5);
       expect(frame.overflow).toBe("hidden");
     }
 
-    // Close must NOT unmount inner content at 0ms or mid-flight, and must keep inner width locked at 480px.
+    // Close must NOT unmount inner content at 0ms or mid-flight, and must keep inner width locked at targetWidth.
     const closeFirst = closeCapture.samples[0]!;
     expect(closeFirst.innerPresent).toBe(true);
     expect(closeFirst.state).toBe("closing");
 
-    const closeMid = closeCapture.samples.filter((f) => f.shellWidth > 20 && f.shellWidth < 460);
+    const closeMid = closeCapture.samples.filter(
+      (f) => f.shellWidth > 20 && f.shellWidth < targetWidth - 20,
+    );
     expect(closeMid.length).toBeGreaterThanOrEqual(3);
     for (const frame of closeMid) {
       expect(frame.innerPresent).toBe(true);
       expect(frame.innerWidth).not.toBeNull();
-      expect(Math.abs((frame.innerWidth ?? 0) - 480)).toBeLessThan(1.5);
+      expect(Math.abs((frame.innerWidth ?? 0) - targetWidth)).toBeLessThan(1.5);
       expect(frame.overflow).toBe("hidden");
     }
 
     // Geometric trajectory symmetry: normalized open progress ~= normalized close progress at matched elapsed times.
     for (const probeMs of [80, 140, 200, 260]) {
-      const openProgress = interpolateWidth(openCapture.samples, probeMs) / 480;
-      const closeProgress = (480 - interpolateWidth(closeCapture.samples, probeMs)) / 480;
+      const openProgress = interpolateWidth(openCapture.samples, probeMs) / targetWidth;
+      const closeProgress =
+        (targetWidth - interpolateWidth(closeCapture.samples, probeMs)) / targetWidth;
       expect(Math.abs(openProgress - closeProgress)).toBeLessThan(0.15);
     }
 
-    // Settled states: open releases clip (overflow: visible) for left-edge resize handle; closed unmounts inner panel.
-    const openEnd = openCapture.samples[openCapture.samples.length - 1]!;
-    expect(Math.abs(openEnd.shellWidth - 480)).toBeLessThan(1.5);
-    expect(openEnd.overflow).toBe("visible");
-
+    // Settled closed state unmounts inner panel.
     const closeEnd = closeCapture.samples[closeCapture.samples.length - 1]!;
     expect(closeEnd.shellWidth).toBeLessThan(1);
     expect(closeEnd.innerPresent).toBe(false);
@@ -334,6 +342,9 @@ test.describe("PreviewRail 展开/收起动画对称性（Monoid Move 对齐）"
     const shell = page.getByTestId("preview-rail-shell");
     await toggleBtn.click();
     await expect(shell).toHaveAttribute("data-state", "open");
+    await page.waitForTimeout(420);
+    const widthBeforeDrag = await shell.evaluate((el) => el.getBoundingClientRect().width);
+    expect(widthBeforeDrag).toBeGreaterThanOrEqual(320);
 
     // Drag resize handle: transitionDuration must immediately drop to 0s while dragging.
     const handle = page.getByRole("separator", { name: "调整预览面板宽度" });
@@ -349,7 +360,7 @@ test.describe("PreviewRail 展开/收起动画对称性（Monoid Move 对齐）"
     await page.mouse.up();
     await expect(shell).not.toHaveAttribute("data-resizing", "true");
     const widthAfterDrag = await shell.evaluate((el) => el.getBoundingClientRect().width);
-    expect(widthAfterDrag).toBeGreaterThan(530);
+    expect(widthAfterDrag).toBeGreaterThan(widthBeforeDrag + 50);
 
     // Wide mode toggle smoothly expands and collapses without conflict with resize state.
     const wideToggle = page.getByTestId("preview-rail-wide-toggle");
