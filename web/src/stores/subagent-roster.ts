@@ -12,7 +12,7 @@ import {
   defaultGatewayRequest,
   type GatewayRequestFn,
 } from "@/stores/gateway-active-sessions";
-import type { SubagentProgress } from "@/stores/subagents";
+import { subagentsForProfile, type SubagentProgress } from "@/stores/subagents";
 
 type JotaiStore = ReturnType<typeof getDefaultStore>;
 
@@ -141,9 +141,11 @@ export async function refreshSubagentRosterForProfiles(
 
 function collectLiveSessionSubagents(
   sessionId: string,
+  profile: string | undefined,
   subagentsBySession: Readonly<Record<string, readonly SubagentProgress[]>> | undefined,
 ): SubagentProgress[] {
   if (!subagentsBySession) return [];
+  const targetProfile = explicitProfile(profile);
   const seen = new Set<string>();
   const out: SubagentProgress[] = [];
   for (const [entrySessionId, items] of Object.entries(subagentsBySession)) {
@@ -153,7 +155,7 @@ function collectLiveSessionSubagents(
       resolvePersistentSessionId(entrySessionId) === sessionId ||
       sessionIdMatches(sessionId, entrySessionId)
     ) {
-      for (const item of items) {
+      for (const item of subagentsForProfile(items, targetProfile)) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         out.push(item);
@@ -165,8 +167,8 @@ function collectLiveSessionSubagents(
 
 /**
  * Resolve a compact left-sidebar operational badge for a session row.
- * Prioritizes red error tone when the live store knows failed subagents,
- * otherwise shows an amber running pill when `subagents > 0`.
+ * Prioritizes red error tone when the live store knows failed subagents for the
+ * SAME profile, otherwise shows an amber running pill when `subagents > 0`.
  */
 export function resolveSessionRosterBadge(params: {
   sessionId: string;
@@ -180,7 +182,7 @@ export function resolveSessionRosterBadge(params: {
   const rosterEntry = rosterByKey?.[scopedKey];
   const rosterSubagents = Math.max(0, rosterEntry?.subagents ?? 0);
 
-  const liveItems = collectLiveSessionSubagents(sessionId, subagentsBySession);
+  const liveItems = collectLiveSessionSubagents(sessionId, profile, subagentsBySession);
   let failedCount = 0;
   let liveRunning = 0;
   for (const item of liveItems) {

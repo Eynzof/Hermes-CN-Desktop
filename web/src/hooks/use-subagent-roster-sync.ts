@@ -9,6 +9,7 @@ import {
   clearSubagentRoster,
   refreshSubagentRosterForProfiles,
 } from "@/stores/subagent-roster";
+import { activeProfileAtom } from "@/stores/ui";
 
 const ROSTER_POLL_INTERVAL_MS = 20_000;
 const EVENT_DEBOUNCE_MS = 300;
@@ -16,14 +17,16 @@ const EVENT_DEBOUNCE_MS = 300;
 /**
  * Keeps `subagentRosterByKeyAtom` synchronized for the left sidebar.
  * Refreshes on gateway open/ready, subagent lifecycle events (start/complete),
- * and a gentle visible-only fallback interval. Performs zero RPC calls while
- * disconnected or hidden.
+ * activeProfile / cached `["profiles"]` list changes, and a gentle visible-only
+ * fallback interval. Performs zero RPC calls while disconnected or hidden.
  */
 export function useSubagentRosterSync(enabled = true): void {
   const store = useStore();
   const queryClient = useQueryClient();
   const connectionState = useAtomValue(gwConnectionAtom);
+  const activeProfile = useAtomValue(activeProfileAtom);
   const wasOpenRef = useRef(false);
+  const lastProfilesKeyRef = useRef("");
 
   useEffect(() => {
     if (!enabled) return;
@@ -42,6 +45,7 @@ export function useSubagentRosterSync(enabled = true): void {
     const runRefresh = () => {
       if (!isAppVisible()) return;
       const profiles = resolveKnownProfileNames(queryClient, store);
+      lastProfilesKeyRef.current = [...profiles].sort().join("\0");
       void refreshSubagentRosterForProfiles(store, profiles);
     };
 
@@ -83,6 +87,16 @@ export function useSubagentRosterSync(enabled = true): void {
       }
     });
 
+    const unsubCache = queryClient.getQueryCache().subscribe((event) => {
+      const key = event?.query?.queryKey;
+      if (!Array.isArray(key) || key[0] !== "profiles") return;
+      const nextKey = [...resolveKnownProfileNames(queryClient, store)].sort().join("\0");
+      if (nextKey !== lastProfilesKeyRef.current) {
+        lastProfilesKeyRef.current = nextKey;
+        scheduleRefresh();
+      }
+    });
+
     let unsubEvents: Array<() => void> = [];
     try {
       const client = getGatewayClient();
@@ -100,7 +114,8 @@ export function useSubagentRosterSync(enabled = true): void {
       stopPolling();
       if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
       unsubVis();
+      unsubCache();
       for (const unsub of unsubEvents) unsub();
     };
-  }, [connectionState, enabled, queryClient, store]);
+  }, [activeProfile, connectionState, enabled, queryClient, store]);
 }

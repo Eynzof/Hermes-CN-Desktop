@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import type { SubagentTranscriptRow } from "@hermes/protocol";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
+import { isMethodUnsupportedError } from "@/lib/message-actions";
+import { attachmentGeneration } from "@/lib/session-map";
 import { requestSubagentTail, requestSubagentTranscript } from "@/lib/subagent-rpc";
 import { gwConnectionAtom } from "@/stores/chat";
 
@@ -33,11 +35,18 @@ export interface SubagentTranscriptState {
 const DEFAULT_POLL_MS = 3_000;
 const DEFAULT_LIMIT = 200;
 
+// Latch unsupported `session.transcript(subagent_id)` per gateway attachment generation
+// so running polls on older backends go straight to `subagent.tail` (1 RPC instead of 2).
+let unsupportedTranscriptGen: number | null = null;
+
+export function __resetSubagentTranscriptUnsupportedLatchForTests(): void {
+  unsupportedTranscriptGen = null;
+}
+
 /**
  * Reusable subagent transcript hook shared by H272 and H273.
  * Fetches structured conversation rows from `session.transcript({ session_id, subagent_id })`,
- * with automatic fallback to `subagent.tail` when structured transcript is unavailable on older
- * backends or before the stored child transcript has materialized.
+ * with automatic fallback (and per-connection unsupported latch) to `subagent.tail`.
  */
 export function useSubagentTranscript({
   sessionId,
@@ -62,6 +71,10 @@ export function useSubagentTranscript({
 
   const cursorRef = useRef<string | null>(null);
   const reqSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const prevRunningRef = useRef(running);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -69,23 +82,25 @@ export function useSubagentTranscript({
     return () => {
       mountedRef.current = false;
       reqSeqRef.current += 1;
+      inFlightRef.current = false;
     };
   }, []);
 
   useEffect(() => {
     reqSeqRef.current += 1;
+    inFlightRef.current = false;
     cursorRef.current = null;
+    prevRunningRef.current = runningRef.current;
     setRows([]);
     setNextCursor(null);
     setAvailable(false);
-    setWireRunning(running);
+    setWireRunning(runningRef.current);
     setChildSessionId(null);
     setTailText("");
     setTailTruncated(false);
     setSource("none");
+    setLoading(false);
     setError(null);
-    // Reset only when identity changes, not when `running` flips.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, subagentId, ownerProfile]);
 
   const fetchOnce = useCallback(
@@ -93,12 +108,37 @@ export function useSubagentTranscript({
       const sid = sessionId?.trim();
       const childId = subagentId?.trim();
       if (!enabled || !sid || !childId || connectionState !== "open") return;
+      // Avoid overlapping incremental polls starving slow remote responses (>3s).
+      if (incremental && inFlightRef.current) return;
 
       const seq = (reqSeqRef.current += 1);
+      inFlightRef.current = true;
       if (!incremental) setLoading(true);
       setError(null);
 
+      const currentGen = attachmentGeneration();
+      const transcriptUnsupported = unsupportedTranscriptGen === currentGen;
+
       try {
+        if (transcriptUnsupported) {
+          const tail = await requestSubagentTail(sid, childId, ownerProfile);
+          if (!mountedRef.current || reqSeqRef.current !== seq) return;
+          setWireRunning(runningRef.current);
+          if (tail.available) {
+            setAvailable(true);
+            setTailText(tail.text ?? "");
+            setTailTruncated(Boolean(tail.truncated));
+            setSource("tail");
+          } else {
+            setAvailable(false);
+            setTailText("");
+            setTailTruncated(false);
+            setSource("none");
+          }
+          setLoading(false);
+          return;
+        }
+
         const result = await requestSubagentTranscript(sid, childId, {
           cursor: incremental ? cursorRef.current : undefined,
           limit,
@@ -110,7 +150,7 @@ export function useSubagentTranscript({
         if (result.available === false) {
           const tail = await requestSubagentTail(sid, childId, ownerProfile).catch(() => null);
           if (!mountedRef.current || reqSeqRef.current !== seq) return;
-          setWireRunning(result.running ?? running);
+          setWireRunning(result.running ?? runningRef.current);
           setChildSessionId(result.child_session_id ?? null);
           if (tail?.available) {
             setAvailable(true);
@@ -135,33 +175,42 @@ export function useSubagentTranscript({
         cursorRef.current = nextCur;
         setNextCursor(nextCur);
         setAvailable(true);
-        setWireRunning(result.running ?? running);
+        setWireRunning(result.running ?? runningRef.current);
         setChildSessionId(result.child_session_id ?? null);
         setSource("transcript");
         setLoading(false);
       } catch (transcriptErr) {
         if (!mountedRef.current || reqSeqRef.current !== seq) return;
+        if (!transcriptUnsupported && isMethodUnsupportedError(transcriptErr)) {
+          unsupportedTranscriptGen = currentGen;
+        }
         // Fallback to subagent.tail when session.transcript(subagent_id) is unavailable on older Core.
-        try {
-          const tail = await requestSubagentTail(sid, childId, ownerProfile);
-          if (!mountedRef.current || reqSeqRef.current !== seq) return;
-          if (tail.available) {
-            setAvailable(true);
-            setTailText(tail.text ?? "");
-            setTailTruncated(Boolean(tail.truncated));
-            setSource("tail");
-            setLoading(false);
-            return;
+        if (!transcriptUnsupported) {
+          try {
+            const tail = await requestSubagentTail(sid, childId, ownerProfile);
+            if (!mountedRef.current || reqSeqRef.current !== seq) return;
+            if (tail.available) {
+              setAvailable(true);
+              setTailText(tail.text ?? "");
+              setTailTruncated(Boolean(tail.truncated));
+              setSource("tail");
+              setLoading(false);
+              return;
+            }
+          } catch {
+            // Preserve original transcript error below if tail also fails.
           }
-        } catch {
-          // Preserve original transcript error below if tail also fails.
         }
         if (!mountedRef.current || reqSeqRef.current !== seq) return;
         setError(transcriptErr instanceof Error ? transcriptErr.message : String(transcriptErr));
         setLoading(false);
+      } finally {
+        if (reqSeqRef.current === seq) {
+          inFlightRef.current = false;
+        }
       }
     },
-    [connectionState, enabled, limit, ownerProfile, running, sessionId, subagentId],
+    [connectionState, enabled, limit, ownerProfile, sessionId, subagentId],
   );
 
   const refresh = useCallback(async () => {
@@ -169,12 +218,33 @@ export function useSubagentTranscript({
     await fetchOnce(false);
   }, [fetchOnce]);
 
+  // Initial load on identity/connection open (never re-runs with loading flicker on `running` flip).
   useEffect(() => {
-    if (!enabled || !sessionId?.trim() || !subagentId?.trim() || connectionState !== "open") return;
+    if (!enabled || !sessionId?.trim() || !subagentId?.trim() || connectionState !== "open") {
+      reqSeqRef.current += 1;
+      inFlightRef.current = false;
+      return;
+    }
     if (isAppVisible()) {
       void fetchOnce(false);
     }
+    return () => {
+      reqSeqRef.current += 1;
+      inFlightRef.current = false;
+    };
+  }, [connectionState, enabled, fetchOnce, sessionId, subagentId]);
+
+  // Visible-only incremental polling while running, plus quiet incremental catch-up on completion.
+  useEffect(() => {
+    const wasRunning = prevRunningRef.current;
+    prevRunningRef.current = running;
+
+    if (!enabled || !sessionId?.trim() || !subagentId?.trim() || connectionState !== "open") return;
+
     if (!running) {
+      if (wasRunning && isAppVisible()) {
+        void fetchOnce(true);
+      }
       return subscribeAppVisibility((visible) => {
         if (visible) void fetchOnce(true);
       });

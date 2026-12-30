@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ChatSubsessionIcon } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import { useSubagentControl } from "@/hooks/use-gateway";
@@ -8,6 +8,7 @@ import { SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE } from "@/lib/subagent-rpc";
 import {
   buildSubagentTree,
   flattenSubagents,
+  isSyntheticSubagentId,
   triageSubagentRoots,
   type SubagentProgress,
 } from "@/stores/subagents";
@@ -86,7 +87,8 @@ function SubagentPopoverItem({
 
   const isRunning = item.status === "running" || item.status === "queued";
   const isFailed = item.status === "failed";
-  const controllable = canControl && !item.id.startsWith("delegate-tool:");
+  const controllable = canControl && !isSyntheticSubagentId(item.id);
+  const steerBlocked = item.acceptingSteer === false;
   const activity = useMemo(() => resolveActivityLine(item), [item]);
   const durationSeconds =
     typeof item.durationSeconds === "number"
@@ -103,7 +105,7 @@ function SubagentPopoverItem({
   const handleSteerSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = inputText.trim();
-    if (!trimmed || busy || !controllable) return;
+    if (!trimmed || busy || !controllable || steerBlocked) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -200,14 +202,14 @@ function SubagentPopoverItem({
                 className={s.quickInput}
                 value={inputText}
                 onChange={(event) => setInputText(event.target.value)}
-                placeholder="原地插话纠偏…"
+                placeholder={steerBlocked ? "子任务即将收尾，暂不接受插话" : "原地插话纠偏…"}
                 aria-label="原地插话纠偏"
-                disabled={busy}
+                disabled={busy || steerBlocked}
               />
               <button
                 type="submit"
                 className={`${s.miniBtn} ${s.miniBtnPrimary}`}
-                disabled={busy || !inputText.trim()}
+                disabled={busy || steerBlocked || !inputText.trim()}
               >
                 插话
               </button>
@@ -243,9 +245,9 @@ function SubagentPopoverItem({
             </form>
           ) : null}
 
-          {notice ? (
-            <p className={s.quickNotice} data-tone={notice.tone} role="status">
-              {notice.text}
+          {notice || (controllable && isRunning && steerBlocked) ? (
+            <p className={s.quickNotice} data-tone={notice?.tone} role="status">
+              {notice ? notice.text : "当前子会话正在收尾，暂不接受插话。"}
             </p>
           ) : null}
 
@@ -309,7 +311,7 @@ export function ComposerSubagentPopover({
   const runningControllableIds = useMemo(
     () =>
       subagents
-        .filter((item) => item.status === "running" && !item.id.startsWith("delegate-tool:"))
+        .filter((item) => item.status === "running" && !isSyntheticSubagentId(item.id))
         .map((item) => item.id),
     [subagents],
   );
@@ -317,13 +319,21 @@ export function ComposerSubagentPopover({
   const tone: SubagentCapsuleTone =
     failedCount > 0 ? "err" : runningCount > 0 ? "run" : "done";
 
+  const prevOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    setNow(Date.now());
-    if (allOrdered.length > 0 && (!expandedId || !allOrdered.some((i) => i.id === expandedId))) {
-      setExpandedId(allOrdered[0]!.id);
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (open && !wasOpen) {
+      setNow(Date.now());
+      setExpandedId(allOrdered[0]?.id ?? null);
     }
-  }, [allOrdered, expandedId, open]);
+  }, [allOrdered, open]);
+
+  useEffect(() => {
+    if (expandedId !== null && !allOrdered.some((item) => item.id === expandedId)) {
+      setExpandedId(null);
+    }
+  }, [allOrdered, expandedId]);
 
   useEffect(() => {
     if (!open || runningCount <= 0) return;
@@ -333,6 +343,8 @@ export function ComposerSubagentPopover({
 
   useEffect(() => {
     setStopAllNotice("");
+    setCompletedOpen(false);
+    setExpandedId(null);
   }, [sessionId]);
 
   if (subagents.length === 0) return null;

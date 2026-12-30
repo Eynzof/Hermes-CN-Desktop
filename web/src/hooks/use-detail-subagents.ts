@@ -43,12 +43,10 @@ export function useDetailSubagents({
     enabled: Boolean(gatewaySessionId),
   });
 
-  const subagents = useSessionSubagents([
-    runtimeSessionId,
-    activeMappedGatewaySessionId,
-    usageGatewaySessionId,
-    taskId,
-  ]);
+  const subagents = useSessionSubagents(
+    [runtimeSessionId, activeMappedGatewaySessionId, usageGatewaySessionId, taskId],
+    ownerProfile,
+  );
   const cliRows = useSessionCliDelegations([
     runtimeSessionId,
     activeMappedGatewaySessionId,
@@ -71,7 +69,7 @@ export function useDetailSubagents({
       usageGatewaySessionId,
       taskId,
     ];
-    clearFinishedSubagents(candidates);
+    clearFinishedSubagents(candidates, ownerProfile);
     clearFinishedCliDelegations(candidates, ownerProfile);
   }, [
     activeMappedGatewaySessionId,

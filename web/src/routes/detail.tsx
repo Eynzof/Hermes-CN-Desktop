@@ -1429,6 +1429,7 @@ export function DetailRoute() {
             }}
             subagentTab={{
               gatewaySessionId: runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined,
+              ownerProfile,
               subagents,
               cliDelegations,
               activeCount: subagentActive,

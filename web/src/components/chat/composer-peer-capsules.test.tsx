@@ -288,4 +288,88 @@ describe("ComposerPeerCapsules & ComposerSubagentPopover (H272 v3)", () => {
     });
     expect(screen.queryByTestId("composer-subagent-popover")).toBeNull();
   });
+
+  it("P1-4: allows collapsing the auto-expanded first row without snapping back open, and resets completed fold on session switch", () => {
+    const now = Date.now();
+    const { rerender } = render(
+      <ComposerPeerCapsules
+        telemetry={makeTelemetry()}
+        subagents={{
+          sessionId: "sess-1",
+          subagents: [
+            makeSubagent({ id: "run-1", goal: "第一条运行中子任务", status: "running", startedAt: now - 20_000 }),
+            makeSubagent({ id: "done-1", goal: "已完成子任务", status: "completed", startedAt: now - 30_000 }),
+          ],
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("composer-subagent-capsule"));
+    // Row 0 auto-expands on initial closed -> open transition.
+    expect(screen.getByTestId("subagent-popover-controls")).toBeTruthy();
+
+    // Clicking row 0 toggles it collapsed and keeps it collapsed!
+    fireEvent.click(screen.getByRole("button", { name: /第一条运行中子任务/ }));
+    expect(screen.queryByTestId("subagent-popover-controls")).toBeNull();
+
+    // Unfold completed items, then switch sessionId -> completed fold resets cleanly.
+    fireEvent.click(screen.getByTestId("subagent-popover-completed-toggle"));
+    expect(screen.getByText("已完成子任务")).toBeTruthy();
+
+    rerender(
+      <ComposerPeerCapsules
+        telemetry={makeTelemetry()}
+        subagents={{
+          sessionId: "sess-2",
+          subagents: [
+            makeSubagent({ id: "run-2", goal: "会话二运行中任务", status: "running", startedAt: now - 10_000 }),
+            makeSubagent({ id: "done-2", goal: "会话二已完成任务", status: "completed", startedAt: now - 15_000 }),
+          ],
+        }}
+      />,
+    );
+    expect(screen.queryByText("会话二已完成任务")).toBeNull();
+  });
+
+  it("P1-5 & P2-9: omits continue form for synthetic delegation:* rows and disables steer when acceptingSteer is false", () => {
+    const now = Date.now();
+    render(
+      <ComposerPeerCapsules
+        telemetry={makeTelemetry()}
+        subagents={{
+          sessionId: "sess-1",
+          subagents: [
+            makeSubagent({
+              id: "delegation:del-42:0",
+              goal: "持久失败异步委派",
+              status: "failed",
+              summary: "timeout 90s",
+              startedAt: now - 40_000,
+            }),
+            makeSubagent({
+              id: "sa-winding-down",
+              goal: "正在收尾的子任务",
+              status: "running",
+              acceptingSteer: false,
+              startedAt: now - 20_000,
+            }),
+          ],
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("composer-subagent-capsule"));
+
+    // Row 0 is the synthetic delegation:* row -> auto-expanded, NO continue form, detail trigger still works.
+    expect(screen.queryByLabelText("从断点继续指令")).toBeNull();
+    expect(screen.queryByRole("button", { name: "从断点继续" })).toBeNull();
+    expect(screen.getByRole("button", { name: "打开完整对话 ↗" })).toBeTruthy();
+
+    // Expand running row with acceptingSteer === false -> steer input & submit disabled, stop stays enabled.
+    fireEvent.click(screen.getByRole("button", { name: /正在收尾的子任务/ }));
+    expect((screen.getByLabelText("原地插话纠偏") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "停止" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText("当前子会话正在收尾，暂不接受插话。")).toBeTruthy();
+  });
 });

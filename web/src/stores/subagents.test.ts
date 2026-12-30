@@ -21,6 +21,7 @@ import {
   subagentAggregateToneAtom,
   subagentAggregateToneBySessionAtom,
   subagentsBySessionAtom,
+  subagentsForProfile,
   triageSubagentRoots,
   type SubagentPayload,
   type SubagentProgress,
@@ -530,5 +531,126 @@ describe("mergeSubagentListSnapshot & hydrateSubagentsAtom (H272)", () => {
     // Terminal status is NOT reverted by an older running snapshot, while childSessionId is backfilled.
     expect(merged[0]!.status).toBe("completed");
     expect(merged[0]!.childSessionId).toBe("child-done-99");
+  });
+
+  it("P0: isolates subagents by profile when two profiles share the same sessionId", () => {
+    const store = createStore();
+    store.set(
+      routeSubagentGatewayEventAtom,
+      { ...event("subagent.start", "s-shared", { subagent_id: "sa-def", goal: "Default task" }), profile: "default" },
+      NOW,
+    );
+    store.set(
+      hydrateSubagentsAtom,
+      {
+        sessionId: "s-shared",
+        ownerProfile: "work",
+        now: NOW + 1_000,
+        snapshot: {
+          subagents: [
+            { subagent_id: "sa-work", goal: "Work task", status: "running", started_at: Math.floor(NOW / 1000) },
+          ],
+          delegations: [
+            { delegation_id: "del-w", task_index: 0, status: "failed", goal: "Work failed", error: "boom" },
+          ],
+        },
+      },
+    );
+
+    const all = store.get(subagentsBySessionAtom)["s-shared"]!;
+    expect(subagentsForProfile(all, "default").map((x) => x.id)).toEqual(["sa-def"]);
+    expect(subagentsForProfile(all, "work").map((x) => x.id)).toEqual(["sa-work", "delegation:del-w:0"]);
+
+    // Clearing finished rows for "default" never deletes "work" durable failed rows.
+    store.set(clearFinishedSubagentsAtom, ["s-shared"], "default");
+    expect(subagentsForProfile(store.get(subagentsBySessionAtom)["s-shared"]!, "work").map((x) => x.id)).toEqual([
+      "sa-work",
+      "delegation:del-w:0",
+    ]);
+
+    // Clearing finished rows for "work" drops only work's failed row, keeping work's running row & default's row.
+    store.set(clearFinishedSubagentsAtom, ["s-shared"], "work");
+    expect(subagentsForProfile(store.get(subagentsBySessionAtom)["s-shared"]!, "work").map((x) => x.id)).toEqual([
+      "sa-work",
+    ]);
+    expect(subagentsForProfile(store.get(subagentsBySessionAtom)["s-shared"]!, "default").map((x) => x.id)).toEqual([
+      "sa-def",
+    ]);
+  });
+
+  it("P1-3: never corrupts a running batch sibling or drops failed delegation when snapshot lacks task_index", () => {
+    const merged = mergeSubagentListSnapshot(
+      [],
+      {
+        subagents: [
+          {
+            subagent_id: "sa-run-sibling",
+            delegation_id: "del-batch",
+            goal: "Check boot latency",
+            status: "running",
+            started_at: Math.floor(NOW / 1000),
+          },
+          {
+            subagent_id: "sa-done-sibling",
+            delegation_id: "del-batch",
+            goal: "Check WS handshake",
+            status: "completed",
+            started_at: Math.floor(NOW / 1000),
+          },
+        ],
+        delegations: [
+          {
+            delegation_id: "del-batch",
+            task_index: 0,
+            status: "failed",
+            goal: "Verify codesign ticket",
+            error: "codesign timeout 90s",
+          },
+        ],
+      },
+      NOW + 1_000,
+    );
+
+    expect(merged).toHaveLength(3);
+    const runningSibling = merged.find((x) => x.id === "sa-run-sibling")!;
+    expect(runningSibling.status).toBe("running");
+    expect(runningSibling.summary).toBeUndefined();
+
+    const completedSibling = merged.find((x) => x.id === "sa-done-sibling")!;
+    expect(completedSibling.status).toBe("completed");
+    expect(completedSibling.summary).toBeUndefined();
+
+    const failedDelegation = merged.find((x) => x.id === "delegation:del-batch:0")!;
+    expect(failedDelegation.status).toBe("failed");
+    expect(failedDelegation.summary).toBe("codesign timeout 90s");
+
+    // When a snapshot already has a failed row with matching delegation_id & exact goal, enrich it instead of duplicating.
+    const enriched = mergeSubagentListSnapshot(
+      [],
+      {
+        subagents: [
+          {
+            subagent_id: "sa-failed-snap",
+            delegation_id: "del-batch-2",
+            goal: "Verify codesign ticket",
+            status: "failed",
+            started_at: Math.floor(NOW / 1000),
+          },
+        ],
+        delegations: [
+          {
+            delegation_id: "del-batch-2",
+            task_index: 0,
+            status: "failed",
+            goal: "Verify codesign ticket",
+            error: "codesign timeout 90s",
+          },
+        ],
+      },
+      NOW + 2_000,
+    );
+    expect(enriched).toHaveLength(1);
+    expect(enriched[0]!.id).toBe("sa-failed-snap");
+    expect(enriched[0]!.summary).toBe("codesign timeout 90s");
   });
 });

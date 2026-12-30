@@ -142,6 +142,7 @@ export function mergeSubagentListSnapshot(
       status: snapStatus,
       taskCount: 1,
       taskIndex: 0,
+      taskIndexAuthoritative: false,
       startedAt: snapStartedAt,
       updatedAt: now,
       toolCount: snapToolCount,
@@ -165,11 +166,19 @@ export function mergeSubagentListSnapshot(
     const taskIndex = num(delegation.task_index) ?? 0;
     const rowId = `delegation:${delegationId}:${taskIndex}`;
     const errorText = str(delegation.error).trim();
+    const delegationGoal = str(delegation.goal).trim();
+    // Never match a durable failed delegation onto a non-terminal (running/queued) sibling
+    // or a completed sibling. Match only by synthetic rowId, or against an already-failed
+    // row with matching delegationId and either authoritative taskIndex or exact goal match.
+    const directIdx = indexById.get(rowId);
     const matchedIdx =
-      indexById.get(rowId) ??
-      next.findIndex(
-        (item) => item.delegationId === delegationId && item.taskIndex === taskIndex,
-      );
+      directIdx !== undefined
+        ? directIdx
+        : next.findIndex((item) => {
+            if (item.status !== "failed" || item.delegationId !== delegationId) return false;
+            if (item.taskIndexAuthoritative !== false) return item.taskIndex === taskIndex;
+            return Boolean(delegationGoal) && item.goal.trim() === delegationGoal;
+          });
     if (matchedIdx >= 0) {
       const prev = next[matchedIdx]!;
       if (!prev.summary && errorText) {
@@ -205,10 +214,11 @@ export function mergeSubagentListSnapshot(
     const failedRow: SubagentProgress = {
       id: rowId,
       parentId: null,
-      goal: str(delegation.goal) || "子任务",
+      goal: delegationGoal || "子任务",
       status: "failed",
       taskCount: 1,
       taskIndex,
+      taskIndexAuthoritative: true,
       startedAt,
       updatedAt,
       durationSeconds,

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@hermes/shared-ui";
 import type { useSubagentControl } from "@/hooks/use-gateway";
 import { humanizeGatewayError } from "@/lib/gateway-result";
@@ -15,10 +15,12 @@ export const SubagentControlContext = createContext<SubagentControlContextValue 
 export function SubagentFooter({
   id,
   showControls,
+  acceptingSteer,
   leading,
 }: {
   id: string;
   showControls: boolean;
+  acceptingSteer?: boolean;
   leading?: ReactNode;
 }) {
   const controls = useContext(SubagentControlContext);
@@ -27,13 +29,35 @@ export function SubagentFooter({
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [stopping, setStopping] = useState(false);
+
+  // Reset transient stop/steer state when the child exits running (e.g. completes/fails
+  // before later being resumed via subagent.continue) or when the card id changes.
+  useEffect(() => {
+    if (!showControls) {
+      setStopping(false);
+      setPending(false);
+      setSteerPending(false);
+      setNotice("");
+    }
+  }, [showControls]);
+
+  useEffect(() => {
+    setStopping(false);
+    setPending(false);
+    setSteerPending(false);
+    setSteerText("");
+    setNotice("");
+  }, [id]);
+
   const canControl = showControls && Boolean(controls);
   if (!leading && !canControl) return null;
+
+  const steerBlocked = acceptingSteer === false;
 
   const submitSteer = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = steerText.trim();
-    if (!controls || !trimmed || steerPending || stopping) return;
+    if (!controls || !trimmed || steerPending || stopping || steerBlocked) return;
     setSteerPending(true);
     try {
       const result = await controls.steer(id, trimmed);
@@ -73,15 +97,15 @@ export function SubagentFooter({
             className={s.steerInput}
             value={steerText}
             onChange={(event) => setSteerText(event.target.value)}
-            placeholder="插话纠偏…"
+            placeholder={steerBlocked ? "子任务即将收尾，暂不接受插话" : "插话纠偏…"}
             aria-label="给子任务插话纠偏"
-            disabled={steerPending || stopping}
+            disabled={steerPending || stopping || steerBlocked}
           />
           <Button
             type="submit"
             size="xs"
             variant="outline"
-            disabled={!steerText.trim() || steerPending || stopping}
+            disabled={!steerText.trim() || steerPending || stopping || steerBlocked}
           >
             {steerPending ? "发送中…" : "插话"}
           </Button>
@@ -104,9 +128,9 @@ export function SubagentFooter({
           </div>
         ) : null}
       </div>
-      {canControl && notice ? (
+      {canControl && (notice || steerBlocked) ? (
         <p className={panelStyles.controlNotice} role="status">
-          {notice}
+          {notice || "当前子任务正在收尾，暂不接受插话。"}
         </p>
       ) : null}
     </div>

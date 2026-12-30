@@ -8,6 +8,7 @@ import {
   requestSubagentSteer,
 } from "@/lib/gateway-rpc";
 import { isMethodUnsupportedError } from "@/lib/message-actions";
+import { isSyntheticSubagentId } from "@/stores/subagents";
 
 function isSubagentInterruptAllUnsupportedError(error: unknown): boolean {
   if (isMethodUnsupportedError(error)) return true;
@@ -47,7 +48,7 @@ export function useSubagentControl(sessionId?: string, ownerProfile?: string | n
       } catch (error) {
         if (!isSubagentInterruptAllUnsupportedError(error)) throw error;
         const targets = Array.from(
-          new Set(runningIds.filter((id) => id && !id.startsWith("delegate-tool:"))),
+          new Set(runningIds.filter((id) => id && !isSyntheticSubagentId(id))),
         );
         const settled = await Promise.allSettled(
           targets.map(async (id) => {

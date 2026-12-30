@@ -13,7 +13,7 @@ import {
   type StreamStatus,
 } from "@/stores/chat";
 import { delegationsForProfile, type CliDelegationEntry } from "@/stores/cli-delegations";
-import type { SubagentProgress } from "@/stores/subagents";
+import { subagentsForProfile, type SubagentProgress } from "@/stores/subagents";
 
 export type SessionVisualStatus =
   | "needs_human"
@@ -183,7 +183,10 @@ export function deriveSessionVisualState(
   const pendingHumanCount =
     pendingApprovalCount + pendingClarificationCount + pendingSecretCount;
 
-  const subagents = collectUniqueSessionEntries(session.id, input.subagentsBySession);
+  const subagents = subagentsForProfile(
+    collectUniqueSessionEntries(session.id, input.subagentsBySession),
+    explicitProfile(owner),
+  );
   const cliDelegations = delegationsForProfile(
     collectUniqueSessionEntries(session.id, input.cliDelegationsBySession),
     explicitProfile(owner),

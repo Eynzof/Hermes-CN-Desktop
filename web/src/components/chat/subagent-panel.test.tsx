@@ -9,22 +9,27 @@ import { reduceSubagentList, subagentsBySessionAtom, type SubagentProgress } fro
 
 import type { SessionSwarmModeController } from "./use-session-swarm-mode";
 
+const useSubagentControlMock = vi.fn();
 const steerMock = vi.fn();
 const stopMock = vi.fn();
 const stopAllMock = vi.fn();
 
 vi.mock("@/hooks/use-gateway", () => ({
-  useSubagentControl: () => ({
-    steer: steerMock,
-    stop: stopMock,
-    stopAll: stopAllMock,
-  }),
+  useSubagentControl: (...args: unknown[]) => {
+    useSubagentControlMock(...args);
+    return {
+      steer: steerMock,
+      stop: stopMock,
+      stopAll: stopAllMock,
+    };
+  },
 }));
 
 import { CliDelegationDetails, SubagentPanel, SubagentPanelContent, useSessionSubagentTone } from "./subagent-panel";
 
 afterEach(() => {
   cleanup();
+  useSubagentControlMock.mockReset();
   steerMock.mockReset();
   stopMock.mockReset();
   stopAllMock.mockReset();
@@ -268,6 +273,50 @@ describe("SubagentPanelContent modern redesign", () => {
       expect(stopMock).toHaveBeenCalledWith("sub-live");
     });
     expect(screen.getByRole("status").textContent).toBe("正在停止，等子任务退出…");
+  });
+
+  it("P1-2, P2-9, P2-11: threads ownerProfile to useSubagentControl, disables steer when acceptingSteer is false, and resets stopping state on resume", async () => {
+    stopMock.mockResolvedValue({ found: true });
+
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-work"
+        ownerProfile="work"
+        subagents={[subagent({ id: "sub-live", status: "running", acceptingSteer: false })]}
+      />,
+    );
+
+    expect(useSubagentControlMock).toHaveBeenCalledWith("sess-work", "work");
+    expect((screen.getByLabelText("给子任务插话纠偏") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("当前子任务正在收尾，暂不接受插话。")).toBeTruthy();
+
+    // Stop enters disabled stopping state.
+    fireEvent.click(screen.getByRole("button", { name: "停止子任务" }));
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: "正在停止…" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    // Transitions to interrupted/completed (showControls=false), then back to running (continued).
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-work"
+        ownerProfile="work"
+        subagents={[subagent({ id: "sub-live", status: "interrupted", acceptingSteer: true })]}
+      />,
+    );
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-work"
+        ownerProfile="work"
+        subagents={[subagent({ id: "sub-live", status: "running", acceptingSteer: true })]}
+      />,
+    );
+
+    // Stopping state and stale notice are cleanly reset!
+    expect((screen.getByRole("button", { name: "停止子任务" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText("正在停止，等子任务退出…")).toBeNull();
+    expect((screen.getByLabelText("给子任务插话纠偏") as HTMLInputElement).disabled).toBe(false);
   });
 
   it("renders non-empty fenced JSON code block content from subagent.complete payload", () => {

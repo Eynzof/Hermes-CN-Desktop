@@ -17,8 +17,10 @@ import {
   computeSubagentAggregateTone,
   flattenSubagents,
   isSubagentNodeCompleted,
+  isSyntheticSubagentId,
   subagentAggregateToneBySessionAtom,
   subagentsBySessionAtom,
+  subagentsForProfile,
   triageSubagentRoots,
   type SubagentAggregateTone,
   type SubagentNode,
@@ -53,16 +55,23 @@ export { CliDelegationDetails };
 // One persistent session id can surface under several gateway-session ids across
 // resume/reconnect. The subagent store is keyed by the live event session_id, so
 // we probe the candidate ids detail resolves and take the first non-empty hit.
-export function useSessionSubagents(candidates: (string | undefined)[]): SubagentProgress[] {
+export function useSessionSubagents(
+  candidates: (string | undefined)[],
+  ownerProfile?: string | null,
+): SubagentProgress[] {
   const bySession = useAtomValue(subagentsBySessionAtom);
   const key = candidates.filter(Boolean).join("|");
   return useMemo(() => {
     for (const id of candidates) {
-      if (id && bySession[id]?.length) return bySession[id]!;
+      const list = id ? bySession[id] : undefined;
+      if (!list?.length) continue;
+      if (ownerProfile === undefined) return list;
+      const scoped = subagentsForProfile(list, ownerProfile);
+      if (scoped.length > 0) return scoped;
     }
     return [];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bySession, key]);
+  }, [bySession, key, ownerProfile]);
 }
 
 /** 同 useSessionSubagents：按候选会话 id 读取外部 CLI 委派（P-047）。 */
@@ -79,17 +88,24 @@ export function useSessionCliDelegations(candidates: (string | undefined)[]): Cl
 }
 
 /** Highest-severity aggregate tone for the session's subagents via derived Jotai selector. */
-export function useSessionSubagentTone(candidates: (string | undefined)[]): SubagentAggregateTone {
+export function useSessionSubagentTone(
+  candidates: (string | undefined)[],
+  ownerProfile?: string | null,
+): SubagentAggregateTone {
   const bySession = useAtomValue(subagentsBySessionAtom);
   const tonesBySession = useAtomValue(subagentAggregateToneBySessionAtom);
   const key = candidates.filter(Boolean).join("|");
   return useMemo(() => {
     for (const id of candidates) {
-      if (id && bySession[id]?.length) return tonesBySession[id] ?? "idle";
+      const list = id ? bySession[id] : undefined;
+      if (!list?.length) continue;
+      if (ownerProfile === undefined) return tonesBySession[id!] ?? "idle";
+      const scoped = subagentsForProfile(list, ownerProfile);
+      if (scoped.length > 0) return computeSubagentAggregateTone(scoped);
     }
     return "idle";
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bySession, tonesBySession, key]);
+  }, [bySession, tonesBySession, key, ownerProfile]);
 }
 
 export { isSubagentNodeCompleted, triageSubagentRoots };
@@ -199,7 +215,7 @@ function SubagentRow({
     if (controlled) inspection!.onToggle(node.id);
     else setLocalOpen((value) => !value);
   };
-  const showControls = node.status === "running" && !node.id.startsWith("delegate-tool:");
+  const showControls = node.status === "running" && !isSyntheticSubagentId(node.id);
 
   return (
     <article
@@ -241,7 +257,9 @@ function SubagentRow({
         </div>
       </Collapsible>
       <SubagentFooter
-        id={node.id} showControls={showControls}
+        id={node.id}
+        showControls={showControls}
+        acceptingSteer={node.acceptingSteer}
         leading={expandable ? <SubagentTraceToggle open={open} label={toggleLabel} onToggle={toggleOpen} /> : null}
       />
       {node.children.length > 0 ? (
@@ -457,6 +475,7 @@ function DelegationGroup({
 
 export interface SubagentPanelContentProps {
   sessionId?: string;
+  ownerProfile?: string | null;
   subagents: SubagentProgress[];
   cliDelegations?: CliDelegationEntry[];
   onClearFinished?: () => void;
@@ -468,13 +487,14 @@ export interface SubagentPanelContentProps {
 
 export function SubagentPanelContent({
   sessionId,
+  ownerProfile,
   subagents,
   cliDelegations = [],
   onClearFinished,
   showToolbarClear = true,
   swarmMode,
 }: SubagentPanelContentProps) {
-  const { steer, stop, stopAll } = useSubagentControl(sessionId);
+  const { steer, stop, stopAll } = useSubagentControl(sessionId, ownerProfile);
   const controls = useMemo(
     () => (sessionId ? { steer, stop, stopAll } : null),
     [sessionId, steer, stop, stopAll],
@@ -487,7 +507,7 @@ export function SubagentPanelContent({
   const visibleCompleted = hasAttention ? [] : completed.slice(0, COMPLETED_SUBAGENT_VISIBLE_LIMIT);
   const overflowCompleted = hasAttention ? completed : completed.slice(COMPLETED_SUBAGENT_VISIBLE_LIMIT);
   const active = activeSubagentCount(flat) + activeCliDelegationCount(cliDelegations);
-  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : []);
+  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : [], ownerProfile);
   const propTone = useMemo(
     () => computeSubagentAggregateTone(flat, cliDelegations.map((entry) => entry.status)),
     [cliDelegations, flat],
@@ -499,7 +519,7 @@ export function SubagentPanelContent({
   const runningControllableIds = useMemo(
     () =>
       flat
-        .filter((nd) => nd.status === "running" && !nd.id.startsWith("delegate-tool:"))
+        .filter((nd) => nd.status === "running" && !isSyntheticSubagentId(nd.id))
         .map((nd) => nd.id),
     [flat],
   );
@@ -651,6 +671,7 @@ export function SubagentPanelContent({
 
 export function SubagentPanel({
   sessionId,
+  ownerProfile,
   subagents,
   cliDelegations = [],
   onClose,
@@ -658,6 +679,7 @@ export function SubagentPanel({
   swarmMode,
 }: {
   sessionId?: string;
+  ownerProfile?: string | null;
   subagents: SubagentProgress[];
   cliDelegations?: CliDelegationEntry[];
   onClose: () => void;
@@ -666,7 +688,7 @@ export function SubagentPanel({
 }) {
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
-  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : []);
+  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : [], ownerProfile);
   const propTone = useMemo(() => computeSubagentAggregateTone(flat, cliDelegations.map((entry) => entry.status)), [cliDelegations, flat]);
   const aggregateTone = flat.length > 0 || cliDelegations.length > 0 ? propTone : storeTone;
   const finishedCount =
@@ -708,6 +730,7 @@ export function SubagentPanel({
       </header>
       <SubagentPanelContent
         sessionId={sessionId}
+        ownerProfile={ownerProfile}
         subagents={subagents}
         cliDelegations={cliDelegations}
         onClearFinished={onClearFinished}

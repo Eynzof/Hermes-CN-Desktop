@@ -133,4 +133,37 @@ describe("subagent-roster store", () => {
 
     expect(store.get(subagentRosterByKeyAtom)).toEqual({});
   });
+
+  it("P0: isolates live subagent badges across profiles sharing the same sessionId", () => {
+    const conn = currentConnectionScope();
+    const sharedLive = {
+      "s-shared": [
+        subagent({ id: "sa-work-err", profile: "work", status: "failed" }),
+        subagent({ id: "sa-work-run", profile: "work", status: "running" }),
+      ],
+    };
+
+    expect(
+      resolveSessionRosterBadge({
+        sessionId: "s-shared",
+        profile: "default",
+        connection: conn,
+        subagentsBySession: sharedLive,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveSessionRosterBadge({
+        sessionId: "s-shared",
+        profile: "work",
+        connection: conn,
+        subagentsBySession: sharedLive,
+      }),
+    ).toMatchObject({
+      tone: "err",
+      failedCount: 1,
+      runningCount: 1,
+      label: "1 异常 · 1",
+    });
+  });
 });
