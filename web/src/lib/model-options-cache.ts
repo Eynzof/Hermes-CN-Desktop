@@ -5,20 +5,45 @@ import { clearProviderListings } from "./provider-listings";
 export const MODEL_OPTIONS_CACHE_TTL_MS = 5 * 60_000;
 export const MODEL_OPTIONS_FALLBACK_TTL_MS = 2_500;
 
+const PERSISTENT_NON_FALLBACK_WARNING_RE =
+  /paste\s+\S+\s+to\s+(?:re)?activate|run\s+`?hermes\s+model`?|missing\s+usable\s+credentials|not\s+authenticated|aggregator\s+is\s+the\s+acting\s+model/i;
+
+/**
+ * Computes a stable signature for providers carrying a live-discovery fallback
+ * warning. Ignores unauthenticated skeleton rows, virtual providers (MoA), and
+ * static credential/billing hints so configuration-level notices never shorten
+ * cache TTLs.
+ */
+export function fallbackWarningSignature(
+  result: ModelOptionsResult | null | undefined,
+): string {
+  if (!result?.providers?.length) return "";
+  const entries: string[] = [];
+  for (const provider of result.providers) {
+    const raw = provider as Record<string, unknown>;
+    if (raw.authenticated === false) continue;
+    if (raw.source === "virtual" || provider.slug.toLowerCase() === "moa") continue;
+    const warning = typeof raw.warning === "string" ? raw.warning.trim() : "";
+    if (!warning || PERSISTENT_NON_FALLBACK_WARNING_RE.test(warning)) continue;
+    entries.push(`${provider.slug}:${warning}`);
+  }
+  if (entries.length === 0) return "";
+  entries.sort();
+  return entries.join("\n");
+}
+
 export function hasModelOptionsFallbackWarning(
   result: ModelOptionsResult | null | undefined,
 ): boolean {
-  if (!result?.providers?.length) return false;
-  return result.providers.some((provider) => {
-    const warning = (provider as Record<string, unknown>).warning;
-    return typeof warning === "string" && warning.trim().length > 0;
-  });
+  return fallbackWarningSignature(result).length > 0;
 }
 
 interface ModelOptionsCacheEntry {
   value?: ModelOptionsResult;
   fetchedAt?: number;
   promise?: Promise<ModelOptionsResult>;
+  fallbackSignature?: string;
+  consecutiveFallbacks?: number;
 }
 
 const cache = new Map<string, ModelOptionsCacheEntry>();
@@ -103,7 +128,9 @@ export function getCachedModelOptions(
   const key = cacheKey(sessionId);
   const cached = cache.get(key);
   const currentTime = now();
-  const ttlMs = cached?.value && hasModelOptionsFallbackWarning(cached.value)
+  const hasTransientFallback =
+    Boolean(cached?.fallbackSignature) && (cached?.consecutiveFallbacks ?? 0) <= 1;
+  const ttlMs = hasTransientFallback
     ? MODEL_OPTIONS_FALLBACK_TTL_MS
     : MODEL_OPTIONS_CACHE_TTL_MS;
 
@@ -128,10 +155,23 @@ export function getCachedModelOptions(
     return getCachedModelOptions(sessionId, loader, now);
   }
 
+  const prevSignature = cached?.fallbackSignature;
+  const prevCount = cached?.consecutiveFallbacks ?? 0;
   const promise: Promise<ModelOptionsResult> = loader().then(
     (value) => {
       if (cache.get(key)?.promise !== promise) return followCurrentLoad();
-      cache.set(key, { value, fetchedAt: now() });
+      const nextSignature = fallbackWarningSignature(value);
+      const consecutiveFallbacks = nextSignature
+        ? prevSignature === nextSignature
+          ? prevCount + 1
+          : 1
+        : 0;
+      cache.set(key, {
+        value,
+        fetchedAt: now(),
+        fallbackSignature: nextSignature || undefined,
+        consecutiveFallbacks,
+      });
       return value;
     },
     (error) => {

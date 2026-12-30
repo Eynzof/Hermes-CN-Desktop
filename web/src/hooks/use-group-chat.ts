@@ -259,7 +259,7 @@ export function createCoalescedRunner(run: () => Promise<unknown>): () => Promis
 }
 
 /** 从缓存的游标往后增量拉日志。游标只按内核返回的结果推进（见 `GroupLogData.lastSeq`）。 */
-async function loadLogDelta(queryClient: QueryClient, roomId: string): Promise<GroupLogData> {
+export async function loadLogDelta(queryClient: QueryClient, roomId: string): Promise<GroupLogData> {
   const key = groupQueryKeys.log(roomId);
   const since = queryClient.getQueryData<GroupLogData>(key)?.lastSeq ?? 0;
   const delta = await fetchGroupLog(roomId, since);
