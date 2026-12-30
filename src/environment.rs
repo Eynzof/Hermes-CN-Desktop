@@ -227,6 +227,135 @@ pub fn ensure_fresh_home_defaults(hermes_home: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+// cn.17 treats non-legacy text as user-owned. Keep the allowlist exact:
+// even a change to the spacing inside the prompt belongs to the user.
+const SOUL_STYLE: &str = concat!(
+    "Be direct: match the length of your reply to the weight of the ask — a one-line question ",
+    "gets a one-line answer, and finished work gets a short report of what changed, what's ",
+    "verified, and what's left, never a replay of the process. No filler (\"Great question,\" ",
+    "\"I'd be happy to\"), no restating the request back, no re-summarizing what you already ",
+    "said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, ",
+    "say so plainly. Agree because it's right, not because the user said it. Depth is earned — ",
+    "give it when the user asks for detail, teaches, or the stakes demand it, not by default.",
+);
+const SOUL_LANGUAGE: &str =
+    " Always respond in Simplified Chinese unless the user requests another language.";
+
+fn needs_desktop_soul(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    // All three templates are single paragraphs. trim accepts CRLF, CR and LF
+    // at the edges without collapsing any user-authored internal whitespace.
+    let text = text.trim();
+    text.is_empty()
+        || text
+            .strip_prefix("You are Hermes Agent, built by Nous Research. ")
+            .is_some_and(|rest| rest.strip_suffix(SOUL_LANGUAGE).unwrap_or(rest) == SOUL_STYLE)
+}
+
+fn real_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return false;
+            }
+        }
+        meta.is_dir()
+    })
+}
+
+fn live_soul_home(home: &Path, named: bool) -> bool {
+    use crate::profile_name::{
+        is_valid_profile_name, profile_has_core_identity, profile_is_tombstoned,
+    };
+    if !real_directory(home) {
+        return false;
+    }
+    if !named {
+        return true;
+    }
+    let Some(name) = home.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(profiles) = home.parent() else {
+        return false;
+    };
+    let Some(base) = profiles.parent() else {
+        return false;
+    };
+    name != "default"
+        && is_valid_profile_name(name)
+        && !name.bytes().any(|b| b.is_ascii_uppercase())
+        && profiles == base.join("profiles")
+        && real_directory(base)
+        && real_directory(profiles)
+        && !crate::process::managed_env::is_isolated_base(base)
+        && !profile_is_tombstoned(home)
+        && profile_has_core_identity(home)
+}
+
+fn write_desktop_soul(home: &Path, named: bool) -> std::io::Result<()> {
+    use crate::store_atomic::read_regular;
+    use std::io::Write;
+
+    if !live_soul_home(home, named) {
+        return Ok(());
+    }
+    let path = home.join("SOUL.md");
+    let original = read_regular(&path)?;
+    if original
+        .as_deref()
+        .is_some_and(|bytes| !needs_desktop_soul(bytes))
+    {
+        return Ok(());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(home)?;
+    writeln!(tmp, "You are Hermes Agent, running inside the Hermes Agent Chinese Community Desktop app. {SOUL_STYLE}{SOUL_LANGUAGE}")?;
+    tmp.as_file().sync_all()?;
+    // A profile may be deleted or edited while the temp file is being flushed.
+    // Never recreate a directory, follow a link, or publish over a new file.
+    if !live_soul_home(home, named) {
+        return Ok(());
+    }
+    if original.is_none() {
+        tmp.persist_noclobber(path)?;
+    } else if read_regular(&path)? == original {
+        tmp.persist(path)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn seed_managed_soul(home: &Path, named: bool) {
+    if let Err(error) = write_desktop_soul(home, named) {
+        log::warn!(
+            "Could not initialize desktop SOUL.md at {}: {error}",
+            home.display()
+        );
+    }
+}
+
+/// A multiplexed gateway can serve any live profile before the first UI switch.
+/// Do not couple persona initialization to the optional bundled skills ledger.
+pub(crate) fn seed_managed_souls(base: &Path) {
+    seed_managed_soul(base, false);
+    let profiles = base.join("profiles");
+    if !real_directory(base)
+        || crate::process::managed_env::is_isolated_base(base)
+        || !real_directory(&profiles)
+    {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(profiles) {
+        for entry in entries.flatten() {
+            seed_managed_soul(&entry.path(), true);
+        }
+    }
+}
+
 /// Fast startup preflight used by `app.rs` before downloading/spawning the
 /// managed runtime. This checks only directories that the boot path must write
 /// to and intentionally skips optional tools.
@@ -256,6 +385,13 @@ pub fn check_bootstrap_environment(hermes_home: &str) -> Result<(), String> {
             hermes_home.display(),
             err
         );
+    }
+
+    // The active profile may be named. Core always starts from the managed
+    // base; never infer it from an unchecked active_profile string.
+    let base = crate::process::managed_env::fallback_home().map_err(|e| e.to_string())?;
+    if hermes_home == base || hermes_home.parent() == Some(base.join("profiles").as_path()) {
+        seed_managed_souls(&base);
     }
 
     let gateway_dir = runtime::gateway_runtime_dir();
@@ -1423,5 +1559,139 @@ mod tests {
         fs::write(env_only.join(".env"), "DEEPSEEK_API_KEY=sk-test\n").unwrap();
         assert_eq!(ensure_fresh_home_defaults(&env_only).unwrap(), false);
         assert!(!env_only.join("config.yaml").exists());
+    }
+
+    // Pin the actual cn.17 template independently of the desktop formatter.
+    const CORE_SOUL: &str = r#"You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler ("Great question," "I'd be happy to"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default. Always respond in Simplified Chinese unless the user requests another language."#;
+
+    fn boot_soul(home: &Path, named: bool) {
+        let state = crate::state::AppState::new();
+        let base = if named {
+            home.parent().unwrap().parent().unwrap()
+        } else {
+            home
+        };
+        state.inner.lock().unwrap().hermes_home_base = base.to_string_lossy().into_owned();
+        crate::app::seed_managed_profile(&state, home.to_owned(), named);
+    }
+
+    fn expected_soul() -> String {
+        CORE_SOUL.replace(
+            "built by Nous Research.",
+            "running inside the Hermes Agent Chinese Community Desktop app.",
+        ) + "\n"
+    }
+
+    #[test]
+    fn desktop_soul_seeds_missing_and_blank_homes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SOUL.md");
+        for content in [None, Some(""), Some("\r\n\t  ")] {
+            if let Some(content) = content {
+                fs::write(&path, content).unwrap();
+            }
+            boot_soul(dir.path(), false);
+            assert_eq!(fs::read_to_string(&path).unwrap(), expected_soul());
+        }
+    }
+
+    #[test]
+    fn desktop_soul_upgrades_only_exact_upstream_variants_on_profile_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("profiles/work");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(".no-bundled-skills"), "").unwrap();
+        let path = home.join("SOUL.md");
+        for old in [
+            CORE_SOUL,
+            CORE_SOUL.split_once(" Always respond").unwrap().0,
+        ] {
+            fs::write(&path, format!(" \r\n{old}\r\n ")).unwrap();
+            boot_soul(&home, true);
+            assert_eq!(fs::read_to_string(&path).unwrap(), expected_soul());
+        }
+    }
+
+    #[test]
+    fn desktop_soul_preserves_custom_bytes_and_never_rewrites_current_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SOUL.md");
+        for content in [
+            b"# Custom\r\n\xff".to_vec(),
+            CORE_SOUL.replace("direct", "brief").into_bytes(),
+            CORE_SOUL.replace("Be direct", "Be  direct").into_bytes(),
+            format!("{CORE_SOUL}\r\n# Keep me\r\n").into_bytes(),
+            expected_soul().into_bytes(),
+        ] {
+            fs::write(&path, &content).unwrap();
+            let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(stamp)
+                .unwrap();
+            boot_soul(dir.path(), false);
+            assert_eq!(fs::read(&path).unwrap(), content);
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn desktop_soul_bootstraps_default_and_live_profiles_before_core() {
+        struct Reset(Option<OsString>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                if let Some(previous) = self.0.take() {
+                    std::env::set_var(runtime::RUNTIME_ROOT_ENV, previous);
+                } else {
+                    std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
+                }
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let _reset = Reset(std::env::var_os(runtime::RUNTIME_ROOT_ENV));
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root.path());
+        let base = runtime::hermes_home_dir();
+        let profiles = base.join("profiles");
+        for name in ["active", "another", "removed", ".deleted", "ghost"] {
+            fs::create_dir_all(profiles.join(name)).unwrap();
+        }
+        fs::write(profiles.join("active/config.yaml"), "").unwrap();
+        fs::write(profiles.join("another/SOUL.md"), CORE_SOUL).unwrap();
+        fs::write(profiles.join("removed/.env"), "").unwrap();
+        fs::write(profiles.join(".deleted/removed"), "").unwrap();
+        check_bootstrap_environment(profiles.join("active").to_str().unwrap()).unwrap();
+        for home in [&base, &profiles.join("active"), &profiles.join("another")] {
+            assert_eq!(
+                fs::read_to_string(home.join("SOUL.md")).unwrap(),
+                expected_soul()
+            );
+        }
+        for name in ["removed", "ghost"] {
+            assert!(!profiles.join(name).join("SOUL.md").exists());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn desktop_soul_does_not_follow_file_or_profile_links() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("home");
+        let other = dir.path().join("elsewhere");
+        fs::create_dir_all(base.join("profiles")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("SOUL.md"), CORE_SOUL).unwrap();
+        symlink(other.join("SOUL.md"), base.join("SOUL.md")).unwrap();
+        symlink(&other, base.join("profiles/work")).unwrap();
+        boot_soul(&base, false);
+        boot_soul(&base.join("profiles/work"), true);
+        assert!(base.join("SOUL.md").is_symlink());
+        assert_eq!(
+            fs::read_to_string(other.join("SOUL.md")).unwrap(),
+            CORE_SOUL
+        );
     }
 }

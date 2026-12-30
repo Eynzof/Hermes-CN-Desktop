@@ -468,17 +468,39 @@ pub(super) fn seed_curated_skills_on_startup<R: tauri::Runtime>(
 ) {
     // Before bootstrap finishes AppState still defaults to Managed.
     if matches!(backend, crate::connection::ConnectionBackend::Managed) {
-        seed_managed_homes(app, base);
+        // The managed preflight initializes SOUL.md synchronously before Core.
+        enqueue_managed(app, base, SeedScope::All);
     }
 }
 
 /// Startup and a successful transition back to Managed must cover the same homes.
 pub(crate) fn seed_managed_homes<R: tauri::Runtime>(app: &tauri::AppHandle<R>, base: PathBuf) {
+    // Restarts and reinstall can bypass the initial bootstrap preflight.
+    use tauri::Manager;
+    if app
+        .state::<AppState>()
+        .inner
+        .lock()
+        .is_ok_and(|inner| inner.connection_mode == crate::connection::ConnectionMode::Managed)
+    {
+        crate::environment::seed_managed_souls(&base);
+    }
     enqueue_managed(app, base, SeedScope::All);
 }
 
 /// Restore, migration and profile switches never need to enumerate siblings.
 pub(crate) fn seed_managed_profile(state: &AppState, home: PathBuf, is_named: bool) {
+    if state.inner.lock().is_ok_and(|inner| {
+        let base = Path::new(&inner.hermes_home_base);
+        inner.connection_mode == crate::connection::ConnectionMode::Managed
+            && if is_named {
+                home.parent() == Some(base.join("profiles").as_path())
+            } else {
+                home == base
+            }
+    }) {
+        crate::environment::seed_managed_soul(&home, is_named);
+    }
     if let Some(app) = state.desktop.get() {
         enqueue_managed(app, home, SeedScope::One { is_named });
     }
