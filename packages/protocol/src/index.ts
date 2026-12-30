@@ -10,6 +10,7 @@ export * from "./context-inventory";
 export * from "./artifacts";
 export * from "./plugins-api";
 export * from "./remote-config";
+export * from "./network-proxy-api";
 
 export type WindowType = "electron" | "tauri" | "web";
 export type BuildFlavor = "dev" | "prod";

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import {
@@ -167,5 +167,23 @@ describe("WebSearchRoute auto/keyless readiness & deprecated web_extract removal
       provider: "Firecrawl",
       capability: "search",
     });
+  });
+
+  it("navigates from /web global network proxy entry bar to /connection#network-proxy", () => {
+    function LocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="loc">{`${loc.pathname}${loc.hash}`}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/web"]}>
+        <LocationProbe />
+        <WebSearchRoute />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("web-network-proxy-entry")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "前往网络代理设置" }));
+    expect(screen.getByTestId("loc").textContent).toBe("/connection#network-proxy");
   });
 });

@@ -16,9 +16,16 @@ import type {
   AuthProviderInfo,
   ConnectionConfigView,
   ConnectionMode,
-  TestConnectionResult,
 } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingIndicator } from "@hermes/shared-ui";
+import {
+  ModeCard,
+  modeLabel,
+  testResultSummary,
+  withLocalDashboardHint,
+  type ConnectionMessage,
+} from "@/components/connection/connection-mode-card";
+import { NetworkProxySection } from "@/components/connection/network-proxy-section";
 import { notifyConnectionAuthRestored } from "@/lib/connection-auth-events";
 import { runVerifiedConnectionSwitch } from "@/lib/connection-fence";
 import { runtime } from "@/lib/runtime";
@@ -35,79 +42,9 @@ interface SettingsSectionProps {
 }
 
 type ProbeStatus = "idle" | "probing" | "reachable" | "unreachable" | "authRequired";
-type ConnectionMessage = {
-  tone: "ok" | "error";
-  text: string;
-  hint?: string;
-  remoteLoginUrl?: string;
-};
 
 const PROBE_DEBOUNCE_MS = 500;
 const DEFAULT_LOCAL_URL = "http://127.0.0.1:9119";
-const LOCAL_DASHBOARD_RECOVERY_HINT =
-  "如果本机已经装了 Hermes，请先运行 hermes dashboard 启动它，确认浏览器能打开 http://127.0.0.1:9119/ 后再试一次。";
-
-function modeLabel(mode: ConnectionMode | undefined): string {
-  if (mode === "remote") return "外部 Hermes · 远程服务器";
-  if (mode === "local") return "外部 Hermes · 本机";
-  return "内置内核";
-}
-
-function ModeCard({
-  active,
-  current,
-  icon: Icon,
-  title,
-  description,
-  disabled,
-  onSelect,
-}: {
-  active: boolean;
-  current: boolean;
-  icon: typeof ImNetworkIcon;
-  title: string;
-  description: string;
-  disabled?: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={s.approvalModeOption}
-      data-active={active ? "true" : undefined}
-      role="radio"
-      aria-checked={active}
-      disabled={disabled}
-      onClick={onSelect}
-    >
-      <span className={s.approvalModeOptionTitle}>
-        <Icon size={16} aria-hidden="true" />
-        {title}
-        {current && <span className={s.approvalModeBadge}>当前目标</span>}
-        {active && <SysSuccessIcon size={16} style={{ marginLeft: "auto" }} aria-hidden="true" />}
-      </span>
-      <span className={s.approvalModeOptionDesc}>{description}</span>
-    </button>
-  );
-}
-
-function testResultSummary(result: TestConnectionResult): ConnectionMessage {
-  if (result.ok) {
-    const version = result.version ? ` · Hermes ${result.version}` : "";
-    return { tone: "ok", text: `连接正常（${result.baseUrl}${version}）` };
-  }
-  const detail = result.error ?? "连接失败";
-  const parts = [
-    `HTTP 接口 ${result.httpOk ? "✓" : `✗${result.httpStatus ? ` (${result.httpStatus})` : ""}`}`,
-    `实时连接 ${result.wsOk ? "✓" : "✗"}`,
-  ];
-  return { tone: "error", text: `${detail}　[${parts.join("，")}]` };
-}
-
-function withLocalDashboardHint(message: ConnectionMessage, mode: ConnectionMode): ConnectionMessage {
-  if (mode !== "local" || message.tone !== "error") return message;
-  return { ...message, hint: LOCAL_DASHBOARD_RECOVERY_HINT };
-}
 
 export function ConnectionSection({
   showHeading = true,
@@ -411,6 +348,7 @@ export function ConnectionSection({
             description="浏览器里的所有请求都经由桌面端安全转发，连接哪个 Hermes 也由桌面端决定。如需切换，请回到桌面端的“连接”页面操作。"
             badge={<span className={s.statusBadge} data-on="true">已连接</span>}
           />
+          {!externalOnly && <NetworkProxySection />}
         </div>
       );
     }
@@ -418,6 +356,7 @@ export function ConnectionSection({
       <div>
         {showHeading && <h2 className={s.heading}>连接</h2>}
         <div className={s.rowSub}>连接设置只能在桌面端修改。</div>
+        {!externalOnly && <NetworkProxySection />}
       </div>
     );
   }
@@ -751,6 +690,8 @@ export function ConnectionSection({
           )}
         </Alert>
       )}
+
+      {!externalOnly && <NetworkProxySection />}
 
       {canManageWebAccess && runtime.platform === "tauri" && runtime.isNativeGateway() && !runtime.isGatewayWebapp() && (
         <div id="webapp-access">
