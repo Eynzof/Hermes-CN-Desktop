@@ -323,6 +323,8 @@ describe("subagent aggregate tone selectors & triage ordering (H250 1.10)", () =
   it("computes highest-severity aggregate tone strictly in order failed > waiting > running > idle", () => {
     expect(computeSubagentAggregateTone([])).toBe("idle");
     expect(computeSubagentAggregateTone([progress({ status: "completed" })])).toBe("idle");
+    expect(computeSubagentAggregateTone([progress({ status: "interrupted" })])).toBe("idle");
+    expect(computeSubagentAggregateTone([], ["killed"])).toBe("idle");
     expect(computeSubagentAggregateTone([progress({ status: "completed" }), progress({ status: "running" })])).toBe(
       "running",
     );

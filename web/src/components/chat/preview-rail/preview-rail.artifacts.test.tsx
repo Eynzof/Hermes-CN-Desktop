@@ -155,13 +155,11 @@ describe("PreviewRail artifacts tab", () => {
     );
 
     const filesTab = screen.getByRole("tab", { name: "文件" }) as HTMLButtonElement;
-    const reviewTab = screen.getByRole("tab", { name: "改动" }) as HTMLButtonElement;
-    const terminalTab = screen.getByRole("tab", { name: "终端" }) as HTMLButtonElement;
     const artifactsTab = screen.getByRole("tab", { name: "产物" }) as HTMLButtonElement;
 
     expect(filesTab.disabled).toBe(true);
-    expect(reviewTab.disabled).toBe(true);
-    expect(terminalTab.disabled).toBe(true);
+    expect(screen.queryByRole("tab", { name: "改动" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "终端" })).toBeNull();
     expect(artifactsTab.disabled).toBe(false);
     expect(artifactsTab.getAttribute("aria-selected")).toBe("true");
 

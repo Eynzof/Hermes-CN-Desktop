@@ -171,6 +171,9 @@ describe("composer skill slash helpers", () => {
     expect(isReservedSlashCommandToken("queue")).toBe(true);
     expect(isReservedSlashCommandToken("q")).toBe(true);
     expect(isReservedSlashCommandToken("compress")).toBe(true);
+    expect(isReservedSlashCommandToken("swarm")).toBe(true);
+    expect(isReservedSlashCommandToken("sw")).toBe(true);
+    expect(isReservedSlashCommandToken("zerg")).toBe(true);
     expect(isReservedSlashCommandToken("dev-probe")).toBe(false);
 
     // Offline fallback (no rawCatalog): normalizes slugs, excludes built-in collisions (queue),

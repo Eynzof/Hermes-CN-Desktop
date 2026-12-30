@@ -523,16 +523,18 @@
 .error {
   margin-bottom: 8px;
   padding: 8px 12px;
-  border: 1px solid var(--h-warn-border, var(--h-line));
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  background: var(--h-warn-soft, var(--h-bg-soft));
+  background: var(--h-bg-soft);
   color: var(--h-text);
   font-size: 12px;
 }
 
 .error {
-  border-color: var(--h-err-border, var(--h-err));
-  background: var(--h-err-soft, var(--h-bg-soft));
+  border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
+  border-left-color: var(--h-status-danger-dot);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
 }
 
 @media (max-width: 720px) {

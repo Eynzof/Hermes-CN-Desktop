@@ -11,7 +11,6 @@ import {
   ImDesktopIcon,
   ImRefreshIcon,
   ModelBrandIcon,
-  SysShieldOkIcon,
 } from "@hermes/icons";
 import { Alert, Badge, Button, ButtonGroup, LoadingState } from "@hermes/shared-ui";
 import { useModelInfo } from "@/hooks/use-config";
@@ -434,13 +433,9 @@ export function SubscriptionsSection() {
             <div className={s.discoveryTitleRow}>
               <ImDesktopIcon size={16} aria-hidden="true" />
               <h2 className={s.discoveryTitle}>检测到本机已安装订阅工具</h2>
-              <span className={s.privacyPill}>
-                <SysShieldOkIcon size={12} aria-hidden="true" />
-                仅存在性探测 · 不读取本地密钥
-              </span>
             </div>
             <p className={s.discoverySubtitle}>
-              点击下方按钮将通过安全 OAuth 流程为 Hermes 单独授权接入，不会读取或复制第三方工具的本地 token。
+              选择下方工具，按提示为 Hermes 单独授权。
             </p>
           </div>
 

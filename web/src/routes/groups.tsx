@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { CtrlCheckIcon, CtrlPlusIcon } from "@hermes/icons";
+import { CtrlCheckIcon, CtrlPlusIcon, SysFailIcon, SysWarnIcon } from "@hermes/icons";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import {
   CreateGroupDialog,
@@ -105,11 +105,15 @@ export function GroupsRoute() {
 
         {unsupported ? (
           <div className={s.banner} data-tone="error">
-            当前内核不支持群聊。请在「高级 → 更新与关于 → 软件更新」里把 Hermes 内核升级到 1.0 或更新版本。
+            <SysFailIcon size={16} className={s.bannerIcon} aria-hidden="true" />
+            <span>
+              当前内核不支持群聊。请在「高级 → 更新与关于 → 软件更新」里把 Hermes 内核升级到 1.0 或更新版本。
+            </span>
           </div>
         ) : unreachable ? (
           <div className={s.banner} data-tone="warn">
-            暂时连不上群聊服务：{groupErrorText(capabilities.error)}
+            <SysWarnIcon size={16} className={s.bannerIcon} aria-hidden="true" />
+            <span>暂时连不上群聊服务：{groupErrorText(capabilities.error)}</span>
             <Button
               size="xs"
               variant="ghost"
@@ -125,7 +129,11 @@ export function GroupsRoute() {
             data-tone={gatewayPhase === "starting" ? "info" : "warn"}
             role="status"
           >
-            {gatewayPhase === "starting" ? <LoadingIndicator size="xs" /> : null}
+            {gatewayPhase === "starting" ? (
+              <LoadingIndicator size="xs" />
+            ) : (
+              <SysWarnIcon size={16} className={s.bannerIcon} aria-hidden="true" />
+            )}
             <span>{gatewayHint}</span>
             {gatewayPhase !== "starting" ? (
               <Button
@@ -145,7 +153,8 @@ export function GroupsRoute() {
           </div>
         ) : driverDown ? (
           <div className={s.banner} data-tone="warn">
-            群聊服务没有运行，成员暂时不会回复。可以重启 Hermes 后再试。
+            <SysWarnIcon size={16} className={s.bannerIcon} aria-hidden="true" />
+            <span>群聊服务没有运行，成员暂时不会回复。可以重启 Hermes 后再试。</span>
           </div>
         ) : null}
 

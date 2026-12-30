@@ -1,17 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  ChatSaveIcon,
-  ImQrScanIcon,
-  ImRefreshIcon,
-  SysFailIcon,
-  SysKeyIcon,
-  SysShieldOkIcon,
-} from "@hermes/icons";
+import { ChatSaveIcon, SysFailIcon } from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
   ImOnboardingBeginResult,
   ImOnboardingPollResult,
 } from "@hermes/protocol";
+import { Collapsible } from "@/components/ui/collapsible";
 import { useStatus } from "@/hooks/use-status";
 import {
   useApplyImOnboarding,
@@ -27,39 +21,33 @@ import {
   useEnableMessagingPlatform,
   useHomeChannelConnectionScope,
 } from "@/hooks/use-home-channel";
-import { PairingRequests } from "@/components/pairing/pairing-requests";
-import { buildImDiagnosticBundle, buildImDiagnosticPrompt } from "@/lib/im-onboarding-diagnostics";
+import {
+  buildImDiagnosticBundle,
+  buildImDiagnosticPrompt,
+  explainMessagingFailure,
+} from "@/lib/im-onboarding-diagnostics";
 import {
   buildWeixinSettingsPatch,
   validateWeixinManualCredentials,
 } from "@/lib/weixin-onboarding-replacement";
-import { useWeixinSaveController } from "./use-weixin-save";
-import { WeixinRecoveryBanners } from "./weixin-recovery-banners";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
-import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
+import { AccessControlCard, normalizeEditableDmPolicy } from "./access-control-card";
+import { ConnectionDetailsDrawer } from "./connection-details-drawer";
+import { GatewayKeepaliveCard, GatewayReadyStrip } from "./gateway-keepalive-card";
+import { ImHeroBand } from "./im-hero-band";
+import { PlatformEnhancementsCard } from "./platform-enhancements-card";
+import { ImPlatformTabs } from "./platform-tabs";
+import { SetupQrCard } from "./setup-qr-card";
 import {
-  ActionFeedback,
   ApplyResult,
-  compactList,
-  DiagnosticAssistant,
-  DisconnectPlatformSection,
   Field,
-  FlowSteps,
-  Hero,
   HomeChannelCard,
   isSet,
   last,
-  MessagingTestGuide,
-  MetaStrip,
-  PolicyCard,
-  QrPanel,
-  Rail,
-  ReviewTable,
-  SectionTitle,
   splitAllowedUsers,
   startSerialPolling,
   textFromError,
@@ -67,10 +55,24 @@ import {
   useGatewayStartControl,
   type DmPolicy,
 } from "./shared";
+import { useWeixinSaveController } from "./use-weixin-save";
+import {
+  formatWeixinAllowlistSummary,
+  hasExplicitWeixinSavedPolicy,
+  resolveWeixinSavedDmPolicy,
+} from "./weixin-helpers";
+import { WeixinManualFields } from "./weixin-manual-fields";
+import { WeixinRecoveryBanners } from "./weixin-recovery-banners";
 
 const WEIXIN_SCANNED_USER_ID_TOKEN = "__HERMES_SCANNED_WEIXIN_USER_ID__";
 const DEFAULT_WEIXIN_BASE_URL = "https://ilinkai.weixin.qq.com";
 const DEFAULT_WEIXIN_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
+
+const SETUP_POLICY_OPTIONS = [
+  { value: "allowlist", label: "仅限扫码本人（默认）" },
+  { value: "pairing", label: "陌生人先申请我批准" },
+  { value: "open", label: "所有私聊可用" },
+] as const;
 
 export function WeixinRoute() {
   const activeProfile = useActiveProfileName();
@@ -105,10 +107,15 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const messagingPlatformQuery = useMessagingPlatform("weixin");
   const testPlatform = useTestMessagingPlatform("weixin");
   const createAndSendSession = useCreateAndSendSession();
-  const [dmPolicy, setDmPolicy] = useState<DmPolicy>("pairing");
+  const profileDisplay = useProfileDisplayResolver();
+
+  const [dmPolicyDraft, setDmPolicyDraft] = useState<DmPolicy | null>(null);
+  const [setupPolicyChoice, setSetupPolicyChoice] = useState<"allowlist" | "pairing" | "open">("allowlist");
+  const [lastSavedDmPolicy, setLastSavedDmPolicy] = useState<DmPolicy | null>(null);
   const [allowedUsers, setAllowedUsers] = useState("");
-  const [homeChannel, setHomeChannel] = useState("");
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [rescanOpen, setRescanOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [manualOpenInSetup, setManualOpenInSetup] = useState(false);
   const [accountId, setAccountId] = useState("");
   const [token, setToken] = useState("");
   const [baseUrl, setBaseUrl] = useState(DEFAULT_WEIXIN_BASE_URL);
@@ -121,7 +128,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const [result, setResult] = useState<ImOnboardingApplyResult | null>(null);
   const [diagnosticPending, setDiagnosticPending] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
-  const qrAnchorRef = useRef<HTMLDivElement>(null);
+
   const flowHomeRef = useRef<string | undefined>(undefined);
   const pollInFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -131,22 +138,26 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       mountedRef.current = false;
     };
   }, []);
+
   const observedHome = stateQuery.data?.hermesHome;
   useLayoutEffect(() => {
     onObservedHome(observedHome);
   }, [observedHome, onObservedHome]);
 
   const configured = stateQuery.data?.configured ?? {};
+  const savedDmPolicy = resolveWeixinSavedDmPolicy(configured, lastSavedDmPolicy);
+  const hasExplicitSavedPolicy = hasExplicitWeixinSavedPolicy(configured, lastSavedDmPolicy);
+  const setDmPolicy = useCallback((value: DmPolicy) => setDmPolicyDraft(value), []);
+
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
   const isRemote = runtime.isRemote();
-  // Gate save until initial onboarding state & platform catalog reads have settled so fast clicks
-  // never misclassify a replacement as a first-time install and skip clearing prior YAML Home.
   const initialReadsReady =
     !isRemote &&
     Boolean(stateQuery.data) &&
     !stateQuery.isPending &&
     !messagingPlatformQuery.isPending;
+
   const trimmedAccountId = accountId.trim();
   const trimmedToken = token.trim();
   const hasManualCredentialInput = Boolean(trimmedAccountId || trimmedToken);
@@ -155,27 +166,30 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const manualValidationError = hasCompleteManualCredentials
     ? validateWeixinManualCredentials(accountId, token)
     : null;
+
   const canApplyQr = Boolean(
     credential &&
-    pollResult?.status === "confirmed" &&
-    flow?.flowId &&
-    consumedFlowId !== flow.flowId,
+      pollResult?.status === "confirmed" &&
+      flow?.flowId &&
+      consumedFlowId !== flow.flowId,
   );
-  // Explicit credential precedence: any manual input overrides a confirmed QR flow
-  // (partial or invalid manual input blocks save instead of silently falling back to QR/saved).
   const useManualCredentials = hasCompleteManualCredentials && !manualValidationError;
   const useQrCredentials = !hasManualCredentialInput && canApplyQr;
   const canApplySaved = Boolean(
-    (configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet) || result?.ok,
+    (configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet) ||
+      result?.ok ||
+      messagingPlatformQuery.data?.configured,
   );
   const useSavedCredentials = !hasManualCredentialInput && !canApplyQr && canApplySaved;
+  const effectiveDefaultPolicy: DmPolicy =
+    !canApplySaved && !hasManualCredentialInput ? setupPolicyChoice : savedDmPolicy;
+  const dmPolicy: DmPolicy = dmPolicyDraft ?? effectiveDefaultPolicy;
   const scannedUserId = useQrCredentials && isSet(credential?.userId) ? credential.userId : null;
-  const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const useScannedUserId = Boolean(scannedUserId) && dmPolicy === "allowlist";
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
   const keepSavedAllowlist =
-    useSavedCredentials &&
+    (useSavedCredentials || (canApplySaved && useQrCredentials)) &&
     dmPolicy === "allowlist" &&
     Boolean(configured.WEIXIN_ALLOWED_USERS?.isSet || result?.ok) &&
     manualAllowedCount === 0 &&
@@ -185,6 +199,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     dmPolicy === "pairing" ||
     Boolean(useScannedUserId || manualAllowedCount > 0 || keepSavedAllowlist);
   const dmPolicyValue = dmPolicy === "open" ? "open" : dmPolicy === "pairing" ? "pairing" : "allowlist";
+
   const settings = ({ useSaved }: { useSaved: boolean }) =>
     buildWeixinSettingsPatch({
       useSaved,
@@ -197,7 +212,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       useScannedUserId,
       scannedUserIdToken: WEIXIN_SCANNED_USER_ID_TOKEN,
       allowedUsers: splitAllowedUsers(allowedUsers),
-      homeChannel,
+      homeChannel: "",
     });
 
   const {
@@ -242,7 +257,12 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     enableMutateAsync: enablePlatform.mutateAsync,
     onApplied: (next, meta) => {
       setResult(next);
-      if (meta.submittedFlowId) setConsumedFlowId(meta.submittedFlowId);
+      setLastSavedDmPolicy(dmPolicy);
+      if (meta.submittedFlowId) {
+        setConsumedFlowId(meta.submittedFlowId);
+        setDmPolicyDraft(null);
+        setRescanOpen(false);
+      }
       if (meta.useManualCredentials) {
         if (meta.supersededQrFlowId) setConsumedFlowId(meta.supersededQrFlowId);
         setFlow(null);
@@ -250,6 +270,12 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
         flowHomeRef.current = undefined;
         setAccountId("");
         setToken("");
+        setDmPolicyDraft(null);
+        setRescanOpen(false);
+      }
+      if (!meta.submittedFlowId && !meta.useManualCredentials) {
+        setDmPolicyDraft(null);
+        setAllowedUsers("");
       }
     },
   });
@@ -267,8 +293,6 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     begin.reset();
     poll.reset();
     testPlatform.reset();
-    // Clear any prior profile's QR flow before starting a new one so a failed
-    // re-Begin can never leave Profile A's flow paired with Profile B's home.
     setFlow(null);
     setPollResult(null);
     setConsumedFlowId(null);
@@ -276,17 +300,20 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     clearTransientErrors();
     flowHomeRef.current = undefined;
     const startedHome = stateQuery.data?.hermesHome;
-    begin.mutate({ platform: "weixin" }, {
-      onSuccess: (next) => {
-        if (!mountedRef.current) return;
-        flowHomeRef.current = startedHome;
-        setFlow(next);
-        setPollResult(null);
-        setResult(null);
-        window.requestAnimationFrame(jumpToQr);
+    begin.mutate(
+      { platform: "weixin" },
+      {
+        onSuccess: (next) => {
+          if (!mountedRef.current) return;
+          flowHomeRef.current = startedHome;
+          setFlow(next);
+          setPollResult(null);
+          setResult(null);
+        },
       },
-    });
+    );
   };
+
   const pollOnce = () => {
     const flowId = flow?.flowId;
     if (!flowId || pollInFlightRef.current) return;
@@ -303,6 +330,12 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       },
     );
   };
+
+  const qrPollActive =
+    Boolean(flow?.flowId) &&
+    pollResult?.status !== "confirmed" &&
+    pollResult?.status !== "expired";
+
   useEffect(() => {
     const flowId = flow?.flowId;
     if (!flowId || pollResult?.status === "confirmed" || pollResult?.status === "expired") return;
@@ -324,76 +357,118 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       stop();
     };
   }, [flow?.flowId, poll.mutateAsync, pollResult?.status]);
+
+  const explicitlyDisabled =
+    messagingPlatformQuery.data?.state === "disabled" ||
+    (messagingPlatformQuery.data?.configured === true &&
+      messagingPlatformQuery.data?.enabled === false &&
+      messagingPlatformQuery.data?.state !== "connected");
+  const connectedView =
+    canApplySaved &&
+    (!explicitlyDisabled || Boolean(homeClearRecovery && detailsOpen)) &&
+    !(manualOpenInSetup && hasManualCredentialInput);
+
   useEffect(() => {
-    if (useQrCredentials && scannedUserId && dmPolicy === "pairing") {
+    if (
+      connectedView &&
+      !hasExplicitSavedPolicy &&
+      useQrCredentials &&
+      scannedUserId &&
+      dmPolicy === "pairing" &&
+      !dmPolicyDraft
+    ) {
       setDmPolicy("allowlist");
     }
-  }, [useQrCredentials, scannedUserId?.fingerprint, dmPolicy]);
-
-  const allowedUsersReview = dmPolicy === "open"
-    ? "未限制"
-    : dmPolicy === "pairing"
-      ? "走配对确认"
-      : keepSavedAllowlist
-        ? `保持已保存（${last(configured.WEIXIN_ALLOWED_USERS)}）`
-        : compactList([
-          ...(useScannedUserId ? [`扫码用户 ${last(scannedUserId)}`] : []),
-          ...(manualAllowedCount > 0 ? [`手动 ${manualAllowedCount} 个`] : []),
-        ]) || "缺少用户 ID";
-  const homeChannelReview = homeChannel.trim() || "保持原配置";
-  const rows: Array<[string, string, string]> = [
-    ["账号 ID", useManualCredentials ? trimmedAccountId : useQrCredentials ? credential?.accountId?.redactedValue ?? "" : last(configured.WEIXIN_ACCOUNT_ID), useManualCredentials ? "手动覆盖" : useQrCredentials ? "扫码返回" : "已保存"],
-    ["认证口令", useManualCredentials ? "••••" : useQrCredentials ? credential?.token?.redactedValue ?? "" : last(configured.WEIXIN_TOKEN), "敏感"],
-    ["私聊策略", dmPolicy === "open" ? "允许所有私聊" : dmPolicy === "pairing" ? "需要配对确认" : "仅允许名单内用户", dmPolicy === "open" ? "试用开放" : dmPolicy === "pairing" ? "需要确认" : "只允许白名单"],
-    ["允许用户", allowedUsersReview, dmPolicy === "pairing" ? "无需预填" : allowPolicyReady ? "可保存" : "缺少用户 ID"],
-    ["允许所有用户", dmPolicy === "open" ? "是" : "否", dmPolicy === "open" ? "已开放（注意风险）" : "安全默认"],
-    ["默认通知对象", homeChannelReview, homeChannel.trim() ? "已填写" : "不改动"],
-  ];
-  const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
-    platform: "weixin",
-    currentProfile: stateQuery.data?.currentProfile,
-    hermesHome: stateQuery.data?.hermesHome,
-    envPath: stateQuery.data?.envPath,
-    configured,
-    statusData: statusQuery.data,
-    platformInfo: messagingPlatformQuery.data,
-    testResult: testPlatform.data,
-    testError: testPlatform.error,
-    applyResult: result,
-    beginError: begin.error,
-    pollError: poll.error,
-    applyError: apply.error,
-    stateError: stateQuery.error,
-    qrStatus: status,
-    qrMessage: pollResult?.message ?? flow?.message,
-    credential,
-  }), [
-    apply.error,
-    begin.error,
-    configured,
-    credential,
-    flow?.message,
-    messagingPlatformQuery.data,
-    poll.error,
-    pollResult?.message,
-    result,
-    stateQuery.data?.currentProfile,
-    stateQuery.data?.envPath,
-    stateQuery.data?.hermesHome,
-    stateQuery.error,
-    status,
-    statusQuery.data,
-    testPlatform.data,
-    testPlatform.error,
+  }, [
+    connectedView,
+    hasExplicitSavedPolicy,
+    useQrCredentials,
+    scannedUserId?.fingerprint,
+    dmPolicy,
+    dmPolicyDraft,
+    setDmPolicy,
   ]);
+
+  useEffect(() => {
+    if (connectedView && manualOpenInSetup && !hasManualCredentialInput) {
+      setManualOpenInSetup(false);
+    }
+  }, [connectedView, manualOpenInSetup, hasManualCredentialInput]);
+
+  const canSubmitSave =
+    !busy &&
+    initialReadsReady &&
+    !hasPartialManualCredentials &&
+    !manualValidationError &&
+    (useQrCredentials || useManualCredentials || canApplySaved) &&
+    allowPolicyReady;
+
+  const saveButtonLabel =
+    useQrCredentials || hasManualCredentialInput
+      ? "保存并启动网关"
+      : canApplySaved
+        ? "保存设置并重启网关"
+        : "重新启动网关";
+  const manualFormDirty = hasManualCredentialInput || baseUrlEdited || cdnBaseUrlEdited;
+  const manualSaveLabel =
+    connectedView && !manualFormDirty ? "保存凭据或接口变更" : saveButtonLabel;
+  const canSubmitManualSave =
+    connectedView && !manualFormDirty ? false : canSubmitSave;
+
+  const policyDirty = Boolean(
+    (dmPolicyDraft !== null && dmPolicy !== savedDmPolicy) || manualAllowedCount > 0,
+  );
+
+  const diagnosticBundle = useMemo(
+    () =>
+      buildImDiagnosticBundle({
+        platform: "weixin",
+        currentProfile: stateQuery.data?.currentProfile,
+        hermesHome: stateQuery.data?.hermesHome,
+        envPath: stateQuery.data?.envPath,
+        configured,
+        statusData: statusQuery.data,
+        platformInfo: messagingPlatformQuery.data,
+        testResult: testPlatform.data,
+        testError: testPlatform.error,
+        applyResult: result,
+        beginError: begin.error,
+        pollError: poll.error,
+        applyError: apply.error,
+        stateError: stateQuery.error,
+        qrStatus: status,
+        qrMessage: pollResult?.message ?? flow?.message,
+        credential,
+      }),
+    [
+      apply.error,
+      begin.error,
+      configured,
+      credential,
+      flow?.message,
+      messagingPlatformQuery.data,
+      poll.error,
+      pollResult?.message,
+      result,
+      stateQuery.data?.currentProfile,
+      stateQuery.data?.envPath,
+      stateQuery.data?.hermesHome,
+      stateQuery.error,
+      status,
+      statusQuery.data,
+      testPlatform.data,
+      testPlatform.error,
+    ],
+  );
+
   const askHermesToDiagnose = async () => {
     setDiagnosticError(null);
     setDiagnosticPending(true);
     try {
-      await createAndSendSession({
-        text: buildImDiagnosticPrompt(diagnosticBundle),
-        attachments: [],
-      }, { updateAttachment: () => undefined });
+      await createAndSendSession(
+        { text: buildImDiagnosticPrompt(diagnosticBundle), attachments: [] },
+        { updateAttachment: () => undefined },
+      );
     } catch (error) {
       setDiagnosticError(textFromError(error) ?? "没能打开排查对话，请稍后再试");
     } finally {
@@ -401,174 +476,310 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     }
   };
 
-  const profileDisplay = useProfileDisplayResolver();
-  const currentProfile = stateQuery.data?.currentProfile ?? "default";
+  const currentProfile = stateQuery.data?.currentProfile ?? activeProfile;
   const displayProfile = profileDisplay.format(currentProfile);
+  const rawPlatform = messagingPlatformQuery.data;
+  const problem =
+    rawPlatform && rawPlatform.state !== "connected" && rawPlatform.error_message
+      ? explainMessagingFailure("weixin", rawPlatform.error_message)
+      : null;
+
+  const manualFields = (
+    <WeixinManualFields
+      accountId={accountId}
+      onAccountIdChange={setAccountId}
+      accountIdPlaceholder={last(credential?.accountId ?? configured.WEIXIN_ACCOUNT_ID)}
+      token={token}
+      onTokenChange={setToken}
+      tokenPlaceholder={last(credential?.token ?? configured.WEIXIN_TOKEN)}
+      hasPartialManualCredentials={hasPartialManualCredentials}
+      manualValidationError={manualValidationError}
+      baseUrl={baseUrl}
+      onBaseUrlChange={(next) => {
+        setBaseUrl(next);
+        setBaseUrlEdited(true);
+      }}
+      cdnBaseUrl={cdnBaseUrl}
+      onCdnBaseUrlChange={(next) => {
+        setCdnBaseUrl(next);
+        setCdnBaseUrlEdited(true);
+      }}
+      onSave={() => void save()}
+      canSubmitManualSave={canSubmitManualSave}
+      manualSaveLabel={manualSaveLabel}
+      isRemote={isRemote}
+      initialReadsReady={initialReadsReady}
+    />
+  );
+
+  const qrCard = (
+    <SetupQrCard
+      title="用手机微信扫一扫"
+      status={status}
+      statusMessage={pollResult?.message ?? flow?.message}
+      qrData={pollResult?.qrScanData ?? flow?.qrScanData}
+      qrUrl={pollResult?.qrUrl ?? flow?.qrUrl}
+      qrCaption="默认 8 分钟有效，过期后会自动刷新几次"
+      bullets={[
+        "用个人微信扫码确认即可直接绑定，不需要配置企业微信或开发者后台权限。",
+        "默认仅放行扫码本人或按需批准，账号和口令只保存在当前本机档案。",
+        "支持文字、图片、文件、视频与语音消息收发；若长时间未互动登录态失效，随时可一键重扫。",
+      ]}
+      policySelector={
+        connectedView
+          ? undefined
+          : {
+              label: "接入后谁可以私聊",
+              value: normalizeEditableDmPolicy(dmPolicy),
+              options: SETUP_POLICY_OPTIONS,
+              onChange: (next) => {
+                if (next === "allowlist" || next === "pairing" || next === "open") {
+                  setSetupPolicyChoice(next);
+                }
+                setDmPolicy(next as DmPolicy);
+              },
+            }
+      }
+      onStart={start}
+      startBusy={begin.isPending}
+      onPollOnce={pollOnce}
+      polling={qrPollActive}
+      pollBusy={poll.isPending}
+      manualLabel={connectedView ? undefined : "已有账号？手动恢复旧配置与接口地址"}
+      manualOpen={connectedView ? false : manualOpenInSetup}
+      onManualOpenChange={(next) => {
+        setManualOpenInSetup(next);
+        if (next) setDetailsOpen(true);
+      }}
+      manualPanel={connectedView ? undefined : manualFields}
+      footerSlot={
+        <>
+          {credential ? (
+            <div className={s.identityNote}>
+              <b>已拿到微信扫码信息</b>
+              <span>
+                账号 <code>{last(credential.accountId)}</code> 和口令会自动保存；默认主通道请在绑定后的「默认主通道」卡片设置，或由首条获准私聊自动绑定。
+              </span>
+            </div>
+          ) : null}
+          {!connectedView && (useQrCredentials || useManualCredentials) && dmPolicy === "allowlist" && !scannedUserId ? (
+            <Field
+              label="指定允许成员 ID"
+              desc="本次扫码未返回个人微信 ID，请手动填写至少一个允许的 wxid，或切换上方策略为「陌生人先申请我批准」。"
+              meta="WEIXIN_ALLOWED_USERS"
+            >
+              <input
+                value={allowedUsers}
+                onChange={(e) => setAllowedUsers(e.target.value)}
+                placeholder="wxid_xxx,wxid_yyy"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
+          ) : null}
+          {!(connectedView ? hasManualCredentialInput : manualOpenInSetup) ? (
+            <div className={s.sectionActions}>
+              <button
+                type="button"
+                className={`${s.btn} ${s.primary}`}
+                onClick={() => void save()}
+                disabled={!canSubmitSave}
+              >
+                <ChatSaveIcon size={16} aria-hidden="true" />
+                <span>{saveButtonLabel}</span>
+              </button>
+              {!isRemote && !initialReadsReady ? (
+                <small className={s.scopeNote}>正在读取当前微信绑定与平台状态…</small>
+              ) : null}
+            </div>
+          ) : null}
+          <ApplyResult result={result} />
+        </>
+      }
+    />
+  );
+
+  const recoveryBanners = (
+    <WeixinRecoveryBanners
+      pauseError={pauseError}
+      homeClearRecovery={homeClearRecovery}
+      enableError={enableError}
+      busy={busy}
+      onRetryClearHome={() => void retryClearHomeAndEnable()}
+      onRetryEnable={() => void retryEnable()}
+    />
+  );
+
+  const accountSummary = configured.WEIXIN_ACCOUNT_ID?.isSet
+    ? `个人微信接入（${last(configured.WEIXIN_ACCOUNT_ID)}）· 后台自动拉取新消息`
+    : "个人微信接入 · 后台自动拉取新消息";
 
   return (
     <SectionShell
       title="消息接入"
       sub="在聊天工具中随时与 Hermes 对话"
-      tabs={<ImPlatformTabs active="weixin" />}
-      rail={<Rail platform="weixin" />}
-      railLabel="微信接入诊断边栏"
+      tabs={<ImPlatformTabs active="weixin" profileLabel={displayProfile} />}
     >
       <div className={s.wrap}>
         <main className={s.mainCol}>
-          <Hero platform="weixin" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />
-          <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
-          <MetaStrip platform="weixin" profile={currentProfile} statusData={statusQuery.data} configured={configured} gatewayStart={gatewayStart} />
-          <FlowSteps platform="weixin" status={status} saved={Boolean(result?.ok)} />
-          <SectionTitle num="[ STEP 01 ]" title="先检查能不能接收消息" meta="桌面端会检查所需组件和网关" />
-          <section className={s.section}><div className={s.verifyGrid}>
-            <div className={s.verifyRow}><SysShieldOkIcon size={16} /><div><b>网关状态</b><small>{statusQuery.data?.gateway_running ? "网关正在运行。" : "网关还没启动，保存后会自动启动。"}</small></div></div>
-            <div className={s.verifyRow}><SysKeyIcon size={16} /><div><b>微信绑定</b><small>{configured.WEIXIN_ACCOUNT_ID?.isSet ? `已保存 ${last(configured.WEIXIN_ACCOUNT_ID)}` : "还没有扫码绑定微信。"}</small></div></div>
-          </div></section>
-          <div ref={qrAnchorRef} className={s.anchorBlock}>
-            <SectionTitle num="[ STEP 02 ]" title="用微信扫码确认" meta="默认 8 分钟有效，过期后会自动刷新几次" />
-            <QrPanel
-              data={pollResult?.qrScanData ?? flow?.qrScanData}
-              url={pollResult?.qrUrl ?? flow?.qrUrl}
-              status={status}
-              message={pollResult?.message ?? flow?.message}
-              onStart={start}
-              startLabel="开始扫码"
-              startBusy={begin.isPending}
-            />
-          </div>
-          <div className={s.sectionActions}><button className={s.btn} onClick={start} disabled={busy}><ImQrScanIcon size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><ImRefreshIcon size={16} />立即检查</button></div>
-          <SectionTitle num="[ STEP 03 ]" title="确认扫码结果" meta="无需手填账号、口令或接口地址" />
-          <section className={s.section}>
-            {credential ? (
-              <div className={s.identityNote}>
-                <b>已拿到微信扫码信息</b>
-                <span>账号 <code>{last(credential.accountId)}</code> 和口令会自动保存；如果扫码返回了用户 ID，会自动加入允许列表。默认通知对象请在下方「默认通知频道」配置，或由首条获准私聊自动设置。</span>
-              </div>
-            ) : (
-              <div className={s.identityNote}>
-                <b>等待微信扫码</b>
-                <span>推荐直接扫码完成绑定。只有恢复旧配置，或默认接入地址不可用时，才需要展开下面的高级设置手动填写。</span>
-              </div>
-            )}
-            <div className={s.advancedPanel} data-open={showAdvanced ? "true" : undefined}>
-              <button className={s.advancedHeader} type="button" onClick={() => setShowAdvanced((value) => !value)} aria-expanded={showAdvanced}>
-                <span>
-                  <b>高级设置 / 恢复旧配置</b>
-                  <small>默认不用动；这里主要给已有账号、口令或自定义接入地址的用户使用。</small>
-                </span>
-                <em>{showAdvanced ? "收起" : "展开"}</em>
-              </button>
-              {showAdvanced ? (
-                <div className={s.advancedBody}>
-                  <Field label="微信接入账号" desc="扫码成功后自动带出；恢复旧配置时才需要手动填。" meta="WEIXIN_ACCOUNT_ID"><input value={accountId} onChange={(e) => setAccountId(e.target.value)} placeholder={last(credential?.accountId)} /></Field>
-                  <Field label="微信接入口令" desc="敏感信息，只保存在当前档案。" meta="WEIXIN_TOKEN"><input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={last(credential?.token)} /></Field>
-                  {hasPartialManualCredentials ? (
-                    <div className={s.errorBox} role="alert" data-testid="weixin-partial-manual-error">
-                      <SysFailIcon size={16} />
-                      <span>切换或手动填写微信账号时，必须同时填写新的微信接入账号和接入口令；仅修改访问策略请将这两栏留空。</span>
-                    </div>
-                  ) : null}
-                  {manualValidationError ? (
-                    <div className={s.errorBox} role="alert" data-testid="weixin-invalid-manual-error">
-                      <SysFailIcon size={16} />
-                      <span>{manualValidationError}</span>
-                    </div>
-                  ) : null}
-                  <Field label="消息接口地址" desc="保持默认即可，不确定就别改。" meta="WEIXIN_BASE_URL"><input value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setBaseUrlEdited(true); }} /></Field>
-                  <Field label="媒体接口地址" desc="用于图片、文件等媒体内容，默认即可。" meta="WEIXIN_CDN_BASE_URL"><input value={cdnBaseUrl} onChange={(e) => { setCdnBaseUrl(e.target.value); setCdnBaseUrlEdited(true); }} /></Field>
-                </div>
-              ) : null}
-            </div>
-          </section>
-          <SectionTitle num="[ STEP 04 ]" title="设置谁可以使用" meta="默认只允许扫码用户，避免陌生用户直接使用" />
-          <section className={s.section}>
-            <div className={s.policyGrid}>
-              <PolicyCard active={dmPolicy === "allowlist"} title="只允许扫码用户" desc={scannedUserId ? `默认加入本次扫码用户（${last(scannedUserId)}）。` : "扫码完成后会自动加入本次微信用户。"} onClick={() => setDmPolicy("allowlist")} />
-              <PolicyCard active={dmPolicy === "pairing"} title="需要确认再放行" desc="没有拿到用户 ID 时也能先保存；陌生用户发 hi 会收到配对提示。" onClick={() => setDmPolicy("pairing")} />
-              <PolicyCard active={dmPolicy === "open"} warning title="所有私聊都可用" desc="方便试用，但不建议长期开放。" onClick={() => setDmPolicy("open")} />
-            </div>
-            {dmPolicy === "allowlist" && (
-              <>
-                {scannedUserId ? (
-                  <div className={s.identityNote}>
-                    <b>已自动选择扫码用户</b>
-                    <span>保存时会把完整用户 ID 写入允许列表，界面上只显示部分字符 <code>{last(scannedUserId)}</code>。</span>
-                  </div>
-                ) : null}
-                <Field label="额外允许用户" desc="可选。多个微信用户 ID 用英文逗号分隔；不确定就留空。"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="wxid_xxx,wxid_yyy" /></Field>
-              </>
-            )}
-            <Field label="默认通知对象" desc="可选，留空不改动当前默认通知频道（推荐在下方统一管理）。"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder="留空不改动，或填 wxid_xxx / filehelper" /></Field>
-          </section>
-          <SectionTitle title="保存前看一眼" meta="口令会自动隐藏" />
-          <ReviewTable rows={rows} />
-          <div className={s.sectionActions}>
-            <button
-              className={`${s.btn} ${s.primary}`}
-              onClick={() => void save()}
-              disabled={
-                busy ||
-                !initialReadsReady ||
-                hasPartialManualCredentials ||
-                Boolean(manualValidationError) ||
-                !(useQrCredentials || useManualCredentials || canApplySaved) ||
-                !allowPolicyReady
-              }
-            >
-              <ChatSaveIcon size={16} />
-              {useQrCredentials || hasManualCredentialInput ? "保存并启动网关" : canApplySaved ? "保存设置并重启网关" : "重新启动网关"}
-            </button>
-            {!isRemote && !initialReadsReady ? (
-              <small className={s.scopeNote}>正在读取当前微信绑定与平台状态…</small>
-            ) : null}
-          </div>
-          <ApplyResult result={result} />
-          <WeixinRecoveryBanners
-            pauseError={pauseError}
-            homeClearRecovery={homeClearRecovery}
-            enableError={enableError}
-            busy={busy}
-            onRetryClearHome={() => void retryClearHomeAndEnable()}
-            onRetryEnable={() => void retryEnable()}
-          />
-          <PairingRequests platform="weixin" platformLabel="微信" />
-          <HomeChannelCard platform="weixin" platformLabel="微信" />
-          <SectionTitle num="[ STEP 05 ]" title="发一条消息试试" meta="私聊微信机器人，确认真的能回复" />
-          <MessagingTestGuide
-            result={result}
-            platform={messagingPlatformQuery.data}
-            platformLoading={messagingPlatformQuery.isLoading}
+          <ImHeroBand
+            platform="weixin"
+            connectedView={connectedView}
+            subtitle={
+              connectedView
+                ? accountSummary
+                : "用手机微信扫码确认即可接入，桌面端会保存账号并在后台自动拉取新消息。"
+            }
+            setupSteps={["扫码绑定", "试发消息"]}
+            setupActiveStep={canApplyQr ? 2 : 1}
+            platformInfo={messagingPlatformQuery.data}
+            statusData={statusQuery.data}
+            hasSavedCredentials={canApplySaved}
+            problem={problem}
             testResult={testPlatform.data}
             testError={testPlatform.error}
             testPending={testPlatform.isPending}
             onTest={() => testPlatform.mutate()}
-            platformLabel="微信"
-            readyCopy="网关已经按当前档案重启。先点一次检测确认连接，再去微信里私聊机器人发送 hi。"
-            notReadyCopy="先扫码保存并启动网关，再回来私聊机器人验证。"
-          />
-          <DiagnosticAssistant
-            bundle={diagnosticBundle}
-            onAskHermes={askHermesToDiagnose}
-            asking={diagnosticPending}
-            askError={diagnosticError}
-          />
-          <DisconnectPlatformSection
-            platform="weixin"
-            platformLabel="微信"
-            platformInfo={messagingPlatformQuery.data}
-            hasSavedCredentials={canApplySaved}
-            onDisconnected={() => {
-              clearAllOnDisconnect();
-              setFlow(null);
-              setPollResult(null);
-              setConsumedFlowId(null);
-              setResult(null);
-              setAccountId("");
-              setToken("");
-              testPlatform.reset();
+            rescanOpen={rescanOpen || (Boolean(flow) && consumedFlowId !== flow?.flowId)}
+            onOpenRescan={() => setRescanOpen(true)}
+            onToggleRescan={() => {
+              if (rescanOpen || (Boolean(flow) && consumedFlowId !== flow?.flowId)) {
+                setRescanOpen(false);
+                setFlow(null);
+                setPollResult(null);
+              } else {
+                setRescanOpen(true);
+              }
             }}
+            rescanDisabled={busy}
+            gatewayStart={gatewayStart}
+            extraBanner={recoveryBanners}
           />
-          {(begin.error || poll.error || apply.error || stateQuery.error) && <div className={s.errorBox}><SysFailIcon size={16} />{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</div>}
+
+          {!connectedView ? (
+            <>
+              {qrCard}
+              <GatewayReadyStrip
+                platform="weixin"
+                gatewayRunning={statusQuery.data?.gateway_running}
+              />
+              {canApplySaved || Boolean(problem) ? (
+                <ConnectionDetailsDrawer
+                  platform="weixin"
+                  platformLabel="微信"
+                  summaryLabel="连接详情、排障日志与清除旧凭证"
+                  summaryRows={[
+                    { label: "接入账号", value: last(configured.WEIXIN_ACCOUNT_ID) },
+                    { label: "认证口令", value: last(configured.WEIXIN_TOKEN) },
+                    { label: "连接方式", value: "HTTP 长轮询" },
+                  ]}
+                  diagnosticBundle={diagnosticBundle}
+                  onAskHermes={askHermesToDiagnose}
+                  askingHermes={diagnosticPending}
+                  askError={diagnosticError}
+                  platformInfo={messagingPlatformQuery.data}
+                  hasSavedCredentials={canApplySaved}
+                  onDisconnected={() => {
+                    clearAllOnDisconnect();
+                    setFlow(null);
+                    setPollResult(null);
+                    setConsumedFlowId(null);
+                    setResult(null);
+                    setAccountId("");
+                    setToken("");
+                    testPlatform.reset();
+                  }}
+                />
+              ) : null}
+            </>
+          ) : (
+            <>
+              <Collapsible open={rescanOpen || (Boolean(flow) && consumedFlowId !== flow?.flowId)}>
+                <div className={s.anchorBlock}>{qrCard}</div>
+              </Collapsible>
+
+              <GatewayKeepaliveCard platform="weixin" />
+
+              <div className={s.twoColRow}>
+                <HomeChannelCard platform="weixin" platformLabel="微信" />
+
+                <AccessControlCard
+                  platform="weixin"
+                  editablePolicy={{
+                    value: normalizeEditableDmPolicy(dmPolicy),
+                    onChange: (next) => setDmPolicy(next),
+                    dirty: policyDirty && !hasManualCredentialInput && !useQrCredentials,
+                    canSave: canSubmitSave,
+                    busy,
+                    saveLabel: "保存设置并重启网关",
+                    onSave: () => void save(),
+                    onReset: () => {
+                      setDmPolicyDraft(null);
+                      setAllowedUsers("");
+                    },
+                    allowlistSummary: formatWeixinAllowlistSummary(
+                      configured.WEIXIN_ALLOWED_USERS,
+                    ),
+                    allowedUsersInput: allowedUsers,
+                    onAllowedUsersChange: (next) => {
+                      setAllowedUsers(next);
+                      if (next.trim() && dmPolicy !== "allowlist") {
+                        setDmPolicy("allowlist");
+                      }
+                    },
+                    allowlistPlaceholder: "wxid_xxx,wxid_yyy",
+                    allowlistHint: "输入额外允许的微信用户 ID，多个用英文逗号分隔；留空保留已保存名单。",
+                  }}
+                  groupChat={{
+                    supported: false,
+                    title: "个人微信当前仅支持私聊对话",
+                    description: "支持文字、图片、文件、视频与语音消息；无需配置开发者后台权限",
+                  }}
+                  footerFeedback={!rescanOpen && !flow ? <ApplyResult result={result} /> : null}
+                />
+              </div>
+
+              <PlatformEnhancementsCard platform="weixin" gatewayStart={gatewayStart} />
+
+              <ConnectionDetailsDrawer
+                platform="weixin"
+                platformLabel="微信"
+                summaryLabel="连接详情、手动恢复旧账号与接口地址、排障日志"
+                open={detailsOpen}
+                onOpenChange={setDetailsOpen}
+                summaryRows={[
+                  { label: "接入账号", value: last(configured.WEIXIN_ACCOUNT_ID) },
+                  { label: "认证口令", value: last(configured.WEIXIN_TOKEN) },
+                  { label: "连接方式", value: "HTTP 长轮询" },
+                ]}
+                manualSection={manualFields}
+                diagnosticBundle={diagnosticBundle}
+                onAskHermes={askHermesToDiagnose}
+                askingHermes={diagnosticPending}
+                askError={diagnosticError}
+                platformInfo={messagingPlatformQuery.data}
+                hasSavedCredentials={canApplySaved}
+                onDisconnected={() => {
+                  clearAllOnDisconnect();
+                  setFlow(null);
+                  setPollResult(null);
+                  setConsumedFlowId(null);
+                  setResult(null);
+                  setAccountId("");
+                  setToken("");
+                  setRescanOpen(false);
+                  testPlatform.reset();
+                }}
+              />
+            </>
+          )}
+
+          {begin.error || poll.error || apply.error || stateQuery.error ? (
+            <div className={s.errorBox} role="alert">
+              <SysFailIcon size={16} aria-hidden="true" />
+              <span>{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</span>
+            </div>
+          ) : null}
         </main>
       </div>
     </SectionShell>

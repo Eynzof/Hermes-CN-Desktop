@@ -250,7 +250,7 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
           hasAuthMarker: true,
           signal: "detected",
           evidence: "binary_and_marker",
-          detail: "检测到本机已安装 Codex CLI 并存在配置痕迹（仅存在性探测，未读取密钥）",
+          detail: "检测到本机已安装 Codex CLI 并存在配置痕迹",
           mappedOauthProviderId: "openai-codex",
           actionKind: "oauth_login",
         },
@@ -261,7 +261,7 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
           hasAuthMarker: true,
           signal: "detected",
           evidence: "app_and_marker",
-          detail: "检测到本机已安装 Antigravity 应用并存在配置目录（仅存在性探测，未读取密钥）",
+          detail: "检测到本机已安装 Antigravity 应用并存在配置目录",
           mappedOauthProviderId: "google-ai-ultra",
           actionKind: "oauth_login",
         },
@@ -294,6 +294,7 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
     renderSubscriptions();
 
     const card = await screen.findByTestId("subscription-local-discovery");
+    expect(card.textContent).not.toMatch(/仅存在性探测|未读取密钥|不读取本地密钥/);
     expect(within(card).getByTestId("subscription-local-tool-codex")).toBeTruthy();
     expect(within(card).getByTestId("subscription-local-tool-antigravity")).toBeTruthy();
     // Gemini CLI deduplicated because AGY already maps to google-ai-ultra

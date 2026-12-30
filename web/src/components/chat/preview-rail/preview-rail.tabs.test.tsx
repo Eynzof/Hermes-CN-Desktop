@@ -383,4 +383,68 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     listbox.remove();
   });
+
+  it("hides 改动 (review) and 终端 (terminal) tabs and falls back legacy active values to 文件 without triggering Git queries (H268)", () => {
+    const gitStatus = vi.fn();
+    const prevDesktop = window.hermesDesktop;
+    window.hermesDesktop = {
+      ...(prevDesktop ?? {}),
+      gitStatus,
+    } as typeof window.hermesDesktop;
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { rerender } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-legacy-review"
+                workspaceRoot="/tmp/demo-repo"
+                open
+                active="review"
+                onSelect={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      const tabs = screen.getAllByRole("tab");
+      expect(tabs.map((el) => el.getAttribute("aria-label") || el.textContent)).toEqual([
+        "文件",
+        "轨迹",
+        "产物",
+        "子 Agent",
+        "查找",
+      ]);
+      expect(screen.queryByRole("tab", { name: "改动" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "终端" })).toBeNull();
+      expect(screen.getByRole("tab", { name: "文件" }).getAttribute("aria-selected")).toBe("true");
+      expect(gitStatus).not.toHaveBeenCalled();
+
+      // Legacy "terminal" active value also smoothly falls back to 文件 without mounting TerminalTab
+      rerender(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-legacy-review"
+                workspaceRoot="/tmp/demo-repo"
+                open
+                active="terminal"
+                onSelect={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("tab", { name: "文件" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.queryByText("正在加载终端…")).toBeNull();
+      expect(gitStatus).not.toHaveBeenCalled();
+    } finally {
+      if (prevDesktop === undefined) delete window.hermesDesktop;
+      else window.hermesDesktop = prevDesktop;
+    }
+  });
 });

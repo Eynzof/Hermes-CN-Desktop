@@ -418,14 +418,14 @@ export function computeSubagentAggregateTone(
   let hasRunning = false;
 
   for (const item of items) {
-    if (item.status === "failed" || item.status === "interrupted") return "failed";
+    if (item.status === "failed") return "failed";
     if (item.status === "queued") hasWaiting = true;
     else if (item.status === "running") hasRunning = true;
   }
 
   if (cliStatuses) {
     for (const status of cliStatuses) {
-      if (status === "failed" || status === "killed" || status === "lost") return "failed";
+      if (status === "failed" || status === "lost") return "failed";
       if (status === "running") hasRunning = true;
     }
   }

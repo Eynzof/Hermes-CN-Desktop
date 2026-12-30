@@ -6,6 +6,7 @@ import {
   type HermesMessagePart,
   type HermesNoticeAction,
   type HermesUIMessage,
+  type SessionSwarmMode,
 } from "@hermes/protocol";
 import type { ConnectionState } from "@/lib/gateway-client";
 import { imagePartFromSource } from "@/lib/message-images";
@@ -987,6 +988,20 @@ export const setSessionYoloAtom = atom(
       updateSessionRuntime(state, params.sessionId, (runtime) => ({
         ...runtime,
         sessionYolo: params.enabled,
+        updatedAt: now,
+      })),
+    );
+  },
+);
+
+export const setSessionSwarmModeAtom = atom(
+  null,
+  (_get, set, params: { sessionId: string; mode: SessionSwarmMode }) => {
+    const now = Date.now();
+    set(chatRuntimeBySessionAtom, (state) =>
+      updateSessionRuntime(state, params.sessionId, (runtime) => ({
+        ...runtime,
+        sessionSwarmMode: params.mode,
         updatedAt: now,
       })),
     );

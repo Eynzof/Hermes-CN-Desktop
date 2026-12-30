@@ -1,6 +1,6 @@
 import { joinRunningTurn } from "./resume-turn";
 import { applyActiveTurnSnapshot, parseSessionSurfaceMode } from "./live-im-turn";
-import type { GatewayEvent } from "@hermes/protocol";
+import type { GatewayEvent, SessionSwarmMode } from "@hermes/protocol";
 import {
   extractRouteFromSessionPayload,
   extractRouteFromUpdatedEvent,
@@ -24,6 +24,10 @@ export function reduceInterruptedSessionEvent(
   return route ? { ...runtime, route, updatedAt: now } : runtime;
 }
 
+function parseSessionSwarmMode(value: unknown): SessionSwarmMode | undefined {
+  return value === "off" || value === "swarm" || value === "zerg" ? value : undefined;
+}
+
 export function reduceSessionInfoEvent(
   runtime: ChatSessionRuntime,
   sessionId: string,
@@ -33,12 +37,16 @@ export function reduceSessionInfoEvent(
   hasActiveAssistantStream: (rt: ChatSessionRuntime) => boolean,
 ): ChatSessionRuntime {
   const nextYolo = typeof payload.yolo === "boolean" ? payload.yolo : undefined;
+  const nextSwarmMode = parseSessionSwarmMode(payload.swarm_mode);
   const nextSurfaceMode = parseSessionSurfaceMode(payload.session_surface_mode);
   const routeInfo = extractRouteFromSessionPayload(payload);
   let withYolo: ChatSessionRuntime =
     nextYolo !== undefined && nextYolo !== runtime.sessionYolo
       ? { ...runtime, sessionYolo: nextYolo, updatedAt: now }
       : runtime;
+  if (nextSwarmMode !== undefined && nextSwarmMode !== withYolo.sessionSwarmMode) {
+    withYolo = { ...withYolo, sessionSwarmMode: nextSwarmMode, updatedAt: now };
+  }
   if (nextSurfaceMode && nextSurfaceMode !== withYolo.sessionSurfaceMode) {
     withYolo = { ...withYolo, sessionSurfaceMode: nextSurfaceMode, updatedAt: now };
   }

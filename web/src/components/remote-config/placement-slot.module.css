@@ -113,28 +113,3 @@
   border-color: var(--h-line);
   color: var(--h-text);
 }
-
-.footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--h-space-2);
-}
-
-.hideAllButton {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--h-text-3);
-  font: inherit;
-  font-size: var(--h-font-size-xs);
-  cursor: pointer;
-  padding: 0;
-  text-decoration: none;
-  transition: color var(--h-duration-fast);
-}
-
-.hideAllButton:hover {
-  color: var(--h-text-2);
-  text-decoration: underline;
-}

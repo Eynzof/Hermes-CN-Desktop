@@ -344,10 +344,14 @@ export const FallbackFrom = z.object({
 }).passthrough();
 export type FallbackFrom = z.infer<typeof FallbackFrom>;
 
+export const SessionSwarmMode = z.enum(["off", "swarm", "zerg"]);
+export type SessionSwarmMode = z.infer<typeof SessionSwarmMode>;
+
 export const SessionInfo = z.object({
   model: NullishString,
   provider: NullishString,
   yolo: z.boolean().optional(),
+  swarm_mode: SessionSwarmMode.optional(),
   session_surface_mode: SessionSurfaceMode.nullable().optional(),
   route: RouteView.nullish().transform((value) => value ?? undefined),
 }).passthrough();
@@ -1658,6 +1662,7 @@ export const SessionResumeResult = SessionDisplay.extend({
   resumed: z.string().optional(),
   last_sequence: z.number().optional(),
   yolo: z.boolean().optional(),
+  swarm_mode: SessionSwarmMode.optional(),
   session_surface_mode: SessionSurfaceMode.nullable().optional(),
   active_turn: ActiveTurnSnapshot.nullable().optional(),
 });
@@ -2034,6 +2039,13 @@ export const SessionYoloConfigResult = z.object({
   scope: z.string().optional().default("session"),
 }).passthrough();
 export type SessionYoloConfigResult = z.infer<typeof SessionYoloConfigResult>;
+
+export const SessionSwarmModeConfigResult = z.object({
+  key: z.literal("swarm_mode"),
+  value: SessionSwarmMode,
+  scope: z.string().optional().default("session"),
+}).passthrough();
+export type SessionSwarmModeConfigResult = z.infer<typeof SessionSwarmModeConfigResult>;
 
 export const SessionRetryNowResult = z.object({
   ok: z.boolean(),
@@ -2435,6 +2447,12 @@ export const SubagentInterruptResult = z.object({
   found: z.boolean(),
   subagent_id: z.string(),
 });
+export const SubagentInterruptAllResult = z.object({
+  interrupted: z.number(),
+  total: z.number(),
+  subagent_ids: z.array(z.string()),
+}).passthrough();
+export type SubagentInterruptAllResult = z.infer<typeof SubagentInterruptAllResult>;
 
 // ── Slash command catalog & execution (Core tui_gateway/methods_tools.py) ──
 
@@ -2448,7 +2466,8 @@ export type CommandsCatalogMeta = z.infer<typeof CommandsCatalogMeta>;
 
 export const CommandsCatalogCategory = z.object({
   name: z.string(),
-  commands: z.array(z.array(z.string())).default([]),
+  pairs: z.array(z.array(z.string())).optional(),
+  commands: z.array(z.array(z.string())).optional(),
 }).passthrough();
 export type CommandsCatalogCategory = z.infer<typeof CommandsCatalogCategory>;
 

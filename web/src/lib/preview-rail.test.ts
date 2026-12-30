@@ -24,15 +24,18 @@ function textPreview(overrides: Partial<FilePreview> = {}): FilePreview {
 }
 
 describe("normalizePreviewPanel", () => {
-  it("passes through valid panels", () => {
+  it("passes through valid active panels", () => {
     expect(normalizePreviewPanel("web")).toBe("web");
     expect(normalizePreviewPanel("files")).toBe("files");
-    expect(normalizePreviewPanel("review")).toBe("review");
-    expect(normalizePreviewPanel("terminal")).toBe("terminal");
     expect(normalizePreviewPanel("logs")).toBe("logs");
     expect(normalizePreviewPanel("artifacts")).toBe("artifacts");
     expect(normalizePreviewPanel("subagents")).toBe("subagents");
     expect(normalizePreviewPanel("find")).toBe("find");
+  });
+
+  it("falls back legacy hidden panels (review, terminal) to files", () => {
+    expect(normalizePreviewPanel("review")).toBe(DEFAULT_PREVIEW_PANEL);
+    expect(normalizePreviewPanel("terminal")).toBe(DEFAULT_PREVIEW_PANEL);
   });
 
   it("falls back to the default for unknown/empty values", () => {

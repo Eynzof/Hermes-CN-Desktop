@@ -1,0 +1,72 @@
+import { useCallback } from "react";
+import type { SubagentInterruptAllResult } from "@hermes/protocol";
+import { GatewayRpcError } from "@/lib/gateway-client";
+import {
+  requestSubagentInterrupt,
+  requestSubagentInterruptAll,
+  requestSubagentSteer,
+} from "@/lib/gateway-rpc";
+import { isMethodUnsupportedError } from "@/lib/message-actions";
+
+function isSubagentInterruptAllUnsupportedError(error: unknown): boolean {
+  if (isMethodUnsupportedError(error)) return true;
+  if (error instanceof GatewayRpcError && error.code === 4002) return true;
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  return /unsupported|not supported/i.test(raw);
+}
+
+/** Uses the existing session transport so Core can verify child ownership. */
+export function useSubagentControl(sessionId?: string) {
+  const steer = useCallback(
+    async (subagentId: string, text: string) => {
+      if (!sessionId) throw new Error("请先打开一个对话。");
+      return requestSubagentSteer(sessionId, subagentId, text);
+    },
+    [sessionId],
+  );
+  const stop = useCallback(
+    async (subagentId: string) => {
+      if (!sessionId) throw new Error("请先打开一个对话。");
+      return requestSubagentInterrupt(sessionId, subagentId);
+    },
+    [sessionId],
+  );
+  const stopAll = useCallback(
+    async (runningIds: string[] = []): Promise<SubagentInterruptAllResult> => {
+      if (!sessionId) throw new Error("请先打开一个对话。");
+      try {
+        return await requestSubagentInterruptAll(sessionId);
+      } catch (error) {
+        if (!isSubagentInterruptAllUnsupportedError(error)) throw error;
+        const targets = Array.from(
+          new Set(runningIds.filter((id) => id && !id.startsWith("delegate-tool:"))),
+        );
+        const settled = await Promise.allSettled(
+          targets.map(async (id) => {
+            const result = await requestSubagentInterrupt(sessionId, id);
+            return result.found ? id : null;
+          }),
+        );
+        let firstError: unknown;
+        let hasFulfilled = false;
+        const interruptedIds: string[] = [];
+        for (const entry of settled) {
+          if (entry.status === "fulfilled") {
+            hasFulfilled = true;
+            if (entry.value) interruptedIds.push(entry.value);
+          } else if (firstError === undefined) {
+            firstError = entry.reason;
+          }
+        }
+        if (!hasFulfilled && firstError !== undefined) throw firstError;
+        return {
+          interrupted: interruptedIds.length,
+          total: targets.length,
+          subagent_ids: interruptedIds,
+        };
+      }
+    },
+    [sessionId],
+  );
+  return { steer, stop, stopAll };
+}

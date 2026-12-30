@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -193,6 +195,16 @@ describe("McpDiscoveryBanner", () => {
 });
 
 describe("McpDiscoveryImportDialog", () => {
+  it("keeps the import list scrollable within the viewport, reserving room for the actions", () => {
+    const css = readFileSync(resolve(__dirname, "mcp.module.css"), "utf8");
+    const dialog = css.match(/\.discoveryDialog\s*\{([^}]+)\}/)?.[1];
+    const list = css.match(/\.discoveryList\s*\{([^}]+)\}/)?.[1];
+    expect(dialog).toContain("width: min(760px, calc(100vw - 48px))");
+    expect(dialog).toContain("max-height: min(800px, calc(100vh - 72px))");
+    expect(list).toContain("max-height: min(580px, calc(100vh - 280px))");
+    expect(list).toContain("overflow-y: auto");
+  });
+
   it("renders masked env badges, disables conflicting servers, skips unchecked items, and imports only selected servers", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const onImported = vi.fn();

@@ -1,10 +1,7 @@
 // 「编程Agent」设置分区（P-047 委派可视化的检测与指引面）。
 //
-// 检测 Claude Code / Codex CLI 的安装、版本与登录态（Rust coding_agents.rs，
-// 不读任何 token 密文），联动 hermes 侧委派技能的启停（/api/skills）。
-// 边界：本页只做检测 + 指引，不代写 ~/.claude / ~/.codex 配置文件——
-// 多账号与中转切换请使用 cc-switch。
-import { useMemo, type ReactNode } from "react";
+// Rust 负责本机 CLI 检测。委派技能按当前档案管理，官方可选技能首次启用时从离线目录安装。
+import { useEffect, useMemo, type ReactNode } from "react";
 import {
   AiTerminalIcon,
   ChatCopyIcon,
@@ -19,10 +16,12 @@ import {
 } from "@hermes/icons";
 import type { CodingAgentStatus, SkillInfo } from "@hermes/protocol";
 import { Button, LoadingState } from "@hermes/shared-ui";
+import { formatOfficialSkillInstallError } from "@/components/skills/skill-errors";
 import { CopyButton } from "@/components/ui/copy-button";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
 import { useCodingAgentsCheck } from "@/hooks/use-coding-agents";
-import { useSkills, useToggleSkill } from "@/hooks/use-skills";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useInstallOfficialSkill, useOfficialOfflineSkills, useSkills, useToggleSkill } from "@/hooks/use-skills";
 import s from "./settings.module.css";
 
 type CardStatus = "ok" | "warning" | "error" | "unknown";
@@ -41,11 +40,12 @@ function agentCardStatus(agent: CodingAgentStatus): CardStatus {
   return "ok";
 }
 
-function agentStatusLine(agent: CodingAgentStatus): string {
+function agentStatusLine(agent: CodingAgentStatus, skillEnabled: boolean): string {
   if (!agent.installed) {
     return `${agent.label} 未安装，Hermes 暂时无法把编程任务交给它`;
   }
   if (agent.loginState === "logged_in") {
+    if (!skillEnabled) return `${agent.label} 已安装并登录`;
     return `${agent.label} 可用，Hermes 可以通过“${agent.skillName}”技能把编程任务交给它`;
   }
   if (agent.loginState === "expired") {
@@ -78,13 +78,15 @@ function RuntimeField({ label, value, mono, wide }: {
   );
 }
 
-export function DelegationSkillControl({ agent, skill, onToggle, pending }: {
+export function DelegationSkillControl({ agent, skill, onToggle, onInstall, pending, error }: {
   agent: CodingAgentStatus;
   skill: SkillInfo | undefined;
   onToggle: (name: string, enabled: boolean) => void;
+  onInstall?: () => void;
   pending: boolean;
+  error?: string;
 }) {
-  if (!skill) {
+  if (!skill && !onInstall) {
     return (
       <div
         className={s.delegationSkillControl}
@@ -109,7 +111,8 @@ export function DelegationSkillControl({ agent, skill, onToggle, pending }: {
     );
   }
 
-  const state = skill.enabled ? "enabled" : "disabled";
+  const enabled = skill?.enabled ?? false;
+  const state = enabled ? "enabled" : "disabled";
   return (
     <div
       className={s.delegationSkillControl}
@@ -124,24 +127,25 @@ export function DelegationSkillControl({ agent, skill, onToggle, pending }: {
       <div className={s.delegationSkillBody}>
         <div className={s.delegationSkillMeta}>
           <span className={s.delegationSkillEyebrow}>委派技能</span>
-          <span className={s.envStatusTag} data-status={skill.enabled ? "ok" : "warning"}>
-            {skill.enabled ? "已启用" : "已停用"}
+          <span className={s.envStatusTag} data-status={enabled ? "ok" : "warning"}>
+            {enabled ? "已启用" : skill ? "已停用" : "未启用"}
           </span>
         </div>
-        <code className={s.delegationSkillName}>{skill.name}</code>
+        <code className={s.delegationSkillName}>{agent.skillName}</code>
         <p className={s.delegationSkillDescription}>
-          {skill.enabled
+          {enabled
             ? `Hermes 会通过这个技能把编程任务交给 ${agent.label}。`
             : `启用后，Hermes 才能把编程任务交给 ${agent.label}。`}
         </p>
+        {error && <p className={s.runtimeMessage} data-tone="error" role="alert">{error}</p>}
       </div>
       <button
         className={[s.btn, s.delegationSkillAction].join(" ")}
         type="button"
         disabled={pending}
-        onClick={() => onToggle(skill.name, !skill.enabled)}
+        onClick={() => skill ? onToggle(skill.name, !enabled) : onInstall?.()}
       >
-        {pending ? "处理中…" : skill.enabled ? "停用技能" : "启用技能"}
+        {pending ? "处理中…" : enabled ? "停用技能" : "启用技能"}
       </button>
     </div>
   );
@@ -178,21 +182,20 @@ export function CodingAgentToolbar({ isFetching, hasBridge, onRefresh, diagnosti
 }
 
 const AGENT_DESCRIPTIONS: Record<string, string> = {
-  "claude-code": "Anthropic 出品的命令行编程 Agent",
-  codex: "OpenAI 出品的命令行编程 Agent",
   dsh: "DeepSeek Harness 命令行编程 Agent",
-  gemini: "Google Gemini 命令行编程 Agent",
+  codex: "OpenAI 出品的命令行编程 Agent",
+  antigravity: "Google Antigravity 命令行编程 Agent",
+  "claude-code": "Anthropic 出品的命令行编程 Agent",
 };
 
 function agentDescription(id: string): string {
   return AGENT_DESCRIPTIONS[id] ?? "命令行编程 Agent";
 }
 
-function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
+function AgentCard({ agent, skill, children, onOpenPath }: {
   agent: CodingAgentStatus;
   skill: SkillInfo | undefined;
-  onToggle: (name: string, enabled: boolean) => void;
-  togglePending: boolean;
+  children: ReactNode;
   onOpenPath: (path: string | undefined) => Promise<void>;
 }) {
   const status = agentCardStatus(agent);
@@ -223,7 +226,7 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
       </header>
 
       <div className={[s.envCheckItem, s.codingAgentDetails].join(" ")} data-status={status}>
-        <p className={s.envCheckSummary} data-status={status}>{agentStatusLine(agent)}</p>
+        <p className={s.envCheckSummary} data-status={status}>{agentStatusLine(agent, Boolean(skill?.enabled))}</p>
 
         <div className={[s.runtimeGrid, s.envCheckDetails, s.codingAgentRuntimeGrid].join(" ")}>
           {agent.installed && agent.version ? <RuntimeField label="版本" value={agent.version} mono /> : null}
@@ -261,12 +264,7 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
         ) : null}
       </div>
 
-      <DelegationSkillControl
-        agent={agent}
-        skill={skill}
-        onToggle={onToggle}
-        pending={togglePending}
-      />
+      {children}
     </section>
   );
 }
@@ -274,8 +272,14 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
 export function CodingAgentsSection({ showHeading = true }: { showHeading?: boolean }) {
   const query = useCodingAgentsCheck();
   const data = query.data;
+  const activeProfile = useActiveProfileName();
   const skillsQuery = useSkills();
   const toggleSkill = useToggleSkill();
+  const installOfficialSkill = useInstallOfficialSkill();
+  const { reset: resetInstall, variables: installTarget } = installOfficialSkill;
+  useEffect(() => {
+    resetInstall();
+  }, [activeProfile, resetInstall]);
   const hasBridge = typeof window !== "undefined" && Boolean(window.hermesDesktop?.codingAgentsCheck);
 
   const skillByName = useMemo(() => {
@@ -284,11 +288,62 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
     return map;
   }, [skillsQuery.data]);
 
+  const officialQuery = useOfficialOfflineSkills(undefined, {
+    enabled: Boolean(skillsQuery.data && data?.agents.some((agent) => !skillByName.has(agent.skillName))),
+  });
+
+  const renderSkillControl = (agent: CodingAgentStatus, skill: SkillInfo | undefined) => {
+    if (!skill) {
+      const failed = skillsQuery.isError ? skillsQuery : officialQuery.isError ? officialQuery : null;
+      if (failed) {
+        return (
+          <div className={s.runtimeMessage} data-tone="error" role="alert">
+            暂时无法查询委派技能。
+            <Button variant="outline" size="sm" onClick={() => void failed.refetch()}>重试</Button>
+          </div>
+        );
+      }
+      if (skillsQuery.isPending || officialQuery.isPending) {
+        return <LoadingState variant="block" label="正在查询委派技能…" />;
+      }
+    }
+    const official = skill ? undefined : officialQuery.data?.skills.find(
+      (item) => item.name === agent.skillName || item.identifier.split("/").pop() === agent.skillName,
+    );
+    const isInstallTarget = official && installTarget?.profile === activeProfile &&
+      installTarget.identifier === official.identifier;
+    return (
+      <DelegationSkillControl
+        agent={agent}
+        skill={skill}
+        onToggle={(name, enabled) => toggleSkill.mutate({ name, enabled })}
+        onInstall={official
+          ? () => installOfficialSkill.mutate({ identifier: official.identifier, profile: activeProfile })
+          : undefined}
+        pending={skill ? toggleSkill.isPending : Boolean(isInstallTarget && installOfficialSkill.isPending)}
+        error={isInstallTarget && installOfficialSkill.error
+          ? formatOfficialSkillInstallError(agent.skillName, installOfficialSkill.error)
+          : undefined}
+      />
+    );
+  };
+
   const readyCount = (data?.agents ?? []).filter(
-    (agent) => agent.installed && agent.loginState !== "expired" && agent.loginState !== "not_logged_in",
+    (agent) => skillByName.get(agent.skillName)?.enabled &&
+      agent.installed && agent.loginState !== "expired" && agent.loginState !== "not_logged_in",
   ).length;
   const total = data?.agents.length ?? 4;
-  const allReady = data ? readyCount === total : false;
+  const checked = data && !skillsQuery.isPending;
+  const allReady = checked && total > 0 && readyCount === total;
+  let heading = "正在检测编程 Agent…";
+  let badge = data || query.isLoading ? "检测中" : "未连接";
+  if (total === 0) {
+    heading = "未检测到编程 Agent";
+    badge = "暂无结果";
+  } else if (checked) {
+    heading = allReady ? "编程 Agent 已就绪，Hermes 可以把任务交给它们" : "部分编程 Agent 还没就绪";
+    badge = `${readyCount}/${total} 已就绪`;
+  }
 
   const openPath = async (path: string | undefined) => {
     if (!path || !window.hermesDesktop?.openWorkspacePath) return;
@@ -303,31 +358,24 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
       {showHeading && <h2 className={s.heading}>编程 Agent</h2>}
       <div
         className={[s.aboutHero, s.codingAgentsHero].join(" ")}
-        data-ok={allReady && data ? "true" : undefined}
+        data-ok={allReady ? "true" : undefined}
       >
         <div className={s.aboutHeroMark}>
           <AiTerminalIcon size={24} />
         </div>
         <div className={s.aboutHeroBody}>
           <div className={s.aboutEyebrow}>多 Agent 协作 · 命令行委派</div>
-          <h3>
-            {data
-              ? allReady
-                ? "编程 Agent 已就绪，Hermes 可以把任务交给它们"
-                : "部分编程 Agent 还没就绪"
-              : "正在检测编程 Agent…"}
-          </h3>
+          <h3>{heading}</h3>
           <p>
-            Hermes 可以通过内置技能，把编程任务交给本机的 Claude Code、Codex CLI、DSH 或 Gemini CLI 去做，
-            对话里会用“委派卡片”实时显示它们的进展，“子 Agent”面板可以查看全部委派。
-            这个页面只做检测和指引，不会改动它们自己的配置文件（切换多个账号或中转站请用 cc-switch 或 Magpie）。
+            启用对应技能后，Hermes 可以把编程任务交给本机的 DSH、Codex、Antigravity CLI (AGY)、Claude Code。
+            在对话里查看任务进展，或在「子 Agent」面板查看全部委派。
           </p>
         </div>
         <span
           className={s.statusBadge}
-          data-on={allReady && data ? "true" : data && readyCount === 0 ? "false" : undefined}
+          data-on={allReady ? "true" : checked && readyCount === 0 ? "false" : undefined}
         >
-          {data ? `${readyCount}/${total} 已就绪` : query.isLoading ? "检测中" : "未连接"}
+          {badge}
         </span>
       </div>
 
@@ -351,16 +399,14 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
 
       {data && (
         <div className={s.codingAgentList}>
-          {data.agents.map((agent) => (
-            <AgentCard
-              key={agent.id}
-              agent={agent}
-              skill={skillByName.get(agent.skillName)}
-              onToggle={(name, enabled) => toggleSkill.mutate({ name, enabled })}
-              togglePending={toggleSkill.isPending}
-              onOpenPath={openPath}
-            />
-          ))}
+          {data.agents.map((agent) => {
+            const skill = skillByName.get(agent.skillName);
+            return (
+              <AgentCard key={agent.id} agent={agent} skill={skill} onOpenPath={openPath}>
+                {renderSkillControl(agent, skill)}
+              </AgentCard>
+            );
+          })}
         </div>
       )}
 

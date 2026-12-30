@@ -17,7 +17,10 @@ import {
   DocBundleIcon,
   ImRefreshIcon,
   NavMarketplaceIcon,
+  SysFailIcon,
   SysInfoIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
   UiUpdateIcon,
 } from "@hermes/icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -227,6 +230,13 @@ function PluginsRouteInner({ profile }: { profile: string }) {
 
             {ctrl.notice ? (
               <div className={s.notice} data-tone={ctrl.notice.tone} role="status">
+                {ctrl.notice.tone === "ok" ? (
+                  <SysSuccessIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+                ) : ctrl.notice.tone === "err" ? (
+                  <SysFailIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+                ) : (
+                  <SysWarnIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+                )}
                 <div className={s.noticeBody}>
                   <span>{ctrl.notice.text}</span>
                   {ctrl.notice.reviewNames && ctrl.notice.reviewNames.length > 0 ? (

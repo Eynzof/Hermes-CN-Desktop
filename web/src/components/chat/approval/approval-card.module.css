@@ -451,10 +451,11 @@
 .expiredNotice {
   margin: 0;
   padding: 8px 12px;
-  background: var(--h-color-warning-bg);
-  border: 1px solid var(--h-color-warning-border);
+  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  color: var(--h-color-warning-fg);
+  color: var(--h-text);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -489,27 +490,31 @@
 }
 
 .feedback[data-tone="ok"] {
-  background: var(--h-color-success-bg);
-  border-color: var(--h-color-success-border);
-  color: var(--h-color-success-fg);
+  background: var(--h-bg-soft);
+  border-color: var(--h-line);
+  border-left: 3px solid var(--h-status-success-dot);
+  color: var(--h-text);
 }
 
 .feedback[data-tone="info"] {
   background: var(--h-bg-soft);
   border-color: var(--h-line);
+  border-left: 3px solid var(--h-color-info-fg);
   color: var(--h-text);
 }
 
 .feedback[data-tone="warn"] {
-  background: var(--h-color-warning-bg);
-  border-color: var(--h-color-warning-border);
-  color: var(--h-color-warning-fg);
+  background: var(--h-bg-soft);
+  border-color: var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
+  color: var(--h-text);
 }
 
 .feedback[data-tone="err"] {
-  background: var(--h-color-danger-bg);
-  border-color: var(--h-color-danger-border);
-  color: var(--h-color-danger-fg);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+  border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
+  border-left: 3px solid var(--h-status-danger-dot);
+  color: var(--h-text);
 }
 
 .errorText {

@@ -88,6 +88,10 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "DeepSeek Harness 代写",
     description: "委托 DeepSeek Harness (dsh) CLI 完成代码任务（功能开发、重构、PR 审查）。",
   },
+  "antigravity-cli": {
+    displayName: "Antigravity CLI (AGY) 代写",
+    description: "委托 Google Antigravity CLI (agy) 开发功能、重构代码或审查变更。",
+  },
   "gemini-cli": {
     displayName: "Gemini CLI 代写",
     description: "委托 Google Gemini CLI 完成代码任务（功能开发、重构、PR 审查）。",

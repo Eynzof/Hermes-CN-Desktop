@@ -111,11 +111,16 @@ describe("command palette item building and filtering", () => {
     expect(groupLabels("group chat")).toContain("群聊");
   });
 
+  it("lists coding agents in delegation order", () => {
+    const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-coding-agents");
+    expect(command?.subtitle).toContain("DSH、Codex、Antigravity CLI (AGY)、Claude Code");
+  });
+
   it("includes /agents, /voice, /coding-agents, and /config-migration routes with Chinese and English search aliases", () => {
     const expected: Array<[string, string[]]> = [
       ["/agents", ["智能体", "agents"]],
       ["/voice", ["语音", "voice", "tts"]],
-      ["/coding-agents", ["编程 Agent", "coding-agents", "claude code"]],
+      ["/coding-agents", ["编程 Agent", "coding-agents", "dsh", "codex", "antigravity", "agy", "claude code"]],
       ["/config-migration", ["配置迁移", "config-migration", "wsl"]],
     ];
 

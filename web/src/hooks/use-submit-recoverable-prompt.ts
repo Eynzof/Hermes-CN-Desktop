@@ -39,7 +39,11 @@ import { submitRecoverablePrompt } from "@/lib/prompt-delivery";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { buildComposerDisplayText, prepareComposerPrompt } from "@/lib/composer-prompt";
-import { isReservedSlashCommandToken, resolveComposerSkillCommand } from "@/lib/composer-skills";
+import {
+  isReservedSlashCommandToken,
+  parseLeadingSlashCommand,
+  resolveComposerSkillCommand,
+} from "@/lib/composer-skills";
 import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import {
   rememberAnnouncedWorkspace,
@@ -388,7 +392,14 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           dispatch.beforeSend();
         }
         const workspaceSessionIds = [sessionId, target.sessionId, persistentSessionId];
-        const announceWorkspace = workspaceNeedsAnnouncement(workspaceSessionIds, workspacePath);
+        // Never prepend `[Hermes UI Workspace]` in front of a leading slash command
+        // (e.g. `/zerg on`, `/zerg off`, `/swarm <task>`) because the gateway requires
+        // column-0 `/` to dispatch commands; preserve workspace announcement for the
+        // next normal prompt instead (POSIX paths like `/Users/...` contain `/` in token).
+        const leadingSlash = parseLeadingSlashCommand(transportText ?? payload.text);
+        const isLeadingSlashCommandPrompt = Boolean(leadingSlash && !leadingSlash.name.includes("/"));
+        const announceWorkspace =
+          !isLeadingSlashCommandPrompt && workspaceNeedsAnnouncement(workspaceSessionIds, workspacePath);
         const wiredOwner = wireProfile(stagingProfile);
         const canonicalGateway = getGatewayClient().isCanonicalGateway;
         const preparation = prepareComposerPrompt(sessionId, payload, {

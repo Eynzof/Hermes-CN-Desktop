@@ -6,7 +6,7 @@ import {
   ChatSpeakerIcon,
   SysSuccessIcon,
 } from "@hermes/icons";
-import { LoadingIndicator, Select } from "@hermes/shared-ui";
+import { Alert, LoadingIndicator, Select } from "@hermes/shared-ui";
 import type {
   ConfigSchemaResponse,
   ElevenLabsVoicesResponse,
@@ -516,7 +516,14 @@ export function VoiceSettingsView({
           />
 
           {ttsProvider?.notice ? (
-            <p className={s.providerNotice}>{ttsProvider.notice}</p>
+            <Alert
+              tone="warning"
+              size="sm"
+              data-testid="voice-provider-notice"
+              style={{ marginTop: 12, marginBottom: 16 }}
+            >
+              {ttsProvider.notice}
+            </Alert>
           ) : null}
 
           <div className={s.field}>

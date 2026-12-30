@@ -10,6 +10,14 @@ import { readUiValue, subscribeUiKey, writeUiValue } from "./ui-store";
 
 export const HIDE_COMMUNITY_RECOMMENDATIONS_KEY = "hermes.hide-community-recommendations";
 export const DISMISSED_RECOMMENDATIONS_KEY = "hermes.dismissed-recommendations";
+export const RECOMMENDATION_DISMISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface DismissedRecommendationEntry {
+  revision: number;
+  dismissedUntilMs: number;
+}
+
+export type DismissedRecommendationsMap = Record<string, DismissedRecommendationEntry>;
 
 export const BUNDLED_RECOMMENDATIONS_FEED: RemoteRecommendationsFeed = {
   schemaVersion: 1,
@@ -73,15 +81,45 @@ function safeStorage(): Storage | undefined {
   }
 }
 
-function normalizeDismissedMap(raw: unknown): Record<string, number> {
+function normalizeDismissedEntry(raw: unknown): DismissedRecommendationEntry | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const candidate = raw as Partial<DismissedRecommendationEntry>;
+  const { revision, dismissedUntilMs } = candidate;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
+    return null;
+  }
+  if (
+    typeof dismissedUntilMs !== "number" ||
+    !Number.isFinite(dismissedUntilMs) ||
+    dismissedUntilMs <= 0
+  ) {
+    return null;
+  }
+  return { revision, dismissedUntilMs };
+}
+
+function normalizeDismissedMap(raw: unknown): DismissedRecommendationsMap {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out: Record<string, number> = {};
-  for (const [id, rev] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof rev === "number" && Number.isInteger(rev) && rev >= 1) {
-      out[id] = rev;
+  const out: DismissedRecommendationsMap = {};
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!id) continue;
+    const entry = normalizeDismissedEntry(value);
+    if (entry) {
+      out[id] = entry;
     }
   }
   return out;
+}
+
+function mergeDismissedEntries(
+  existing: DismissedRecommendationEntry | undefined,
+  incoming: DismissedRecommendationEntry,
+): DismissedRecommendationEntry {
+  if (!existing) return incoming;
+  if (incoming.dismissedUntilMs !== existing.dismissedUntilMs) {
+    return incoming.dismissedUntilMs > existing.dismissedUntilMs ? incoming : existing;
+  }
+  return incoming.revision >= existing.revision ? incoming : existing;
 }
 
 const prefListeners = new Set<() => void>();
@@ -92,65 +130,52 @@ function notifyPrefListeners(): void {
 
 export function subscribeRecommendationPrefs(listener: () => void): () => void {
   prefListeners.add(listener);
-  const unsubHide = subscribeUiKey(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, listener);
   const unsubDismissed = subscribeUiKey(DISMISSED_RECOMMENDATIONS_KEY, listener);
   return () => {
     prefListeners.delete(listener);
-    unsubHide();
     unsubDismissed();
   };
 }
 
 /**
- * Union read across `ui-store` (cross-profile global prefs) and `localStorage`:
- * if either layer has hidden community recommendations, stays hidden across
- * profile switches and reloads.
+ * @deprecated Global hide-all toggle has been removed; Community builds always ignore
+ * legacy `hermes.hide-community-recommendations` flags so users dismiss cards per-slot for 7 days.
  */
 export function readHideCommunityRecommendations(
-  storage: Pick<Storage, "getItem"> | undefined = safeStorage(),
+  _storage: Pick<Storage, "getItem"> | undefined = safeStorage(),
 ): boolean {
-  const fromUi = readUiValue<unknown>(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, undefined);
-  let fromLocal = false;
-  try {
-    const raw = storage?.getItem(HIDE_COMMUNITY_RECOMMENDATIONS_KEY);
-    fromLocal = raw === "true" || raw === "1";
-  } catch {
-    fromLocal = false;
-  }
-  return fromUi === true || fromLocal;
-}
-
-export function writeHideCommunityRecommendations(
-  hide: boolean,
-  storage: Pick<Storage, "setItem"> | undefined = safeStorage(),
-): void {
-  const hidden = hide === true;
-  writeUiValue(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, hidden);
-  try {
-    storage?.setItem(HIDE_COMMUNITY_RECOMMENDATIONS_KEY, hidden ? "true" : "false");
-  } catch {
-    // Ignore storage quota errors.
-  }
-  notifyPrefListeners();
+  return false;
 }
 
 /**
- * Union read of per-card dismissed revisions across `ui-store` and `localStorage`.
+ * @deprecated Global hide-all toggle has been removed; kept as a no-op for signature compatibility.
+ */
+export function writeHideCommunityRecommendations(
+  _hide: boolean,
+  _storage: Pick<Storage, "setItem"> | undefined = safeStorage(),
+): void {
+  // No-op: global hide-all is no longer supported.
+}
+
+/**
+ * Union read of per-card 7-day dismiss records across `ui-store` and `localStorage`.
+ * Legacy plain-number entries without a valid `dismissedUntilMs` are ignored.
+ * When both layers have an entry for the same card, keeps the latest valid expiry.
  */
 export function readDismissedRecommendations(
   storage: Pick<Storage, "getItem"> | undefined = safeStorage(),
-): Record<string, number> {
+): DismissedRecommendationsMap {
   const fromUi = normalizeDismissedMap(readUiValue<unknown>(DISMISSED_RECOMMENDATIONS_KEY, {}));
-  let fromLocal: Record<string, number> = {};
+  let fromLocal: DismissedRecommendationsMap = {};
   try {
     const raw = storage?.getItem(DISMISSED_RECOMMENDATIONS_KEY);
     if (raw) fromLocal = normalizeDismissedMap(JSON.parse(raw));
   } catch {
     fromLocal = {};
   }
-  const merged: Record<string, number> = { ...fromLocal };
-  for (const [id, rev] of Object.entries(fromUi)) {
-    merged[id] = Math.max(merged[id] ?? 0, rev);
+  const merged: DismissedRecommendationsMap = { ...fromLocal };
+  for (const [id, entry] of Object.entries(fromUi)) {
+    merged[id] = mergeDismissedEntries(merged[id], entry);
   }
   return merged;
 }
@@ -159,10 +184,28 @@ export function dismissRecommendationItem(
   id: string,
   revision: number,
   storage: Pick<Storage, "getItem" | "setItem"> | undefined = safeStorage(),
-): Record<string, number> {
+  now: number = Date.now(),
+): DismissedRecommendationsMap {
   const current = readDismissedRecommendations(storage);
-  if ((current[id] ?? 0) >= revision) return current;
-  const next = { ...current, [id]: revision };
+  const dismissedUntilMs = now + RECOMMENDATION_DISMISS_TTL_MS;
+  const existing = current[id];
+  if (
+    existing &&
+    existing.revision >= revision &&
+    existing.dismissedUntilMs >= dismissedUntilMs
+  ) {
+    return current;
+  }
+  const next: DismissedRecommendationsMap = {
+    ...current,
+    [id]: {
+      revision,
+      dismissedUntilMs:
+        existing && existing.revision >= revision
+          ? Math.max(existing.dismissedUntilMs, dismissedUntilMs)
+          : dismissedUntilMs,
+    },
+  };
   writeUiValue(DISMISSED_RECOMMENDATIONS_KEY, next);
   try {
     storage?.setItem(DISMISSED_RECOMMENDATIONS_KEY, JSON.stringify(next));
@@ -173,23 +216,32 @@ export function dismissRecommendationItem(
   return next;
 }
 
-const hideCommunityRecommendationsBaseAtom = atom<boolean>(readHideCommunityRecommendations());
-hideCommunityRecommendationsBaseAtom.onMount = (setValue) => {
-  const sync = () => setValue(readHideCommunityRecommendations());
-  sync();
-  return subscribeRecommendationPrefs(sync);
-};
+export function isRecommendationDismissed(
+  entry: DismissedRecommendationEntry | unknown,
+  itemRevision: number,
+  now: number = Date.now(),
+): boolean {
+  const normalized = normalizeDismissedEntry(entry);
+  if (!normalized) return false;
+  return normalized.dismissedUntilMs > now && normalized.revision >= itemRevision;
+}
 
+const hideCommunityRecommendationsBaseAtom = atom<boolean>(false);
+
+/**
+ * @deprecated Global hide-all toggle has been removed; kept for backward-compatible imports.
+ * Always resolves to `false`.
+ */
 export const hideCommunityRecommendationsAtom = atom(
   (get) => get(hideCommunityRecommendationsBaseAtom),
-  (_get, set, hide: boolean) => {
-    const hidden = hide === true;
-    writeHideCommunityRecommendations(hidden);
-    set(hideCommunityRecommendationsBaseAtom, hidden);
+  (_get, set, _hide: boolean) => {
+    set(hideCommunityRecommendationsBaseAtom, false);
   },
 );
 
-const dismissedRecommendationsBaseAtom = atom<Record<string, number>>(readDismissedRecommendations());
+const dismissedRecommendationsBaseAtom = atom<DismissedRecommendationsMap>(
+  readDismissedRecommendations(),
+);
 dismissedRecommendationsBaseAtom.onMount = (setValue) => {
   const sync = () => setValue(readDismissedRecommendations());
   sync();
@@ -198,19 +250,19 @@ dismissedRecommendationsBaseAtom.onMount = (setValue) => {
 
 export const dismissedRecommendationsAtom = atom(
   (get) => get(dismissedRecommendationsBaseAtom),
-  (_get, set, entry: { id: string; revision: number }) => {
-    const next = dismissRecommendationItem(entry.id, entry.revision);
+  (_get, set, entry: { id: string; revision: number; now?: number }) => {
+    const next = dismissRecommendationItem(entry.id, entry.revision, safeStorage(), entry.now);
     set(dismissedRecommendationsBaseAtom, next);
   },
 );
 
 /**
  * Whether community promo surfaces (PlacementSlots, `/models` banner, partner/prime badges)
- * should be visible right now. Always `false` on Enterprise/Pure builds or when the user
- * disabled "显示社区服务商推荐".
+ * should be visible right now. Always `false` on Enterprise/Pure builds and always `true`
+ * on Community builds (legacy global hide-all flags are ignored).
  */
-export function areCommunityRecommendationsVisible(hideRecommendations: boolean): boolean {
-  return isCommunityFeaturesEnabled() && !hideRecommendations;
+export function areCommunityRecommendationsVisible(_hideRecommendations = false): boolean {
+  return isCommunityFeaturesEnabled();
 }
 
 export function placementUsesApplyPreset(item: RemotePlacementItem): boolean {
@@ -234,13 +286,14 @@ export function filterRecommendationsByVerification(
 
 export interface PlacementFilterContext {
   communityFeaturesEnabled?: boolean;
+  /** @deprecated Global hide-all has been removed; ignored by selector. */
   hideAll?: boolean;
   configured?: boolean;
   appVersion?: string | null;
   coreVersion?: string | null;
   platform?: string | null;
   channel?: string | null;
-  dismissed?: Record<string, number>;
+  dismissed?: DismissedRecommendationsMap;
   /** Whether remote `apply_preset` actions are backed by a verified manifest. */
   allowApplyPreset?: boolean;
   now?: number;
@@ -267,14 +320,13 @@ function matchesPlatform(
 
 /**
  * Strictly local placement filter & selector:
- * 1. `communityFeaturesEnabled === true`
- * 2. `!hideAll`
- * 3. `slot` match & not expired
- * 4. version / platform / channel match
- * 5. `onlyWhenUnconfigured` check
- * 6. per-card `dismissed[id] < revision`
- * 7. Tier 1 `apply_preset` gate
- * 8. Highest `priority`, strictly MAX 1 card per slot.
+ * 1. `communityFeaturesEnabled === true` (Enterprise / Pure builds stay hidden)
+ * 2. `slot` match & not expired
+ * 3. version / platform / channel match
+ * 4. `onlyWhenUnconfigured` check
+ * 5. per-card 7-day dismiss check (`!(entry.dismissedUntilMs > now && entry.revision >= item.revision)`)
+ * 6. Tier 1 `apply_preset` gate
+ * 7. Highest `priority`, strictly MAX 1 card per slot.
  */
 export function selectPlacementForSlot(
   placements: readonly RemotePlacementItem[],
@@ -283,7 +335,6 @@ export function selectPlacementForSlot(
 ): RemotePlacementItem | null {
   const communityEnabled = context.communityFeaturesEnabled ?? isCommunityFeaturesEnabled();
   if (!communityEnabled) return null;
-  if (context.hideAll) return null;
 
   const now = context.now ?? Date.now();
   const channel = context.channel?.trim().toLowerCase() || "stable";
@@ -295,7 +346,7 @@ export function selectPlacementForSlot(
     if (!item.dismissible) return false;
     if (placementUsesApplyPreset(item) && !allowApplyPreset) return false;
     if (Date.parse(item.expiresAt) <= now) return false;
-    if ((dismissed[item.id] ?? 0) >= item.revision) return false;
+    if (isRecommendationDismissed(dismissed[item.id], item.revision, now)) return false;
 
     const cond = item.conditions;
     if (cond) {
