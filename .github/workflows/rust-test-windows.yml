@@ -120,6 +120,11 @@ concurrency:
 jobs:
   spawn-inputs:
     runs-on: windows-latest
+    env:
+      # Strip MSVC PDB debug info on CI test builds so Windows Rust caches stay
+      # compact under the 10 GiB repo cache limit without weakening test coverage.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:

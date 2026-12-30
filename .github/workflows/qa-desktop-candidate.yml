@@ -154,6 +154,7 @@ jobs:
         with:
           workspaces: ". -> target"
           prefix-key: "qa-desktop-fast-v1-${{ matrix.target }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: pnpm install --frozen-lockfile
 

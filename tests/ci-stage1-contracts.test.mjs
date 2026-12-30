@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+const requireWeb = createRequire(new URL("../web/package.json", import.meta.url));
+const { parse } = requireWeb("yaml");
+
+function loadWorkflow(name) {
+  return parse(
+    readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8"),
+  );
+}
+
+test("web-test fans out into 3 read-only shards and converges into one authoritative gate", () => {
+  const wf = loadWorkflow("web-test.yml");
+
+  // Top-level permissions remain strictly read-only; only the final gate writes statuses.
+  assert.deepEqual(wf.permissions, { contents: "read" });
+  assert.equal(wf.concurrency?.["cancel-in-progress"], true);
+
+  const { prepare, shard, test: gate } = wf.jobs;
+  assert.ok(prepare && shard && gate, "web-test.yml must define prepare, shard, and test jobs");
+  assert.equal(prepare.permissions, undefined);
+  assert.equal(shard.permissions, undefined);
+  assert.deepEqual(gate.permissions, { contents: "read", statuses: "write" });
+
+  // Tree dedupe runs before fan-out and never skips pull_request runs.
+  const dedupeStep = prepare.steps.find(
+    (s) => typeof s.run === "string" && s.run.includes("ci-tree-status.mjs check"),
+  );
+  assert.ok(dedupeStep, "prepare must run ci-tree-status.mjs check");
+  assert.match(dedupeStep.run, /github\.event_name.*!=.*push/);
+
+  // 3 disjoint shards cover web Vitest, typecheck, Node scripts/tests, and non-web packages.
+  assert.equal(shard.needs, "prepare");
+  assert.equal(shard.if, "needs.prepare.outputs.skip != 'true'");
+  assert.equal(shard.strategy?.["fail-fast"], false);
+  const matrix = shard.strategy?.matrix?.include ?? [];
+  assert.deepEqual(
+    matrix.map((m) => m.shard),
+    ["1", "2", "3"],
+  );
+  assert.deepEqual(
+    matrix.map((m) => m.extra).sort(),
+    ["packages", "scripts", "typecheck"],
+  );
+
+  const shardRuns = shard.steps.map((s) => s.run ?? "").join("\n");
+  assert.match(shardRuns, /pnpm typecheck/);
+  assert.match(shardRuns, /node --test scripts\/\*\.test\.mjs tests\/\*\.test\.mjs/);
+  assert.match(
+    shardRuns,
+    /pnpm -r --filter '!@hermes\/web' --filter '!hermes-agent-cn-desktop' run --if-present test:unit/,
+  );
+  assert.match(
+    shardRuns,
+    /pnpm --filter @hermes\/web run test:unit --shard=\$\{\{ matrix\.shard \}\}\/3/,
+  );
+
+  // Final gate preserves the required check name and blocks status writes on any failure/cancellation.
+  assert.equal(gate.name, "web test & typecheck");
+  assert.deepEqual(gate.needs, ["prepare", "shard"]);
+  assert.equal(gate.if, "always()");
+  const verifyStep = gate.steps.find((s) => s.name === "Verify all required shards passed");
+  assert.ok(verifyStep, "final gate must verify prepare and shard results");
+  assert.match(verifyStep.run, /PREPARE_RESULT.*!=.*success/);
+  assert.match(verifyStep.run, /SHARD_RESULT.*!=.*success/);
+  assert.match(verifyStep.run, /EVENT_NAME.*=.*push/);
+
+  const recordStep = gate.steps.find((s) => s.name === "Record verified tree status");
+  assert.ok(recordStep, "final gate must record hermes/web-tree-pass after verifying all shards");
+  assert.match(recordStep.if ?? "", /^success\(\)/);
+  assert.match(recordStep.run, /EXPECTED_TREE_SHA/);
+  assert.match(recordStep.run, /ci-tree-status\.mjs record/);
+});
+
+test("Rust CI test workflows disable debug symbols uniformly before rust-cache and save only on main", () => {
+  for (const [file, jobName] of [
+    ["rust-test.yml", "test"],
+    ["rust-test-windows.yml", "spawn-inputs"],
+  ]) {
+    const wf = loadWorkflow(file);
+    const job = wf.jobs[jobName];
+    assert.ok(job, `${file} missing job ${jobName}`);
+    assert.equal(
+      job.env?.CARGO_PROFILE_DEV_DEBUG,
+      "0",
+      `${file} must set CARGO_PROFILE_DEV_DEBUG=0 at job level`,
+    );
+    assert.equal(
+      job.env?.CARGO_PROFILE_TEST_DEBUG,
+      "0",
+      `${file} must set CARGO_PROFILE_TEST_DEBUG=0 at job level`,
+    );
+    const cacheStep = job.steps.find((s) => s.uses?.startsWith("Swatinem/rust-cache"));
+    assert.ok(cacheStep, `${file} missing Swatinem/rust-cache`);
+    assert.equal(
+      cacheStep.with?.["save-if"],
+      "${{ github.ref == 'refs/heads/main' }}",
+      `${file} must restrict cache writes to main`,
+    );
+  }
+});
+
+test("QA and release desktop workflows keep distinct Rust cache prefixes and save only on main", () => {
+  const qa = loadWorkflow("qa-desktop-candidate.yml");
+  const rel = loadWorkflow("release-desktop.yml");
+  const qaCache = qa.jobs.build.steps.find((s) => s.uses?.startsWith("Swatinem/rust-cache"));
+  const relCache = rel.jobs.build.steps.find((s) => s.uses?.startsWith("Swatinem/rust-cache"));
+
+  assert.ok(qaCache && relCache);
+  assert.notEqual(qaCache.with?.["prefix-key"], relCache.with?.["prefix-key"]);
+  assert.equal(qaCache.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}");
+  assert.equal(relCache.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}");
+});

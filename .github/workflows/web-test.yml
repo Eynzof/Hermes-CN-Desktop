@@ -1,9 +1,10 @@
 # Frontend test suite for hermes-agent-cn-desktop.
 #
-# Single-slot job covering typecheck + all workspace unit tests (@hermes/web,
-# @hermes/protocol, @hermes/icons) + release/hot-update script tests.
-# On `push: main`, skips early when the exact merged Git tree already passed on
-# the originating PR.
+# Fans out into three parallel Linux shards for @hermes/web Vitest alongside
+# typecheck, Node release/policy tests, and non-web workspace unit tests, then
+# converges into a single authoritative gate job (`web test & typecheck`).
+# On `push: main`, skips workers early when the exact merged Git tree already
+# passed on the originating PR.
 
 name: web-test
 
@@ -18,56 +19,126 @@ on:
 
 permissions:
   contents: read
-  statuses: write
 
 concurrency:
   group: web-test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: web test & typecheck
+  prepare:
+    name: web tree dedupe
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.dedupe.outputs.skip }}
+      tree_sha: ${{ steps.tree.outputs.tree_sha }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Capture tested tree SHA
+        id: tree
+        run: echo "tree_sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
       - name: Check if merged tree already passed web-test
         id: dedupe
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci-tree-status.mjs check --context hermes/web-tree-pass
+        run: |
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node scripts/ci-tree-status.mjs check --context hermes/web-tree-pass
+
+  shard:
+    name: web shard (${{ matrix.shard }}/3)
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: "1"
+            extra: typecheck
+          - shard: "2"
+            extra: scripts
+          - shard: "3"
+            extra: packages
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
-        if: steps.dedupe.outputs.skip != 'true'
         with:
           version: 9.15.0
 
       - uses: actions/setup-node@v4
-        if: steps.dedupe.outputs.skip != 'true'
         with:
           node-version: "22.22.0"
           cache: pnpm
 
       - name: Install dependencies
-        if: steps.dedupe.outputs.skip != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: typecheck
-        if: steps.dedupe.outputs.skip != 'true'
+        if: matrix.extra == 'typecheck'
         run: pnpm typecheck
 
-      - name: workspace & script unit tests
-        if: steps.dedupe.outputs.skip != 'true'
+      - name: script & workflow unit tests
+        if: matrix.extra == 'scripts'
+        run: node --test scripts/*.test.mjs tests/*.test.mjs
+
+      - name: non-web workspace unit tests
+        if: matrix.extra == 'packages'
+        run: pnpm -r --filter '!@hermes/web' --filter '!hermes-agent-cn-desktop' run --if-present test:unit
+
+      - name: web unit tests (${{ matrix.shard }}/3)
+        run: pnpm --filter @hermes/web run test:unit --shard=${{ matrix.shard }}/3
+
+  test:
+    name: web test & typecheck
+    needs: [prepare, shard]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Verify all required shards passed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          PREPARE_SKIP: ${{ needs.prepare.outputs.skip }}
+          SHARD_RESULT: ${{ needs.shard.result }}
         run: |
-          pnpm -r test:unit
-          node --test scripts/*.test.mjs tests/*.test.mjs
+          set -euo pipefail
+          if [ "$PREPARE_RESULT" != "success" ]; then
+            echo "prepare job did not succeed (result=$PREPARE_RESULT)." >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "push" ] && [ "$PREPARE_SKIP" = "true" ]; then
+            echo "Merged tree already verified via hermes/web-tree-pass; skipping redundant shard run."
+            exit 0
+          fi
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "One or more web-test shards did not succeed (result=$SHARD_RESULT)." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        if: success() && !(github.event_name == 'push' && needs.prepare.outputs.skip == 'true')
 
       - name: Record verified tree status
-        if: steps.dedupe.outputs.skip != 'true'
+        if: success() && !(github.event_name == 'push' && needs.prepare.outputs.skip == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          node scripts/ci-tree-status.mjs record
-          --context hermes/web-tree-pass
-          --sha "${{ github.event.pull_request.head.sha || github.sha }}"
+          EXPECTED_TREE_SHA: ${{ needs.prepare.outputs.tree_sha }}
+        run: |
+          set -euo pipefail
+          actual_tree="$(git rev-parse 'HEAD^{tree}')"
+          if [ "$actual_tree" != "$EXPECTED_TREE_SHA" ]; then
+            echo "Checkout tree $actual_tree does not match tested tree $EXPECTED_TREE_SHA." >&2
+            exit 1
+          fi
+          node scripts/ci-tree-status.mjs record \
+            --context hermes/web-tree-pass \
+            --sha "${{ github.event.pull_request.head.sha || github.sha }}"
