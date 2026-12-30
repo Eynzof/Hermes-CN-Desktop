@@ -9,6 +9,7 @@ import {
   extractHttpStatusCode,
   inferRemoteErrorSource,
 } from "./error-hints-card";
+import { MessageBubble } from "@/components/chat/timeline/message-bubble";
 import { ErrorNotice } from "@/components/chat/timeline/message-system-notices";
 import {
   buildOnboardingProbeErrorFeedback,
@@ -119,8 +120,16 @@ describe("ErrorHintsCard", () => {
     expect(extractHttpStatusCode("listening on port 5000")).toBeNull();
     expect(inferRemoteErrorSource("MCP server fetch failed")).toBe("mcp");
     expect(inferRemoteErrorSource("gateway websocket disconnected")).toBe("runtime");
+    expect(inferRemoteErrorSource("gateway failed")).toBe("runtime");
+    expect(inferRemoteErrorSource("Gateway failed to start: EADDRINUSE")).toBe("runtime");
+    expect(inferRemoteErrorSource("Managed gateway failed to start: ECONNREFUSED")).toBe("runtime");
+    expect(inferRemoteErrorSource("Local gateway failed to start")).toBe("runtime");
+    expect(inferRemoteErrorSource("gateway exited with code 1")).toBe("runtime");
+    expect(inferRemoteErrorSource("gateway crash detected")).toBe("runtime");
     expect(inferRemoteErrorSource("HTTP 502: Bad Gateway")).toBe("provider");
     expect(inferRemoteErrorSource("HTTP 504: Gateway Timeout")).toBe("provider");
+    expect(inferRemoteErrorSource("502 Bad Gateway")).toBe("provider");
+    expect(inferRemoteErrorSource("504 Gateway Time-out")).toBe("provider");
     expect(inferRemoteErrorSource("429 Too Many Requests")).toBe("provider");
   });
 
@@ -298,25 +307,114 @@ describe("ErrorHintsCard", () => {
     }
   });
 
-  it("matches provider network hints on HTTP 502 Bad Gateway inside ErrorNotice without misclassifying as runtime (P2-5)", () => {
+  it("classifies HTTP 502/504 as provider while keeping local gateway startup failures as runtime inside MessageBubble and ErrorNotice (R2)", () => {
     seedVerifiedHints([
       {
+        id: "err-runtime-startup-failed",
+        match: {
+          source: "runtime",
+          substrings: ["gateway failed", "failed to start", "eaddrinuse"],
+        },
+        title: "本地运行内核启动失败",
+        steps: ["检查本地端口是否被占用，并尝试重启本地内核。"],
+        priority: 900,
+      },
+      {
         id: "err-network-timeout-proxy",
-        match: { source: "provider", statusCodes: [502, 503, 504], substrings: ["etimedout", "econnreset"] },
+        match: {
+          source: "provider",
+          statusCodes: [502, 503, 504],
+          substrings: ["etimedout", "econnreset", "econnrefused"],
+        },
         title: "上游服务或网络代理异常",
         steps: ["检查代理或稍后重试。"],
         priority: 800,
       },
     ]);
 
-    render(
-      <JotaiProvider store={createStore()}>
-        <MemoryRouter>
-          <ErrorNotice text="HTTP 502: Bad Gateway" isLatest />
-        </MemoryRouter>
-      </JotaiProvider>,
-    );
+    const cases: Array<{
+      text: string;
+      expectedHintId: string;
+      forbiddenHintId: string;
+      expectedSource: "provider" | "runtime";
+    }> = [
+      {
+        text: "HTTP 502: Bad Gateway",
+        expectedHintId: "error-hint-err-network-timeout-proxy",
+        forbiddenHintId: "error-hint-err-runtime-startup-failed",
+        expectedSource: "provider",
+      },
+      {
+        text: "HTTP 504: Gateway Timeout",
+        expectedHintId: "error-hint-err-network-timeout-proxy",
+        forbiddenHintId: "error-hint-err-runtime-startup-failed",
+        expectedSource: "provider",
+      },
+      {
+        text: "gateway failed",
+        expectedHintId: "error-hint-err-runtime-startup-failed",
+        forbiddenHintId: "error-hint-err-network-timeout-proxy",
+        expectedSource: "runtime",
+      },
+      {
+        text: "Gateway failed to start: EADDRINUSE",
+        expectedHintId: "error-hint-err-runtime-startup-failed",
+        forbiddenHintId: "error-hint-err-network-timeout-proxy",
+        expectedSource: "runtime",
+      },
+      {
+        text: "Managed gateway failed to start: ECONNREFUSED",
+        expectedHintId: "error-hint-err-runtime-startup-failed",
+        forbiddenHintId: "error-hint-err-network-timeout-proxy",
+        expectedSource: "runtime",
+      },
+      {
+        text: "Local gateway failed to start",
+        expectedHintId: "error-hint-err-runtime-startup-failed",
+        forbiddenHintId: "error-hint-err-network-timeout-proxy",
+        expectedSource: "runtime",
+      },
+    ];
 
-    expect(screen.getByTestId("error-hint-err-network-timeout-proxy")).toBeTruthy();
+    for (const [index, item] of cases.entries()) {
+      const bubbleView = render(
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <MessageBubble
+              messageIndex={index}
+              isLatestError
+              message={{
+                id: `sys-err-${index}`,
+                role: "system",
+                text: item.text,
+                error: true,
+                createdAt: NOW,
+              }}
+            />
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+
+      expect(screen.getByTestId("error-hints-card").getAttribute("data-source")).toBe(
+        item.expectedSource,
+      );
+      expect(screen.getByTestId(item.expectedHintId)).toBeTruthy();
+      expect(screen.queryByTestId(item.forbiddenHintId)).toBeNull();
+      bubbleView.unmount();
+
+      const noticeView = render(
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <ErrorNotice text={item.text} isLatest />
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+      expect(screen.getByTestId("error-hints-card").getAttribute("data-source")).toBe(
+        item.expectedSource,
+      );
+      expect(screen.getByTestId(item.expectedHintId)).toBeTruthy();
+      expect(screen.queryByTestId(item.forbiddenHintId)).toBeNull();
+      noticeView.unmount();
+    }
   });
 });

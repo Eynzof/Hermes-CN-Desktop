@@ -47,9 +47,12 @@ export function inferRemoteErrorSource(message?: string | null): RemoteErrorCont
   }
   // HTTP 502 Bad Gateway / 504 Gateway Timeout come from upstream provider/proxy responses,
   // not local runtime gateway faults.
-  const withoutHttpGatewayPhrases = text.replace(/\b(?:bad\s+gateway|gateway\s+time-?out)\b/g, "");
+  const withoutHttpGatewayPhrases = text.replace(
+    /\b(?:bad\s+gateway|gateway\s+time-?out|(?:502|504)\s*[:,-]?\s+gateway(?:\s+error)?)\b|错误网关|网关超时/g,
+    "",
+  );
   if (
-    /\b(?:websocket|session store|sqlite)\b|database is locked|disk full|\blocal\s+gateway\b|\bgateway\b.*(?:disconnect|clos|not connected|connection failed|unreachable|restart|is running)|连接已断开|内核|网关/.test(
+    /\b(?:gateway|websocket|session store|sqlite|eaddrinuse)\b|database is locked|disk full|连接已断开|内核|网关/.test(
       withoutHttpGatewayPhrases,
     )
   ) {
