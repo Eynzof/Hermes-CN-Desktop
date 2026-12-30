@@ -6,6 +6,7 @@ import {
   ErrorHintsCard,
   inferRemoteErrorSource,
 } from "@/components/remote-config/error-hints-card";
+import type { RemoteErrorContext } from "@/lib/error-hints";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import {
   errorNoticeSignature,
@@ -227,6 +228,8 @@ export interface ErrorNoticeProps {
   compressDisabled?: boolean;
   /** Optional custom navigation handler for in-app routes. */
   onNavigate?: (to: string) => void;
+  /** Optional explicit remote-config error source (defaults to heuristic inference). */
+  errorSource?: RemoteErrorContext["source"];
 }
 
 export function ErrorNotice({
@@ -238,6 +241,7 @@ export function ErrorNotice({
   onCompress,
   compressDisabled,
   onNavigate,
+  errorSource,
 }: ErrorNoticeProps) {
   const [compressFeedback, setCompressFeedback] = useState("");
   const shown = presentError(text);
@@ -367,13 +371,14 @@ export function ErrorNotice({
       {!isSettled ? (
         <>
           <ErrorHintsCard
-            source={inferRemoteErrorSource(text)}
+            source={errorSource ?? inferRemoteErrorSource(text)}
             message={text}
             onNavigate={onNavigate}
           />
           <PlacementSlot
             slot="error.recovery"
             variant="compact"
+            requireVerified
             onNavigate={onNavigate}
             className={ns.recoverySlot}
           />

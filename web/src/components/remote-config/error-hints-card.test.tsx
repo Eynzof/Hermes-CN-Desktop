@@ -10,7 +10,10 @@ import {
   inferRemoteErrorSource,
 } from "./error-hints-card";
 import { ErrorNotice } from "@/components/chat/timeline/message-system-notices";
-import { ModelProbeRow } from "@/components/onboarding/step-model-extra-paths";
+import {
+  buildOnboardingProbeErrorFeedback,
+  ModelProbeRow,
+} from "@/components/onboarding/step-model-extra-paths";
 import {
   __resetRemoteConfigClientForTests,
   __setRemoteConfigIdentityOverrideForTests,
@@ -116,6 +119,8 @@ describe("ErrorHintsCard", () => {
     expect(extractHttpStatusCode("listening on port 5000")).toBeNull();
     expect(inferRemoteErrorSource("MCP server fetch failed")).toBe("mcp");
     expect(inferRemoteErrorSource("gateway websocket disconnected")).toBe("runtime");
+    expect(inferRemoteErrorSource("HTTP 502: Bad Gateway")).toBe("provider");
+    expect(inferRemoteErrorSource("HTTP 504: Gateway Timeout")).toBe("provider");
     expect(inferRemoteErrorSource("429 Too Many Requests")).toBe("provider");
   });
 
@@ -251,19 +256,67 @@ describe("ErrorHintsCard", () => {
     expect(screen.queryByTestId("error-hints-card")).toBeNull();
   });
 
-  it("renders inside ModelProbeRow when connection test fails", () => {
-    seedVerifiedHints();
+  it("renders inside ModelProbeRow when connection test fails and preserves status/diagnostic across 401/402/403/404/429/503 probes (P2-4)", () => {
+    const landingStyleHints: RemoteErrorHintEntry[] = [
+      { id: "hint-401", match: { source: "provider", statusCodes: [401] }, title: "401 鉴权失败", steps: ["核对 API Key"], priority: 900 },
+      { id: "hint-402", match: { source: "provider", statusCodes: [402] }, title: "402 余额不足", steps: ["充值账户余额"], priority: 890 },
+      { id: "hint-403", match: { source: "provider", statusCodes: [403] }, title: "403 地区或权限受限", steps: ["检查访问权限"], priority: 880 },
+      { id: "hint-404", match: { source: "provider", statusCodes: [404] }, title: "404 模型不存在", steps: ["检查模型名称"], priority: 870 },
+      { id: "hint-429", match: { source: "provider", statusCodes: [429] }, title: "429 请求限流", steps: ["稍后重试"], priority: 860 },
+      { id: "hint-503", match: { source: "provider", statusCodes: [502, 503, 504] }, title: "5xx 网关或服务暂不可用", steps: ["检查代理或稍后重试"], priority: 850 },
+    ];
+    seedVerifiedHints(landingStyleHints);
+
+    const cases: Array<{ status: number; error: string; errorKind: "auth" | "http" | "network"; expectedHintId: string }> = [
+      { status: 401, error: "Unauthorized: invalid_api_key", errorKind: "auth", expectedHintId: "error-hint-hint-401" },
+      { status: 402, error: "Payment Required", errorKind: "http", expectedHintId: "error-hint-hint-402" },
+      { status: 403, error: "Forbidden region", errorKind: "auth", expectedHintId: "error-hint-hint-403" },
+      { status: 404, error: "model not found", errorKind: "http", expectedHintId: "error-hint-hint-404" },
+      { status: 429, error: "Too Many Requests", errorKind: "http", expectedHintId: "error-hint-hint-429" },
+      { status: 503, error: "Service Unavailable", errorKind: "http", expectedHintId: "error-hint-hint-503" },
+    ];
+
+    for (const item of cases) {
+      const probe = buildOnboardingProbeErrorFeedback({
+        ok: false,
+        latency_ms: 120,
+        model_count: 0,
+        sample_models: [],
+        status_code: item.status,
+        error: item.error,
+        error_kind: item.errorKind,
+      });
+      const view = render(
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <ModelProbeRow probe={probe} disabled={false} onProbe={vi.fn()} />
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+      expect(screen.getByTestId(item.expectedHintId)).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("matches provider network hints on HTTP 502 Bad Gateway inside ErrorNotice without misclassifying as runtime (P2-5)", () => {
+    seedVerifiedHints([
+      {
+        id: "err-network-timeout-proxy",
+        match: { source: "provider", statusCodes: [502, 503, 504], substrings: ["etimedout", "econnreset"] },
+        title: "上游服务或网络代理异常",
+        steps: ["检查代理或稍后重试。"],
+        priority: 800,
+      },
+    ]);
+
     render(
       <JotaiProvider store={createStore()}>
         <MemoryRouter>
-          <ModelProbeRow
-            probe={{ status: "error", message: "HTTP 402: 余额不足" }}
-            disabled={false}
-            onProbe={vi.fn()}
-          />
+          <ErrorNotice text="HTTP 502: Bad Gateway" isLatest />
         </MemoryRouter>
       </JotaiProvider>,
     );
-    expect(screen.getByTestId("error-hint-hint-billing-402")).toBeTruthy();
+
+    expect(screen.getByTestId("error-hint-err-network-timeout-proxy")).toBeTruthy();
   });
 });

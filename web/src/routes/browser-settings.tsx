@@ -206,6 +206,7 @@ export function BrowserSettingsRoute() {
 
           <PlacementSlot
             slot="browser.cloud"
+            requireVerified
             configured={cloudRows.some((row) => row.is_active && row.status === "ready")}
             onApplyPreset={(preset, item) => {
               if (preset.kind !== "browser_toolset") return;

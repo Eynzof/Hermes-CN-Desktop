@@ -56,7 +56,7 @@ export function ExternalMemoryRoute({ page }: ExternalMemoryRouteProps) {
         description={copy.description}
       />
       <div className={s.externalMemoryPage}>
-        <PlacementSlot slot="memory.external" className={s.slot} />
+        <PlacementSlot slot="memory.external" requireVerified className={s.slot} />
         <MemoryBackendsPanel view={page} />
       </div>
     </SectionShell>

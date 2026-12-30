@@ -5,9 +5,11 @@ import {
   UiEyeIcon,
   UiEyeOffIcon,
 } from "@hermes/icons";
+import type { ProviderProbeResult } from "@hermes/protocol";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { ErrorHintsCard } from "@/components/remote-config/error-hints-card";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import { translateOnboardingProbeError } from "@/lib/onboarding-state";
 import { apiModeDisplayName, chatEndpointPreviewUrl, type ProviderApiMode } from "@/lib/provider-catalog";
 import { ONBOARDING_LOCAL_PRESETS, type OnboardingLocalPreset } from "./onboarding-presets";
 import s from "./onboarding-steps.module.css";
@@ -18,6 +20,30 @@ export interface ProbeFeedback {
   modelLabel?: string;
   latencyMs?: number;
   message?: string;
+  /** Preserved numeric HTTP status from provider probe for ErrorHintsCard matching. */
+  statusCode?: number | null;
+  /** Preserved sanitized raw diagnostic text from provider probe for ErrorHintsCard matching. */
+  diagnostic?: string | null;
+}
+
+export function buildOnboardingProbeErrorFeedback(
+  result?: ProviderProbeResult | null,
+  sanitizedError?: unknown,
+): ProbeFeedback {
+  const rawDiagnostic = (
+    result?.error ??
+    (sanitizedError instanceof Error
+      ? sanitizedError.message
+      : typeof sanitizedError === "string"
+        ? sanitizedError
+        : "")
+  ).trim();
+  return {
+    status: "error",
+    message: translateOnboardingProbeError(result, sanitizedError),
+    statusCode: result?.status_code ?? null,
+    diagnostic: rawDiagnostic || null,
+  };
 }
 
 export function ModelProbeRow({
@@ -57,8 +83,16 @@ export function ModelProbeRow({
             <SysWarnIcon size={16} aria-hidden="true" />
             <span>{probe.message}</span>
           </div>
-          <ErrorHintsCard source="provider" message={probe.message} />
-          <PlacementSlot slot="error.recovery" variant="compact" />
+          <ErrorHintsCard
+            source="provider"
+            statusCode={probe.statusCode}
+            message={
+              probe.diagnostic
+                ? `${probe.diagnostic}\n${probe.message ?? ""}`
+                : probe.message
+            }
+          />
+          <PlacementSlot slot="error.recovery" variant="compact" requireVerified />
         </>
       )}
     </div>

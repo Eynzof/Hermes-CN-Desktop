@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import type { ReactNode } from "react";
@@ -29,6 +29,7 @@ import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
 const mocks = vi.hoisted(() => ({
   addMcpMutate: vi.fn(),
   selectBrowserProvider: vi.fn().mockResolvedValue({ ok: true }),
+  fetchJSON: vi.fn(),
 }));
 
 vi.mock("@/lib/external-links", () => ({
@@ -36,7 +37,7 @@ vi.mock("@/lib/external-links", () => ({
 }));
 
 vi.mock("@/lib/transport", () => ({
-  fetchJSON: vi.fn().mockRejectedValue(new Error("HTTP 404: Not Found")),
+  fetchJSON: (...args: unknown[]) => mocks.fetchJSON(...args),
   postJSON: vi.fn(),
   putJSON: vi.fn(),
   deleteJSON: vi.fn(),
@@ -293,6 +294,20 @@ beforeEach(() => {
   localStorage.clear();
   mocks.addMcpMutate.mockReset();
   mocks.selectBrowserProvider.mockReset().mockResolvedValue({ ok: true });
+  mocks.fetchJSON.mockReset().mockImplementation(async (path: string) => {
+    if (path.startsWith("/api/skills/hub/sources")) {
+      return {
+        sources: [{ id: "cn-registry", available: true, count: 0, stale_expired: false, revoked: [] }],
+        index_available: false,
+        featured: [],
+        installed: {},
+      };
+    }
+    if (path.startsWith("/api/skills/hub/search")) {
+      return { results: [], source_counts: {}, timed_out: [], installed: {} };
+    }
+    throw new Error("HTTP 404: Not Found");
+  });
   __setRemoteConfigIdentityOverrideForTests({ communityFeaturesEnabled: true });
   __resetRemoteConfigClientForTests();
   window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true, currentProfile: "default" };
@@ -308,14 +323,54 @@ afterEach(() => {
 
 describe("All 10 newly mounted invisible <PlacementSlot /> mounts", () => {
   it.each(TEN_SLOTS)(
-    "slot %s renders null when empty, hides on Enterprise/Pure builds, and renders when verified & matching",
-    (slot) => {
+    "slot %s renders null when empty or unverified (external_link & route), hides on Enterprise/Pure builds, and renders when verified & matching (P1-1)",
+    async (slot) => {
       // 1. No placement -> renders null (zero DOM element)
       const emptyView = renderHost(slot);
       expect(screen.queryByTestId(`placement-slot-${slot}`)).toBeNull();
       emptyView.unmount();
 
-      // 2. Active verified placement -> renders inside the real host view
+      // 2. Unverified cached external_link & route placements -> MUST render null (P1-1)
+      setRemoteConfigState({
+        ...getRemoteConfigState(),
+        manifestVerified: false,
+        recommendationsVerified: false,
+        recommendations: {
+          schemaVersion: 1,
+          updatedAt: "2026-12-31T00:00:00Z",
+          placements: [makePlacement(slot)],
+        },
+      });
+      const unverifiedExternal = renderHost(slot);
+      if (slot === "skills.market") {
+        await screen.findByTestId("cn-skills-market");
+      }
+      expect(screen.queryByTestId(`placement-slot-${slot}`)).toBeNull();
+      unverifiedExternal.unmount();
+
+      setRemoteConfigState({
+        ...getRemoteConfigState(),
+        manifestVerified: false,
+        recommendationsVerified: false,
+        recommendations: {
+          schemaVersion: 1,
+          updatedAt: "2026-12-31T00:00:00Z",
+          placements: [
+            makePlacement(slot, {
+              id: `rec-route-${slot.replace(/[^a-z0-9]/g, "-")}-v1`,
+              primaryAction: { type: "route", label: "前往设置", target: "/settings" },
+            }),
+          ],
+        },
+      });
+      const unverifiedRoute = renderHost(slot);
+      if (slot === "skills.market") {
+        await screen.findByTestId("cn-skills-market");
+      }
+      expect(screen.queryByTestId(`placement-slot-${slot}`)).toBeNull();
+      unverifiedRoute.unmount();
+
+      // 3. Active verified placement -> renders inside the real host view
       setRemoteConfigState({
         ...getRemoteConfigState(),
         manifestVerified: true,
@@ -327,18 +382,38 @@ describe("All 10 newly mounted invisible <PlacementSlot /> mounts", () => {
         },
       });
       const activeView = renderHost(slot);
-      expect(screen.getByTestId(`placement-slot-${slot}`)).toBeTruthy();
+      expect(await screen.findByTestId(`placement-slot-${slot}`)).toBeTruthy();
       expect(screen.getByText(`测试推荐 ${slot}`)).toBeTruthy();
       activeView.unmount();
 
-      // 3. Enterprise / Pure isolated build -> strictly hidden even when placement exists
+      // 4. Enterprise / Pure isolated build -> strictly hidden even when placement exists
       __setRemoteConfigIdentityOverrideForTests({ communityFeaturesEnabled: false });
       renderHost(slot);
       expect(screen.queryByTestId(`placement-slot-${slot}`)).toBeNull();
     },
   );
 
-  it("mounts error.recovery inside DetailComposerBanners when a banner error is active and renders null when clean", () => {
+  it("omits skills.market placement on 404 fallback so only the 4 legacy external marketplace cards render (P2-3)", async () => {
+    mocks.fetchJSON.mockRejectedValue(new Error("HTTP 404: Not Found"));
+    setRemoteConfigState({
+      ...getRemoteConfigState(),
+      manifestVerified: true,
+      recommendationsVerified: true,
+      recommendations: {
+        schemaVersion: 1,
+        updatedAt: "2026-12-31T00:00:00Z",
+        placements: [makePlacement("skills.market")],
+      },
+    });
+
+    renderHost("skills.market");
+    await waitFor(() => expect(mocks.fetchJSON).toHaveBeenCalled());
+    expect(screen.queryByTestId("placement-slot-skills.market")).toBeNull();
+    expect(screen.getByText("去哪找好用的技能？")).toBeTruthy();
+    expect(screen.getAllByRole("link")).toHaveLength(4);
+  });
+
+  it("mounts error.recovery and ErrorHintsCard in DetailComposerBanners only when the owning error panel is visible (P2-6)", () => {
     setRemoteConfigState({
       ...getRemoteConfigState(),
       manifestVerified: true,
@@ -347,6 +422,26 @@ describe("All 10 newly mounted invisible <PlacementSlot /> mounts", () => {
         schemaVersion: 1,
         updatedAt: "2026-12-31T00:00:00Z",
         placements: [makePlacement("error.recovery")],
+      },
+      extensions: {
+        scopeKey: "test",
+        revision: "1",
+        verified: true,
+        mcpDirectory: null,
+        errorHints: {
+          schemaVersion: 1,
+          version: "1",
+          updatedAt: "2026-12-31T00:00:00Z",
+          entries: [
+            {
+              id: "hint-rate-429",
+              match: { source: "provider", statusCodes: [429], substrings: ["rate limit"] },
+              title: "触发限流",
+              steps: ["稍后重试"],
+              priority: 800,
+            },
+          ],
+        },
       },
     });
 
@@ -369,7 +464,7 @@ describe("All 10 newly mounted invisible <PlacementSlot /> mounts", () => {
         isUnarchiving: false,
         unarchiveError: null as string | null,
         unarchiveNow: vi.fn(),
-        queuedPrompts: [],
+        queuedPrompts: [] as Array<{ id: string; text: string; attachments: [] }>,
         steeringQueuedId: null,
         steerNotice: null,
         drainError: null as string | null,
@@ -400,18 +495,60 @@ describe("All 10 newly mounted invisible <PlacementSlot /> mounts", () => {
       </JotaiProvider>,
     );
     expect(screen.queryByTestId("placement-slot-error.recovery")).toBeNull();
+    expect(screen.queryByTestId("error-hints-card")).toBeNull();
 
+    // Retained drainError when queuedPrompts is empty -> QueuePanel is hidden, so recovery & hints MUST stay hidden!
     rerender(
       <JotaiProvider store={createStore()}>
         <MemoryRouter>
           <DetailComposerBanners
             {...baseProps}
-            sendQueue={{ ...baseProps.sendQueue, drainError: "HTTP 503: upstream unavailable" }}
+            sendQueue={{ ...baseProps.sendQueue, queuedPrompts: [], drainError: "HTTP 429: rate limit" }}
           />
         </MemoryRouter>
       </JotaiProvider>,
     );
+    expect(screen.queryByTestId("queue-drain-error")).toBeNull();
+    expect(screen.queryByTestId("placement-slot-error.recovery")).toBeNull();
+    expect(screen.queryByTestId("error-hints-card")).toBeNull();
+
+    // Active queued entry + drainError -> QueuePanel shows error, so recovery & hints both render!
+    rerender(
+      <JotaiProvider store={createStore()}>
+        <MemoryRouter>
+          <DetailComposerBanners
+            {...baseProps}
+            sendQueue={{
+              ...baseProps.sendQueue,
+              queuedPrompts: [{ id: "q1", text: "failed prompt", attachments: [], queuedAt: 1 }],
+              drainError: "HTTP 429: rate limit",
+            }}
+          />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+    expect(screen.getByTestId("queue-drain-error")).toBeTruthy();
     expect(screen.getByTestId("placement-slot-error.recovery")).toBeTruthy();
+    expect(screen.getByTestId("error-hints-card")).toBeTruthy();
+
+    // Composer locked -> QueuePanel hidden -> recovery & hints hidden!
+    rerender(
+      <JotaiProvider store={createStore()}>
+        <MemoryRouter>
+          <DetailComposerBanners
+            {...baseProps}
+            composerLocked
+            sendQueue={{
+              ...baseProps.sendQueue,
+              queuedPrompts: [{ id: "q1", text: "failed prompt", attachments: [], queuedAt: 1 }],
+              drainError: "HTTP 429: rate limit",
+            }}
+          />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+    expect(screen.queryByTestId("placement-slot-error.recovery")).toBeNull();
+    expect(screen.queryByTestId("error-hints-card")).toBeNull();
   });
 
   it("enforces draft-only apply_preset on mcp.directory and browser.cloud (never auto-saves)", () => {

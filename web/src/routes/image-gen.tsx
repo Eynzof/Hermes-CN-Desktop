@@ -217,7 +217,7 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
         <LoadingState variant="page" label="正在加载图片生成配置…" />
       ) : (
         <div className={s.page}>
-          <PlacementSlot slot="image_gen.top" configured={derivedChannelMode !== "off"} />
+          <PlacementSlot slot="image_gen.top" requireVerified configured={derivedChannelMode !== "off"} />
           <section className={s.card}>
             <h3 className={s.cardTitle}>生图服务通道</h3>
             <div className={s.choiceGrid3}>

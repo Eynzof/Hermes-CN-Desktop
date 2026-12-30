@@ -71,6 +71,7 @@ export function PanelRoute() {
             <PlacementSlot
               slot="chat.empty_state"
               variant="compact"
+              requireVerified
               className={s.emptyStateSlot}
             />
           </div>

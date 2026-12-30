@@ -40,8 +40,20 @@ export function DetailComposerBanners({
   composerLocked,
   imSurfaceDock,
 }: DetailComposerBannersProps) {
+  const visibleMismatchError =
+    routeMismatchRecovery.mismatch && routeMismatchRecovery.error
+      ? routeMismatchRecovery.error
+      : null;
+  const visibleUnarchiveError =
+    !composerLocked && sendQueue.isArchived && sendQueue.unarchiveError
+      ? sendQueue.unarchiveError
+      : null;
+  const visibleQueueError =
+    !composerLocked && sendQueue.queuedPrompts.length > 0 && sendQueue.drainError
+      ? sendQueue.drainError
+      : null;
   const activeBannerError =
-    routeMismatchRecovery.error || sendQueue.unarchiveError || sendQueue.drainError || null;
+    visibleMismatchError || visibleUnarchiveError || visibleQueueError || null;
 
   return (
     <>
@@ -98,7 +110,7 @@ export function DetailComposerBanners({
             source={inferRemoteErrorSource(activeBannerError)}
             message={activeBannerError}
           />
-          <PlacementSlot slot="error.recovery" variant="compact" />
+          <PlacementSlot slot="error.recovery" variant="compact" requireVerified />
         </>
       ) : null}
       {stopWaiting ? <div className={s.stopStatus} role="status">正在停止…</div> : null}

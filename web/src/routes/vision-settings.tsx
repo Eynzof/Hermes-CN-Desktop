@@ -132,6 +132,7 @@ export function VisionSettingsRoute() {
         <div className={s.page}>
           <PlacementSlot
             slot="vision.auxiliary"
+            requireVerified
             configured={Boolean(primaryVision === true || config.auxiliary?.vision?.model)}
           />
           <Alert

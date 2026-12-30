@@ -37,7 +37,6 @@ import {
 import { SkillEditorPanel } from "@/components/skills/skill-editor-panel";
 import { CnSkillsMarketPanel } from "@/components/skills/cn-skills-market";
 import { getParkedSkillDraft } from "@/components/skills/skill-draft-store";
-import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import lockStyles from "@/components/skills/skill-lock-badges.module.css";
 import s from "./skills.module.css";
 
@@ -734,7 +733,6 @@ export function SkillMarket({
 
   return (
     <section className={s.marketPage}>
-      <PlacementSlot slot="skills.market" className={s.marketSlot} />
       <CnSkillsMarketPanel
         profileOverride={profileOverride}
         onOpenInstalledSkill={onOpenInstalledSkill}

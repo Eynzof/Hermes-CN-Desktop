@@ -120,6 +120,7 @@ export function AppSidebar() {
           <PlacementSlot
             slot="sidebar.footer"
             variant="compact"
+            requireVerified
             className={s.sidebarFooterSlot}
           />
         </div>

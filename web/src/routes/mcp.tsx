@@ -309,6 +309,7 @@ function McpRouteInner({ profile }: { profile: string }) {
 
       <PlacementSlot
         slot="mcp.directory"
+        requireVerified
         configured={servers.length > 0}
         className={s.slot}
         onApplyPreset={(preset) => {

@@ -337,9 +337,10 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
     renderMarket();
 
     expect(await screen.findByTestId("cn-skills-stale-banner")).toBeTruthy();
-    expect(screen.getByTestId("cn-skills-revoked-banner")).toBeTruthy();
-    expect(screen.getByText(/检测到异常外联，已安全撤回/)).toBeTruthy();
-    expect(screen.getByText(/未删除本地文件/)).toBeTruthy();
+    const revokedBanner = screen.getByTestId("cn-skills-revoked-banner");
+    expect(revokedBanner.textContent).toContain("检测到异常外联，已安全撤回");
+    expect(revokedBanner.textContent).toContain("目录缓存已过期，待联网核验后自动停用");
+    expect(revokedBanner.textContent).not.toContain("已自动停用（本地文件未删除）");
 
     // Browse remains readable, while install button is disabled.
     const installBtn = (await screen.findByRole("button", {
@@ -348,6 +349,236 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
     expect(installBtn.disabled).toBe(true);
     fireEvent.click(installBtn);
     expect(transportMocks.postJSON).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes fresh disable, fresh warn, and expired disable accurately in revocation banner (P1-3)", async () => {
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/skills/hub/sources")) {
+        return {
+          sources: [
+            {
+              id: "cn-registry",
+              label: "中文社区技能库",
+              available: true,
+              count: 0,
+              stale_expired: false,
+              revoked: [
+                {
+                  identifier: "cn/disabled-skill",
+                  name: "disabled-skill",
+                  action: "disable",
+                  reason_zh: "高危漏洞",
+                },
+                {
+                  identifier: "cn/warned-skill",
+                  name: "warned-skill",
+                  action: "warn",
+                  reason_zh: "上游镜像变更，请核对配置",
+                },
+              ],
+            },
+          ],
+          index_available: false,
+          featured: [],
+          installed: {},
+        };
+      }
+      if (path.startsWith("/api/skills/hub/search")) {
+        return { results: [], source_counts: { "cn-registry": 0 }, timed_out: [], installed: {} };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    renderMarket();
+    const banner = await screen.findByTestId("cn-skills-revoked-banner");
+    const items = banner.querySelectorAll("li");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("disabled-skill");
+    expect(items[0]?.textContent).toContain("已自动停用（本地文件未删除）");
+    expect(items[0]?.textContent).toContain("高危漏洞");
+    expect(items[1]?.textContent).toContain("warned-skill");
+    expect(items[1]?.textContent).toContain("安全提醒（未自动停用，请核查）");
+    expect(items[1]?.textContent).not.toContain("已自动停用");
+  });
+
+  it("resets stale cards and blocks search/install when switching profiles with pending reads (P1-2)", async () => {
+    const firstCatalog = {
+      results: [
+        {
+          name: "sample",
+          description: "Sample from first profile",
+          source: "cn-registry",
+          identifier: "cn/sample",
+          trust_level: "trusted",
+          tags: [],
+          title_zh: "首个档案技能",
+          summary_zh: "仅属于 first 档案",
+          category: "productivity",
+          bundled: false,
+          version: "1.0.0",
+          license: "MIT",
+          stale_expired: false,
+        },
+      ],
+      source_counts: { "cn-registry": 1 },
+      timed_out: [],
+      installed: {},
+    };
+
+    const secondPending = new Promise<never>(() => {});
+    transportMocks.fetchJSON.mockImplementation((path: string) => {
+      if (path.includes("profile=second")) return secondPending;
+      if (path.startsWith("/api/skills/hub/sources")) {
+        return Promise.resolve({
+          sources: [{ id: "cn-registry", available: true, count: 1, stale_expired: false, revoked: [] }],
+          index_available: false,
+          featured: [],
+          installed: {},
+        });
+      }
+      if (path.startsWith("/api/skills/hub/search")) {
+        return Promise.resolve(firstCatalog);
+      }
+      return Promise.reject(new Error(`Unexpected GET ${path}`));
+    });
+
+    const { rerender, qc } = renderMarket({ profileOverride: "first" });
+    expect(await screen.findByText("首个档案技能")).toBeTruthy();
+
+    // Switch to second profile while second profile's reads remain pending.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <SkillMarket profileOverride="second" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // Old profile's card MUST disappear immediately, no search for second may fire before sources completes, and zero POSTs occur!
+    expect(screen.queryByText("首个档案技能")).toBeNull();
+    expect(screen.queryByRole("button", { name: "安装 首个档案技能" })).toBeNull();
+    const calledPaths = transportMocks.fetchJSON.mock.calls.map((call) => String(call[0]));
+    expect(calledPaths.some((p) => p.startsWith("/api/skills/hub/search") && p.includes("profile=second"))).toBe(false);
+    expect(transportMocks.postJSON).not.toHaveBeenCalled();
+  });
+
+  it("reports unconfirmed warning when action status returns 404 or null exit_code without installed confirmation, and confirms when installed map verifies identifier (P2-1)", async () => {
+    let statusMode: "404" | "null-exit" | "404-but-installed" = "404";
+    const installed: Record<string, unknown> = {};
+
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/skills/hub/sources")) {
+        return {
+          sources: [{ id: "cn-registry", available: true, count: 1, stale_expired: false, revoked: [] }],
+          index_available: false,
+          featured: [],
+          installed: { ...installed },
+        };
+      }
+      if (path.startsWith("/api/skills/hub/search")) {
+        return {
+          results: [
+            {
+              name: "uncertain-skill",
+              description: "Uncertain outcome",
+              source: "cn-registry",
+              identifier: "cn/uncertain-skill",
+              trust_level: "trusted",
+              tags: [],
+              title_zh: "待确认技能",
+              summary_zh: "用于测试未知安装状态",
+              category: "productivity",
+              bundled: false,
+              version: "1.0.0",
+              license: "MIT",
+              stale_expired: false,
+            },
+          ],
+          source_counts: { "cn-registry": 1 },
+          timed_out: [],
+          installed: { ...installed },
+        };
+      }
+      if (path.startsWith("/api/actions/skills-install-uncertain/status")) {
+        if (statusMode === "null-exit") {
+          return { name: "skills-install-uncertain", running: false, exit_code: null, lines: [] };
+        }
+        throw new Error("HTTP 404: Unknown action");
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    transportMocks.postJSON.mockResolvedValue({ ok: true, pid: 3001, name: "skills-install-uncertain" });
+
+    // Case 1: 404 status + empty installed -> warning, NOT 已安装
+    const first = renderMarket();
+    fireEvent.click(await screen.findByRole("button", { name: "安装 待确认技能" }));
+    expect(await screen.findByText(/安装结果未确认，请稍后刷新查看/)).toBeTruthy();
+    expect(screen.queryByText(/已安装「待确认技能」/)).toBeNull();
+    first.unmount();
+
+    // Case 2: stopped action with exit_code: null + empty installed -> warning, NOT 已安装
+    statusMode = "null-exit";
+    const second = renderMarket();
+    fireEvent.click(await screen.findByRole("button", { name: "安装 待确认技能" }));
+    expect(await screen.findByText(/安装结果未确认，请稍后刷新查看/)).toBeTruthy();
+    expect(screen.queryByText(/已安装「待确认技能」/)).toBeNull();
+    second.unmount();
+
+    // Case 3: 404 status BUT fresh sources installed map confirms exact identifier -> confirmed success
+    statusMode = "404-but-installed";
+    transportMocks.postJSON.mockImplementationOnce(async () => {
+      installed["cn/uncertain-skill"] = { name: "uncertain-skill", identifier: "cn/uncertain-skill" };
+      return { ok: true, pid: 3002, name: "skills-install-uncertain" };
+    });
+    renderMarket();
+    fireEvent.click(await screen.findByRole("button", { name: "安装 待确认技能" }));
+    expect(await screen.findByText(/已安装「待确认技能」/)).toBeTruthy();
+  });
+
+  it("matches installed state strictly by identifier and shows separate conflict badge when another source owns the same local name (P2-2)", async () => {
+    const installed = {
+      "clawhub/sample": { name: "sample", identifier: "clawhub/sample" },
+    };
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/skills/hub/sources")) {
+        return {
+          sources: [{ id: "cn-registry", available: true, count: 1, stale_expired: false, revoked: [] }],
+          index_available: false,
+          featured: [],
+          installed,
+        };
+      }
+      if (path.startsWith("/api/skills/hub/search")) {
+        return {
+          results: [
+            {
+              name: "sample",
+              description: "CN sample",
+              source: "cn-registry",
+              identifier: "cn/sample",
+              trust_level: "trusted",
+              tags: [],
+              title_zh: "同名中文技能",
+              summary_zh: "与 clawhub/sample 同名但来源不同",
+              category: "productivity",
+              bundled: false,
+              version: "1.0.0",
+              license: "MIT",
+              stale_expired: false,
+            },
+          ],
+          source_counts: { "cn-registry": 1 },
+          timed_out: [],
+          installed,
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    renderMarket();
+    expect(await screen.findByTestId("cn-skill-conflict-sample")).toBeTruthy();
+    expect(screen.getByText("同名技能已存在")).toBeTruthy();
+    expect(screen.queryByText("已安装")).toBeNull();
   });
 
   it("degrades gracefully to the 4 external marketplaces on older Core, HTTP 404/error, or Enterprise/Pure builds", async () => {

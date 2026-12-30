@@ -8,6 +8,7 @@ import {
 } from "@hermes/icons";
 import type { SkillHubResult } from "@hermes/protocol";
 import { Alert, Badge, Button, LoadingState } from "@hermes/shared-ui";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import {
   findCnRegistrySource,
   isCnRegistryAvailable,
@@ -22,7 +23,7 @@ import { categoryTranslations, translateCategory } from "@/lib/skill-translation
 import s from "./cn-skills-market.module.css";
 
 interface InstallFeedback {
-  tone: "success" | "danger";
+  tone: "success" | "warning" | "danger";
   text: string;
   installedSkillName?: string;
 }
@@ -38,67 +39,98 @@ export interface CnSkillsMarketPanelProps {
   renderExternalMarketplaces?: (mode: "fallback" | "secondary") => ReactNode;
 }
 
-function collectInstalledIdentifiers(
+interface InstalledState {
+  identifiers: Set<string>;
+  ownersByName: Map<string, Set<string>>;
+}
+
+function addNameOwner(map: Map<string, Set<string>>, name: string, identifier: string): void {
+  const cleanName = name.trim();
+  if (!cleanName || !identifier) return;
+  const set = map.get(cleanName) ?? new Set<string>();
+  set.add(identifier);
+  map.set(cleanName, set);
+}
+
+function collectInstalledState(
   sourcesInstalled: Record<string, unknown> | undefined,
   catalogInstalled: Record<string, unknown> | undefined,
-): { identifiers: Set<string>; names: Set<string> } {
+): InstalledState {
   const identifiers = new Set<string>();
-  const names = new Set<string>();
+  const ownersByName = new Map<string, Set<string>>();
   for (const map of [sourcesInstalled, catalogInstalled]) {
     if (!map) continue;
     for (const [key, value] of Object.entries(map)) {
-      if (key) identifiers.add(key);
+      let resolvedId = key;
+      let resolvedName = "";
       if (value && typeof value === "object" && !Array.isArray(value)) {
         const record = value as Record<string, unknown>;
-        if (typeof record.identifier === "string" && record.identifier) {
-          identifiers.add(record.identifier);
+        if (typeof record.identifier === "string" && record.identifier.trim()) {
+          resolvedId = record.identifier.trim();
         }
-        if (typeof record.name === "string" && record.name) {
-          names.add(record.name);
+        if (typeof record.name === "string" && record.name.trim()) {
+          resolvedName = record.name.trim();
         }
+      }
+      if (key) identifiers.add(key);
+      if (resolvedId) identifiers.add(resolvedId);
+      if (resolvedName && resolvedId) {
+        addNameOwner(ownersByName, resolvedName, resolvedId);
+      } else if (resolvedId.includes("/")) {
+        const slug = resolvedId.slice(resolvedId.lastIndexOf("/") + 1);
+        if (slug) addNameOwner(ownersByName, slug, resolvedId);
       }
     }
   }
-  return { identifiers, names };
+  return { identifiers, ownersByName };
 }
 
-function CnSkillsMarketPanelActive({
+function revocationStatusLabel(action: string | undefined, staleExpired: boolean): string {
+  if (action === "disable") {
+    return staleExpired
+      ? "目录缓存已过期，待联网核验后自动停用"
+      : "已自动停用（本地文件未删除）";
+  }
+  return "安全提醒（未自动停用，请核查）";
+}
+
+function CnSkillsMarketPanelScoped({
+  targetProfile,
   profileOverride,
   onOpenInstalledSkill,
   renderExternalMarketplaces,
-}: CnSkillsMarketPanelProps) {
-  const activeProfile = useActiveProfileName();
-  const targetProfile = explicitProfile(profileOverride || activeProfile);
-
+}: CnSkillsMarketPanelProps & { targetProfile: string }) {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<InstallFeedback | null>(null);
 
   const sourcesQuery = useSkillsHubSources(profileOverride);
+  const sourcesReady = sourcesQuery.isSuccess && !sourcesQuery.isPlaceholderData;
   const cnSource = useMemo(
-    () => findCnRegistrySource(sourcesQuery.data),
-    [sourcesQuery.data],
+    () => (sourcesReady ? findCnRegistrySource(sourcesQuery.data) : null),
+    [sourcesQuery.data, sourcesReady],
   );
-  const cnAvailable = isCnRegistryAvailable(sourcesQuery.data);
+  const cnAvailable = sourcesReady && isCnRegistryAvailable(sourcesQuery.data);
 
   const catalogQuery = useCnSkillsHubCatalog(search, profileOverride, {
     enabled: cnAvailable,
   });
   const installMutation = useInstallHubSkill(profileOverride);
 
+  const catalogConfirmed = catalogQuery.isSuccess && !catalogQuery.isPlaceholderData;
   const results = useMemo<SkillHubResult[]>(
-    () => catalogQuery.data?.results ?? [],
-    [catalogQuery.data],
+    () => (cnAvailable ? (catalogQuery.data?.results ?? []) : []),
+    [catalogQuery.data, cnAvailable],
   );
 
-  const installedSet = useMemo(
+  const installedState = useMemo(
     () =>
-      collectInstalledIdentifiers(
-        sourcesQuery.data?.installed,
-        catalogQuery.data?.installed,
+      collectInstalledState(
+        sourcesReady ? sourcesQuery.data?.installed : undefined,
+        catalogConfirmed ? catalogQuery.data?.installed : undefined,
       ),
-    [catalogQuery.data?.installed, sourcesQuery.data?.installed],
+    [catalogConfirmed, catalogQuery.data?.installed, sourcesQuery.data?.installed, sourcesReady],
   );
 
   const staleExpired = Boolean(
@@ -142,20 +174,27 @@ function CnSkillsMarketPanelActive({
   };
 
   const handleInstall = async (entry: SkillHubResult) => {
-    if (staleExpired || installingId) return;
+    if (!cnAvailable || !catalogConfirmed || staleExpired || installingId) return;
     const displayName = entry.title_zh?.trim() || entry.name;
     setInstallingId(entry.identifier);
     setFeedback(null);
     try {
-      await installMutation.mutateAsync({
+      const result = await installMutation.mutateAsync({
         identifier: entry.identifier,
         profile: targetProfile,
       });
-      setFeedback({
-        tone: "success",
-        text: `已安装「${displayName}」，可在「我的技能」中查看与管理。`,
-        installedSkillName: entry.name,
-      });
+      if (result.confirmed) {
+        setFeedback({
+          tone: "success",
+          text: `已安装「${displayName}」，可在「我的技能」中查看与管理。`,
+          installedSkillName: entry.name,
+        });
+      } else {
+        setFeedback({
+          tone: "warning",
+          text: `「${displayName}」的安装结果未确认，请稍后刷新查看。`,
+        });
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "请稍后重试。";
       setFeedback({
@@ -169,6 +208,8 @@ function CnSkillsMarketPanelActive({
 
   return (
     <div className={s.root} data-testid="cn-skills-market">
+      <PlacementSlot slot="skills.market" requireVerified />
+
       <header className={s.hero}>
         <div className={s.heroText}>
           <h1 className={s.heroTitle}>中文社区技能市场</h1>
@@ -198,14 +239,16 @@ function CnSkillsMarketPanelActive({
         <Alert
           tone="warning"
           size="sm"
-          title="部分已安装技能已被社区撤回"
+          title="已安装技能安全提醒"
           data-testid="cn-skills-revoked-banner"
         >
-          <div>以下技能已自动停用（未删除本地文件，如需清理请前往「我的技能」）：</div>
+          <div>以下已安装技能触发了社区目录安全通知（本地文件均未删除，如需处理请前往「我的技能」）：</div>
           <ul className={s.revokedList}>
             {revokedWarnings.map((item) => (
-              <li key={`${item.identifier}:${item.name ?? ""}`}>
+              <li key={`${item.identifier}:${item.name ?? ""}:${item.action ?? ""}`}>
                 <strong>{item.name || item.identifier}</strong>
+                {" · "}
+                <span>{revocationStatusLabel(item.action, staleExpired)}</span>
                 {item.reason_zh ? `：${item.reason_zh}` : ""}
               </li>
             ))}
@@ -340,10 +383,12 @@ function CnSkillsMarketPanelActive({
             const summary = entry.summary_zh?.trim() || entry.description || "中文社区精选技能";
             const cat = entry.category?.trim() || "general";
             const isBundled = entry.bundled === true;
-            const isInstalled =
+            const isInstalled = !isBundled && installedState.identifiers.has(entry.identifier);
+            const nameOwners = installedState.ownersByName.get(entry.name);
+            const hasLocalNameConflict =
               !isBundled &&
-              (installedSet.identifiers.has(entry.identifier) ||
-                installedSet.names.has(entry.name));
+              !isInstalled &&
+              Boolean(nameOwners && Array.from(nameOwners).some((id) => id !== entry.identifier));
             const isInstallingThis = installingId === entry.identifier;
 
             return (
@@ -372,6 +417,16 @@ function CnSkillsMarketPanelActive({
                         <CtrlCheckIcon size={12} aria-hidden="true" />
                         已安装
                       </Badge>
+                    ) : hasLocalNameConflict ? (
+                      <Badge
+                        tone="warning"
+                        variant="soft"
+                        size="md"
+                        data-testid={`cn-skill-conflict-${entry.name}`}
+                        title="当前档案已从其他来源安装同名技能"
+                      >
+                        同名技能已存在
+                      </Badge>
                     ) : (
                       <Button
                         type="button"
@@ -379,7 +434,7 @@ function CnSkillsMarketPanelActive({
                         tone="accent"
                         size="sm"
                         loading={isInstallingThis}
-                        disabled={staleExpired || Boolean(installingId)}
+                        disabled={!catalogConfirmed || staleExpired || Boolean(installingId)}
                         leadingIcon={isInstallingThis ? undefined : <CtrlPlusIcon size={12} />}
                         aria-label={`安装 ${title}`}
                         onClick={() => void handleInstall(entry)}
@@ -425,13 +480,23 @@ function CnSkillsMarketPanelActive({
 
 /**
  * Native Chinese Community Skills Store (`CnSkillsMarketPanel`).
- * Fail-closed on Enterprise/Pure builds and degrades seamlessly to external
- * marketplace cards when Core lacks `cn-registry` or no QueryClient is mounted.
+ * Fail-closed on Enterprise/Pure builds, resets cleanly on profile changes,
+ * and degrades seamlessly to external marketplace cards when Core lacks
+ * `cn-registry` or no QueryClient is mounted.
  */
 export function CnSkillsMarketPanel(props: CnSkillsMarketPanelProps) {
   const queryClient = useContext(QueryClientContext);
+  const activeProfile = useActiveProfileName();
+  const targetProfile = explicitProfile(props.profileOverride || activeProfile);
+
   if (!queryClient || !isCommunityFeaturesEnabled()) {
     return <>{props.renderExternalMarketplaces?.("fallback") ?? null}</>;
   }
-  return <CnSkillsMarketPanelActive {...props} />;
+  return (
+    <CnSkillsMarketPanelScoped
+      key={targetProfile}
+      targetProfile={targetProfile}
+      {...props}
+    />
+  );
 }

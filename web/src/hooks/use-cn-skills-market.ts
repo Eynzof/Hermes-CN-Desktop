@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   SkillHubInstallResponse,
   SkillsHubSearchResponse,
@@ -26,6 +26,8 @@ export interface InstallHubSkillInput {
 
 export interface InstallHubSkillResult {
   ok: boolean;
+  /** True only when exit_code === 0 or refreshed installed map confirms exact identifier. */
+  confirmed: boolean;
   actionName?: string;
   message?: string;
 }
@@ -53,30 +55,51 @@ function extractActionFailureMessage(status: ToolsPostSetupActionStatus): string
     : "技能安装失败";
 }
 
-async function waitForHubInstallAction(actionName: string): Promise<void> {
+export function hasExactInstalledIdentifier(
+  installedMap: Record<string, unknown> | undefined,
+  identifier: string,
+): boolean {
+  if (!installedMap || !identifier) return false;
+  if (Object.prototype.hasOwnProperty.call(installedMap, identifier)) return true;
+  for (const value of Object.values(installedMap)) {
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      (value as Record<string, unknown>).identifier === identifier
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function waitForHubInstallAction(actionName: string): Promise<"confirmed" | "unconfirmed"> {
   const path = `/api/actions/${encodeURIComponent(actionName)}/status?lines=40`;
   for (let attempt = 0; attempt < HUB_ACTION_MAX_POLL_ATTEMPTS; attempt += 1) {
     let status: ToolsPostSetupActionStatus;
     try {
       status = await fetchJSON(path, undefined, ToolsPostSetupActionStatus);
     } catch (error) {
-      // Older Cores or simplified stubs without /api/actions/<name>/status fall back gracefully.
       if (error instanceof Error && /^HTTP (404|405|501):/.test(error.message)) {
-        return;
+        return "unconfirmed";
       }
       throw error;
     }
 
     if (!isActionStillRunning(status)) {
-      if (typeof status.exit_code === "number" && status.exit_code !== 0) {
+      if (status.exit_code === 0) {
+        return "confirmed";
+      }
+      if (typeof status.exit_code === "number") {
         throw new Error(extractActionFailureMessage(status));
       }
-      return;
+      return "unconfirmed";
     }
 
     await sleep(HUB_ACTION_POLL_INTERVAL_MS);
   }
-  throw new Error("安装超时，请稍后刷新查看安装结果。");
+  return "unconfirmed";
 }
 
 export function findCnRegistrySource(
@@ -122,7 +145,6 @@ export function useSkillsHubSources(
       }
     },
     enabled,
-    placeholderData: keepPreviousData,
     retry: false,
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,
@@ -132,7 +154,8 @@ export function useSkillsHubSources(
 /**
  * Fetches the browseable Chinese Community Skills catalog from Core
  * `GET /api/skills/hub/search?source=cn-registry&q=<query>&limit=100`
- * (carrying `profile` when scoped).
+ * (carrying `profile` when scoped). Never retains placeholder data across
+ * different profiles so stale cards from another profile cannot be acted on.
  */
 export function useCnSkillsHubCatalog(
   query: string,
@@ -162,7 +185,8 @@ export function useCnSkillsHubCatalog(
       );
     },
     enabled,
-    placeholderData: keepPreviousData,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[2] === eff ? previousData : undefined,
     retry: false,
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,
@@ -171,8 +195,8 @@ export function useCnSkillsHubCatalog(
 
 /**
  * Installs a skill from the Skills Hub via `POST /api/skills/hub/install`
- * (`{ identifier, profile }`), awaits the background action when Core spawns
- * a tracked action name, and invalidates skill + hub queries on completion.
+ * (`{ identifier, profile }`). Marks the install confirmed ONLY when the
+ * spawned action exits 0 or a fresh sources read confirms the exact identifier.
  */
 export function useInstallHubSkill(profileOverride?: string | null) {
   const qc = useQueryClient();
@@ -190,17 +214,38 @@ export function useInstallHubSkill(profileOverride?: string | null) {
       if (res.ok === false) {
         throw new Error(res.error || res.message || "技能安装失败");
       }
+
+      let confirmed = false;
       if (res.name) {
-        await waitForHubInstallAction(res.name);
+        confirmed = (await waitForHubInstallAction(res.name)) === "confirmed";
       }
+
+      if (!confirmed) {
+        try {
+          const freshSources = await fetchJSON(
+            withProfileQuery("/api/skills/hub/sources", targetProfile),
+            undefined,
+            SkillsHubSourcesResponse,
+          );
+          if (hasExactInstalledIdentifier(freshSources.installed, identifier)) {
+            confirmed = true;
+          }
+        } catch {
+          // Leave confirmed = false so the UI surfaces an explicit unconfirmed warning.
+        }
+      }
+
       return {
         ok: true,
+        confirmed,
         actionName: res.name,
         message: res.message,
       };
     },
-    onSuccess: async () => {
-      recordFeatureUsed("skills");
+    onSuccess: async (result) => {
+      if (result.confirmed) {
+        recordFeatureUsed("skills");
+      }
       invalidateCommandsCatalogCache();
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["skills"] }),
