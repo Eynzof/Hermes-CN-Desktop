@@ -174,8 +174,8 @@ jobs:
                 {
                   runner: "windows-latest",
                   cn19_manifest_sha256: "8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526",
-                  pinned_runtime_zip_sha256: "8f713965b3e0be9ed021c87007ef05160f3ec6f0c7c8c0d8cd63d8ff4102b81e",
-                  pinned_runtime_zip_size: 237647601,
+                  pinned_runtime_zip_sha256: "d24696c36384bfb689b7665a36594024e04255cf40d7a04a9dad933df4083e60",
+                  pinned_runtime_zip_size: 237738214,
                   target: "x86_64-pc-windows-msvc",
                   runtime_platform: "win32",
                   runtime_arch: "x64",
@@ -184,8 +184,8 @@ jobs:
                 {
                   runner: "macos-15",
                   cn19_manifest_sha256: "d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab",
-                  pinned_runtime_zip_sha256: "bba92320f585e8152780f40bd1a4e7919016f509c06e235068f9b8c68a078cef",
-                  pinned_runtime_zip_size: 226908876,
+                  pinned_runtime_zip_sha256: "f31195e096145616c7901c036fb48337a7b3e8aec9279a69e9f4bf5e3760b245",
+                  pinned_runtime_zip_size: 226995830,
                   target: "aarch64-apple-darwin",
                   runtime_platform: "darwin",
                   runtime_arch: "arm64",
@@ -194,8 +194,8 @@ jobs:
                 {
                   runner: "macos-15-intel",
                   cn19_manifest_sha256: "fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef",
-                  pinned_runtime_zip_sha256: "24dd2bfe6fdc3f62bd64928d277feca9d94dd312dea9306dab32b550762c2dd3",
-                  pinned_runtime_zip_size: 221892789,
+                  pinned_runtime_zip_sha256: "330d1954d25ad93cd95369d33b17e8ca4ad1128c2ce05b1cabd9b1d85f3c2f04",
+                  pinned_runtime_zip_size: 221980435,
                   target: "x86_64-apple-darwin",
                   runtime_platform: "darwin",
                   runtime_arch: "x64",
@@ -206,8 +206,8 @@ jobs:
                 entries.push({
                   runner: "ubuntu-22.04",
                   cn19_manifest_sha256: "b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9",
-                  pinned_runtime_zip_sha256: "db7a8812b524bc68f0ee7704442db8ed320cb35333636d46219af46ca3e95716",
-                  pinned_runtime_zip_size: 296751251,
+                  pinned_runtime_zip_sha256: "8e97b06c75ec84888b861e8eb09f634b8f48930fed5530081e3482afc3f03c78",
+                  pinned_runtime_zip_size: 296838702,
                   target: "x86_64-unknown-linux-gnu",
                   runtime_platform: "linux",
                   runtime_arch: "x64",

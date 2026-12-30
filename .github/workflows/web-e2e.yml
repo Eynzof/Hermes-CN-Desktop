@@ -132,7 +132,7 @@ jobs:
           repository: Eynzof/Hermes-CN-Core
           # Pin the runtime-v1.0.3-cn.18 Core commit (1.1 -> v1.0.3-cn.18);
           # switch to tag runtime-v1.0.3-cn.18 once the GA tag is published.
-          ref: 1f604c361e80adb00a071ac00c3ece4baa2af249
+          ref: 3d5c94f57cc22f83453f6ce25d76a46310a69e47
           path: Hermes-CN-Core
 
       - name: Verify Wander-Memory access is configured
