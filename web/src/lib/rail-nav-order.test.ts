@@ -186,7 +186,15 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     }
   });
 
-  it("places mobile-access right after im in PINNABLE_RAIL_SHORTCUT_IDS under Config and supports pinning it", () => {
+  it("places mobile-access right after im and computer-use right after browser in PINNABLE_RAIL_SHORTCUT_IDS", () => {
+    const browserIdx = PINNABLE_RAIL_SHORTCUT_IDS.indexOf("browser");
+    expect(browserIdx).toBeGreaterThanOrEqual(0);
+    expect(PINNABLE_RAIL_SHORTCUT_IDS[browserIdx + 1]).toBe("computer-use");
+
+    pinRailShortcut("computer-use");
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "computer-use"]);
+    unpinRailShortcut("computer-use");
+
     const imIdx = PINNABLE_RAIL_SHORTCUT_IDS.indexOf("im");
     expect(imIdx).toBeGreaterThanOrEqual(0);
     expect(PINNABLE_RAIL_SHORTCUT_IDS[imIdx + 1]).toBe("mobile-access");

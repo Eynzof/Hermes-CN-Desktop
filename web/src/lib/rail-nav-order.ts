@@ -12,6 +12,7 @@ export const PINNABLE_RAIL_SHORTCUT_IDS = [
   "memory",
   "web",
   "browser",
+  "computer-use",
   "vision",
   "image-gen",
   "voice",

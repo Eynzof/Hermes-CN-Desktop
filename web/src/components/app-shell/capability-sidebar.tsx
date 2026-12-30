@@ -29,6 +29,7 @@ import {
   NavArtifactsIcon,
   NavMarketplaceIcon,
   NavUserIcon,
+  NavWorkbenchIcon,
   SysAnalyticsIcon,
   UiSlidersIcon,
   type HermesIconComponent,
@@ -159,6 +160,7 @@ export const CORE_MODEL_ITEMS: readonly CapabilityItem[] = [
 export const WEB_MULTIMODAL_ITEMS: readonly CapabilityItem[] = [
   { label: "联网检索", path: "/web", icon: ImNetworkIcon, shortcutId: "web", title: "配置网页搜索与正文提取通道" },
   { label: "浏览器自动化", path: "/browser", icon: ImDesktopIcon, shortcutId: "browser", title: "配置本地浏览器或云端浏览器自动化引擎" },
+  { label: "电脑操控", path: "/computer-use", icon: NavWorkbenchIcon, shortcutId: "computer-use", title: "配置桌面驱动、系统权限与安全护栏" },
   { label: "图片理解", path: "/vision", icon: DocImageIcon, shortcutId: "vision", title: "配置视觉分析模型与图片输入模式" },
   { label: "图片生成", path: "/image-gen", icon: ChatImageAddIcon, shortcutId: "image-gen", title: "配置图片生成服务通道与默认模型" },
   { label: "语音", path: "/voice", icon: AiVoiceIcon, shortcutId: "voice", title: "配置语音识别与回复朗读" },

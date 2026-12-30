@@ -1,4 +1,4 @@
-/* One-shot GPU-composited hover micro-motion for all 19 Config rail shortcuts.
+/* One-shot GPU-composited hover micro-motion for all 20 Config rail shortcuts.
    Every selector is anchored to the exact SVG `<g>` structure in packages/icons/src/icons/.
    Container durations stay in 420ms-460ms (< 520ms fallback timer) so onAnimationEnd
    on event.currentTarget resets cleanly; all child animations finish <= container duration. */
@@ -112,6 +112,26 @@
   transform-box: fill-box;
   transform-origin: center bottom;
   animation: railShortcutBrowserScreen 390ms var(--rail-shortcut-ease) 1;
+}
+
+/* 5b. 操控 (NavWorkbenchIcon — tone [1]=top-left, [2]=bottom-right; stroke [1..4]=tiled windows) */
+.shortcutIcon[data-icon-anim="shortcut:computer-use"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railShortcutComputerUse 440ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:computer-use"][data-icon-animating="true"] svg > g:first-child > :nth-child(1),
+.shortcutIcon[data-icon-anim="shortcut:computer-use"][data-icon-animating="true"] svg > g:last-child > :nth-child(1) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutComputerUseTileA 360ms var(--rail-shortcut-ease) 1;
+}
+
+.shortcutIcon[data-icon-anim="shortcut:computer-use"][data-icon-animating="true"] svg > g:first-child > :nth-child(2),
+.shortcutIcon[data-icon-anim="shortcut:computer-use"][data-icon-animating="true"] svg > g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railShortcutComputerUseTileB 360ms var(--rail-shortcut-ease) 50ms 1;
 }
 
 /* 6. 视觉 (DocImageIcon — tone [1]=mountains; stroke [1]=frame, [2]=mountains, [3]=sun dot) */
@@ -471,6 +491,23 @@
   0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
   36% { transform: translateY(-9%) rotate(-2.5deg) scale(1.04); }
   72% { transform: translateY(2%) rotate(1deg) scale(0.99); }
+}
+
+@keyframes railShortcutComputerUse {
+  0%, 100% { transform: scale(1); }
+  38% { transform: scale(1.04); }
+}
+
+@keyframes railShortcutComputerUseTileA {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  40% { transform: translate(-6%, -6%) scale(1.06); }
+  74% { transform: translate(1%, 1%) scale(0.99); }
+}
+
+@keyframes railShortcutComputerUseTileB {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  40% { transform: translate(6%, 6%) scale(1.06); }
+  74% { transform: translate(-1%, -1%) scale(0.99); }
 }
 
 @keyframes railShortcutVision {
