@@ -1,60 +1,54 @@
-# Git 工作流（人工执行）
+# Git 工作流与双仓协作流程
 
-> 本文档内容从 `AGENTS.md` / `CLAUDE.md` 及 `.codex/skills/` 抽取，用于**人**（或 CI/CD 流水线）执行。
-> 编码代理（Codex / Claude / KimiX 等）**不执行**本节任何命令；代理只做只读检查（`git status` / `git diff` / `git log` / `git rev-parse`）用于验证与报告。详见 [README.md](./README.md) 的铁律。
+> 规范总入口见根目录 [`AGENTS.md`](../../AGENTS.md)。当任务明确要求「只读评审 / 人工提交」时，代理只做只读检查、不执行本页写命令。
 
 ## 1. 开发前预检（双仓同步 + Worktree 隔离）
 
-Hermes CN 的需求与 bug 修复通常**同时横跨 Desktop 与 Core 两个仓库**。正式动手写代码前，两个仓库都必须先过这道预检，**不要直接在 `main` 上改**：
+Hermes CN 的需求与修复常同时横跨两个仓库：
+- Desktop：`Eynzof/Hermes-CN-Desktop`（默认主干 `main`）
+- Core：`Eynzof/Hermes-CN-Core`（默认生产主干 **`release/v1.0-stable`**）
 
-1. **确认主分支已与远端同步**。对 Desktop 与 Core 分别 `git fetch origin`，确认本地 `main` 与 `origin/main` 一致（`git rev-list --left-right --count main...origin/main` 应为 `0  0`）；落后就先快进，工作区脏就先收拾干净。
-2. **为每个仓库开独立的功能分支 + git worktree**，让 Desktop 与 Core 的改动互不干扰、可并行：
-   ```bash
-   git -C <repo> fetch origin
-   git -C <repo> worktree add ../wt/<repo>-<topic> -b <branch> origin/main
-   ```
-   分支命名沿用 Conventional 风格（`feat/` `fix/` `docs/` `chore/` …）。同一任务在两仓用同名分支，方便对应。
-3. 不要在同一个工作目录里来回 `git checkout` 切分支——双仓并行时极易串味；每条线一个 worktree。
+正式动手前先确认对应主干已与远端同步，并为每条任务开独立分支和 worktree（不要直接在主干上改，也不要在共享工作目录里来回 `git checkout`）：
+
+```bash
+# Desktop
+git -C <desktop-repo> fetch origin
+git -C <desktop-repo> worktree add ../wt/desktop-<topic> -b <branch> origin/main
+
+# Core（生产主干为 release/v1.0-stable）
+git -C <core-repo> fetch origin
+git -C <core-repo> worktree add ../wt/core-<topic> -b <branch> origin/release/v1.0-stable
+```
+
+分支命名沿用 Conventional 风格（`feat/`、`fix/`、`docs/`、`chore/`、`ci/`）。
 
 ## 2. 收尾流程（本地优先 + 分层 CI）
 
-1. **Push 前**：在本机运行 `pnpm verify`（自动校验 typecheck + 全量单测 + 涉及 Rust 时的 fmt/clippy/nextest）。
-2. **合并前（涉及 `web/` 或 `packages/shared-ui/` 的 UI 改动必做）**：先基于最新 `origin/main` rebase 并 `git push`，然后在本机运行 `pnpm verify:merge`（或已跑过 `pnpm verify` 时运行 `pnpm verify -- --e2e-only --record-status`）。脚本会自动从独立 worktree 定位并复用与 `.github/workflows/web-e2e.yml` 锁定版本一致的 Core 缓存（`~/.cache/hermes-e2e-core/<ref>`）跑 2 分片隔离 E2E，并在通过后回写 `hermes/local-e2e` tree 状态，合并进 `main` 后云端 `web-e2e` 自动 10 秒秒退跳过重复执行；或给 PR 打上 `ci:e2e` 标签在云端跑单作业 E2E。
-3. **Commit → Push → 开 PR → 盯已触发的 PR 检查全绿**（`web-test.yml`，以及涉及 Rust/Windows 改动时触发的 `rust-test.yml` / `rust-test-windows.yml`），没过就回去修，别把任务当完成。
+1. **Push 前**：在本机运行 `pnpm verify`（typecheck + 全量单测 + 脚本测试；涉及 Rust 自动跑 fmt/clippy/nextest）。
+2. **涉及高危布局 / 壳层 / E2E / `gateway-client` 改动时**：
+   - 推荐先基于最新 `origin/main` rebase 并 `git push`，运行 `pnpm verify:merge`（或 `pnpm verify -- --e2e-only --record-status`）跑本机 2 分片隔离 E2E 并回写 `hermes/local-e2e`；
+   - 未回写 `hermes/local-e2e` 时，`web-e2e.yml` 会在 PR 上自动触发云端 Playwright E2E（其余常规 PR 可手动加 `ci:e2e` 标签触发）。
+3. **Commit → Push → 开 PR → 盯已触发的 PR 检查全绿**（`web test & typecheck` 为 `main` 分支保护必过项，高危路径或打标签 PR 须同时盯 `e2e` 全绿）。
 
 ## 3. Commit 风格
 
-- Conventional commit：`feat` / `fix` / `style` / `docs` / `refactor` / `chore`
-- 标题用英文短句、命令式（"add ...", "fix ...", "rework ..."）
-- 描述可中英混用，写"为什么"而不是"做了什么"
+- Conventional commit：`feat` / `fix` / `style` / `docs` / `refactor` / `chore` / `ci`
+- 标题用英文短句、命令式（`add ...`, `fix ...`, `align ...`）
+- 正文可中英混用，优先说明「为什么」与验证证据
 
-## 4. 测试前仓库同步（dual-repo-test 用）
-
-开始双仓库测试前，先把两个仓库同步到目标分支（由人执行）：
+## 4. 双仓测试前同步（`desktop-dual-repo-test` 用）
 
 ```bash
-# Desktop (this repo)
-cd /path/to/Hermes-CN-Desktop
-git fetch origin
-git checkout main && git pull --ff-only origin main
-# or: git checkout <integration-branch> && git pull --ff-only
+# Desktop
+cd /path/to/Hermes-CN-Desktop && git fetch origin && git rev-parse --short HEAD
 
-# Core (sibling)
-cd /path/to/Hermes-CN-Core
-git fetch origin
-git checkout main && git pull --ff-only origin main
-# or: git checkout <feature-branch> && git pull --ff-only
+# Core（生产分支 release/v1.0-stable）
+cd /path/to/Hermes-CN-Core && git fetch origin && git rev-parse --short HEAD
 ```
 
-记录 SHA 用于测试报告（只读，编码代理可做）：
+## 5. 正式发版与官网同步
 
-```bash
-cd /path/to/Hermes-CN-Desktop && git rev-parse --short HEAD
-cd /path/to/Hermes-CN-Core && git rev-parse --short HEAD
-```
-
-## 5. 发版 / Landing 同步（release 流程用）
-
-- 打 tag、push tag 触发 `release-desktop.yml` / `release-runtime.yml`（例如 `git tag runtime-v0.16.0-cn.5; git push origin runtime-v0.16.0-cn.5`；桌面端 `git tag v0.8.0-rc4; git push origin v0.8.0-rc4`）。
-- stable/正式公开版本发完后同步 landing 仓库：为 `Eynzof/hermes-agent-cn-desktop-landing` 开独立分支（例如 `codex/update-desktop-latest-json`）→ 更新官网版本与 `https://desktop.hermesagent.org.cn/latest.json` 清单 → commit → 为 Desktop 与 Landing 两个仓库分别开 PR，并在 Desktop release PR 中提及 landing PR（或明确说明 landing 无需变更）。
-- RC / beta / alpha / canary 等预发布或内测版本**禁止**创建 landing 分支 / worktree、禁止更新官网、禁止让 `latest.json` 指向预发布版本。
+1. **Core 冻结 runtime**：在 `Eynzof/Hermes-CN-Core` 的 `release/v1.0-stable` 打并推送不可变 tag `runtime-vX.Y.Z-cn.N`，触发 `release-runtime.yml` 构建签名运行时；公开发布后 `sync-runtime-to-cnb.yml` 自动镜像至 CNB 公开 Release（`hermesagent-cn/Hermes-CN-Core`）。
+2. **Desktop 正式发版**：先在仓库 `docs/release/notes/vX.Y.Z.md` 完成发布说明并通过 `pnpm release:notes:check -- --tag vX.Y.Z --channel stable`，随后经由 `release-desktop.yml` 的 `workflow_dispatch` 按 `build`（建草稿验收）→ `publish`（公开并自动同步 CNB 公开 Release）→ `promote`（设为 GitHub `latest`）推进。
+3. **官网同步（仅限 stable 正式版）**：同步 `Hermes-Agent-CN-Community/hermes-agent-cn-desktop-landing`（更新 `latest.json`、`windows-latest.json` 及官网版本文案，直链指向 CNB 公开 Release），经独立 PR 审核部署。
+4. **预发布隔离**：RC / beta / alpha / canary 等预发布或内测版本**严禁**修改官网仓库，严禁让 `https://desktop.hermesagent.org.cn/latest.json` 指向预发布版本。
