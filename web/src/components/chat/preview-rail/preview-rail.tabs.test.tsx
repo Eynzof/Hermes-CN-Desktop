@@ -2,10 +2,16 @@
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getDefaultStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
+import {
+  __resetPreviewRailAutoOpenStateForTests,
+  previewRailDismissedSessionsAtom,
+} from "@/stores/preview-rail";
+import { PREVIEW_RAIL_WIDTH_STORAGE_KEY } from "../panel-resize";
 import type { ChatMessage } from "../chat-types";
 import { MessageTimeline } from "../message-timeline";
 import { SubagentChatContext } from "../subagent-panel";
@@ -15,6 +21,8 @@ import { clampRailWidth, PreviewRail, safeWideRailWidth } from "./preview-rail";
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY);
+  __resetPreviewRailAutoOpenStateForTests();
   delete window.__HERMES_RUNTIME__;
 });
 
@@ -298,7 +306,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
       fireEvent(target, event);
     };
 
-    // 1120x760 hostWidth=708: opening from closed starts directly at 348px (no 480px jump) and drags narrower past 360px
+    // 1120x760 hostWidth=708: opening from closed starts directly at 348px (no 480px jump) and drags narrower down to 320px floor
     const narrowRender = render(<NarrowHarness parentWidth={708} />);
     fireEvent.click(screen.getByTestId("open-rail-btn"));
     const narrowShell = screen.getByTestId("preview-rail-shell");
@@ -308,8 +316,12 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     dispatchPointer(narrowHandle, "pointerdown", 500);
     dispatchPointer(window, "pointermove", 548);
     dispatchPointer(window, "pointerup", 548);
-    expect(narrowShell.style.width).toBe("300px");
+    expect(narrowShell.style.width).toBe("320px");
+    expect(window.localStorage.getItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY)).toBe("320");
     narrowRender.unmount();
+
+    // Clear persisted width before testing default 1280x800 laptop baseline
+    window.localStorage.removeItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY);
 
     // 1280x800 hostWidth=868: default=480px, drag left 80px -> 560px (>530), wide toggle -> 608px (>560)
     const laptopRender = render(<NarrowHarness parentWidth={868} />);
@@ -472,5 +484,46 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
       if (prevDesktop === undefined) delete window.hermesDesktop;
       else window.hermesDesktop = prevDesktop;
     }
+  });
+
+  it("marks session as manually dismissed when user collapses PreviewRail so auto-open stops stealing focus", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <PreviewRail
+              sessionId="sess-manual-close"
+              workspaceRoot=""
+              open
+              active="artifacts"
+              onSelect={vi.fn()}
+              onClose={vi.fn()}
+            />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(getDefaultStore().get(previewRailDismissedSessionsAtom)["sess-manual-close"]).toBeFalsy();
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <PreviewRail
+              sessionId="sess-manual-close"
+              workspaceRoot=""
+              open={false}
+              active={null}
+              onSelect={vi.fn()}
+              onClose={vi.fn()}
+            />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(getDefaultStore().get(previewRailDismissedSessionsAtom)["sess-manual-close"]).toBe(true);
   });
 });

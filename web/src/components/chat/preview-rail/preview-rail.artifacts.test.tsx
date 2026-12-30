@@ -11,6 +11,10 @@ import {
   setExplicitProfileRouting,
 } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
+import {
+  __resetPreviewRailAutoOpenStateForTests,
+  ARTIFACT_AUTO_OPEN_STORAGE_KEY,
+} from "@/stores/preview-rail";
 import { ConfirmProvider } from "@/lib/use-confirm";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -26,6 +30,7 @@ import { PreviewRail } from "./preview-rail";
 
 afterEach(() => {
   cleanup();
+  __resetPreviewRailAutoOpenStateForTests();
   delete window.__HERMES_RUNTIME__;
   delete window.hermesDesktop;
   getDefaultStore().set(activeProfileAtom, "default");
@@ -1063,5 +1068,76 @@ describe("PreviewRail artifacts tab", () => {
     const openBtn = await screen.findByRole("button", { name: /在产物库中查看/ });
     fireEvent.click(openBtn);
     expect(screen.getByTestId("rail-loc").textContent).toBe("/artifacts?profile=work&slug=same");
+  });
+
+  it("toggles persistent auto-open preference in canvas toolbar and renders inline Mermaid canvas", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "local",
+      backendReady: true,
+    };
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.8",
+          release_date: "2026-12-30",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return { items: [], total: 0, projects: [], counts_by_kind: {}, indexed_at: null };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    store.set(activeArtifactSelectionAtom, {
+      slug: null,
+      sessionId: "sess-mmd",
+      profile: "default",
+      view: "preview",
+      inlineDraft: {
+        id: "mmd-hash-1",
+        title: "流程图 · Mermaid",
+        kind: "markdown",
+        language: "mermaid",
+        entryFile: "diagram.mmd",
+        content: "flowchart TD\n  A[开始] --> B[结束]",
+        sessionId: "sess-mmd",
+        profile: "default",
+      },
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-mmd"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    const toggle = await screen.findByTestId("artifacts-auto-open-toggle");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(window.localStorage.getItem(ARTIFACT_AUTO_OPEN_STORAGE_KEY)).toBe("false");
+
+    expect(screen.getByTestId("artifact-mermaid-canvas")).toBeTruthy();
   });
 });

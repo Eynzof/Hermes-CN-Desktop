@@ -1,5 +1,18 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ChatCopyIcon, ImDesktopIcon, ImMobileIcon, NavExternalIcon } from "@hermes/icons";
+import {
+  ChatCollapseIcon,
+  ChatCopyIcon,
+  ChatExpandIcon,
+  CtrlChevronDownIcon,
+  CtrlChevronUpIcon,
+  DocDownloadIcon,
+  DocImageIcon,
+  ImDesktopIcon,
+  ImMobileIcon,
+  NavExternalIcon,
+  SysWarnIcon,
+  UiSlidersIcon,
+} from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { buildArtifactSandboxUrl, type ArtifactSandboxInfo } from "@hermes/protocol";
 import {
@@ -8,10 +21,18 @@ import {
   openArtifactUrlInBrowser,
 } from "@/hooks/use-artifacts";
 import {
+  copyPngBase64ToClipboard,
+  desktopPreviewBridge,
+  downloadPngBase64,
+  type PreviewSnapshotResult,
+} from "@/lib/desktop-preview-bridge";
+import { buildSandboxConsoleBridgeScript } from "@/lib/jsx-sandbox-compiler";
+import {
   DEFAULT_RICH_COPY_TIMEOUT_MS,
   copyRichContentToClipboard,
 } from "@/lib/rich-copy";
 import { runtime } from "@/lib/runtime";
+import { sanitizeExportFilename } from "./artifact-meta";
 import {
   injectInlineHtmlTheme,
   postArtifactThemeToIframe,
@@ -19,6 +40,7 @@ import {
 } from "./artifact-theme";
 import s from "./artifacts.module.css";
 import ir from "./image-renderer.module.css";
+import ps from "./page-renderer.module.css";
 
 /**
  * Mandatory iframe sandbox flags for interactive HTML artifacts.
@@ -27,16 +49,81 @@ import ir from "./image-renderer.module.css";
  */
 export const ARTIFACT_IFRAME_SANDBOX = "allow-scripts allow-forms";
 
+export type PageViewport = "desktop" | "tablet" | "mobile";
+
+export const PAGE_VIEWPORT_STORAGE_KEY = "hermes:page-renderer:viewport";
+
+const MAX_CONSOLE_ERRORS = 50;
+
+export interface SandboxConsoleErrorEntry {
+  id: number;
+  source: "console.error" | "onerror" | "unhandledrejection";
+  message: string;
+  stack?: string;
+  timestamp: number;
+}
+
 export interface PageRendererProps {
   title: string;
   slug?: string | null;
   version?: number;
   entryFile: string;
-  /** Raw HTML text (used for browser/inline fallback when Rust sandbox is absent). */
+  /** Raw HTML or JSX/TSX text (used for browser/inline fallback or JSX compilation). */
   htmlContent?: string | null;
+  /** Optional loopback workspace preview URL (`/w/<ws-nonce>/...`) for local HTML files. */
+  workspacePreviewUrl?: string | null;
   sandboxInfo?: ArtifactSandboxInfo | null;
   showOpenInBrowser?: boolean;
   onNotice?: (tone: "ok" | "error" | "info", message: string) => void;
+}
+
+function readPersistedViewport(): PageViewport {
+  if (typeof window === "undefined") return "desktop";
+  try {
+    const raw = window.localStorage?.getItem(PAGE_VIEWPORT_STORAGE_KEY);
+    if (raw === "desktop" || raw === "tablet" || raw === "mobile") {
+      return raw;
+    }
+  } catch {
+    // Storage unavailable in restricted context.
+  }
+  return "desktop";
+}
+
+function writePersistedViewport(viewport: PageViewport): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage?.setItem(PAGE_VIEWPORT_STORAGE_KEY, viewport);
+  } catch {
+    // Ignore quota / privacy mode errors.
+  }
+}
+
+export function isJsxEntryFile(entryFile: string): boolean {
+  return /\.(?:jsx|tsx)$/i.test(entryFile.trim());
+}
+
+function injectConsoleBridgeIntoHtml(html: string): string {
+  if (html.includes("data-hermes-console-bridge")) return html;
+  const script = buildSandboxConsoleBridgeScript();
+  const headMatch = html.match(/<head(?:\s[^>]*)?>/i);
+  if (headMatch && typeof headMatch.index === "number") {
+    const pos = headMatch.index + headMatch[0].length;
+    return `${html.slice(0, pos)}${script}${html.slice(pos)}`;
+  }
+  const doctypeMatch = html.match(/^\s*<!doctype[^>]*>/i);
+  if (doctypeMatch && typeof doctypeMatch.index === "number") {
+    const pos = doctypeMatch.index + doctypeMatch[0].length;
+    return `${html.slice(0, pos)}${script}${html.slice(pos)}`;
+  }
+  return `${script}${html}`;
+}
+
+function parseConsoleSource(raw: unknown): SandboxConsoleErrorEntry["source"] {
+  if (raw === "console.error" || raw === "onerror" || raw === "unhandledrejection") {
+    return raw;
+  }
+  return "console.error";
 }
 
 export function PageRenderer({
@@ -45,6 +132,7 @@ export function PageRenderer({
   version,
   entryFile,
   htmlContent,
+  workspacePreviewUrl,
   sandboxInfo,
   showOpenInBrowser = true,
   onNotice,
@@ -53,12 +141,33 @@ export function PageRenderer({
   const ownerProfile = useContext(ArtifactOwnerProfileContext);
   const activeTheme = config.theme;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+
+  const [viewport, setViewportState] = useState<PageViewport>(() => readPersistedViewport());
+  const [fullscreen, setFullscreen] = useState(false);
+  const [consoleErrors, setConsoleErrors] = useState<SandboxConsoleErrorEntry[]>([]);
+  const [consoleExpanded, setConsoleExpanded] = useState(false);
+  const [capturingSnapshot, setCapturingSnapshot] = useState(false);
+  const [lastSnapshot, setLastSnapshot] = useState<PreviewSnapshotResult | null>(null);
   const [richCopyState, setRichCopyState] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const [jsxCompileState, setJsxCompileState] = useState<{
+    key: string;
+    html: string | null;
+    error: string | null;
+    loading: boolean;
+  }>({ key: "", html: null, error: null, loading: false });
+
   const copyTimerRef = useRef<number | null>(null);
   const copyMountedRef = useRef(true);
   const copySeqRef = useRef(0);
   const copyAbortRef = useRef<AbortController | null>(null);
+  const consoleSeqRef = useRef(0);
+
+  const isJsx = useMemo(() => isJsxEntryFile(entryFile), [entryFile]);
+
+  const setViewport = useCallback((next: PageViewport) => {
+    setViewportState(next);
+    writePersistedViewport(next);
+  }, []);
 
   useEffect(() => {
     copyMountedRef.current = true;
@@ -74,12 +183,69 @@ export function PageRenderer({
   // Capture initial theme query params per artifact version so switching themes
   // pushes `postMessage` hot-updates instead of reloading the iframe.
   const initialThemeRef = useRef({ key: "", theme: activeTheme });
-  const identityKey = `${slug ?? "inline"}:${version ?? 0}:${entryFile}:${sandboxInfo?.baseUrl ?? ""}:${sandboxInfo?.nonce ?? ""}`;
+  const identityKey = `${slug ?? "inline"}:${version ?? 0}:${entryFile}:${workspacePreviewUrl ?? ""}:${sandboxInfo?.baseUrl ?? ""}:${sandboxInfo?.nonce ?? ""}`;
   if (initialThemeRef.current.key !== identityKey) {
     initialThemeRef.current = { key: identityKey, theme: activeTheme };
   }
 
+  // Compile JSX/TSX lazily via sucrase when entryFile is `.jsx` / `.tsx`.
+  const jsxSourceKey = isJsx ? `${identityKey}:${htmlContent ?? ""}` : "";
+  useEffect(() => {
+    if (!isJsx) return;
+    let cancelled = false;
+    setJsxCompileState({ key: jsxSourceKey, html: null, error: null, loading: true });
+
+    void (async () => {
+      try {
+        let source = typeof htmlContent === "string" ? htmlContent : "";
+        if (!source && slug && version) {
+          const fetched = await getArtifactContent(slug, version, entryFile, ownerProfile ?? undefined);
+          if (cancelled) return;
+          source = fetched.encoding === "utf-8" ? fetched.content : "";
+        }
+        if (!source.trim()) {
+          if (!cancelled) {
+            setJsxCompileState({
+              key: jsxSourceKey,
+              html: null,
+              error: "组件源码为空，暂无法编译预览。",
+              loading: false,
+            });
+          }
+          return;
+        }
+        const { compileJsxToSandboxHtml } = await import("@/lib/jsx-sandbox-compiler");
+        const compiled = await compileJsxToSandboxHtml(source, {
+          title,
+          isTypeScript: /\.tsx$/i.test(entryFile),
+          theme: initialThemeRef.current.theme,
+        });
+        if (cancelled) return;
+        setJsxCompileState({
+          key: jsxSourceKey,
+          html: compiled.html,
+          error: compiled.ok ? null : (compiled.error ?? "JSX 编译失败"),
+          loading: false,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setJsxCompileState({
+          key: jsxSourceKey,
+          html: null,
+          error: err instanceof Error ? err.message : String(err),
+          loading: false,
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [entryFile, htmlContent, isJsx, jsxSourceKey, ownerProfile, slug, title, version]);
+
   const sandboxUrl = useMemo(() => {
+    if (isJsx) return null;
+    if (workspacePreviewUrl) return workspacePreviewUrl;
     if (!sandboxInfo || !slug || !version) return null;
     try {
       const initialTheme = initialThemeRef.current.theme;
@@ -93,15 +259,19 @@ export function PageRenderer({
     } catch {
       return null;
     }
-  }, [entryFile, sandboxInfo, slug, version]);
+  }, [entryFile, isJsx, sandboxInfo, slug, version, workspacePreviewUrl]);
 
   const fallbackSrcDoc = useMemo(() => {
+    if (isJsx) {
+      return jsxCompileState.key === jsxSourceKey ? jsxCompileState.html : null;
+    }
     if (sandboxUrl || typeof htmlContent !== "string") return null;
-    return injectInlineHtmlTheme(htmlContent, initialThemeRef.current.theme);
-  }, [htmlContent, sandboxUrl]);
+    const themed = injectInlineHtmlTheme(htmlContent, initialThemeRef.current.theme);
+    return injectConsoleBridgeIntoHtml(themed);
+  }, [htmlContent, isJsx, jsxCompileState.html, jsxCompileState.key, jsxSourceKey, sandboxUrl]);
 
   const iframeLoadedRef = useRef(false);
-  const useWebappPreviewShell = !sandboxUrl && runtime.isGatewayWebapp() && Boolean(fallbackSrcDoc);
+  const useWebappPreviewShell = !sandboxUrl && !isJsx && runtime.isGatewayWebapp() && Boolean(fallbackSrcDoc);
   const webappPreviewUrl = useWebappPreviewShell
     ? `${runtime.getBasePath()}/assets/webapp-preview.html`
     : null;
@@ -139,6 +309,7 @@ export function PageRenderer({
     syncTheme();
   }, [syncTheme]);
 
+  // Reset rich-copy state, console error log, and snapshot banner on document change.
   useEffect(() => {
     copySeqRef.current += 1;
     copyAbortRef.current?.abort();
@@ -148,7 +319,55 @@ export function PageRenderer({
       copyTimerRef.current = null;
     }
     setRichCopyState("idle");
+    setConsoleErrors([]);
+    setConsoleExpanded(false);
+    setLastSnapshot(null);
   }, [htmlContent, identityKey, ownerProfile]);
+
+  // Strict message listener for sandbox console errors & Escape forwarding.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const iframeWindow = iframeRef.current?.contentWindow;
+      if (!iframeWindow || event.source !== iframeWindow) return;
+      const payload = event.data as Record<string, unknown> | null | undefined;
+      if (!payload || typeof payload !== "object") return;
+
+      if (payload.type === "hermes:sandbox-escape") {
+        setFullscreen(false);
+        return;
+      }
+
+      if (payload.type === "hermes:sandbox-console" && payload.level === "error") {
+        const message = typeof payload.message === "string" ? payload.message : "";
+        if (!message) return;
+        const entry: SandboxConsoleErrorEntry = {
+          id: (consoleSeqRef.current += 1),
+          source: parseConsoleSource(payload.source),
+          message,
+          stack: typeof payload.stack === "string" ? payload.stack : undefined,
+          timestamp: typeof payload.timestamp === "number" ? payload.timestamp : Date.now(),
+        };
+        setConsoleErrors((prev) => [...prev.slice(-(MAX_CONSOLE_ERRORS - 1)), entry]);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  // Escape exits fullscreen mode before bubbling to outer rail shortcuts.
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [fullscreen]);
 
   const resolvePageRelativeAsset = useCallback(
     async (rawSrc: string, signal?: AbortSignal): Promise<string | null> => {
@@ -282,6 +501,56 @@ export function PageRenderer({
     }
   };
 
+  const handleCaptureSnapshot = async () => {
+    const iframe = iframeRef.current;
+    if (!iframe || capturingSnapshot) return;
+    setCapturingSnapshot(true);
+    try {
+      const rect = iframe.getBoundingClientRect();
+      const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+      const result = await desktopPreviewBridge.capturePreviewSnapshot({
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+        devicePixelRatio: dpr,
+      });
+      if (!result) {
+        onNotice?.("info", "当前环境暂不支持原生预览截图（需桌面端本地支持）");
+        return;
+      }
+      setLastSnapshot(result);
+      const copied = await copyPngBase64ToClipboard(result.pngBase64);
+      onNotice?.(
+        "ok",
+        copied
+          ? `已截取预览区（${result.width}×${result.height}）并复制到剪贴板`
+          : `已截取预览区（${result.width}×${result.height}），可点击「另存为 PNG」保存`,
+      );
+    } catch (error) {
+      onNotice?.("error", error instanceof Error ? error.message : "预览区截图失败");
+    } finally {
+      setCapturingSnapshot(false);
+    }
+  };
+
+  const handleCopySnapshotAgain = async () => {
+    if (!lastSnapshot) return;
+    const ok = await copyPngBase64ToClipboard(lastSnapshot.pngBase64);
+    onNotice?.(ok ? "ok" : "error", ok ? "已复制截图到剪贴板" : "复制截图失败，请尝试另存为 PNG");
+  };
+
+  const handleDownloadSnapshot = async () => {
+    if (!lastSnapshot) return;
+    try {
+      const filename = sanitizeExportFilename(title, "png");
+      const saved = await downloadPngBase64(filename, lastSnapshot.pngBase64);
+      if (saved) onNotice?.("ok", `已保存截图：${saved}`);
+    } catch (error) {
+      onNotice?.("error", error instanceof Error ? error.message : "保存截图失败");
+    }
+  };
+
   const handleOpenInBrowser = async () => {
     if (!sandboxUrl) return;
     try {
@@ -291,12 +560,24 @@ export function PageRenderer({
     }
   };
 
+  if (isJsx && jsxCompileState.loading) {
+    return <div className={s.emptyState}>正在离线编译 JSX 组件…</div>;
+  }
+
   if (!sandboxUrl && !fallbackSrcDoc) {
-    return <div className={s.emptyState}>正在准备沙箱预览…</div>;
+    return (
+      <div className={s.emptyState}>
+        {isJsx && jsxCompileState.error ? jsxCompileState.error : "正在准备沙箱预览…"}
+      </div>
+    );
   }
 
   return (
-    <>
+    <div
+      className={ps.pageRoot}
+      data-testid="page-renderer-root"
+      data-fullscreen={fullscreen ? "true" : undefined}
+    >
       <div className={s.subToolbar}>
         <div className={s.actionGroup}>
           <div className={s.segmented} role="group" aria-label="视口宽度切换">
@@ -312,6 +593,15 @@ export function PageRenderer({
             <button
               type="button"
               className={s.segBtn}
+              data-active={viewport === "tablet" ? "true" : undefined}
+              onClick={() => setViewport("tablet")}
+            >
+              <UiSlidersIcon size={12} aria-hidden="true" />
+              平板 768px
+            </button>
+            <button
+              type="button"
+              className={s.segBtn}
               data-active={viewport === "mobile" ? "true" : undefined}
               onClick={() => setViewport("mobile")}
             >
@@ -319,31 +609,66 @@ export function PageRenderer({
               移动端 390px
             </button>
           </div>
-          {sandboxInfo?.pureOffline ? (
+          {isJsx ? <span className={s.assetBadge}>JSX 离线沙箱</span> : null}
+          {!isJsx && sandboxInfo?.pureOffline ? (
             <span className={s.assetBadge}>纯离线沙箱</span>
           ) : null}
         </div>
         <div className={s.actionGroup}>
           <button
             type="button"
-            className={`${s.actionBtn} ${ir.copyActionBtn}`}
-            data-testid="page-rich-copy-btn"
-            data-copy-state={richCopyState}
-            disabled={richCopyState === "copying"}
-            title="复制富文本（适配公众号 / 小红书）"
-            aria-label="复制富文本（公众号/小红书）"
-            onClick={() => void handleCopyRichText()}
+            className={s.actionBtn}
+            data-testid="page-snapshot-btn"
+            disabled={capturingSnapshot}
+            title="截取当前预览区并复制或保存 PNG"
+            onClick={() => void handleCaptureSnapshot()}
           >
-            <ChatCopyIcon size={12} aria-hidden="true" />
-            {richCopyState === "copying"
-              ? "复制中…"
-              : richCopyState === "copied"
-                ? "已复制富文本"
-                : richCopyState === "error"
-                  ? "复制失败"
-                  : "复制富文本"}
+            <DocImageIcon size={12} aria-hidden="true" />
+            {capturingSnapshot ? "截图中…" : "截图"}
           </button>
-          {showOpenInBrowser && sandboxUrl ? (
+          <button
+            type="button"
+            className={s.actionBtn}
+            data-testid="page-fullscreen-btn"
+            data-active={fullscreen ? "true" : undefined}
+            aria-pressed={fullscreen}
+            title={fullscreen ? "退出全屏（Esc）" : "全屏查看"}
+            onClick={() => setFullscreen((prev) => !prev)}
+          >
+            {fullscreen ? (
+              <>
+                <ChatCollapseIcon size={12} aria-hidden="true" />
+                退出全屏
+              </>
+            ) : (
+              <>
+                <ChatExpandIcon size={12} aria-hidden="true" />
+                全屏
+              </>
+            )}
+          </button>
+          {!isJsx ? (
+            <button
+              type="button"
+              className={`${s.actionBtn} ${ir.copyActionBtn}`}
+              data-testid="page-rich-copy-btn"
+              data-copy-state={richCopyState}
+              disabled={richCopyState === "copying"}
+              title="复制富文本（适配公众号 / 小红书）"
+              aria-label="复制富文本（公众号/小红书）"
+              onClick={() => void handleCopyRichText()}
+            >
+              <ChatCopyIcon size={12} aria-hidden="true" />
+              {richCopyState === "copying"
+                ? "复制中…"
+                : richCopyState === "copied"
+                  ? "已复制富文本"
+                  : richCopyState === "error"
+                    ? "复制失败"
+                    : "复制富文本"}
+            </button>
+          ) : null}
+          {showOpenInBrowser && sandboxUrl && !workspacePreviewUrl ? (
             <button
               type="button"
               className={s.actionBtn}
@@ -356,20 +681,110 @@ export function PageRenderer({
         </div>
       </div>
 
-      <div className={s.pageStage} data-viewport={viewport}>
-        <iframe
-          ref={iframeRef}
-          className={s.pageIframe}
-          data-testid="artifact-page-iframe"
-          data-viewport={viewport}
-          title={title}
-          src={sandboxUrl ?? webappPreviewUrl ?? undefined}
-          srcDoc={sandboxUrl || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
-          sandbox={ARTIFACT_IFRAME_SANDBOX}
-          referrerPolicy="no-referrer"
-          onLoad={handleIframeLoad}
-        />
+      {isJsx && jsxCompileState.error ? (
+        <div className={ps.jsxNotice} role="status" data-testid="page-jsx-error-banner">
+          <span>{jsxCompileState.error}</span>
+        </div>
+      ) : null}
+
+      {lastSnapshot ? (
+        <div className={ps.snapshotBar} role="status" data-testid="page-snapshot-bar">
+          <span>
+            已截取预览区（{lastSnapshot.width}×{lastSnapshot.height}）
+          </span>
+          <div className={ps.snapshotActions}>
+            <button
+              type="button"
+              className={s.actionBtn}
+              data-testid="page-snapshot-copy-btn"
+              onClick={() => void handleCopySnapshotAgain()}
+            >
+              <ChatCopyIcon size={12} aria-hidden="true" />
+              复制图片
+            </button>
+            <button
+              type="button"
+              className={s.actionBtn}
+              data-testid="page-snapshot-save-btn"
+              onClick={() => void handleDownloadSnapshot()}
+            >
+              <DocDownloadIcon size={12} aria-hidden="true" />
+              另存为 PNG
+            </button>
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => setLastSnapshot(null)}
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className={ps.stage} data-viewport={viewport}>
+        <div className={ps.viewportFrame} data-viewport={viewport}>
+          <iframe
+            ref={iframeRef}
+            className={ps.iframe}
+            style={{ border: 0 }}
+            data-testid="artifact-page-iframe"
+            data-viewport={viewport}
+            title={title}
+            src={sandboxUrl ?? webappPreviewUrl ?? undefined}
+            srcDoc={sandboxUrl || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
+            sandbox={ARTIFACT_IFRAME_SANDBOX}
+            referrerPolicy="no-referrer"
+            onLoad={handleIframeLoad}
+          />
+        </div>
       </div>
-    </>
+
+      {consoleErrors.length > 0 ? (
+        <div className={ps.consoleBar} data-testid="page-console-bar">
+          <div className={ps.consoleHeader}>
+            <button
+              type="button"
+              className={ps.consoleToggle}
+              data-testid="page-console-toggle"
+              aria-expanded={consoleExpanded}
+              onClick={() => setConsoleExpanded((prev) => !prev)}
+            >
+              <SysWarnIcon size={12} aria-hidden="true" />
+              <span>控制台报错</span>
+              <span className={ps.consoleCount}>{consoleErrors.length}</span>
+              {consoleExpanded ? (
+                <CtrlChevronDownIcon size={12} aria-hidden="true" />
+              ) : (
+                <CtrlChevronUpIcon size={12} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              className={ps.consoleClearBtn}
+              onClick={() => {
+                setConsoleErrors([]);
+                setConsoleExpanded(false);
+              }}
+            >
+              清空
+            </button>
+          </div>
+          {consoleExpanded ? (
+            <div className={ps.consoleList} role="log" aria-label="沙箱控制台报错日志">
+              {consoleErrors.map((entry) => (
+                <div key={entry.id} className={ps.consoleItem}>
+                  <div className={ps.consoleItemHead}>
+                    <span className={ps.consoleSourceBadge}>{entry.source}</span>
+                    <span className={ps.consoleMessage}>{entry.message}</span>
+                  </div>
+                  {entry.stack ? <pre className={ps.consoleStack}>{entry.stack}</pre> : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
