@@ -59,11 +59,15 @@ import {
   resolveSkillsManagementScope,
   SkillDetail,
   SkillMarket,
-  SkillRow,
   UserEmptyState,
   type SkillLang,
   type SkillTab,
 } from "./skills-panels";
+import {
+  groupBuiltinByCategory,
+  SkillCategoryGroup,
+  useSkillCategoryCollapse,
+} from "./skill-category-group";
 export { CategorySwitch, childPath, resolveSkillsManagementScope, suggestedSkillCopyName };
 import s from "./skills.module.css";
 
@@ -141,6 +145,8 @@ export function SkillsRoute() {
   }, [awaitingDeepLink, scope, setSearchParams]);
 
   const { data: skills, dataUpdatedAt, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
+  const skillsRef = useRef(skills);
+  skillsRef.current = skills;
   const bundledQuery = useBundledSkills(scope);
   const switchBundled = useSwitchBundledSkills(scope);
   const bundledStatus = bundledQuery.data ?? null;
@@ -174,6 +180,7 @@ export function SkillsRoute() {
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  const { isCategoryOpen, toggleCategory, ensureExpanded } = useSkillCategoryCollapse(tab, search);
   const [lang, setLang] = useState<Lang>("zh");
   const [userActionMessage, setUserActionMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const pendingDeepLinkSkillRef = useRef<string | null>(null);
@@ -202,6 +209,7 @@ export function SkillsRoute() {
   } = useSkillEditorSession({
     managedProfileName,
     onRestoredDraft: (restoredName) => {
+      ensureExpanded("user", resolveSkillCategory(restoredName, skillsRef.current?.find((sk) => sk.name === restoredName)?.category));
       setTab("user");
       syncUrlTab("user");
       setSelectedName(restoredName);
@@ -274,6 +282,7 @@ export function SkillsRoute() {
         return;
       }
       clearEditing();
+      ensureExpanded("user", resolveSkillCategory(name, skillsRef.current?.find((sk) => sk.name === name)?.category));
       setSelectedName(name);
       setFilter("all");
       setSearch("");
@@ -345,6 +354,7 @@ export function SkillsRoute() {
       () => {
         pendingDeepLinkSkillRef.current = null;
         const nextTab: Tab = isUserSkill(target) ? "user" : "builtin";
+        ensureExpanded(nextTab, resolveSkillCategory(target.name, target.category));
         setTab(nextTab);
         setFilter("all");
         setSearch("");
@@ -356,7 +366,7 @@ export function SkillsRoute() {
         stripSkillQuery();
       },
     );
-  }, [active, editingTarget, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
+  }, [active, editingTarget, ensureExpanded, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
 
   // 过滤 + 搜索
   const filtered = useMemo(() => {
@@ -380,6 +390,12 @@ export function SkillsRoute() {
       return haystack.includes(q);
     });
   }, [currentList, filter, search]);
+
+  const builtinByCategory = useMemo(() => groupBuiltinByCategory(builtin), [builtin]);
+  const handleSwitchCategory = useCallback(
+    (action: "enable" | "disable", names: string[]) => switchBundled.mutate({ action, names }),
+    [switchBundled],
+  );
 
   // 按类目分组
   const grouped = useMemo(() => {
@@ -580,6 +596,7 @@ export function SkillsRoute() {
         <OfflineOfficialSkillsPanel
           profileOverride={scope}
           onOpenInstalledSkill={(name) => {
+            ensureExpanded("user", resolveSkillCategory(name, skillsRef.current?.find((sk) => sk.name === name)?.category));
             setTab("user");
             syncUrlTab("user");
             setFilter("all");
@@ -668,52 +685,26 @@ export function SkillsRoute() {
                 <div className={s.statePane}>没有匹配的技能。</div>
               ) : (
                 grouped.map(([category, items]) => (
-                  <div key={category}>
-                    <div className={s.groupHead}>
-                      <span className={s.groupHeadCn}>{translateCategory(category)}</span>
-                      <span className={s.groupHeadEn}>{category}</span>
-                      <span className={s.groupHeadNum}>{items.length}</span>
-                      {tab === "builtin" && bundledStatus && (() => {
-                        const categoryBuiltin = builtin.filter(
-                          (sk) => resolveSkillCategory(sk.name, sk.category) === category,
-                        );
-                        const switchableInCategory = categoryBuiltin.filter(
-                          (sk) => !isRequiredCoreSkill(sk, essential),
-                        );
-                        const lockedInCategory = categoryBuiltin.length - switchableInCategory.length;
-                        return (
-                          <CategorySwitch
-                            label={translateCategory(category)}
-                            // 整组开关管这个分类的全部可停用内置技能，和当前的搜索、筛选无关，自动跳过系统必选。
-                            skills={switchableInCategory}
-                            lockedCount={lockedInCategory}
-                            pending={switchBundled.isPending}
-                            onSwitch={(action, names) => switchBundled.mutate({ action, names })}
-                          />
-                        );
-                      })()}
-                    </div>
-                    {items.map((sk) => {
-                      const required = isRequiredCoreSkill(sk, essential);
-                      return (
-                        <SkillRow
-                          key={sk.name}
-                          skill={sk}
-                          active={selected?.name === sk.name}
-                          onSelect={() => {
-                            if (sk.name === selected?.name) return;
-                            runAfterDiscardGuard(() => {
-                              setSelectedName(sk.name);
-                            });
-                          }}
-                          onToggle={() => void handleToggleSkill(sk)}
-                          showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
-                          essential={required}
-                          pending={isSkillTogglePending(sk.name)}
-                        />
-                      );
-                    })}
-                  </div>
+                  <SkillCategoryGroup
+                    key={`${tab}:${category}`}
+                    category={category}
+                    label={translateCategory(category)}
+                    items={items}
+                    open={isCategoryOpen(category)}
+                    onToggle={() => toggleCategory(category)}
+                    tab={tab}
+                    selectedSkillName={selected?.name ?? null}
+                    essential={essential}
+                    isSkillTogglePending={isSkillTogglePending}
+                    onSelectSkill={(sk) => {
+                      if (sk.name === selected?.name) return;
+                      runAfterDiscardGuard(() => { setSelectedName(sk.name); });
+                    }}
+                    onToggleSkill={(sk) => void handleToggleSkill(sk)}
+                    categoryBuiltinSkills={tab === "builtin" && bundledStatus ? (builtinByCategory.get(category) ?? []) : undefined}
+                    switchPending={switchBundled.isPending}
+                    onSwitchCategory={tab === "builtin" && bundledStatus ? handleSwitchCategory : undefined}
+                  />
                 ))
               )}
 
