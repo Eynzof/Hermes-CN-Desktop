@@ -152,9 +152,10 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     expect(screen.queryByRole("button", { name: "关闭预览面板" })).toBeNull();
   });
 
-  it("opens right panel 子 Agent tab when clicking message-stream subagent entries", () => {
+  it("opens Layer 3 drill-down (or falls back to 子 Agent tab) when clicking message-stream subagent entries", () => {
     const openSubagentPanel = vi.fn();
-    render(
+    const openSubagentDetail = vi.fn();
+    const { rerender } = render(
       <SubagentChatContext.Provider value={{ openSubagentPanel }}>
         <ToolActivity
           entries={[
@@ -186,8 +187,33 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
       </SubagentChatContext.Provider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "查看子 Agent" }));
+    // InlineDelegateCard renders directly in message stream (falls back to openSubagentPanel when openSubagentDetail is absent).
+    fireEvent.click(screen.getByTestId("inline-delegate-row"));
     fireEvent.click(screen.getByRole("button", { name: "在子 Agent 面板查看" }));
+    expect(openSubagentPanel).toHaveBeenCalledTimes(2);
+
+    // When openSubagentDetail is wired and subagent_id is known, clicking the row opens Layer 3 drill-down instead of right sidebar.
+    rerender(
+      <SubagentChatContext.Provider value={{ openSubagentPanel, openSubagentDetail }}>
+        <ToolActivity
+          entries={[
+            {
+              kind: "tool",
+              tool: {
+                tool_id: "delegate-2",
+                name: "delegate_task",
+                status: "done",
+                startedAt: 1,
+                arguments: { goal: "排查问题" },
+                summary: JSON.stringify({ subagent_id: "sa-live-1", status: "completed", summary: "ok" }),
+              },
+            },
+          ]}
+        />
+      </SubagentChatContext.Provider>,
+    );
+    fireEvent.click(screen.getByTestId("inline-delegate-row"));
+    expect(openSubagentDetail).toHaveBeenCalledWith("sa-live-1", expect.objectContaining({ id: "sa-live-1" }));
     expect(openSubagentPanel).toHaveBeenCalledTimes(2);
   });
 

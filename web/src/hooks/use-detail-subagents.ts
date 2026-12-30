@@ -1,9 +1,11 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSetAtom } from "jotai";
 import type { ComposerSubagentsProps } from "@/components/chat/composer-types";
+import type { SubagentDrilldownProps } from "@/components/chat/subagent-drilldown";
 import {
   useSessionCliDelegations,
   useSessionSubagents,
+  type SubagentChatContextValue,
 } from "@/components/chat/subagent-panel";
 import { useSubagentHydration } from "@/hooks/use-subagent-hydration";
 import {
@@ -11,7 +13,11 @@ import {
   clearFinishedCliDelegationsAtom,
   delegationsForProfile,
 } from "@/stores/cli-delegations";
-import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
+import {
+  activeSubagentCount,
+  clearFinishedSubagentsAtom,
+  type SubagentProgress,
+} from "@/stores/subagents";
 
 export interface UseDetailSubagentsParams {
   taskId?: string;
@@ -22,9 +28,15 @@ export interface UseDetailSubagentsParams {
   onOpenSubagentPanel: () => void;
 }
 
+interface DrilldownTarget {
+  id: string;
+  fallback?: SubagentProgress;
+}
+
 /**
  * Coordinates subagent store lookup, `subagent.list` reload/reconnect hydration,
- * CLI delegation scoping, cleanup actions, and composer peer-capsule props for DetailRoute.
+ * CLI delegation scoping, cleanup actions, composer peer-capsule props, and
+ * Layer 3 full-fidelity drill-down state for DetailRoute.
  */
 export function useDetailSubagents({
   taskId,
@@ -60,6 +72,22 @@ export function useDetailSubagents({
   const subagentActive =
     activeSubagentCount(subagents) + activeCliDelegationCount(cliDelegations);
 
+  const [drilldownTarget, setDrilldownTarget] = useState<DrilldownTarget | null>(null);
+
+  // Close any open drill-down overlay cleanly whenever the viewed session or profile switches.
+  const scopeRef = useRef({ ownerProfile, taskId, gatewaySessionId });
+  useEffect(() => {
+    const prev = scopeRef.current;
+    const profileChanged = prev.ownerProfile !== ownerProfile;
+    const taskChanged = prev.taskId !== taskId;
+    const fallbackSessionChanged =
+      !taskId && Boolean(prev.gatewaySessionId && prev.gatewaySessionId !== gatewaySessionId);
+    scopeRef.current = { ownerProfile, taskId, gatewaySessionId };
+    if (profileChanged || taskChanged || fallbackSessionChanged) {
+      setDrilldownTarget(null);
+    }
+  }, [gatewaySessionId, ownerProfile, taskId]);
+
   const clearFinishedSubagents = useSetAtom(clearFinishedSubagentsAtom);
   const clearFinishedCliDelegations = useSetAtom(clearFinishedCliDelegationsAtom);
   const clearFinishedDelegationRows = useCallback(() => {
@@ -81,12 +109,21 @@ export function useDetailSubagents({
     usageGatewaySessionId,
   ]);
 
-  const onOpenSubagentDetail = useCallback(
-    (_subagentId: string) => {
-      onOpenSubagentPanel();
+  const openSubagentDetail = useCallback(
+    (subagentId: string, fallback?: SubagentProgress) => {
+      const id = subagentId.trim();
+      if (!id) return;
+      setDrilldownTarget((prev) => ({
+        id,
+        fallback: fallback ?? (prev?.id === id ? prev.fallback : undefined),
+      }));
     },
-    [onOpenSubagentPanel],
+    [],
   );
+
+  const closeSubagentDetail = useCallback(() => {
+    setDrilldownTarget(null);
+  }, []);
 
   const onSubagentContinued = useCallback(() => {
     void hydration.refresh();
@@ -97,11 +134,52 @@ export function useDetailSubagents({
       sessionId: gatewaySessionId,
       ownerProfile,
       subagents,
-      onOpenSubagentDetail,
+      activeDetailId: drilldownTarget?.id ?? null,
+      onOpenSubagentDetail: openSubagentDetail,
       onSubagentContinued,
     }),
-    [gatewaySessionId, onOpenSubagentDetail, onSubagentContinued, ownerProfile, subagents],
+    [
+      drilldownTarget?.id,
+      gatewaySessionId,
+      onSubagentContinued,
+      openSubagentDetail,
+      ownerProfile,
+      subagents,
+    ],
   );
+
+  const subagentChatContextValue = useMemo<SubagentChatContextValue>(
+    () => ({
+      openSubagentPanel: onOpenSubagentPanel,
+      openSubagentDetail,
+      subagents,
+      sessionId: gatewaySessionId,
+      ownerProfile,
+    }),
+    [gatewaySessionId, onOpenSubagentPanel, openSubagentDetail, ownerProfile, subagents],
+  );
+
+  const drilldownProps = useMemo<Omit<SubagentDrilldownProps, "onQuoteToMain"> | null>(() => {
+    if (!drilldownTarget) return null;
+    return {
+      activeId: drilldownTarget.id,
+      subagents,
+      fallbackSubagent: drilldownTarget.fallback ?? null,
+      sessionId: gatewaySessionId,
+      ownerProfile,
+      onSelectSubagent: openSubagentDetail,
+      onClose: closeSubagentDetail,
+      onSubagentContinued,
+    };
+  }, [
+    closeSubagentDetail,
+    drilldownTarget,
+    gatewaySessionId,
+    onSubagentContinued,
+    openSubagentDetail,
+    ownerProfile,
+    subagents,
+  ]);
 
   return {
     gatewaySessionId,
@@ -110,5 +188,8 @@ export function useDetailSubagents({
     subagentActive,
     clearFinishedDelegationRows,
     composerSubagents,
+    openSubagentDetail,
+    subagentChatContextValue,
+    drilldownProps,
   };
 }

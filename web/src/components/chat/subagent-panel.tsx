@@ -130,6 +130,14 @@ function SubagentToneBadge({ tone }: { tone: SubagentAggregateTone }) {
 export interface SubagentChatContextValue {
   /** Opens the right panel and switches directly to the 子 Agent tab. */
   openSubagentPanel: () => void;
+  /** Opens Layer 3 full-fidelity drill-down for a specific subagent. */
+  openSubagentDetail?: (subagentId: string, fallback?: SubagentProgress) => void;
+  /** Profile-scoped live subagents for the current session (for Layer 1 inline card join). */
+  subagents?: readonly SubagentProgress[];
+  /** Current gateway session ID for direct store lookups. */
+  sessionId?: string;
+  /** Owning profile name for strict multi-profile isolation. */
+  ownerProfile?: string;
 }
 
 export const SubagentChatContext = createContext<SubagentChatContextValue | null>(null);
@@ -483,6 +491,8 @@ export interface SubagentPanelContentProps {
   showToolbarClear?: boolean;
   /** Optional low-weight Swarm / Zerg mode switcher tucked inside the tab. */
   swarmMode?: SessionSwarmModeController;
+  /** Opens Layer 3 full-fidelity drill-down for a native subagent row. */
+  onOpenSubagentDetail?: (subagentId: string) => void;
 }
 
 export function SubagentPanelContent({
@@ -493,11 +503,18 @@ export function SubagentPanelContent({
   onClearFinished,
   showToolbarClear = true,
   swarmMode,
+  onOpenSubagentDetail,
 }: SubagentPanelContentProps) {
   const { steer, stop, stopAll } = useSubagentControl(sessionId, ownerProfile);
   const controls = useMemo(
-    () => (sessionId ? { steer, stop, stopAll } : null),
-    [sessionId, steer, stop, stopAll],
+    () =>
+      sessionId || onOpenSubagentDetail
+        ? {
+            ...(sessionId ? { steer, stop, stopAll } : {}),
+            ...(onOpenSubagentDetail ? { openDetail: onOpenSubagentDetail } : {}),
+          }
+        : null,
+    [onOpenSubagentDetail, sessionId, steer, stop, stopAll],
   );
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);

@@ -5,10 +5,11 @@ import { humanizeGatewayError } from "@/lib/gateway-result";
 import panelStyles from "./subagent-panel.module.css";
 import s from "./subagent-footer.module.css";
 
-export type SubagentControlContextValue = Pick<
-  ReturnType<typeof useSubagentControl>,
-  "steer" | "stop" | "stopAll"
->;
+export type SubagentControlContextValue = Partial<
+  Pick<ReturnType<typeof useSubagentControl>, "steer" | "stop" | "stopAll">
+> & {
+  openDetail?: (subagentId: string) => void;
+};
 
 export const SubagentControlContext = createContext<SubagentControlContextValue | null>(null);
 
@@ -17,11 +18,13 @@ export function SubagentFooter({
   showControls,
   acceptingSteer,
   leading,
+  onOpenDetail,
 }: {
   id: string;
   showControls: boolean;
   acceptingSteer?: boolean;
   leading?: ReactNode;
+  onOpenDetail?: () => void;
 }) {
   const controls = useContext(SubagentControlContext);
   const [steerText, setSteerText] = useState("");
@@ -49,15 +52,17 @@ export function SubagentFooter({
     setNotice("");
   }, [id]);
 
-  const canControl = showControls && Boolean(controls);
-  if (!leading && !canControl) return null;
+  const canControl = showControls && Boolean(controls?.steer && controls?.stop);
+  const handleOpenDetail =
+    onOpenDetail ?? (controls?.openDetail ? () => controls.openDetail!(id) : undefined);
+  if (!leading && !canControl && !handleOpenDetail) return null;
 
   const steerBlocked = acceptingSteer === false;
 
   const submitSteer = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = steerText.trim();
-    if (!controls || !trimmed || steerPending || stopping || steerBlocked) return;
+    if (!controls?.steer || !trimmed || steerPending || stopping || steerBlocked) return;
     setSteerPending(true);
     try {
       const result = await controls.steer(id, trimmed);
@@ -75,7 +80,7 @@ export function SubagentFooter({
   };
 
   const stop = async () => {
-    if (!controls) return;
+    if (!controls?.stop) return;
     setPending(true);
     try {
       const result = await controls.stop(id);
@@ -113,18 +118,25 @@ export function SubagentFooter({
       ) : null}
       <div className={panelStyles.controlRow}>
         {leading ? <div className={panelStyles.controlLeading}>{leading}</div> : null}
-        {canControl ? (
+        {canControl || handleOpenDetail ? (
           <div className={panelStyles.controlButtons}>
-            <Button
-              size="xs"
-              variant="outline"
-              tone="danger"
-              disabled={pending || stopping}
-              aria-label={stopping ? "正在停止…" : "停止子任务"}
-              onClick={() => void stop()}
-            >
-              {stopping ? "正在停止…" : "停止"}
-            </Button>
+            {handleOpenDetail ? (
+              <Button size="xs" variant="ghost" onClick={handleOpenDetail}>
+                完整对话 ↗
+              </Button>
+            ) : null}
+            {canControl ? (
+              <Button
+                size="xs"
+                variant="outline"
+                tone="danger"
+                disabled={pending || stopping}
+                aria-label={stopping ? "正在停止…" : "停止子任务"}
+                onClick={() => void stop()}
+              >
+                {stopping ? "正在停止…" : "停止"}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>

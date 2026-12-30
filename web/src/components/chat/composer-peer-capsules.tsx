@@ -28,11 +28,11 @@ export function ComposerPeerCapsules({
   const showContext = Boolean(telemetry && isTelemetryVisible(telemetry) && telemetry.contextUsage);
 
   useEffect(() => {
-    if (!hasSubagents && openPopover === "subagent") {
+    if ((!hasSubagents || subagents?.activeDetailId) && openPopover === "subagent") {
       openPopoverRef.current = null;
       setOpenPopover(null);
     }
-  }, [hasSubagents, openPopover]);
+  }, [hasSubagents, openPopover, subagents?.activeDetailId]);
 
   useEffect(() => {
     if (!showContext && openPopover === "context") {

@@ -125,10 +125,8 @@ import type {
 import { TimelinePool, evictTimelinePoolEntry } from "@/components/chat/timeline-pool";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
-import {
-  SubagentChatContext,
-  type SubagentChatContextValue,
-} from "@/components/chat/subagent-panel";
+import { SubagentChatContext } from "@/components/chat/subagent-panel";
+import { SubagentDrilldown } from "@/components/chat/subagent-drilldown";
 import { useDetailSubagents } from "@/hooks/use-detail-subagents";
 import { useSessionSwarmMode } from "@/components/chat/use-session-swarm-mode";
 import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
@@ -271,6 +269,9 @@ export function DetailRoute() {
     subagentActive,
     clearFinishedDelegationRows,
     composerSubagents,
+    openSubagentDetail,
+    subagentChatContextValue,
+    drilldownProps,
   } = useDetailSubagents({
     taskId,
     runtimeSessionId,
@@ -1195,7 +1196,6 @@ export function DetailRoute() {
     [preview],
   );
   const traceChatContextValue = useMemo<TraceChatContextValue>(() => ({ openTraceForMessage }), [openTraceForMessage]);
-  const subagentChatContextValue = useMemo<SubagentChatContextValue>(() => ({ openSubagentPanel }), [openSubagentPanel]);
   const artifactChatContextValue = useMemo<ArtifactChatContextValue>(
     () => ({ sessionId: restSessionId ?? taskId ?? undefined, sessionTitle: title, openArtifact: openChatArtifact }),
     [openChatArtifact, restSessionId, taskId, title],
@@ -1390,6 +1390,7 @@ export function DetailRoute() {
             </div>
           </div>
           <SendFlightOverlay sessionId={taskId} />
+          {drilldownProps ? <SubagentDrilldown {...drilldownProps} onQuoteToMain={prefillComposerText} /> : null}
         </div>
         {taskId ? (
           <PreviewRail
@@ -1427,6 +1428,7 @@ export function DetailRoute() {
               activeCount: subagentActive,
               onClearFinished: clearFinishedDelegationRows,
               swarmMode: sessionSwarmMode,
+              onOpenSubagentDetail: openSubagentDetail,
             }}
             findTab={{
               query: find.query,

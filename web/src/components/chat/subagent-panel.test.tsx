@@ -868,4 +868,24 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(empty.textContent).toContain("Antigravity CLI (AGY)");
     expect(empty.textContent).not.toContain("Gemini CLI");
   });
+
+  it("H273: exposes 完整对话 ↗ action on native subagent rows to jump into Layer 3 drill-down while keeping SwarmModeBar intact", () => {
+    const onOpenSubagentDetail = vi.fn();
+    render(
+      <SubagentPanelContent
+        sessionId="sess-workbench"
+        ownerProfile="default"
+        subagents={[
+          subagent({ id: "sa-wb-1", goal: "审查网关连接状态机", status: "running" }),
+          subagent({ id: "sa-wb-2", goal: "已完成分析", status: "completed" }),
+        ]}
+        swarmMode={makeSwarmMode({ mode: "swarm" })}
+        onOpenSubagentDetail={onOpenSubagentDetail}
+      />,
+    );
+
+    expect(screen.getByRole("radiogroup", { name: "蜂群模式" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "完整对话 ↗" }));
+    expect(onOpenSubagentDetail).toHaveBeenCalledWith("sa-wb-1");
+  });
 });

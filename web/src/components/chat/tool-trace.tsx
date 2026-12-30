@@ -20,6 +20,8 @@ import { useThinkingHeadline } from "@/lib/thinking-headline";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import type { ChatToolItem } from "./chat-types";
 import { groupConsecutiveTools, groupElapsedMs } from "./group-tools";
+import { InlineDelegateCard } from "./inline-delegate-card";
+import { isDelegateSpawnTool } from "./inline-delegate-join";
 import { MessageImage } from "./message-image";
 import { useSubagentChat } from "./subagent-panel";
 import { summarizeToolActivity } from "./tool-activity";
@@ -268,6 +270,13 @@ function DetailCodeSection({
 }
 
 function ToolRow({ tool }: { tool: ChatToolItem }) {
+  if (isDelegateSpawnTool(tool)) {
+    return <InlineDelegateCard tool={tool} />;
+  }
+  return <StandardToolRow tool={tool} />;
+}
+
+function StandardToolRow({ tool }: { tool: ChatToolItem }) {
   const subagentChat = useSubagentChat();
   const [open, setOpen] = useState(tool.status === "error");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -489,7 +498,7 @@ function ActivityDetails({ entries }: { entries: ActivityEntry[] }) {
  * 一段连续的「技术细节」（工具调用 + 中间推理）折叠成安静的一行摘要，点开才看
  * 明细。默认只露出摘要；失败的工具即使折叠也逐条显示错误，不会被藏起来。
  */
-export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
+function ToolActivityGroup({ entries }: { entries: ActivityEntry[] }) {
   const subagentChat = useSubagentChat();
   const tools = useMemo(
     () => entries.flatMap((entry) => (entry.kind === "tool" ? [entry.tool] : [])),
@@ -586,6 +595,55 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
       </SmoothCollapse>
     </div>
   );
+}
+
+export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
+  const hasDelegateSpawn = useMemo(
+    () => entries.some((entry) => entry.kind === "tool" && isDelegateSpawnTool(entry.tool)),
+    [entries],
+  );
+  if (!hasDelegateSpawn) {
+    return <ToolActivityGroup entries={entries} />;
+  }
+
+  const parts: ReactNode[] = [];
+  let pending: ActivityEntry[] = [];
+  const flushPending = (key: string) => {
+    if (pending.length === 0) return;
+    const slice = pending;
+    pending = [];
+    if (slice.some((entry) => entry.kind === "tool")) {
+      parts.push(<ToolActivityGroup key={key} entries={slice} />);
+      return;
+    }
+    slice.forEach((entry, offset) => {
+      if (entry.kind !== "reasoning") return;
+      parts.push(
+        <ReasoningBlock
+          key={`${key}-reasoning-${offset}`}
+          text={entry.text}
+          streaming={entry.streaming}
+        />,
+      );
+    });
+  };
+
+  entries.forEach((entry, index) => {
+    if (entry.kind === "tool" && isDelegateSpawnTool(entry.tool)) {
+      flushPending(`before-delegate-${index}`);
+      parts.push(
+        <InlineDelegateCard
+          key={`delegate-${entry.tool.tool_id}-${index}`}
+          tool={entry.tool}
+        />,
+      );
+      return;
+    }
+    pending.push(entry);
+  });
+  flushPending("after-delegate");
+
+  return <div className={s.toolChain}>{parts}</div>;
 }
 
 export function ToolChain({ tools, className }: { tools: ChatToolItem[]; className?: string }) {
