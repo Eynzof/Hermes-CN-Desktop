@@ -224,7 +224,7 @@ export function CommandPalette() {
       id: "command-palette.toggle",
       priority: 100,
       handler: (event) => {
-        if (isCommandPaletteShortcut(event)) {
+        if (isCommandPaletteShortcut(event, detectHostOS())) {
           event.preventDefault();
           setOpen((current) => !current);
           return true;

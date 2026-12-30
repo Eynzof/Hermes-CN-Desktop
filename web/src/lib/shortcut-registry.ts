@@ -118,6 +118,15 @@ export function isImeComposingEvent(event: KeyboardEvent): boolean {
   );
 }
 
+/** True when `target` is inside an embedded terminal surface. */
+export function isTerminalTarget(target: EventTarget | null): boolean {
+  if (!target || typeof HTMLElement === "undefined") return false;
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(
+    target.closest('.xterm, .xterm-helper-textarea, [data-terminal-surface="true"]'),
+  );
+}
+
 /** True when `target` is inside a text input, editor, or terminal surface. */
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof HTMLElement === "undefined") return false;
@@ -125,7 +134,9 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  return Boolean(target.closest('[contenteditable="true"], .cm-content, .xterm-helper-textarea'));
+  return Boolean(
+    target.closest('[contenteditable="true"], .cm-content, .xterm-helper-textarea'),
+  );
 }
 
 const BLOCKING_OVERLAY_SELECTOR = [
