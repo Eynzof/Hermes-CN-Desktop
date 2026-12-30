@@ -1,0 +1,204 @@
+# Hermes Agent CN Desktop — 官方中文产品术语真源表
+#
+# 本文件是桌面端所有用户可见中文文案、Rust 壳层提示、安装器文案与 Core 中文覆写层的唯一术语真源。
+# 规则校验由 `scripts/check-copy-ratchet.mjs`（`pnpm run copy:check`）强制执行。
+
+version: 1
+
+terms:
+  core_runtime:
+    preferred: "内核"
+    managed: "内置内核"
+    external: "外部内核"
+    banned:
+      - "受管内核"
+      - "本机内核"
+      - "社区内核"
+      - "外部后端"
+      - "外部附着网关"
+      - "托管者"
+      - "壳更新"
+      - "壳程序"
+    context: "指 Hermes 后端运行进程。仅在需要区分托管与外接时使用「内置内核 / 外部内核」。"
+    why: "「本地引擎」已在模型设置页用于 Ollama / LM Studio 等本地模型服务，必须避开撞词。"
+
+  local_model_server:
+    preferred: "本地模型服务"
+    banned:
+      - "本地引擎"
+    context: "指 Ollama、LM Studio、vLLM 等部署在本机或局域网的模型推理服务。"
+    why: "避免与 Hermes 自身内核混淆。"
+
+  maintenance_mode:
+    preferred: "维护模式"
+    banned:
+      - "PE 模式"
+      - "PE 状态"
+    context: "内置内核未运行或启动失败时的离线恢复界面。"
+    why: "PE 是 Windows 装机极客黑话，普通用户与 macOS 用户无法理解。"
+
+  profile:
+    preferred: "档案"
+    banned:
+      - "配置档"
+      - "配置文件"
+      - "租户"
+    context: "指独立隔离的 Hermes 用户工作档案（含各自记忆、技能、配置与会话）。"
+    why: "避免与 config.yaml 混淆，且与 Rust 侧 ProfileInvalidName 错误保持一致。"
+
+  conversation:
+    preferred: "对话"
+    technical_exception: "复制会话 ID"
+    context: "面向用户的主界面、侧栏、空状态、归档与筛选统一用「对话」。"
+    why: "比「会话 / 聊天」更自然统一。"
+
+  subagent:
+    preferred: "子任务"
+    banned:
+      - "子会话"
+      - "子代理"
+    context: "主对话分派的并发协作任务；看板执行实体称「工作智能体」。"
+    why: "贴近终端用户对任务分派的心智，避免与普通对话混淆。"
+
+  kanban_triage:
+    preferred: "待整理"
+    worker_preferred: "工作智能体"
+    banned:
+      - "分诊"
+      - "执行进程"
+    context: "看板初始阶段列与后台执行角色。"
+    why: "「分诊」是医疗词汇机翻，「执行进程」偏系统运维黑话。"
+
+  token:
+    preferred: "Token"
+    compact: "tok"
+    banned:
+      - "词元"
+    context: "用量、统计与上下文显示统一大写单数 Token（数字后留半角空格，如 12.5k Token）。"
+    why: "中文开发者与终端用户普遍直接识别 Token，「词元」生僻拗口。"
+
+  data_dir:
+    preferred: "数据目录"
+    banned:
+      - "hermes-home 路径"
+    context: "指当前档案的数据存放目录；仅在命令行或环境诊断页的等宽次要信息中附注 HERMES_HOME。"
+    why: "普通用户不理解环境变量名 HERMES_HOME。"
+
+  privacy_redaction:
+    preferred: "隐藏敏感信息"
+    export_only: "隐私脱敏"
+    banned:
+      - "深度脱敏"
+      - "投屏隐私脱敏模式"
+    context: "日志浏览、通知遮挡等日常界面用「隐藏敏感信息 / 投屏隐私保护」。"
+    why: "「脱敏」偏数据合规行业黑话，日常界面用大白话更直白。"
+
+  cron:
+    preferred: "定时任务"
+    banned:
+      - "计划任务（Cron）"
+    context: "所有定时执行任务界面、后台服务页、备份恢复与托盘提示。"
+    why: "消除同一页面混用「定时任务」与「计划任务（Cron）」的问题。"
+
+  size_units:
+    preferred: "KB / MB / GB"
+    banned:
+      - "KiB"
+      - "MiB"
+    context: "附件体积、下载进度、备份大小与运行历史上限。"
+    why: "桌面消费级软件统一使用十进制常见单位显示。"
+
+  rollback:
+    preferred: "回退"
+    banned:
+      - "回滚"
+    context: "内核版本与界面更新恢复上一版本的操作按钮和提示。"
+    why: "与软件更新界面现有按钮「回退到上一版本」统一。"
+
+  reasoning_effort:
+    preferred: "思考深度"
+    banned:
+      - "思考强度"
+    context: "模型推理深度选择菜单与设置说明。"
+    why: "消除同一弹窗内「思考强度」与「思考深度」混用。"
+
+  sandbox:
+    preferred: "沙箱"
+    banned:
+      - "沙盒"
+    context: "Docker 沙箱、云沙箱、产物预览沙箱。"
+    why: "全站统一字形。"
+
+  artifacts:
+    preferred: "产物库"
+    banned:
+      - "产物资料库"
+    context: "生成产物管理页与右侧产物面板。"
+    why: "全站统一简称。"
+
+  btw:
+    preferred: "侧边提问"
+    banned:
+      - "侧边问"
+    context: "不打断主对话的临时旁路提问入口。"
+    why: "消除组件内部三套叫法混用。"
+
+  approval_status:
+    preferred: "待确认"
+    banned:
+      - "待审批阻塞"
+    context: "侧栏筛选、状态胶囊与通知提示。"
+    why: "更贴合桌面交互，去掉后端「阻塞」黑话。"
+
+# 静态纯英文 JSX/属性棘轮允许的常见技术专有名词（区分大小写或大小写不敏感由校验脚本处理）
+allowed_ascii_terms:
+  - "Hermes Agent"
+  - "API Key"
+  - "Base URL"
+  - "Client ID"
+  - "Client Secret"
+  - "Bot ID"
+  - "App ID"
+  - "Access Token"
+  - "Cua Driver"
+  - "MCP Server"
+  - "Nous Research"
+  - "OpenAI Chat Completions"
+  - "Anthropic Messages"
+  - "OpenAI Responses"
+  - "Ollama / LM Studio / vLLM"
+  - "Google AI Ultra"
+  - "Nous Portal"
+  - "MiniMax OAuth"
+  - "OpenAI API Key"
+  - "xAI API"
+  - "Gemini AGY"
+  - "Claude Code"
+  - "VS Code"
+  - "GitHub"
+  - "OpenRouter"
+  - "Tailscale"
+  - "Cloudflare"
+  - "Docker"
+  - "Markdown"
+  - "JSON"
+  - "YAML"
+  - "HTTP"
+  - "HTTPS"
+  - "OAuth"
+  - "Token"
+  - "Git"
+  - "MCP"
+  - "CLI"
+  - "SSH"
+  - "URL"
+  - "PDF"
+  - "SVG"
+  - "CSV"
+  - "TSV"
+  - "PATH"
+  - "TTFT"
+  - "P50"
+  - "P95"
+  - "MoA"
+  - "YOLO"
