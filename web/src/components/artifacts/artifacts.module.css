@@ -462,6 +462,8 @@
   overflow: auto;
   padding: 20px 24px;
   background: var(--h-bg-pane);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .exportPopover {

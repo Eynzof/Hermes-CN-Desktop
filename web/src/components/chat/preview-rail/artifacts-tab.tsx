@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
-import { NavArtifactsIcon, NavExternalIcon } from "@hermes/icons";
+import { DocCodeIcon, NavArtifactsIcon, NavExternalIcon, UiEyeIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
 import {
   activeArtifactSelectionAtom,
   useArtifactCapabilities,
+  useArtifactContent,
   useArtifactDetail,
   useArtifactsList,
   useSessionArtifacts,
   type ActiveArtifactSelection,
 } from "@/hooks/use-artifacts";
+import { artifactAutoOpenPreferenceAtom } from "@/stores/preview-rail";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { wireProfile } from "@/lib/session-profile";
 import {
@@ -19,7 +21,17 @@ import {
 } from "@/components/artifacts/artifact-card";
 import { ARTIFACT_KIND_LABELS } from "@/components/artifacts/artifact-meta";
 import { ArtifactRenderer } from "@/components/artifacts/artifact-renderer";
+import { MermaidCanvasView } from "./file-preview-tab-rich";
 import s from "@/components/artifacts/artifacts.module.css";
+
+const LazyCodeRenderer = lazy(() =>
+  import("@/components/artifacts/code-renderer").then((m) => ({ default: m.CodeRenderer })),
+);
+
+function isMermaidEntry(language?: string | null, entryFile?: string | null): boolean {
+  if (language?.trim().toLowerCase() === "mermaid") return true;
+  return /\.(?:mmd|mermaid)$/i.test(entryFile?.trim() ?? "");
+}
 
 export type RailArtifactScope = "session" | "all";
 
@@ -42,6 +54,7 @@ export interface ArtifactsTabProps {
 export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
   const navigate = useNavigate();
   const [selection, setSelection] = useAtom(activeArtifactSelectionAtom);
+  const [autoOpenEnabled, setAutoOpenEnabled] = useAtom(artifactAutoOpenPreferenceAtom);
   const [scope, setScope] = useState<RailArtifactScope>("session");
   const persistentSessionId = resolvePersistentSessionId(sessionId) ?? sessionId;
   const { ownerProfile, resolved: ownershipResolved } = useSessionOwnership(
@@ -162,6 +175,21 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
     enabled: ownershipResolved && capabilities.artifactsSupported && Boolean(activeSlug),
     profile: detailProfile,
   });
+
+  const detailData = detailQuery.data && detailQuery.data.slug === activeSlug ? detailQuery.data : null;
+  const isPersistedMermaid = Boolean(
+    detailData && isMermaidEntry(detailData.language, detailData.entry_file),
+  );
+  const persistedMermaidVersion =
+    scopedSelection?.slug === detailData?.slug && scopedSelection?.version
+      ? scopedSelection.version
+      : (detailData?.current_version ?? 1);
+  const persistedMermaidContent = useArtifactContent(
+    detailData?.slug ?? null,
+    persistedMermaidVersion,
+    detailData?.entry_file ?? null,
+    { enabled: isPersistedMermaid, profile: detailProfile },
+  );
 
   // When a newly published artifact is clicked before the list query has
   // refetched, trigger a one-shot background refresh so the picker catches up.
@@ -288,14 +316,27 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
             </button>
           </div>
 
-          <button
-            type="button"
-            className={s.actionBtn}
-            onClick={() => navigate(openLibraryUrl)}
-          >
-            <NavExternalIcon size={12} aria-hidden="true" />
-            在产物库中查看
-          </button>
+          <div className={s.actionGroup}>
+            <button
+              type="button"
+              className={s.actionBtn}
+              data-testid="artifacts-auto-open-toggle"
+              data-active={autoOpenEnabled ? "true" : undefined}
+              aria-pressed={autoOpenEnabled}
+              title="AI 输出最终网页或图表产物时自动展开右侧画布；本会话手动收起后不再自动抢焦点"
+              onClick={() => setAutoOpenEnabled(!autoOpenEnabled)}
+            >
+              {autoOpenEnabled ? "自动展开：开" : "自动展开：关"}
+            </button>
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => navigate(openLibraryUrl)}
+            >
+              <NavExternalIcon size={12} aria-hidden="true" />
+              在产物库中查看
+            </button>
+          </div>
         </div>
 
         {showPicker ? (
@@ -341,6 +382,71 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
         <div className={s.emptyState} data-testid="rail-artifacts-upgrade-notice">
           <NavArtifactsIcon size={24} aria-hidden="true" />
           <div>当前内核版本暂不支持产物资料库，请升级至最新 Hermes CN 内核。</div>
+        </div>
+      ) : activeInlineDraft && isMermaidEntry(activeInlineDraft.language, activeInlineDraft.entryFile) ? (
+        <div className={s.root} data-testid="artifact-mermaid-canvas">
+          <div className={s.actionBar}>
+            <div className={s.segmented} role="tablist" aria-label="Mermaid 视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={(scopedSelection?.view ?? "preview") === "preview"}
+                className={s.segBtn}
+                data-active={(scopedSelection?.view ?? "preview") === "preview" ? "true" : undefined}
+                onClick={() =>
+                  setSelection((prev) =>
+                    prev
+                      ? { ...prev, profile: detailProfile, sessionId: persistentSessionId, view: "preview" }
+                      : {
+                          slug: null,
+                          profile: detailProfile,
+                          sessionId: persistentSessionId,
+                          view: "preview",
+                          inlineDraft: activeInlineDraft,
+                        },
+                  )
+                }
+              >
+                <UiEyeIcon size={12} aria-hidden="true" />
+                预览
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scopedSelection?.view === "source"}
+                className={s.segBtn}
+                data-active={scopedSelection?.view === "source" ? "true" : undefined}
+                onClick={() =>
+                  setSelection((prev) =>
+                    prev
+                      ? { ...prev, profile: detailProfile, sessionId: persistentSessionId, view: "source" }
+                      : {
+                          slug: null,
+                          profile: detailProfile,
+                          sessionId: persistentSessionId,
+                          view: "source",
+                          inlineDraft: activeInlineDraft,
+                        },
+                  )
+                }
+              >
+                <DocCodeIcon size={12} aria-hidden="true" />
+                源码
+              </button>
+            </div>
+            <span className={s.assetBadge}>Mermaid</span>
+          </div>
+          {scopedSelection?.view === "source" ? (
+            <Suspense fallback={<LoadingState variant="block" label="正在加载源码…" />}>
+              <LazyCodeRenderer
+                value={activeInlineDraft.content}
+                filePath={activeInlineDraft.entryFile}
+                language="mermaid"
+              />
+            </Suspense>
+          ) : (
+            <MermaidCanvasView title={activeInlineDraft.title} source={activeInlineDraft.content} />
+          )}
         </div>
       ) : activeInlineDraft ? (
         <ArtifactRenderer
@@ -404,6 +510,68 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
             加载产物失败：
             {detailQuery.error instanceof Error ? detailQuery.error.message : "未知错误"}
           </div>
+        </div>
+      ) : detailData && isPersistedMermaid ? (
+        <div className={s.root} data-testid="artifact-mermaid-canvas">
+          <div className={s.actionBar}>
+            <div className={s.segmented} role="tablist" aria-label="Mermaid 视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={(scopedSelection?.view ?? "preview") === "preview"}
+                className={s.segBtn}
+                data-active={(scopedSelection?.view ?? "preview") === "preview" ? "true" : undefined}
+                onClick={() =>
+                  setSelection((prev) => ({
+                    slug: detailData.slug,
+                    profile: detailProfile,
+                    sessionId: persistentSessionId,
+                    version: prev?.version ?? null,
+                    view: "preview",
+                  }))
+                }
+              >
+                <UiEyeIcon size={12} aria-hidden="true" />
+                预览
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scopedSelection?.view === "source"}
+                className={s.segBtn}
+                data-active={scopedSelection?.view === "source" ? "true" : undefined}
+                onClick={() =>
+                  setSelection((prev) => ({
+                    slug: detailData.slug,
+                    profile: detailProfile,
+                    sessionId: persistentSessionId,
+                    version: prev?.version ?? null,
+                    view: "source",
+                  }))
+                }
+              >
+                <DocCodeIcon size={12} aria-hidden="true" />
+                源码
+              </button>
+            </div>
+            <span className={s.assetBadge}>Mermaid</span>
+          </div>
+          {persistedMermaidContent.isLoading ? (
+            <LoadingState variant="block" label="正在读取 Mermaid 图表…" />
+          ) : scopedSelection?.view === "source" ? (
+            <Suspense fallback={<LoadingState variant="block" label="正在加载源码…" />}>
+              <LazyCodeRenderer
+                value={persistedMermaidContent.data?.content ?? ""}
+                filePath={detailData.entry_file}
+                language="mermaid"
+              />
+            </Suspense>
+          ) : (
+            <MermaidCanvasView
+              title={detailData.title}
+              source={persistedMermaidContent.data?.content ?? ""}
+            />
+          )}
         </div>
       ) : detailQuery.data && detailQuery.data.slug === activeSlug ? (
         <ArtifactRenderer

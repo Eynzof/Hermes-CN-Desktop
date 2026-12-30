@@ -5,7 +5,6 @@
 //! the result to guide users to the download page for manual overwrite install.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -13,13 +12,11 @@ use serde::{Deserialize, Serialize};
 const DESKTOP_UPDATE_MANIFEST_URL: &str = crate::identity::APP_IDENTITY.release_manifest_url;
 const DESKTOP_UPDATE_TIMEOUT: Duration = Duration::from_secs(10);
 
-static DESKTOP_UPDATE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) fn update_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .timeout(DESKTOP_UPDATE_TIMEOUT)
         .user_agent("hermes-agent-cn-desktop-update-check")
-        .build()
-        .expect("valid desktop update HTTP client")
-});
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,8 +129,19 @@ async fn fetch_desktop_update_manifest_from(
 
 #[tauri::command]
 pub async fn desktop_check_update() -> DesktopUpdateManifestFetchResult {
-    fetch_desktop_update_manifest_from(&DESKTOP_UPDATE_HTTP_CLIENT, DESKTOP_UPDATE_MANIFEST_URL)
-        .await
+    let pool = match crate::network_proxy::current() {
+        Ok(pool) => pool,
+        Err(code) => {
+            return DesktopUpdateManifestFetchResult {
+                ok: false,
+                manifest_url: DESKTOP_UPDATE_MANIFEST_URL.into(),
+                manifest: None,
+                error: Some(code.into()),
+                checked_at_ms: now_ms(),
+            }
+        }
+    };
+    fetch_desktop_update_manifest_from(&pool.clients.desktop, DESKTOP_UPDATE_MANIFEST_URL).await
 }
 
 #[cfg(test)]

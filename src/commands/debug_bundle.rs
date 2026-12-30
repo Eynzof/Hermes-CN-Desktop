@@ -72,6 +72,9 @@ static VALUE_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("valid quoted value regex")
 });
+// Unquoted proxy exceptions can span comma-separated hosts and IPv6 brackets.
+static PROXY_VALUE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\A[^\r\n"'{}]+"#).expect("valid proxy value regex"));
 static QUERY_VALUE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\A[^&\s#"']+"#).expect("valid query value regex"));
 static URL_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -455,6 +458,11 @@ impl DebugBundleWriter {
             .unwrap_or_default()
             .to_string_lossy()
             .to_ascii_lowercase();
+        // Exclude primary and launch preferences (including scoped names
+        // and private atomic-write temporaries) before opening any file.
+        if name.trim_start_matches('.').starts_with("network-proxy") {
+            return Ok(());
+        }
         if name
             .split('.')
             .any(|part| matches!(part, "token" | "ticket" | "key" | "pem" | "secret"))
@@ -759,21 +767,51 @@ fn add_log_dir_if_exists(
     let _ = bundle.add_redacted_dir(&path, zip_prefix);
 }
 
+fn proxy_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.ends_with("_PROXY")
+        || upper.starts_with("HERMES_MANAGED_PROXY_")
+        || matches!(
+            upper.as_str(),
+            "PROXY-AUTHORIZATION" | "PROXY_AUTHORIZATION"
+        )
+}
+
 fn selected_environment() -> Value {
     let mut vars = serde_json::Map::new();
-    for (key, value) in std::env::vars() {
-        if key.starts_with("HERMES_")
+    let mut summaries = Vec::new();
+    for (key, value) in std::env::vars_os() {
+        let Some(key) = key.to_str() else {
+            continue;
+        };
+        if proxy_key(key) {
+            // Never put the original value in the captured JSON, even briefly.
+            let scheme = value
+                .to_str()
+                .and_then(|v| v.split_once("://"))
+                .map(|(s, _)| s.to_ascii_lowercase())
+                .filter(|s| matches!(s.as_str(), "http" | "https" | "socks5" | "socks5h"));
+            summaries.push(json!({"name":key,"source":"environment","configured":!value.is_empty(),"scheme":scheme}));
+        } else if key.starts_with("HERMES_")
             || key.starts_with("TAURI_")
-            || key == "RUST_LOG"
-            || key == "RUST_BACKTRACE"
-            || key == "HTTP_PROXY"
-            || key == "HTTPS_PROXY"
-            || key == "NO_PROXY"
-            || key == "ALL_PROXY"
+            || matches!(key, "RUST_LOG" | "RUST_BACKTRACE")
         {
-            vars.insert(key, Value::String(value));
+            vars.insert(
+                key.to_owned(),
+                Value::String(value.to_string_lossy().into_owned()),
+            );
         }
     }
+    vars.insert("proxySettings".into(), Value::Array(summaries));
+    let summary = match crate::network_proxy::current() {
+        Ok(pool) => json!({
+            "mode":pool.config.mode,
+            "manualScheme":(pool.config.mode==crate::network_proxy::Mode::Manual).then(||pool.config.manual.scheme()),
+            "system":pool.summary(),
+        }),
+        Err(code) => json!({"error":code}),
+    };
+    vars.insert("networkProxy".into(), summary);
     Value::Object(vars)
 }
 
@@ -871,7 +909,13 @@ fn redact_assignments(text: &str) -> String {
         let query = text[..key.start()].ends_with(['?', '&', '#'])
             && text[..start].trim_end().ends_with('=')
             && !text[start..].starts_with(['"', '\'']);
-        let pattern = if query { &QUERY_VALUE_RE } else { &VALUE_RE };
+        let pattern = if query {
+            &QUERY_VALUE_RE
+        } else if proxy_key(&decoded) && !text[start..].starts_with(['"', '\'']) {
+            &PROXY_VALUE_RE
+        } else {
+            &VALUE_RE
+        };
         let Some(value) = pattern.find(&text[start..]) else {
             continue;
         };
@@ -1035,7 +1079,7 @@ fn redact_diagnostic_text(input: &str, format: PathFormat) -> String {
 }
 
 fn is_sensitive_key(key: &str) -> bool {
-    SENSITIVE_KEY_RE.is_match(key) && !METRIC_KEY_RE.is_match(key)
+    proxy_key(key) || (SENSITIVE_KEY_RE.is_match(key) && !METRIC_KEY_RE.is_match(key))
 }
 
 fn join_entry_path(prefix: &str, rel: &Path) -> String {
@@ -1086,6 +1130,7 @@ fn debug_bundle_readme(window_title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win_console::HideConsoleWindow;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -1224,7 +1269,7 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
             out.contains("http://127.0.0.1:9120/p?token=***&profile=dev&token=***&api_key=***"),
             "{out}"
         );
-        assert!(out.contains("proxy:1080"));
+        assert!(!out.contains("proxy:1080"));
         assert_eq!(redact_text(&out), out);
     }
 
@@ -1250,6 +1295,35 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
     fn safe_entry_name_strips_path_traversal() {
         assert_eq!(safe_entry_name("logs/../evil/./x"), "logs/evil/x");
         assert_eq!(safe_entry_name("/absolute/path"), "absolute/path");
+    }
+
+    #[test]
+    fn network_proxy_preferences_and_launch_records_are_excluded_before_read() {
+        let dir = TempDir::new().unwrap();
+        let logs = dir.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        for name in [
+            "network-proxy.json",
+            "network-proxy.launch.json",
+            "network-proxy-abc123.json",
+            "network-proxy-abc123.launch.json",
+            ".network-proxy.json.saving-123-4.tmp",
+            ".network-proxy-abc123.launch.json.saving-1-2.tmp",
+        ] {
+            fs::write(
+                logs.join(name),
+                r#"{"host":"privateHost","bypass":["privateSite"]}"#,
+            )
+            .unwrap();
+        }
+        let zip = dir.path().join("report.zip");
+        let mut writer = DebugBundleWriter::new(File::create(&zip).unwrap());
+        writer.add_redacted_dir(&logs, "logs").unwrap();
+        assert_eq!(writer.source_bytes, 0);
+        writer.finish().unwrap();
+        assert!(zip::ZipArchive::new(File::open(zip).unwrap())
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1511,5 +1585,56 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
             "zip entry contains Windows-illegal chars: {safe}"
         );
         assert_eq!(safe, "logs/_email_/cb_code=secret/app.log");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn proxy_values_are_discarded_before_bundle_redaction() {
+        const CHILD: &str = "PROXY_BUNDLE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.hide_console_window();
+            cmd.env(runtime::RUNTIME_ROOT_ENV, root.path())
+                .arg("proxy_values_are_discarded_before_bundle_redaction")
+                .arg("--nocapture")
+                .env(CHILD, "1");
+            for key in [
+                "HTTP_PROXY",
+                "https_proxy",
+                "No_Proxy",
+                "DDGS_PROXY",
+                "primp_proxy",
+                "WS_PROXY",
+                "wss_proxy",
+                "SOCKS_PROXY",
+                "HERMES_OTHER_PROXY",
+                "HERMES_MANAGED_PROXY_URL",
+                "HERMES_MANAGED_PROXY_BYPASS",
+            ] {
+                cmd.env(key, "http://privateUser:privatePass@secretHost:1234");
+            }
+            assert!(cmd.status().unwrap().success());
+            return;
+        }
+        let raw = selected_environment();
+        for word in ["privateUser", "privatePass", "secretHost"] {
+            assert!(!raw.to_string().contains(word));
+        }
+        let summaries = raw["proxySettings"].as_array().unwrap();
+        for name in [
+            "HTTP_PROXY",
+            "primp_proxy",
+            "DDGS_PROXY",
+            "HERMES_OTHER_PROXY",
+        ] {
+            let item = summaries.iter().find(|v| v["name"] == name).unwrap();
+            assert_eq!(item["configured"], true);
+            assert_eq!(item["scheme"], "http");
+        }
+        let out=redact_text("HERMES_MANAGED_PROXY_URL=socks5h://secretHost:1234\nProxy-Authorization: Basic sensitive\nNO_PROXY=secretHost,secondHost\nDDGS_PROXY=secretHost");
+        for word in ["secretHost", "secondHost", "sensitive"] {
+            assert!(!out.contains(word));
+        }
     }
 }

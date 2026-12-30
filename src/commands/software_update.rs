@@ -663,7 +663,16 @@ async fn verify_running_kernel(state: &State<'_, AppState>, expected: &str) -> R
         .map_err(|e| e.to_string())?
         .api_base_url
         .clone();
-    let version: serde_json::Value = reqwest::Client::new()
+    verify_kernel_at(&base_url, expected).await
+}
+
+pub(super) async fn verify_kernel_at(base_url: &str, expected: &str) -> Result<(), String> {
+    // This post-install check only addresses our own managed kernel.
+    let version: serde_json::Value = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "version_client_unavailable")?
         .get(format!("{base_url}/api/version"))
         .timeout(std::time::Duration::from_secs(15))
         .send()

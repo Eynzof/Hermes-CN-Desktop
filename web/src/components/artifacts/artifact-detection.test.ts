@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyArtifactFence,
   HTML_DOC_MIN_CHARS,
+  isAutoOpenRenderableArtifact,
   STREAMING_HTML_DOC_MIN_CHARS,
   splitMarkdownWithArtifacts,
 } from "./artifact-detection";
@@ -112,5 +114,41 @@ describe("splitMarkdownWithArtifacts — streaming & multi-language showcase gua
     const slidesMsg = "已生成演示文稿：\n\n```slides\n# 封面\n\n---\n\n## 总结\n```";
     const slidesFinished = splitMarkdownWithArtifacts(slidesMsg, false);
     expect(slidesFinished.some((seg) => seg.type === "artifact" && seg.artifact.kind === "slides")).toBe(true);
+  });
+
+  it("detects renderable JSX/TSX components as page artifacts and valid Mermaid diagrams for canvas preview", () => {
+    const jsxComponent = [
+      'import React, { useState } from "react";',
+      "export default function SalesWidget() {",
+      "  const [count, setCount] = useState(0);",
+      '  return <div className="card"><h1>销售看板</h1><button onClick={() => setCount(count + 1)}>点击 {count}</button></div>;',
+      "}",
+    ].join("\n");
+
+    const jsxArtifact = classifyArtifactFence("tsx", jsxComponent);
+    expect(jsxArtifact).not.toBeNull();
+    expect(jsxArtifact?.kind).toBe("page");
+    expect(jsxArtifact?.language).toBe("tsx");
+    expect(jsxArtifact?.entryFile).toBe("component.tsx");
+    expect(jsxArtifact?.title).toContain("SalesWidget");
+    expect(isAutoOpenRenderableArtifact(jsxArtifact!)).toBe(true);
+
+    // Tiny JSX syntax example stays inline code
+    expect(classifyArtifactFence("tsx", "const el = <span>hi</span>;")).toBeNull();
+
+    // Valid Mermaid diagram qualifies for canvas preview
+    const mermaidSrc = "flowchart TD\n  A[用户输入] --> B{是否有效}\n  B -->|是| C[执行任务]";
+    const mmdArtifact = classifyArtifactFence("mermaid", mermaidSrc);
+    expect(mmdArtifact).not.toBeNull();
+    expect(mmdArtifact?.kind).toBe("markdown");
+    expect(mmdArtifact?.language).toBe("mermaid");
+    expect(mmdArtifact?.entryFile).toBe("diagram.mmd");
+    expect(isAutoOpenRenderableArtifact(mmdArtifact!)).toBe(true);
+
+    // Non-diagram text inside a mermaid fence stays excluded
+    expect(classifyArtifactFence("mermaid", "const x = 1;\nconst y = 2;\n".repeat(30))).toBeNull();
+
+    // Plain long code artifacts never auto-open
+    expect(isAutoOpenRenderableArtifact({ kind: "code", language: "ts" })).toBe(false);
   });
 });

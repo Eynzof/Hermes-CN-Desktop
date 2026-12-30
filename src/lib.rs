@@ -24,6 +24,7 @@ pub mod local_gateways;
 pub mod local_subscriptions;
 pub mod mac_quit;
 pub mod macos_wheel;
+pub(crate) mod network_proxy;
 pub mod oauth_session;
 pub mod path_resolver;
 pub mod prevent_sleep;

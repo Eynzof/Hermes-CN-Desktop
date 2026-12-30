@@ -172,7 +172,7 @@ async fn portal_post(path: &str, body: &Value, step: &str) -> Result<Value, AppE
         log::warn!("[im-onboarding] QQ 扫码接口 {step} 失败：{reason}");
         AppError::Internal(NETWORK_ERROR.to_string())
     };
-    let res = HTTP
+    let res = http()?
         .post(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -569,7 +569,7 @@ pub(super) async fn verify(patch: &BTreeMap<String, String>) -> Result<(), AppEr
     let client_secret = read_env_value(patch, "QQ_CLIENT_SECRET");
 
     // Step 1: getAppAccessToken
-    let token_res = HTTP
+    let token_res = http()?
         .post(auth_url())
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -625,7 +625,7 @@ pub(super) async fn verify(patch: &BTreeMap<String, String>) -> Result<(), AppEr
     };
 
     // Step 2: GET /gateway
-    let gw_res = HTTP
+    let gw_res = http()?
         .get(gateway_url())
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::USER_AGENT, USER_AGENT)

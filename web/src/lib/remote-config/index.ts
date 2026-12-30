@@ -9,20 +9,24 @@ export {
   type RemoteConfigLkgCache,
 } from "./cache";
 export {
+  DEFAULT_FINAL_MIRROR_TIMEOUT_MS,
   DEFAULT_INITIAL_DELAY_MS,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_POLL_JITTER_MS,
+  DEFAULT_PRIMARY_MIRROR_TIMEOUT_MS,
   RECOVERY_COOLDOWN_MS,
   __resetRemoteConfigClientForTests,
   hydrateVerifiedRemoteConfigFromLkg,
   refreshRemoteConfig,
   resolveRemoteConfigChannel,
   resolveRemoteConfigManifestUrl,
+  resolveRemoteConfigManifestUrls,
   startRemoteConfigPoller,
   verifyLkgCacheTrust,
   type RefreshRemoteConfigOptions,
   type RefreshRemoteConfigResult,
   type RemoteConfigChannel,
+  type RemoteConfigManifestScope,
   type RemoteConfigPollerOptions,
 } from "./client";
 export {

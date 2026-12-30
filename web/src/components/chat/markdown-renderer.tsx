@@ -763,10 +763,13 @@ export const MarkdownText = memo(function MarkdownText({
 
   // 接着往下写时沿用同一棵子树（已闭合块保持 memo 冻结不卸载重挂）；
   // 整段换成另一段（历史补到前面、各段顺移）时重建，防止残留旧块。
-  const segment = useRef({ text, generation: 0 });
+  const segment = useRef({ text, generation: 0, sawStream: streaming });
   if (segment.current.text !== text) {
     const continued = text.startsWith(segment.current.text);
-    segment.current = { text, generation: segment.current.generation + (continued ? 0 : 1) };
+    const sawStream = streaming || (continued && segment.current.sawStream);
+    segment.current = { text, generation: segment.current.generation + (continued ? 0 : 1), sawStream };
+  } else if (streaming) {
+    segment.current.sawStream = true;
   }
 
   return (
@@ -778,6 +781,7 @@ export const MarkdownText = memo(function MarkdownText({
               key={`artifact-${part.artifact.kind}-${index}`}
               artifact={part.artifact}
               streaming={streaming}
+              fromLiveStream={segment.current.sawStream}
             />
           );
         }

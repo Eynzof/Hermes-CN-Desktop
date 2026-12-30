@@ -261,7 +261,13 @@ impl OauthSession {
             AppError::InvalidRequest(format!("invalid dashboard url {base_url}: {e}"))
         })?;
         let jar = Arc::new(SessionCookieJar::new(&url));
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        let builder = if crate::network_proxy::loopback(&url) {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let client = builder
             .cookie_provider(jar.clone())
             // A gated dashboard answers unauthenticated requests with 401 JSON;
             // a misconfigured one might 302 → /login. Never silently follow a

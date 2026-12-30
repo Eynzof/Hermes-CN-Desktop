@@ -94,6 +94,74 @@ export {
 };
 export type { BootstrapOverlayTone, TauriIpcError };
 
+export interface NetworkProxyConfig {
+  schemaVersion: 1;
+  mode: "system" | "manual" | "direct";
+  manual: {
+    scheme: "http" | "https" | "socks5";
+    host: string;
+    port: number;
+    credentialRef: null;
+  };
+  bypass: string[];
+}
+
+export type NetworkProxyTarget = "duckduckgo" | "xai";
+
+export interface NetworkProxyTestResult {
+  target: NetworkProxyTarget;
+  status:
+    | "ok"
+    | "target_responded_auth_or_limit"
+    | "proxy_unreachable"
+    | "protocol_mismatch"
+    | "proxy_auth_required"
+    | "tls_error"
+    | "timeout"
+    | "bypassed_direct"
+    | "conflict_blocked";
+  elapsedMs: number;
+  route: "direct" | "proxy" | "none";
+  httpStatus?: number;
+}
+
+export interface NetworkProxyStatus {
+  config: NetworkProxyConfig;
+  savedVersion: number;
+  desktopVersion: number;
+  system: {
+    source: "environment" | "macos" | "windows" | "mixed" | "none";
+    configured: boolean;
+    scheme: "http" | "https" | "socks5" | "socks5h" | null;
+    pacOrComplex: boolean;
+  };
+  conflicts: Array<{ key: string; source: "environment" | "dotenv" }>;
+  managed: boolean;
+  /** Null when the local control channel cannot verify the running owner. */
+  gatewayRunning: boolean | null;
+  /** Launch version, independent of Core's per-transport verification. */
+  gatewayVersion: number | null;
+  gatewayRestartRequired: boolean;
+  gatewayError: string | null;
+  excludedTransports: Array<"tauriUpdater" | "webView" | "remoteGateway" | "webSocket">;
+}
+
+export interface NetworkProxyBridge {
+  proxyGetStatus(): Promise<NetworkProxyStatus>;
+  proxyTestDraft(input: { config: NetworkProxyConfig; target: NetworkProxyTarget }): Promise<NetworkProxyTestResult>;
+  proxySaveConfig(input: { config: NetworkProxyConfig; restartGateway?: boolean }): Promise<NetworkProxyStatus>;
+  proxyResetToSystem(input?: { restartGateway?: boolean }): Promise<NetworkProxyStatus>;
+}
+
+export const networkProxyBridge: NetworkProxyBridge = {
+  proxyGetStatus: () => invokeCommand("proxy_get_status"),
+  proxyTestDraft: ({ config, target }) => invokeCommand("proxy_test_draft", { config, target }),
+  proxySaveConfig: ({ config, restartGateway = false }) =>
+    invokeCommand("proxy_save_config", { config, restartGateway }),
+  proxyResetToSystem: ({ restartGateway = false } = {}) =>
+    invokeCommand("proxy_reset_to_system", { restartGateway }),
+};
+
 const feedbackBridge: import("./feedback").FeedbackBridge = {
   feedbackGetConfig: () => invokeCommand("feedback_get_config"),
   prepareFeedbackPreview: (input) => invokeCommand("prepare_feedback_preview", { input }),
@@ -105,6 +173,7 @@ const feedbackBridge: import("./feedback").FeedbackBridge = {
 
 const tauriBridge = {
   ...feedbackBridge,
+  ...networkProxyBridge,
   ...(detectHostOS() === "windows" && window.location.origin === __DESKTOP_IDENTITY__.windowsOrigin ? {
     getMicrophoneBlocked: () => invokeCommand<boolean>("windows_microphone_permission", { reset: false }),
     resetMicrophonePermission: async () => {

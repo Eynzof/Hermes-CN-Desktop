@@ -17,10 +17,16 @@ import {
   readRemoteConfigLkgCache,
   refreshRemoteConfig,
   rehydrateRemoteConfigStoreFromLkg,
+  resolveRemoteConfigManifestUrls,
   sha256HexBytes,
   startRemoteConfigPoller,
   writeRemoteConfigLkgCache,
 } from "./index";
+
+const SHANGHAI_MANIFEST_URL = "https://hermes-hub.wanderminds.cn/config/v1/manifest.json";
+const CLOUDFLARE_MANIFEST_URL = "https://desktop.hermesagent.org.cn/config/v1/manifest.json";
+const SHANGHAI_CANARY_MANIFEST_URL = "https://hermes-hub.wanderminds.cn/config/v1/manifest.canary.json";
+const CLOUDFLARE_CANARY_MANIFEST_URL = "https://desktop.hermesagent.org.cn/config/v1/manifest.canary.json";
 
 const mockExternalRequest = vi.fn();
 const mockDownloadExternalImageFile = vi.fn();
@@ -272,8 +278,8 @@ function wireProbeResponses(
     verifyImpl?: () => Promise<{ verified: boolean; configured: boolean; reason?: string }>;
   } = {},
 ) {
-  const manifestUrl =
-    options.manifestUrl ?? "https://desktop.hermesagent.org.cn/config/v1/manifest.json";
+  const manifestUrl = options.manifestUrl ?? SHANGHAI_MANIFEST_URL;
+  const manifestOrigin = new URL(manifestUrl).origin;
   const etag = options.etag ?? '"manifest-v1"';
   mockExternalRequest.mockImplementation(async (input: { path: string; headers?: Record<string, string> }) => {
     const url = input.path;
@@ -284,7 +290,7 @@ function wireProbeResponses(
       return makeRawExternalResponse(JSON.stringify(fixture.manifest), { ETag: etag });
     }
     for (const [name, body] of Object.entries(fixture.moduleBodies)) {
-      if (url.includes(`/config/v1/${name}.json?v=`)) {
+      if (url.startsWith(`${manifestOrigin}/config/v1/${name}.json?v=`)) {
         const errStatus = options.failModuleStatus?.[name];
         if (errStatus) {
           return { ok: false, status: errStatus, statusText: "Error", headers: {}, body: "error" };
@@ -353,14 +359,14 @@ describe("unified remote-config client", () => {
     expect(state.recommendationsVerified).toBe(true);
     expect(state.recommendations.placements.some((p) => p.slot === "voice.stt")).toBe(true);
 
-    // Second fetch sends If-None-Match and receives 304 cleanly without fetching any child modules
+    // Second fetch sends If-None-Match to primary and receives 304 cleanly without fetching any child modules or hitting fallback
     mockExternalRequest.mockClear();
     const second = await refreshRemoteConfig();
     expect(second).toMatchObject({ status: "not-modified", revision: "2026.12.31.1", verified: true });
     expect(mockExternalRequest).toHaveBeenCalledTimes(1);
     expect(mockExternalRequest).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+        path: SHANGHAI_MANIFEST_URL,
         headers: expect.objectContaining({ "If-None-Match": '"rev-1"' }),
       }),
     );
@@ -382,8 +388,11 @@ describe("unified remote-config client", () => {
 
     const res = await refreshRemoteConfig();
     expect(res).toMatchObject({ status: "error" });
-    // Must not have fetched ANY child modules after signature failure
-    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+    // Fails over from primary to fallback manifest only; MUST NOT fetch ANY child modules!
+    expect(mockExternalRequest.mock.calls.map((c) => String(c[0].path))).toEqual([
+      SHANGHAI_MANIFEST_URL,
+      CLOUDFLARE_MANIFEST_URL,
+    ]);
     const state = getRemoteConfigState();
     expect(state.manifestVerified).toBe(false);
     expect(state.about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
@@ -433,19 +442,28 @@ describe("unified remote-config client", () => {
       verifyResult: { verified: false, configured: false, reason: "remote_config_public_key_not_configured" },
     });
     expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
-    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+    expect(mockExternalRequest.mock.calls.map((c) => String(c[0].path))).toEqual([
+      SHANGHAI_MANIFEST_URL,
+      CLOUDFLARE_MANIFEST_URL,
+    ]);
 
     // 2. Signed manifest + bridge missing -> MUST REJECT!
     mockExternalRequest.mockClear();
     wireProbeResponses(signedFixture);
     expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
-    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+    expect(mockExternalRequest.mock.calls.map((c) => String(c[0].path))).toEqual([
+      SHANGHAI_MANIFEST_URL,
+      CLOUDFLARE_MANIFEST_URL,
+    ]);
 
     // 3. Unsigned manifest + bridge missing -> MUST REJECT!
     mockExternalRequest.mockClear();
     wireProbeResponses(unsignedFixture);
     expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
-    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+    expect(mockExternalRequest.mock.calls.map((c) => String(c[0].path))).toEqual([
+      SHANGHAI_MANIFEST_URL,
+      CLOUDFLARE_MANIFEST_URL,
+    ]);
 
     // 4. Signed manifest + IPC throws -> MUST REJECT!
     mockExternalRequest.mockClear();
@@ -454,7 +472,10 @@ describe("unified remote-config client", () => {
       .fn()
       .mockRejectedValue(new Error("ipc_failed"));
     expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
-    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+    expect(mockExternalRequest.mock.calls.map((c) => String(c[0].path))).toEqual([
+      SHANGHAI_MANIFEST_URL,
+      CLOUDFLARE_MANIFEST_URL,
+    ]);
 
     // 5. Unsigned manifest + IPC throws -> MUST REJECT!
     mockExternalRequest.mockClear();
@@ -463,7 +484,10 @@ describe("unified remote-config client", () => {
       .fn()
       .mockRejectedValue(new Error("ipc_failed"));
     expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
-    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+    expect(mockExternalRequest.mock.calls.map((c) => String(c[0].path))).toEqual([
+      SHANGHAI_MANIFEST_URL,
+      CLOUDFLARE_MANIFEST_URL,
+    ]);
 
     // 6. Unsigned manifest + verifier reports configured: true -> MUST REJECT!
     mockExternalRequest.mockClear();
@@ -471,7 +495,10 @@ describe("unified remote-config client", () => {
       verifyResult: { verified: false, configured: true, reason: "missing_signature" },
     });
     expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
-    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+    expect(mockExternalRequest.mock.calls.map((c) => String(c[0].path))).toEqual([
+      SHANGHAI_MANIFEST_URL,
+      CLOUDFLARE_MANIFEST_URL,
+    ]);
   });
 
   it("rejects child module with tampered bytes / SHA-256 mismatch, downgrades Tier 1, and does NOT falsely report providers updated (P0-1, P2-13)", async () => {
@@ -535,21 +562,48 @@ describe("unified remote-config client", () => {
     expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
     expect(telemetryProvider("new-relay-cn")).toBe("new-relay-cn");
 
-    // 3. Tamper cached providers.rawBase64 in localStorage, then hit 304 -> MUST downgrade to Tier 2!
+    // 3. Tamper cached providers.rawBase64 in localStorage, then hit 304 (P2-1):
+    // Client MUST NOT falsely return `not-modified` — it drops bad ETag, retries unconditionally,
+    // and self-heals when origin is healthy (or returns error + stays Tier 2 offline when unreachable).
     const cached = readRemoteConfigLkgCache()!;
     cached.modules.providers!.rawBase64 = bytesToBase64(new TextEncoder().encode('{"tampered":true}'));
     writeRemoteConfigLkgCache(cached);
 
-    const on304 = await refreshRemoteConfig();
-    expect(on304).toMatchObject({ status: "not-modified", verified: false });
-    expect(getRemoteConfigState().manifestVerified).toBe(false);
-    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    // Offline/failing retry after 304: drops bad ETag & tampered providers, never returns not-modified!
+    let saw304Once = false;
+    mockExternalRequest.mockImplementation(async (input: { path: string; headers?: Record<string, string> }) => {
+      if (input.path === SHANGHAI_MANIFEST_URL && input.headers?.["If-None-Match"] === '"signed-v1"' && !saw304Once) {
+        saw304Once = true;
+        return { ok: false, status: 304, statusText: "Not Modified", headers: { ETag: '"signed-v1"' }, body: "" };
+      }
+      return { ok: false, status: 503, statusText: "Down", headers: {}, body: "down" };
+    });
+    const on304Offline = await refreshRemoteConfig();
+    expect(on304Offline.status).toBe("error");
+    expect(readRemoteConfigLkgCache()?.etag).toBeUndefined();
+    expect(readRemoteConfigLkgCache()?.modules.providers).toBeUndefined();
+    const rehydratedAfterTamper = rehydrateRemoteConfigStoreFromLkg();
+    expect(rehydratedAfterTamper.manifestVerified).toBe(false);
+    expect(rehydratedAfterTamper.providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
     expect(telemetryProvider("new-relay-cn")).toBe("other");
-    expect(getRemoteConfigState().announcementsVerified).toBe(false);
-    expect(getRemoteConfigState().recommendationsVerified).toBe(false);
+    expect(await hydrateVerifiedRemoteConfigFromLkg()).toBe(false);
+
+    // Re-seed tampered rawBase64 with healthy server -> 304 drops bad ETag, retries unconditionally & self-heals!
+    wireProbeResponses(signedFixture, {
+      etag: '"signed-v1"',
+      verifyResult: { verified: true, configured: true },
+    });
+    await refreshRemoteConfig({ force: true });
+    const cachedForHeal = readRemoteConfigLkgCache()!;
+    cachedForHeal.modules.providers!.rawBase64 = bytesToBase64(new TextEncoder().encode('{"tampered":true}'));
+    writeRemoteConfigLkgCache(cachedForHeal);
+
+    const on304Heal = await refreshRemoteConfig();
+    expect(on304Heal).toMatchObject({ status: "updated", verified: true, fetchedModules: ["providers"] });
+    expect(getRemoteConfigState().manifestVerified).toBe(true);
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
 
     // 4. Subsequent unverified unsigned 200 manifest after previously verified LKG -> downgrades cleanly!
-    await refreshRemoteConfig({ force: true }); // restore verified state from server
     expect(getRemoteConfigState().manifestVerified).toBe(true);
 
     const unsignedNext = await buildSignedTestFixture({
@@ -582,7 +636,8 @@ describe("unified remote-config client", () => {
     const bomBase64 = bytesToBase64(bomBytes);
     const bomSha = await sha256HexBytes(bomBytes);
 
-    const manifestUrl = "https://desktop.hermesagent.org.cn/config/v1/manifest.json";
+    const manifestUrl = SHANGHAI_MANIFEST_URL;
+    const manifestOrigin = new URL(manifestUrl).origin;
     mockExternalRequest.mockImplementation(async (input: { path: string }) => {
       if (input.path === manifestUrl) {
         return {
@@ -593,7 +648,7 @@ describe("unified remote-config client", () => {
           body: JSON.stringify(fixture.manifest),
         };
       }
-      if (input.path.includes("/config/v1/providers.json?v=")) {
+      if (input.path.startsWith(`${manifestOrigin}/config/v1/providers.json?v=`)) {
         return {
           ok: true,
           status: 200,
@@ -606,7 +661,7 @@ describe("unified remote-config client", () => {
         };
       }
       for (const [name, body] of Object.entries(fixture.moduleBodies)) {
-        if (input.path.includes(`/config/v1/${name}.json?v=`)) {
+        if (input.path.startsWith(`${manifestOrigin}/config/v1/${name}.json?v=`)) {
           return makeRawExternalResponse(body);
         }
       }
@@ -813,10 +868,10 @@ describe("unified remote-config client", () => {
   it("retries immediately on online event after cold-boot failure (no permanent pending lockout)", async () => {
     vi.useFakeTimers();
     const fixture = await buildSignedTestFixture();
-    let failFirst = true;
+    let failFirstAttempts = 2;
     mockExternalRequest.mockImplementation(async (input: { path: string }) => {
-      if (failFirst) {
-        failFirst = false;
+      if (failFirstAttempts > 0) {
+        failFirstAttempts -= 1;
         throw new Error("cold boot offline");
       }
       if (input.path.endsWith("/manifest.json")) {
@@ -1165,7 +1220,7 @@ describe("unified remote-config client", () => {
     writeRemoteConfigLkgCache({
       schemaVersion: 1,
       channel: "stable",
-      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+      manifestUrl: SHANGHAI_MANIFEST_URL,
       etag: '"bad-sig-1"',
       fetchedAt: Date.now(),
       revision: "2026.12.31.1",
@@ -1188,7 +1243,8 @@ describe("unified remote-config client", () => {
     });
 
     const on304 = await refreshRemoteConfig();
-    expect(on304).toMatchObject({ status: "not-modified", verified: false });
+    // P2-1: Never falsely returns `not-modified` when cached manifest signature is rejected!
+    expect(on304.status).toBe("error");
 
     // Tampered title MUST NOT be displayed or persisted; falls back cleanly to bundled defaults!
     const state = getRemoteConfigState();
@@ -1260,7 +1316,7 @@ describe("unified remote-config client", () => {
     writeRemoteConfigLkgCache({
       schemaVersion: 1,
       channel: "stable",
-      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+      manifestUrl: SHANGHAI_MANIFEST_URL,
       etag: '"bad-future-1"',
       fetchedAt: Date.now(),
       revision: "2099.12.31.99",
@@ -1270,12 +1326,13 @@ describe("unified remote-config client", () => {
     });
 
     // 304 hits invalid-signature cached manifest -> MUST clear untrusted revision, manifest, etag, modules
+    // and retry unconditionally instead of falsely returning `not-modified` (P2-1)
     wireProbeResponses(fixtureB, {
       etag: '"bad-future-1"',
       verifyResult: { verified: false, configured: true, reason: "signature_verification_failed" },
     });
     const rejected304 = await refreshRemoteConfig();
-    expect(rejected304).toMatchObject({ status: "not-modified", revision: null, verified: false });
+    expect(rejected304.status).toBe("error");
     const clearedDisk = readRemoteConfigLkgCache()!;
     expect(clearedDisk.revision).toBeUndefined();
     expect(clearedDisk.manifest).toBeUndefined();
@@ -1304,7 +1361,7 @@ describe("unified remote-config client", () => {
     writeRemoteConfigLkgCache({
       schemaVersion: 1,
       channel: "stable",
-      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+      manifestUrl: SHANGHAI_MANIFEST_URL,
       etag: '"stale-etag"',
       fetchedAt: Date.now(),
       revision: "2099.12.31.99",
@@ -1543,5 +1600,1257 @@ describe("unified remote-config client", () => {
       expect(state.recommendationsVerified).toBe(!b503);
       expect(state.recommendations.placements.some((p) => p.slot === "voice.stt")).toBe(false);
     }
+  });
+});
+
+describe("Shanghai Hub primary + Cloudflare automatic failover (D5)", () => {
+  type MirrorHandler = {
+    manifestUrl: string;
+    fixture?: { manifest: Record<string, unknown>; moduleBodies: Record<string, string> };
+    etag?: string;
+    manifestResponse?: (
+      input: { path: string; headers?: Record<string, string> },
+    ) => Promise<unknown>;
+    moduleStatus?: Record<string, number>;
+    tamperModule?: string;
+    hangModule?: string;
+    hangManifest?: boolean;
+  };
+
+  function wireMirrors(
+    mirrors: MirrorHandler[],
+    verifyImpl: (input: { revision: string; signature?: { value?: string } }) => Promise<{
+      verified: boolean;
+      configured: boolean;
+      reason?: string;
+    }> = async () => ({ verified: true, configured: true }),
+  ) {
+    const requests: Array<{ path: string; headers?: Record<string, string> }> = [];
+    mockExternalRequest.mockImplementation(
+      async (input: { path: string; headers?: Record<string, string> }) => {
+        requests.push({ path: input.path, headers: input.headers ? { ...input.headers } : undefined });
+        for (const mirror of mirrors) {
+          const origin = new URL(mirror.manifestUrl).origin;
+          if (input.path === mirror.manifestUrl) {
+            if (mirror.hangManifest) {
+              return await new Promise(() => {});
+            }
+            if (mirror.manifestResponse) {
+              return await mirror.manifestResponse(input);
+            }
+            if (!mirror.fixture) {
+              return { ok: false, status: 503, statusText: "Service Unavailable", headers: {}, body: "down" };
+            }
+            const etag = mirror.etag ?? '"m-etag"';
+            if (input.headers?.["If-None-Match"] === etag) {
+              return {
+                ok: false,
+                status: 304,
+                statusText: "Not Modified",
+                headers: { ETag: etag },
+                body: "",
+              };
+            }
+            return makeRawExternalResponse(JSON.stringify(mirror.fixture.manifest), { ETag: etag });
+          }
+
+          if (mirror.fixture && input.path.startsWith(`${origin}/config/v1/`)) {
+            for (const [name, body] of Object.entries(mirror.fixture.moduleBodies)) {
+              if (
+                input.path.startsWith(`${origin}/config/v1/${name}.json?v=`) ||
+                input.path.startsWith(`${origin}/config/v1/canary/${name}.json?v=`)
+              ) {
+                if (mirror.hangModule === name) {
+                  return await new Promise(() => {});
+                }
+                const errStatus = mirror.moduleStatus?.[name];
+                if (errStatus) {
+                  return { ok: false, status: errStatus, statusText: "Error", headers: {}, body: "err" };
+                }
+                return makeRawExternalResponse(mirror.tamperModule === name ? `${body} ` : body);
+              }
+            }
+          }
+        }
+        return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "not found" };
+      },
+    );
+
+    (window as any).hermesDesktop = {
+      externalRequest: mockExternalRequest,
+      verifyRemoteConfigManifest: vi.fn().mockImplementation(verifyImpl),
+    };
+    return requests;
+  }
+
+  it("uses Shanghai Hub primary exclusively when healthy and NEVER calls Cloudflare fallback", async () => {
+    const scope = resolveRemoteConfigManifestUrls();
+    expect(scope).toEqual({
+      channel: "stable",
+      url: SHANGHAI_MANIFEST_URL,
+      urls: [SHANGHAI_MANIFEST_URL, CLOUDFLARE_MANIFEST_URL],
+      isExplicitOverride: false,
+    });
+
+    const fixture = await buildSignedTestFixture({
+      revision: "2026.12.31.1",
+      extraRemoteProvider: true,
+    });
+    const requests = wireMirrors([
+      { manifestUrl: SHANGHAI_MANIFEST_URL, fixture, etag: '"sh-v1"' },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture, etag: '"cf-v1"' },
+    ]);
+
+    const res = await refreshRemoteConfig();
+    expect(res).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.1",
+      verified: true,
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+    });
+    expect(requests.some((r) => r.path.includes("desktop.hermesagent.org.cn"))).toBe(false);
+    expect(requests.every((r) => r.path.startsWith("https://hermes-hub.wanderminds.cn/"))).toBe(true);
+    expect(readRemoteConfigLkgCache()?.manifestUrl).toBe(SHANGHAI_MANIFEST_URL);
+    expect(readRemoteConfigLkgCache()?.etag).toBe('"sh-v1"');
+  });
+
+  it("falls back seamlessly to Cloudflare across network error, 503, 404, 429, invalid schema, unsupported schema, channel mismatch, tampered signature, and slow timeout", async () => {
+    const goodFixture = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+    });
+    const tamperedFixture = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      extraRemoteProvider: true,
+    });
+    (tamperedFixture.manifest as any).signature.value = "B".repeat(86) + "==";
+
+    const canaryFixture = await buildSignedTestFixture({
+      channel: "canary",
+      revision: "2026.12.31.2",
+    });
+
+    const cases: Array<{ name: string; primary: MirrorHandler; mirrorTimeoutMs?: number }> = [
+      {
+        name: "network error",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          manifestResponse: async () => {
+            throw new Error("ECONNRESET");
+          },
+        },
+      },
+      {
+        name: "HTTP 503",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          manifestResponse: async () => ({
+            ok: false,
+            status: 503,
+            statusText: "Service Unavailable",
+            headers: {},
+            body: "upstream unavailable",
+          }),
+        },
+      },
+      {
+        name: "HTTP 404",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          manifestResponse: async () => ({
+            ok: false,
+            status: 404,
+            statusText: "Not Found",
+            headers: {},
+            body: "not found",
+          }),
+        },
+      },
+      {
+        name: "HTTP 429",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          manifestResponse: async () => ({
+            ok: false,
+            status: 429,
+            statusText: "Too Many Requests",
+            headers: {},
+            body: "rate limited",
+          }),
+        },
+      },
+      {
+        name: "invalid manifest schema",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          manifestResponse: async () => makeRawExternalResponse(JSON.stringify({ broken: true })),
+        },
+      },
+      {
+        name: "unsupported minClientSchemaVersion",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          manifestResponse: async () =>
+            makeRawExternalResponse(
+              JSON.stringify({ ...goodFixture.manifest, minClientSchemaVersion: 2 }),
+            ),
+        },
+      },
+      {
+        name: "channel mismatch",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          manifestResponse: async () =>
+            makeRawExternalResponse(JSON.stringify(canaryFixture.manifest)),
+        },
+      },
+      {
+        name: "tampered Ed25519 signature",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          fixture: tamperedFixture,
+        },
+      },
+      {
+        name: "slow primary timeout",
+        primary: {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          hangManifest: true,
+        },
+        mirrorTimeoutMs: 30,
+      },
+    ];
+
+    for (const tc of cases) {
+      clearRemoteConfigLkgCache();
+      __resetRemoteConfigClientForTests();
+
+      const requests = wireMirrors(
+        [
+          tc.primary,
+          { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: goodFixture, etag: '"cf-ok"' },
+        ],
+        async (input) => {
+          if (input.signature?.value?.startsWith("B")) {
+            return { verified: false, configured: true, reason: "signature_verification_failed" };
+          }
+          return { verified: true, configured: true };
+        },
+      );
+
+      const res = await refreshRemoteConfig({
+        ...(tc.mirrorTimeoutMs ? { mirrorTimeoutMs: tc.mirrorTimeoutMs } : {}),
+      });
+      expect(res, `case=${tc.name}`).toMatchObject({
+        status: "updated",
+        revision: "2026.12.31.2",
+        verified: true,
+        manifestUrl: CLOUDFLARE_MANIFEST_URL,
+      });
+      expect(requests[0]?.path, `case=${tc.name}`).toBe(SHANGHAI_MANIFEST_URL);
+      expect(requests.some((r) => r.path === CLOUDFLARE_MANIFEST_URL), `case=${tc.name}`).toBe(true);
+      expect(getRemoteConfigState().manifestVerified, `case=${tc.name}`).toBe(true);
+      expect(
+        getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn"),
+        `case=${tc.name}`,
+      ).toBe(true);
+      expect(readRemoteConfigLkgCache()?.manifestUrl, `case=${tc.name}`).toBe(
+        CLOUDFLARE_MANIFEST_URL,
+      );
+      expect(readRemoteConfigLkgCache()?.etag, `case=${tc.name}`).toBe('"cf-ok"');
+    }
+  });
+
+  it("enforces shared anti-rollback floor across Shanghai and Cloudflare mirrors (both in-memory and across cold restart)", async () => {
+    const rev1 = await buildSignedTestFixture({
+      revision: "2026.12.30.1",
+      providersVersion: "2026.12.30.1",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+    });
+    const rev2 = await buildSignedTestFixture({
+      revision: "2026.12.30.2",
+      providersVersion: "2026.12.30.2",
+      extraRemoteProvider: false,
+      includeVoiceApplyPreset: false,
+      criticalAnnouncement: false,
+    });
+
+    // Step 1: Shanghai delivers verified 2026.12.30.2
+    wireMirrors([
+      { manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev2, etag: '"sh-2"' },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: rev1, etag: '"cf-1"' },
+    ]);
+    expect(await refreshRemoteConfig()).toMatchObject({
+      status: "updated",
+      revision: "2026.12.30.2",
+      verified: true,
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+    });
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+
+    // Step 2: Shanghai returns 503 and lagging Cloudflare still serves validly signed 2026.12.30.1
+    wireMirrors([
+      {
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        manifestResponse: async () => ({
+          ok: false,
+          status: 503,
+          statusText: "Service Unavailable",
+          headers: {},
+          body: "down",
+        }),
+      },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: rev1, etag: '"cf-1"' },
+    ]);
+    const downgradeSameProcess = await refreshRemoteConfig();
+    expect(downgradeSameProcess).toMatchObject({
+      status: "error",
+      reason: "manifest_revision_rollback",
+    });
+    expect(getRemoteConfigState().revision).toBe("2026.12.30.2");
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.30.2");
+    expect(readRemoteConfigLkgCache()?.manifestUrl).toBe(SHANGHAI_MANIFEST_URL);
+
+    // Step 3: Even after cold restart (in-memory floor cleared, only disk LKG from Shanghai remains),
+    // failover to lagging Cloudflare 2026.12.30.1 MUST STILL be rejected!
+    __resetRemoteConfigClientForTests();
+    rehydrateRemoteConfigStoreFromLkg();
+    expect(await hydrateVerifiedRemoteConfigFromLkg()).toBe(true);
+    expect(getRemoteConfigState().revision).toBe("2026.12.30.2");
+
+    const downgradeAfterRestart = await refreshRemoteConfig({ force: true });
+    expect(downgradeAfterRestart).toMatchObject({
+      status: "error",
+      reason: "manifest_revision_rollback",
+    });
+    expect(getRemoteConfigState().revision).toBe("2026.12.30.2");
+    expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.30.2");
+  });
+
+  it("isolates ETags strictly per manifest URL across failover in both directions", async () => {
+    const rev1 = await buildSignedTestFixture({ revision: "2026.12.31.1" });
+
+    // 1. Seed LKG from Shanghai with ETag "sh-1"
+    wireMirrors([{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev1, etag: '"sh-1"' }]);
+    expect(await refreshRemoteConfig()).toMatchObject({
+      status: "updated",
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+    });
+    expect(readRemoteConfigLkgCache()?.etag).toBe('"sh-1"');
+
+    // 2. Shanghai returns 503 -> failover to Cloudflare MUST NOT send If-None-Match: "sh-1"!
+    const requestsToCf = wireMirrors([
+      {
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        manifestResponse: async () => ({
+          ok: false,
+          status: 503,
+          statusText: "Service Unavailable",
+          headers: {},
+          body: "shanghai down",
+        }),
+      },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: rev1, etag: '"cf-1"' },
+    ]);
+
+    const cfRes = await refreshRemoteConfig();
+    expect(cfRes).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.1",
+      verified: true,
+      manifestUrl: CLOUDFLARE_MANIFEST_URL,
+    });
+    // Because all 6 modules match LKG SHA-256, zero module downloads were needed!
+    expect(cfRes.status === "updated" && cfRes.fetchedModules).toEqual([]);
+
+    const shReq = requestsToCf.find((r) => r.path === SHANGHAI_MANIFEST_URL);
+    const cfReq = requestsToCf.find((r) => r.path === CLOUDFLARE_MANIFEST_URL);
+    expect(shReq?.headers?.["If-None-Match"]).toBe('"sh-1"');
+    expect(cfReq?.headers?.["If-None-Match"]).toBeUndefined();
+    expect(readRemoteConfigLkgCache()?.manifestUrl).toBe(CLOUDFLARE_MANIFEST_URL);
+    expect(readRemoteConfigLkgCache()?.etag).toBe('"cf-1"');
+
+    // 3. Reverse direction: LKG is now Cloudflare ("cf-1"), Shanghai recovers -> Shanghai MUST NOT receive "cf-1"!
+    const requestsBackToSh = wireMirrors([
+      { manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev1, etag: '"sh-2"' },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: rev1, etag: '"cf-1"' },
+    ]);
+    const backToSh = await refreshRemoteConfig();
+    expect(backToSh).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.1",
+      verified: true,
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+    });
+    expect(requestsBackToSh).toHaveLength(1);
+    expect(requestsBackToSh[0]?.path).toBe(SHANGHAI_MANIFEST_URL);
+    expect(requestsBackToSh[0]?.headers?.["If-None-Match"]).toBeUndefined();
+    expect(readRemoteConfigLkgCache()?.etag).toBe('"sh-2"');
+
+    // 4. Unsolicited 304 from Shanghai when LKG belongs to Cloudflare fails over to Cloudflare with "cf-1" -> 304!
+    const lkg = readRemoteConfigLkgCache()!;
+    writeRemoteConfigLkgCache({ ...lkg, manifestUrl: CLOUDFLARE_MANIFEST_URL, etag: '"cf-1"' });
+    const rogue304Reqs = wireMirrors([
+      {
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        manifestResponse: async () => ({
+          ok: false,
+          status: 304,
+          statusText: "Not Modified",
+          headers: {},
+          body: "",
+        }),
+      },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: rev1, etag: '"cf-1"' },
+    ]);
+    const recovered304 = await refreshRemoteConfig();
+    expect(recovered304).toMatchObject({
+      status: "not-modified",
+      revision: "2026.12.31.1",
+      verified: true,
+      manifestUrl: CLOUDFLARE_MANIFEST_URL,
+    });
+    expect(rogue304Reqs[0]?.headers?.["If-None-Match"]).toBeUndefined();
+    expect(rogue304Reqs[1]?.headers?.["If-None-Match"]).toBe('"cf-1"');
+  });
+
+  it("falls back per-module to Cloudflare when primary returns valid manifest 200 but providers.json fails (503 / SHA tamper / timeout)", async () => {
+    const fixture = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      extraRemoteProvider: true,
+    });
+
+    for (const mode of ["503", "tamper", "timeout"] as const) {
+      clearRemoteConfigLkgCache();
+      __resetRemoteConfigClientForTests();
+
+      const requests = wireMirrors([
+        {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          fixture,
+          etag: '"sh-mod-ok"',
+          ...(mode === "503" ? { moduleStatus: { providers: 503 } } : {}),
+          ...(mode === "tamper" ? { tamperModule: "providers" } : {}),
+          ...(mode === "timeout" ? { hangModule: "providers" } : {}),
+        },
+        {
+          manifestUrl: CLOUDFLARE_MANIFEST_URL,
+          fixture,
+          etag: '"cf-mod-ok"',
+        },
+      ]);
+
+      const res = await refreshRemoteConfig(mode === "timeout" ? { mirrorTimeoutMs: 30 } : {});
+      expect(res, `mode=${mode}`).toMatchObject({
+        status: "updated",
+        revision: "2026.12.31.2",
+        verified: true,
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+      });
+
+      // Manifest was fetched ONLY from Shanghai; ONLY providers.json fell back to Cloudflare!
+      expect(requests.some((r) => r.path === CLOUDFLARE_MANIFEST_URL), `mode=${mode}`).toBe(false);
+      expect(
+        requests.some((r) =>
+          r.path.startsWith("https://hermes-hub.wanderminds.cn/config/v1/providers.json?v="),
+        ),
+        `mode=${mode}`,
+      ).toBe(true);
+      expect(
+        requests.some((r) =>
+          r.path.startsWith("https://desktop.hermesagent.org.cn/config/v1/providers.json?v="),
+        ),
+        `mode=${mode}`,
+      ).toBe(true);
+      expect(
+        requests.some((r) =>
+          r.path.startsWith("https://desktop.hermesagent.org.cn/config/v1/about.json?v="),
+        ),
+        `mode=${mode}`,
+      ).toBe(false);
+
+      const state = getRemoteConfigState();
+      expect(state.manifestVerified, `mode=${mode}`).toBe(true);
+      expect(
+        state.providers.providers.some((p) => p.id === "new-relay-cn"),
+        `mode=${mode}`,
+      ).toBe(true);
+      expect(telemetryProvider("new-relay-cn"), `mode=${mode}`).toBe("new-relay-cn");
+    }
+  });
+
+  it("fails over to Cloudflare's newer signed manifest when a signedRequired module fails on primary and mismatches fallback hash, while blocking older fallback rollback", async () => {
+    const rev1 = await buildSignedTestFixture({
+      revision: "2026.12.31.1",
+      providersVersion: "2026.12.31.1",
+      extraRemoteProvider: true,
+    });
+    const rev2 = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      providersVersion: "2026.12.31.2",
+      extraRemoteProvider: false,
+    });
+    const rev3 = await buildSignedTestFixture({
+      revision: "2026.12.31.3",
+      providersVersion: "2026.12.31.3",
+      extraRemoteProvider: true,
+    });
+
+    // Case A: Shanghai has rev2 with broken providers.json (503), Cloudflare already moved to newer rev3 ->
+    // rev2's providers.json fails SHA check against Cloudflare's rev3 body -> fails over to Cloudflare manifest rev3 -> verified: true!
+    wireMirrors([
+      {
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        fixture: rev2,
+        etag: '"sh-2"',
+        moduleStatus: { providers: 503 },
+      },
+      {
+        manifestUrl: CLOUDFLARE_MANIFEST_URL,
+        fixture: rev3,
+        etag: '"cf-3"',
+      },
+    ]);
+    const recoveredNewer = await refreshRemoteConfig();
+    expect(recoveredNewer).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.3",
+      verified: true,
+      manifestUrl: CLOUDFLARE_MANIFEST_URL,
+    });
+    expect(getRemoteConfigState().manifestVerified).toBe(true);
+
+    // Case B: Shanghai has valid signed rev2 with broken providers.json (503), while Cloudflare only has OLDER rev1 ->
+    // Anti-rollback MUST block rolling back to rev1, preserving degraded rev2 (Tier 2)!
+    clearRemoteConfigLkgCache();
+    __resetRemoteConfigClientForTests();
+    wireMirrors([
+      {
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        fixture: rev2,
+        etag: '"sh-2"',
+        moduleStatus: { providers: 503 },
+      },
+      {
+        manifestUrl: CLOUDFLARE_MANIFEST_URL,
+        fixture: rev1,
+        etag: '"cf-1"',
+      },
+    ]);
+    const blockedOlder = await refreshRemoteConfig();
+    expect(blockedOlder).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.2",
+      verified: false,
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+    });
+    expect(getRemoteConfigState().revision).toBe("2026.12.31.2");
+    expect(getRemoteConfigState().manifestVerified).toBe(false);
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+  });
+
+  it("hydrates LKG at startup seamlessly from either Shanghai or Cloudflare, while explicit options.manifestUrl requires exact match", async () => {
+    const fixture = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+    });
+
+    for (const sourceUrl of [SHANGHAI_MANIFEST_URL, CLOUDFLARE_MANIFEST_URL] as const) {
+      clearRemoteConfigLkgCache();
+      __resetRemoteConfigClientForTests();
+
+      wireMirrors(
+        sourceUrl === SHANGHAI_MANIFEST_URL
+          ? [{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture, etag: '"sh-hyd"' }]
+          : [
+              {
+                manifestUrl: SHANGHAI_MANIFEST_URL,
+                manifestResponse: async () => ({
+                  ok: false,
+                  status: 503,
+                  statusText: "Down",
+                  headers: {},
+                  body: "",
+                }),
+              },
+              { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture, etag: '"cf-hyd"' },
+            ],
+      );
+
+      expect(await refreshRemoteConfig()).toMatchObject({
+        status: "updated",
+        verified: true,
+        manifestUrl: sourceUrl,
+      });
+
+      // Cold restart: synchronous Tier 2 hydration + async Ed25519 Tier 1 hydration BOTH accept either official mirror!
+      __resetRemoteConfigClientForTests();
+      const cold = rehydrateRemoteConfigStoreFromLkg();
+      expect(cold.revision).toBe("2026.12.31.2");
+      expect(cold.about.brand.title).toBe("Hermes Agent 远端关于标题");
+      expect(cold.manifestVerified).toBe(false);
+
+      expect(await hydrateVerifiedRemoteConfigFromLkg()).toBe(true);
+      expect(getRemoteConfigState().manifestVerified).toBe(true);
+      expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
+
+      // Explicit options.manifestUrl pointing to the OTHER mirror MUST NOT hydrate LKG!
+      const otherUrl =
+        sourceUrl === SHANGHAI_MANIFEST_URL ? CLOUDFLARE_MANIFEST_URL : SHANGHAI_MANIFEST_URL;
+      __resetRemoteConfigClientForTests();
+      expect(await hydrateVerifiedRemoteConfigFromLkg({ manifestUrl: otherUrl })).toBe(false);
+      expect(getRemoteConfigState().revision).toBeNull();
+      // Exact explicit options.manifestUrl DOES hydrate!
+      expect(await hydrateVerifiedRemoteConfigFromLkg({ manifestUrl: sourceUrl })).toBe(true);
+      expect(getRemoteConfigState().revision).toBe("2026.12.31.2");
+    }
+  });
+
+  it("keeps explicit options.manifestUrl single-origin by default, supports explicit fallbackManifestUrls & loopback http, and rejects unsafe URLs", async () => {
+    const customPrimary = "https://custom-primary.example.test/config/v1/manifest.json";
+    const customFallback = "https://custom-fallback.example.test/config/v1/manifest.json";
+    const fixture = await buildSignedTestFixture({ revision: "2026.12.31.1" });
+
+    // Explicit manifestUrl alone: NEVER implicitly falls back to Cloudflare!
+    const singleReqs = wireMirrors([
+      {
+        manifestUrl: customPrimary,
+        manifestResponse: async () => ({
+          ok: false,
+          status: 503,
+          statusText: "Down",
+          headers: {},
+          body: "",
+        }),
+      },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture },
+    ]);
+    const singleRes = await refreshRemoteConfig({ manifestUrl: customPrimary });
+    expect(singleRes).toMatchObject({ status: "error" });
+    expect(singleReqs.map((r) => r.path)).toEqual([customPrimary]);
+
+    // Explicit manifestUrl + explicit fallbackManifestUrls: DOES fail over!
+    const pairReqs = wireMirrors([
+      {
+        manifestUrl: customPrimary,
+        manifestResponse: async () => ({
+          ok: false,
+          status: 503,
+          statusText: "Down",
+          headers: {},
+          body: "",
+        }),
+      },
+      { manifestUrl: customFallback, fixture },
+    ]);
+    const pairRes = await refreshRemoteConfig({
+      manifestUrl: customPrimary,
+      fallbackManifestUrls: [customFallback],
+    });
+    expect(pairRes).toMatchObject({
+      status: "updated",
+      verified: true,
+      manifestUrl: customFallback,
+    });
+    expect(pairReqs[0]?.path).toBe(customPrimary);
+    expect(pairReqs[1]?.path).toBe(customFallback);
+
+    // URL filtering: http://127.0.0.1 allowed ONLY on explicit override; non-loopback http & userinfo rejected!
+    expect(
+      resolveRemoteConfigManifestUrls({
+        manifestUrl: "http://127.0.0.1:8787/config/v1/manifest.json",
+        fallbackManifestUrls: [
+          "http://evil.example.test/manifest.json",
+          "https://user:pass@evil.example.test/manifest.json",
+          "http://127.0.0.1:8787/config/v1/manifest.json",
+        ],
+      }).urls,
+    ).toEqual(["http://127.0.0.1:8787/config/v1/manifest.json"]);
+
+    __setRemoteConfigIdentityOverrideForTests({
+      communityFeaturesEnabled: true,
+      remoteConfigManifestUrl: "http://127.0.0.1:8787/config/v1/manifest.json",
+      remoteConfigManifestFallbackUrls: [
+        "http://insecure.example.test/manifest.json",
+        CLOUDFLARE_MANIFEST_URL,
+      ],
+    });
+    expect(resolveRemoteConfigManifestUrls().urls).toEqual([CLOUDFLARE_MANIFEST_URL]);
+  });
+
+  it("stops failover immediately on external AbortSignal and resetEpoch without calling secondary mirror", async () => {
+    const fixture = await buildSignedTestFixture({ revision: "2026.12.31.1" });
+
+    // 1. External AbortSignal aborts during hung primary -> Cloudflare MUST NOT be called!
+    const abortReqs = wireMirrors([
+      { manifestUrl: SHANGHAI_MANIFEST_URL, hangManifest: true },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture },
+    ]);
+    const ac = new AbortController();
+    const pendingAbort = refreshRemoteConfig({ signal: ac.signal, mirrorTimeoutMs: 5_000 });
+    await Promise.resolve();
+    ac.abort();
+    const abortedRes = await pendingAbort;
+    expect(abortedRes.status).toBe("error");
+    expect(abortReqs.map((r) => r.path)).toEqual([SHANGHAI_MANIFEST_URL]);
+
+    // 2. Client reset during hung primary -> returns aborted_by_reset without calling Cloudflare!
+    const resetReqs = wireMirrors([
+      { manifestUrl: SHANGHAI_MANIFEST_URL, hangManifest: true },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture },
+    ]);
+    const pendingReset = refreshRemoteConfig({ mirrorTimeoutMs: 5_000 });
+    await Promise.resolve();
+    __resetRemoteConfigClientForTests();
+    const resetRes = await pendingReset;
+    expect(resetRes).toEqual({ status: "error", reason: "aborted_by_reset" });
+    expect(resetReqs.map((r) => r.path)).toEqual([SHANGHAI_MANIFEST_URL]);
+  });
+
+  it("resolves canary channel to Shanghai canary primary with Cloudflare canary fallback and keeps isolated builds at zero requests", async () => {
+    expect(resolveRemoteConfigManifestUrls({ channel: "canary" }).urls).toEqual([
+      SHANGHAI_CANARY_MANIFEST_URL,
+      CLOUDFLARE_CANARY_MANIFEST_URL,
+    ]);
+
+    const canaryFixture = await buildSignedTestFixture({
+      channel: "canary",
+      revision: "2026.12.31.5",
+    });
+    const reqs = wireMirrors([
+      {
+        manifestUrl: SHANGHAI_CANARY_MANIFEST_URL,
+        manifestResponse: async () => ({
+          ok: false,
+          status: 503,
+          statusText: "Down",
+          headers: {},
+          body: "",
+        }),
+      },
+      { manifestUrl: CLOUDFLARE_CANARY_MANIFEST_URL, fixture: canaryFixture, etag: '"cf-canary"' },
+    ]);
+
+    const res = await refreshRemoteConfig({ channel: "canary" });
+    expect(res).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.5",
+      verified: true,
+      manifestUrl: CLOUDFLARE_CANARY_MANIFEST_URL,
+    });
+    expect(reqs[0]?.path).toBe(SHANGHAI_CANARY_MANIFEST_URL);
+    expect(reqs[1]?.path).toBe(CLOUDFLARE_CANARY_MANIFEST_URL);
+
+    // Pure / Enterprise / Isolated build: ZERO network calls even with explicit manifestUrl/fallbacks!
+    mockExternalRequest.mockClear();
+    __setRemoteConfigIdentityOverrideForTests({
+      communityFeaturesEnabled: false,
+    });
+    expect(
+      await refreshRemoteConfig({
+        force: true,
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        fallbackManifestUrls: [CLOUDFLARE_MANIFEST_URL],
+      }),
+    ).toEqual({ status: "disabled" });
+    expect(mockExternalRequest).not.toHaveBeenCalled();
+  });
+
+  it("blocks fallback .1 commit (full and partial) when concurrent startup hydration raises shared floor to Shanghai .2 mid-download (P1)", async () => {
+    const rev1 = await buildSignedTestFixture({
+      revision: "2026.12.30.1",
+      providersVersion: "2026.12.30.1",
+      extraRemoteProvider: true,
+    });
+    const rev2 = await buildSignedTestFixture({
+      revision: "2026.12.30.2",
+      providersVersion: "2026.12.30.2",
+      extraRemoteProvider: false,
+    });
+
+    // Build a valid Shanghai .2 LKG snapshot first so we can persist it mid-flight during the race.
+    wireMirrors([{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev2, etag: '"sh-2"' }]);
+    expect(await refreshRemoteConfig()).toMatchObject({
+      status: "updated",
+      revision: "2026.12.30.2",
+      verified: true,
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+    });
+    const shanghaiRev2Lkg = structuredClone(readRemoteConfigLkgCache()!);
+
+    for (const partialFallback of [false, true] as const) {
+      clearRemoteConfigLkgCache();
+      __resetRemoteConfigClientForTests();
+
+      let releaseCfProviders!: () => void;
+      const cfProvidersGate = new Promise<void>((resolve) => {
+        releaseCfProviders = resolve;
+      });
+      let cfProvidersRequested!: () => void;
+      const cfProvidersStarted = new Promise<void>((resolve) => {
+        cfProvidersRequested = resolve;
+      });
+
+      mockExternalRequest.mockImplementation(async (input: { path: string }) => {
+        if (input.path === SHANGHAI_MANIFEST_URL) {
+          return { ok: false, status: 503, statusText: "Down", headers: {}, body: "sh down" };
+        }
+        if (input.path === CLOUDFLARE_MANIFEST_URL) {
+          return makeRawExternalResponse(JSON.stringify(rev1.manifest), { ETag: '"cf-1"' });
+        }
+        const cfOrigin = new URL(CLOUDFLARE_MANIFEST_URL).origin;
+        for (const [name, body] of Object.entries(rev1.moduleBodies)) {
+          if (input.path.startsWith(`${cfOrigin}/config/v1/${name}.json?v=`)) {
+            if (name === "providers") {
+              cfProvidersRequested();
+              await cfProvidersGate;
+            }
+            if (partialFallback && name === "about") {
+              return { ok: false, status: 503, statusText: "Down", headers: {}, body: "about down" };
+            }
+            return makeRawExternalResponse(body);
+          }
+        }
+        return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
+      });
+      (window as any).hermesDesktop = {
+        externalRequest: mockExternalRequest,
+        verifyRemoteConfigManifest: vi.fn().mockResolvedValue({ verified: true, configured: true }),
+      };
+
+      // 1. Start refresh: Shanghai fails (503), Cloudflare serves .1 and pauses mid providers.json download.
+      const fallbackRefreshPromise = refreshRemoteConfig();
+      await cfProvidersStarted;
+
+      // 2. Concurrent startup hydration verifies Shanghai .2 LKG and lifts the shared verified floor to .2!
+      writeRemoteConfigLkgCache(shanghaiRev2Lkg);
+      expect(await hydrateVerifiedRemoteConfigFromLkg()).toBe(true);
+      expect(getRemoteConfigState().revision).toBe("2026.12.30.2");
+      expect(getRemoteConfigState().manifestVerified).toBe(true);
+
+      // 3. Resume Cloudflare .1 download -> commitUpdatedAttempt MUST re-check live floor and reject .1!
+      releaseCfProviders();
+      const res = await fallbackRefreshPromise;
+      expect(res, `partialFallback=${partialFallback}`).toMatchObject({
+        status: "error",
+        reason: "manifest_revision_rollback",
+      });
+
+      // Memory AND disk LKG MUST remain on verified Shanghai .2!
+      expect(getRemoteConfigState().revision, `partialFallback=${partialFallback}`).toBe("2026.12.30.2");
+      expect(getRemoteConfigState().manifestVerified, `partialFallback=${partialFallback}`).toBe(true);
+      expect(
+        getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn"),
+        `partialFallback=${partialFallback}`,
+      ).toBe(false);
+      expect(readRemoteConfigLkgCache()?.revision, `partialFallback=${partialFallback}`).toBe("2026.12.30.2");
+      expect(readRemoteConfigLkgCache()?.manifestUrl, `partialFallback=${partialFallback}`).toBe(
+        SHANGHAI_MANIFEST_URL,
+      );
+    }
+  });
+
+  it("never returns not-modified on 304 when LKG signature fails or signedRequired bytes are missing, preserving verified floor and healing via retry/failover (P2-1)", async () => {
+    const rev1 = await buildSignedTestFixture({
+      revision: "2026.12.30.1",
+      providersVersion: "2026.12.30.1",
+      extraRemoteProvider: true,
+    });
+    const rev2 = await buildSignedTestFixture({
+      revision: "2026.12.30.2",
+      providersVersion: "2026.12.30.2",
+      extraRemoteProvider: false,
+    });
+
+    // Case 1: Signed .2 LKG has missing providers.rawBase64 (signedRequired: true).
+    // Shanghai returns 304 on conditional fetch, then 503 on unconditional retry; Cloudflare lags at .1 ->
+    // MUST preserve .2 verified floor, block Cloudflare .1 rollback, drop bad ETag, and NOT return not-modified!
+    wireMirrors([{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev2, etag: '"sh-2"' }]);
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "updated", revision: "2026.12.30.2", verified: true });
+    const damagedLkg = structuredClone(readRemoteConfigLkgCache()!);
+    delete damagedLkg.modules.providers!.rawBase64;
+    writeRemoteConfigLkgCache(damagedLkg);
+    __resetRemoteConfigClientForTests();
+
+    const case1Reqs: Array<{ path: string; etag?: string }> = [];
+    mockExternalRequest.mockImplementation(async (input: { path: string; headers?: Record<string, string> }) => {
+      case1Reqs.push({ path: input.path, etag: input.headers?.["If-None-Match"] });
+      if (input.path === SHANGHAI_MANIFEST_URL) {
+        if (input.headers?.["If-None-Match"] === '"sh-2"') {
+          return { ok: false, status: 304, statusText: "Not Modified", headers: { ETag: '"sh-2"' }, body: "" };
+        }
+        return { ok: false, status: 503, statusText: "Down", headers: {}, body: "retry down" };
+      }
+      if (input.path === CLOUDFLARE_MANIFEST_URL) {
+        return makeRawExternalResponse(JSON.stringify(rev1.manifest), { ETag: '"cf-1"' });
+      }
+      return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
+    });
+    (window as any).hermesDesktop = {
+      externalRequest: mockExternalRequest,
+      verifyRemoteConfigManifest: vi.fn().mockResolvedValue({ verified: true, configured: true }),
+    };
+
+    const blockedRes = await refreshRemoteConfig();
+    expect(blockedRes).toMatchObject({ status: "error", reason: "manifest_revision_rollback" });
+    expect(case1Reqs[0]).toEqual({ path: SHANGHAI_MANIFEST_URL, etag: '"sh-2"' });
+    expect(case1Reqs[1]).toEqual({ path: SHANGHAI_MANIFEST_URL, etag: undefined });
+    expect(case1Reqs[2]).toEqual({ path: CLOUDFLARE_MANIFEST_URL, etag: undefined });
+    expect(readRemoteConfigLkgCache()?.etag).toBeUndefined();
+
+    // Case 2: Same 304 with missing providers.rawBase64, Shanghai 503 on retry, Cloudflare serves valid .2 -> self-heals!
+    writeRemoteConfigLkgCache(damagedLkg);
+    __resetRemoteConfigClientForTests();
+    wireMirrors([
+      {
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        manifestResponse: async (input) =>
+          input.headers?.["If-None-Match"] === '"sh-2"'
+            ? { ok: false, status: 304, statusText: "Not Modified", headers: { ETag: '"sh-2"' }, body: "" }
+            : { ok: false, status: 503, statusText: "Down", headers: {}, body: "retry down" },
+      },
+      { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: rev2, etag: '"cf-2"' },
+    ]);
+    const healedFromCf = await refreshRemoteConfig();
+    expect(healedFromCf).toMatchObject({
+      status: "updated",
+      revision: "2026.12.30.2",
+      verified: true,
+      fetchedModules: ["providers"],
+      manifestUrl: CLOUDFLARE_MANIFEST_URL,
+    });
+    expect(readRemoteConfigLkgCache()?.manifestUrl).toBe(CLOUDFLARE_MANIFEST_URL);
+    expect(readRemoteConfigLkgCache()?.etag).toBe('"cf-2"');
+
+    // Case 3: Rejected cached manifest signature on Shanghai 304 -> drops bad cache, fails over to healthy Cloudflare .2!
+    const badSigRev2 = await buildSignedTestFixture({ revision: "2026.12.30.2" });
+    (badSigRev2.manifest as any).signature.value = "C".repeat(86) + "==";
+    clearRemoteConfigLkgCache();
+    __resetRemoteConfigClientForTests();
+    writeRemoteConfigLkgCache({
+      schemaVersion: 1,
+      channel: "stable",
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+      etag: '"bad-sh"',
+      fetchedAt: Date.now(),
+      revision: "2026.12.30.2",
+      manifest: badSigRev2.manifest as any,
+      manifestVerified: true,
+      modules: {},
+    });
+    wireMirrors(
+      [
+        {
+          manifestUrl: SHANGHAI_MANIFEST_URL,
+          fixture: badSigRev2,
+          etag: '"bad-sh"',
+        },
+        { manifestUrl: CLOUDFLARE_MANIFEST_URL, fixture: rev2, etag: '"cf-good"' },
+      ],
+      async (input) =>
+        input.signature?.value?.startsWith("C")
+          ? { verified: false, configured: true, reason: "signature_verification_failed" }
+          : { verified: true, configured: true },
+    );
+    const healedBadSig = await refreshRemoteConfig();
+    expect(healedBadSig).toMatchObject({
+      status: "updated",
+      revision: "2026.12.30.2",
+      verified: true,
+      manifestUrl: CLOUDFLARE_MANIFEST_URL,
+    });
+  });
+
+  it("rejects 0-usable-module empty partial results and preserves existing LKG cache when all mirrors fail all modules (P2-2)", async () => {
+    const rev1 = await buildSignedTestFixture({
+      revision: "2026.12.30.1",
+      providersVersion: "2026.12.30.1",
+      aboutUpdatedAt: "2026-12-30",
+      changelogUpdatedAt: "2026-12-30",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+    });
+    const rev2 = await buildSignedTestFixture({
+      revision: "2026.12.30.2",
+      providersVersion: "2026.12.30.2",
+      aboutUpdatedAt: "2026-12-31",
+      changelogUpdatedAt: "2026-12-31",
+      extraRemoteProvider: false,
+      includeVoiceApplyPreset: false,
+      criticalAnnouncement: false,
+    });
+    // Ensure community module also differs between rev1 and rev2 so ZERO modules can be reused from LKG
+    const comm2 = JSON.parse(rev2.moduleBodies.community!);
+    comm2.updatedAt = "2026-12-31";
+    comm2.channels[0].label = "微信社区（rev2）";
+    const comm2Body = JSON.stringify(comm2);
+    const comm2Bytes = new TextEncoder().encode(comm2Body);
+    rev2.moduleBodies.community = comm2Body;
+    (rev2.manifest.modules as any).community = {
+      path: "/config/v1/community.json",
+      version: "2026.12.30.2",
+      sha256: await sha256HexBytes(comm2Bytes),
+      bytes: comm2Bytes.byteLength,
+      signedRequired: false,
+    };
+
+    // Seed healthy verified rev1 LKG from Shanghai
+    wireMirrors([{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev1, etag: '"sh-1"' }]);
+    expect(await refreshRemoteConfig()).toMatchObject({
+      status: "updated",
+      revision: "2026.12.30.1",
+      verified: true,
+    });
+    const lkgBefore = structuredClone(readRemoteConfigLkgCache()!);
+
+    // Both Shanghai (manifest 200, ALL 6 modules 503) and Cloudflare (503) fail to yield any usable module
+    const allModules503 = {
+      about: 503,
+      announcements: 503,
+      changelog: 503,
+      community: 503,
+      providers: 503,
+      recommendations: 503,
+    };
+    wireMirrors([
+      {
+        manifestUrl: SHANGHAI_MANIFEST_URL,
+        fixture: rev2,
+        etag: '"sh-2"',
+        moduleStatus: allModules503,
+      },
+      {
+        manifestUrl: CLOUDFLARE_MANIFEST_URL,
+        fixture: rev2,
+        etag: '"cf-2"',
+        moduleStatus: allModules503,
+      },
+    ]);
+
+    const res = await refreshRemoteConfig({ force: true });
+    expect(res).toMatchObject({ status: "error", reason: "all_modules_fetch_failed" });
+
+    // Existing verified LKG and in-memory state MUST remain 100% intact!
+    expect(readRemoteConfigLkgCache()).toEqual(lkgBefore);
+    expect(getRemoteConfigState().revision).toBe("2026.12.30.1");
+    expect(getRemoteConfigState().manifestVerified).toBe(true);
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
+
+    // Cold start with NO prior LKG + all 6 modules 503 -> returns error and writes NO empty LKG!
+    clearRemoteConfigLkgCache();
+    __resetRemoteConfigClientForTests();
+    const coldRes = await refreshRemoteConfig({ force: true });
+    expect(coldRes).toMatchObject({ status: "error", reason: "all_modules_fetch_failed" });
+    expect(readRemoteConfigLkgCache()).toBeNull();
+  });
+
+  it("deduplicates inFlightRefresh strictly by (channel, ordered urls) and honors per-caller AbortSignal independently (P2-3)", async () => {
+    const urlA = "https://scope-a.example.test/config/v1/manifest.json";
+    const urlB = "https://scope-b.example.test/config/v1/manifest.json";
+    const fixA = await buildSignedTestFixture({ revision: "2026.12.31.1" });
+    const fixB = await buildSignedTestFixture({ revision: "2026.12.31.2" });
+
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    let manifestACalls = 0;
+    let manifestBCalls = 0;
+
+    mockExternalRequest.mockImplementation(async (input: { path: string }) => {
+      if (input.path === urlA) {
+        manifestACalls += 1;
+        await gateA;
+        return makeRawExternalResponse(JSON.stringify(fixA.manifest), { ETag: '"a"' });
+      }
+      if (input.path === urlB) {
+        manifestBCalls += 1;
+        return makeRawExternalResponse(JSON.stringify(fixB.manifest), { ETag: '"b"' });
+      }
+      const originA = new URL(urlA).origin;
+      const originB = new URL(urlB).origin;
+      for (const [name, body] of Object.entries(fixA.moduleBodies)) {
+        if (input.path.startsWith(`${originA}/config/v1/${name}.json?v=`)) {
+          return makeRawExternalResponse(body);
+        }
+      }
+      for (const [name, body] of Object.entries(fixB.moduleBodies)) {
+        if (input.path.startsWith(`${originB}/config/v1/${name}.json?v=`)) {
+          return makeRawExternalResponse(body);
+        }
+      }
+      return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
+    });
+    (window as any).hermesDesktop = {
+      externalRequest: mockExternalRequest,
+      verifyRemoteConfigManifest: vi.fn().mockResolvedValue({ verified: true, configured: true }),
+    };
+
+    // 1. Two callers on scope A (with distinct AbortSignals) share one run; caller on scope B runs independently!
+    const acA1 = new AbortController();
+    const acA2 = new AbortController();
+    const pA1 = refreshRemoteConfig({ manifestUrl: urlA, signal: acA1.signal });
+    const pA2 = refreshRemoteConfig({ manifestUrl: urlA, signal: acA2.signal });
+    const pB = refreshRemoteConfig({ manifestUrl: urlB });
+
+    // Scope B finishes immediately without being blocked by Scope A!
+    expect(await pB).toMatchObject({ status: "updated", revision: "2026.12.31.2", manifestUrl: urlB });
+    expect(manifestACalls).toBe(1);
+    expect(manifestBCalls).toBe(1);
+
+    // Aborting ONLY acA1 cancels pA1 immediately while pA2's shared run stays alive and succeeds!
+    acA1.abort();
+    expect((await pA1).status).toBe("error");
+    releaseA();
+    expect(await pA2).toMatchObject({ status: "updated", revision: "2026.12.31.1", manifestUrl: urlA });
+    expect(manifestACalls).toBe(1);
+
+    // 2. Same URLs in different order do NOT deduplicate into each other!
+    const fixOrderA = await buildSignedTestFixture({ revision: "2026.12.31.3" });
+    const fixOrderB = await buildSignedTestFixture({ revision: "2026.12.31.3" });
+    let order1Calls = 0;
+    let order2Calls = 0;
+    let releaseOrder1!: () => void;
+    const order1Gate = new Promise<void>((r) => {
+      releaseOrder1 = r;
+    });
+    mockExternalRequest.mockImplementation(async (input: { path: string }) => {
+      if (input.path === urlA) {
+        order1Calls += 1;
+        await order1Gate;
+        return makeRawExternalResponse(JSON.stringify(fixOrderA.manifest), { ETag: '"a2"' });
+      }
+      if (input.path === urlB) {
+        order2Calls += 1;
+        return makeRawExternalResponse(JSON.stringify(fixOrderB.manifest), { ETag: '"b2"' });
+      }
+      for (const [name, body] of Object.entries(fixOrderA.moduleBodies)) {
+        if (input.path.startsWith(`${new URL(urlA).origin}/config/v1/${name}.json?v=`)) {
+          return makeRawExternalResponse(body);
+        }
+      }
+      for (const [name, body] of Object.entries(fixOrderB.moduleBodies)) {
+        if (input.path.startsWith(`${new URL(urlB).origin}/config/v1/${name}.json?v=`)) {
+          return makeRawExternalResponse(body);
+        }
+      }
+      return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
+    });
+
+    const pOrder1 = refreshRemoteConfig({ manifestUrl: urlA, fallbackManifestUrls: [urlB] });
+    const pOrder2 = refreshRemoteConfig({ manifestUrl: urlB, fallbackManifestUrls: [urlA] });
+    expect(await pOrder2).toMatchObject({ status: "updated", manifestUrl: urlB });
+    releaseOrder1();
+    expect(await pOrder1).toMatchObject({ status: "updated", manifestUrl: urlA });
+    expect(order1Calls).toBe(1);
+    expect(order2Calls).toBe(1);
+  });
+
+  it("binds in-memory revision comparison strictly to active mirror scope so distinct explicit overrides never block each other (P2-4)", async () => {
+    const scopeA = "https://staging-a.example.test/config/v1/manifest.json";
+    const scopeB = "https://staging-b.example.test/config/v1/manifest.json";
+    const revHighA = await buildSignedTestFixture({ revision: "2026.12.31.9" });
+    const revLowB = await buildSignedTestFixture({ revision: "2026.12.31.1" });
+
+    // 1. Seed Scope B's valid signed LKG (2026.12.31.1) and snapshot it
+    wireMirrors([{ manifestUrl: scopeB, fixture: revLowB, etag: '"b-1"' }]);
+    expect(await refreshRemoteConfig({ manifestUrl: scopeB })).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.1",
+      verified: true,
+    });
+    const scopeBLkg = structuredClone(readRemoteConfigLkgCache()!);
+
+    // 2. Load Scope A's higher revision (2026.12.31.9) into active in-memory state on the SAME "stable" channel
+    wireMirrors([{ manifestUrl: scopeA, fixture: revHighA, etag: '"a-9"' }]);
+    expect(await refreshRemoteConfig({ manifestUrl: scopeA })).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.9",
+      verified: true,
+    });
+    expect(getRemoteConfigState().revision).toBe("2026.12.31.9");
+
+    // 3. Scope B (2026.12.31.1) MUST NOT be treated as older than Scope A's in-memory revision!
+    writeRemoteConfigLkgCache(scopeBLkg);
+    expect(await hydrateVerifiedRemoteConfigFromLkg({ manifestUrl: scopeB })).toBe(true);
+    expect(getRemoteConfigState().revision).toBe("2026.12.31.1");
+
+    // And conditional 304 on Scope B still sends Scope B's own ETag without false rollback!
+    const bReqs = wireMirrors([{ manifestUrl: scopeB, fixture: revLowB, etag: '"b-1"' }]);
+    expect(await refreshRemoteConfig({ manifestUrl: scopeB })).toMatchObject({
+      status: "not-modified",
+      revision: "2026.12.31.1",
+      verified: true,
+      manifestUrl: scopeB,
+    });
+    expect(bReqs[0]?.headers?.["If-None-Match"]).toBe('"b-1"');
+  });
+
+  it("does not resurrect a pre-reset verified revision floor when reset runs while cached provenance verification is in flight (P2-5)", async () => {
+    const rev1 = await buildSignedTestFixture({ revision: "2026.12.30.1" });
+    const rev2 = await buildSignedTestFixture({ revision: "2026.12.30.2" });
+
+    // Seed signed rev2 LKG on Shanghai
+    wireMirrors([{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev2, etag: '"sh-2"' }]);
+    expect(await refreshRemoteConfig()).toMatchObject({
+      status: "updated",
+      revision: "2026.12.30.2",
+      verified: true,
+    });
+
+    // Next refresh verifies incoming rev2 (call #1 resolves immediately) and then verifies cached
+    // rev2 inside resolveCachedManifestProvenance (call #2 pauses on our gate!).
+    let releaseCachedVerify!: (value: { verified: boolean; configured: boolean }) => void;
+    const cachedVerifyPromise = new Promise<{ verified: boolean; configured: boolean }>((resolve) => {
+      releaseCachedVerify = resolve;
+    });
+    let cachedVerifyStarted!: () => void;
+    const cachedVerifyStartedPromise = new Promise<void>((resolve) => {
+      cachedVerifyStarted = resolve;
+    });
+
+    let verifyCalls = 0;
+    wireMirrors(
+      [{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev2, etag: '"sh-2-new"' }],
+      async () => {
+        verifyCalls += 1;
+        if (verifyCalls === 2) {
+          cachedVerifyStarted();
+          return cachedVerifyPromise;
+        }
+        return { verified: true, configured: true };
+      },
+    );
+
+    const inFlight = refreshRemoteConfig({ force: true });
+    await cachedVerifyStartedPromise;
+
+    // Reset client + clear disk cache while cached provenance verification is still suspended!
+    clearRemoteConfigLkgCache();
+    __resetRemoteConfigClientForTests();
+
+    // Now release the stale pre-reset verify promise -> MUST NOT resurrect rev2 into verified floors!
+    releaseCachedVerify({ verified: true, configured: true });
+    expect(await inFlight).toEqual({ status: "error", reason: "aborted_by_reset" });
+
+    // Fresh post-reset refresh serving signed rev1 MUST succeed (proving rev2 floor was not resurrected)!
+    wireMirrors([{ manifestUrl: SHANGHAI_MANIFEST_URL, fixture: rev1, etag: '"sh-1"' }]);
+    const postResetRes = await refreshRemoteConfig();
+    expect(postResetRes).toMatchObject({
+      status: "updated",
+      revision: "2026.12.30.1",
+      verified: true,
+      manifestUrl: SHANGHAI_MANIFEST_URL,
+    });
   });
 });

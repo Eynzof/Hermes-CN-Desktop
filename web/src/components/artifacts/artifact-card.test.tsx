@@ -10,6 +10,11 @@ import {
 } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import {
+  __resetPreviewRailAutoOpenStateForTests,
+  artifactAutoOpenPreferenceAtom,
+  markSessionRailManuallyDismissed,
+} from "@/stores/preview-rail";
+import {
   classifyArtifactFence,
   splitMarkdownWithArtifacts,
 } from "./artifact-detection";
@@ -18,6 +23,7 @@ import {
   ArtifactChatContext,
   resetArtifactCardPersistenceCacheForTests,
 } from "./artifact-card";
+import { MarkdownText } from "@/components/chat/markdown-renderer";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/transport")>();
@@ -32,6 +38,7 @@ import { postJSON } from "@/lib/transport";
 afterEach(() => {
   cleanup();
   resetArtifactCardPersistenceCacheForTests();
+  __resetPreviewRailAutoOpenStateForTests();
   getDefaultStore().set(activeProfileAtom, "default");
   __resetSessionProfilesForTests();
   vi.clearAllMocks();
@@ -109,7 +116,7 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
   const detected = classifyArtifactFence("html", sampleHtml)!;
   const block = { ...detected, rawFence: `\`\`\`html\n${sampleHtml}\n\`\`\`` };
 
-  it("never auto-opens PreviewRail during streaming or after completion (strict no-hijack)", async () => {
+  it("auto-opens once on live completion for renderable page, never hijacks during streaming or after manual session collapse", async () => {
     const openArtifact = vi.fn();
     vi.mocked(postJSON).mockResolvedValue({
       slug: "auto-abc123def456",
@@ -148,7 +155,7 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
     expect(openArtifact).not.toHaveBeenCalled();
     expect(postJSON).not.toHaveBeenCalled();
 
-    // After streaming finishes: silently persists once, still NO hijack!
+    // After streaming finishes: persists once AND auto-opens once (default preference ON).
     rerender(
       <ArtifactChatContext.Provider
         value={{ sessionId: "sess-1", sessionTitle: "测试会话", openArtifact }}
@@ -170,17 +177,85 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
       }),
       expect.anything(),
     );
-    expect(openArtifact).not.toHaveBeenCalled();
-
-    // Only explicit user click opens PreviewRail with the persisted slug.
-    fireEvent.click(screen.getByRole("button", { name: /打开产物预览：可视化报表/ }));
     expect(openArtifact).toHaveBeenCalledTimes(1);
-    expect(openArtifact).toHaveBeenCalledWith(
+
+    // Explicit user click opens PreviewRail with the persisted slug.
+    fireEvent.click(screen.getByRole("button", { name: /打开产物预览：可视化报表/ }));
+    expect(openArtifact).toHaveBeenCalledTimes(2);
+    expect(openArtifact).toHaveBeenLastCalledWith(
       expect.objectContaining({
         slug: "auto-abc123def456",
         view: "preview",
       }),
     );
+  });
+
+  it("never auto-opens after user manually collapses the right rail in this session or turns off the preference", async () => {
+    const openArtifact = vi.fn();
+    vi.mocked(postJSON).mockResolvedValue({
+      slug: "auto-suppressed",
+      title: "可视化报表",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-dismissed",
+      session_title: "手动收起会话",
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: sampleHtml.length,
+      file_count: 1,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-26T10:00:00Z",
+      versions: [],
+      current_files: [],
+    });
+
+    // User manually collapsed the rail during this session -> must NOT steal focus!
+    markSessionRailManuallyDismissed("sess-dismissed");
+    const first = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-dismissed", sessionTitle: "手动收起会话", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: true }} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    first.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-dismissed", sessionTitle: "手动收起会话", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => expect(postJSON).toHaveBeenCalledTimes(1));
+    expect(openArtifact).not.toHaveBeenCalled();
+    first.unmount();
+
+    // Turning off the persistent preference also suppresses auto-open in a fresh session
+    getDefaultStore().set(artifactAutoOpenPreferenceAtom, false);
+    const second = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-pref-off", sessionTitle: "关闭自动展开", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: true }} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    second.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-pref-off", sessionTitle: "关闭自动展开", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => expect(postJSON).toHaveBeenCalledTimes(2));
+    expect(openArtifact).not.toHaveBeenCalled();
+    second.unmount();
   });
 
   it("persists and deduplicates cross-profile session artifacts under the session owner profile", async () => {
@@ -328,5 +403,111 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
     });
     expect(vi.mocked(postJSON).mock.calls[0]?.[0]).toBe("/api/artifacts?profile=default");
     expect(vi.mocked(postJSON).mock.calls.some((call) => String(call[0]).includes("profile=work"))).toBe(false);
+  });
+
+  it("P1-3: auto-opens <600-char TSX/HTML and end-of-stream closed fences via MarkdownText, never on cold history load", async () => {
+    const shortTsx = [
+      'import React, { useState } from "react";',
+      "export default function CounterCard() {",
+      "  const [n, setN] = useState(0);",
+      "  return <button onClick={() => setN(n + 1)}>点击 {n}</button>;",
+      "}",
+    ].join("\n");
+    const shortHtml = `<!DOCTYPE html><html><head><title>短页</title></head><body><h1>实时生成短页</h1><p>${"内容".repeat(50)}</p></body></html>`;
+    expect(shortTsx.length).toBeLessThan(600);
+    expect(shortHtml.length).toBeLessThan(600);
+
+    vi.mocked(postJSON).mockResolvedValue({
+      slug: "auto-live-stream",
+      title: "CounterCard · TSX",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-stream-short",
+      session_title: "短产物测试",
+      profile: "default",
+      entry_file: "component.tsx",
+      file_path: null,
+      url: null,
+      language: "tsx",
+      current_version: 1,
+      version_count: 1,
+      size_bytes: shortTsx.length,
+      file_count: 1,
+      created_at: "2026-12-30T10:00:00Z",
+      updated_at: "2026-12-30T10:00:00Z",
+      versions: [],
+      current_files: [],
+    });
+
+    // 1. Live stream of <600-char TSX (suppressed while streaming, closes at end of stream)
+    const openTsx = vi.fn();
+    const unclosedTsxMd = `正在生成组件：\n\n\`\`\`tsx\n${shortTsx}`;
+    const closedTsxMd = `正在生成组件：\n\n\`\`\`tsx\n${shortTsx}\n\`\`\``;
+    const view1 = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-short", sessionTitle: "短产物测试", openArtifact: openTsx }}
+      >
+        <MarkdownText text={unclosedTsxMd} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    expect(openTsx).not.toHaveBeenCalled();
+
+    // Stream finishes with closing fence in the same final update -> MUST auto-open once!
+    view1.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-short", sessionTitle: "短产物测试", openArtifact: openTsx }}
+      >
+        <MarkdownText text={closedTsxMd} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => {
+      expect(openTsx).toHaveBeenCalledTimes(1);
+    });
+    expect(openTsx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inlineDraft: expect.objectContaining({ language: "tsx", entryFile: "component.tsx" }),
+      }),
+    );
+    view1.unmount();
+
+    // 2. Live stream of <600-char HTML doc (deferred during streaming, auto-opens on completion)
+    const openHtml = vi.fn();
+    const closedHtmlMd = `完成页面：\n\n\`\`\`html\n${shortHtml}\n\`\`\``;
+    const view2 = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-html", sessionTitle: "短 HTML", openArtifact: openHtml }}
+      >
+        <MarkdownText text={closedHtmlMd} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    expect(openHtml).not.toHaveBeenCalled();
+
+    view2.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-html", sessionTitle: "短 HTML", openArtifact: openHtml }}
+      >
+        <MarkdownText text={closedHtmlMd} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => {
+      expect(openHtml).toHaveBeenCalledTimes(1);
+    });
+    view2.unmount();
+
+    // 3. Cold history load (streaming=false on mount) MUST NOT auto-open
+    const openHistory = vi.fn();
+    const view3 = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-cold-history", sessionTitle: "历史记录", openArtifact: openHistory }}
+      >
+        <MarkdownText text={closedHtmlMd} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await new Promise((r) => window.setTimeout(r, 25));
+    expect(openHistory).not.toHaveBeenCalled();
+    view3.unmount();
   });
 });

@@ -25,13 +25,14 @@ use crate::error::{AppError, AppResult};
 use crate::process::dashboard;
 use crate::state::{AppState, DashboardHandle};
 
-static CONNECTION_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .expect("failed to build connection test HTTP client")
-});
+static CONNECTION_HTTP_CLIENT: LazyLock<crate::network_proxy::GatewayClients> =
+    LazyLock::new(|| {
+        crate::network_proxy::GatewayClients::new(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+        })
+    });
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,6 +285,7 @@ async fn fetch_status(
     token: Option<&str>,
 ) -> Result<(u16, Option<serde_json::Value>), reqwest::Error> {
     let mut request = CONNECTION_HTTP_CLIENT
+        .for_url(base_url)
         .get(format!("{}/api/status", base_url))
         .header("Accept", "application/json");
     if let Some(token) = token {
@@ -384,6 +386,7 @@ pub async fn probe_connection_config(
 /// public). Returns empty on any error / 503 (zero providers configured).
 async fn fetch_auth_providers(base_url: &str) -> Vec<AuthProviderInfo> {
     let resp = match CONNECTION_HTTP_CLIENT
+        .for_url(base_url)
         .get(format!("{}/api/auth/providers", base_url))
         .header("Accept", "application/json")
         .send()
@@ -430,8 +433,16 @@ async fn fetch_status_native_gateway(
         )
         .await
         .map_err(|err| AppError::Internal(format!("本地 Gateway 票据签发失败: {err}")))?;
+    fetch_ticket_status(&native.endpoint().api_origin, &ticket).await
+}
+
+pub(super) async fn fetch_ticket_status(
+    origin: &str,
+    ticket: &str,
+) -> Result<(u16, Option<serde_json::Value>), AppError> {
     let response = CONNECTION_HTTP_CLIENT
-        .get(format!("{}/api/status", native.endpoint().api_origin))
+        .direct
+        .get(format!("{origin}/api/status"))
         .header("Accept", "application/json")
         .header("X-Hermes-Gateway-Ticket", ticket)
         .send()
@@ -441,7 +452,7 @@ async fn fetch_status_native_gateway(
     Ok((status, body))
 }
 
-async fn test_native_local_gateway_connection(
+pub(super) async fn test_native_local_gateway_connection(
     native: &crate::process::gateway_control::NativeGatewayClient,
 ) -> Result<TestConnectionResult, AppError> {
     let base_url = native.endpoint().api_origin.clone();
