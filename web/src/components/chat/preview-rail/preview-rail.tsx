@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -24,6 +22,7 @@ import {
   NavArtifactsIcon,
 } from "@hermes/icons";
 import {
+  normalizePreviewPanel,
   UNSAVED_DISCARD_CONFIRM,
   type PreviewPanel,
 } from "@/lib/preview-rail";
@@ -38,7 +37,6 @@ import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import type { SubagentProgress } from "@/stores/subagents";
 import { WebPreviewTab } from "./web-preview-tab";
 import { FilePreviewTab } from "./file-preview-tab";
-import { ReviewTab } from "./review-tab";
 import { TraceTab } from "./trace-tab";
 import type { PreviewRailTraceTabProps } from "./trace-context";
 import { ArtifactsTab } from "./artifacts-tab";
@@ -52,10 +50,6 @@ import {
   reduceRailMotionState,
   settleRailMotionState,
 } from "./preview-rail-motion";
-
-const TerminalTab = lazy(() =>
-  import("./terminal-tab").then((m) => ({ default: m.TerminalTab })),
-);
 import { PanelResizeHandle, usePanelWidth } from "../panel-resize";
 import { runtime } from "@/lib/runtime";
 import {
@@ -144,8 +138,9 @@ const TABS: Array<{
   // 网页预览暂时隐藏（用处不大）。保留代码与 WebPreviewTab，方便后续按需重启用。
   { key: "web", label: "网页", icon: DocHtmlIcon, hidden: true },
   { key: "files", label: "文件", icon: DocMarkdownIcon },
-  { key: "review", label: "改动", icon: AiGitReviewIcon },
-  { key: "terminal", label: "终端", icon: AiTerminalIcon },
+  // 改动（Git Diff）与内嵌终端暂从右侧预览栏隐藏（终端统一走全局 /console）；源文件保留不动。
+  { key: "review", label: "改动", icon: AiGitReviewIcon, hidden: true },
+  { key: "terminal", label: "终端", icon: AiTerminalIcon, hidden: true },
   { key: "logs", label: "轨迹", icon: DocTreeIcon },
   { key: "artifacts", label: "产物", icon: NavArtifactsIcon },
   { key: "subagents", label: "子 Agent", icon: NavAgentIcon },
@@ -163,7 +158,8 @@ export function PreviewRail({
   subagentTab,
   findTab,
 }: PreviewRailProps) {
-  const isOpen = open ?? Boolean(active);
+  const normalizedActive = active ? normalizePreviewPanel(active) : null;
+  const isOpen = open ?? Boolean(normalizedActive);
   const editorDirty = useAtomValue(previewEditorDirtyAtom);
   const remote = runtime.isRemote();
   const { confirm } = useConfirm();
@@ -188,7 +184,7 @@ export function PreviewRail({
     createInitialRailMotionState({
       sessionId,
       open: isOpen,
-      active,
+      active: normalizedActive,
       targetWidth,
     }),
   );
@@ -196,7 +192,7 @@ export function PreviewRail({
   const nextMotionState = reduceRailMotionState(motionState, {
     sessionId,
     open: isOpen,
-    active,
+    active: normalizedActive,
     targetWidth,
     reducedMotion: prefersReducedMotion(),
   });
@@ -207,10 +203,11 @@ export function PreviewRail({
     }
   }
   const activeMotion = nextMotionState;
-  const displayPanel = activeMotion.displayedPanel;
+  const displayPanel = activeMotion.displayedPanel
+    ? normalizePreviewPanel(activeMotion.displayedPanel)
+    : null;
   const isMounted = activeMotion.phase !== "closed" && displayPanel !== null;
-  const localOnlyPanel =
-    displayPanel === "files" || displayPanel === "review" || displayPanel === "terminal";
+  const localOnlyPanel = displayPanel === "files";
 
   const setActive = async (panel: PreviewPanel) => {
     if (!activeMotion.open || !displayPanel || panel === displayPanel) return;
@@ -405,10 +402,9 @@ export function PreviewRail({
               onWheel={handleTabsWheel}
             >
               {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon, iconOnly }) => {
-                const isLocalDisabled =
-                  remote && (key === "files" || key === "review" || key === "terminal");
+                const isLocalDisabled = remote && key === "files";
                 const tabTitle = isLocalDisabled
-                  ? "连接远程 Hermes 时无法使用本机文件和终端"
+                  ? "连接远程 Hermes 时无法使用本机文件"
                   : key === "find"
                     ? "查找当前会话（⌘F）"
                     : key === "subagents" && subagentActive > 0
@@ -475,7 +471,7 @@ export function PreviewRail({
           <div className={s.body}>
             {remote && localOnlyPanel ? (
               <div className={s.notice}>
-                连接远程 Hermes 时，不会读取或操作这台电脑上的文件、Git 仓库和终端。
+                连接远程 Hermes 时，不会读取或操作这台电脑上的本机文件。
               </div>
             ) : null}
             {!localOnlyPanel && displayPanel === "web" ? (
@@ -490,17 +486,6 @@ export function PreviewRail({
                 filePath={selection.filePath}
                 onSelectFile={(path) => patchSelection({ filePath: path })}
               />
-            ) : null}
-            {!remote && displayPanel === "review" ? (
-              <ReviewTab
-                workspaceRoot={workspaceRoot}
-                active={activeMotion.open && displayPanel === "review"}
-              />
-            ) : null}
-            {!remote && displayPanel === "terminal" ? (
-              <Suspense fallback={<div className={s.empty}>正在加载终端…</div>}>
-                <TerminalTab />
-              </Suspense>
             ) : null}
             {displayPanel === "logs" ? (
               <TraceTab

@@ -12,7 +12,11 @@ export function useSessionPreviewPanel(profile: string, sessionId?: string) {
   const key = sessionId ? previewPanelStorageKey(profile, sessionId) : undefined;
   const [params, setParams] = useSearchParams();
   const fromUrl = params.get(PREVIEW_PANEL_QUERY_KEY);
-  const read = () => key ? readUiValue<PreviewPanel | null>(key, null) : null;
+  const read = () => {
+    if (!key) return null;
+    const raw = readUiValue<PreviewPanel | null>(key, null);
+    return raw === null ? null : normalizePreviewPanel(raw);
+  };
   const saved = useSyncExternalStore(subscribeUiStore, read, read);
   const panel = fromUrl === null ? saved : normalizePreviewPanel(fromUrl);
 
@@ -26,11 +30,12 @@ export function useSessionPreviewPanel(profile: string, sessionId?: string) {
 
   const select = useCallback((next: PreviewPanel | null) => {
     if (!key) return;
-    if (next) writeUiValue(key, next);
+    const normalized = next === null ? null : normalizePreviewPanel(next);
+    if (normalized) writeUiValue(key, normalized);
     else removeUiValue(key);
     setParams(previous => {
       const result = new URLSearchParams(previous);
-      if (next) result.set(PREVIEW_PANEL_QUERY_KEY, next);
+      if (normalized) result.set(PREVIEW_PANEL_QUERY_KEY, normalized);
       else result.delete(PREVIEW_PANEL_QUERY_KEY);
       return result;
     }, { replace: true });
