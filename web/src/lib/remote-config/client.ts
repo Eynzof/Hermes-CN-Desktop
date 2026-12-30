@@ -1,20 +1,15 @@
 import {
-  REMOTE_CONFIG_MODULE_NAMES,
   REMOTE_CONFIG_SIZE_LIMITS,
   RemoteConfigManifestSchema,
-  RemoteProvidersV2Schema,
   type RemoteConfigManifest,
   type RemoteConfigModuleName,
 } from "@hermes/protocol";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
-import { BUILTIN_PROVIDER_CATALOG_VERSION } from "@/lib/provider-catalog";
 import { fetchExternalConditionalJSON } from "@/lib/transport";
 import {
   compareVersionStamps,
-  isRemoteNotOlderThanBundled,
   readRemoteConfigLkgCache,
   writeRemoteConfigLkgCache,
-  type CachedRemoteModuleEntry,
   type RemoteConfigLkgCache,
 } from "./cache";
 import {
@@ -24,19 +19,17 @@ import {
   type RemoteConfigChannel,
   type RemoteConfigManifestScope,
 } from "./identity";
-import {
-  evaluateLkgCacheForSync,
-  reverifyCachedModuleBytes,
-  reverifyCarriedOverModuleBytes,
-} from "./lkg-verify";
+import { evaluateLkgCacheForSync } from "./lkg-verify";
 import {
   abortError,
   DEFAULT_FINAL_MIRROR_TIMEOUT_MS,
   DEFAULT_PRIMARY_MIRROR_TIMEOUT_MS,
-  fetchModuleWithMirrorFallback,
   isBetterPartialAttempt,
+  orderedRefreshScopeKey,
+  prepareUpdatedAttemptForManifest,
   resolveAttemptTimeoutMs,
   resolveCachedManifestProvenance,
+  resolveForcedProviderStatusMessage,
   withMirrorAttemptSignal,
   type PreparedUpdatedAttempt,
 } from "./mirror-fetch";
@@ -45,7 +38,7 @@ import {
   buildStateFromLkgCache,
   clearVerifiedRevisionFloors,
   getRemoteConfigGeneration,
-  getRemoteConfigState,
+  getVerifiedRevisionFloor,
   isRevisionOlderThanInMemoryFloor,
   readCachedManifestRevision,
   recordVerifiedRevisionFloor,
@@ -91,8 +84,13 @@ export type RefreshRemoteConfigResult =
     }
   | { status: "error"; reason: string };
 
-let inFlightRefresh: Promise<RefreshRemoteConfigResult> | null = null;
-let inFlightAbort: AbortController | null = null;
+interface InFlightRefreshEntry {
+  controller: AbortController;
+  activeCallers: number;
+  promise: Promise<RefreshRemoteConfigResult>;
+}
+
+const inFlightByScope = new Map<string, InFlightRefreshEntry>();
 let lastSuccessAt = 0;
 let lastFailed = false;
 let pollerRefCount = 0;
@@ -125,6 +123,14 @@ function commitUpdatedAttempt(
   scope: RemoteConfigManifestScope,
   options: RefreshRemoteConfigOptions,
 ): RefreshRemoteConfigResult {
+  // P1: Re-read the live shared verified anti-rollback floor immediately before any disk/store
+  // write so concurrent startup hydration or another verified write raising the floor during slow
+  // module downloads can never be overwritten by an older manifest revision.
+  const liveFloor = getVerifiedRevisionFloor(scope.channel, scope.urls);
+  if (liveFloor && compareVersionStamps(attempt.revision, liveFloor) < 0) {
+    throw new Error("manifest_revision_rollback");
+  }
+
   writeRemoteConfigLkgCache(attempt.nextLkg);
   appliedSnapshotEpoch += 1;
 
@@ -132,26 +138,11 @@ function commitUpdatedAttempt(
   lastSuccessAt = attempt.now;
   lastFailed = attempt.anyModuleFailed;
 
-  let providerStatusMessage = nextState.providerStatusMessage;
-  if (options.force) {
-    if (attempt.providersFailed) {
-      providerStatusMessage = "远程服务商预设刷新失败，已保留当前可用预设";
-    } else if (attempt.providersUpdated && attempt.providersRolledBack) {
-      providerStatusMessage = `当前内置服务商预设已是更新版本（${nextState.providers.version}）`;
-    } else if (attempt.providersUpdated) {
-      providerStatusMessage = `服务商预设已更新到 ${nextState.providers.version}`;
-    } else if (attempt.anyModuleFailed) {
-      providerStatusMessage = "部分远程配置刷新失败，服务商预设保持当前版本";
-    } else {
-      providerStatusMessage = `服务商预设已是最新（${nextState.providers.version}）`;
-    }
-  }
-
   setRemoteConfigState({
     ...nextState,
     refreshing: false,
     lastError: attempt.anyModuleFailed ? "部分远程配置模块拉取失败，已保留可用缓存" : null,
-    providerStatusMessage,
+    providerStatusMessage: resolveForcedProviderStatusMessage(attempt, nextState, options.force),
   });
 
   return {
@@ -165,10 +156,10 @@ function commitUpdatedAttempt(
 
 async function runRefresh(
   options: RefreshRemoteConfigOptions,
+  scope: RemoteConfigManifestScope,
 ): Promise<RefreshRemoteConfigResult> {
   const startResetEpoch = resetEpoch;
   const isReset = () => resetEpoch !== startResetEpoch;
-  const scope = resolveRemoteConfigManifestUrls(options);
   const { channel, urls: candidateUrls } = scope;
   if (candidateUrls.length === 0) {
     if (!isReset()) {
@@ -183,7 +174,7 @@ async function runRefresh(
   });
 
   const existingLkg = readRemoteConfigLkgCache();
-  const sameScopeLkg =
+  let sameScopeLkg =
     existingLkg && existingLkg.channel === channel && candidateUrls.includes(existingLkg.manifestUrl)
       ? existingLkg
       : null;
@@ -240,15 +231,41 @@ async function runRefresh(
           if (isReset()) return { status: "error", reason: "aborted_by_reset" };
           if (options.signal?.aborted) throw abortError();
 
+          // P2-1: Preserve any verified anti-rollback floor before dropping bad ETag / retrying.
+          if (evaluated304.verifiedManifestRevision) {
+            recordVerifiedRevisionFloor(channel, candidateUrls, evaluated304.verifiedManifestRevision);
+          }
+
           const evaluatedRev = evaluated304.sanitizedLkg.manifest?.revision;
           const stale304AgainstMemory = isRevisionOlderThanInMemoryFloor(
             evaluatedRev,
             channel,
             candidateUrls,
           );
+          const corrupt304Cache =
+            evaluated304.manifestRejected || evaluated304.missingRequiredModuleBytes;
 
-          if (stale304AgainstMemory) {
-            // Never publish or write back stale disk cache A; retry unconditionally without If-None-Match.
+          if (stale304AgainstMemory || corrupt304Cache) {
+            if (corrupt304Cache && !stale304AgainstMemory) {
+              const cleanedLkg: RemoteConfigLkgCache = {
+                ...evaluated304.sanitizedLkg,
+                etag: undefined,
+              };
+              writeRemoteConfigLkgCache(cleanedLkg);
+              sameScopeLkg = evaluated304.manifestRejected ? null : cleanedLkg;
+              if (
+                evaluated304.manifestRejected &&
+                !getVerifiedRevisionFloor(channel, candidateUrls)
+              ) {
+                appliedSnapshotEpoch += 1;
+                setRemoteConfigState({
+                  ...buildBundledRemoteConfigState(),
+                  refreshing: true,
+                  lastError: null,
+                });
+              }
+            }
+            // Retry unconditionally without If-None-Match; on failure/304 fail over to next mirror.
             manifestResponse = await withMirrorAttemptSignal(
               options.signal,
               attemptTimeoutMs,
@@ -263,14 +280,23 @@ async function runRefresh(
             if (isReset()) return { status: "error", reason: "aborted_by_reset" };
             if (options.signal?.aborted) throw abortError();
             if (manifestResponse.status === 304) {
-              throw new Error("manifest_revision_rollback");
+              throw new Error(
+                stale304AgainstMemory
+                  ? "manifest_revision_rollback"
+                  : "unexpected_304_on_corrupt_cache",
+              );
             }
           } else {
+            // P1: Pre-commit floor check before writing 304 snapshot.
+            const liveFloor304 = getVerifiedRevisionFloor(channel, candidateUrls);
+            if (
+              liveFloor304 &&
+              (!evaluatedRev || compareVersionStamps(evaluatedRev, liveFloor304) < 0)
+            ) {
+              throw new Error("manifest_revision_rollback");
+            }
             lastSuccessAt = now;
             lastFailed = false;
-            if (evaluated304.verifiedManifestRevision) {
-              recordVerifiedRevisionFloor(channel, candidateUrls, evaluated304.verifiedManifestRevision);
-            }
             const updatedLkg: RemoteConfigLkgCache = {
               ...evaluated304.sanitizedLkg,
               etag: evaluated304.dropEtag
@@ -315,208 +341,68 @@ async function runRefresh(
         }
         const manifestVerified = verification.verified;
 
-        // R4 P1-1 + Multi-Mirror Anti-Rollback: floor MUST come exclusively from a
-        // cryptographically Ed25519-verified manifest across this channel's mirror set.
-        const { trustedFloor, acceptedCachedRevision } = await resolveCachedManifestProvenance(
-          sameScopeLkg,
-          channel,
-          candidateUrls,
-        );
+        // R4 P1-1 + P2-5: Purely read cached provenance, then commit floor ONLY after reset/abort checks.
+        const { trustedFloor, verifiedCachedRevision, acceptedCachedRevision } =
+          await resolveCachedManifestProvenance(sameScopeLkg, channel, candidateUrls);
         if (isReset()) return { status: "error", reason: "aborted_by_reset" };
         if (options.signal?.aborted) throw abortError();
-        if (trustedFloor && compareVersionStamps(manifest.revision, trustedFloor) < 0) {
+        if (verifiedCachedRevision) {
+          recordVerifiedRevisionFloor(channel, candidateUrls, verifiedCachedRevision);
+        }
+        const liveFloor = getVerifiedRevisionFloor(channel, candidateUrls);
+        const effectiveFloor =
+          liveFloor && trustedFloor
+            ? compareVersionStamps(liveFloor, trustedFloor) >= 0
+              ? liveFloor
+              : trustedFloor
+            : (liveFloor ?? trustedFloor);
+        if (effectiveFloor && compareVersionStamps(manifest.revision, effectiveFloor) < 0) {
           throw new Error("manifest_revision_rollback");
         }
         if (manifestVerified) {
           recordVerifiedRevisionFloor(channel, candidateUrls, manifest.revision);
         }
 
-        const nextModules: Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> = {};
-        const fetchedModules: RemoteConfigModuleName[] = [];
-        const verifiedModules = new Set<RemoteConfigModuleName>();
-        const verifiedData: Partial<Record<RemoteConfigModuleName, unknown>> = {};
-        let anyModuleFailed = false;
-        let anySignedRequiredModuleFailed = false;
-        let failedModuleCount = 0;
-        let providersFailed = false;
-        let providersUpdated = false;
-        let providersRolledBack = false;
-
-        const moduleMirrorOrder = [
-          candidateUrl,
-          ...candidateUrls.filter((u) => u !== candidateUrl),
-        ];
-
-        const carryOverPriorModule = async (name: RemoteConfigModuleName) => {
-          const prevMod = sameScopeLkg?.modules[name];
-          if (!prevMod) return;
-          const candidate: CachedRemoteModuleEntry = {
-            ...prevMod,
-            sourceManifestRevision: prevMod.sourceManifestRevision ?? acceptedCachedRevision,
-          };
-          const carried = await reverifyCarriedOverModuleBytes(name, candidate, manifest.revision);
-          if (carried) {
-            nextModules[name] = {
-              sha256: carried.verifiedSha256,
-              version: prevMod.version,
-              bytes: carried.verifiedBytes,
-              rawBase64: carried.rawBase64,
-              verifiedSha256: carried.verifiedSha256,
-              verifiedBytes: carried.verifiedBytes,
-              sourceManifestRevision: carried.sourceManifestRevision,
-              verified: false,
-              data: carried.data,
-            };
-          }
-        };
-
-        for (const name of REMOTE_CONFIG_MODULE_NAMES) {
-          if (isReset()) return { status: "error", reason: "aborted_by_reset" };
-          if (options.signal?.aborted) throw abortError();
-
-          const modMeta = manifest.modules[name];
-          const cachedMod = sameScopeLkg?.modules[name];
-
-          const reverifiedCache = await reverifyCachedModuleBytes(
-            name,
-            cachedMod,
-            modMeta,
-            manifestVerified,
-          );
-          if (isReset()) return { status: "error", reason: "aborted_by_reset" };
-          if (reverifiedCache) {
-            nextModules[name] = {
-              sha256: modMeta.sha256,
-              version: modMeta.version,
-              bytes: modMeta.bytes,
-              rawBase64: reverifiedCache.rawBase64,
-              verifiedSha256: modMeta.sha256,
-              verifiedBytes: modMeta.bytes,
-              sourceManifestRevision: manifest.revision,
-              verified: manifestVerified,
-              data: reverifiedCache.data,
-            };
-            if (manifestVerified) {
-              verifiedModules.add(name);
-              verifiedData[name] = reverifiedCache.data;
-            }
-            continue;
-          }
-
-          const modFetch = await fetchModuleWithMirrorFallback({
-            name,
-            modMeta,
-            manifestVerified,
-            manifestMirrorOrder: moduleMirrorOrder,
-            mirrorTimeoutMs: options.mirrorTimeoutMs,
-            signal: options.signal,
-            isReset,
-          });
-          if (modFetch.status === "aborted_by_reset") {
-            return { status: "error", reason: "aborted_by_reset" };
-          }
-          if (modFetch.status === "aborted_by_signal") {
-            throw abortError();
-          }
-          if (modFetch.status === "failed") {
-            anyModuleFailed = true;
-            failedModuleCount += 1;
-            if (modMeta.signedRequired) anySignedRequiredModuleFailed = true;
-            if (name === "providers") providersFailed = true;
-            await carryOverPriorModule(name);
-            continue;
-          }
-
-          nextModules[name] = {
-            sha256: modMeta.sha256,
-            version: modMeta.version,
-            bytes: modMeta.bytes,
-            rawBase64: modFetch.rawBase64,
-            verifiedSha256: modMeta.sha256,
-            verifiedBytes: modMeta.bytes,
-            sourceManifestRevision: manifest.revision,
-            verified: manifestVerified,
-            data: modFetch.data,
-          };
-          if (manifestVerified) {
-            verifiedModules.add(name);
-            verifiedData[name] = modFetch.data;
-          }
-          fetchedModules.push(name);
-          if (name === "providers") {
-            providersUpdated = true;
-            const v2 = RemoteProvidersV2Schema.safeParse(modFetch.data);
-            if (
-              v2.success &&
-              !isRemoteNotOlderThanBundled(v2.data.version, BUILTIN_PROVIDER_CATALOG_VERSION)
-            ) {
-              providersRolledBack = true;
-            }
-          }
-        }
-
-        if (isReset()) return { status: "error", reason: "aborted_by_reset" };
-        if (options.signal?.aborted) throw abortError();
-
-        const effectiveManifestVerified =
-          manifestVerified &&
-          !anyModuleFailed &&
-          verifiedModules.size === REMOTE_CONFIG_MODULE_NAMES.length;
-
-        for (const name of REMOTE_CONFIG_MODULE_NAMES) {
-          if (nextModules[name]) {
-            nextModules[name] = { ...nextModules[name]!, verified: effectiveManifestVerified };
-          }
-        }
-
-        const effectiveTrust: VerifiedLkgTrust = effectiveManifestVerified
-          ? { manifestVerified: true, verifiedModules, verifiedData }
-          : UNVERIFIED_LKG_TRUST;
-
-        const nextLkg: RemoteConfigLkgCache = {
-          schemaVersion: 1,
+        const attemptResult = await prepareUpdatedAttemptForManifest({
           channel,
-          manifestUrl: candidateUrl,
-          etag: anyModuleFailed ? undefined : manifestResponse.etag,
-          fetchedAt: now,
-          revision: manifest.revision,
+          candidateUrl,
+          candidateUrls,
           manifest,
-          manifestVerified: effectiveManifestVerified,
-          modules: nextModules,
-        };
-
-        const prepared: PreparedUpdatedAttempt = {
-          manifestUrl: candidateUrl,
-          revision: manifest.revision,
+          manifestVerified,
+          manifestEtag: manifestResponse.etag,
           now,
-          nextLkg,
-          effectiveTrust,
-          effectiveManifestVerified,
-          fetchedModules,
-          verifiedModuleCount: verifiedModules.size,
-          anyModuleFailed,
-          anySignedRequiredModuleFailed,
-          failedModuleCount,
-          providersFailed,
-          providersUpdated,
-          providersRolledBack,
-        };
+          sameScopeLkg,
+          acceptedCachedRevision,
+          mirrorTimeoutMs: options.mirrorTimeoutMs,
+          signal: options.signal,
+          isReset,
+        });
+        if (attemptResult.status === "aborted_by_reset") {
+          return { status: "error", reason: "aborted_by_reset" };
+        }
+        if (attemptResult.status === "aborted_by_signal") {
+          throw abortError();
+        }
+        const { prepared } = attemptResult;
 
-        if (!anyModuleFailed) {
+        // P2-2: Never accept or commit an empty partial result where ALL modules failed (0 usable).
+        if (prepared.usableModuleCount <= 0) {
+          throw new Error("all_modules_fetch_failed");
+        }
+
+        if (!prepared.anyModuleFailed) {
           return commitUpdatedAttempt(prepared, scope, options);
         }
 
         const shouldFailoverOnPartialModules =
           hasMoreMirrors &&
-          (anySignedRequiredModuleFailed ||
-            failedModuleCount === REMOTE_CONFIG_MODULE_NAMES.length ||
-            fetchedModules.length === 0);
+          (prepared.anySignedRequiredModuleFailed || prepared.fetchedModules.length === 0);
 
         if (shouldFailoverOnPartialModules) {
           if (isBetterPartialAttempt(prepared, bestPartialAttempt)) {
             bestPartialAttempt = prepared;
           }
-          lastErrorReason = anySignedRequiredModuleFailed
+          lastErrorReason = prepared.anySignedRequiredModuleFailed
             ? "signed_required_module_fetch_failed"
             : "all_modules_fetch_failed";
           continue;
@@ -539,7 +425,7 @@ async function runRefresh(
     }
 
     if (isReset()) return { status: "error", reason: "aborted_by_reset" };
-    if (bestPartialAttempt) {
+    if (bestPartialAttempt && bestPartialAttempt.usableModuleCount > 0) {
       return commitUpdatedAttempt(bestPartialAttempt, scope, options);
     }
     throw new Error(rollbackReason ?? lastErrorReason ?? "remote_config_refresh_failed");
@@ -641,30 +527,71 @@ export async function hydrateVerifiedRemoteConfigFromLkg(options?: {
 }
 
 /**
- * Triggers a deduplicated unified remote config sync. Failures never lock out
- * subsequent retries (fixing the old `pending ??=` permanent-lockout bug).
+ * Triggers a scope-deduplicated unified remote config sync (P2-3):
+ * - Shares an in-flight run ONLY when `(channel, overrideMode, ordered urls)` match identically.
+ * - Independent scopes run concurrently without collision and honor their own `AbortSignal`.
+ * - Shared-scope callers each observe their own `AbortSignal`; the underlying run aborts and
+ *   evicts immediately once every active caller awaiting that scope has aborted.
  */
 export function refreshRemoteConfig(
   options: RefreshRemoteConfigOptions = {},
 ): Promise<RefreshRemoteConfigResult> {
-  if (inFlightRefresh) return inFlightRefresh;
-  const controller = new AbortController();
   const externalSignal = options.signal;
-  const onExternalAbort = () => controller.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) controller.abort();
-    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  if (externalSignal?.aborted) {
+    return Promise.resolve({ status: "error", reason: abortError().message });
   }
-  inFlightAbort = controller;
-  const run = runRefresh({ ...options, signal: controller.signal }).finally(() => {
-    externalSignal?.removeEventListener("abort", onExternalAbort);
-    if (inFlightRefresh === run) {
-      inFlightRefresh = null;
-      inFlightAbort = null;
-    }
+
+  const scope = resolveRemoteConfigManifestUrls(options);
+  const scopeKey = orderedRefreshScopeKey(scope);
+  let entry = inFlightByScope.get(scopeKey);
+  if (entry && entry.controller.signal.aborted) {
+    inFlightByScope.delete(scopeKey);
+    entry = undefined;
+  }
+  if (!entry) {
+    const controller = new AbortController();
+    const created: InFlightRefreshEntry = {
+      controller,
+      activeCallers: 0,
+      promise: null as unknown as Promise<RefreshRemoteConfigResult>,
+    };
+    inFlightByScope.set(scopeKey, created);
+    created.promise = runRefresh({ ...options, signal: controller.signal }, scope).finally(() => {
+      if (inFlightByScope.get(scopeKey) === created) {
+        inFlightByScope.delete(scopeKey);
+      }
+    });
+    entry = created;
+  }
+
+  entry.activeCallers += 1;
+  if (!externalSignal) {
+    return entry.promise;
+  }
+
+  const targetEntry = entry;
+  return new Promise<RefreshRemoteConfigResult>((resolve) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      targetEntry.activeCallers = Math.max(0, targetEntry.activeCallers - 1);
+      if (targetEntry.activeCallers === 0) {
+        if (inFlightByScope.get(scopeKey) === targetEntry) {
+          inFlightByScope.delete(scopeKey);
+        }
+        targetEntry.controller.abort(externalSignal.reason);
+      }
+      resolve({ status: "error", reason: abortError().message });
+    };
+    externalSignal.addEventListener("abort", onAbort, { once: true });
+    targetEntry.promise.then((result) => {
+      if (settled) return;
+      settled = true;
+      externalSignal.removeEventListener("abort", onAbort);
+      resolve(result);
+    });
   });
-  inFlightRefresh = run;
-  return run;
 }
 
 export interface RemoteConfigPollerOptions {
@@ -766,9 +693,10 @@ export function startRemoteConfigPoller(options: RemoteConfigPollerOptions = {})
 export function __resetRemoteConfigClientForTests(): void {
   pollerCleanup?.();
   pollerRefCount = 0;
-  inFlightAbort?.abort();
-  inFlightAbort = null;
-  inFlightRefresh = null;
+  for (const entry of inFlightByScope.values()) {
+    entry.controller.abort();
+  }
+  inFlightByScope.clear();
   lastSuccessAt = 0;
   lastFailed = false;
   resetEpoch += 1;

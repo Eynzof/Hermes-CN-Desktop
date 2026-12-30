@@ -73,6 +73,8 @@ export const UNVERIFIED_LKG_TRUST: VerifiedLkgTrust = {
 
 export interface RemoteConfigState {
   channel: RemoteConfigChannel;
+  /** Canonical `(channel, sorted mirror URLs)` scope key that produced this snapshot (P2-4). */
+  scopeKey?: string;
   revision: string | null;
   manifestVerified: boolean;
   /** Whether announcements were hydrated from unified remote-config (vs empty floor). */
@@ -402,6 +404,7 @@ export function buildStateFromLkgCache(
   return {
     ...base,
     channel: lkg.channel,
+    scopeKey: scopeFloorKey(expected.channel, allowedUrls),
     revision: derivedRevision,
     manifestVerified,
     announcementsLoaded,
@@ -429,7 +432,7 @@ type Listener = () => void;
  */
 const verifiedRevisionFloorByScope = new Map<string, string>();
 
-function scopeFloorKey(
+export function scopeFloorKey(
   channel: RemoteConfigChannel,
   manifestUrls: string | readonly string[],
 ): string {
@@ -489,7 +492,8 @@ export function isRevisionOlderThanInMemoryFloor(
   manifestUrls: string | readonly string[],
   currentInMemoryState: RemoteConfigState = currentState,
 ): boolean {
-  const verifiedFloor = getVerifiedRevisionFloor(channel, manifestUrls);
+  const targetScopeKey = scopeFloorKey(channel, manifestUrls);
+  const verifiedFloor = verifiedRevisionFloorByScope.get(targetScopeKey);
   if (verifiedFloor) {
     if (!candidateRevision || compareVersionStamps(candidateRevision, verifiedFloor) < 0) {
       return true;
@@ -497,6 +501,7 @@ export function isRevisionOlderThanInMemoryFloor(
   }
   if (
     currentInMemoryState.channel === channel &&
+    currentInMemoryState.scopeKey === targetScopeKey &&
     currentInMemoryState.revision &&
     candidateRevision &&
     compareVersionStamps(candidateRevision, currentInMemoryState.revision) < 0
