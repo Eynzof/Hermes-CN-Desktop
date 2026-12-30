@@ -132,7 +132,9 @@ export function NetworkProxyStackMatrix({
               return (
                 <div key={descriptor.key} className={s.stackRow} role="listitem">
                   <div className={s.stackCopy}>
-                    <span className={s.stackName}>{descriptor.label}</span>
+                    <span className={s.stackName} title={descriptor.technicalHint}>
+                      {descriptor.label}
+                    </span>
                     <span className={s.stackScope}>{descriptor.scope}</span>
                   </div>
                   <div className={s.stackProtocols}>

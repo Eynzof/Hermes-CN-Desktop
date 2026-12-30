@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -601,5 +603,18 @@ describe("InlineDelegateCard (Layer 1)", () => {
       </SubagentChatContext.Provider>,
     );
     expect(screen.getByTestId("inline-delegate-row").textContent).toContain("12s");
+  });
+
+  it("H281b: allows header and narrow row chips to wrap/ellipsize without overlapping Fork pill or chevron", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/inline-delegate-card.module.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.head\s*\{[^}]*flex-wrap:\s*wrap;/s);
+    expect(css).toMatch(/\.headLeft\s*\{[^}]*overflow:\s*hidden;/s);
+    expect(css).toMatch(/\.headTitle\s*\{[^}]*text-overflow:\s*ellipsis;/s);
+    expect(css).toMatch(/\.forkPill\s*\{[^}]*display:\s*inline-block;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(css).toMatch(/\.modelChip\s*\{[^}]*display:\s*inline-block;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(css).toMatch(/\.rowBody\s*\{[^}]*overflow:\s*hidden;/s);
   });
 });

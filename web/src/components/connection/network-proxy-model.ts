@@ -646,34 +646,39 @@ export interface CoreStackDescriptor {
   key: CoreStackKey;
   label: string;
   scope: string;
+  technicalHint?: string;
   unsupportedNote?: string;
 }
 
 export const CORE_STACK_DESCRIPTORS: readonly CoreStackDescriptor[] = [
   {
     key: "httpx",
-    label: "模型与核心请求（httpx）",
+    label: "模型与核心请求",
     scope: "模型接口、Tavily、Brave、Perplexity 等核心 HTTP 链路",
+    technicalHint: "底层网络栈：httpx",
   },
   {
     key: "requests",
-    label: "联网检索客户端（requests）",
+    label: "联网检索客户端",
     scope: "xAI 检索、Exa/Firecrawl REST 及同步检索通道",
+    technicalHint: "底层网络栈：requests",
   },
   {
     key: "ddgs",
-    label: "免密钥搜索（ddgs）",
+    label: "免密钥搜索",
     scope: "DuckDuckGo 独立子进程检索",
+    technicalHint: "底层网络栈：ddgs",
   },
   {
     key: "mcpHttp",
-    label: "MCP 远程服务（mcpHttp）",
+    label: "远程 MCP 服务",
     scope: "Streamable HTTP 与 SSE 远程 MCP 连接",
   },
   {
     key: "aiohttp",
-    label: "异步消息与插件（aiohttp）",
-    scope: "IM 适配器与异步插件会话",
+    label: "异步消息与插件",
+    scope: "消息平台接入与异步插件会话",
+    technicalHint: "底层网络栈：aiohttp",
     unsupportedNote: "暂不支持托管代理，沿用既有链路",
   },
 ];

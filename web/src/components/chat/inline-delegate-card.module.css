@@ -16,7 +16,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 8px 12px;
   background: var(--h-bg-soft);
   border-bottom: 1px solid var(--h-line-soft);
@@ -27,7 +28,10 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
   flex-wrap: wrap;
+  overflow: hidden;
 }
 
 .iconWrap {
@@ -41,40 +45,55 @@
 }
 
 .headTitle {
+  min-width: 0;
+  max-width: 100%;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--h-text);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .headCounts {
+  min-width: 0;
+  max-width: 100%;
   font-size: 11.5px;
   color: var(--h-text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .headRight {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .forkPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   height: 20px;
   padding: 0 8px;
+  box-sizing: border-box;
   border-radius: var(--h-radius-xs);
   border: 1px solid var(--h-ok-border);
   background: var(--h-ok-soft);
   color: var(--h-ok);
   font-size: 10.5px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 18px;
+  vertical-align: middle;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rows {
@@ -130,17 +149,20 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  overflow: hidden;
 }
 
 .rowTop {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-width: 0;
 }
 
 .goal {
   min-width: 0;
+  max-width: 100%;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.45;
@@ -151,18 +173,23 @@
 }
 
 .modelChip {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   height: 20px;
   padding: 0 8px;
+  box-sizing: border-box;
   border-radius: var(--h-radius-xs);
   border: 1px solid var(--h-line-soft);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-size: 11px;
-  line-height: 1;
+  line-height: 18px;
+  vertical-align: middle;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .activity {
@@ -195,6 +222,7 @@
 }
 
 .chevron {
+  flex: 0 0 auto;
   color: var(--h-text-4);
   transition: color 0.12s ease, transform 0.12s ease;
 }

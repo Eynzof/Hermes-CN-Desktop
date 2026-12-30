@@ -197,7 +197,7 @@ export function StepWelcome({
               onChange={(event) => setTelemetryEnabled(event.target.checked)}
             />
             <span className={s.telemetryText}>
-              允许匿名使用统计（仅记录版本、系统类型、语言与聚合用量，不上报对话内容、文件或密钥，可随时在「高级 → 偏好设置 → 安全与隐私」修改）。
+              允许匿名使用统计（仅记录版本、系统类型、语言与聚合用量，包含按月轮换的随机匿名设备标识，不收集聊天内容、文件与密钥；可随时在「高级 → 偏好设置 → 安全与隐私」修改）。
             </span>
           </label>
           <button

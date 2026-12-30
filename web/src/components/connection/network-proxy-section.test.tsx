@@ -156,9 +156,14 @@ describe("NetworkProxySection UI flows", () => {
     await screen.findByText(/检测到 PAC 或多协议系统代理/);
     expect(screen.getByText(/macOS 系统设置/)).toBeTruthy();
     expect(screen.getByText(/暂不支持托管代理/)).toBeTruthy();
-    expect(screen.getByText(/模型与核心请求（httpx）/)).toBeTruthy();
-    expect(screen.getByText(/免密钥搜索（ddgs）/)).toBeTruthy();
-    expect(screen.getByText(/MCP 远程服务（mcpHttp）/)).toBeTruthy();
+    expect(screen.getByText("模型与核心请求")).toBeTruthy();
+    expect(screen.getByText("免密钥搜索")).toBeTruthy();
+    expect(screen.getByText("远程 MCP 服务")).toBeTruthy();
+    expect(screen.getByText("消息平台接入与异步插件会话")).toBeTruthy();
+    const matrixText = screen.getByTestId("network-proxy-core-matrix").textContent ?? "";
+    expect(matrixText).not.toMatch(/\bIM\b/);
+    expect(matrixText).not.toContain("mcpHttp");
+    expect(matrixText).not.toMatch(/\b(?:httpx|requests|ddgs|aiohttp)\b/);
   });
 
   it("blocks credentials with @ in manual host input, allows draft test, save, restart banner, and rollback", async () => {

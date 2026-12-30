@@ -218,6 +218,10 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     const telemetryToggle = screen.getByTestId("onboarding-telemetry-toggle") as HTMLInputElement;
     expect(telemetryToggle.checked).toBe(true);
     expect(readUiValue(TELEMETRY_ENABLED_KEY, undefined)).toBe(true);
+    const telemetryNoticeText = screen.getByTestId("onboarding-telemetry-notice").textContent ?? "";
+    expect(telemetryNoticeText).toContain("按月轮换的随机匿名设备标识");
+    expect(telemetryNoticeText).toContain("不收集聊天内容、文件与密钥");
+    expect(telemetryNoticeText).not.toContain("device_id");
 
     fireEvent.click(telemetryToggle);
     expect(telemetryToggle.checked).toBe(false);

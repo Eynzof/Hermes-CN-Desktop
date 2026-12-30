@@ -68,10 +68,10 @@ function resolveUserBubbleTag(row: SubagentTranscriptRow): {
   const metaKind = typeof meta?.kind === "string" ? meta.kind.trim().toLowerCase() : "";
 
   if (kind === "continue" || kind === "subagent_continue" || metaKind === "continue") {
-    return { isBubble: true, label: "用户续聊 (subagent.continue)" };
+    return { isBubble: true, label: "用户续聊" };
   }
   if (kind === "steer" || kind === "subagent_steer" || metaKind === "steer") {
-    return { isBubble: true, label: "用户插话 (subagent.steer)" };
+    return { isBubble: true, label: "用户插话" };
   }
   return { isBubble: false, label: "用户补充" };
 }
@@ -489,7 +489,7 @@ export function SubagentTranscriptView({
           {hasTailFallback ? (
             <div className={s.tailCard} data-testid="drilldown-tail-fallback">
               <div className={s.tailHead}>
-                <span>实时输出日志 (subagent.tail)</span>
+                <span>实时输出日志</span>
                 {transcript.tailTruncated ? (
                   <span className={s.tailBadge}>已截断至最新 16KB</span>
                 ) : null}

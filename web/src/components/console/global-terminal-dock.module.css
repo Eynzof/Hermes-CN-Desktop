@@ -120,6 +120,7 @@
   flex-shrink: 0;
   cursor: pointer;
   font-size: 12px;
+  font-weight: 500;
   transition: background-color 0.12s, color 0.12s, border-color 0.12s;
 }
 
@@ -132,7 +133,6 @@
   background: var(--h-fill-selected);
   border-color: var(--h-line);
   color: var(--h-text);
-  font-weight: 500;
 }
 
 .tabSelect {

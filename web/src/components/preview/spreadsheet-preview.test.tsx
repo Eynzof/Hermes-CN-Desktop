@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import JSZip from "jszip";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -95,5 +97,16 @@ describe("SpreadsheetPreview", () => {
     expect(await screen.findByText(/无法读取工作簿文件/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /用系统默认应用打开/ }));
     expect(onOpenExternal).toHaveBeenCalledWith("/ws/corrupt.xlsx");
+  });
+
+  it("H281b: keeps spreadsheet sheetTab font-weight invariant on active toggle to prevent sibling shift", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/preview/spreadsheet-preview.module.css"),
+      "utf8",
+    );
+    const activeMatch = css.match(/\.sheetTab\[data-active="true"\]\s*\{([^}]*)\}/);
+    expect(activeMatch).not.toBeNull();
+    expect(activeMatch![1]).not.toMatch(/font-weight\s*:/);
+    expect(css).toMatch(/\.sheetTab\s*\{[^}]*font-weight:\s*500;/s);
   });
 });

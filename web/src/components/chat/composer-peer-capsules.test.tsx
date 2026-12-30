@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE } from "@/lib/subagent-rpc";
@@ -371,5 +373,24 @@ describe("ComposerPeerCapsules & ComposerSubagentPopover (H272 v3)", () => {
     expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "停止" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText("当前子会话正在收尾，暂不接受插话。")).toBeTruthy();
+  });
+
+  it("H281b: stacks popover rowTitle/rowSub vertically with >=4px gap and wraps peer capsules cleanly on narrow columns", () => {
+    const popoverCss = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/composer-subagent-popover.module.css"),
+      "utf8",
+    );
+    expect(popoverCss).toMatch(
+      /\.rowMain\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*gap:\s*4px;/s,
+    );
+    expect(popoverCss).toMatch(/\.rowTitle\s*\{[^}]*display:\s*block;/s);
+    expect(popoverCss).toMatch(/\.rowSub\s*\{[^}]*display:\s*block;/s);
+
+    const peerCss = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/composer-peer-capsules.module.css"),
+      "utf8",
+    );
+    expect(peerCss).toMatch(/\.peerRow\s*\{[^}]*flex-wrap:\s*wrap;/s);
+    expect(peerCss).toMatch(/\.peerRow\s*\{[^}]*max-width:\s*100%;/s);
   });
 });
