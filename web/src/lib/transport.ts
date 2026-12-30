@@ -8,6 +8,7 @@ import { ensureBackendCompatible } from "./version-check";
 import { getDemoTransportHooks, isDemoMode } from "@/demo/flag";
 import {
   HttpError,
+  httpErrorDetailOf,
   httpStatusOf,
   isHttpStatus,
   isRouteUnsupportedError,
@@ -15,7 +16,14 @@ import {
 } from "./http-error";
 import type { DownloadExternalImageInput, DownloadedImageResult } from "./runtime";
 
-export { HttpError, httpStatusOf, isHttpStatus, isRouteUnsupportedError, parseHttpErrorBody };
+export {
+  HttpError,
+  httpErrorDetailOf,
+  httpStatusOf,
+  isHttpStatus,
+  isRouteUnsupportedError,
+  parseHttpErrorBody,
+};
 
 interface Parser<T> {
   parse(value: unknown): T;

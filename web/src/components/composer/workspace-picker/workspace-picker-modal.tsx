@@ -22,6 +22,7 @@ import {
   subscribeSessionFoldersChanges,
   toggleBookmarkedWorkspace,
 } from "@/lib/session-folders";
+import { formatOperationError } from "@/lib/error-normalizer";
 import {
   normalizeWorkspacePath,
   readRecentWorkspacePaths,
@@ -39,20 +40,7 @@ interface WorkspacePickerModalProps {
 }
 
 function prettyFsError(err: unknown): string {
-  if (!(err instanceof Error)) return "无法读取这个文件夹";
-  const match = err.message.match(/^HTTP \d+: (.+)$/);
-  if (match) {
-    try {
-      const parsed = JSON.parse(match[1]);
-      if (parsed && typeof parsed === "object" && typeof parsed.detail === "string") {
-        return parsed.detail;
-      }
-    } catch {
-      // body wasn't JSON; fall through
-    }
-    return match[1];
-  }
-  return err.message;
+  return formatOperationError(err, "读取文件夹");
 }
 
 function splitBreadcrumb(

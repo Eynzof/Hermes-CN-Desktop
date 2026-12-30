@@ -6,7 +6,7 @@ import {
   MemoryProvidersResponse,
   type MemoryPendingItem,
 } from "@hermes/protocol";
-import { fetchJSON, postJSON } from "@/lib/transport";
+import { fetchJSON, isRouteUnsupportedError, postJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { launchProfile, withProfileQuery } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
@@ -25,8 +25,7 @@ export interface MemoryPendingSummaryData {
 
 /** Older kernels (cn.13) do not serve /api/memory/pending; treat 404/405/501 as unsupported. */
 export function isMemoryPendingUnsupportedError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return /^HTTP (404|405|501)\b/.test(error.message);
+  return isRouteUnsupportedError(error);
 }
 
 export function memoryPendingQueryKey(profile: string) {

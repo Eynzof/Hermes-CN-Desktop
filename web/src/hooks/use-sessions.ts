@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { fetchJSON } from "@/lib/transport";
+import { fetchJSON, isHttpStatus } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { evictTimelinePoolEntry } from "@/lib/timeline-eviction";
@@ -201,7 +201,7 @@ export interface UseProfileSessionsOptions extends UseSessionsOptions {
  */
 export function isUninitializedSessionStoreError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return /^HTTP 503:/.test(error.message) && /session store is not initialized/i.test(error.message);
+  return isHttpStatus(error, 503) && /session store is not initialized/i.test(error.message);
 }
 
 function sessionsPath(limit: number, offset: number, includeArchived: boolean, profile?: string | null): string {

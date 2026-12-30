@@ -22,7 +22,7 @@ import { preloadRoute } from "@/lib/route-preload";
 import { runtime } from "@/lib/runtime";
 import { isExplicitProfileRouting, withProfileQuery } from "@/lib/session-profile";
 import { soulApiPath } from "@/lib/soul-commit";
-import { fetchJSON, raceAbort } from "@/lib/transport";
+import { fetchJSON, isRouteUnsupportedError, raceAbort } from "@/lib/transport";
 
 export const HOVER_PREFETCH_DELAY_MS = 75;
 export const BOOT_PREWARM_DELAY_MS = 300;
@@ -183,7 +183,7 @@ export function prefetchTier1Resource(
                 RemoteMemorySummarySchema,
               );
             } catch (error) {
-              if (error instanceof Error && /^HTTP (404|405|501)\b/.test(error.message)) {
+              if (isRouteUnsupportedError(error)) {
                 return null;
               }
               throw error;

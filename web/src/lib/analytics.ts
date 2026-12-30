@@ -6,6 +6,7 @@ import type {
   AnalyticsTotals,
 } from "@hermes/protocol";
 import { DESKTOP_VERSION, EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
+import { httpErrorDetailOf, httpStatusOf } from "@/lib/http-error";
 import { statOutputTokens } from "@/lib/turn-usage";
 import type { UiTurnStats } from "@/lib/ui-store";
 import { getVersionCheckState, type VersionCheckState } from "@/lib/version-check";
@@ -449,31 +450,6 @@ function compareSemverTriplets(a: [number, number, number], b: [number, number, 
   return 0;
 }
 
-function extractHttpStatus(raw: string): number | null {
-  const match = /^HTTP\s+(\d{3})\b/i.exec(raw.trim());
-  return match ? Number(match[1]) : null;
-}
-
-function extractHttpErrorDetail(raw: string): string | null {
-  const match = /^HTTP\s+\d{3}\s*:\s*([\s\S]+)$/i.exec(raw.trim());
-  if (!match) return null;
-  const body = match[1].trim();
-  if (!body) return null;
-  try {
-    const parsed = JSON.parse(body) as { detail?: unknown; message?: unknown };
-    if (typeof parsed.detail === "string" && parsed.detail.trim()) return parsed.detail.trim();
-    if (parsed.detail && typeof parsed.detail === "object") {
-      const nested = (parsed.detail as { message?: unknown; error?: unknown });
-      if (typeof nested.message === "string" && nested.message.trim()) return nested.message.trim();
-      if (typeof nested.error === "string" && nested.error.trim()) return nested.error.trim();
-    }
-    if (typeof parsed.message === "string" && parsed.message.trim()) return parsed.message.trim();
-  } catch {
-    // Plain-text HTTP body.
-  }
-  return body;
-}
-
 function extractZodIssues(error: unknown): ZodLikeIssue[] | null {
   if (!error || typeof error !== "object") return null;
   const candidate = error as { name?: unknown; issues?: unknown };
@@ -578,7 +554,7 @@ export function describeAnalyticsError(
     desktopVersion,
     versionCheckState,
   );
-  const httpStatus = extractHttpStatus(raw);
+  const httpStatus = httpStatusOf(error);
   const unsupportedEndpoint = httpStatus === 404 || httpStatus === 405 || httpStatus === 501;
   const versionMismatchMessage = /backend version mismatch/i.test(raw);
   const outdatedKernel = unsupportedEndpoint
@@ -613,7 +589,7 @@ export function describeAnalyticsError(
     };
   }
 
-  const httpDetail = httpStatus !== null ? extractHttpErrorDetail(raw) : null;
+  const httpDetail = httpStatus !== null ? (httpErrorDetailOf(error) ?? null) : null;
   const message = httpDetail || raw.trim() || "无法加载统计数据，请稍后重试。";
   return {
     kind: "request_error",

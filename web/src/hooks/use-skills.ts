@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { deleteJSON, fetchJSON, isHttpStatus, isRouteUnsupportedError, postJSON, putJSON } from "@/lib/transport";
 import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { ensureBackendCompatible } from "@/lib/version-check";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
@@ -113,7 +113,7 @@ function lastQueryActivityAt(
 }
 
 export function isUnsupportedSkillEndpointError(error: unknown): boolean {
-  return error instanceof Error && /^HTTP (404|405|501):/.test(error.message);
+  return isRouteUnsupportedError(error);
 }
 
 export function replaceSkillFrontmatterName(content: string, name: string): string {
@@ -488,7 +488,7 @@ export function useBundledSkills(profileOverride?: string | null) {
           BundledSkillsStatus,
         );
       } catch (error) {
-        if (error instanceof Error && /^HTTP (404|405):/.test(error.message)) return null;
+        if (isHttpStatus(error, 404, 405)) return null;
         throw error;
       }
     },

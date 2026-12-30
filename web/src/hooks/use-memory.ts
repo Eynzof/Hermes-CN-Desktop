@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { fetchJSON, postJSON, putJSON, raceAbort } from "@/lib/transport";
+import { fetchJSON, isRouteUnsupportedError, postJSON, putJSON, raceAbort } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -181,7 +181,7 @@ export function useRemoteMemorySummary() {
       try {
         return await fetchJSON(withProfileQuery("/api/memory", profile), { signal }, RemoteMemorySummary);
       } catch (error) {
-        if (error instanceof Error && /^HTTP (404|405|501)\b/.test(error.message)) return null;
+        if (isRouteUnsupportedError(error)) return null;
         throw error;
       }
     },
