@@ -65,6 +65,7 @@ export function CliShimCard({ status, nativeAvailable, onRefresh }: CliShimCardP
     inPath: shim.inPath,
     installed,
     profile: status.profile,
+    hermesHome: status.hermesHome,
     fallbackCommandPath: status.mcp.commandPath,
   });
 

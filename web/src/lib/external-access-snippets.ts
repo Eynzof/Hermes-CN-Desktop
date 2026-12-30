@@ -136,6 +136,12 @@ export function buildMcpArgs(profile: string, allowAsk: boolean): string[] {
   return ["mcp", "serve", "--profile", target, allowAsk ? "--allow-ask" : "--read-only"];
 }
 
+function buildEnvRecord(hermesHome: string | null | undefined): { HERMES_HOME: string } | undefined {
+  const trimmed = hermesHome?.trim();
+  if (!trimmed) return undefined;
+  return { HERMES_HOME: trimmed };
+}
+
 export function buildMcpSnippet(options: {
   client: McpClientId;
   commandPath: string;
@@ -150,18 +156,22 @@ export function buildMcpSnippet(options: {
     options;
   const args = buildMcpArgs(profile, allowAsk);
   const homeDir = inferUserHomeDir({ platform, zedConfigPath, installDir, hermesHome });
+  const env = buildEnvRecord(hermesHome);
 
   if (client === "codex") {
     const encodedArgs = args.map((item) => `"${escapeTomlString(item)}"`).join(", ");
-    const code = [
+    const lines = [
       "[mcp_servers.hermes]",
       `command = "${escapeTomlString(commandPath)}"`,
       `args = [${encodedArgs}]`,
-    ].join("\n");
+    ];
+    if (env) {
+      lines.push("", "[mcp_servers.hermes.env]", `HERMES_HOME = "${escapeTomlString(env.HERMES_HOME)}"`);
+    }
     return {
       pathLabel: joinHomePath(homeDir, platform, [".codex", "config.toml"], ".codex/config.toml"),
       format: "toml",
-      code,
+      code: lines.join("\n"),
     };
   }
 
@@ -177,12 +187,19 @@ export function buildMcpSnippet(options: {
     generic: "MCP stdio JSON",
   };
 
+  const serverEntry: {
+    command: string;
+    args: string[];
+    env?: { HERMES_HOME: string };
+  } = {
+    command: commandPath,
+    args,
+    ...(env ? { env } : {}),
+  };
+
   const payload = {
     mcpServers: {
-      hermes: {
-        command: commandPath,
-        args,
-      },
+      hermes: serverEntry,
     },
   };
 
@@ -193,8 +210,8 @@ export function buildMcpSnippet(options: {
   };
 }
 
-export function buildAcpArgs(profile: string): string[] {
-  return ["acp", "--profile", normalizeProfile(profile)];
+export function buildAcpArgs(): string[] {
+  return ["acp"];
 }
 
 export function buildAcpSnippet(options: {
@@ -206,9 +223,10 @@ export function buildAcpSnippet(options: {
   hermesHome?: string | null;
   installDir?: string | null;
 }): GeneratedSnippet {
-  const { editor, commandPath, profile, platform, zedConfigPath, hermesHome, installDir } = options;
-  const args = buildAcpArgs(profile);
+  const { editor, commandPath, platform, zedConfigPath, hermesHome, installDir } = options;
+  const args = buildAcpArgs();
   const homeDir = inferUserHomeDir({ platform, zedConfigPath, installDir, hermesHome });
+  const env = buildEnvRecord(hermesHome);
 
   if (editor === "zed") {
     const cleanZedPath =
@@ -230,6 +248,7 @@ export function buildAcpSnippet(options: {
           Hermes: {
             command: commandPath,
             args,
+            ...(env ? { env } : {}),
           },
         },
       }),
@@ -245,6 +264,7 @@ export function buildAcpSnippet(options: {
           "Hermes CN Desktop": {
             command: commandPath,
             args,
+            ...(env ? { env } : {}),
           },
         },
       }),
@@ -261,6 +281,7 @@ export function buildAcpSnippet(options: {
             transport: "stdio",
             command: commandPath,
             args,
+            ...(env ? { env } : {}),
           },
         },
       },
@@ -275,10 +296,19 @@ export function buildCliExampleCommand(options: {
   inPath: boolean;
   installed: boolean;
   profile: string;
+  hermesHome?: string | null;
   fallbackCommandPath?: string | null;
 }): string {
-  const { platform, commandName, shimPath, inPath, installed, profile, fallbackCommandPath } =
-    options;
+  const {
+    platform,
+    commandName,
+    shimPath,
+    inPath,
+    installed,
+    profile,
+    hermesHome,
+    fallbackCommandPath,
+  } = options;
   const targetProfile = normalizeProfile(profile);
   const rawBinary =
     installed && inPath && commandName?.trim()
@@ -287,15 +317,25 @@ export function buildCliExampleCommand(options: {
         ? shimPath
         : fallbackCommandPath?.trim() || shimPath;
 
+  const quotedBinary = quoteShellToken(rawBinary, platform);
   const invocation =
-    platform === "windows" && /\s/.test(rawBinary)
-      ? `& ${quoteShellToken(rawBinary, platform)}`
-      : quoteShellToken(rawBinary, platform);
+    platform === "windows" && quotedBinary.startsWith('"')
+      ? `& ${quotedBinary}`
+      : quotedBinary;
 
   const profileArgs =
     targetProfile === "default" ? "" : ` --profile ${quoteShellToken(targetProfile, platform)}`;
+  const command = `${invocation}${profileArgs} chat -q "总结当前状态"`;
 
-  return `${invocation} chat${profileArgs} -q "总结当前状态"`;
+  const trimmedHome = hermesHome?.trim();
+  if (!installed && trimmedHome) {
+    if (platform === "windows") {
+      return `$env:HERMES_HOME = "${escapeDoubleQuotedPowerShell(trimmedHome)}"; ${command}`;
+    }
+    return `HERMES_HOME=${quoteShellToken(trimmedHome, platform)} ${command}`;
+  }
+
+  return command;
 }
 
 export function buildManualPathCommand(
@@ -327,12 +367,13 @@ export function buildLocalApiCurlSnippet(options: {
     const authValue = options.apiKey
       ? escapeDoubleQuotedPowerShell(options.apiKey)
       : "$env:HERMES_API_KEY";
-    const bodyEscaped = escapeDoubleQuotedPowerShell(payload);
+    const psSingleQuotedBody = `'${payload.replace(/'/g, "''")}'`;
     return [
-      `curl.exe -s ${endpoint} \``,
+      `${psSingleQuotedBody} | \``,
+      `  curl.exe -s ${endpoint} \``,
       `  -H "Authorization: Bearer ${authValue}" \``,
       `  -H "Content-Type: application/json" \``,
-      `  -d "${bodyEscaped}"`,
+      `  --data-binary "@-"`,
     ].join("\n");
   }
 

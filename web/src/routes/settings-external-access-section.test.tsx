@@ -2,7 +2,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Provider as JotaiProvider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ExternalAccessStatus } from "@/lib/external-access-bridge";
+import {
+  buildFallbackExternalAccessStatus,
+  type ExternalAccessStatus,
+} from "@/lib/external-access-bridge";
 import { ExternalAccessSection } from "./settings-external-access-section";
 
 vi.mock("@/hooks/use-profiles", () => ({
@@ -11,11 +14,12 @@ vi.mock("@/hooks/use-profiles", () => ({
 
 function makeStatus(overrides: Partial<ExternalAccessStatus> = {}): ExternalAccessStatus {
   const profile = overrides.profile ?? "default";
+  const baseHome = "/Users/enzo/Library/Application Support/cn.org.hermesagent.desktop/runtime/hermes-home";
   return {
     platform: "macos",
     profile,
     availableProfiles: ["default", "work"],
-    hermesHome: "/Users/enzo/Library/Application Support/cn.org.hermesagent.desktop/runtime/hermes-home",
+    hermesHome: profile === "default" ? baseHome : `${baseHome}/profiles/${profile}`,
     runtimeReady: true,
     runtimeVersion: "1.1.0",
     runtimeBinPath: "/Users/enzo/Library/Application Support/cn.org.hermesagent.desktop/runtime/bin/hermes",
@@ -114,9 +118,14 @@ describe("ExternalAccessSection (H287-web)", () => {
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("external_access_status", { profile: "work" }, undefined);
     });
-    expect(screen.getByTestId("cli-example-cmd").textContent).toContain("--profile work");
+    expect(screen.getByTestId("cli-example-cmd").textContent).toContain("--profile work chat");
     expect(screen.getByTestId("mcp-code-box").textContent).toContain('"--profile", "work"');
-    expect(screen.getByTestId("acp-code-box").textContent).toContain('"--profile", "work"');
+    expect(screen.getByTestId("mcp-code-box").textContent).toContain("HERMES_HOME");
+    expect(screen.getByTestId("mcp-code-box").textContent).toContain("/profiles/work");
+    expect(screen.getByTestId("acp-code-box").textContent).toContain('["acp"]');
+    expect(screen.getByTestId("acp-code-box").textContent).toContain("HERMES_HOME");
+    expect(screen.getByTestId("acp-code-box").textContent).toContain("/profiles/work");
+    expect(screen.getByTestId("acp-code-box").textContent).not.toContain('"--profile"');
   });
 
   it("handles PATH conflict protection with hermes-desktop install and !inPath manual command", async () => {
@@ -322,7 +331,16 @@ describe("ExternalAccessSection (H287-web)", () => {
     await screen.findByTestId("external-access-openai-card");
 
     const portInput = screen.getByLabelText("监听端口");
+    // Out-of-range ports (< 1024 or > 65535) disable Save and show immediate inline range hint.
+    fireEvent.change(portInput, { target: { value: "80" } });
+    expect(screen.getByTestId("openai-port-error").textContent).toContain("1024–65535");
+    expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.change(portInput, { target: { value: "99999" } });
+    expect(screen.getByTestId("openai-port-error").textContent).toContain("1024–65535");
+    expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
+
     fireEvent.change(portInput, { target: { value: "8742" } });
+    expect(screen.queryByTestId("openai-port-error")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => {
@@ -358,6 +376,10 @@ describe("ExternalAccessSection (H287-web)", () => {
     expect(screen.getByRole("button", { name: "握手测试" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "备份并写入配置" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByTestId("mcp-code-box").textContent).toContain("mcpServers");
+    expect(screen.getByTestId("mcp-code-box").textContent).toContain("HERMES_HOME");
     expect(screen.getByTestId("mcp-code-box").textContent).not.toContain("~");
+
+    const fallbackWork = buildFallbackExternalAccessStatus("work");
+    expect(fallbackWork.hermesHome.replace(/\\/g, "/")).toMatch(/\.hermes\/profiles\/work$/);
   });
 });

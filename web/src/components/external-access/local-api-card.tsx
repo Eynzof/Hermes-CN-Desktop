@@ -38,7 +38,7 @@ function parsePort(raw: string): number | null {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < 1 || value > 65535) return null;
+  if (!Number.isInteger(value) || value < 1024 || value > 65535) return null;
   return value;
 }
 
@@ -149,7 +149,7 @@ export function LocalApiCard({
 
   const handleSavePort = () => {
     if (parsedPort === null) {
-      setFeedback({ tone: "danger", text: "端口需为 1–65535 之间的整数" });
+      setFeedback({ tone: "danger", text: "端口需在 1024–65535 之间" });
       return;
     }
     void commitSave({ enabled: localApi.enabled, port: parsedPort }, "port");
@@ -271,6 +271,7 @@ export function LocalApiCard({
                 inputMode="numeric"
                 maxLength={5}
                 invalid={portInvalid}
+                aria-describedby={portInvalid ? "external-access-port-error" : undefined}
                 value={portInput}
                 disabled={!nativeAvailable || busy !== null}
                 onChange={(e) => setPortInput(e.target.value)}
@@ -285,6 +286,16 @@ export function LocalApiCard({
                 保存
               </Button>
             </div>
+            {portInvalid ? (
+              <span
+                id="external-access-port-error"
+                className={s.fieldErrorText}
+                role="alert"
+                data-testid="openai-port-error"
+              >
+                端口需在 1024–65535 之间
+              </span>
+            ) : null}
           </div>
 
           <div className={s.field}>

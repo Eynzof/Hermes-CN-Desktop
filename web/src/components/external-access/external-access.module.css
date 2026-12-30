@@ -566,7 +566,7 @@
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   gap: 12px;
-  align-items: end;
+  align-items: start;
 }
 
 .field {
@@ -585,6 +585,12 @@
 .fieldLabel code {
   font-family: var(--h-font-mono);
   font-size: 11px;
+}
+
+.fieldErrorText {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--h-err);
 }
 
 .inputActionRow {

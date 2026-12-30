@@ -150,11 +150,16 @@ export function buildFallbackExternalAccessStatus(profile?: string): ExternalAcc
   if (platform === "windows") {
     const installDir = "C:\\Users\\user\\AppData\\Local\\HermesCN\\bin";
     const shimPath = `${installDir}\\hermes.cmd`;
+    const baseHome = "C:\\Users\\user\\.hermes";
+    const hermesHome =
+      normalizedProfile === "default"
+        ? baseHome
+        : `${baseHome}\\profiles\\${normalizedProfile}`;
     return {
       platform,
       profile: normalizedProfile,
       availableProfiles,
-      hermesHome: "C:\\Users\\user\\.hermes",
+      hermesHome,
       runtimeReady: false,
       runtimeVersion: null,
       runtimeBinPath: null,
@@ -193,11 +198,14 @@ export function buildFallbackExternalAccessStatus(profile?: string): ExternalAcc
   const homeDir = platform === "linux" ? "/home/user" : "/Users/user";
   const installDir = `${homeDir}/.local/bin`;
   const shimPath = `${installDir}/hermes`;
+  const baseHome = `${homeDir}/.hermes`;
+  const hermesHome =
+    normalizedProfile === "default" ? baseHome : `${baseHome}/profiles/${normalizedProfile}`;
   return {
     platform,
     profile: normalizedProfile,
     availableProfiles,
-    hermesHome: `${homeDir}/.hermes`,
+    hermesHome,
     runtimeReady: false,
     runtimeVersion: null,
     runtimeBinPath: null,
