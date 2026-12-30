@@ -153,6 +153,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
 
     render(<IntegratedFindHarness initialTab="subagents" />);
     expect((screen.getByRole("tab", { name: "文件" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("tab", { name: "改动" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("tab", { name: "终端" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("tab", { name: "子 Agent" }) as HTMLButtonElement).disabled).toBe(false);
     const findTab = screen.getByRole("tab", { name: "查找" }) as HTMLButtonElement;
@@ -487,13 +488,45 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     listbox.remove();
   });
 
-  it("H285b: keeps 改动 (review) hidden, restores 终端 (terminal) with pure-text compact tabs, and falls back review to 文件 without Git queries", () => {
-    const gitStatus = vi.fn();
+  it("H284b: enables 改动 (review) as the 6th pure-text compact tab alongside 终端 and renders ReviewTab", () => {
+    const listMock = vi.fn().mockResolvedValue({
+      files: [],
+      base: null,
+      isRepo: true,
+      sensitiveFiles: [],
+    });
+    const shipInfoMock = vi.fn().mockResolvedValue({
+      ghReady: false,
+      pr: null,
+      branch: "main",
+      aheadCount: 0,
+      lastCommitSummary: null,
+      ciChecks: null,
+    });
     const prevDesktop = window.hermesDesktop;
     window.hermesDesktop = {
       ...(prevDesktop ?? {}),
-      gitStatus,
-    } as typeof window.hermesDesktop;
+      windowType: "tauri",
+      request: vi.fn(),
+      git: {
+        review: {
+          list: listMock,
+          diff: vi.fn().mockResolvedValue(""),
+          stage: vi.fn(),
+          unstage: vi.fn(),
+          revert: vi.fn(),
+          revParse: vi.fn().mockResolvedValue("abc123"),
+          commit: vi.fn(),
+          commitContext: vi.fn(),
+          push: vi.fn(),
+          shipInfo: shipInfoMock,
+          createPr: vi.fn(),
+        },
+        worktree: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
+        branch: { list: vi.fn(), switch: vi.fn() },
+        repoStatus: vi.fn(),
+      },
+    } as unknown as typeof window.hermesDesktop;
 
     try {
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -502,7 +535,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
           <MemoryRouter>
             <ConfirmProvider>
               <PreviewRail
-                sessionId="sess-legacy-review"
+                sessionId="sess-review-enabled"
                 workspaceRoot="/tmp/demo-repo"
                 open
                 active="review"
@@ -513,9 +546,12 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
         </QueryClientProvider>,
       );
 
-      const tabs = screen.getAllByRole("tab");
+      const tabs = screen.getAllByRole("tab", {
+        name: /^(文件|改动|轨迹|产物|终端|子 Agent|查找)$/,
+      });
       expect(tabs.map((el) => el.getAttribute("aria-label") || el.textContent)).toEqual([
         "文件",
+        "改动",
         "轨迹",
         "产物",
         "终端",
@@ -530,10 +566,8 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
           expect(tab.querySelector("svg")).toBeNull();
         }
       }
-      expect(screen.queryByRole("tab", { name: "改动" })).toBeNull();
-      expect(screen.getByRole("tab", { name: "终端" })).toBeTruthy();
-      expect(screen.getByRole("tab", { name: "文件" }).getAttribute("aria-selected")).toBe("true");
-      expect(gitStatus).not.toHaveBeenCalled();
+      expect(screen.getByRole("tab", { name: "改动" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByTestId("preview-rail-review-tab")).toBeTruthy();
 
       // Restored "terminal" active value selects the 终端 tab cleanly
       rerender(
@@ -541,7 +575,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
           <MemoryRouter>
             <ConfirmProvider>
               <PreviewRail
-                sessionId="sess-legacy-review"
+                sessionId="sess-review-enabled"
                 workspaceRoot="/tmp/demo-repo"
                 open
                 active="terminal"
@@ -552,7 +586,6 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
         </QueryClientProvider>,
       );
       expect(screen.getByRole("tab", { name: "终端" }).getAttribute("aria-selected")).toBe("true");
-      expect(gitStatus).not.toHaveBeenCalled();
     } finally {
       if (prevDesktop === undefined) delete window.hermesDesktop;
       else window.hermesDesktop = prevDesktop;

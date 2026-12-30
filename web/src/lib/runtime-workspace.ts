@@ -65,7 +65,7 @@ export interface DesktopFileDropPayload {
   };
 }
 
-// ── Git review pane (issue #328) ─────────────────────────────────────────────
+// ── Git review pane (issue #328 / H284a-H284b) ───────────────────────────────
 
 export type ReviewScope = "uncommitted" | "branch" | "lastTurn";
 
@@ -76,14 +76,41 @@ export interface ReviewFile {
   /** Single-letter git status (`M`/`A`/`D`/`R`/`?` …). */
   status: string;
   staged: boolean;
+  /** True when index has staged changes (`staged === hasStaged`). */
+  hasStaged?: boolean;
+  /** True when worktree has unstaged or untracked changes. */
+  hasUnstaged?: boolean;
+  /** True when both staged and unstaged changes exist on the same file. */
+  hasBothZones?: boolean;
+  /** Backend filename heuristic indicating a potentially sensitive file. */
+  sensitive?: boolean;
 }
 
 export interface ReviewList {
   files: ReviewFile[];
-  /** merge-base for `branch` scope, else null. */
+  /** merge-base for `branch` scope, `baseRef` for `lastTurn`, else null. */
   base: string | null;
   /** Whether the path is inside a git work tree (backend `rev-parse` verdict). */
   isRepo: boolean;
+  /** Paths inside `files` matched by backend sensitive-filename rules. */
+  sensitiveFiles?: string[];
+}
+
+export type ReviewDiffTruncationReason = "lockfile" | "size" | null;
+
+export interface ReviewDiffPreview {
+  diff: string;
+  truncated: boolean;
+  truncationReason: ReviewDiffTruncationReason;
+  totalLines: number;
+  totalBytes: number;
+}
+
+export type ReviewDiffResult = string | ReviewDiffPreview;
+
+export interface ReviewCommitResult {
+  ok: boolean;
+  excludedSensitiveFiles?: string[];
 }
 
 export interface ReviewPrInfo {
@@ -92,10 +119,37 @@ export interface ReviewPrInfo {
   number: number;
 }
 
+export interface ReviewCommitSummary {
+  sha: string;
+  message: string;
+  relativeTime: string;
+}
+
+export interface ReviewCiFailedItem {
+  name: string;
+  detail: string;
+}
+
+export interface ReviewCiChecks {
+  status: "pass" | "fail" | "pending" | "none";
+  passed: number;
+  failed: number;
+  pending: number;
+  failedItems: ReviewCiFailedItem[];
+}
+
 export interface ReviewShipInfo {
   /** gh is installed AND authenticated (the PR action can run). */
   ghReady: boolean;
+  /** Optional `gh` auth/PR lookup error summary. */
+  ghError?: string;
   pr: ReviewPrInfo | null;
+  /** Current branch name, or null on detached HEAD / unborn repo. */
+  branch?: string | null;
+  /** Local commits ahead of upstream (or not contained by any remote-tracking ref). */
+  aheadCount?: number;
+  lastCommitSummary?: ReviewCommitSummary | null;
+  ciChecks?: ReviewCiChecks | null;
 }
 
 export interface ReviewCommitContext {
@@ -106,19 +160,20 @@ export interface ReviewCommitContext {
 /** Bridge to the Rust git commands backing the review pane. Reads degrade to
  *  empty/null on a non-repo / missing tool; mutations reject so the UI can toast. */
 export interface HermesGitReviewBridge {
-  list(input: { repoPath: string; scope: ReviewScope; baseRef: string | null }): Promise<ReviewList>;
+  list(input: { repoPath: string; scope: ReviewScope; baseRef?: string | null }): Promise<ReviewList>;
   diff(input: {
     repoPath: string;
     filePath: string;
     scope: ReviewScope;
-    baseRef: string | null;
-    staged: boolean;
-  }): Promise<string>;
-  stage(input: { repoPath: string; filePath: string | null }): Promise<{ ok: boolean }>;
-  unstage(input: { repoPath: string; filePath: string | null }): Promise<{ ok: boolean }>;
-  revert(input: { repoPath: string; filePath: string | null }): Promise<{ ok: boolean }>;
+    baseRef?: string | null;
+    staged?: boolean;
+    full?: boolean | null;
+  }): Promise<ReviewDiffResult>;
+  stage(input: { repoPath: string; filePath?: string | null }): Promise<{ ok: boolean }>;
+  unstage(input: { repoPath: string; filePath?: string | null }): Promise<{ ok: boolean }>;
+  revert(input: { repoPath: string; filePath?: string | null }): Promise<{ ok: boolean }>;
   revParse(input: { repoPath: string; ref?: string | null }): Promise<string | null>;
-  commit(input: { repoPath: string; message: string; push: boolean }): Promise<{ ok: boolean }>;
+  commit(input: { repoPath: string; message: string; push?: boolean }): Promise<ReviewCommitResult>;
   commitContext(input: { repoPath: string }): Promise<ReviewCommitContext>;
   push(input: { repoPath: string }): Promise<{ ok: boolean }>;
   shipInfo(input: { repoPath: string }): Promise<ReviewShipInfo>;

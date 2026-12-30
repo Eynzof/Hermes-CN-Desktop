@@ -39,10 +39,10 @@ describe("conversation preview panel", () => {
     expect(next.result.current.panel).toBe("subagents");
   });
 
-  it("falls back hidden review panel to files while keeping restored terminal panel active", () => {
+  it("keeps both review and terminal panels active across storage and URL", () => {
     writeUiValue(previewPanelStorageKey("default", "legacy-review"), "review");
     const reviewView = mount("/", "legacy-review");
-    expect(reviewView.result.current.panel).toBe("files");
+    expect(reviewView.result.current.panel).toBe("review");
     reviewView.unmount();
 
     writeUiValue(previewPanelStorageKey("default", "legacy-terminal"), "terminal");
@@ -50,7 +50,7 @@ describe("conversation preview panel", () => {
     expect(terminalView.result.current.panel).toBe("terminal");
 
     act(() => terminalView.result.current.navigate("/?panel=review"));
-    expect(terminalView.result.current.panel).toBe("files");
+    expect(terminalView.result.current.panel).toBe("review");
 
     act(() => terminalView.result.current.navigate("/?panel=terminal"));
     expect(terminalView.result.current.panel).toBe("terminal");

@@ -39,6 +39,7 @@ import { MessageImage } from "../message-image";
 import { MessageText } from "../message-text";
 import { PublishedArtifactList } from "../published-artifact-card";
 import { extractPublishedArtifacts } from "../published-artifacts";
+import { LatestTurnChangesSlot } from "../turn-changes-card";
 import { SkillInvocationMessage } from "../skill-invocation-message";
 import { ReasoningBlock, ToolChain } from "../tool-trace";
 import { useCompanionAssistantSendEnter, useUserBubbleSendEnter } from "../send-transition";
@@ -600,6 +601,9 @@ export const MessageBubble = memo(function MessageBubble({
             </>
           )}
         </div>
+        {isLatestAssistant && !isUser && !streaming && message.status !== "error" ? (
+          <LatestTurnChangesSlot sessionId={sessionId} />
+        ) : null}
         <div className={s.messageActions} data-find-ignore="true">
           <span className={s.messageActionsControls}>
             {isUser && actionPlan && actions && !editing ? (
