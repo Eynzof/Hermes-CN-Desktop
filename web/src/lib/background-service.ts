@@ -127,7 +127,7 @@ export function watchdogPhaseLabel(phase: BackgroundGatewayStatus["watchdogPhase
     case "stopped":
       return { label: "已手动停止", tone: "idle", detail: "网关已手动停止，点击「重启网关」可重新上线" };
     default:
-      return { label: "待命（未接入消息平台）", tone: "idle", detail: "接入飞书、微信、企业微信、钉钉或 QQ 后自动保活" };
+      return { label: "待命（未接入消息平台）", tone: "idle", detail: "接入飞书、微信、企业微信、钉钉、QQ 或 Telegram 后自动保活" };
   }
 }
 

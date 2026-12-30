@@ -37,6 +37,8 @@ describe("background-service helpers", () => {
     expect(imPlatformLabel("qqbot")).toBe("QQ");
     expect(imPlatformRoute("qqbot")).toBe("/im/qq");
     expect(imPlatformRoute("qq")).toBe("/im/qq");
+    expect(imPlatformLabel("telegram")).toBe("Telegram");
+    expect(imPlatformRoute("telegram")).toBe("/im/telegram");
 
     expect(platformHealthTone("connected")).toBe("ok");
     expect(platformHealthTone("connecting")).toBe("warn");
@@ -75,6 +77,7 @@ describe("background-service helpers", () => {
   it("formats watchdog phases, wake reasons, and quit confirmation summaries", () => {
     expect(watchdogPhaseLabel("running").tone).toBe("ok");
     expect(watchdogPhaseLabel("paused").tone).toBe("error");
+    expect(watchdogPhaseLabel("off").detail).toBe("接入飞书、微信、企业微信、钉钉、QQ 或 Telegram 后自动保活");
     expect(wakeReasonLabel("system_resume")).toBe("系统合盖或休眠唤醒");
 
     const summary = formatQuitConfirmSummary({

@@ -288,6 +288,16 @@ export const CAPABILITY_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     priority: 15,
   },
   {
+    id: "command-im-telegram",
+    group: "commands",
+    label: "消息接入 · Telegram",
+    subtitle: "消息平台 · 绑定 Telegram 机器人与默认通知频道",
+    keywords: ["/im/telegram", "telegram", "tg", "im", "电报", "Telegram", "消息平台", "消息接入", "机器人", "默认通知频道", "home"],
+    icon: "background",
+    action: { type: "navigate", to: "/im/telegram" },
+    priority: 15,
+  },
+  {
     id: "command-restart-gateway",
     group: "commands",
     label: "重启网关",
