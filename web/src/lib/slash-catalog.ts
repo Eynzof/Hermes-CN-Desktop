@@ -640,6 +640,27 @@ const CLIENT_ACTION_ALIASES: Readonly<Record<string, ClientSlashActionName>> = {
 const UNSUPPORTED_SWARM_TOKENS = new Set<string>(["swarm", "zerg", "sw"]);
 
 /**
+ * Check whether input begins with a strict-word-boundary swarm reserved slash
+ * command (`/swarm`, `/zerg`, `/sw`), without matching prefix-similar tokens
+ * such as `/swap`, `/switch`, `/swift`, `/swagger`, `/swarm-it`, or paths.
+ */
+export function isReservedSwarmSlashCommand(text: string): boolean {
+  const parsed = parseLeadingSlashCommand(text);
+  if (!parsed) return false;
+  return UNSUPPORTED_SWARM_TOKENS.has(parsed.name.toLowerCase());
+}
+
+export interface ParseSlashExecutionOptions {
+  /**
+   * Whether `catalog` came from a confirmed remote `commands.catalog` response.
+   * When `false`, swarm reserved tokens (`/swarm`, `/zerg`, `/sw`) are never
+   * trusted from the static built-in fallback catalog and conservatively resolve
+   * to client `unsupported_swarm`. Defaults to `true`.
+   */
+  remoteCatalogLoaded?: boolean;
+}
+
+/**
  * Determine whether submitted composer text is a recognized slash command
  * (either handled natively by Desktop or routed to Core's `slash.exec`).
  * Returns `null` for plain text, `/skill ...` (handled by skill dispatch), or
@@ -648,6 +669,7 @@ const UNSUPPORTED_SWARM_TOKENS = new Set<string>(["swarm", "zerg", "sw"]);
 export function parseSlashExecution(
   text: string,
   catalog: readonly SlashCommandEntry[],
+  options?: ParseSlashExecutionOptions,
 ): ParsedSlashExecution | null {
   const parsed = parseLeadingSlashCommand(text);
   if (!parsed) return null;
@@ -665,6 +687,11 @@ export function parseSlashExecution(
   const clientAction = CLIENT_ACTION_ALIASES[lowerName];
   if (clientAction) {
     return { mode: "client", action: clientAction, arg: parsed.arg };
+  }
+
+  const remoteCatalogLoaded = options?.remoteCatalogLoaded ?? true;
+  if (!remoteCatalogLoaded && UNSUPPORTED_SWARM_TOKENS.has(lowerName)) {
+    return { mode: "client", action: "unsupported_swarm", arg: parsed.arg };
   }
 
   const matched = catalog.find(

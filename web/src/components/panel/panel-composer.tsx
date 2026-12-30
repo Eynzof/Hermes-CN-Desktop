@@ -9,6 +9,7 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { NewChatProfilePicker } from "@/components/panel/new-chat-profile-picker";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import {
+  isReservedSwarmSlashCommand,
   parseSlashExecution,
   UNSUPPORTED_SWARM_SLASH_NOTICE,
 } from "@/lib/slash-catalog";
@@ -88,41 +89,65 @@ class UnconfiguredModelBlocked extends Error {
   }
 }
 
+class ModelInfoUnavailableBlocked extends Error {
+  constructor() {
+    super("");
+    this.name = "ModelInfoUnavailableBlocked";
+  }
+}
+
 const MODEL_INFO_SEND_WAIT_TIMEOUT_MS = 10_000;
+const MODEL_INFO_UNAVAILABLE_NOTICE = "暂时无法获取当前模型配置，请稍后重试发送。";
+
+interface ResolvedPendingModelInfo {
+  data?: ModelInfo;
+  failed: boolean;
+}
 
 async function resolvePendingModelInfo(params: {
   queryClient: QueryClient | null;
   profile: string;
-  refetch?: () => Promise<{ data?: ModelInfo }>;
-}): Promise<ModelInfo | undefined> {
-  const { queryClient, profile, refetch } = params;
+  refetch?: () => Promise<{ data?: ModelInfo; isError?: boolean; error?: unknown }>;
+  forceRefetch?: boolean;
+}): Promise<ResolvedPendingModelInfo> {
+  const { queryClient, profile, refetch, forceRefetch = false } = params;
   const key = modelInfoQueryKey(profile);
-  let fetchPromise: Promise<ModelInfo | undefined> | null = null;
-  if (queryClient && runtime.isBackendReady() && queryClient.getQueryCache().find({ queryKey: key })) {
-    fetchPromise = queryClient.ensureQueryData<ModelInfo>({
-      queryKey: key,
-      queryFn: ({ signal }) => fetchModelInfo(profile, signal),
-      staleTime: 15_000,
-    });
+  const runRefetch = () =>
+    refetch!()
+      .then((res) => ({ data: res?.data, failed: Boolean(res?.isError || res?.error) }))
+      .catch(() => ({ data: undefined, failed: true }));
+  const runEnsure = () =>
+    queryClient!
+      .ensureQueryData<ModelInfo>({
+        queryKey: key,
+        queryFn: ({ signal }) => fetchModelInfo(profile, signal),
+        staleTime: 15_000,
+      })
+      .then((data) => ({ data, failed: false }))
+      .catch(() => ({ data: undefined, failed: true }));
+
+  let fetchPromise: Promise<ResolvedPendingModelInfo> | null = null;
+  if (forceRefetch && typeof refetch === "function") {
+    fetchPromise = runRefetch();
+  } else if (forceRefetch && queryClient && runtime.isBackendReady()) {
+    fetchPromise = queryClient
+      .fetchQuery<ModelInfo>({ queryKey: key, queryFn: ({ signal }) => fetchModelInfo(profile, signal) })
+      .then((data) => ({ data, failed: false }))
+      .catch(() => ({ data: undefined, failed: true }));
+  } else if (queryClient && runtime.isBackendReady() && queryClient.getQueryCache().find({ queryKey: key })) {
+    fetchPromise = runEnsure();
   } else if (typeof refetch === "function") {
-    fetchPromise = refetch().then((res) => res?.data);
+    fetchPromise = runRefetch();
   } else if (queryClient && runtime.isBackendReady()) {
-    fetchPromise = queryClient.ensureQueryData<ModelInfo>({
-      queryKey: key,
-      queryFn: ({ signal }) => fetchModelInfo(profile, signal),
-      staleTime: 15_000,
-    });
+    fetchPromise = runEnsure();
   }
-  if (!fetchPromise) return undefined;
+  if (!fetchPromise) return { data: undefined, failed: false };
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<undefined>((resolve) => {
-    timeoutId = setTimeout(() => resolve(undefined), MODEL_INFO_SEND_WAIT_TIMEOUT_MS);
+  const timeoutPromise = new Promise<ResolvedPendingModelInfo>((resolve) => {
+    timeoutId = setTimeout(() => resolve({ data: undefined, failed: true }), MODEL_INFO_SEND_WAIT_TIMEOUT_MS);
   });
   try {
-    return await Promise.race([
-      fetchPromise.catch(() => undefined),
-      timeoutPromise,
-    ]);
+    return await Promise.race([fetchPromise, timeoutPromise]);
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
   }
@@ -169,6 +194,7 @@ export function PanelComposer() {
   const modelInfoPending = Boolean(
     !modelInfo && !modelInfoError && (modelInfoIsPending || modelInfoLoading || modelInfoFetching),
   );
+  const canRetryModelInfo = Boolean(modelInfoError && !modelInfo);
   const { data: modelOptionsCache } = useModelOptions();
   const skillsQuery = useSkills(profileOverride);
   const { data: sessionsData } = useSessions(50, 0, { profile: chatProfile });
@@ -178,6 +204,7 @@ export function PanelComposer() {
   const sending = departure?.generation === profileSwitchGen;
   const departureRef = useRef<HTMLDivElement>(null);
   const [showNoModelHint, setShowNoModelHint] = useState(false);
+  const [showModelInfoErrorHint, setShowModelInfoErrorHint] = useState(false);
   const [showUnsupportedSwarmHint, setShowUnsupportedSwarmHint] = useState(false);
   const lastUsedModel = useLastUsedModel();
   // 「上次用的模型」是当前档案的；发给别的档案时只记这次在这里选的，默认用那个档案自己的模型。
@@ -269,6 +296,7 @@ export function PanelComposer() {
       prev.nonce === 0 ? prev : { text: "", nonce: 0, profile: "", switchGen: -1 },
     );
     setShowUnsupportedSwarmHint(false);
+    setShowModelInfoErrorHint(false);
   }, [activeProfile, profileSwitchGen]);
 
   useEffect(() => {
@@ -421,7 +449,10 @@ export function PanelComposer() {
   const hasUsableModel = hasConfiguredModel(modelInfo) || Boolean(selectedModel);
 
   useEffect(() => {
-    if (hasUsableModel) setShowNoModelHint(false);
+    if (hasUsableModel) {
+      setShowNoModelHint(false);
+      setShowModelInfoErrorHint(false);
+    }
   }, [hasUsableModel]);
 
   const onSend = useCallback(async (
@@ -429,46 +460,74 @@ export function PanelComposer() {
     controls: ComposerSubmitControls,
   ) => {
     if (sendingRef.current === profileSwitchGen) throw new ModelSelectionCancelled();
-    const slashExec = parseSlashExecution(payload.text, commandsCatalog.commands);
-    if (slashExec?.mode === "client" && slashExec.action === "memory_pending") {
-      openPendingMemoryDialog(profileOverride);
-      return;
-    }
-    if (slashExec?.mode === "client" && slashExec.action === "unsupported_swarm") {
-      setShowUnsupportedSwarmHint(true);
-      return;
-    }
-    setShowUnsupportedSwarmHint(false);
-    const needsPendingModelWait = !hasUsableModel && !selectedModel && modelInfoPending;
-    if (!hasUsableModel && !needsPendingModelWait) {
-      setShowNoModelHint(true);
-      throw new UnconfiguredModelBlocked();
-    }
-    sendingRef.current = profileSwitchGen;
-    // Start the visual departure in the keyboard event. No session, prompt
-    // or route is committed by this reversible step.
-    setDeparture({
-      text: payload.text || payload.attachments.map((file) => file.name).join("、"),
-      generation: profileSwitchGen,
-    });
     const isCurrent = () => mountedRef.current && isCurrentProfileGeneration(profileSwitchGen);
+    const needsCatalogSyncWait = Boolean(
+      isReservedSwarmSlashCommand(payload.text) &&
+      typeof commandsCatalog.ensureSynced === "function" &&
+      !commandsCatalog.synced,
+    );
+    sendingRef.current = profileSwitchGen;
     try {
+      let effectiveCatalogCommands = commandsCatalog.commands;
+      let effectiveRemoteCatalogLoaded =
+        commandsCatalog.rawCatalog !== undefined ? Boolean(commandsCatalog.rawCatalog) : true;
+      if (needsCatalogSyncWait) {
+        const ensured = await commandsCatalog.ensureSynced!();
+        if (!isCurrent()) throw new ModelSelectionCancelled();
+        effectiveCatalogCommands = ensured.commands;
+        effectiveRemoteCatalogLoaded = Boolean(ensured.rawCatalog);
+      }
+
+      const slashExec = parseSlashExecution(payload.text, effectiveCatalogCommands, {
+        remoteCatalogLoaded: effectiveRemoteCatalogLoaded,
+      });
+      if (slashExec?.mode === "client" && slashExec.action === "memory_pending") {
+        openPendingMemoryDialog(profileOverride);
+        return;
+      }
+      if (slashExec?.mode === "client" && slashExec.action === "unsupported_swarm") {
+        setShowUnsupportedSwarmHint(true);
+        return;
+      }
+      setShowUnsupportedSwarmHint(false);
+      const needsModelInfoWait =
+        !hasUsableModel && !selectedModel && (modelInfoPending || canRetryModelInfo);
+      if (!hasUsableModel && !needsModelInfoWait) {
+        setShowNoModelHint(true);
+        throw new UnconfiguredModelBlocked();
+      }
+      setShowModelInfoErrorHint(false);
+      // Start the visual departure in the keyboard event. No session, prompt
+      // or route is committed by this reversible step.
+      setDeparture({
+        text: payload.text || payload.attachments.map((file) => file.name).join("、"),
+        generation: profileSwitchGen,
+      });
       let effectiveContextSelection: ComposerModelSelection | null = contextSelection;
-      if (needsPendingModelWait) {
-        const resolvedModelInfo = await resolvePendingModelInfo({
+      if (needsModelInfoWait) {
+        const resolved = await resolvePendingModelInfo({
           queryClient,
           profile: profileOverride?.trim() || activeProfile,
           refetch: typeof refetchModelInfo === "function" ? refetchModelInfo : undefined,
+          forceRefetch: canRetryModelInfo,
         });
         if (!isCurrent()) throw new ModelSelectionCancelled();
-        if (!hasConfiguredModel(resolvedModelInfo)) {
+        if (resolved.failed) {
+          setShowNoModelHint(false);
+          setShowModelInfoErrorHint(true);
+          throw new ModelInfoUnavailableBlocked();
+        }
+        if (!hasConfiguredModel(resolved.data)) {
+          setShowModelInfoErrorHint(false);
           setShowNoModelHint(true);
           throw new UnconfiguredModelBlocked();
         }
-        if (resolvedModelInfo?.model) {
+        setShowNoModelHint(false);
+        setShowModelInfoErrorHint(false);
+        if (resolved.data?.model) {
           effectiveContextSelection = {
-            model: resolvedModelInfo.model,
-            provider: resolvedModelInfo.provider,
+            model: resolved.data.model,
+            provider: resolved.data.provider,
           };
         }
       }
@@ -527,7 +586,11 @@ export function PanelComposer() {
         });
       }
     } catch (err) {
-      if (!(err instanceof ModelSelectionCancelled) && !(err instanceof UnconfiguredModelBlocked)) {
+      if (
+        !(err instanceof ModelSelectionCancelled) &&
+        !(err instanceof UnconfiguredModelBlocked) &&
+        !(err instanceof ModelInfoUnavailableBlocked)
+      ) {
         console.error("Failed to create session:", err);
       }
       throw err;
@@ -539,6 +602,7 @@ export function PanelComposer() {
     }
   }, [
     activeProfile,
+    canRetryModelInfo,
     hasUsableModel,
     modelInfoPending,
     refetchModelInfo,
@@ -548,6 +612,9 @@ export function PanelComposer() {
     contextSelection,
     closeSession,
     commandsCatalog.commands,
+    commandsCatalog.ensureSynced,
+    commandsCatalog.rawCatalog,
+    commandsCatalog.synced,
     newTaskDraftKey,
     openPendingMemoryDialog,
     profileOverride,
@@ -557,12 +624,12 @@ export function PanelComposer() {
   ]);
 
   const onBeforeSend = useCallback(() => {
-    if (!modelInfoPending && !modelInfoLoading && !hasUsableModel) {
+    if (!modelInfoPending && !modelInfoLoading && !canRetryModelInfo && !hasUsableModel) {
       setShowNoModelHint(true);
       return false;
     }
     return true;
-  }, [hasUsableModel, modelInfoLoading, modelInfoPending]);
+  }, [canRetryModelInfo, hasUsableModel, modelInfoLoading, modelInfoPending]);
 
   const onDraftChange = useCallback((text: string) => {
     // A late acknowledgement can reach the old composer after navigation or a
@@ -592,6 +659,24 @@ export function PanelComposer() {
               className={s.noModelClose}
               aria-label="关闭提示"
               onClick={() => setShowUnsupportedSwarmHint(false)}
+            >
+              <CtrlCloseIcon size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+      {showModelInfoErrorHint && !hasUsableModel && (
+        <div className={s.noModelBanner} role="status" data-testid="composer-model-info-error-hint">
+          <span className={s.noModelText}>
+            <SysWarnIcon size={16} aria-hidden="true" />
+            <span>{MODEL_INFO_UNAVAILABLE_NOTICE}</span>
+          </span>
+          <div className={s.noModelActions}>
+            <button
+              type="button"
+              className={s.noModelClose}
+              aria-label="关闭提示"
+              onClick={() => setShowModelInfoErrorHint(false)}
             >
               <CtrlCloseIcon size={12} />
             </button>
