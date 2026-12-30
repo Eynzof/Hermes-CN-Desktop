@@ -188,6 +188,8 @@ export function resolveAppIdentity(env = process.env) {
   return identity;
 }
 
+const SHANGHAI_HUB_BASE_URL = "https://hermes-hub.wanderminds.cn";
+
 // Only expose fields needed by the renderer. Changing the distribution site
 // must never implicitly redirect usage reports to the new host.
 export function webIdentity(identity, env = process.env) {
@@ -207,9 +209,17 @@ export function webIdentity(identity, env = process.env) {
     changelogUrl: exposeSiteConfigUrls ? site + "/config/changelog.json" : "",
     providerCatalogUrl: exposeSiteConfigUrls ? site + "/api/provider-catalog.json" : "",
     communityFeedUrl: communityFeaturesEnabled ? "https://hermesagent.org.cn/api/community.json" : "",
-    telemetryUrl: communityFeaturesEnabled ? "https://hermes-hub.wanderminds.cn/api/v1/telemetry" : "",
-    remoteConfigManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.json" : "",
-    remoteConfigCanaryManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.canary.json" : "",
+    telemetryUrl: communityFeaturesEnabled ? `${SHANGHAI_HUB_BASE_URL}/api/v1/telemetry` : "",
+    remoteConfigManifestUrl: communityFeaturesEnabled
+      ? `${SHANGHAI_HUB_BASE_URL}/config/v1/manifest.json`
+      : "",
+    remoteConfigManifestFallbackUrls:
+      communityFeaturesEnabled && site ? [site + "/config/v1/manifest.json"] : [],
+    remoteConfigCanaryManifestUrl: communityFeaturesEnabled
+      ? `${SHANGHAI_HUB_BASE_URL}/config/v1/manifest.canary.json`
+      : "",
+    remoteConfigCanaryManifestFallbackUrls:
+      communityFeaturesEnabled && site ? [site + "/config/v1/manifest.canary.json"] : [],
     communityFeaturesEnabled,
   };
 }

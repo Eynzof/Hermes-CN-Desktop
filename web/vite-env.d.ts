@@ -19,6 +19,8 @@ declare const __DESKTOP_IDENTITY__: {
   readonly communityFeedUrl: string;
   readonly telemetryUrl: string;
   readonly remoteConfigManifestUrl: string;
+  readonly remoteConfigManifestFallbackUrls: readonly string[];
   readonly remoteConfigCanaryManifestUrl: string;
+  readonly remoteConfigCanaryManifestFallbackUrls: readonly string[];
   readonly communityFeaturesEnabled: boolean;
 };

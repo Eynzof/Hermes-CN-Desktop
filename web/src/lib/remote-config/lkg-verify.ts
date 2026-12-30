@@ -253,6 +253,10 @@ export interface EvaluatedLkgCache {
   sanitizedLkg: RemoteConfigLkgCache;
   dropEtag: boolean;
   mutatedCache: boolean;
+  /** True when the cached manifest itself failed schema, channel, or Ed25519 verification. */
+  manifestRejected: boolean;
+  /** True when at least one `signedRequired: true` module failed wire-byte re-verification. */
+  missingRequiredModuleBytes: boolean;
   /** Cryptographically Ed25519-verified manifest revision (used as anti-rollback floor). */
   verifiedManifestRevision?: string;
 }
@@ -270,7 +274,7 @@ export interface EvaluatedLkgCache {
 export async function evaluateLkgCacheForSync(
   lkg: RemoteConfigLkgCache,
   expectedChannel: RemoteConfigChannel,
-  expectedManifestUrl: string,
+  expectedManifestUrls: string | readonly string[],
 ): Promise<EvaluatedLkgCache> {
   const invalidResult = (): EvaluatedLkgCache => ({
     trust: UNVERIFIED_LKG_TRUST,
@@ -284,9 +288,23 @@ export async function evaluateLkgCacheForSync(
     },
     dropEtag: true,
     mutatedCache: true,
+    manifestRejected: true,
+    missingRequiredModuleBytes: false,
   });
 
-  if (lkg.channel !== expectedChannel || lkg.manifestUrl !== expectedManifestUrl || !lkg.manifest) {
+  const allowedUrls =
+    typeof expectedManifestUrls === "string"
+      ? expectedManifestUrls
+        ? [expectedManifestUrls]
+        : []
+      : expectedManifestUrls.filter(Boolean);
+
+  if (
+    lkg.channel !== expectedChannel ||
+    allowedUrls.length === 0 ||
+    !allowedUrls.includes(lkg.manifestUrl) ||
+    !lkg.manifest
+  ) {
     return invalidResult();
   }
   const parsedManifest = RemoteConfigManifestSchema.safeParse(lkg.manifest);
@@ -307,6 +325,7 @@ export async function evaluateLkgCacheForSync(
   const verifiedModules = new Set<RemoteConfigModuleName>();
   const verifiedData: Partial<Record<RemoteConfigModuleName, unknown>> = {};
   let anyModuleFailedCurrentManifest = false;
+  let missingRequiredModuleBytes = false;
   let anyModuleDroppedOrHealed = false;
   let anyCorruptDataDetected = false;
 
@@ -337,6 +356,9 @@ export async function evaluateLkgCacheForSync(
     }
 
     anyModuleFailedCurrentManifest = true;
+    if (modMeta.signedRequired) {
+      missingRequiredModuleBytes = true;
+    }
 
     // R3 P1-2 + R4 P2-2: Only keep a carried-over offline fallback module if its digest
     // metadata is self-consistent, differs from current manifest, AND its recorded
@@ -416,6 +438,8 @@ export async function evaluateLkgCacheForSync(
       anyCorruptDataDetected ||
       anyModuleDroppedOrHealed ||
       (lkg.manifestVerified && !effectiveVerified),
+    manifestRejected: false,
+    missingRequiredModuleBytes,
     verifiedManifestRevision: manifestVerified ? manifest.revision : undefined,
   };
 }

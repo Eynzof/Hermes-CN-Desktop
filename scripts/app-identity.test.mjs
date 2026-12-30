@@ -55,17 +55,31 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(standard.providerCatalogUrl, "https://desktop.hermesagent.org.cn/api/provider-catalog.json");
   assert.equal(standard.communityFeedUrl, "https://hermesagent.org.cn/api/community.json");
   assert.equal(standard.telemetryUrl, "https://hermes-hub.wanderminds.cn/api/v1/telemetry");
-  assert.equal(standard.remoteConfigManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.json");
-  assert.equal(standard.remoteConfigCanaryManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.canary.json");
+  assert.equal(standard.remoteConfigManifestUrl, "https://hermes-hub.wanderminds.cn/config/v1/manifest.json");
+  assert.deepEqual(standard.remoteConfigManifestFallbackUrls, [
+    "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+  ]);
+  assert.equal(
+    standard.remoteConfigCanaryManifestUrl,
+    "https://hermes-hub.wanderminds.cn/config/v1/manifest.canary.json",
+  );
+  assert.deepEqual(standard.remoteConfigCanaryManifestFallbackUrls, [
+    "https://desktop.hermesagent.org.cn/config/v1/manifest.canary.json",
+  ]);
   assert.equal(standard.communityFeaturesEnabled, true);
-  for (const env of [example, { HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui" }]) {
+  for (const env of [
+    example,
+    { HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui" },
+    { HERMES_DESKTOP_SITE_BASE_URL: "https://enterprise.example.test" },
+  ]) {
     const web = webIdentity(resolveAppIdentity(env), {});
     assert.doesNotMatch(JSON.stringify(web), /hermesagent\.org\.cn|wanderminds/i);
     assert.equal(web.communityFeedUrl, "");
     assert.equal(web.telemetryUrl, "");
-    assert.equal(web.changelogUrl, "");
     assert.equal(web.remoteConfigManifestUrl, "");
+    assert.deepEqual(web.remoteConfigManifestFallbackUrls, []);
     assert.equal(web.remoteConfigCanaryManifestUrl, "");
+    assert.deepEqual(web.remoteConfigCanaryManifestFallbackUrls, []);
     assert.equal(web.communityFeaturesEnabled, false);
   }
   const site = webIdentity(resolveAppIdentity({ ...example, HERMES_DESKTOP_SITE_BASE_URL: "https://example.test/" }), {});
@@ -74,7 +88,9 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(site.communityFeedUrl, "");
   assert.equal(site.telemetryUrl, "");
   assert.equal(site.remoteConfigManifestUrl, "");
+  assert.deepEqual(site.remoteConfigManifestFallbackUrls, []);
   assert.equal(site.remoteConfigCanaryManifestUrl, "");
+  assert.deepEqual(site.remoteConfigCanaryManifestFallbackUrls, []);
   assert.equal(site.communityFeaturesEnabled, false);
 
   // Pure build flag disables community features, ALL community URLs, and Rust remote-config key
@@ -88,7 +104,9 @@ test("the renderer sends no implicit requests to the Community distribution host
   const pure = webIdentity(pureIdentity, pureEnv);
   assert.equal(pure.communityFeaturesEnabled, false);
   assert.equal(pure.remoteConfigManifestUrl, "");
+  assert.deepEqual(pure.remoteConfigManifestFallbackUrls, []);
   assert.equal(pure.remoteConfigCanaryManifestUrl, "");
+  assert.deepEqual(pure.remoteConfigCanaryManifestFallbackUrls, []);
   assert.equal(pure.communityFeedUrl, "");
   assert.equal(pure.aboutUrl, "");
   assert.equal(pure.changelogUrl, "");
@@ -108,7 +126,9 @@ test("the renderer sends no implicit requests to the Community distribution host
   const mixedUiWeb = webIdentity(mixedUiIdentity, mixedUiEnv);
   assert.equal(mixedUiWeb.communityFeaturesEnabled, false);
   assert.equal(mixedUiWeb.remoteConfigManifestUrl, "");
+  assert.deepEqual(mixedUiWeb.remoteConfigManifestFallbackUrls, []);
   assert.equal(mixedUiWeb.remoteConfigCanaryManifestUrl, "");
+  assert.deepEqual(mixedUiWeb.remoteConfigCanaryManifestFallbackUrls, []);
   assert.equal(mixedUiWeb.telemetryUrl, "");
   assert.doesNotMatch(JSON.stringify(mixedUiWeb), /hermesagent\.org\.cn|wanderminds/i);
 
@@ -125,7 +145,9 @@ test("the renderer sends no implicit requests to the Community distribution host
   const mixedRuntimeWeb = webIdentity(mixedRuntimeIdentity, mixedRuntimeEnv);
   assert.equal(mixedRuntimeWeb.communityFeaturesEnabled, false);
   assert.equal(mixedRuntimeWeb.remoteConfigManifestUrl, "");
+  assert.deepEqual(mixedRuntimeWeb.remoteConfigManifestFallbackUrls, []);
   assert.equal(mixedRuntimeWeb.remoteConfigCanaryManifestUrl, "");
+  assert.deepEqual(mixedRuntimeWeb.remoteConfigCanaryManifestFallbackUrls, []);
   assert.equal(mixedRuntimeWeb.telemetryUrl, "");
   assert.doesNotMatch(JSON.stringify(mixedRuntimeWeb), /hermesagent\.org\.cn|wanderminds/i);
 
@@ -152,7 +174,18 @@ test("the renderer sends no implicit requests to the Community distribution host
   );
   const upperWeb = webIdentity(upperOfficial, upperOfficialEnv);
   assert.equal(upperWeb.communityFeaturesEnabled, true);
-  assert.equal(upperWeb.remoteConfigManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.json");
+  assert.equal(upperWeb.aboutUrl, "https://desktop.hermesagent.org.cn/config/about.json");
+  assert.equal(upperWeb.remoteConfigManifestUrl, "https://hermes-hub.wanderminds.cn/config/v1/manifest.json");
+  assert.deepEqual(upperWeb.remoteConfigManifestFallbackUrls, [
+    "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+  ]);
+  assert.equal(
+    upperWeb.remoteConfigCanaryManifestUrl,
+    "https://hermes-hub.wanderminds.cn/config/v1/manifest.canary.json",
+  );
+  assert.deepEqual(upperWeb.remoteConfigCanaryManifestFallbackUrls, [
+    "https://desktop.hermesagent.org.cn/config/v1/manifest.canary.json",
+  ]);
 });
 
 test("explicit build choices reach their own channels and OS integrations", () => {

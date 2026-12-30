@@ -48,7 +48,7 @@ import {
 } from "./cache";
 import {
   isCommunityFeaturesEnabled,
-  resolveRemoteConfigManifestUrl,
+  resolveRemoteConfigManifestUrls,
   type RemoteConfigChannel,
 } from "./identity";
 
@@ -73,6 +73,8 @@ export const UNVERIFIED_LKG_TRUST: VerifiedLkgTrust = {
 
 export interface RemoteConfigState {
   channel: RemoteConfigChannel;
+  /** Canonical `(channel, sorted mirror URLs)` scope key that produced this snapshot (P2-4). */
+  scopeKey?: string;
   revision: string | null;
   manifestVerified: boolean;
   /** Whether announcements were hydrated from unified remote-config (vs empty floor). */
@@ -255,14 +257,20 @@ export function buildBundledRemoteConfigState(): RemoteConfigState {
 export function buildStateFromLkgCache(
   lkg: RemoteConfigLkgCache | null,
   trust: VerifiedLkgTrust = UNVERIFIED_LKG_TRUST,
-  scope?: { channel: RemoteConfigChannel; url: string },
+  scope?: { channel: RemoteConfigChannel; url: string; urls?: readonly string[] },
 ): RemoteConfigState {
   const base = buildBundledRemoteConfigState();
-  const expected = scope ?? resolveRemoteConfigManifestUrl();
-  if (!isCommunityFeaturesEnabled() || !expected.url || !lkg) {
+  const expected = scope ?? resolveRemoteConfigManifestUrls();
+  const allowedUrls =
+    expected.urls && expected.urls.length > 0
+      ? expected.urls
+      : expected.url
+        ? [expected.url]
+        : [];
+  if (!isCommunityFeaturesEnabled() || allowedUrls.length === 0 || !lkg) {
     return base;
   }
-  if (lkg.channel !== expected.channel || lkg.manifestUrl !== expected.url) {
+  if (lkg.channel !== expected.channel || !allowedUrls.includes(lkg.manifestUrl)) {
     return base;
   }
 
@@ -396,6 +404,7 @@ export function buildStateFromLkgCache(
   return {
     ...base,
     channel: lkg.channel,
+    scopeKey: scopeFloorKey(expected.channel, allowedUrls),
     revision: derivedRevision,
     manifestVerified,
     announcementsLoaded,
@@ -416,27 +425,38 @@ export function buildStateFromLkgCache(
 
 type Listener = () => void;
 
-/** Per-(channel, manifestUrl) highest cryptographically Ed25519-verified revision seen in this process. */
+/**
+ * Per-(channel, canonical mirror-set) highest cryptographically Ed25519-verified
+ * revision seen in this process. Official mirrors for a channel share one floor
+ * so failover to a lagging mirror can never downgrade past a verified revision.
+ */
 const verifiedRevisionFloorByScope = new Map<string, string>();
 
-function scopeFloorKey(channel: RemoteConfigChannel, manifestUrl: string): string {
-  return `${channel}\0${manifestUrl}`;
+export function scopeFloorKey(
+  channel: RemoteConfigChannel,
+  manifestUrls: string | readonly string[],
+): string {
+  const urls = (typeof manifestUrls === "string" ? [manifestUrls] : manifestUrls)
+    .map((u) => u.trim())
+    .filter(Boolean);
+  const canonical = Array.from(new Set(urls)).sort().join("\0");
+  return `${channel}\0${canonical}`;
 }
 
 export function getVerifiedRevisionFloor(
   channel: RemoteConfigChannel,
-  manifestUrl: string,
+  manifestUrls: string | readonly string[],
 ): string | undefined {
-  return verifiedRevisionFloorByScope.get(scopeFloorKey(channel, manifestUrl));
+  return verifiedRevisionFloorByScope.get(scopeFloorKey(channel, manifestUrls));
 }
 
 export function recordVerifiedRevisionFloor(
   channel: RemoteConfigChannel,
-  manifestUrl: string,
+  manifestUrls: string | readonly string[],
   revision: string | undefined,
 ): void {
   if (!revision?.trim()) return;
-  const key = scopeFloorKey(channel, manifestUrl);
+  const key = scopeFloorKey(channel, manifestUrls);
   const existing = verifiedRevisionFloorByScope.get(key);
   if (!existing || compareVersionStamps(revision, existing) > 0) {
     verifiedRevisionFloorByScope.set(key, revision);
@@ -469,10 +489,11 @@ export function readCachedManifestRevision(
 export function isRevisionOlderThanInMemoryFloor(
   candidateRevision: string | undefined,
   channel: RemoteConfigChannel,
-  manifestUrl: string,
+  manifestUrls: string | readonly string[],
   currentInMemoryState: RemoteConfigState = currentState,
 ): boolean {
-  const verifiedFloor = getVerifiedRevisionFloor(channel, manifestUrl);
+  const targetScopeKey = scopeFloorKey(channel, manifestUrls);
+  const verifiedFloor = verifiedRevisionFloorByScope.get(targetScopeKey);
   if (verifiedFloor) {
     if (!candidateRevision || compareVersionStamps(candidateRevision, verifiedFloor) < 0) {
       return true;
@@ -480,6 +501,7 @@ export function isRevisionOlderThanInMemoryFloor(
   }
   if (
     currentInMemoryState.channel === channel &&
+    currentInMemoryState.scopeKey === targetScopeKey &&
     currentInMemoryState.revision &&
     candidateRevision &&
     compareVersionStamps(candidateRevision, currentInMemoryState.revision) < 0
@@ -526,17 +548,19 @@ export function subscribeRemoteConfigState(listener: Listener): () => void {
 }
 
 export function rehydrateRemoteConfigStoreFromLkg(): RemoteConfigState {
-  const expected = resolveRemoteConfigManifestUrl();
+  const expected = resolveRemoteConfigManifestUrls();
   const lkg = readRemoteConfigLkgCache();
-  if (expected.url) {
+  if (expected.urls.length > 0) {
     const sameScopeLkg =
-      lkg && lkg.channel === expected.channel && lkg.manifestUrl === expected.url ? lkg : null;
+      lkg && lkg.channel === expected.channel && expected.urls.includes(lkg.manifestUrl)
+        ? lkg
+        : null;
     const cachedRev = readCachedManifestRevision(sameScopeLkg, expected.channel);
-    if (isRevisionOlderThanInMemoryFloor(cachedRev, expected.channel, expected.url, currentState)) {
+    if (isRevisionOlderThanInMemoryFloor(cachedRev, expected.channel, expected.urls, currentState)) {
       return currentState;
     }
   }
-  const next = buildStateFromLkgCache(lkg);
+  const next = buildStateFromLkgCache(lkg, UNVERIFIED_LKG_TRUST, expected);
   return setRemoteConfigState(next);
 }
 
