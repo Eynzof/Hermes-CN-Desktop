@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useAtomValue } from "jotai";
 import {
   ChatArchiveIcon,
+  ChatMoreIcon,
   ChatUnarchiveIcon,
   DocTreeIcon,
   ModelBrandIcon,
@@ -61,6 +62,7 @@ export interface WorkbenchSessionRowProps {
   onHover?: (session: SessionSummary) => void;
   onPrewarm?: (session: SessionSummary) => void;
   onContextMenu?: (session: SessionSummary, event: MouseEvent<HTMLDivElement>) => void;
+  onOpenMenu?: (session: SessionSummary, x: number, y: number) => void;
   onQuickArchive?: (session: SessionSummary) => void;
   onCancelArchive?: (session: SessionSummary) => void;
   onUnarchive?: (session: SessionSummary) => void;
@@ -88,12 +90,14 @@ function WorkbenchSessionRowInner({
   onHover,
   onPrewarm,
   onContextMenu,
+  onOpenMenu,
   onQuickArchive,
   onCancelArchive,
   onUnarchive,
 }: WorkbenchSessionRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLSpanElement | null>(null);
+  const suppressNextMenuOpenRef = useRef(false);
   const sidebarCollapsed = useAtomValue(sidebarCollapsedAtom);
   const sidebarPeeking = useAtomValue(sidebarPeekingAtom);
   const sidebarHidden = sidebarCollapsed && !sidebarPeeking;
@@ -127,7 +131,8 @@ function WorkbenchSessionRowInner({
   const showQuickArchive = Boolean(
     !session.archived && allowQuickArchive && onQuickArchive && !actionsDisabled,
   );
-  const hasTopActions = showQuickUnarchive || showQuickArchive;
+  const showMoreMenu = Boolean(onOpenMenu);
+  const hasTopActions = showQuickUnarchive || showQuickArchive || showMoreMenu;
 
   const isMoa = isMoaSession(session, moaPresetNames);
   const modelBrand = !isMoa && session.model ? resolveModelBrand({ model: session.model }) : "unknown";
@@ -226,7 +231,7 @@ function WorkbenchSessionRowInner({
       }
     : undefined;
 
-  const renderQuickArchiveButton = () => (
+  const renderTopActions = () => (
     <div
       className={r.topActions}
       onMouseEnter={hideExpandedTitle}
@@ -263,6 +268,33 @@ function WorkbenchSessionRowInner({
           }}
         >
           <ChatArchiveIcon size={12} aria-hidden="true" />
+        </button>
+      ) : null}
+      {showMoreMenu ? (
+        <button
+          type="button"
+          className={r.actionBtn}
+          data-more-action="true"
+          data-state={contextMenuOpen ? "open" : undefined}
+          aria-label="更多操作"
+          aria-haspopup="menu"
+          aria-expanded={contextMenuOpen}
+          onPointerDown={(event) => {
+            event.stopPropagation();
+            suppressNextMenuOpenRef.current = contextMenuOpen;
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            hideExpandedTitle();
+            if (suppressNextMenuOpenRef.current) {
+              suppressNextMenuOpenRef.current = false;
+              return;
+            }
+            const rect = event.currentTarget.getBoundingClientRect();
+            onOpenMenu?.(session, rect.left, rect.bottom + 4);
+          }}
+        >
+          <ChatMoreIcon size={12} aria-hidden="true" />
         </button>
       ) : null}
     </div>
@@ -458,7 +490,7 @@ function WorkbenchSessionRowInner({
               </span>
             ) : null}
             {renderBrandSlot(hasTopActions)}
-            {hasTopActions ? renderQuickArchiveButton() : null}
+            {hasTopActions ? renderTopActions() : null}
           </div>
         </div>
       </div>
@@ -547,7 +579,7 @@ function WorkbenchSessionRowInner({
             <span className={r.srOnly}>{folderName}</span>
           ) : null}
 
-          {hasTopActions ? renderQuickArchiveButton() : null}
+          {hasTopActions ? renderTopActions() : null}
         </div>
 
         {/* Row 2: Non-clickable semantic status icon + summary + clean model brand icon */}
@@ -666,6 +698,7 @@ function areWorkbenchSessionRowPropsEqual(
     prev.onHover === next.onHover &&
     prev.onPrewarm === next.onPrewarm &&
     prev.onContextMenu === next.onContextMenu &&
+    prev.onOpenMenu === next.onOpenMenu &&
     prev.onQuickArchive === next.onQuickArchive &&
     prev.onCancelArchive === next.onCancelArchive &&
     prev.onUnarchive === next.onUnarchive

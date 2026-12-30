@@ -7,8 +7,14 @@ import { SessionRowMenu } from "./session-row-menu";
 afterEach(cleanup);
 
 function renderMenu(
-  opts: { onMove?: (projectId: string) => void; onCopySessionId?: () => void } = {},
+  opts: {
+    pinned?: boolean;
+    onTogglePin?: () => void;
+    onMove?: (projectId: string) => void;
+    onCopySessionId?: () => void;
+  } = {},
 ) {
+  const onTogglePin = opts.onTogglePin ?? vi.fn<() => void>();
   const onMove = opts.onMove ?? vi.fn<(projectId: string) => void>();
   const onCopySessionId = opts.onCopySessionId ?? vi.fn<() => void>();
   const noop = () => {};
@@ -16,8 +22,8 @@ function renderMenu(
     <Popover.Root open>
       <Popover.Trigger>⋯</Popover.Trigger>
       <SessionRowMenu
-        pinned={false}
-        onTogglePin={noop}
+        pinned={opts.pinned ?? false}
+        onTogglePin={onTogglePin}
         onRename={noop}
         onBranch={noop}
         onCopySessionId={onCopySessionId}
@@ -34,10 +40,26 @@ function renderMenu(
       />
     </Popover.Root>,
   );
-  return { onMove, onCopySessionId };
+  return { onTogglePin, onMove, onCopySessionId };
 }
 
-describe("会话菜单：移到项目与复制会话 ID", () => {
+describe("会话菜单：固定到上方、移到项目与复制会话 ID", () => {
+  it("H269: 未固定时第一项显示「固定到上方」，已固定时显示「取消固定」并触发回调", () => {
+    const onTogglePin = vi.fn();
+    renderMenu({ pinned: false, onTogglePin });
+    const items = screen.getAllByRole("menuitem");
+    expect(items[0]?.textContent).toContain("固定到上方");
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定到上方" }));
+    expect(onTogglePin).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const onUnpin = vi.fn();
+    renderMenu({ pinned: true, onTogglePin: onUnpin });
+    const pinnedItems = screen.getAllByRole("menuitem");
+    expect(pinnedItems[0]?.textContent).toContain("取消固定");
+    fireEvent.click(screen.getByRole("menuitem", { name: "取消固定" }));
+    expect(onUnpin).toHaveBeenCalledTimes(1);
+  });
   it("展开后列出别的项目，没有文件夹的不能选", () => {
     const { onMove } = renderMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: /移到项目/ }));

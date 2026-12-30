@@ -511,4 +511,66 @@ describe("PublishedArtifactCard in MessageBubble", () => {
     expect(pending.textContent).toContain("正在生成产物…");
     expect(screen.queryByTestId("published-artifact-card")).toBeNull();
   });
+
+  it("H269: groups kind badge, version badge, and 查看产物 affordance inside one unified right-side horizontal container", () => {
+    const store = createStore();
+    const now = Date.now();
+    const message: ChatMessage = {
+      id: "assistant-align",
+      role: "assistant",
+      createdAt: now,
+      status: "complete",
+      text: "已发布对齐校验文档。",
+      blocks: [
+        {
+          type: "tool",
+          tool: {
+            tool_id: "tool-pub-align",
+            name: "publish_artifact",
+            status: "done",
+            startedAt: now,
+            completedAt: now + 100,
+            summary: JSON.stringify({
+              success: true,
+              created: true,
+              slug: "alignment-check",
+              title: "这是一份非常长的产物标题用于验证右侧徽标与查看产物按钮严格水平居中对齐且不重叠",
+              kind: "markdown",
+              current_version: 1,
+              entry_file: "alignment.md",
+              file_count: 1,
+            }),
+          },
+        },
+      ],
+    };
+
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter>
+          <ArtifactChatContext.Provider
+            value={{ sessionId: "sess-align", openArtifact: vi.fn() }}
+          >
+            <MessageBubble message={message} messageIndex={0} />
+          </ArtifactChatContext.Provider>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    const trailing = screen.getByTestId("published-artifact-trailing");
+    const kindBadge = screen.getByTestId("published-artifact-kind-badge");
+    const versionBadge = screen.getByTestId("published-artifact-version-badge");
+    const affordance = screen.getByTestId("published-artifact-affordance");
+
+    expect(trailing.contains(kindBadge)).toBe(true);
+    expect(trailing.contains(versionBadge)).toBe(true);
+    expect(trailing.contains(affordance)).toBe(true);
+
+    // Badges must NOT sit inside the top titleRow (which sits higher than card center).
+    const titleEl = screen.getByTitle(
+      "这是一份非常长的产物标题用于验证右侧徽标与查看产物按钮严格水平居中对齐且不重叠",
+    );
+    expect(titleEl.parentElement?.contains(kindBadge)).toBe(false);
+    expect(titleEl.parentElement?.contains(versionBadge)).toBe(false);
+  });
 });

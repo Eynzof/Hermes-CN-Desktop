@@ -22,7 +22,7 @@
 
 .root[data-collapsed="true"] {
   min-height: 32px;
-  padding: 4px 4px 4px 12px;
+  padding: 4px 4px 4px 8px;
   background: var(--h-fill-subtle);
   margin-bottom: 0;
 }

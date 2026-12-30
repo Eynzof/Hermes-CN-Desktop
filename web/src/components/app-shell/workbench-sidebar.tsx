@@ -577,6 +577,18 @@ export function WorkbenchSidebar({
     [],
   );
 
+  const handleOpenSessionMenu = useCallback(
+    (sess: SessionSummary, x: number, y: number) => {
+      setFolderMenuAnchor(null);
+      setSessionContextMenu((prev) =>
+        prev && sessionRowKey(prev.session) === sessionRowKey(sess)
+          ? null
+          : { session: sess, x, y },
+      );
+    },
+    [],
+  );
+
   const handleUnarchiveSession = useCallback(
     (sess: SessionSummary) => {
       unarchiveSession.mutate({ id: sess.id, profile: explicitProfile(sess.profile) });
@@ -617,6 +629,7 @@ export function WorkbenchSidebar({
         onHover={handleHoverSession}
         onPrewarm={handlePrewarmSession}
         onContextMenu={handleContextMenuSession}
+        onOpenMenu={handleOpenSessionMenu}
         onQuickArchive={rowActions.handleArchive}
         onCancelArchive={handleCancelPendingArchive}
         onUnarchive={sess.archived ? handleUnarchiveSession : undefined}

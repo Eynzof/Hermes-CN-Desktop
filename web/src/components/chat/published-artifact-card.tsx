@@ -112,10 +112,6 @@ export function PublishedArtifactCard({ artifact }: PublishedArtifactCardProps) 
           <span className={s.title} title={artifact.title}>
             {artifact.title}
           </span>
-          <span className={s.kindBadge}>{kindLabel}</span>
-          {artifact.version !== null ? (
-            <span className={s.versionBadge}>{`v${artifact.version}`}</span>
-          ) : null}
         </span>
 
         <span className={s.metaRow}>
@@ -137,9 +133,23 @@ export function PublishedArtifactCard({ artifact }: PublishedArtifactCardProps) 
         </span>
       </span>
 
-      <span className={s.affordance} aria-hidden="true">
-        <span>查看产物</span>
-        <CtrlChevronRightIcon size={12} />
+      <span className={s.trailing} data-testid="published-artifact-trailing">
+        <span className={s.kindBadge} data-testid="published-artifact-kind-badge">
+          {kindLabel}
+        </span>
+        {artifact.version !== null ? (
+          <span className={s.versionBadge} data-testid="published-artifact-version-badge">
+            {`v${artifact.version}`}
+          </span>
+        ) : null}
+        <span
+          className={s.affordance}
+          data-testid="published-artifact-affordance"
+          aria-hidden="true"
+        >
+          <span>查看产物</span>
+          <CtrlChevronRightIcon size={12} />
+        </span>
       </span>
     </button>
   );
@@ -162,12 +172,16 @@ function PendingPublishedArtifactCard({ item }: { item: PendingPublishedArtifact
           <span className={s.title} title={item.title}>
             {item.title}
           </span>
-          {kindLabel ? <span className={s.kindBadge}>{kindLabel}</span> : null}
         </span>
         <span className={s.metaRow}>
           <span className={s.metaItem}>正在生成产物…</span>
         </span>
       </span>
+      {kindLabel ? (
+        <span className={s.trailing}>
+          <span className={s.kindBadge}>{kindLabel}</span>
+        </span>
+      ) : null}
     </div>
   );
 }

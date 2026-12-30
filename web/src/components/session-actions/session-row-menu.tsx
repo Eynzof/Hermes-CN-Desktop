@@ -260,7 +260,7 @@ export function SessionRowMenuItems({
       {wrapClose(
         <button type="button" onClick={onTogglePin} role="menuitem" disabled={disabled}>
           {pinned ? <ChatPinOffIcon size={12} /> : <ChatPinIcon size={12} />}
-          {pinned ? "取消置顶" : "置顶"}
+          {pinned ? "取消固定" : "固定到上方"}
         </button>,
       )}
       {!botChat

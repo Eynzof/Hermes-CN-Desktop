@@ -292,7 +292,8 @@
   transition: background-color 0.12s ease;
 }
 
-.row:hover {
+.row:hover,
+.row[data-menu-open="true"] {
   background: var(--h-fill-subtle);
 }
 
@@ -357,7 +358,8 @@
 }
 
 .row[data-active="true"] .title,
-.row:hover .title {
+.row:hover .title,
+.row[data-menu-open="true"] .title {
   color: var(--h-sidebar-fg-active);
 }
 

@@ -14,6 +14,9 @@ export interface SourceMeta {
 }
 
 const CHANNEL_ALIASES: Record<string, string> = {
+  gui: "desktop",
+  desktop: "desktop",
+  gateway: "desktop",
   weixin: "wechat",
   wechat: "wechat",
   qqbot: "qq",

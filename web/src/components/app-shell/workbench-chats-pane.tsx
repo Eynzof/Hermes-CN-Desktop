@@ -20,7 +20,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { useNavigate } from "react-router-dom";
-import { CtrlPlusIcon } from "@hermes/icons";
+import { ChatPinIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { Collapsible } from "@/components/ui/collapsible";
 import { isSessionActiveStatus, type SessionVisualState } from "@/lib/session-activity";
@@ -524,18 +524,18 @@ export function WorkbenchChatsPane({
               aria-label="已固定"
             >
               <div className={s.sectionHeaderRow}>
-                <h2 className={s.workbenchHeading}>
+                <h2 className={`${s.workbenchHeading} ${s.workbenchHeadingPinned}`}>
                   <span>已固定</span>
+                  <ChatPinIcon size={12} className={s.headingPinIcon} aria-hidden="true" />
                 </h2>
                 <button
                   type="button"
-                  className={s.sectionIconBtn}
+                  className={s.sectionTextBtn}
                   data-testid="workbench-new-folder-btn"
                   aria-label="新建文件夹"
-                  title="新建文件夹"
                   onClick={onOpenCreateFolder}
                 >
-                  <CtrlPlusIcon size={12} aria-hidden="true" />
+                  新建文件夹
                 </button>
               </div>
 
