@@ -46,7 +46,7 @@ import {
   recordStabilityError,
   snapshotStabilityErrorsForReport,
 } from "./telemetry-stability";
-import { readGlobalV3State } from "./telemetry-store";
+import { readGlobalV3State, USAGE_MIN_ALLOWED_KEY } from "./telemetry-store";
 import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "./software-update";
 
 /** Exact mirror of native `src/ui_store.rs:21-34` GLOBAL_TELEMETRY_KEYS allowlist. */
@@ -1152,5 +1152,116 @@ describe("D8 environment telemetry suppression", () => {
     expect(snapshotStabilityErrorsForReport().errors).toEqual([
       expect.objectContaining({ error_code: "turn_timeout", count: 1 }),
     ]);
+  });
+
+  it.each([
+    ["webdriver", "browser"],
+    ["webdriver", "native"],
+    ["env", "browser"],
+    ["env", "native"],
+  ] as const)(
+    "P1: skips telemetry state initialization on OFF->ON re-enable under %s suppression (%s storage)",
+    async (mode, storage) => {
+      const t0 = Date.UTC(2026, 11, 27, 10, 0, 0);
+      const seedState: Record<string, unknown> = {
+        [TELEMETRY_ENABLED_KEY]: false,
+        [USAGE_MIN_ALLOWED_KEY]: t0 - 10_000,
+        [TOKEN_USAGE_LAST_REPORTED_KEY]: t0 - 10_000,
+        [TELEMETRY_LAST_PING_KEY]: t0 - 10_000,
+        [TELEMETRY_MONTHLY_ID_KEY]: {
+          month: "2026-12",
+          id: "11111111-1111-4111-8111-111111111111",
+        },
+      };
+      const nativeKv: Record<string, unknown> = { ...seedState };
+      const uiStoreSetKv = vi.fn(async ({ key, value }: { key: string; value: unknown }) => {
+        nativeKv[key] = value;
+        return true;
+      });
+      const uiStoreRemoveKv = vi.fn(async ({ key }: { key: string }) => {
+        delete nativeKv[key];
+        return true;
+      });
+
+      if (storage === "native") {
+        vi.stubGlobal("window", {
+          __HERMES_RUNTIME__: { guideState: "completed", backendReady: true },
+          hermesDesktop: {
+            uiStoreSnapshot: vi.fn(async () => ({ kv: { ...nativeKv } })),
+            uiStoreSetKv,
+            uiStoreRemoveKv,
+          },
+        });
+        await reloadUiStore();
+      } else {
+        __resetUiStoreForTests(seedState);
+      }
+
+      const originalNavDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+      if (mode === "webdriver") {
+        vi.stubGlobal("navigator", { webdriver: true });
+      } else {
+        vi.stubEnv("VITE_HERMES_DISABLE_TELEMETRY", "1");
+      }
+
+      try {
+        // Re-enable from disabled state with stale telemetry keys still present:
+        // verifies the `wasDisabled` branch cleans old state and skips re-initialization.
+        setTelemetryEnabledPreference(true, t0 + 1_000);
+        if (storage === "native") {
+          await vi.waitFor(() => expect(nativeKv[TELEMETRY_ENABLED_KEY]).toBe(true));
+          expect(nativeKv[USAGE_MIN_ALLOWED_KEY]).toBeUndefined();
+          expect(nativeKv[TOKEN_USAGE_LAST_REPORTED_KEY]).toBeUndefined();
+          expect(nativeKv[TELEMETRY_LAST_PING_KEY]).toBeUndefined();
+          expect(nativeKv[TELEMETRY_MONTHLY_ID_KEY]).toBeUndefined();
+          expect(uiStoreSetKv).toHaveBeenCalledTimes(1);
+          expect(uiStoreSetKv).toHaveBeenCalledWith({ key: TELEMETRY_ENABLED_KEY, value: true });
+        } else {
+          await flushUiStore();
+        }
+
+        expect(readUiValue(TELEMETRY_ENABLED_KEY, undefined)).toBe(true);
+        expect(readUiValue(USAGE_MIN_ALLOWED_KEY, undefined)).toBeUndefined();
+        expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, undefined)).toBeUndefined();
+        expect(readUiValue(TELEMETRY_LAST_PING_KEY, undefined)).toBeUndefined();
+        expect(readUiValue(TELEMETRY_MONTHLY_ID_KEY, undefined)).toBeUndefined();
+        expect(isTelemetryEnabled()).toBe(true);
+        expect(canRecordTelemetry()).toBe(false);
+        expect(mockedFetch).not.toHaveBeenCalled();
+      } finally {
+        if (mode === "webdriver") {
+          if (originalNavDescriptor) {
+            Object.defineProperty(globalThis, "navigator", originalNavDescriptor);
+          } else {
+            vi.unstubAllGlobals();
+          }
+        }
+      }
+    },
+  );
+
+  it("P2: fails closed without throwing when navigator.webdriver getter throws", async () => {
+    const end = Date.UTC(2026, 11, 28, 10, 0, 0);
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, "webdriver");
+    Object.defineProperty(navigator, "webdriver", {
+      configurable: true,
+      get() {
+        throw new Error("blocked");
+      },
+    });
+
+    try {
+      expect(isTelemetryEnvironmentSuppressed()).toBe(true);
+      expect(canRecordTelemetry()).toBe(false);
+      expect(() => reportPromoClick("deepseek")).not.toThrow();
+      expect(await sendTelemetryPingIfDue(end)).toBe(false);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, "webdriver", originalDescriptor);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).webdriver;
+      }
+    }
   });
 });

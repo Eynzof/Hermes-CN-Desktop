@@ -387,8 +387,16 @@ const TELEMETRY_DISABLE_ENV_VALUES = new Set(["1", "true", "yes", "on"]);
 export function isTelemetryEnvironmentSuppressed(
   ctx: TelemetryEnvironmentContext = {},
 ): boolean {
-  const disableEnv =
-    "disableEnv" in ctx ? ctx.disableEnv : import.meta.env.VITE_HERMES_DISABLE_TELEMETRY;
+  let disableEnv: unknown;
+  if ("disableEnv" in ctx) {
+    disableEnv = ctx.disableEnv;
+  } else {
+    try {
+      disableEnv = import.meta.env.VITE_HERMES_DISABLE_TELEMETRY;
+    } catch {
+      return true;
+    }
+  }
   if (disableEnv === true) return true;
   if (
     typeof disableEnv === "string" &&
@@ -397,19 +405,51 @@ export function isTelemetryEnvironmentSuppressed(
     return true;
   }
 
-  const webdriver =
-    "webdriver" in ctx
-      ? ctx.webdriver === true
-      : typeof navigator !== "undefined" && navigator.webdriver === true;
+  let webdriver: boolean;
+  if ("webdriver" in ctx) {
+    webdriver = ctx.webdriver === true;
+  } else {
+    try {
+      webdriver = typeof navigator !== "undefined" && navigator.webdriver === true;
+    } catch {
+      return true;
+    }
+  }
   if (webdriver) return true;
 
-  const isDev = "isDev" in ctx ? Boolean(ctx.isDev) : Boolean(import.meta.env.DEV);
-  const isVitest = "isVitest" in ctx ? Boolean(ctx.isVitest) : Boolean(import.meta.env.VITEST);
+  let isDev: boolean;
+  if ("isDev" in ctx) {
+    isDev = Boolean(ctx.isDev);
+  } else {
+    try {
+      isDev = Boolean(import.meta.env.DEV);
+    } catch {
+      return true;
+    }
+  }
+
+  let isVitest: boolean;
+  if ("isVitest" in ctx) {
+    isVitest = Boolean(ctx.isVitest);
+  } else {
+    try {
+      isVitest = Boolean(import.meta.env.VITEST);
+    } catch {
+      return true;
+    }
+  }
+
   if (isDev && !isVitest) {
-    const telemetryUrlOverride =
-      "telemetryUrlOverride" in ctx
-        ? ctx.telemetryUrlOverride
-        : import.meta.env.VITE_HERMES_TELEMETRY_URL;
+    let telemetryUrlOverride: unknown;
+    if ("telemetryUrlOverride" in ctx) {
+      telemetryUrlOverride = ctx.telemetryUrlOverride;
+    } else {
+      try {
+        telemetryUrlOverride = import.meta.env.VITE_HERMES_TELEMETRY_URL;
+      } catch {
+        return true;
+      }
+    }
     const hasExplicitOverride =
       typeof telemetryUrlOverride === "string" && telemetryUrlOverride.trim().length > 0;
     if (!hasExplicitOverride) return true;
