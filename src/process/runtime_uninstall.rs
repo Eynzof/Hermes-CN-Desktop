@@ -1,7 +1,7 @@
 //! Remove the installed runtime payload while preserving the lifecycle lock,
 //! desktop control state and profile data.
 
-use super::runtime;
+use super::runtime::{self, dir_ops};
 use crate::error::AppError;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,7 +43,7 @@ pub(crate) struct UninstallPayloadOutcome {
 }
 
 pub(crate) fn uninstall_runtime_payload(root: &Path) -> Result<UninstallPayloadOutcome, AppError> {
-    uninstall_runtime_payload_with(root, |path| std::fs::remove_dir_all(path))
+    uninstall_runtime_payload_with(root, dir_ops::remove_dir_all)
 }
 
 fn uninstall_runtime_payload_with(
@@ -60,15 +60,26 @@ fn uninstall_runtime_payload_with(
         .as_millis();
     let quarantine = root.join(format!("versions.uninstalling-{}", stamp));
 
-    if versions.exists() {
-        std::fs::rename(&versions, &quarantine).map_err(|e| {
+    let had_versions = versions
+        .try_exists()
+        .map_err(|e| AppError::FileError(format!("无法检查内核版本目录：{e}")))?;
+    if had_versions {
+        dir_ops::rename(&versions, &quarantine).map_err(|e| {
             AppError::FileError(format!("无法隔离 runtime 目录（内核可能仍在运行）: {}", e))
         })?;
     }
+    let restore_versions = || {
+        dir_ops::rename(&quarantine, &versions)
+            .map_err(|e| format!("无法恢复内核目录 {}：{e}", quarantine.display()))
+    };
     if current.exists() {
         if let Err(error) = std::fs::remove_file(&current) {
-            if quarantine.exists() {
-                let _ = std::fs::rename(&quarantine, &versions);
+            if had_versions {
+                if let Err(rollback) = restore_versions() {
+                    return Err(AppError::FileError(format!(
+                        "无法删除 current.json：{error}；{rollback}"
+                    )));
+                }
             }
             return Err(AppError::FileError(format!(
                 "无法删除 current.json，已回滚 runtime 目录: {}",
@@ -77,22 +88,20 @@ fn uninstall_runtime_payload_with(
         }
     }
 
-    if quarantine.exists() {
+    if had_versions {
         if let Err(error) = remove_versions(&quarantine) {
-            let rollback_dir = std::fs::rename(&quarantine, &versions);
-            let rollback_record = current_contents
-                .as_ref()
-                .map(|contents| std::fs::write(&current, contents))
-                .transpose();
-            let rolled_back = rollback_dir.is_ok() && rollback_record.is_ok();
-            return Err(AppError::FileError(format!(
-                "无法删除 runtime 版本目录: {}；{}",
-                error,
-                if rolled_back {
-                    "已回滚到卸载前状态"
-                } else {
-                    "回滚未完整，请保留现场并检查文件占用"
+            let rollback = restore_versions().and_then(|()| {
+                if let Some(contents) = current_contents {
+                    std::fs::write(&current, contents)
+                        .map_err(|e| format!("无法恢复 current.json：{e}"))?;
                 }
+                Ok(())
+            });
+            let detail = rollback
+                .err()
+                .unwrap_or_else(|| "已回滚内核目录和版本记录".into());
+            return Err(AppError::FileError(format!(
+                "无法删除 runtime 版本目录: {error}；{detail}"
             )));
         }
     }
@@ -101,7 +110,7 @@ fn uninstall_runtime_payload_with(
     // Keep gateway-runtime/host-state/lifecycle.lock on the same inode.
     for path in [root.join("downloads"), root.join("gateway-locks")] {
         if path.exists() {
-            if let Err(error) = std::fs::remove_dir_all(&path) {
+            if let Err(error) = dir_ops::remove_dir_all(&path) {
                 cleanup_errors.push(format!("{}: {}", path.display(), error));
             }
         }
@@ -306,6 +315,25 @@ mod tests {
 
             assert!(root.join("hermes-home/config.yaml").exists());
             assert!(root.join("desktop-control.json").exists());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn failed_uninstall_rollback_identifies_preserved_directory() {
+        with_runtime_root(|root| {
+            let versions = root.join("versions");
+            std::fs::create_dir_all(versions.join("old")).unwrap();
+            let error = uninstall_runtime_payload_with(root, |quarantine| {
+                assert!(quarantine.join("old").exists());
+                std::fs::create_dir_all(versions.join("other"))?;
+                Err(std::io::Error::other("locked"))
+            })
+            .unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("locked"));
+            assert!(message.contains("versions.uninstalling-"), "{message}");
+            assert!(versions.join("other").exists());
         });
     }
 

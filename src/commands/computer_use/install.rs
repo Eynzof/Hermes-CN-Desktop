@@ -262,9 +262,10 @@ pub(super) async fn install(
     force: bool,
     emit: impl Fn(&Progress),
 ) -> Result<Installed, String> {
+    // Only the active installer owns the global progress stream.
+    let guard = MUTATION.try_lock().map_err(|_| BUSY)?;
     let mut progress = Progress::new(pkg);
     let result = async {
-        let guard = MUTATION.try_lock().map_err(|_| BUSY)?;
         if !force && installed(root, pkg) {
             return Err("驱动已安装，如需覆盖请使用重新安装".to_string());
         }
@@ -298,4 +299,25 @@ pub(super) async fn install(
         progress.send(&emit, "error", err);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn busy_install_does_not_emit_progress() {
+        let dir = TempDir::new().unwrap();
+        let pkg = super::super::catalog::package("win32", "x64", false, None).unwrap();
+        let _active = MUTATION.try_lock().unwrap();
+        let stages = std::cell::RefCell::new(Vec::new());
+        let result = install(&Client::new(), &pkg, dir.path(), true, |event| {
+            stages.borrow_mut().push(event.stage);
+        })
+        .await;
+        assert_eq!(result.unwrap_err(), BUSY);
+        assert!(stages.borrow().is_empty(), "{stages:?}");
+    }
 }
