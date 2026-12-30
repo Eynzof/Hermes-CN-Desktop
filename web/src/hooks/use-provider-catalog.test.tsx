@@ -347,7 +347,8 @@ describe("useProviderCatalog (unified remote-config store)", () => {
       await result.current.refresh();
     });
 
-    expect(result.current.message).toContain("network offline");
+    expect(result.current.message).toContain("刷新云端预设失败");
+    expect(result.current.message).not.toContain("network offline");
     expect(result.current.catalog).toBe(BUILTIN_PROVIDER_CATALOG);
   });
 });

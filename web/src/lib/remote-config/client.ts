@@ -5,6 +5,7 @@ import {
   type RemoteConfigModuleName,
 } from "@hermes/protocol";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
+import { localizeRemoteConfigReason } from "@/lib/error-normalizer";
 import { fetchExternalConditionalJSON } from "@/lib/transport";
 import {
   compareVersionStamps,
@@ -456,7 +457,9 @@ async function runRefresh(
         ...prev,
         refreshing: false,
         lastError: reason,
-        providerStatusMessage: options.force ? reason : prev.providerStatusMessage,
+        providerStatusMessage: options.force
+          ? localizeRemoteConfigReason(reason)
+          : prev.providerStatusMessage,
       }),
       { metadataOnly: true },
     );

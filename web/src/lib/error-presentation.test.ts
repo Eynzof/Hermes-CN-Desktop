@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { errorNoticeSignature, presentError } from "./error-presentation";
+import { classifyTurnError, errorNoticeSignature, presentError } from "./error-presentation";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -203,5 +203,48 @@ describe("presentError", () => {
     expect(errorNoticeSignature("401 invalid_api_key")).not.toBe(
       errorNoticeSignature("429 Too Many Requests"),
     );
+  });
+
+  it("does not misclassify numeric prose like max 512 tokens or port 5000 as HTTP 5xx", () => {
+    expect(presentError("Requested max 512 tokens but limit is lower").signature).not.toBe(
+      "server_unavailable",
+    );
+    expect(presentError("Listener on port 5000 exited unexpectedly").signature).not.toBe(
+      "server_unavailable",
+    );
+    expect(presentError("HTTP 502 Bad Gateway").signature).toBe("server_unavailable");
+    expect(presentError("Error code: 503 - upstream overloaded").signature).toBe(
+      "server_unavailable",
+    );
+  });
+
+  it("matches Core zh.yaml localized turn failures without misrouting missing credentials to /connection", () => {
+    // Core locales/zh.yaml:715 (`no_credentials`) includes "无法连接", which must NOT match network_connection_failed
+    const zhNoCreds = presentError(
+      "无法连接到 AI 模型 — 您的登录已过期或缺少 API 密钥。请使用 /login 重新登录，或检查您的 API 密钥。",
+    );
+    expect(zhNoCreds.signature).toBe("missing_credentials");
+    expect(zhNoCreds.action).toMatchObject({ kind: "navigate", to: "/models" });
+
+    // Core locales/zh.yaml:717 (`launch_credentials_unavailable`) has no English "Details:" suffix
+    const zhLaunchCreds = presentError(
+      "此会话无法再使用它开始时的 API 密钥。请重新配置您的凭据，然后开始新会话。",
+    );
+    expect(zhLaunchCreds.signature).toBe("missing_credentials");
+    expect(zhLaunchCreds.action).toMatchObject({ kind: "navigate", to: "/models" });
+
+    // Core locales/zh.yaml:692 (`context_overflow`) omits the word "上下文"
+    const zhOverflow = presentError(
+      "这段对话已经太长，我无法一次读完。请尝试新开一个对话，或使用 /compress 总结之前的消息。",
+    );
+    expect(zhOverflow.signature).toBe("context_length_exceeded");
+    expect(zhOverflow.action).toMatchObject({ kind: "compress_session", command: "/compress" });
+
+    // Structured failureReason dispatches directly ahead of text regexes
+    const structured = classifyTurnError("opaque provider error", {
+      failureReason: "no_credentials",
+    });
+    expect(structured.signature).toBe("missing_credentials");
+    expect(structured.action).toMatchObject({ kind: "navigate", to: "/models" });
   });
 });

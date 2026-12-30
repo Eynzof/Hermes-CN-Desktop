@@ -755,7 +755,7 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     };
     const { unmount } = renderRoom();
     fireEvent.click(screen.getByRole("button", { name: "停止全部讨论" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("database is locked");
+    expect((await screen.findByRole("alert")).textContent).toContain("对话存储正忙");
     unmount();
 
     h.actions.retry = {

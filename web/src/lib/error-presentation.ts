@@ -1,6 +1,7 @@
 // P0-3 / P0-04 / H247 1.8：把内核 / 模型服务的原始错误翻译成用户能照着做的中文，
 // 并为每类常见异常提供无死胡同的一键出口（最多 1 个主实心按钮 + 1 个次要文字链接）。
 // 原文不丢：放在「详情」里，方便反馈问题。
+import { stripAuthSessionExpiredPrefix } from "./error-normalizer";
 import {
   isMacOsLocalNetworkChatError,
   MACOS_LOCAL_NETWORK_CHAT_HINT,
@@ -39,6 +40,8 @@ export interface PresentErrorOptions {
   os?: HostOS;
   isDesktop?: boolean;
   baseUrl?: string | null;
+  /** Optional Core structured `failure_reason` key (dispatched before text regexes). */
+  failureReason?: string | null;
 }
 
 interface Rule {
@@ -78,7 +81,9 @@ const RULES: Rule[] = [
   },
   {
     id: "missing_credentials",
-    test: /no api key configured|missing api key|launch_credentials_unavailable/i,
+    // Match Core zh.yaml:715 (`no_credentials`) and zh.yaml:717 (`launch_credentials_unavailable`)
+    // BEFORE `network_connection_failed` so missing-key prompts route to `/models` instead of `/connection`.
+    test: /no api key configured|missing api key|launch_credentials_unavailable|请使用\s*\/login\s*重新登录|无法再使用它开始时的\s*API\s*密钥|缺少.*API\s*密钥/i,
     title: "尚未配置模型服务的访问凭证",
     hint: "请前往「配置 → 模型」填写该服务商的 API Key，或在「账号订阅」重新登录订阅账号后再试。",
     retryable: false,
@@ -87,7 +92,7 @@ const RULES: Rule[] = [
   },
   {
     id: "content_policy",
-    test: /content[_ ]policy|content[_ ]filter|safety[_ ]?filter|guardrail|data_inspection_failed|output.*blocked|input.*blocked|moderation|refused by.*safety|inappropriate content|敏感内容|安全过滤|内容审查/i,
+    test: /content[_ ]policy|content[_ ]filter|safety[_ ]?filter|guardrail|data_inspection_failed|data_policy_denied|provider_policy_blocked|output.*blocked|input.*blocked|moderation|refused by.*safety|inappropriate content|敏感内容|安全过滤|内容审查/i,
     title: "请求或回复触发了安全内容审查",
     hint: "模型服务的安全策略拦截了本次内容。请调整提问表述后重试，或切换其他模型。",
     retryable: false,
@@ -95,7 +100,7 @@ const RULES: Rule[] = [
   },
   {
     id: "insufficient_balance",
-    test: /\b402\b|insufficient[_ ](balance|quota|credit)|credit balance is too low|spend limit|plan limit|free tier|exceeded your current quota|余额不足|欠费|额度不足|payment required/i,
+    test: /(?:^|(?:http(?:\s+status)?|status(?:\s+code)?|error\s+code|code)\s*[:=]?\s*)402\b|insufficient[_ ](balance|quota|credit)|credit balance is too low|spend limit|plan limit|free tier|exceeded your current quota|余额不足|余额或配额已用尽|欠费|额度不足|用量上限|payment required/i,
     title: "模型服务的余额或额度不足",
     hint: "请充值、调整订阅套餐额度，或切换其他模型后重新发送。",
     retryable: false,
@@ -104,7 +109,7 @@ const RULES: Rule[] = [
   },
   {
     id: "invalid_api_key",
-    test: /\b401\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|incorrect api key|authentication|api key not valid|鉴权失败|密钥无效/i,
+    test: /(?:^|(?:http(?:\s+status)?|status(?:\s+code)?|error\s+code|code)\s*[:=]?\s*)401\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|incorrect api key|authentication (?:failed|error|required)|api key not valid|登录已过期，或\s*API\s*密钥有误|鉴权失败|密钥无效/i,
     title: "模型服务拒绝了 API Key",
     hint: "请前往「配置 → 模型」检查该服务商的 API Key 是否正确、是否过期。",
     retryable: false,
@@ -113,7 +118,7 @@ const RULES: Rule[] = [
   },
   {
     id: "forbidden_region",
-    test: /\b403\b|unsupported_country_region_territory|country, region, or territory not supported|region.*not supported|geo[- ]?block|firewall|cdn.*block|forbidden|access denied|地区不支持|无权访问/i,
+    test: /(?:^|(?:http(?:\s+status)?|status(?:\s+code)?|error\s+code|code)\s*[:=]?\s*)403\b|unsupported_country_region_territory|country, region, or territory not supported|region.*not supported|geo[- ]?block|firewall|cdn.*block|access denied|地区不支持|无权访问/i,
     title: "当前账号或所在地区无权访问该模型服务",
     hint: "请检查账号权限、模型白名单，或切换网络代理节点后重试。",
     retryable: false,
@@ -138,7 +143,7 @@ const RULES: Rule[] = [
   },
   {
     id: "invalid_request_format",
-    test: /role alternation|roles must alternate|invalid_request_error|malformed request|\b400\b.*bad request/i,
+    test: /role alternation|roles must alternate|invalid_request_error|malformed request|(?:^|(?:http(?:\s+status)?|status(?:\s+code)?|error\s+code|code)\s*[:=]?\s*)400\b.*bad request/i,
     title: "请求格式不被当前模型接受",
     hint: "可能由于对话消息顺序或参数不兼容导致。可以执行 /compress 压缩上下文，或新开一个会话后重试。",
     retryable: false,
@@ -172,7 +177,7 @@ const RULES: Rule[] = [
   },
   {
     id: "storage_unavailable",
-    test: /session storage is unavailable|no space left on device|disk full/i,
+    test: /session storage is unavailable|会话存储暂时不可用|no space left on device|disk full/i,
     title: "无法写入会话存储",
     hint: "请检查磁盘剩余空间与数据目录读写权限后重试。",
     retryable: false,
@@ -180,7 +185,7 @@ const RULES: Rule[] = [
   },
   {
     id: "rate_limit",
-    test: /\b429\b|rate[_ ]?limit|too many requests|quota exceeded|请求过于频繁|限流/i,
+    test: /(?:^|(?:http(?:\s+status)?|status(?:\s+code)?|error\s+code|code)\s*[:=]?\s*)429\b|rate[_ ]?limit|too many requests|quota exceeded|请求过于频繁|限流/i,
     title: "请求太频繁，被模型服务限流了",
     hint: "稍等一会儿再重试，或者换一个模型。",
     retryable: true,
@@ -188,7 +193,8 @@ const RULES: Rule[] = [
   },
   {
     id: "context_length_exceeded",
-    test: /context[_ ]length|maximum context|context window|too many tokens|prompt is too long|上下文.*(超|过长|已满)/i,
+    // Includes Core zh.yaml:692 (`context_overflow`: "这段对话已经太长，我无法一次读完")
+    test: /context[_ ]length|maximum context|context window|too many tokens|prompt is too long|这段对话已经太长|无法一次读完|上下文.*(超|过长|已满)/i,
     title: "对话超出了模型的上下文长度",
     hint: "可以用 /compress 压缩上下文后重试，或者新开一个会话。",
     retryable: false,
@@ -197,7 +203,7 @@ const RULES: Rule[] = [
   },
   {
     id: "model_not_found",
-    test: /\b404\b|model[_ ]not[_ ]found|does not exist|unknown model|no such model|模型不存在|\bmodel\b[^.\n]{0,120}\bis(?:n't| not)\s+(?:available|loaded)\b|['"`][^'"`\n]{1,160}['"`]\s+is(?:n't| not)\s+available\s+on\b|\bis not loaded\b/i,
+    test: /(?:^|(?:http(?:\s+status)?|status(?:\s+code)?|error\s+code|code)\s*[:=]?\s*)404\b|model[_ ]not[_ ]found|unknown model|no such model|模型不存在|\bmodel\b[^.\n]{0,120}\b(?:does not exist|is(?:n't| not)\s+(?:available|loaded))\b|['"`][^'"`\n]{1,160}['"`]\s+is(?:n't| not)\s+available\s+on\b|\bis not loaded\b/i,
     title: "找不到这个模型",
     hint: "检查模型名称是否正确，或在模型选择里换一个。",
     retryable: false,
@@ -229,7 +235,7 @@ const RULES: Rule[] = [
   },
   {
     id: "network_connection_failed",
-    test: /econnrefused|econnreset|enotfound|ehostunreach|no route to host|errno\s*65\b|os error 65\b|connection (refused|reset|error|aborted)|network|failed to fetch|getaddrinfo|ssl|certificate|连接失败|无法连接/i,
+    test: /econnrefused|econnreset|enotfound|ehostunreach|no route to host|errno\s*65\b|os error 65\b|connection (refused|reset|error|aborted)|network error|networkerror|failed to fetch|getaddrinfo|连接失败|无法连接/i,
     title: "连不上模型服务",
     hint: "检查网络、代理设置和服务地址，然后重试。",
     retryable: true,
@@ -237,7 +243,8 @@ const RULES: Rule[] = [
   },
   {
     id: "server_unavailable",
-    test: /\b5\d\d\b|overloaded|bad gateway|service unavailable|internal server error|server error|服务不可用/i,
+    // Context-anchored 5xx matcher: avoids false positives on prose like "max 512 tokens" or "port 5000".
+    test: /(?:^|(?:http(?:\s+status)?|status(?:\s+code)?|error\s+code|code)\s*[:=]?\s*)5\d\d\b|overloaded|暂时过载|bad gateway|service unavailable|internal server error|server error|服务不可用/i,
     title: "模型服务暂时不可用",
     hint: "通常是服务商那边临时故障，稍后重试即可。",
     retryable: true,
@@ -245,7 +252,7 @@ const RULES: Rule[] = [
   },
   {
     id: "gateway_disconnected",
-    test: /^连接已断开$|gateway.*disconnect|websocket.*clos|websocket not connected|websocket connection failed/i,
+    test: /^连接已断开$|(?:gateway|websocket).*(?:disconnect|clos|not connected|connection failed)|gateway link closed/i,
     title: "与内核的连接断开了",
     hint: "连接恢复后可以重试这条消息。",
     retryable: true,
@@ -253,11 +260,50 @@ const RULES: Rule[] = [
   },
 ];
 
+const FAILURE_REASON_TO_RULE_ID: Record<string, string> = {
+  repetition_loop: "repetition_loop",
+  thinking_budget_exhausted: "thinking_budget_exhausted",
+  no_credentials: "missing_credentials",
+  launch_credentials_unavailable: "missing_credentials",
+  content_policy: "content_policy",
+  data_policy_denied: "content_policy",
+  provider_policy_blocked: "content_policy",
+  guardrail_blocked: "content_policy",
+  quota_exceeded: "insufficient_balance",
+  usage_limit: "insufficient_balance",
+  usage_limit_resets: "insufficient_balance",
+  invalid_api_key: "invalid_api_key",
+  auth_failed: "invalid_api_key",
+  rate_limited: "rate_limit",
+  context_overflow: "context_length_exceeded",
+  server_context_rejection: "context_length_exceeded",
+  model_not_found: "model_not_found",
+  stream_dropped_tool_call: "empty_or_truncated_stream",
+  turn_inactivity_timeout: "turn_inactivity_timeout",
+  unreachable: "network_connection_failed",
+  connection_unknown: "network_connection_failed",
+  overloaded: "server_unavailable",
+  provider_kept_failing: "server_unavailable",
+  session_storage_unavailable: "storage_unavailable",
+  session_storage_unavailable_disk: "storage_unavailable",
+  history_unavailable: "session_store_corrupt",
+};
+
 export function presentError(
   raw: string | undefined | null,
   options?: PresentErrorOptions,
 ): ErrorPresentation {
-  const text = (raw ?? "").trim();
+  const { authExpired, text } = stripAuthSessionExpiredPrefix(raw ?? "");
+  if (authExpired) {
+    return {
+      signature: "auth_session_expired",
+      title: "远程登录状态已过期，请重新登录",
+      hint: "请前往「高级 → 引擎与连接 → 连接与访问」重新验证登录后再试。",
+      detail: text || undefined,
+      retryable: false,
+      action: { kind: "navigate", label: "检查连接与访问", to: "/connection" },
+    };
+  }
   if (isMacOsLocalNetworkChatError(text, options)) {
     return {
       signature: "macos_local_network_permission",
@@ -272,7 +318,12 @@ export function presentError(
       },
     };
   }
-  const rule = RULES.find((candidate) => candidate.test.test(text));
+  const structuredRuleId = options?.failureReason
+    ? FAILURE_REASON_TO_RULE_ID[options.failureReason.trim()]
+    : undefined;
+  const rule =
+    (structuredRuleId ? RULES.find((candidate) => candidate.id === structuredRuleId) : undefined) ??
+    RULES.find((candidate) => candidate.test.test(text));
   if (rule) {
     return {
       signature: rule.id,
@@ -294,6 +345,9 @@ export function presentError(
     secondaryAction: { kind: "navigate", label: "导出诊断", to: "/debug" },
   };
 }
+
+/** Explicit turn-domain alias for `presentError` (LLM reply failures only; never use for REST/IPC ops). */
+export const classifyTurnError = presentError;
 
 /** Stable signature for consecutive identical error folding (`×N`). */
 export function errorNoticeSignature(

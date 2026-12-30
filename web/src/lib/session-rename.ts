@@ -8,8 +8,19 @@ import { rememberSessionTitleOverride } from "@/lib/session-ui-state";
 import { resolveGatewaySessionId } from "@/lib/session-map";
 import { sessionProfileOf } from "@/lib/session-profile";
 
+import { JsonRpcGatewayError } from "@hermes/gateway-client";
+import { GatewayRpcError } from "@/lib/gateway-client-types";
+
+const SESSION_NOT_FOUND_ZH_RE = /找不到.{0,4}(?:会话|对话)|未找到.{0,4}(?:会话|对话)|(?:会话|对话)不存在/;
+
 function isSessionNotFoundError(error: unknown): boolean {
-  return error instanceof Error && error.message.toLowerCase().includes("session not found");
+  if (error instanceof GatewayRpcError || error instanceof JsonRpcGatewayError) {
+    const data = error.data as { reason?: unknown } | undefined;
+    if (data?.reason === "session_not_found") return true;
+  }
+  if (!(error instanceof Error)) return false;
+  const msg = error.message;
+  return msg.toLowerCase().includes("session not found") || SESSION_NOT_FOUND_ZH_RE.test(msg);
 }
 
 export interface RenameDeps {

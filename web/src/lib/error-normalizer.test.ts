@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { JsonRpcGatewayError } from "@hermes/gateway-client";
+import { debugBus } from "./debug-bus";
+import {
+  classifyOperationError,
+  formatOperationError,
+  localizeRemoteConfigReason,
+  stripAuthSessionExpiredPrefix,
+} from "./error-normalizer";
+import { GatewayRpcError } from "./gateway-client-types";
+import { HttpError } from "./http-error";
+
+describe("classifyOperationError (strict domain split)", () => {
+  beforeEach(() => debugBus.clear());
+
+  it("never misclassifies REST 404/500/403 operation errors as model-provider failures", () => {
+    const err404 = new HttpError({
+      status: 404,
+      method: "DELETE",
+      path: "/api/skills/demo",
+      rawBody: '{"detail":"Skill not found"}',
+    });
+    const res404 = classifyOperationError(err404, { domain: "operation", action: "删除技能" });
+    expect(res404.title).toContain("删除技能失败");
+    expect(res404.title).not.toContain("模型");
+
+    const err500 = new HttpError({
+      status: 500,
+      method: "PUT",
+      path: "/api/config",
+      rawBody: '{"detail":"Internal error"}',
+    });
+    const res500 = classifyOperationError(err500, { domain: "operation", action: "保存配置" });
+    expect(res500.title).toContain("保存配置失败");
+    expect(res500.title).not.toContain("模型服务");
+    expect(res500.detail).toBe("Internal error");
+  });
+
+  it("strips AUTH_SESSION_EXPIRED wire prefix and flags authExpired", () => {
+    const stripped = stripAuthSessionExpiredPrefix(
+      "AUTH_SESSION_EXPIRED: gateway rejected WebSocket upgrade with HTTP 401",
+    );
+    expect(stripped.authExpired).toBe(true);
+    expect(stripped.text).not.toContain("AUTH_SESSION_EXPIRED");
+
+    const res = classifyOperationError(
+      new Error("AUTH_SESSION_EXPIRED: session cookie expired"),
+      { domain: "connection" },
+    );
+    expect(res.authExpired).toBe(true);
+    expect(res.title).toContain("登录状态已过期");
+    expect(res.title).not.toContain("AUTH_SESSION_EXPIRED");
+  });
+
+  it("maps structured RPC codes, canonical refusal reasons, and snake_case proxy/remote-config codes", () => {
+    const rpcNotFound = new GatewayRpcError(-32601, "Method not found");
+    expect(
+      classifyOperationError(rpcNotFound, { domain: "operation", action: "恢复检查点" }).title,
+    ).toContain("内核版本暂不支持");
+
+    const draining = new JsonRpcGatewayError("gateway is draining", {
+      code: 4001,
+      data: { reason: "runtime_draining" },
+    });
+    expect(classifyOperationError(draining, { domain: "connection" }).title).toContain("重启或切换");
+
+    expect(classifyOperationError(new Error("proxy_invalid_config"), { domain: "operation" }).title).toBe(
+      "网络代理配置已损坏",
+    );
+    expect(localizeRemoteConfigReason("manifest_revision_rollback")).toContain("版本校验未通过");
+    expect(localizeRemoteConfigReason("remote_config_mirror_timeout:https://example.com:8000ms")).toContain(
+      "镜像超时",
+    );
+  });
+
+  it("fails closed to Chinese on unmatched English exceptions and preserves detail", () => {
+    const raw = new Error("ENOENT: no such file or directory, open '/tmp/foo'");
+    const res = classifyOperationError(raw, { domain: "operation", action: "读取文件" });
+    expect(res.title).toBe("读取文件失败，请稍后重试");
+    expect(res.detail).toContain("ENOENT");
+    expect(formatOperationError(raw, "读取文件")).toBe("读取文件失败，请稍后重试");
+  });
+
+  it("passes through clean Chinese errors but rejects Chinese prefixes with English os error tails", () => {
+    expect(
+      classifyOperationError(new Error("请先填写飞书应用凭证"), { domain: "operation" }).title,
+    ).toBe("请先填写飞书应用凭证");
+
+    const tainted = new Error("文件操作失败：No such file or directory (os error 2)");
+    const res = classifyOperationError(tainted, { domain: "operation", action: "打开目录" });
+    expect(res.title).toBe("打开目录失败，请稍后重试");
+    expect(res.detail).toContain("os error 2");
+  });
+});

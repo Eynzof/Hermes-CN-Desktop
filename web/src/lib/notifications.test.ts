@@ -630,6 +630,13 @@ describe("H248 — grapheme-safe truncation, Markdown stripping & localized erro
       localizeNotificationError("请求异常\n  at runTask (C:\\Users\\张三\\app.js:12:4)"),
     ).toBe("请求异常");
     expect(localizeNotificationError("连接已断开")).toBe("与内核的连接断开了");
+    // Unmatched pure-English backend errors must fail closed to Chinese in OS notifications.
+    expect(
+      localizeNotificationError("Unexpected provider socket hangup in upstream pool"),
+    ).toBe("这次回复没有完成，点击查看详情");
+    expect(
+      localizeNotificationError("AUTH_SESSION_EXPIRED: remote cookie expired"),
+    ).toBe("远程登录状态已过期，请重新登录");
 
     const action = decideNotification({
       event: completeEvent({

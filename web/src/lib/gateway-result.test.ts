@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { JsonRpcGatewayError } from "@hermes/gateway-client";
 import { debugBus } from "./debug-bus";
+import { GatewayRpcError } from "./gateway-client-types";
 import {
   GatewayResultError,
   humanizeGatewayError,
@@ -43,7 +45,9 @@ describe("parseGatewayResult", () => {
     expect(thrown).toBeInstanceOf(GatewayResultError);
     const err = thrown as GatewayResultError;
     expect(err.method).toBe("session.resume");
-    expect(err.message).toContain("session.resume");
+    // Method names stay in debugBus, not user-facing copy.
+    expect(err.message).not.toContain("session.resume");
+    expect(err.message).toContain("无法识别的响应");
     // The infamous raw Zod blob must not reach the user.
     expect(err.message).not.toContain("session_id");
     expect(err.message).not.toContain("Required");
@@ -87,7 +91,36 @@ describe("humanizeGatewayError", () => {
     expect(humanizeGatewayError(new Error("WebSocket connection lost"))).toContain("连接已断开");
   });
 
-  it("passes through meaningful backend error messages unchanged", () => {
-    expect(humanizeGatewayError(new Error("unknown method: foo"))).toBe("unknown method: foo");
+  it("fails closed to Chinese on unknown English errors and covers gateway/RPC codes", () => {
+    expect(humanizeGatewayError(new Error("unknown method: foo"))).toBe(
+      "操作未完成，请重试。",
+    );
+    expect(humanizeGatewayError(new Error("gateway not connected"))).toContain("尚未连接到内核");
+    expect(humanizeGatewayError(new Error("AUTH_SESSION_EXPIRED: cookie stale"))).toContain(
+      "远程登录状态已过期",
+    );
+    expect(
+      humanizeGatewayError(new Error("AUTH_SESSION_EXPIRED: cookie stale")),
+    ).not.toContain("AUTH_SESSION_EXPIRED");
+    expect(humanizeGatewayError(new Error("找不到该会话"))).toContain("找不到该对话");
+    expect(
+      humanizeGatewayError(new GatewayRpcError(-32601, "Method not found")),
+    ).toContain("内核版本暂不支持");
+    expect(
+      humanizeGatewayError(
+        new JsonRpcGatewayError("draining", {
+          code: 4001,
+          data: { reason: "runtime_draining" },
+        }),
+      ),
+    ).toContain("内核正在重启或切换中");
+    expect(
+      humanizeGatewayError(
+        new JsonRpcGatewayError("conflict", {
+          code: 4002,
+          data: { reason: "revision_conflict" },
+        }),
+      ),
+    ).toContain("其他窗口被修改");
   });
 });
