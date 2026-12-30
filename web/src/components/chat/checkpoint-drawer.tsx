@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ChatUndoIcon,
@@ -29,10 +29,20 @@ import {
   requestRollbackRestore,
 } from "@/lib/rollback-rpc";
 import { formatChangedFilesSummary, formatRollbackRestoreSummary } from "@/lib/rollback-slash";
+import {
+  hasBlockingOverlay,
+  isEditableTarget,
+  registerEscapeHandler,
+} from "@/lib/shortcut-registry";
 import type { ChatMessage } from "./chat-types";
 import { CheckpointDiffView } from "./checkpoint-diff-view";
 import { CheckpointEnableCard } from "./checkpoint-enable-card";
 import { PanelResizeHandle, usePanelWidth } from "./panel-resize";
+import {
+  RIGHT_PANEL_MIN_WIDTH,
+  useRightPanelLayout,
+  type RightPanelOverlayState,
+} from "./use-right-panel-layout";
 import s from "./checkpoint-drawer.module.css";
 
 export interface CheckpointDrawerProps {
@@ -56,6 +66,8 @@ export interface CheckpointDrawerProps {
   /** Optional file names highlighted from a recent `/undo` notice. */
   highlightFiles?: readonly string[];
   onClose: () => void;
+  /** Reports overlay layout state so header & drilldown coordinate with right overlay. */
+  onOverlayStateChange?: (state: RightPanelOverlayState) => void;
   /** Invoked when a restore also rewound session history (`history_removed > 0`). */
   onHistoryRewound?: (sessionId: string) => Promise<void> | void;
   /** Optional injection hooks for unit tests. */
@@ -125,12 +137,75 @@ export function CheckpointDrawer({
   initialTargetHash,
   highlightFiles,
   onClose,
+  onOverlayStateChange,
   onHistoryRewound,
   rpc,
 }: CheckpointDrawerProps) {
-  const { width, onResizeStart } = usePanelWidth(440, 360, 720);
+  const drawerRef = useRef<HTMLElement>(null);
+  const { preferredWidth, resizing, onResizeStart } = usePanelWidth(
+    440,
+    RIGHT_PANEL_MIN_WIDTH,
+    720,
+    { storedMax: 720 },
+  );
+  const layout = useRightPanelLayout({
+    containerRef: drawerRef,
+    open,
+    preferredWidth,
+    fallbackWidth: 440,
+    minPanelWidth: RIGHT_PANEL_MIN_WIDTH,
+    maxPanelWidth: 720,
+  });
+  const width = layout.renderedWidth;
   const queryClient = useQueryClient();
   const confirm = useOptionalConfirm()?.confirm;
+
+  useEffect(() => {
+    onOverlayStateChange?.({
+      open,
+      isOverlay: open && layout.isOverlay,
+      renderedWidth: layout.renderedWidth,
+      hostWidth: layout.hostWidth,
+    });
+  }, [layout.hostWidth, layout.isOverlay, layout.renderedWidth, onOverlayStateChange, open]);
+
+  useEffect(
+    () => () => {
+      onOverlayStateChange?.({
+        open: false,
+        isOverlay: false,
+        renderedWidth: 0,
+        hostWidth: undefined,
+      });
+    },
+    [onOverlayStateChange],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    return registerEscapeHandler({
+      id: "checkpoint-drawer.escape",
+      priority: 10,
+      allowInEditable: false,
+      handler: (event) => {
+        if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) {
+          return false;
+        }
+        if (hasBlockingOverlay()) return false;
+        event.preventDefault();
+        onClose();
+        return true;
+      },
+    });
+  }, [onClose, open]);
+
+  const handleResizePointerDown = useCallback(
+    (event: ReactPointerEvent) => {
+      if (!layout.resizable) return;
+      onResizeStart(event, width, layout.maxSplitWidth);
+    },
+    [layout.maxSplitWidth, layout.resizable, onResizeStart, width],
+  );
 
   const listFn = rpc?.list ?? requestRollbackList;
   const diffFn = rpc?.diff ?? requestRollbackDiff;
@@ -425,12 +500,22 @@ export function CheckpointDrawer({
 
   return (
     <aside
+      ref={drawerRef}
       className={s.drawer}
-      style={{ width, flexBasis: width }}
+      style={{ width, flexBasis: layout.isOverlay ? 0 : width }}
       aria-label="文件检查点"
       data-testid="checkpoint-drawer"
+      data-overlay={layout.isOverlay ? "true" : undefined}
+      data-resizing={resizing ? "true" : undefined}
+      data-snap={layout.snap ? "true" : undefined}
     >
-      <PanelResizeHandle ariaLabel="调整文件检查点面板宽度" onPointerDown={onResizeStart} />
+      {layout.resizable ? (
+        <PanelResizeHandle
+          ariaLabel="调整文件检查点面板宽度"
+          resizing={resizing}
+          onPointerDown={handleResizePointerDown}
+        />
+      ) : null}
 
       <div className={s.header}>
         <div className={s.headerTitle}>

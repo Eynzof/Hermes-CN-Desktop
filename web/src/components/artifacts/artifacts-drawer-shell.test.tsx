@@ -160,4 +160,48 @@ describe("ArtifactsLibrary responsive grid & ArtifactsDrawerShell (H265)", () =>
     expect(shell.style.width).toBe(`${expectedDefault}px`);
     expect(localStorage.getItem(ARTIFACTS_DRAWER_WIDTH_STORAGE_KEY)).toBeNull();
   });
+
+  it("H282b: switches ArtifactsDrawerShell to non-modal overlay below 640px to protect 280px list floor without overwriting persisted width", () => {
+    localStorage.setItem(ARTIFACTS_DRAWER_WIDTH_STORAGE_KEY, "620");
+
+    const { rerender } = render(
+      <ArtifactsDrawerShell
+        activeKey="doc-a"
+        workspaceWidth={1200}
+        renderContent={(key) => <div>{key}</div>}
+      />,
+    );
+
+    const shell = screen.getByTestId("artifacts-drawer-shell");
+    expect(shell.getAttribute("data-overlay")).toBeNull();
+    expect(shell.style.width).toBe("620px");
+    expect(screen.getByRole("separator", { name: "调整产物预览抽屉宽度" })).toBeTruthy();
+
+    // Shrink workspace below 640px (e.g. 568px at 960x680) -> Overlay 460px, flexBasis 0px, handle hidden, persisted 620 preserved!
+    rerender(
+      <ArtifactsDrawerShell
+        activeKey="doc-a"
+        workspaceWidth={568}
+        renderContent={(key) => <div>{key}</div>}
+      />,
+    );
+    expect(shell.getAttribute("data-overlay")).toBe("true");
+    expect(shell.getAttribute("data-snap")).toBe("true");
+    expect(shell.style.width).toBe("460px");
+    expect(shell.style.flexBasis).toBe("0px");
+    expect(screen.queryByRole("separator", { name: "调整产物预览抽屉宽度" })).toBeNull();
+    expect(localStorage.getItem(ARTIFACTS_DRAWER_WIDTH_STORAGE_KEY)).toBe("620");
+
+    // Widen back to 1200px -> restores Split with persisted 620px!
+    rerender(
+      <ArtifactsDrawerShell
+        activeKey="doc-a"
+        workspaceWidth={1200}
+        renderContent={(key) => <div>{key}</div>}
+      />,
+    );
+    expect(shell.getAttribute("data-overlay")).toBeNull();
+    expect(shell.style.width).toBe("620px");
+    expect(screen.getByRole("separator", { name: "调整产物预览抽屉宽度" })).toBeTruthy();
+  });
 });

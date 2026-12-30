@@ -22,6 +22,8 @@ export interface UseCheckpointDrawerStateOptions {
   ensureGatewaySession: () => Promise<string>;
   closeSession?: (sessionId: string) => Promise<void>;
   resumeSession?: (persistentSessionId: string, ownerProfile?: string | null) => Promise<string>;
+  /** Called immediately before opening checkpoints (e.g. to dismiss PreviewRail mutually exclusively). */
+  onBeforeOpen?: () => void;
 }
 
 export function useCheckpointDrawerState({
@@ -32,6 +34,7 @@ export function useCheckpointDrawerState({
   ensureGatewaySession,
   closeSession,
   resumeSession,
+  onBeforeOpen,
 }: UseCheckpointDrawerStateOptions) {
   const queryClient = useQueryClient();
   const appendNotice = useSetAtom(appendNoticeAtom);
@@ -47,24 +50,30 @@ export function useCheckpointDrawerState({
     setHighlightFiles([]);
   }, [taskId]);
 
-  const open = useCallback((opts?: OpenCheckpointDrawerOptions) => {
-    setTargetHash(opts?.focusHash?.trim() || null);
-    setHighlightFiles(opts?.highlightFiles?.filter(Boolean) ?? []);
-    setIsOpen(true);
-  }, []);
+  const open = useCallback(
+    (opts?: OpenCheckpointDrawerOptions) => {
+      onBeforeOpen?.();
+      setTargetHash(opts?.focusHash?.trim() || null);
+      setHighlightFiles(opts?.highlightFiles?.filter(Boolean) ?? []);
+      setIsOpen(true);
+    },
+    [onBeforeOpen],
+  );
 
   const close = useCallback(() => {
     setIsOpen(false);
   }, []);
 
   const toggle = useCallback(() => {
-    setIsOpen((prev) => {
-      if (prev) return false;
-      setTargetHash(null);
-      setHighlightFiles([]);
-      return true;
-    });
-  }, []);
+    if (isOpen) {
+      setIsOpen(false);
+      return;
+    }
+    onBeforeOpen?.();
+    setTargetHash(null);
+    setHighlightFiles([]);
+    setIsOpen(true);
+  }, [isOpen, onBeforeOpen]);
 
   const recycleGatewaySession = useCallback(
     async (staleSessionId: string): Promise<string | null> => {

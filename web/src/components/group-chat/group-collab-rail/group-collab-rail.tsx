@@ -13,6 +13,7 @@ import type {
   GroupRoomContext,
 } from "@hermes/protocol";
 import { PanelResizeHandle, usePanelWidth } from "@/components/chat/panel-resize";
+import { useRightPanelLayout } from "@/components/chat/use-right-panel-layout";
 import {
   hasBlockingOverlay,
   isEditableTarget,
@@ -77,11 +78,21 @@ export function GroupCollabRail({
   onDisbanded,
 }: GroupCollabRailProps) {
   const shellRef = useRef<HTMLDivElement>(null);
-  const { width, resizing, onResizeStart } = usePanelWidth(
+  const { preferredWidth, resizing, onResizeStart } = usePanelWidth(
     DEFAULT_WIDTH,
     MIN_WIDTH,
     MAX_WIDTH,
+    { storedMax: MAX_WIDTH },
   );
+  const layout = useRightPanelLayout({
+    containerRef: shellRef,
+    open,
+    preferredWidth,
+    fallbackWidth: DEFAULT_WIDTH,
+    minPanelWidth: MIN_WIDTH,
+    maxPanelWidth: MAX_WIDTH,
+  });
+  const targetWidth = layout.renderedWidth;
 
   // Reuse PreviewRail's exact smooth open/close state machine.
   const panelKey = open ? "files" : null;
@@ -90,7 +101,7 @@ export function GroupCollabRail({
       sessionId: room.room_id,
       open,
       active: panelKey,
-      targetWidth: width,
+      targetWidth,
     }),
   );
 
@@ -98,7 +109,7 @@ export function GroupCollabRail({
     sessionId: room.room_id,
     open,
     active: panelKey,
-    targetWidth: width,
+    targetWidth,
     reducedMotion: prefersReducedMotion(),
   });
   if (nextMotionState !== motionState) {
@@ -162,19 +173,21 @@ export function GroupCollabRail({
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent) => {
+      if (!layout.resizable) return;
       setMotionState((current) =>
         current.phase === "opening" ? settleRailMotionState(current) : current,
       );
-      onResizeStart(event);
+      onResizeStart(event, targetWidth, layout.maxSplitWidth);
     },
-    [onResizeStart],
+    [layout.maxSplitWidth, layout.resizable, onResizeStart, targetWidth],
   );
 
-  const innerWidth = activeMotion.lockedWidth ?? width;
-  const shellWidth = activeMotion.open ? width : 0;
+  const innerWidth = activeMotion.lockedWidth ?? targetWidth;
+  const shellWidth = activeMotion.open ? targetWidth : 0;
+  const shellSnap = activeMotion.snap || layout.snap;
   const shellStyle = {
     width: shellWidth,
-    flexBasis: shellWidth,
+    flexBasis: layout.isOverlay ? 0 : shellWidth,
     "--h-rail-move-duration": `${activeMotion.durationMs}ms`,
   } as CSSProperties;
 
@@ -186,8 +199,9 @@ export function GroupCollabRail({
       className={shellStyles.shell}
       data-testid="group-collab-rail-shell"
       data-state={activeMotion.phase}
+      data-overlay={layout.isOverlay ? "true" : undefined}
       data-resizing={resizing ? "true" : undefined}
-      data-snap={activeMotion.snap ? "true" : undefined}
+      data-snap={shellSnap ? "true" : undefined}
       aria-hidden={!activeMotion.open ? "true" : undefined}
       inert={!activeMotion.open || undefined}
       style={shellStyle}
@@ -198,9 +212,10 @@ export function GroupCollabRail({
           className={`${s.panel} ${shellStyles.inner}`}
           aria-label="群协作面板"
           data-testid="group-collab-rail"
+          data-overlay={layout.isOverlay ? "true" : undefined}
           style={{ width: innerWidth }}
         >
-          {activeMotion.open ? (
+          {activeMotion.open && layout.resizable ? (
             <PanelResizeHandle
               ariaLabel="调整群协作面板宽度"
               resizing={resizing}

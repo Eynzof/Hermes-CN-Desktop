@@ -15,6 +15,7 @@
 /* Horizontal work area: chat column (timeline + composer) and the optional
    subagent monitor side panel sit side by side edge-to-edge. */
 .workArea {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -29,6 +30,13 @@
   flex-direction: column;
   overflow: hidden;
   container: chat-column / inline-size;
+}
+
+/* Lift .chatColumn's container-query stacking context to z=27 while SubagentDrilldown
+ * is open over a right-panel Overlay (z=26), keeping it strictly below maximized terminal (z=28)
+ * and the top-right floating toolbar (z=30). */
+.chatColumn[data-drilldown-open="true"][data-right-overlay="true"] {
+  z-index: var(--h-z-subagent-drilldown, 27);
 }
 
 /* Full-width bottom floating composer dock: timeline extends full height

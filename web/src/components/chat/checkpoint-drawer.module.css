@@ -5,12 +5,29 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  padding-top: var(--h-preview-rail-top-inset, 0px);
+  padding-top: var(--h-preview-rail-top-inset, 48px);
   box-sizing: border-box;
   border-left: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   box-shadow: var(--h-shadow-raised);
   overflow: hidden;
+}
+
+.drawer[data-overlay="true"] {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  flex: 0 0 0px;
+  z-index: var(--h-z-right-overlay, 26);
+  border-left: 1px solid var(--h-line-strong);
+  box-shadow: var(--h-shadow-float);
+  background: var(--h-bg-pane);
+}
+
+.drawer[data-resizing="true"],
+.drawer[data-snap="true"] {
+  transition: none;
 }
 
 .header {

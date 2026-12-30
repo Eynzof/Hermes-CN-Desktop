@@ -43,6 +43,10 @@
   padding-right: 16px;
 }
 
+.header[data-preview-overlay="true"] .inner {
+  padding-right: var(--h-header-overlay-right-inset, 16px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .inner {
     transition: none;

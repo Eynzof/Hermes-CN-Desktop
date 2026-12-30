@@ -227,4 +227,76 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
     expect(css).toContain("--h-window-control-safe-left: 80px;");
     expect(css).toContain("padding-left: var(--h-window-control-safe-left);");
   });
+
+  it("H282b: enforces strict global z-index layering ladder (26 < 27 < 28 < 30 < 40 < 44 < 45 < 50)", () => {
+    const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+    const zTokens = fs.readFileSync(
+      path.resolve(webDir, "../packages/shared-ui/src/tokens/z-index.css"),
+      "utf8",
+    );
+    const readToken = (name: string): number => {
+      const m = zTokens.match(new RegExp(`${name}:\\s*(\\d+)`));
+      expect(m, `Missing z-index token ${name}`).not.toBeNull();
+      return Number(m![1]);
+    };
+
+    const zRightOverlay = readToken("--h-z-right-overlay");
+    const zDrilldown = readToken("--h-z-subagent-drilldown");
+    const zTerminalMax = readToken("--h-z-terminal-max");
+    const zToolbar = readToken("--h-z-floating-toolbar");
+    const zSidebarPeek = readToken("--h-z-sidebar-peek");
+    const zPopover = readToken("--h-z-popover");
+
+    expect(zRightOverlay).toBe(26);
+    expect(zDrilldown).toBe(27);
+    expect(zTerminalMax).toBe(28);
+    expect(zToolbar).toBe(30);
+    expect(zSidebarPeek).toBe(45);
+    expect(zPopover).toBe(50);
+    expect(zRightOverlay).toBeLessThan(zDrilldown);
+    expect(zDrilldown).toBeLessThan(zTerminalMax);
+    expect(zTerminalMax).toBeLessThan(zToolbar);
+    expect(zToolbar).toBeLessThan(40);
+    expect(40).toBeLessThan(44);
+    expect(44).toBeLessThan(zSidebarPeek);
+    expect(zSidebarPeek).toBeLessThan(zPopover);
+
+    const appShellCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/app-shell/app-shell.module.css"),
+      "utf8",
+    );
+    expect(appShellCss).toMatch(/\.edgePeekZone\s*\{[^}]*z-index:\s*var\(--h-z-sidebar-peek/s);
+    expect(appShellCss).toMatch(
+      /\.sidebarSlot\[data-collapsed="true"\]\s*\{[^}]*z-index:\s*var\(--h-z-sidebar-peek/s,
+    );
+    expect(appShellCss).toMatch(/\.sidebarResizeHandle\s*\{[^}]*z-index:\s*44;/s);
+
+    const toolbarCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/app-shell/shell-floating-toolbar.module.css"),
+      "utf8",
+    );
+    expect(toolbarCss).toMatch(/\.toolbarCluster\s*\{[^}]*z-index:\s*var\(--h-z-floating-toolbar/s);
+
+    const railShellCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/chat/preview-rail/preview-rail-shell.module.css"),
+      "utf8",
+    );
+    expect(railShellCss).toMatch(
+      /\.shell\[data-overlay="true"\]\s*\{[^}]*z-index:\s*var\(--h-z-right-overlay/s,
+    );
+
+    const drilldownCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/chat/subagent-drilldown.module.css"),
+      "utf8",
+    );
+    expect(drilldownCss).toMatch(/\.overlay\s*\{[^}]*z-index:\s*var\(--h-z-subagent-drilldown/s);
+
+    const terminalCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/console/global-terminal-dock.module.css"),
+      "utf8",
+    );
+    expect(terminalCss).toMatch(
+      /\.dock\[data-mode="maximized"\]\s*\{[^}]*z-index:\s*var\(--h-z-terminal-max/s,
+    );
+  });
 });

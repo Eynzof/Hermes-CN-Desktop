@@ -25,7 +25,7 @@
 .dock[data-mode="maximized"] {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  z-index: var(--h-z-terminal-max, 28);
   background: var(--h-bg-canvas);
 }
 

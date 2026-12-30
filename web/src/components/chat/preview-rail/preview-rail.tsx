@@ -54,11 +54,17 @@ import {
   settleRailMotionState,
 } from "./preview-rail-motion";
 import {
-  DEFAULT_MIN_PANEL_WIDTH,
   PanelResizeHandle,
   PREVIEW_RAIL_WIDTH_STORAGE_KEY,
   usePanelWidth,
 } from "../panel-resize";
+import {
+  resolveRightPanelLayout,
+  RIGHT_PANEL_MAX_WIDTH,
+  RIGHT_PANEL_MIN_WIDTH,
+  useRightPanelLayout,
+  type RightPanelOverlayState,
+} from "../use-right-panel-layout";
 import { runtime } from "@/lib/runtime";
 import {
   hasBlockingOverlay,
@@ -90,6 +96,8 @@ interface PreviewRailProps {
   onSelect: (panel: PreviewPanel) => void;
   /** @deprecated Panel closing is handled by the chat header toggle button. */
   onClose?: () => void;
+  /** Reports overlay layout state so header & drilldown coordinate with right overlay. */
+  onOverlayStateChange?: (state: RightPanelOverlayState) => void;
   /** Embedded 轨迹 / 进程日志 tab data & handlers. */
   traceTab?: PreviewRailTraceTabProps;
   /** Embedded 子 Agent tab data & handlers. */
@@ -99,44 +107,38 @@ interface PreviewRailProps {
 }
 
 const DEFAULT_RAIL_WIDTH = 480;
-const WIDE_RAIL_TARGET = 920;
-const MIN_CHAT_COLUMN_WIDTH = 360;
-const MIN_EXPANDED_CHAT_COLUMN_WIDTH = 260;
-const WIDE_EXPANDED_THRESHOLD = 1000;
-const MIN_CLAMPED_RAIL_WIDTH = DEFAULT_MIN_PANEL_WIDTH;
+const WIDE_RAIL_TARGET = RIGHT_PANEL_MAX_WIDTH;
+const MIN_CLAMPED_RAIL_WIDTH = RIGHT_PANEL_MIN_WIDTH;
 
-export type RailClampMode = "default" | "expanded";
-
-export function clampRailWidth(
-  desiredWidth: number,
-  hostWidth?: number,
-  mode: RailClampMode = "default",
-): number {
+export function clampRailWidth(desiredWidth: number, hostWidth?: number): number {
   if (typeof hostWidth !== "number" || !Number.isFinite(hostWidth) || hostWidth <= 0) {
     return desiredWidth;
   }
-  const minChatWidth =
-    mode === "expanded" && hostWidth < WIDE_EXPANDED_THRESHOLD
-      ? MIN_EXPANDED_CHAT_COLUMN_WIDTH
-      : MIN_CHAT_COLUMN_WIDTH;
-  const maxAllowed = Math.max(MIN_CLAMPED_RAIL_WIDTH, hostWidth - minChatWidth);
-  return Math.min(desiredWidth, maxAllowed);
+  const layout = resolveRightPanelLayout({
+    hostWidth,
+    preferredWidth: desiredWidth,
+    fallbackWidth: DEFAULT_RAIL_WIDTH,
+    minPanelWidth: MIN_CLAMPED_RAIL_WIDTH,
+    maxPanelWidth: WIDE_RAIL_TARGET,
+  });
+  return layout.renderedWidth;
 }
 
 export function safeWideRailWidth(hostWidth?: number): number {
-  if (typeof hostWidth === "number" && Number.isFinite(hostWidth) && hostWidth > 0) {
-    return clampRailWidth(WIDE_RAIL_TARGET, hostWidth, "expanded");
-  }
-  const containerWidth =
-    typeof window !== "undefined" ? window.innerWidth : WIDE_RAIL_TARGET;
-  const minChatWidth =
-    containerWidth >= 1260
-      ? MIN_CHAT_COLUMN_WIDTH
-      : containerWidth >= WIDE_EXPANDED_THRESHOLD
-        ? 300
-        : MIN_EXPANDED_CHAT_COLUMN_WIDTH;
-  const maxAllowed = Math.max(MIN_CLAMPED_RAIL_WIDTH, containerWidth - minChatWidth);
-  return Math.min(WIDE_RAIL_TARGET, maxAllowed);
+  const effectiveHost =
+    typeof hostWidth === "number" && Number.isFinite(hostWidth) && hostWidth > 0
+      ? hostWidth
+      : typeof window !== "undefined"
+        ? window.innerWidth
+        : WIDE_RAIL_TARGET;
+  return resolveRightPanelLayout({
+    hostWidth: effectiveHost,
+    isWide: true,
+    fallbackWidth: DEFAULT_RAIL_WIDTH,
+    minPanelWidth: MIN_CLAMPED_RAIL_WIDTH,
+    maxPanelWidth: WIDE_RAIL_TARGET,
+    wideTargetWidth: WIDE_RAIL_TARGET,
+  }).renderedWidth;
 }
 
 const TABS: Array<{
@@ -165,6 +167,7 @@ export function PreviewRail({
   active,
   onSelect,
   onClose,
+  onOverlayStateChange,
   traceTab,
   subagentTab,
   findTab,
@@ -180,18 +183,51 @@ export function PreviewRail({
 
   const setDismissedSessions = useSetAtom(previewRailDismissedSessionsAtom);
   const [isWide, setIsWide] = useState(false);
-  const [hasUserDragged, setHasUserDragged] = useState(false);
-  const [hostWidth, setHostWidth] = useState<number | undefined>(undefined);
-  const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
-  const maxDragWidth = clampRailWidth(840, hostWidth, "expanded");
-  const { width: draggedWidth, resizing, hasPersistedWidth, onResizeStart } = usePanelWidth(
+  const {
+    preferredWidth,
+    resizing,
+    onResizeStart,
+  } = usePanelWidth(
     DEFAULT_RAIL_WIDTH,
     MIN_CLAMPED_RAIL_WIDTH,
-    maxDragWidth,
-    { storageKey: PREVIEW_RAIL_WIDTH_STORAGE_KEY },
+    WIDE_RAIL_TARGET,
+    { storageKey: PREVIEW_RAIL_WIDTH_STORAGE_KEY, storedMax: WIDE_RAIL_TARGET },
   );
-  const clampMode: RailClampMode = isWide || hasUserDragged || hasPersistedWidth ? "expanded" : "default";
-  const targetWidth = clampRailWidth(isWide ? wideWidth : draggedWidth, hostWidth, clampMode);
+
+  // Measure host and resolve Split vs Overlay (721px Monoid threshold) with lossless preference.
+  const layout = useRightPanelLayout({
+    containerRef: shellRef,
+    open: isOpen,
+    preferredWidth,
+    isWide,
+    variant: normalizedActive === "artifacts" ? "artifacts" : "default",
+    fallbackWidth: DEFAULT_RAIL_WIDTH,
+    minPanelWidth: MIN_CLAMPED_RAIL_WIDTH,
+    maxPanelWidth: WIDE_RAIL_TARGET,
+    wideTargetWidth: WIDE_RAIL_TARGET,
+  });
+  const targetWidth = layout.renderedWidth;
+
+  useEffect(() => {
+    onOverlayStateChange?.({
+      open: isOpen,
+      isOverlay: isOpen && layout.isOverlay,
+      renderedWidth: layout.renderedWidth,
+      hostWidth: layout.hostWidth,
+    });
+  }, [isOpen, layout.hostWidth, layout.isOverlay, layout.renderedWidth, onOverlayStateChange]);
+
+  useEffect(
+    () => () => {
+      onOverlayStateChange?.({
+        open: false,
+        isOverlay: false,
+        renderedWidth: 0,
+        hostWidth: undefined,
+      });
+    },
+    [onOverlayStateChange],
+  );
 
   // Record per-session manual collapse (open: true -> false within the same session)
   // so artifact auto-open never steals focus again in this session.
@@ -282,29 +318,6 @@ export function PreviewRail({
   };
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const sync = () => {
-      const parentWidth = shellRef.current?.parentElement?.clientWidth;
-      if (parentWidth && parentWidth > 0) {
-        setHostWidth(parentWidth);
-      }
-      if (isWide) {
-        setWideWidth(safeWideRailWidth(parentWidth));
-      }
-    };
-    sync();
-    window.addEventListener("resize", sync);
-    const parent = shellRef.current?.parentElement;
-    const ro =
-      parent && typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
-    if (parent && ro) ro.observe(parent);
-    return () => {
-      window.removeEventListener("resize", sync);
-      ro?.disconnect();
-    };
-  }, [isWide]);
-
-  useEffect(() => {
     if (!isOpen || !onClose) return;
     return registerGlobalShortcut({
       id: "preview-rail.escape",
@@ -360,38 +373,41 @@ export function PreviewRail({
   );
 
   const handleWideToggle = useCallback(() => {
+    if (!layout.canToggleWide) return;
     const nextWide = !isWide;
-    const currentHostWidth = shellRef.current?.parentElement?.clientWidth || hostWidth;
-    const nextWideWidth = nextWide ? safeWideRailWidth(currentHostWidth) : wideWidth;
-    const collapsedWidth = clampRailWidth(
-      draggedWidth,
-      currentHostWidth,
-      hasUserDragged ? "expanded" : "default",
-    );
-    const nextWidth = nextWide ? nextWideWidth : collapsedWidth;
-    const durationMs = railMoveDurationMs(Math.abs(nextWidth - targetWidth));
-    if (nextWide) setWideWidth(nextWideWidth);
+    const nextLayout = resolveRightPanelLayout({
+      hostWidth: layout.hostWidth,
+      preferredWidth,
+      isWide: nextWide,
+      variant: displayPanel === "artifacts" ? "artifacts" : "default",
+      fallbackWidth: DEFAULT_RAIL_WIDTH,
+      minPanelWidth: MIN_CLAMPED_RAIL_WIDTH,
+      maxPanelWidth: WIDE_RAIL_TARGET,
+      wideTargetWidth: WIDE_RAIL_TARGET,
+    });
+    const durationMs = railMoveDurationMs(Math.abs(nextLayout.renderedWidth - targetWidth));
     setIsWide(nextWide);
     setMotionState((current) => ({ ...current, durationMs }));
-  }, [draggedWidth, hasUserDragged, hostWidth, isWide, targetWidth, wideWidth]);
+  }, [displayPanel, isWide, layout.canToggleWide, layout.hostWidth, preferredWidth, targetWidth]);
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent) => {
+      if (!layout.resizable) return;
       if (isWide) setIsWide(false);
-      setHasUserDragged(true);
       setMotionState((current) =>
         current.phase === "opening" ? settleRailMotionState(current) : current,
       );
-      onResizeStart(event, targetWidth);
+      onResizeStart(event, targetWidth, layout.maxSplitWidth);
     },
-    [isWide, onResizeStart, targetWidth],
+    [isWide, layout.maxSplitWidth, layout.resizable, onResizeStart, targetWidth],
   );
 
   const innerWidth = activeMotion.lockedWidth ?? targetWidth;
   const shellWidth = activeMotion.open ? targetWidth : 0;
+  const shellSnap = activeMotion.snap || layout.snap;
   const shellStyle = {
     width: shellWidth,
-    flexBasis: shellWidth,
+    flexBasis: layout.isOverlay ? 0 : shellWidth,
     "--h-rail-move-duration": `${activeMotion.durationMs}ms`,
   } as CSSProperties;
   const subagentActive = subagentTab?.activeCount ?? 0;
@@ -402,8 +418,9 @@ export function PreviewRail({
       className={shellStyles.shell}
       data-testid="preview-rail-shell"
       data-state={activeMotion.phase}
+      data-overlay={layout.isOverlay ? "true" : undefined}
       data-resizing={resizing ? "true" : undefined}
-      data-snap={activeMotion.snap ? "true" : undefined}
+      data-snap={shellSnap ? "true" : undefined}
       aria-hidden={!activeMotion.open ? "true" : undefined}
       inert={!activeMotion.open || undefined}
       style={shellStyle}
@@ -414,11 +431,12 @@ export function PreviewRail({
           ref={panelRef}
           className={`${s.panel} ${shellStyles.inner}`}
           aria-label="预览面板"
-          data-wide={innerWidth >= 700 ? "true" : undefined}
+          data-wide={!layout.isOverlay && innerWidth >= 700 ? "true" : undefined}
+          data-overlay={layout.isOverlay ? "true" : undefined}
           data-resizing={resizing ? "true" : undefined}
           style={{ width: innerWidth }}
         >
-          {activeMotion.open ? (
+          {activeMotion.open && layout.resizable ? (
             <PanelResizeHandle
               ariaLabel="调整预览面板宽度"
               resizing={resizing}
@@ -478,26 +496,28 @@ export function PreviewRail({
                 );
               })}
             </div>
-            <div className={s.headerActions}>
-              <button
-                className={isWide ? s.wideToggle : s.wideIconBtn}
-                type="button"
-                aria-label={isWide ? "收起宽屏" : "宽屏展开"}
-                aria-pressed={isWide}
-                title={isWide ? "收起宽屏" : "宽屏展开"}
-                data-testid="preview-rail-wide-toggle"
-                onClick={handleWideToggle}
-              >
-                {isWide ? (
-                  <>
-                    <ChatCollapseIcon size={12} aria-hidden />
-                    <span>收起宽屏</span>
-                  </>
-                ) : (
-                  <ChatExpandIcon size={16} aria-hidden />
-                )}
-              </button>
-            </div>
+            {layout.canToggleWide ? (
+              <div className={s.headerActions}>
+                <button
+                  className={isWide ? s.wideToggle : s.wideIconBtn}
+                  type="button"
+                  aria-label={isWide ? "收起宽屏" : "宽屏展开"}
+                  aria-pressed={isWide}
+                  title={isWide ? "收起宽屏" : "宽屏展开"}
+                  data-testid="preview-rail-wide-toggle"
+                  onClick={handleWideToggle}
+                >
+                  {isWide ? (
+                    <>
+                      <ChatCollapseIcon size={12} aria-hidden />
+                      <span>收起宽屏</span>
+                    </>
+                  ) : (
+                    <ChatExpandIcon size={16} aria-hidden />
+                  )}
+                </button>
+              </div>
+            ) : null}
           </header>
 
           <div className={s.body}>
