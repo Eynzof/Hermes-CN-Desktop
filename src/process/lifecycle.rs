@@ -2,6 +2,7 @@
 //! publication and readiness. Never hold AppState's mutex while waiting here.
 mod discovery;
 mod quit;
+pub(crate) use discovery::probe;
 pub(crate) use quit::drain_for_quit;
 
 use std::fs::{self, File, OpenOptions};
@@ -109,33 +110,6 @@ fn unavailable(err: &ControlError) -> bool {
         err,
         ControlError::ControlSocketMissing(_) | ControlError::Timeout(_) | ControlError::Io(_)
     ) || matches!(err, ControlError::StaleOwner(msg) if msg == "gateway pipe absent")
-}
-
-pub(crate) async fn probe(home: &Path) -> Result<Probe, AppError> {
-    if !home.try_exists().map_err(io_error)? {
-        return Ok(Probe::Absent);
-    }
-    let (value, pid) =
-        match lifecycle_request(home, "identify", json!({}), None, Duration::from_secs(2)).await {
-            Ok(reply) => reply,
-            Err(ControlError::ControlSocketMissing(_)) => return Ok(Probe::Absent),
-            Err(ControlError::StaleOwner(msg)) if msg == "gateway pipe absent" => {
-                return Ok(Probe::Absent)
-            }
-            Err(ControlError::Timeout(_)) => return Ok(Probe::InTransition),
-            Err(ControlError::Io(message))
-                if matches!(
-                    message.as_str(),
-                    "gateway closed the control pipe"
-                        | "gateway closed the control socket"
-                        | "gateway closed the control connection"
-                ) =>
-            {
-                return Ok(Probe::InTransition)
-            }
-            Err(err) => return Err(control_error(err)),
-        };
-    decode_probe(home, value, pid)
 }
 
 fn matches_birth(peer: &Peer, value: &Value) -> bool {

@@ -213,13 +213,7 @@ async fn full_quit_during_startup_reaps_the_unpublished_child() {
     .expect("full quit waited for gateway readiness");
 }
 
-#[tokio::test]
-#[serial]
-async fn full_quit_escalates_only_the_verified_tree_if_drain_stalls() {
-    let _fixture = Fixture::new("http://127.0.0.1:0");
-    let _reset = QuitReset;
-    let home = runtime::hermes_home_dir();
-    fs::write(home.join("hang-after-ack"), "").unwrap();
+fn install_managed_image() {
     // An external venv interpreter must never qualify for tree termination.
     // Make this fixture a real image under this installation's versions/.
     let cli = runtime::runtime_root().join("versions/test/hermes");
@@ -230,6 +224,16 @@ async fn full_quit_escalates_only_the_verified_tree_if_drain_stalls() {
         .unwrap()
         .replace(exe.to_str().unwrap(), image.to_str().unwrap());
     fs::write(&cli, script).unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_escalates_only_the_verified_tree_if_drain_stalls() {
+    let _fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    let home = runtime::hermes_home_dir();
+    fs::write(home.join("hang-after-ack"), "").unwrap();
+    install_managed_image();
 
     let live = ensure_managed_backend().await.unwrap();
     let meta = live.handle.managed_gateway.clone().unwrap();
@@ -255,4 +259,245 @@ async fn full_quit_escalates_only_the_verified_tree_if_drain_stalls() {
     })
     .await
     .expect("gateway worker survived tree termination");
+}
+
+fn remote_state() -> AppState {
+    let state = AppState::new();
+    {
+        let mut inner = state.inner.lock().unwrap();
+        inner.connection_mode = crate::connection::ConnectionMode::Remote;
+        inner.dashboard_handle = Some(DashboardHandle::remote(
+            "https://remote.invalid".into(),
+            "test".into(),
+        ));
+    }
+    state
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_uncached_waits_through_draining_and_listener_close() {
+    let _fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    let live = ensure_managed_backend().await.unwrap();
+    let meta = live.handle.managed_gateway.unwrap();
+    let state = remote_state();
+    // Core unlinks its socket before it finishes closing the session DB.
+    lifecycle::checked_request(&meta, "pause-for-update", json!({"force":false}))
+        .await
+        .unwrap();
+    let before = Instant::now();
+    crate::background::finish_full_quit(&state, || {
+        assert!(
+            meta.peer.exited(),
+            "exited after {:?} with PID {} still draining",
+            before.elapsed(),
+            meta.peer.pid
+        );
+        std::net::TcpListener::bind(live.handle.api_base_url.trim_start_matches("http://"))
+            .unwrap();
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(meta.gateway_home.join("calls"))
+            .unwrap()
+            .matches("pause-for-update")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_uncached_retries_a_transient_control_eof() {
+    let _fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    let live = ensure_managed_backend().await.unwrap();
+    let meta = live.handle.managed_gateway.unwrap();
+    fs::write(meta.gateway_home.join("eof-once"), "").unwrap();
+    crate::background::finish_full_quit(&remote_state(), || {}).await;
+    assert!(
+        meta.peer.exited(),
+        "first control EOF abandoned PID {}",
+        meta.peer.pid
+    );
+    assert!(fs::read_to_string(meta.gateway_home.join("calls"))
+        .unwrap()
+        .contains("pause-for-update false"));
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_uncached_reaps_a_verified_owner_with_a_lost_listener() {
+    let _fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    install_managed_image();
+    let live = ensure_managed_backend().await.unwrap();
+    let meta = live.handle.managed_gateway.unwrap();
+    fs::remove_file(meta.gateway_home.join("gateway.sock")).unwrap();
+    let before = Instant::now();
+    tokio::time::timeout(
+        Duration::from_secs(7),
+        crate::background::finish_full_quit(&remote_state(), || {}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        meta.peer.exited(),
+        "lost listener abandoned PID {} after {:?}",
+        meta.peer.pid,
+        before.elapsed()
+    );
+    assert!(before.elapsed() >= Duration::from_secs(3));
+    LifecycleLock::acquire()
+        .await
+        .unwrap()
+        .confirm_stopped()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_uncached_never_escalates_an_external_image_or_mismatched_instance() {
+    for wrong_instance in [false, true] {
+        let fixture = Fixture::new("http://127.0.0.1:0");
+        let _reset = QuitReset;
+        if wrong_instance {
+            install_managed_image();
+        }
+        let live = ensure_managed_backend().await.unwrap();
+        let meta = live.handle.managed_gateway.unwrap();
+        if wrong_instance {
+            // Same OS peer and installed image, but the control reply
+            // disagrees with the launch record even while starting.
+            let proof = Provenance::current("other-instance".into(), meta.peer.clone()).unwrap();
+            lifecycle::write_record(
+                &meta.host_state_dir.join("managed-gateway-owner.json"),
+                &proof,
+            )
+            .unwrap();
+            fs::write(meta.gateway_home.join("starting"), "").unwrap();
+        } else {
+            assert!(meta
+                .peer
+                .verify_inside(&runtime::runtime_root().join("versions"))
+                .is_err());
+            fs::remove_file(meta.gateway_home.join("gateway.sock")).unwrap();
+        }
+        crate::background::finish_full_quit(&remote_state(), || {}).await;
+        assert!(meta.peer.verify(), "stopped an unverified gateway");
+        assert!(!fs::read_to_string(meta.gateway_home.join("calls"))
+            .unwrap()
+            .contains("pause-for-update"));
+        drop(fixture);
+        assert!(meta.peer.wait(Duration::from_secs(2)));
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_uncached_discovery_and_drain_share_one_deadline() {
+    let _fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    install_managed_image();
+    let live = ensure_managed_backend().await.unwrap();
+    let meta = live.handle.managed_gateway.unwrap();
+    let home = &meta.gateway_home;
+    fs::write(home.join("starting"), "").unwrap();
+    fs::write(home.join("hang-after-ack"), "").unwrap();
+    let state = remote_state();
+    // The gateway becomes ready after 2.5s but never exits after its ACK.
+    // A fresh 4s drain budget here would exceed the test deadline.
+    let before = Instant::now();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(crate::background::finish_full_quit(&state, || {}), async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            fs::remove_file(home.join("starting")).unwrap();
+        });
+    })
+    .await
+    .expect("the cooperative budget restarted after discovery");
+    assert!(meta.peer.exited());
+    assert!(before.elapsed() >= Duration::from_secs(3));
+    assert!(fs::read_to_string(home.join("calls"))
+        .unwrap()
+        .contains("pause-for-update false"));
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_uncached_does_not_follow_a_replaced_launch_record() {
+    let fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    install_managed_image();
+    let live = ensure_managed_backend().await.unwrap();
+    let meta = live.handle.managed_gateway.unwrap();
+    fs::remove_file(meta.gateway_home.join("gateway.sock")).unwrap();
+    let state = remote_state();
+    let proof = Provenance::current("replacement".into(), meta.peer.clone()).unwrap();
+    tokio::join!(crate::background::finish_full_quit(&state, || {}), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        lifecycle::write_record(
+            &meta.host_state_dir.join("managed-gateway-owner.json"),
+            &proof,
+        )
+        .unwrap();
+    });
+    assert!(meta.peer.verify());
+    drop(fixture);
+    assert!(meta.peer.wait(Duration::from_secs(2)));
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_uncached_recovers_from_a_stale_cached_generation() {
+    let _fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    let old = ensure_managed_backend().await.unwrap();
+    {
+        let lock = LifecycleLock::acquire().await.unwrap();
+        lifecycle::drain(&lock, old.handle.managed_gateway.as_ref().unwrap(), None)
+            .await
+            .unwrap();
+    }
+    let new = ensure_managed_backend().await.unwrap();
+    let meta = new.handle.managed_gateway.unwrap();
+    let state = AppState::new();
+    state.inner.lock().unwrap().dashboard_handle = Some(old.handle);
+    crate::background::finish_full_quit(&state, || {}).await;
+    assert!(meta.peer.exited(), "stale cache hid PID {}", meta.peer.pid);
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_draining_reclaims_the_owned_kanban_worker() {
+    use crate::win_console::HideConsoleWindow;
+    let _fixture = Fixture::new("http://127.0.0.1:0");
+    let _reset = QuitReset;
+    let live = ensure_managed_backend().await.unwrap();
+    let home = runtime::hermes_home_dir();
+    // This shell blocks on stdin outside the gateway process group. Closing
+    // the test's pipe also releases it if the assertion fails.
+    let mut worker = Command::new("/bin/sh")
+        .hide_console_window()
+        .args([
+            "-c",
+            "read -r line",
+            "worker",
+            "-m",
+            "hermes_cli.kanban_worker_client",
+        ])
+        .env("HERMES_DESKTOP_MANAGED", "1")
+        .env("HERMES_HOME", &home)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let state = AppState::new();
+    state.inner.lock().unwrap().dashboard_handle = Some(live.handle);
+    crate::background::finish_full_quit(&state, || {}).await;
+    let stopped = process_util::wait_for_pid_exit(worker.id(), Duration::from_secs(1));
+    drop(worker.stdin.take());
+    worker.wait().unwrap();
+    assert!(stopped, "committed drain left the Kanban worker behind");
 }

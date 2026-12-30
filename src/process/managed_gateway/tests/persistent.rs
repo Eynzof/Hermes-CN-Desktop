@@ -111,10 +111,14 @@ fn mock_core() {
             json!([])
         };
         let result = match verb {
+            "identify" if home.join("eof-once").exists() => {
+                fs::remove_file(home.join("eof-once")).unwrap();
+                continue;
+            }
             "identify" => json!({
                 "pid":pid, "start_time":peer.start_time, "hermes_home":home,
                 "instance_id":"owner-1","runtime_protocol":1,"authority_epoch":1,
-                "api_origin":url,"state":if n == 1 {"starting"} else if draining {"draining"} else {"ready"},
+                "api_origin":url,"state":if n == 1 || home.join("starting").exists() {"starting"} else if draining {"draining"} else {"ready"},
                 "capabilities":if draining {json!([])} else {json!(["session-authority-v1"])}, "code_sha":null
             }),
             "pause-for-update" if home.join("lost-ack").exists() => continue,

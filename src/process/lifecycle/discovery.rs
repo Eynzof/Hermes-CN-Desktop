@@ -2,14 +2,76 @@
 //! desktop transaction, launch record and isolated locator stay host-wide.
 
 use super::*;
-use crate::process::managed_env::{registered_home, DirectoryId};
+use crate::process::managed_env::{registered_home, DirectoryId, LaunchEnv};
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq, Eq)]
 struct Owner {
     peer: Peer,
     instance_id: String,
     #[serde(default)]
     isolated_home: Option<DirectoryId>,
+}
+
+impl Owner {
+    fn home<'a>(&'a self, lock: &'a LifecycleLock) -> &'a Path {
+        self.isolated_home
+            .as_ref()
+            .map_or(&lock.home, |id| &id.resolved)
+    }
+
+    fn verify_scope(&self, lock: &LifecycleLock, env: &LaunchEnv) -> Result<(), AppError> {
+        env.validate()?;
+        if self.peer.pid == std::process::id()
+            || self.instance_id.is_empty()
+            || lock.host != runtime::managed_host_state_dir()
+            || self.isolated_home.as_ref() != env.policy.isolated()
+            || self.home(lock) != env.policy.gateway_home()
+        {
+            return Err(AppError::ProfileNotOwner);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn probe(home: &Path) -> Result<Probe, AppError> {
+    probe_with_owner(home, None).await
+}
+
+async fn probe_with_owner(home: &Path, expected: Option<&Owner>) -> Result<Probe, AppError> {
+    if !home.try_exists().map_err(io_error)? {
+        return Ok(Probe::Absent);
+    }
+    let peer = expected.map(|owner| &owner.peer);
+    let (value, pid) =
+        match lifecycle_request(home, "identify", json!({}), peer, Duration::from_secs(2)).await {
+            Ok(reply) => reply,
+            Err(ControlError::ControlSocketMissing(_)) => return Ok(Probe::Absent),
+            Err(ControlError::StaleOwner(msg)) if msg == "gateway pipe absent" => {
+                return Ok(Probe::Absent)
+            }
+            Err(ControlError::Timeout(_)) => return Ok(Probe::InTransition),
+            Err(ControlError::Io(message))
+                if matches!(
+                    message.as_str(),
+                    "gateway closed the control pipe"
+                        | "gateway closed the control socket"
+                        | "gateway closed the control connection"
+                ) =>
+            {
+                return Ok(Probe::InTransition)
+            }
+            Err(err) => return Err(control_error(err)),
+        };
+    // Check the launch even for starting/draining replies. decode_probe
+    // intentionally discards the descriptor until the gateway is ready.
+    if expected.is_some_and(|owner| {
+        value["instance_id"] != owner.instance_id
+            || value["runtime_protocol"] != 1
+            || !matches_birth(&owner.peer, &value["start_time"])
+    }) {
+        return Err(AppError::ProfileNotOwner);
+    }
+    decode_probe(home, value, pid)
 }
 
 impl LifecycleLock {
@@ -101,7 +163,7 @@ impl LifecycleLock {
         Ok(false)
     }
 
-    async fn probe_owner(&self) -> Result<Probe, AppError> {
+    async fn probe_owner(&self, expected: Option<&Owner>) -> Result<Probe, AppError> {
         // An unreachable verified peer still excludes every other launch.
         // Only explicit recovery may stop it without the original socket.
         if self.lost_owner().is_some() {
@@ -109,21 +171,22 @@ impl LifecycleLock {
         }
         let mut result = Probe::Absent;
         for home in self.homes()? {
-            let probe = probe(&home).await?;
+            let probe = probe_with_owner(&home, expected).await?;
             if !matches!(probe, Probe::Absent) {
-                if !matches!(result, Probe::Absent) {
+                if !matches!(result, Probe::Absent)
+                    || expected.is_some_and(|owner| owner.home(self) != home)
+                {
                     return Err(AppError::ProfileNotOwner);
                 }
                 result = probe;
             }
         }
         if let Some(owner) = self.owner() {
-            let home = owner
-                .isolated_home
-                .as_ref()
-                .map_or(&self.home, |id| &id.resolved);
+            if expected.is_some_and(|initial| initial != &owner) {
+                return Err(AppError::ProfileNotOwner);
+            }
             match &result {
-                Probe::Ready(live) if live.peer != owner.peer || &live.home != home => {
+                Probe::Ready(live) if live.peer != owner.peer || live.home != owner.home(self) => {
                     return Err(AppError::ProfileNotOwner);
                 }
                 Probe::Absent => return Ok(Probe::InTransition),
@@ -137,14 +200,67 @@ impl LifecycleLock {
     }
 
     pub async fn ready(&self) -> Result<Option<Identified>, AppError> {
+        self.wait_for_owner(None).await
+    }
+
+    // An uncached full quit may meet Core mid-drain, including after the
+    // listener went away. Pin this launch throughout the cooperative wait.
+    pub(crate) async fn ready_for_quit(
+        &self,
+        env: &Arc<LaunchEnv>,
+        deadline: Instant,
+    ) -> Result<Option<Identified>, AppError> {
+        let Some(owner) = self.owner() else {
+            return Ok(None);
+        };
+        owner.verify_scope(self, env)?;
+        if let Ok(result) =
+            tokio::time::timeout_at(deadline.into(), self.wait_for_owner(Some(&owner))).await
+        {
+            return result;
+        }
+
+        let guard = self.clone();
+        let env = env.clone();
+        tokio::task::spawn_blocking(move || {
+            if owner.peer.exited() {
+                return Ok(());
+            }
+            owner.verify_scope(&guard, &env)?;
+            if guard.owner().as_ref() != Some(&owner) {
+                return Err(AppError::ProfileNotOwner);
+            }
+            let root = runtime::runtime_root().join("versions");
+            owner
+                .peer
+                .verify_inside(&root)
+                .map_err(AppError::RuntimeUnavailable)?;
+            log::warn!(
+                "Recorded gateway {} still in transition at full quit deadline",
+                owner.peer.pid
+            );
+            owner
+                .peer
+                .wait_then_escalate(&root, Duration::ZERO)
+                .map_err(AppError::RuntimeUnavailable)
+        })
+        .await
+        .map_err(|err| AppError::Internal(err.to_string()))??;
+        Ok(None)
+    }
+
+    async fn wait_for_owner(
+        &self,
+        quitting: Option<&Owner>,
+    ) -> Result<Option<Identified>, AppError> {
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
-            match self.probe_owner().await? {
+            match self.probe_owner(quitting).await? {
                 Probe::Ready(owner) => return Ok(Some(*owner)),
                 Probe::Absent => return Ok(None),
                 Probe::InTransition => {}
             }
-            if process_util::app_exiting() {
+            if quitting.is_none() && process_util::app_exiting() {
                 return Err(process_util::app_exiting_error());
             }
             if Instant::now() >= deadline {
@@ -157,7 +273,7 @@ impl LifecycleLock {
     }
 
     pub async fn confirm_stopped(&self) -> Result<(), AppError> {
-        if !matches!(self.probe_owner().await?, Probe::Absent) {
+        if !matches!(self.probe_owner(None).await?, Probe::Absent) {
             return Err(AppError::RuntimeUnavailable(
                 "检测到另一个网关，已取消更改".into(),
             ));

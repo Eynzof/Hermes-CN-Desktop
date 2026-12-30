@@ -271,6 +271,8 @@ pub(crate) fn reset_explicit_quit_for_tests() {
 /// Only a committed full quit (including NSIS) stops the managed gateway.
 /// Keep the event loop running for WebKit's exit flush and pending IPC.
 pub fn request_unconditional_quit(app: &AppHandle) {
+    // Close the confirmation and spawn gates before the async task is polled.
+    crate::process::process_util::mark_app_exiting();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         finish_full_quit(&app.state::<AppState>(), || app.exit(0)).await;

@@ -2,28 +2,56 @@
 //! pause protocol without a second UI prompt or a cancellation on exit.
 
 use super::*;
+use crate::process::managed_env::LaunchEnv;
 
 pub(crate) async fn drain_for_quit(
     lock: &LifecycleLock,
-    meta: &ManagedGatewayMeta,
+    env: &Arc<LaunchEnv>,
+    cached: Option<ManagedGatewayMeta>,
 ) -> Result<(), AppError> {
-    lock.verify_home(meta)?;
-    // Reserve the rest of the outer 8s for a verified tree stop and reaping.
+    // Discovery and pause share the cooperative budget. Keep the rest of
+    // the outer 8s for verified tree termination and worker cleanup.
     let deadline = Instant::now() + Duration::from_secs(4);
-    let idle = wait_for_idle(meta, |_| async { Decision::Force }, DrainIntent::FullQuit);
-    match tokio::time::timeout_at(deadline.into(), idle).await {
-        Ok(Ok(Stop::Exited)) => {}
-        Ok(Ok(Stop::Force)) => force_stop(lock, meta, Some(deadline)).await?,
-        Ok(Err(error)) => return Err(error),
-        Ok(Ok(Stop::Draining)) | Err(_) => {
-            let guard = lock.clone();
-            let meta = meta.clone();
-            tokio::task::spawn_blocking(move || wait_for_exit(&guard, &meta, deadline))
-                .await
-                .map_err(|err| AppError::Internal(err.to_string()))??;
+    let meta = match cached {
+        Some(meta) => Some(meta),
+        None => managed_gateway::discover_for_quit(lock, env, deadline).await?,
+    };
+    if let Some(meta) = meta {
+        env.validate()?;
+        if meta.gateway_home != env.policy.gateway_home() || !meta.recorded_owner(lock) {
+            return Err(AppError::ProfileNotOwner);
+        }
+        lock.verify_home(&meta)?;
+        let idle = wait_for_idle(&meta, |_| async { Decision::Force }, DrainIntent::FullQuit);
+        match tokio::time::timeout_at(deadline.into(), idle).await {
+            Ok(Ok(Stop::Exited)) => {}
+            Ok(Ok(Stop::Force)) => {
+                // The committed force path already reclaims workers.
+                force_stop(lock, &meta, Some(deadline)).await?;
+                return lock.confirm_stopped().await;
+            }
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(Stop::Draining)) | Err(_) => {
+                let guard = lock.clone();
+                tokio::task::spawn_blocking(move || wait_for_exit(&guard, &meta, deadline))
+                    .await
+                    .map_err(|err| AppError::Internal(err.to_string()))??;
+            }
         }
     }
-    lock.confirm_stopped().await
+    lock.confirm_stopped().await?;
+    env.validate()?;
+    let home = env.policy.gateway_home();
+    let guard = lock.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        process_util::stop_kanban_workers_until(
+            &home.to_string_lossy(),
+            Instant::now() + Duration::from_secs(2),
+        );
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))
 }
 
 // Losing the listener can precede SessionDB close. Wait for the process
