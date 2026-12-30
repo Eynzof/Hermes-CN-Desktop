@@ -61,12 +61,20 @@ export function useConfigSchema() {
   });
 }
 
+export function modelInfoQueryKey(profile: string) {
+  return ["model-info", profile] as const;
+}
+
+export function fetchModelInfo(profile: string, signal?: AbortSignal): Promise<ModelInfo> {
+  return fetchJSON(withProfileQuery("/api/model/info", profile), { signal }, ModelInfo);
+}
+
 export function useModelInfo(profileOverride?: string | null) {
   const active = useActiveProfileName();
   const profile = profileOverride?.trim() || active;
   return useQuery<ModelInfo>({
-    queryKey: ["model-info", profile],
-    queryFn: ({ signal }) => fetchJSON(withProfileQuery("/api/model/info", profile), { signal }, ModelInfo),
+    queryKey: modelInfoQueryKey(profile),
+    queryFn: ({ signal }) => fetchModelInfo(profile, signal),
     enabled: runtime.isBackendReady(),
     // Model metadata changes via config saves (which invalidate this) or an
     // explicit model switch (via CLI or WS event); poll every 15s so the UI

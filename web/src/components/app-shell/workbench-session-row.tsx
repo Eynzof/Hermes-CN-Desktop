@@ -62,7 +62,7 @@ export interface WorkbenchSessionRowProps {
   onHover?: (session: SessionSummary) => void;
   onPrewarm?: (session: SessionSummary) => void;
   onContextMenu?: (session: SessionSummary, event: MouseEvent<HTMLDivElement>) => void;
-  onOpenMenu?: (session: SessionSummary, x: number, y: number) => void;
+  onOpenMenu?: (session: SessionSummary, x: number, y: number, anchorTop?: number) => void;
   onQuickArchive?: (session: SessionSummary) => void;
   onCancelArchive?: (session: SessionSummary) => void;
   onUnarchive?: (session: SessionSummary) => void;
@@ -283,7 +283,7 @@ function WorkbenchSessionRowInner({
             event.stopPropagation();
             hideExpandedTitle();
             const rect = event.currentTarget.getBoundingClientRect();
-            onOpenMenu?.(session, rect.left, rect.bottom + 4);
+            onOpenMenu?.(session, rect.left, rect.bottom + 4, rect.top);
           }}
         >
           <ChatMoreIcon size={12} aria-hidden="true" />

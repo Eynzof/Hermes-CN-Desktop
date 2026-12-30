@@ -80,11 +80,14 @@ function resolveStatusPill(input: {
   }
 
   const state = platformInfo?.state ?? null;
-  if (state === "connected") {
-    return { label: "已连接", tone: "ok" };
-  }
   if (statusData && !statusData.gateway_running) {
     return { label: "网关未运行", tone: "warn" };
+  }
+  if (state === "gateway_stopped") {
+    return { label: platformStateLabel(state), tone: "warn" };
+  }
+  if (state === "connected") {
+    return { label: "已连接", tone: "ok" };
   }
   if (state === "connecting" || state === "starting" || state === "retrying") {
     return { label: platformStateLabel(state), tone: "warn" };
@@ -137,11 +140,13 @@ export function ImHeroBand({
     notStarted,
   });
   const testMessage = testResult?.message ?? textFromError(testError);
+  const gatewayStopped =
+    platformInfo?.state === "gateway_stopped" ||
+    (Boolean(statusData) && !statusData?.gateway_running);
   const showGatewayStoppedBanner =
     !isRemote &&
     Boolean(gatewayStart) &&
-    Boolean(statusData) &&
-    !statusData?.gateway_running &&
+    gatewayStopped &&
     hasSavedCredentials;
 
   return (

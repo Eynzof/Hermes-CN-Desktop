@@ -706,6 +706,7 @@
 .assetBadge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 4px;
   padding: 0 8px;
   height: 20px;
@@ -715,6 +716,7 @@
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .assetGuide {

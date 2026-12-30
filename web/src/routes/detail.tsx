@@ -37,7 +37,7 @@ import { useMessageActions } from "@/hooks/use-message-actions";
 import { useCheckpointDrawerState } from "@/hooks/use-checkpoint-drawer-state";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
 import { detectHostOS } from "@/lib/runtime";
-import { parseSlashExecution } from "@/lib/slash-catalog";
+import { parseSlashExecution, UNSUPPORTED_SWARM_SLASH_NOTICE } from "@/lib/slash-catalog";
 import { isMethodUnsupportedError } from "@/lib/message-actions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { rememberSessionProfile, sessionRoute, useSessionProfile, wireProfile } from "@/lib/session-profile";
@@ -803,20 +803,12 @@ export function DetailRoute() {
     const slashExec = parseSlashExecution(payload.text, commandsCatalog.commands);
     if (slashExec) {
       if (slashExec.mode === "client") {
-        if (slashExec.action === "new") {
-          navigate("/");
-          return;
-        }
-        if (slashExec.action === "history") {
-          navigate("/history");
-          return;
-        }
-        if (slashExec.action === "stop") {
-          await onStopRef.current();
-          return;
-        }
-        if (slashExec.action === "memory_pending") {
-          openPendingMemoryDialog(ownerProfile);
+        if (slashExec.action === "new") { navigate("/"); return; }
+        if (slashExec.action === "history") { navigate("/history"); return; }
+        if (slashExec.action === "stop") { await onStopRef.current(); return; }
+        if (slashExec.action === "memory_pending") { openPendingMemoryDialog(ownerProfile); return; }
+        if (slashExec.action === "unsupported_swarm") {
+          appendNotice({ sessionId: runtimeSessionId ?? taskId, text: UNSUPPORTED_SWARM_SLASH_NOTICE, level: "info" });
           return;
         }
         if (slashExec.action === "branch") {

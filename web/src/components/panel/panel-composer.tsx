@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
+import type { ModelInfo } from "@hermes/protocol";
 import { CtrlArrowRightIcon, CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
@@ -6,7 +8,10 @@ import { hasConfiguredModel } from "@/lib/onboarding-state";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { NewChatProfilePicker } from "@/components/panel/new-chat-profile-picker";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
-import { parseSlashExecution } from "@/lib/slash-catalog";
+import {
+  parseSlashExecution,
+  UNSUPPORTED_SWARM_SLASH_NOTICE,
+} from "@/lib/slash-catalog";
 import {
   isCurrentProfileGeneration,
   isExplicitProfileRouting,
@@ -18,7 +23,13 @@ import { runtime } from "@/lib/runtime";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useGateway } from "@/hooks/use-gateway";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
-import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
+import {
+  fetchModelInfo,
+  modelInfoQueryKey,
+  useConfig,
+  useModelInfo,
+  useSaveConfig,
+} from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
 import type { ContextInspector } from "@/hooks/use-context-inventory";
 import { useSkills } from "@/hooks/use-skills";
@@ -77,6 +88,46 @@ class UnconfiguredModelBlocked extends Error {
   }
 }
 
+const MODEL_INFO_SEND_WAIT_TIMEOUT_MS = 10_000;
+
+async function resolvePendingModelInfo(params: {
+  queryClient: QueryClient | null;
+  profile: string;
+  refetch?: () => Promise<{ data?: ModelInfo }>;
+}): Promise<ModelInfo | undefined> {
+  const { queryClient, profile, refetch } = params;
+  const key = modelInfoQueryKey(profile);
+  let fetchPromise: Promise<ModelInfo | undefined> | null = null;
+  if (queryClient && queryClient.getQueryCache().find({ queryKey: key })) {
+    fetchPromise = queryClient.ensureQueryData<ModelInfo>({
+      queryKey: key,
+      queryFn: ({ signal }) => fetchModelInfo(profile, signal),
+      staleTime: 15_000,
+    });
+  } else if (typeof refetch === "function") {
+    fetchPromise = refetch().then((res) => res?.data);
+  } else if (queryClient && runtime.isBackendReady()) {
+    fetchPromise = queryClient.ensureQueryData<ModelInfo>({
+      queryKey: key,
+      queryFn: ({ signal }) => fetchModelInfo(profile, signal),
+      staleTime: 15_000,
+    });
+  }
+  if (!fetchPromise) return undefined;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<undefined>((resolve) => {
+    timeoutId = setTimeout(() => resolve(undefined), MODEL_INFO_SEND_WAIT_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([
+      fetchPromise.catch(() => undefined),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
+}
+
 export function PanelComposer() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -105,8 +156,19 @@ export function PanelComposer() {
     : activeProfile;
   const isOtherProfile = chatProfile !== activeProfile;
   const profileOverride = isOtherProfile ? chatProfile : undefined;
+  const queryClient = useContext(QueryClientContext) ?? null;
   const { data: config } = useConfig(true, profileOverride);
-  const { data: modelInfo, isLoading: modelInfoLoading } = useModelInfo(profileOverride);
+  const {
+    data: modelInfo,
+    isLoading: modelInfoLoading,
+    isPending: modelInfoIsPending,
+    isFetching: modelInfoFetching,
+    isError: modelInfoError,
+    refetch: refetchModelInfo,
+  } = useModelInfo(profileOverride);
+  const modelInfoPending = Boolean(
+    !modelInfo && !modelInfoError && (modelInfoIsPending || modelInfoLoading || modelInfoFetching),
+  );
   const { data: modelOptionsCache } = useModelOptions();
   const skillsQuery = useSkills(profileOverride);
   const { data: sessionsData } = useSessions(50, 0, { profile: chatProfile });
@@ -116,6 +178,7 @@ export function PanelComposer() {
   const sending = departure?.generation === profileSwitchGen;
   const departureRef = useRef<HTMLDivElement>(null);
   const [showNoModelHint, setShowNoModelHint] = useState(false);
+  const [showUnsupportedSwarmHint, setShowUnsupportedSwarmHint] = useState(false);
   const lastUsedModel = useLastUsedModel();
   // 「上次用的模型」是当前档案的；发给别的档案时只记这次在这里选的，默认用那个档案自己的模型。
   const [otherProfileModel, setOtherProfileModel] =
@@ -205,6 +268,7 @@ export function PanelComposer() {
     setPrefilledDraft((prev) =>
       prev.nonce === 0 ? prev : { text: "", nonce: 0, profile: "", switchGen: -1 },
     );
+    setShowUnsupportedSwarmHint(false);
   }, [activeProfile, profileSwitchGen]);
 
   useEffect(() => {
@@ -370,7 +434,13 @@ export function PanelComposer() {
       openPendingMemoryDialog(profileOverride);
       return;
     }
-    if (!hasUsableModel) {
+    if (slashExec?.mode === "client" && slashExec.action === "unsupported_swarm") {
+      setShowUnsupportedSwarmHint(true);
+      return;
+    }
+    setShowUnsupportedSwarmHint(false);
+    const needsPendingModelWait = !hasUsableModel && !selectedModel && modelInfoPending;
+    if (!hasUsableModel && !needsPendingModelWait) {
       setShowNoModelHint(true);
       throw new UnconfiguredModelBlocked();
     }
@@ -383,6 +453,25 @@ export function PanelComposer() {
     });
     const isCurrent = () => mountedRef.current && isCurrentProfileGeneration(profileSwitchGen);
     try {
+      let effectiveContextSelection: ComposerModelSelection | null = contextSelection;
+      if (needsPendingModelWait) {
+        const resolvedModelInfo = await resolvePendingModelInfo({
+          queryClient,
+          profile: profileOverride?.trim() || activeProfile,
+          refetch: typeof refetchModelInfo === "function" ? refetchModelInfo : undefined,
+        });
+        if (!isCurrent()) throw new ModelSelectionCancelled();
+        if (!hasConfiguredModel(resolvedModelInfo)) {
+          setShowNoModelHint(true);
+          throw new UnconfiguredModelBlocked();
+        }
+        if (resolvedModelInfo?.model) {
+          effectiveContextSelection = {
+            model: resolvedModelInfo.model,
+            provider: resolvedModelInfo.provider,
+          };
+        }
+      }
       // A fast Enter can overtake a legacy session.create. Claim that result
       // before considering a cold create, including after a failed prewarm.
       if (!isExplicitProfileRouting()) await draftReadyRef.current;
@@ -396,7 +485,7 @@ export function PanelComposer() {
       let opened = false;
       const createdSessionId = await createAndSendSession(payload, controls, {
         draftSessionId,
-        defaultModel: contextSelection,
+        defaultModel: effectiveContextSelection,
         profile: profileOverride ?? (isExplicitProfileRouting() ? chatProfile : undefined),
         isCurrent,
         onBeforeOpen(sessionId, meta) {
@@ -449,7 +538,12 @@ export function PanelComposer() {
       }
     }
   }, [
+    activeProfile,
     hasUsableModel,
+    modelInfoPending,
+    refetchModelInfo,
+    queryClient,
+    selectedModel,
     createAndSendSession,
     contextSelection,
     closeSession,
@@ -463,12 +557,12 @@ export function PanelComposer() {
   ]);
 
   const onBeforeSend = useCallback(() => {
-    if (!modelInfoLoading && !hasUsableModel) {
+    if (!modelInfoPending && !modelInfoLoading && !hasUsableModel) {
       setShowNoModelHint(true);
       return false;
     }
     return true;
-  }, [hasUsableModel, modelInfoLoading]);
+  }, [hasUsableModel, modelInfoLoading, modelInfoPending]);
 
   const onDraftChange = useCallback((text: string) => {
     // A late acknowledgement can reach the old composer after navigation or a
@@ -484,6 +578,24 @@ export function PanelComposer() {
         <div className={s.departure} data-testid="home-send-departure">
           <div ref={departureRef} className={s.departingMessage} aria-hidden="true">{departure.text}</div>
           <span className={s.preparing} role="status">正在准备对话…</span>
+        </div>
+      )}
+      {showUnsupportedSwarmHint && (
+        <div className={s.noModelBanner} role="status" data-testid="composer-unsupported-swarm-hint">
+          <span className={s.noModelText}>
+            <SysWarnIcon size={16} aria-hidden="true" />
+            <span>{UNSUPPORTED_SWARM_SLASH_NOTICE}</span>
+          </span>
+          <div className={s.noModelActions}>
+            <button
+              type="button"
+              className={s.noModelClose}
+              aria-label="关闭提示"
+              onClick={() => setShowUnsupportedSwarmHint(false)}
+            >
+              <CtrlCloseIcon size={12} />
+            </button>
+          </div>
         </div>
       )}
       {showNoModelHint && !hasUsableModel && (

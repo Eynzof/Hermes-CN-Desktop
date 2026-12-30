@@ -9,6 +9,7 @@ import {
   useSaveBackgroundSettings,
   useWakeReconnect,
 } from "@/hooks/use-background-service";
+import { useMessagingPlatform } from "@/hooks/use-im-onboarding";
 import { useStatus } from "@/hooks/use-status";
 import {
   DEFAULT_BACKGROUND_SETTINGS,
@@ -57,24 +58,35 @@ export function GatewayKeepaliveCard({ platform }: { platform: ImPlatform }) {
   const wakeReconnect = useWakeReconnect();
   const autostart = useAutostart();
   const { data: status } = useStatus();
+  const { data: platformInfo } = useMessagingPlatform(platform);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   const settings = snapshot?.settings ?? DEFAULT_BACKGROUND_SETTINGS;
   const gateway = snapshot?.gateway;
-  const gatewayRunning = Boolean(gateway?.running ?? status?.gateway_running);
-  const watchdogInfo = watchdogPhaseLabel(
-    gateway?.watchdogPhase ?? (gatewayRunning ? "running" : "off"),
-  );
+  const platformGatewayStopped = platformInfo?.state === "gateway_stopped";
+  const statusGatewayStopped =
+    status?.gateway_running === false && gateway?.running !== true;
+  const gatewayRunning =
+    !platformGatewayStopped &&
+    !statusGatewayStopped &&
+    Boolean(gateway?.running ?? status?.gateway_running);
+  const effectivePhase =
+    gateway?.watchdogPhase === "paused" || gateway?.watchdogPhase === "starting"
+      ? gateway.watchdogPhase
+      : gatewayRunning
+        ? (gateway?.watchdogPhase ?? "running")
+        : "off";
+  const watchdogInfo = watchdogPhaseLabel(effectivePhase);
   const pillLabel =
-    gateway?.watchdogPhase === "paused"
+    effectivePhase === "paused"
       ? "重连已暂停"
-      : gateway?.watchdogPhase === "starting"
+      : effectivePhase === "starting"
         ? "正在启动 / 重连"
         : gatewayRunning
           ? "后台守护中"
           : "待命";
   const pillTone =
-    gateway?.watchdogPhase === "paused"
+    effectivePhase === "paused"
       ? "error"
       : gatewayRunning
         ? "ok"

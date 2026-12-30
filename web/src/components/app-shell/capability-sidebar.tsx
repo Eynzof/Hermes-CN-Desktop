@@ -34,14 +34,19 @@ import {
   type HermesIconComponent,
   type ImPlatformBrandId,
 } from "@hermes/icons";
+import type { MessagingPlatformInfo, StatusResponse } from "@hermes/protocol";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
-import { useImPlatformCapabilities } from "@/hooks/use-im-onboarding";
+import {
+  useImPlatformCapabilities,
+  useMessagingPlatforms,
+} from "@/hooks/use-im-onboarding";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import { useStatus } from "@/hooks/use-status";
 import { platformHealthTone } from "@/lib/background-service";
+import { reconcileFeishuPlatformInfo } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import type { RailShortcutId } from "@/lib/rail-nav-order";
 import { isModelsHubRoute } from "./config-hub-tabs";
@@ -163,7 +168,7 @@ export const EXTENSION_ITEMS: readonly CapabilityItem[] = [
   { label: "技能", path: "/skills", icon: AiSkillsIcon, shortcutId: "skills", title: "管理内置技能、官方技能库、技能市场、统计与自建技能", children: SKILLS_SUB_ITEMS },
   { label: "MCP", path: "/mcp", icon: AiMcpIcon, shortcutId: "mcp" },
   { label: "插件", path: "/plugins", icon: DocBundleIcon, shortcutId: "plugins", title: "管理已安装插件与浏览官方插件目录", children: PLUGINS_SUB_ITEMS },
-  { label: "编程 Agent", path: "/coding-agents", icon: AiCodingAgentIcon, shortcutId: "coding-agents", title: "检测本机的 Claude Code、Codex CLI，设置委派任务" },
+  { label: "编程 Agent", path: "/coding-agents", icon: AiCodingAgentIcon, shortcutId: "coding-agents", title: "检测本机的 DeepSeek Harness、Codex CLI、Antigravity CLI (AGY) 与 Claude Code，设置委派任务" },
   { label: "消息接入", path: "/im/feishu", icon: ImChatMultiIcon, shortcutId: "im", title: "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话", matches: isImRoute, children: IM_SUB_ITEMS },
   { label: "手机访问", path: "/mobile-access", icon: ImMobileIcon, shortcutId: "mobile-access", title: "连接官方 Hermes Agent 手机 App 或手机浏览器中文版" },
   { label: "定时任务", path: "/cron", icon: AiCronIcon, shortcutId: "cron" },
@@ -208,13 +213,72 @@ const IM_PLATFORM_PATH_BY_KEY: Readonly<Record<string, string>> = {
   qqbot: "/im/qq",
 };
 
-function isImPlatformConnected(
-  gatewayPlatforms: Record<string, { state?: string | null }> | undefined,
-  subPath: string,
-  activeProfile: string,
+function isStaleStatusPlatformRecord(
+  statusPlatform: unknown,
+  statusData: StatusResponse | undefined,
 ): boolean {
-  if (!gatewayPlatforms) return false;
+  if (!statusPlatform || typeof statusPlatform !== "object") return true;
+  const writerPid = (statusPlatform as { writer_pid?: unknown }).writer_pid;
+  if (
+    typeof writerPid === "number" &&
+    typeof statusData?.gateway_pid === "number" &&
+    writerPid !== statusData.gateway_pid
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isImPlatformConnected(input: {
+  status: StatusResponse | undefined;
+  platforms: readonly MessagingPlatformInfo[] | undefined;
+  platformsQueryIsError: boolean;
+  subPath: string;
+  activeProfile: string;
+  isRemote: boolean;
+}): boolean {
+  const { status, platforms, platformsQueryIsError, subPath, activeProfile, isRemote } = input;
+  // Hard short-circuit: when the gateway is stopped, extinguish every IM green dot at once.
+  if (status?.gateway_running === false) return false;
+
   const normalizedProfile = activeProfile.trim().toLowerCase() || "default";
+
+  // Authoritative per-profile source (`["messaging-platforms", activeProfile]`):
+  // never fall back to unscoped `/api/status` once the platforms list is available.
+  if (Array.isArray(platforms)) {
+    const matched = platforms.find(
+      (item) => IM_PLATFORM_PATH_BY_KEY[item.id.trim().toLowerCase()] === subPath,
+    );
+    const effective =
+      subPath === "/im/feishu"
+        ? reconcileFeishuPlatformInfo({
+            platform: "feishu",
+            currentProfile: isRemote ? undefined : activeProfile,
+            statusData: status,
+            platformInfo: matched,
+          })
+        : matched;
+    if (!effective) return false;
+    if (effective.state === "gateway_stopped") return false;
+    if (effective.enabled === false || effective.configured === false) return false;
+    return platformHealthTone(effective.state) === "ok";
+  }
+
+  // Legacy-kernel fallback ONLY when `/api/messaging/platforms` errored,
+  // strictly scoped to local default profile with a live running gateway.
+  if (
+    isRemote ||
+    normalizedProfile !== "default" ||
+    !platformsQueryIsError ||
+    status?.gateway_running !== true
+  ) {
+    return false;
+  }
+  const gatewayState = status.gateway_state?.trim().toLowerCase();
+  if (gatewayState && gatewayState !== "running") return false;
+
+  const gatewayPlatforms = status.gateway_platforms;
+  if (!gatewayPlatforms) return false;
   for (const [rawKey, info] of Object.entries(gatewayPlatforms)) {
     const trimmed = rawKey.trim().toLowerCase();
     const colonIdx = trimmed.lastIndexOf(":");
@@ -223,11 +287,11 @@ function isImPlatformConnected(
       if (trimmed.slice(0, colonIdx) !== normalizedProfile) continue;
       bareKey = trimmed.slice(colonIdx + 1).trim();
     } else {
-      if (normalizedProfile !== "default") continue;
       bareKey = trimmed;
     }
     const mappedPath = IM_PLATFORM_PATH_BY_KEY[bareKey];
     if (!mappedPath || mappedPath !== subPath) continue;
+    if (isStaleStatusPlatformRecord(info, status)) continue;
     if (platformHealthTone(info?.state) === "ok") return true;
   }
   return false;
@@ -338,12 +402,21 @@ function SupportedImSubtree({
   const capabilities = useImPlatformCapabilities();
   const activeProfile = useActiveProfileName();
   const { data: status } = useStatus();
+  const platformsQuery = useMessagingPlatforms();
+  const isRemote = runtime.isRemote();
   const visible = items.filter((sub) => !sub.capabilityKey || Boolean(capabilities?.[sub.capabilityKey]));
   return (
     <div className={s.subList} data-testid="sidebar-subtree-im">
       {visible.map((sub) => {
         const active = sub.matches ? sub.matches(pathname, search) : isRoute(pathname, sub.path);
-        const connected = isImPlatformConnected(status?.gateway_platforms, sub.path, activeProfile);
+        const connected = isImPlatformConnected({
+          status,
+          platforms: platformsQuery.data,
+          platformsQueryIsError: platformsQuery.isError,
+          subPath: sub.path,
+          activeProfile,
+          isRemote,
+        });
         return (
           <SubItemLink
             key={sub.path}

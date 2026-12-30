@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
@@ -18,6 +19,7 @@ import type {
   ImPlatform,
   MessagingPlatformInfo,
   MessagingPlatformTestResponse as MessagingPlatformTestResponseType,
+  StatusResponse,
 } from "@hermes/protocol";
 import {
   MessagingPlatformTestResponse,
@@ -174,7 +176,31 @@ async function fetchMessagingPlatforms(
   return result.platforms;
 }
 
+function messagingGatewayPhase(
+  info: MessagingPlatformInfo | null | undefined,
+): "stopped" | "running" | null {
+  if (!info) return null;
+  if (info.state === "gateway_stopped") return "stopped";
+  if (info.gateway_running === true) return "running";
+  if (info.state === "connected" || info.state === "running" || info.state === "online") {
+    return "running";
+  }
+  if (info.gateway_running === false) return "stopped";
+  return null;
+}
+
+export function useMessagingPlatforms() {
+  const profile = useActiveProfileName();
+  return useQuery<MessagingPlatformInfo[]>({
+    queryKey: messagingPlatformsQueryKey(profile),
+    queryFn: ({ signal }) => fetchMessagingPlatforms(profile, signal),
+    staleTime: 10_000,
+    retry: false,
+  });
+}
+
 export function useMessagingPlatform(platform: ImPlatform) {
+  const qc = useQueryClient();
   const profile = useActiveProfileName();
   const query = useQuery<MessagingPlatformInfo[], Error, MessagingPlatformInfo | null>({
     queryKey: messagingPlatformsQueryKey(profile),
@@ -183,11 +209,45 @@ export function useMessagingPlatform(platform: ImPlatform) {
     staleTime: 10_000,
     refetchInterval: 15_000,
   });
+  const data = query.isError ? null : query.data;
+  const gatewayPhase = messagingGatewayPhase(data);
+  const prevPhaseRef = useRef<{ profile: string; phase: "stopped" | "running" | null }>({
+    profile,
+    phase: null,
+  });
+
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    if (prev.profile !== profile) {
+      prevPhaseRef.current = { profile, phase: gatewayPhase };
+      return;
+    }
+    if (gatewayPhase === prev.phase) return;
+    const wasKnown = prev.phase !== null;
+    prevPhaseRef.current = { profile, phase: gatewayPhase };
+    if (!gatewayPhase) return;
+    if (wasKnown) {
+      void qc.invalidateQueries({ queryKey: ["status"] });
+      void qc.invalidateQueries({ queryKey: ["background-service"] });
+      return;
+    }
+    if (gatewayPhase === "stopped") {
+      const cachedStatus = qc.getQueryData<StatusResponse>(["status", profile]);
+      const cachedBg = qc.getQueryData<{ gateway?: { running?: boolean } }>([
+        "background-service",
+      ]);
+      if (cachedStatus?.gateway_running === true || cachedBg?.gateway?.running === true) {
+        void qc.invalidateQueries({ queryKey: ["status"] });
+        void qc.invalidateQueries({ queryKey: ["background-service"] });
+      }
+    }
+  }, [gatewayPhase, profile, qc]);
+
   return {
     ...query,
     // 旧版 runtime 可能还没有官方消息平台接口。接入向导仍然可以用
     // /api/status 和桌面端扫码命令完成主流程，所以错误时降级为 null。
-    data: query.isError ? null : query.data,
+    data,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   __resetRailNavOrderForTests,
   readPinnedRailShortcuts,
 } from "@/lib/rail-nav-order";
+import { MessagingPlatformInfo } from "@hermes/protocol";
 import { MEMORY_SYSTEM_TABS } from "@/components/memory/memory-system-tabs";
 import { IM_PLATFORM_TABS } from "@/routes/im-onboarding/platform-tabs";
 import {
@@ -26,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   imCapabilities: { dingtalk: true, wecom: true, qqbot: true } as
     | { dingtalk: boolean; wecom: boolean; qqbot: boolean }
     | undefined,
+  messagingPlatforms: undefined as MessagingPlatformInfo[] | undefined,
+  messagingPlatformsError: false,
   statusData: {
     version: "1.0.9",
     gateway_running: true,
@@ -48,6 +51,10 @@ vi.mock("@/hooks/use-memory-provider-support", () => ({
 
 vi.mock("@/hooks/use-im-onboarding", () => ({
   useImPlatformCapabilities: () => mocks.imCapabilities,
+  useMessagingPlatforms: () => ({
+    data: mocks.messagingPlatforms,
+    isError: mocks.messagingPlatformsError,
+  }),
 }));
 
 vi.mock("@/hooks/use-status", () => ({
@@ -77,6 +84,8 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     mocks.pendingCount = 0;
     mocks.supportedProviders = ["openviking", "hindsight"];
     mocks.imCapabilities = { dingtalk: true, wecom: true, qqbot: true };
+    mocks.messagingPlatforms = undefined;
+    mocks.messagingPlatformsError = false;
     mocks.statusData = {
       version: "1.0.9",
       gateway_running: true,
@@ -287,11 +296,11 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
 
   it("auto-expands 消息接入 subtree with ImPlatformIcon, capability gating, connected green dot, and QueryClient-free fallback", () => {
     mocks.imCapabilities = { dingtalk: true, wecom: false, qqbot: true };
-    mocks.statusData.gateway_platforms = {
-      feishu: { state: "connected" },
-      qqbot: { state: "running" },
-      weixin: { state: "disconnected" },
-    };
+    mocks.messagingPlatforms = [
+      MessagingPlatformInfo.parse({ id: "feishu", name: "Feishu", enabled: true, configured: true, gateway_running: true, state: "connected" }),
+      MessagingPlatformInfo.parse({ id: "qqbot", name: "QQ", enabled: true, configured: true, gateway_running: true, state: "running" }),
+      MessagingPlatformInfo.parse({ id: "weixin", name: "WeChat", enabled: true, configured: true, gateway_running: true, state: "disconnected" }),
+    ];
     renderSidebar("/im/feishu");
 
     const subtree = screen.getByTestId("sidebar-subtree-im");
@@ -360,6 +369,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
   });
 
   it("P0: never shows a false green dot on 飞书 when gateway_platforms contains api_server running or unknown keys", () => {
+    mocks.messagingPlatformsError = true;
     mocks.statusData.gateway_platforms = {
       api_server: { state: "running" },
       web: { state: "connected" },
@@ -374,26 +384,42 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     expect(screen.queryByTestId("sidebar-im-online-dot-qq")).toBeNull();
   });
 
-  it("P0: isolates bare default gateway_platforms keys so non-default profiles never inherit false online dots", () => {
+  it("P0: isolates per-profile messaging platforms and never lets non-default profiles fall back to status.gateway_platforms", () => {
     mocks.activeProfile = "work";
+    mocks.messagingPlatformsError = true;
     mocks.statusData.gateway_platforms = {
       feishu: { state: "connected" },
       api_server: { state: "running" },
     };
     renderSidebar("/im/feishu");
 
-    // Non-default profile "work" must NOT read bare "feishu" from default profile.
+    // Non-default profile "work" must NOT inherit bare default keys or status fallback.
     expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
 
-    // Only explicit "work:*" entries apply to profile "work".
+    // Per-profile messaging-platforms data drives profile-scoped dots accurately.
     cleanup();
-    mocks.statusData.gateway_platforms = {
-      feishu: { state: "connected" },
-      "work:weixin": { state: "connected" },
-    };
+    mocks.messagingPlatformsError = false;
+    mocks.messagingPlatforms = [
+      MessagingPlatformInfo.parse({ id: "feishu", name: "Feishu", enabled: false, configured: true, gateway_running: true, state: "connected" }),
+      MessagingPlatformInfo.parse({ id: "weixin", name: "WeChat", enabled: true, configured: true, gateway_running: true, state: "connected" }),
+    ];
     renderSidebar("/im/feishu");
     expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
     expect(screen.getByTestId("sidebar-im-online-dot-weixin")).toBeTruthy();
+
+    // Legacy fallback works strictly for local default profile when platforms query errored and gateway_running === true.
+    cleanup();
+    mocks.activeProfile = "default";
+    mocks.messagingPlatforms = undefined;
+    mocks.messagingPlatformsError = true;
+    mocks.statusData = {
+      version: "1.0.9",
+      gateway_running: true,
+      gateway_state: "running",
+      gateway_platforms: { feishu: { state: "connected" } },
+    };
+    renderSidebar("/im/feishu");
+    expect(screen.getByTestId("sidebar-im-online-dot-feishu")).toBeTruthy();
   });
 
   it("P1: aligns 记忆系统 subtree order with MEMORY_SYSTEM_TABS and hides 跨工具记忆 on web platform", () => {
@@ -411,5 +437,28 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     ).map((a) => a.textContent?.trim());
     expect(webLabels).toEqual(["内置记忆", "外置记忆", "OpenViking", "Hindsight"]);
     expect(screen.queryByRole("link", { name: "跨工具记忆" })).toBeNull();
+  });
+
+  it("H270d RC3-BLK-02 & RC3-LOW-01: extinguishes all IM green dots when gateway_running is false and updates 编程 Agent tooltip", () => {
+    mocks.messagingPlatforms = [
+      MessagingPlatformInfo.parse({ id: "feishu", name: "Feishu", enabled: true, configured: true, gateway_running: true, state: "connected" }),
+      MessagingPlatformInfo.parse({ id: "qqbot", name: "QQ", enabled: true, configured: true, gateway_running: true, state: "running" }),
+    ];
+    mocks.statusData = {
+      version: "1.0.9",
+      gateway_running: false,
+      gateway_state: "stopped",
+      gateway_platforms: {
+        feishu: { state: "connected" },
+        qqbot: { state: "running" },
+      },
+    };
+    renderSidebar("/im/feishu");
+
+    expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-qq")).toBeNull();
+    expect(screen.getByRole("link", { name: "编程 Agent" }).getAttribute("title")).toBe(
+      "检测本机的 DeepSeek Harness、Codex CLI、Antigravity CLI (AGY) 与 Claude Code，设置委派任务",
+    );
   });
 });

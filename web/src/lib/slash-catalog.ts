@@ -36,7 +36,11 @@ export type ClientSlashActionName =
   | "rollback"
   | "history"
   | "stop"
-  | "memory_pending";
+  | "memory_pending"
+  | "unsupported_swarm";
+
+export const UNSUPPORTED_SWARM_SLASH_NOTICE =
+  "当前内核暂不支持蜂群模式，升级内核后可用。";
 
 export type ParsedSlashExecution =
   | { mode: "client"; action: ClientSlashActionName; arg: string }
@@ -633,6 +637,8 @@ const CLIENT_ACTION_ALIASES: Readonly<Record<string, ClientSlashActionName>> = {
   stop: "stop",
 };
 
+const UNSUPPORTED_SWARM_TOKENS = new Set<string>(["swarm", "zerg", "sw"]);
+
 /**
  * Determine whether submitted composer text is a recognized slash command
  * (either handled natively by Desktop or routed to Core's `slash.exec`).
@@ -664,12 +670,17 @@ export function parseSlashExecution(
   const matched = catalog.find(
     (entry) => entry.token === lowerName || entry.aliases.includes(lowerName),
   );
-  if (!matched) return null;
+  if (matched) {
+    return {
+      mode: "backend",
+      command: parsed.arg ? `/${matched.token} ${parsed.arg}` : `/${matched.token}`,
+      name: matched.token,
+      arg: parsed.arg,
+    };
+  }
 
-  return {
-    mode: "backend",
-    command: parsed.arg ? `/${matched.token} ${parsed.arg}` : `/${matched.token}`,
-    name: matched.token,
-    arg: parsed.arg,
-  };
+  if (UNSUPPORTED_SWARM_TOKENS.has(lowerName)) {
+    return { mode: "client", action: "unsupported_swarm", arg: parsed.arg };
+  }
+  return null;
 }

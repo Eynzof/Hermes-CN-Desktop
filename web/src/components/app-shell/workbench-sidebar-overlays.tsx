@@ -23,6 +23,7 @@ export interface SessionContextMenuState {
   session: SessionSummary;
   x: number;
   y: number;
+  anchorTop?: number;
 }
 
 export type FolderModalState =
@@ -113,6 +114,7 @@ export function WorkbenchSidebarOverlays({
           open
           x={sessionContextMenu.x}
           y={sessionContextMenu.y}
+          anchorTop={sessionContextMenu.anchorTop}
           onClose={onCloseSessionContextMenu}
           pinned={isSessionPinned(ctxSession.id, ctxSession.profile, pinnedSessionIds)}
           archived={Boolean(ctxSession.archived)}
