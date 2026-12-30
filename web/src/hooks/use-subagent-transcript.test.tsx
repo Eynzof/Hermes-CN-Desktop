@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { __resetAppVisibilityForTests, setNativeWindowHidden } from "@/lib/app-visibility";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import { gwConnectionAtom } from "@/stores/chat";
 
@@ -64,12 +65,14 @@ function Probe({
 beforeEach(() => {
   mocks.requestSubagentTranscript.mockReset();
   mocks.requestSubagentTail.mockReset();
+  __resetAppVisibilityForTests();
   __resetSubagentTranscriptUnsupportedLatchForTests();
 });
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  __resetAppVisibilityForTests();
 });
 
 describe("useSubagentTranscript", () => {
@@ -201,7 +204,7 @@ describe("useSubagentTranscript", () => {
         available: true,
         running: false,
         next_cursor: "cur-older-1",
-        reset: false,
+        reset: true,
         rows: [
           { row_id: 201, role: "assistant", row_kind: "message", text: "row 201" },
           { row_id: 202, role: "assistant", row_kind: "message", text: "final row" },
@@ -232,7 +235,7 @@ describe("useSubagentTranscript", () => {
         available: true,
         running: true,
         next_cursor: "cur-1",
-        reset: false,
+        reset: true,
         rows: [{ row_id: 1, role: "assistant", row_kind: "message", text: "row 1" }],
       });
       await Promise.resolve();
@@ -240,8 +243,9 @@ describe("useSubagentTranscript", () => {
     expect(screen.getByTestId("loading").textContent).toBe("false");
     expect(screen.getByTestId("rows").textContent).toBe("message:row 1");
 
-    // Transition running: true -> false switches to quiet `order: "latest"` catch-up so
-    // >200-row final turns are never stranded and earlier pages stay reachable via loadMore.
+    // Transition running: true -> false switches to quiet `order: "latest"` catch-up.
+    // Because `[1]` and `[201, 202]` are disjoint (rows 2..200 in the middle), replace cleanly
+    // without creating a silent middle gap and keep `hasMore=true` so loadMore reaches middle pages.
     rerender(
       <Provider store={store}>
         <Probe sessionId="sess-1" subagentId="sa-live" running={false} pollIntervalMs={3_000} />
@@ -258,7 +262,7 @@ describe("useSubagentTranscript", () => {
       "sa-live",
       expect.objectContaining({ cursor: undefined, order: "latest" }),
     );
-    expect(screen.getByTestId("rows").textContent).toBe("message:row 1|message:row 201|message:final row");
+    expect(screen.getByTestId("rows").textContent).toBe("message:row 201|message:final row");
     expect(screen.getByTestId("has-more").textContent).toBe("true");
 
     // Switching to another subagent while disconnected clears loading instead of sticking true.
@@ -333,8 +337,10 @@ describe("useSubagentTranscript", () => {
         available: true,
         running: false,
         next_cursor: "cur-older",
-        reset: false,
-        rows: [{ row_id: 210, role: "assistant", row_kind: "message", text: "final summary turn" }],
+        reset: true,
+        rows: [
+          { row_id: 210, role: "assistant", row_kind: "message", text: "final summary turn" },
+        ],
       });
 
     const { rerender } = render(
@@ -361,7 +367,7 @@ describe("useSubagentTranscript", () => {
         available: true,
         running: true,
         next_cursor: "cur-1",
-        reset: false,
+        reset: true,
         rows: [{ row_id: 1, role: "assistant", row_kind: "message", text: "initial turn" }],
       });
       await Promise.resolve();
@@ -376,13 +382,11 @@ describe("useSubagentTranscript", () => {
       "sa-race",
       expect.objectContaining({ cursor: undefined, order: "latest" }),
     );
-    expect(screen.getByTestId("rows").textContent).toBe(
-      "message:initial turn|message:final summary turn",
-    );
+    expect(screen.getByTestId("rows").textContent).toBe("message:final summary turn");
     expect(screen.getByTestId("has-more").textContent).toBe("true");
   });
 
-  it("H273 P2-2 & P1-6: preserves compaction rows sharing row_id during loadMore, preserves >200-row tail across subagent.continue, and flags loadMore errors", async () => {
+  it("H273 R2 P1 & P2-2: ignores real Core reset:true on overlapping tail_refresh, preserves boundary compaction handoff & cursor, and replaces disjoint tails without a silent middle gap", async () => {
     const store = createStore();
     store.set(gwConnectionAtom, "open");
 
@@ -393,7 +397,7 @@ describe("useSubagentTranscript", () => {
         available: true,
         running: false,
         next_cursor: "cur-older-1",
-        reset: false,
+        reset: true,
         rows: [
           { row_id: 201, role: "assistant", row_kind: "message", text: "recent-1" },
           { row_id: 202, role: "assistant", row_kind: "message", text: "recent-2" },
@@ -408,23 +412,47 @@ describe("useSubagentTranscript", () => {
         next_cursor: "cur-older-2",
         reset: false,
         rows: [
-          // Compaction handoff shares row_id 201 with existing message row -> MUST NOT be dropped!
+          // Compaction handoff shares row_id 201 with existing message row -> MUST survive both loadMore and tail_refresh!
           { row_id: 50, role: "user", row_kind: "message", text: "earlier-1" },
           { row_id: 201, role: "system", row_kind: "compaction", text: "handoff-summary" },
         ],
       })
+      // Overlapping cursor-less tail_refresh (real Core ALWAYS sets reset: true when cursor is omitted!)
       .mockResolvedValueOnce({
         session_id: "sess-1",
         subagent_id: "sa-long",
         available: true,
         running: true,
         next_cursor: "cur-tail-ignored",
-        reset: false,
+        reset: true,
         rows: [
           { row_id: 201, role: "assistant", row_kind: "message", text: "recent-1" },
           { row_id: 202, role: "assistant", row_kind: "message", text: "recent-2" },
           { row_id: 203, role: "assistant", row_kind: "message", text: "continued-turn" },
         ],
+      })
+      // Disjoint tail_refresh > limit ahead ([251..450], no overlap with maxExistingRowId=203)
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-long",
+        available: true,
+        running: true,
+        next_cursor: "cur-before-251",
+        reset: true,
+        rows: [
+          { row_id: 251, role: "assistant", row_kind: "message", text: "jumped-251" },
+          { row_id: 450, role: "assistant", row_kind: "message", text: "jumped-450" },
+        ],
+      })
+      // Subsequent loadMore MUST use the new disjoint tail's cursor ("cur-before-251") to reach middle pages!
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-long",
+        available: true,
+        running: false,
+        next_cursor: "cur-before-204",
+        reset: false,
+        rows: [{ row_id: 220, role: "assistant", row_kind: "message", text: "middle-220" }],
       });
 
     const { rerender } = render(
@@ -455,8 +483,9 @@ describe("useSubagentTranscript", () => {
     });
     expect(screen.getByTestId("error").textContent).toBe("");
 
-    // Resuming via subagent.continue (`running: false -> true`) stays in latest tail mode,
-    // does NOT flash loading=true, and preserves already-loaded earlier pages!
+    // Resuming via subagent.continue (`running: false -> true`) fires cursor-less tail_refresh
+    // where real Core returns `reset: true`. Because 201 <= 202 (overlap), earlier pages AND
+    // boundary `compaction:handoff-summary` AND older cursor MUST all survive!
     rerender(
       <Provider store={store}>
         <Probe sessionId="sess-1" subagentId="sa-long" running />
@@ -465,7 +494,7 @@ describe("useSubagentTranscript", () => {
     expect(screen.getByTestId("loading").textContent).toBe("false");
     await waitFor(() => {
       expect(screen.getByTestId("rows").textContent).toBe(
-        "message:earlier-1|message:recent-1|message:recent-2|message:continued-turn",
+        "message:earlier-1|compaction:handoff-summary|message:recent-1|message:recent-2|message:continued-turn",
       );
     });
     expect(mocks.requestSubagentTranscript).toHaveBeenLastCalledWith(
@@ -474,5 +503,84 @@ describe("useSubagentTranscript", () => {
       expect.objectContaining({ order: "latest", cursor: undefined }),
     );
     expect(screen.getByTestId("has-more").textContent).toBe("true");
+
+    // Disjoint tail jump ([251..450], minIncoming 251 > maxExisting 203): replaces cleanly
+    // without stitching a silent middle gap and resets cursor to "cur-before-251".
+    fireEvent.click(screen.getByTestId("quiet-refresh"));
+    await waitFor(() => {
+      expect(screen.getByTestId("rows").textContent).toBe("message:jumped-251|message:jumped-450");
+    });
+
+    // loadMore now requests "cur-before-251" (not stale "cur-older-2") to recover middle pages.
+    fireEvent.click(screen.getByTestId("load-more"));
+    await waitFor(() => {
+      expect(screen.getByTestId("rows").textContent).toBe(
+        "message:middle-220|message:jumped-251|message:jumped-450",
+      );
+    });
+    expect(mocks.requestSubagentTranscript).toHaveBeenLastCalledWith(
+      "sess-1",
+      "sa-long",
+      expect.objectContaining({ order: "latest", cursor: "cur-before-251" }),
+    );
+  });
+
+  it("H273 R2 P2-1: defers completion catch-up while tab is hidden and fires tail_refresh on visibility return", async () => {
+    const store = createStore();
+    store.set(gwConnectionAtom, "open");
+
+    mocks.requestSubagentTranscript
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-hidden",
+        available: true,
+        running: true,
+        next_cursor: "cur-1",
+        reset: true,
+        rows: [{ row_id: 1, role: "assistant", row_kind: "message", text: "running-row" }],
+      })
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-hidden",
+        available: true,
+        running: false,
+        next_cursor: null,
+        reset: true,
+        rows: [
+          { row_id: 1, role: "assistant", row_kind: "message", text: "running-row" },
+          { row_id: 2, role: "assistant", row_kind: "message", text: "finished-while-hidden" },
+        ],
+      });
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <Probe sessionId="sess-1" subagentId="sa-hidden" running />
+      </Provider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("rows").textContent).toBe("message:running-row");
+    });
+
+    // Hide tab, then child finishes -> MUST arm pendingCatchUp without firing while hidden.
+    act(() => {
+      setNativeWindowHidden(true);
+    });
+    rerender(
+      <Provider store={store}>
+        <Probe sessionId="sess-1" subagentId="sa-hidden" running={false} />
+      </Provider>,
+    );
+    expect(mocks.requestSubagentTranscript).toHaveBeenCalledTimes(1);
+
+    // Returning visible immediately fires the deferred tail_refresh catch-up.
+    act(() => {
+      setNativeWindowHidden(false);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("rows").textContent).toBe(
+        "message:running-row|message:finished-while-hidden",
+      );
+    });
+    expect(mocks.requestSubagentTranscript).toHaveBeenCalledTimes(2);
   });
 });

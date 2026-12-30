@@ -398,9 +398,15 @@ export function buildInlineDelegateBatch(
         ) {
           return false;
         }
-        if (isContinueAction && tool.status === "running") {
-          if (TERMINAL_STATUSES.has(item.status)) return false;
-          if (item.startedAt < tool.startedAt - WINDOW_PRE_SLACK_MS) return false;
+        if (isContinueAction && tool.status === "running" && TERMINAL_STATUSES.has(item.status)) {
+          return false;
+        }
+        if (
+          isContinueAction &&
+          (tool.status === "running" || !item.delegationId) &&
+          item.startedAt < tool.startedAt - WINDOW_PRE_SLACK_MS
+        ) {
+          return false;
         }
         // Prevent an already-completed earlier batch card from adopting a later reused-id run
         // whose live event hasn't stamped its new delegationId yet.

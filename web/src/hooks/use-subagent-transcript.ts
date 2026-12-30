@@ -42,7 +42,8 @@ export interface SubagentTranscriptState {
   /** True when `error` originated from `loadMore()` pagination rather than initial/tail refresh. */
   loadMoreError?: boolean;
   refresh: (options?: SubagentTranscriptRefreshOptions) => Promise<void>;
-  loadMore: () => Promise<void>;
+  /** Loads the next older page when `hasMore` is true; resolves `true` iff new rows were prepended. */
+  loadMore: () => Promise<boolean>;
 }
 
 const DEFAULT_POLL_MS = 3_000;
@@ -88,9 +89,14 @@ function mergePrependedRows(
 function mergeLatestTailRows(
   existing: readonly SubagentTranscriptRow[],
   incoming: readonly SubagentTranscriptRow[],
-): SubagentTranscriptRow[] {
-  if (incoming.length === 0) return existing as SubagentTranscriptRow[];
-  if (existing.length === 0) return [...incoming];
+): { rows: SubagentTranscriptRow[]; overlapped: boolean } {
+  if (incoming.length === 0) {
+    return { rows: existing as SubagentTranscriptRow[], overlapped: existing.length > 0 };
+  }
+  if (existing.length === 0) {
+    return { rows: [...incoming], overlapped: false };
+  }
+
   let minIncomingRowId = Number.POSITIVE_INFINITY;
   const incomingKeys = new Set<string>();
   for (const row of incoming) {
@@ -100,16 +106,41 @@ function mergeLatestTailRows(
     const key = transcriptRowDedupKey(row);
     if (key !== null) incomingKeys.add(key);
   }
-  if (!Number.isFinite(minIncomingRowId)) {
-    return [...incoming];
+
+  let maxExistingRowId = Number.NEGATIVE_INFINITY;
+  for (const row of existing) {
+    if (typeof row.row_id === "number" && row.row_id > maxExistingRowId) {
+      maxExistingRowId = row.row_id;
+    }
   }
+
+  // Require real row_id overlap (`minIncomingRowId <= maxExistingRowId`); if the latest
+  // window jumped ahead by more than `limit` rows or rotated, replace cleanly without
+  // stitching a silent middle gap.
+  if (
+    !Number.isFinite(minIncomingRowId) ||
+    !Number.isFinite(maxExistingRowId) ||
+    minIncomingRowId > maxExistingRowId
+  ) {
+    return { rows: [...incoming], overlapped: false };
+  }
+
   const keptEarlier = existing.filter((row) => {
     if (typeof row.row_id !== "number") return false;
-    if (row.row_id >= minIncomingRowId) return false;
     const key = transcriptRowDedupKey(row);
-    return key === null || !incomingKeys.has(key);
+    if (row.row_id < minIncomingRowId) {
+      return key === null || !incomingKeys.has(key);
+    }
+    if (row.row_id === minIncomingRowId && row.row_kind === "compaction") {
+      return key === null || !incomingKeys.has(key);
+    }
+    return false;
   });
-  return keptEarlier.length > 0 ? [...keptEarlier, ...incoming] : [...incoming];
+
+  return {
+    rows: keptEarlier.length > 0 ? [...keptEarlier, ...incoming] : [...incoming],
+    overlapped: true,
+  };
 }
 
 /**
@@ -150,6 +181,7 @@ export function useSubagentTranscript({
   const [error, setError] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState(false);
 
+  const rowsRef = useRef<SubagentTranscriptRow[]>([]);
   const cursorRef = useRef<string | null>(null);
   const loadedOlderPagesRef = useRef(false);
   const pageOrderRef = useRef<TranscriptOrder>(running ? "oldest" : "latest");
@@ -177,6 +209,7 @@ export function useSubagentTranscript({
     pendingCatchUpRef.current = false;
     cursorRef.current = null;
     loadedOlderPagesRef.current = false;
+    rowsRef.current = [];
     const initialOrder: TranscriptOrder = runningRef.current ? "oldest" : "latest";
     pageOrderRef.current = initialOrder;
     prevRunningRef.current = runningRef.current;
@@ -200,21 +233,21 @@ export function useSubagentTranscript({
     async (
       mode: FetchMode,
       options?: { quiet?: boolean; forceOrder?: TranscriptOrder },
-    ) => {
+    ): Promise<boolean> => {
       const sid = sessionId?.trim();
       const childId = subagentId?.trim();
-      if (!enabled || !sid || !childId || connectionState !== "open") return;
+      if (!enabled || !sid || !childId || connectionState !== "open") return false;
 
       // Avoid overlapping incremental polls starving slow remote responses (>3s).
       // If the child finished (`running` already false) while an initial load is still in-flight,
       // arm one quiet `order: "latest"` catch-up right after the in-flight request settles.
       if ((mode === "incremental" || mode === "tail_refresh") && inFlightRef.current) {
         if (!runningRef.current) pendingCatchUpRef.current = true;
-        return;
+        return false;
       }
       if (mode === "older") {
         if (inFlightRef.current || pageOrderRef.current !== "latest" || !cursorRef.current) {
-          return;
+          return false;
         }
       }
 
@@ -243,10 +276,10 @@ export function useSubagentTranscript({
         if (transcriptUnsupported) {
           if (mode === "older") {
             setLoadingMore(false);
-            return;
+            return false;
           }
           const tail = await requestSubagentTail(sid, childId, ownerProfile);
-          if (!mountedRef.current || reqSeqRef.current !== seq) return;
+          if (!mountedRef.current || reqSeqRef.current !== seq) return false;
           setWireRunning(runningRef.current);
           if (tail.available) {
             setAvailable(true);
@@ -261,7 +294,7 @@ export function useSubagentTranscript({
           }
           setLoading(false);
           setLoadingMore(false);
-          return;
+          return false;
         }
 
         const result = await requestSubagentTranscript(sid, childId, {
@@ -271,7 +304,7 @@ export function useSubagentTranscript({
           order,
           profile: ownerProfile,
         });
-        if (!mountedRef.current || reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || reqSeqRef.current !== seq) return false;
 
         if (typeof result.running === "boolean") {
           setAuthoritativeRunning(result.running);
@@ -282,10 +315,10 @@ export function useSubagentTranscript({
             cursorRef.current = null;
             setNextCursor(null);
             setLoadingMore(false);
-            return;
+            return false;
           }
           const tail = await requestSubagentTail(sid, childId, ownerProfile).catch(() => null);
-          if (!mountedRef.current || reqSeqRef.current !== seq) return;
+          if (!mountedRef.current || reqSeqRef.current !== seq) return false;
           setWireRunning(result.running ?? runningRef.current);
           setChildSessionId(result.child_session_id ?? null);
           if (tail?.available) {
@@ -301,32 +334,45 @@ export function useSubagentTranscript({
           }
           setLoading(false);
           setLoadingMore(false);
-          return;
+          return false;
         }
 
         const incomingRows = result.rows ?? [];
         const nextCur = result.next_cursor ?? null;
+        let prependedRows = false;
         if (mode === "older") {
+          const prevLen = rowsRef.current.length;
+          const merged = mergePrependedRows(incomingRows, rowsRef.current);
           loadedOlderPagesRef.current = true;
-          setRows((prev) => mergePrependedRows(incomingRows, prev));
+          rowsRef.current = merged;
+          setRows(merged);
           cursorRef.current = nextCur;
           setNextCursor(nextCur);
+          prependedRows = merged.length > prevLen;
         } else if (mode === "tail_refresh") {
-          setRows((prev) =>
-            result.reset ? incomingRows : mergeLatestTailRows(prev, incomingRows),
-          );
-          if (!loadedOlderPagesRef.current || result.reset) {
-            if (result.reset) loadedOlderPagesRef.current = false;
+          // Real Core always returns `reset: true` when `cursor` is omitted; determine
+          // continuity by real `row_id` overlap instead of branching on `result.reset`.
+          const merged = mergeLatestTailRows(rowsRef.current, incomingRows);
+          rowsRef.current = merged.rows;
+          setRows(merged.rows);
+          if (!merged.overlapped) {
+            loadedOlderPagesRef.current = false;
+            cursorRef.current = nextCur;
+            setNextCursor(nextCur);
+          } else if (!loadedOlderPagesRef.current) {
             cursorRef.current = nextCur;
             setNextCursor(nextCur);
           }
         } else if (mode === "initial" || result.reset) {
           loadedOlderPagesRef.current = false;
+          rowsRef.current = incomingRows;
           setRows(incomingRows);
           cursorRef.current = nextCur;
           setNextCursor(nextCur);
         } else {
-          setRows((prev) => [...prev, ...incomingRows]);
+          const nextRows = [...rowsRef.current, ...incomingRows];
+          rowsRef.current = nextRows;
+          setRows(nextRows);
           cursorRef.current = nextCur;
           setNextCursor(nextCur);
         }
@@ -336,8 +382,9 @@ export function useSubagentTranscript({
         setSource("transcript");
         setLoading(false);
         setLoadingMore(false);
+        return prependedRows;
       } catch (transcriptErr) {
-        if (!mountedRef.current || reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || reqSeqRef.current !== seq) return false;
         if (!transcriptUnsupported && isMethodUnsupportedError(transcriptErr)) {
           unsupportedTranscriptGen = currentGen;
         }
@@ -345,7 +392,7 @@ export function useSubagentTranscript({
         if (!transcriptUnsupported && mode !== "older") {
           try {
             const tail = await requestSubagentTail(sid, childId, ownerProfile);
-            if (!mountedRef.current || reqSeqRef.current !== seq) return;
+            if (!mountedRef.current || reqSeqRef.current !== seq) return false;
             if (tail.available) {
               setAvailable(true);
               setTailText(tail.text ?? "");
@@ -353,17 +400,18 @@ export function useSubagentTranscript({
               setSource("tail");
               setLoading(false);
               setLoadingMore(false);
-              return;
+              return false;
             }
           } catch {
             // Preserve original transcript error below if tail also fails.
           }
         }
-        if (!mountedRef.current || reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || reqSeqRef.current !== seq) return false;
         setError(transcriptErr instanceof Error ? transcriptErr.message : String(transcriptErr));
         setLoadMoreError(mode === "older");
         setLoading(false);
         setLoadingMore(false);
+        return false;
       } finally {
         if (reqSeqRef.current === seq) {
           inFlightRef.current = false;
@@ -371,15 +419,14 @@ export function useSubagentTranscript({
             pendingCatchUpRef.current &&
             mountedRef.current &&
             enabled &&
-            connectionState === "open"
+            connectionState === "open" &&
+            isAppVisible()
           ) {
             pendingCatchUpRef.current = false;
-            if (isAppVisible()) {
-              void Promise.resolve().then(() => {
-                if (!mountedRef.current || reqSeqRef.current !== seq) return;
-                void fetchOnce("tail_refresh", { quiet: true });
-              });
-            }
+            void Promise.resolve().then(() => {
+              if (!mountedRef.current || reqSeqRef.current !== seq) return;
+              void fetchOnce("tail_refresh", { quiet: true });
+            });
           }
         }
       }
@@ -405,9 +452,9 @@ export function useSubagentTranscript({
     [fetchOnce],
   );
 
-  const loadMore = useCallback(async () => {
-    if (pageOrderRef.current !== "latest" || !cursorRef.current) return;
-    await fetchOnce("older");
+  const loadMore = useCallback(async (): Promise<boolean> => {
+    if (pageOrderRef.current !== "latest" || !cursorRef.current) return false;
+    return await fetchOnce("older");
   }, [fetchOnce]);
 
   // Initial load on identity/connection open (never re-runs with loading flicker on `running` flip).
@@ -439,9 +486,9 @@ export function useSubagentTranscript({
 
     if (!running) {
       if (wasRunning) {
-        if (inFlightRef.current) {
+        if (inFlightRef.current || !isAppVisible()) {
           pendingCatchUpRef.current = true;
-        } else if (isAppVisible()) {
+        } else {
           // Quiet `order: "latest"` catch-up ensures the final turn (>200 rows included) is
           // never stranded and earlier pages stay reachable via `loadMore()`.
           void fetchOnce("tail_refresh", { quiet: true });

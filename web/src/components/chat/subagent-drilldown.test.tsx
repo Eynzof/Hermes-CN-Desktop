@@ -967,4 +967,82 @@ describe("SubagentDrilldown (Layer 3)", () => {
 
     expect(scrollEl.scrollTop).toBe(350);
   });
+
+  it("R2 P2-2: clears pendingScrollAnchorRef when loadMore fails so later tail appends do not jump scrollTop", async () => {
+    const store = makeOpenStore();
+    rpcMocks.requestSubagentTranscript
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-anchor-clear",
+        available: true,
+        running: false,
+        next_cursor: "cur-older",
+        reset: true,
+        rows: [{ row_id: 201, role: "assistant", row_kind: "message", text: "最新页" }],
+      })
+      .mockRejectedValueOnce(new Error("transient loadMore failure"))
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-anchor-clear",
+        available: true,
+        running: true,
+        next_cursor: "cur-older",
+        reset: true,
+        rows: [
+          { row_id: 201, role: "assistant", row_kind: "message", text: "最新页" },
+          { row_id: 202, role: "assistant", row_kind: "message", text: "续聊追加行" },
+        ],
+      });
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-anchor-clear"
+          subagents={[makeSubagent({ id: "sa-anchor-clear", status: "completed" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("drilldown-load-more")).toBeTruthy();
+    });
+
+    const scrollEl = screen.getByTestId("drilldown-transcript-scroll");
+    let mockHeight = 400;
+    Object.defineProperty(scrollEl, "scrollHeight", {
+      configurable: true,
+      get: () => mockHeight,
+    });
+    scrollEl.scrollTop = 90;
+
+    // loadMore fails -> anchor MUST be cleared instead of lingering!
+    fireEvent.click(screen.getByTestId("drilldown-load-more"));
+    await waitFor(() => {
+      expect(screen.getByTestId("drilldown-transcript-error")).toBeTruthy();
+    });
+
+    // Later unrelated tail append increases scrollHeight and rows.length -> scrollTop must stay 90!
+    mockHeight = 620;
+    rerender(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-anchor-clear"
+          subagents={[makeSubagent({ id: "sa-anchor-clear", status: "running" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("续聊追加行")).toBeTruthy();
+    });
+    expect(scrollEl.scrollTop).toBe(90);
+  });
 });

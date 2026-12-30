@@ -105,7 +105,11 @@ export function SubagentDrilldown({
   const actionSeqRef = useRef(0);
   const imeComposingRef = useRef(false);
   const transcriptScrollRef = useRef<HTMLDivElement>(null);
-  const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const pendingScrollAnchorRef = useRef<{
+    scrollHeight: number;
+    scrollTop: number;
+    rowCount: number;
+  } | null>(null);
 
   useEffect(
     () => () => {
@@ -236,22 +240,36 @@ export function SubagentDrilldown({
     const el = transcriptScrollRef.current;
     const anchor = pendingScrollAnchorRef.current;
     if (!el || !anchor) return;
-    pendingScrollAnchorRef.current = null;
-    const delta = el.scrollHeight - anchor.scrollHeight;
-    if (delta > 0) {
-      el.scrollTop = anchor.scrollTop + delta;
+    if (transcript.rows.length > anchor.rowCount) {
+      pendingScrollAnchorRef.current = null;
+      const delta = el.scrollHeight - anchor.scrollHeight;
+      if (delta > 0) {
+        el.scrollTop = anchor.scrollTop + delta;
+      }
     }
   }, [transcript.rows.length]);
 
   const handleLoadMore = useCallback(async () => {
+    if (!transcript.hasMore || transcript.loadingMore) return;
     const el = transcriptScrollRef.current;
-    if (el) {
-      pendingScrollAnchorRef.current = {
-        scrollHeight: el.scrollHeight,
-        scrollTop: el.scrollTop,
-      };
+    const anchor = el
+      ? {
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          rowCount: transcript.rows.length,
+        }
+      : null;
+    pendingScrollAnchorRef.current = anchor;
+    try {
+      const added = await transcript.loadMore();
+      if (!added && pendingScrollAnchorRef.current === anchor) {
+        pendingScrollAnchorRef.current = null;
+      }
+    } catch {
+      if (pendingScrollAnchorRef.current === anchor) {
+        pendingScrollAnchorRef.current = null;
+      }
     }
-    await transcript.loadMore();
   }, [transcript]);
 
   useEffect(() => {

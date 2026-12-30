@@ -455,6 +455,46 @@ describe("InlineDelegateCard (Layer 1)", () => {
     expect(oldRow.getAttribute("data-status")).toBe("completed");
     expect(oldRow.textContent).toContain("首轮独立结论");
     expect(oldRow.textContent).not.toContain("second-run.ts");
+
+    // 3. R2 P2-3: Post-dispatch continue card (tool.status === "done") must ALSO avoid
+    //    joining an older live entry lacking delegationId.
+    cleanup();
+    const olderNoDelegationLive = makeSubagent({
+      id: "sa-reused",
+      delegationId: undefined,
+      goal: "旧跑次",
+      status: "failed",
+      startedAt: 100_000,
+      summary: "旧跑次遗留错误不应串入新续聊卡",
+    });
+    const postDispatchContinueTool = makeTool({
+      tool_id: "tool-cont-done",
+      status: "done",
+      startedAt: 200_000,
+      completedAt: 200_200,
+      arguments: {
+        action: "continue",
+        subagent_id: "sa-reused",
+        message: "续聊已派发",
+      },
+      summary: JSON.stringify({
+        status: "dispatched",
+        mode: "background",
+        subagent_ids: ["sa-reused"],
+      }),
+    });
+    render(
+      <InlineDelegateCard
+        tool={postDispatchContinueTool}
+        liveSubagents={[olderNoDelegationLive]}
+        ownerProfile="default"
+        hydrated
+        onOpenSubagentDetail={vi.fn()}
+      />,
+    );
+    const postRow = screen.getByTestId("inline-delegate-row");
+    expect(postRow.getAttribute("data-status")).toBe("completed");
+    expect(postRow.textContent).not.toContain("旧跑次遗留错误不应串入新续聊卡");
   });
 
   it("P1-3: aligns result.subagent_ids sequentially across non-refused task slots when result.refused is non-empty", () => {
