@@ -50,6 +50,20 @@ function normalizeProfileKey(profile?: string | null): string {
   return profile?.trim() || "default";
 }
 
+function isCatalogMethodUnsupportedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return typeof error === "string" && /method not found|unknown method|-32601/i.test(error);
+  }
+  const code = (error as { code?: unknown }).code;
+  if (code === -32601) return true;
+  if (typeof code === "number" && code !== -32601) return false;
+  const message =
+    error instanceof Error
+      ? error.message
+      : String((error as { message?: unknown }).message ?? "");
+  return /method not found|unknown method|-32601/i.test(message);
+}
+
 function nextSeqForKey(key: string): number {
   const next = ++globalSeqCounter;
   latestSeqByKey.set(key, next);
@@ -320,6 +334,7 @@ export function useCommandsCatalog({
   }, []);
 
   const activeKeyRef = useRef(cacheKey);
+  const prevConnectionStateRef = useRef(connectionState);
   const latestRequestIdRef = useRef(0);
   if (activeKeyRef.current !== cacheKey) {
     activeKeyRef.current = cacheKey;
@@ -372,6 +387,7 @@ export function useCommandsCatalog({
       lastCatalogAttemptByKey.set(requestKey, Date.now());
       inFlightCatalogCountByKey.set(requestKey, (inFlightCatalogCountByKey.get(requestKey) ?? 0) + 1);
       setLoading(true);
+      let settled = false;
       let runPromise: Promise<CommandsCatalogResult | null> | null = null;
       runPromise = (async (): Promise<CommandsCatalogResult | null> => {
         try {
@@ -389,18 +405,25 @@ export function useCommandsCatalog({
             }
           }
           return result;
-        } catch {
-          // Older Core or disconnected gateway: fall back cleanly to built-in catalog.
+        } catch (err) {
+          // Only cache null when Core permanently reports method-not-found (-32601).
+          // Transient disconnects/timeouts leave cache clear & synced=false so reconnect/retry self-heals.
           if (isFreshSeq()) {
-            catalogCache.set(requestKey, { data: null, fetchedAt: Date.now() });
-            notifyKeyStateListeners(requestKey, null);
-            if (isCurrent()) {
+            if (isCatalogMethodUnsupportedError(err)) {
+              catalogCache.set(requestKey, { data: null, fetchedAt: Date.now() });
+              notifyKeyStateListeners(requestKey, null);
+              if (isCurrent()) {
+                setRawCatalog(null);
+                setSynced(true);
+              }
+            } else if (isCurrent()) {
               setRawCatalog(null);
-              setSynced(true);
+              setSynced(false);
             }
           }
           return null;
         } finally {
+          settled = true;
           if (runPromise && inFlightPromiseByKey.get(requestKey) === runPromise) {
             inFlightPromiseByKey.delete(requestKey);
           }
@@ -416,7 +439,9 @@ export function useCommandsCatalog({
           }
         }
       })();
-      inFlightPromiseByKey.set(requestKey, runPromise);
+      if (!settled) {
+        inFlightPromiseByKey.set(requestKey, runPromise);
+      }
       return runPromise;
     },
     [cacheKey, connectionState, cwd, enabled, getCommandsCatalog, profile, sessionId],
@@ -469,6 +494,14 @@ export function useCommandsCatalog({
   }, [cacheKey, connectionState, enabled, fetchCatalog, getCommandsCatalog]);
 
   useEffect(() => {
+    const prevConn = prevConnectionStateRef.current;
+    prevConnectionStateRef.current = connectionState;
+    if (prevConn !== "open" && connectionState === "open") {
+      const existing = catalogCache.get(cacheKey);
+      if (existing && existing.data === null) {
+        catalogCache.delete(cacheKey);
+      }
+    }
     const cached = catalogCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) {
       setRawCatalog(cached.data);
@@ -492,7 +525,7 @@ export function useCommandsCatalog({
       };
     }
     void fetchCatalog(false);
-  }, [cacheKey, fetchCatalog]);
+  }, [cacheKey, connectionState, fetchCatalog]);
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
@@ -563,9 +596,15 @@ export function useCommandsCatalog({
       let waitPromise: Promise<{ data: CommandsCatalogResult | null; didSync: boolean }>;
       const existingInFlight = inFlightPromiseByKey.get(requestKey);
       if (existingInFlight) {
-        waitPromise = existingInFlight.then((data) => ({ data, didSync: true }));
+        waitPromise = existingInFlight.then((data) => ({
+          data,
+          didSync: data !== null || catalogCache.has(requestKey),
+        }));
       } else if (connectionState === "open") {
-        waitPromise = fetchCatalog(false).then((data) => ({ data, didSync: true }));
+        waitPromise = fetchCatalog(false).then((data) => ({
+          data,
+          didSync: data !== null || catalogCache.has(requestKey),
+        }));
       } else {
         waitPromise = new Promise<{ data: CommandsCatalogResult | null; didSync: boolean }>(
           (resolve) => {

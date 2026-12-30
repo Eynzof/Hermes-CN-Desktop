@@ -179,6 +179,8 @@ export function PanelComposer() {
   const chatProfile = canPickProfile && pickedProfile && profileNames.includes(pickedProfile)
     ? pickedProfile
     : activeProfile;
+  const chatProfileRef = useRef(chatProfile);
+  chatProfileRef.current = chatProfile;
   const isOtherProfile = chatProfile !== activeProfile;
   const profileOverride = isOtherProfile ? chatProfile : undefined;
   const queryClient = useContext(QueryClientContext) ?? null;
@@ -199,9 +201,9 @@ export function PanelComposer() {
   const skillsQuery = useSkills(profileOverride);
   const { data: sessionsData } = useSessions(50, 0, { profile: chatProfile });
   const saveConfig = useSaveConfig();
-  const sendingRef = useRef<number | null>(null);
-  const [departure, setDeparture] = useState<{ text: string; generation: number } | null>(null);
-  const sending = departure?.generation === profileSwitchGen;
+  const sendingRef = useRef<{ gen: number; profile: string } | null>(null);
+  const [departure, setDeparture] = useState<{ text: string; generation: number; profile: string } | null>(null);
+  const sending = departure?.generation === profileSwitchGen && departure.profile === chatProfile;
   const departureRef = useRef<HTMLDivElement>(null);
   const [showNoModelHint, setShowNoModelHint] = useState(false);
   const [showModelInfoErrorHint, setShowModelInfoErrorHint] = useState(false);
@@ -295,9 +297,11 @@ export function PanelComposer() {
     setPrefilledDraft((prev) =>
       prev.nonce === 0 ? prev : { text: "", nonce: 0, profile: "", switchGen: -1 },
     );
+  }, [activeProfile, profileSwitchGen]);
+  useEffect(() => {
     setShowUnsupportedSwarmHint(false);
     setShowModelInfoErrorHint(false);
-  }, [activeProfile, profileSwitchGen]);
+  }, [activeProfile, profileSwitchGen, chatProfile]);
 
   useEffect(() => {
     setRememberedEffort(readNewChatReasoningEffort());
@@ -459,14 +463,16 @@ export function PanelComposer() {
     payload: ComposerSubmitPayload,
     controls: ComposerSubmitControls,
   ) => {
-    if (sendingRef.current === profileSwitchGen) throw new ModelSelectionCancelled();
-    const isCurrent = () => mountedRef.current && isCurrentProfileGeneration(profileSwitchGen);
+    if (sendingRef.current?.gen === profileSwitchGen && sendingRef.current.profile === chatProfile) throw new ModelSelectionCancelled();
+    const isCurrent = () =>
+      mountedRef.current && isCurrentProfileGeneration(profileSwitchGen) && chatProfileRef.current === chatProfile;
     const needsCatalogSyncWait = Boolean(
       isReservedSwarmSlashCommand(payload.text) &&
       typeof commandsCatalog.ensureSynced === "function" &&
       !commandsCatalog.synced,
     );
-    sendingRef.current = profileSwitchGen;
+    const sendToken = { gen: profileSwitchGen, profile: chatProfile };
+    sendingRef.current = sendToken;
     try {
       let effectiveCatalogCommands = commandsCatalog.commands;
       let effectiveRemoteCatalogLoaded =
@@ -502,6 +508,7 @@ export function PanelComposer() {
       setDeparture({
         text: payload.text || payload.attachments.map((file) => file.name).join("、"),
         generation: profileSwitchGen,
+        profile: chatProfile,
       });
       let effectiveContextSelection: ComposerModelSelection | null = contextSelection;
       if (needsModelInfoWait) {
@@ -574,7 +581,7 @@ export function PanelComposer() {
       if (targetFolder && createdSessionId) {
         assignSessionToFolder(createdSessionId, targetFolder.id, chatProfile);
       }
-      if (isCurrentProfileGeneration(profileSwitchGen)) {
+      if (isCurrent()) {
         forgetComposerDraftByKey(newTaskDraftKey);
       }
       // Let React commit the DetailRoute mount before GooseComposer clears its
@@ -595,7 +602,7 @@ export function PanelComposer() {
       }
       throw err;
     } finally {
-      if (sendingRef.current === profileSwitchGen) {
+      if (sendingRef.current === sendToken) {
         sendingRef.current = null;
         if (mountedRef.current) setDeparture(null);
       }
