@@ -190,3 +190,20 @@ export function formatFriendlyModelLabel(modelId: string, explicitLabel?: string
 export function isWritableEnvKey(key: string): boolean {
   return /^[A-Z][A-Z0-9_]*$/.test(key.trim());
 }
+
+export function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function resolveOnboardingPresetPath(
+  providerId: string,
+): "direct" | "subscription" | null {
+  if (ONBOARDING_DIRECT_PROVIDERS.some((p) => p.id === providerId)) return "direct";
+  if (ONBOARDING_CODING_PLANS.some((p) => p.id === providerId)) return "subscription";
+  return null;
+}

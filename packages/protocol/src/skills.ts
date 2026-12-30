@@ -79,7 +79,7 @@ export const SkillWriteResponse = z.object({
 export type SkillWriteResponse = z.infer<typeof SkillWriteResponse>;
 
 // 技能 hub 搜索（GET /api/skills/hub/search?q=&source=&limit=&profile=）。
-// profile builder 的「从 hub 添加」用它；identifier 是安装时的唯一键。
+// profile builder 的「从 hub 添加」与中文社区技能市场共用；identifier 是安装时的唯一键。
 export const SkillHubResult = z.object({
   name: z.string(),
   description: z.string().optional().default(""),
@@ -88,6 +88,13 @@ export const SkillHubResult = z.object({
   trust_level: z.string().optional().default(""),
   repo: z.string().nullable().optional().default(null),
   tags: z.array(z.string()).optional().default([]),
+  title_zh: z.string().optional(),
+  summary_zh: z.string().optional(),
+  category: z.string().optional(),
+  bundled: z.boolean().optional(),
+  version: z.string().optional(),
+  license: z.string().optional(),
+  stale_expired: z.boolean().optional(),
 });
 export type SkillHubResult = z.infer<typeof SkillHubResult>;
 
@@ -98,6 +105,44 @@ export const SkillsHubSearchResponse = z.object({
   installed: z.record(z.unknown()).optional().default({}),
 });
 export type SkillsHubSearchResponse = z.infer<typeof SkillsHubSearchResponse>;
+
+export const SkillHubRevokedWarning = z.object({
+  identifier: z.string(),
+  name: z.string().optional(),
+  action: z.string().optional().default("disable"),
+  reason_zh: z.string().optional().default(""),
+  issued_at: z.string().optional(),
+});
+export type SkillHubRevokedWarning = z.infer<typeof SkillHubRevokedWarning>;
+
+export const SkillHubSourceInfo = z.object({
+  id: z.string(),
+  label: z.string().optional().default(""),
+  available: z.boolean().optional(),
+  searchable: z.boolean().optional(),
+  count: z.number().int().nonnegative().optional(),
+  stale_expired: z.boolean().optional(),
+  revoked: z.array(SkillHubRevokedWarning).optional().default([]),
+  rate_limited: z.boolean().optional(),
+}).passthrough();
+export type SkillHubSourceInfo = z.infer<typeof SkillHubSourceInfo>;
+
+export const SkillsHubSourcesResponse = z.object({
+  sources: z.array(SkillHubSourceInfo).optional().default([]),
+  index_available: z.boolean().optional().default(false),
+  featured: z.array(SkillHubResult).optional().default([]),
+  installed: z.record(z.unknown()).optional().default({}),
+});
+export type SkillsHubSourcesResponse = z.infer<typeof SkillsHubSourcesResponse>;
+
+export const SkillHubInstallResponse = z.object({
+  ok: z.boolean().optional().default(true),
+  pid: z.number().int().optional(),
+  name: z.string().optional(),
+  message: z.string().optional(),
+  error: z.string().optional(),
+}).passthrough();
+export type SkillHubInstallResponse = z.infer<typeof SkillHubInstallResponse>;
 
 // 离线官方可选技能目录（GET /api/skills/hub/official?offline_only=true&profile=）。
 // Core P-215 (#334)：offline_available=true 的条目随内核打包，支持零联网同步安装。

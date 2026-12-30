@@ -3,6 +3,11 @@ import { useInRouterContext, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon, ImResetIcon, NavExternalIcon } from "@hermes/icons";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import {
+  ErrorHintsCard,
+  inferRemoteErrorSource,
+} from "@/components/remote-config/error-hints-card";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import {
   errorNoticeSignature,
   presentError,
   type ErrorPresentationAction,
@@ -358,6 +363,21 @@ export function ErrorNotice({
         <div className={ns.actionFeedback} role="status" data-testid="error-compress-feedback">
           {compressFeedback}
         </div>
+      ) : null}
+      {!isSettled ? (
+        <>
+          <ErrorHintsCard
+            source={inferRemoteErrorSource(text)}
+            message={text}
+            onNavigate={onNavigate}
+          />
+          <PlacementSlot
+            slot="error.recovery"
+            variant="compact"
+            onNavigate={onNavigate}
+            className={ns.recoverySlot}
+          />
+        </>
       ) : null}
     </div>
   );

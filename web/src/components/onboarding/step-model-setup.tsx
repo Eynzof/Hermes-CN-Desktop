@@ -30,9 +30,10 @@ import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuer
 import { fetchJSON } from "@/lib/transport";
 import { activeProfileAtom } from "@/stores/ui";
 import { OAuthProvidersSection } from "@/routes/settings-oauth-section";
-import { findCatalogProvider, formatFriendlyModelLabel, isCatalogModelAvailable, isWritableEnvKey, ONBOARDING_CODING_PLANS, ONBOARDING_DIRECT_PROVIDERS, ONBOARDING_LOCAL_PRESETS } from "./onboarding-presets";
+import { findCatalogProvider, formatFriendlyModelLabel, isCatalogModelAvailable, isValidHttpUrl, isWritableEnvKey, ONBOARDING_CODING_PLANS, ONBOARDING_DIRECT_PROVIDERS, ONBOARDING_LOCAL_PRESETS, resolveOnboardingPresetPath } from "./onboarding-presets";
 import { CustomEndpointForm, LocalModelForm, ModelProbeRow, type ProbeFeedback } from "./step-model-extra-paths";
 import { LocalDiscoveryCard } from "./local-discovery-card";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import s from "./onboarding-steps.module.css";
 
 const OAUTH_FALLBACK_MODELS: Record<string, string> = {
@@ -50,15 +51,6 @@ export interface StepModelSetupProps {
   onBack: () => void;
   onSkip: () => void;
   onSaved: () => void;
-}
-
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
 }
 
 export function StepModelSetup(props: StepModelSetupProps) {
@@ -551,6 +543,12 @@ function StepModelSetupInner({
         <h1>给 Hermes 接通一个 AI 大脑</h1>
         <p>只需选择最顺手的一种方式，随时可在「配置 → 模型」新增或切换其他模型。</p>
       </div>
+      <PlacementSlot slot="onboarding.model_setup" variant="compact" configured={alreadyConfigured} onApplyPreset={(preset) => {
+        if (preset.kind !== "select_model_provider") return;
+        const targetPath = resolveOnboardingPresetPath(preset.providerId);
+        if (targetPath === "direct") { switchPath("direct"); setDirectProviderId(preset.providerId); setDirectTouched(true); }
+        else if (targetPath === "subscription") { switchPath("subscription"); setCodingPlanId(preset.providerId); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }
+      }} />
 
       <LocalDiscoveryCard
         variant="onboarding"

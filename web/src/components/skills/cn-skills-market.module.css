@@ -1,0 +1,246 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.heroText {
+  min-width: 0;
+  max-width: 680px;
+}
+
+.heroTitle {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 32px;
+  letter-spacing: -0.02em;
+}
+
+.heroDesc {
+  margin: 8px 0 0;
+  color: var(--h-text-2);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.heroActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.summaryMeta {
+  font-size: 12px;
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  white-space: nowrap;
+}
+
+.revokedList {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.searchInput {
+  flex: 1 1 260px;
+  min-width: 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  font-size: 12px;
+  color: var(--h-text);
+}
+
+.searchInput:focus-within {
+  border-color: var(--h-accent-border);
+}
+
+.searchIcon {
+  color: var(--h-text-3);
+  flex: 0 0 auto;
+}
+
+.searchInput input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--h-text);
+  font-family: inherit;
+  min-width: 0;
+}
+
+.searchInput input::placeholder {
+  color: var(--h-text-3);
+}
+
+.categoryBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.categoryChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--h-font-ui);
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s, color 0.12s;
+}
+
+.categoryChip:hover {
+  border-color: var(--h-line-strong);
+  color: var(--h-text);
+}
+
+.categoryChip[data-active="true"] {
+  border-color: var(--h-accent);
+  background: var(--h-accent-soft);
+  color: var(--h-accent);
+}
+
+.categoryCount {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+  min-width: 0;
+}
+
+.cardHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cardTitleGroup {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--h-text);
+  overflow-wrap: anywhere;
+}
+
+.cardId {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardAction {
+  flex: 0 0 auto;
+}
+
+.cardDesc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--h-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cardMeta {
+  margin-top: auto;
+  padding-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+}
+
+.emptyPane {
+  padding: 32px 24px;
+  border: 1px dashed var(--h-line);
+  border-radius: var(--h-radius-md);
+  text-align: center;
+  color: var(--h-text-3);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (max-width: 960px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}

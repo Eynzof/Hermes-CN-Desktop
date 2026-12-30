@@ -929,6 +929,22 @@
   max-width: 780px;
   margin-bottom: 24px;
 }
+.marketSlot {
+  margin-bottom: 16px;
+}
+.marketSecondary {
+  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.marketSecondaryTitle {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
 .marketEyebrow {
   display: inline-flex;
   margin-bottom: 12px;

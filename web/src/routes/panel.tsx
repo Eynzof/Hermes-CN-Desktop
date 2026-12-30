@@ -11,6 +11,7 @@ import { isClosedHomeDraft } from "@/components/app-shell/workbench-chat-helpers
 import { FirstRunChecklist } from "@/components/panel/first-run-checklist";
 import { PanelComposer } from "@/components/panel/panel-composer";
 import { PanelHero } from "@/components/panel/panel-hero";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import s from "./panel.module.css";
 
 const TODAY_START_SEC = () => {
@@ -67,6 +68,11 @@ export function PanelRoute() {
           <PanelComposer />
           <div className={s.belowComposer} data-send-depart="below">
             <FirstRunChecklist sessionsCount={sessions.length} sessionsLoading={isLoading} />
+            <PlacementSlot
+              slot="chat.empty_state"
+              variant="compact"
+              className={s.emptyStateSlot}
+            />
           </div>
         </section>
 

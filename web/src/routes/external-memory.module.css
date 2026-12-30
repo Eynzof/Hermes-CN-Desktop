@@ -2,3 +2,7 @@
   width: 100%;
   min-width: 0;
 }
+
+.slot {
+  margin-bottom: 16px;
+}

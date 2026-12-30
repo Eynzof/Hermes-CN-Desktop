@@ -35,7 +35,9 @@ import {
   skillDirectory,
 } from "@/lib/skill-origin";
 import { SkillEditorPanel } from "@/components/skills/skill-editor-panel";
+import { CnSkillsMarketPanel } from "@/components/skills/cn-skills-market";
 import { getParkedSkillDraft } from "@/components/skills/skill-draft-store";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import lockStyles from "@/components/skills/skill-lock-badges.module.css";
 import s from "./skills.module.css";
 
@@ -704,39 +706,58 @@ export function UserEmptyState({
   );
 }
 
-export function SkillMarket() {
+export function SkillMarket({
+  profileOverride,
+  onOpenInstalledSkill,
+}: {
+  profileOverride?: string | null;
+  onOpenInstalledSkill?: (name: string) => void;
+} = {}) {
+  const externalGrid = (
+    <div className={s.marketGrid} aria-label="技能市场与目录">
+      {marketplaces.map((item) => (
+        <a key={item.url} className={s.marketCard} href={item.url} target="_blank" rel="noreferrer">
+          <div className={s.marketCardHead}>
+            <h2>{item.name}</h2>
+            <span>{item.host}</span>
+          </div>
+          <p className={s.marketTagline}>{item.tagline}</p>
+          <p className={s.marketWhy}>{item.why}</p>
+          <span className={s.marketCta}>
+            {item.cta}
+            <NavExternalIcon size={12} />
+          </span>
+        </a>
+      ))}
+    </div>
+  );
+
   return (
     <section className={s.marketPage}>
-      <div className={s.marketHero}>
-        <h1>去哪找好用的技能？</h1>
-        <p>
-          下面这几个网站都能找技能：有的像精选书单，帮你先筛一遍；有的像搜索引擎，
-          适合按场景慢慢淘。找到合适的，按页面上的说明安装到 Hermes 即可。
-        </p>
-      </div>
-
-      <div className={s.marketGrid} aria-label="技能市场与目录">
-        {marketplaces.map((item) => (
-          <a
-            key={item.url}
-            className={s.marketCard}
-            href={item.url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <div className={s.marketCardHead}>
-              <h2>{item.name}</h2>
-              <span>{item.host}</span>
+      <PlacementSlot slot="skills.market" className={s.marketSlot} />
+      <CnSkillsMarketPanel
+        profileOverride={profileOverride}
+        onOpenInstalledSkill={onOpenInstalledSkill}
+        renderExternalMarketplaces={(mode) =>
+          mode === "secondary" ? (
+            <div className={s.marketSecondary}>
+              <h2 className={s.marketSecondaryTitle}>更多社区技能目录</h2>
+              {externalGrid}
             </div>
-            <p className={s.marketTagline}>{item.tagline}</p>
-            <p className={s.marketWhy}>{item.why}</p>
-            <span className={s.marketCta}>
-              {item.cta}
-              <NavExternalIcon size={12} />
-            </span>
-          </a>
-        ))}
-      </div>
+          ) : (
+            <>
+              <div className={s.marketHero}>
+                <h1>去哪找好用的技能？</h1>
+                <p>
+                  下面这几个网站都能找技能：有的像精选书单，帮你先筛一遍；有的像搜索引擎，
+                  适合按场景慢慢淘。找到合适的，按页面上的说明安装到 Hermes 即可。
+                </p>
+              </div>
+              {externalGrid}
+            </>
+          )
+        }
+      />
     </section>
   );
 }

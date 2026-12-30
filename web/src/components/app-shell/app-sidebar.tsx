@@ -15,6 +15,7 @@ import { WorkbenchSidebar } from "./workbench-sidebar";
 import { CapabilitySidebar } from "./capability-sidebar";
 import { AdvancedSidebar } from "./advanced-sidebar";
 import { ShellBrandHeader } from "./shell-brand-header";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./app-shell.module.css";
 
@@ -116,6 +117,11 @@ export function AppSidebar() {
           data-top-aligned={compactRailBrand ? "true" : undefined}
         >
           <div className={s.paneContent}>{renderPaneBody()}</div>
+          <PlacementSlot
+            slot="sidebar.footer"
+            variant="compact"
+            className={s.sidebarFooterSlot}
+          />
         </div>
       </div>
     </>

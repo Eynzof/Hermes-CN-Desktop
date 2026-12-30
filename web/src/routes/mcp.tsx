@@ -23,13 +23,17 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   McpAddDialog,
   McpDeleteDialog,
+  McpDirectoryPanel,
   McpDiscoveryBanner,
   McpDiscoveryImportDialog,
   McpServerCard,
+  type McpAddDialogInitialValues,
   type McpBatchImportSummary,
 } from "@/components/mcp";
 import { errText } from "@/components/mcp/parse";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
+import { ErrorHintsCard } from "@/components/remote-config/error-hints-card";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
@@ -38,7 +42,10 @@ import s from "./mcp.module.css";
 // The v1.0 kernel no longer ships the official MCP catalog (/api/mcp/catalog is
 // empty and install returns 410), so servers are added by hand or imported from
 // local tools after explicit user confirmation.
-type Editor = { kind: "add" } | { kind: "delete"; name: string } | { kind: "import" };
+type Editor =
+  | { kind: "add"; initialValues?: McpAddDialogInitialValues }
+  | { kind: "delete"; name: string }
+  | { kind: "import" };
 
 type Notice = { tone: "ok" | "warn" | "err"; text: string };
 
@@ -300,20 +307,44 @@ function McpRouteInner({ profile }: { profile: string }) {
         />
       )}
 
+      <PlacementSlot
+        slot="mcp.directory"
+        configured={servers.length > 0}
+        className={s.slot}
+        onApplyPreset={(preset) => {
+          if (preset.kind === "mcp_template") {
+            setEditor({
+              kind: "add",
+              initialValues: {
+                name: preset.name,
+                transport: "http",
+                url: preset.url,
+                docsUrl: preset.docsUrl,
+              },
+            });
+          }
+        }}
+      />
+
       {notice && (
-        <div className={s.notice} data-tone={notice.tone}>
-          {notice.tone === "ok" ? (
-            <SysSuccessIcon size={16} className={s.noticeIcon} aria-hidden="true" />
-          ) : notice.tone === "err" ? (
-            <SysFailIcon size={16} className={s.noticeIcon} aria-hidden="true" />
-          ) : (
-            <SysWarnIcon size={16} className={s.noticeIcon} aria-hidden="true" />
-          )}
-          <span>{notice.text}</span>
-          <button type="button" className={s.noticeDismiss} onClick={() => setNotice(null)}>
-            知道了
-          </button>
-        </div>
+        <>
+          <div className={s.notice} data-tone={notice.tone}>
+            {notice.tone === "ok" ? (
+              <SysSuccessIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+            ) : notice.tone === "err" ? (
+              <SysFailIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+            ) : (
+              <SysWarnIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+            )}
+            <span>{notice.text}</span>
+            <button type="button" className={s.noticeDismiss} onClick={() => setNotice(null)}>
+              知道了
+            </button>
+          </div>
+          {notice.tone === "err" ? (
+            <ErrorHintsCard source="mcp" message={notice.text} className={s.slot} />
+          ) : null}
+        </>
       )}
 
       {/* ── 我的 MCP 服务 ── */}
@@ -335,6 +366,10 @@ function McpRouteInner({ profile }: { profile: string }) {
           <Button variant="outline" size="sm" onClick={() => void serversQuery.refetch()}>
             重试
           </Button>
+          <ErrorHintsCard
+            source="mcp"
+            message={serversQuery.error instanceof Error ? serversQuery.error.message : ""}
+          />
         </div>
       ) : isLoading ? (
         <LoadingState variant="block" label="正在加载 MCP 服务…" />
@@ -363,9 +398,15 @@ function McpRouteInner({ profile }: { profile: string }) {
         </div>
       )}
 
+      <McpDirectoryPanel
+        onPrefillRemote={(initialValues) => setEditor({ kind: "add", initialValues })}
+      />
+
       {editor?.kind === "add" && (
         <McpAddDialog
+          key={editor.initialValues?.url ?? "manual"}
           existingNames={existingNames}
+          initialValues={editor.initialValues}
           onClose={() => setEditor(null)}
           onSaved={() => runReload("服务已添加")}
         />

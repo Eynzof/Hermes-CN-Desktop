@@ -6,6 +6,8 @@ import {
   UiEyeOffIcon,
 } from "@hermes/icons";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
+import { ErrorHintsCard } from "@/components/remote-config/error-hints-card";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { apiModeDisplayName, chatEndpointPreviewUrl, type ProviderApiMode } from "@/lib/provider-catalog";
 import { ONBOARDING_LOCAL_PRESETS, type OnboardingLocalPreset } from "./onboarding-presets";
 import s from "./onboarding-steps.module.css";
@@ -50,10 +52,14 @@ export function ModelProbeRow({
       )}
 
       {probe.status === "error" && (
-        <div className={s.probeBanner} data-tone="error" role="alert">
-          <SysWarnIcon size={16} aria-hidden="true" />
-          <span>{probe.message}</span>
-        </div>
+        <>
+          <div className={s.probeBanner} data-tone="error" role="alert">
+            <SysWarnIcon size={16} aria-hidden="true" />
+            <span>{probe.message}</span>
+          </div>
+          <ErrorHintsCard source="provider" message={probe.message} />
+          <PlacementSlot slot="error.recovery" variant="compact" />
+        </>
       )}
     </div>
   );

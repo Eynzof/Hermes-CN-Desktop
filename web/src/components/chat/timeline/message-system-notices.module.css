@@ -116,3 +116,7 @@
 .errorDetailToggle:hover {
   color: var(--h-text-2);
 }
+
+.recoverySlot {
+  margin-top: var(--h-space-2);
+}
