@@ -29,6 +29,8 @@ import {
 import {
   __resetTelemetryGateForTests,
   __setDesktopIdentityForTests,
+  canRecordTelemetry,
+  isTelemetryEnvironmentSuppressed,
   resolveTelemetryUrl,
   resolveTelemetryUrlForIdentity,
 } from "./telemetry-gate";
@@ -964,5 +966,191 @@ describe("R1 P1 blockers (cross-profile scope, guide route gap, isolated builds,
     ]);
     expect(readGlobalV3State().featureLastSentAt).toBe(end);
     expect(readGlobalV3State().stabilityLastSentAt).toBe(end);
+  });
+});
+
+describe("D8 environment telemetry suppression", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    __resetTelemetryGateForTests();
+  });
+
+  it("suppresses telemetry for explicit disable env values regardless of override or test mode", () => {
+    for (const disableEnv of ["1", "true", "YES", "on", "  TrUe  ", true]) {
+      expect(
+        isTelemetryEnvironmentSuppressed({
+          disableEnv,
+          webdriver: false,
+          isDev: false,
+          isVitest: true,
+          telemetryUrlOverride: "http://127.0.0.1:8787/api/v1/telemetry",
+        }),
+      ).toBe(true);
+    }
+
+    for (const disableEnv of ["0", "false", "", "   ", undefined]) {
+      expect(
+        isTelemetryEnvironmentSuppressed({
+          disableEnv,
+          webdriver: false,
+          isDev: false,
+          isVitest: false,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it("suppresses automated browsers (webdriver=true) even in prod with an explicit override", () => {
+    expect(
+      isTelemetryEnvironmentSuppressed({
+        disableEnv: undefined,
+        webdriver: true,
+        isDev: false,
+        isVitest: false,
+        telemetryUrlOverride: "http://127.0.0.1:8787/api/v1/telemetry",
+      }),
+    ).toBe(true);
+  });
+
+  it("suppresses Vite dev servers without an explicit telemetry URL override", () => {
+    expect(
+      isTelemetryEnvironmentSuppressed({
+        disableEnv: undefined,
+        webdriver: false,
+        isDev: true,
+        isVitest: false,
+        telemetryUrlOverride: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      isTelemetryEnvironmentSuppressed({
+        disableEnv: undefined,
+        webdriver: false,
+        isDev: true,
+        isVitest: false,
+        telemetryUrlOverride: "",
+      }),
+    ).toBe(true);
+    expect(
+      isTelemetryEnvironmentSuppressed({
+        disableEnv: undefined,
+        webdriver: false,
+        isDev: true,
+        isVitest: false,
+        telemetryUrlOverride: "   ",
+      }),
+    ).toBe(true);
+    expect(
+      isTelemetryEnvironmentSuppressed({
+        disableEnv: undefined,
+        webdriver: false,
+        isDev: true,
+        isVitest: false,
+        telemetryUrlOverride: "http://127.0.0.1:8787/api/v1/telemetry",
+      }),
+    ).toBe(false);
+    expect(
+      isTelemetryEnvironmentSuppressed({
+        disableEnv: undefined,
+        webdriver: false,
+        isDev: true,
+        isVitest: true,
+        telemetryUrlOverride: undefined,
+      }),
+    ).toBe(false);
+    expect(
+      isTelemetryEnvironmentSuppressed({
+        disableEnv: undefined,
+        webdriver: false,
+        isDev: false,
+        isVitest: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps isTelemetryEnabled() true while blocking all telemetry calls when navigator.webdriver is true", async () => {
+    const start = Date.UTC(2026, 11, 25, 10, 0, 0);
+    const end = start + PING_INTERVAL_MS;
+    writeUiValue("hermes.telemetry-usage-min-allowed-at", start);
+    recordFeatureUsed("skills");
+    recordStabilityError("turn_error", "turn_timeout");
+    flushFeatureTelemetryBucket(start);
+    flushStabilityTelemetryBucket(start);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    vi.stubGlobal("navigator", { webdriver: true });
+    try {
+      expect(isTelemetryEnabled()).toBe(true);
+      expect(canRecordTelemetry()).toBe(false);
+
+      recordFeatureUsed("mcp");
+      recordStabilityError("turn_error", "turn_rate_limit");
+      expect(await sendTelemetryPingIfDue(end)).toBe(false);
+      expect(await sendTokenUsageTelemetryIfDue(end)).toBe(false);
+      reportPromoClick("deepseek");
+      reportUpdateOutcome({
+        component: "shell",
+        stage: "check",
+        outcome: "success",
+        durationMs: 100,
+        bytes: 0,
+      });
+      expect(await sendFeatureUsageTelemetryIfDue(end)).toBe(false);
+      expect(await sendStabilityTelemetryIfDue(end)).toBe(false);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(globalThis, "navigator", originalDescriptor);
+      } else {
+        vi.unstubAllGlobals();
+      }
+    }
+
+    // Only pre-suppression records exist; events recorded under webdriver were dropped.
+    expect(snapshotFeatureTelemetryForReport().items).toEqual([
+      expect.objectContaining({ feature_id: "skills", used_count: 1 }),
+    ]);
+    expect(snapshotStabilityErrorsForReport().errors).toEqual([
+      expect.objectContaining({ error_code: "turn_timeout", count: 1 }),
+    ]);
+  });
+
+  it("keeps isTelemetryEnabled() true while blocking all telemetry calls when VITE_HERMES_DISABLE_TELEMETRY=1", async () => {
+    const start = Date.UTC(2026, 11, 26, 10, 0, 0);
+    const end = start + PING_INTERVAL_MS;
+    writeUiValue("hermes.telemetry-usage-min-allowed-at", start);
+    recordFeatureUsed("skills");
+    recordStabilityError("turn_error", "turn_timeout");
+    flushFeatureTelemetryBucket(start);
+    flushStabilityTelemetryBucket(start);
+
+    vi.stubEnv("VITE_HERMES_DISABLE_TELEMETRY", "1");
+    expect(isTelemetryEnabled()).toBe(true);
+    expect(canRecordTelemetry()).toBe(false);
+
+    recordFeatureUsed("mcp");
+    recordStabilityError("turn_error", "turn_rate_limit");
+    expect(await sendTelemetryPingIfDue(end)).toBe(false);
+    expect(await sendTokenUsageTelemetryIfDue(end)).toBe(false);
+    reportPromoClick("deepseek");
+    reportUpdateOutcome({
+      component: "shell",
+      stage: "check",
+      outcome: "success",
+      durationMs: 100,
+      bytes: 0,
+    });
+    expect(await sendFeatureUsageTelemetryIfDue(end)).toBe(false);
+    expect(await sendStabilityTelemetryIfDue(end)).toBe(false);
+    expect(mockedFetch).not.toHaveBeenCalled();
+
+    vi.unstubAllEnvs();
+    expect(snapshotFeatureTelemetryForReport().items).toEqual([
+      expect.objectContaining({ feature_id: "skills", used_count: 1 }),
+    ]);
+    expect(snapshotStabilityErrorsForReport().errors).toEqual([
+      expect.objectContaining({ error_code: "turn_timeout", count: 1 }),
+    ]);
   });
 });

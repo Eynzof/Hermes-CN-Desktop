@@ -63,6 +63,9 @@ export default defineConfig({
         // A v1.0 Desktop backend no longer injects its token into the page;
         // the dev server hands this pinned one to the browser instead.
         HERMES_DASHBOARD_SESSION_TOKEN: DASHBOARD_TOKEN,
+        // Prevent Playwright CI/local E2E from posting fake pings to the
+        // production telemetry Hub.
+        VITE_HERMES_DISABLE_TELEMETRY: "1",
       },
     },
     ...(wanderMemoryE2E
