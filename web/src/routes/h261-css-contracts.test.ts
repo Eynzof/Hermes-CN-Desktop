@@ -10,7 +10,7 @@ function ruleBlock(source: string, selector: string): string {
   return match?.[1] ?? "";
 }
 
-describe("H261 CSS regression contracts (Items 1, 2, 3, 5c)", () => {
+describe("H261 CSS regression contracts (Items 1, 2, 3, 5c, 8)", () => {
   it("Item 1: global.css no longer sets hanging-punctuation anywhere (WKWebView clipped right parens)", () => {
     const globalCss = read("../styles/global.css");
     expect(globalCss).not.toMatch(/hanging-punctuation\s*:/);
@@ -52,16 +52,6 @@ describe("H261 CSS regression contracts (Items 1, 2, 3, 5c)", () => {
     expect(localModal).toContain("width: min(920px, calc(100vw - 48px));");
     expect(localModal).toContain("max-width: min(920px, calc(100vw - 48px));");
     expect(localModal).toContain("max-height: min(760px, calc(100vh - 48px));");
-  });
-
-  it("Item 7: uncategorized-divider.module.css uses an inline 12px flex-shrink-0 spinnerRing without position: absolute", () => {
-    const dividerCss = read("../components/app-shell/uncategorized-divider.module.css");
-    const spinnerRule = ruleBlock(dividerCss, ".spinnerRing");
-    expect(spinnerRule).not.toContain("position: absolute");
-    expect(spinnerRule).toContain("flex-shrink: 0;");
-    expect(spinnerRule).toContain("width: 12px;");
-    expect(spinnerRule).toContain("height: 12px;");
-    expect(dividerCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.spinnerRing[\s\S]*?animation:\s*none;/);
   });
 
   it("Item 8: command-palette.module.css locks fixed dialog height so switching to empty tabs never shrinks or jumps", () => {

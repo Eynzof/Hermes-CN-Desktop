@@ -1,5 +1,4 @@
 import {
-  AiSkillsIcon,
   CtrlPlusIcon,
   SysWarnIcon,
 } from "@hermes/icons";
@@ -11,13 +10,14 @@ export interface UncategorizedDividerProps {
   count: number;
   alertCount?: number;
   hasErrorAlert?: boolean;
-  isAnalyzing: boolean;
-  canOrganize: boolean;
+  /** Retained for caller compatibility; sidebar organize entry is hidden in this release. */
+  isAnalyzing?: boolean;
+  canOrganize?: boolean;
   isDropTarget?: boolean;
   hasCustomOrder?: boolean;
   onToggleCollapsed: () => void;
-  onTriggerOrganize: () => void;
-  onCancelOrganize: () => void;
+  onTriggerOrganize?: () => void;
+  onCancelOrganize?: () => void;
   onNewChat: () => void;
   onResetOrder?: () => void;
 }
@@ -27,17 +27,12 @@ export function UncategorizedDivider({
   count,
   alertCount = 0,
   hasErrorAlert = false,
-  isAnalyzing,
-  canOrganize,
   isDropTarget = false,
   hasCustomOrder = false,
   onToggleCollapsed,
-  onTriggerOrganize,
-  onCancelOrganize,
   onNewChat,
   onResetOrder,
 }: UncategorizedDividerProps) {
-  const organizeLabel = isAnalyzing ? "取消整理" : "一键整理";
   const collapseLabel = collapsed ? "展开未归类对话" : "折叠未归类对话";
 
   return (
@@ -95,33 +90,6 @@ export function UncategorizedDivider({
             按时间排序
           </button>
         ) : null}
-
-        <span className={s.iconBtnWrap}>
-          <button
-            type="button"
-            className={s.organizeBtn}
-            data-testid="uncategorized-organize-btn"
-            data-analyzing={isAnalyzing ? "true" : undefined}
-            aria-label={organizeLabel}
-            aria-busy={isAnalyzing || undefined}
-            disabled={!isAnalyzing && !canOrganize}
-            onClick={isAnalyzing ? onCancelOrganize : onTriggerOrganize}
-          >
-            {isAnalyzing ? (
-              <span
-                className={s.spinnerRing}
-                data-testid="uncategorized-organize-spinner"
-                aria-hidden="true"
-              />
-            ) : (
-              <AiSkillsIcon size={12} aria-hidden="true" />
-            )}
-            <span className={s.organizeBtnText}>{isAnalyzing ? "整理中" : "整理"}</span>
-          </button>
-          <span className={s.tooltip} role="tooltip">
-            {organizeLabel}
-          </span>
-        </span>
 
         <span className={s.iconBtnWrap}>
           <button

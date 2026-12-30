@@ -5,63 +5,87 @@ import { UncategorizedDivider } from "./uncategorized-divider";
 
 afterEach(cleanup);
 
-describe("H261 Item 7: UncategorizedDivider analyzing spinner layout & cancel interaction", () => {
-  it("renders inline spinner with '整理中' text (no close-icon overlap), preserves '取消整理' label/tooltip, and cancels on click", () => {
+describe("UncategorizedDivider: 侧栏不再暴露「整理」入口，保留未归类/排序/新建/折叠功能", () => {
+  it("展开态与分析态均不渲染整理按钮和整理提示，并保留按时间排序、新建对话与折叠按钮", () => {
+    const onToggleCollapsed = vi.fn();
+    const onNewChat = vi.fn();
+    const onResetOrder = vi.fn();
     const onTriggerOrganize = vi.fn();
     const onCancelOrganize = vi.fn();
 
-    render(
-      <UncategorizedDivider
-        collapsed={false}
-        count={4}
-        isAnalyzing
-        canOrganize
-        onToggleCollapsed={vi.fn()}
-        onTriggerOrganize={onTriggerOrganize}
-        onCancelOrganize={onCancelOrganize}
-        onNewChat={vi.fn()}
-      />,
-    );
-
-    const btn = screen.getByTestId("uncategorized-organize-btn");
-    expect(btn.getAttribute("data-analyzing")).toBe("true");
-    expect(btn.getAttribute("aria-label")).toBe("取消整理");
-    expect(btn.getAttribute("aria-busy")).toBe("true");
-    expect(btn.textContent).toBe("整理中");
-    expect(btn.querySelector('[data-testid="uncategorized-organize-spinner"]')).toBeTruthy();
-    expect(btn.querySelector("svg")).toBeNull();
-    expect(screen.getByRole("tooltip").textContent).toBe("取消整理");
-
-    fireEvent.click(btn);
-    expect(onCancelOrganize).toHaveBeenCalledTimes(1);
-    expect(onTriggerOrganize).not.toHaveBeenCalled();
-  });
-
-  it("renders idle '整理' state and triggers organize on click", () => {
-    const onTriggerOrganize = vi.fn();
-    const onCancelOrganize = vi.fn();
-
-    render(
+    const { rerender } = render(
       <UncategorizedDivider
         collapsed={false}
         count={4}
         isAnalyzing={false}
         canOrganize
-        onToggleCollapsed={vi.fn()}
+        hasCustomOrder
+        onToggleCollapsed={onToggleCollapsed}
         onTriggerOrganize={onTriggerOrganize}
         onCancelOrganize={onCancelOrganize}
+        onNewChat={onNewChat}
+        onResetOrder={onResetOrder}
+      />,
+    );
+
+    expect(screen.queryByTestId("uncategorized-organize-btn")).toBeNull();
+    expect(screen.queryByTestId("uncategorized-organize-spinner")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByText("整理")).toBeNull();
+    expect(screen.queryByText("一键整理")).toBeNull();
+
+    // Sort reset, new chat, and collapse controls stay intact
+    fireEvent.click(screen.getByRole("button", { name: "按时间排序" }));
+    expect(onResetOrder).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("uncategorized-new-chat-btn"));
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("uncategorized-chevron-btn"));
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+
+    // Even if legacy isAnalyzing prop is true, no organize button is exposed
+    rerender(
+      <UncategorizedDivider
+        collapsed={false}
+        count={4}
+        isAnalyzing
+        canOrganize
+        onToggleCollapsed={onToggleCollapsed}
+        onTriggerOrganize={onTriggerOrganize}
+        onCancelOrganize={onCancelOrganize}
+        onNewChat={onNewChat}
+      />,
+    );
+    expect(screen.queryByTestId("uncategorized-organize-btn")).toBeNull();
+    expect(screen.queryByTestId("uncategorized-organize-spinner")).toBeNull();
+    expect(onTriggerOrganize).not.toHaveBeenCalled();
+    expect(onCancelOrganize).not.toHaveBeenCalled();
+  });
+
+  it("折叠态正常展示未归类胶囊、计数、告警徽标与新建对话按钮", () => {
+    const onToggleCollapsed = vi.fn();
+    render(
+      <UncategorizedDivider
+        collapsed
+        count={3}
+        alertCount={1}
+        hasErrorAlert
+        isAnalyzing={false}
+        canOrganize
+        onToggleCollapsed={onToggleCollapsed}
+        onTriggerOrganize={vi.fn()}
+        onCancelOrganize={vi.fn()}
         onNewChat={vi.fn()}
       />,
     );
 
-    const btn = screen.getByTestId("uncategorized-organize-btn");
-    expect(btn.getAttribute("data-analyzing")).toBeNull();
-    expect(btn.getAttribute("aria-label")).toBe("一键整理");
-    expect(btn.textContent).toBe("整理");
-    expect(btn.querySelector('[data-testid="uncategorized-organize-spinner"]')).toBeNull();
-
-    fireEvent.click(btn);
-    expect(onTriggerOrganize).toHaveBeenCalledTimes(1);
-    expect(onCancelOrganize).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("uncategorized-organize-btn")).toBeNull();
+    expect(screen.getByText("未归类")).toBeTruthy();
+    expect(screen.getByTestId("uncategorized-count").textContent).toBe("3");
+    expect(screen.getByTestId("uncategorized-alert-badge")).toBeTruthy();
+    expect(screen.getByTestId("uncategorized-new-chat-btn")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("uncategorized-divider-toggle"));
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
   });
 });

@@ -336,12 +336,12 @@
 .localPresetCard code {
   max-width: 100%;
   overflow: hidden;
-  padding: 4px 8px;
+  padding: 4px;
   border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   color: var(--h-text);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
