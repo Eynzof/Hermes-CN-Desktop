@@ -6,9 +6,10 @@ import {
   MODEL_OPTIONS_FALLBACK_TTL_MS,
   subscribeModelOptionsInvalidation,
 } from "@/lib/model-options-cache";
+import { formatOperationError } from "@/lib/error-normalizer";
 
 function messageFromError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error || "加载失败");
+  return formatOperationError(error, "加载模型列表", "connection");
 }
 
 interface UseComposerModelOptionsArgs {

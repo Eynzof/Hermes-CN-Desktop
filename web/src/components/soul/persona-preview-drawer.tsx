@@ -10,6 +10,7 @@ import { Alert, Button, Dialog, Drawer } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import type { PersonaMarketItem } from "@/lib/persona-market";
 import { formatChars } from "@/lib/soul-format";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { getPersonaCategoryIcon } from "@/lib/soul-persona-icons";
 import {
   PERSONA_OVERWRITE_DIALOG_DESCRIPTION,
@@ -95,7 +96,7 @@ export function PersonaPreviewDrawer({
       setPendingAction(null);
     } catch (err) {
       setPendingAction(null);
-      setLocalError(sanitizeSoulCopy(err instanceof Error ? err.message : String(err)));
+      setLocalError(sanitizeSoulCopy(formatOperationError(err, "应用人格模板")));
     }
   };
 
@@ -116,7 +117,7 @@ export function PersonaPreviewDrawer({
       await onSaveAsPreset(prompt, persona);
       setLastFeedback("preset");
     } catch (err) {
-      setLocalError(sanitizeSoulCopy(err instanceof Error ? err.message : String(err)));
+      setLocalError(sanitizeSoulCopy(formatOperationError(err, "保存人格预设")));
     } finally {
       setSavingPreset(false);
     }

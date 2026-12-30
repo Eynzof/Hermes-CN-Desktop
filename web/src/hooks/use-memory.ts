@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { fetchJSON, isRouteUnsupportedError, postJSON, putJSON, raceAbort } from "@/lib/transport";
+import { isRouteUnsupportedError } from "@/lib/http-error";
+import { fetchJSON, postJSON, putJSON, raceAbort } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { useActiveProfileName } from "@/hooks/use-profiles";

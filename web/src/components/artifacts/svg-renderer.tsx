@@ -11,6 +11,7 @@ import {
   saveArtifactExportFile,
   saveArtifactTextExport,
 } from "@/hooks/use-artifacts";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { sanitizeExportFilename } from "./artifact-meta";
 import s from "./artifacts.module.css";
 
@@ -92,7 +93,10 @@ export function SvgRenderer({ title, svgContent, onNotice }: SvgRendererProps) {
       const saved = await saveArtifactTextExport(filename, sanitized, "image/svg+xml;charset=utf-8");
       if (saved) onNotice?.("ok", `已导出 SVG：${saved}`);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "导出 SVG 失败");
+      onNotice?.(
+        "error",
+        classifyOperationError(error, { domain: "operation", action: "导出 SVG" }).title,
+      );
     }
   };
 
@@ -104,7 +108,10 @@ export function SvgRenderer({ title, svgContent, onNotice }: SvgRendererProps) {
       const saved = await saveArtifactExportFile(filename, pngBase64, "image/png");
       if (saved) onNotice?.("ok", `已导出 PNG：${saved}`);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "导出 PNG 失败");
+      onNotice?.(
+        "error",
+        classifyOperationError(error, { domain: "operation", action: "导出 PNG" }).title,
+      );
     } finally {
       setConverting(false);
     }

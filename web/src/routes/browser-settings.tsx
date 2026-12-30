@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
@@ -98,7 +99,7 @@ export function BrowserSettingsRoute() {
       if (res.needs_nous_auth) setNeedsNousNotice(true);
       setActionSaved(`已将浏览器后端切换为 ${providerName}`);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "切换浏览器后端失败");
+      setActionError(formatOperationError(err, "切换浏览器后端"));
     }
   };
 
@@ -109,7 +110,7 @@ export function BrowserSettingsRoute() {
       await runPostSetup.mutateAsync(key);
       setWatchingSetup(true);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "启动安装失败");
+      setActionError(formatOperationError(err, "启动安装"));
     }
   };
 
@@ -119,7 +120,7 @@ export function BrowserSettingsRoute() {
       await patchConfig.mutateAsync({ browser: { [key]: value } });
       setActionSaved("浏览器参数已保存");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "保存失败");
+      setActionError(formatOperationError(err, "保存浏览器参数"));
     }
   };
 

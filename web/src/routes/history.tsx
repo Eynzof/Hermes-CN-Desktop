@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -514,7 +515,7 @@ export function HistoryRoute() {
       await renameSession(session.id, title, { setSessionTitle, resumeSession }, ownerOf(session));
       closeRename();
     } catch (error) {
-      setRenameError(error instanceof Error ? error.message : "重命名失败");
+      setRenameError(formatOperationError(error, "重命名对话"));
     } finally {
       setRenameSaving(false);
     }
@@ -536,7 +537,7 @@ export function HistoryRoute() {
       try {
         await exportSessionJson(session.id, ownerOf(session));
       } catch (error) {
-        setExportError(error instanceof Error ? error.message : "导出对话失败");
+        setExportError(formatOperationError(error, "导出对话"));
       }
     },
     [ownerOf],

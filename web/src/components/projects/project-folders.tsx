@@ -6,6 +6,7 @@ import { usePickFolder } from "@/hooks/use-pick-folder";
 import { describeRelocateResult, useWorkspaceActions } from "@/hooks/use-workspace-actions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useConfirm } from "@/lib/use-confirm";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import {
   addWorkspaceProjectFolder,
   removeWorkspaceProjectFolder,
@@ -24,7 +25,10 @@ interface ProjectFoldersProps {
 type Notice = { tone: "ok" | "error"; text: string } | null;
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return classifyOperationError(error, {
+    domain: "operation",
+    fallbackTitle: "操作失败，请稍后重试",
+  }).title;
 }
 
 /**

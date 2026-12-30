@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useYoloMode } from "@/hooks/use-yolo-mode";
 import { normalizeApprovalMode } from "@/lib/approval-mode";
+import { formatOperationError } from "@/lib/error-normalizer";
 import type { useGateway } from "@/hooks/use-gateway";
 import { isSessionYoloUnsupportedError } from "./session-yolo-toggle";
 
@@ -112,8 +113,7 @@ export function useSessionYolo({
           setUnsupported(true);
           setNotice(UNSUPPORTED_NOTICE);
         } else {
-          const msg = error instanceof Error ? error.message : String(error);
-          setNotice(`切换本会话 YOLO 失败：${msg || "请检查连接后重试"}`);
+          setNotice(formatOperationError(error, "切换本会话 YOLO", "connection"));
         }
       } finally {
         setBusy(false);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useSearchParams } from "react-router-dom";
 import {
   ChatSearchIcon,
@@ -549,7 +550,7 @@ export function SkillsRoute() {
       ) : isError && !skills?.length && !activeEditingTarget ? (
         <div className={s.statePane} role="alert">
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <span>技能加载失败：{error instanceof Error ? error.message : "未知错误"}</span>
+            <span>{formatOperationError(error, "加载技能")}</span>
             <Button type="button" variant="outline" size="sm" disabled={isFetching} loading={isFetching} onClick={() => void refetch()}>
               重试
             </Button>

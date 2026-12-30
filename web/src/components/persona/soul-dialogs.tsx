@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
 import { Button, Dialog, Input } from "@hermes/shared-ui";
 import { SOUL_PRESET_NAME_MAX } from "@/lib/soul-store";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { SoulDiffView } from "./soul-diff-view";
 import s from "./soul-workbench.module.css";
 
@@ -113,7 +114,7 @@ export function SoulPresetNameDialog({
       await request.onSubmit(name);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOperationError(err, "保存预设"));
     } finally {
       setPending(false);
     }

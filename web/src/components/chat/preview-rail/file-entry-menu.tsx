@@ -16,6 +16,7 @@ import {
   DocFolderOpenIcon,
 } from "@hermes/icons";
 import { isSafeLocalRevealPath } from "@/lib/markdown-local-path";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { detectHostOS, runtime } from "@/lib/runtime";
 import s from "./file-entry-menu.module.css";
 
@@ -100,7 +101,7 @@ export function useFileEntryActions({ workspaceRoot }: { workspaceRoot: string }
       } catch (err) {
         showFeedback({
           tone: "error",
-          text: `定位目录失败：${err instanceof Error ? err.message : String(err)}`,
+          text: formatOperationError(err, "定位目录"),
         });
       }
     },
@@ -117,7 +118,7 @@ export function useFileEntryActions({ workspaceRoot }: { workspaceRoot: string }
       } catch (err) {
         showFeedback({
           tone: "error",
-          text: `复制路径失败：${err instanceof Error ? err.message : String(err)}`,
+          text: formatOperationError(err, "复制路径"),
         });
       }
     },
@@ -134,7 +135,7 @@ export function useFileEntryActions({ workspaceRoot }: { workspaceRoot: string }
       } catch (err) {
         showFeedback({
           tone: "error",
-          text: `复制文件名失败：${err instanceof Error ? err.message : String(err)}`,
+          text: formatOperationError(err, "复制文件名"),
         });
       }
     },

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
@@ -184,7 +185,7 @@ function LegacyConfigMigrationRoute() {
         setMessage("没有找到可以迁移的 Hermes 配置。可以点“手动选择目录”，选中已有的 .hermes 文件夹。");
       }
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : "扫描失败");
+      if (mountedRef.current) setError(formatOperationError(err, "扫描配置"));
     } finally {
       if (mountedRef.current) setLoading(false);
     }
@@ -231,7 +232,7 @@ function LegacyConfigMigrationRoute() {
       await queryClient.invalidateQueries();
       setMessage(`已迁移到档案 ${result.targetProfileName ?? "default"}，内核已重启。`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "迁移失败");
+      setError(formatOperationError(err, "迁移配置"));
     } finally {
       setSwitching({ active: false });
       setImporting(false);
@@ -325,7 +326,7 @@ function ConfigMigrationAssistantRoute() {
       setPrefill({ text: prompt, nonce: Date.now() });
       navigate("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "迁移说明没能准备好，请稍后重试");
+      setError(formatOperationError(err, "准备迁移说明"));
     } finally {
       setPreparing(false);
     }
@@ -340,7 +341,7 @@ function ConfigMigrationAssistantRoute() {
       await navigator.clipboard.writeText(prompt);
       setMessage("已复制迁移说明，可以粘贴到任意 Hermes 对话里使用。");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "复制迁移说明失败");
+      setError(formatOperationError(err, "复制迁移说明"));
     } finally {
       setCopying(false);
     }

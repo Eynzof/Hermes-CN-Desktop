@@ -4,6 +4,7 @@ import { Alert, Button, Input } from "@hermes/shared-ui";
 import { useDeleteEnv, useSetEnv } from "@/hooks/use-env";
 import { useSaveToolsetEnv, type ConfigurableToolsetName } from "@/hooks/use-toolset-config";
 import { openExternalUrl } from "@/lib/external-links";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { reportPromoClick } from "@/lib/telemetry";
 import { CapabilityBrandIcon } from "./capability-brand-icon";
 import s from "./capability-hub.module.css";
@@ -69,7 +70,7 @@ export function InlineEnvKeyCard({
       setDraft("");
       setFeedback({ tone: "ok", text: `已保存 ${envKey}` });
     } catch (err) {
-      setFeedback({ tone: "err", text: err instanceof Error ? err.message : "保存失败" });
+      setFeedback({ tone: "err", text: formatOperationError(err, "保存") });
     }
   };
 
@@ -82,7 +83,7 @@ export function InlineEnvKeyCard({
       setDraft("");
       setFeedback({ tone: "ok", text: `已删除 ${envKey}` });
     } catch (err) {
-      setFeedback({ tone: "err", text: err instanceof Error ? err.message : "删除失败" });
+      setFeedback({ tone: "err", text: formatOperationError(err, "删除") });
     }
   };
 

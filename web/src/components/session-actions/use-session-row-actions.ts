@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { SessionSummary } from "@hermes/protocol";
 import { exportSessionJson } from "@/lib/session-export";
+import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
 import { renameSession, type RenameDeps } from "@/lib/session-rename";
 import { togglePinnedSession, unpinScopedSessions } from "@/lib/session-ui-state";
 import {
@@ -152,7 +153,7 @@ export function useSessionRowActions({
         setRenameError("");
         return;
       }
-      setRenameError(error instanceof Error ? error.message : "重命名失败");
+      setRenameError(formatOperationError(error, "重命名对话"));
     } finally {
       setRenameSaving(false);
     }
@@ -175,7 +176,9 @@ export function useSessionRowActions({
       try {
         await exportSessionJson(session.id, session.profile ?? profile);
       } catch (error) {
-        setExportError(error instanceof Error ? error.message : "导出对话失败");
+        setExportError(
+          classifyOperationError(error, { domain: "operation", action: "导出对话" }).title,
+        );
       }
     },
     [profile],

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { deleteJSON, fetchJSON, httpErrorDetailOf, isRouteUnsupportedError, postJSON, putJSON } from "@/lib/transport";
+import { httpErrorDetailOf, isRouteUnsupportedError } from "@/lib/http-error";
+import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";

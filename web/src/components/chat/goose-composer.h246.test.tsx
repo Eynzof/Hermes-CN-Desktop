@@ -391,7 +391,7 @@ describe("H246 1.6 focus restore after model selection", () => {
     fireEvent.click(document.querySelector<HTMLButtonElement>('button[data-role="model-picker"]')!);
     fireEvent.click(await screen.findByText("gpt-5.4"));
 
-    await waitFor(() => expect(screen.getByText(/provider rejected model/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/操作失败，请稍后重试/)).toBeTruthy());
     await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
     expect(document.activeElement).not.toBe(textarea);
   });

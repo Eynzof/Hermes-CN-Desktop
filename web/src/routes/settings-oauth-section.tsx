@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useQueryClient } from "@tanstack/react-query";
 import type { OAuthProvider, OAuthStartResponse } from "@hermes/protocol";
 import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
@@ -187,7 +188,7 @@ export function OAuthProvidersSection({
         <div className={s.oauthHeader}>
           <div>
             <div className={s.oauthTitle}>OAuth 登录</div>
-            <div className={s.oauthDesc}>登录状态加载失败：{error instanceof Error ? error.message : String(error)}</div>
+            <div className={s.oauthDesc}>{formatOperationError(error, "加载登录状态")}</div>
           </div>
           <ButtonGroup><Button variant="outline" onClick={() => void refetch()}>重试</Button></ButtonGroup>
         </div>
@@ -430,7 +431,7 @@ export function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider
       }
     }).catch((err) => {
       if (disposed) return;
-      setErrorMsg(err instanceof Error ? err.message : "没能开始登录，请重试");
+      setErrorMsg(formatOperationError(err, "开始登录"));
       setPhase("error");
     });
     return () => { disposed = true; };
@@ -481,7 +482,7 @@ export function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider
     setErrorMsg(
       isFatalOAuthPollError(polling.error)
         ? "授权会话已失效或已过期，请重新登录"
-        : (polling.error instanceof Error ? polling.error.message : "轮询授权状态失败，请重试"),
+        : formatOperationError(polling.error, "查询授权状态"),
     );
   }, [phase, polling.error, polling.errorUpdateCount, polling.isError]);
 
@@ -511,7 +512,7 @@ export function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider
     } catch (err) {
       if (!mountedRef.current) return;
       setPhase("error");
-      setErrorMsg(err instanceof Error ? err.message : "提交失败，请重试");
+      setErrorMsg(formatOperationError(err, "提交授权码"));
     } finally {
       submittingRef.current = false;
     }

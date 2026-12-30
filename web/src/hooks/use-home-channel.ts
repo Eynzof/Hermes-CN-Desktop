@@ -14,6 +14,7 @@ import {
 } from "@hermes/protocol";
 import type { ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { isHttpStatus } from "@/lib/http-error";
 import {
   buildDeleteHomeChannelUrl,
   buildMessagingChannelsUrl,
@@ -396,7 +397,7 @@ export function useDisconnectMessagingPlatform(platform: ImOnboardingPlatform) {
               throw makeStaleAbortError();
             }
             const msg = error instanceof Error ? error.message : String(error ?? "");
-            if (!/^HTTP\s+404\b/i.test(msg.trim())) {
+            if (!isHttpStatus(error, 404)) {
               failedKeys.push(key);
               if (msg.trim() && !failedReasons.includes(msg.trim())) {
                 failedReasons.push(msg.trim());

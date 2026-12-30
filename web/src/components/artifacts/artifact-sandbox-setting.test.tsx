@@ -103,7 +103,8 @@ describe("ArtifactSandboxOfflineSetting", () => {
       expect(screen.getByText("状态读取失败")).toBeTruthy();
     });
     expect(screen.queryByText(/已关闭/)).toBeNull();
-    expect(screen.getByRole("alert").textContent).toContain("sandbox ipc timeout");
+    expect(screen.getByRole("alert").textContent).toContain("读取沙箱状态失败");
+    expect(screen.getByRole("alert").textContent).not.toContain("sandbox ipc timeout");
     const offRadio = screen.getByRole("radio", { name: "关闭" }) as HTMLButtonElement;
     const onRadio = screen.getByRole("radio", { name: "开启" }) as HTMLButtonElement;
     expect(offRadio.disabled).toBe(true);

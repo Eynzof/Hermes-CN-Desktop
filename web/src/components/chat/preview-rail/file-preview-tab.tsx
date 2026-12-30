@@ -24,6 +24,7 @@ import {
 } from "@hermes/icons";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { useFsList } from "@/hooks/use-fs-list";
+import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
 import { detectHostOS, type FilePreview } from "@/lib/runtime";
 import {
   buildBreadcrumbs,
@@ -225,7 +226,12 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
         .catch((err) => {
           if (cancelled) return;
           setPreview(null);
-          setLoadError(err instanceof Error ? err.message : String(err));
+          setLoadError(
+            classifyOperationError(err, {
+              domain: "operation",
+              fallbackTitle: "请稍后重试",
+            }).title,
+          );
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
@@ -580,7 +586,7 @@ function FileViewer({
         setConflict(false);
         onReload();
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
+        setSaveError(formatOperationError(err, "保存文件"));
       } finally {
         setSaving(false);
       }

@@ -341,7 +341,8 @@ describe("ProfilesRoute Master-Detail workbench", () => {
 
     fireEvent.click(within(switchDialog).getByRole("button", { name: "确认切换" }));
     expect(mocks.setActiveMutate).toHaveBeenCalledWith("archivist", expect.any(Object));
-    expect(await screen.findByText("native switch rejected")).toBeTruthy();
+    expect(await screen.findByText(/切换档案失败/)).toBeTruthy();
+    expect(screen.queryByText(/native switch rejected/)).toBeNull();
 
     // 删除档案二次确认
     fireEvent.click(screen.getByRole("button", { name: "删除档案" }));

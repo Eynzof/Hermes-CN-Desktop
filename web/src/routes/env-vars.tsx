@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useStore } from "jotai";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import type { EnvVarInfo } from "@hermes/protocol";
@@ -123,7 +124,7 @@ function EnvVarsSectionInner({ profile }: { profile: string }) {
       setActionSaved(`已保存 ${key}`);
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setActionError(err instanceof Error ? err.message : "保存失败");
+      setActionError(formatOperationError(err, "保存环境变量"));
     }
   };
 
@@ -143,7 +144,7 @@ function EnvVarsSectionInner({ profile }: { profile: string }) {
       setActionSaved(`已删除 ${key}`);
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setActionError(err instanceof Error ? err.message : "删除失败");
+      setActionError(formatOperationError(err, "删除环境变量"));
     }
   };
 
@@ -164,7 +165,7 @@ function EnvVarsSectionInner({ profile }: { profile: string }) {
       setRevealed((prev) => ({ ...prev, [key]: res.value }));
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setActionError(err instanceof Error ? err.message : "读取明文失败");
+      setActionError(formatOperationError(err, "读取明文"));
     }
   };
 
@@ -179,7 +180,7 @@ function EnvVarsSectionInner({ profile }: { profile: string }) {
         title="无法读取环境变量"
         actions={<Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>重试</Button>}
       >
-        <p>{error instanceof Error ? error.message : "请确认内核已就绪。"}</p>
+        <p>{formatOperationError(error, "读取环境变量")}</p>
       </Alert>
     );
   }

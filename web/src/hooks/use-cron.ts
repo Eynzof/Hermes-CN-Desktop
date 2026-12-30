@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
-import { fetchJSON, isHttpStatus, postJSON, putJSON, deleteJSON } from "@/lib/transport";
+import { isHttpStatus } from "@/lib/http-error";
+import { fetchJSON, postJSON, putJSON, deleteJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { runtime } from "@/lib/runtime";
 import { sessionStorageKey } from "@/lib/connection-scope";

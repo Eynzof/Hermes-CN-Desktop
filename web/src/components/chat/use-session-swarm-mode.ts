@@ -20,6 +20,7 @@ export function isSessionSwarmModeUnsupportedError(error: unknown): boolean {
       return true;
     }
   }
+  // copy-allow: inspected for error classification, never rendered raw
   const message = error instanceof Error ? error.message : String(error ?? "");
   return /method not found|-32601|unknown config key|not supported|unsupported/i.test(message);
 }

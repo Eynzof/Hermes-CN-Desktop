@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import type { Dispatch, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react";
 import { useAtomValue, useStore } from "jotai";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -1109,11 +1110,11 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       });
     } catch (error) {
       if (!isScopeActive(startGen) || probeGenerationRef.current !== probeGen) return;
-      const rawMessage = error instanceof Error ? error.message : String(error);
+      const msg = formatOperationError(error, "测试连接", "connection");
       setProbeState({
         providerId: selectedProvider.id,
         status: "error",
-        message: redactProbeSecret(rawMessage, submittedSecrets),
+        message: redactProbeSecret(msg, submittedSecrets),
       });
     }
   }, [
@@ -1319,7 +1320,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
         .catch((error) => {
           if (!isScopeActive(startGen) || providerOrderSaveSeqRef.current !== saveSeq) return;
           setProviderOrderOverride(null);
-          setProviderSaveError(error instanceof Error ? error.message : String(error || "排序没能保存，请重试"));
+          setProviderSaveError(formatOperationError(error, "保存服务商排序"));
         });
     }, PROVIDER_ORDER_SAVE_DEBOUNCE_MS);
   }, [config, isScopeActive, saveConfig]);
@@ -1418,7 +1419,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       setSavedFlashFor(providerId);
     } catch (error) {
       if (isScopeActive(startGen)) {
-        setProviderSaveError(error instanceof Error ? error.message : String(error || "保存失败"));
+        setProviderSaveError(formatOperationError(error, "保存模型配置"));
       }
     } finally {
       const elapsed = performance.now() - pendingStartedAt;
@@ -1462,7 +1463,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       }
     } catch (error) {
       if (isScopeActive(startGen)) {
-        setProviderSaveError(error instanceof Error ? error.message : String(error || "设置失败"));
+        setProviderSaveError(formatOperationError(error, "设置当前模型"));
       }
     } finally {
       const elapsed = performance.now() - pendingStartedAt;
@@ -1497,7 +1498,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       setSavedFlashFor("stepfun");
     } catch (error) {
       if (isScopeActive(startGen)) {
-        setProviderSaveError(error instanceof Error ? error.message : String(error));
+        setProviderSaveError(formatOperationError(error, "修复服务商配置"));
       }
     } finally {
       if (isScopeActive(startGen)) setProviderSetCurrentPending(false);
@@ -1578,12 +1579,12 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           },
           onError: (error) => {
             if (!isScopeActive(startGen)) return;
-            setCustomSaveError(error instanceof Error ? error.message : String(error || "添加服务商失败，请重试"));
+            setCustomSaveError(formatOperationError(error, "添加服务商"));
           },
         },
       );
     } catch (error) {
-      if (isScopeActive(startGen)) setCustomSaveError(error instanceof Error ? error.message : String(error));
+      if (isScopeActive(startGen)) setCustomSaveError(formatOperationError(error, "添加服务商"));
     } finally {
       if (isScopeActive(startGen)) setCustomSaving(false);
     }
@@ -1622,7 +1623,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       await removeCustom(selectedProvider, "key", gen);
       if (isScopeActive(gen)) setProviderForm(prev => ({ ...prev, apiKey: "" }));
     } catch (error) {
-      if (isScopeActive(gen)) setProviderSaveError(error instanceof Error ? error.message : String(error));
+      if (isScopeActive(gen)) setProviderSaveError(formatOperationError(error, "清除密钥"));
     } finally {
       if (isScopeActive(gen)) setProviderSavePending(false);
     }
@@ -1659,7 +1660,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       if (nextSelectedProviderId) selectProvider(nextSelectedProviderId);
     } catch (error) {
       if (isScopeActive(startGen)) {
-        setProviderSaveError(error instanceof Error ? error.message : String(error || "删除失败"));
+        setProviderSaveError(formatOperationError(error, "删除服务商"));
       }
     } finally {
       if (isScopeActive(startGen)) setProviderDeletePending(false);
@@ -1676,7 +1677,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       setAuxForm((prev) => ({ ...prev, apiKey: "" }));
       setAuxSavedTask(selectedAuxTask);
     } catch (error) {
-      setAuxError(error instanceof Error ? error.message : String(error || "保存失败"));
+      setAuxError(formatOperationError(error, "保存辅助模型配置"));
     } finally {
       setAuxSavingTask(null);
     }
@@ -1691,7 +1692,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       await saveConfig.mutateAsync(buildAuxiliaryTaskReset(config, task));
       setAuxSavedTask(task);
     } catch (error) {
-      setAuxError(error instanceof Error ? error.message : String(error || "恢复失败"));
+      setAuxError(formatOperationError(error, "恢复辅助模型配置"));
     } finally {
       setAuxSavingTask(null);
     }
@@ -1706,7 +1707,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       await saveConfig.mutateAsync(buildAllAuxiliaryReset(config));
       setAuxSavedTask("__all__");
     } catch (error) {
-      setAuxError(error instanceof Error ? error.message : String(error || "恢复失败"));
+      setAuxError(formatOperationError(error, "恢复辅助模型配置"));
     } finally {
       setAuxSavingTask(null);
     }
@@ -1721,7 +1722,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       await saveConfig.mutateAsync(buildImageInputModeUpdate(config, mode));
       setAuxSavedTask("image_mode");
     } catch (error) {
-      setAuxError(error instanceof Error ? error.message : String(error || "保存失败"));
+      setAuxError(formatOperationError(error, "保存图片输入模式"));
     } finally {
       setAuxSavingTask(null);
     }

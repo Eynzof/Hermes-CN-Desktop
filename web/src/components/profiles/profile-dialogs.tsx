@@ -16,6 +16,7 @@ import {
   setProfileCustomLabel,
   slugifyProfileName,
 } from "@/lib/profile-display";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { ProfileDialogShell } from "./profile-dialog-shell";
 import {
   parseModelChoiceKey,
@@ -25,7 +26,10 @@ import {
 import s from "./profiles.module.css";
 
 function errText(err: unknown): string {
-  return err instanceof Error ? err.message : "操作失败";
+  return classifyOperationError(err, {
+    domain: "operation",
+    fallbackTitle: "操作失败，请稍后重试",
+  }).title;
 }
 
 // ── 创建档案 ─────────────────────────────────────────────────

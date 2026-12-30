@@ -10,6 +10,7 @@ import {
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { IM_PLATFORM_LABELS, type ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { runtime } from "@/lib/runtime";
 import { useConfirm } from "@/lib/use-confirm";
 import s from "./disconnect-platform-section.module.css";
@@ -130,7 +131,12 @@ export function DisconnectPlatformSection({
       if (!isWriteFenceValid(originFence)) {
         return;
       }
-      setErrorText(error instanceof Error ? error.message : String(error || "停用失败，请稍后重试。"));
+      setErrorText(
+        classifyOperationError(error, {
+          domain: "operation",
+          action: `停用${label}`,
+        }).title,
+      );
     }
   };
 

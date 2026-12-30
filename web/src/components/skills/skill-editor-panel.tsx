@@ -5,6 +5,7 @@ import type { SkillInfo } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { fetchSkillContentFresh, useUpdateSkillContent } from "@/hooks/use-skills";
 import { getProfileSwitchGeneration } from "@/lib/session-profile";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { detectSkillPathConflict } from "@/lib/skill-origin";
 import {
   acquireSkillSaveSlot,
@@ -264,7 +265,8 @@ export function SkillEditorPanel({
       wasInitiallyEditable: !targetReadOnly,
     });
     if (!preCheck.ok) {
-      setSaveError(preCheck.message);
+      const { message: preCheckMessage } = preCheck;
+      setSaveError(preCheckMessage);
       if (preCheck.shouldRefetch) {
         onRefetchSkills?.();
       }
@@ -334,7 +336,8 @@ export function SkillEditorPanel({
         queryClient,
       });
       if (!verification.ok) {
-        setSaveError(verification.message);
+        const { message: verifyMessage } = verification;
+        setSaveError(verifyMessage);
         if (verification.shouldRefetch) {
           onRefetchSkills?.();
         }
@@ -386,7 +389,7 @@ export function SkillEditorPanel({
     } catch (err) {
       if (err instanceof SkillTargetConflictError) {
         if (mountedRef.current && identityRef.current === startIdentity) {
-          setSaveError(err.message);
+          setSaveError(formatOperationError(err, "保存技能"));
           if (err.shouldRefetch) {
             onRefetchSkills?.();
           }
@@ -419,7 +422,8 @@ export function SkillEditorPanel({
         return;
       }
       const formatted = formatSkillContentSaveError(targetSkill, err);
-      setSaveError(formatted.message);
+      const { message: formattedMessage } = formatted;
+      setSaveError(formattedMessage);
       if ((formatted.shouldRefetch || status === 404) && !queryClient) {
         onRefetchSkills?.();
       }

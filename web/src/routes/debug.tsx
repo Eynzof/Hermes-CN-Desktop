@@ -1,4 +1,5 @@
 import { openExternalUrl } from "@/lib/external-links";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useAboutConfig } from "@/hooks/use-about-config";
 import { BUNDLED_ABOUT_CONFIG, sanitizeHttpsUrl } from "@/lib/about-config";
 import { canGiveFeedback } from "@/lib/feedback";
@@ -90,7 +91,7 @@ export function DebugRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {
     } catch (err) {
       setExportState({
         tone: "error",
-        message: `导出诊断包失败：${err instanceof Error ? err.message : String(err)}`,
+        message: formatOperationError(err, "导出诊断包"),
       });
     } finally {
       setExporting(false);

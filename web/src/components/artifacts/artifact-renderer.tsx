@@ -32,6 +32,7 @@ import {
   type InlineArtifactDraft,
 } from "@/hooks/use-artifacts";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { runtime } from "@/lib/runtime";
 import { sessionRoute } from "@/lib/session-profile";
 import {
@@ -377,7 +378,7 @@ export function ArtifactRenderer({
         if (saved) pushNotice("ok", `已保存到：${saved}`);
       }
     } catch (error) {
-      pushNotice("error", error instanceof Error ? error.message : "另存为失败");
+      pushNotice("error", formatOperationError(error, "另存为"));
     }
   };
 
@@ -386,7 +387,7 @@ export function ArtifactRenderer({
     try {
       await revealArtifactInFileManager(artifact.file_path);
     } catch (error) {
-      pushNotice("error", error instanceof Error ? error.message : "无法在文件管理器中显示");
+      pushNotice("error", formatOperationError(error, "在文件管理器中显示"));
     }
   };
 
@@ -395,7 +396,7 @@ export function ArtifactRenderer({
     try {
       await openArtifactUrlInBrowser(browserUrl);
     } catch (error) {
-      pushNotice("error", error instanceof Error ? error.message : "无法在浏览器中打开");
+      pushNotice("error", formatOperationError(error, "在浏览器中打开"));
     }
   };
 

@@ -216,7 +216,8 @@ describe("McpToolsDrawer", () => {
     transportMocks.postJSON.mockRejectedValueOnce(new Error("HTTP 502: Upstream unreachable"));
     fireEvent.click(screen.getByRole("button", { name: "刷新工具列表" }));
     const errAlert = await screen.findByRole("alert");
-    expect(errAlert.textContent).toContain("Upstream unreachable");
+    expect(errAlert.textContent).toContain("刷新工具列表失败：服务暂时不可用");
+    expect(errAlert.textContent).not.toContain("Upstream unreachable");
     expect(screen.getByTestId("mcp-tool-row-get_file_contents")).toBeTruthy();
   });
 

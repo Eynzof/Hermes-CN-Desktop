@@ -7,6 +7,7 @@ import {
   useSetArtifactSandboxOffline,
 } from "@/hooks/use-artifacts";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { useProfileSwitchGeneration } from "@/lib/session-profile";
 import s from "./artifacts.module.css";
 
@@ -61,9 +62,10 @@ export function ArtifactSandboxOfflineSetting() {
   const pureOffline: boolean | undefined = loadFailed ? undefined : sandboxQuery.data?.pureOffline;
   const busy = setOffline.isPending || loading;
   const readErrorMessage = sandboxQuery.isError
-    ? sandboxQuery.error instanceof Error
-      ? sandboxQuery.error.message
-      : String(sandboxQuery.error || "无法读取沙箱状态")
+    ? classifyOperationError(sandboxQuery.error, {
+        domain: "operation",
+        fallbackTitle: "未能获取当前沙箱状态",
+      }).title
     : "未能获取当前沙箱状态";
 
   const handleChange = async (nextOffline: boolean) => {
@@ -79,7 +81,12 @@ export function ArtifactSandboxOfflineSetting() {
       ) {
         return;
       }
-      setError(err instanceof Error ? err.message : String(err || "切换失败"));
+      setError(
+        classifyOperationError(err, {
+          domain: "operation",
+          fallbackTitle: "请稍后重试",
+        }).title,
+      );
     }
   };
 

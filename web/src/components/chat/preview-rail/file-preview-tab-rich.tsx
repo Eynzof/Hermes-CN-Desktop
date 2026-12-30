@@ -24,6 +24,7 @@ import {
   type WorkspacePreviewRoot,
 } from "@/lib/desktop-preview-bridge";
 import { fileExtension, formatBytes, parentDir } from "@/lib/preview-rail";
+import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
 import type { FilePreview } from "@/lib/runtime";
 import { sanitizeExportFilename } from "@/components/artifacts/artifact-meta";
 import railStyles from "./preview-rail.module.css";
@@ -195,7 +196,12 @@ export function MermaidCanvasView({ title, source, compact = false }: MermaidCan
       } catch (err) {
         if (cancelled) return;
         setSvg(null);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(
+          classifyOperationError(err, {
+            domain: "operation",
+            fallbackTitle: "图表语法有误或渲染失败，请检查内容后重试",
+          }).title,
+        );
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -335,7 +341,7 @@ export function ProtectedFileCard({
     try {
       await window.hermesDesktop?.openWorkspacePath?.({ path: targetPath });
     } catch (err) {
-      setOpenError(err instanceof Error ? err.message : String(err));
+      setOpenError(formatOperationError(err, "打开文件"));
     }
   }, []);
 

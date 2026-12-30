@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import DOMPurify from "dompurify";
 import { NavExternalIcon, SysWarnIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
+import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./docx-preview.module.css";
 
 export interface DocxPreviewProps {
@@ -83,9 +84,7 @@ export function DocxPreview({
         );
       } catch (err) {
         if (cancelled) return;
-        setError(
-          `Word 文档解析失败：${err instanceof Error ? err.message : String(err)}`,
-        );
+        setError(formatOperationError(err, "解析 Word 文档"));
       } finally {
         if (!cancelled) setLoading(false);
       }

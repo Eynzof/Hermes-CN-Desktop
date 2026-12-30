@@ -27,6 +27,7 @@ import {
   type PreviewSnapshotResult,
 } from "@/lib/desktop-preview-bridge";
 import { buildSandboxConsoleBridgeScript } from "@/lib/jsx-sandbox-compiler";
+import { formatOperationError } from "@/lib/error-normalizer";
 import {
   DEFAULT_RICH_COPY_TIMEOUT_MS,
   copyRichContentToClipboard,
@@ -232,7 +233,7 @@ export function PageRenderer({
         setJsxCompileState({
           key: jsxSourceKey,
           html: null,
-          error: err instanceof Error ? err.message : String(err),
+          error: formatOperationError(err, "编译 JSX 组件"),
           loading: false,
         });
       }
@@ -489,7 +490,7 @@ export function PageRenderer({
         "error",
         timedOut
           ? "富文本复制超时，请重试"
-          : (error instanceof Error ? error.message : "富文本复制失败"),
+          : formatOperationError(error, "富文本复制"),
       );
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => {
@@ -528,7 +529,7 @@ export function PageRenderer({
           : `已截取预览区（${result.width}×${result.height}），可点击「另存为 PNG」保存`,
       );
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "预览区截图失败");
+      onNotice?.("error", formatOperationError(error, "预览区截图"));
     } finally {
       setCapturingSnapshot(false);
     }
@@ -547,7 +548,7 @@ export function PageRenderer({
       const saved = await downloadPngBase64(filename, lastSnapshot.pngBase64);
       if (saved) onNotice?.("ok", `已保存截图：${saved}`);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "保存截图失败");
+      onNotice?.("error", formatOperationError(error, "保存截图"));
     }
   };
 
@@ -556,7 +557,7 @@ export function PageRenderer({
     try {
       await openArtifactUrlInBrowser(sandboxUrl);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "无法在浏览器中打开页面");
+      onNotice?.("error", formatOperationError(error, "在浏览器中打开页面"));
     }
   };
 

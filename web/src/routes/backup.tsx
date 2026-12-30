@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
 import { Link } from "react-router-dom";
@@ -118,7 +119,7 @@ export function BackupRoute() {
           : `已导出档案 ${result.profileName ?? ""} 的备份，并打开了所在文件夹。`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "导出备份失败");
+      setError(formatOperationError(err, "导出备份"));
     } finally {
       setExporting(false);
     }
@@ -452,12 +453,15 @@ export function BackupRoute() {
           setNeedsReconcile(true);
         }
         if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;
-        setConnectionWarning(err instanceof Error ? `重新连接内核失败：${err.message}` : "重新连接内核失败。");
+        const reconnectReason = formatOperationError(err, "重新连接内核", "connection");
+        setConnectionWarning(
+          reconnectReason.startsWith("重新连接内核") ? reconnectReason : `重新连接内核失败：${reconnectReason}`,
+        );
       } finally {
         setSwitching((current) => (current === overlayState ? { active: false } : current));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "导入备份失败");
+      setError(formatOperationError(err, "导入备份"));
     } finally {
       setImporting(false);
     }
@@ -514,7 +518,7 @@ export function BackupRoute() {
         setNeedsReconcile(false);
         return;
       }
-      setError(err instanceof Error ? `重新同步档案状态失败：${err.message}` : "重新同步档案状态失败。");
+      setError(formatOperationError(err, "重新同步档案状态"));
     } finally {
       setReconciling(false);
     }

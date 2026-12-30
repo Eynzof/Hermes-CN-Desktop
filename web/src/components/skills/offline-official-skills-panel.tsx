@@ -13,6 +13,7 @@ import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useInstallOfficialSkill, useOfficialOfflineSkills } from "@/hooks/use-skills";
 import { explicitProfile } from "@/lib/session-profile";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { runSkillHubUninstall } from "@/lib/skill-review";
 import {
   categoryTranslations,
@@ -195,7 +196,7 @@ export function OfflineOfficialSkillsPanel({
     } catch (error) {
       setOfflineInstallFeedback(owner, {
         tone: "danger",
-        text: `卸载「${target.title}」失败：${error instanceof Error ? error.message : "请稍后重试。"}`,
+        text: formatOperationError(error, `卸载「${target.title}」`),
       });
       throw error;
     } finally {

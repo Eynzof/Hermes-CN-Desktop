@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { Link, useLocation } from "react-router-dom";
 import type {
   DiscoveredLocalSubscriptionTool,
@@ -421,7 +422,7 @@ export function SubscriptionsSection() {
           layout="inline"
           actions={<Button variant="outline" size="sm" onClick={() => void refetch()}>重试</Button>}
         >
-          <p>{error instanceof Error ? error.message : String(error)}</p>
+          <p>{formatOperationError(error, "加载订阅状态")}</p>
         </Alert>
       )}
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useAtom, useAtomValue } from "jotai";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -377,7 +378,7 @@ export function NotificationSection({ showHeading = true }: SettingsSectionProps
     } catch (err) {
       setTestState({
         phase: "error",
-        message: `测试失败：${err instanceof Error ? err.message : String(err)}`,
+        message: formatOperationError(err, "发送测试通知"),
       });
     }
   };
@@ -514,7 +515,7 @@ function ApprovalModeSection() {
         await setYolo.mutateAsync(false);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err || "审批模式保存失败"));
+      setError(formatOperationError(err, "保存审批模式"));
     } finally {
       setPendingMode(null);
     }
@@ -531,7 +532,7 @@ function ApprovalModeSection() {
         await setYolo.mutateAsync(true);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err || "YOLO 模式开启失败"));
+      setError(formatOperationError(err, "开启 YOLO 模式"));
     } finally {
       setPendingMode(null);
     }

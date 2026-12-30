@@ -6,6 +6,7 @@ import {
   profileDisplayLabel,
   type OwnedArtifactSummary,
 } from "@/hooks/use-artifacts-multi-profile";
+import { formatOperationError } from "@/lib/error-normalizer";
 import type { ImageLightboxItem } from "./image-renderer";
 import {
   ARTIFACT_CATEGORY_TABS,
@@ -210,7 +211,7 @@ export function ArtifactsLibraryPagination({
       {isFetchNextPageError ? (
         <div className={s.paginationActions}>
           <span className={s.paginationError} role="alert">
-            加载更多失败：{error instanceof Error ? error.message : "未知错误"}
+            {formatOperationError(error, "加载更多")}
           </span>
           <button
             type="button"

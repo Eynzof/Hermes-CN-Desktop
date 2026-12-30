@@ -27,6 +27,7 @@ import {
   CtrlCloseIcon,
 } from "@hermes/icons";
 import type { ProfileSoulResponse, ProfileSummary } from "@hermes/protocol";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import {
   useDescribeProfileAuto,
   useUpdateProfileDescription,
@@ -66,7 +67,10 @@ export interface ProfileDetailWorkbenchProps {
 }
 
 function errText(err: unknown): string {
-  return err instanceof Error ? err.message : "操作失败，请稍后重试。";
+  return classifyOperationError(err, {
+    domain: "operation",
+    fallbackTitle: "操作失败，请稍后重试",
+  }).title;
 }
 
 /**

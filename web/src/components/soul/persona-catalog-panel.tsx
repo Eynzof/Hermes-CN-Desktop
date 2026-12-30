@@ -20,6 +20,7 @@ import {
   sortPersonaMarketItems,
 } from "@/lib/soul-persona-icons";
 import { hashSoul } from "@/lib/soul-store";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { PersonaPreviewDrawer } from "./persona-preview-drawer";
 import s from "./persona-catalog-panel.module.css";
 
@@ -96,7 +97,7 @@ export function PersonaCatalogPanel({
         if (!cancelled) setPrompt(content);
       })
       .catch((error: unknown) => {
-        if (!cancelled) setPromptError(error instanceof Error ? error.message : String(error));
+        if (!cancelled) setPromptError(formatOperationError(error, "读取人格模板"));
       })
       .finally(() => {
         if (!cancelled) setLoadingPrompt(false);

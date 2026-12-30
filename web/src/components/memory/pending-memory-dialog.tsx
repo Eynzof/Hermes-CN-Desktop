@@ -196,9 +196,13 @@ function formatCreatedAt(ts: number): string {
   return `${Math.floor(diff / 86400)} 天前`;
 }
 
+import { classifyOperationError } from "@/lib/error-normalizer";
+
 function errorText(error: unknown, fallback: string): string {
-  const msg = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  return msg.trim() || fallback;
+  return classifyOperationError(error, {
+    domain: "operation",
+    fallbackTitle: fallback,
+  }).title;
 }
 
 interface ActionFeedback {

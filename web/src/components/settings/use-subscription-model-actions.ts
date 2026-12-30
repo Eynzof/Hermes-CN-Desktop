@@ -29,6 +29,8 @@ import {
   isSubscriptionProviderExpired,
 } from "@/lib/subscription-providers";
 import { fetchJSON } from "@/lib/transport";
+import { formatOperationError } from "@/lib/error-normalizer";
+import { isHttpStatus } from "@/lib/http-error";
 import { activeProfileAtom } from "@/stores/ui";
 
 export interface SubscriptionConnectionTestResult {
@@ -43,12 +45,7 @@ export interface SubscriptionConnectionTestResult {
 }
 
 function isRouteMissingError(cause: unknown): boolean {
-  if (cause && typeof cause === "object" && "status" in cause) {
-    const status = Number((cause as { status?: unknown }).status);
-    if (status === 404 || status === 405) return true;
-  }
-  const message = cause instanceof Error ? cause.message : String(cause ?? "");
-  return /\bHTTP\s+(?:404|405)\b/i.test(message);
+  return isHttpStatus(cause, 404, 405);
 }
 
 function useProfileScopeGuard(profile: string) {
@@ -153,7 +150,7 @@ export function useSetSubscriptionDefaultModel(profile: string) {
         return true;
       } catch (cause) {
         if (isScopeActive(startGen, startStoreProfile)) {
-          setError(cause instanceof Error ? cause.message : String(cause || "设置默认模型失败，请重试。"));
+          setError(formatOperationError(cause, "设置默认模型"));
         }
         return false;
       } finally {
@@ -228,7 +225,7 @@ export function useSubscriptionConnectionTools(profile: string) {
       await fetchFreshModelOptions();
     } catch (cause) {
       if (isScopeActive(startGen, startStoreProfile)) {
-        setRefreshError(cause instanceof Error ? cause.message : String(cause || "刷新模型列表失败，请重试。"));
+        setRefreshError(formatOperationError(cause, "刷新模型列表", "connection"));
       }
     } finally {
       if (isScopeActive(startGen, startStoreProfile)) {
@@ -360,7 +357,7 @@ export function useSubscriptionConnectionTools(profile: string) {
         return commitResult({
           ok: false,
           kind: "error",
-          message: cause instanceof Error ? cause.message : String(cause || "连接测试失败，请稍后重试。"),
+          message: formatOperationError(cause, "连接测试", "connection"),
         });
       } finally {
         if (isScopeActive(startGen, startStoreProfile)) {

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CtrlCloseIcon } from "@hermes/icons";
 import { Alert, Badge, Button, Dialog } from "@hermes/shared-ui";
+import { formatOperationError } from "@/lib/error-normalizer";
+import { isHttpStatus } from "@/lib/http-error";
 import {
   canInstallWithScanState,
   fetchSkillHubFilePreview,
@@ -126,7 +128,7 @@ export function SkillReviewModal({
         }));
       } catch (error) {
         if (modalSessionSeqRef.current !== sessionSeq || signal?.aborted) return;
-        if (error instanceof Error && /^HTTP 404:/.test(error.message)) {
+        if (isHttpStatus(error, 404)) {
           setFileCache((prev) => ({
             ...prev,
             [filePath]: {
@@ -136,7 +138,7 @@ export function SkillReviewModal({
           }));
           return;
         }
-        if (error instanceof Error && /^HTTP (405|501):/.test(error.message)) {
+        if (isHttpStatus(error, 405, 501)) {
           setFileCache((prev) => ({
             ...prev,
             [filePath]: {
@@ -150,7 +152,7 @@ export function SkillReviewModal({
           ...prev,
           [filePath]: {
             status: "error",
-            message: error instanceof Error ? error.message : "无法读取该文件内容",
+            message: formatOperationError(error, "无法读取该文件内容"),
           },
         }));
       }
@@ -192,7 +194,7 @@ export function SkillReviewModal({
         } else {
           setScan(null);
           setScanState("error");
-          setScanError(error instanceof Error ? error.message : "静态安全扫描失败");
+          setScanError(formatOperationError(error, "静态安全扫描"));
         }
       }
     },
@@ -388,7 +390,7 @@ export function SkillReviewModal({
     try {
       await fn();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : fallbackMsg);
+      setActionError(formatOperationError(error, fallbackMsg));
     }
   };
 

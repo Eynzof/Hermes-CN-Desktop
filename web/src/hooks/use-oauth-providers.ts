@@ -3,7 +3,8 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { withProfileQuery } from "@/lib/session-profile";
 import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
-import { fetchJSON, isHttpStatus, postJSON, deleteJSON } from "@/lib/transport";
+import { isHttpStatus } from "@/lib/http-error";
+import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   OAuthProvidersResponse,

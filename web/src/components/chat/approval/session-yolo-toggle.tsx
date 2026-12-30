@@ -8,6 +8,7 @@ export function isSessionYoloUnsupportedError(error: unknown): boolean {
   if (error instanceof GatewayRpcError && (error.code === -32601 || error.code === 4002)) {
     return true;
   }
+  // copy-allow: inspected for error classification, never rendered raw
   const message = error instanceof Error ? error.message : String(error ?? "");
   return /method not found|-32601|unknown config key|not supported|unsupported/i.test(message);
 }

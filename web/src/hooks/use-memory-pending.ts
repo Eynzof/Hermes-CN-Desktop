@@ -6,7 +6,8 @@ import {
   MemoryProvidersResponse,
   type MemoryPendingItem,
 } from "@hermes/protocol";
-import { fetchJSON, isRouteUnsupportedError, postJSON } from "@/lib/transport";
+import { isRouteUnsupportedError } from "@/lib/http-error";
+import { fetchJSON, postJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { launchProfile, withProfileQuery } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";

@@ -12,6 +12,7 @@ import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { openExternalUrl } from "@/lib/external-links";
 import { syncDefaultModelToFollowingAgents } from "@/lib/bots/default-chief-of-staff";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { RECOMMENDED_LOCAL_CONTEXT_LENGTH } from "@/lib/local-provider-context";
 import { hasConfiguredModel } from "@/lib/onboarding-state";
 import {
@@ -325,6 +326,7 @@ function StepModelSetupInner({
         }
       } catch (error) {
         if (!isProbeValid()) { if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" }); return; }
+        // copy-allow: redacted before passing to buildOnboardingProbeErrorFeedback
         const rawErr = error instanceof Error ? error.message : String(error);
         setProbe(buildOnboardingProbeErrorFeedback(null, new Error(redactProbeSecret(rawErr, submittedSecrets))));
       }
@@ -366,6 +368,7 @@ function StepModelSetupInner({
         if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" });
         return;
       }
+      // copy-allow: redacted before passing to buildOnboardingProbeErrorFeedback
       const rawErr = error instanceof Error ? error.message : String(error);
       setProbe(buildOnboardingProbeErrorFeedback(null, new Error(redactProbeSecret(rawErr, key))));
     }
@@ -433,7 +436,7 @@ function StepModelSetupInner({
         try { await setRuntimeModel(targetModel, targetProvider); } catch { /* best-effort */ }
         if (isSimpleSaveValid()) onSaved();
       } catch (error) {
-        if (isSimpleSaveValid()) setSaveError(error instanceof Error ? error.message : "保存订阅模型失败，请重试。");
+        if (isSimpleSaveValid()) setSaveError(formatOperationError(error, "保存订阅模型"));
       } finally {
         if (isScopeActive(startGen) && saveOpRef.current === opId) setSaving(false);
       }
@@ -475,7 +478,7 @@ function StepModelSetupInner({
         try { await setRuntimeModel(targetModel, desktopRuntimeProvider(activeCatalogPreset.id)); } catch { /* best-effort */ }
         if (isSaveValid()) onSaved();
       } catch (error) {
-        if (isSaveValid()) setSaveError(error instanceof Error ? error.message : "保存失败，请重试。");
+        if (isSaveValid()) setSaveError(formatOperationError(error, "保存模型配置"));
       } finally {
         if (isScopeActive(startGen) && saveOpRef.current === opId) setSaving(false);
       }
@@ -531,7 +534,7 @@ function StepModelSetupInner({
       try { await setRuntimeModel(model, candidate); } catch { /* best-effort live switch */ }
       if (isSimpleSaveValid()) onSaved();
     } catch (error) {
-      if (isSimpleSaveValid()) setSaveError(error instanceof Error ? error.message : "保存模型配置失败，请重试。");
+      if (isSimpleSaveValid()) setSaveError(formatOperationError(error, "保存模型配置"));
     } finally {
       if (isScopeActive(startGen) && saveOpRef.current === opId) setSaving(false);
     }

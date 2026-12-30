@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useNavigate } from "react-router-dom";
 import { Badge, Button, Field, Input, LoadingState, Textarea } from "@hermes/shared-ui";
 import {
@@ -169,7 +170,7 @@ export function ProfileBuilderRoute() {
           }
           navigate("/profiles");
         },
-        onError: (err) => setError(err instanceof Error ? err.message : "创建失败"),
+        onError: (err) => setError(formatOperationError(err, "创建档案")),
       },
     );
   };

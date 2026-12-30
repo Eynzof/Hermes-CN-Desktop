@@ -4,6 +4,7 @@ import {
   ToolsPostSetupActionStatus,
 } from "@hermes/protocol";
 import { explicitProfile, withProfileQuery } from "@/lib/session-profile";
+import { isHttpStatus, isRouteUnsupportedError } from "@/lib/http-error";
 import { fetchJSON, postJSON } from "@/lib/transport";
 
 const HUB_ACTION_POLL_INTERVAL_MS = 500;
@@ -252,7 +253,7 @@ export function canInstallWithScanState(
 }
 
 export function isUnsupportedSkillReviewEndpointError(error: unknown): boolean {
-  return error instanceof Error && /^HTTP (404|405|501):/.test(error.message);
+  return isRouteUnsupportedError(error);
 }
 
 export function normalizeSkillFileTree(files: readonly string[]): NormalizedSkillFileTree {
@@ -599,7 +600,7 @@ export async function fetchSkillHubScan(
     const raw = await fetchJSON(getPath, { signal }, RawScanReportSchema);
     return normalizeScanReport(raw);
   } catch (error) {
-    if (error instanceof Error && /^HTTP 405:/.test(error.message)) {
+    if (isHttpStatus(error, 405)) {
       const targetProfile = explicitProfile(profile);
       const postPath = withProfileQuery("/api/skills/hub/scan", targetProfile);
       const raw = await postJSON(

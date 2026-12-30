@@ -1,5 +1,6 @@
 import type { CronCoreRun, CronJob } from "@hermes/protocol";
 import { inactiveCronExecution, type CronHistoryRun } from "@/hooks/use-cron";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { formatWeekdayList } from "./cron-schedule-preview";
 
 export type CronStatusFilter = "all" | "active" | "paused" | "error" | "completed";
@@ -384,7 +385,10 @@ export function matchesStatus(job: CronJob, filter: CronStatusFilter): boolean {
 }
 
 export function actionError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error || "请求失败");
+  return classifyOperationError(error, {
+    domain: "operation",
+    fallbackTitle: "请求失败，请稍后重试",
+  }).title;
 }
 
 const verdicts = {

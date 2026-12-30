@@ -1119,7 +1119,8 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     expect(await screen.findByTestId("artifact-gallery-card-page1-a")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
-    expect(await screen.findByText(/加载更多失败.*temporary index busy/)).toBeTruthy();
+    expect(await screen.findByText(/加载更多失败：服务暂时不可用/)).toBeTruthy();
+    expect(screen.queryByText(/temporary index busy/)).toBeNull();
     expect(screen.getByTestId("artifact-gallery-card-page1-a")).toBeTruthy();
 
     shouldFailSecondPage = false;

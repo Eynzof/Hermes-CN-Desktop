@@ -22,7 +22,8 @@ import { preloadRoute } from "@/lib/route-preload";
 import { runtime } from "@/lib/runtime";
 import { isExplicitProfileRouting, withProfileQuery } from "@/lib/session-profile";
 import { soulApiPath } from "@/lib/soul-commit";
-import { fetchJSON, isRouteUnsupportedError, raceAbort } from "@/lib/transport";
+import { isRouteUnsupportedError } from "@/lib/http-error";
+import { fetchJSON, raceAbort } from "@/lib/transport";
 
 export const HOVER_PREFETCH_DELAY_MS = 75;
 export const BOOT_PREWARM_DELAY_MS = 300;

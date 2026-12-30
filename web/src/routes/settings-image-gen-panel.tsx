@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { Link, useInRouterContext } from "react-router-dom";
 import { Alert, Button, Field, Select } from "@hermes/shared-ui";
 import type { EnvVarInfo } from "@hermes/protocol";
@@ -110,7 +111,7 @@ export function ImageGenPanel({
       await saveConfig.mutateAsync(buildImageGenUpdate(config, form));
       setSavedHint(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err || "保存失败"));
+      setError(formatOperationError(err, "保存生图服务配置"));
     }
   };
 

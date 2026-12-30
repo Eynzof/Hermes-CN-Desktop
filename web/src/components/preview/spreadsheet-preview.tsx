@@ -7,6 +7,7 @@ import {
   XLSX_DEFAULT_MAX_ROWS,
   type ParsedXlsxWorkbook,
 } from "@/lib/xlsx-parser";
+import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./spreadsheet-preview.module.css";
 
 export interface SpreadsheetPreviewProps {
@@ -47,7 +48,7 @@ export function SpreadsheetPreview({
         setWorkbook(parsed);
       } catch (err) {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(formatOperationError(err, "解析 Excel 工作簿"));
       } finally {
         if (!cancelled) setLoading(false);
       }

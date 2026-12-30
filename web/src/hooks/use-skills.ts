@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import { deleteJSON, fetchJSON, isHttpStatus, isRouteUnsupportedError, postJSON, putJSON } from "@/lib/transport";
+import { isHttpStatus, isRouteUnsupportedError } from "@/lib/http-error";
+import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { ensureBackendCompatible } from "@/lib/version-check";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";

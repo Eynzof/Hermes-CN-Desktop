@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, LoadingState, Select } from "@hermes/shared-ui";
 import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
@@ -75,9 +76,7 @@ export function VisionSettingsRoute() {
         onError: (error) => {
           clearPending();
           if (profileGenRef.current !== gen) return;
-          setToggleError(
-            error instanceof Error ? error.message : String(error || "切换图片理解工具集失败"),
-          );
+          setToggleError(formatOperationError(error, "切换图片理解工具集"));
         },
         onSettled: clearPending,
       },
@@ -97,9 +96,7 @@ export function VisionSettingsRoute() {
       setModeSaved(true);
     } catch (error) {
       if (profileGenRef.current !== gen) return;
-      setModeError(
-        error instanceof Error ? error.message : String(error || "保存图片输入模式失败"),
-      );
+      setModeError(formatOperationError(error, "保存图片输入模式"));
     } finally {
       if (profileGenRef.current === gen) setSavingMode(false);
     }
@@ -108,16 +105,12 @@ export function VisionSettingsRoute() {
   const effectiveToggleError =
     toggleError ??
     (toggleMutationMatchesGen && toggleToolset.isError
-      ? toggleToolset.error instanceof Error
-        ? toggleToolset.error.message
-        : "切换图片理解工具集失败"
+      ? formatOperationError(toggleToolset.error, "切换图片理解工具集")
       : null);
   const effectiveModeError =
     modeError ??
     (modeMutationMatchesGen && patchConfig.isError
-      ? patchConfig.error instanceof Error
-        ? patchConfig.error.message
-        : "保存图片输入模式失败"
+      ? formatOperationError(patchConfig.error, "保存图片输入模式")
       : null);
 
   return (
@@ -188,7 +181,7 @@ export function VisionSettingsRoute() {
               </div>
               {effectiveToggleError ? (
                 <div className={s.feedbackErr} role="alert" style={{ marginTop: 8 }}>
-                  切换图片理解工具集失败：{effectiveToggleError}
+                  {effectiveToggleError}
                 </div>
               ) : null}
 
@@ -221,7 +214,7 @@ export function VisionSettingsRoute() {
               ) : null}
               {effectiveModeError ? (
                 <div className={s.feedbackErr} role="alert" style={{ marginTop: 8 }}>
-                  保存图片输入模式失败：{effectiveModeError}
+                  {effectiveModeError}
                 </div>
               ) : null}
             </div>

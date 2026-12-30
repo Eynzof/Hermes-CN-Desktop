@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { fetchJSON, isHttpStatus } from "@/lib/transport";
+import { isHttpStatus } from "@/lib/http-error";
+import { fetchJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { evictTimelinePoolEntry } from "@/lib/timeline-eviction";

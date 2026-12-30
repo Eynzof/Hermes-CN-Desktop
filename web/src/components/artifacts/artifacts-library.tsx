@@ -20,6 +20,7 @@ import {
   type OwnedArtifactSummary,
 } from "@/hooks/use-artifacts-multi-profile";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { formatBytes } from "@/lib/preview-rail";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { useConfirm } from "@/lib/use-confirm";
@@ -432,9 +433,7 @@ export function ArtifactsLibrary() {
       );
     } catch (error) {
       if (profileFilterRef.current !== scopeAtStart) return;
-      setStatusNotice(
-        `重建索引失败：${error instanceof Error ? error.message : String(error)}`,
-      );
+      setStatusNotice(formatOperationError(error, "重建索引"));
     }
   };
 
@@ -461,9 +460,7 @@ export function ArtifactsLibrary() {
       }
       setStatusNotice(`已删除产物「${targetTitle}」。`);
     } catch (error) {
-      setStatusNotice(
-        `删除产物失败：${error instanceof Error ? error.message : String(error)}`,
-      );
+      setStatusNotice(formatOperationError(error, "删除产物"));
     }
   };
 

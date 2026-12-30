@@ -70,7 +70,8 @@ describe("ConnectionSection remote OAuth logout", () => {
     fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("退出登录失败：remote session store locked");
+    expect(alert.textContent).toContain("退出登录失败");
+    expect(alert.textContent).not.toContain("remote session store locked");
     expect(screen.queryByText("已退出登录")).toBeNull();
     expect(screen.getByText("已登录：Alice")).toBeTruthy();
     expect(screen.getByRole("button", { name: "退出登录" })).toBeTruthy();

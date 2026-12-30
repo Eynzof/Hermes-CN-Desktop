@@ -2,6 +2,7 @@
 // Hermes Agent CLI dashboard, and a remote Hermes Agent. 本地连接自动从
 // dashboard HTML 读取 session token；远程连接继续使用手动 session token。
 import { useEffect, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import {
   ImConnectIcon,
   ImDriveIcon,
@@ -96,7 +97,7 @@ export function ConnectionSection({
         setRemoteUrl(view.remoteUrl);
       })
       .catch((error) => {
-        setLoadError(error instanceof Error ? error.message : String(error));
+        setLoadError(formatOperationError(error, "读取连接配置", "connection"));
       });
   }, [desktop, externalOnly]);
 
@@ -187,7 +188,7 @@ export function ConnectionSection({
       }
     } catch (error) {
       if (authGenRef.current !== gen) return;
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMessage({ tone: "error", text: formatOperationError(error, "登录", "connection") });
     } finally {
       if (authGenRef.current === gen) setLoggingIn(false);
     }
@@ -219,7 +220,7 @@ export function ConnectionSection({
       if (authGenRef.current !== gen) return;
       setMessage({
         tone: "error",
-        text: `退出登录失败：${error instanceof Error ? error.message : String(error || "未知错误")}`,
+        text: formatOperationError(error, "退出登录", "connection"),
       });
     } finally {
       if (authGenRef.current === gen) setLoggingOut(false);
@@ -257,7 +258,7 @@ export function ConnectionSection({
         setMessage(withLocalDashboardHint(testResultSummary(result), mode));
       }
     } catch (error) {
-      setMessage(withLocalDashboardHint({ tone: "error", text: error instanceof Error ? error.message : String(error) }, mode));
+      setMessage(withLocalDashboardHint({ tone: "error", text: formatOperationError(error, "测试连接", "connection") }, mode));
     } finally {
       setTesting(false);
     }
@@ -298,7 +299,9 @@ export function ConnectionSection({
           return;
         }
         if (outcome.outcome === "ambiguous_reload") {
-          const detail = outcome.error instanceof Error ? outcome.error.message : outcome.result?.error;
+          const detail = outcome.error
+            ? formatOperationError(outcome.error, "切换连接", "connection")
+            : outcome.result?.error;
           setMessage({ tone: "error", text: detail ? `${detail}（底层连接可能已切换，正在重新加载…）` : "底层连接状态已变更，正在重新加载界面…" });
           window.setTimeout(() => window.location.reload(), 350);
           return;
@@ -312,7 +315,7 @@ export function ConnectionSection({
         setMessage({ tone: "ok", text: "已保存，下次启动桌面端时生效" });
       }
     } catch (error) {
-      setMessage(withLocalDashboardHint({ tone: "error", text: error instanceof Error ? error.message : String(error) }, mode));
+      setMessage(withLocalDashboardHint({ tone: "error", text: formatOperationError(error, apply ? "切换连接" : "保存连接配置", "connection") }, mode));
     } finally {
       setBusy(false);
     }
@@ -328,7 +331,7 @@ export function ConnectionSection({
     } catch (error) {
       setBrowserMessage({
         tone: "error",
-        text: error instanceof Error ? error.message : String(error),
+        text: formatOperationError(error, "打开浏览器页面"),
       });
     } finally {
       setOpeningBrowser(false);

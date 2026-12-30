@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useStore } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon } from "@hermes/icons";
@@ -246,7 +247,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
       if (!isScopeActive(startGen)) return;
       setResetFeedback({
         tone: "err",
-        text: err instanceof Error ? err.message : "重置失败",
+        text: formatOperationError(err, "重置辅助模型"),
       });
     }
   };
