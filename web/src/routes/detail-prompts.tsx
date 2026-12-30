@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { SysHelpIcon, SysKeyIcon, SysLockIcon } from "@hermes/icons";
 import { requestClarifyRespond, requestSecretRespond } from "@/lib/gateway-rpc";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
+import { resolvePersistentSessionId } from "@/lib/session-map";
 import { ApprovalCard } from "@/components/chat/approval";
 import { SettledDecisionsList } from "@/components/chat/decision-outcome-row";
 import { StableActionButton } from "@/components/ui/stable-action-button";
@@ -15,13 +16,19 @@ import {
   type PendingApproval,
   type PendingClarification,
   type PendingSecretPrompt,
+  type StreamStatus,
 } from "@/stores/chat";
 import {
   buildSettledClarificationDecision,
   buildSettledSecretDecision,
+  clearSettledDecisionsForSessionAtom,
+  filterVisibleSettledDecisions,
+  latestSettledDecisionBoundaryAt,
+  normalizeSettledProfile,
   recordSettledDecisionAtom,
   selectSettledDecisions,
   settledDecisionsBySessionAtom,
+  type TimelineDecisionBoundaryMessage,
 } from "@/stores/settled-decisions";
 import s from "./detail.module.css";
 
@@ -31,12 +38,22 @@ export function DetailPendingOverlays({
   pendingClarification,
   ownerProfile,
   sessionId,
+  sessionIds,
+  runtimeIsBusy,
+  streamStatus,
+  settledTurnAt,
+  messages,
 }: {
   pendingApproval?: PendingApproval | null;
   pendingSecret?: PendingSecretPrompt | null;
   pendingClarification?: PendingClarification | null;
   ownerProfile: string;
   sessionId?: string | null;
+  sessionIds?: readonly (string | null | undefined)[];
+  runtimeIsBusy?: boolean;
+  streamStatus?: StreamStatus;
+  settledTurnAt?: number;
+  messages?: readonly TimelineDecisionBoundaryMessage[];
 }) {
   // Never fall back to global `activeSessionIdAtom`: inactive Keep-Alive timeline
   // panels without an explicit sessionId or pending card must not display another
@@ -47,10 +64,76 @@ export function DetailPendingOverlays({
     pendingClarification?.sessionId ??
     pendingSecret?.sessionId ??
     null;
-  const settledBySession = useAtomValue(settledDecisionsBySessionAtom);
-  const settledDecisions = selectSettledDecisions(settledBySession, ownerProfile, resolvedSessionId);
+  const hasPendingCards = Boolean(pendingApproval || pendingSecret || pendingClarification);
+  const clearSettledDecisions = useSetAtom(clearSettledDecisionsForSessionAtom);
 
-  if (!pendingApproval && !pendingSecret && !pendingClarification && settledDecisions.length === 0) {
+  const canonicalSessionId = resolvedSessionId
+    ? (resolvePersistentSessionId(resolvedSessionId) ?? resolvedSessionId)
+    : "";
+  const scopeKey = canonicalSessionId
+    ? `${normalizeSettledProfile(ownerProfile)}:${canonicalSessionId}`
+    : "";
+  const clearTargetsRef = useRef<readonly (string | null | undefined)[]>([]);
+  clearTargetsRef.current = [resolvedSessionId, ...(sessionIds ?? [])];
+
+  const isActiveStream =
+    streamStatus !== undefined
+      ? streamStatus === "streaming" || streamStatus === "connecting"
+      : Boolean(runtimeIsBusy);
+  const previousTurnRef = useRef({
+    scopeKey,
+    wasBusy: Boolean(runtimeIsBusy),
+    wasActiveStream: isActiveStream,
+  });
+
+  // Auto-clear settled decisions when an active turn settles (busy: true -> false)
+  // and no pending decision cards remain. Guarding on `wasActiveStream` prevents
+  // clearing during an idle reconnect micro-gap right as a card closes.
+  useEffect(() => {
+    const prev = previousTurnRef.current;
+    previousTurnRef.current = {
+      scopeKey,
+      wasBusy: Boolean(runtimeIsBusy),
+      wasActiveStream: isActiveStream,
+    };
+    if (!scopeKey || prev.scopeKey !== scopeKey) return;
+    if (runtimeIsBusy === false && prev.wasBusy && prev.wasActiveStream && !hasPendingCards) {
+      clearSettledDecisions({
+        profile: ownerProfile,
+        sessionIds: clearTargetsRef.current,
+      });
+    }
+  }, [
+    clearSettledDecisions,
+    hasPendingCards,
+    isActiveStream,
+    ownerProfile,
+    runtimeIsBusy,
+    scopeKey,
+  ]);
+
+  const settledBySession = useAtomValue(settledDecisionsBySessionAtom);
+  const rawSettledDecisions = selectSettledDecisions(
+    settledBySession,
+    ownerProfile,
+    resolvedSessionId,
+  );
+  const latestBoundaryAt = useMemo(
+    () => latestSettledDecisionBoundaryAt(messages),
+    [messages],
+  );
+  const settledDecisions = useMemo(
+    () =>
+      filterVisibleSettledDecisions(rawSettledDecisions, {
+        hasPendingCards,
+        latestTimelineBoundaryAt: latestBoundaryAt,
+        runtimeIsBusy,
+        settledTurnAt,
+      }),
+    [hasPendingCards, latestBoundaryAt, rawSettledDecisions, runtimeIsBusy, settledTurnAt],
+  );
+
+  if (!hasPendingCards && settledDecisions.length === 0) {
     return null;
   }
   return (

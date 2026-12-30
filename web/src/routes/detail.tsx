@@ -75,6 +75,7 @@ import { humanizeGatewayError } from "@/lib/gateway-result";
 import { formatSlashCommandOutput } from "@/lib/slash-feedback";
 import { requestClarifyRespond } from "@/lib/gateway-rpc";
 import { DetailPendingOverlays } from "./detail-prompts";
+import { clearSettledDecisionsForSessionAtom } from "@/stores/settled-decisions";
 import { useSessionTurnStats } from "@/hooks/use-session-turn-stats";
 import { buildComposerContextUsage } from "@/lib/context-usage";
 import { resolveModelContextWindow } from "@/lib/model-context";
@@ -235,6 +236,7 @@ export function DetailRoute() {
   const recoverCompletedTurnFromStoredMessages = useSetAtom(recoverCompletedTurnFromStoredMessagesAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
   const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
+  const clearSettledDecisions = useSetAtom(clearSettledDecisionsForSessionAtom);
 
   // 这个对话属于哪个档案。第一次渲染时记录可能还没写进去，先用链接上的 ?profile=。
   // 同一个 id 可能在几个档案里（导入备份），运行时和续聊用的网关会话也按它挑。
@@ -722,6 +724,7 @@ export function DetailRoute() {
   ) => {
     if (!taskId) return;
     const sessionKeys = [taskId, restSessionId, runtimeSessionId];
+    clearSettledDecisions({ profile: ownerProfile, sessionIds: [...sessionKeys, activeMappedGatewaySessionId] });
     recordLastSubmittedPrompt(sessionKeys, payload, ownerProfile);
     const wrappedUpdateAttachment: ComposerSubmitControls["updateAttachment"] = (id, patch) => {
       updateRecordedPromptAttachment(sessionKeys, id, patch, ownerProfile);
@@ -748,7 +751,7 @@ export function DetailRoute() {
       workspacePath: (sessionWorkspaceMissing ? "" : sessionWorkspace) || undefined,
     }, { updateAttachment: wrappedUpdateAttachment });
   }, [
-    connectForPrompt,
+    activeMappedGatewaySessionId, clearSettledDecisions, connectForPrompt,
     effectiveSelection,
     expectedRouteToken,
     ownerProfile,
@@ -896,6 +899,7 @@ export function DetailRoute() {
     }
     // Queue before releasing the tool: the turn can settle as soon as the
     // gateway processes the skip, and that transition drains the queue.
+    clearSettledDecisions({ profile: ownerProfile, sessionIds: [taskId, restSessionId, runtimeSessionId, activeMappedGatewaySessionId] });
     if (runtimeIsBusy) {
       const { deliveryMode, ...queued } = payload;
       const entry = enqueueQueuedPrompt(
@@ -927,7 +931,7 @@ export function DetailRoute() {
     if (!runtimeIsBusy) await submitPayload(payload, controls.updateAttachment);
     followAcceptedSend?.();
   }, [
-    appendNotice,
+    activeMappedGatewaySessionId, appendNotice, clearSettledDecisions,
     btw,
     chatAgent,
     chatMessages,
@@ -1296,6 +1300,11 @@ export function DetailRoute() {
                           pendingClarification={pendingClarification}
                           ownerProfile={ownerProfile}
                           sessionId={runtimeSessionId ?? taskId}
+                          sessionIds={[taskId, restSessionId, runtimeSessionId, activeMappedGatewaySessionId]}
+                          runtimeIsBusy={runtimeIsBusy}
+                          streamStatus={runtime.streamStatus}
+                          settledTurnAt={runtime.settledTurn?.at}
+                          messages={chatMessages}
                         />
                       ),
                       hasPendingOverlay: Boolean(pendingApproval || pendingClarification || pendingSecret),

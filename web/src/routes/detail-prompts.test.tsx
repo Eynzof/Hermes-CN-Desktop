@@ -199,3 +199,267 @@ describe("DetailPendingOverlays — settled 1-line outcome rows & StableActionBu
     expect(screen.getByRole("button", { name: "提交回答" }).getAttribute("data-stable-action-button")).toBe("true");
   });
 });
+
+describe("DetailPendingOverlays — turn lifecycle & timeline fallback (H270)", () => {
+  it("keeps settled clarification row visible while current turn stays busy, then clears on busy true -> false without touching other sessions/profiles", async () => {
+    const store = createStore();
+    const clarification = {
+      sessionId: "sess-turn-1",
+      requestId: "clarify-turn-1",
+      question: "文章长度要求？",
+      choices: ["1000-1500 字", "3000 字以上"],
+      multiSelect: false,
+    };
+
+    // Unrelated session & sibling profile settled rows must survive clearing sess-turn-1
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: "sess-other", requestId: "req-other", command: "echo keep-other-session" },
+        "once",
+        5_000,
+        "default",
+      ),
+    );
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: "sess-turn-1", requestId: "req-work", command: "echo keep-work-profile" },
+        "once",
+        5_000,
+        "work",
+      ),
+    );
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-turn-1"
+          pendingClarification={clarification}
+          runtimeIsBusy={true}
+          streamStatus="streaming"
+        />
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByLabelText("1000-1500 字"));
+    fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+
+    await waitFor(() => {
+      expect(clarifyRespondMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Scene 1: card cleared, turn still streaming (runtimeIsBusy: true) -> settled row stays visible
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-turn-1"
+          pendingClarification={null}
+          runtimeIsBusy={true}
+          streamStatus="streaming"
+        />
+      </Provider>,
+    );
+    expect(screen.getByTestId("decision-outcome-row").textContent).toContain("1000-1500 字");
+
+    // Scene 2: turn completes (runtimeIsBusy: true -> false) with no pending cards -> settled row clears automatically
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-turn-1"
+          pendingClarification={null}
+          runtimeIsBusy={false}
+          streamStatus="complete"
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("decision-outcome-row")).toBeNull();
+    });
+    expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), "default", "sess-turn-1")).toHaveLength(0);
+
+    // Scene 5: other session in same profile and same sessionId in other profile stay intact
+    expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), "default", "sess-other")).toHaveLength(1);
+    expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), "work", "sess-turn-1")).toHaveLength(1);
+  });
+
+  it("keeps first answered question visible when second question of a batch clarification is still pending (Scene 4)", async () => {
+    clarifyRespondMock.mockResolvedValueOnce({ remaining: ["q2"] });
+    const store = createStore();
+    const batchRequest = {
+      sessionId: "sess-batch",
+      requestId: "clarify-batch",
+      question: "第 1 题：目标平台？",
+      choices: ["macOS", "Windows"],
+      multiSelect: false,
+      questions: [
+        { qid: "q1", question: "第 1 题：目标平台？", choices: ["macOS", "Windows"], multiSelect: false },
+        { qid: "q2", question: "第 2 题：是否打包？", choices: ["是", "否"], multiSelect: false },
+      ],
+    };
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-batch"
+          pendingClarification={batchRequest}
+          runtimeIsBusy={true}
+          streamStatus="streaming"
+        />
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByLabelText("macOS"));
+    fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+
+    await waitFor(() => {
+      expect(clarifyRespondMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Q1 answered, Q2 still pending -> Q1 settled row must stay visible above Q2
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-batch"
+          pendingClarification={{ ...batchRequest, answers: { q1: "macOS" } }}
+          runtimeIsBusy={true}
+          streamStatus="streaming"
+        />
+      </Provider>,
+    );
+
+    expect(screen.getByTestId("decision-outcome-row").textContent).toContain("已选择：macOS");
+    expect(screen.getByText(/第 2 题：是否打包/)).toBeTruthy();
+  });
+
+  it("does not wipe a newly answered clarification during an idle reconnect micro-gap before deltas resume", async () => {
+    const store = createStore();
+    const clarification = {
+      sessionId: "sess-reconnect",
+      requestId: "clarify-rc",
+      question: "继续执行？",
+      choices: ["继续", "取消"],
+      multiSelect: false,
+    };
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-reconnect"
+          pendingClarification={clarification}
+          runtimeIsBusy={true}
+          streamStatus="idle"
+        />
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByLabelText("继续"));
+    fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+
+    await waitFor(() => {
+      expect(clarifyRespondMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Card closes while streamStatus is still "idle" (before streaming resumes) -> do NOT prematurely clear
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-reconnect"
+          pendingClarification={null}
+          runtimeIsBusy={false}
+          streamStatus="idle"
+        />
+      </Provider>,
+    );
+
+    expect(screen.getByTestId("decision-outcome-row").textContent).toContain("已选择：继续");
+  });
+
+  it("hides settled decisions older than the latest completed assistant reply or latest user message when no pending cards exist", () => {
+    const store = createStore();
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: "sess-stale", requestId: "req-old", command: "echo from-1305" },
+        "once",
+        10_000,
+        "default",
+      ),
+    );
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-stale"
+          runtimeIsBusy={false}
+          streamStatus="complete"
+          messages={[
+            { role: "user", status: "complete", createdAt: 9_000 },
+            { role: "assistant", status: "complete", createdAt: 9_000, stats: { durationMs: 3_000 } },
+          ]}
+        />
+      </Provider>,
+    );
+
+    // Completed assistant finished at 9_000 + 3_000 = 12_000 > settledAt 10_000 -> must NOT render below it
+    expect(screen.queryByTestId("decision-outcome-row")).toBeNull();
+
+    // Even if runtimeIsBusy is true for a new turn (13:14 user message at 20_000), stale 10_000 decision stays hidden
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-stale"
+          runtimeIsBusy={true}
+          streamStatus="streaming"
+          messages={[
+            { role: "user", status: "complete", createdAt: 9_000 },
+            { role: "assistant", status: "complete", createdAt: 9_000, stats: { durationMs: 3_000 } },
+            { role: "user", status: "complete", createdAt: 20_000 },
+            { role: "assistant", status: "streaming", createdAt: 20_000 },
+          ]}
+        />
+      </Provider>,
+    );
+    expect(screen.queryByTestId("decision-outcome-row")).toBeNull();
+
+    // A fresh decision settled during the 13:14 turn (21_000 >= 20_000) DOES render while streaming
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: "sess-stale", requestId: "req-new", command: "echo from-1314" },
+        "once",
+        21_000,
+        "default",
+      ),
+    );
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays
+          ownerProfile="default"
+          sessionId="sess-stale"
+          runtimeIsBusy={true}
+          streamStatus="streaming"
+          messages={[
+            { role: "user", status: "complete", createdAt: 9_000 },
+            { role: "assistant", status: "complete", createdAt: 9_000, stats: { durationMs: 3_000 } },
+            { role: "user", status: "complete", createdAt: 20_000 },
+            { role: "assistant", status: "streaming", createdAt: 20_000 },
+          ]}
+        />
+      </Provider>,
+    );
+    const rows = screen.getAllByTestId("decision-outcome-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("echo from-1314");
+  });
+});

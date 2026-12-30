@@ -26,6 +26,7 @@ import { readSessionModelOverride } from "@/lib/session-model-override";
 import { readLastUsedModel } from "@/lib/last-used-model";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { routeSubagentGatewayEventAtom } from "@/stores/subagents";
+import { clearSettledDecisionsForSessionAtom, shouldClearSettledOnTurnTransition } from "./settled-decisions";
 import {
   createEmptyChatRuntime,
   EMPTY_CHAT_RUNTIME,
@@ -459,6 +460,7 @@ export const startPromptAtom = atom(
   }) => {
     const owner = get(chatRuntimeBySessionAtom)[params.sessionId]?.ownerProfile;
     if (params.ownerProfile && owner && owner !== params.ownerProfile) throw new Error("当前对话已切换");
+    set(clearSettledDecisionsForSessionAtom, { profile: params.ownerProfile ?? owner, sessionId: params.sessionId });
     const now = params.now ?? Date.now();
     const assistantId = assistantClientId(now);
     const userParts: HermesMessagePart[] = [];
@@ -779,7 +781,8 @@ function persistCompletedTurnStats(before: ChatSessionRuntime, runtime: ChatSess
 export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, preserveRoute = false, owner?: string) => {
   if (!event.session_id) return;
   const stop = get(stoppingTurnsAtom)[event.session_id];
-  const interrupted = stop && event.type === "session.info" && get(chatRuntimeBySessionAtom)[event.session_id]?.interrupted;
+  const before = get(chatRuntimeBySessionAtom)[event.session_id];
+  const interrupted = stop && event.type === "session.info" && before?.interrupted;
   if (stop && (event.type === "message.complete" || event.type === "error" || (!stop.waiting && event.type === "message.start"))) {
     stop.finish("finished");
   }
@@ -787,7 +790,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
   // 防重放依据），在 set 之外读取——jotai 不承诺 updater 恰好执行一次。
   // 副作用本身 fire-and-forget，绝不影响 reducer。
   try {
-    notifyFromGatewayEvent(event, get(chatRuntimeBySessionAtom)[event.session_id]);
+    notifyFromGatewayEvent(event, before);
   } catch {}
   const activeGwId = get(gwSessionIdAtom);
   set(chatRuntimeBySessionAtom, (state) => {
@@ -800,8 +803,12 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
       ? state
       : pruneIdleSessionRuntimes(updated, [activeGwId, event.session_id]);
   });
-  if (interrupted && !get(chatRuntimeBySessionAtom)[event.session_id]?.interrupted) {
+  const after = get(chatRuntimeBySessionAtom)[event.session_id];
+  if (interrupted && !after?.interrupted) {
     stop.finish("finished");
+  }
+  if (shouldClearSettledOnTurnTransition(before, after, event.type)) {
+    set(clearSettledDecisionsForSessionAtom, { profile: after?.ownerProfile ?? owner, sessionId: event.session_id });
   }
   // Route subagent activity into its own store (issue #238). Self-contained in
   // stores/subagents.ts; chat timeline reduction is untouched.

@@ -10,11 +10,13 @@ import { SessionBindings, executeSessionAction, type SessionRpcBridge } from "@h
 import type { GatewayClientLike, GatewayRequestOptions } from "@/lib/gateway-client-types";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { __resetSessionProfilesForTests, setExplicitProfileRouting } from "@/lib/session-profile";
-import { invalidateAttachedSessions } from "@/lib/session-map";
+import { invalidateAttachedSessions, rememberSessionMapping } from "@/lib/session-map";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime, setSessionErrorAtom } from "@/stores/chat";
 import {
   buildSettledApprovalDecision,
+  buildSettledClarificationDecision,
   recordSettledDecisionAtom,
+  selectSettledDecisions,
   settledDecisionsBySessionAtom,
 } from "@/stores/settled-decisions";
 import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
@@ -68,6 +70,8 @@ function setupDetail(opts?: {
   busy?: boolean;
   errorText?: string;
   withSettledDecision?: boolean;
+  settledAt?: number;
+  runtimeAliasId?: string;
   imReadOnly?: boolean;
   deferCompress?: () => Promise<unknown>;
 }) {
@@ -76,13 +80,18 @@ function setupDetail(opts?: {
   store.set(activeSessionIdAtom, sid);
   setExplicitProfileRouting(true);
 
+  const liveRuntimeId = opts?.runtimeAliasId ?? sid;
+  if (opts?.runtimeAliasId) {
+    rememberSessionMapping(opts.runtimeAliasId, sid, owner);
+  }
+
   if (opts?.withSettledDecision) {
     store.set(
       recordSettledDecisionAtom,
       buildSettledApprovalDecision(
-        { sessionId: sid, requestId: "req-settled-1", command: "rm -rf /tmp/demo" },
+        { sessionId: liveRuntimeId, requestId: "req-settled-1", command: "rm -rf /tmp/demo" },
         "once",
-        10_000,
+        opts.settledAt ?? 200_000,
         owner,
       ),
     );
@@ -93,15 +102,15 @@ function setupDetail(opts?: {
   if (opts?.imReadOnly) {
     runtime.sessionSurfaceMode = "read_only";
   }
-  store.set(chatRuntimeBySessionAtom, { [sid]: runtime });
+  store.set(chatRuntimeBySessionAtom, { [liveRuntimeId]: runtime });
   if (opts?.errorText) {
-    store.set(setSessionErrorAtom, { sessionId: sid, message: opts.errorText });
+    store.set(setSessionErrorAtom, { sessionId: liveRuntimeId, message: opts.errorText });
   }
   if (opts?.busy) {
     store.set(chatRuntimeBySessionAtom, (prev) => ({
       ...prev,
-      [sid]: {
-        ...(prev[sid] ?? runtime),
+      [liveRuntimeId]: {
+        ...(prev[liveRuntimeId] ?? runtime),
         streamStatus: "streaming",
         turnStartedAt: 1_000,
       },
@@ -115,7 +124,7 @@ function setupDetail(opts?: {
     rpcCalls.push({ method, params });
     if (method === "session.resume") {
       return {
-        session_id: sid,
+        session_id: liveRuntimeId,
         stored_session_id: sid,
         messages: [],
         messages_omitted: true,
@@ -131,6 +140,13 @@ function setupDetail(opts?: {
         prompts: [],
         open_requests: [],
         pending: [],
+      };
+    }
+    if (method === "prompt.submit") {
+      return {
+        status: "admitted",
+        admission_id: "adm-h270",
+        turn_id: "turn-h270",
       };
     }
     if (method === "session.compress" || (method === "session.mutate" && params.operation === "compress")) {
@@ -251,11 +267,27 @@ function setupDetail(opts?: {
 }
 
 describe("H252 DetailRoute cross-fence wiring", () => {
-  it("Task 1: keeps SettledDecisionsList mounted after pending cards clear, without hiding emptyState when none exist", () => {
-    // 1. Settled decision exists while no pending approval is active -> MUST stay visible in DetailRoute
-    const withSettled = setupDetail({ withSettledDecision: true });
+  it("Task 1: keeps SettledDecisionsList mounted during an active turn after pending cards clear, clears when the turn ends, and preserves emptyState when none exist", async () => {
+    // 1. Settled decision exists during an active turn while no pending approval is active -> MUST stay visible in DetailRoute
+    const withSettled = setupDetail({ withSettledDecision: true, busy: true, settledAt: 200_000 });
     const row = screen.getByTestId("decision-outcome-row");
     expect(row.textContent).toContain("rm -rf /tmp/demo");
+
+    // When the turn finishes (busy: true -> false) with no pending cards -> MUST auto-clear
+    act(() => {
+      withSettled.store.set(chatRuntimeBySessionAtom, (prev) => ({
+        ...prev,
+        [sid]: {
+          ...prev[sid]!,
+          streamStatus: "complete",
+          turnStartedAt: undefined,
+        },
+      }));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("decision-outcome-row")).toBeNull();
+    });
+    expect(selectSettledDecisions(withSettled.store.get(settledDecisionsBySessionAtom), owner, sid)).toHaveLength(0);
     withSettled.view.unmount();
     cleanup();
 
@@ -263,6 +295,68 @@ describe("H252 DetailRoute cross-fence wiring", () => {
     const empty = setupDetail({ emptyMessages: true, withSettledDecision: false });
     expect(empty.store.get(settledDecisionsBySessionAtom)).toEqual({});
     expect(screen.getByText("还没有消息")).toBeTruthy();
+  });
+
+  it("H270: clears previous-turn settled clarifications across taskId/runtimeSessionId aliases when user sends a new message, without touching other profiles or sessions", async () => {
+    const aliasRuntimeId = "gw-live-h270";
+    const { store } = setupDetail({
+      busy: false,
+      runtimeAliasId: aliasRuntimeId,
+    });
+
+    // Simulate settled clarifications recorded under runtimeSessionId alias AND taskId, plus unrelated profile/session
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledClarificationDecision(
+        {
+          sessionId: aliasRuntimeId,
+          requestId: "clarify-1305",
+          question: "篇幅要求？",
+          choices: ["1000-1500 字"],
+          multiSelect: false,
+        },
+        "篇幅要求？",
+        ["1000-1500 字"],
+        false,
+        "1000-1500 字",
+        undefined,
+        200_000,
+        owner,
+      ),
+    );
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: sid, requestId: "req-work-keep", command: "echo work-profile" },
+        "once",
+        200_000,
+        "work",
+      ),
+    );
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: "other-sess", requestId: "req-other-keep", command: "echo other-session" },
+        "once",
+        200_000,
+        owner,
+      ),
+    );
+
+    // Send a brand-new message ("爱为何物") in DetailRoute composer
+    const textarea = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.change(textarea, { target: { value: "爱为何物" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+
+    await waitFor(() => {
+      expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), owner, aliasRuntimeId)).toHaveLength(0);
+    });
+    expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), owner, sid)).toHaveLength(0);
+    expect(screen.queryByTestId("decision-outcome-row")).toBeNull();
+
+    // Sibling profile and unrelated session must stay untouched
+    expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), "work", sid)).toHaveLength(1);
+    expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), owner, "other-sess")).toHaveLength(1);
   });
 
   it("Task 1: mounts ArchivedSessionBanner in composerDock for archived sessions and triggers unarchive on click", async () => {
