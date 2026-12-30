@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
+import { WebBrowserHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -151,6 +152,7 @@ export function BrowserSettingsRoute() {
     <SectionShell
       title="浏览器自动化"
       sub="配置本地浏览器或云端浏览器自动化引擎"
+      tabs={<WebBrowserHubTabs active="browser" />}
     >
       {configLoading || browserToolset.isLoading ? (
         <LoadingState variant="page" label="正在加载浏览器配置…" />

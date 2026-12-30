@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "jotai";
 import { Button, Input, LoadingState, Select } from "@hermes/shared-ui";
+import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { useConfig, useConfigSchema, useModelInfo, usePatchConfig } from "@/hooks/use-config";
 import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
@@ -38,7 +39,7 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
     [store],
   );
 
-  const { sub } = useModelsHubMeta();
+  const { sub, counts } = useModelsHubMeta();
   const { data: config, isLoading, refetch: refetchConfig } = useConfig(true, profile);
   const { data: modelInfo, refetch: refetchModelInfo } = useModelInfo(profile);
   const { data: schema } = useConfigSchema();
@@ -204,7 +205,7 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
   };
 
   return (
-    <SectionShell title="上下文" sub={sub}>
+    <SectionShell title="上下文" sub={sub} tabs={<ModelsHubTabs active="context" counts={counts} />}>
       {isLoading || !config ? (
         <LoadingState variant="page" label="正在加载上下文配置…" />
       ) : (

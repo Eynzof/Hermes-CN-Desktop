@@ -12,6 +12,7 @@ import {
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { botMetaOf, type RosterProfile } from "@/lib/bots/roster";
 import { runtime } from "@/lib/runtime";
+import { ProfilesPersonaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { isExplicitProfileRouting } from "@/lib/session-profile";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
@@ -203,6 +204,7 @@ export function ProfilesRoute() {
   return (
     <main className={s.page}>
       <TopBar title="档案管理" sub={sub} />
+      <ProfilesPersonaHubTabs active="profiles" />
 
       {hasNotices ? (
         <div className={s.noticeStrip}>

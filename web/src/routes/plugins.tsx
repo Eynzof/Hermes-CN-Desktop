@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Alert,
   Button,
@@ -38,6 +39,10 @@ import s from "./plugins.module.css";
 
 type PluginsTab = "installed" | "catalog";
 
+function parsePluginsTab(raw: string | null): PluginsTab {
+  return raw === "catalog" ? "catalog" : "installed";
+}
+
 export function PluginsRoute() {
   const profile = useActiveProfileName();
   return <PluginsRouteInner key={profile} profile={profile} />;
@@ -45,7 +50,24 @@ export function PluginsRoute() {
 
 function PluginsRouteInner({ profile }: { profile: string }) {
   const ctrl = usePluginsController();
-  const [tab, setTab] = useState<PluginsTab>("installed");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = parsePluginsTab(searchParams.get("tab"));
+  const setTab = useCallback(
+    (next: PluginsTab) => {
+      setSearchParams(
+        (prev) => {
+          const want = next === "catalog" ? "catalog" : null;
+          if (prev.get("tab") === want) return prev;
+          const params = new URLSearchParams(prev);
+          if (want) params.set("tab", want);
+          else params.delete("tab");
+          return params;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
   const [installedSearch, setInstalledSearch] = useState("");
   const [installedFilter, setInstalledFilter] = useState<InstalledFilter>("all");
 

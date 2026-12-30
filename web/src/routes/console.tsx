@@ -15,6 +15,7 @@ import {
   type TerminalPurpose,
   type TerminalStatus,
 } from "@/components/console/embedded-terminal";
+import { DiagnosticsTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
 import s from "./console.module.css";
 
@@ -114,6 +115,7 @@ export function ConsoleRoute() {
     <SectionShell
       title="命令行"
       sub={statusText}
+      tabs={<DiagnosticsTabs active="console" />}
     >
       <div className={s.layout}>
         <section className={s.mainColumn}>

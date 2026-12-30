@@ -523,4 +523,53 @@ describe("SkillsRoute in-page SKILL.md editor & anti-agent-overwrite lock", () =
     });
     expect((screen.getByRole("button", { name: /防改写锁不可用/ }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("intercepts sidebar ?tab= navigation with dirty discard guard and reverts URL on cancel", async () => {
+    const { CapabilitySidebar } = await import("@/components/app-shell/capability-sidebar");
+    state.skills = [
+      { name: "maps", description: "Bundled", category: "productivity", enabled: true, provenance: "bundled" },
+      { name: "skill-a", description: "Skill A", category: "devops", enabled: true, provenance: "agent" },
+    ];
+    state.markdownByKey["skill-a"] = {
+      name: "skill-a",
+      content: "---\nname: skill-a\ndescription: A.\n---\n# A\n",
+      path: "/tmp/.hermes/skills/skill-a/SKILL.md",
+    };
+
+    render(
+      <MemoryRouter initialEntries={["/skills?tab=user"]}>
+        <CapabilitySidebar />
+        <ConfirmProvider>
+          <SkillsRoute />
+        </ConfirmProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /编辑 SKILL\.md/ }));
+    const textarea = screen.getByLabelText("编辑 SKILL.md 内容") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "---\nname: skill-a\ndescription: Dirty.\n---\n# Draft\n" } });
+
+    // Click left sidebar L3 link for 内置技能 while dirty -> must intercept with ConfirmDialog
+    fireEvent.click(screen.getByRole("link", { name: "内置技能" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("未保存");
+
+    // Cancel -> stays on 我的技能 with draft intact and left sidebar highlights 我的技能 again
+    fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("link", { name: "我的技能" }).getAttribute("data-active")).toBe("true");
+    });
+    expect((screen.getByLabelText("编辑 SKILL.md 内容") as HTMLTextAreaElement).value).toContain("Dirty.");
+
+    // Click left sidebar L3 link again and confirm discard -> switches cleanly to 内置技能
+    fireEvent.click(screen.getByRole("link", { name: "内置技能" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("编辑 SKILL.md 内容")).toBeNull();
+      expect(screen.getByRole("link", { name: "内置技能" }).getAttribute("data-active")).toBe("true");
+      expect(screen.getByRole("tab", { name: /内置技能/ }).getAttribute("aria-selected")).toBe("true");
+    });
+  });
 });

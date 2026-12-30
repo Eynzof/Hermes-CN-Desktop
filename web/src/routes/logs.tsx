@@ -31,6 +31,7 @@ import {
   type LogLevelOption,
   type LogsQueryState,
 } from "@/lib/logs-viewer";
+import { DiagnosticsTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
 import s from "./logs.module.css";
 
@@ -223,6 +224,7 @@ export function LogsRoute() {
     <SectionShell
       title="运行日志"
       sub="查看 Agent、网关和错误日志，可以复制或导出。"
+      tabs={<DiagnosticsTabs active="logs" />}
     >
       <div className={s.page}>
         <section className={s.toolbar} aria-label="日志筛选">

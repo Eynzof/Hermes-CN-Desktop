@@ -1,15 +1,18 @@
-import { useContext } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   AiTerminalIcon,
   DocFileConfigIcon,
   ImConnectIcon,
   ImDriveIcon,
   ImGatewayIcon,
+  ImMobileIcon,
+  ImNetworkIcon,
   SysAnalyticsIcon,
   SysDebugIcon,
   SysEnvIcon,
+  SysGaugeIcon,
   SysHealthIcon,
   SysInfoIcon,
   SysKeyIcon,
@@ -21,6 +24,7 @@ import {
   UiUpdateIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { useStatus } from "@/hooks/use-status";
@@ -35,6 +39,22 @@ import {
 } from "./sidebar-pin-controls";
 import s from "./debug-sidebar.module.css";
 
+const isRoute = (path: string, route: string) =>
+  path === route || path.startsWith(`${route}/`);
+
+function prefetchPathOf(path: string): string {
+  const qIndex = path.indexOf("?");
+  return qIndex >= 0 ? path.slice(0, qIndex) : path;
+}
+
+export interface AdvancedSubItem {
+  label: string;
+  path: string;
+  icon: HermesIconComponent;
+  title?: string;
+  matches?: (pathname: string, search: string) => boolean;
+}
+
 export interface AdvancedItem {
   label: string;
   path: string;
@@ -42,7 +62,51 @@ export interface AdvancedItem {
   shortcutId: RailShortcutId;
   title?: string;
   matches?: (pathname: string) => boolean;
+  children?: readonly AdvancedSubItem[];
 }
+
+export const CONNECTION_ACCESS_SUB_ITEMS: readonly AdvancedSubItem[] = [
+  {
+    label: "连接目标",
+    path: "/connection",
+    icon: ImConnectIcon,
+    title: "配置内置内核、本机外接或远程服务器连接目标",
+    matches: (p) => isRoute(p, "/connection"),
+  },
+  {
+    label: "远程网页访问",
+    path: "/webapp-access",
+    icon: ImNetworkIcon,
+    title: "配置局域网或 HTTPS 远程浏览器访问与账号密码",
+    matches: (p) => isRoute(p, "/webapp-access"),
+  },
+  {
+    label: "手机访问",
+    path: "/mobile-access",
+    icon: ImMobileIcon,
+    title: "连接官方 Hermes Agent 手机 App 或手机浏览器中文版",
+    matches: (p) => isRoute(p, "/mobile-access"),
+  },
+];
+
+export const ANALYTICS_SUB_ITEMS: readonly AdvancedSubItem[] = [
+  {
+    label: "用量概览",
+    path: "/analytics",
+    icon: SysAnalyticsIcon,
+    title: "查看 Token 总量、每日趋势、模型占比与高耗对话",
+    matches: (p, search) =>
+      isRoute(p, "/analytics") && new URLSearchParams(search).get("tab") !== "performance",
+  },
+  {
+    label: "性能指标",
+    path: "/analytics?tab=performance",
+    icon: SysGaugeIcon,
+    title: "查看缓存命中率、TTFT 与输出速度指标",
+    matches: (p, search) =>
+      isRoute(p, "/analytics") && new URLSearchParams(search).get("tab") === "performance",
+  },
+];
 
 export const PREFERENCES_ITEMS: readonly AdvancedItem[] = [
   {
@@ -83,6 +147,7 @@ export const ENGINE_ITEMS: readonly AdvancedItem[] = [
     shortcutId: "connection",
     title: "内核连接目标、远程网页访问与手机 App 接入",
     matches: isConnectionAccessRoute,
+    children: CONNECTION_ACCESS_SUB_ITEMS,
   },
   {
     label: "后台服务",
@@ -121,6 +186,7 @@ export const DIAGNOSTICS_ITEMS: readonly AdvancedItem[] = [
     icon: SysAnalyticsIcon,
     shortcutId: "analytics",
     title: "Token 用量、模型分布与性能指标",
+    children: ANALYTICS_SUB_ITEMS,
   },
   {
     label: "健康检查",
@@ -204,6 +270,10 @@ export const ADVANCED_ITEMS: readonly AdvancedItem[] = [
   ...UPDATES_ABOUT_ITEMS,
 ];
 
+const EXPANDABLE_ADVANCED_ITEMS: readonly AdvancedItem[] = ADVANCED_ITEMS.filter(
+  (item) => Boolean(item.children?.length),
+);
+
 function DiagnosticsStatusIndicator() {
   const { data: status, isError } = useStatus();
   const rawState = status?.gateway_state?.trim().toLowerCase() ?? "";
@@ -235,6 +305,133 @@ function formatSidebarUpdateBadge(phase: string, targets: readonly { version: st
   return null;
 }
 
+function AdvancedNavItemRow({
+  item,
+  active,
+  expanded,
+  pinned,
+  pathname,
+  search,
+  hasQueryClient,
+  updateBadge,
+  getPrefetchHandlers,
+  onNavigate,
+  onToggleSubtree,
+  onContextMenu,
+}: {
+  item: AdvancedItem;
+  active: boolean;
+  expanded: boolean;
+  pinned: boolean;
+  pathname: string;
+  search: string;
+  hasQueryClient: boolean;
+  updateBadge: string | null;
+  getPrefetchHandlers: ReturnType<typeof useRoutePrefetchHandlers>;
+  onNavigate: (path: string) => void;
+  onToggleSubtree: (item: AdvancedItem, currentlyExpanded: boolean) => void;
+  onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void;
+}) {
+  const groupRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const Icon = item.icon;
+  const hasChildren = Boolean(item.children?.length);
+
+  return (
+    <div ref={groupRef} className={s.treeGroup}>
+      <div
+        ref={rowRef}
+        className={s.itemRow}
+        data-active={active ? "true" : undefined}
+        data-branch-expanded={expanded ? "true" : undefined}
+        onContextMenu={onContextMenu}
+      >
+        <button
+          type="button"
+          className={s.item}
+          data-sidebar-nav-item={item.path}
+          data-active={active ? "true" : undefined}
+          data-branch-expanded={expanded ? "true" : undefined}
+          onClick={() => onNavigate(item.path)}
+          title={item.title ?? item.label}
+          {...getPrefetchHandlers(item.path)}
+        >
+          <span className={s.itemIcon}>
+            <Icon size={16} />
+          </span>
+          <span className={s.itemLabel}>{item.label}</span>
+          {item.path === "/health" && hasQueryClient ? <DiagnosticsStatusIndicator /> : null}
+          {item.path === "/updates" && updateBadge ? (
+            <span
+              className={s.itemMetaPill}
+              data-testid="sidebar-update-badge"
+              aria-label={`有可用更新 ${updateBadge}`}
+            >
+              {updateBadge}
+            </span>
+          ) : null}
+        </button>
+
+        {hasChildren ? (
+          <button
+            type="button"
+            className={s.expandBtn}
+            data-testid={`sidebar-expand-${item.shortcutId}`}
+            aria-label={expanded ? `收起${item.label}子菜单` : `展开${item.label}子菜单`}
+            aria-expanded={expanded}
+            onClick={() => onToggleSubtree(item, expanded)}
+          >
+            <CollapsibleChevron open={expanded} lockstep size={12} />
+          </button>
+        ) : null}
+
+        <SidebarPinButton
+          shortcutId={item.shortcutId}
+          label={item.label}
+          pinned={pinned}
+        />
+      </div>
+
+      {hasChildren && item.children ? (
+        <Collapsible
+          open={expanded}
+          mode="fold"
+          progressTargetRef={groupRef}
+          anchorRef={rowRef}
+        >
+          <div
+            className={s.subList}
+            data-testid={`sidebar-subtree-${item.shortcutId}`}
+          >
+            {item.children.map((sub) => {
+              const SubIcon = sub.icon;
+              const subActive = sub.matches
+                ? sub.matches(pathname, search)
+                : isRoute(pathname, sub.path);
+              return (
+                <Link
+                  key={sub.path}
+                  to={sub.path}
+                  className={s.subItem}
+                  data-active={subActive ? "true" : undefined}
+                  aria-current={subActive ? "page" : undefined}
+                  title={sub.title ?? sub.label}
+                  {...getPrefetchHandlers(prefetchPathOf(sub.path))}
+                >
+                  <span className={s.subItemIcon} aria-hidden="true">
+                    <SubIcon size={16} aria-hidden="true" />
+                  </span>
+                  <span className={s.subItemLabel}>{sub.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </Collapsible>
+      ) : null}
+    </div>
+  );
+}
+
 export function AdvancedSidebar() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -244,6 +441,8 @@ export function AdvancedSidebar() {
   const pinnedSet = usePinnedRailShortcutSet();
   const pinMenu = useSidebarPinContextMenu();
 
+  const [manualExpanded, setManualExpanded] = useState<Partial<Record<string, boolean>>>({});
+
   const updateBadge =
     showsUpdateIndicator(updateState) || updateState.targets.length > 0
       ? formatSidebarUpdateBadge(updateState.phase, updateState.targets)
@@ -252,7 +451,52 @@ export function AdvancedSidebar() {
   const isActive = (item: AdvancedItem) =>
     item.matches
       ? item.matches(location.pathname)
-      : location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
+      : isRoute(location.pathname, item.path);
+
+  const prevBranchesRef = useRef<Record<string, boolean>>({});
+  const activeBranchSignature = EXPANDABLE_ADVANCED_ITEMS.map(
+    (item) => `${item.path}:${isActive(item) ? "1" : "0"}`,
+  ).join("|");
+
+  useEffect(() => {
+    const prev = prevBranchesRef.current;
+    const entering: string[] = [];
+    const nextSnapshot: Record<string, boolean> = {};
+    for (const item of EXPANDABLE_ADVANCED_ITEMS) {
+      const nowActive = item.matches
+        ? item.matches(location.pathname)
+        : isRoute(location.pathname, item.path);
+      nextSnapshot[item.path] = nowActive;
+      if (nowActive && prev[item.path] === false) {
+        entering.push(item.path);
+      }
+    }
+    prevBranchesRef.current = nextSnapshot;
+    if (entering.length === 0) return;
+    setManualExpanded((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const path of entering) {
+        if (path in next) {
+          delete next[path];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [activeBranchSignature, location.pathname]);
+
+  const isSubtreeExpanded = (item: AdvancedItem, branchActive: boolean) => {
+    if (!item.children?.length) return false;
+    return manualExpanded[item.path] ?? branchActive;
+  };
+
+  const toggleSubtree = (item: AdvancedItem, currentlyExpanded: boolean) => {
+    setManualExpanded((prev) => ({
+      ...prev,
+      [item.path]: !currentlyExpanded,
+    }));
+  };
 
   return (
     <aside className={s.sidebar} aria-label="高级侧栏">
@@ -263,46 +507,25 @@ export function AdvancedSidebar() {
               <span>{section.label}</span>
             </div>
             {section.items.map((item) => {
-              const Icon = item.icon;
               const active = isActive(item);
+              const expanded = isSubtreeExpanded(item, active);
               const pinned = pinnedSet.has(item.shortcutId);
               return (
-                <div
+                <AdvancedNavItemRow
                   key={item.path}
-                  className={s.itemRow}
-                  data-active={active ? "true" : undefined}
+                  item={item}
+                  active={active}
+                  expanded={expanded}
+                  pinned={pinned}
+                  pathname={location.pathname}
+                  search={location.search}
+                  hasQueryClient={Boolean(queryClient)}
+                  updateBadge={updateBadge}
+                  getPrefetchHandlers={getPrefetchHandlers}
+                  onNavigate={(path) => navigate(path)}
+                  onToggleSubtree={toggleSubtree}
                   onContextMenu={(event) => pinMenu.openMenu(item.shortcutId, item.label, event)}
-                >
-                  <button
-                    type="button"
-                    className={s.item}
-                    data-sidebar-nav-item={item.path}
-                    data-active={active ? "true" : undefined}
-                    onClick={() => navigate(item.path)}
-                    title={item.title ?? item.label}
-                    {...getPrefetchHandlers(item.path)}
-                  >
-                    <span className={s.itemIcon}>
-                      <Icon size={16} />
-                    </span>
-                    <span className={s.itemLabel}>{item.label}</span>
-                    {item.path === "/health" && queryClient ? <DiagnosticsStatusIndicator /> : null}
-                    {item.path === "/updates" && updateBadge ? (
-                      <span
-                        className={s.itemMetaPill}
-                        data-testid="sidebar-update-badge"
-                        aria-label={`有可用更新 ${updateBadge}`}
-                      >
-                        {updateBadge}
-                      </span>
-                    ) : null}
-                  </button>
-                  <SidebarPinButton
-                    shortcutId={item.shortcutId}
-                    label={item.label}
-                    pinned={pinned}
-                  />
-                </div>
+                />
               );
             })}
           </section>

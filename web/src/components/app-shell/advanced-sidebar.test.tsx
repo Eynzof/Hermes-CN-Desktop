@@ -150,4 +150,51 @@ describe("AdvancedSidebar H241 flattened 4-group 17-item IA", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "从左侧主栏取消固定" }));
     expect(readPinnedRailShortcuts()).not.toContain("logs");
   });
+
+  it("auto-expands 连接与访问 subtree (连接目标/远程网页访问/手机访问) with independent icons and Monoid Collapsible", () => {
+    const { container } = renderSidebar("/mobile-access");
+    const subtree = screen.getByTestId("sidebar-subtree-connection");
+    expect(subtree).toBeTruthy();
+
+    const expected: Array<[string, string]> = [
+      ["连接目标", "im-connect"],
+      ["远程网页访问", "im-network"],
+      ["手机访问", "im-mobile"],
+    ];
+    for (const [label, iconId] of expected) {
+      const link = screen.getByRole("link", { name: label });
+      expect(link.querySelector(`svg[data-hermes-icon="${iconId}"]`)).not.toBeNull();
+    }
+    expect(screen.getByRole("link", { name: "手机访问" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("link", { name: "连接目标" }).getAttribute("data-active")).toBeNull();
+
+    // Uses Monoid Collapsible (fold mode) and lockstep CollapsibleChevron
+    const collapsible = subtree.closest<HTMLElement>('[data-collapsible="true"]');
+    expect(collapsible?.getAttribute("data-mode")).toBe("fold");
+    const expandBtn = screen.getByTestId("sidebar-expand-connection");
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(expandBtn.querySelector('[data-collapsible-chevron="true"][data-lockstep="true"]')).not.toBeNull();
+
+    fireEvent.click(expandBtn);
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-testid="sidebar-subtree-connection"]')).toBeNull();
+  });
+
+  it("auto-expands 数据分析 subtree (用量概览/性能指标) with ?tab=performance highlight and independent icons", () => {
+    renderSidebar("/analytics?tab=performance");
+    const subtree = screen.getByTestId("sidebar-subtree-analytics");
+    expect(subtree).toBeTruthy();
+
+    const overviewLink = screen.getByRole("link", { name: "用量概览" });
+    const perfLink = screen.getByRole("link", { name: "性能指标" });
+    expect(overviewLink.querySelector('svg[data-hermes-icon="sys-analytics"]')).not.toBeNull();
+    expect(perfLink.querySelector('svg[data-hermes-icon="sys-gauge"]')).not.toBeNull();
+    expect(perfLink.getAttribute("data-active")).toBe("true");
+    expect(overviewLink.getAttribute("data-active")).toBeNull();
+
+    cleanup();
+    renderSidebar("/analytics");
+    expect(screen.getByRole("link", { name: "用量概览" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("link", { name: "性能指标" }).getAttribute("data-active")).toBeNull();
+  });
 });

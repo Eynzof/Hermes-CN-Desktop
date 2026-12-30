@@ -3,6 +3,7 @@ import { useStore } from "jotai";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
+import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -209,6 +210,7 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
     <SectionShell
       title="图片生成"
       sub="配置图片生成服务通道与默认模型"
+      tabs={<MediaHubTabs active="image-gen" />}
     >
       {configLoading || !config ? (
         <LoadingState variant="page" label="正在加载图片生成配置…" />

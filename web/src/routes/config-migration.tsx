@@ -23,6 +23,7 @@ import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { reloadUiStore } from "@/lib/ui-store";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import { composerPrefillAtom } from "@/stores/panel";
+import { BackupMigrationHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import settings from "./settings.module.css";
@@ -242,7 +243,7 @@ function LegacyConfigMigrationRoute() {
       : "从本机或 WSL 里已安装的 Hermes 复制配置";
 
   return (
-    <SectionShell title="配置迁移" sub={sub}>
+    <SectionShell title="配置迁移" sub={sub} tabs={<BackupMigrationHubTabs active="migration" />}>
       <SettingsHero
         ok={!loading && !importing}
         icon={<SysShieldOkIcon size={24} />}
@@ -347,6 +348,7 @@ function ConfigMigrationAssistantRoute() {
     <SectionShell
       title="配置迁移"
       sub="把已有的 Hermes 配置迁移到桌面端"
+      tabs={<BackupMigrationHubTabs active="migration" />}
     >
       <SettingsHero
         ok={!preparing}
@@ -419,6 +421,7 @@ export function ConfigMigrationRoute() {
       <SectionShell
         title="配置迁移"
         sub="配置迁移只适用于内置内核"
+        tabs={<BackupMigrationHubTabs active="migration" />}
       >
         <Alert tone="info" size="sm">
           {webapp
