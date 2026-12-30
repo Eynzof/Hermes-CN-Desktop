@@ -10,7 +10,7 @@ import {
 } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import type { TerminalStartResult } from "@/lib/runtime";
+import { detectHostOS, type TerminalStartResult } from "@/lib/runtime";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { terminalBridge, type TerminalAttachResult } from "@/lib/terminal-bridge";
 import {
@@ -85,6 +85,7 @@ export default function TerminalWorkspace({
   } | null>(null);
 
   const isConsole = variant === "console";
+  const isMac = detectHostOS() === "macos";
   const isDarkApp = themeConfig.theme === "dark-modern";
   const appearance = resolveTerminalAppearance(themeConfig.theme, forceDarkInLight);
   const forceDarkActive = !isDarkApp && forceDarkInLight;
@@ -383,7 +384,7 @@ export default function TerminalWorkspace({
             data-testid="terminal-search-btn"
             onClick={handleOpenSearch}
             disabled={!activeTab}
-            title="查找终端输出 (⌘F / Ctrl+F)"
+            title={isMac ? "查找终端输出（⌘F）" : "查找终端输出（Ctrl+F）"}
             aria-label="查找终端输出"
           >
             <ChatSearchIcon size={12} aria-hidden="true" />
@@ -393,7 +394,11 @@ export default function TerminalWorkspace({
             <div
               className={s.fontStepper}
               data-testid="terminal-font-stepper"
-              title={`终端字号 ${fontSize}px（⌘- / ⌘+ / ⌘0）`}
+              title={
+                isMac
+                  ? `终端字号 ${fontSize}px（⌘- / ⌘+ / ⌘0）`
+                  : `终端字号 ${fontSize}px（Ctrl+- / Ctrl++ / Ctrl+0）`
+              }
             >
               <button
                 type="button"

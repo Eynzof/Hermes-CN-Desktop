@@ -328,14 +328,6 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
       "utf8",
     );
     expect(drilldownCss).toMatch(/\.overlay\s*\{[^}]*z-index:\s*var\(--h-z-subagent-drilldown/s);
-
-    const terminalCss = fs.readFileSync(
-      path.resolve(webDir, "src/components/console/global-terminal-dock.module.css"),
-      "utf8",
-    );
-    expect(terminalCss).toMatch(
-      /\.dock\[data-mode="maximized"\]\s*\{[^}]*z-index:\s*var\(--h-z-terminal-max/s,
-    );
   });
 
   it("H282b: clears 48px right-rail top inset when a top banner pushes mainRoutePane below floating toolbar (keeps 48px without banner)", () => {

@@ -92,6 +92,8 @@ export interface UseRightPanelLayoutOptions
   open: boolean;
   /** Optional mounted flag (e.g. while closing animation is in flight). Defaults to `open`. */
   mounted?: boolean;
+  /** Optional session/scope key; changing it while open re-adopts the incoming `variant`. */
+  variantResetKey?: string;
   /** Optional callback invoked to auto-dismiss narrow overlay (z=32) when GlobalTerminalDock opens or maximizes. */
   onAutoDismiss?: () => void;
 }
@@ -99,6 +101,8 @@ export interface UseRightPanelLayoutOptions
 export interface UseRightPanelLayoutReturn extends RightPanelLayoutResult {
   /** True for 2 animation frames after crossing breakpoint or resizing host while open. */
   snap: boolean;
+  /** Default width variant locked for the current open period (stable across in-panel tab switches). */
+  effectiveVariant: RightPanelDefaultVariant;
 }
 
 function isValidWidth(value: number | undefined | null): value is number {
@@ -228,6 +232,7 @@ export function useRightPanelLayout({
   hostWidthOverride,
   open,
   mounted,
+  variantResetKey,
   onAutoDismiss,
   preferredWidth,
   isWide,
@@ -244,6 +249,35 @@ export function useRightPanelLayout({
   const [measuredHostWidth, setMeasuredHostWidth] = useState<number | undefined>(() =>
     isValidWidth(hostWidthOverride) ? Math.round(hostWidthOverride) : undefined,
   );
+
+  // Lock default width variant while the panel remains open so switching tabs
+  // (e.g. 文件 <-> 产物) never resizes the rail or flips compact breakpoints mid-session.
+  // Opening from closed (or switching sessions while open) adopts the target variant cleanly.
+  const requestedVariant: RightPanelDefaultVariant = variant ?? "default";
+  const [variantLock, setVariantLock] = useState<{
+    prevOpen: boolean;
+    prevResetKey: string | undefined;
+    lockedVariant: RightPanelDefaultVariant;
+  }>(() => ({
+    prevOpen: open,
+    prevResetKey: variantResetKey,
+    lockedVariant: requestedVariant,
+  }));
+
+  let effectiveVariant = variantLock.lockedVariant;
+  if (variantLock.prevOpen !== open || variantLock.prevResetKey !== variantResetKey) {
+    const openingFromClosed = !variantLock.prevOpen && open;
+    const resetChanged = variantLock.prevResetKey !== variantResetKey;
+    effectiveVariant =
+      openingFromClosed || (resetChanged && open)
+        ? requestedVariant
+        : variantLock.lockedVariant;
+    setVariantLock({
+      prevOpen: open,
+      prevResetKey: variantResetKey,
+      lockedVariant: effectiveVariant,
+    });
+  }
 
   const hasOverride = isValidWidth(hostWidthOverride);
   const effectiveHostWidth = hasOverride
@@ -288,7 +322,7 @@ export function useRightPanelLayout({
     hostWidth: effectiveHostWidth,
     preferredWidth,
     isWide,
-    variant,
+    variant: effectiveVariant,
     fallbackWidth,
     splitThreshold,
     minMainWidth,
@@ -389,6 +423,7 @@ export function useRightPanelLayout({
   return {
     ...layout,
     snap: snapState.snapping,
+    effectiveVariant,
   };
 }
 

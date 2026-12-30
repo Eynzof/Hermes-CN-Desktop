@@ -708,4 +708,108 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
       unregisterDrilldown();
     }
   });
+
+  it("RC1-P1-03: keeps panel width and data-compact invariant (0px delta) when switching across all 6 text tabs while open", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const allTabs = ["files", "review", "logs", "artifacts", "terminal", "subagents", "find"] as const;
+
+    function TabSwitchHarness({
+      hostWidth,
+      initialTab,
+    }: {
+      hostWidth: number;
+      initialTab: (typeof allTabs)[number];
+    }) {
+      const [active, setActive] = useState<(typeof allTabs)[number]>(initialTab);
+      return (
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <div
+                ref={(node) => {
+                  if (node) {
+                    Object.defineProperty(node, "clientWidth", {
+                      configurable: true,
+                      get: () => hostWidth,
+                    });
+                  }
+                }}
+              >
+                <PreviewRail
+                  sessionId="sess-stable-width"
+                  workspaceRoot=""
+                  open
+                  active={active}
+                  onSelect={(next) => setActive(next as (typeof allTabs)[number])}
+                  onClose={vi.fn()}
+                  subagentTab={{
+                    gatewaySessionId: "gw-1",
+                    subagents: [],
+                    cliDelegations: [],
+                    activeCount: 0,
+                  }}
+                />
+              </div>
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    }
+
+    // 1440x900 (hostWidth=1048): opened on "files" -> 398px (data-compact="true")
+    const r1440 = render(<TabSwitchHarness hostWidth={1048} initialTab="files" />);
+    const shell = screen.getByTestId("preview-rail-shell");
+    const aside = screen.getByRole("complementary", { name: "预览面板" });
+    expect(shell.style.width).toBe("398px");
+    expect(aside.getAttribute("data-compact")).toBe("true");
+
+    for (const label of ["改动", "轨迹", "产物", "终端", "子 Agent", "查找", "产物", "文件"]) {
+      fireEvent.click(screen.getByRole("tab", { name: label }));
+      expect(shell.style.width).toBe("398px");
+      expect(aside.style.width).toBe("398px");
+      expect(aside.getAttribute("data-compact")).toBe("true");
+    }
+    r1440.unmount();
+
+    // 1440x900 opened directly on "artifacts" -> 503px (data-compact=null), stays 503px across all tabs
+    const rArtifacts = render(<TabSwitchHarness hostWidth={1048} initialTab="artifacts" />);
+    const artShell = screen.getByTestId("preview-rail-shell");
+    const artAside = screen.getByRole("complementary", { name: "预览面板" });
+    expect(artShell.style.width).toBe("503px");
+    expect(artAside.getAttribute("data-compact")).toBeNull();
+
+    for (const label of ["文件", "改动", "轨迹", "终端", "子 Agent", "产物"]) {
+      fireEvent.click(screen.getByRole("tab", { name: label }));
+      expect(artShell.style.width).toBe("503px");
+      expect(artAside.style.width).toBe("503px");
+      expect(artAside.getAttribute("data-compact")).toBeNull();
+    }
+    rArtifacts.unmount();
+  });
+
+  it("RC1-P2-03: renders ⌘F on macOS and Ctrl+F on Windows for the Find tab tooltip", () => {
+    const platformDesc = Object.getOwnPropertyDescriptor(navigator, "platform");
+    const uaDesc = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    const setHost = (platform: string, userAgent: string) => {
+      Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
+    };
+
+    try {
+      setHost("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+      const macView = render(<IntegratedFindHarness initialTab="files" />);
+      expect(screen.getByRole("tab", { name: "查找" }).getAttribute("title")).toBe("查找当前会话（⌘F）");
+      macView.unmount();
+
+      setHost("Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+      const winView = render(<IntegratedFindHarness initialTab="files" />);
+      const winTitle = screen.getByRole("tab", { name: "查找" }).getAttribute("title") ?? "";
+      expect(winTitle).toBe("查找当前会话（Ctrl+F）");
+      expect(winTitle).not.toContain("⌘");
+      winView.unmount();
+    } finally {
+      if (platformDesc) Object.defineProperty(navigator, "platform", platformDesc);
+      if (uaDesc) Object.defineProperty(navigator, "userAgent", uaDesc);
+    }
+  });
 });

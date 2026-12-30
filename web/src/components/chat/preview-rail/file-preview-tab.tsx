@@ -24,7 +24,7 @@ import {
 } from "@hermes/icons";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { useFsList } from "@/hooks/use-fs-list";
-import type { FilePreview } from "@/lib/runtime";
+import { detectHostOS, type FilePreview } from "@/lib/runtime";
 import {
   buildBreadcrumbs,
   formatBytes,
@@ -455,6 +455,7 @@ function FileViewer({
   const hasWriteBridge = typeof window.hermesDesktop?.writeWorkspaceFile === "function";
   const canOpenExternally = typeof window.hermesDesktop?.openWorkspacePath === "function";
   const canEdit = canEditClassification(classification, hasWriteBridge);
+  const isMac = detectHostOS() === "macos";
   const languageLabel = useMemo(() => editorLanguageLabel(path), [path]);
 
   const isMarkdownText = classification?.kind === "text" && classification.isMarkdown;
@@ -839,7 +840,7 @@ function FileViewer({
 
   return (
     <>
-      <div className={s.fileMeta}>
+      <div className={s.fileMeta} data-testid="file-meta-bar">
         <span className={s.fileMetaName} title={path}>
           {basename(path)}
         </span>
@@ -850,7 +851,7 @@ function FileViewer({
         {editing && dirty ? <span className={s.dirtyBadge}>● 未保存</span> : null}
         {loading && !editing ? <ImRefreshIcon size={12} aria-hidden /> : null}
 
-        <span className={s.fileMetaActions}>
+        <span className={s.fileMetaActions} data-testid="file-meta-actions">
           {classification?.kind === "image" && richKind !== "svg" ? (
             <span className={s.segmented} role="group" aria-label="图片缩放">
               <button
@@ -907,20 +908,6 @@ function FileViewer({
             </span>
           ) : null}
 
-          {showsCodeSurface ? (
-            <button
-              type="button"
-              className={s.metaToggleBtn}
-              data-active={wrap ? "true" : undefined}
-              aria-pressed={wrap}
-              onClick={handleToggleWrap}
-              title={wrap ? "当前：自动换行（点击切换为横向滚动）" : "当前：横向滚动（点击切换为自动换行）"}
-            >
-              <ChatWrapIcon size={12} aria-hidden />
-              {wrap ? "自动换行" : "横向滚动"}
-            </button>
-          ) : null}
-
           {editing ? (
             <span className={s.editControls}>
               <button
@@ -929,7 +916,7 @@ function FileViewer({
                 data-variant="primary"
                 onClick={() => void saveEdit()}
                 disabled={!dirty || saving}
-                title="保存 (⌘S / Ctrl+S)"
+                title={isMac ? "保存（⌘S）" : "保存（Ctrl+S）"}
               >
                 {saving ? <LoadingIndicator size="xs" /> : null}
                 保存
@@ -952,6 +939,22 @@ function FileViewer({
           ) : null}
         </span>
       </div>
+
+      {showsCodeSurface ? (
+        <div className={s.codeSubBar} data-testid="file-code-toolbar">
+          <button
+            type="button"
+            className={s.metaToggleBtn}
+            data-active={wrap ? "true" : undefined}
+            aria-pressed={wrap}
+            onClick={handleToggleWrap}
+            title={wrap ? "当前：自动换行（点击切换为横向滚动）" : "当前：横向滚动（点击切换为自动换行）"}
+          >
+            <ChatWrapIcon size={12} aria-hidden />
+            {wrap ? "自动换行" : "横向滚动"}
+          </button>
+        </div>
+      ) : null}
 
       {conflict ? (
         <div className={s.conflictBanner}>
