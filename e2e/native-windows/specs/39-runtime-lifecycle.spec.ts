@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test, expect, route, chat, sendChat, bridge, root, home, sessionEvidence } from '../fixtures';
 
 for (const [id, title, operation] of [
-  ['RUNTIME-001', '内核停启、离线状态和数据保留', 'stop'],
+  ['RUNTIME-001', '内核停启、PE 模式和数据保留', 'stop'],
   ['RUNTIME-005', 'Gateway 重启和真实原会话恢复', 'restart'],
   ['RUNTIME-006', '内核重装和真实原会话恢复', 'reinstall'],
   ['RUNTIME-007', '取消卸载、卸载再安装和真实原会话恢复', 'uninstall'],
@@ -39,7 +39,7 @@ for (const [id, title, operation] of [
     const stoppedReload = app.waitForEvent('load', { timeout: 60_000 });
     await app.getByRole('button', { name: '停止内核', exact: true }).click();
     await stoppedReload;
-    await expect(app.getByText('离线控制台', { exact: true })).toBeVisible();
+    await expect(app.getByText('PE 模式 · 离线维护', { exact: true })).toBeVisible();
     expect(existsSync(path.join(root, 'runtime', 'current.json'))).toBe(true);
     await checkpoint('stopped-data-preserved');
     await app.getByRole('link', { name: /^软件更新：/ }).click();

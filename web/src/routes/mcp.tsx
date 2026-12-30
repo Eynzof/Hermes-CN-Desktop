@@ -2,7 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useStore } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
-import { ChatSearchIcon, CtrlPlusIcon, ImGatewayIcon, ImRefreshIcon } from "@hermes/icons";
+import {
+  ChatSearchIcon,
+  CtrlPlusIcon,
+  ImGatewayIcon,
+  ImRefreshIcon,
+  SysFailIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type { McpServer, McpTestResult } from "@hermes/protocol";
 import {
   reloadMcp,
@@ -294,6 +302,13 @@ function McpRouteInner({ profile }: { profile: string }) {
 
       {notice && (
         <div className={s.notice} data-tone={notice.tone}>
+          {notice.tone === "ok" ? (
+            <SysSuccessIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+          ) : notice.tone === "err" ? (
+            <SysFailIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+          ) : (
+            <SysWarnIcon size={16} className={s.noticeIcon} aria-hidden="true" />
+          )}
           <span>{notice.text}</span>
           <button type="button" className={s.noticeDismiss} onClick={() => setNotice(null)}>
             知道了

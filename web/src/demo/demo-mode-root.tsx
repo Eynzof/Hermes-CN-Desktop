@@ -117,6 +117,7 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
   ]);
 
   if (!snapshot.active && (urlDemoPending || urlHasDemoNow || waitingForExitRoute)) {
+    const returning = window.__HERMES_RUNTIME__?.backendReady === false ? "正在返回 PE 模式…" : "正在返回工作台…";
     return (
       <div
         data-testid="demo-loading-shell"
@@ -132,7 +133,7 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
           fontSize: "12px",
         }}
       >
-        {waitingForExitRoute ? "正在返回工作台…" : "正在载入离线演示环境…"}
+        {waitingForExitRoute ? returning : "正在载入离线演示环境…"}
       </div>
     );
   }

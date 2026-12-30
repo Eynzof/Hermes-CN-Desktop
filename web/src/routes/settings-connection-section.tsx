@@ -425,14 +425,15 @@ export function ConnectionSection({
   const tokenPlaceholder = config?.remoteTokenSet
     ? `已保存（${config.remoteTokenPreview ?? "已设置"}），留空则不变`
     : "粘贴远程 Hermes 的访问令牌";
+  const backendReady = runtime.isBackendReady();
+  const canManageWebAccess = !externalOnly && backendReady && !browserCompanion;
+  const managedTitle = backendReady ? "正在使用内置内核" : "当前配置为内置内核（未运行）";
   const connectionLoaded = Boolean(config) && !loadError;
   const connectionTitle = !connectionLoaded
     ? "正在读取连接状态…"
     : envOverride
       ? "连接方式由环境变量指定"
-      : effectiveMode === "managed"
-        ? "正在使用内置内核"
-        : `当前连接：${modeLabel(effectiveMode)}`;
+      : effectiveMode === "managed" ? managedTitle : `当前连接：${modeLabel(effectiveMode)}`;
   const connectionDescription = envOverride
     ? `环境变量指定了连接远程 Hermes（${config?.remoteUrl ?? "远程地址"}），要先取消这些环境变量，才能在这里修改。`
     : effectiveMode === "managed"
@@ -446,12 +447,12 @@ export function ConnectionSection({
 
       {!externalOnly && (
         <SettingsHero
-          ok={connectionLoaded}
+          ok={connectionLoaded && backendReady}
           icon={effectiveMode === "remote" || envOverride ? <ImNetworkIcon size={24} /> : effectiveMode === "local" ? <ImConnectIcon size={24} /> : <ImDriveIcon size={24} />}
           eyebrow="Hermes Agent 连接"
           title={connectionTitle}
           description={connectionDescription}
-          badge={<span className={s.statusBadge} data-on={connectionLoaded}>{connectionBadge}</span>}
+          badge={<span className={s.statusBadge} data-on={connectionLoaded && backendReady}>{connectionBadge}</span>}
         />
       )}
 
@@ -751,17 +752,13 @@ export function ConnectionSection({
         </Alert>
       )}
 
-      {!externalOnly
-        && runtime.platform === "tauri"
-        && runtime.isNativeGateway()
-        && !runtime.isGatewayWebapp()
-        && !window.__HERMES_RUNTIME__?.browserCompanion && (
-          <div id="webapp-access">
-            <WebappAccessSection />
-          </div>
+      {canManageWebAccess && runtime.platform === "tauri" && runtime.isNativeGateway() && !runtime.isGatewayWebapp() && (
+        <div id="webapp-access">
+          <WebappAccessSection />
+        </div>
       )}
 
-      {!externalOnly && desktop?.openBrowserCompanion && !runtime.isNativeGateway() && (
+      {canManageWebAccess && desktop?.openBrowserCompanion && !runtime.isNativeGateway() && (
         <section className={ks.webAccessCard} aria-label="网页访问">
           <div className={ks.webAccessHeader}>
             <div>

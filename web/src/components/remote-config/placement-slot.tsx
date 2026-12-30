@@ -15,7 +15,6 @@ import { DESKTOP_VERSION } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
 import {
   dismissedRecommendationsAtom,
-  hideCommunityRecommendationsAtom,
   selectPlacementForSlot,
 } from "@/lib/recommendations";
 import {
@@ -39,6 +38,8 @@ export interface PlacementSlotProps {
   onNavigate?: (target: string) => void;
   /** Compact variant suitable for sidebars/banners like `models.header_banner`. */
   variant?: "card" | "compact";
+  /** Optional timestamp override for deterministic expiry tests. */
+  now?: number;
   className?: string;
 }
 
@@ -86,10 +87,10 @@ function PlacementSlotInner({
   onApplyPreset,
   onNavigate,
   variant = "card",
+  now,
   className,
 }: PlacementSlotProps) {
   const { feed, verified } = useAtomValue(remoteConfigRecommendationsAtom);
-  const [hideAll, setHideAll] = useAtom(hideCommunityRecommendationsAtom);
   const [dismissed, dismissItem] = useAtom(dismissedRecommendationsAtom);
 
   const resolvedCoreVersion =
@@ -105,20 +106,16 @@ function PlacementSlotInner({
   );
   const channel = useMemo(() => resolveRemoteConfigChannel(), []);
 
-  const item = useMemo(
-    () =>
-      selectPlacementForSlot(feed.placements, slot, {
-        hideAll,
-        configured,
-        appVersion: DESKTOP_VERSION,
-        coreVersion: resolvedCoreVersion,
-        platform,
-        channel,
-        dismissed,
-        allowApplyPreset: verified,
-      }),
-    [channel, configured, dismissed, feed.placements, hideAll, platform, resolvedCoreVersion, slot, verified],
-  );
+  const item = selectPlacementForSlot(feed.placements, slot, {
+    configured,
+    appVersion: DESKTOP_VERSION,
+    coreVersion: resolvedCoreVersion,
+    platform,
+    channel,
+    dismissed,
+    allowApplyPreset: verified,
+    now,
+  });
 
   if (!item) return null;
 
@@ -180,10 +177,10 @@ function PlacementSlotInner({
       <button
         type="button"
         className={s.dismissButton}
-        aria-label="隐藏这条推荐"
-        title="隐藏这条推荐"
+        aria-label="7 天内不再显示"
+        title="7 天内不再显示"
         data-testid={`placement-dismiss-${item.id}`}
-        onClick={() => dismissItem({ id: item.id, revision: item.revision })}
+        onClick={() => dismissItem({ id: item.id, revision: item.revision, now })}
       >
         <CtrlCloseIcon size={12} aria-hidden="true" />
       </button>
@@ -211,17 +208,6 @@ function PlacementSlotInner({
           {renderActionButton(item.primaryAction, true)}
           {item.secondaryAction ? renderActionButton(item.secondaryAction, false) : null}
         </div>
-      </div>
-
-      <div className={s.footer}>
-        <button
-          type="button"
-          className={s.hideAllButton}
-          data-testid={`placement-hide-all-${slot}`}
-          onClick={() => setHideAll(true)}
-        >
-          关闭所有社区推荐
-        </button>
       </div>
     </section>
   );

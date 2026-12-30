@@ -27,6 +27,7 @@ import {
   useGroupSidebarMutations,
   useGroupsLiveSync,
 } from "@/hooks/use-group-chat";
+import { useGroupPrefetchHandlers } from "@/hooks/use-group-prefetch";
 import { groupErrorText, isGroupsUnsupported } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import {
@@ -89,6 +90,7 @@ export function WorkbenchGroupsPane() {
   const gatewayState = useGroupGatewayState();
   const rooms = useGroupRooms();
   const mutations = useGroupSidebarMutations();
+  const groupPrefetch = useGroupPrefetchHandlers();
   const summaries = useAtomValue(groupRoomSummariesAtom);
   const setCollabOpen = useSetAtom(groupCollabRailOpenAtom);
   const setCollabTab = useSetAtom(groupCollabRailTabAtom);
@@ -301,6 +303,8 @@ export function WorkbenchGroupsPane() {
       summary={summaries[room.room_id]}
       now={now}
       onSelect={() => navigate(groupRoomRoute(room.room_id))}
+      onPrefetch={() => groupPrefetch.enterRoom(room.room_id)}
+      onCancelPrefetch={() => groupPrefetch.cancelRoom(room.room_id)}
       onOpenMenu={(x, y) => setMenuState({ room, x, y })}
       onCommitRename={(nextName) => {
         setRenamingRoomId(null);
@@ -346,6 +350,10 @@ export function WorkbenchGroupsPane() {
           disabled={createDisabled}
           title={createBlocked || "前往群聊模板与新建工作台"}
           onClick={openLauncher}
+          onMouseEnter={groupPrefetch.enterLauncher}
+          onMouseLeave={groupPrefetch.cancelLauncher}
+          onFocus={groupPrefetch.enterLauncher}
+          onBlur={groupPrefetch.cancelLauncher}
         >
           <CtrlPlusIcon size={12} aria-hidden="true" />
           <span>新建群聊</span>

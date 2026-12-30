@@ -30,6 +30,8 @@ export interface WorkbenchGroupRowProps {
   summary?: GroupRoomRuntimeSummary;
   now: Date;
   onSelect: () => void;
+  onPrefetch?: () => void;
+  onCancelPrefetch?: () => void;
   onOpenMenu: (x: number, y: number) => void;
   onCommitRename: (nextName: string) => void;
   onCancelRename: () => void;
@@ -56,6 +58,8 @@ export function WorkbenchGroupRow({
   summary,
   now,
   onSelect,
+  onPrefetch,
+  onCancelPrefetch,
   onOpenMenu,
   onCommitRename,
   onCancelRename,
@@ -160,6 +164,10 @@ export function WorkbenchGroupRow({
         className={g.groupRowBtn}
         data-active={active ? "true" : undefined}
         onClick={renaming ? undefined : onSelect}
+        onMouseEnter={renaming ? undefined : onPrefetch}
+        onMouseLeave={onCancelPrefetch}
+        onFocus={renaming ? undefined : onPrefetch}
+        onBlur={onCancelPrefetch}
         title={room.name}
       >
         <span className={g.avatarCol} aria-hidden="true">

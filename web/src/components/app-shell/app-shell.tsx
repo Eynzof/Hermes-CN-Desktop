@@ -12,6 +12,7 @@ import { useAtom, useAtomValue } from "jotai";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { scheduleGroupsIdlePrewarm } from "@/hooks/use-group-prefetch";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
@@ -76,7 +77,12 @@ function AppShellLayout({ children }: AppShellProps) {
 
   useEffect(() => {
     if (!queryClient) return;
-    return scheduleBootPrewarm(queryClient, activeProfile);
+    const cancelBoot = scheduleBootPrewarm(queryClient, activeProfile);
+    const cancelGroups = scheduleGroupsIdlePrewarm(queryClient);
+    return () => {
+      cancelBoot();
+      cancelGroups();
+    };
   }, [queryClient, activeProfile]);
 
   const clearPeekLeaveTimer = useCallback(() => {

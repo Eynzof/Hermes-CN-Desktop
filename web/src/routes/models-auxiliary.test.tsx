@@ -877,4 +877,21 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     expect(persisted.auxiliary.review.api_mode).toBe("codex_responses");
     fetchSpy.mockRestore();
   });
+
+  it("enables fitViewport on SectionShell and wraps left/right auxiliary panes in aligned bordered containers", () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={["/models/auxiliary"]}>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+
+    const body = container.querySelector('[data-fit-viewport="true"]');
+    expect(body).not.toBeNull();
+
+    const listPane = screen.getByTestId("aux-list-pane");
+    const detailPane = screen.getByTestId("aux-detail-pane");
+    expect(listPane.parentElement).toBe(detailPane.parentElement);
+    expect(listPane.getAttribute("role")).toBe("listbox");
+    expect(listPane.getAttribute("aria-label")).toBe("后台辅助任务列表");
+  });
 });

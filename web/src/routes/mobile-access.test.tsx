@@ -510,11 +510,43 @@ describe("MobileAccessRoute", () => {
 
     expect(await screen.findByTestId("mobile-guide-section")).toBeTruthy();
     expect(screen.getByTestId("offline-loc").textContent).toBe("/mobile-access");
-    expect(screen.getByTestId("mobile-offline-banner")).toBeTruthy();
+    const offlineBanner = screen.getByTestId("mobile-offline-banner");
+    expect(offlineBanner).toBeTruthy();
+    expect(offlineBanner.textContent).toContain("PE 模式");
+    expect(offlineBanner.textContent).not.toContain("离线模式");
     expect(screen.getByTestId("mobile-guide-step-1")).toBeTruthy();
     expect(screen.getByTestId("mobile-guide-step-4")).toBeTruthy();
     // Online-only hub tabs must not leak into OfflineShell.
     expect(screen.queryByRole("tab", { name: "连接与访问" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "连接目标" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "手机访问" })).toBeNull();
+  });
+
+  it("renders ConnectionAccessTabs when online with showHubTabs=true and hides them when showHubTabs=false", async () => {
+    vi.spyOn(webappApi, "fetchWebappAccessStatus").mockResolvedValue(publicHttpsStatus());
+    vi.spyOn(transport, "fetchJSON").mockImplementation(async (path: string) => {
+      if (path === "/api/health") return { ok: true, version: "1.0.8" } as never;
+      if (path === "/api/status") return { version: "1.0.8", gateway_running: true, auth_required: true, auth_providers: ["basic"] } as never;
+      if (path === "/api/auth/providers") return { providers: [{ name: "basic", supports_password: true }] } as never;
+      if (path === "/api/profiles") return { profiles: [{ name: "default" }] } as never;
+      if (path === "/api/dashboard/plugins/hub") return { plugins: [] } as never;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderMobileAccess();
+    await screen.findByTestId("mobile-access-live-url");
+    expect(screen.getByRole("tab", { name: "手机访问" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "连接目标" }).querySelector("svg")).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "远程网页访问" }).querySelector("svg")).not.toBeNull();
+
+    cleanup();
+    render(
+      <MemoryRouter initialEntries={["/mobile-access"]}>
+        <MobileAccessRoute showHubTabs={false} />
+      </MemoryRouter>,
+    );
+    await screen.findByTestId("mobile-access-live-url");
+    expect(screen.queryByRole("tab")).toBeNull();
   });
 
   it("rejects trailing-dot localhost and IPv4-mapped IPv6 loopback/unspecified hosts in public and lan modes (R3-1)", () => {

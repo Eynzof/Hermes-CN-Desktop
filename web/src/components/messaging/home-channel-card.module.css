@@ -53,39 +53,48 @@
 
 .notice {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
-  border: 1px solid var(--h-line-soft);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-line-strong);
   border-radius: var(--h-radius-sm);
   background: var(--h-bg-soft);
-  padding: 8px 12px;
-  color: var(--h-text-2);
+  padding: 12px;
+  color: var(--h-text);
   font-size: 12px;
   line-height: 1.5;
 }
 
+.notice > svg {
+  flex-shrink: 0;
+}
+
 .notice[data-tone="ok"] {
-  border-color: var(--h-ok-border);
-  background: var(--h-ok-soft);
-  color: var(--h-ok);
+  border-color: var(--h-line);
+  border-left-color: var(--h-status-success-dot);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
 }
 
 .notice[data-tone="info"] {
-  border-color: var(--h-info-border);
-  background: var(--h-info-soft);
-  color: var(--h-info);
+  border-color: var(--h-line);
+  border-left-color: var(--h-color-info-fg);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
 }
 
 .notice[data-tone="warn"] {
-  border-color: var(--h-warn-border);
-  background: var(--h-warn-soft);
-  color: var(--h-warn);
+  border-color: var(--h-line);
+  border-left-color: var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
 }
 
 .notice[data-tone="error"] {
-  border-color: var(--h-err-border);
-  background: var(--h-err-soft);
-  color: var(--h-err);
+  border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
+  border-left-color: var(--h-status-danger-dot);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+  color: var(--h-text);
 }
 
 .currentBox {

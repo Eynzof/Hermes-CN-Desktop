@@ -9,6 +9,7 @@ import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { debugBus } from "@/lib/debug-bus";
 import { BUILD_COMMIT, BUILD_DATE, DESKTOP_VERSION } from "@/lib/build-info";
 import { runtime } from "@/lib/runtime";
+import { DiagnosticsTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { DebugSection } from "./settings-debug-section";
 import ds from "./debug.module.css";
@@ -57,7 +58,7 @@ function buildRendererDiagnostics(): Record<string, unknown> {
   };
 }
 
-export function DebugRoute({ showHubTabs: _showHubTabs = true }: { showHubTabs?: boolean } = {}) {
+export function DebugRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {}) {
   const about = useAboutConfig();
   const developerUrl = sanitizeHttpsUrl(about.community.feedbackLinks[0]?.href)
     ?? BUNDLED_ABOUT_CONFIG.community.feedbackLinks[0].href;
@@ -67,7 +68,7 @@ export function DebugRoute({ showHubTabs: _showHubTabs = true }: { showHubTabs?:
 
   const exportSubText = useMemo(() => {
     if (canExport) {
-      return "会打包前端调试快照、桌面端内核诊断、已脱敏的配置摘要，以及 HERMES_HOME 和网关的日志文件。导出后会自动打开 zip 所在的文件夹。";
+      return "会打包前端调试快照、桌面端内核诊断、已脱敏的配置摘要，以及 HERMES_HOME 和网关的日志文件；导出前已深度脱敏密钥凭据、邮箱、用户主目录用户名与外部 URL 查询参数。导出后会自动打开 zip 所在的文件夹。";
     }
     return "当前不在 Hermes 桌面端中，无法生成本地诊断包。";
   }, [canExport]);
@@ -102,6 +103,7 @@ export function DebugRoute({ showHubTabs: _showHubTabs = true }: { showHubTabs?:
         title="调试与排障"
         sub="前端事件、REST 和网关请求失败、控制台错误与未捕获异常。"
       />
+      {showHubTabs ? <DiagnosticsTabs active="debug" /> : null}
       <div className={ds.body}>
         <div className={ds.content}>
           <div className={`${s.aboutHero} ${ds.heroCard}`}>

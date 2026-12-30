@@ -1,6 +1,5 @@
 import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import {
-  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -622,7 +621,19 @@ function ModelPickerBody({
       const isExpanded = filtering || expandedProviders.has(slug);
       const overflowId = `${listId}-${group}-overflow-${encodeURIComponent(slug)}`;
       return (
-        <Fragment key={slug}>
+        <div
+          key={slug}
+          className={mpStyles.providerBlock}
+          data-provider-group={slug}
+          role="presentation"
+        >
+          <div
+            className={mpStyles.providerSubheader}
+            data-testid="model-picker-provider-subheader"
+          >
+            <span className={mpStyles.providerSubheaderName}>{providerName}</span>
+            <span className={mpStyles.providerSubheaderCount}>{total}</span>
+          </div>
           {leadRows.map(candidate => renderRow(candidate, group))}
           {extraRows.length > 0 ? (
             <Collapsible
@@ -652,7 +663,7 @@ function ModelPickerBody({
               <CollapsibleChevron open={isExpanded} size={12} />
             </button>
           )}
-        </Fragment>
+        </div>
       );
     });
   }

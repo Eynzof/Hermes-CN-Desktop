@@ -39,9 +39,13 @@ vi.mock("@/lib/runtime", () => ({
   },
 }));
 
-vi.mock("@/lib/ui-store", () => ({
-  getUiTurnStatsWindow: vi.fn(async () => []),
-}));
+vi.mock("@/lib/ui-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/ui-store")>();
+  return {
+    ...actual,
+    getUiTurnStatsWindow: vi.fn(async () => []),
+  };
+});
 
 vi.mock("@/lib/version-check", () => ({
   getVersionCheckState: () => ({ kind: "ok", backendVersion: statusData?.version ?? EXPECTED_BACKEND_VERSION }),
@@ -324,5 +328,36 @@ describe("AnalyticsRoute", () => {
     fireEvent.click(overviewTab);
     expect(overviewTab.getAttribute("aria-selected")).toBe("true");
     expect(perfTab.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("syncs ?tab=performance bidirectionally between AdvancedSidebar L3 items and AnalyticsRoute PageTabs", async () => {
+    const { AdvancedSidebar } = await import("@/components/app-shell/advanced-sidebar");
+    analyticsQuery.data = AnalyticsResponse.parse({
+      daily: [{ day: "2026-12-24", input_tokens: 400, output_tokens: 100, cache_read_tokens: 20, reasoning_tokens: 0, sessions: 1, api_calls: 2 }],
+      by_model: [{ model: "deepseek-v4-flash", input_tokens: 400, output_tokens: 100, sessions: 1, api_calls: 2 }],
+      totals: { total_input: 400, total_output: 100, total_cache_read: 20, total_reasoning: 0, total_sessions: 1, total_api_calls: 2 },
+      comparison: { previous_totals: {} },
+      period_days: 30,
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/analytics"]}>
+        <AdvancedSidebar />
+        <Routes>
+          <Route path="/analytics" element={<AnalyticsRoute />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("link", { name: "用量概览" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("tab", { name: "用量概览" }).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(screen.getByRole("link", { name: "性能指标" }));
+    expect(screen.getByRole("link", { name: "性能指标" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("tab", { name: "性能指标" }).getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(screen.getByRole("tab", { name: "用量概览" }));
+    expect(screen.getByRole("link", { name: "用量概览" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("tab", { name: "用量概览" }).getAttribute("aria-selected")).toBe("true");
   });
 });

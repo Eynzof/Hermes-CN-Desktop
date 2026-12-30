@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { ConnectionSection } from "./settings-connection-section";
 
-vi.mock("@/lib/runtime", () => ({ runtime: { getConnectionMode: () => "local" } }));
+vi.mock("@/lib/runtime", () => ({ runtime: { getConnectionMode: () => "local", isBackendReady: () => true } }));
 vi.mock("./managed-runtime-panel", () => ({ ManagedRuntimePanel: () => null }));
 
 const url = "http://127.0.0.1:9321";

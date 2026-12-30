@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, LoadingState, Select } from "@hermes/shared-ui";
+import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { useConfig, useModelInfo, usePatchConfig } from "@/hooks/use-config";
 import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
@@ -122,6 +123,7 @@ export function VisionSettingsRoute() {
     <SectionShell
       title="图片理解"
       sub="配置视觉分析模型与图片输入模式"
+      tabs={<MediaHubTabs active="vision" />}
     >
       {isLoading || !config ? (
         <LoadingState variant="page" label="正在加载图片理解配置…" />

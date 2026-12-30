@@ -18,7 +18,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding: 12px max(24px, calc((100% - var(--h-page-content-max-width)) / 2));
+  padding: 12px max(24px, calc((100% - 1600px) / 2));
   border-bottom: 1px solid var(--h-line-soft);
   background: transparent;
 }
@@ -191,7 +191,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px max(24px, calc((100% - var(--h-page-content-max-width)) / 2));
+  padding: 8px max(24px, calc((100% - 1600px) / 2));
   border-bottom: 1px solid var(--h-line-soft);
   background: var(--h-fill-subtle);
   font-size: 12px;
@@ -213,31 +213,68 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 20px max(24px, calc((100% - var(--h-page-content-max-width)) / 2));
+  padding: 20px max(24px, calc((100% - 1600px) / 2));
   container-type: inline-size;
+  transition: padding 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .listPane[data-split="true"] {
   padding: 16px 20px;
 }
 
+.listPane[data-resizing="true"],
+:global([data-reduced-motion]) .listPane {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .listPane {
+    transition: none;
+  }
+}
+
 /* ── Visual Thumbnail Gallery Grid ──────────────────────────────────── */
 
-.cardGrid {
+.cardGrid,
+.imageGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(264px, 1fr));
-  gap: 20px;
+  grid-template-columns: 1fr;
+  gap: 12px;
 }
 
-.cardGrid[data-split="true"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+@container (min-width: 360px) {
+  .cardGrid:not([data-split="true"]),
+  .imageGrid:not([data-split="true"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@container (max-width: 440px) {
-  .cardGrid[data-split="true"] {
-    grid-template-columns: 1fr;
-  }
+@container (min-width: 540px) {
+  .cardGrid:not([data-split="true"]),
+  .imageGrid:not([data-split="true"]) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@container (min-width: 760px) {
+  .cardGrid:not([data-split="true"]),
+  .imageGrid:not([data-split="true"]) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@container (min-width: 960px) {
+  .cardGrid:not([data-split="true"]),
+  .imageGrid:not([data-split="true"]) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+
+@container (min-width: 1220px) {
+  .cardGrid:not([data-split="true"]),
+  .imageGrid:not([data-split="true"]) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+@container (min-width: 440px) {
+  .cardGrid[data-split="true"] { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .imageGrid[data-split="true"] { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+}
+
+@container (min-width: 780px) {
+  .cardGrid[data-split="true"],
+  .imageGrid[data-split="true"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 .card {
@@ -1053,9 +1090,14 @@
 .cardBody {
   flex: 1;
   min-width: 0;
-  padding: 12px;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
+  gap: 4px;
+}
+
+.cardGrid[data-split="true"] .cardBody {
+  padding: 12px;
   gap: 8px;
 }
 
@@ -1070,13 +1112,17 @@
 .cardTitle {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 650;
   line-height: 1.3;
   color: var(--h-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.cardGrid[data-split="true"] .cardTitle {
+  font-size: 13px;
 }
 
 .kindBadge {
@@ -1096,13 +1142,19 @@
 }
 
 .cardSummary {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--h-text-2);
-  line-height: 1.5;
+  line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  min-height: 32px;
+}
+
+.cardGrid[data-split="true"] .cardSummary {
+  font-size: 12px;
+  line-height: 1.5;
   min-height: 36px;
 }
 
@@ -1144,17 +1196,6 @@
 }
 
 /* ── Image Grid Mode ────────────────────────────────────────────────── */
-
-.imageGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 16px;
-}
-
-.imageGrid[data-split="true"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
 
 .imageTile {
   display: flex;
@@ -1221,65 +1262,7 @@
   cursor: pointer;
 }
 
-/* ── Split Preview Drawer ───────────────────────────────────────────── */
-
-.drawer {
-  flex: 0 0 560px;
-  width: 560px;
-  max-width: 56%;
-  min-width: 360px;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border-left: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-raised);
-  overflow: hidden;
-}
-
-@media (min-width: 1280px) {
-  .drawer {
-    flex: 0 0 min(680px, 50%);
-    width: min(680px, 50%);
-    max-width: 56%;
-  }
-}
-
-.drawerHeader {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-bg-pane);
-}
-
-.drawerTitleBlock {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.drawerTitle {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--h-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.drawerSub {
-  font-size: 11.5px;
-  font-family: var(--h-font-mono);
-  color: var(--h-text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* ── Drawer Close & Empty States ────────────────────────────────────── */
 
 .closeBtn {
   width: 28px;

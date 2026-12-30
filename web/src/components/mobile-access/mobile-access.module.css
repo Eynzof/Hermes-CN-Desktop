@@ -408,15 +408,24 @@
 }
 
 .cautionBox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   padding: var(--h-space-2) var(--h-space-3);
   border-radius: var(--h-radius-sm);
-  background: var(--h-warn-soft);
-  border: 1px solid var(--h-warn-border);
+  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   font-size: var(--h-font-size-xs);
   line-height: var(--h-line-height-normal);
   color: var(--h-text);
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.cautionIcon {
+  flex: 0 0 auto;
+  color: var(--h-color-warning-fg);
 }
 
 .boundaryGrid {

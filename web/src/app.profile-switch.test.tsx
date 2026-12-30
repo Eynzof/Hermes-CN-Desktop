@@ -46,7 +46,7 @@ vi.mock("./components/desktop-update-notifier", () => ({ DesktopUpdateNotifier: 
 vi.mock("./components/connection-auth-banner", () => ({ ConnectionAuthBanner: () => null }));
 vi.mock("./components/command-palette", () => ({ CommandPalette: () => null }));
 vi.mock("./routes/panel", () => ({ PanelRoute: () => <div>在线工作台</div> }));
-vi.mock("./routes/offline-shell", () => ({ OfflineShell: () => <div>离线控制台 · 还没有可用的 Hermes</div> }));
+vi.mock("./routes/offline-shell", () => ({ OfflineShell: () => <div>PE 模式 · 还没有可用的 Hermes</div> }));
 
 let config: {
   apiBaseUrl: string;

@@ -85,17 +85,27 @@
   padding: 0;
   list-style: none;
   border-top: 1px solid var(--h-line-soft);
+  container-type: inline-size;
 }
 
 .item {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
   padding: 12px 8px;
   border-bottom: 1px solid var(--h-line-soft);
 }
 
-.item[data-hidden="true"] > :first-child {
+.itemIdentity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.item[data-hidden="true"] .itemIdentity > :first-child {
   opacity: 0.5;
 }
 
@@ -116,7 +126,14 @@
   font-weight: 600;
 }
 
+.itemLabel {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .handle {
+  flex-shrink: 0;
   color: var(--h-text-3);
   font-family: var(--h-font-mono);
   font-size: 12px;
@@ -124,6 +141,7 @@
 }
 
 .tag {
+  flex-shrink: 0;
   padding: 0 4px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-xs);
@@ -140,8 +158,79 @@
   text-overflow: ellipsis;
 }
 
+.itemControls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.modelControl {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  width: 240px;
+  min-width: 0;
+}
+
+.modelSelectWrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.modelSelectWrap select[data-size] {
+  height: var(--h-control-height-sm);
+  min-height: var(--h-control-height-sm);
+  font-size: 12px;
+}
+
+.modelSaving {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
 .itemActions {
   display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.profileModelTag {
+  max-width: 240px;
+  overflow: hidden;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.confirmControls {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 480px;
+}
+
+.confirmButtons {
+  display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
@@ -150,4 +239,59 @@
 .confirmText {
   color: var(--h-text-2);
   font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 窄窗（如 960×680 主内容区约 616px）下右侧模型选择器与动作组优雅换行，不挤压不产生横向滚动条。 */
+@container (max-width: 720px) {
+  .item {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .itemIdentity {
+    flex: 0 0 auto;
+  }
+
+  .itemControls {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    padding-left: 44px;
+  }
+
+  .modelControl {
+    flex: 1 1 200px;
+    width: auto;
+    max-width: 320px;
+  }
+
+  .itemActions {
+    flex-wrap: wrap;
+  }
+
+  .profileModelTag {
+    max-width: 280px;
+  }
+
+  .confirmControls {
+    justify-content: flex-start;
+    max-width: 100%;
+    padding-left: 44px;
+  }
+}
+
+@container (max-width: 480px) {
+  .itemControls,
+  .confirmControls {
+    padding-left: 0;
+  }
+
+  .modelControl {
+    max-width: 100%;
+  }
+
+  .profileModelTag {
+    max-width: 100%;
+  }
 }

@@ -31,6 +31,7 @@ import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { MemoryBridgeHint } from "@/components/memory/memory-bridge-hint";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
+import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { isProfileAuthorityLocked, subscribeUiStore } from "@/lib/ui-store";
@@ -110,6 +111,7 @@ function RemoteMemoryRoute() {
     <SectionShell
       title="内置记忆"
       sub="远程连接 · 长期记忆与用户画像"
+      tabs={<MemorySystemTabs active="memory" />}
     >
       <SettingsHero
         ok={summary.isSuccess && !!data}
@@ -387,6 +389,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
     <SectionShell
       title="内置记忆"
       sub={pageSub}
+      tabs={<MemorySystemTabs active="memory" />}
     >
       <div className={s.memoryPage}>
         {authorityLocked && (

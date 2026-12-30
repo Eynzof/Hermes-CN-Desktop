@@ -31,6 +31,22 @@ describe("soul-persona-identity", () => {
     expect(sanitizeSoulCopy("写入 SOUL.md 失败：permission denied")).toBe("保存失败：permission denied");
   });
 
+  it("recognizes the exact desktop and upstream defaults, including the pre-cn suffix variant", () => {
+    const upstream = `You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler ("Great question," "I'd be happy to"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default. Always respond in Simplified Chinese unless the user requests another language.`;
+    const desktop = upstream.replace("built by Nous Research.", "running inside the Hermes Agent Chinese Community Desktop app.");
+    const identity = (content: string) =>
+      resolveActivePersona({ content, currentHash: hashSoul(content), presets: [], versions: [], marketItems: [] });
+
+    for (const content of [desktop, upstream, upstream.split(" Always respond")[0]!]) {
+      expect(identity(` \r\n${content}\r\n`)).toMatchObject({
+        source: "default", title: "默认人格", badgeLabel: null,
+      });
+    }
+    for (const content of [desktop.replace("direct", "brief"), upstream.replace("Be direct", "Be  direct"), upstream + "！"]) {
+      expect(identity(content)).toMatchObject({ source: "custom", title: "自定义人格" });
+    }
+  });
+
   it("extracts headings cleanly while skipping frontmatter, HTML comments, and edge emojis", () => {
     const content = [
       "---",

@@ -175,9 +175,10 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-top: 1px solid var(--h-color-warning-border);
-  background: var(--h-color-warning-bg);
-  color: var(--h-color-warning-fg);
+  border-top: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -185,7 +186,7 @@
 .driftAction {
   height: var(--h-button-height-sm);
   padding: 0 8px;
-  border: 1px solid var(--h-color-warning-border);
+  border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text);

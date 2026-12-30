@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider as JotaiProvider } from "jotai";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PluginCatalogEntry,
@@ -1212,5 +1212,41 @@ describe("PluginsRoute (/plugins Plugin Management Center)", () => {
   it("BLK-06c: search box input CSS outranks shared-ui .control[data-size] specificity so magnifying glass never overlaps text", () => {
     const css = readFileSync(resolve(__dirname, "./plugins.module.css"), "utf8");
     expect(css).toMatch(/\.searchBox\s+\.searchInput\[data-size\][\s\S]*?padding-left:\s*36px/);
+  });
+
+  it("syncs ?tab=installed|catalog bidirectionally with PageTabs (defaulting to installed when omitted)", async () => {
+    setupDefaultGetMocks();
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    function LocSearch() {
+      const loc = useLocation();
+      return <div data-testid="plugins-loc-search">{loc.search}</div>;
+    }
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/plugins?tab=catalog"]}>
+            <LocSearch />
+            <PluginsRoute />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    const catalogTab = await screen.findByRole("tab", { name: /插件目录/ });
+    expect(catalogTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("plugins-loc-search").textContent).toBe("?tab=catalog");
+
+    const installedTab = screen.getByRole("tab", { name: /已安装/ });
+    fireEvent.click(installedTab);
+    expect(installedTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("plugins-loc-search").textContent).toBe("");
+
+    fireEvent.click(catalogTab);
+    expect(catalogTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("plugins-loc-search").textContent).toBe("?tab=catalog");
   });
 });

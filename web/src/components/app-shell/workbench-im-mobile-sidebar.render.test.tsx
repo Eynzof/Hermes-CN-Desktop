@@ -134,16 +134,15 @@ describe("侧栏 H200/H220 信息架构升级（来源筛选、渠道浮层、�
     mocks.markSessionRead.mockClear();
   });
 
-  it("顶栏恢复「全部历史」直达按钮，「整理」按钮显示可见中文文字；无 IM 时隐藏来源筛选条", () => {
+  it("顶栏恢复「全部历史」直达按钮，侧栏不再暴露「整理」入口；无 IM 时隐藏来源筛选条", () => {
     mocks.sessions = [makeSession("local-1", "普通本地对话")];
     renderSidebar();
 
     // No IM sessions & no configured IM platforms -> origin filter hidden
     expect(screen.queryByTestId("workbench-origin-filter")).toBeNull();
 
-    // Organize button has visible Chinese text "整理"
-    const organizeBtn = screen.getByTestId("uncategorized-organize-btn");
-    expect(organizeBtn.textContent).toContain("整理");
+    // Organize button is removed from the sidebar divider in v1.0.9 RC3
+    expect(screen.queryByTestId("uncategorized-organize-btn")).toBeNull();
 
     // Topbar history button navigates straight to /history
     const historyBtn = screen.getByTestId("workbench-history-btn");

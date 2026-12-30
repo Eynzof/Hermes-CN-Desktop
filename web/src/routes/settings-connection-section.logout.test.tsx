@@ -6,6 +6,7 @@ vi.mock("@/lib/runtime", () => ({
   runtime: {
     platform: "tauri",
     getConnectionMode: () => "remote",
+    isBackendReady: () => true,
     isNativeGateway: () => false,
     isGatewayWebapp: () => false,
   },

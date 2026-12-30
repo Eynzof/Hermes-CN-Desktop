@@ -12,6 +12,7 @@ import {
 import { Button } from "@hermes/shared-ui";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
+import { UpdatesAboutTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
@@ -282,6 +283,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
     <SectionShell
       title="软件更新"
       sub={shellSub}
+      tabs={showHubTabs ? <UpdatesAboutTabs active="updates" /> : undefined}
     >
       <section className={s.page}>
         <ContentActionStrip

@@ -170,11 +170,11 @@ describe("编辑智能体对话框", () => {
     });
   });
 
-  it("模型和人设去档案页改", () => {
+  it("技能与更多设置去档案页改", () => {
     const onClose = vi.fn();
     render(<AgentEditDialog agent={alice!} onClose={onClose} />);
-    fireEvent.click(screen.getByRole("button", { name: "模型、人设和技能在档案页改" }));
+    fireEvent.click(screen.getByRole("button", { name: "技能与更多设置在档案页改" }));
     expect(onClose).toHaveBeenCalled();
-    expect(h.navigate).toHaveBeenCalledWith("/profiles");
+    expect(h.navigate).toHaveBeenCalledWith("/profiles?profile=alice");
   });
 });

@@ -28,7 +28,7 @@ function UpdateIcon({ phase }: { phase: SoftwareUpdateState["phase"] }) {
 /**
  * 状态栏右侧的「内核 · 界面 · 软件更新」一组，整组点开软件更新页。
  * 只有检查中、有更新、下载中、待重启、出错等状态才带图标和状态文字；
- * 没有可用更新时只显示版本。离线控制台不传 versions，此时只显示应用版本。
+ * 没有可用更新时只显示版本。PE 模式不传 versions，此时只显示应用版本。
  */
 export function SoftwareUpdateStatus({ versions }: { versions?: SidebarVersionRows }) {
   const { state, supported } = useSoftwareUpdate();
