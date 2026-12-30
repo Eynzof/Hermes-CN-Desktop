@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_os = "macos")]
-use crate::background::{self, CloseWindowBehavior};
+use crate::background;
 use crate::process::{process_util, runtime, ui_update};
 use crate::state::AppState;
 #[cfg(target_os = "macos")]
@@ -13,6 +13,8 @@ use crate::{commands, tray};
 
 static RUNTIME_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 
+/// Final UI cleanup only. A confirmed quit has already awaited Core. Shell
+/// recovery, restarts and fatal exits must not initiate a drain here.
 pub(super) fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
     use tauri::Manager;
 
@@ -293,9 +295,7 @@ pub(super) fn install_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
                     .map(|inner| inner.hermes_home.clone())
                     .unwrap_or_default();
                 let settings = background::read_settings(&hermes_home);
-                if settings.close_behavior == CloseWindowBehavior::KeepBackground
-                    && tray::is_installed()
-                {
+                if settings.close_behavior.hide_on_cmd_q(tray::is_installed()) {
                     if let Some(window) = app_handle.get_webview_window(tray::MAIN_WINDOW_LABEL) {
                         tray::hide_webview_window_to_tray(&window);
                     }
@@ -380,6 +380,16 @@ pub(super) mod win_end_session {
                 if wparam != 0 {
                     if let Some(app) = APP_HANDLE.get() {
                         crate::background::mark_explicit_quit_requested();
+                        // Windows can terminate us as soon as this handler
+                        // returns. Share the async drain, with a short OS
+                        // budget and no UI calls or nested runtime here.
+                        let (done, wait) = std::sync::mpsc::channel();
+                        tauri::async_runtime::spawn(async move {
+                            crate::background::drain_before_exit(&app.state::<super::AppState>())
+                                .await;
+                            let _ = done.send(());
+                        });
+                        let _ = wait.recv_timeout(std::time::Duration::from_millis(2800));
                         super::shutdown_owned_runtime(app, "WM_ENDSESSION");
                     }
                     0

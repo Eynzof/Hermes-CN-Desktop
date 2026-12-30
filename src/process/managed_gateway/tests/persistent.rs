@@ -15,6 +15,10 @@ fn mock_core() {
     let home = PathBuf::from(home);
     let pid = std::process::id();
     let peer = Peer::read(pid).unwrap();
+    if home.join("delay-bind").exists() {
+        fs::write(home.join("pending-pid"), pid.to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(15));
+    }
     if !home.join("race").exists() {
         assert_eq!(unsafe { libc::getsid(0) }, pid as i32);
     }
@@ -33,7 +37,13 @@ fn mock_core() {
     let file_id = |m: fs::Metadata| (m.dev(), m.ino());
     let bound = file_id(socket.symlink_metadata().unwrap());
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let url = fs::read_to_string(home.join("origin")).unwrap();
+    let mut url = fs::read_to_string(home.join("origin")).unwrap();
+    // Exercise a real OS listener in the child, not a parent-owned mock.
+    let _port = (url == "http://127.0.0.1:0").then(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        url = format!("http://{}", listener.local_addr().unwrap());
+        listener
+    });
     let watch = home.clone();
     std::thread::spawn(move || {
         for _ in 0..300 {
@@ -108,6 +118,18 @@ fn mock_core() {
                 "capabilities":if draining {json!([])} else {json!(["session-authority-v1"])}, "code_sha":null
             }),
             "pause-for-update" if home.join("lost-ack").exists() => continue,
+            "pause-for-update" if home.join("hang-after-ack").exists() => {
+                use crate::win_console::HideConsoleWindow;
+                draining = true;
+                let mut worker = Command::new("sleep")
+                    .hide_console_window()
+                    .arg("15")
+                    .spawn()
+                    .unwrap();
+                fs::write(home.join("worker-pid"), worker.id().to_string()).unwrap();
+                std::thread::spawn(move || worker.wait());
+                json!({"pid":pid, "pausing":true, "waiting_on":[]})
+            }
             "pause-for-update" => {
                 if !force && !busy && home.join("new-work").exists() {
                     // Admission is still open between the ACK and Core's
@@ -1122,3 +1144,5 @@ async fn network_proxy_version_follows_the_admitted_child_across_reattach_and_re
     );
     lifecycle::drain(&lock, &next, None).await.unwrap();
 }
+
+mod quit;

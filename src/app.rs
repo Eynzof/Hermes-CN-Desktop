@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use tauri::Manager;
 
-use crate::background::{self, CloseWindowBehavior};
+use crate::background;
 use crate::bootstrap::{
     acquire_managed_backend, connect_local_backend, connect_remote_backend, finalize_bootstrap,
     finalize_bootstrap_with_native_gateway, finalize_offline_bootstrap, record_bootstrap_error,
@@ -734,26 +734,22 @@ pub fn run_with_extensions(
                     .unwrap_or_default();
                 let settings = background::read_settings(&hermes_home);
                 let tray_ok = close_tray_available.load(Ordering::Relaxed);
-                match (settings.close_behavior, tray_ok) {
-                    (CloseWindowBehavior::KeepBackground | CloseWindowBehavior::HideOnly, true) => {
-                        api.prevent_close();
-                        tray::hide_main_window_to_tray(window);
-                        if background::claim_one_shot_hint(
-                            &hermes_home,
-                            background::KV_CLOSE_TO_TRAY_HINT_SHOWN,
-                        ) {
-                            commands::notify::notify_background_system(
-                                app_handle,
-                                "Hermes 仍在后台运行",
-                                close_to_tray_hint_body(),
-                                false,
-                            );
-                        }
+                api.prevent_close();
+                if settings.close_behavior.hide_on_window_close(tray_ok) {
+                    tray::hide_main_window_to_tray(window);
+                    if background::claim_one_shot_hint(
+                        &hermes_home,
+                        background::KV_CLOSE_TO_TRAY_HINT_SHOWN,
+                    ) {
+                        commands::notify::notify_background_system(
+                            app_handle,
+                            "Hermes 仍在后台运行",
+                            close_to_tray_hint_body(),
+                            false,
+                        );
                     }
-                    _ => {
-                        api.prevent_close();
-                        background::request_explicit_quit(app_handle);
-                    }
+                } else {
+                    background::request_explicit_quit(app_handle);
                 }
             }
             // 托盘以外的途径让收起的主窗口重新出现（拿到焦点）也算重新显示：

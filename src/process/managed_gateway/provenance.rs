@@ -73,6 +73,17 @@ pub(crate) fn recorded_owner_alive() -> bool {
 }
 
 impl ManagedGatewayMeta {
+    pub(crate) fn recorded_owner(&self, lock: &LifecycleLock) -> bool {
+        self.host_state_dir == lock.host
+            && self.peer.pid != std::process::id()
+            && self.peer.verify()
+            && Provenance::read(&lock.owner_path()).is_some_and(|record| {
+                record.instance_id == self.instance_id
+                    && record.peer == self.peer
+                    && record.isolated_home.as_ref() == self.policy.isolated()
+            })
+    }
+
     // An attached boot may have released the lock between discovery and
     // publication. Require the same isolated proof under the reacquired lock.
     pub(crate) fn check_publication(

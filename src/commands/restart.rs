@@ -77,6 +77,25 @@ pub(crate) async fn drain_detached(
     Ok(false)
 }
 
+/// A mode switch can leave our managed Core running behind a remote or
+/// local UI. Only the launch record for this runtime root grants authority
+/// to stop it. Keep the user's next-start preference intact.
+pub(crate) async fn stop_for_full_quit(state: &AppState) -> Result<(), AppError> {
+    let lock = LifecycleLock::acquire().await?;
+    if !managed_gateway::recorded_owner_alive() {
+        return Ok(());
+    }
+    let env = crate::process::managed_env::LaunchEnv::acquire()?;
+    let Some(meta) = owner_for_drain(state, &lock).await? else {
+        return Ok(());
+    };
+    env.validate()?;
+    if meta.gateway_home != env.policy.gateway_home() || !meta.recorded_owner(&lock) {
+        return Err(AppError::ProfileNotOwner);
+    }
+    lifecycle::drain_for_quit(&lock, &meta).await
+}
+
 pub(crate) async fn owner_for_drain(
     state: &AppState,
     lock: &LifecycleLock,

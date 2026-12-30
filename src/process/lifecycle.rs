@@ -1,6 +1,8 @@
 //! A lifecycle transaction owns an OS file lock from the first probe through
 //! publication and readiness. Never hold AppState's mutex while waiting here.
 mod discovery;
+mod quit;
+pub(crate) use quit::drain_for_quit;
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -223,7 +225,17 @@ async fn ask(app: Option<&tauri::AppHandle>, count: Option<usize>) -> Decision {
                 let _ = tx.send(result);
             });
     });
-    match rx.await {
+    // The caller holds lifecycle.lock while the dialog is open. An NSIS
+    // quit must be able to take over without waiting for a user response.
+    let result = tokio::select! {
+        result = rx => result,
+        () = async {
+            while !process_util::app_exiting() {
+                tokio::time::sleep(POLL).await;
+            }
+        } => return Decision::Cancel,
+    };
+    match result {
         Ok(MessageDialogResult::Custom(s)) if s == "强制停止" => Decision::Force,
         Ok(MessageDialogResult::Custom(s)) if s == "继续等待" => Decision::Wait,
         Ok(MessageDialogResult::Yes) => Decision::Wait,
@@ -321,7 +333,7 @@ pub(super) async fn drain_with<F: std::future::Future<Output = Decision>>(
         meta,
         armed: true,
     };
-    let result = wait_for_idle(meta, choose).await;
+    let result = wait_for_idle(meta, choose, DrainIntent::Operation).await;
     pending.armed = false;
     match result {
         Ok(Stop::Exited) => {}
@@ -339,7 +351,7 @@ pub(super) async fn drain_with<F: std::future::Future<Output = Decision>>(
             .map_err(|e| AppError::Internal(e.to_string()))?
             .map_err(AppError::RuntimeUnavailable)?;
         }
-        Ok(Stop::Force) => force_stop(lock, meta).await?,
+        Ok(Stop::Force) => force_stop(lock, meta, None).await?,
         Err(error) => {
             if !meta.peer.exited() {
                 recover_freeze(lock, meta).await;
@@ -354,6 +366,12 @@ enum Stop {
     Exited,
     Draining,
     Force,
+}
+
+#[derive(PartialEq)]
+enum DrainIntent {
+    Operation,
+    FullQuit,
 }
 
 // The IPC request can also be abandoned while an idle prompt is displayed.
@@ -381,6 +399,7 @@ impl Drop for PendingPause<'_> {
 async fn wait_for_idle<F: std::future::Future<Output = Decision>>(
     meta: &ManagedGatewayMeta,
     choose: impl Fn(Option<usize>) -> F,
+    intent: DrainIntent,
 ) -> Result<Stop, AppError> {
     if meta.peer.exited() {
         return Ok(Stop::Exited);
@@ -404,7 +423,7 @@ async fn wait_for_idle<F: std::future::Future<Output = Decision>>(
         if meta.peer.exited() {
             return Ok(Stop::Exited);
         }
-        if process_util::app_exiting() {
+        if intent == DrainIntent::Operation && process_util::app_exiting() {
             let _ = cancel(meta).await;
             return Err(process_util::app_exiting_error());
         }
@@ -426,7 +445,7 @@ async fn wait_for_idle<F: std::future::Future<Output = Decision>>(
         if meta.peer.exited() {
             return Ok(Stop::Exited);
         }
-        if process_util::app_exiting() {
+        if intent == DrainIntent::Operation && process_util::app_exiting() {
             cancel(meta).await?;
             return Err(process_util::app_exiting_error());
         }
@@ -528,7 +547,11 @@ fn recover_freeze_blocking(lock: &LifecycleLock, meta: &ManagedGatewayMeta) {
     }
 }
 
-async fn force_stop(lock: &LifecycleLock, meta: &ManagedGatewayMeta) -> Result<(), AppError> {
+async fn force_stop(
+    lock: &LifecycleLock,
+    meta: &ManagedGatewayMeta,
+    quit_deadline: Option<Instant>,
+) -> Result<(), AppError> {
     let meta = meta.clone();
     let guard = lock.clone();
     // Keep the file lock and the unfreeze obligation alive even if the caller
@@ -546,7 +569,7 @@ async fn force_stop(lock: &LifecycleLock, meta: &ManagedGatewayMeta) -> Result<(
             &freeze,
             &json!({"instance_id":meta.instance_id,"peer":meta.peer}),
         )?;
-        let outcome = stop_committed(&rt, &meta);
+        let outcome = stop_committed(&rt, &guard, &meta, quit_deadline);
         if outcome.is_ok() || meta.peer.exited() {
             let _ = fs::remove_file(freeze);
             process_util::stop_kanban_workers_until(
@@ -563,27 +586,51 @@ async fn force_stop(lock: &LifecycleLock, meta: &ManagedGatewayMeta) -> Result<(
     .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
-fn stop_committed(rt: &tokio::runtime::Handle, meta: &ManagedGatewayMeta) -> Result<(), AppError> {
+fn stop_committed(
+    rt: &tokio::runtime::Handle,
+    lock: &LifecycleLock,
+    meta: &ManagedGatewayMeta,
+    quit_deadline: Option<Instant>,
+) -> Result<(), AppError> {
     let api = &meta.native_client.endpoint().api_origin;
     let freeze = managed_gateway::freeze_and_reclaim_kanban_before_stop_until(
         api,
         meta,
-        Instant::now() + crate::kanban_exit::FIRST_PASS_BUDGET,
+        quit_deadline.map_or_else(
+            || Instant::now() + crate::kanban_exit::FIRST_PASS_BUDGET,
+            |deadline| deadline.min(Instant::now() + Duration::from_secs(1)),
+        ),
     );
     if meta.peer.exited() {
         return Ok(());
     }
-    if freeze.freeze_supported && !freeze.freeze_confirmed_drained && freeze.in_flight.is_some() {
+    if quit_deadline.is_none()
+        && freeze.freeze_supported
+        && !freeze.freeze_confirmed_drained
+        && freeze.in_flight.is_some()
+    {
         return Err(AppError::RuntimeUnavailable(
             "无法确认看板派发已暂停，已取消停止内核".into(),
         ));
     }
-    let root = runtime::runtime_root();
-    let request = rt.block_on(checked_request(
-        meta,
-        "pause-for-update",
-        json!({"force":true}),
-    ));
+    let root = if quit_deadline.is_some() {
+        lock.verify_home(meta)?;
+        if !meta.recorded_owner(lock) {
+            return Err(AppError::ProfileNotOwner);
+        }
+        runtime::runtime_root().join("versions")
+    } else {
+        runtime::runtime_root()
+    };
+    let request = rt.block_on(async {
+        let pause = checked_request(meta, "pause-for-update", json!({"force":true}));
+        match quit_deadline {
+            None => pause.await,
+            Some(deadline) => tokio::time::timeout_at(deadline.into(), pause)
+                .await
+                .unwrap_or_else(|_| Err(ControlError::Timeout("pause-for-update".into()))),
+        }
+    });
     match request {
         Ok(reply) if reply["pausing"] == true || reply["already_stopping"] == true => {}
         Ok(_) => return Err(AppError::RuntimeUnavailable("网关未确认停止".into())),
@@ -602,6 +649,9 @@ fn stop_committed(rt: &tokio::runtime::Handle, meta: &ManagedGatewayMeta) -> Res
     }
     if freeze.freeze_supported && !freeze.freeze_confirmed_drained {
         log::warn!("Kanban freeze unavailable during committed teardown, checking process exit");
+    }
+    if let Some(deadline) = quit_deadline {
+        return quit::wait_for_exit(lock, meta, deadline);
     }
     meta.peer
         .wait_then_escalate(&root, FORCE_GRACE)
