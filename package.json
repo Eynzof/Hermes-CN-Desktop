@@ -22,7 +22,6 @@
     "runtime:install-local": "node scripts/install-local-runtime.mjs",
     "tauri:dev": "pnpm run version:sync && node scripts/tauri-dev-managed.mjs",
     "tauri:dev:managed": "pnpm run version:sync && node scripts/tauri-dev-managed.mjs",
-    "tauri:dev:external": "pnpm run version:sync && node scripts/tauri-dev-external.mjs",
     "tauri:build": "pnpm run license:sync && pnpm run version:sync && node scripts/tauri-build.mjs",
     "tauri:build:debug": "pnpm run license:sync && pnpm run version:sync && node scripts/tauri-build.mjs --debug",
     "tauri:run": "pnpm run version:sync && cargo run",

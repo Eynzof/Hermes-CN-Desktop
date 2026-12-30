@@ -51,7 +51,7 @@ D1 已创建，重复部署不需要再次 create。不同账号重建时，先�
 - 核对登记状态为 draft / 0%，最终产物验收后再执行 promote / set-percent。出错时 pause / revoke，仅阻止后续安装；不会自动降级已经升级的用户。
 - GitHub Release 的公开性、latest 标记与 D1 投放是不同状态。官网旧 `latest.json` 不支持按设备灰度，最后单独推广。
 
-管理操作的精确参数见 `scripts/hot-update-control.mjs` 和 `docs/260822 热更新/04-CI-CD夜间构建与指定用户分发.md`。GitHub 自动管理如启用，使用正式 Environment 的长期 API token；无此 token 时可由已登录本地 CLI 执行管理，不把临时 OAuth 当持久发布凭据。
+管理操作的精确参数见 `scripts/hot-update-control.mjs` 和 `docs/archive/260822 热更新/04-CI-CD夜间构建与指定用户分发.md`。GitHub 自动管理如启用，使用正式 Environment 的长期 API token；无此 token 时可由已登录本地 CLI 执行管理，不把临时 OAuth 当持久发布凭据。
 
 ## 2026-09-20 首次部署记录
 

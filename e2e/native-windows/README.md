@@ -6,7 +6,7 @@
 
 ## 当前基线
 
-2026-09-09 更新专项基线已切到 Desktop 0.9.0 / Core 0.21.0-cn.12，四项 RUNTIME 工作流在此安装包上通过。历史 cn.10 的 89 项全功能结果仍保留，本轮没有全量重跑。更新实现、精确产物和发布阻塞见 [软件更新验收报告](../../docs/v0.9.0-software-update-acceptance.md)。
+2026-09-09 更新专项基线已切到 Desktop 0.9.0 / Core 0.21.0-cn.12，四项 RUNTIME 工作流在此安装包上通过。历史 cn.10 的 89 项全功能结果仍保留，本轮没有全量重跑。更新实现、精确产物和发布阻塞见 [软件更新验收报告](../../docs/archive/v0.9.0-software-update-acceptance.md)。
 
 本轮可执行 `scripts/run.ps1 -Case 'RUNTIME-00[1-4]'` 复跑离线、Core、UI 和整包流程；沿用交互式计划任务、真实模型和本地签名更新服务。测试报告里的 `ux-runtime-4`、`ux-ui-1`、`ux-offline-1`、`ux-shell-4` 为本轮通过记录。软件更新页面是普通入口，原组件操作位于默认收起的高级更新选项。
 
@@ -57,11 +57,11 @@ node scripts/inventory.mjs
 
 ## 证据与当前进度
 
-第一阶段已采集 42 个实际页面并通过视觉和原生控件操作定位问题；第二阶段当前 89 个必需工作流已全部由脚本在 cn.10 安装包上验收通过（2026-09-08），另有 4 项用户豁免、8 项随功能隐藏移出范围。结论及证据索引见 [最终验收报告](../../docs/e2e-fixes-acceptance.md)。最新清单位于 `C:\HermesE2E\reports\coverage.md`；它按精确安装版基线汇总每项最近一次结果，属于累积覆盖，不宣称单轮连续执行全部用例。
+第一阶段已采集 42 个实际页面并通过视觉和原生控件操作定位问题；第二阶段当前 89 个必需工作流已全部由脚本在 cn.10 安装包上验收通过（2026-09-08），另有 4 项用户豁免、8 项随功能隐藏移出范围。结论及证据索引见 [最终验收报告](../../docs/archive/e2e-fixes-acceptance.md)。最新清单位于 `C:\HermesE2E\reports\coverage.md`；它按精确安装版基线汇总每项最近一次结果，属于累积覆盖，不宣称单轮连续执行全部用例。
 
 每轮 `reports/runs/<UTC>/` 包含安装版摘要、Desktop/Core 版本与提交、`framework-manifest.json`（脚本逐文件 SHA256；新运行另存 `framework-source/` 精确源码快照）、Playwright JSON/HTML/JUnit、截图与断言附件。对话附件核对 UI 会话 ID 到 Core Agent Session ID 的明确映射、SQLite 中的真实计费来源和 Token、工具回执及回合完成日志。MCP 另有服务自身调用记录，文件工具另核对磁盘内容。失败时额外保留 Windows 全屏，原生文件对话框也通过系统窗口和控件操作。
 
-`defects.md` 区分产品问题与脚本问题，保留原始发现证据。备份、生命周期、模型、MCP 和冻结依赖等后续修复及验证见 [修复进度](../../docs/e2e-fixes-progress.md)。间歇性的冷启动和档案重连仍保留独立回归，不用自动重试把失败变绿。
+`defects.md` 区分产品问题与脚本问题，保留原始发现证据。备份、生命周期、模型、MCP 和冻结依赖等后续修复及验证见 [修复进度](../../docs/archive/e2e-fixes-progress.md)。间歇性的冷启动和档案重连仍保留独立回归，不用自动重试把失败变绿。
 
 运行环境与数据留在隔离目录。`SHELL-003` 读取并点击原生托盘的“退出 Hermes”，验证 Desktop 与内核结束，再冷启动、立即真实发送并恢复旧会话。启动器不注入进程级 DeepSeek Key，以便测试每个档案自身保存的凭证。停止脚本默认尝试关闭主窗口，而应用设计会隐藏到托盘；需要彻底退出时使用实际托盘退出，或显式 `scripts/stop.ps1 -Force` 终止本测试进程树。强制结束不是正常退出验收。重启不清除 runtime、密钥、数据库或报告。
 
@@ -109,4 +109,4 @@ MCP OAuth 使用框架自有的真实 SDK 服务和一次性身份，无需外�
 
 本地推理与图片专项执行 `run.ps1 -Case 'MODEL-009|CHAT-013'`，自动准备固定摘要的 `qwen3.5:0.8b`，在专用 Ollama 11435 创建 `hermes-e2e-qwen35:0.8b-64k`（实际 65536 上下文、8 CPU、4 GB 容器内存）。不会替换模型返回。首轮下载约 1 GB；完整出处和实际加载信息附在报告中。图片是无文字、随机排列的四色色块，文件名是 UUID，答案不进入模型提示；经 Windows 原生文件选择器上传，并检查实际识别、调用工具和计费来源。辅助识图仍由官方 DeepSeek 发起，视觉请求才发往本地模型。复核和失败边界见 `local-vision-coverage-audit.md`。
 
-当前缺陷修复与逐轮安装包、实机通过记录见 [修复进度](../../docs/e2e-fixes-progress.md)。原有日期段落保留历史证据，不代表当前构建全部通过。Wander Memory/账号功能已隐藏，四项外部账号与消息投递由用户豁免，具体范围以 coverage-catalog.json 为准。
+当前缺陷修复与逐轮安装包、实机通过记录见 [修复进度](../../docs/archive/e2e-fixes-progress.md)。原有日期段落保留历史证据，不代表当前构建全部通过。Wander Memory/账号功能已隐藏，四项外部账号与消息投递由用户豁免，具体范围以 coverage-catalog.json 为准。
