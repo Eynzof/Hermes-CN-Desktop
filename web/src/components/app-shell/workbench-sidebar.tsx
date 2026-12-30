@@ -578,12 +578,12 @@ export function WorkbenchSidebar({
   );
 
   const handleOpenSessionMenu = useCallback(
-    (sess: SessionSummary, x: number, y: number) => {
+    (sess: SessionSummary, x: number, y: number, anchorTop?: number) => {
       setFolderMenuAnchor(null);
       setSessionContextMenu((prev) =>
         prev && sessionRowKey(prev.session) === sessionRowKey(sess)
           ? null
-          : { session: sess, x, y },
+          : { session: sess, x, y, anchorTop },
       );
     },
     [],

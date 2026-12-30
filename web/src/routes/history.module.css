@@ -513,8 +513,8 @@
 
 @container history-page (max-width: 640px) {
   .scroll { padding-left: 16px; padding-right: 16px; }
-  .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 64px 84px 60px 28px; gap: 8px; padding-left: 8px; padding-right: 8px; }
-  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 24px minmax(180px, 1fr) 64px 68px 56px 24px; gap: 8px; }
+  .colHead, .convRow { grid-template-columns: minmax(160px, 1fr) 80px 84px 60px 28px; gap: 8px; padding-left: 8px; padding-right: 8px; }
+  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 24px minmax(160px, 1fr) 80px 68px 56px 24px; gap: 8px; }
 }
 
 .convRow:hover {

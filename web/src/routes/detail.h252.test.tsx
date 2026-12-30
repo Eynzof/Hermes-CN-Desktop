@@ -21,6 +21,7 @@ import {
 } from "@/stores/settled-decisions";
 import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 import { ConfirmProvider } from "@/lib/use-confirm";
+import { __resetCommandsCatalogCacheForTests } from "@/hooks/use-commands-catalog";
 import { DetailRoute } from "./detail";
 
 const wire = vi.hoisted(() => ({
@@ -62,6 +63,7 @@ afterEach(() => {
   invalidateAttachedSessions();
   __resetUiStoreForTests();
   __resetSessionProfilesForTests();
+  __resetCommandsCatalogCacheForTests();
 });
 
 function setupDetail(opts?: {
@@ -169,6 +171,30 @@ function setupDetail(opts?: {
     }
     if (method === "session.usage") {
       return { context_used: 18_000, context_max: 128_000, model: route.model };
+    }
+    if (method === "commands.catalog") {
+      return {
+        pairs: [["/new", "Start a new session"], ["/status", "Show session status"]],
+        sub: {},
+        canon: {},
+        commands: {
+          "/new": { desktop: null, slash_exec: true },
+          "/status": { desktop: null, slash_exec: true },
+        },
+        categories: [
+          {
+            name: "Session",
+            pairs: [["/new", "Start a new session"], ["/status", "Show session status"]],
+          },
+        ],
+        skills: {},
+        skill_count: 0,
+        warning: "",
+        plugin_discovery_error: "",
+        plugin_commands: {},
+        plugin_busy_commands: [],
+        retired: {},
+      };
     }
     return {};
   });
@@ -434,5 +460,22 @@ describe("H252 DetailRoute cross-fence wiring", () => {
     expect(screen.getByTestId("model-picker-midturn-hint").textContent).toContain(
       "当前回合继续运行，所选将于下一轮生效",
     );
+  });
+
+  it("H270d RC3-MED-01: locally intercepts /swarm on in DetailRoute when old kernel catalog lacks swarm", async () => {
+    const { rpcCalls } = setupDetail();
+    // Wait for commands.catalog to settle from old-kernel payload (no swarm/zerg)
+    await waitFor(() => {
+      expect(rpcCalls.some((call) => call.method === "commands.catalog")).toBe(true);
+    });
+
+    const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+    fireEvent.change(textarea, { target: { value: "/swarm on" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByText("当前内核暂不支持蜂群模式，升级内核后可用。")).toBeTruthy();
+    });
+    expect(rpcCalls.filter((c) => c.method === "prompt.submit" || c.method === "slash.exec")).toHaveLength(0);
   });
 });

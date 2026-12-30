@@ -10,6 +10,8 @@ export interface SessionContextMenuProps extends SessionRowMenuProps {
   open: boolean;
   x: number;
   y: number;
+  /** Optional trigger button top coordinate; when set and below-space is tight, flips menu above trigger. */
+  anchorTop?: number;
   onClose: () => void;
 }
 
@@ -23,6 +25,7 @@ export function SessionContextMenu({
   open,
   x,
   y,
+  anchorTop,
   onClose,
   ...menuProps
 }: SessionContextMenuProps) {
@@ -39,11 +42,13 @@ export function SessionContextMenu({
     const height = el?.offsetHeight || 280;
     const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
     const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
-    setPos({
-      left: Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft),
-      top: Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop),
-    });
-  }, [open, x, y]);
+    const left = Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft);
+    const top =
+      anchorTop !== undefined && y + height > window.innerHeight - VIEWPORT_MARGIN
+        ? Math.max(VIEWPORT_MARGIN, anchorTop - height - 4)
+        : Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop);
+    setPos({ left, top });
+  }, [anchorTop, open, x, y]);
 
   useEffect(() => {
     if (!open) return;

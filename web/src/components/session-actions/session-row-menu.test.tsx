@@ -134,4 +134,87 @@ describe("会话菜单：固定到上方、移到项目与复制会话 ID", () =
     fireEvent.pointerDown(screen.getByTestId("outside-area"));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("H270d RC3-BLK-01: 视口下方空间不足且提供 anchorTop 时向上翻转，绝不覆盖触发按钮矩形", () => {
+    const origInnerHeight = window.innerHeight;
+    const origInnerWidth = window.innerWidth;
+    const offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(280);
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockReturnValue(200);
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 680 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 960 });
+
+    try {
+      const noop = () => {};
+      const triggerTop = 604;
+      const triggerBottom = 628;
+      // 1. 底部行：y = 632, y + 280 = 912 > 672 → 必须向上翻到 anchorTop - 280 - 4 = 320
+      const { rerender } = render(
+        <SessionContextMenu
+          open
+          x={200}
+          y={triggerBottom + 4}
+          anchorTop={triggerTop}
+          onClose={noop}
+          pinned={false}
+          onTogglePin={noop}
+          onRename={noop}
+          onBranch={noop}
+          onExport={noop}
+          onArchive={noop}
+          onDelete={noop}
+        />,
+      );
+
+      const menu = screen.getByTestId("workbench-session-context-menu");
+      const top = Number.parseFloat(menu.style.top);
+      expect(top).toBe(320);
+      expect(top + 280).toBeLessThanOrEqual(triggerTop);
+
+      // 2. 上方行：下方空间充足时保持在触发按钮下方 (y = 132)
+      rerender(
+        <SessionContextMenu
+          open
+          x={200}
+          y={132}
+          anchorTop={104}
+          onClose={noop}
+          pinned={false}
+          onTogglePin={noop}
+          onRename={noop}
+          onBranch={noop}
+          onExport={noop}
+          onArchive={noop}
+          onDelete={noop}
+        />,
+      );
+      expect(Number.parseFloat(screen.getByTestId("workbench-session-context-menu").style.top)).toBe(132);
+
+      // 3. 右键菜单（无 anchorTop）：沿用游标视口钳位（maxTop = 680 - 280 - 8 = 392）
+      rerender(
+        <SessionContextMenu
+          open
+          x={200}
+          y={632}
+          onClose={noop}
+          pinned={false}
+          onTogglePin={noop}
+          onRename={noop}
+          onBranch={noop}
+          onExport={noop}
+          onArchive={noop}
+          onDelete={noop}
+        />,
+      );
+      expect(Number.parseFloat(screen.getByTestId("workbench-session-context-menu").style.top)).toBe(392);
+    } finally {
+      offsetHeightSpy.mockRestore();
+      offsetWidthSpy.mockRestore();
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+    }
+  });
 });

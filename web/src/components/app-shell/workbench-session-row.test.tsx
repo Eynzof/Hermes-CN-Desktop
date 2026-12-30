@@ -444,4 +444,38 @@ describe("WorkbenchSessionRow", () => {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
     }
   });
+
+  it("H270d RC3-BLK-01: clicking the more-actions button passes anchorTop (rect.top) to onOpenMenu", () => {
+    const sess = makeSession();
+    const onOpenMenu = vi.fn();
+    const { container } = render(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="底部行菜单测试"
+        displayMode="standard"
+        pinned={false}
+        onClick={vi.fn()}
+        onOpenMenu={onOpenMenu}
+      />,
+    );
+
+    const moreBtn = container.querySelector('button[data-more-action="true"]') as HTMLElement;
+    expect(moreBtn).not.toBeNull();
+    vi.spyOn(moreBtn, "getBoundingClientRect").mockReturnValue({
+      x: 224,
+      y: 604,
+      left: 224,
+      top: 604,
+      right: 248,
+      bottom: 628,
+      width: 24,
+      height: 24,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(moreBtn);
+    expect(onOpenMenu).toHaveBeenCalledWith(sess, 224, 632, 604);
+  });
 });

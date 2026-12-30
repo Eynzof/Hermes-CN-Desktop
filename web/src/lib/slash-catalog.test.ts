@@ -339,4 +339,62 @@ describe("parseSlashExecution", () => {
     expect(parseSlashExecution("/Users/enzo/project", catalog)).toBeNull();
     expect(parseSlashExecution("normal message", catalog)).toBeNull();
   });
+
+  it("H270d RC3-MED-01: returns client unsupported_swarm for /swarm, /zerg, /sw on old kernels without hijacking similar tokens or new kernels", () => {
+    // `catalog` is built from sampleRemoteCatalog (old kernel cn.17 without swarm/zerg).
+    expect(parseSlashExecution("/swarm", catalog)).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "",
+    });
+    expect(parseSlashExecution("/swarm on", catalog)).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "on",
+    });
+    expect(parseSlashExecution("/zerg off", catalog)).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "off",
+    });
+    expect(parseSlashExecution("/sw", catalog)).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "",
+    });
+    expect(parseSlashExecution("/SW on", catalog)).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "on",
+    });
+
+    // Word boundary protection: must NOT hijack /swarm-it, /swap, or /sw/path.
+    expect(parseSlashExecution("/swarm-it", catalog)).toBeNull();
+    expect(parseSlashExecution("/swap 1 2", catalog)).toBeNull();
+    expect(parseSlashExecution("/sw/path/file.ts", catalog)).toBeNull();
+
+    // New kernel catalog exposing swarm/zerg must still take the backend route untouched.
+    const newKernelCatalog = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    expect(parseSlashExecution("/swarm on", newKernelCatalog)).toEqual({
+      mode: "backend",
+      command: "/swarm on",
+      name: "swarm",
+      arg: "on",
+    });
+    expect(parseSlashExecution("/sw on", newKernelCatalog)).toEqual({
+      mode: "backend",
+      command: "/swarm on",
+      name: "swarm",
+      arg: "on",
+    });
+    expect(parseSlashExecution("/zerg off", newKernelCatalog)).toEqual({
+      mode: "backend",
+      command: "/zerg off",
+      name: "zerg",
+      arg: "off",
+    });
+  });
 });

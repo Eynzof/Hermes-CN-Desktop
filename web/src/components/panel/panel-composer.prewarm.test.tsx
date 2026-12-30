@@ -33,6 +33,8 @@ vi.mock("@/hooks/use-create-and-send-session", () => ({
 }));
 
 vi.mock("@/hooks/use-config", () => ({
+  fetchModelInfo: vi.fn(),
+  modelInfoQueryKey: (profile: string) => ["model-info", profile] as const,
   useConfig: () => ({ data: { agent: { reasoning_effort: "low" } } }),
   useModelInfo: () => ({ data: { model: "model-a", provider: "provider-a" }, isLoading: false }),
   useSaveConfig: () => ({ mutateAsync: vi.fn() }),
