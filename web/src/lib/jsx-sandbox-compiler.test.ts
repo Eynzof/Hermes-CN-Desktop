@@ -88,4 +88,52 @@ describe("jsx-sandbox-compiler", () => {
     expect(result.error).toBeTruthy();
     expect(result.html.startsWith(`<!doctype html><meta http-equiv="Content-Security-Policy"`)).toBe(true);
   });
+
+  it("P2-3: preserves closing </SCRIPT> casing when escaping and delivers createContext values to nested child consumers", async () => {
+    const source = `
+      import React, { createContext, useContext } from "react";
+      const ThemeCtx = createContext("fallback");
+      function Label() {
+        const val = useContext(ThemeCtx);
+        const closingTag = "</SCRIPT>";
+        return <span data-ctx={val}>值：{val}（示例 {closingTag}）</span>;
+      }
+      export default function App() {
+        return (
+          <ThemeCtx.Provider value="provided-theme">
+            <Label />
+          </ThemeCtx.Provider>
+        );
+      }
+    `;
+    const result = await compileJsxToSandboxHtml(source, {
+      title: "Context 验证",
+      isTypeScript: true,
+      theme: "light-modern",
+    });
+
+    expect(result.ok).toBe(true);
+    // Original uppercase </SCRIPT> is preserved in escaped form <\/SCRIPT>
+    expect(result.html).toContain("<\\/SCRIPT>");
+
+    // Execute the compiled runtime + runner scripts in a fresh sandbox root in jsdom
+    const host = document.createElement("div");
+    host.id = "root";
+    document.body.appendChild(host);
+    try {
+      const scriptBlocks = Array.from(result.html.matchAll(/<script>([\s\S]*?)<\/script>/g)).map(
+        (m) => m[1]!,
+      );
+      expect(scriptBlocks.length).toBeGreaterThanOrEqual(2);
+      for (const code of scriptBlocks) {
+        // eslint-disable-next-line no-new-func
+        new Function(code)();
+      }
+      const span = host.querySelector("span[data-ctx]");
+      expect(span?.getAttribute("data-ctx")).toBe("provided-theme");
+      expect(span?.textContent).toBe("值：provided-theme（示例 </SCRIPT>）");
+    } finally {
+      host.remove();
+    }
+  });
 });

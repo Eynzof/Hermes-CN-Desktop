@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import JSZip from "jszip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetDesktopPreviewBridgeForTests,
   __setPreviewInvokeForTests,
 } from "@/lib/desktop-preview-bridge";
-import type { FilePreview } from "@/lib/runtime";
+import type { FilePreview, PreviewFileChangedPayload } from "@/lib/runtime";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { FilePreviewTab } from "./file-preview-tab";
@@ -92,6 +92,7 @@ function installWorkspaceBridge(
   files: Record<string, FilePreview>,
   dataUrls: Record<string, string> = {},
 ) {
+  let changeHandler: ((payload: PreviewFileChangedPayload) => void) | null = null;
   const openWorkspacePath = vi.fn(async () => ({
     ok: true,
     status: 200,
@@ -99,6 +100,8 @@ function installWorkspaceBridge(
     headers: {},
     body: "",
   }));
+  const watchPreviewFile = vi.fn(async () => ({ watchId: "w-1" }));
+  const stopPreviewFileWatch = vi.fn(async () => true);
   (window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
     windowType: "tauri",
     request: vi.fn(),
@@ -112,12 +115,24 @@ function installWorkspaceBridge(
       if (!hit) throw new Error(`No dataUrl for ${path}`);
       return hit;
     }),
-    watchPreviewFile: vi.fn(async () => ({ watchId: "w-1" })),
-    stopPreviewFileWatch: vi.fn(async () => true),
-    onPreviewFileChanged: vi.fn(() => () => {}),
+    watchPreviewFile,
+    stopPreviewFileWatch,
+    onPreviewFileChanged: vi.fn((handler: (payload: PreviewFileChangedPayload) => void) => {
+      changeHandler = handler;
+      return () => {
+        if (changeHandler === handler) changeHandler = null;
+      };
+    }),
     openWorkspacePath,
   };
-  return { openWorkspacePath };
+  return {
+    openWorkspacePath,
+    watchPreviewFile,
+    stopPreviewFileWatch,
+    emitFileChanged: (payload: PreviewFileChangedPayload) => {
+      changeHandler?.(payload);
+    },
+  };
 }
 
 function renderFileTab(filePath: string) {
@@ -291,5 +306,87 @@ describe("FilePreviewTab rich workspace file preview (H279b Phase 1)", () => {
     fireEvent.click(openBtn);
     expect(openWorkspacePath).toHaveBeenCalledWith({ path: "/ws/deck.pptx" });
     r5.unmount();
+  });
+
+  it("P1-2: hot-reloads .html iframe URL and GBK .csv table when onPreviewFileChanged fires without resubscribing watcher", async () => {
+    let csvVersion = 1;
+    __setPreviewInvokeForTests(vi.fn(async (cmd: string) => {
+      if (cmd === "register_workspace_preview_root") {
+        return { baseUrl: "http://127.0.0.1:49999/w/deadbeef00112233", nonce: "deadbeef00112233" };
+      }
+      if (cmd === "read_tabular_preview") {
+        return {
+          encoding: "GB18030",
+          delimiter: ",",
+          headers: ["商品", "数量"],
+          rows: [[csvVersion === 1 ? "旧商品" : "新商品", String(csvVersion)]],
+          totalRows: 1,
+          truncated: false,
+          columnCount: 2,
+        };
+      }
+      return null;
+    }));
+
+    const files: Record<string, FilePreview> = {
+      "/ws/live.html": {
+        text: "<!doctype html><html><body>v1</body></html>",
+        byteSize: 45,
+        binary: false,
+        truncated: false,
+      },
+      "/ws/live.csv": {
+        text: "bad\uFFFD",
+        byteSize: 32,
+        binary: false,
+        truncated: false,
+        lossyUtf8: true,
+      },
+    };
+    const { emitFileChanged, watchPreviewFile } = installWorkspaceBridge(files);
+
+    // 1. HTML iframe src bumps ?t= on disk change without tearing down file watcher
+    const htmlView = renderFileTab("/ws/live.html");
+    const iframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    const initialSrc = iframe.src;
+    expect(initialSrc).toContain("http://127.0.0.1:49999/w/deadbeef00112233/live.html");
+    expect(watchPreviewFile).toHaveBeenCalledTimes(1);
+
+    files["/ws/live.html"] = {
+      text: "<!doctype html><html><body>v2</body></html>",
+      byteSize: 45,
+      binary: false,
+      truncated: false,
+    };
+    act(() => {
+      emitFileChanged({ watchId: "w-1", path: "/ws/live.html" });
+    });
+
+    await waitFor(
+      () => {
+        expect(iframe.src).not.toBe(initialSrc);
+        expect(iframe.src).toContain("?t=");
+      },
+      { timeout: 1000 },
+    );
+    expect(watchPreviewFile).toHaveBeenCalledTimes(1);
+    htmlView.unmount();
+
+    // 2. GBK CSV table re-reads via read_tabular_preview on disk change
+    const csvView = renderFileTab("/ws/live.csv");
+    expect(await screen.findByText("旧商品")).toBeTruthy();
+
+    csvVersion = 2;
+    act(() => {
+      emitFileChanged({ watchId: "w-1", path: "/ws/live.csv" });
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("新商品")).toBeTruthy();
+      },
+      { timeout: 1000 },
+    );
+    csvView.unmount();
   });
 });

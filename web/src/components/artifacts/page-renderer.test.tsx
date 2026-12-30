@@ -242,8 +242,16 @@ describe("PageRenderer H279b canvas controls (viewports, fullscreen, console err
     fireEvent.click(screen.getByTestId("page-fullscreen-btn"));
     expect(root.getAttribute("data-fullscreen")).toBe("true");
 
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(root.getAttribute("data-fullscreen")).toBeNull();
+    // P2-4: sibling capture listener on window must NOT receive Escape while exiting fullscreen
+    const siblingEscape = vi.fn();
+    window.addEventListener("keydown", siblingEscape, true);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(root.getAttribute("data-fullscreen")).toBeNull();
+      expect(siblingEscape).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", siblingEscape, true);
+    }
   });
 
   it("only accepts console error messages whose event.source strictly equals iframe.contentWindow", () => {

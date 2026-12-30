@@ -150,6 +150,8 @@ function IconForKind({ kind }: { kind: ArtifactKind }) {
 export interface ArtifactCardProps {
   artifact: DetectedArtifactBlock;
   streaming?: boolean;
+  /** True when the parent Markdown message underwent live streaming in this mount. */
+  fromLiveStream?: boolean;
 }
 
 /**
@@ -160,7 +162,11 @@ export interface ArtifactCardProps {
  * and the persistent auto-open preference is enabled, expands `PreviewRail` once
  * unless the user manually collapsed the right rail during this session.
  */
-export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps) {
+export function ArtifactCard({
+  artifact,
+  streaming = false,
+  fromLiveStream = false,
+}: ArtifactCardProps) {
   const chatCtx = useContext(ArtifactChatContext);
   const autoOpenEnabled = useAtomValue(artifactAutoOpenPreferenceAtom);
   const dismissedSessions = useAtomValue(previewRailDismissedSessionsAtom);
@@ -169,8 +175,8 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
     chatCtx?.profile,
   );
   const [expanded, setExpanded] = useState(false);
-  const sawStreamingRef = useRef(Boolean(streaming || artifact.incomplete));
-  if (streaming || artifact.incomplete) {
+  const sawStreamingRef = useRef(Boolean(streaming || artifact.incomplete || fromLiveStream));
+  if (streaming || artifact.incomplete || fromLiveStream) {
     sawStreamingRef.current = true;
   }
   const persistKey =

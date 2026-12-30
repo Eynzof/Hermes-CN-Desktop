@@ -47,7 +47,7 @@ function escapeHtmlText(text: string): string {
 }
 
 function escapeScriptPayload(js: string): string {
-  return js.replace(/<\/script/gi, "<\\/script").replace(/<!--/g, "<\\!--");
+  return js.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--");
 }
 
 /**
@@ -226,13 +226,11 @@ const MINI_REACT_RUNTIME = `(function(global){
 
   function createContext(defaultValue){
     var ctx = { _current: defaultValue };
-    ctx.Provider = function(props){
-      var prev = ctx._current;
-      ctx._current = props.value;
-      var out = props.children;
-      ctx._current = prev;
-      return out;
+    var Provider = function(props){
+      return props ? props.children : null;
     };
+    Provider.$$hermesContext = ctx;
+    ctx.Provider = Provider;
     return ctx;
   }
 
@@ -288,6 +286,16 @@ const MINI_REACT_RUNTIME = `(function(global){
     }
     if(vnode.type === Fragment){
       return mountNode(vnode.props ? vnode.props.children : null, path + ".f", inSvg);
+    }
+    if(typeof vnode.type === "function" && vnode.type.$$hermesContext){
+      var ctxObj = vnode.type.$$hermesContext;
+      var prevCtx = ctxObj._current;
+      ctxObj._current = vnode.props ? vnode.props.value : undefined;
+      try {
+        return mountNode(vnode.props ? vnode.props.children : null, path + ".p", inSvg);
+      } finally {
+        ctxObj._current = prevCtx;
+      }
     }
     if(typeof vnode.type === "function"){
       var prevPath = activePath;

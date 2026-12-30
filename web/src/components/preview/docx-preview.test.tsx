@@ -7,13 +7,13 @@ vi.mock("mammoth", () => ({
   default: {
     convertToHtml: vi.fn(async () => ({
       value:
-        '<h1>季度复盘</h1><p>核心结论</p><script>window.__xss=1</script><img src="x" onerror="alert(1)" /><a href="javascript:alert(2)">危险链接</a>',
+        '<h1>季度复盘</h1><p>核心结论</p><script>window.__xss=1</script><img src="data:image/svg+xml;base64,PHN2Zy8+" /><img src="x" onerror="alert(1)" /><a href="javascript:alert(2)">危险链接</a><a href="https://example.com/report">外部报告</a>',
       messages: [{ type: "warning", message: "Unrecognised style" }],
     })),
   },
   convertToHtml: vi.fn(async () => ({
     value:
-      '<h1>季度复盘</h1><p>核心结论</p><script>window.__xss=1</script><img src="x" onerror="alert(1)" /><a href="javascript:alert(2)">危险链接</a>',
+      '<h1>季度复盘</h1><p>核心结论</p><script>window.__xss=1</script><img src="data:image/svg+xml;base64,PHN2Zy8+" /><img src="x" onerror="alert(1)" /><a href="javascript:alert(2)">危险链接</a><a href="https://example.com/report">外部报告</a>',
     messages: [{ type: "warning", message: "Unrecognised style" }],
   })),
 }));
@@ -38,6 +38,12 @@ describe("DocxPreview", () => {
     expect(content.querySelector("script")).toBeNull();
     expect(content.innerHTML).not.toContain("onerror");
     expect(content.innerHTML).not.toContain("javascript:");
+    expect(content.innerHTML).not.toContain("data:image/svg+xml");
+
+    const externalLink = content.querySelector('a[href="https://example.com/report"]');
+    expect(externalLink).not.toBeNull();
+    expect(externalLink?.getAttribute("target")).toBe("_blank");
+    expect(externalLink?.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it("shows clear fallback with external open CTA when file bytes cannot be loaded", async () => {

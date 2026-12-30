@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
-import { parseXlsxWorkbook, XLSX_DEFAULT_MAX_ROWS } from "./xlsx-parser";
+import {
+  parseXlsxWorkbook,
+  XLSX_DEFAULT_MAX_ROWS,
+  XLSX_MAX_CELL_CHARS,
+  XLSX_MAX_TOTAL_CELLS,
+} from "./xlsx-parser";
 
 async function buildSampleXlsx(options: {
   sheets: Array<{ name: string; xml: string }>;
@@ -174,5 +179,57 @@ describe("xlsx-parser clean-room OOXML workbook parser", () => {
     expect(sheet.totalRows).toBe(total);
     expect(sheet.rows[0]?.[0]?.value).toBe("1");
     expect(sheet.rows[XLSX_DEFAULT_MAX_ROWS - 1]?.[0]?.value).toBe(String(XLSX_DEFAULT_MAX_ROWS));
+  });
+
+  it("P2-1: caps sparse wide sheets to cell budget, trims trailing empties, truncates giant cells, guards NaN dates, and blocks XML zip bombs", async () => {
+    const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
+      </styleSheet>`;
+
+    // Sparse wide sheet: A1 + SR5000 (col 512, row 5000 -> 2.56M raw grid!) + out-of-range Excel date serial + huge 6000-char cell + trailing empty row
+    const hugeText = "超长文本".repeat(1500);
+    const wideXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>${hugeText}</t></is></c>
+            <c r="B1" s="1"><v>999999999999</v></c>
+          </row>
+          <row r="5000">
+            <c r="SR5000"><v>7</v></c>
+          </row>
+          <row r="5001">
+            <c r="A5001"/>
+          </row>
+        </sheetData>
+      </worksheet>`;
+
+    const buf = await buildSampleXlsx({
+      stylesXml,
+      sheets: [{ name: "稀疏宽表", xml: wideXml }],
+    });
+    const wb = await parseXlsxWorkbook(buf);
+    const sheet = wb.sheets[0]!;
+
+    // Total materialized cells must stay within XLSX_MAX_TOTAL_CELLS
+    const renderedCells = sheet.rows.length * sheet.columnCount;
+    expect(renderedCells).toBeLessThanOrEqual(XLSX_MAX_TOTAL_CELLS);
+    expect(sheet.truncated).toBe(true);
+    expect(sheet.totalRows).toBe(5000);
+
+    // Giant cell truncated to <= XLSX_MAX_CELL_CHARS + suffix
+    const a1 = sheet.rows[0]?.[0]!;
+    expect(a1.value.length).toBeLessThanOrEqual(XLSX_MAX_CELL_CHARS + 16);
+    expect(a1.value).toContain("已截断");
+
+    // Out-of-range date serial falls back cleanly, NEVER "NaN-NaN-NaN"
+    const b1 = sheet.rows[0]?.[1]!;
+    expect(b1.value).not.toContain("NaN");
+    expect(b1.value).toBe("999999999999");
+
+    // XML decompression size limit rejects oversized XML entry
+    const tinyLimitPromise = parseXlsxWorkbook(buf, { maxXmlBytes: 2048 });
+    await expect(tinyLimitPromise).rejects.toThrow(/安全上限/);
   });
 });

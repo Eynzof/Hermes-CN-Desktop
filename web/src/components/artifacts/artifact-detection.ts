@@ -547,9 +547,7 @@ export function splitMarkdownWithArtifacts(
       continue;
     }
 
-    const detected = classifyArtifactFence(part.open?.info ?? "", part.body ?? "", {
-      incomplete: !closed && streaming,
-    });
+    const detected = classifyArtifactFence(part.open?.info ?? "", part.body ?? "");
 
     const suppressedByShowcase =
       isMultiLanguageShowcase &&

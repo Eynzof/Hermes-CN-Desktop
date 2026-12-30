@@ -121,6 +121,32 @@ async function safeInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
   }
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|00)/i;
+
+function isUnsafePathSegment(seg: string): boolean {
+  if (!seg || seg === "." || seg === "..") return true;
+  if (CONTROL_CHAR_RE.test(seg) || ENCODED_TRAVERSAL_RE.test(seg)) return true;
+  if (seg.includes("/") || seg.includes("\\")) return true;
+  try {
+    const decoded = decodeURIComponent(seg);
+    if (
+      !decoded ||
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      CONTROL_CHAR_RE.test(decoded)
+    ) {
+      return true;
+    }
+  } catch {
+    // Lone literal '%' (not matching %(2e|2f|5c|00)) is safely encoded downstream.
+  }
+  return false;
+}
+
 function normalizePathForCompare(rawPath: string): { normalized: string; isWindows: boolean } {
   const trimmed = rawPath.trim();
   const isWindows = /^[A-Za-z]:[\\/]/.test(trimmed);
@@ -133,9 +159,11 @@ function normalizePathForCompare(rawPath: string): { normalized: string; isWindo
 
 /**
  * Compute a POSIX-normalized relative path inside `rootPath`, or `null` if
- * `filePath` escapes `rootPath`. Supports both POSIX and Windows paths.
+ * `filePath` escapes `rootPath`, contains control characters, or carries
+ * encoded traversal segments. Supports both POSIX and Windows paths.
  */
 export function toWorkspaceRelativePath(rootPath: string, filePath: string): string | null {
+  if (CONTROL_CHAR_RE.test(rootPath) || CONTROL_CHAR_RE.test(filePath)) return null;
   const root = normalizePathForCompare(rootPath);
   const target = normalizePathForCompare(filePath);
   if (!root.normalized || !target.normalized) return null;
@@ -143,27 +171,28 @@ export function toWorkspaceRelativePath(rootPath: string, filePath: string): str
   const rootCmp = root.isWindows ? root.normalized.toLowerCase() : root.normalized;
   const targetCmp = target.isWindows ? target.normalized.toLowerCase() : target.normalized;
 
+  let rel: string;
   if (rootCmp === "/") {
     if (!target.normalized.startsWith("/")) return null;
-    const rel = target.normalized.slice(1);
-    return rel && !rel.split("/").includes("..") ? rel : null;
+    rel = target.normalized.slice(1);
+  } else {
+    if (targetCmp === rootCmp) return null;
+    if (!targetCmp.startsWith(`${rootCmp}/`)) return null;
+    rel = target.normalized.slice(root.normalized.length + 1);
   }
 
-  if (targetCmp === rootCmp) return null;
-  if (!targetCmp.startsWith(`${rootCmp}/`)) return null;
-
-  const rel = target.normalized.slice(root.normalized.length + 1);
   if (!rel) return null;
   const segments = rel.split("/");
-  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+  if (segments.some((seg) => isUnsafePathSegment(seg))) {
     return null;
   }
   return rel;
 }
 
 /**
- * Segment-encode `relPath` onto a workspace preview loopback `baseUrl`,
- * rejecting path traversal (`..`) and Windows drive prefixes.
+ * Segment-encode a POSIX relative `relPath` onto a workspace preview loopback
+ * `baseUrl`, strictly rejecting control characters, leading `/` or `\`,
+ * backslashes, Windows drive prefixes, and raw or percent-encoded traversal.
  */
 export function buildWorkspacePreviewUrl(
   baseUrl: string,
@@ -171,20 +200,30 @@ export function buildWorkspacePreviewUrl(
   query?: Record<string, string | undefined>,
 ): string {
   const cleanBase = baseUrl.trim().replace(/\/+$/, "");
-  if (!cleanBase) {
-    throw new Error("Workspace preview baseUrl is empty");
+  if (!cleanBase || CONTROL_CHAR_RE.test(cleanBase)) {
+    throw new Error("Workspace preview baseUrl is invalid");
   }
-  const normalizedRel = relPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!normalizedRel || /^[A-Za-z]:/.test(normalizedRel)) {
+  if (!relPath || CONTROL_CHAR_RE.test(relPath)) {
+    throw new Error("Control characters are forbidden in workspace preview path");
+  }
+  if (relPath.startsWith("/") || relPath.startsWith("\\") || relPath.includes("\\")) {
+    throw new Error("Absolute paths and backslashes are forbidden in workspace preview path");
+  }
+  const trimmedRel = relPath.trim();
+  if (
+    !trimmedRel ||
+    trimmedRel.startsWith("/") ||
+    trimmedRel.startsWith("\\") ||
+    /^[A-Za-z]:/.test(trimmedRel)
+  ) {
     throw new Error("Invalid workspace relative path");
   }
 
-  const rawSegments = normalizedRel.split("/");
+  const rawSegments = trimmedRel.split("/");
   const encodedSegments: string[] = [];
   for (const seg of rawSegments) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      throw new Error("Path traversal is forbidden in workspace preview URL");
+    if (isUnsafePathSegment(seg)) {
+      throw new Error("Path traversal or unsafe segment is forbidden in workspace preview URL");
     }
     encodedSegments.push(encodeURIComponent(seg));
   }
@@ -207,7 +246,8 @@ export function buildWorkspacePreviewUrl(
 /**
  * Build a workspace preview URL from `{ baseUrl, nonce }`. Handles both
  * `baseUrl = "http://127.0.0.1:<port>/w/<nonce>"` and origin-only
- * `baseUrl = "http://127.0.0.1:<port>"`.
+ * `baseUrl = "http://127.0.0.1:<port>"`, and validates the final URL with
+ * `isSafeWorkspacePreviewUrl`.
  */
 export function buildWorkspacePreviewUrlFromRoot(
   root: WorkspacePreviewRoot,
@@ -215,16 +255,23 @@ export function buildWorkspacePreviewUrlFromRoot(
   query?: Record<string, string | undefined>,
 ): string {
   const cleanBase = root.baseUrl.trim().replace(/\/+$/, "");
+  if (isUnsafePathSegment(root.nonce.trim())) {
+    throw new Error("Invalid workspace preview nonce");
+  }
   let resolvedBase = cleanBase;
   try {
     const parsed = new URL(cleanBase);
     if (!parsed.pathname || parsed.pathname === "/") {
-      resolvedBase = `${parsed.origin}/w/${encodeURIComponent(root.nonce)}`;
+      resolvedBase = `${parsed.origin}/w/${encodeURIComponent(root.nonce.trim())}`;
     }
   } catch {
-    // Keep cleanBase if already preformatted in tests.
+    throw new Error("Invalid workspace preview baseUrl");
   }
-  return buildWorkspacePreviewUrl(resolvedBase, relPath, query);
+  const url = buildWorkspacePreviewUrl(resolvedBase, relPath, query);
+  if (!isSafeWorkspacePreviewUrl(url)) {
+    throw new Error("Generated workspace preview URL failed loopback safety check");
+  }
+  return url;
 }
 
 export function isSafeWorkspacePreviewUrl(url: string): boolean {

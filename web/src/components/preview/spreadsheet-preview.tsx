@@ -103,11 +103,11 @@ export function SpreadsheetPreview({
         <div className={s.metaGroup}>
           <span className={s.badge}>XLSX</span>
           <span className={s.badge}>
-            {activeSheet.totalRows.toLocaleString()} 行 × {activeSheet.columnCount} 列
+            {activeSheet.totalRows.toLocaleString()} 行 × {activeSheet.totalColumns} 列
           </span>
           {activeSheet.truncated ? (
             <span className={s.warnBadge} data-testid="spreadsheet-truncated-badge">
-              仅展示前 {activeSheet.displayedRows.toLocaleString()} 行 / 共{" "}
+              仅展示前 {activeSheet.displayedRows.toLocaleString()} 行 × {activeSheet.columnCount} 列 / 共{" "}
               {activeSheet.totalRows.toLocaleString()} 行
             </span>
           ) : null}

@@ -184,6 +184,9 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
   // Bumped after a save / discard so the read effect re-runs immediately,
   // without waiting for the (debounced) native file watcher.
   const [reloadTick, setReloadTick] = useState(0);
+  // Incremented after each successful read (including file-watcher updates) so
+  // rich previews refresh without re-subscribing the native file watcher.
+  const [fileRevision, setFileRevision] = useState(0);
   const lastLoadedPathRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -217,6 +220,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
           if (cancelled) return;
           setPreview(res);
           setLoadError(null);
+          setFileRevision((rev) => rev + 1);
         })
         .catch((err) => {
           if (cancelled) return;
@@ -359,7 +363,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
             preview={preview}
             error={loadError}
             loading={loading}
-            reloadTick={reloadTick}
+            reloadTick={reloadTick + fileRevision}
             onReload={() => setReloadTick((tick) => tick + 1)}
           />
         ) : (

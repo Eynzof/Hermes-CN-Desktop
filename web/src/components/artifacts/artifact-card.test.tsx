@@ -23,6 +23,7 @@ import {
   ArtifactChatContext,
   resetArtifactCardPersistenceCacheForTests,
 } from "./artifact-card";
+import { MarkdownText } from "@/components/chat/markdown-renderer";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/transport")>();
@@ -402,5 +403,111 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
     });
     expect(vi.mocked(postJSON).mock.calls[0]?.[0]).toBe("/api/artifacts?profile=default");
     expect(vi.mocked(postJSON).mock.calls.some((call) => String(call[0]).includes("profile=work"))).toBe(false);
+  });
+
+  it("P1-3: auto-opens <600-char TSX/HTML and end-of-stream closed fences via MarkdownText, never on cold history load", async () => {
+    const shortTsx = [
+      'import React, { useState } from "react";',
+      "export default function CounterCard() {",
+      "  const [n, setN] = useState(0);",
+      "  return <button onClick={() => setN(n + 1)}>点击 {n}</button>;",
+      "}",
+    ].join("\n");
+    const shortHtml = `<!DOCTYPE html><html><head><title>短页</title></head><body><h1>实时生成短页</h1><p>${"内容".repeat(50)}</p></body></html>`;
+    expect(shortTsx.length).toBeLessThan(600);
+    expect(shortHtml.length).toBeLessThan(600);
+
+    vi.mocked(postJSON).mockResolvedValue({
+      slug: "auto-live-stream",
+      title: "CounterCard · TSX",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-stream-short",
+      session_title: "短产物测试",
+      profile: "default",
+      entry_file: "component.tsx",
+      file_path: null,
+      url: null,
+      language: "tsx",
+      current_version: 1,
+      version_count: 1,
+      size_bytes: shortTsx.length,
+      file_count: 1,
+      created_at: "2026-12-30T10:00:00Z",
+      updated_at: "2026-12-30T10:00:00Z",
+      versions: [],
+      current_files: [],
+    });
+
+    // 1. Live stream of <600-char TSX (suppressed while streaming, closes at end of stream)
+    const openTsx = vi.fn();
+    const unclosedTsxMd = `正在生成组件：\n\n\`\`\`tsx\n${shortTsx}`;
+    const closedTsxMd = `正在生成组件：\n\n\`\`\`tsx\n${shortTsx}\n\`\`\``;
+    const view1 = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-short", sessionTitle: "短产物测试", openArtifact: openTsx }}
+      >
+        <MarkdownText text={unclosedTsxMd} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    expect(openTsx).not.toHaveBeenCalled();
+
+    // Stream finishes with closing fence in the same final update -> MUST auto-open once!
+    view1.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-short", sessionTitle: "短产物测试", openArtifact: openTsx }}
+      >
+        <MarkdownText text={closedTsxMd} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => {
+      expect(openTsx).toHaveBeenCalledTimes(1);
+    });
+    expect(openTsx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inlineDraft: expect.objectContaining({ language: "tsx", entryFile: "component.tsx" }),
+      }),
+    );
+    view1.unmount();
+
+    // 2. Live stream of <600-char HTML doc (deferred during streaming, auto-opens on completion)
+    const openHtml = vi.fn();
+    const closedHtmlMd = `完成页面：\n\n\`\`\`html\n${shortHtml}\n\`\`\``;
+    const view2 = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-html", sessionTitle: "短 HTML", openArtifact: openHtml }}
+      >
+        <MarkdownText text={closedHtmlMd} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+    expect(openHtml).not.toHaveBeenCalled();
+
+    view2.rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-stream-html", sessionTitle: "短 HTML", openArtifact: openHtml }}
+      >
+        <MarkdownText text={closedHtmlMd} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await waitFor(() => {
+      expect(openHtml).toHaveBeenCalledTimes(1);
+    });
+    view2.unmount();
+
+    // 3. Cold history load (streaming=false on mount) MUST NOT auto-open
+    const openHistory = vi.fn();
+    const view3 = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-cold-history", sessionTitle: "历史记录", openArtifact: openHistory }}
+      >
+        <MarkdownText text={closedHtmlMd} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+    await new Promise((r) => window.setTimeout(r, 25));
+    expect(openHistory).not.toHaveBeenCalled();
+    view3.unmount();
   });
 });

@@ -32,23 +32,51 @@ describe("desktop-preview-bridge URL & path helpers", () => {
     expect(
       buildWorkspacePreviewUrlFromRoot(
         { baseUrl: "http://127.0.0.1:45678", nonce: "abcdef0123456789abcdef0123456789" },
-        "assets\\video 1.mp4",
+        "assets/video 1.mp4",
         { t: "2" },
       ),
     ).toBe(
       "http://127.0.0.1:45678/w/abcdef0123456789abcdef0123456789/assets/video%201.mp4?t=2",
     );
 
+    const base = "http://127.0.0.1:45678/w/abc";
+    const forbiddenPaths = [
+      "../secret.env",
+      "%2e%2e/secret.env",
+      "%2e%2e%2fsecret.env",
+      "..%2fsecret.env",
+      "/etc/passwd",
+      "//etc/passwd",
+      "\\etc\\passwd",
+      "\\\\server\\share\\file",
+      "index.html\0.png",
+      "dir/%00/a.html",
+      "assets\\video.mp4",
+      "C:/Windows/win.ini",
+      "a/\n/b.html",
+    ];
+    for (const bad of forbiddenPaths) {
+      expect(() => buildWorkspacePreviewUrl(base, bad), `should reject ${JSON.stringify(bad)}`).toThrow();
+    }
+
+    // Unsafe baseUrl rejected by buildWorkspacePreviewUrlFromRoot via isSafeWorkspacePreviewUrl
     expect(() =>
-      buildWorkspacePreviewUrl("http://127.0.0.1:45678/w/abc", "../secret.env"),
+      buildWorkspacePreviewUrlFromRoot(
+        { baseUrl: "https://evil.example/w/abc", nonce: "abc" },
+        "index.html",
+      ),
     ).toThrow();
   });
 
-  it("computes workspace-relative paths across POSIX and Windows roots and rejects escapes", () => {
+  it("computes workspace-relative paths across POSIX and Windows roots and rejects escapes, control chars, and encoded traversal", () => {
     expect(toWorkspaceRelativePath("/Users/enzo/project", "/Users/enzo/project/a/b.html")).toBe("a/b.html");
     expect(toWorkspaceRelativePath("C:\\Work\\Repo", "c:\\work\\repo\\docs\\表.csv")).toBe("docs/表.csv");
     expect(toWorkspaceRelativePath("/Users/enzo/project", "/Users/enzo/other/x.html")).toBeNull();
     expect(toWorkspaceRelativePath("/Users/enzo/project", "/Users/enzo/project2/x.html")).toBeNull();
+    expect(toWorkspaceRelativePath("/ws", "/ws/%2e%2e/secret.env")).toBeNull();
+    expect(toWorkspaceRelativePath("/ws", "/ws/%2E%2E%2Fsecret.env")).toBeNull();
+    expect(toWorkspaceRelativePath("/ws", "/ws/index.html\0.png")).toBeNull();
+    expect(toWorkspaceRelativePath("/ws", "/ws/a/\n/b.html")).toBeNull();
   });
 
   it("decodes base64 data URLs to exact bytes", () => {

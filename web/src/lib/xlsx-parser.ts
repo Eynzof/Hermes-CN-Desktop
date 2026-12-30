@@ -5,6 +5,9 @@
 // systems), and formula cached values without LibreOffice or heavy runtime deps.
 
 export const XLSX_DEFAULT_MAX_ROWS = 5000;
+export const XLSX_MAX_TOTAL_CELLS = 100_000;
+export const XLSX_MAX_CELL_CHARS = 4000;
+export const XLSX_MAX_XML_BYTES = 20 * 1024 * 1024;
 const XLSX_MAX_COLUMNS = 512;
 
 export interface ParsedXlsxCell {
@@ -12,6 +15,7 @@ export interface ParsedXlsxCell {
   rawValue: string | number | boolean | null;
   type: "string" | "number" | "boolean" | "date" | "error" | "empty";
   formula?: string;
+  truncated?: boolean;
   rowSpan?: number;
   colSpan?: number;
   hiddenByMerge?: boolean;
@@ -29,6 +33,7 @@ export interface ParsedXlsxSheet {
   name: string;
   rows: ParsedXlsxCell[][];
   columnCount: number;
+  totalColumns: number;
   totalRows: number;
   displayedRows: number;
   truncated: boolean;
@@ -42,6 +47,9 @@ export interface ParsedXlsxWorkbook {
 
 export interface ParseXlsxOptions {
   maxRows?: number;
+  maxCells?: number;
+  maxXmlBytes?: number;
+  maxCellChars?: number;
 }
 
 interface ParsedStyles {
@@ -213,7 +221,8 @@ function isPercentFormat(numFmtId: number, customCode?: string): boolean {
   return stripFormatLiterals(customCode).includes("%");
 }
 
-function formatExcelDate(serial: number, date1904: boolean, customCode?: string): string {
+function formatExcelDate(serial: number, date1904: boolean, customCode?: string): string | null {
+  if (!Number.isFinite(serial)) return null;
   const wholeDays = Math.floor(serial);
   const fraction = serial - wholeDays;
   let utcMs: number;
@@ -226,6 +235,7 @@ function formatExcelDate(serial: number, date1904: boolean, customCode?: string)
   }
   const totalSeconds = Math.round(fraction * 86_400);
   const date = new Date(utcMs + totalSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return null;
   const yyyy = date.getUTCFullYear();
   const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
   const dd = String(date.getUTCDate()).padStart(2, "0");
@@ -241,6 +251,14 @@ function formatExcelDate(serial: number, date1904: boolean, customCode?: string)
   return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
 }
 
+function truncateCellDisplay(text: string, maxChars: number): { value: string; truncated: boolean } {
+  if (text.length <= maxChars) return { value: text, truncated: false };
+  let end = maxChars;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return { value: `${text.slice(0, end)}…（已截断）`, truncated: true };
+}
+
 function formatNumberValue(
   num: number,
   numFmtId: number,
@@ -249,7 +267,11 @@ function formatNumberValue(
 ): { value: string; type: "number" | "date" } {
   const customCode = styles.customNumFmts.get(numFmtId);
   if (isDateFormat(numFmtId, customCode)) {
-    return { value: formatExcelDate(num, date1904, customCode), type: "date" };
+    const formattedDate = formatExcelDate(num, date1904, customCode);
+    if (formattedDate !== null) {
+      return { value: formattedDate, type: "date" };
+    }
+    return { value: String(num), type: "number" };
   }
   if (isPercentFormat(numFmtId, customCode)) {
     const decimals = numFmtId === 9 ? 0 : customCode && /\.(0+)/.test(customCode)
@@ -288,6 +310,8 @@ function parseWorksheet(
   styles: ParsedStyles,
   date1904: boolean,
   maxRows: number,
+  maxCells: number,
+  maxCellChars: number,
 ): ParsedXlsxSheet {
   const doc = parseXmlDocument(xml);
   const sheetData = findFirstDescendant(doc, "sheetData");
@@ -304,39 +328,46 @@ function parseWorksheet(
     }
   }
 
-  let maxRowIndex = -1;
-  let maxColIndex = -1;
+  let maxNonEmptyRowIndex = -1;
+  let maxNonEmptyColIndex = -1;
   const sparseRows = new Map<number, Map<number, ParsedXlsxCell>>();
 
   for (let i = 0; i < rowElements.length; i += 1) {
     const rowEl = rowElements[i]!;
     const rAttr = Number.parseInt(rowEl.getAttribute("r") ?? "", 10);
     const rowIndex = Number.isFinite(rAttr) && rAttr > 0 ? rAttr - 1 : i;
-    if (rowIndex > maxRowIndex) maxRowIndex = rowIndex;
-    if (rowIndex >= maxRows) continue;
-
-    let nextImplicitCol = 0;
     const cellElements = localChildren(rowEl, "c");
+
+    let rowHasContent = false;
+    let nextImplicitCol = 0;
     for (const cellEl of cellElements) {
       const ref = cellEl.getAttribute("r");
       const parsedAddr = ref ? parseCellAddress(ref) : null;
       const colIndex = parsedAddr ? parsedAddr.col : nextImplicitCol;
       nextImplicitCol = colIndex + 1;
       if (colIndex < 0 || colIndex >= XLSX_MAX_COLUMNS) continue;
-      if (colIndex > maxColIndex) maxColIndex = colIndex;
 
       const cellType = cellEl.getAttribute("t") ?? "";
-      const styleIdx = Number.parseInt(cellEl.getAttribute("s") ?? "", 10);
-      const numFmtId =
-        Number.isFinite(styleIdx) && styleIdx >= 0
-          ? (styles.cellXfNumFmtIds[styleIdx] ?? 0)
-          : 0;
-
       const fNode = localChildren(cellEl, "f")[0];
       const vNode = localChildren(cellEl, "v")[0];
       const isNode = localChildren(cellEl, "is")[0];
       const formula = fNode?.textContent?.trim() || undefined;
       const rawV = vNode?.textContent ?? "";
+
+      const isEmptyRaw = !formula && rawV === "" && cellType !== "inlineStr";
+      if (isEmptyRaw) continue;
+
+      if (rowIndex >= maxRows) {
+        rowHasContent = true;
+        if (colIndex > maxNonEmptyColIndex) maxNonEmptyColIndex = colIndex;
+        continue;
+      }
+
+      const styleIdx = Number.parseInt(cellEl.getAttribute("s") ?? "", 10);
+      const numFmtId =
+        Number.isFinite(styleIdx) && styleIdx >= 0
+          ? (styles.cellXfNumFmtIds[styleIdx] ?? 0)
+          : 0;
 
       let cell: ParsedXlsxCell;
       if (cellType === "s") {
@@ -375,6 +406,17 @@ function parseWorksheet(
         cell = { value: "", rawValue: null, type: "empty", ...(formula ? { formula } : {}) };
       }
 
+      if (cell.value === "" && !cell.formula) continue;
+
+      if (cell.value.length > maxCellChars) {
+        const clipped = truncateCellDisplay(cell.value, maxCellChars);
+        cell.value = clipped.value;
+        cell.truncated = clipped.truncated;
+      }
+
+      rowHasContent = true;
+      if (colIndex > maxNonEmptyColIndex) maxNonEmptyColIndex = colIndex;
+
       let rowMap = sparseRows.get(rowIndex);
       if (!rowMap) {
         rowMap = new Map<number, ParsedXlsxCell>();
@@ -382,18 +424,39 @@ function parseWorksheet(
       }
       rowMap.set(colIndex, cell);
     }
+
+    if (rowHasContent && rowIndex > maxNonEmptyRowIndex) {
+      maxNonEmptyRowIndex = rowIndex;
+    }
   }
 
   for (const merge of merges) {
     if (merge.startRow < maxRows && merge.endCol < XLSX_MAX_COLUMNS) {
-      if (merge.endCol > maxColIndex) maxColIndex = merge.endCol;
+      const hasMasterContent = sparseRows.get(merge.startRow)?.has(merge.startCol);
+      if (hasMasterContent) {
+        if (merge.endCol > maxNonEmptyColIndex) maxNonEmptyColIndex = merge.endCol;
+        if (merge.endRow > maxNonEmptyRowIndex) maxNonEmptyRowIndex = merge.endRow;
+      }
     }
   }
 
-  const totalRows = Math.max(0, maxRowIndex + 1);
-  const truncated = totalRows > maxRows;
-  const displayedRows = Math.min(totalRows, maxRows);
-  const columnCount = Math.max(0, maxColIndex + 1);
+  const totalRows = Math.max(0, maxNonEmptyRowIndex + 1);
+  const totalColumns = Math.max(0, maxNonEmptyColIndex + 1);
+  let displayedRows = Math.min(totalRows, maxRows);
+  let columnCount = totalColumns;
+  let truncated = totalRows > maxRows;
+
+  // Guard against sparse wide sheets exploding into millions of DOM <td> nodes.
+  if (displayedRows > 0 && columnCount > 0 && displayedRows * columnCount > maxCells) {
+    const allowedRows = Math.floor(maxCells / columnCount);
+    if (allowedRows >= 1) {
+      displayedRows = Math.min(displayedRows, allowedRows);
+    } else {
+      displayedRows = 1;
+      columnCount = Math.max(1, Math.min(columnCount, maxCells));
+    }
+    truncated = true;
+  }
 
   const rows: ParsedXlsxCell[][] = Array.from({ length: displayedRows }, (_, rIdx) => {
     const rowMap = sparseRows.get(rIdx);
@@ -426,11 +489,79 @@ function parseWorksheet(
     name,
     rows,
     columnCount,
+    totalColumns,
     totalRows,
     displayedRows,
     truncated,
     merges,
   };
+}
+
+interface ZipEntryLike {
+  name: string;
+  _data?: { uncompressedSize?: number };
+  async(type: "uint8array"): Promise<Uint8Array>;
+  internalStream?(type: "uint8array"): {
+    on(event: "data", cb: (chunk: Uint8Array) => void): void;
+    on(event: "error", cb: (err: Error) => void): void;
+    on(event: "end", cb: () => void): void;
+    pause(): void;
+    resume(): void;
+  };
+}
+
+async function readZipXmlWithLimit(
+  entry: ZipEntryLike,
+  label: string,
+  maxBytes: number,
+): Promise<string> {
+  const hintedSize = entry._data?.uncompressedSize;
+  if (typeof hintedSize === "number" && hintedSize > maxBytes) {
+    throw new Error(`工作簿内部 XML（${label}）解压体积超过安全上限，已中止解析。`);
+  }
+
+  const bytes =
+    typeof entry.internalStream === "function"
+      ? await new Promise<Uint8Array>((resolve, reject) => {
+          const stream = entry.internalStream!("uint8array");
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          let failed = false;
+          stream.on("data", (chunk) => {
+            if (failed) return;
+            total += chunk.byteLength;
+            if (total > maxBytes) {
+              failed = true;
+              stream.pause();
+              reject(new Error(`工作簿内部 XML（${label}）解压体积超过安全上限，已中止解析。`));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          stream.on("error", (err) => {
+            if (!failed) {
+              failed = true;
+              reject(err);
+            }
+          });
+          stream.on("end", () => {
+            if (failed) return;
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const c of chunks) {
+              merged.set(c, offset);
+              offset += c.byteLength;
+            }
+            resolve(merged);
+          });
+          stream.resume();
+        })
+      : await entry.async("uint8array");
+
+  if (bytes.byteLength > maxBytes) {
+    throw new Error(`工作簿内部 XML（${label}）解压体积超过安全上限，已中止解析。`);
+  }
+  return new TextDecoder("utf-8").decode(bytes);
 }
 
 /**
@@ -442,6 +573,9 @@ export async function parseXlsxWorkbook(
   options?: ParseXlsxOptions,
 ): Promise<ParsedXlsxWorkbook> {
   const maxRows = Math.max(1, options?.maxRows ?? XLSX_DEFAULT_MAX_ROWS);
+  const maxCells = Math.max(1, options?.maxCells ?? XLSX_MAX_TOTAL_CELLS);
+  const maxXmlBytes = Math.max(1024, options?.maxXmlBytes ?? XLSX_MAX_XML_BYTES);
+  const maxCellChars = Math.max(16, options?.maxCellChars ?? XLSX_MAX_CELL_CHARS);
   const JSZipModule = await import("jszip");
   const JSZip = JSZipModule.default ?? JSZipModule;
 
@@ -452,22 +586,24 @@ export async function parseXlsxWorkbook(
     throw new Error("无法解压工作簿，请确认文件是有效的 .xlsx / .xlsm 格式。");
   }
 
-  const workbookEntry = zip.file("xl/workbook.xml");
+  const workbookEntry = zip.file("xl/workbook.xml") as ZipEntryLike | null;
   if (!workbookEntry) {
     throw new Error("未在文件中找到 xl/workbook.xml，暂不支持旧版二进制 .xls 或加密工作簿。");
   }
 
-  const workbookXml = await workbookEntry.async("string");
+  const workbookXml = await readZipXmlWithLimit(workbookEntry, "xl/workbook.xml", maxXmlBytes);
   const workbookDoc = parseXmlDocument(workbookXml);
   const workbookPr = findFirstDescendant(workbookDoc, "workbookPr");
   const date1904 =
     workbookPr?.getAttribute("date1904") === "1" ||
     workbookPr?.getAttribute("date1904")?.toLowerCase() === "true";
 
-  const relsEntry = zip.file("xl/_rels/workbook.xml.rels");
+  const relsEntry = zip.file("xl/_rels/workbook.xml.rels") as ZipEntryLike | null;
   const relMap = new Map<string, string>();
   if (relsEntry) {
-    const relsDoc = parseXmlDocument(await relsEntry.async("string"));
+    const relsDoc = parseXmlDocument(
+      await readZipXmlWithLimit(relsEntry, "xl/_rels/workbook.xml.rels", maxXmlBytes),
+    );
     for (const rel of findDescendants(relsDoc, "Relationship")) {
       const id = rel.getAttribute("Id");
       const target = rel.getAttribute("Target");
@@ -475,13 +611,17 @@ export async function parseXlsxWorkbook(
     }
   }
 
-  const sharedStringsEntry = zip.file("xl/sharedStrings.xml");
+  const sharedStringsEntry = zip.file("xl/sharedStrings.xml") as ZipEntryLike | null;
   const sharedStrings = parseSharedStrings(
-    sharedStringsEntry ? await sharedStringsEntry.async("string") : null,
+    sharedStringsEntry
+      ? await readZipXmlWithLimit(sharedStringsEntry, "xl/sharedStrings.xml", maxXmlBytes)
+      : null,
   );
 
-  const stylesEntry = zip.file("xl/styles.xml");
-  const styles = parseStyles(stylesEntry ? await stylesEntry.async("string") : null);
+  const stylesEntry = zip.file("xl/styles.xml") as ZipEntryLike | null;
+  const styles = parseStyles(
+    stylesEntry ? await readZipXmlWithLimit(stylesEntry, "xl/styles.xml", maxXmlBytes) : null,
+  );
 
   const sheetNodes = findDescendants(workbookDoc, "sheet");
   const sheets: ParsedXlsxSheet[] = [];
@@ -492,10 +632,12 @@ export async function parseXlsxWorkbook(
     const relId = getAttrByLocalName(node, "id");
     const targetPath =
       (relId ? relMap.get(relId) : undefined) ?? `xl/worksheets/sheet${idx + 1}.xml`;
-    const sheetFile = zip.file(targetPath);
+    const sheetFile = zip.file(targetPath) as ZipEntryLike | null;
     if (!sheetFile) continue;
-    const sheetXml = await sheetFile.async("string");
-    sheets.push(parseWorksheet(name, sheetXml, sharedStrings, styles, date1904, maxRows));
+    const sheetXml = await readZipXmlWithLimit(sheetFile, targetPath, maxXmlBytes);
+    sheets.push(
+      parseWorksheet(name, sheetXml, sharedStrings, styles, date1904, maxRows, maxCells, maxCellChars),
+    );
   }
 
   if (sheets.length === 0) {

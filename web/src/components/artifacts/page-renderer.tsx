@@ -362,6 +362,7 @@ export function PageRenderer({
       if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
       setFullscreen(false);
     };
     window.addEventListener("keydown", onKeyDown, true);

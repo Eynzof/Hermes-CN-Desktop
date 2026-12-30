@@ -212,6 +212,7 @@ export function MermaidCanvasView({ title, source, compact = false }: MermaidCan
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
       setFullscreen(false);
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -527,10 +528,10 @@ export function FilePreviewRichBody({
     }
   }, [kind, path, reloadTick, rootInfo, workspaceRoot]);
 
-  const loadBytes = useCallback(
-    () => desktopPreviewBridge.readWorkspaceFileBytes(path, preview?.dataUrl ?? null),
-    [path, preview?.dataUrl],
-  );
+  const loadBytes = useCallback(() => {
+    void reloadTick;
+    return desktopPreviewBridge.readWorkspaceFileBytes(path, preview?.dataUrl ?? null);
+  }, [path, preview?.dataUrl, reloadTick]);
 
   const fileName = basename(path);
 

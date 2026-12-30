@@ -11,7 +11,7 @@ export interface DocxPreviewProps {
 }
 
 export function sanitizeDocxHtml(rawHtml: string): string {
-  return DOMPurify.sanitize(rawHtml, {
+  const clean = DOMPurify.sanitize(rawHtml, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "button", "style"],
     FORBID_ATTR: [
@@ -25,6 +25,23 @@ export function sanitizeDocxHtml(rawHtml: string): string {
     ],
     ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpeg|jpg|gif|webp);base64,|#)/i,
   });
+
+  if (typeof DOMParser === "undefined") return clean;
+  const doc = new DOMParser().parseFromString(clean, "text/html");
+  for (const img of Array.from(doc.querySelectorAll("img"))) {
+    const src = (img.getAttribute("src") ?? "").trim();
+    if (/^data:image\/svg/i.test(src)) {
+      img.remove();
+    }
+  }
+  for (const anchor of Array.from(doc.querySelectorAll("a[href]"))) {
+    const href = (anchor.getAttribute("href") ?? "").trim();
+    if (/^https?:\/\//i.test(href)) {
+      anchor.setAttribute("target", "_blank");
+      anchor.setAttribute("rel", "noopener noreferrer");
+    }
+  }
+  return doc.body.innerHTML;
 }
 
 export function DocxPreview({
