@@ -4,6 +4,7 @@
 // Handles finding bundled runtimes, checking for updates, downloading,
 // verifying signatures, extracting, smoke-testing, and installing.
 
+pub(super) mod dir_ops;
 pub(crate) mod smoke_output;
 
 use crate::win_console::HideConsoleWindow;
@@ -595,16 +596,21 @@ const RUNTIME_STAGING_PREFIX: &str = ".installing-";
 const STAGING_SUFFIX_LEN: usize = 6;
 
 // Payload, smoke-test home and rollback quarantine can coexist. Each owns
-// a shared lock until its TempDir drops. Only a process with exclusive
+// a shared lock through cleanup. Only a process with exclusive
 // access can reclaim leftovers, including after an unclean shutdown.
 pub(super) struct StagingDir {
-    dir: tempfile::TempDir,
+    dir: PathBuf,
+    cleanup_on_drop: bool,
     _lease: fs::File,
 }
 
 impl StagingDir {
     pub(super) fn path(&self) -> &Path {
-        self.dir.path()
+        &self.dir
+    }
+
+    fn keep(mut self) {
+        self.cleanup_on_drop = false;
     }
 
     pub(super) fn create(versions: &Path, prefix: &str) -> Result<Self, String> {
@@ -621,7 +627,26 @@ impl StagingDir {
                     versions.display()
                 )
             })?;
-        Ok(Self { dir, _lease: lease })
+        // Take over cleanup from TempDir: its destructor silently ignores locks.
+        Ok(Self {
+            dir: dir.keep(),
+            cleanup_on_drop: true,
+            _lease: lease,
+        })
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        if !self.cleanup_on_drop {
+            return;
+        }
+        if let Err(err) = dir_ops::remove_dir_all(self.path()) {
+            // The UI installer also moves its staging tree on success.
+            if err.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("Failed to clean staging dir {}: {err}", self.dir.display());
+            }
+        }
     }
 }
 
@@ -686,7 +711,7 @@ fn reap_orphans(lease: &fs::File, versions: &Path, prefix: &str) {
             if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link(&m))
                 && matches!(fs::symlink_metadata(path.join("previous")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
             {
-                if let Err(e) = fs::remove_dir_all(&path) {
+                if let Err(e) = dir_ops::remove_dir_all(&path) {
                     log::warn!(
                         "Failed to remove orphan staging dir {}: {e}",
                         path.display()
@@ -2593,21 +2618,36 @@ impl StagedRuntime {
         let backup = quarantine.path().join("previous");
         let replaced = self.target.exists();
         if replaced {
-            fs::rename(&self.target, &backup).map_err(|e| e.to_string())?;
+            dir_ops::rename(&self.target, &backup)
+                .map_err(|e| format!("无法备份原内核目录：{e}"))?;
         }
-        let publish = fs::rename(self.staging.path(), &self.target)
-            .map_err(|e| e.to_string())
-            .and_then(|_| publish_current_record(&installed));
-        if let Err(error) = publish {
-            if self.target.exists() {
-                let _ = fs::rename(&self.target, self.staging.path());
+        let moved = dir_ops::rename(self.staging.path(), &self.target);
+        let moved_into_place = moved.is_ok();
+        let publish = moved
+            .map_err(|e| format!("无法移入新内核目录：{e}"))
+            .and_then(|_| {
+                publish_current_record(&installed)
+                    .map_err(|e| format!("无法写入内核记录 current.json：{e}"))
+            });
+        if let Err(mut error) = publish {
+            // A target that appeared after a failed rename isn't ours to move.
+            if moved_into_place {
+                if let Err(rollback) = dir_ops::rename(&self.target, self.staging.path()) {
+                    error.push_str(&format!("；无法移出新内核目录：{rollback}"));
+                }
             }
-            if replaced && fs::rename(&backup, &self.target).is_err() {
-                let saved = quarantine.dir.keep();
-                return Err(format!("{error}；原版本保留于 {}", saved.display()));
+            if replaced {
+                if let Err(rollback) = dir_ops::rename(&backup, &self.target) {
+                    quarantine.keep();
+                    return Err(format!(
+                        "{error}；无法恢复原内核：{rollback}；原版本保留于 {}",
+                        backup.display()
+                    ));
+                }
             }
             return Err(error);
         }
+        self.staging.keep();
         Ok(RuntimeInstallUpdateResult {
             ok: true,
             installed: Some(installed),
@@ -4863,6 +4903,46 @@ mod tests {
         }
         assert!(stale.is_dir() && ui_stale.is_dir());
         assert!(!outside.path().join("versions/.staging.lock").exists());
+    }
+
+    #[test]
+    #[serial]
+    fn failed_record_write_restores_previous_runtime_and_cleans_staging() {
+        let root = TempDir::new().unwrap();
+        let old = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+        let manifest = fixture_manifest();
+        let target = versions_root().join(&manifest.runtime_version);
+        let staging = create_runtime_staging_dir().unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("runtime"), "old").unwrap();
+        fs::write(staging.path().join("runtime"), "new").unwrap();
+        // Fail after both directory moves, while publishing the pointer.
+        fs::create_dir(current_record_path()).unwrap();
+        let result = StagedRuntime {
+            staging,
+            target: target.clone(),
+            executable: "runtime".into(),
+            manifest,
+            source: "bundled",
+        }
+        .swap();
+        if let Some(value) = old {
+            std::env::set_var(RUNTIME_ROOT_ENV, value);
+        } else {
+            std::env::remove_var(RUNTIME_ROOT_ENV);
+        }
+        assert!(result.unwrap_err().contains("current.json"));
+        assert_eq!(fs::read_to_string(target.join("runtime")).unwrap(), "old");
+        assert!(fs::read_dir(root.path().join("versions"))
+            .unwrap()
+            .all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(RUNTIME_STAGING_PREFIX)
+            }));
     }
 
     #[test]

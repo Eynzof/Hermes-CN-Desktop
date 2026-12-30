@@ -56,7 +56,7 @@ async fn request(client: &Client, raw: &str, github: bool) -> Result<Response, S
             return Ok(response);
         }
         if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Err(format!("驱动下载失败（HTTP {status}）"));
+            return Err(format!("驱动下载失败（HTTP {}）", status.as_u16()));
         }
         url = response
             .headers()
@@ -133,4 +133,23 @@ pub(super) async fn fetch(
     )
     .await
     .map_err(|_| "驱动下载超时")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn http_error_only_shows_numeric_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let err = request(&client, &server.uri(), true).await.unwrap_err();
+        assert_eq!(err, "驱动下载失败（HTTP 503）");
+    }
 }
