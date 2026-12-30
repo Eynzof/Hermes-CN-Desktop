@@ -69,6 +69,7 @@ export interface PreviewRailSubagentTabProps {
   activeCount: number;
   onClearFinished?: () => void;
   swarmMode?: SessionSwarmModeController;
+  onOpenSubagentDetail?: (subagentId: string) => void;
 }
 
 interface PreviewRailProps {
@@ -507,6 +508,7 @@ export function PreviewRail({
                 cliDelegations={subagentTab?.cliDelegations ?? []}
                 onClearFinished={subagentTab?.onClearFinished}
                 swarmMode={subagentTab?.swarmMode}
+                onOpenSubagentDetail={subagentTab?.onOpenSubagentDetail}
               />
             ) : null}
             {displayPanel === "find" && findTab ? <FindTab {...findTab} /> : null}

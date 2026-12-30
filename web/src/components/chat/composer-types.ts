@@ -92,8 +92,10 @@ export interface ComposerSubagentsProps {
   ownerProfile?: string | null;
   /** Current session's subagent entries (hidden when empty). */
   subagents: readonly SubagentProgress[];
-  /** Callback to open a subagent's full conversation view (H272 defaults to right panel; H273 plugs Layer 3). */
+  /** Callback to open a subagent's full conversation view (H273 plugs Layer 3 drill-down). */
   onOpenSubagentDetail?: (subagentId: string) => void;
+  /** Currently open Layer 3 drill-down subagent ID (closes any open popover cleanly). */
+  activeDetailId?: string | null;
   /** Optional callback triggered after a successful subagent.continue so hydration refreshes promptly. */
   onSubagentContinued?: () => void;
 }

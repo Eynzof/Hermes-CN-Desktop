@@ -130,6 +130,16 @@ function SubagentToneBadge({ tone }: { tone: SubagentAggregateTone }) {
 export interface SubagentChatContextValue {
   /** Opens the right panel and switches directly to the 子 Agent tab. */
   openSubagentPanel: () => void;
+  /** Opens Layer 3 full-fidelity drill-down for a specific subagent. */
+  openSubagentDetail?: (subagentId: string, fallback?: SubagentProgress) => void;
+  /** Whether initial `subagent.list` hydration has settled for the active session scope. */
+  hydrated?: boolean;
+  /** Optional explicit live subagents override (primarily for isolated component tests). */
+  subagents?: readonly SubagentProgress[];
+  /** Optional gateway session ID override (primarily for isolated component tests). */
+  sessionId?: string;
+  /** Optional owning profile override (primarily for isolated component tests). */
+  ownerProfile?: string;
 }
 
 export const SubagentChatContext = createContext<SubagentChatContextValue | null>(null);
@@ -483,6 +493,8 @@ export interface SubagentPanelContentProps {
   showToolbarClear?: boolean;
   /** Optional low-weight Swarm / Zerg mode switcher tucked inside the tab. */
   swarmMode?: SessionSwarmModeController;
+  /** Opens Layer 3 full-fidelity drill-down for a native subagent row. */
+  onOpenSubagentDetail?: (subagentId: string) => void;
 }
 
 export function SubagentPanelContent({
@@ -493,11 +505,18 @@ export function SubagentPanelContent({
   onClearFinished,
   showToolbarClear = true,
   swarmMode,
+  onOpenSubagentDetail,
 }: SubagentPanelContentProps) {
   const { steer, stop, stopAll } = useSubagentControl(sessionId, ownerProfile);
   const controls = useMemo(
-    () => (sessionId ? { steer, stop, stopAll } : null),
-    [sessionId, steer, stop, stopAll],
+    () =>
+      sessionId || onOpenSubagentDetail
+        ? {
+            ...(sessionId ? { steer, stop, stopAll } : {}),
+            ...(onOpenSubagentDetail ? { openDetail: onOpenSubagentDetail } : {}),
+          }
+        : null,
+    [onOpenSubagentDetail, sessionId, steer, stop, stopAll],
   );
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);

@@ -868,4 +868,61 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(empty.textContent).toContain("Antigravity CLI (AGY)");
     expect(empty.textContent).not.toContain("Gemini CLI");
   });
+
+  it("H273: exposes 完整对话 ↗ action on native subagent rows to jump into Layer 3 drill-down while keeping SwarmModeBar intact", () => {
+    const onOpenSubagentDetail = vi.fn();
+    render(
+      <SubagentPanelContent
+        sessionId="sess-workbench"
+        ownerProfile="default"
+        subagents={[
+          subagent({ id: "sa-wb-1", goal: "审查网关连接状态机", status: "running" }),
+          subagent({ id: "sa-wb-2", goal: "已完成分析", status: "completed" }),
+        ]}
+        swarmMode={makeSwarmMode({ mode: "swarm" })}
+        onOpenSubagentDetail={onOpenSubagentDetail}
+      />,
+    );
+
+    expect(screen.getByRole("radiogroup", { name: "蜂群模式" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "完整对话 ↗" }));
+    expect(onOpenSubagentDetail).toHaveBeenCalledWith("sa-wb-1");
+  });
+
+  it("H273 P2-5: ignores stale SubagentFooter steer/stop response after subagent finishes", async () => {
+    let resolveSteer!: (value: unknown) => void;
+    steerMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSteer = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-footer-race"
+        subagents={[subagent({ id: "sub-race-1", status: "running", acceptingSteer: true })]}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText("插话纠偏…");
+    fireEvent.change(input, { target: { value: "改查接口" } });
+    fireEvent.click(screen.getByRole("button", { name: "插话" }));
+
+    // Subagent finishes while steer is still in-flight -> controls disappear and seq bumps.
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-footer-race"
+        subagents={[subagent({ id: "sub-race-1", status: "completed" })]}
+      />,
+    );
+
+    await act(async () => {
+      resolveSteer({ status: "queued", subagent_id: "sub-race-1" });
+      await Promise.resolve();
+    });
+
+    // Stale steer notice must NOT render onto the completed card!
+    expect(screen.queryByText(/插话已排队/)).toBeNull();
+  });
 });

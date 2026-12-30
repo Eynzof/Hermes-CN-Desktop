@@ -3,6 +3,7 @@ import type { ReactNode, Ref } from "react";
 import type { SessionUsageResult } from "@hermes/protocol";
 import type { ChatMessage } from "./chat-types";
 import { MediaProfileContext } from "./message-image";
+import { TimelineSubagentSlotProvider } from "./timeline-subagent-slot";
 import { FindBar } from "./find-bar";
 import {
   applyFindMarks,
@@ -605,6 +606,7 @@ export function MessageTimeline({
   }, [active, earlierError, loadEarlierMessages, onScroll, readAnchor, scrollMode, showLoadEarlierBar]);
 
   return (
+    <TimelineSubagentSlotProvider sessionId={sessionId} ownerProfile={ownerProfile ?? profile ?? undefined} active={active}>
     <MediaProfileContext.Provider value={ownerProfile}>
     <div className={s.timelineFrame} data-part="timeline-frame">
       {!findExternal ? (
@@ -791,5 +793,6 @@ export function MessageTimeline({
       />
     </div>
     </MediaProfileContext.Provider>
+    </TimelineSubagentSlotProvider>
   );
 }
