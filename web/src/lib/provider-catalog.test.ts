@@ -439,6 +439,32 @@ describe("provider catalog config updates", () => {
     }
   });
 
+  it.each(["providers", "custom_providers"] as const)(
+    "preserves extra_headers and session_affinity_header when saving %s custom entries",
+    (shape) => {
+      const entry = {
+        name: "Relay",
+        base_url: "https://relay.test/v1",
+        api_mode: "anthropic_messages",
+        extra_headers: { "X-Relay-Auth": "tok-1", "CommandCode-Session-Id": "pinned-1" },
+        session_affinity_header: "CommandCode-Session-Id",
+      };
+      const config = shape === "providers" ? { providers: { relay: entry } } : { custom_providers: [entry] };
+      const [preset] = customProviderPresetsFromConfig(config, []);
+      const input = { apiKey: "", baseUrl: entry.base_url, model: "claude-opus-5-6", contextWindow: "" };
+
+      for (const save of [buildProviderSettingsUpdate, buildProviderConfigUpdate]) {
+        const updated = save(config, preset, input);
+        const record = shape === "providers" ? updated.providers.relay : updated.custom_providers[0];
+        expect(record).toMatchObject({
+          model: "claude-opus-5-6",
+          extra_headers: { "X-Relay-Auth": "tok-1", "CommandCode-Session-Id": "pinned-1" },
+          session_affinity_header: "CommandCode-Session-Id",
+        });
+      }
+    },
+  );
+
   it("updates and deletes a legacy custom provider without creating a duplicate providers entry", () => {
     const config = {
       model: "claude-opus-4-8",

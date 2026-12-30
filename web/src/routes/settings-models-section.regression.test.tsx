@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   probeGemini: vi.fn(),
   probeAnthropic: vi.fn(),
   probeChatCompletions: vi.fn(),
+  probeResponses: vi.fn(),
   fetchJSON: vi.fn(),
 }));
 
@@ -75,6 +76,7 @@ vi.mock("@/lib/provider-probe", async (importOriginal) => {
     probeGeminiProvider: (...args: unknown[]) => mocks.probeGemini(...args),
     probeAnthropicMessagesProvider: (...args: unknown[]) => mocks.probeAnthropic(...args),
     probeChatCompletionsProvider: (...args: unknown[]) => mocks.probeChatCompletions(...args),
+    probeResponsesProvider: (...args: unknown[]) => mocks.probeResponses(...args),
   };
 });
 
@@ -137,6 +139,15 @@ beforeEach(() => {
     latency_ms: 92,
     model_count: 1,
     sample_models: ["claude-opus-5-6"],
+    status_code: 200,
+    error: null,
+    error_kind: null,
+  });
+  mocks.probeResponses.mockReset().mockResolvedValue({
+    ok: true,
+    latency_ms: 95,
+    model_count: 1,
+    sample_models: ["gpt-6.3-astra"],
     status_code: 200,
     error: null,
     error_kind: null,
@@ -576,5 +587,183 @@ describe("provider request and credential boundaries", () => {
       providers: { relay }, model: { api_key: null, api_key_env: null, key_env: null },
     });
     expect(mocks.deleteEnv).toHaveBeenCalledWith(key);
+  });
+});
+
+describe("CommandCode & extra_headers probe passthrough and save preservation (H283b)", () => {
+  it("routes saved CommandCode custom providers through direct probe across chat_completions, anthropic_messages, and codex_responses", async () => {
+    const key = "HERMES_CUSTOM_COMMANDCODE_API_KEY";
+    const baseUrl = "https://api.commandcode.ai/provider/v1";
+    mocks.envVars = { [key]: makeEnv() };
+    mocks.revealEnv.mockResolvedValue({ value: "cc-secret-key" });
+    mocks.probeChatCompletions.mockResolvedValue({
+      ok: true,
+      latency_ms: 42,
+      model_count: 1,
+      sample_models: ["gpt-5.5"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    });
+
+    // 1. chat_completions
+    mocks.config = {
+      providers: {
+        "custom:commandcode": {
+          name: "CommandCode Chat",
+          base_url: baseUrl,
+          api_mode: "chat_completions",
+          model: "gpt-5.5",
+          key_env: key,
+        },
+      },
+    };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "custom:commandcode", model: "gpt-5.5" };
+    const view1 = renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(mocks.probeChatCompletions).toHaveBeenCalledWith({
+      apiKey: "cc-secret-key",
+      baseUrl,
+      model: "gpt-5.5",
+      extraHeaders: undefined,
+    }));
+    expect(mocks.probeProvider).not.toHaveBeenCalled();
+    view1.unmount();
+
+    // 2. anthropic_messages
+    mocks.config = {
+      providers: {
+        "custom:commandcode": {
+          name: "CommandCode Claude",
+          base_url: baseUrl,
+          api_mode: "anthropic_messages",
+          model: "claude-opus-5-6",
+          key_env: key,
+        },
+      },
+    };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "custom:commandcode", model: "claude-opus-5-6" };
+    const view2 = renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(mocks.probeAnthropic).toHaveBeenCalledWith({
+      apiKey: "cc-secret-key",
+      baseUrl,
+      model: "claude-opus-5-6",
+      extraHeaders: undefined,
+    }));
+    view2.unmount();
+
+    // 3. codex_responses
+    mocks.config = {
+      providers: {
+        "custom:commandcode": {
+          name: "CommandCode Responses",
+          base_url: baseUrl,
+          api_mode: "codex_responses",
+          model: "gpt-6.3-astra",
+          key_env: key,
+        },
+      },
+    };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "custom:commandcode", model: "gpt-6.3-astra" };
+    renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(mocks.probeResponses).toHaveBeenCalledWith({
+      apiKey: "cc-secret-key",
+      baseUrl,
+      model: "gpt-6.3-astra",
+      extraHeaders: undefined,
+    }));
+    expect(mocks.probeProvider).not.toHaveBeenCalled();
+  });
+
+  it("forwards extra_headers and ephemeral session_affinity_header for saved custom relays, and never sends them after URL edit", async () => {
+    const key = "HERMES_CUSTOM_RELAY_API_KEY";
+    const url = "https://third-party-relay.example.com/v1";
+    mocks.config = {
+      custom_providers: [
+        {
+          name: "relay",
+          base_url: url,
+          model: "claude-sonnet-5",
+          api_mode: "chat_completions",
+          key_env: key,
+          extra_headers: { "X-Gateway-Token": "gw-secret-123" },
+          session_affinity_header: "CommandCode-Session-Id",
+        },
+      ],
+    };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "custom:relay", model: "claude-sonnet-5" };
+    mocks.envVars = { [key]: makeEnv() };
+    mocks.revealEnv.mockResolvedValue({ value: "relay-key" });
+    mocks.probeChatCompletions.mockResolvedValue({
+      ok: true,
+      latency_ms: 55,
+      model_count: 1,
+      sample_models: ["claude-sonnet-5"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    });
+
+    renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(mocks.probeChatCompletions).toHaveBeenCalledTimes(1));
+    expect(mocks.probeChatCompletions).toHaveBeenCalledWith({
+      apiKey: "relay-key",
+      baseUrl: url,
+      model: "claude-sonnet-5",
+      extraHeaders: {
+        "X-Gateway-Token": "gw-secret-123",
+        "CommandCode-Session-Id": expect.stringMatching(/^hermes-probe-[a-z0-9-]+$/i),
+      },
+    });
+    expect(mocks.probeProvider).not.toHaveBeenCalled();
+
+    // Changing Base URL must NOT forward the old endpoint's extra_headers to the new origin.
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://api.commandcode.ai/provider/v1" } });
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "new-cc-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(mocks.probeChatCompletions).toHaveBeenCalledTimes(2));
+    expect(mocks.probeChatCompletions).toHaveBeenLastCalledWith({
+      apiKey: "new-cc-key",
+      baseUrl: "https://api.commandcode.ai/provider/v1",
+      model: "claude-sonnet-5",
+      extraHeaders: undefined,
+    });
+  });
+
+  it("preserves hand-written extra_headers and session_affinity_header when saving a custom provider", async () => {
+    const key = "HERMES_CUSTOM_RELAY_API_KEY";
+    const url = "https://relay.example.com/v1";
+    mocks.config = {
+      providers: {
+        "custom:relay": {
+          name: "My Relay",
+          base_url: url,
+          api_mode: "anthropic_messages",
+          model: "claude-sonnet-5",
+          key_env: key,
+          extra_headers: { "X-Team": "core", "CF-Access-Client-Id": "id-1" },
+          session_affinity_header: "CommandCode-Session-Id",
+        },
+      },
+    };
+    mocks.modelInfo = { ...mocks.modelInfo, provider: "custom:relay", model: "claude-sonnet-5" };
+    mocks.envVars = { [key]: makeEnv() };
+
+    renderModels();
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "rotated-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(mocks.saveConfigMutateAsync).toHaveBeenCalledOnce());
+
+    const patch = mocks.saveConfigMutateAsync.mock.calls[0][0] as {
+      providers: Record<string, Record<string, unknown>>;
+    };
+    expect(patch.providers["custom:relay"]).toMatchObject({
+      base_url: url,
+      extra_headers: { "X-Team": "core", "CF-Access-Client-Id": "id-1" },
+      session_affinity_header: "CommandCode-Session-Id",
+    });
   });
 });

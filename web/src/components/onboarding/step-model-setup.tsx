@@ -23,12 +23,8 @@ import {
 import { planProviderWrite, writeProviderEnv } from "@/lib/provider-settings-write";
 import { getProviderIconUrl } from "@/lib/provider-icons";
 import {
-  probeAnthropicMessagesProvider,
-  probeChatCompletionsProvider,
-  probeGeminiProvider,
-  probeResponsesProvider,
-  redactProbeSecret,
-  sanitizeProbeResult,
+  collectProbeSecrets, isCommandCodeBaseUrl, probeAnthropicMessagesProvider, probeChatCompletionsProvider,
+  probeGeminiProvider, probeResponsesProvider, redactProbeSecret, resolveProviderProbeExtraHeaders, sanitizeProbeResult,
 } from "@/lib/provider-probe";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
@@ -298,21 +294,26 @@ function StepModelSetupInner({
       const isProbeValid = () =>
         probeOpRef.current === opId && isCatalogSelectionValid(startGen, startEpoch, startPath, targetProvider, targetModel);
       setProbe({ status: "pending" });
-      let submittedKey = trimmedKey;
+      let submittedSecrets = collectProbeSecrets(trimmedKey);
       try {
+        const extraHeaders = resolveProviderProbeExtraHeaders(getProviderEntry(config, activeCatalogPreset.id), { expectedBaseUrl: activeCatalogPreset.baseUrl });
         const resolvedKey = trimmedKey || (activeHasSavedCredential ? await resolveSavedPresetKey(activeCatalogPreset, isProbeValid) : "");
-        submittedKey = resolvedKey;
+        submittedSecrets = collectProbeSecrets(resolvedKey, extraHeaders);
         if (!isProbeValid()) {
           if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" });
           return;
         }
+        const directInput = { apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel, ...(extraHeaders ? { extraHeaders } : {}) };
+        const directHeaderProbe = Boolean(extraHeaders) || isCommandCodeBaseUrl(activeCatalogPreset.baseUrl);
         let rawResult: ProviderProbeResult;
         if (activeCatalogPreset.id === "gemini") {
-          rawResult = await probeGeminiProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
-        } else if (activeCatalogPreset.apiMode === "anthropic_messages" && activeCatalogPreset.supportsModelListing !== true) {
-          rawResult = await probeAnthropicMessagesProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
-        } else if (activeCatalogPreset.supportsModelListing === false || !backendReady) {
-          rawResult = await probeChatCompletionsProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
+          rawResult = await probeGeminiProvider(directInput);
+        } else if (activeCatalogPreset.apiMode === "anthropic_messages" && (activeCatalogPreset.supportsModelListing !== true || directHeaderProbe)) {
+          rawResult = await probeAnthropicMessagesProvider(directInput);
+        } else if (activeCatalogPreset.apiMode === "codex_responses" && (activeCatalogPreset.supportsModelListing === false || directHeaderProbe)) {
+          rawResult = await probeResponsesProvider(directInput);
+        } else if (activeCatalogPreset.supportsModelListing === false || !backendReady || directHeaderProbe) {
+          rawResult = await probeChatCompletionsProvider(directInput);
         } else {
           rawResult = await probeProvider({
             provider: desktopRuntimeProvider(activeCatalogPreset.id), api_key: resolvedKey || undefined,
@@ -323,7 +324,7 @@ function StepModelSetupInner({
           if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" });
           return;
         }
-        const result = sanitizeProbeResult(rawResult, submittedKey);
+        const result = sanitizeProbeResult(rawResult, submittedSecrets);
         if (result.ok) {
           const catalogModel = activeCatalogPreset.models.find((m) => m.id === targetModel);
           setProbe({ status: "ok", modelLabel: formatFriendlyModelLabel(targetModel, catalogModel?.label), latencyMs: result.latency_ms });
@@ -333,7 +334,7 @@ function StepModelSetupInner({
       } catch (error) {
         if (!isProbeValid()) { if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" }); return; }
         const rawErr = error instanceof Error ? error.message : String(error);
-        setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, submittedKey))) });
+        setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, submittedSecrets))) });
       }
       return;
     }

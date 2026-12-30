@@ -58,11 +58,9 @@ import {
   type ProviderPreset,
 } from "@/lib/provider-catalog";
 import {
-  probeAnthropicMessagesProvider,
-  probeChatCompletionsProvider,
-  probeGeminiProvider,
-  redactProbeSecret,
-  sanitizeProbeResult,
+  collectProbeSecrets, hasConfiguredExtraHeaders, isCommandCodeBaseUrl,
+  probeAnthropicMessagesProvider, probeChatCompletionsProvider, probeGeminiProvider,
+  probeResponsesProvider, redactProbeSecret, resolveProviderProbeExtraHeaders, sanitizeProbeResult,
 } from "@/lib/provider-probe";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
@@ -1045,7 +1043,11 @@ function ModelsSectionInner({ profile }: { profile: string }) {
 
   const canProbeSelected = codingPlan
     ? canListCodingModels
-    : Boolean(providerForm.apiKey.trim() || (usingSavedEndpoint && selectedHasCredentials) || selectedProviderCanOmitApiKey);
+    : Boolean(
+      providerForm.apiKey.trim() ||
+      (usingSavedEndpoint && (selectedHasCredentials || hasConfiguredExtraHeaders(selectedProviderEntry))) ||
+      selectedProviderCanOmitApiKey,
+    );
 
   const handleProbe = useCallback(async () => {
     if (!selectedProvider) return;
@@ -1061,34 +1063,45 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       return;
     }
     setProbeState({ providerId: selectedProvider.id, status: "pending" });
-    let submittedApiKey = "";
+    let submittedSecrets: string[] = [];
     try {
+      const savedExtraHeaders = usingSavedEndpoint
+        ? resolveProviderProbeExtraHeaders(getProviderEntry(config, selectedProvider.id), { expectedBaseUrl: baseUrl })
+        : undefined;
+      submittedSecrets = collectProbeSecrets("", savedExtraHeaders);
       const apiKey = await resolveProbeApiKey(selectedProvider);
-      submittedApiKey = apiKey;
+      submittedSecrets = collectProbeSecrets(apiKey, savedExtraHeaders);
       if (!isScopeActive(startGen) || probeGenerationRef.current !== probeGen) return;
       const probeModel = providerForm.model.trim() || selectedProvider.defaultModel;
+      const needsDirectHeaderProbe = Boolean(savedExtraHeaders) || isCommandCodeBaseUrl(baseUrl);
       const shouldProbeAnthropicMessages =
         selectedProvider.apiMode === "anthropic_messages" &&
-        selectedProvider.supportsModelListing !== true;
+        (selectedProvider.supportsModelListing !== true || needsDirectHeaderProbe);
+      const shouldProbeResponses =
+        selectedProvider.apiMode === "codex_responses" &&
+        (selectedProvider.supportsModelListing === false || needsDirectHeaderProbe);
       const shouldProbeChatCompletions =
         selectedProvider.apiMode === "chat_completions" &&
-        selectedProvider.supportsModelListing === false;
+        (selectedProvider.supportsModelListing === false || needsDirectHeaderProbe);
+      const directInput = { apiKey, baseUrl, model: probeModel, ...(savedExtraHeaders ? { extraHeaders: savedExtraHeaders } : {}) };
       const rawResult = selectedProvider.id === "gemini"
-        ? await probeGeminiProvider({ apiKey, baseUrl, model: probeModel })
+        ? await probeGeminiProvider(directInput)
         : shouldProbeAnthropicMessages
-          ? await probeAnthropicMessagesProvider({ apiKey, baseUrl, model: probeModel })
-          : shouldProbeChatCompletions
-            ? await probeChatCompletionsProvider({ apiKey, baseUrl, model: probeModel })
-            : await probeProvider({
-              // Core fills an empty key from the provider registry, even for loopback.
-              provider: usingSavedEndpoint ? desktopRuntimeProvider(selectedProvider.id) : "custom-draft",
-              api_key: apiKey || undefined,
-              base_url: baseUrl || undefined,
-              api_mode: selectedProvider.apiMode,
-              timeout_ms: 8000,
-            });
+          ? await probeAnthropicMessagesProvider(directInput)
+          : shouldProbeResponses
+            ? await probeResponsesProvider(directInput)
+            : shouldProbeChatCompletions
+              ? await probeChatCompletionsProvider(directInput)
+              : await probeProvider({
+                // Core fills an empty key from the provider registry, even for loopback.
+                provider: usingSavedEndpoint ? desktopRuntimeProvider(selectedProvider.id) : "custom-draft",
+                api_key: apiKey || undefined,
+                base_url: baseUrl || undefined,
+                api_mode: selectedProvider.apiMode,
+                timeout_ms: 8000,
+              });
       if (!isScopeActive(startGen) || probeGenerationRef.current !== probeGen) return;
-      const result = sanitizeProbeResult(rawResult, submittedApiKey);
+      const result = sanitizeProbeResult(rawResult, submittedSecrets);
       setProbeState({
         providerId: selectedProvider.id,
         status: result.ok ? "ok" : "error",
@@ -1100,10 +1113,11 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       setProbeState({
         providerId: selectedProvider.id,
         status: "error",
-        message: redactProbeSecret(rawMessage, submittedApiKey),
+        message: redactProbeSecret(rawMessage, submittedSecrets),
       });
     }
   }, [
+    config,
     isScopeActive,
     probeProvider,
     providerForm.apiKey,
