@@ -85,7 +85,11 @@ export function extractDroppedPathsFromDataTransfer(dt: DataTransfer | null): st
 export function formatKernelBinDisplay(
   hermesBin: string | null | undefined,
   runtimeVersion: string | null | undefined,
+  hermesReady?: boolean | null,
 ): string {
+  if (hermesReady === false) {
+    return "未检测到内置 hermes 可执行文件";
+  }
   const cleanBin = hermesBin?.trim();
   const cleanVersion = runtimeVersion?.trim();
   if (cleanBin && cleanVersion) {

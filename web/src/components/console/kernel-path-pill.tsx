@@ -6,7 +6,7 @@ import {
 } from "@hermes/icons";
 import { detectHostOS, runtime } from "@/lib/runtime";
 import { writeTerminalClipboardText } from "@/lib/terminal-bridge";
-import { formatShortKernelPath } from "@/stores/terminal";
+import { formatShortKernelPath, type TerminalStatus } from "@/stores/terminal";
 import { formatKernelBinDisplay } from "./terminal-path-utils";
 import s from "./kernel-path-pill.module.css";
 
@@ -14,6 +14,8 @@ export interface KernelPathPillProps {
   cwd: string | null | undefined;
   hermesHome: string | null | undefined;
   hermesBin: string | null | undefined;
+  hermesReady?: boolean | null;
+  status?: TerminalStatus;
   runtimeVersion: string | null | undefined;
   compact?: boolean;
   onNotify?: (message: string) => void;
@@ -23,6 +25,8 @@ export function KernelPathPill({
   cwd,
   hermesHome,
   hermesBin,
+  hermesReady = null,
+  status,
   runtimeVersion,
   compact = false,
   onNotify,
@@ -32,8 +36,8 @@ export function KernelPathPill({
 
   const primaryPath = (cwd || hermesHome || "").trim();
   const shortLabel = formatShortKernelPath(primaryPath || hermesHome);
-  const displayHomePath = primaryPath || "runtime/hermes-home（社区版内置内核目录）";
-  const displayBin = formatKernelBinDisplay(hermesBin, runtimeVersion);
+  const displayHomePath = primaryPath || "runtime/hermes-home";
+  const displayBin = formatKernelBinDisplay(hermesBin, runtimeVersion, hermesReady);
   const hostOS = detectHostOS();
   const revealLabel =
     hostOS === "macos"
@@ -48,6 +52,13 @@ export function KernelPathPill({
     !runtime.isRemote() &&
     typeof window !== "undefined" &&
     typeof window.hermesDesktop?.openWorkspacePath === "function";
+
+  const badge =
+    hermesReady === false
+      ? { tone: "warn" as const, text: "未检测到内置 CLI" }
+      : status === "starting" && hermesReady == null && !hermesBin
+        ? { tone: "neutral" as const, text: "检测中" }
+        : { tone: "ok" as const, text: "PATH 已挂载" };
 
   useEffect(() => {
     if (!open) return;
@@ -76,7 +87,7 @@ export function KernelPathPill({
     const target = primaryPath || shortLabel;
     const ok = await writeTerminalClipboardText(target);
     setOpen(false);
-    onNotify?.(ok ? "已复制社区版内置内核路径到剪贴板" : "复制路径失败，请手动选中复制");
+    onNotify?.(ok ? "已复制目录路径" : "复制失败");
   };
 
   const handleRevealPath = async () => {
@@ -84,14 +95,18 @@ export function KernelPathPill({
     setOpen(false);
     try {
       await window.hermesDesktop.openWorkspacePath({ path: primaryPath });
-      onNotify?.(`已在系统文件管理器中打开 ${shortLabel}`);
+      onNotify?.(`已打开 ${shortLabel}`);
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : "打开内核目录失败");
+      onNotify?.(err instanceof Error ? err.message : "打开目录失败");
     }
   };
 
   return (
-    <div className={s.kernelPathWrap} ref={wrapRef}>
+    <div
+      className={s.kernelPathWrap}
+      data-compact={compact ? "true" : undefined}
+      ref={wrapRef}
+    >
       <button
         type="button"
         className={s.kernelPathPill}
@@ -101,7 +116,7 @@ export function KernelPathPill({
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((prev) => !prev)}
-        title={`当前目录：${displayHomePath}（点击查看完整路径、复制或打开目录）`}
+        title={`当前目录：${displayHomePath}`}
       >
         <DocFolderIcon size={12} aria-hidden="true" />
         <span className={s.kernelPathLabel}>{shortLabel}</span>
@@ -113,23 +128,29 @@ export function KernelPathPill({
           className={s.kernelPopover}
           data-compact={compact ? "true" : undefined}
           role="dialog"
-          aria-label="社区版内置内核路径"
+          aria-label="工作目录与命令路径"
           data-testid="kernel-path-popover"
         >
           <div className={s.kpHead}>
-            <span>社区版内置内核目录</span>
-            <span className={s.kpBadge}>PATH 已自动挂载</span>
+            <span>工作目录</span>
+            <span
+              className={s.kpBadge}
+              data-tone={badge.tone}
+              data-testid="kernel-path-badge"
+            >
+              {badge.text}
+            </span>
           </div>
 
           <div className={s.kpField}>
-            <span className={s.kpLabel}>当前工作目录（HERMES_HOME）</span>
+            <span className={s.kpLabel}>工作目录（HERMES_HOME）</span>
             <div className={s.kpPathBox} data-testid="kernel-path-home-value">
               {displayHomePath}
             </div>
           </div>
 
           <div className={s.kpField}>
-            <span className={s.kpLabel}>内置命令行程序</span>
+            <span className={s.kpLabel}>Hermes 命令路径</span>
             <div className={s.kpPathBox} data-testid="kernel-path-bin-value">
               {displayBin}
             </div>
@@ -143,14 +164,14 @@ export function KernelPathPill({
               onClick={() => void handleCopyPath()}
             >
               <ChatCopyIcon size={12} aria-hidden="true" />
-              <span>{compact ? "复制路径" : "复制完整路径"}</span>
+              <span>复制路径</span>
             </button>
             <button
               type="button"
               className={`${s.kpBtn} ${s.kpBtnPrimary}`}
               data-testid="kernel-path-reveal"
               disabled={!canReveal}
-              title={canReveal ? `在系统文件管理器中打开 ${primaryPath}` : "仅桌面端支持打开本地目录"}
+              title={canReveal ? `打开 ${primaryPath}` : "仅桌面端支持打开本地目录"}
               onClick={() => void handleRevealPath()}
             >
               <DocFolderIcon size={12} aria-hidden="true" />

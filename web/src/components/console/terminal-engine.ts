@@ -26,6 +26,8 @@ export const TERMINAL_SCROLLBACK = 10_000;
 
 export interface TerminalEngineCallbacks {
   initialFontSize?: number;
+  /** Whether OSC 10/11 color queries emit replies immediately (defaults to true; set false during attach replay). */
+  oscColorReplyEnabled?: boolean;
   onData: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
   onOpenSearch: () => void;
@@ -45,7 +47,7 @@ export interface TerminalSearchQuery {
 
 export interface TerminalEngineController {
   readonly terminal: Terminal;
-  write: (data: string) => void;
+  write: (data: string, callback?: () => void) => void;
   writeln: (data: string) => void;
   paste: (text: string) => void;
   clear: () => void;
@@ -53,6 +55,7 @@ export interface TerminalEngineController {
   fitNow: () => { cols: number; rows: number };
   setTheme: (palette: TerminalThemePalette) => void;
   setFontSize: (fontSize: number) => void;
+  setOscColorReplyEnabled: (enabled: boolean) => void;
   getSelection: () => string;
   hasSelection: () => boolean;
   copySelection: () => Promise<boolean>;
@@ -89,6 +92,7 @@ export function createTerminalEngine(
   let disposed = false;
   let currentPalette = initialPalette;
   let currentFontSize = clampTerminalFontSize(callbacks.initialFontSize ?? TERMINAL_FONT_SIZE);
+  let oscColorReplyEnabled = callbacks.oscColorReplyEnabled ?? true;
   let rendererKind: "webgl" | "dom" = "dom";
   let webglAddon: WebglAddon | null = null;
   let lastReportedCols = 0;
@@ -127,13 +131,13 @@ export function createTerminalEngine(
   term.loadAddon(serializeAddon);
   term.loadAddon(webLinksAddon);
 
-  // Answer OSC 10 (foreground) and OSC 11 (background) color queries so modern CLIs/TUIs
-  // detect light vs dark surfaces dynamically even after live theme hot-swapping.
+  // Answer OSC 10 (foreground) and OSC 11 (background) color queries only for live
+  // sessions (suppressed during terminal_attach history replay and after PTY exit).
   disposables.push(
     term.parser.registerOscHandler(10, (data) => {
       if (data.trim() !== "?") return false;
-      const fg = currentPalette.xterm.foreground ?? "#18181b";
-      if (!disposed) {
+      if (!disposed && oscColorReplyEnabled) {
+        const fg = currentPalette.xterm.foreground ?? "#18181b";
         callbacks.onData(`\x1b]10;${formatOscColorReply(fg)}\x1b\\`);
       }
       return true;
@@ -142,8 +146,8 @@ export function createTerminalEngine(
   disposables.push(
     term.parser.registerOscHandler(11, (data) => {
       if (data.trim() !== "?") return false;
-      const bg = currentPalette.xterm.background ?? "#ffffff";
-      if (!disposed) {
+      if (!disposed && oscColorReplyEnabled) {
+        const bg = currentPalette.xterm.background ?? "#ffffff";
         callbacks.onData(`\x1b]11;${formatOscColorReply(bg)}\x1b\\`);
       }
       return true;
@@ -339,8 +343,13 @@ export function createTerminalEngine(
 
   return {
     terminal: term,
-    write: (data: string) => {
-      if (!disposed) term.write(data);
+    write: (data: string, callback?: () => void) => {
+      if (disposed) return;
+      if (callback) {
+        term.write(data, callback);
+      } else {
+        term.write(data);
+      }
     },
     writeln: (data: string) => {
       if (!disposed) term.writeln(data);
@@ -368,6 +377,9 @@ export function createTerminalEngine(
         term.options.fontSize = clamped;
         performFit(true);
       }
+    },
+    setOscColorReplyEnabled: (enabled: boolean) => {
+      oscColorReplyEnabled = enabled;
     },
     getSelection: () => (disposed ? "" : term.getSelection()),
     hasSelection: () => (disposed ? false : term.hasSelection()),

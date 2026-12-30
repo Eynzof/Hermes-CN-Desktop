@@ -31,6 +31,11 @@ const openWorkspacePathSpy = vi.fn(async () => ({
 }));
 let startSeq = 1;
 let mountedIds: Array<string | null | undefined> = [];
+let mockAttachPayload: Partial<{
+  hermesHome: string | null;
+  hermesBin: string | null;
+  hermesReady: boolean;
+}> | null = null;
 
 vi.mock("@hermes/shared-ui", async () => {
   const actual = await vi.importActual<typeof import("@hermes/shared-ui")>("@hermes/shared-ui");
@@ -67,18 +72,33 @@ vi.mock("@/lib/terminal-bridge", () => ({
 
 vi.mock("./embedded-terminal", () => ({
   EmbeddedTerminal: forwardRef<EmbeddedTerminalHandle, EmbeddedTerminalProps>(
-    function MockEmbeddedTerminal({ onSession, onStatusChange, existingTerminalId }, ref) {
+    function MockEmbeddedTerminal(
+      { onSession, onAttached, onStatusChange, existingTerminalId },
+      ref,
+    ) {
       mountedIds.push(existingTerminalId);
       const assignedId = existingTerminalId ?? `term-mock-${startSeq++}`;
       useEffect(() => {
         onStatusChange?.("ready");
-        if (!existingTerminalId) {
+        if (existingTerminalId && mockAttachPayload) {
+          onAttached?.({
+            terminalId: existingTerminalId,
+            alive: true,
+            exitCode: null,
+            lastSeq: 1,
+            truncated: false,
+            chunks: [],
+            ...mockAttachPayload,
+          });
+        } else if (!existingTerminalId) {
           onSession?.({
             terminalId: assignedId,
             cwd: "/Users/test/runtime/hermes-home",
             shell: "/bin/zsh",
             profile: "default",
             hermesHome: "/Users/test/runtime/hermes-home",
+            hermesBin: "/Users/test/runtime/desktop-bin/hermes",
+            hermesReady: true,
             managedRuntime: {
               runtimeVersion: "v1.1.0",
               executablePath: "/Users/test/runtime/venv/bin/hermes",
@@ -114,6 +134,7 @@ beforeEach(() => {
   openWorkspacePathSpy.mockClear();
   startSeq = 1;
   mountedIds = [];
+  mockAttachPayload = null;
   window.hermesDesktop = {
     ...(window.hermesDesktop ?? {}),
     openWorkspacePath: openWorkspacePathSpy,
@@ -147,11 +168,12 @@ describe("TerminalWorkspace unified /console & right-rail surface (V2.1)", () =>
     });
     expect(screen.getByTestId("cli-command-drawer")).toBeTruthy();
 
-    // Toggle "keep dark in light mode": whole workspace switches to dark appearance
+    // Toggle "keep dark in light mode": whole workspace switches to dark appearance with plain user-facing toast
     fireEvent.click(screen.getByTestId("terminal-force-dark-toggle"));
     expect(ws.getAttribute("data-terminal-appearance")).toBe("dark");
     expect(store.get(terminalForceDarkInLightAtom)).toBe(true);
     expect(readUiValue(TERMINAL_FORCE_DARK_STORAGE_KEY, false)).toBe(true);
+    expect(screen.getByTestId("terminal-workspace-toast").textContent).toBe("已切换为深色终端");
 
     // Font size stepper persists to ui-store
     expect(store.get(terminalFontSizeAtom)).toBe(DEFAULT_TERMINAL_FONT_SIZE);
@@ -170,8 +192,9 @@ describe("TerminalWorkspace unified /console & right-rail surface (V2.1)", () =>
       "/Users/test/runtime/hermes-home",
     );
     expect(screen.getByTestId("kernel-path-bin-value").textContent).toContain(
-      "/Users/test/runtime/venv/bin/hermes",
+      "/Users/test/runtime/desktop-bin/hermes",
     );
+    expect(screen.getByTestId("kernel-path-badge").getAttribute("data-tone")).toBe("ok");
     fireEvent.click(screen.getByTestId("kernel-path-reveal"));
     await waitFor(() => {
       expect(openWorkspacePathSpy).toHaveBeenCalledWith({
@@ -302,6 +325,54 @@ describe("TerminalWorkspace unified /console & right-rail surface (V2.1)", () =>
 
     expect(store.get(terminalTabsAtom)).toHaveLength(1);
     expect(store.get(terminalTabsAtom)[0]!.purpose).toBe("gatewaySetup");
+  });
+
+  it("backfills hermesHome/hermesBin/hermesReady from terminal_list & terminal_attach and warns when hermesReady is false", async () => {
+    listSpy.mockResolvedValue([
+      {
+        terminalId: "term-restored-1",
+        profile: "default",
+        cwd: "/Users/test/runtime/hermes-home",
+        shell: "/bin/zsh",
+        pid: 42,
+        alive: true,
+        exitCode: null,
+        createdAtMs: 1,
+        lastSeq: 3,
+        hermesHome: "/Users/test/runtime/hermes-home",
+        hermesBin: null,
+        hermesReady: false,
+      },
+    ]);
+    mockAttachPayload = {
+      hermesHome: "/Users/test/runtime/hermes-home",
+      hermesBin: null,
+      hermesReady: false,
+    };
+
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/console"]}>
+          <TerminalWorkspace variant="console" />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(store.get(terminalTabsAtom)).toHaveLength(1);
+    });
+    const restored = store.get(terminalTabsAtom)[0]!;
+    expect(restored.hermesHome).toBe("/Users/test/runtime/hermes-home");
+    expect(restored.hermesBin).toBeNull();
+    expect(restored.hermesReady).toBe(false);
+
+    fireEvent.click(screen.getByTestId("kernel-path-pill"));
+    expect(screen.getByTestId("kernel-path-badge").getAttribute("data-tone")).toBe("warn");
+    expect(screen.getByTestId("kernel-path-badge").textContent).toBe("未检测到内置 CLI");
+    expect(screen.getByTestId("kernel-path-bin-value").textContent).toBe(
+      "未检测到内置 hermes 可执行文件",
+    );
   });
 
   it("H281b: keeps terminal tab font-weight invariant on active toggle to prevent horizontal jitter", () => {

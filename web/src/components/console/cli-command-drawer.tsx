@@ -122,7 +122,7 @@ export function CliCommandDrawer({
                           data-testid={`cli-cmd-secondary-${item.id}`}
                           disabled={disabled}
                           onClick={() => onInsertCommand(item.secondaryCommand!.command)}
-                          title={`仅填入等待确认：${item.secondaryCommand.command}`}
+                          title={`填入：${item.secondaryCommand.command}`}
                         >
                           {item.secondaryCommand.label}
                         </button>

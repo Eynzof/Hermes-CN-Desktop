@@ -3,8 +3,6 @@ import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
   ChatPreviewRailIcon,
   ChatSearchIcon,
-  CtrlCloseIcon,
-  CtrlPlusIcon,
   ImRefreshIcon,
   NavExternalIcon,
   UiMoonIcon,
@@ -14,7 +12,7 @@ import { useTheme } from "@hermes/shared-ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import type { TerminalStartResult } from "@/lib/runtime";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
-import { terminalBridge } from "@/lib/terminal-bridge";
+import { terminalBridge, type TerminalAttachResult } from "@/lib/terminal-bridge";
 import {
   activeTerminalTabIdAtom,
   createTabFromPurpose,
@@ -38,15 +36,11 @@ import {
 import { CliCommandDrawer } from "./cli-command-drawer";
 import { EmbeddedTerminal, type EmbeddedTerminalHandle } from "./embedded-terminal";
 import { KernelPathPill } from "./kernel-path-pill";
-import { isImeKeyEvent } from "./terminal-ime";
+import { TerminalTabStrip } from "./terminal-tab-strip";
 import { resolveTerminalAppearance } from "./terminal-theme";
 import s from "./terminal-workspace.module.css";
 
 const WIDE_CMD_SIDEBAR_BREAKPOINT = 1040;
-
-type ExtendedStartResult = TerminalStartResult & {
-  hermesBin?: string | null;
-};
 
 export interface TerminalWorkspaceProps {
   /** `"console"` = full `/console` page with font stepper & 1+7 command sidebar; `"rail"` = compact right preview rail tab. */
@@ -84,8 +78,6 @@ export default function TerminalWorkspace({
 
   const [isWideViewport, setIsWideViewport] = useState<boolean>(readIsWideViewport);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
-  const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
   const [toastText, setToastText] = useState<string | null>(null);
   const [bannerNotice, setBannerNotice] = useState<{
     tone: "info" | "error" | "ok";
@@ -267,6 +259,8 @@ export default function TerminalWorkspace({
         ...prev,
         terminalId: null,
         attachTerminalId: null,
+        hermesBin: null,
+        hermesReady: null,
         status: "starting",
         exitCode: null,
         truncated: false,
@@ -323,24 +317,22 @@ export default function TerminalWorkspace({
 
   const handleToggleForceDark = useCallback(() => {
     if (isDarkApp) {
-      showToast("深色主题下终端自动保持中性碳灰深色");
+      showToast("深色主题下终端保持深色");
       return;
     }
     const next = !forceDarkInLight;
     setForceDarkInLight(next);
-    showToast(next ? "已开启浅色下保持深色（整块同步暗化）" : "已恢复浅色零色差融合");
+    showToast(next ? "已切换为深色终端" : "已恢复跟随浅色主题");
   }, [forceDarkInLight, isDarkApp, setForceDarkInLight, showToast]);
 
-  const commitRename = useCallback(
-    (tabId: string) => {
-      const trimmed = renameDraft.trim();
+  const renameTab = useCallback(
+    (tabId: string, customTitle: string | null) => {
       updateTab(tabId, (prev) => ({
         ...prev,
-        customTitle: trimmed || null,
+        customTitle,
       }));
-      setRenamingTabId(null);
     },
-    [renameDraft, updateTab],
+    [updateTab],
   );
 
   const showProfileMismatch =
@@ -356,109 +348,19 @@ export default function TerminalWorkspace({
       data-testid="terminal-workspace"
       data-variant={variant}
       data-terminal-appearance={appearance}
-      aria-label={isConsole ? "命令行工作区" : "右侧预览栏终端"}
+      aria-label={isConsole ? "命令行" : "终端"}
     >
       <div className={s.toolbar} data-testid="terminal-workspace-toolbar">
         <div className={s.toolbarLeft}>
-          <div className={s.tabsTrack} role="tablist" aria-label="终端标签">
-            {tabs.map((tab) => {
-              const isSelected = activeTab?.id === tab.id;
-              const displayTitle = tab.customTitle || tab.title;
-              const mismatch = Boolean(
-                tab.profile && activeProfile && tab.profile !== activeProfile,
-              );
-
-              return (
-                <div
-                  key={tab.id}
-                  className={s.termTab}
-                  role="tab"
-                  aria-selected={isSelected}
-                  data-active={isSelected ? "true" : undefined}
-                  data-testid={`terminal-tab-${tab.id}`}
-                >
-                  {renamingTabId === tab.id ? (
-                    <input
-                      type="text"
-                      className={s.tabRenameInput}
-                      value={renameDraft}
-                      autoFocus
-                      aria-label="重命名终端标签"
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onBlur={() => commitRename(tab.id)}
-                      onKeyDown={(e) => {
-                        if (isImeKeyEvent(e.nativeEvent)) return;
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          commitRename(tab.id);
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setRenamingTabId(null);
-                        }
-                      }}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      className={s.tabSelect}
-                      onClick={() => setActiveTabId(tab.id)}
-                      onDoubleClick={() => {
-                        setRenamingTabId(tab.id);
-                        setRenameDraft(displayTitle);
-                      }}
-                      title={tab.cwd ? `${displayTitle} (${tab.cwd})` : displayTitle}
-                    >
-                      <span className={s.statusDot} data-status={tab.status} aria-hidden="true" />
-                      <span className={s.tabTitle}>{displayTitle}</span>
-                      {mismatch && tab.profile ? (
-                        <span
-                          className={s.profileBadge}
-                          title={`此标签运行在档案 ${tab.profile}`}
-                        >
-                          {tab.profile}
-                        </span>
-                      ) : null}
-                      {tab.status === "closed" && tab.exitCode !== null ? (
-                        <span
-                          className={s.exitBadge}
-                          data-failed={tab.exitCode !== 0 ? "true" : undefined}
-                        >
-                          退出 {tab.exitCode}
-                        </span>
-                      ) : null}
-                    </button>
-                  )}
-
-                  {tabs.length > 1 || tab.status === "closed" ? (
-                    <button
-                      type="button"
-                      className={s.tabCloseBtn}
-                      data-testid={`terminal-tab-close-${tab.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(tab.id);
-                      }}
-                      title="关闭标签并结束进程"
-                      aria-label={`关闭标签 ${displayTitle}`}
-                    >
-                      <CtrlCloseIcon size={12} aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            className={s.iconBtn}
-            data-testid="terminal-new-tab-btn"
-            onClick={() => createNewTab("shell")}
-            title="新建终端标签"
-            aria-label="新建终端标签"
-          >
-            <CtrlPlusIcon size={12} aria-hidden="true" />
-          </button>
+          <TerminalTabStrip
+            tabs={tabs}
+            activeTabId={activeTab?.id ?? null}
+            activeProfile={activeProfile}
+            onSelectTab={setActiveTabId}
+            onCloseTab={closeTab}
+            onRenameTab={renameTab}
+            onCreateTab={() => createNewTab("shell")}
+          />
 
           <span className={s.sep} aria-hidden="true" />
 
@@ -466,6 +368,8 @@ export default function TerminalWorkspace({
             cwd={activeTab?.cwd}
             hermesHome={resolvedHomePath}
             hermesBin={activeTab?.hermesBin}
+            hermesReady={activeTab?.hermesReady}
+            status={activeTab?.status}
             runtimeVersion={activeTab?.runtimeVersion}
             compact={!isConsole}
             onNotify={showToast}
@@ -489,7 +393,7 @@ export default function TerminalWorkspace({
             <div
               className={s.fontStepper}
               data-testid="terminal-font-stepper"
-              title={`调整终端字号（当前 ${fontSize}px，⌘- / ⌘+ / ⌘0）`}
+              title={`终端字号 ${fontSize}px（⌘- / ⌘+ / ⌘0）`}
             >
               <button
                 type="button"
@@ -533,12 +437,12 @@ export default function TerminalWorkspace({
             onClick={handleToggleForceDark}
             title={
               isDarkApp
-                ? "深色主题下终端自动保持深色"
+                ? "深色主题下终端保持深色"
                 : forceDarkActive
-                  ? "已开启浅色下保持深色（点击恢复浅色融合）"
-                  : "浅色模式下终端保持深色（整块同步暗化）"
+                  ? "恢复跟随浅色主题"
+                  : "切换为深色终端"
             }
-            aria-label="切换终端浅色下保持深色"
+            aria-label={forceDarkActive ? "恢复跟随浅色主题" : "切换为深色终端"}
           >
             {appearance === "dark" ? (
               <UiSunIcon size={12} aria-hidden="true" />
@@ -553,8 +457,8 @@ export default function TerminalWorkspace({
             data-testid="terminal-external-btn"
             onClick={() => openExternal(activeTab)}
             disabled={!terminalBridge.isSupported()}
-            title="在系统外部终端打开（自动带入内置 hermes 环境与目录）"
-            aria-label="在系统外部终端打开"
+            title="在系统终端打开"
+            aria-label="在系统终端打开"
           >
             <NavExternalIcon size={12} aria-hidden="true" />
           </button>
@@ -611,7 +515,7 @@ export default function TerminalWorkspace({
                     restartTab(activeTab.id);
                   }}
                 >
-                  <span>重连内核终端</span>
+                  <span>重连终端</span>
                 </button>
               </div>
             ) : null}
@@ -658,7 +562,7 @@ export default function TerminalWorkspace({
 
       {activeTab?.truncated ? (
         <div className={s.noticeStrip} data-tone="info" data-testid="terminal-truncated-banner">
-          <span>早期输出超出 512 KiB 内存缓冲已截断，后续实时输出完整保留。</span>
+          <span>较早输出超出缓冲上限已省略。</span>
           <button
             type="button"
             className={s.noticeAction}
@@ -730,16 +634,21 @@ export default function TerminalWorkspace({
                     );
                   }}
                   onSession={(session: TerminalStartResult) => {
-                    const ext = session as ExtendedStartResult;
                     updateTab(tab.id, (prev) => ({
                       ...prev,
                       terminalId: session.terminalId,
                       cwd: session.cwd,
                       hermesHome: session.hermesHome || prev.hermesHome,
                       hermesBin:
-                        ext.hermesBin ||
-                        session.managedRuntime?.executablePath ||
-                        prev.hermesBin,
+                        session.hermesBin !== undefined
+                          ? session.hermesBin
+                          : (session.managedRuntime?.executablePath ?? prev.hermesBin),
+                      hermesReady:
+                        typeof session.hermesReady === "boolean"
+                          ? session.hermesReady
+                          : session.hermesBin || session.managedRuntime?.executablePath
+                            ? true
+                            : prev.hermesReady,
                       runtimeVersion:
                         session.managedRuntime?.runtimeVersion || prev.runtimeVersion,
                       shell: session.shell,
@@ -747,6 +656,20 @@ export default function TerminalWorkspace({
                       title: formatTerminalTabTitle(session.shell, session.cwd, prev.purpose),
                       status: "ready",
                       error: null,
+                    }));
+                  }}
+                  onAttached={(snapshot: TerminalAttachResult) => {
+                    updateTab(tab.id, (prev) => ({
+                      ...prev,
+                      hermesHome: snapshot.hermesHome || prev.hermesHome,
+                      hermesBin:
+                        snapshot.hermesBin !== undefined
+                          ? snapshot.hermesBin
+                          : prev.hermesBin,
+                      hermesReady:
+                        typeof snapshot.hermesReady === "boolean"
+                          ? snapshot.hermesReady
+                          : prev.hermesReady,
                     }));
                   }}
                   onExit={(exitCode) => {

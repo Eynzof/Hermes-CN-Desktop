@@ -8,6 +8,10 @@
   flex: 0 1 auto;
 }
 
+.kernelPathWrap[data-compact="true"] {
+  position: static;
+}
+
 .kernelPathPill {
   height: 24px;
   padding: 0 8px;
@@ -66,8 +70,11 @@
 }
 
 .kernelPopover[data-compact="true"] {
-  width: 328px;
-  left: -80px;
+  top: 36px;
+  left: 8px;
+  right: 8px;
+  width: auto;
+  max-width: 360px;
 }
 
 .kpHead {
@@ -92,6 +99,18 @@
   color: var(--h-term-ok, var(--h-ok));
   border: 1px solid var(--h-term-ok-border, var(--h-ok-border));
   flex-shrink: 0;
+}
+
+.kpBadge[data-tone="warn"] {
+  background: var(--h-term-warn-soft, var(--h-warn-soft));
+  color: var(--h-term-warn, var(--h-warn));
+  border-color: var(--h-term-warn-border, var(--h-warn-border));
+}
+
+.kpBadge[data-tone="neutral"] {
+  background: var(--h-term-fill-subtle, var(--h-fill-subtle));
+  color: var(--h-term-fg-muted, var(--h-text-2));
+  border-color: var(--h-term-border, var(--h-line));
 }
 
 .kpField {

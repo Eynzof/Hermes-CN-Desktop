@@ -25,6 +25,7 @@ import {
   writeTerminalClipboardText,
   type SequencedTerminalEventPayload,
   type TerminalAttachResult,
+  type TerminalEventMeta,
 } from "@/lib/terminal-bridge";
 import {
   stepTerminalFontSizeAtom,
@@ -50,16 +51,10 @@ import { TerminalSearchBar } from "./terminal-search-bar";
 import {
   buildXtermTheme,
   resolveTerminalAppearance,
-  type TerminalAppearance,
 } from "./terminal-theme";
 import s from "./terminal-workspace.module.css";
 
 export type { TerminalPurpose, TerminalStatus };
-
-/** Forward-compatible input shape carrying optional `appearance` for H285a Rust backend. */
-type TerminalStartInputWithAppearance = TerminalStartInput & {
-  appearance?: TerminalAppearance;
-};
 
 export interface EmbeddedTerminalHandle {
   /** Write a command followed by Enter into the live terminal (no-op until ready). */
@@ -96,6 +91,7 @@ export interface EmbeddedTerminalProps {
   showBanner?: boolean;
   onStatusChange?: (status: TerminalStatus) => void;
   onSession?: (session: TerminalStartResult) => void;
+  onAttached?: (snapshot: TerminalAttachResult) => void;
   onExit?: (exitCode: number | null) => void;
   onTruncated?: (truncated: boolean) => void;
   onError?: (message: string | null) => void;
@@ -116,6 +112,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       showBanner = true,
       onStatusChange,
       onSession,
+      onAttached,
       onExit,
       onTruncated,
       onError,
@@ -160,6 +157,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       fontSize,
       onStatusChange,
       onSession,
+      onAttached,
       onExit,
       onTruncated,
       onError,
@@ -176,6 +174,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       fontSize,
       onStatusChange,
       onSession,
+      onAttached,
       onExit,
       onTruncated,
       onError,
@@ -240,7 +239,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       engineRef.current?.terminal.clearSelection();
       setSelectedText("");
       callbacksRef.current.onNotify?.(
-        ok ? "已复制选中输出，可直接粘贴到对话询问助手" : "复制失败，请手动使用 ⌘C 复制",
+        ok ? "已复制选中内容，可粘贴到对话提问" : "复制失败，请按 ⌘C 重试",
       );
     }, [selectedText]);
 
@@ -337,12 +336,17 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       let disposed = false;
       let streamCleanup: (() => void) | null = null;
       let lastSeq = 0;
+      let sessionAlive = !mountAttachId;
+      let awaitingReplayDrain = true;
+      const pendingLiveEvents: SequencedTerminalEventPayload[] = [];
 
       const engine = createTerminalEngine(container, palette, {
         initialFontSize: callbacksRef.current.fontSize,
+        // Keep OSC 10/11 replies disabled until attach replay chunks drain through xterm.
+        oscColorReplyEnabled: false,
         onData: (data) => {
           const id = terminalIdRef.current;
-          if (!id) return;
+          if (!id || !sessionAlive) return;
           void terminalBridge.write({ terminalId: id, data }).catch((err) => {
             const message = err instanceof Error ? err.message : String(err);
             callbacksRef.current.onError?.(message);
@@ -364,12 +368,8 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       });
       engineRef.current = engine;
 
-      const handleEvent = (event: SequencedTerminalEventPayload) => {
+      const applyEventToEngine = (event: SequencedTerminalEventPayload) => {
         if (disposed) return;
-        if (typeof event.seq === "number") {
-          if (event.seq <= lastSeq) return;
-          lastSeq = event.seq;
-        }
         if (event.kind === "data" && event.data) {
           engine.write(event.data);
         } else if (event.kind === "error") {
@@ -378,6 +378,8 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
           callbacksRef.current.onError?.(msg);
           setStatus("error");
         } else if (event.kind === "exit") {
+          sessionAlive = false;
+          engine.setOscColorReplyEnabled(false);
           const code = typeof event.exitCode === "number" ? event.exitCode : null;
           const suffix = code !== null ? `，退出码 ${code}` : "";
           engine.writeln(`\r\n\x1b[90m进程已结束${suffix}。\x1b[0m`);
@@ -386,8 +388,29 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         }
       };
 
+      const handleEvent = (
+        event: SequencedTerminalEventPayload,
+        meta?: TerminalEventMeta,
+      ) => {
+        if (disposed) return;
+        if (typeof event.seq === "number") {
+          if (event.seq <= lastSeq) return;
+          lastSeq = event.seq;
+        }
+        if (awaitingReplayDrain && !meta?.isReplay) {
+          pendingLiveEvents.push(event);
+          return;
+        }
+        applyEventToEngine(event);
+      };
+
       const applyAttachedSnapshot = (snapshot: TerminalAttachResult) => {
         if (disposed) return;
+        sessionAlive = snapshot.alive;
+        if (!snapshot.alive) {
+          engine.setOscColorReplyEnabled(false);
+        }
+        callbacksRef.current.onAttached?.(snapshot);
         if (snapshot.truncated) {
           callbacksRef.current.onTruncated?.(true);
         }
@@ -399,12 +422,27 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         }
       };
 
+      const handleReplayEnd = () => {
+        if (disposed) return;
+        // Barrier on xterm's async WriteBuffer so all historical chunks finish parsing
+        // with OSC color replies suppressed before live events unlock OSC 10/11 replies.
+        engine.write("", () => {
+          if (disposed) return;
+          awaitingReplayDrain = false;
+          engine.setOscColorReplyEnabled(sessionAlive);
+          for (const queued of pendingLiveEvents.splice(0)) {
+            applyEventToEngine(queued);
+          }
+        });
+      };
+
       if (mountAttachId) {
         terminalIdRef.current = mountAttachId;
         streamCleanup = attachTerminalStream({
           terminalId: mountAttachId,
           afterSeq: 0,
           onAttached: applyAttachedSnapshot,
+          onReplayEnd: handleReplayEnd,
           onEvent: handleEvent,
           onError: (err) => {
             if (disposed) return;
@@ -422,7 +460,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         }
 
         const dims = engine.getDimensions();
-        const startInput: TerminalStartInputWithAppearance = {
+        const startInput: TerminalStartInput = {
           purpose,
           cols: dims.cols,
           rows: dims.rows,
@@ -432,6 +470,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
           input: startInput,
           onStarted: (result) => {
             if (disposed) return;
+            sessionAlive = true;
             terminalIdRef.current = result.terminalId;
             callbacksRef.current.onSession?.(result);
             setStatus("ready");
@@ -443,9 +482,12 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
             });
           },
           onAttached: applyAttachedSnapshot,
+          onReplayEnd: handleReplayEnd,
           onEvent: handleEvent,
           onError: (err) => {
             if (disposed) return;
+            sessionAlive = false;
+            engine.setOscColorReplyEnabled(false);
             const message = err.message;
             engine.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
             callbacksRef.current.onError?.(message);
@@ -557,10 +599,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
 
         {status === "unsupported" ? (
           <div className={s.unsupportedNotice} data-testid="terminal-unsupported-notice">
-            <span>本地内置终端仅在桌面端应用中可用。</span>
-            <span className={s.unsupportedSub}>
-              社区版桌面端会自动挂载内置 hermes 内核环境与运行目录。
-            </span>
+            <span>本地终端仅在桌面端应用中可用。</span>
           </div>
         ) : null}
 
@@ -571,7 +610,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
             data-testid="terminal-ask-assistant-pill"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void handleCopyAskAssistant()}
-            title="复制选中输出并粘贴到对话让助手排查"
+            title="复制选中内容，粘贴到对话询问助手"
           >
             <AiSkillsIcon size={12} aria-hidden="true" />
             <span>复制去问助手</span>
@@ -594,9 +633,9 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
               <div className={s.dragIconRing}>
                 <DocUploadIcon size={16} aria-hidden="true" />
               </div>
-              <div className={s.dragTitle}>松开以自动填入转义路径</div>
+              <div className={s.dragTitle}>松开填入路径</div>
               {dragSample ? <div className={s.dragPath}>{dragSample}</div> : null}
-              <div className={s.dragHint}>拖入文件或文件夹，自动转义空格与中文路径</div>
+              <div className={s.dragHint}>支持文件或文件夹，自动转义空格</div>
             </div>
           </div>
         ) : null}

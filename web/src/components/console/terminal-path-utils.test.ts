@@ -35,5 +35,9 @@ describe("terminal-path-utils (V2.1)", () => {
     );
     expect(formatKernelBinDisplay(null, "v1.1.0")).toBe("runtime/venv/bin/hermes (v1.1.0)");
     expect(formatKernelBinDisplay(null, null)).toBe("内置 hermes 已自动注入 PATH");
+    expect(formatKernelBinDisplay(null, null, false)).toBe("未检测到内置 hermes 可执行文件");
+    expect(formatKernelBinDisplay("/opt/runtime/venv/bin/hermes", "v1.1.0", false)).toBe(
+      "未检测到内置 hermes 可执行文件",
+    );
   });
 });

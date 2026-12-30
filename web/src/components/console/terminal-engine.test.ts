@@ -131,6 +131,17 @@ describe("createTerminalEngine OSC 10/11 & dynamic contrast (V2.1)", () => {
         "\x1b]11;rgb:1111/1111/1111\x1b\\",
       ]);
 
+      // Suppressing OSC color replies consumes the query cleanly without emitting onData
+      sent.length = 0;
+      engine.setOscColorReplyEnabled(false);
+      expect(oscHandlers.get(10)?.("?")).toBe(true);
+      expect(oscHandlers.get(11)?.("?")).toBe(true);
+      expect(sent).toEqual([]);
+
+      engine.setOscColorReplyEnabled(true);
+      expect(oscHandlers.get(11)?.("?")).toBe(true);
+      expect(sent).toEqual(["\x1b]11;rgb:1111/1111/1111\x1b\\"]);
+
       // Non-query OSC data is ignored
       expect(oscHandlers.get(11)?.("rgb:0000/0000/0000")).toBe(false);
 

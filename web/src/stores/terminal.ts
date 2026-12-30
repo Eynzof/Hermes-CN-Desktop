@@ -18,6 +18,7 @@ export interface TerminalTabState {
   cwd: string | null;
   hermesHome: string | null;
   hermesBin: string | null;
+  hermesReady: boolean | null;
   runtimeVersion: string | null;
   shell: string | null;
   profile: string | null;
@@ -102,6 +103,7 @@ export function createTabFromPurpose(
     cwd: null,
     hermesHome: null,
     hermesBin: null,
+    hermesReady: null,
     runtimeVersion: null,
     shell: null,
     profile,
@@ -122,8 +124,9 @@ export function createTabFromSessionInfo(info: TerminalSessionInfo): TerminalTab
     customTitle: null,
     purpose: "shell",
     cwd: info.cwd,
-    hermesHome: null,
-    hermesBin: null,
+    hermesHome: info.hermesHome ?? null,
+    hermesBin: info.hermesBin ?? null,
+    hermesReady: typeof info.hermesReady === "boolean" ? info.hermesReady : null,
     runtimeVersion: null,
     shell: info.shell,
     profile: info.profile,

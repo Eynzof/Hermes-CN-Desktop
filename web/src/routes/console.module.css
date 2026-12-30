@@ -70,6 +70,12 @@
   color: var(--h-err);
 }
 
+.statusPill[data-tone="neutral"] {
+  background: var(--h-fill-subtle);
+  border-color: var(--h-line);
+  color: var(--h-text-2);
+}
+
 .statusDot {
   width: 8px;
   height: 8px;
@@ -86,14 +92,8 @@
   background: var(--h-err-dot);
 }
 
-.subHint {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--h-text-4);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.statusPill[data-tone="neutral"] .statusDot {
+  background: var(--h-text-4);
 }
 
 .consoleHost {
@@ -105,10 +105,4 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--h-bg-canvas);
-}
-
-@media (max-width: 960px) {
-  .subHint {
-    display: none;
-  }
 }

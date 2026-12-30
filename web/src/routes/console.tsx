@@ -66,17 +66,26 @@ export function ConsoleRoute() {
   const fallbackHomePath = cachedStatus?.hermes_home ?? null;
 
   const statusMeta = useMemo(() => {
+    if (activeTab?.status === "unsupported") {
+      return { tone: "warn" as const, label: "仅桌面端可用" };
+    }
     if (activeTab?.status === "error") {
-      return { tone: "error" as const, label: "内核连接异常" };
+      return { tone: "error" as const, label: "终端连接异常" };
     }
     if (activeTab?.status === "closed") {
       return { tone: "warn" as const, label: "会话已结束" };
     }
-    if (aliveCount > 0 || activeTab?.status === "ready") {
+    if (activeTab?.status === "ready") {
+      if (activeTab.hermesReady === false) {
+        return { tone: "warn" as const, label: "未检测到内置 Hermes" };
+      }
       return { tone: "ok" as const, label: "Hermes 已就绪" };
     }
-    return { tone: "ok" as const, label: "Hermes 已就绪" };
-  }, [activeTab?.status, aliveCount]);
+    if (!activeTab && aliveCount > 0) {
+      return { tone: "ok" as const, label: "Hermes 已就绪" };
+    }
+    return { tone: "neutral" as const, label: "终端准备中" };
+  }, [activeTab, aliveCount]);
 
   return (
     <main className={s.page} data-testid="console-route">
@@ -95,7 +104,6 @@ export function ConsoleRoute() {
             <span className={s.statusDot} aria-hidden="true" />
             <span>{statusMeta.label}</span>
           </span>
-          <span className={s.subHint}>已自动定位至社区版内置内核目录</span>
         </div>
       </header>
 

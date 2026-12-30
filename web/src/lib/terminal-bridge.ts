@@ -19,6 +19,9 @@ export interface TerminalSessionInfo {
   exitCode: number | null;
   createdAtMs: number;
   lastSeq: number;
+  hermesHome?: string | null;
+  hermesBin?: string | null;
+  hermesReady?: boolean;
 }
 
 export interface SequencedTerminalEventPayload extends TerminalEventPayload {
@@ -37,6 +40,13 @@ export interface TerminalAttachResult {
   lastSeq: number;
   truncated: boolean;
   chunks: SequencedTerminalEventPayload[];
+  hermesHome?: string | null;
+  hermesBin?: string | null;
+  hermesReady?: boolean;
+}
+
+export interface TerminalEventMeta {
+  isReplay: boolean;
 }
 
 export interface TerminalBridgeApi {
@@ -263,8 +273,9 @@ function subscribeWithReadiness(
 export interface AttachTerminalStreamOptions {
   terminalId: string;
   afterSeq?: number;
-  onEvent: (event: SequencedTerminalEventPayload) => void;
+  onEvent: (event: SequencedTerminalEventPayload, meta?: TerminalEventMeta) => void;
   onAttached?: (snapshot: TerminalAttachResult) => void;
+  onReplayEnd?: (snapshot: TerminalAttachResult | null) => void;
   onError?: (error: Error) => void;
   bridge?: Pick<TerminalBridgeApi, "attach" | "subscribeOutput" | "subscribeOutputReady">;
 }
@@ -281,6 +292,7 @@ export function attachTerminalStream(options: AttachTerminalStreamOptions): () =
     afterSeq = 0,
     onEvent,
     onAttached,
+    onReplayEnd,
     onError,
     bridge = terminalBridge,
   } = options;
@@ -290,19 +302,19 @@ export function attachTerminalStream(options: AttachTerminalStreamOptions): () =
   let lastSeq = afterSeq;
   const buffered: SequencedTerminalEventPayload[] = [];
 
-  const deliver = (event: SequencedTerminalEventPayload) => {
+  const deliver = (event: SequencedTerminalEventPayload, isReplay: boolean) => {
     if (disposed || event.terminalId !== terminalId) return;
     if (typeof event.seq === "number") {
       if (event.seq <= lastSeq) return;
       lastSeq = event.seq;
     }
-    onEvent(event);
+    onEvent(event, { isReplay });
   };
 
   const flushBuffered = () => {
     reconciled = true;
     for (const item of sortBySeqAsc(buffered.splice(0))) {
-      deliver(item);
+      deliver(item, false);
     }
   };
 
@@ -314,7 +326,7 @@ export function attachTerminalStream(options: AttachTerminalStreamOptions): () =
         buffered.push(event);
         return;
       }
-      deliver(event);
+      deliver(event, false);
     },
     () => {
       void bridge
@@ -323,15 +335,17 @@ export function attachTerminalStream(options: AttachTerminalStreamOptions): () =
           if (disposed) return;
           onAttached?.(snapshot);
           for (const chunk of snapshot.chunks) {
-            deliver(chunk);
+            deliver(chunk, true);
           }
           if (typeof snapshot.lastSeq === "number" && snapshot.lastSeq > lastSeq) {
             lastSeq = snapshot.lastSeq;
           }
+          onReplayEnd?.(snapshot);
           flushBuffered();
         })
         .catch((err) => {
           if (disposed) return;
+          onReplayEnd?.(null);
           flushBuffered();
           onError?.(err instanceof Error ? err : new Error(String(err)));
         });
@@ -349,8 +363,9 @@ export function attachTerminalStream(options: AttachTerminalStreamOptions): () =
 export interface StartAndAttachTerminalStreamOptions {
   input: TerminalStartInput;
   onStarted: (result: TerminalStartResult) => void;
-  onEvent: (event: SequencedTerminalEventPayload) => void;
+  onEvent: (event: SequencedTerminalEventPayload, meta?: TerminalEventMeta) => void;
   onAttached?: (snapshot: TerminalAttachResult) => void;
+  onReplayEnd?: (snapshot: TerminalAttachResult | null) => void;
   onError?: (error: Error) => void;
   bridge?: Pick<
     TerminalBridgeApi,
@@ -368,7 +383,15 @@ export interface StartAndAttachTerminalStreamOptions {
 export function startAndAttachTerminalStream(
   options: StartAndAttachTerminalStreamOptions,
 ): () => void {
-  const { input, onStarted, onEvent, onAttached, onError, bridge = terminalBridge } = options;
+  const {
+    input,
+    onStarted,
+    onEvent,
+    onAttached,
+    onReplayEnd,
+    onError,
+    bridge = terminalBridge,
+  } = options;
 
   let disposed = false;
   let reconciled = false;
@@ -376,20 +399,20 @@ export function startAndAttachTerminalStream(
   let lastSeq = 0;
   const buffered: SequencedTerminalEventPayload[] = [];
 
-  const deliver = (event: SequencedTerminalEventPayload) => {
+  const deliver = (event: SequencedTerminalEventPayload, isReplay: boolean) => {
     if (disposed || !terminalId || event.terminalId !== terminalId) return;
     if (typeof event.seq === "number") {
       if (event.seq <= lastSeq) return;
       lastSeq = event.seq;
     }
-    onEvent(event);
+    onEvent(event, { isReplay });
   };
 
   const flushBuffered = () => {
     reconciled = true;
     const relevant = buffered.splice(0).filter((ev) => ev.terminalId === terminalId);
     for (const item of sortBySeqAsc(relevant)) {
-      deliver(item);
+      deliver(item, false);
     }
   };
 
@@ -401,7 +424,7 @@ export function startAndAttachTerminalStream(
         buffered.push(event);
         return;
       }
-      deliver(event);
+      deliver(event, false);
     },
     () => {
       void startTerminalGuarded(input, () => disposed, bridge)
@@ -417,16 +440,18 @@ export function startAndAttachTerminalStream(
               if (disposed) return;
               onAttached?.(snapshot);
               for (const chunk of snapshot.chunks) {
-                deliver(chunk);
+                deliver(chunk, true);
               }
               if (typeof snapshot.lastSeq === "number" && snapshot.lastSeq > lastSeq) {
                 lastSeq = snapshot.lastSeq;
               }
+              onReplayEnd?.(snapshot);
               flushBuffered();
             })
             .catch(() => {
               if (disposed) return;
               // Graceful fallback for legacy mocks without terminal_attach: flush live buffer in seq order.
+              onReplayEnd?.(null);
               flushBuffered();
             });
         })

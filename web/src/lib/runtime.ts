@@ -343,6 +343,7 @@ export interface TerminalStartInput {
   cols?: number;
   rows?: number;
   initialInput?: string;
+  appearance?: "light" | "dark";
 }
 
 export interface TerminalOpenExternalInput {
@@ -356,6 +357,8 @@ export interface TerminalStartResult {
   shell: string;
   profile: string;
   hermesHome: string;
+  hermesBin?: string | null;
+  hermesReady?: boolean;
   managedRuntime?: {
     runtimeVersion: string;
     executablePath: string;
