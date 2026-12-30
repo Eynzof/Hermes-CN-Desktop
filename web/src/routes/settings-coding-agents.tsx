@@ -1,7 +1,7 @@
 // 「编程Agent」设置分区（P-047 委派可视化的检测与指引面）。
 //
 // Rust 负责本机 CLI 检测。委派技能按当前档案管理，官方可选技能首次启用时从离线目录安装。
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import {
   AiTerminalIcon,
   ChatCopyIcon,
@@ -20,6 +20,7 @@ import { formatOfficialSkillInstallError } from "@/components/skills/skill-error
 import { CopyButton } from "@/components/ui/copy-button";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
 import { useCodingAgentsCheck } from "@/hooks/use-coding-agents";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useInstallOfficialSkill, useOfficialOfflineSkills, useSkills, useToggleSkill } from "@/hooks/use-skills";
 import s from "./settings.module.css";
 
@@ -271,9 +272,14 @@ function AgentCard({ agent, skill, children, onOpenPath }: {
 export function CodingAgentsSection({ showHeading = true }: { showHeading?: boolean }) {
   const query = useCodingAgentsCheck();
   const data = query.data;
+  const activeProfile = useActiveProfileName();
   const skillsQuery = useSkills();
   const toggleSkill = useToggleSkill();
   const installOfficialSkill = useInstallOfficialSkill();
+  const { reset: resetInstall, variables: installTarget } = installOfficialSkill;
+  useEffect(() => {
+    resetInstall();
+  }, [activeProfile, resetInstall]);
   const hasBridge = typeof window !== "undefined" && Boolean(window.hermesDesktop?.codingAgentsCheck);
 
   const skillByName = useMemo(() => {
@@ -304,13 +310,16 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
     const official = skill ? undefined : officialQuery.data?.skills.find(
       (item) => item.name === agent.skillName || item.identifier.split("/").pop() === agent.skillName,
     );
-    const isInstallTarget = official && installOfficialSkill.variables?.identifier === official.identifier;
+    const isInstallTarget = official && installTarget?.profile === activeProfile &&
+      installTarget.identifier === official.identifier;
     return (
       <DelegationSkillControl
         agent={agent}
         skill={skill}
         onToggle={(name, enabled) => toggleSkill.mutate({ name, enabled })}
-        onInstall={official ? () => installOfficialSkill.mutate({ identifier: official.identifier }) : undefined}
+        onInstall={official
+          ? () => installOfficialSkill.mutate({ identifier: official.identifier, profile: activeProfile })
+          : undefined}
         pending={skill ? toggleSkill.isPending : Boolean(isInstallTarget && installOfficialSkill.isPending)}
         error={isInstallTarget && installOfficialSkill.error
           ? formatOfficialSkillInstallError(agent.skillName, installOfficialSkill.error)
@@ -325,7 +334,16 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
   ).length;
   const total = data?.agents.length ?? 4;
   const checked = data && !skillsQuery.isPending;
-  const allReady = checked && readyCount === total;
+  const allReady = checked && total > 0 && readyCount === total;
+  let heading = "正在检测编程 Agent…";
+  let badge = data || query.isLoading ? "检测中" : "未连接";
+  if (total === 0) {
+    heading = "未检测到编程 Agent";
+    badge = "暂无结果";
+  } else if (checked) {
+    heading = allReady ? "编程 Agent 已就绪，Hermes 可以把任务交给它们" : "部分编程 Agent 还没就绪";
+    badge = `${readyCount}/${total} 已就绪`;
+  }
 
   const openPath = async (path: string | undefined) => {
     if (!path || !window.hermesDesktop?.openWorkspacePath) return;
@@ -347,13 +365,7 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
         </div>
         <div className={s.aboutHeroBody}>
           <div className={s.aboutEyebrow}>多 Agent 协作 · 命令行委派</div>
-          <h3>
-            {checked
-              ? allReady
-                ? "编程 Agent 已就绪，Hermes 可以把任务交给它们"
-                : "部分编程 Agent 还没就绪"
-              : "正在检测编程 Agent…"}
-          </h3>
+          <h3>{heading}</h3>
           <p>
             启用对应技能后，Hermes 可以把编程任务交给本机的 DSH、Codex、Antigravity CLI (AGY)、Claude Code。
             在对话里查看任务进展，或在「子 Agent」面板查看全部委派。
@@ -363,7 +375,7 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
           className={s.statusBadge}
           data-on={allReady ? "true" : checked && readyCount === 0 ? "false" : undefined}
         >
-          {checked ? `${readyCount}/${total} 已就绪` : data || query.isLoading ? "检测中" : "未连接"}
+          {badge}
         </span>
       </div>
 

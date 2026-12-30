@@ -15,9 +15,9 @@ const api = vi.hoisted(() => ({
   putJSON: vi.fn(),
 }));
 vi.mock("@/lib/transport", () => api);
-vi.mock("@/hooks/use-profiles", () => ({ useActiveProfileName: () => "work" }));
+vi.mock("@/hooks/use-profiles", () => ({ useActiveProfileName: () => activeProfile }));
 vi.mock("@/hooks/use-coding-agents", () => ({
-  useCodingAgentsCheck: () => ({ data: { agents } }),
+  useCodingAgentsCheck: () => ({ data: { agents: detectedAgents } }),
 }));
 vi.mock("@/components/top-bar/top-bar", () => ({
   TopBar: ({ sub }: { sub: string }) => <p>{sub}</p>,
@@ -26,6 +26,8 @@ vi.mock("@/components/top-bar/top-bar", () => ({
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  activeProfile = "work";
+  detectedAgents = agents;
 });
 
 const agent: CodingAgentStatus = {
@@ -145,14 +147,44 @@ const agents = [
   { ...agent, id: "antigravity", label: "Antigravity CLI (AGY)", skillName: "antigravity-cli" },
   { ...agent, id: "claude-code", label: "Claude Code", skillName: "claude-code" },
 ];
+let activeProfile = "work";
+let detectedAgents: CodingAgentStatus[] = agents;
 const agyIdentifier = "official/autonomous-ai-agents/antigravity-cli";
 
 function renderAgents() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}><CodingAgentsRoute /></QueryClientProvider>);
+  const view = () => <QueryClientProvider client={client}><CodingAgentsRoute /></QueryClientProvider>;
+  const result = render(view());
+  return { ...result, refresh: () => result.rerender(view()) };
 }
 
 describe("CodingAgentsRoute", () => {
+  it("检测结果为空时不显示全部就绪或 0/0", async () => {
+    detectedAgents = [];
+    api.fetchJSON.mockResolvedValue([]);
+    const { container } = renderAgents();
+    expect(await screen.findByText("未检测到编程 Agent")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/0\/0|编程 Agent 已就绪/);
+  });
+
+  it("切换档案清除官方技能启用错误，切回时不再显示旧错误", async () => {
+    api.fetchJSON.mockImplementation(async (url: string) =>
+      url.includes("/official")
+        ? { skills: [{ name: "antigravity-cli", identifier: agyIdentifier, offline_available: true }] }
+        : agents.filter((item) => item.id !== "antigravity").map((item) => skill({ name: item.skillName })),
+    );
+    api.postJSON.mockRejectedValueOnce(new Error("HTTP 409: conflict"));
+    const { refresh } = renderAgents();
+    fireEvent.click(await screen.findByRole("button", { name: "启用技能" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("冲突");
+    for (const profile of ["personal", "work"]) {
+      activeProfile = profile;
+      refresh();
+      expect(await screen.findByText("未启用")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+  });
+
   it("按 DSH、Codex、AGY、Claude Code 的顺序展示卡片和两处简介", () => {
     api.fetchJSON.mockImplementation(async (url: string) => url.includes("/official") ? { skills: [] } : []);
     const { container } = renderAgents();
