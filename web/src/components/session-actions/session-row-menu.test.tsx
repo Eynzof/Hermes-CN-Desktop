@@ -2,13 +2,20 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Popover } from "@hermes/shared-ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SessionContextMenu } from "./session-context-menu";
 import { SessionRowMenu } from "./session-row-menu";
 
 afterEach(cleanup);
 
 function renderMenu(
-  opts: { onMove?: (projectId: string) => void; onCopySessionId?: () => void } = {},
+  opts: {
+    pinned?: boolean;
+    onTogglePin?: () => void;
+    onMove?: (projectId: string) => void;
+    onCopySessionId?: () => void;
+  } = {},
 ) {
+  const onTogglePin = opts.onTogglePin ?? vi.fn<() => void>();
   const onMove = opts.onMove ?? vi.fn<(projectId: string) => void>();
   const onCopySessionId = opts.onCopySessionId ?? vi.fn<() => void>();
   const noop = () => {};
@@ -16,8 +23,8 @@ function renderMenu(
     <Popover.Root open>
       <Popover.Trigger>⋯</Popover.Trigger>
       <SessionRowMenu
-        pinned={false}
-        onTogglePin={noop}
+        pinned={opts.pinned ?? false}
+        onTogglePin={onTogglePin}
         onRename={noop}
         onBranch={noop}
         onCopySessionId={onCopySessionId}
@@ -34,10 +41,26 @@ function renderMenu(
       />
     </Popover.Root>,
   );
-  return { onMove, onCopySessionId };
+  return { onTogglePin, onMove, onCopySessionId };
 }
 
-describe("会话菜单：移到项目与复制会话 ID", () => {
+describe("会话菜单：固定到上方、移到项目与复制会话 ID", () => {
+  it("H269: 未固定时第一项显示「固定到上方」，已固定时显示「取消固定」并触发回调", () => {
+    const onTogglePin = vi.fn();
+    renderMenu({ pinned: false, onTogglePin });
+    const items = screen.getAllByRole("menuitem");
+    expect(items[0]?.textContent).toContain("固定到上方");
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定到上方" }));
+    expect(onTogglePin).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const onUnpin = vi.fn();
+    renderMenu({ pinned: true, onTogglePin: onUnpin });
+    const pinnedItems = screen.getAllByRole("menuitem");
+    expect(pinnedItems[0]?.textContent).toContain("取消固定");
+    fireEvent.click(screen.getByRole("menuitem", { name: "取消固定" }));
+    expect(onUnpin).toHaveBeenCalledTimes(1);
+  });
   it("展开后列出别的项目，没有文件夹的不能选", () => {
     const { onMove } = renderMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: /移到项目/ }));
@@ -69,5 +92,46 @@ describe("会话菜单：移到项目与复制会话 ID", () => {
     fireEvent.click(copyItem);
     expect(onCopySessionId).toHaveBeenCalledTimes(1);
     expect(writeText).toHaveBeenCalledWith(sessionId);
+  });
+
+  it("H269 P1: SessionContextMenu 捕获 pointerdown 时跳过当前已打开的「更多操作」触发按钮，交由点击逻辑干净收起", () => {
+    const onClose = vi.fn();
+    const noop = () => {};
+    render(
+      <div>
+        <button type="button" data-more-action="true" data-state="open" aria-label="当前行更多">
+          <svg data-testid="open-more-svg" />
+        </button>
+        <button type="button" data-more-action="true" aria-label="另一行更多">
+          <svg data-testid="other-more-svg" />
+        </button>
+        <div data-testid="outside-area">outside</div>
+        <SessionContextMenu
+          open
+          x={120}
+          y={160}
+          onClose={onClose}
+          pinned={false}
+          onTogglePin={noop}
+          onRename={noop}
+          onBranch={noop}
+          onExport={noop}
+          onArchive={noop}
+          onDelete={noop}
+        />
+      </div>,
+    );
+
+    // Clicking/pointerdown on the open trigger button or its nested svg must NOT fire onClose on capture.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "当前行更多" }));
+    fireEvent.pointerDown(screen.getByTestId("open-more-svg"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Clicking another row's closed trigger button or outside area still closes the menu.
+    fireEvent.pointerDown(screen.getByTestId("other-more-svg"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(screen.getByTestId("outside-area"));
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

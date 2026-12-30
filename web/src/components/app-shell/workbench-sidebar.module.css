@@ -175,14 +175,18 @@
   color: var(--h-text);
 }
 
-.sectionIconBtn {
-  width: 24px;
+.sectionTextBtn {
   height: 24px;
-  padding: 0;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -191,7 +195,8 @@
   transition: color 0.12s ease, background-color 0.12s ease;
 }
 
-.sectionIconBtn:hover {
+.sectionTextBtn:hover,
+.sectionTextBtn:focus-visible {
   color: var(--h-text);
   background: var(--h-fill-subtle);
 }
@@ -212,10 +217,22 @@
 .workbenchHeading {
   composes: label;
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 16px;
   color: var(--h-text-3);
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
+}
+
+.workbenchHeadingPinned {
+  justify-content: flex-start;
+  gap: 4px;
+  border-left: 1px solid transparent;
+}
+
+.headingPinIcon {
+  flex-shrink: 0;
+  color: var(--h-text-3);
 }
 
 .labelNum {

@@ -98,7 +98,7 @@ import { SourcePopover } from "./history-source-popover";
 import s from "./history.module.css";
 
 const PAGE_SIZE = 200;
-const INLINE_SOURCE_LIMIT = 4;
+const INLINE_SOURCE_LIMIT = 8;
 const ALL_PROFILES_SCOPE = "__all__";
 
 type StatusFilter = "all" | "running" | "done" | "failed";
@@ -778,31 +778,10 @@ export function HistoryRoute() {
               </div>
             </div>
           ) : null}
+        </div>
 
-          <div className={s.searchBox}>
-            <ChatSearchIcon size={12} />
-            <input
-              type="search"
-              placeholder="搜索标题或会话 ID…"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-            />
-          </div>
-          <div className={s.filtersActions}>
-            <Button
-              variant="outline"
-              size="sm"
-              leadingIcon={<ChatDeleteIcon size={12} />}
-              onClick={startBulkMode}
-              disabled={bulkMode || bulkBusy || filtered.length === 0}
-            >
-              批量操作
-            </Button>
-          </div>
-          </div>
-
-          {/* 第二行：活跃/归档范围切换（用户反馈：与状态筛选分行，别挤在搜索框旁）。 */}
-          <div className={s.filtersRow}>
+        {/* 第二行：活跃/归档范围切换 + 档案筛选 */}
+        <div className={s.filtersRow}>
           <div className={s.seg} role="tablist" aria-label="归档筛选">
             <button
               type="button"
@@ -859,26 +838,55 @@ export function HistoryRoute() {
               >
                 全部档案
               </button>
-              {profileNames.map((name) => (
-                <button
-                  key={name}
-                  type="button"
-                  role="tab"
-                  aria-selected={!isAllProfiles && listProfile === name}
-                  className={s.segItem}
-                  data-active={!isAllProfiles && listProfile === name ? "true" : undefined}
-                  title={name === activeProfile ? `当前档案 ${name}` : `档案 ${name} 的对话`}
-                  onClick={() => {
-                    setPickedListProfile(name === activeProfile ? null : name);
-                    setOpenMenuKey(null);
-                    setSelectedSessionKeys(new Set());
-                  }}
-                >
-                  {name}
-                </button>
-              ))}
+              {profileNames.map((name) => {
+                const display = profileDisplay.resolve(name);
+                const formatted = profileDisplay.format(name);
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    role="tab"
+                    aria-selected={!isAllProfiles && listProfile === name}
+                    className={s.segItem}
+                    data-active={!isAllProfiles && listProfile === name ? "true" : undefined}
+                    data-profile-slug={name}
+                    title={name === activeProfile ? `当前档案 ${formatted}` : `档案 ${formatted} 的对话`}
+                    onClick={() => {
+                      setPickedListProfile(name === activeProfile ? null : name);
+                      setOpenMenuKey(null);
+                      setSelectedSessionKeys(new Set());
+                    }}
+                  >
+                    {display.label}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
+        </div>
+
+        {/* 第三行：独立搜索栏与批量操作，与上方两组胶囊筛选区明确分层 */}
+        <div className={s.searchRow} data-testid="history-search-row">
+          <div className={s.searchBox}>
+            <ChatSearchIcon size={12} />
+            <input
+              type="search"
+              placeholder="搜索标题或会话 ID…"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+          </div>
+          <div className={s.filtersActions}>
+            <Button
+              variant="outline"
+              size="sm"
+              leadingIcon={<ChatDeleteIcon size={12} />}
+              onClick={startBulkMode}
+              disabled={bulkMode || bulkBusy || filtered.length === 0}
+            >
+              批量操作
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -911,19 +919,19 @@ export function HistoryRoute() {
               icon={<NavHistoryIcon size={24} />}
               title={
                 canPickProfile && !isAllProfiles && listProfile !== activeProfile
-                  ? `档案「${listProfile}」还没有对话`
+                  ? `档案「${profileDisplay.resolve(listProfile).label}」还没有对话`
                   : "还没有对话"
               }
               description={
                 canPickProfile && !isAllProfiles && listProfile !== activeProfile
-                  ? `可在上方继续切换其他档案，或返回当前档案「${activeProfile}」查看对话历史。`
+                  ? `可在上方继续切换其他档案，或返回当前档案「${profileDisplay.resolve(activeProfile).label}」查看对话历史。`
                   : "开始一次新对话后，历史记录会按时间归档在这里，支持按状态、来源和关键词快速检索。"
               }
               actions={
                 <>
                   {canPickProfile && !isAllProfiles && listProfile !== activeProfile ? (
                     <Button variant="outline" onClick={() => setPickedListProfile(null)}>
-                      返回「{activeProfile}」
+                      返回「{profileDisplay.resolve(activeProfile).label}」
                     </Button>
                   ) : null}
                   <Button variant="solid" tone="accent" onClick={() => navigate("/")}>

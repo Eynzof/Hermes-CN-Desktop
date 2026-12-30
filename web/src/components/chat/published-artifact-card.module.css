@@ -111,10 +111,18 @@
   white-space: nowrap;
 }
 
+.trailing {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .kindBadge {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  box-sizing: border-box;
   height: 20px;
   padding: 0 8px;
   border-radius: var(--h-radius-xs);
@@ -131,6 +139,7 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  box-sizing: border-box;
   height: 20px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
@@ -190,13 +199,21 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  box-sizing: border-box;
+  height: 20px;
   gap: 4px;
   color: var(--h-text-3);
   font-family: var(--h-font-cn);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
   transition: color 140ms ease;
+}
+
+.affordance svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .card:hover:not(:disabled) .affordance {
@@ -218,20 +235,19 @@
     height: 32px;
   }
 
-  .titleRow {
+  .trailing {
+    grid-column: 1 / -1;
+    display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 4px 8px;
-  }
-
-  .title {
-    flex: 1 1 100%;
+    min-width: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--h-line-soft);
   }
 
   .affordance {
-    grid-column: 1 / -1;
-    justify-content: flex-end;
-    padding-top: 8px;
-    border-top: 1px solid var(--h-line-soft);
+    margin-left: auto;
   }
 }
 

@@ -11,6 +11,7 @@ import {
   sessionChannelKey,
   sessionMatchesChannelFilter,
   sessionOriginCategory,
+  sessionSourceFilterKeys,
 } from "./source-meta";
 
 function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -77,5 +78,25 @@ describe("source-meta H220 mobile & IM channel classification", () => {
     expect(sessionMatchesChannelFilter(desktop, "mobile")).toBe(false);
     expect(sessionMatchesChannelFilter(weixin, "wechat")).toBe(true);
     expect(sessionMatchesChannelFilter(feishu, "feishu")).toBe(true);
+  });
+
+  it("H269: merges gui/desktop/gateway into canonical desktop channel without duplicate 桌面端 labels", () => {
+    expect(canonicalChannelKey("gui")).toBe("desktop");
+    expect(canonicalChannelKey("desktop")).toBe("desktop");
+    expect(canonicalChannelKey("gateway")).toBe("desktop");
+
+    const guiSess = makeSession({ source: "gui" });
+    const desktopSess = makeSession({ source: "desktop" });
+    const gatewaySess = makeSession({ source: "gateway" });
+
+    expect(sessionSourceFilterKeys(guiSess)).toEqual(["desktop"]);
+    expect(sessionSourceFilterKeys(desktopSess)).toEqual(["desktop"]);
+    expect(sessionSourceFilterKeys(gatewaySess)).toEqual(["desktop"]);
+
+    expect(sessionMatchesChannelFilter(guiSess, "desktop")).toBe(true);
+    expect(sessionMatchesChannelFilter(desktopSess, "desktop")).toBe(true);
+    expect(sessionMatchesChannelFilter(gatewaySess, "desktop")).toBe(true);
+    expect(sessionMatchesChannelFilter(guiSess, "gateway")).toBe(true);
+    expect(getSourceMeta("desktop").label).toBe("桌面端");
   });
 });

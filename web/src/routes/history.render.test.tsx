@@ -9,6 +9,7 @@ import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat"
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { pinSession, readPinnedSessionIds, unpinSessions } from "@/lib/session-ui-state";
+import { __resetProfileCustomLabelsForTests, setProfileCustomLabel } from "@/lib/profile-display";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 
 const state = vi.hoisted(() => ({
@@ -104,6 +105,7 @@ describe("HistoryRoute 5-state semantic icons", () => {
     state.profiles = [{ name: "default" }];
     state.prefetchSpy.mockReset();
     __resetUiStoreForTests();
+    __resetProfileCustomLabelsForTests();
   });
 
   it("按项目的所有文件夹筛选，清除工作区后保留其他查询参数", () => {
@@ -230,7 +232,7 @@ describe("HistoryRoute 5-state semantic icons", () => {
     expect(screen.getByText("档案「sandbox」还没有对话")).toBeTruthy();
 
     // Switching back via top profile tab restores default sessions
-    fireEvent.click(screen.getByRole("tab", { name: "default" }));
+    fireEvent.click(screen.getByRole("tab", { name: "默认档案" }));
     expect(screen.getByText("默认档案会话")).toBeTruthy();
   });
 
@@ -295,5 +297,68 @@ describe("HistoryRoute 5-state semantic icons", () => {
       "chief-bot-chat",
       "sandbox-pinned",
     ]);
+  });
+
+  it("H269: places search box on its own row below filter rows, merges duplicate 桌面端 sources, keeps QQ inline, and shows Chinese profile labels", () => {
+    vi.spyOn(desktopRuntime, "isManaged").mockReturnValue(true);
+    setProfileCustomLabel("cfo", "财务官");
+    setProfileCustomLabel("researcher", "研究员");
+    state.profiles = [
+      { name: "default" },
+      { name: "cfo" },
+      { name: "researcher" },
+      { name: "sandbox" },
+    ];
+    state.sessionsByProfile = {
+      default: [
+        session("s-gui", "GUI 会话", { source: "gui" }),
+        session("s-gw", "Gateway 会话", { source: "gateway" }),
+        session("s-desk", "Desktop 会话", { source: "desktop" }),
+        session("s-wechat", "微信会话", { source: "weixin" }),
+        session("s-feishu", "飞书会话", { source: "feishu" }),
+        session("s-web", "网页会话", { source: "web" }),
+        session("s-cli", "CLI 会话", { source: "cli" }),
+        session("s-qq", "QQ 群机器人会话", { source: "qqbot" }),
+        session("s-cron", "定时任务会话", { source: "cron" }),
+      ],
+      cfo: [],
+      researcher: [],
+      sandbox: [],
+    };
+
+    renderHistory();
+
+    // 1. Search row lives below both status/source row and archive/profile row
+    const statusTablist = screen.getByRole("tablist", { name: "状态筛选" });
+    const archiveTablist = screen.getByRole("tablist", { name: "归档筛选" });
+    const searchRow = screen.getByTestId("history-search-row");
+    const searchInput = screen.getByPlaceholderText("搜索标题或会话 ID…");
+    expect(searchRow.contains(searchInput)).toBe(true);
+    expect(statusTablist.parentElement?.contains(searchInput)).toBe(false);
+    expect(
+      Boolean(
+        statusTablist.compareDocumentPosition(searchRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        archiveTablist.compareDocumentPosition(searchRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // 2. gui + gateway + desktop merge into ONE single 桌面端 radio pill with count 3
+    const desktopRadios = screen.getAllByRole("radio", { name: /^桌面端/ });
+    expect(desktopRadios).toHaveLength(1);
+    expect(desktopRadios[0]?.textContent).toContain("3");
+
+    // 3. QQ renders directly inline (INLINE_SOURCE_LIMIT >= 8) rather than hidden in 更多
+    expect(screen.getByRole("radio", { name: /^QQ/ })).toBeTruthy();
+
+    // 4. Profile tabs show Chinese display labels and safely fall back to raw slug when unnamed
+    const profileTablist = screen.getByRole("tablist", { name: "档案筛选" });
+    const tabLabels = Array.from(profileTablist.querySelectorAll('[role="tab"]')).map(
+      (el) => el.textContent?.trim(),
+    );
+    expect(tabLabels).toEqual(["全部档案", "默认档案", "财务官", "研究员", "sandbox"]);
   });
 });

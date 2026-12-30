@@ -300,12 +300,14 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     // ZERO `...` ("对话操作") buttons on any session row!
     expect(container.querySelector('button[aria-label="对话操作"]')).toBeNull();
 
-    // Quick archive button is the ONLY hover button on non-active rows
+    // Quick archive + explicit three-dot ("更多操作") hover buttons on non-active rows
     const doneRow = container.querySelector('[data-session-id="s-done"]') as HTMLElement;
     expect(doneRow).toBeTruthy();
     const doneArchiveBtn = doneRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement;
+    const doneMoreBtn = doneRow.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement;
     expect(doneArchiveBtn).toBeTruthy();
-    expect(doneRow.querySelectorAll("button")).toHaveLength(1);
+    expect(doneMoreBtn).toBeTruthy();
+    expect(doneRow.querySelectorAll("button")).toHaveLength(2);
 
     // Quick archive enters in-place countdown undo without calling backend archive immediately
     act(() => {
@@ -810,5 +812,116 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("H269: 已固定栏头含后置小图钉与「新建文件夹」文字按钮，标准与简洁模式行右侧三点菜单支持「固定到上方」与「取消固定」", () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    state.sessions = [
+      row("s-pin-me", "待固定到上方的对话", "default", { last_active: nowSec - 10 }),
+      row("s-other", "另一条未归类对话", "default", { last_active: nowSec - 60 }),
+    ];
+
+    const { container } = renderSidebar();
+
+    // 1. 「已固定」 heading has trailing pin icon + 「新建文件夹」 text button
+    const pinnedSection = container.querySelector('[data-group-key="pinned-top"]') as HTMLElement;
+    const heading = pinnedSection.querySelector("h2") as HTMLElement;
+    expect(heading.textContent).toBe("已固定");
+    const headingChildren = Array.from(heading.children);
+    expect(headingChildren[0]?.tagName.toLowerCase()).toBe("span");
+    expect(headingChildren[0]?.textContent).toBe("已固定");
+    expect(headingChildren[1]?.tagName.toLowerCase()).toBe("svg");
+
+    const newFolderBtn = screen.getByTestId("workbench-new-folder-btn");
+    expect(newFolderBtn.textContent?.trim()).toBe("新建文件夹");
+    expect(newFolderBtn.getAttribute("aria-label")).toBe("新建文件夹");
+
+    // 2. Standard mode: click three-dot button -> opens menu without navigating -> 「固定到上方」
+    const recentRow = container.querySelector('[data-session-id="s-pin-me"]') as HTMLElement;
+    const moreBtn = recentRow.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement;
+    expect(moreBtn).toBeTruthy();
+    fireEvent.click(moreBtn);
+    expect(screen.getByTestId("location").textContent).toBe("/");
+    expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
+    expect(recentRow.getAttribute("data-menu-open")).toBe("true");
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定到上方" }));
+    expect(pinnedSection.querySelector('[data-session-id="s-pin-me"]')).toBeTruthy();
+
+    // 3. Click three-dot button on pinned row -> 「取消固定」 returns it to recent
+    const pinnedRow = pinnedSection.querySelector('[data-session-id="s-pin-me"]') as HTMLElement;
+    fireEvent.click(pinnedRow.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement);
+    fireEvent.click(screen.getByRole("menuitem", { name: "取消固定" }));
+    expect(pinnedSection.querySelector('[data-session-id="s-pin-me"]')).toBeNull();
+    expect(
+      container.querySelector('[data-group-key="recent"] [data-session-id="s-pin-me"]'),
+    ).toBeTruthy();
+
+    // 4. Compact mode also exposes 「更多操作」 button and pins without navigating
+    fireEvent.click(screen.getByTestId("workbench-filter-trigger"));
+    fireEvent.click(screen.getByRole("radio", { name: "简洁" }));
+    const compactRow = container.querySelector(
+      '[data-display-mode="compact"][data-session-id="s-pin-me"]',
+    ) as HTMLElement;
+    expect(compactRow).toBeTruthy();
+    fireEvent.click(compactRow.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement);
+    expect(screen.getByTestId("location").textContent).toBe("/");
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定到上方" }));
+    expect(pinnedSection.querySelector('[data-session-id="s-pin-me"]')).toBeTruthy();
+  });
+
+  it("H269 P1: 真实派发 pointerdown + click 二次点击同一行「更多操作」按钮可干净收起菜单，不会关闭后立刻重开", () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    state.sessions = [
+      row("s-toggle-a", "测试二次点击关闭甲", "default", { last_active: nowSec - 10 }),
+      row("s-toggle-b", "测试二次点击关闭乙", "default", { last_active: nowSec - 60 }),
+    ];
+
+    const { container } = renderSidebar();
+    const rowA = container.querySelector('[data-session-id="s-toggle-a"]') as HTMLElement;
+    const rowB = container.querySelector('[data-session-id="s-toggle-b"]') as HTMLElement;
+    const moreA = rowA.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement;
+    const moreB = rowB.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement;
+
+    // 1st click: pointerdown + click opens menu on rowA
+    act(() => {
+      moreA.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      fireEvent.click(moreA);
+    });
+    expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
+    expect(moreA.getAttribute("data-state")).toBe("open");
+
+    // 2nd click on the same open trigger (separate pointerdown tick then click tick, mirroring Chromium):
+    // must keep menu open across pointerdown and cleanly close it on click (NOT reopen!).
+    const svgInsideA = moreA.querySelector("svg") as SVGElement;
+    act(() => {
+      svgInsideA.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
+    act(() => {
+      fireEvent.click(moreA);
+    });
+    expect(screen.queryByTestId("workbench-session-context-menu")).toBeNull();
+    expect(moreA.getAttribute("data-state")).toBeNull();
+
+    // Re-open on rowA, then click rowB's trigger -> switches cleanly to rowB
+    act(() => {
+      moreA.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      fireEvent.click(moreA);
+    });
+    expect(rowA.getAttribute("data-menu-open")).toBe("true");
+    act(() => {
+      moreB.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      fireEvent.click(moreB);
+    });
+    expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
+    expect(rowA.getAttribute("data-menu-open")).toBeNull();
+    expect(rowB.getAttribute("data-menu-open")).toBe("true");
   });
 });
