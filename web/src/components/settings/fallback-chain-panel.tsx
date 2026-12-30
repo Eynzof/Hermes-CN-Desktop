@@ -429,7 +429,7 @@ export function FallbackChainPanel({
             </span>
           </div>
           <p className={s.desc}>
-            主模型限流、超时或服务异常时，按下方顺序自动切换备用服务商与模型。回退项只引用已配置的服务商和密钥环境变量，不会把明文 API Key 写入配置文件。
+            主模型限流、超时或服务异常时，按下方顺序自动切换备用服务商与模型。
           </p>
         </div>
         <Button
@@ -664,7 +664,7 @@ export function FallbackChainPanel({
             </div>
           </div>
           <p className={s.cacheWaitHint}>
-            主模型遇到短限流且预计恢复时间短于该阈值时，优先原地等待重试而不立即切换备用模型，以保留已有对话的 Prompt Cache 避免重建上下文成本；设为「关闭」时立即走回退链。
+            主模型限流后，如果预计能在所选时间内恢复，就先等待重试。选「关闭」时立即切换到备用模型。
           </p>
         </div>
       ) : null}

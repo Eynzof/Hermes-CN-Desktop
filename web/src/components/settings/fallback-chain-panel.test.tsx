@@ -28,6 +28,13 @@ function renderPanel(rawConfig: Record<string, unknown>, onSave = vi.fn().mockRe
 }
 
 describe("FallbackChainPanel — Prompt-Cache wait threshold (H247 0.5) & StableActionButton (1.11)", () => {
+  it("简要说明自动切换、短时限流重试和关闭等待的效果", () => {
+    const { container } = renderPanel({ fallback_providers: [] });
+    expect(screen.getByText("主模型限流、超时或服务异常时，按下方顺序自动切换备用服务商与模型。")).toBeTruthy();
+    expect(screen.getByText(/预计.*恢复.*重试.*「关闭」.*立即切换/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/Prompt Cache|重建上下文|回退项只引用|不会把明文 API Key/);
+  });
+
   it("reads fallback.min_switch_reset_seconds, lets user pick 关闭/30 秒/60 秒/120 秒, and preserves sibling fallback keys on save", async () => {
     const { onSave } = renderPanel({
       fallback_providers: [],
@@ -37,7 +44,6 @@ describe("FallbackChainPanel — Prompt-Cache wait threshold (H247 0.5) & Stable
       },
     });
 
-    expect(screen.getByText(/Prompt Cache/)).toBeTruthy();
     expect(screen.getByRole("radio", { name: "30 秒" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("radio", { name: "关闭" }).getAttribute("aria-checked")).toBe("false");
 
