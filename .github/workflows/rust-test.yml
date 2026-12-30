@@ -57,6 +57,11 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # Strip DWARF debug info on CI test builds so Linux Rust caches stay well
+      # below the 10 GiB repo cache limit without dropping assertions or tests.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
