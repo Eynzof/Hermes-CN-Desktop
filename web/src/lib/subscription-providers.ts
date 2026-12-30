@@ -1,7 +1,11 @@
 import type {
   DiscoveredLocalSubscriptionTool,
+  GatewayModelProvider,
+  ModelInfo,
+  ModelOptionsResult,
   OAuthProvider,
 } from "@hermes/protocol";
+import type { ProviderPreset } from "./provider-catalog";
 
 export const KNOWN_SUBSCRIPTION_PROVIDER_SLUGS = new Set<string>([
   "openai-codex",
@@ -188,4 +192,238 @@ export function filterActionableLocalTools(
     result.push(tool);
   }
   return result;
+}
+
+export function matchesSubscriptionProviderId(
+  provider: Pick<OAuthProvider, "id" | "route_slugs">,
+  candidateId: string | null | undefined,
+): boolean {
+  const normalized = (candidateId ?? "").trim().toLowerCase();
+  if (!normalized) return false;
+  if (provider.id.trim().toLowerCase() === normalized) return true;
+  if (!Array.isArray(provider.route_slugs)) return false;
+  return provider.route_slugs.some(
+    (slug) => typeof slug === "string" && slug.trim().toLowerCase() === normalized,
+  );
+}
+
+/**
+ * Returns the OAuth subscription providers that should surface on `/models`
+ * under the 「账号订阅」 group: connected first (with the current default
+ * provider pinned to the front), followed by available (not yet logged in).
+ * Excludes retired `qwen-oauth`, `anthropic` env_var, and `external` entries.
+ */
+export function getLinkableSubscriptionProviders(
+  oauthProviders: readonly OAuthProvider[] | undefined,
+  currentProviderId?: string | null,
+): OAuthProvider[] {
+  const partitioned = partitionOAuthProviders(oauthProviders);
+  const connected = [...partitioned.connected].sort((a, b) => {
+    const aCurrent = matchesSubscriptionProviderId(a, currentProviderId) ? 1 : 0;
+    const bCurrent = matchesSubscriptionProviderId(b, currentProviderId) ? 1 : 0;
+    return bCurrent - aCurrent;
+  });
+  return [...connected, ...partitioned.available];
+}
+
+/**
+ * Removes non-custom catalog entries whose IDs overlap with linkable OAuth
+ * subscription providers so `/models` never renders duplicate cards for the
+ * same provider ID.
+ */
+export function deduplicateCatalogAgainstSubscriptions(
+  catalogProviders: readonly ProviderPreset[],
+  subscriptionProviders: readonly OAuthProvider[],
+): ProviderPreset[] {
+  if (!subscriptionProviders.length) return [...catalogProviders];
+  return catalogProviders.filter((provider) => {
+    if (provider.isCustom) return true;
+    return !subscriptionProviders.some((sub) =>
+      matchesSubscriptionProviderId(sub, provider.id),
+    );
+  });
+}
+
+export function findSubscriptionModelProviderRow(
+  modelOptions: ModelOptionsResult | null | undefined,
+  oauthProvider: Pick<OAuthProvider, "id" | "route_slugs">,
+): GatewayModelProvider | undefined {
+  const rows = modelOptions?.providers;
+  if (!Array.isArray(rows) || rows.length === 0) return undefined;
+  return rows.find((row) => matchesSubscriptionProviderId(oauthProvider, row.slug));
+}
+
+export interface SubscriptionModelState {
+  providerSlug: string;
+  models: string[];
+  unavailableModels: ReadonlySet<string>;
+  catalogState?: string | null;
+  warning?: string;
+  isCurrentProvider: boolean;
+  currentModel: string;
+  defaultModel: string;
+}
+
+export function extractSubscriptionModelState(
+  oauthProvider: OAuthProvider,
+  modelOptions: ModelOptionsResult | null | undefined,
+  currentModelInfo?: Pick<ModelInfo, "provider" | "model"> | null,
+): SubscriptionModelState {
+  const row = findSubscriptionModelProviderRow(modelOptions, oauthProvider);
+  const providerSlug = row?.slug?.trim() || oauthProvider.route_slugs?.[0]?.trim() || oauthProvider.id;
+  const isCurrentProvider = Boolean(
+    currentModelInfo?.provider &&
+      (matchesSubscriptionProviderId(oauthProvider, currentModelInfo.provider) ||
+        currentModelInfo.provider.trim().toLowerCase() === providerSlug.toLowerCase()),
+  );
+  const currentModel = isCurrentProvider ? (currentModelInfo?.model ?? "").trim() : "";
+
+  const seen = new Set<string>();
+  const models: string[] = [];
+  const pushModel = (id: string | undefined) => {
+    const trimmed = (id ?? "").trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    models.push(trimmed);
+  };
+
+  for (const id of row?.models ?? []) {
+    pushModel(id);
+  }
+  if (currentModel && !seen.has(currentModel)) {
+    models.unshift(currentModel);
+    seen.add(currentModel);
+  }
+
+  const unavailableModels = new Set<string>(
+    Array.isArray(row?.unavailable_models) ? row.unavailable_models : [],
+  );
+
+  const firstAvailable = models.find((id) => !unavailableModels.has(id)) ?? models[0] ?? "";
+  const defaultModel = currentModel || firstAvailable;
+
+  return {
+    providerSlug,
+    models,
+    unavailableModels,
+    catalogState: row?.catalog_state ?? null,
+    warning: row?.warning,
+    isCurrentProvider,
+    currentModel,
+    defaultModel,
+  };
+}
+
+export function buildSubscriptionDefaultModelPatch(
+  config: Record<string, any> | undefined,
+  selection: { providerId: string; model: string },
+): Record<string, any> {
+  const existingModel =
+    config?.model && typeof config.model === "object" && !Array.isArray(config.model)
+      ? (config.model as Record<string, unknown>)
+      : {};
+  return {
+    model: {
+      ...existingModel,
+      provider: selection.providerId.trim(),
+      default: selection.model.trim(),
+      base_url: null,
+      api_mode: null,
+      api_key: null,
+      api_key_env: null,
+      key_env: null,
+    },
+    model_context_length: 0,
+  };
+}
+
+function formatExpiryTimestamp(raw: string | number | null | undefined): string | null {
+  if (raw == null) return null;
+  const ms = typeof raw === "number"
+    ? (raw > 1e12 ? raw : raw * 1000)
+    : Date.parse(raw);
+  if (Number.isNaN(ms)) return null;
+  const diff = ms - Date.now();
+  if (diff <= 0) return "已过期";
+  const mins = Math.floor(diff / 60000);
+  if (mins < 60) return `${mins} 分钟后过期`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} 小时后过期`;
+  return `${Math.floor(hours / 24)} 天后过期`;
+}
+
+function isTimestampExpired(raw: string | number | null | undefined): boolean {
+  if (raw == null) return false;
+  const ms = typeof raw === "number"
+    ? (raw > 1e12 ? raw : raw * 1000)
+    : Date.parse(raw);
+  return !Number.isNaN(ms) && ms < Date.now();
+}
+
+function supportsAutoRefresh(provider: OAuthProvider): boolean {
+  return (
+    provider.id === "google-ai-ultra" ||
+    provider.status.refresh_token_expires_at != null ||
+    Boolean(provider.status.has_refresh_token && provider.flow === "pkce")
+  );
+}
+
+export function isSubscriptionProviderExpired(provider: OAuthProvider): boolean {
+  if (!provider.status.logged_in) return false;
+  if (provider.status.expired === true) return true;
+  if (supportsAutoRefresh(provider)) {
+    return isTimestampExpired(provider.status.refresh_token_expires_at);
+  }
+  return isTimestampExpired(provider.status.expires_at);
+}
+
+export function formatSubscriptionExpiry(provider: OAuthProvider): string | null {
+  if (!provider.status.logged_in) return null;
+  if (supportsAutoRefresh(provider)) {
+    if (provider.status.expired === true || isTimestampExpired(provider.status.refresh_token_expires_at)) {
+      return "已过期";
+    }
+    const refreshExpiry = formatExpiryTimestamp(provider.status.refresh_token_expires_at);
+    return refreshExpiry ? `自动续期 · ${refreshExpiry}` : "自动续期";
+  }
+  return formatExpiryTimestamp(provider.status.expires_at);
+}
+
+export type SubscriptionBadgeStatus = "connected" | "expired" | "disconnected" | "error";
+
+export function subscriptionBadgeStatus(provider: OAuthProvider): SubscriptionBadgeStatus {
+  if (provider.status.error) return "error";
+  if (isSubscriptionProviderExpired(provider)) return "expired";
+  if (provider.status.logged_in) return "connected";
+  return "disconnected";
+}
+
+export function subscriptionBadgeLabel(status: SubscriptionBadgeStatus): string {
+  switch (status) {
+    case "connected": return "已连接";
+    case "expired": return "已过期";
+    case "error": return "出错";
+    default: return "未登录";
+  }
+}
+
+export function subscriptionBadgeTone(
+  status: SubscriptionBadgeStatus,
+): "success" | "warning" | "danger" | "neutral" {
+  switch (status) {
+    case "connected": return "success";
+    case "expired": return "warning";
+    case "error": return "danger";
+    default: return "neutral";
+  }
+}
+
+export function subscriptionFlowLabel(flow: string | undefined): string {
+  switch (flow) {
+    case "pkce": return "浏览器授权";
+    case "device_code": return "设备码登录";
+    case "loopback": return "浏览器回调";
+    case "external": return "由外部管理";
+    default: return "";
+  }
 }

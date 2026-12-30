@@ -14,9 +14,7 @@ import {
   arrayMove,
   rectSortingStrategy,
   SortableContext,
-  useSortable,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuery } from "@/lib/session-profile";
@@ -30,11 +28,9 @@ import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
 import { codingPlanModelOptions, providerModelsErrorText, useProviderModels } from "@/hooks/use-provider-models";
-import { localNetworkPermissionHint } from "@/lib/local-network-hint";
-import { ModelBrandIcon, resolveModelBrand } from "@hermes/icons";
+import { ModelBrandIcon } from "@hermes/icons";
 import type { ModelInfo, ProviderProbeResult } from "@hermes/protocol";
 import {
-  apiModeBadgeLabel,
   apiModeDisplayName,
   BUILTIN_PROVIDER_CATALOG,
   buildProviderOrderUpdate,
@@ -68,12 +64,18 @@ import {
   redactProbeSecret,
   sanitizeProbeResult,
 } from "@/lib/provider-probe";
-import { getProviderIconUrl } from "@/lib/provider-icons";
-import { providerIconBrand } from "@/components/brand/brand-icons";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { ModelCombobox } from "@/components/settings/model-combobox";
 import { ModelDiagnosticsPanel } from "@/components/settings/model-diagnostics-panel";
+import {
+  ProbeResultRow,
+  ProviderCardIcon,
+  SortableProviderPresetCard,
+  SubscriptionProviderCard,
+} from "@/components/settings/model-provider-card";
+import { SubscriptionModelDetailPanel } from "@/components/settings/subscription-model-detail-panel";
+import { useSubscriptionModelOptions } from "@/components/settings/use-subscription-model-actions";
 import { FallbackChainPanel } from "@/components/settings/fallback-chain-panel";
 import { isCleanModelUrl } from "@/lib/model-diagnostics";
 import { translateEnvCategory, translateEnvVar } from "@/lib/env-translations";
@@ -99,10 +101,16 @@ import {
   classifyProviderGroup,
   filterVisibleCatalogProviders,
   groupProvidersForDisplay,
-  useRemoteProviderIcon,
 } from "./settings-models-helpers";
 import { Alert, Button, ButtonGroup, Dialog, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
-import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
+import {
+  deduplicateCatalogAgainstSubscriptions,
+  findSubscriptionModelProviderRow,
+  getLinkableSubscriptionProviders,
+  getSubscriptionDisplayMeta,
+  isSubscriptionProviderSlug,
+  matchesSubscriptionProviderId,
+} from "@/lib/subscription-providers";
 import { MoaPanel } from "./settings-moa-panel";
 import { ImageGenPanel } from "./settings-image-gen-panel";
 import { describeImageGen, imageGenStateFromConfig } from "@/lib/image-gen-config";
@@ -478,6 +486,14 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   } = useConfig(true, profile);
   const { data: modelInfo, isLoading: modelInfoLoading } = useModelInfo(profile);
   const { data: oauthProviders, isLoading: oauthProvidersLoading } = useOAuthProviders();
+  const hasConnectedSubscription = useMemo(
+    () => Boolean(oauthProviders?.some((p) => p.status.logged_in && p.flow !== "external")),
+    [oauthProviders],
+  );
+  const { data: modelOptions, isLoading: modelOptionsLoading } = useSubscriptionModelOptions(
+    profile,
+    hasConnectedSubscription,
+  );
   // MoA tab 徽标用。老后端没有 /api/model/moa 时保持 undefined，徽标隐藏。
   const { data: moaConfig } = useMoaConfig();
   const moaPresetCount = Object.keys(moaConfig?.presets ?? {}).length;
@@ -556,7 +572,9 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   // 变量」一致，避免模型页过长）。key 为分区 category。
   const [expandedEnvGroups, setExpandedEnvGroups] = useState<Record<string, boolean>>({});
   const [providerSearch, setProviderSearch] = useState("");
-  const [providerGroupFilter, setProviderGroupFilter] = useState<"all" | "configured" | "official" | "plan" | "relay" | "local">("all");
+  const [providerGroupFilter, setProviderGroupFilter] = useState<
+    "all" | "configured" | "subscription" | "official" | "plan" | "relay" | "local"
+  >("all");
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customProviderMode, setCustomProviderMode] = useState<CustomProviderMode>("custom");
   const [customForm, setCustomForm] = useState(() => initialCustomProviderForm("custom"));
@@ -624,16 +642,24 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     [catalog.providers, config, currentProviderId, modelInfo?.model],
   );
 
+  const subscriptionProviders = useMemo(
+    () => getLinkableSubscriptionProviders(oauthProviders, currentProviderId),
+    [currentProviderId, oauthProviders],
+  );
+
   const visibleCatalogProviders = useMemo(
     () =>
-      filterVisibleCatalogProviders(
-        catalog.providers,
-        hiddenProviderIds,
-        config,
-        resolvedEnvVars,
-        currentProviderId,
+      deduplicateCatalogAgainstSubscriptions(
+        filterVisibleCatalogProviders(
+          catalog.providers,
+          hiddenProviderIds,
+          config,
+          resolvedEnvVars,
+          currentProviderId,
+        ),
+        subscriptionProviders,
       ),
-    [catalog.providers, config, currentProviderId, hiddenProviderIds, resolvedEnvVars],
+    [catalog.providers, config, currentProviderId, hiddenProviderIds, resolvedEnvVars, subscriptionProviders],
   );
 
   const allProviders = useMemo(
@@ -674,9 +700,20 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     }
     return Array.from(options.values());
   }, [allProviders, auxForm.provider]);
+  const selectedSubscriptionProvider = useMemo(() => {
+    if (selectedProviderId) {
+      return subscriptionProviders.find((p) => matchesSubscriptionProviderId(p, selectedProviderId));
+    }
+    if (currentProviderId) {
+      return subscriptionProviders.find((p) => matchesSubscriptionProviderId(p, currentProviderId));
+    }
+    return undefined;
+  }, [currentProviderId, selectedProviderId, subscriptionProviders]);
   const selectedProvider = useMemo<ProviderPreset | undefined>(
-    () => resolveSelectedProvider(primaryProviders, selectedProviderId, currentProviderId),
-    [primaryProviders, currentProviderId, selectedProviderId],
+    () => selectedSubscriptionProvider
+      ? undefined
+      : resolveSelectedProvider(primaryProviders, selectedProviderId, currentProviderId),
+    [primaryProviders, currentProviderId, selectedProviderId, selectedSubscriptionProvider],
   );
   const providerOrderConfig = useMemo(
     () => providerOrderOverride && config
@@ -703,9 +740,45 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       if (providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)) configured += 1;
       if (isLocalCatalogProvider(provider, config)) local += 1;
     }
-    return { all: orderedProviders.length, configured, official, plan, relay, local };
-  }, [config, orderedProviders, resolvedEnvVars]);
+    const connectedSubscriptions = subscriptionProviders.filter((p) => p.status.logged_in).length;
+    return {
+      all: orderedProviders.length + subscriptionProviders.length,
+      configured: configured + connectedSubscriptions,
+      subscription: subscriptionProviders.length,
+      official,
+      plan,
+      relay,
+      local,
+    };
+  }, [config, orderedProviders, resolvedEnvVars, subscriptionProviders]);
+  const filteredSubscriptionProviders = useMemo(() => {
+    const query = providerSearch.trim().toLowerCase();
+    return subscriptionProviders.filter((provider) => {
+      if (providerGroupFilter === "configured" && !provider.status.logged_in) return false;
+      if (
+        providerGroupFilter !== "all" &&
+        providerGroupFilter !== "configured" &&
+        providerGroupFilter !== "subscription"
+      ) {
+        return false;
+      }
+      if (!query) return true;
+      const display = getSubscriptionDisplayMeta(provider);
+      const row = findSubscriptionModelProviderRow(modelOptions, provider);
+      const searchable = [
+        provider.id,
+        provider.name,
+        display.title,
+        display.subtitle,
+        provider.status.account_email ?? "",
+        provider.status.email ?? "",
+        ...(row?.models ?? []),
+      ].join(" ").toLowerCase();
+      return searchable.includes(query);
+    });
+  }, [modelOptions, providerGroupFilter, providerSearch, subscriptionProviders]);
   const filteredProviders = useMemo(() => {
+    if (providerGroupFilter === "subscription") return [];
     const query = providerSearch.trim().toLowerCase();
     return orderedProviders.filter((provider) => {
       if (providerGroupFilter === "configured") {
@@ -1114,31 +1187,41 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     navigate(`/models/auxiliary?focus=${encodeURIComponent(auxTarget)}`, { replace: true });
   }, [location.hash, location.search, navigate]);
 
-  // A provider link may arrive before its catalog entry. Once resolved, the
+  // A provider link may arrive before its catalog or OAuth entry. Once resolved, the
   // link must not override a newer selection when the user adds a provider.
+  const queryProviderId = new URLSearchParams(location.search).get("provider")?.trim() || "";
   const providerAnchor = location.hash.match(/^#provider-(.+)$/);
-  const linkedProviderId = providerAnchor ? decodeURIComponent(providerAnchor[1]) : "";
-  const isSubscriptionAnchor = Boolean(
-    linkedProviderId && isSubscriptionProviderSlug(linkedProviderId, oauthProviders),
+  const hashProviderId = providerAnchor ? decodeURIComponent(providerAnchor[1]) : "";
+  const isSubscriptionHashAnchor = Boolean(
+    !queryProviderId && hashProviderId && isSubscriptionProviderSlug(hashProviderId, oauthProviders),
   );
-  const providerLinkReady = !!linkedProviderId && !isSubscriptionAnchor && primaryProviders.some((p) => p.id === linkedProviderId);
+  const linkedProviderId = queryProviderId || hashProviderId;
+  const matchedSubscriptionLink = linkedProviderId
+    ? subscriptionProviders.find((p) => matchesSubscriptionProviderId(p, linkedProviderId))
+    : undefined;
+  const resolvedLinkedProviderId = matchedSubscriptionLink?.id || linkedProviderId;
+  const providerLinkReady = Boolean(
+    linkedProviderId &&
+      !isSubscriptionHashAnchor &&
+      (matchedSubscriptionLink || primaryProviders.some((p) => p.id === linkedProviderId)),
+  );
 
   useEffect(() => {
-    if (!isSubscriptionAnchor) return;
-    navigate(`/subscriptions#provider-${encodeURIComponent(linkedProviderId)}`, { replace: true });
-  }, [isSubscriptionAnchor, linkedProviderId, navigate]);
+    if (!isSubscriptionHashAnchor) return;
+    navigate(`/subscriptions#provider-${encodeURIComponent(hashProviderId)}`, { replace: true });
+  }, [hashProviderId, isSubscriptionHashAnchor, navigate]);
 
   useEffect(() => {
     if (!providerLinkReady || appliedProviderLink.current === location) return;
     const handle = window.requestAnimationFrame(() => {
       appliedProviderLink.current = location;
-      selectProvider(linkedProviderId);
-      const el = document.getElementById(`provider-${linkedProviderId}`);
+      selectProvider(resolvedLinkedProviderId);
+      const el = document.getElementById(`provider-${resolvedLinkedProviderId}`);
       el?.scrollIntoView({ behavior: "smooth", block: "center" });
       el?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(handle);
-  }, [linkedProviderId, location, providerLinkReady, selectProvider]);
+  }, [location, providerLinkReady, resolvedLinkedProviderId, selectProvider]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1769,7 +1852,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       <div className={s.modelsSectionHeader}>
             <div>
               <p className={s.desc}>
-                管理 API Key、自定义中转与本地部署服务商。
+                管理账号订阅、API Key、自定义中转与本地部署服务商。
                 {modelInfo && (
                   <> 当前模型：<span className={s.inlineModelBadge}><ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={12} aria-hidden="true" /><b>{modelInfo.model}</b></span>（{modelInfo.provider}）</>
                 )}
@@ -1806,7 +1889,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           <div className={split.splitLayout}>
             <div className={split.catalogPane}>
               <div className={s.providerGridHeader}>
-                <div className={s.providerGridTitle}>预设服务商（共 {orderedProviders.length} 家）</div>
+                <div className={s.providerGridTitle}>服务商（共 {providerGroupCounts.all} 家）</div>
                 <div className={s.providerGridTools}>
                   <Input
                     className={s.providerSearchInput}
@@ -1833,6 +1916,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                   [
                     ["all", "全部"],
                     ["configured", "已配置"],
+                    ["subscription", "账号订阅"],
                     ["official", "官方直连"],
                     ["plan", "按月套餐"],
                     ["relay", "中转与聚合"],
@@ -1852,7 +1936,36 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 ))}
               </div>
               <div className={split.catalogScroll}>
-              {providerGroupFilter === "local" ? (
+              {providerGroupFilter === "subscription" ? (
+                filteredSubscriptionProviders.length > 0 ? (
+                  <div className={s.providerGroupSection} data-testid="models-subscription-group">
+                    <div className={s.providerGroupHeading}>账号订阅</div>
+                    <div className={split.catalogGrid}>
+                      {filteredSubscriptionProviders.map((provider) => (
+                        <SubscriptionProviderCard
+                          key={provider.id}
+                          provider={provider}
+                          active={selectedSubscriptionProvider?.id === provider.id}
+                          current={matchesSubscriptionProviderId(provider, currentProviderId)}
+                          onSelect={selectProvider}
+                          onKeyDown={handleProviderRowKeyDown}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className={s.providerPresetEmpty}>
+                    {providerSearch.trim()
+                      ? "没有找到匹配的账号订阅服务商"
+                      : (
+                        <>
+                          当前内核未返回可直连的账号订阅服务商，可前往{" "}
+                          <Link to="/subscriptions" className={s.link}>「账号订阅」</Link> 查看详情。
+                        </>
+                      )}
+                  </div>
+                )
+              ) : providerGroupFilter === "local" ? (
                 <>
                   <div className={split.localGuideBanner} data-testid="models-local-guide-banner">
                     <div className={split.localGuideCopy}>
@@ -1883,32 +1996,53 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                     </div>
                   )}
                 </>
-              ) : filteredProviders.length > 0 ? (
-                <DndContext
-                  sensors={providerDndSensors}
-                  collisionDetection={closestCenter}
-                  onDragEnd={handleProviderDragEnd}
-                >
-                  <SortableContext
-                    items={filteredProviders.map((provider) => provider.id)}
-                    strategy={rectSortingStrategy}
-                  >
-                    {groupProvidersForDisplay(filteredProviders).map((group, groupIndex) => (
-                      <div key={group.id} className={s.providerGroupSection}>
-                        <div className={s.providerGroupHeading}>{group.label}</div>
-                        <div className={split.catalogGrid}>
-                          {groupIndex === 0 ? addProviderCards : null}
-                          {group.items.map((provider) => renderProviderCard(provider, canReorderProviders))}
-                        </div>
-                      </div>
-                    ))}
-                  </SortableContext>
-                </DndContext>
               ) : (
-                <div className={split.catalogGrid}>
-                  {addProviderCards}
-                  <div className={s.providerPresetEmpty}>没有找到匹配的服务商</div>
-                </div>
+                <>
+                  {filteredSubscriptionProviders.length > 0 && (
+                    <div className={s.providerGroupSection} data-testid="models-subscription-group">
+                      <div className={s.providerGroupHeading}>账号订阅</div>
+                      <div className={split.catalogGrid}>
+                        {filteredSubscriptionProviders.map((provider) => (
+                          <SubscriptionProviderCard
+                            key={provider.id}
+                            provider={provider}
+                            active={selectedSubscriptionProvider?.id === provider.id}
+                            current={matchesSubscriptionProviderId(provider, currentProviderId)}
+                            onSelect={selectProvider}
+                            onKeyDown={handleProviderRowKeyDown}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {filteredProviders.length > 0 ? (
+                    <DndContext
+                      sensors={providerDndSensors}
+                      collisionDetection={closestCenter}
+                      onDragEnd={handleProviderDragEnd}
+                    >
+                      <SortableContext
+                        items={filteredProviders.map((provider) => provider.id)}
+                        strategy={rectSortingStrategy}
+                      >
+                        {groupProvidersForDisplay(filteredProviders).map((group, groupIndex) => (
+                          <div key={group.id} className={s.providerGroupSection}>
+                            <div className={s.providerGroupHeading}>{group.label}</div>
+                            <div className={split.catalogGrid}>
+                              {groupIndex === 0 ? addProviderCards : null}
+                              {group.items.map((provider) => renderProviderCard(provider, canReorderProviders))}
+                            </div>
+                          </div>
+                        ))}
+                      </SortableContext>
+                    </DndContext>
+                  ) : filteredSubscriptionProviders.length === 0 ? (
+                    <div className={split.catalogGrid}>
+                      {addProviderCards}
+                      <div className={s.providerPresetEmpty}>没有找到匹配的服务商</div>
+                    </div>
+                  ) : null}
+                </>
               )}
               </div>
               <div className={s.providerListHint}>
@@ -1927,7 +2061,17 @@ function ModelsSectionInner({ profile }: { profile: string }) {
               />
             </div>
 
-            {selectedProvider && (
+            {selectedSubscriptionProvider ? (
+              <div className={`${s.providerPresetPanel} ${split.detailSticky}`}>
+                <SubscriptionModelDetailPanel
+                  provider={selectedSubscriptionProvider}
+                  profile={profile}
+                  modelOptions={modelOptions}
+                  modelOptionsLoading={modelOptionsLoading}
+                  modelInfo={modelInfo}
+                />
+              </div>
+            ) : selectedProvider && (
               <div className={`${s.providerPresetPanel} ${split.detailSticky}`}>
                   <>
                     <div className={`${s.providerPresetHeader} ${split.detailHeader}`}>
@@ -2485,144 +2629,6 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   );
 }
 
-function SortableProviderPresetCard({
-  provider,
-  active,
-  configured,
-  envPending = false,
-  current,
-  canReorder,
-  showPromoBadges = true,
-  onSelect,
-  onKeyDown,
-}: {
-  provider: ProviderPreset;
-  active: boolean;
-  configured: boolean;
-  envPending?: boolean;
-  current: boolean;
-  canReorder: boolean;
-  showPromoBadges?: boolean;
-  onSelect: (providerId: string) => void;
-  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>, providerId: string) => void;
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({
-    id: provider.id,
-    disabled: !canReorder,
-  });
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-  };
-  const badge =
-    showPromoBadges && isPromotionActive(provider.promotion)
-      ? provider.promotion.badge
-      : undefined;
-  const protoTag = apiModeBadgeLabel(provider.apiMode);
-  const tooltip = [
-    `${provider.name} · ${provider.vendor}`,
-    provider.isCustom ? provider.vendor : "",
-    apiModeDisplayName(provider.apiMode),
-    provider.id === "nous"
-      ? (configured ? "已登录" : "未登录")
-      : (configured ? "已保存密钥" : envPending ? "读取密钥状态中…" : "未设置密钥"),
-    canReorder ? "可拖动排序" : "清空搜索后可拖动排序",
-  ].filter(Boolean).join(" · ");
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      id={`provider-${provider.id}`}
-      className={s.presetCard}
-      data-active={active}
-      data-current={current || undefined}
-      data-dragging={isDragging ? "true" : undefined}
-      role="button"
-      tabIndex={0}
-      title={tooltip}
-      onClick={() => onSelect(provider.id)}
-      onKeyDown={(event) => onKeyDown(event, provider.id)}
-      {...(canReorder ? listeners : {})}
-    >
-      <ProviderCardIcon provider={provider} />
-      <span className={s.presetCardName}>{provider.name}</span>
-      <span className={s.presetCardMeta}>
-        {protoTag && (
-          <span className={s.presetCardProtoTag} title={apiModeDisplayName(provider.apiMode)}>
-            {protoTag}
-          </span>
-        )}
-        {badge && (
-          <span className={s.presetCardBadge} data-badge={badge} aria-hidden>
-            合作
-          </span>
-        )}
-        {current
-          ? <span className={s.presetCardCurrent}>当前</span>
-          : configured && <span className={s.presetCardDot} aria-label={provider.id === "nous" ? "已登录" : "已保存密钥"} />}
-      </span>
-    </div>
-  );
-}
-
-function providerInitial(provider: ProviderPreset): string {
-  const source = provider.name.trim() || provider.id;
-  const first = Array.from(source)[0] ?? "?";
-  return /[a-z]/.test(first) ? first.toUpperCase() : first;
-}
-
-function ProviderCardIcon({ provider }: { provider: ProviderPreset }) {
-  const officialBrand = providerIconBrand(provider.icon);
-  const localIconUrl = getProviderIconUrl(provider.icon);
-  const remoteIconDataUrl = useRemoteProviderIcon(
-    !officialBrand && !localIconUrl ? provider.iconUrl : undefined,
-  );
-  if (officialBrand) {
-    return (
-      <span className={s.presetCardIcon} aria-hidden>
-        <ModelBrandIcon brand={officialBrand} size={16} />
-      </span>
-    );
-  }
-  const iconUrl = localIconUrl ?? remoteIconDataUrl;
-  if (iconUrl) {
-    return (
-      <img
-        className={s.presetCardIconImg}
-        src={iconUrl}
-        alt=""
-        aria-hidden
-        draggable={false}
-      />
-    );
-  }
-  const brand = resolveModelBrand({
-    model: provider.models?.[0]?.id,
-    provider: provider.id || provider.name,
-    baseUrl: provider.baseUrl,
-  });
-  if (brand !== "unknown") {
-    return (
-      <span className={s.presetCardIcon} aria-hidden>
-        <ModelBrandIcon brand={brand} size={16} />
-      </span>
-    );
-  }
-  return (
-    <span className={s.presetCardIcon} aria-hidden>
-      {providerInitial(provider)}
-    </span>
-  );
-}
-
 function AuxiliaryModelsPanel({
   config,
   modelInfo,
@@ -2985,34 +2991,6 @@ function EnvRow({ envKey, info, revealedValue, isEditing, editVal, onEdit, onEdi
           </>
         )}
       </div>
-    </div>
-  );
-}
-
-function ProbeResultRow({ probe, baseUrl }: { probe: { status: "ok" | "error" | "pending"; result?: ProviderProbeResult; message?: string }; baseUrl?: string }) {
-  if (probe.status === "pending") return null;
-  const result = probe.result;
-  if (probe.status === "ok" && result?.ok) {
-    return (
-      <div className={s.desc} style={{ marginTop: 8 }}>
-        ✓ 连接成功 · 延迟 {result.latency_ms} ms · 可用模型 {result.model_count} 个
-      </div>
-    );
-  }
-  const errorText = result?.error || probe.message || "未知错误";
-  const kindLabel: Record<string, string> = {
-    auth: "API Key 无效或没有权限",
-    timeout: "请求超时",
-    http: "HTTP 错误",
-    network: "网络连接失败",
-    unknown: "未知错误",
-  };
-  const kind = kindLabel[result?.error_kind ?? ""] ?? "请求失败";
-  const lanHint = localNetworkPermissionHint(errorText, baseUrl);
-  return (
-    <div className={s.desc} style={{ marginTop: 8, color: "var(--h-color-danger-fg)" }}>
-      ✗ {kind}{result?.status_code ? ` · HTTP ${result.status_code}` : ""}
-      {lanHint && <div style={{ marginTop: 4 }}>{lanHint}</div>}
     </div>
   );
 }

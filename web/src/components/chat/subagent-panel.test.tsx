@@ -797,4 +797,11 @@ describe("SubagentPanelContent modern redesign", () => {
     fireEvent.keyDown(offBtn, { key: "End" });
     expect(document.activeElement).toBe(zergBtn);
   });
+
+  it("H266: empty state copy lists Antigravity CLI (AGY) instead of legacy Gemini CLI", () => {
+    render(<SubagentPanelContent sessionId="sess-empty" subagents={[]} />);
+    const empty = screen.getByTestId("preview-rail-subagents-empty");
+    expect(empty.textContent).toContain("Antigravity CLI (AGY)");
+    expect(empty.textContent).not.toContain("Gemini CLI");
+  });
 });

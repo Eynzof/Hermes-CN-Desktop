@@ -137,4 +137,26 @@ describe("SessionStatusIcon", () => {
     expect(forcedSlot.getAttribute("data-animated")).toBe("true");
     expect(forcedSlot.querySelector("svg")?.getAttribute("class") ?? "").toContain("runningGlyph");
   });
+
+  it("H266: renders Plan A orbital gap spinner for running status without legacy half-circle fill", () => {
+    const { container } = render(<SessionStatusIcon status="running" />);
+    const svg = container.querySelector("svg");
+    expect(svg).not.toBeNull();
+
+    const track = svg?.querySelector("circle");
+    expect(track?.getAttribute("cx")).toBe("10");
+    expect(track?.getAttribute("cy")).toBe("10");
+    expect(track?.getAttribute("r")).toBe("7");
+    expect(track?.getAttribute("stroke")).toBe("currentColor");
+    expect(track?.getAttribute("stroke-opacity")).toBe("0.22");
+    expect(track?.getAttribute("stroke-width")).toBe("2.1");
+
+    const arc = svg?.querySelector("path");
+    expect(arc?.getAttribute("d")).toBe("M10 3A7 7 0 1 1 3.94 13.5");
+    expect(arc?.getAttribute("stroke")).toBe("currentColor");
+    expect(arc?.getAttribute("stroke-width")).toBe("2.1");
+    expect(arc?.getAttribute("stroke-linecap")).toBe("round");
+    expect(arc?.getAttribute("fill")).toBeNull();
+    expect(svg?.innerHTML).not.toContain("M10 4.5A5.5 5.5 0 0 1 10 15.5Z");
+  });
 });

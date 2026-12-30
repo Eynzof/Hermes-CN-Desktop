@@ -13,9 +13,12 @@ import {
   ModelBrandIcon,
 } from "@hermes/icons";
 import { Alert, Badge, Button, ButtonGroup, LoadingState } from "@hermes/shared-ui";
+import { SubscriptionDefaultModelBar } from "@/components/settings/subscription-default-model-bar";
+import { useSubscriptionModelOptions } from "@/components/settings/use-subscription-model-actions";
 import { useModelInfo } from "@/hooks/use-config";
 import { useLocalSubscriptionsDiscovery } from "@/hooks/use-local-subscriptions";
 import { useDisconnectOAuth, useOAuthProviders } from "@/hooks/use-oauth-providers";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { openExternalUrl } from "@/lib/external-links";
 import {
   buildOAuthDisconnectConfirm,
@@ -31,6 +34,7 @@ import {
   filterActionableLocalTools,
   getSubscriptionDisplayMeta,
   isInheritedOAuth,
+  matchesSubscriptionProviderId,
   partitionOAuthProviders,
 } from "@/lib/subscription-providers";
 import { readUiValue, writeUiValue } from "@/lib/ui-store";
@@ -70,8 +74,17 @@ function toolBrandModel(tool: DiscoveredLocalSubscriptionTool): { model?: string
 
 export function SubscriptionsSection() {
   const location = useLocation();
+  const profile = useActiveProfileName();
   const { data: providers, isLoading, isError, error, refetch, isFetching } = useOAuthProviders();
   const { data: modelInfo } = useModelInfo();
+  const hasConnectedSubscription = useMemo(
+    () => Boolean(providers?.some((p) => p.status.logged_in && p.flow !== "external")),
+    [providers],
+  );
+  const { data: modelOptions, isLoading: modelOptionsLoading } = useSubscriptionModelOptions(
+    profile,
+    hasConnectedSubscription,
+  );
   const localDiscovery = useLocalSubscriptionsDiscovery(true);
   const disconnect = useDisconnectOAuth();
   const { confirm } = useConfirm();
@@ -179,9 +192,10 @@ export function SubscriptionsSection() {
     const canDisconnect = canDisconnectOAuthProvider(provider);
     const expiry = formatProviderExpiry(provider);
     const accountEmail = provider.status.account_email || provider.status.email;
-    const isCurrent = modelInfo?.provider === provider.id;
+    const isCurrent = matchesSubscriptionProviderId(provider, modelInfo?.provider);
     const isAnchored = anchoredProviderId === provider.id;
     const isConnectedNous = provider.id === "nous" && provider.status.logged_in;
+    const showDefaultModelBar = provider.status.logged_in && !isConnectedNous;
     const accountCount = Array.isArray(provider.status.accounts)
       ? provider.status.accounts.length
       : 0;
@@ -330,6 +344,16 @@ export function SubscriptionsSection() {
           </div>
         )}
 
+        {showDefaultModelBar && (
+          <SubscriptionDefaultModelBar
+            provider={provider}
+            profile={profile}
+            modelOptions={modelOptions}
+            modelOptionsLoading={modelOptionsLoading}
+            modelInfo={modelInfo}
+          />
+        )}
+
         {isConnectedNous && (
           <div className={s.nousNestedPanel}>
             <NousPortalPanel
@@ -338,6 +362,14 @@ export function SubscriptionsSection() {
               hideOAuthHeader
               onReauthenticate={() => setLoginProvider(provider)}
             />
+            <div className={s.nousFooterLink}>
+              <Link
+                to={`/models?provider=${encodeURIComponent(provider.id)}`}
+                className={s.linkAction}
+              >
+                在模型页配置与测试 <CtrlArrowRightIcon size={12} aria-hidden="true" />
+              </Link>
+            </div>
           </div>
         )}
       </article>
