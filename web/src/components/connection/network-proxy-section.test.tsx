@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NetworkProxyStatus } from "@/lib/tauri-bridge";
@@ -338,5 +338,133 @@ describe("NetworkProxySection UI flows", () => {
     fireEvent.click(screen.getByRole("button", { name: "稍后重启" }));
     expect(screen.queryByTestId("proxy-restart-banner")).toBeNull();
     expect(screen.getByTestId("proxy-restart-reminder")).toBeTruthy();
+  });
+
+  it("scrolls and highlights #network-proxy only once without looping on edits or timer fadeout (P1-1)", async () => {
+    vi.useFakeTimers();
+    try {
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+      mountBridge();
+      transportMocks.fetchJSON.mockResolvedValue(makeCoreStatus());
+
+      render(
+        <MemoryRouter initialEntries={["/connection#network-proxy"]}>
+          <NetworkProxySection />
+        </MemoryRouter>,
+      );
+
+      // Flush initial microtasks (proxyGetStatus + core status)
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const section = screen.getByTestId("network-proxy-section");
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(section.getAttribute("data-highlighted")).toBe("true");
+
+      // Edit form controls while hash stays #network-proxy -> must NOT re-scroll
+      fireEvent.click(screen.getByRole("radio", { name: "手动配置" }));
+      fireEvent.change(screen.getByLabelText("代理主机"), { target: { value: "10.0.0.2" } });
+      fireEvent.change(screen.getByLabelText("代理端口"), { target: { value: "7899" } });
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+
+      // Advance past highlight fadeout (1800ms) and stay idle 4s -> highlight clears cleanly with 0 extra scrolls
+      await act(async () => {
+        vi.advanceTimersByTime(4500);
+      });
+      expect(section.getAttribute("data-highlighted")).toBeNull();
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not let hidden invalid manual bypass rules block saving or testing in direct/system modes (P1-2)", async () => {
+    const initial = makeStatus({
+      config: {
+        schemaVersion: 1,
+        mode: "system",
+        manual: { scheme: "http", host: "127.0.0.1", port: 7890, credentialRef: null },
+        bypass: [".corp.local"],
+      },
+    });
+    const savedDirect = makeStatus({
+      config: { ...initial.config, mode: "direct" },
+      savedVersion: 2,
+      desktopVersion: 2,
+    });
+    const bridge = mountBridge({
+      proxyGetStatus: vi.fn().mockResolvedValue(initial),
+      proxySaveConfig: vi.fn().mockResolvedValue(savedDirect),
+    });
+    transportMocks.fetchJSON.mockResolvedValue(makeCoreStatus());
+
+    render(
+      <MemoryRouter>
+        <NetworkProxySection />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole("radio", { name: "手动配置" });
+    fireEvent.click(screen.getByRole("radio", { name: "手动配置" }));
+    fireEvent.change(screen.getByLabelText("自定义绕过规则"), {
+      target: { value: "*.192.168.1.1" },
+    });
+
+    expect(screen.getByTestId("proxy-validation-error")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "保存代理配置" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Switch to Direct -> hidden invalid bypass must not block Save or Test
+    fireEvent.click(screen.getByRole("radio", { name: "直连" }));
+    expect(screen.queryByTestId("proxy-validation-error")).toBeNull();
+    expect((screen.getByRole("button", { name: "保存代理配置" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "测试代理连通性" }) as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "保存代理配置" }));
+    await waitFor(() => {
+      expect(bridge.proxySaveConfig).toHaveBeenCalledWith({
+        config: {
+          schemaVersion: 1,
+          mode: "direct",
+          manual: { scheme: "http", host: "127.0.0.1", port: 7890, credentialRef: null },
+          bypass: [".corp.local"],
+        },
+        restartGateway: false,
+      });
+    });
+  });
+
+  it("clears dirty local draft on resetToSystem even when Rust reuses the same savedVersion (P2-1)", async () => {
+    const initial = makeStatus({ savedVersion: 1, desktopVersion: 1 });
+    mountBridge({
+      proxyGetStatus: vi.fn().mockResolvedValue(initial),
+      // Rust can_reuse returns the exact same savedVersion: 1!
+      proxyResetToSystem: vi.fn().mockResolvedValue(initial),
+    });
+    transportMocks.fetchJSON.mockResolvedValue(makeCoreStatus());
+
+    render(
+      <MemoryRouter>
+        <NetworkProxySection />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole("radio", { name: "手动配置" });
+    fireEvent.click(screen.getByRole("radio", { name: "手动配置" }));
+    fireEvent.change(screen.getByLabelText("代理主机"), { target: { value: "10.0.0.9" } });
+    fireEvent.change(screen.getByLabelText("代理端口"), { target: { value: "9999" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认（跟随系统）" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("radio", { name: "跟随系统" }).getAttribute("aria-checked")).toBe("true");
+    });
+
+    // Switching back to Manual confirms dirty host/port draft was cleanly reset
+    fireEvent.click(screen.getByRole("radio", { name: "手动配置" }));
+    expect((screen.getByLabelText("代理主机") as HTMLInputElement).value).toBe("127.0.0.1");
+    expect((screen.getByLabelText("代理端口") as HTMLInputElement).value).toBe("7890");
   });
 });

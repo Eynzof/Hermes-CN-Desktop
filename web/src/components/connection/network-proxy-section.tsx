@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInRouterContext, useLocation } from "react-router-dom";
 import type { NetworkProxyMode } from "@hermes/protocol";
 import {
@@ -54,11 +54,13 @@ const MODE_BADGE_LABELS: Record<NetworkProxyMode, string> = {
 
 function RouterHashObserver({ onTargetHash }: { onTargetHash: () => void }) {
   const location = useLocation();
+  const onTargetHashRef = useRef(onTargetHash);
+  onTargetHashRef.current = onTargetHash;
   useEffect(() => {
     if (location.hash === "#network-proxy") {
-      onTargetHash();
+      onTargetHashRef.current();
     }
-  }, [location.hash, onTargetHash]);
+  }, [location.key, location.hash]);
   return null;
 }
 
@@ -89,6 +91,7 @@ export function NetworkProxySection() {
     backendReady,
     connectionMode,
     desktopStatus,
+    configSyncSeq,
     desktopLoading,
     desktopError,
     configCorrupt,
@@ -126,35 +129,52 @@ export function NetworkProxySection() {
   });
   const [bypassText, setBypassText] = useState("");
   const [testTargetChoice, setTestTargetChoice] = useState<DraftTestTargetChoice>("both");
-  const syncedVersionRef = useRef<number | null>(null);
+  const syncedKeyRef = useRef<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!desktopStatus) return;
-    if (syncedVersionRef.current === desktopStatus.savedVersion) return;
-    syncedVersionRef.current = desktopStatus.savedVersion;
+    const syncKey = `${desktopStatus.savedVersion}:${configSyncSeq}`;
+    if (syncedKeyRef.current === syncKey) return;
+    syncedKeyRef.current = syncKey;
     const next = configToDraft(desktopStatus.config);
     setMode(next.mode);
     setManualDraft(next.manual);
     setBypassText(next.bypassText);
-  }, [desktopStatus]);
+  }, [desktopStatus, configSyncSeq]);
 
-  const highlightAndScroll = useRef(() => {
+  const highlightAndScroll = useCallback(() => {
     sectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     setHighlighted(true);
-    window.setTimeout(() => setHighlighted(false), 1800);
-  });
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlighted(false);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (inRouter || typeof window === "undefined") return;
     const checkHash = () => {
       if (window.location.hash === "#network-proxy" || window.location.hash.endsWith("#network-proxy")) {
-        highlightAndScroll.current();
+        highlightAndScroll();
       }
     };
     checkHash();
     window.addEventListener("hashchange", checkHash);
     return () => window.removeEventListener("hashchange", checkHash);
-  }, [inRouter]);
+  }, [inRouter, highlightAndScroll]);
 
   const built = useMemo(
     () =>
@@ -163,8 +183,9 @@ export function NetworkProxySection() {
         manualDraft,
         bypassText,
         fallbackManual: desktopStatus?.config.manual ?? DEFAULT_MANUAL_PROXY,
+        fallbackBypass: desktopStatus?.config.bypass ?? [],
       }),
-    [bypassText, desktopStatus?.config.manual, manualDraft, mode],
+    [bypassText, desktopStatus?.config.bypass, desktopStatus?.config.manual, manualDraft, mode],
   );
 
   const busy = saving || restarting || resetting || testingDesktop;
@@ -227,7 +248,7 @@ export function NetworkProxySection() {
       data-highlighted={highlighted ? "true" : undefined}
       aria-label="网络代理"
     >
-      {inRouter ? <RouterHashObserver onTargetHash={() => highlightAndScroll.current()} /> : null}
+      {inRouter ? <RouterHashObserver onTargetHash={highlightAndScroll} /> : null}
 
       <div className={s.card}>
         <div className={s.cardHeader}>

@@ -439,21 +439,21 @@ export function buildNetworkProxyConfig(params: {
   manualDraft: ManualProxyDraft;
   bypassText: string;
   fallbackManual?: NetworkProxyConfig["manual"];
+  fallbackBypass?: readonly string[];
 }): ConfigBuildResult {
   const bypassResult = parseBypassInput(params.bypassText);
-  if (!bypassResult.ok) {
-    return {
-      ok: false,
-      field: "bypass",
-      code: bypassResult.code,
-      message: bypassResult.message,
-    };
-  }
-
   const manualCheck = validateManualProxyDraft(params.manualDraft);
   if (params.mode === "manual") {
     if (!manualCheck.ok) {
       return manualCheck;
+    }
+    if (!bypassResult.ok) {
+      return {
+        ok: false,
+        field: "bypass",
+        code: bypassResult.code,
+        message: bypassResult.message,
+      };
     }
     return {
       ok: true,
@@ -469,6 +469,9 @@ export function buildNetworkProxyConfig(params: {
   const safeManual = manualCheck.ok
     ? manualCheck.manual
     : { ...(params.fallbackManual ?? DEFAULT_MANUAL_PROXY), credentialRef: null as null };
+  const safeBypass = bypassResult.ok
+    ? bypassResult.entries
+    : [...(params.fallbackBypass ?? [])];
 
   return {
     ok: true,
@@ -476,7 +479,7 @@ export function buildNetworkProxyConfig(params: {
       schemaVersion: 1,
       mode: params.mode,
       manual: safeManual,
-      bypass: bypassResult.entries,
+      bypass: safeBypass,
     },
   };
 }

@@ -132,11 +132,12 @@ export async function getNetworkProxyStatus(
   options?: { signal?: AbortSignal },
 ): Promise<CoreNetworkProxyStatus | null> {
   try {
-    const raw = await transport.fetchJSON(
-      NETWORK_PROXY_STATUS_PATH,
-      { method: "GET", signal: options?.signal },
-      CoreNetworkProxyStatus,
-    );
+    // Omit the throwing parser argument so incompatible or malformed 200
+    // payloads degrade silently to null through safeParse instead of throwing.
+    const raw = await transport.fetchJSON<unknown>(NETWORK_PROXY_STATUS_PATH, {
+      method: "GET",
+      signal: options?.signal,
+    });
     const parsed = CoreNetworkProxyStatus.safeParse(raw);
     return parsed.success ? parsed.data : null;
   } catch (error) {

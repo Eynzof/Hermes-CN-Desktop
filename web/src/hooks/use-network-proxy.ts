@@ -79,6 +79,7 @@ export function useNetworkProxy() {
   );
 
   const [desktopStatus, setDesktopStatus] = useState<NetworkProxyStatus | null>(null);
+  const [configSyncSeq, setConfigSyncSeq] = useState<number>(0);
   const [desktopLoading, setDesktopLoading] = useState<boolean>(desktopSupported);
   const [desktopError, setDesktopError] = useState<string | null>(null);
   const [configCorrupt, setConfigCorrupt] = useState<boolean>(false);
@@ -280,6 +281,8 @@ export function useNetworkProxy() {
     ): Promise<NetworkProxyStatus | null> => {
       const activeBridge = readDesktopProxyBridge();
       if (!activeBridge) return null;
+      const writeSeq = ++desktopSeqRef.current;
+      setDesktopLoading(false);
       const shouldRestart = options?.restartGateway === true;
       if (shouldRestart) setRestarting(true);
       else setSaving(true);
@@ -290,11 +293,14 @@ export function useNetworkProxy() {
           config,
           restartGateway: shouldRestart,
         });
-        setDesktopStatus(next);
-        setConfigCorrupt(false);
-        setDesktopError(null);
-        setRestartDismissed(false);
-        syncRevertTracking(next, revertTargetRef.current);
+        if (writeSeq === desktopSeqRef.current) {
+          setDesktopStatus(next);
+          setConfigSyncSeq((n) => n + 1);
+          setConfigCorrupt(false);
+          setDesktopError(null);
+          setRestartDismissed(false);
+          syncRevertTracking(next, revertTargetRef.current);
+        }
 
         if (shouldRestart) {
           await afterManagedRestart();
@@ -348,18 +354,23 @@ export function useNetworkProxy() {
     async (options?: { restartGateway?: boolean }): Promise<NetworkProxyStatus | null> => {
       const activeBridge = readDesktopProxyBridge();
       if (!activeBridge) return null;
+      const writeSeq = ++desktopSeqRef.current;
+      setDesktopLoading(false);
       const shouldRestart = options?.restartGateway === true;
       setResetting(true);
       setActionError(null);
       setActionMessage(null);
       try {
         const next = await activeBridge.proxyResetToSystem({ restartGateway: shouldRestart });
-        setDesktopStatus(next);
-        setConfigCorrupt(false);
-        setDesktopError(null);
-        setDesktopTestResults([]);
-        setRestartDismissed(false);
-        syncRevertTracking(next, revertTargetRef.current);
+        if (writeSeq === desktopSeqRef.current) {
+          setDesktopStatus(next);
+          setConfigSyncSeq((n) => n + 1);
+          setConfigCorrupt(false);
+          setDesktopError(null);
+          setDesktopTestResults([]);
+          setRestartDismissed(false);
+          syncRevertTracking(next, revertTargetRef.current);
+        }
         if (shouldRestart) {
           await afterManagedRestart();
         }
@@ -383,6 +394,8 @@ export function useNetworkProxy() {
     async (options?: { restartGateway?: boolean }): Promise<NetworkProxyStatus | null> => {
       const activeBridge = readDesktopProxyBridge();
       if (!activeBridge) return null;
+      const writeSeq = ++desktopSeqRef.current;
+      setDesktopLoading(false);
       const shouldRestart = options?.restartGateway === true;
       setResetting(true);
       setActionError(null);
@@ -404,12 +417,15 @@ export function useNetworkProxy() {
           config: directConfig,
           restartGateway: shouldRestart,
         });
-        setDesktopStatus(next);
-        setConfigCorrupt(false);
-        setDesktopError(null);
-        setDesktopTestResults([]);
-        setRestartDismissed(false);
-        syncRevertTracking(next, revertTargetRef.current);
+        if (writeSeq === desktopSeqRef.current) {
+          setDesktopStatus(next);
+          setConfigSyncSeq((n) => n + 1);
+          setConfigCorrupt(false);
+          setDesktopError(null);
+          setDesktopTestResults([]);
+          setRestartDismissed(false);
+          syncRevertTracking(next, revertTargetRef.current);
+        }
         if (shouldRestart) {
           await afterManagedRestart();
         }
@@ -470,6 +486,7 @@ export function useNetworkProxy() {
     backendReady,
     connectionMode,
     desktopStatus,
+    configSyncSeq,
     desktopLoading,
     desktopError,
     configCorrupt,

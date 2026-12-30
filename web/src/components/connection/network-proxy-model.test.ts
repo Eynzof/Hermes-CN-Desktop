@@ -129,6 +129,36 @@ describe("network-proxy-model validation & parsing", () => {
     }
   });
 
+  it("falls back hidden invalid bypass rules in direct/system modes while still blocking manual mode (P1-2)", () => {
+    const manualInvalid = buildNetworkProxyConfig({
+      mode: "manual",
+      manualDraft: { scheme: "http", host: "127.0.0.1", port: "7890" },
+      bypassText: "*.192.168.1.1",
+      fallbackManual: DEFAULT_NETWORK_PROXY_CONFIG.manual,
+      fallbackBypass: [".corp.local"],
+    });
+    expect(manualInvalid.ok).toBe(false);
+    if (!manualInvalid.ok) {
+      expect(manualInvalid.field).toBe("bypass");
+    }
+
+    for (const nonManualMode of ["direct", "system"] as const) {
+      const res = buildNetworkProxyConfig({
+        mode: nonManualMode,
+        manualDraft: { scheme: "http", host: "bad@host", port: "99999" },
+        bypassText: "*.192.168.1.1",
+        fallbackManual: DEFAULT_NETWORK_PROXY_CONFIG.manual,
+        fallbackBypass: [".corp.local"],
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.config.mode).toBe(nonManualMode);
+        expect(res.config.manual).toEqual(DEFAULT_NETWORK_PROXY_CONFIG.manual);
+        expect(res.config.bypass).toEqual([".corp.local"]);
+      }
+    }
+  });
+
   it("maps all 9 probe statuses and all 3 routes cleanly", () => {
     for (const status of NETWORK_PROXY_PROBE_STATUSES) {
       const desc = describeProbeStatus(status, status === "target_responded_auth_or_limit" ? 429 : 200);

@@ -86,11 +86,10 @@ describe("Core network proxy API protocol contracts", () => {
       fetchJSON: vi.fn().mockRejectedValue(new Error("HTTP 404: Not Found")),
     };
     await expect(getNetworkProxyStatus(transport404)).resolves.toBeNull();
-    expect(transport404.fetchJSON).toHaveBeenCalledWith(
-      NETWORK_PROXY_STATUS_PATH,
-      { method: "GET", signal: undefined },
-      CoreNetworkProxyStatus,
-    );
+    expect(transport404.fetchJSON).toHaveBeenCalledWith(NETWORK_PROXY_STATUS_PATH, {
+      method: "GET",
+      signal: undefined,
+    });
 
     const transport405 = {
       fetchJSON: vi.fn().mockRejectedValue(new Error("HTTP 405: Method Not Allowed")),
@@ -106,6 +105,17 @@ describe("Core network proxy API protocol contracts", () => {
       fetchJSON: vi.fn().mockResolvedValue({}),
     };
     await expect(getNetworkProxyStatus(transportMalformed)).resolves.toBeNull();
+  });
+
+  it("silently degrades to null on malformed 200 payload even when transport invokes parser (P2-3)", async () => {
+    const realisticTransport = {
+      fetchJSON: vi.fn(async (_path, _init, parser) => {
+        const raw = { unexpected: "legacy-non-proxy-payload" };
+        return parser ? parser.parse(raw) : raw;
+      }),
+    };
+
+    await expect(getNetworkProxyStatus(realisticTransport)).resolves.toBeNull();
   });
 
   it("sends strictly validated JSON body in probeNetworkProxy", async () => {

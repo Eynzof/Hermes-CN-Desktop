@@ -361,4 +361,44 @@ describe("useNetworkProxy", () => {
     expect(result.current.desktopSupported).toBe(false);
     expect(result.current.desktopLoading).toBe(false);
   });
+
+  it("prevents an in-flight slow refreshDesktop from overwriting a newer save/reset write (P2-2)", async () => {
+    let resolveSlowGet!: (status: NetworkProxyStatus) => void;
+    const slowGetPromise = new Promise<NetworkProxyStatus>((resolve) => {
+      resolveSlowGet = resolve;
+    });
+    const manualConfig = makeManualConfig();
+    const savedStatus = makeDesktopStatus({
+      config: manualConfig,
+      savedVersion: 2,
+      desktopVersion: 2,
+      gatewayVersion: 1,
+      gatewayRestartRequired: true,
+    });
+    installDesktopBridge({
+      proxyGetStatus: vi.fn().mockReturnValueOnce(slowGetPromise),
+      proxySaveConfig: vi.fn().mockResolvedValueOnce(savedStatus),
+    });
+    transportMocks.fetchJSON.mockRejectedValue(new Error("HTTP 404: Not Found"));
+
+    const { result } = renderHook(() => useNetworkProxy());
+    expect(result.current.desktopLoading).toBe(true);
+
+    // Perform write BEFORE slow initial proxyGetStatus resolves
+    await act(async () => {
+      await result.current.saveConfig(manualConfig);
+    });
+    expect(result.current.desktopStatus?.savedVersion).toBe(2);
+    expect(result.current.desktopStatus?.config.mode).toBe("manual");
+    expect(result.current.desktopLoading).toBe(false);
+
+    // Now the stale initial refresh resolves -> MUST NOT clobber v2 manual status
+    await act(async () => {
+      resolveSlowGet(makeDesktopStatus({ savedVersion: 1 }));
+      await slowGetPromise;
+    });
+
+    expect(result.current.desktopStatus?.savedVersion).toBe(2);
+    expect(result.current.desktopStatus?.config.mode).toBe("manual");
+  });
 });
