@@ -174,6 +174,9 @@ impl TerminalManager {
             shell: meta.shell.clone(),
             cwd: meta.cwd.clone(),
             profile: meta.profile.clone(),
+            hermes_home: meta.hermes_home.clone(),
+            hermes_bin: meta.hermes_bin.clone(),
+            hermes_ready: meta.hermes_ready,
             pid: child.process_id(),
             created_at_ms: now_ms(),
             alive: true,
@@ -364,6 +367,8 @@ pub(super) mod tests {
             cwd: dir.display().to_string(),
             shell: "/bin/sh".into(),
             hermes_home: dir.display().to_string(),
+            hermes_bin: None,
+            hermes_ready: false,
             managed_runtime: None,
         };
         manager.start(cmd, PtySize::default(), &meta, None, emit)
@@ -396,6 +401,7 @@ pub(super) mod tests {
             value,
             serde_json::json!({
                 "terminalId":"a", "profile":"test", "cwd":dir.path(), "shell":"/bin/sh",
+                "hermesHome":dir.path(), "hermesBin":null, "hermesReady":false,
                 "pid":pid, "alive":true, "exitCode":null, "createdAtMs":list[0].created_at_ms, "lastSeq":1
             })
         );
