@@ -9,8 +9,8 @@ export interface RemoteErrorContext {
   now?: number;
 }
 
-/** Local-only matching. Each supplied constraint must hold, with alternatives
- * within each list. No error message is sent to the configuration service. */
+/** A status code or literal substring can identify an active hint for this
+ * source. No error message is sent to the configuration service. */
 export function matchRemoteErrorHints({
   source,
   statusCode,
@@ -24,8 +24,8 @@ export function matchRemoteErrorHints({
   return extensions.errorHints.entries.filter(({ match, expiresAt }) => {
     if (expiresAt && Date.parse(expiresAt) <= now) return false;
     if (match.source !== "any" && match.source !== source) return false;
-    if (match.statusCodes && (statusCode == null || !match.statusCodes.includes(statusCode))) return false;
-    if (match.substrings && !match.substrings.some((part) => text.includes(part.toLowerCase()))) return false;
-    return true;
+    const statusMatched = statusCode != null && match.statusCodes?.includes(statusCode) === true;
+    const substringMatched = match.substrings?.some((part) => text.includes(part.toLowerCase())) ?? false;
+    return statusMatched || substringMatched;
   }).sort((a, b) => b.priority - a.priority);
 }

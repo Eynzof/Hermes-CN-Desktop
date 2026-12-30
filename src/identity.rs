@@ -163,6 +163,15 @@ mod tests {
         );
         assert_eq!(app.site_base_url, "https://desktop.hermesagent.org.cn");
         assert_eq!(app.ui_base_url, "https://desktop.hermesagent.org.cn/ui");
+        assert_eq!(
+            app.model_catalog_url,
+            "https://hermes-hub.wanderminds.cn/config/v1/model-catalog.json"
+        );
+        assert_eq!(app.skills_registry_url, "https://hermes-hub.wanderminds.cn");
+        assert_eq!(
+            app.skills_registry_root_key,
+            "QesTTLLbNJwo/dyrhtS6d8m7gbRl7nBPIwIWyLn8aPU="
+        );
         assert_eq!(app.shell_update_endpoint, "https://hot-update.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}");
         assert_eq!(
             app.control_hosts,
