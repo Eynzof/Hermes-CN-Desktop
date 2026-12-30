@@ -270,7 +270,7 @@ export interface EvaluatedLkgCache {
 export async function evaluateLkgCacheForSync(
   lkg: RemoteConfigLkgCache,
   expectedChannel: RemoteConfigChannel,
-  expectedManifestUrl: string,
+  expectedManifestUrls: string | readonly string[],
 ): Promise<EvaluatedLkgCache> {
   const invalidResult = (): EvaluatedLkgCache => ({
     trust: UNVERIFIED_LKG_TRUST,
@@ -286,7 +286,19 @@ export async function evaluateLkgCacheForSync(
     mutatedCache: true,
   });
 
-  if (lkg.channel !== expectedChannel || lkg.manifestUrl !== expectedManifestUrl || !lkg.manifest) {
+  const allowedUrls =
+    typeof expectedManifestUrls === "string"
+      ? expectedManifestUrls
+        ? [expectedManifestUrls]
+        : []
+      : expectedManifestUrls.filter(Boolean);
+
+  if (
+    lkg.channel !== expectedChannel ||
+    allowedUrls.length === 0 ||
+    !allowedUrls.includes(lkg.manifestUrl) ||
+    !lkg.manifest
+  ) {
     return invalidResult();
   }
   const parsedManifest = RemoteConfigManifestSchema.safeParse(lkg.manifest);
