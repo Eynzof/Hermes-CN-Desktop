@@ -494,6 +494,29 @@ describe("ShellBrandHeader", () => {
           error: { code: "source_unconfigured", message: "未配置", detail: "token missing" },
         },
       },
+      {
+        name: "multi-component check where warnings contains verification_failed alongside source_unconfigured",
+        state: {
+          ...baseState,
+          phase: "error",
+          targets: [],
+          warnings: [
+            { code: "source_unconfigured", message: "未配置", detail: "token missing" },
+            { code: "verification_failed", message: "校验未通过", detail: "signature mismatch" },
+          ],
+          error: { code: "source_unconfigured", message: "未配置", detail: "token missing" },
+        },
+      },
+      {
+        name: "generic network_error without matching check warnings",
+        state: {
+          ...baseState,
+          phase: "error",
+          targets: [],
+          warnings: [],
+          error: { code: "network_error", message: "网络异常", detail: "connection reset" },
+        },
+      },
     ];
 
     for (const item of activeCases) {
@@ -513,5 +536,30 @@ describe("ShellBrandHeader", () => {
         attention: true,
       });
     }
+
+    // Generic check-stage error WITH matching warnings[0] remains passive neutral.
+    const checkNetworkWarning = {
+      code: "network_error",
+      message: "网络异常",
+      detail: "dns lookup failed",
+    };
+    expect(
+      resolveVersionTag(
+        {
+          ...baseState,
+          phase: "error",
+          targets: [],
+          warnings: [checkNetworkWarning],
+          error: checkNetworkWarning,
+        },
+        true,
+        "v1.1.0",
+      ),
+    ).toMatchObject({
+      tone: "neutral",
+      iconKind: "none",
+      label: "v1.1.0",
+      attention: false,
+    });
   });
 });

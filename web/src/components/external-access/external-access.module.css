@@ -220,7 +220,9 @@
   border-radius: var(--h-radius-md);
   background: var(--h-bg-code);
   min-width: 0;
+  transition: border-color 150ms ease;
 }
+.cmdBar:focus-within { border-color: var(--h-accent-border); }
 
 .cmdScrollWrap {
   position: relative;
@@ -240,7 +242,8 @@
   border-radius: var(--h-radius-xs);
 }
 .cmdLeft::-webkit-scrollbar { display: none; }
-.cmdLeft:focus-visible { outline: 1px solid var(--h-line-strong); outline-offset: 0; }
+.cmdLeft:focus,
+.cmdLeft:focus-visible { outline: none; }
 
 .cmdLeft[data-overflow-left="false"][data-overflow-right="true"] {
   -webkit-mask-image: linear-gradient(to right, var(--h-text) 0, var(--h-text) calc(100% - 24px), transparent 100%);

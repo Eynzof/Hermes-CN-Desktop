@@ -152,6 +152,9 @@ describe("CliShimCard command bar overflow cue (RC1-P2-04)", () => {
     expect(css).toContain('.cmdLeft[data-overflow-left="false"][data-overflow-right="true"]');
     expect(css).toContain('.cmdBar:hover .cmdScrollTrack');
     expect(css).toContain('.cmdBar:focus-within .cmdScrollTrack');
+    expect(css).toContain('.cmdBar:focus-within { border-color: var(--h-accent-border); }');
+    expect(css).toMatch(/\.cmdLeft:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+    expect(css).not.toMatch(/outline\s*:\s*\d+px/);
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(css).not.toMatch(/\brgba?\s*\(/i);
   });

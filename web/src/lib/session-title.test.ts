@@ -246,5 +246,71 @@ describe("session title helpers", () => {
         preview: "请解释一下 Hermes UI Image 的协议格式",
       }),
     ).toBe("请解释一下 Hermes UI Image 的协议格式");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-prose-tag-mid",
+        title: null,
+        preview: "请帮我修一下 [Hermes UI Image] 显示在侧边栏的 bug",
+      }),
+    ).toBe("请帮我修一下 [Hermes UI Image] 显示在侧边栏的 bug");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-prose-tag-end",
+        title: null,
+        preview: "请解释一下什么是 [Hermes UI Image]",
+      }),
+    ).toBe("请解释一下什么是 [Hermes UI Image]");
+  });
+
+  it("falls back to image title when preview is truncated to ellipsis right after closing tag", () => {
+    expect(
+      sessionDisplayTitle({
+        id: "s-after-close-1",
+        title: null,
+        preview: "[Hermes UI Image] name=rc1-icon.png description: ok [/Hermes UI Image]...",
+      }),
+    ).toBe("图片：rc1-icon.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-after-close-2",
+        title: null,
+        preview: "[Hermes UI Image] name=rc1-icon.png description: ok [/Hermes UI Image] ...",
+      }),
+    ).toBe("图片：rc1-icon.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-after-close-3",
+        title: null,
+        preview: "[Hermes UI Image] name=rc1-icon.png description: ok [/Hermes UI Image]…",
+      }),
+    ).toBe("图片：rc1-icon.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-after-close-noname",
+        title: null,
+        preview: "[Hermes UI Image] name= description: ok [/Hermes UI Image]...",
+      }),
+    ).toBe("图片对话");
+  });
+
+  it("handles large adversarial unclosed/whitespace inputs in linear time (< 50ms)", () => {
+    const cases = [
+      `${"[The user attached an image".repeat(20_000)} [Hermes UI Image] name=a.png [/Hermes UI Image]`,
+      `[Hermes UI Image] name=a${" ".repeat(50_000)}x`,
+      "[Hermes UI Image]".repeat(20_000),
+      `[Hermes UI Image] name=a.png [/Hermes UI Image] ${".".repeat(50_000)}a`,
+    ];
+
+    for (const input of cases) {
+      const start = performance.now();
+      sessionDisplayTitle({ id: "s-perf", title: null, preview: input });
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(50);
+    }
   });
 });
