@@ -10,8 +10,10 @@ const PRIMARY: &str = "hermes";
 const ALTERNATE: &str = "hermes-desktop";
 #[cfg(unix)]
 const MARKER: &str = "# hermes-cn-desktop-managed-shim";
+#[cfg(any(windows, test))]
+const WINDOWS_MARKER: &str = ":: hermes-cn-desktop-managed-shim";
 #[cfg(windows)]
-const MARKER: &str = ":: hermes-cn-desktop-managed-shim";
+const MARKER: &str = WINDOWS_MARKER;
 
 pub(super) fn validate_name(name: Option<&str>) -> AppResult<&'static str> {
     match name {
@@ -231,6 +233,11 @@ impl ShimLocation {
                 Ok(changed) => result.path_updated = changed,
                 Err(_) => return Ok(result.failed("命令已安装，但无法安全更新用户 PATH。")),
             }
+            #[cfg(windows)]
+            if result.path_updated {
+                // A hung receiver must not block the async executor.
+                let _ = tokio::task::spawn_blocking(notify_environment_change).await;
+            }
         }
         result.ok = true;
         Ok(result)
@@ -311,6 +318,27 @@ impl ShimLocation {
     }
 }
 
+#[cfg(windows)]
+fn notify_environment_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    // SAFETY: windows-sys supplies user32.dll's extern "system" binding.
+    // The wide, NUL-terminated literal is static. No result buffer is needed.
+    // A notification timeout does not undo the completed HKCU write.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            windows_sys::w!("Environment") as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -373,7 +401,10 @@ exec {binary} "$@"
 }
 
 #[cfg(windows)]
-fn script(root: &Path, home: &Path, binary: &Path) -> String {
+use windows_script as script;
+
+#[cfg(any(windows, test))]
+fn windows_script(root: &Path, home: &Path, binary: &Path) -> String {
     // Only the fixed JSON reader is parsed by PowerShell. Values travel in
     // environment variables. Forward the original argument tail once, outside
     // FOR/IF blocks and without CALL, delayed expansion or an extra cmd /c.
@@ -395,16 +426,16 @@ fn script(root: &Path, home: &Path, binary: &Path) -> String {
     .collect::<Vec<_>>()
     .join(" ");
     format!(r#"@echo off
-{MARKER}
+{WINDOWS_MARKER}
 setlocal DisableDelayedExpansion
 set "HC_OLD_CP="
-for /f "tokens=2 delims=:" %%C in ('chcp') do set "HC_OLD_CP=%%C"
-chcp 65001 >nul
+for /f "tokens=2 delims=:" %%C in ('chcp 2^>nul') do for /f "tokens=1" %%P in ("%%C") do set "HC_OLD_CP=%%P"
+chcp 65001 >nul 2>nul
 if not defined HERMES_HOME set "HERMES_HOME={home}"
 set "HC_RECORD={record}"
 set "HC_BIN={binary}"
 for /f "delims=" %%F in ('%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -Command "{resolve}" 2^>nul') do set "HC_BIN=%%F"
-if defined HC_OLD_CP chcp %HC_OLD_CP% >nul
+if defined HC_OLD_CP if not "%HC_OLD_CP%"=="0" chcp %HC_OLD_CP% >nul 2>nul
 "%HC_BIN%" %*
 exit /b %errorlevel%
 "#, home=quote(home), record=quote(&root.join("current.json")), binary=quote(binary)).replace('\n', "\r\n")
@@ -413,6 +444,18 @@ exit /b %errorlevel%
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_launcher_keeps_code_page_errors_out_of_stdio() {
+        let root = Path::new(r"C:\Hermes CN");
+        let cmd = windows_script(root, root, &root.join("hermes.exe"));
+        assert!(cmd.contains("'chcp 2^>nul'"));
+        assert!(cmd.contains("chcp 65001 >nul 2>nul"));
+        assert!(cmd.contains(
+            r#"if defined HC_OLD_CP if not "%HC_OLD_CP%"=="0" chcp %HC_OLD_CP% >nul 2>nul"#
+        ));
+        assert_eq!(cmd.matches("%*").count(), 1);
+    }
 
     #[test]
     fn command_names_are_an_exact_allowlist() {

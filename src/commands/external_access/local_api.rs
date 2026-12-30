@@ -1,6 +1,7 @@
 //! Only reveal() may serialize the key. Keep parser errors, debug output,
 //! proxy settings, redirects and response bodies out of that data path.
 mod env;
+mod yaml;
 
 use super::{checks::ExternalCheckResult, AppError, AppResult};
 use crate::store_atomic::{read_regular, write_atomic};
@@ -13,6 +14,7 @@ const HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 8642;
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(400);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+static SETTINGS_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -67,8 +69,30 @@ struct Config {
 
 impl Config {
     fn read(home: &Path) -> AppResult<Self> {
+        let _guard = SETTINGS_IO.lock()?;
         let bytes = read_regular(&home.join(".env"))?.unwrap_or_default();
-        env::parse(&bytes).map(|doc| doc.config)
+        let mut config = env::parse(&bytes)?.config;
+        let yaml = read_regular(&home.join("config.yaml"))?.unwrap_or_default();
+        // With no explicit YAML switch, a usable legacy key alone can
+        // start Core, even if the old desktop wrote ENABLED=false.
+        config.enabled =
+            yaml::enabled(&yaml)?.unwrap_or_else(|| config.enabled || config.usable_key(16));
+        Ok(config)
+    }
+
+    fn usable_key(&self, min: usize) -> bool {
+        let Some(key) = self.key.as_deref().map(str::trim) else {
+            return false;
+        };
+        let lower = key.to_ascii_lowercase();
+        key.chars().count() >= min
+            && !(lower.starts_with("your_") && lower.ends_with("_here"))
+            && !lower.chars().all(|c| matches!(c, 'x' | ' ' | '-' | '_'))
+            && !["sk-", "ghp_", "hf_"].iter().any(|prefix| {
+                lower
+                    .strip_prefix(prefix)
+                    .is_some_and(|tail| tail.bytes().all(|c| c == b'x'))
+            })
     }
 
     fn public(&self) -> PublicSettings {
@@ -106,30 +130,89 @@ fn new_key() -> AppResult<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+struct Change<'a> {
+    path: &'a Path,
+    before: Option<&'a [u8]>,
+    after: &'a [u8],
+}
+
+impl Change<'_> {
+    fn check(&self) -> AppResult<()> {
+        if read_regular(self.path)?.as_deref() != self.before {
+            return Err(AppError::FileError("档案配置已变化，请重试。".into()));
+        }
+        Ok(())
+    }
+
+    fn write(&self) -> AppResult<()> {
+        self.check()?;
+        write_atomic(self.path, self.after)?;
+        Ok(())
+    }
+
+    fn restore(&self) -> AppResult<()> {
+        if read_regular(self.path)?.as_deref() != Some(self.after) {
+            return Err(AppError::FileError("配置已被其他程序修改，未覆盖。".into()));
+        }
+        match self.before {
+            Some(bytes) => write_atomic(self.path, bytes)?,
+            None => std::fs::remove_file(self.path)?,
+        }
+        Ok(())
+    }
+}
+
+// Each replacement is atomic. Recheck the second snapshot after the first
+// rename, and roll back only our own bytes if the second write fails.
+fn publish(first: Change<'_>, second: Change<'_>) -> AppResult<()> {
+    second.check()?;
+    first.write()?;
+    if let Err(error) = second.write() {
+        if first.restore().is_err() {
+            return Err(AppError::FileError(
+                "配置未完全保存，请检查 config.yaml 和 .env 后重试。".into(),
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(super) fn save(home: &Path, input: SaveLocalApiInput) -> AppResult<LocalApiSaveResult> {
-    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITER.lock()?;
+    let _guard = SETTINGS_IO.lock()?;
     if input.port < 1024 {
         return Err(AppError::InvalidRequest(
             "端口必须在 1024 到 65535 之间。".into(),
         ));
     }
     let path = home.join(".env");
-    let original = read_regular(&path)?.unwrap_or_default();
-    let doc = env::parse(&original)?;
-    let weak = doc
-        .config
-        .key
-        .as_deref()
-        .is_none_or(|key| key.trim().chars().count() < 32);
+    let yaml_path = home.join("config.yaml");
+    let yaml_before = read_regular(&yaml_path)?;
+    let yaml_after = yaml::update(yaml_before.as_deref().unwrap_or_default(), input.enabled)?;
+    let original = read_regular(&path)?;
+    let doc = env::parse(original.as_deref().unwrap_or_default())?;
+    let weak = !doc.config.usable_key(32);
     let regenerate = input.regenerate_key.unwrap_or(false) || (input.enabled && weak);
     let key = regenerate.then(new_key).transpose()?;
     let output = doc.update(input.enabled, input.port, key.as_deref());
     let config = env::parse(output.as_bytes())?.config;
-    if read_regular(&path)?.unwrap_or_default() != original {
-        return Err(AppError::FileError("档案配置已变化，请重试。".into()));
+    let yaml = Change {
+        path: &yaml_path,
+        before: yaml_before.as_deref(),
+        after: &yaml_after,
+    };
+    let env = Change {
+        path: &path,
+        before: original.as_deref(),
+        after: output.as_bytes(),
+    };
+    // Disable before updating credentials. Enable only after localhost,
+    // port and credentials have been written.
+    if input.enabled {
+        publish(env, yaml)?;
+    } else {
+        publish(yaml, env)?;
     }
-    write_atomic(&path, output.as_bytes())?;
     Ok(LocalApiSaveResult {
         ok: true,
         settings: config.public(),
@@ -219,6 +302,117 @@ mod tests {
             enabled,
             port,
             regenerate_key: Some(regenerate_key),
+        }
+    }
+
+    #[tokio::test]
+    async fn yaml_switch_wins_over_env_and_survives_disable_and_reenable() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        let yaml = home.join("config.yaml");
+        let env = home.join(".env");
+        fs::write(
+            &env,
+            format!("API_SERVER_ENABLED=true\nAPI_SERVER_PORT={port}\n"),
+        )
+        .unwrap();
+        assert!(status(home).await.unwrap().settings.enabled);
+        let original = "model: demo\nplatforms:\n  telegram: {enabled: true}\n  api_server:\n    enabled: false\n    extra: {model_name: demo}\n";
+        fs::write(&yaml, original).unwrap();
+        assert!(!status(home).await.unwrap().settings.enabled);
+        let mut expected: serde_yaml::Value = serde_yaml::from_str(original).unwrap();
+        let mut retained = None;
+        for enabled in [true, false, true] {
+            save(home, input(port, enabled, false)).unwrap();
+            expected["platforms"]["api_server"]["enabled"] = enabled.into();
+            let saved: serde_yaml::Value =
+                serde_yaml::from_slice(&fs::read(&yaml).unwrap()).unwrap();
+            assert_eq!(saved, expected);
+            let key = reveal(home).unwrap().api_key.unwrap();
+            assert!(retained.get_or_insert_with(|| key.clone()) == &key);
+            let text = fs::read_to_string(&env).unwrap();
+            assert!(text.contains(&format!("API_SERVER_ENABLED={enabled}")));
+            fs::write(
+                &env,
+                text.replace(
+                    &format!("ENABLED={enabled}"),
+                    &format!("ENABLED={}", !enabled),
+                ),
+            )
+            .unwrap();
+            assert_eq!(status(home).await.unwrap().settings.enabled, enabled);
+        }
+    }
+
+    #[test]
+    fn disable_creates_explicit_yaml_even_when_the_key_is_retained() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::write(
+            home.join(".env"),
+            "API_SERVER_KEY=0123456789abcdef0123456789abcdef\n",
+        )
+        .unwrap();
+        assert!(Config::read(home).unwrap().enabled);
+        save(home, input(8642, false, false)).unwrap();
+        let bytes = fs::read(home.join("config.yaml")).unwrap();
+        let saved: serde_yaml::Value = serde_yaml::from_slice(&bytes).unwrap();
+        assert_eq!(
+            saved["platforms"]["api_server"]["enabled"].as_bool(),
+            Some(false)
+        );
+        assert!(reveal(home).unwrap().has_key);
+    }
+
+    #[test]
+    fn failed_second_write_restores_the_first_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join("config.yaml");
+        let env = home.join(".env");
+        let old = b"API_SERVER_ENABLED=false\n";
+        fs::write(&env, old).unwrap();
+        fs::write(&config, "model: demo\n").unwrap();
+        let mut perms = fs::metadata(&config).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&config, perms).unwrap();
+        assert!(save(home, input(9001, true, true)).is_err());
+        assert_eq!(fs::read(&env).unwrap(), old);
+        assert_eq!(fs::read_to_string(&config).unwrap(), "model: demo\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn yaml_symlink_is_rejected_before_updating_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let other = home.join("other.yaml");
+        fs::write(&other, "model: demo\n").unwrap();
+        std::os::unix::fs::symlink(&other, home.join("config.yaml")).unwrap();
+        assert!(save(home, input(9001, true, true)).is_err());
+        assert!(!home.join(".env").exists());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "model: demo\n");
+    }
+
+    #[test]
+    fn invalid_yaml_never_changes_either_file_or_echoes_its_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let before = b"KEEP=yes\nAPI_SERVER_ENABLED=false\n";
+        fs::write(home.join(".env"), before).unwrap();
+        for bad in [
+            "secret-field: [",
+            "platforms: secret-field",
+            "platforms: {api_server: [secret-field]}",
+            "[]",
+        ] {
+            fs::write(home.join("config.yaml"), bad).unwrap();
+            let err = save(home, input(9000, true, true)).err().unwrap();
+            assert!(!err.to_string().contains("secret-field"));
+            assert_eq!(fs::read(home.join(".env")).unwrap(), before);
+            assert_eq!(fs::read_to_string(home.join("config.yaml")).unwrap(), bad);
         }
     }
 

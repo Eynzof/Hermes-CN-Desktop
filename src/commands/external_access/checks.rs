@@ -48,11 +48,23 @@ fn command(binary: &Path, home: &Path) -> Command {
     cmd.hide_console_window()
         .kill_on_drop(true)
         .env("HERMES_HOME", home)
+        .env("HERMES_DESKTOP_MANAGED", "1")
         .env_remove("HERMES_PROFILE")
         .env_remove("HERMES_PROFILE_NAME")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped());
+    cmd
+}
+
+fn profile_command(binary: &Path, profile: &Profile, args: &[&str]) -> Command {
+    let mut cmd = command(binary, &profile.home);
+    cmd.args(args);
+    // Shared default must override active_profile too. An isolated home is
+    // already the exact target and must never be resolved against a parent.
+    if profile.shared {
+        cmd.args(["--profile", &profile.name]);
+    }
     cmd
 }
 
@@ -161,11 +173,7 @@ async fn list_tools(cmd: &mut Command) -> Check<Vec<String>> {
 }
 
 async fn mcp(binary: &Path, profile: &Profile, mode: &str) -> Check<Vec<String>> {
-    let mut cmd = command(binary, &profile.home);
-    cmd.args(["mcp", "serve"]);
-    if profile.name != "default" {
-        cmd.args(["--profile", &profile.name]);
-    }
+    let mut cmd = profile_command(binary, profile, &["mcp", "serve"]);
     cmd.arg(if mode == "allow_ask" {
         "--allow-ask"
     } else {
@@ -205,7 +213,7 @@ pub(super) async fn test(
             Ok("MCP Server 已完成初始化并返回工具列表。")
         } else {
             capture(
-                command(&binary, &profile.home).args(["acp", "--check"]),
+                profile_command(&binary, &profile, &["acp"]).arg("--check"),
                 "ACP 自检失败，请检查内核版本。",
             )
             .await?;
@@ -228,6 +236,55 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn shared_default_is_pinned_over_sticky_work_and_isolated_home_is_not_rebased() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let work = root.join("profiles/work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("config.yaml"), "").unwrap();
+        std::fs::write(root.join("active_profile"), "work").unwrap();
+        let binary = root.join("fake-core");
+        std::fs::write(&binary, r#"#!/bin/sh
+set -eu
+[ "$HERMES_HOME" = "${0%/*}" ] && [ "$HERMES_DESKTOP_MANAGED" = 1 ] || exit 7
+[ "$(cat "$HERMES_HOME/active_profile")" = work ] || exit 8
+if [ -e "$HERMES_HOME/isolated" ]; then
+    case "$*" in
+        "acp --check") exit 0 ;;
+        "mcp serve --read-only --check") echo '{"ok":true,"profile":"default"}'; exit 0 ;;
+        "mcp serve --read-only") ;;
+        *) exit 9 ;;
+    esac
+else
+    case "$*" in
+        "acp --profile default --check") exit 0 ;;
+        "mcp serve --profile default --read-only --check") echo '{"ok":true,"profile":"default"}'; exit 0 ;;
+        "mcp serve --profile default --read-only") ;;
+        *) exit 10 ;;
+    esac
+fi
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}'
+read -r ready
+read -r list
+echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for shared in [true, false] {
+            if !shared {
+                std::fs::write(root.join("isolated"), "").unwrap();
+            }
+            for mode in [None, Some(false)] {
+                let profile = Profile::at(root.into(), shared, None).unwrap();
+                let result = test(Some(binary.clone()), profile, mode).await;
+                assert!(result.ok, "{:?}", result.error);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn checks_use_selected_home_and_require_a_real_stdio_exchange() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -237,8 +294,9 @@ mod tests {
         let binary = dir.path().join("fake kernel");
         let fixture = r#"#!/bin/sh
 [ -f "$HERMES_HOME/config.yaml" ] || exit 9
+[ "$HERMES_DESKTOP_MANAGED" = 1 ] || exit 8
 case "$*" in
-    "acp --check") echo 'Hermes ACP check OK'; exit 0 ;;
+    "acp --profile work --check") echo 'Hermes ACP check OK'; exit 0 ;;
     "mcp serve --profile work --allow-ask --check")
         echo '{"ok":true,"mode":"allow_ask","profile":"work"}'; exit 0 ;;
     "mcp serve --profile work --read-only --check")

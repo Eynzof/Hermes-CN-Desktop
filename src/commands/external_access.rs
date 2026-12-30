@@ -73,6 +73,7 @@ fn real_directory(path: &Path) -> bool {
 struct Profile {
     name: String,
     home: PathBuf,
+    shared: bool,
     available: Vec<String>,
 }
 
@@ -123,6 +124,7 @@ impl Profile {
         Ok(Self {
             name,
             home,
+            shared,
             available,
         })
     }

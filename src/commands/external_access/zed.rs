@@ -44,9 +44,11 @@ pub(super) fn status(path: PathBuf, command: PathBuf, home: &Path) -> AcpStatus 
         .and_then(|bytes| parse(&bytes).ok())
         .is_some_and(|settings| {
             let server = &settings["agent_servers"]["Hermes"];
-            server["command"] == json!(command)
+            server["type"] == "custom"
+                && server["command"] == json!(command)
                 && server["args"] == json!(["acp"])
                 && server["env"]["HERMES_HOME"] == json!(home)
+                && server["env"]["HERMES_DESKTOP_MANAGED"] == "1"
         });
     let installed = path.parent().is_some_and(Path::is_dir)
         || (cfg!(target_os = "macos") && Path::new("/Applications/Zed.app").is_dir());
@@ -174,7 +176,12 @@ fn merge(result: &mut ZedWriteResult, command: Option<&Path>, home: &Path) -> Ap
         .ok_or_else(|| AppError::InvalidRequest("Zed 的 agent_servers 必须是对象。".into()))?;
     servers.insert(
         "Hermes".into(),
-        json!({"command":command, "args":["acp"], "env":{"HERMES_HOME":home}}),
+        json!({
+            "type": "custom",
+            "command": command,
+            "args": ["acp"],
+            "env": {"HERMES_HOME": home, "HERMES_DESKTOP_MANAGED": "1"}
+        }),
     );
     let mut data = serde_json::to_vec_pretty(&settings)
         .map_err(|_| AppError::FileError("无法生成 Zed 设置。".into()))?;
@@ -240,7 +247,7 @@ mod tests {
         assert_eq!(config["agent_servers"]["other"], json!({"args":[]}));
         assert_eq!(
             config["agent_servers"]["Hermes"],
-            json!({"command":command,"args":["acp"],"env":{"HERMES_HOME":home}})
+            json!({"type":"custom","command":command,"args":["acp"],"env":{"HERMES_HOME":home,"HERMES_DESKTOP_MANAGED":"1"}})
         );
         assert!(status(path.clone(), command.clone(), &home).zed_configured);
         assert!(!status(path.clone(), command.clone(), dir.path()).zed_configured);
@@ -251,6 +258,29 @@ mod tests {
         assert_ne!(next, backup);
         assert_eq!(fs::read(&next).unwrap(), updated);
         assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    }
+
+    #[test]
+    fn legacy_zed_entry_needs_both_custom_type_and_managed_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::write(home.join("active_profile"), "work").unwrap();
+        let path = home.join("settings.json");
+        let command = home.join("hermes");
+        let mut entry = json!({"command":command,"args":["acp"],"env":{"HERMES_HOME":home}});
+        for (kind, managed, expected) in [
+            ("custom", "0", false),
+            ("builtin", "1", false),
+            ("custom", "1", true),
+        ] {
+            entry["type"] = json!(kind);
+            entry["env"]["HERMES_DESKTOP_MANAGED"] = json!(managed);
+            fs::write(&path, json!({"agent_servers":{"Hermes":entry}}).to_string()).unwrap();
+            assert_eq!(
+                status(path.clone(), command.clone(), home).zed_configured,
+                expected
+            );
+        }
     }
 
     #[test]
