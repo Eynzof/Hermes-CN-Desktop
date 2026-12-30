@@ -49,6 +49,8 @@ export interface TerminalBridgeApi {
   close(input: { terminalId: string }): Promise<boolean>;
   openExternal(input: TerminalOpenExternalInput): Promise<ExternalTerminalResult>;
   subscribeOutput(handler: (event: SequencedTerminalEventPayload) => void): () => void;
+  /** Optional async subscription that resolves only once the underlying Tauri event listener is registered. */
+  subscribeOutputReady?(handler: (event: SequencedTerminalEventPayload) => void): Promise<() => void>;
 }
 
 type ExtendedDesktopTerminal = NonNullable<Window["hermesDesktop"]> & {
@@ -70,7 +72,7 @@ function hasNativeTauriRuntime(): boolean {
 export const terminalBridge: TerminalBridgeApi = {
   isSupported(): boolean {
     if (typeof window === "undefined") return false;
-    if (runtime.isRemote()) return false;
+    if (isDemoMode() || runtime.isRemote()) return false;
     const desktop = getDesktopBridge();
     return Boolean(desktop?.terminalStart || hasNativeTauriRuntime());
   },
@@ -86,6 +88,9 @@ export const terminalBridge: TerminalBridgeApi = {
   },
 
   async start(input: TerminalStartInput): Promise<TerminalStartResult> {
+    if (isDemoMode()) {
+      throw new Error("演示模式已禁用真实本地终端");
+    }
     const desktop = getDesktopBridge();
     if (desktop?.terminalStart) {
       return desktop.terminalStart(input);
@@ -97,6 +102,9 @@ export const terminalBridge: TerminalBridgeApi = {
   },
 
   async attach(input: TerminalAttachInput): Promise<TerminalAttachResult> {
+    if (isDemoMode()) {
+      throw new Error("演示模式已禁用真实本地终端");
+    }
     const desktop = getDesktopBridge();
     if (desktop?.terminalAttach) {
       return desktop.terminalAttach(input);
@@ -113,6 +121,7 @@ export const terminalBridge: TerminalBridgeApi = {
   },
 
   async write(input: { terminalId: string; data: string }): Promise<boolean> {
+    if (isDemoMode()) return false;
     const desktop = getDesktopBridge();
     if (desktop?.terminalWrite) {
       return desktop.terminalWrite(input);
@@ -124,6 +133,7 @@ export const terminalBridge: TerminalBridgeApi = {
   },
 
   async resize(input: { terminalId: string; cols: number; rows: number }): Promise<boolean> {
+    if (isDemoMode()) return false;
     const desktop = getDesktopBridge();
     if (desktop?.terminalResize) {
       return desktop.terminalResize(input);
@@ -135,6 +145,7 @@ export const terminalBridge: TerminalBridgeApi = {
   },
 
   async close(input: { terminalId: string }): Promise<boolean> {
+    if (isDemoMode()) return false;
     const desktop = getDesktopBridge();
     if (desktop?.terminalClose) {
       return desktop.terminalClose(input);
@@ -146,6 +157,9 @@ export const terminalBridge: TerminalBridgeApi = {
   },
 
   async openExternal(input: TerminalOpenExternalInput): Promise<ExternalTerminalResult> {
+    if (isDemoMode()) {
+      throw new Error("演示模式不打开系统终端。");
+    }
     const desktop = getDesktopBridge();
     if (desktop?.terminalOpenExternal) {
       return desktop.terminalOpenExternal(input);
@@ -182,7 +196,69 @@ export const terminalBridge: TerminalBridgeApi = {
       safeUnlisten(unlisten);
     };
   },
+
+  async subscribeOutputReady(
+    handler: (event: SequencedTerminalEventPayload) => void,
+  ): Promise<() => void> {
+    // In real Tauri WebView (`__TAURI_INTERNALS__`), directly await `listen()`
+    // registration BEFORE sending `terminal_start` / `terminal_attach` so early
+    // frames cannot slip past an unregistered async listener.
+    if (typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__) && !isDemoMode()) {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const unlisten = await listen<SequencedTerminalEventPayload>("terminal-output", (event) => {
+          handler(event.payload);
+        });
+        return () => safeUnlisten(unlisten);
+      } catch {
+        // Fall through to desktop shim.
+      }
+    }
+    return this.subscribeOutput(handler);
+  },
 };
+
+function sortBySeqAsc(events: SequencedTerminalEventPayload[]): SequencedTerminalEventPayload[] {
+  return events.sort((a, b) => {
+    if (typeof a.seq === "number" && typeof b.seq === "number") {
+      return a.seq - b.seq;
+    }
+    return 0;
+  });
+}
+
+function subscribeWithReadiness(
+  bridge: Pick<TerminalBridgeApi, "subscribeOutput" | "subscribeOutputReady">,
+  handler: (event: SequencedTerminalEventPayload) => void,
+  onReady: () => void,
+  isDisposed: () => boolean,
+): () => void {
+  let activeUnsub: (() => void) | null = null;
+  if (bridge.subscribeOutputReady) {
+    void bridge
+      .subscribeOutputReady(handler)
+      .then((unsub) => {
+        if (isDisposed()) {
+          safeUnlisten(unsub);
+          return;
+        }
+        activeUnsub = unsub;
+        onReady();
+      })
+      .catch(() => {
+        if (isDisposed()) return;
+        activeUnsub = bridge.subscribeOutput(handler);
+        onReady();
+      });
+  } else {
+    activeUnsub = bridge.subscribeOutput(handler);
+    onReady();
+  }
+  return () => {
+    safeUnlisten(activeUnsub);
+    activeUnsub = null;
+  };
+}
 
 export interface AttachTerminalStreamOptions {
   terminalId: string;
@@ -190,13 +266,14 @@ export interface AttachTerminalStreamOptions {
   onEvent: (event: SequencedTerminalEventPayload) => void;
   onAttached?: (snapshot: TerminalAttachResult) => void;
   onError?: (error: Error) => void;
-  bridge?: Pick<TerminalBridgeApi, "attach" | "subscribeOutput">;
+  bridge?: Pick<TerminalBridgeApi, "attach" | "subscribeOutput" | "subscribeOutputReady">;
 }
 
 /**
- * Subscribe to live `terminal-output` events BEFORE invoking `terminal_attach`,
- * buffer overlapping live frames, replay snapshot chunks, and deduplicate
- * strictly by monotonic `seq` so no output is lost or duplicated.
+ * Subscribe to live `terminal-output` events (awaiting Tauri `listen` readiness)
+ * BEFORE invoking `terminal_attach`, buffer overlapping live frames while
+ * `reconciled === false`, replay snapshot chunks in `seq` order, then drain
+ * buffered live frames strictly above `lastSeq`.
  */
 export function attachTerminalStream(options: AttachTerminalStreamOptions): () => void {
   const {
@@ -209,7 +286,7 @@ export function attachTerminalStream(options: AttachTerminalStreamOptions): () =
   } = options;
 
   let disposed = false;
-  let attached = false;
+  let reconciled = false;
   let lastSeq = afterSeq;
   const buffered: SequencedTerminalEventPayload[] = [];
 
@@ -222,55 +299,149 @@ export function attachTerminalStream(options: AttachTerminalStreamOptions): () =
     onEvent(event);
   };
 
-  // 1. Subscribe FIRST so live frames emitted concurrently with attach are buffered.
-  const unsubscribe = bridge.subscribeOutput((event) => {
-    if (disposed || event.terminalId !== terminalId) return;
-    if (!attached) {
-      buffered.push(event);
-      return;
+  const flushBuffered = () => {
+    reconciled = true;
+    for (const item of sortBySeqAsc(buffered.splice(0))) {
+      deliver(item);
     }
-    deliver(event);
-  });
+  };
 
-  // 2. Attach & replay bounded ring buffer after `afterSeq`.
-  void bridge
-    .attach({ terminalId, afterSeq })
-    .then((snapshot) => {
-      if (disposed) return;
-      onAttached?.(snapshot);
-      for (const chunk of snapshot.chunks) {
-        deliver(chunk);
+  const unsub = subscribeWithReadiness(
+    bridge,
+    (event) => {
+      if (disposed || event.terminalId !== terminalId) return;
+      if (!reconciled) {
+        buffered.push(event);
+        return;
       }
-      if (typeof snapshot.lastSeq === "number" && snapshot.lastSeq > lastSeq) {
-        lastSeq = snapshot.lastSeq;
-      }
-      attached = true;
-      const pending = buffered.splice(0);
-      pending.sort((a, b) => {
-        if (typeof a.seq === "number" && typeof b.seq === "number") {
-          return a.seq - b.seq;
-        }
-        return 0;
-      });
-      for (const item of pending) {
-        deliver(item);
-      }
-    })
-    .catch((err) => {
-      if (disposed) return;
-      // Fallback: still switch stream to live delivery if attach is unavailable in mock mode.
-      attached = true;
-      const pending = buffered.splice(0);
-      for (const item of pending) {
-        deliver(item);
-      }
-      onError?.(err instanceof Error ? err : new Error(String(err)));
-    });
+      deliver(event);
+    },
+    () => {
+      void bridge
+        .attach({ terminalId, afterSeq })
+        .then((snapshot) => {
+          if (disposed) return;
+          onAttached?.(snapshot);
+          for (const chunk of snapshot.chunks) {
+            deliver(chunk);
+          }
+          if (typeof snapshot.lastSeq === "number" && snapshot.lastSeq > lastSeq) {
+            lastSeq = snapshot.lastSeq;
+          }
+          flushBuffered();
+        })
+        .catch((err) => {
+          if (disposed) return;
+          flushBuffered();
+          onError?.(err instanceof Error ? err : new Error(String(err)));
+        });
+    },
+    () => disposed,
+  );
 
   return () => {
     disposed = true;
     buffered.length = 0;
-    unsubscribe();
+    unsub();
+  };
+}
+
+export interface StartAndAttachTerminalStreamOptions {
+  input: TerminalStartInput;
+  onStarted: (result: TerminalStartResult) => void;
+  onEvent: (event: SequencedTerminalEventPayload) => void;
+  onAttached?: (snapshot: TerminalAttachResult) => void;
+  onError?: (error: Error) => void;
+  bridge?: Pick<
+    TerminalBridgeApi,
+    "start" | "attach" | "close" | "subscribeOutput" | "subscribeOutputReady"
+  >;
+}
+
+/**
+ * Unified fresh-start + attach stream state machine (P1-1):
+ * 1. Awaits listener registration before invoking `terminal_start`.
+ * 2. Guards late `terminal_start` resolution with automatic `terminal_close`.
+ * 3. Keeps `reconciled === false` until `terminal_attach` settles so live frames
+ *    (e.g. `seq=2`) arriving ahead of attach never advance `lastSeq` and drop `seq=1`.
+ */
+export function startAndAttachTerminalStream(
+  options: StartAndAttachTerminalStreamOptions,
+): () => void {
+  const { input, onStarted, onEvent, onAttached, onError, bridge = terminalBridge } = options;
+
+  let disposed = false;
+  let reconciled = false;
+  let terminalId: string | null = null;
+  let lastSeq = 0;
+  const buffered: SequencedTerminalEventPayload[] = [];
+
+  const deliver = (event: SequencedTerminalEventPayload) => {
+    if (disposed || !terminalId || event.terminalId !== terminalId) return;
+    if (typeof event.seq === "number") {
+      if (event.seq <= lastSeq) return;
+      lastSeq = event.seq;
+    }
+    onEvent(event);
+  };
+
+  const flushBuffered = () => {
+    reconciled = true;
+    const relevant = buffered.splice(0).filter((ev) => ev.terminalId === terminalId);
+    for (const item of sortBySeqAsc(relevant)) {
+      deliver(item);
+    }
+  };
+
+  const unsub = subscribeWithReadiness(
+    bridge,
+    (event) => {
+      if (disposed) return;
+      if (!reconciled) {
+        buffered.push(event);
+        return;
+      }
+      deliver(event);
+    },
+    () => {
+      void startTerminalGuarded(input, () => disposed, bridge)
+        .then((result) => {
+          if (!result || disposed) return;
+          terminalId = result.terminalId;
+          onStarted(result);
+
+          // Stay in `reconciled === false` until `attach` finishes replaying seq >= 1.
+          void bridge
+            .attach({ terminalId: result.terminalId, afterSeq: 0 })
+            .then((snapshot) => {
+              if (disposed) return;
+              onAttached?.(snapshot);
+              for (const chunk of snapshot.chunks) {
+                deliver(chunk);
+              }
+              if (typeof snapshot.lastSeq === "number" && snapshot.lastSeq > lastSeq) {
+                lastSeq = snapshot.lastSeq;
+              }
+              flushBuffered();
+            })
+            .catch(() => {
+              if (disposed) return;
+              // Graceful fallback for legacy mocks without terminal_attach: flush live buffer in seq order.
+              flushBuffered();
+            });
+        })
+        .catch((err) => {
+          if (disposed) return;
+          onError?.(err instanceof Error ? err : new Error(String(err)));
+        });
+    },
+    () => disposed,
+  );
+
+  return () => {
+    disposed = true;
+    buffered.length = 0;
+    unsub();
   };
 }
 

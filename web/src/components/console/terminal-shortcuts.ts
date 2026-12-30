@@ -161,6 +161,8 @@ export function createTerminalKeyEventHandler(
 /**
  * Mirror xterm selection into `.xterm-helper-textarea` (only when not composing)
  * so macOS native Edit -> Copy menu also reads the live terminal selection.
+ * Marks `data-hermes-selection-mirror="true"` so `terminal-ime.ts` can clear it
+ * strictly before xterm reads `textarea.value.length` on `compositionstart` / `229`.
  */
 export function mirrorTerminalSelection(
   container: HTMLElement | null,
@@ -172,9 +174,11 @@ export function mirrorTerminalSelection(
   if (!helper) return;
   if (!selection) {
     if (helper.value) helper.value = "";
+    delete helper.dataset.hermesSelectionMirror;
     return;
   }
   helper.value = selection;
+  helper.dataset.hermesSelectionMirror = "true";
   try {
     helper.setSelectionRange(0, selection.length);
   } catch {

@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   attachTerminalStream,
+  startAndAttachTerminalStream,
   startTerminalGuarded,
+  terminalBridge,
   type SequencedTerminalEventPayload,
   type TerminalAttachResult,
   type TerminalBridgeApi,
 } from "./terminal-bridge";
+
+afterEach(() => {
+  delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+  window.history.replaceState({}, "", "/");
+  vi.restoreAllMocks();
+});
 
 function createMockBridge() {
   const listeners = new Set<(event: SequencedTerminalEventPayload) => void>();
@@ -65,13 +73,10 @@ describe("terminal-bridge (H277b)", () => {
     // Must subscribe BEFORE attach so no live frame is lost in the window.
     expect(callOrder).toEqual(["subscribe", "attach"]);
 
-    // Live events arriving before attach resolves: seq 2 (duplicate of snapshot), seq 3 (newer),
-    // plus an unrelated terminal's event that must be ignored.
     emit({ terminalId: "term-other", seq: 1, kind: "data", data: "noise" });
     emit({ terminalId: "term-1", seq: 2, kind: "data", data: "chunk-2-live" });
     emit({ terminalId: "term-1", seq: 3, kind: "data", data: "chunk-3-live" });
 
-    // Buffered until snapshot arrives.
     expect(received).toHaveLength(0);
 
     resolveAttach({
@@ -98,7 +103,6 @@ describe("terminal-bridge (H277b)", () => {
       [3, "chunk-3-live"],
     ]);
 
-    // Stale/duplicate live events after attach must be dropped; strictly higher seq passes.
     emit({ terminalId: "term-1", seq: 2, kind: "data", data: "dup-2" });
     emit({ terminalId: "term-1", seq: 3, kind: "data", data: "dup-3" });
     emit({ terminalId: "term-1", seq: 4, kind: "exit", exitCode: 0 });
@@ -108,6 +112,124 @@ describe("terminal-bridge (H277b)", () => {
       [2, "data", null],
       [3, "data", null],
       [4, "exit", 0],
+    ]);
+
+    dispose();
+  });
+
+  it("P1-1: keeps buffering live frames until terminal_attach reconciles so live seq=2 never drops snapshot seq=1", async () => {
+    const listeners = new Set<(event: SequencedTerminalEventPayload) => void>();
+    const callOrder: string[] = [];
+    let resolveListen!: () => void;
+    let resolveStart!: (value: {
+      terminalId: string;
+      cwd: string;
+      shell: string;
+      profile: string;
+      hermesHome: string;
+    }) => void;
+    let resolveAttach!: (value: TerminalAttachResult) => void;
+
+    const bridge: TerminalBridgeApi = {
+      isSupported: () => true,
+      list: vi.fn(async () => []),
+      start: vi.fn(
+        () =>
+          new Promise<{
+            terminalId: string;
+            cwd: string;
+            shell: string;
+            profile: string;
+            hermesHome: string;
+          }>((resolve) => {
+            callOrder.push("start");
+            resolveStart = resolve;
+          }),
+      ),
+      attach: vi.fn(
+        () =>
+          new Promise<TerminalAttachResult>((resolve) => {
+            callOrder.push("attach");
+            resolveAttach = resolve;
+          }),
+      ),
+      write: vi.fn(async () => true),
+      resize: vi.fn(async () => true),
+      close: vi.fn(async () => true),
+      openExternal: vi.fn(),
+      subscribeOutput: vi.fn(() => () => {}),
+      subscribeOutputReady: vi.fn(
+        (handler) =>
+          new Promise<() => void>((resolve) => {
+            callOrder.push("listen-begin");
+            resolveListen = () => {
+              callOrder.push("listen-ready");
+              listeners.add(handler);
+              resolve(() => {
+                listeners.delete(handler);
+              });
+            };
+          }),
+      ),
+    };
+
+    const emit = (ev: SequencedTerminalEventPayload) => {
+      for (const fn of listeners) fn(ev);
+    };
+
+    const received: SequencedTerminalEventPayload[] = [];
+    const onStarted = vi.fn();
+
+    const dispose = startAndAttachTerminalStream({
+      input: { purpose: "shell", cols: 100, rows: 30 },
+      bridge,
+      onStarted,
+      onEvent: (ev) => received.push(ev),
+    });
+
+    // Must await listen readiness BEFORE invoking terminal_start.
+    expect(callOrder).toEqual(["listen-begin"]);
+    resolveListen();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(callOrder).toEqual(["listen-begin", "listen-ready", "start"]);
+
+    resolveStart({
+      terminalId: "term-fresh-1",
+      cwd: "/tmp",
+      shell: "/bin/zsh",
+      profile: "default",
+      hermesHome: "/tmp/.hermes",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onStarted).toHaveBeenCalledTimes(1);
+    expect(callOrder).toEqual(["listen-begin", "listen-ready", "start", "attach"]);
+
+    // Adversarial race: live seq=2 arrives BEFORE attach resolves with seq=1!
+    emit({ terminalId: "term-fresh-1", seq: 2, kind: "data", data: "second-frame" });
+    expect(received).toHaveLength(0);
+
+    resolveAttach({
+      terminalId: "term-fresh-1",
+      alive: true,
+      exitCode: null,
+      lastSeq: 1,
+      truncated: false,
+      chunks: [{ terminalId: "term-fresh-1", seq: 1, kind: "data", data: "first-frame" }],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Subsequent live seq=3 arrives directly; duplicate seq=2 is ignored.
+    emit({ terminalId: "term-fresh-1", seq: 2, kind: "data", data: "dup-second" });
+    emit({ terminalId: "term-fresh-1", seq: 3, kind: "data", data: "third-frame" });
+
+    expect(received.map((e) => [e.seq, e.data])).toEqual([
+      [1, "first-frame"],
+      [2, "second-frame"],
+      [3, "third-frame"],
     ]);
 
     dispose();
@@ -142,7 +264,6 @@ describe("terminal-bridge (H277b)", () => {
       { start, close },
     );
 
-    // Tab closed or component unmounted before terminal_start resolves.
     cancelled = true;
     resolveStart({
       terminalId: "term-orphan-99",
@@ -156,5 +277,15 @@ describe("terminal-bridge (H277b)", () => {
     expect(result).toBeNull();
     expect(close).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledWith({ terminalId: "term-orphan-99" });
+  });
+
+  it("P2-2: disables local terminal bridge when Demo Mode is active", async () => {
+    const flag = await import("@/demo/flag");
+    vi.spyOn(flag, "isDemoMode").mockReturnValue(true);
+    (window as { hermesDesktop?: unknown }).hermesDesktop = {
+      windowType: "tauri",
+      terminalStart: vi.fn(),
+    };
+    expect(terminalBridge.isSupported()).toBe(false);
   });
 });

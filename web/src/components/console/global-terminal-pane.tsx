@@ -7,8 +7,8 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { useNavigate } from "react-router-dom";
+import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   AiTerminalIcon,
   ChatCollapseIcon,
@@ -32,13 +32,14 @@ import {
   consoleHostTopAtom,
   consoleRouteActiveAtom,
   createTabFromPurpose,
-  createTabFromSessionInfo,
   formatTerminalTabTitle,
   pendingTerminalLaunchAtom,
   resolveDefaultDrawerHeight,
+  runColdTerminalDiscoveryOnce,
   setTerminalDrawerHeightAtom,
   setTerminalForceDarkInLightAtom,
   terminalCliDrawerOpenAtom,
+  terminalDiscoveryStateAtom,
   terminalDockModeAtom,
   terminalDrawerHeightAtom,
   terminalForceDarkInLightAtom,
@@ -53,6 +54,7 @@ import {
   EmbeddedTerminal,
   type EmbeddedTerminalHandle,
 } from "./embedded-terminal";
+import { isImeKeyEvent } from "./terminal-ime";
 import s from "./global-terminal-dock.module.css";
 
 export interface GlobalTerminalPaneProps {
@@ -60,11 +62,14 @@ export interface GlobalTerminalPaneProps {
 }
 
 export default function GlobalTerminalPane({ embeddedFallback = false }: GlobalTerminalPaneProps) {
+  const store = useStore();
   const navigate = useNavigate();
+  const location = useLocation();
   const activeProfile = useActiveProfileName();
   const [dockMode, setDockMode] = useAtom(terminalDockModeAtom);
   const consoleRouteActive = useAtomValue(consoleRouteActiveAtom);
   const consoleHostTop = useAtomValue(consoleHostTopAtom);
+  const discoveryState = useAtomValue(terminalDiscoveryStateAtom);
   const [tabs, setTabs] = useAtom(terminalTabsAtom);
   const [activeTabId, setActiveTabId] = useAtom(activeTerminalTabIdAtom);
   const [cliDrawerOpen, setCliDrawerOpen] = useAtom(terminalCliDrawerOpenAtom);
@@ -77,7 +82,6 @@ export default function GlobalTerminalPane({ embeddedFallback = false }: GlobalT
   const [pendingLaunch, setPendingLaunch] = useAtom(pendingTerminalLaunchAtom);
 
   const terminalRefs = useRef<Map<string, EmbeddedTerminalHandle>>(new Map());
-  const bootstrappedRef = useRef(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -103,45 +107,24 @@ export default function GlobalTerminalPane({ embeddedFallback = false }: GlobalT
     [activeTabId, tabs],
   );
 
-  // Discover existing Rust PTY sessions on first activation; otherwise open one fresh tab.
+  // 1. One-time cold-start session recovery (shared with GlobalTerminalDock via store).
   useEffect(() => {
-    if (!isVisible || bootstrappedRef.current) return;
-    bootstrappedRef.current = true;
-    if (tabs.length > 0) return;
+    if (!isVisible) return;
+    runColdTerminalDiscoveryOnce(store);
+  }, [isVisible, store]);
 
-    let cancelled = false;
-    void terminalBridge
-      .list()
-      .then((sessions) => {
-        if (cancelled) return;
-        if (sessions.length > 0) {
-          const restored = sessions.map(createTabFromSessionInfo);
-          setTabs(restored);
-          const preferred = restored.find((item) => item.status === "ready") ?? restored[restored.length - 1]!;
-          setActiveTabId(preferred.id);
-          return;
-        }
-        const initial = createTabFromPurpose("shell", activeProfile);
-        setTabs([initial]);
-        setActiveTabId(initial.id);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        const initial = createTabFromPurpose("shell", activeProfile);
-        setTabs([initial]);
-        setActiveTabId(initial.id);
-      });
+  // 2. Auto-spawn a fresh default shell tab whenever the pane is visible & empty after discovery.
+  useEffect(() => {
+    if (!isVisible || discoveryState !== "done" || pendingLaunch || tabs.length > 0) return;
+    const initial = createTabFromPurpose("shell", activeProfile);
+    setTabs((prev) => (prev.length > 0 ? prev : [initial]));
+    setActiveTabId((prev) => prev ?? initial.id);
+  }, [activeProfile, discoveryState, isVisible, pendingLaunch, setActiveTabId, setTabs, tabs.length]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [activeProfile, isVisible, setActiveTabId, setTabs, tabs.length]);
-
-  // Handle deep-link launch requests (e.g. /console?run=gateway-setup).
+  // 3. Handle deep-link launch requests (e.g. /console?run=gateway-setup).
   useEffect(() => {
     if (!pendingLaunch) return;
     setPendingLaunch(null);
-    bootstrappedRef.current = true;
     const nextTab = createTabFromPurpose(pendingLaunch.purpose, activeProfile);
     setTabs((prev) => [...prev, nextTab]);
     setActiveTabId(nextTab.id);
@@ -314,11 +297,23 @@ export default function GlobalTerminalPane({ embeddedFallback = false }: GlobalT
   const handleCollapseDock = useCallback(() => {
     if (consoleRouteActive) {
       setDockMode("closed");
-      navigate("/");
+      if (location.key !== "default") {
+        navigate(-1);
+      } else {
+        navigate("/");
+      }
       return;
     }
     closeDock();
-  }, [closeDock, consoleRouteActive, navigate, setDockMode]);
+  }, [closeDock, consoleRouteActive, location.key, navigate, setDockMode]);
+
+  const handleToggleDock = useCallback(() => {
+    if (consoleRouteActive) {
+      handleCollapseDock();
+      return;
+    }
+    toggleDock();
+  }, [consoleRouteActive, handleCollapseDock, toggleDock]);
 
   const drawerHeightPx = useMemo(() => {
     if (liveHeight !== null) return liveHeight;
@@ -442,6 +437,7 @@ export default function GlobalTerminalPane({ embeddedFallback = false }: GlobalT
                     onChange={(e) => setRenameDraft(e.target.value)}
                     onBlur={() => commitRename(tab.id)}
                     onKeyDown={(e) => {
+                      if (isImeKeyEvent(e.nativeEvent)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         commitRename(tab.id);
@@ -764,7 +760,7 @@ export default function GlobalTerminalPane({ embeddedFallback = false }: GlobalT
                   onError={(message) => {
                     updateTab(tab.id, (prev) => ({ ...prev, error: message }));
                   }}
-                  onToggleDock={toggleDock}
+                  onToggleDock={handleToggleDock}
                   onCloseTab={() => closeTab(tab.id)}
                   onRestartTab={() => restartTab(tab.id)}
                   onOpenExternal={() => openExternal(tab)}

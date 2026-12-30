@@ -1,14 +1,11 @@
 import { lazy, Suspense, useEffect } from "react";
-import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { terminalBridge } from "@/lib/terminal-bridge";
+import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
-  activeTerminalTabIdAtom,
   consoleRouteActiveAtom,
-  createTabFromSessionInfo,
   globalTerminalDockMountedAtom,
+  runColdTerminalDiscoveryOnce,
   terminalActivatedAtom,
   terminalDockModeAtom,
-  terminalTabsAtom,
 } from "@/stores/terminal";
 import s from "./global-terminal-dock.module.css";
 
@@ -20,11 +17,10 @@ export interface GlobalTerminalDockProps {
 }
 
 export function GlobalTerminalDock({ embeddedFallback = false }: GlobalTerminalDockProps) {
+  const store = useStore();
   const [activated, setActivated] = useAtom(terminalActivatedAtom);
   const dockMode = useAtomValue(terminalDockModeAtom);
   const consoleRouteActive = useAtomValue(consoleRouteActiveAtom);
-  const [tabs, setTabs] = useAtom(terminalTabsAtom);
-  const setActiveTabId = useSetAtom(activeTerminalTabIdAtom);
   const setMounted = useSetAtom(globalTerminalDockMountedAtom);
 
   useEffect(() => {
@@ -40,25 +36,12 @@ export function GlobalTerminalDock({ embeddedFallback = false }: GlobalTerminalD
     }
   }, [consoleRouteActive, dockMode, embeddedFallback, setActivated]);
 
-  // Lightweight background discovery (no xterm import): restores live session badge count
-  // if Rust already owns surviving PTY sessions after a webview reload.
+  // Single-shot cold-start discovery (no xterm import): restores surviving Rust PTY
+  // sessions once after a webview reload, and NEVER re-runs when closing the last tab.
   useEffect(() => {
-    if (embeddedFallback || tabs.length > 0 || !terminalBridge.isSupported()) return;
-    let cancelled = false;
-    void terminalBridge
-      .list()
-      .then((sessions) => {
-        if (cancelled || sessions.length === 0) return;
-        const restored = sessions.map(createTabFromSessionInfo);
-        setTabs((prev) => (prev.length > 0 ? prev : restored));
-        const active = restored.find((item) => item.status === "ready") ?? restored[restored.length - 1]!;
-        setActiveTabId((prev) => prev ?? active.id);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [embeddedFallback, setActiveTabId, setTabs, tabs.length]);
+    if (embeddedFallback) return;
+    runColdTerminalDiscoveryOnce(store);
+  }, [embeddedFallback, store]);
 
   const shouldRender = embeddedFallback || activated || consoleRouteActive || dockMode !== "closed";
   if (!shouldRender) return null;

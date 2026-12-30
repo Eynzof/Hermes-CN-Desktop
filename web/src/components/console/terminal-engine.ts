@@ -118,9 +118,17 @@ export function createTerminalEngine(
 
   term.open(container);
 
-  const imeGuard = attachTerminalImeGuard(container, () => {
-    if (!disposed) term.focus();
-  });
+  const imeGuard = attachTerminalImeGuard(
+    container,
+    () => {
+      if (!disposed) term.focus();
+    },
+    {
+      onClearSelection: () => {
+        if (!disposed) term.clearSelection();
+      },
+    },
+  );
 
   const copySelection = async (): Promise<boolean> => {
     const selected = term.getSelection();

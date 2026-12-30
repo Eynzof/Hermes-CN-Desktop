@@ -1,6 +1,6 @@
-import { atom } from "jotai";
+import { atom, type createStore } from "jotai";
 import { readUiValue, writeUiValue } from "@/lib/ui-store";
-import type { TerminalSessionInfo } from "@/lib/terminal-bridge";
+import { terminalBridge, type TerminalSessionInfo } from "@/lib/terminal-bridge";
 
 export type TerminalDockMode = "closed" | "drawer" | "maximized";
 export type TerminalStatus = "starting" | "ready" | "error" | "closed" | "unsupported";
@@ -156,6 +156,11 @@ export const setTerminalDrawerHeightAtom = atom(null, (_get, set, heightPx: numb
   writeUiValue(TERMINAL_DRAWER_HEIGHT_STORAGE_KEY, heightPx);
 });
 
+export type TerminalDiscoveryState = "idle" | "discovering" | "done";
+
+/** Single-shot cold-start `terminal_list` discovery state shared by dock & pane. */
+export const terminalDiscoveryStateAtom = atom<TerminalDiscoveryState>("idle");
+
 /** All persistent terminal tabs managed by the single root pool. */
 export const terminalTabsAtom = atom<TerminalTabState[]>([]);
 
@@ -201,3 +206,31 @@ export const openTerminalDockAtom = atom(
 export const closeTerminalDockAtom = atom(null, (_get, set) => {
   set(terminalDockModeAtom, "closed");
 });
+
+/**
+ * Single-shot cold-start discovery of pre-existing Rust PTY sessions per Jotai store.
+ * Immune to StrictMode remounts and NEVER re-runs when the user closes the last tab.
+ */
+export function runColdTerminalDiscoveryOnce(store: ReturnType<typeof createStore>): void {
+  if (store.get(terminalDiscoveryStateAtom) !== "idle") return;
+  if (!terminalBridge.isSupported()) {
+    store.set(terminalDiscoveryStateAtom, "done");
+    return;
+  }
+  store.set(terminalDiscoveryStateAtom, "discovering");
+  void terminalBridge
+    .list()
+    .then((sessions) => {
+      if (sessions.length > 0) {
+        const restored = sessions.map(createTabFromSessionInfo);
+        const preferred =
+          restored.find((item) => item.status === "ready") ?? restored[restored.length - 1]!;
+        store.set(terminalTabsAtom, (prev) => (prev.length > 0 ? prev : restored));
+        store.set(activeTerminalTabIdAtom, (prev) => prev ?? preferred.id);
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      store.set(terminalDiscoveryStateAtom, "done");
+    });
+}

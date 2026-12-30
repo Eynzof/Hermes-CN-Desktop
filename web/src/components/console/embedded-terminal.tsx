@@ -14,7 +14,7 @@ import { useTheme } from "@hermes/shared-ui";
 import type { TerminalStartResult } from "@/lib/runtime";
 import {
   attachTerminalStream,
-  startTerminalGuarded,
+  startAndAttachTerminalStream,
   terminalBridge,
   type SequencedTerminalEventPayload,
   type TerminalAttachResult,
@@ -118,8 +118,9 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
     const appearance = resolveTerminalAppearance(themeConfig.theme, forceDarkInLight);
     const palette = useMemo(() => buildXtermTheme(appearance), [appearance]);
 
-    // Keep latest callbacks in refs so parent re-renders never recreate the PTY/xterm engine.
+    // Keep latest callbacks & active flag in refs so parent re-renders never recreate the PTY/xterm engine.
     const callbacksRef = useRef({
+      active,
       tabCount,
       onStatusChange,
       onSession,
@@ -132,6 +133,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       onOpenExternal,
     });
     callbacksRef.current = {
+      active,
       tabCount,
       onStatusChange,
       onSession,
@@ -304,81 +306,31 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
           }
         }
 
-        // Subscribe BEFORE calling terminal_start so early output frames are never dropped.
-        const earlyBuffer: SequencedTerminalEventPayload[] = [];
-        let startedId: string | null = null;
-        const earlyUnsub = terminalBridge.subscribeOutput((event) => {
-          if (disposed) return;
-          if (!startedId) {
-            earlyBuffer.push(event);
-            return;
-          }
-          if (event.terminalId === startedId) {
-            handleEvent(event);
-          }
-        });
-        streamCleanup = earlyUnsub;
-
         const dims = engine.getDimensions();
-        void startTerminalGuarded(
-          { purpose, cols: dims.cols, rows: dims.rows },
-          () => disposed,
-        )
-          .then((result) => {
-            if (!result || disposed) return;
-            startedId = result.terminalId;
+        streamCleanup = startAndAttachTerminalStream({
+          input: { purpose, cols: dims.cols, rows: dims.rows },
+          onStarted: (result) => {
+            if (disposed) return;
             terminalIdRef.current = result.terminalId;
             callbacksRef.current.onSession?.(result);
             setStatus("ready");
-
-            // Replay any early buffered frames in seq order, and also reconcile against
-            // Rust ring buffer via terminal_attach (ignoring attach errors on legacy mocks).
-            const bufferedForTab = earlyBuffer
-              .splice(0)
-              .filter((ev) => ev.terminalId === result.terminalId);
-
-            void terminalBridge
-              .attach({ terminalId: result.terminalId, afterSeq: 0 })
-              .then((snapshot) => {
-                if (disposed) return;
-                if (snapshot.truncated) {
-                  callbacksRef.current.onTruncated?.(true);
-                }
-                for (const chunk of snapshot.chunks) {
-                  handleEvent(chunk);
-                }
-                if (typeof snapshot.lastSeq === "number" && snapshot.lastSeq > lastSeq) {
-                  lastSeq = snapshot.lastSeq;
-                }
-                for (const ev of bufferedForTab) {
-                  handleEvent(ev);
-                }
-                if (!snapshot.alive) {
-                  callbacksRef.current.onExit?.(snapshot.exitCode);
-                  setStatus("closed");
-                }
-              })
-              .catch(() => {
-                if (disposed) return;
-                for (const ev of bufferedForTab) {
-                  handleEvent(ev);
-                }
-              });
-
             window.requestAnimationFrame(() => {
               if (!disposed) {
                 engine.fitNow();
-                if (active) engine.focus();
+                if (callbacksRef.current.active) engine.focus();
               }
             });
-          })
-          .catch((err) => {
+          },
+          onAttached: applyAttachedSnapshot,
+          onEvent: handleEvent,
+          onError: (err) => {
             if (disposed) return;
-            const message = err instanceof Error ? err.message : String(err);
+            const message = err.message;
             engine.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
             callbacksRef.current.onError?.(message);
             setStatus("error");
-          });
+          },
+        });
       }
 
       return () => {

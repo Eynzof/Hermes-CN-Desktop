@@ -156,7 +156,8 @@ export function GlobalNavigationShortcuts() {
     const isBlockedByModal = () =>
       store.get(commandPaletteOpenAtom) ||
       store.get(shortcutCheatsheetOpenAtom) ||
-      hasOpenDomOverlay(false);
+      hasOpenDomOverlay(false) ||
+      hasBlockingOverlay();
 
     const unsubs = [
       // Ctrl+`: toggle global embedded terminal drawer (works everywhere, including inside terminal)
@@ -174,7 +175,11 @@ export function GlobalNavigationShortcuts() {
           event.preventDefault();
           if (store.get(consoleRouteActiveAtom)) {
             store.set(closeTerminalDockAtom);
-            latestRef.current.navigate("/");
+            if (latestRef.current.location.key !== "default") {
+              latestRef.current.navigate(-1);
+            } else {
+              latestRef.current.navigate("/");
+            }
           } else {
             store.set(toggleTerminalDockAtom);
           }
