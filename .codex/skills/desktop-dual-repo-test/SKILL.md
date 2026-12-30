@@ -9,10 +9,10 @@ description: Use when starting or verifying Hermes Agent CN Desktop with the lat
 
 Hermes Agent CN Desktop is a **two-repo** product:
 
-| Repo | Role | Default sibling path |
+| Repo | Role | Default branch / sibling path |
 |------|------|----------------------|
-| `Eynzof/Hermes-CN-Desktop` | Tauri shell + React UI | this repo |
-| `Eynzof/Hermes-CN-Core` | Managed runtime / kernel / Dashboard | `../Hermes-CN-Core` |
+| `Eynzof/Hermes-CN-Desktop` | Tauri shell + React UI | `main` (this repo) |
+| `Eynzof/Hermes-CN-Core` | Managed runtime / kernel / Dashboard | `release/v1.0-stable` (`../Hermes-CN-Core`) |
 
 Always sync **both** repos to the intended branch before testing. Never assume a packaged app is wrong just because the UI commit looks short — compare against the desktop tag SHA. Kernel commit comes from Core, not Desktop.
 
@@ -72,7 +72,7 @@ What this does:
 
 | Check | Expected |
 |-------|----------|
-| Footer kernel line | `v0.16.x · <Core short SHA>` from local source |
+| Footer kernel line | `v<core-version> · <Core short SHA>` from local source |
 | Footer UI line | desktop `package.json` version · `<Desktop short SHA>` |
 | 设置 → 03 高级 → 内核 hero 徽章 | `dev-local · <commit>` (not `runtime-v*`) |
 | WS 中继 (dev) | Often `未启用（webview 直连）` on macOS dev — record actual value |
@@ -90,7 +90,7 @@ cargo check
 
 ## 路线 B — Packaged verification (GHA signed build)
 
-Use after a desktop prerelease tag exists (e.g. `v0.3.3-beta.2`). Requires network for download unless `--dmg` is provided.
+Use after a desktop release/QA tag exists (e.g. `v<X.Y.Z>`). Requires network for download unless `--dmg` is provided.
 
 ### Install (macOS arm64 example)
 
@@ -98,8 +98,8 @@ Use after a desktop prerelease tag exists (e.g. `v0.3.3-beta.2`). Requires netwo
 cd /path/to/Hermes-CN-Desktop
 node scripts/migrate-runtime-trees.mjs   # if machine ever ran dev on same profile
 node scripts/install-release-dmg.mjs \
-  --tag v0.3.3-beta.2 \
-  --expected-runtime 0.16.0-cn.6
+  --tag v<X.Y.Z> \
+  --expected-runtime <core-semver>-cn.<N>
 open -a "Hermes Agent CN Desktop"
 ```
 
@@ -110,7 +110,7 @@ defaults read "/Applications/Hermes Agent CN Desktop.app/Contents/Info.plist" CF
 cat "/Applications/Hermes Agent CN Desktop.app/Contents/Resources/bundled-runtime/README.generated.txt"
 ```
 
-`README.generated.txt` must show `repo=Eynzof/Hermes-CN-Core`, `tag=runtime-v0.16.0-cn.6` (or the tag under test), and `runtimeVersion=` matching `--expected-runtime`.
+`README.generated.txt` must show `repo=Eynzof/Hermes-CN-Core`, `tag=runtime-v<core-semver>-cn.<N>` (matching the tag under test), and `runtimeVersion=` matching `--expected-runtime`.
 
 Intel Mac: asset name uses `_x64.dmg`. Windows: use the release `.exe` from the same GitHub tag page.
 
@@ -118,7 +118,7 @@ Intel Mac: asset name uses `_x64.dmg`. Windows: use the release `.exe` from the 
 
 Wait for kernel ready (dashboard **9120** returns 200), then:
 
-1. **03 高级 → 内核** hero badge: `runtime-v0.16.0-cn.6` (full release tag form), hover explains Core release tag.
+1. **03 高级 → 内核** hero badge: `runtime-v<core-semver>-cn.<N>` (full release tag form), hover explains Core release tag.
 2. **WS 中继**: `连接中（中继路径）` with hover text; then one chat round-trip. If `未启用（webview 直连）`, record it — still valid data.
 3. Quick regression: session switch (no flash), soul page revisit, turn stats bar, approval + interrupt once.
 
@@ -126,9 +126,9 @@ Wait for kernel ready (dashboard **9120** returns 200), then:
 
 | Check | Expected |
 |-------|----------|
-| Footer UI | `v0.3.x · <tag short SHA>` — e.g. `40b2` for beta.2 tag HEAD |
-| Footer kernel | `v0.16.x · a63e` (bundled Core commit), **not** `de3b` |
-| Hero badge | `runtime-v0.16.0-cn.6` |
+| Footer UI | `v<X.Y.Z> · <tag short SHA>` |
+| Footer kernel | `v<core-version> · <bundled Core short SHA>` (not `dev-local`) |
+| Hero badge | `runtime-v<core-semver>-cn.<N>` |
 
 ## Report table (fill and return)
 

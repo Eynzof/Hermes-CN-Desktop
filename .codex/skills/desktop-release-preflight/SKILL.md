@@ -1,13 +1,13 @@
 ---
 name: desktop-release-preflight
-description: Use BEFORE preparing or publishing any Hermes Agent CN Desktop release (new installer, version bump, GitHub Release, or publishing a new build to users). This is the release safety gate that prevents in-place overwrite-upgrade regressions for existing users (live users are mainly on v0.3.2 and upgrade by downloading the new installer over the old one). Covers the managed-runtime reconcile traps (silent kernel downgrade via bundled_runtime_tag, schemaVersion re-bootstrap, the load-bearing stable bundle identifier), the China-mirror "artifactUrl-before-signing" rule, the cnb.cool vs GitHub Actions build-location decision, signing / notarization / Authenticode gates, and shipping to a canary channel first. Complements desktop-release-sync-landing for stable/public releases only (which handles version sync + the landing latest.json) — run this one FIRST.
+description: Use BEFORE preparing or publishing any Hermes Agent CN Desktop release (new installer, version bump, GitHub Release, or publishing a new build to users). This is the release safety gate that prevents in-place overwrite-upgrade regressions for existing users. Covers the managed-runtime reconcile traps (silent kernel downgrade via bundled_runtime_tag, schemaVersion re-bootstrap, the load-bearing stable bundle identifier), the China-mirror "artifactUrl-before-signing" rule, signing / notarization / Authenticode gates, release notes source-of-truth validation, and shipping to a canary/QA channel first. Complements desktop-release-sync-landing for stable/public releases only — run this one FIRST.
 ---
 
 # Desktop Release Preflight（发版前预检）
 
 ## Overview
 
-线上用户主力是 **v0.3.2**，外壳尚无自更新（热更新轨道 C 未建），所以用户升级 = **下载新安装包直接覆盖装**。这套机制**默认是安全的**——用户的内核 runtime 树和所有设置都在 app-data、不在安装目录，覆盖装不动它们；启动时 `install_bundled_runtime_if_needed` 自动 reconcile。**但有两个坑会在不经意间伤到老用户，必须每次发版主动防。** 本技能就是发版前的安全闸门；只有 stable/正式公开版本才在本技能之后执行 `desktop-release-sync-landing`。
+用户升级桌面端时，既可能走应用内自更新，也可能下载新安装包直接覆盖安装。覆盖升级**默认是安全的**——用户的内核 runtime 树和所有设置都在 app-data、不在安装目录，覆盖装不动它们；启动时 `install_bundled_runtime_if_needed` 自动 reconcile。**但有两个坑会在不经意间伤到老用户，必须每次发版主动防。** 本技能就是发版前的安全闸门；只有 stable 正式公开版本才在本技能之后执行 `desktop-release-sync-landing`。
 
 完整设计见 `docs/hot-update.md`（§9 安全模型、§7.2 产物与签名、§5 下载源配置/渠道）。
 
@@ -27,19 +27,20 @@ description: Use BEFORE preparing or publishing any Hermes Agent CN Desktop rele
 
 > 任何一条不满足，**停下来**，不要发 stable。
 >
-> **角色边界**：编码代理负责准备 / 核对发版输入与验证产物（版本号、`bundled_runtime_tag`、manifest、签名、canary 结果），但**不执行**任何 git 写操作 —— 打 tag / push / 开 PR / 发 Release / 同步 landing 全部由**人**（或 CI/CD 流水线）执行，见 `docs/agents/git-workflow.md`。
+> **审批红线**：编码代理可准备并验证发版输入、发布说明与产物清单，但正式 `publish` / `promote`、生产热更新放量及官网 `latest.json` 切换须经人明确确认（见 `AGENTS.md` 与 `docs/agents/git-workflow.md`）。
 
 1. ☑️ **identifier 没改**：`grep identifier tauri.conf.json` 仍是 `cn.org.hermesagent.desktop`。永不更改。
 2. ☑️ **`bundled_runtime_tag` 锁到 ≥ 线上 stable 最高 runtime，且是明确版本（不是 `latest`）**。这是**防内核静默降级**的关键（见下"坑 1"）。
-   - 查线上 stable 最高 runtime：`gh release list -R Eynzof/Hermes-CN-Core | head` 或看 stable manifest。
-   - 触发 `release-desktop.yml` 时用 `workflow_dispatch` 输入 `bundled_runtime_tag=<该版本>`（输入定义在 `.github/workflows/release-desktop.yml:35`），或先把默认值 `:37,118,176`（当前 `runtime-v0.19.0-cn.7`）更新到该版本。
-3. ☑️ **本次不 bump `MANIFEST_SCHEMA_VERSION`**（保持 `runtime.rs:29` 的 `2`）。schema→3（强升门改造）单独排期（见"坑 2"）。
-4. ☑️ **macOS 走完公证/装订**（`release-desktop.yml:153-293`）。未公证会被 Gatekeeper 拦。
+   - 查线上最新 runtime：`gh release list -R Eynzof/Hermes-CN-Core --limit 10`（生产内核基于 `release/v1.0-stable` 发布 `runtime-v1.0.3-cn.*`）。
+   - 触发 `release-desktop.yml` 时通过 `workflow_dispatch` 显式传入 `bundled_runtime_tag=<目标标签>`，或先在 PR 中同步更新 `.github/workflows/release-desktop.yml` 与 `web-e2e.yml` 的默认 runtime 引脚。
+3. ☑️ **本次不 bump `MANIFEST_SCHEMA_VERSION`**（保持 `src/process/runtime.rs` 的 `2`）。schema→3（强升门改造）单独排期（见"坑 2"）。
+4. ☑️ **macOS 走完公证/装订**（`release-desktop.yml` 默认开启）。未公证会被 Gatekeeper 拦。
 5. ☑️ **Windows 现状未签名**（无 Authenticode）→ 覆盖装会触发 SmartScreen。发版说明里明确告知用户点"仍要运行"，或本次补 Authenticode（见 `docs/hot-update.md` §9）。
-6. ☑️ **版本号同步**：改根 `package.json` "version" 后 `pnpm run version:sync`，`pnpm version:check` 通过（这步与 `desktop-release-sync-landing` 重叠，以那篇为准）。
+6. ☑️ **版本号同步**：改根 `package.json` `"version"` 后 `pnpm run version:sync`，`pnpm version:check` 通过（若升级 Core `pyproject.toml` 版本，同步更新 `web/src/lib/build-info.ts` 的 `EXPECTED_BACKEND_VERSION`）。
 7. ☑️ **正式版发布说明入库并过闸门**：正式版必须在仓库 `docs/release/notes/vX.Y.Z.md` 维护面向用户的中文更新说明（包含"安装前先退出正在运行的桌面端"与 Windows SmartScreen 提示）。可用 `pnpm release:notes:draft -- --tag vX.Y.Z` 基于提交历史起草并润色，提交前运行 `pnpm release:notes:check -- --tag vX.Y.Z --channel stable` 校验通过；`release-desktop.yml` 的 `preflight` 与 `publish` 阶段均会强拦缺稿或占位文案，并自动同步到 GitHub Release、CNB 公开 Release 与应用内更新弹窗。
-8. ☑️ **先发 canary 给开发团队覆盖装验证**（见下"灰度优先"），确认 reconcile 行为符合预期，再放 stable。
-9. ☑️ stable/正式公开版本发完后转 `desktop-release-sync-landing`：同步 landing 官网版本 + `https://desktop.hermesagent.org.cn/latest.json`。RC / beta / alpha / canary 等预发布或内测版本禁止同步 Landing，禁止让官网或 public `latest.json` 指向预发布版本。
+8. ☑️ **国内加速链路核对**：桌面端 `publish` 会自动把产物镜像到 `cnb.cool/hermesagent-cn/Hermes-CN-Desktop`（`hot-update-download.hermesagent.org.cn` 对二进制大包返回 `302` 跳转 CNB 并在缺失时自动回退 GitHub）；若 `publish` 日志提示 CNB 同步失败，用 `sync-release-to-cnb.yml` 补同步后再推官网。
+9. ☑️ **先发 QA / canary 验证**，确认 reconcile 与升级行为正常后再放 stable。
+10. ☑️ stable 正式公开版本发完后转 `desktop-release-sync-landing`：同步 `Hermes-Agent-CN-Community/hermes-agent-cn-desktop-landing` 官网版本与 `https://desktop.hermesagent.org.cn/latest.json`。RC / beta / alpha / canary 等预发布或内测版本禁止修改官网。
 
 ## 两个必须主动防的坑（深入）
 
