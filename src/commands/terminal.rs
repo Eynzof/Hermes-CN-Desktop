@@ -1,17 +1,19 @@
-use std::collections::{BTreeMap, HashMap};
+mod external;
+mod output;
+mod session;
+
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
-use std::thread;
+use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+pub use output::{SessionInfo, TerminalAttachResult};
+use portable_pty::{CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
+use session::TerminalManager;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::process::runtime;
@@ -23,26 +25,17 @@ const DEFAULT_ROWS: u16 = 30;
 const MAX_COLS: u16 = 300;
 const MAX_ROWS: u16 = 120;
 
-static TERMINAL_SESSIONS: LazyLock<Mutex<HashMap<String, TerminalSession>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static TERMINALS: LazyLock<Arc<TerminalManager>> = LazyLock::new(Arc::default);
 
-/// Remove the sessions before killing their children. Reader threads also
-/// remove entries on EOF and must never wait behind a child teardown.
 pub(crate) fn shutdown() {
-    let sessions =
-        std::mem::take(&mut *TERMINAL_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()));
-    for mut session in sessions.into_values() {
-        let _ = session.child.kill();
-        std::thread::spawn(move || {
-            let _ = session.child.wait();
-        });
-    }
+    TERMINALS.shutdown();
 }
 
-struct TerminalSession {
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
-    child: Box<dyn portable_pty::Child + Send>,
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalAttachInput {
+    pub terminal_id: String,
+    pub after_seq: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,6 +107,7 @@ pub struct TerminalOpenExternalResult {
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalEventPayload {
+    pub seq: u64,
     pub terminal_id: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,72 +158,64 @@ fn terminal_start_impl(
     let rows = normalize_size(input.rows, DEFAULT_ROWS, MAX_ROWS);
     let cwd = resolve_cwd(input.cwd.as_deref(), &context)?;
     let shell = default_shell_program();
-    let terminal_id = new_terminal_id();
-
-    let pty_system = native_pty_system();
-    let pair = pty_system
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| format!("无法打开终端：{e}"))?;
-
-    let reader = pair
-        .master
-        .try_clone_reader()
-        .map_err(|e| format!("无法读取终端输出：{e}"))?;
-    let mut writer = pair
-        .master
-        .take_writer()
-        .map_err(|e| format!("无法写入终端：{e}"))?;
-
     let runtime_summary = prepare_managed_runtime_shim().transpose()?;
     let mut cmd = CommandBuilder::new(&shell);
+    #[cfg(windows)]
+    cmd.args(windows_shell_args(&shell));
     cmd.cwd(&cwd);
     apply_terminal_env(&mut cmd, &context, runtime_summary.as_ref(), &shell);
 
-    let child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| format!("无法启动终端 Shell：{e}"))?;
-    drop(pair.slave);
-
-    let initial_input = initial_input_for(input.purpose.as_deref(), input.initial_input.as_deref());
-    if let Some(data) = initial_input {
-        writer
-            .write_all(data.as_bytes())
-            .map_err(|e| format!("无法写入初始命令：{e}"))?;
-        let _ = writer.flush();
-    }
-
-    {
-        let mut sessions = TERMINAL_SESSIONS.lock().map_err(|e| e.to_string())?;
-        sessions.insert(
-            terminal_id.clone(),
-            TerminalSession {
-                master: pair.master,
-                writer,
-                child,
-            },
-        );
-    }
-
-    spawn_reader_thread(app, terminal_id.clone(), reader);
-
-    Ok(TerminalStartResult {
-        terminal_id,
+    let initial = initial_input_for(input.purpose.as_deref(), input.initial_input.as_deref());
+    let result = TerminalStartResult {
+        terminal_id: new_terminal_id(),
         cwd: cwd.to_string_lossy().to_string(),
         shell,
         profile: context.profile,
         hermes_home: context.hermes_home,
         managed_runtime: runtime_summary,
-    })
+    };
+    TERMINALS.start(
+        cmd,
+        PtySize {
+            rows,
+            cols,
+            ..Default::default()
+        },
+        &result,
+        initial,
+        move |event| {
+            let _ = app.emit(TERMINAL_EVENT, event);
+        },
+    )?;
+    Ok(result)
+}
+
+fn require_local_terminal(state: &AppState) -> Result<(), String> {
+    let mode = state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .connection_mode;
+    crate::connection::require_local_filesystem(mode, "本机终端").map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn terminal_open_external(
+pub fn terminal_list(state: State<'_, AppState>) -> Result<Vec<SessionInfo>, String> {
+    require_local_terminal(&state)?;
+    Ok(TERMINALS.list())
+}
+
+#[tauri::command]
+pub fn terminal_attach(
+    state: State<'_, AppState>,
+    input: TerminalAttachInput,
+) -> Result<TerminalAttachResult, String> {
+    require_local_terminal(&state)?;
+    TERMINALS.attach(&input.terminal_id, input.after_seq.unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn terminal_open_external(
     state: State<'_, AppState>,
     input: TerminalOpenExternalInput,
 ) -> Result<TerminalOpenExternalResult, String> {
@@ -245,72 +231,35 @@ pub fn terminal_open_external(
         }
     };
 
-    let cwd = resolve_cwd(input.cwd.as_deref(), &context)?;
-    let runtime_summary = prepare_managed_runtime_shim().ok_or_else(|| {
-        "桌面端 Hermes 运行时尚未就绪，请稍后重试或先完成运行时安装。".to_string()
-    })??;
-    let shim_path = hermes_shim_path(&runtime_summary);
-    let args = hermes_args_for_purpose(input.purpose.as_deref());
-    let shell_hint = external_terminal_shell_hint();
-    let env_vars = build_terminal_env(&context, Some(&runtime_summary), shell_hint);
-    let command = format_external_command_display(&shim_path, &args);
-    let terminal = spawn_external_terminal(&cwd, &shim_path, &args, &env_vars)?;
-
-    Ok(TerminalOpenExternalResult {
-        ok: true,
-        terminal,
-        cwd: cwd.to_string_lossy().to_string(),
-        command,
-    })
+    tauri::async_runtime::spawn_blocking(move || external::open(context, input))
+        .await
+        .map_err(|e| format!("外部终端启动任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn terminal_write(input: TerminalWriteInput) -> Result<bool, String> {
-    let mut sessions = TERMINAL_SESSIONS.lock().map_err(|e| e.to_string())?;
-    let session = sessions
-        .get_mut(&input.terminal_id)
-        .ok_or_else(|| "终端会话已结束，请重新打开。".to_string())?;
-    session
-        .writer
-        .write_all(input.data.as_bytes())
-        .map_err(|e| format!("写入终端失败：{e}"))?;
-    session
-        .writer
-        .flush()
-        .map_err(|e| format!("刷新终端失败：{e}"))?;
+pub async fn terminal_write(input: TerminalWriteInput) -> Result<bool, String> {
+    TERMINALS.write_input(input.terminal_id, input.data).await?;
     Ok(true)
 }
 
 #[tauri::command]
 pub fn terminal_resize(input: TerminalResizeInput) -> Result<bool, String> {
-    let cols = normalize_size(Some(input.cols), DEFAULT_COLS, MAX_COLS);
-    let rows = normalize_size(Some(input.rows), DEFAULT_ROWS, MAX_ROWS);
-    let sessions = TERMINAL_SESSIONS.lock().map_err(|e| e.to_string())?;
-    let session = sessions
-        .get(&input.terminal_id)
-        .ok_or_else(|| "终端会话已结束，请重新打开。".to_string())?;
-    session
-        .master
-        .resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| format!("调整终端大小失败：{e}"))?;
+    TERMINALS.resize(
+        &input.terminal_id,
+        PtySize {
+            cols: normalize_size(Some(input.cols), DEFAULT_COLS, MAX_COLS),
+            rows: normalize_size(Some(input.rows), DEFAULT_ROWS, MAX_ROWS),
+            ..Default::default()
+        },
+    )?;
     Ok(true)
 }
 
 #[tauri::command]
-pub fn terminal_close(input: TerminalCloseInput) -> Result<bool, String> {
-    let mut session = {
-        let mut sessions = TERMINAL_SESSIONS.lock().map_err(|e| e.to_string())?;
-        sessions.remove(&input.terminal_id)
-    };
-
-    if let Some(session) = session.as_mut() {
-        let _ = session.child.kill();
-    }
+pub async fn terminal_close(input: TerminalCloseInput) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || TERMINALS.close(&input.terminal_id))
+        .await
+        .map_err(|e| format!("关闭终端任务失败：{e}"))?;
     Ok(true)
 }
 
@@ -318,24 +267,48 @@ fn normalize_size(value: Option<u16>, fallback: u16, max: u16) -> u16 {
     value.unwrap_or(fallback).clamp(10, max)
 }
 
-fn default_shell_program() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string())
-    }
+#[cfg(any(windows, test))]
+fn windows_shell(mut find: impl FnMut(&str) -> Option<PathBuf>) -> PathBuf {
+    ["pwsh.exe", "powershell.exe", "cmd.exe"]
+        .into_iter()
+        .find_map(&mut find)
+        .unwrap_or_else(|| PathBuf::from("cmd.exe"))
+}
 
-    #[cfg(not(target_os = "windows"))]
+#[cfg(any(windows, test))]
+const POWERSHELL_UTF8: &str = "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)";
+
+#[cfg(any(windows, test))]
+fn windows_shell_args(shell: &str) -> &'static [&'static str] {
+    if Path::new(shell)
+        .file_name()
+        .is_some_and(|file| file.eq_ignore_ascii_case("cmd.exe"))
     {
-        env::var("SHELL").unwrap_or_else(|_| {
-            if Path::new("/bin/zsh").is_file() {
-                "/bin/zsh".to_string()
-            } else if Path::new("/bin/bash").is_file() {
-                "/bin/bash".to_string()
-            } else {
-                "/bin/sh".to_string()
-            }
-        })
+        &["/D", "/K", "chcp 65001 >nul"]
+    } else {
+        &["-NoLogo", "-NoExit", "-Command", POWERSHELL_UTF8]
     }
+}
+
+#[cfg(windows)]
+fn default_shell_program() -> String {
+    windows_shell(crate::environment::find_on_path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(not(windows))]
+fn default_shell_program() -> String {
+    env::var("SHELL")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            ["/bin/zsh", "/bin/bash"]
+                .into_iter()
+                .find(|path| Path::new(path).is_file())
+                .unwrap_or("/bin/sh")
+                .into()
+        })
 }
 
 fn resolve_cwd(requested: Option<&str>, context: &TerminalContext) -> Result<PathBuf, String> {
@@ -396,17 +369,15 @@ fn hermes_shim_path(summary: &ManagedRuntimeSummary) -> PathBuf {
     }
 }
 
-#[cfg(any(not(target_os = "windows"), test))]
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 fn apply_terminal_env(
     cmd: &mut CommandBuilder,
     context: &TerminalContext,
     runtime_summary: Option<&ManagedRuntimeSummary>,
     shell: &str,
 ) {
+    // CommandBuilder starts with all inherited variables. Apply a real
+    // allowlist, including on Windows where it also imports registry values.
+    cmd.env_clear();
     let vars = build_terminal_env(context, runtime_summary, shell);
     for (key, value) in vars {
         cmd.env(&key, &value);
@@ -420,11 +391,18 @@ fn build_terminal_env(
 ) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::new();
 
-    for (key, value) in env::vars() {
-        if should_forward_env(&key) {
-            vars.insert(key, value);
+    for (key, value) in env::vars_os() {
+        if let (Ok(key), Ok(value)) = (key.into_string(), value.into_string()) {
+            if should_forward_env(&key) {
+                vars.insert(key, value);
+            }
         }
     }
+    ensure_terminal_encoding(&mut vars, cfg!(windows));
+    apply_managed_policy(
+        &mut vars,
+        crate::process::managed_env::current_managed_policy_dir(),
+    );
 
     vars.insert(
         "TERM".to_string(),
@@ -556,24 +534,82 @@ fn apply_color_prompt_env(vars: &mut BTreeMap<String, String>, shell: &str) {
     }
 }
 
+fn apply_managed_policy(vars: &mut BTreeMap<String, String>, registered: Option<PathBuf>) {
+    if let Some(path) = registered {
+        vars.insert(
+            "HERMES_MANAGED_DIR".into(),
+            path.to_string_lossy().into_owned(),
+        );
+    }
+}
+
+fn ensure_terminal_encoding(vars: &mut BTreeMap<String, String>, windows: bool) {
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .filter_map(|key| vars.get(key))
+        .find(|value| !value.trim().is_empty());
+    if !locale.is_some_and(|value| value.to_ascii_lowercase().replace('-', "").contains("utf8")) {
+        vars.insert("LC_CTYPE".into(), "UTF-8".into());
+    }
+    if windows {
+        vars.insert("PYTHONUTF8".into(), "1".into());
+        vars.insert("PYTHONIOENCODING".into(), "utf-8".into());
+    }
+}
+
 fn should_forward_env(key: &str) -> bool {
-    key == "PATH"
-        || key == "HOME"
-        || key == "USER"
-        || key == "USERNAME"
-        || key == "LOGNAME"
-        || key == "SHELL"
-        || key == "LANG"
-        || key == "TMPDIR"
-        || key == "TEMP"
-        || key == "TMP"
-        || key == "SystemRoot"
-        || key == "USERPROFILE"
-        || key == "APPDATA"
-        || key == "LOCALAPPDATA"
-        || key == "ComSpec"
-        || key == "PATHEXT"
-        || key.starts_with("LC_")
+    matches!(
+        key,
+        "PATH"
+            | "HOME"
+            | "USER"
+            | "USERNAME"
+            | "LOGNAME"
+            | "SHELL"
+            | "LANG"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
+            | "SystemRoot"
+            | "USERPROFILE"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "ComSpec"
+            | "PATHEXT"
+            | "SSH_AUTH_SOCK"
+            | "EDITOR"
+            | "VISUAL"
+            | "ZDOTDIR"
+            | "XDG_CONFIG_HOME"
+            | "XDG_DATA_HOME"
+            | "XDG_CACHE_HOME"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "REQUESTS_CA_BUNDLE"
+            | "HERMES_MANAGED_DIR"
+    ) || key.starts_with("LC_")
+        || matches!(
+            key.to_ascii_uppercase().as_str(),
+            "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY" | "DDGS_PROXY" | "PRIMP_PROXY"
+        )
+        || (cfg!(windows)
+            && matches!(
+                key.to_ascii_uppercase().as_str(),
+                "SYSTEMROOT"
+                    | "COMSPEC"
+                    | "WINDIR"
+                    | "PROGRAMDATA"
+                    | "PROGRAMFILES"
+                    | "PROGRAMFILES(X86)"
+                    | "PROGRAMW6432"
+                    | "HOMEDRIVE"
+                    | "HOMEPATH"
+                    | "PSMODULEPATH"
+                    | "PROCESSOR_ARCHITECTURE"
+                    | "NUMBER_OF_PROCESSORS"
+                    | "OS"
+                    | "USERDOMAIN"
+            ))
 }
 
 fn prepend_path(dir: &str, existing: &str) -> String {
@@ -601,320 +637,6 @@ fn initial_input_for(purpose: Option<&str>, explicit: Option<&str>) -> Option<St
         }
         _ => None,
     }
-}
-
-fn hermes_args_for_purpose(purpose: Option<&str>) -> Vec<&'static str> {
-    match purpose {
-        Some("gatewaySetup") | Some("gateway_setup") => vec!["gateway", "setup"],
-        Some("gatewayStatus") | Some("gateway_status") => vec!["gateway", "status"],
-        _ => Vec::new(),
-    }
-}
-
-fn external_terminal_shell_hint() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "powershell.exe"
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        "/bin/zsh"
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        "/bin/sh"
-    }
-}
-
-fn format_external_command_display(shim_path: &Path, args: &[&str]) -> String {
-    #[cfg(target_os = "windows")]
-    {
-        powershell_invocation(shim_path, args)
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        shell_invocation(shim_path, args)
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn spawn_external_terminal(
-    cwd: &Path,
-    shim_path: &Path,
-    args: &[&str],
-    env_vars: &BTreeMap<String, String>,
-) -> Result<String, String> {
-    let invocation = powershell_invocation(shim_path, args);
-    StdCommand::new("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoExit",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-        ])
-        .arg(invocation)
-        .current_dir(cwd)
-        .envs(env_vars.iter())
-        .spawn()
-        .map_err(|e| format!("无法打开 PowerShell：{e}"))?;
-    Ok("PowerShell".to_string())
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_external_terminal(
-    cwd: &Path,
-    shim_path: &Path,
-    args: &[&str],
-    env_vars: &BTreeMap<String, String>,
-) -> Result<String, String> {
-    let script_path = write_macos_terminal_script(cwd, env_vars, shim_path, args)?;
-    let source_command = macos_terminal_source_command(&script_path);
-    let output = StdCommand::new("osascript")
-        .arg("-e")
-        .arg("tell application \"Terminal\"")
-        .arg("-e")
-        .arg("activate")
-        .arg("-e")
-        .arg(format!("do script {}", applescript_quote(&source_command)))
-        .arg("-e")
-        .arg("end tell")
-        .output()
-        .map_err(|e| format!("无法调用 macOS Terminal：{e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let message = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("osascript 退出码 {}", output.status)
-        };
-        return Err(format!("无法打开 macOS Terminal：{message}"));
-    }
-
-    Ok("Terminal.app".to_string())
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn spawn_external_terminal(
-    _cwd: &Path,
-    _shim_path: &Path,
-    _args: &[&str],
-    _env_vars: &BTreeMap<String, String>,
-) -> Result<String, String> {
-    Err("当前平台暂不支持自动打开外部终端。".to_string())
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn powershell_invocation(shim_path: &Path, args: &[&str]) -> String {
-    std::iter::once(format!(
-        "& {}",
-        powershell_quote(&shim_path.to_string_lossy())
-    ))
-    .chain(args.iter().map(|arg| powershell_quote(arg)))
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn powershell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-#[cfg(any(not(target_os = "windows"), test))]
-fn shell_invocation(shim_path: &Path, args: &[&str]) -> String {
-    std::iter::once(shell_quote(&shim_path.to_string_lossy()))
-        .chain(args.iter().map(|arg| shell_quote(arg)))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn macos_terminal_script(
-    cwd: &Path,
-    env_vars: &BTreeMap<String, String>,
-    shim_path: &Path,
-    args: &[&str],
-) -> String {
-    let mut lines = vec![
-        "# Hermes Console external terminal bootstrap.".to_string(),
-        format!("cd {}", shell_quote(&cwd.to_string_lossy())),
-    ];
-    for (key, value) in env_vars {
-        if is_shell_env_key(key) {
-            lines.push(format!("export {key}={}", shell_quote(value)));
-        }
-    }
-    lines.push(shell_invocation(shim_path, args));
-    lines.join("\n")
-}
-
-#[cfg(target_os = "macos")]
-fn write_macos_terminal_script(
-    cwd: &Path,
-    env_vars: &BTreeMap<String, String>,
-    shim_path: &Path,
-    args: &[&str],
-) -> Result<PathBuf, String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = runtime::runtime_root().join("external-terminal");
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建外部终端启动目录：{e}"))?;
-    cleanup_old_macos_terminal_scripts(&dir);
-
-    let path = dir.join(format!("open-{}.zsh", new_terminal_id()));
-    let content = macos_terminal_script(cwd, env_vars, shim_path, args);
-    fs::write(&path, content).map_err(|e| format!("无法写入外部终端启动脚本：{e}"))?;
-    let mut perms = fs::metadata(&path)
-        .map_err(|e| format!("无法读取外部终端启动脚本权限：{e}"))?
-        .permissions();
-    perms.set_mode(0o600);
-    fs::set_permissions(&path, perms).map_err(|e| format!("无法设置外部终端启动脚本权限：{e}"))?;
-    Ok(path)
-}
-
-#[cfg(target_os = "macos")]
-fn cleanup_old_macos_terminal_scripts(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let cutoff = SystemTime::now()
-        .checked_sub(std::time::Duration::from_secs(24 * 60 * 60))
-        .unwrap_or(UNIX_EPOCH);
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("open-term-") || !name.ends_with(".zsh") {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if metadata
-            .modified()
-            .map(|modified| modified < cutoff)
-            .unwrap_or(false)
-        {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn macos_terminal_source_command(script_path: &Path) -> String {
-    format!(". {}", shell_quote(&script_path.to_string_lossy()))
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn is_shell_env_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn applescript_quote(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n");
-    format!("\"{escaped}\"")
-}
-
-fn spawn_reader_thread(app: AppHandle, terminal_id: String, mut reader: Box<dyn Read + Send>) {
-    thread::spawn(move || {
-        let mut buf = [0_u8; 8192];
-        // Carry buffer for a multi-byte UTF-8 sequence split across reads.
-        // Without this, a chunk boundary inside e.g. a Chinese character would
-        // be mangled into a `�` replacement char by lossy decoding.
-        let mut pending: Vec<u8> = Vec::new();
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    pending.extend_from_slice(&buf[..n]);
-                    let data = drain_utf8(&mut pending);
-                    if data.is_empty() {
-                        // Only an incomplete trailing sequence so far; wait for
-                        // the rest before emitting.
-                        continue;
-                    }
-                    emit_terminal_event(
-                        &app,
-                        TerminalEventPayload {
-                            terminal_id: terminal_id.clone(),
-                            kind: "data".to_string(),
-                            data: Some(data),
-                            exit_code: None,
-                            message: None,
-                        },
-                    );
-                }
-                Err(e) => {
-                    emit_terminal_event(
-                        &app,
-                        TerminalEventPayload {
-                            terminal_id: terminal_id.clone(),
-                            kind: "error".to_string(),
-                            data: None,
-                            exit_code: None,
-                            message: Some(e.to_string()),
-                        },
-                    );
-                    break;
-                }
-            }
-        }
-
-        // Flush any trailing bytes (e.g. a truncated sequence left when the PTY
-        // closed) so the final output isn't silently dropped.
-        if !pending.is_empty() {
-            emit_terminal_event(
-                &app,
-                TerminalEventPayload {
-                    terminal_id: terminal_id.clone(),
-                    kind: "data".to_string(),
-                    data: Some(String::from_utf8_lossy(&pending).to_string()),
-                    exit_code: None,
-                    message: None,
-                },
-            );
-        }
-
-        let exit_code = {
-            let mut session = TERMINAL_SESSIONS
-                .lock()
-                .ok()
-                .and_then(|mut sessions| sessions.remove(&terminal_id));
-            session
-                .as_mut()
-                .and_then(|session| session.child.wait().ok())
-                .map(|status| status.exit_code() as i32)
-        };
-
-        emit_terminal_event(
-            &app,
-            TerminalEventPayload {
-                terminal_id,
-                kind: "exit".to_string(),
-                data: None,
-                exit_code,
-                message: None,
-            },
-        );
-    });
-}
-
-fn emit_terminal_event(app: &AppHandle, payload: TerminalEventPayload) {
-    let _ = app.emit(TERMINAL_EVENT, payload);
 }
 
 /// Decode as much valid UTF-8 as possible from `pending`, leaving only an
@@ -955,12 +677,16 @@ fn drain_utf8(pending: &mut Vec<u8>) -> String {
     }
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
 fn new_terminal_id() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default();
+    let millis = now_ms();
     // A monotonic counter keeps IDs unique even when two terminals start in the
     // same millisecond; otherwise the HashMap insert would silently overwrite
     // (and leak) the earlier session's PTY/child.
@@ -974,25 +700,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[cfg(unix)]
-    fn test_terminal(key: &str) -> u32 {
-        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
-        let child = pair
-            .slave
-            .spawn_command(CommandBuilder::new("/bin/sh"))
-            .unwrap();
-        let pid = child.process_id().unwrap();
-        drop(pair.slave);
-        let session = TerminalSession {
-            child,
-            writer: pair.master.take_writer().unwrap(),
-            master: pair.master,
-        };
-        TERMINAL_SESSIONS
-            .lock()
-            .unwrap()
-            .insert(key.into(), session);
-        pid
-    }
+    use super::session::tests::test_terminal;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -1017,10 +725,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fs::metadata(wal).unwrap().len(), 0);
-        assert!(TERMINAL_SESSIONS
-            .lock()
-            .unwrap()
-            .contains_key("switch-test"));
+        assert!(TERMINALS
+            .list()
+            .iter()
+            .any(|s| s.terminal_id == "switch-test"));
         assert!(!crate::process::process_util::pid_has_exited(pid));
         assert_eq!(prevent_sleep::status(), before);
         state.detach_for_exit();
@@ -1052,12 +760,116 @@ mod tests {
         }));
         assert!(state.inner.is_poisoned());
         state.detach_for_exit();
-        assert!(TERMINAL_SESSIONS.lock().unwrap().is_empty());
+        assert!(TERMINALS.list().is_empty());
         assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
         assert!(crate::process::process_util::wait_for_pid_exit(
             pid,
             std::time::Duration::from_secs(2)
         ));
+    }
+
+    #[test]
+    fn shell_preference_and_encoding_are_host_independent() {
+        let choose = |available: &[&str]| {
+            windows_shell(|name| available.contains(&name).then(|| PathBuf::from(name)))
+        };
+        assert_eq!(
+            choose(&["powershell.exe", "pwsh.exe"]),
+            PathBuf::from("pwsh.exe")
+        );
+        assert_eq!(choose(&["powershell.exe"]), PathBuf::from("powershell.exe"));
+        assert_eq!(choose(&[]), PathBuf::from("cmd.exe"));
+        assert!(windows_shell_args("cmd.exe").join(" ").contains("65001"));
+        for exe in ["pwsh.exe", "powershell.exe"] {
+            let args = windows_shell_args(exe).join(" ");
+            assert!(args.contains("UTF8Encoding") && args.contains("-NoExit"));
+        }
+        let mut vars = BTreeMap::from([("LANG".into(), "C".into())]);
+        ensure_terminal_encoding(&mut vars, true);
+        assert_eq!(vars["LC_CTYPE"], "UTF-8");
+        assert_eq!(vars["PYTHONUTF8"], "1");
+        assert_eq!(vars["PYTHONIOENCODING"], "utf-8");
+        vars.clear();
+        vars.insert("LANG".into(), "zh_CN.utf8".into());
+        ensure_terminal_encoding(&mut vars, false);
+        assert!(!vars.contains_key("LC_CTYPE"));
+        assert!(!vars.contains_key("PYTHONUTF8"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn pty_builder_drops_unlisted_environment_and_prefers_registered_policy() {
+        let context = TerminalContext {
+            hermes_home: "home".into(),
+            hermes_home_base: "base".into(),
+            profile: "sample".into(),
+            api_base_url: String::new(),
+        };
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env("UNLISTED_TEST_VALUE", "sentinel");
+        apply_terminal_env(&mut cmd, &context, None, "shell");
+        assert!(cmd.get_env("UNLISTED_TEST_VALUE").is_none());
+        assert_eq!(cmd.get_env("HERMES_PROFILE").unwrap(), "sample");
+        let mut vars = BTreeMap::from([("HERMES_MANAGED_DIR".into(), "parent".into())]);
+        apply_managed_policy(&mut vars, Some(PathBuf::from("registered")));
+        assert_eq!(vars["HERMES_MANAGED_DIR"], "registered");
+    }
+
+    #[test]
+    fn terminal_input_camel_case_and_legacy_commands() {
+        let input: TerminalAttachInput =
+            serde_json::from_value(serde_json::json!({"terminalId":"t"})).unwrap();
+        assert_eq!(input.after_seq, None);
+        let input: TerminalAttachInput =
+            serde_json::from_value(serde_json::json!({"terminalId":"t","afterSeq":42})).unwrap();
+        assert_eq!(input.after_seq, Some(42));
+        assert_eq!(initial_input_for(Some("shell"), None), None);
+        assert_eq!(
+            initial_input_for(Some("gatewaySetup"), None).as_deref(),
+            Some("hermes gateway setup\r")
+        );
+        assert_eq!(
+            initial_input_for(Some("gatewayStatus"), Some("custom")).as_deref(),
+            Some("custom")
+        );
+    }
+
+    #[test]
+    fn forwards_only_terminal_tooling_and_proxy_variables() {
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "DDGS_PROXY",
+            "PRIMP_PROXY",
+        ] {
+            assert!(should_forward_env(name), "{name}");
+            assert!(should_forward_env(&name.to_ascii_lowercase()), "{name}");
+        }
+        for name in [
+            "SSH_AUTH_SOCK",
+            "EDITOR",
+            "VISUAL",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "ZDOTDIR",
+            "HERMES_MANAGED_DIR",
+        ] {
+            assert!(should_forward_env(name), "{name}");
+        }
+        for name in [
+            "HERMES_GATEWAY_TOKEN",
+            "OTHER_PROXY",
+            "SSH_PRIVATE_KEY",
+            "PATH_EXTRA",
+        ] {
+            assert!(!should_forward_env(name), "{name}");
+        }
     }
 
     #[test]
@@ -1116,80 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn hermes_args_follow_console_purpose() {
-        assert_eq!(hermes_args_for_purpose(None), Vec::<&str>::new());
-        assert_eq!(hermes_args_for_purpose(Some("shell")), Vec::<&str>::new());
-        assert_eq!(
-            hermes_args_for_purpose(Some("gatewaySetup")),
-            vec!["gateway", "setup"]
-        );
-        assert_eq!(
-            hermes_args_for_purpose(Some("gateway_status")),
-            vec!["gateway", "status"]
-        );
-    }
-
-    #[test]
-    fn powershell_quote_escapes_single_quotes() {
-        assert_eq!(
-            powershell_quote("C:\\Users\\O'Hermes\\desktop-bin\\hermes.cmd"),
-            "'C:\\Users\\O''Hermes\\desktop-bin\\hermes.cmd'"
-        );
-    }
-
-    #[test]
-    fn powershell_invocation_uses_full_shim_path_and_args() {
-        let invocation = powershell_invocation(
-            Path::new("C:\\Hermes Agent\\desktop-bin\\hermes.cmd"),
-            &["gateway", "status"],
-        );
-        assert_eq!(
-            invocation,
-            "& 'C:\\Hermes Agent\\desktop-bin\\hermes.cmd' 'gateway' 'status'"
-        );
-    }
-
-    #[test]
-    fn macos_terminal_script_sets_environment_and_runs_full_shim_path() {
-        let mut env_vars = BTreeMap::new();
-        env_vars.insert(
-            "HERMES_HOME".to_string(),
-            "/Users/alice/Hermes Home".to_string(),
-        );
-        env_vars.insert("HERMES_PROFILE".to_string(), "default".to_string());
-        env_vars.insert("BAD-NAME".to_string(), "ignored".to_string());
-
-        let script = macos_terminal_script(
-            Path::new("/Users/alice/Work Dir"),
-            &env_vars,
-            Path::new("/opt/Hermes Runtime/desktop-bin/hermes"),
-            &["gateway", "setup"],
-        );
-
-        assert!(script.contains("cd '/Users/alice/Work Dir'"));
-        assert!(script.contains("export HERMES_HOME='/Users/alice/Hermes Home'"));
-        assert!(script.contains("export HERMES_PROFILE='default'"));
-        assert!(!script.contains("BAD-NAME"));
-        assert!(script.contains("'/opt/Hermes Runtime/desktop-bin/hermes' 'gateway' 'setup'"));
-    }
-
-    #[test]
-    fn macos_terminal_source_command_stays_short() {
-        assert_eq!(
-            macos_terminal_source_command(Path::new("/Users/alice/Hermes Scripts/open.zsh")),
-            ". '/Users/alice/Hermes Scripts/open.zsh'"
-        );
-    }
-
-    #[test]
-    fn applescript_quote_escapes_terminal_script_literals() {
-        assert_eq!(
-            applescript_quote("echo \"hi\" && echo C:\\Hermes"),
-            "\"echo \\\"hi\\\" && echo C:\\\\Hermes\""
-        );
-    }
-
-    #[test]
     #[serial_test::serial]
     fn build_terminal_env_contains_managed_runtime_context() {
         let context = TerminalContext {
@@ -1237,6 +975,7 @@ mod tests {
     // 没有 managed runtime 时终端同样要拿到有效 PATH：shell 以非登录方式
     // 启动，不会自己重建 PATH，缺了注入就只剩 GUI 精简 PATH。
     #[test]
+    #[serial_test::serial]
     fn build_terminal_env_sets_effective_path_without_managed_runtime() {
         let context = TerminalContext {
             hermes_home: "/tmp/hermes-home/default".to_string(),
