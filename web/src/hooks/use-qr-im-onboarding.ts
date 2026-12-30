@@ -23,6 +23,13 @@ import {
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
+import { recordFeatureUsed, type TelemetryFeatureId } from "@/lib/telemetry-features";
+
+const QR_IM_FEATURE_ID: Record<QrImPlatform, TelemetryFeatureId> = {
+  dingtalk: "im_dingtalk",
+  wecom: "im_wecom",
+  qqbot: "im_qq",
+};
 
 export type QrImPlatform = "dingtalk" | "wecom" | "qqbot";
 
@@ -267,6 +274,7 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
         .then(
           (result) => {
             appliedResult = result;
+            recordFeatureUsed(QR_IM_FEATURE_ID[platform]);
             update({ state: "saved", result, error: null, enableError: null, gatewayBefore });
           },
           (error) => update({ state: "failed", result: null, error: errorText(error), enableError: null }),

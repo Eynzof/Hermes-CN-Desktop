@@ -1,4 +1,5 @@
 import { fetchJSON, postJSON } from "./transport";
+import { recordFeatureUsed } from "./telemetry-features";
 
 export type WebappAccessMode = "lan" | "public";
 
@@ -60,7 +61,7 @@ export async function fetchWebappAccessStatus(): Promise<WebappAccessStatus> {
 export async function startWebappAccess(
   input: StartWebappAccessInput,
 ): Promise<WebappAccessStatus> {
-  return postJSON<WebappAccessStatus>("/api/webapp-access/start?profile=default", {
+  const result = await postJSON<WebappAccessStatus>("/api/webapp-access/start?profile=default", {
     mode: input.mode,
     auth_mode: input.authMode ?? "basic",
     ...(input.publicUrl ? { public_url: input.publicUrl } : {}),
@@ -69,6 +70,8 @@ export async function startWebappAccess(
     ...(input.password ? { password: input.password } : {}),
     skip_restart: input.skipRestart ?? true,
   });
+  recordFeatureUsed("mobile_web_access");
+  return result;
 }
 
 export async function stopWebappAccess(options?: {

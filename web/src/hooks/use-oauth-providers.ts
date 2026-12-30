@@ -4,6 +4,7 @@ import { withProfileQuery } from "@/lib/session-profile";
 import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   OAuthProvidersResponse,
   OAuthStartResponse,
@@ -71,6 +72,7 @@ export async function refreshAfterOAuthChange(
   profile: string,
   options?: { bypassServerCache?: boolean },
 ) {
+  recordFeatureUsed("model_oauth_sub");
   if (options?.bypassServerCache) {
     try {
       const res = await fetchJSON(

@@ -11,6 +11,7 @@ import { inspectMoaYaml } from "@/lib/moa-config-source";
 import { isLoopbackHttpOrigin } from "@/lib/browser-companion";
 import { MoaConfigResponse } from "@hermes/protocol";
 import { forgetLastUsedModel, readLastUsedModel } from "@/lib/last-used-model";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 // MoA（Mixture of Agents）预设配置。对齐官方桌面端（Core apps/desktop
 // model-settings）：编辑器读写 REST /api/model/moa，preset 列表在模型选择器里
@@ -73,6 +74,7 @@ export function useSaveMoaConfig() {
     mutationFn: (config: MoaConfigResponse) =>
       putJSON(withProfileQuery("/api/model/moa", profile), config, MoaConfigResponse),
     onSuccess: (saved) => {
+      recordFeatureUsed("model_moa");
       const selected = readLastUsedModel();
       if (selected?.provider === "moa" && !saved.presets[selected.model]) {
         forgetLastUsedModel();

@@ -20,6 +20,7 @@ import {
 import { flushUiStore, isUiStoreReady, reloadUiStoreForProfile } from "@/lib/ui-store";
 import { isProfileGenerationSupersededByLock } from "@/lib/runtime-transition";
 import { isValidWebappProfileName, setWebappActiveProfile } from "@/lib/webapp-auth";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   activeProfileAtom,
   managementProfileAtom,
@@ -304,6 +305,7 @@ export function useSetActiveProfile() {
     },
     onSuccess: async (result, name) => {
       if (result.stale) return;
+      recordFeatureUsed("profiles_multi");
       await syncProfileCaches(name, result.switchGeneration, result.nativeProfileGeneration);
     },
   });
@@ -317,6 +319,7 @@ export function useCreateProfile() {
     mutationFn: (body: ProfileCreateRequest) =>
       postJSON("/api/profiles", body, ProfileCreateResponse),
     onSuccess: () => {
+      recordFeatureUsed("profiles_multi");
       qc.invalidateQueries({ queryKey: ["profiles"] });
     },
   });

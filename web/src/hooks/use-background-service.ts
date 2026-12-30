@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import type {
   BackgroundServiceSnapshot,
   BackgroundSettings,
@@ -61,6 +62,7 @@ export function useSaveBackgroundSettings() {
       return window.hermesDesktop.saveBackgroundSettings(patch);
     },
     onSuccess: (updated) => {
+      recordFeatureUsed("background_daemon");
       qc.setQueryData<BackgroundServiceSnapshot | undefined>(
         BACKGROUND_SERVICE_QUERY_KEY,
         (prev) => (prev ? { ...prev, settings: updated } : prev),
@@ -80,6 +82,7 @@ export function useWakeReconnect() {
       return window.hermesDesktop.backgroundWakeReconnect();
     },
     onSuccess: () => {
+      recordFeatureUsed("background_daemon");
       void qc.invalidateQueries({ queryKey: BACKGROUND_SERVICE_QUERY_KEY });
       void qc.invalidateQueries({ queryKey: ["status"] });
     },

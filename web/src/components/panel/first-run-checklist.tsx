@@ -37,6 +37,7 @@ import {
 import { WorkspacePickerModal } from "@/components/composer/workspace-picker";
 import { composerPrefillAtom } from "@/stores/panel";
 import { enterDemoMode, isDemoMode } from "@/demo/flag";
+import { trackDemoModeEntryClick } from "@/lib/telemetry-hooks";
 import { formatFriendlyModelLabel } from "@/components/onboarding/onboarding-presets";
 import s from "./first-run-checklist.module.css";
 
@@ -160,14 +161,15 @@ export function FirstRunChecklist({
               type="button"
               className={s.dismissBtn}
               data-testid="checklist-enter-demo-btn"
-              onClick={() =>
+              onClick={() => {
+                trackDemoModeEntryClick();
                 void enterDemoMode({
                   returnPath: "/",
                   enteredFromGuide: false,
                   hadConfiguredModel: progress.hasModel,
                   navigate,
-                })
-              }
+                });
+              }}
             >
               <span>先逛逛演示模式</span>
             </button>

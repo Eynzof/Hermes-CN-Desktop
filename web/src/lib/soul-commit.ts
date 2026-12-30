@@ -5,6 +5,7 @@
 import { MutationOkResponse, ProfileSoulResponse } from "@hermes/protocol";
 import { fetchJSON, putJSON } from "@/lib/transport";
 import { hashSoul, soulStoreFor, type SoulStore, type SoulVersionSource } from "@/lib/soul-store";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 export function soulApiPath(profile: string): string {
   return `/api/profiles/${encodeURIComponent(profile)}/soul`;
@@ -63,6 +64,7 @@ export async function writeSoulWithHistory(
   }
 
   await api.write(input.profile, input.content);
+  recordFeatureUsed("soul_persona");
 
   try {
     await store.recordWrite(input.content, input.source, input.note);

@@ -1,6 +1,7 @@
 import type { ProviderProbeResult } from "@hermes/protocol";
 import type { ProviderApiMode } from "./provider-catalog";
 import { fetchExternalJSON } from "./transport";
+import { recordFeatureUsed } from "./telemetry-features";
 
 export type ProbeErrorKind = NonNullable<ProviderProbeResult["error_kind"]>;
 export type ProbeProtocol = ProviderApiMode | "gemini";
@@ -104,6 +105,7 @@ async function probeWithMinimalRequest(
   }
 
   const start = performance.now();
+  recordFeatureUsed("model_speed_test");
   try {
     await fetchExternalJSON<unknown>(buildUrl(baseUrl), {
       method: "POST",

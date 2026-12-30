@@ -3,6 +3,14 @@ import { useSearchParams } from "react-router-dom";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { DEFAULT_PREVIEW_PANEL, normalizePreviewPanel, PREVIEW_PANEL_QUERY_KEY, type PreviewPanel } from "@/lib/preview-rail";
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { recordFeatureUsed, type TelemetryFeatureId } from "@/lib/telemetry-features";
+
+const PREVIEW_PANEL_FEATURE: Partial<Record<PreviewPanel, TelemetryFeatureId>> = {
+  files: "chat_preview_files",
+  artifacts: "chat_preview_artifacts",
+  logs: "chat_preview_trace",
+  subagents: "chat_preview_subagents",
+};
 
 export function previewPanelStorageKey(profile: string, sessionId: string) {
   return sessionStorageKey(`hermes.preview-panel/${encodeURIComponent(profile)}/${encodeURIComponent(sessionId)}`);
@@ -31,8 +39,11 @@ export function useSessionPreviewPanel(profile: string, sessionId?: string) {
   const select = useCallback((next: PreviewPanel | null) => {
     if (!key) return;
     const normalized = next === null ? null : normalizePreviewPanel(next);
-    if (normalized) writeUiValue(key, normalized);
-    else removeUiValue(key);
+    if (normalized) {
+      writeUiValue(key, normalized);
+      const feature = PREVIEW_PANEL_FEATURE[normalized];
+      if (feature) recordFeatureUsed(feature);
+    } else removeUiValue(key);
     setParams(previous => {
       const result = new URLSearchParams(previous);
       if (normalized) result.set(PREVIEW_PANEL_QUERY_KEY, normalized);

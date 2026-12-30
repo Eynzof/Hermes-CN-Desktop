@@ -39,6 +39,7 @@ import {
   wireProfile,
 } from "@/lib/session-profile";
 import { deleteJSON, fetchJSON, patchJSON, postJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 // ── Global Jotai Selection State ──────────────────────────────────────
 
@@ -200,6 +201,7 @@ export async function listArtifacts(
 }
 
 export async function getArtifactDetail(slug: string, profile?: string, signal?: AbortSignal): Promise<ArtifactDetail> {
+  recordFeatureUsed("artifacts_hub");
   return fetchJSON(`/api/artifacts/${encodeURIComponent(slug)}${buildQuery({ profile: wireProfile(profile) })}`, { signal }, ArtifactDetail);
 }
 
@@ -213,6 +215,7 @@ export async function getArtifactContent(slug: string, version: number, path?: s
 }
 
 export async function createArtifact(body: CreateArtifactRequest, profile?: string): Promise<ArtifactDetail> {
+  recordFeatureUsed("artifacts_hub");
   return postJSON(`/api/artifacts${buildQuery({ profile: wireProfile(profile) })}`, body, ArtifactDetail);
 }
 

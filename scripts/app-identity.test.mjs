@@ -39,7 +39,7 @@ test("partial or legacy host overrides cannot reactivate an unrelated channel", 
       const app = resolveAppIdentity({ ...input, [name]: endpoint });
       assert.equal(app[field], endpoint);
       for (const key of sources) {
-        assert.doesNotMatch(app[key], /hermesagent\.org\.cn|Eynzof/);
+        assert.doesNotMatch(app[key], /hermesagent\.org\.cn|wanderminds|Eynzof/i);
         if (key !== field && key !== "control_hosts") assert.equal(app[key], "");
       }
     }
@@ -54,13 +54,13 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(standard.changelogUrl, "https://desktop.hermesagent.org.cn/config/changelog.json");
   assert.equal(standard.providerCatalogUrl, "https://desktop.hermesagent.org.cn/api/provider-catalog.json");
   assert.equal(standard.communityFeedUrl, "https://hermesagent.org.cn/api/community.json");
-  assert.equal(standard.telemetryUrl, "https://desktop.hermesagent.org.cn/api/telemetry");
+  assert.equal(standard.telemetryUrl, "https://hermes-hub.wanderminds.cn/api/v1/telemetry");
   assert.equal(standard.remoteConfigManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.json");
   assert.equal(standard.remoteConfigCanaryManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.canary.json");
   assert.equal(standard.communityFeaturesEnabled, true);
   for (const env of [example, { HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui" }]) {
     const web = webIdentity(resolveAppIdentity(env), {});
-    assert.doesNotMatch(JSON.stringify(web), /hermesagent\.org\.cn/);
+    assert.doesNotMatch(JSON.stringify(web), /hermesagent\.org\.cn|wanderminds/i);
     assert.equal(web.communityFeedUrl, "");
     assert.equal(web.telemetryUrl, "");
     assert.equal(web.changelogUrl, "");
@@ -69,6 +69,7 @@ test("the renderer sends no implicit requests to the Community distribution host
     assert.equal(web.communityFeaturesEnabled, false);
   }
   const site = webIdentity(resolveAppIdentity({ ...example, HERMES_DESKTOP_SITE_BASE_URL: "https://example.test/" }), {});
+  assert.doesNotMatch(JSON.stringify(site), /hermesagent\.org\.cn|wanderminds/i);
   assert.equal(site.changelogUrl, "https://example.test/config/changelog.json");
   assert.equal(site.communityFeedUrl, "");
   assert.equal(site.telemetryUrl, "");
@@ -93,6 +94,7 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(pure.changelogUrl, "");
   assert.equal(pure.providerCatalogUrl, "");
   assert.equal(pure.telemetryUrl, "");
+  assert.doesNotMatch(JSON.stringify(pure), /wanderminds/i);
 
   // Non-official ui_base_url isolates BOTH Rust remote_config_public_key_pem AND Vite community URLs
   // even when site_base_url and explicit public key PEM are provided (R2 P1-2).
@@ -108,7 +110,7 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(mixedUiWeb.remoteConfigManifestUrl, "");
   assert.equal(mixedUiWeb.remoteConfigCanaryManifestUrl, "");
   assert.equal(mixedUiWeb.telemetryUrl, "");
-  assert.doesNotMatch(JSON.stringify(mixedUiWeb), /hermesagent\.org\.cn/);
+  assert.doesNotMatch(JSON.stringify(mixedUiWeb), /hermesagent\.org\.cn|wanderminds/i);
 
   // Non-official runtime_base_url isolates BOTH Rust remote_config_public_key_pem AND Vite community URLs
   // even when official site_base_url and ui_base_url are explicitly passed (R2 P1-2).
@@ -125,7 +127,7 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(mixedRuntimeWeb.remoteConfigManifestUrl, "");
   assert.equal(mixedRuntimeWeb.remoteConfigCanaryManifestUrl, "");
   assert.equal(mixedRuntimeWeb.telemetryUrl, "");
-  assert.doesNotMatch(JSON.stringify(mixedRuntimeWeb), /hermesagent\.org\.cn/);
+  assert.doesNotMatch(JSON.stringify(mixedRuntimeWeb), /hermesagent\.org\.cn|wanderminds/i);
 
   // Official build preserves an explicitly provided remote_config_public_key_pem.
   const officialWithKey = resolveAppIdentity({

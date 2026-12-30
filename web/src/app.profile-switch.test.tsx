@@ -38,7 +38,10 @@ vi.mock("./lib/ui-store", () => ({
 }));
 vi.mock("./lib/telemetry", () => ({
   PING_INTERVAL_MS: 86_400_000,
-  sendTelemetryPingIfDue: vi.fn(), sendTokenUsageTelemetryIfDue: vi.fn(),
+  sendTelemetryPingIfDue: vi.fn(),
+  sendTokenUsageTelemetryIfDue: vi.fn(),
+  sendFeatureUsageTelemetryIfDue: vi.fn(),
+  sendStabilityTelemetryIfDue: vi.fn(),
 }));
 vi.mock("./components/app-shell/app-shell", () => ({ AppShell: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./components/runtime-update-overlay", () => ({ RuntimeUpdateOverlay: () => null }));

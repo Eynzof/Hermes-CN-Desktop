@@ -1,6 +1,7 @@
 import { AudioSpeakResponse, AudioTranscriptionResponse, ElevenLabsVoicesResponse } from "@hermes/protocol";
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 const DEFAULT_MAX_RECORDING_SECONDS = 120;
 const MIN_RECORDING_SECONDS = 1;
@@ -109,6 +110,7 @@ export async function transcribeAudioBlob(
   blob: Blob,
   profile?: string | null,
 ): Promise<AudioTranscriptionResponse> {
+  recordFeatureUsed("chat_voice_stt");
   const dataUrl = await blobToDataUrl(blob);
   return postJSON(
     audioProfilePath("/api/audio/transcribe", profile),
@@ -121,6 +123,7 @@ export async function transcribeAudioBlob(
 }
 
 export function speakText(text: string, profile?: string | null): Promise<AudioSpeakResponse> {
+  recordFeatureUsed("chat_voice_tts");
   return postJSON(
     audioProfilePath("/api/audio/speak", profile),
     { text },

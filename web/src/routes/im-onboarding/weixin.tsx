@@ -56,6 +56,7 @@ import {
   type DmPolicy,
 } from "./shared";
 import { useWeixinSaveController } from "./use-weixin-save";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   formatWeixinAllowlistSummary,
   hasExplicitWeixinSavedPolicy,
@@ -256,6 +257,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     clearHomeMutateAsync: clearHome.mutateAsync,
     enableMutateAsync: enablePlatform.mutateAsync,
     onApplied: (next, meta) => {
+      recordFeatureUsed("im_weixin");
       setResult(next);
       setLastSavedDmPolicy(dmPolicy);
       if (meta.submittedFlowId) {

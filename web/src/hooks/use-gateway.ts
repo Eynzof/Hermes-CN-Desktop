@@ -20,6 +20,7 @@ import {
   type GatewayDispatchObserver,
 } from "@/lib/gateway-client";
 import { humanizeGatewayError, parseGatewayResult } from "@/lib/gateway-result";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   requestAttachFile,
   requestAttachImage,
@@ -576,6 +577,7 @@ export function useGateway() {
     ): Promise<ConfigSetResult> => {
       const result = await requestSetSessionModel(sessionId, model, provider, confirmed, ownerProfile);
       if (result.confirm_required) return result;
+      recordFeatureUsed("chat_model_switch");
       recordRouteFromConfigSetResult(store, {
         profile: ownerProfile ?? sessionProfileOf(sessionId) ?? store.get(activeProfileAtom),
         sessionIds: [sessionId, resolvePersistentSessionId(sessionId)],
@@ -624,6 +626,7 @@ export function useGateway() {
         ...(ownerProfile ? { profile: ownerProfile } : {}),
       });
       setPickedEffort([sessionId], effort);
+      recordFeatureUsed("chat_model_switch");
       void queryClient.invalidateQueries({ queryKey: ["session"] });
       return result;
     },
@@ -803,11 +806,17 @@ export function useGateway() {
     resumeSession,
     sendPrompt,
     getSessionUsage: requestSessionUsage,
-    compressSession: requestSessionCompress,
+    compressSession: (...args: Parameters<typeof requestSessionCompress>) => {
+      recordFeatureUsed("model_context");
+      return requestSessionCompress(...args);
+    },
     getModelOptions: requestModelOptions,
     completeSlash: requestCompleteSlash,
     getCommandsCatalog: requestCommandsCatalog,
-    execSlashCommand: requestExecSlashCommand,
+    execSlashCommand: (...args: Parameters<typeof requestExecSlashCommand>) => {
+      recordFeatureUsed("chat_slash_cmd");
+      return requestExecSlashCommand(...args);
+    },
     completePath: requestCompletePath,
     dispatchCommand: requestDispatchCommand,
     branchLiveSession,
@@ -818,7 +827,10 @@ export function useGateway() {
     rollbackDiff: requestRollbackDiff,
     rollbackRestore: requestRollbackRestore,
     rollbackSessionDiff: requestRollbackSessionDiff,
-    probeProvider: requestProbeProvider,
+    probeProvider: (...args: Parameters<typeof requestProbeProvider>) => {
+      recordFeatureUsed("model_speed_test");
+      return requestProbeProvider(...args);
+    },
     listProviderModels: requestListProviderModels,
     setSessionModel,
     setRuntimeModel,
@@ -827,9 +839,18 @@ export function useGateway() {
     getSessionYolo,
     setSessionYolo,
     setSessionSwarmMode,
-    attachImage: requestAttachImage,
-    attachImageBytes: requestAttachImageBytes,
-    attachFile: requestAttachFile,
+    attachImage: (...args: Parameters<typeof requestAttachImage>) => {
+      recordFeatureUsed("chat_attachment");
+      return requestAttachImage(...args);
+    },
+    attachImageBytes: (...args: Parameters<typeof requestAttachImageBytes>) => {
+      recordFeatureUsed("chat_attachment");
+      return requestAttachImageBytes(...args);
+    },
+    attachFile: (...args: Parameters<typeof requestAttachFile>) => {
+      recordFeatureUsed("chat_attachment");
+      return requestAttachFile(...args);
+    },
     detectDroppedPath: requestDetectDroppedPath,
     interruptSession,
     retryNowSession,

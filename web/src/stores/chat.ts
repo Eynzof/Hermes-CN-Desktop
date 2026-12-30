@@ -26,6 +26,7 @@ import { readSessionModelOverride } from "@/lib/session-model-override";
 import { readLastUsedModel } from "@/lib/last-used-model";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { routeSubagentGatewayEventAtom } from "@/stores/subagents";
+import { trackChatPromptSubmission, trackCompletedTurnProvider, trackSwarmModeChange, trackTurnStabilityError } from "@/lib/telemetry-hooks";
 import { clearSettledDecisionsForSessionAtom, shouldClearSettledOnTurnTransition } from "./settled-decisions";
 import {
   createEmptyChatRuntime,
@@ -462,7 +463,7 @@ export const startPromptAtom = atom(
     if (params.ownerProfile && owner && owner !== params.ownerProfile) throw new Error("当前对话已切换");
     set(clearSettledDecisionsForSessionAtom, { profile: params.ownerProfile ?? owner, sessionId: params.sessionId });
     const now = params.now ?? Date.now();
-    const assistantId = assistantClientId(now);
+    trackChatPromptSubmission(params.text, params.images?.length ?? 0); const assistantId = assistantClientId(now);
     const userParts: HermesMessagePart[] = [];
     if (params.text) userParts.push({ type: "text", text: params.text });
     for (const image of params.images ?? []) {
@@ -739,7 +740,7 @@ function persistCompletedTurnStats(before: ChatSessionRuntime, runtime: ChatSess
     const executedProvider = typeof route?.provider === "string" ? route.provider.trim() : "";
     const model = turn?.model ?? (executedModel || metadata.executedRoute?.model.trim() || metadata.model);
     const provider = turn?.provider ?? (executedProvider || metadata.executedRoute?.provider.trim()
-      || resolveTurnProvider([persistentSessionId, gatewaySessionId], model));
+      || resolveTurnProvider([persistentSessionId, gatewaySessionId], model)); trackCompletedTurnProvider(provider);
     await recordUiTurnStats({
       id: `${persistentSessionId}:${message.id}`,
       sessionId: persistentSessionId,
@@ -820,7 +821,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
 export const setSessionErrorAtom = atom(
   null,
   (_get, set, params: { sessionId: string; message: string; since?: number }) => {
-    const now = Date.now();
+    const now = Date.now(); trackTurnStabilityError(params.message);
     set(chatRuntimeBySessionAtom, (state) =>
       updateSessionRuntime(state, params.sessionId, (runtime) => {
         if (params.since !== undefined && runtime.activeAssistantId !== assistantClientId(params.since)) return runtime;
@@ -1004,7 +1005,7 @@ export const setSessionYoloAtom = atom(
 export const setSessionSwarmModeAtom = atom(
   null,
   (_get, set, params: { sessionId: string; mode: SessionSwarmMode }) => {
-    const now = Date.now();
+    const now = Date.now(); trackSwarmModeChange(params.mode);
     set(chatRuntimeBySessionAtom, (state) =>
       updateSessionRuntime(state, params.sessionId, (runtime) => ({
         ...runtime,

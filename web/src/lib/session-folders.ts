@@ -1,4 +1,5 @@
 import { peekUiValue, readUiValue, subscribeUiKey, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { scopedSessionKey } from "@/lib/session-key";
 import { isSharedSessionId, sessionProfileOf } from "@/lib/session-profile";
@@ -486,6 +487,7 @@ export function createSessionFolder(input: CreateSessionFolderInput): SessionFol
     pinnedTopOrder: [...current.pinnedTopOrder, folderTopItemId(folder.id)],
     bookmarkedWorkspaces: nextBookmarked,
   });
+  recordFeatureUsed("chat_folders");
   return folder;
 }
 
@@ -579,6 +581,7 @@ export function assignSessionToFolder(
     nextAssignments[composite] = folderId;
   }
 
+  if (folderId !== null) recordFeatureUsed("chat_folders");
   return writeState({
     ...current,
     assignments: nextAssignments,
@@ -702,6 +705,7 @@ export function expandSessionFolder(folderId: string): SessionGroupingStateV1 {
 
 export function savePinnedTopOrder(nextOrder: readonly string[]): SessionGroupingStateV1 {
   const current = readSessionGroupingState();
+  recordFeatureUsed("chat_folders");
   return writeState({
     ...current,
     pinnedTopOrder: normalizeStringList(nextOrder),

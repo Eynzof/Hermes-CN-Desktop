@@ -19,6 +19,7 @@ import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { onWindowDragMouseDown } from "@/lib/window-drag";
 import { openExternalUrl } from "@/lib/external-links";
 import { enterDemoMode } from "@/demo/flag";
+import { trackDemoModeEntryClick } from "@/lib/telemetry-hooks";
 import { ThemeSection } from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
@@ -45,13 +46,14 @@ function DemoEntryAction({ label = "先进入演示模式体验" }: { label?: st
     <Button
       variant="outline"
       data-testid="offline-enter-demo-btn"
-      onClick={() =>
+      onClick={() => {
+        trackDemoModeEntryClick();
         void enterDemoMode({
           returnPath: "/",
           enteredFromGuide: false,
           hadConfiguredModel: false,
-        })
-      }
+        });
+      }}
     >
       {label}
     </Button>

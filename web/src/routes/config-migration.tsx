@@ -21,6 +21,7 @@ import { runtime } from "@/lib/runtime";
 import { buildConfigMigrationAssistantPrompt } from "@/lib/config-migration-assistant";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { reloadUiStore } from "@/lib/ui-store";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import { composerPrefillAtom } from "@/stores/panel";
 import { BackupMigrationHubTabs } from "@/components/app-shell/config-hub-tabs";
@@ -222,6 +223,7 @@ function LegacyConfigMigrationRoute() {
       });
       setLastImport(result);
       if (!result.ok) throw new Error(result.error || "迁移失败");
+      recordFeatureUsed("backup_migration");
       runtime.applyConfigMigrationResult(result);
       forceExistingGatewayReconnect("config-migration");
       if (result.targetProfileName) setActiveProfile(result.targetProfileName);

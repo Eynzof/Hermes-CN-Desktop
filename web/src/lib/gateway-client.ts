@@ -23,6 +23,7 @@ import {
   type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocket, type GatewaySocketFactory,
 } from "./gateway-client-types";
 import { getDemoGatewayClient, isDemoMode } from "@/demo/flag";
+import { recordStabilityError } from "./telemetry-stability";
 export { GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike, type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory };
 
 const DEFAULT_RPC_TIMEOUT_MS = 120_000;
@@ -379,6 +380,7 @@ export class GatewayClient {
         try {
           this.engine?.handleFrame(ev.data);
         } catch (error) {
+          recordStabilityError("ws_disconnect", "ws_protocol_error");
           this.emit({
             type: "gateway.protocol_error",
             payload: { message: "Malformed gateway frame" },
@@ -404,6 +406,7 @@ export class GatewayClient {
   }
 
   private emitDisconnect() {
+    recordStabilityError("ws_disconnect", "ws_connection_lost");
     this.canonical.resetSubscriptions();
     invalidateAttachedSessions();
     this.emit({

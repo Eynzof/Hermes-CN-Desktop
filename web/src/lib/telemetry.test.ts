@@ -76,7 +76,7 @@ describe("sendTelemetryPingIfDue", () => {
     expect(sent).toBe(true);
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockedFetch.mock.calls[0]!;
-    expect(url).toMatch(/\/api\/telemetry$/);
+    expect(url).toMatch(/\/api\/v1\/telemetry$/);
     const payload = JSON.parse(String(init?.body));
     expect(payload).toMatchObject({ event: "ping" });
     expect(payload.device_id).toBeTruthy();

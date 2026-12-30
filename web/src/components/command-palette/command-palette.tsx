@@ -27,6 +27,8 @@ import { useAllProfilesSessions, useSessionSearch } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
 import { useArtifactCapabilities, useArtifactsList } from "@/hooks/use-artifacts";
 import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
+import { trackDemoModeEntryClick } from "@/lib/telemetry-hooks";
 import {
   buildCommandPaletteItems,
   filterCommandPaletteGroups,
@@ -518,10 +520,12 @@ function CommandPaletteBody({
       setRecentQueries(recordRecentPaletteQuery(search));
     }
     close();
+    recordFeatureUsed("chat_cmd_k");
     if (action.type === "action") {
       if (action.actionId === "restart-gateway") {
         void onRestartGateway();
       } else if (action.actionId === "enter-demo-mode") {
+        trackDemoModeEntryClick();
         void enterDemoMode({
           returnPath: normalizeDemoExitPath(
             `${location.pathname}${location.search}${location.hash}`,

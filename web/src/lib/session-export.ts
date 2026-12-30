@@ -1,5 +1,6 @@
 import type { ExportSessionJsonResult } from "@hermes/protocol";
 import { fetchJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 export interface SessionExportOutcome extends ExportSessionJsonResult {
   fileName: string;
@@ -41,9 +42,11 @@ export async function exportSessionJson(
     if (!result.ok && !result.canceled) {
       throw new Error(result.error || "无法写入对话导出文件");
     }
+    if (result.ok && !result.canceled) recordFeatureUsed("chat_export");
     return { ...result, fileName };
   }
 
+  recordFeatureUsed("chat_export");
   return {
     ok: true,
     canceled: false,

@@ -207,7 +207,7 @@ export function webIdentity(identity, env = process.env) {
     changelogUrl: exposeSiteConfigUrls ? site + "/config/changelog.json" : "",
     providerCatalogUrl: exposeSiteConfigUrls ? site + "/api/provider-catalog.json" : "",
     communityFeedUrl: communityFeaturesEnabled ? "https://hermesagent.org.cn/api/community.json" : "",
-    telemetryUrl: communityFeaturesEnabled ? site + "/api/telemetry" : "",
+    telemetryUrl: communityFeaturesEnabled ? "https://hermes-hub.wanderminds.cn/api/v1/telemetry" : "",
     remoteConfigManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.json" : "",
     remoteConfigCanaryManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.canary.json" : "",
     communityFeaturesEnabled,

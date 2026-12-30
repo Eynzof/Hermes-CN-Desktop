@@ -45,6 +45,7 @@ import {
   resolveComposerSkillCommand,
 } from "@/lib/composer-skills";
 import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   rememberAnnouncedWorkspace,
   rememberSessionWorkspace,
@@ -411,7 +412,10 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           readImageBytes: readImageBytesFromPath,
           readFileDataUrl,
           detectDroppedPath: (sid, p) => detectDroppedPath(sid, p, stagingProfile),
-          uploadFile: (sid, file, onProgress) => uploadAttachmentFile(sid, file, onProgress, stagingProfile),
+          uploadFile: (sid, file, onProgress) => {
+            recordFeatureUsed("chat_attachment");
+            return uploadAttachmentFile(sid, file, onProgress, stagingProfile);
+          },
           onAttachmentUpdate(id, patch) {
             if (patch.uploadedPath) paths.set(id, patch.uploadedPath);
             if (!retry) controls.updateAttachment(id, patch);
