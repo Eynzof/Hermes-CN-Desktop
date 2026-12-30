@@ -42,6 +42,7 @@ import { ChatAttachIcon } from "./icons/chat-attach";
 import { ChatImageAddIcon } from "./icons/chat-image-add";
 import { ChatMentionIcon } from "./icons/chat-mention";
 import { ChatForkIcon } from "./icons/chat-fork";
+import { ChatSubsessionIcon } from "./icons/chat-subsession";
 import { ChatReplyIcon } from "./icons/chat-reply";
 import { ChatUndoIcon } from "./icons/chat-undo";
 import { ChatCopyIcon } from "./icons/chat-copy";
@@ -199,6 +200,7 @@ export const ICON_MAP: Readonly<Record<IconName, HermesIconComponent>> = {
   "chat-image-add": ChatImageAddIcon,
   "chat-mention": ChatMentionIcon,
   "chat-fork": ChatForkIcon,
+  "chat-subsession": ChatSubsessionIcon,
   "chat-reply": ChatReplyIcon,
   "chat-undo": ChatUndoIcon,
   "chat-copy": ChatCopyIcon,

@@ -1,0 +1,114 @@
+import { createContext, useContext, useState, type FormEvent, type ReactNode } from "react";
+import { Button } from "@hermes/shared-ui";
+import type { useSubagentControl } from "@/hooks/use-gateway";
+import { humanizeGatewayError } from "@/lib/gateway-result";
+import panelStyles from "./subagent-panel.module.css";
+import s from "./subagent-footer.module.css";
+
+export type SubagentControlContextValue = Pick<
+  ReturnType<typeof useSubagentControl>,
+  "steer" | "stop" | "stopAll"
+>;
+
+export const SubagentControlContext = createContext<SubagentControlContextValue | null>(null);
+
+export function SubagentFooter({
+  id,
+  showControls,
+  leading,
+}: {
+  id: string;
+  showControls: boolean;
+  leading?: ReactNode;
+}) {
+  const controls = useContext(SubagentControlContext);
+  const [steerText, setSteerText] = useState("");
+  const [steerPending, setSteerPending] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [stopping, setStopping] = useState(false);
+  const canControl = showControls && Boolean(controls);
+  if (!leading && !canControl) return null;
+
+  const submitSteer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = steerText.trim();
+    if (!controls || !trimmed || steerPending || stopping) return;
+    setSteerPending(true);
+    try {
+      const result = await controls.steer(id, trimmed);
+      if (result.status === "queued") {
+        setSteerText("");
+        setNotice("插话已排队，将在下一轮工具边界生效。");
+      } else {
+        setNotice("插话未送达，子任务可能已结束。");
+      }
+    } catch (error) {
+      setNotice(humanizeGatewayError(error));
+    } finally {
+      setSteerPending(false);
+    }
+  };
+
+  const stop = async () => {
+    if (!controls) return;
+    setPending(true);
+    try {
+      const result = await controls.stop(id);
+      setNotice(result.found ? "正在停止，等子任务退出…" : "子任务已经结束或离线。");
+      setStopping(result.found);
+    } catch (error) {
+      setNotice(humanizeGatewayError(error));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className={panelStyles.controls}>
+      {canControl ? (
+        <form className={s.steerForm} onSubmit={(event) => void submitSteer(event)}>
+          <input
+            type="text"
+            className={s.steerInput}
+            value={steerText}
+            onChange={(event) => setSteerText(event.target.value)}
+            placeholder="插话纠偏…"
+            aria-label="给子任务插话纠偏"
+            disabled={steerPending || stopping}
+          />
+          <Button
+            type="submit"
+            size="xs"
+            variant="outline"
+            disabled={!steerText.trim() || steerPending || stopping}
+          >
+            {steerPending ? "发送中…" : "插话"}
+          </Button>
+        </form>
+      ) : null}
+      <div className={panelStyles.controlRow}>
+        {leading ? <div className={panelStyles.controlLeading}>{leading}</div> : null}
+        {canControl ? (
+          <div className={panelStyles.controlButtons}>
+            <Button
+              size="xs"
+              variant="outline"
+              tone="danger"
+              disabled={pending || stopping}
+              aria-label={stopping ? "正在停止…" : "停止子任务"}
+              onClick={() => void stop()}
+            >
+              {stopping ? "正在停止…" : "停止"}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      {canControl && notice ? (
+        <p className={panelStyles.controlNotice} role="status">
+          {notice}
+        </p>
+      ) : null}
+    </div>
+  );
+}

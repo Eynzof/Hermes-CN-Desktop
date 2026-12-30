@@ -550,8 +550,9 @@ export async function requestSubagentSteer(
   sessionId: string,
   subagentId: string,
   text: string,
+  ownerProfile?: string | null,
 ) {
-  const profile = sessionWireProfile(sessionId);
+  const profile = sessionWireProfile(sessionId, ownerProfile ?? undefined);
   return parseGatewayResult(
     SubagentSteerResult,
     await getGatewayClient().request("subagent.steer", {
@@ -567,8 +568,9 @@ export async function requestSubagentSteer(
 export async function requestSubagentInterrupt(
   sessionId: string,
   subagentId: string,
+  ownerProfile?: string | null,
 ) {
-  const profile = sessionWireProfile(sessionId);
+  const profile = sessionWireProfile(sessionId, ownerProfile ?? undefined);
   return parseGatewayResult(
     SubagentInterruptResult,
     await getGatewayClient().request("subagent.interrupt", {
@@ -582,8 +584,9 @@ export async function requestSubagentInterrupt(
 
 export async function requestSubagentInterruptAll(
   sessionId: string,
+  ownerProfile?: string | null,
 ): Promise<SubagentInterruptAllResult> {
-  const profile = sessionWireProfile(sessionId);
+  const profile = sessionWireProfile(sessionId, ownerProfile ?? undefined);
   return parseGatewayResult(
     SubagentInterruptAllResult,
     await getGatewayClient().request("subagent.interrupt_all", {
@@ -593,6 +596,16 @@ export async function requestSubagentInterruptAll(
     "subagent.interrupt_all",
   );
 }
+
+export {
+  SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE,
+  requestSubagentContinue,
+  requestSubagentList,
+  requestSubagentRoster,
+  requestSubagentTail,
+  requestSubagentTranscript,
+  type SubagentTranscriptRequestOptions,
+} from "@/lib/subagent-rpc";
 
 export async function requestClarifyRespond(
   card: { sessionId: string; requestId: string; executionGeneration?: number },

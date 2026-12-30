@@ -9,7 +9,7 @@ import {
   planTimelineMessageActions,
 } from "@/lib/message-actions";
 import type { ChatMessage } from "./chat-types";
-import { ComposerTelemetryRibbon } from "./composer-telemetry-ribbon";
+import { ComposerPeerCapsules } from "./composer-peer-capsules";
 import { MessageTimeline, type TimelineMessageActionsProps } from "./message-timeline";
 import * as messageBlocks from "./timeline/message-blocks";
 
@@ -102,7 +102,7 @@ describe("P0/P1 timeline & streaming render performance", () => {
     expect([...renderedIds]).toEqual(["msg-79"]);
   });
 
-  it("updates ComposerTelemetryRibbon stopwatch via DOM ref at 10Hz with 0 React re-renders", () => {
+  it("renders ComposerPeerCapsules compact context micro-capsule with 0 interval re-renders while running", () => {
     vi.useFakeTimers();
     const startTime = Date.now();
     let parentRenders = 0;
@@ -110,13 +110,13 @@ describe("P0/P1 timeline & streaming render performance", () => {
     function Harness() {
       parentRenders += 1;
       return (
-        <ComposerTelemetryRibbon
-          standalone
+        <ComposerPeerCapsules
           telemetry={{
             running: true,
             turns: 1,
             steps: 2,
             turnStartedAt: startTime,
+            contextUsage: { used: 31_000, max: 100_000, percent: 31 },
           }}
         />
       );
@@ -128,15 +128,15 @@ describe("P0/P1 timeline & streaming render performance", () => {
       </MemoryRouter>,
     );
 
-    const stopwatch = getByTestId("telemetry-stopwatch");
-    expect(stopwatch.textContent).toBe("0.0s");
+    const capsule = getByTestId("telemetry-context-capsule");
+    expect(capsule.textContent).toContain("上下文");
+    expect(capsule.textContent).toContain("31%");
     expect(parentRenders).toBe(1);
 
     act(() => {
       vi.advanceTimersByTime(1500);
     });
 
-    expect(stopwatch.textContent).toBe("1.5s");
     expect(parentRenders).toBe(1);
   });
 

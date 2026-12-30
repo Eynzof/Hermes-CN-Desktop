@@ -9,7 +9,9 @@ import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import type { MessagesResponse, SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
+import { subagentRosterByKeyAtom } from "@/stores/subagent-roster";
 import { subagentsBySessionAtom } from "@/stores/subagents";
+import { scopedSessionKey } from "@/lib/session-key";
 import { resetArchiveUndoHistory } from "@/stores/archive-undo";
 import { pinSession, unpinSessions } from "@/lib/session-ui-state";
 import {
@@ -165,6 +167,7 @@ function resetStores() {
   const store = getDefaultStore();
   store.set(chatRuntimeBySessionAtom, {});
   store.set(subagentsBySessionAtom, {});
+  store.set(subagentRosterByKeyAtom, {});
   store.set(cliDelegationsBySessionAtom, {});
   resetArchiveUndoHistory();
   __resetUiStoreForTests();
@@ -923,5 +926,80 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
     expect(rowA.getAttribute("data-menu-open")).toBeNull();
     expect(rowB.getAttribute("data-menu-open")).toBe("true");
+  });
+
+  it("H272: 左侧会话栏按 subagent.roster 与实时子会话展示紧凑运行/异常角标，绝不展开缩进子会话行", () => {
+    const store = getDefaultStore();
+    const nowSec = Math.floor(Date.now() / 1000);
+    state.sessions = [
+      row("s-bg-run", "Windows 签名链路排查", "default", { last_active: nowSec - 10 }),
+      row("s-bg-err", "v1.0.9 启动耗时与缓存排查", "default", { last_active: nowSec - 20 }),
+      row("s-bg-idle", "普通单会话对话", "default", { last_active: nowSec - 30 }),
+    ];
+
+    store.set(subagentRosterByKeyAtom, {
+      [scopedSessionKey({ id: "s-bg-run", profile: "default" })]: {
+        session_id: "s-bg-run",
+        subagents: 2,
+        background: 0,
+      },
+      [scopedSessionKey({ id: "s-bg-err", profile: "default" })]: {
+        session_id: "s-bg-err",
+        subagents: 2,
+        background: 0,
+      },
+    });
+    store.set(subagentsBySessionAtom, {
+      "s-bg-err": [
+        {
+          id: "sa-err-1",
+          parentId: null,
+          goal: "检查 CI 打包与公证耗时",
+          status: "failed",
+          taskCount: 3,
+          taskIndex: 0,
+          startedAt: 1,
+          updatedAt: 2,
+          filesRead: [],
+          filesWritten: [],
+          stream: [],
+        },
+        {
+          id: "sa-run-2",
+          parentId: null,
+          goal: "分析桌面端启动链路",
+          status: "running",
+          taskCount: 3,
+          taskIndex: 1,
+          startedAt: 1,
+          updatedAt: 2,
+          filesRead: [],
+          filesWritten: [],
+          stream: [],
+        },
+      ],
+    });
+
+    const { container } = renderSidebar();
+
+    // Only the 3 parent sessions exist — ZERO indented child subagent rows in the sidebar!
+    expect(container.querySelectorAll("[data-session-id]")).toHaveLength(3);
+    expect(screen.queryByText("检查 CI 打包与公证耗时")).toBeNull();
+    expect(screen.queryByText("分析桌面端启动链路")).toBeNull();
+
+    const runRow = container.querySelector('[data-session-id="s-bg-run"]') as HTMLElement;
+    const runBadge = runRow.querySelector('[data-testid="session-roster-badge"]') as HTMLElement;
+    expect(runBadge).not.toBeNull();
+    expect(runBadge.getAttribute("data-tone")).toBe("run");
+    expect(runBadge.textContent).toContain("2 运行");
+
+    const errRow = container.querySelector('[data-session-id="s-bg-err"]') as HTMLElement;
+    const errBadge = errRow.querySelector('[data-testid="session-roster-badge"]') as HTMLElement;
+    expect(errBadge).not.toBeNull();
+    expect(errBadge.getAttribute("data-tone")).toBe("err");
+    expect(errBadge.textContent).toContain("1 异常 · 2");
+
+    const idleRow = container.querySelector('[data-session-id="s-bg-idle"]') as HTMLElement;
+    expect(idleRow.querySelector('[data-testid="session-roster-badge"]')).toBeNull();
   });
 });

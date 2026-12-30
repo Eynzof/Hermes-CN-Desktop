@@ -1,10 +1,8 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import { CtrlChevronLeftIcon, CtrlChevronRightIcon, CtrlCloseIcon, NavAgentIcon } from "@hermes/icons";
-import { Button } from "@hermes/shared-ui";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useSubagentControl } from "@/hooks/use-gateway";
-import { humanizeGatewayError } from "@/lib/gateway-result";
 import { CLI_AGENT_LABELS } from "@/lib/cli-delegation";
 import { formatTokens } from "@/lib/format";
 import {
@@ -47,6 +45,7 @@ import {
   formatSubagentDuration,
   prepareSubagentTrace,
 } from "./subagent-trace-format";
+import { SubagentControlContext, SubagentFooter } from "./subagent-footer";
 import s from "./subagent-panel.module.css";
 
 export { CliDelegationDetails };
@@ -121,69 +120,6 @@ export const SubagentChatContext = createContext<SubagentChatContextValue | null
 
 export function useSubagentChat(): SubagentChatContextValue | null {
   return useContext(SubagentChatContext);
-}
-
-const SubagentControlContext = createContext<Pick<
-  ReturnType<typeof useSubagentControl>,
-  "stop" | "stopAll"
-> | null>(null);
-
-function SubagentFooter({
-  id,
-  showControls,
-  leading,
-}: {
-  id: string;
-  showControls: boolean;
-  leading?: ReactNode;
-}) {
-  const controls = useContext(SubagentControlContext);
-  const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [stopping, setStopping] = useState(false);
-  const canControl = showControls && Boolean(controls);
-  if (!leading && !canControl) return null;
-
-  const stop = async () => {
-    if (!controls) return;
-    setPending(true);
-    try {
-      const result = await controls.stop(id);
-      setNotice(result.found ? "正在停止，等子任务退出…" : "子任务已经结束或离线。");
-      setStopping(result.found);
-    } catch (error) {
-      setNotice(humanizeGatewayError(error));
-    } finally {
-      setPending(false);
-    }
-  };
-
-  return (
-    <div className={s.controls}>
-      <div className={s.controlRow}>
-        {leading ? <div className={s.controlLeading}>{leading}</div> : null}
-        {canControl ? (
-          <div className={s.controlButtons}>
-            <Button
-              size="xs"
-              variant="outline"
-              tone="danger"
-              disabled={pending || stopping}
-              aria-label={stopping ? "正在停止…" : "停止子任务"}
-              onClick={() => void stop()}
-            >
-              {stopping ? "正在停止…" : "停止"}
-            </Button>
-          </div>
-        ) : null}
-      </div>
-      {canControl && notice ? (
-        <p className={s.controlNotice} role="status">
-          {notice}
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 interface SubagentInspectionControl {
@@ -538,10 +474,10 @@ export function SubagentPanelContent({
   showToolbarClear = true,
   swarmMode,
 }: SubagentPanelContentProps) {
-  const { stop, stopAll } = useSubagentControl(sessionId);
+  const { steer, stop, stopAll } = useSubagentControl(sessionId);
   const controls = useMemo(
-    () => (sessionId ? { stop, stopAll } : null),
-    [sessionId, stop, stopAll],
+    () => (sessionId ? { steer, stop, stopAll } : null),
+    [sessionId, steer, stop, stopAll],
   );
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);

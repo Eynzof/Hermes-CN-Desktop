@@ -153,10 +153,10 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.getByText("1分12秒")).toBeTruthy();
     expect(screen.getByTestId("subagent-live-status").textContent).toContain("正在思考下一步…");
 
-    // Collapsed by default: trace rows hidden, footer stop action stays accessible without steer input.
+    // Collapsed by default: trace rows hidden, inline steer & stop controls stay accessible.
     expect(screen.queryByTestId("subagent-trace-list")).toBeNull();
     expect(screen.queryByText("llm-settings-storage.ts")).toBeNull();
-    expect(screen.queryByRole("button", { name: "追加指令" })).toBeNull();
+    expect(screen.getByLabelText("给子任务插话纠偏")).toBeTruthy();
     expect(screen.getByRole("button", { name: "停止子任务" })).toBeTruthy();
 
     const toggleBtn = screen.getByRole("button", { name: "查看 43 次工具调用" });
@@ -235,7 +235,9 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.getByRole("button", { name: "收起工具调用" })).toBeTruthy();
   });
 
-  it("supports stopping a running subagent without exposing a steer button or input", async () => {
+  it("supports inline steer and stopping a running subagent", async () => {
+    steerMock.mockResolvedValueOnce({ status: "queued", subagent_id: "sub-live" });
+    steerMock.mockResolvedValueOnce({ status: "rejected", subagent_id: "sub-live" });
     stopMock.mockResolvedValue({ found: true });
 
     render(
@@ -245,8 +247,21 @@ describe("SubagentPanelContent modern redesign", () => {
       />,
     );
 
-    expect(screen.queryByRole("button", { name: "追加指令" })).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "子任务追加指令" })).toBeNull();
+    const steerInput = screen.getByLabelText("给子任务插话纠偏") as HTMLInputElement;
+    fireEvent.change(steerInput, { target: { value: "只检查前端路由权限" } });
+    fireEvent.click(screen.getByRole("button", { name: "插话" }));
+    await waitFor(() => {
+      expect(steerMock).toHaveBeenCalledWith("sub-live", "只检查前端路由权限");
+    });
+    expect(screen.getByRole("status").textContent).toBe("插话已排队，将在下一轮工具边界生效。");
+    expect(steerInput.value).toBe("");
+
+    fireEvent.change(steerInput, { target: { value: "再补一条" } });
+    fireEvent.click(screen.getByRole("button", { name: "插话" }));
+    await waitFor(() => {
+      expect(steerMock).toHaveBeenCalledWith("sub-live", "再补一条");
+    });
+    expect(screen.getByRole("status").textContent).toBe("插话未送达，子任务可能已结束。");
 
     fireEvent.click(screen.getByRole("button", { name: "停止子任务" }));
     await waitFor(() => {

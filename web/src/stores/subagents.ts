@@ -1,6 +1,9 @@
 import { atom } from "jotai";
-import type { GatewayEvent } from "@hermes/protocol";
+import type { GatewayEvent, SubagentListResult } from "@hermes/protocol";
 import { toolResultError } from "@/lib/tool-result";
+import { mergeSubagentListSnapshot } from "./subagent-hydration";
+
+export { mergeSubagentListSnapshot } from "./subagent-hydration";
 
 // 子代理（subagent）监视状态。后端（Hermes-CN-Core tui_gateway/server.py 的
 // _on_tool_progress）通过 /api/ws 下发 subagent.* 事件，payload 字段已与后端核对：
@@ -43,6 +46,14 @@ export interface SubagentProgress {
   summary?: string;
   /** Active tool while running — cleared on terminal status. */
   currentTool?: string;
+  /** Child's durable stored session ID (used for session.transcript). */
+  childSessionId?: string;
+  /** Whether Core currently accepts steer messages for this child. */
+  acceptingSteer?: boolean;
+  /** Last started tool name reported by subagent.list snapshots. */
+  lastTool?: string;
+  /** Async delegation identifier linking snapshots and durable failed rows. */
+  delegationId?: string;
 }
 
 export interface SubagentNode extends SubagentProgress {
@@ -71,8 +82,11 @@ const str = (v: unknown) => (isStr(v) ? v : "");
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const strList = (v: unknown) => (Array.isArray(v) ? v.filter(isStr) : []);
 
-const asStatus = (v: unknown): SubagentStatus =>
-  v === "completed" || v === "failed" || v === "interrupted" || v === "queued" ? v : "running";
+const asStatus = (v: unknown): SubagentStatus => {
+  if (v === "completed" || v === "failed" || v === "interrupted" || v === "queued") return v;
+  if (v === "error" || v === "timeout") return "failed";
+  return "running";
+};
 
 const compact = (text: string, max = PREVIEW_MAX) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -203,6 +217,11 @@ function toProgress(
     stream,
     summary: str(payload.summary) || prev?.summary,
     currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool,
+    childSessionId: str(payload.child_session_id) || prev?.childSessionId,
+    acceptingSteer:
+      typeof payload.accepting_steer === "boolean" ? payload.accepting_steer : prev?.acceptingSteer,
+    lastTool: str(payload.last_tool) || tool || prev?.lastTool,
+    delegationId: str(payload.delegation_id) || prev?.delegationId,
   };
 }
 
@@ -543,6 +562,27 @@ export const routeSubagentGatewayEventAtom = atom(
         return { ...state, [sid]: list };
       });
     }
+  },
+);
+
+/** Hydrate `subagent.list` snapshot (live children + durable failed delegations) for a session. */
+export const hydrateSubagentsAtom = atom(
+  null,
+  (
+    _get,
+    set,
+    params: { sessionId: string; snapshot: SubagentListResult; now?: number },
+  ) => {
+    const sid = params.sessionId.trim();
+    if (!sid) return;
+    if ((params.snapshot.subagents?.length ?? 0) > 0) {
+      nativeSubagentSessions.add(sid);
+    }
+    set(subagentsBySessionAtom, (state) => {
+      const prevList = state[sid] ?? [];
+      const next = mergeSubagentListSnapshot(prevList, params.snapshot, params.now);
+      return next === prevList ? state : { ...state, [sid]: next };
+    });
   },
 );
 

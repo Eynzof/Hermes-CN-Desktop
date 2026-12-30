@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { CtrlChevronDownIcon, CtrlChevronUpIcon } from "@hermes/icons";
+import { useState } from "react";
 import type { SessionSummary, SessionUsageResult } from "@hermes/protocol";
 import { Popover } from "@hermes/shared-ui";
 import {
@@ -7,7 +6,6 @@ import {
   contextUsageRisk,
 } from "@/lib/context-usage";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
-import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 import type { ContextInspector } from "@/hooks/use-context-inventory";
 import type { ChatMessage } from "./chat-types";
 import type {
@@ -19,7 +17,6 @@ import { ContextAnalyzer } from "./context-analyzer";
 import { contextRiskText } from "./goose-composer-context";
 import s from "./composer-telemetry-ribbon.module.css";
 
-export const COMPOSER_TELEMETRY_COLLAPSED_KEY = "hermes.composer-telemetry-collapsed";
 export const CONTEXT_CAPSULE_WARNING_PERCENT = 80;
 export const CONTEXT_CAPSULE_DANGER_PERCENT = 95;
 
@@ -63,7 +60,6 @@ function messageHasSubstantiveOutput(message: ChatMessage): boolean {
 
 /**
  * 统计当前最新一轮（最后一条真实用户消息之后）的工具步数与是否仍在等待首响应。
- * 用于常驻 Bot Chat 等多轮会话在刚发新消息时与历史累计步数区分开来。
  */
 export function summarizeCurrentTurnTelemetry(
   messages: readonly ChatMessage[],
@@ -278,86 +274,7 @@ export function isTelemetryVisible(telemetry?: ComposerTelemetryProps | null): b
   return telemetry.running || telemetry.turns > 0;
 }
 
-function readPersistedCollapsed(): boolean {
-  return readUiValue<unknown>(COMPOSER_TELEMETRY_COLLAPSED_KEY, false) === true;
-}
-
-export function useTelemetryRibbonState(telemetry?: ComposerTelemetryProps | null) {
-  const [storedCollapsed, setStoredCollapsed] = useState<boolean>(readPersistedCollapsed);
-
-  useEffect(() => {
-    setStoredCollapsed(readPersistedCollapsed());
-    return subscribeUiKey(COMPOSER_TELEMETRY_COLLAPSED_KEY, () => {
-      setStoredCollapsed(readPersistedCollapsed());
-    });
-  }, []);
-
-  const collapsed = telemetry?.collapsed ?? storedCollapsed;
-  const setCollapsed = useCallback(
-    (next: boolean) => {
-      if (telemetry?.onCollapsedChange) {
-        telemetry.onCollapsedChange(next);
-        return;
-      }
-      setStoredCollapsed(next);
-      writeUiValue(COMPOSER_TELEMETRY_COLLAPSED_KEY, next);
-    },
-    [telemetry],
-  );
-
-  return {
-    visible: isTelemetryVisible(telemetry),
-    collapsed,
-    setCollapsed,
-  };
-}
-
-function LiveStopwatch({
-  running,
-  turnStartedAt,
-  overrideMs,
-}: {
-  running: boolean;
-  turnStartedAt: number | undefined;
-  overrideMs: number | undefined;
-}) {
-  const spanRef = useRef<HTMLSpanElement>(null);
-  const initialMs =
-    overrideMs !== undefined
-      ? overrideMs
-      : running && turnStartedAt
-        ? Math.max(0, Date.now() - turnStartedAt)
-        : 0;
-
-  useEffect(() => {
-    const el = spanRef.current;
-    if (!el) return;
-    if (overrideMs !== undefined) {
-      el.textContent = formatStopwatch(overrideMs);
-      return;
-    }
-    if (!running || !turnStartedAt) {
-      el.textContent = formatStopwatch(0);
-      return;
-    }
-    // Update the DOM text node directly at 10Hz — 0 React re-renders of the
-    // telemetry ribbon or context popover while streaming.
-    const tick = () => {
-      el.textContent = formatStopwatch(Math.max(0, Date.now() - turnStartedAt));
-    };
-    tick();
-    const timer = window.setInterval(tick, 100);
-    return () => window.clearInterval(timer);
-  }, [overrideMs, running, turnStartedAt]);
-
-  return (
-    <span ref={spanRef} className={s.elapsed} data-testid="telemetry-stopwatch">
-      {formatStopwatch(initialMs)}
-    </span>
-  );
-}
-
-function MiniContextRing({ percent }: { percent: number }) {
+export function MiniContextRing({ percent }: { percent: number }) {
   const size = 12;
   const radius = 4.5;
   const circumference = 2 * Math.PI * radius;
@@ -396,16 +313,22 @@ function MiniContextRing({ percent }: { percent: number }) {
   );
 }
 
-function PopoverTelemetryGrid({
+export function PopoverTelemetryGrid({
   usage,
   sessionTotals,
   cacheHitPct,
   avgTps,
+  turns,
+  steps,
+  running,
 }: {
   usage?: SessionUsageResult | null;
   sessionTotals?: ComposerSessionTotals | null;
   cacheHitPct?: number;
   avgTps?: number;
+  turns?: number;
+  steps?: number;
+  running?: boolean;
 }) {
   const inputTokens = finiteNumber(usage?.input ?? usage?.prompt ?? sessionTotals?.inputTokens);
   const outputTokens = finiteNumber(usage?.output ?? usage?.completion ?? sessionTotals?.outputTokens);
@@ -423,6 +346,14 @@ function PopoverTelemetryGrid({
   if (avgTps !== undefined && avgTps > 0) {
     items.push({ label: "平均速率", value: `${Math.round(avgTps)} tok/s` });
   }
+  const effectiveTurns = running ? Math.max(1, turns ?? 0) : (turns ?? 0);
+  if (effectiveTurns > 0) {
+    const stepCount = finiteNumber(steps) ?? 0;
+    items.push({
+      label: "会话轮次",
+      value: stepCount > 0 ? `${effectiveTurns} 轮 ${stepCount} 步` : `${effectiveTurns} 轮`,
+    });
+  }
 
   if (items.length === 0) return null;
 
@@ -438,20 +369,35 @@ function PopoverTelemetryGrid({
   );
 }
 
-function ContextCapsulePopover({
-  usage,
-  telemetry,
-  cacheHitPct,
-  avgTps,
-  compact = false,
-}: {
-  usage: ComposerContextUsage;
+export interface ComposerContextCapsuleProps {
   telemetry: ComposerTelemetryProps;
-  cacheHitPct?: number;
-  avgTps?: number;
-  compact?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Suppress Radix auto-focus restoration when switching directly to a sibling peer popover. */
+  shouldSuppressCloseAutoFocus?: () => boolean;
+}
+
+/**
+ * Right peer floating micro-capsule: `[ ◔ 上下文 31% ]`.
+ * Replaces the retired collapsible full-width telemetry ribbon with a compact
+ * context-only pill; full token totals, cache hit rate, throughput, turns,
+ * context breakdown, and `/compress` live cleanly inside its popover.
+ */
+export function ComposerContextCapsule({
+  telemetry,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  shouldSuppressCloseAutoFocus,
+}: ComposerContextCapsuleProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = controlledOnOpenChange ?? setUncontrolledOpen;
+
+  if (!isTelemetryVisible(telemetry) || !telemetry.contextUsage) return null;
+
+  const usage = telemetry.contextUsage;
+  const cacheHitPct = resolveCacheHitPct(telemetry.sessionUsage, telemetry.sessionTotals);
+  const avgTps = resolveAvgTps(telemetry.sessionUsage, telemetry.fallbackAvgTps);
   const rawPercent = contextUsagePercent(usage);
   const percent = Math.max(0, Math.min(100, rawPercent ?? 0));
   const tier = contextCapsuleTier(rawPercent);
@@ -461,11 +407,12 @@ function ContextCapsulePopover({
   const ratioLabel = usage.max
     ? `${estimatedPrefix}${usedLabel} / ${formatCompactTokens(usage.max)}`
     : `${estimatedPrefix}${usedLabel}`;
-  const percentLabel = rawPercent === undefined
-    ? "-"
-    : rawPercent > 0 && rawPercent < 1
-      ? "<1%"
-      : `${Math.round(rawPercent)}%`;
+  const percentLabel =
+    rawPercent === undefined
+      ? "-"
+      : rawPercent > 0 && rawPercent < 1
+        ? "<1%"
+        : `${Math.round(rawPercent)}%`;
   const title = usage.model
     ? `${usage.model} · 上下文窗口 ${ratioLabel}（${percentLabel}）`
     : `上下文窗口 ${ratioLabel}（${percentLabel}）`;
@@ -489,6 +436,9 @@ function ContextCapsulePopover({
         sessionTotals={telemetry.sessionTotals}
         cacheHitPct={cacheHitPct}
         avgTps={avgTps}
+        turns={telemetry.turns}
+        steps={telemetry.steps}
+        running={telemetry.running}
       />
       {usage.estimated ? (
         <div className={s.popoverMeta}>根据当前对话内容估算，不等于累计消耗的 Token</div>
@@ -507,14 +457,15 @@ function ContextCapsulePopover({
       <Popover.Trigger asChild>
         <button
           type="button"
-          className={compact ? s.earContextBtn : s.contextCapsule}
+          className={s.contextCapsule}
           data-tier={tier}
           data-open={open ? "true" : undefined}
-          data-testid={compact ? "telemetry-ear-context" : "telemetry-context-capsule"}
+          data-testid="telemetry-context-capsule"
           aria-label="上下文窗口"
           title={open ? undefined : title}
         >
           <MiniContextRing percent={percent} />
+          <span className={s.capsuleLabel}>上下文</span>
           <span className={s.capsulePercent}>{percentLabel}</span>
         </button>
       </Popover.Trigger>
@@ -526,6 +477,15 @@ function ContextCapsulePopover({
           align="end"
           sideOffset={8}
           aria-label="上下文窗口"
+          onPointerDownOutside={(event) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest?.('[data-testid="composer-peer-capsules"]')) {
+              event.preventDefault();
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            if (shouldSuppressCloseAutoFocus?.()) event.preventDefault();
+          }}
         >
           {riskText ? (
             <div className={s.popoverWarning} data-risk={risk}>
@@ -544,6 +504,9 @@ function ContextCapsulePopover({
                 sessionTotals={telemetry.sessionTotals}
                 cacheHitPct={cacheHitPct}
                 avgTps={avgTps}
+                turns={telemetry.turns}
+                steps={telemetry.steps}
+                running={telemetry.running}
               />
             </>
           ) : (
@@ -552,179 +515,5 @@ function ContextCapsulePopover({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
-  );
-}
-
-export function ComposerTelemetryEar({
-  telemetry,
-  onExpand,
-}: {
-  telemetry: ComposerTelemetryProps;
-  onExpand: () => void;
-}) {
-  if (!isTelemetryVisible(telemetry)) return null;
-
-  const totalTokens = resolveTotalTokens(telemetry.sessionUsage, telemetry.sessionTotals);
-  const cacheHitPct = resolveCacheHitPct(telemetry.sessionUsage, telemetry.sessionTotals);
-  const avgTps = resolveAvgTps(telemetry.sessionUsage, telemetry.fallbackAvgTps);
-  const effectiveTurns = telemetry.running ? Math.max(1, telemetry.turns) : telemetry.turns;
-  const compactStat = totalTokens !== undefined
-    ? formatCompactTokens(totalTokens)
-    : `${effectiveTurns} 轮`;
-
-  return (
-    <div className={s.earRow} data-testid="composer-telemetry-ear">
-      <div className={s.earTab} data-state={telemetry.running ? "running" : "idle"}>
-        <button
-          type="button"
-          className={s.earExpandBtn}
-          onClick={onExpand}
-          aria-label="展开状态条"
-          title="展开顶部状态条"
-        >
-          <CtrlChevronUpIcon size={12} aria-hidden="true" />
-          {telemetry.running ? <span className={s.earPulseDot} aria-hidden="true" /> : null}
-          <span className={s.earStat}>{compactStat}</span>
-        </button>
-        {telemetry.contextUsage ? (
-          <>
-            <span className={s.earSep} aria-hidden="true">·</span>
-            <ContextCapsulePopover
-              usage={telemetry.contextUsage}
-              telemetry={telemetry}
-              cacheHitPct={cacheHitPct}
-              avgTps={avgTps}
-              compact
-            />
-          </>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-export function ComposerTelemetryRibbon({
-  telemetry,
-  onCollapse,
-  standalone = false,
-}: {
-  telemetry: ComposerTelemetryProps;
-  onCollapse?: () => void;
-  /** When true, manages collapsed/ear transition inline (convenient for standalone rendering). */
-  standalone?: boolean;
-}) {
-  const internalState = useTelemetryRibbonState(standalone ? telemetry : null);
-  const visible = isTelemetryVisible(telemetry);
-  const { running, turns, steps, turnStartedAt, elapsedMsOverride } = telemetry;
-
-  if (!visible) return null;
-
-  if (standalone && internalState.collapsed) {
-    return (
-      <ComposerTelemetryEar
-        telemetry={telemetry}
-        onExpand={() => internalState.setCollapsed(false)}
-      />
-    );
-  }
-
-  const handleCollapse = onCollapse ?? (() => internalState.setCollapsed(true));
-  const effectiveTurns = running ? Math.max(1, turns) : turns;
-  const avgTps = resolveAvgTps(telemetry.sessionUsage, telemetry.fallbackAvgTps);
-  const totalTokens = resolveTotalTokens(telemetry.sessionUsage, telemetry.sessionTotals);
-  const cacheHitPct = resolveCacheHitPct(telemetry.sessionUsage, telemetry.sessionTotals);
-  const currentSteps = finiteNumber(telemetry.currentTurnSteps);
-  const isWaitingResponse = running && telemetry.awaitingFirstOutput === true;
-  const phase = !running ? "idle" : isWaitingResponse ? "waiting" : "running";
-  const statusLabel = isWaitingResponse ? "等待响应" : "运行中";
-  const stepText =
-    running && currentSteps !== undefined
-      ? currentSteps > 0
-        ? `第 ${effectiveTurns} 轮 · 本轮 ${Math.floor(currentSteps)} 步`
-        : `第 ${effectiveTurns} 轮`
-      : steps > 0
-        ? `${effectiveTurns} 轮 ${steps} 步`
-        : `${effectiveTurns} 轮`;
-  const stepTitle =
-    running && currentSteps !== undefined && steps > currentSteps
-      ? `累计 ${effectiveTurns} 轮 ${steps} 步（本轮 ${Math.floor(currentSteps)} 步）`
-      : undefined;
-
-  return (
-    <div
-      className={s.ribbon}
-      data-state={running ? "running" : "idle"}
-      data-phase={phase}
-      data-testid="composer-telemetry-ribbon"
-      role="status"
-      aria-live="off"
-    >
-      <div className={s.left}>
-        {running ? (
-          <>
-            <span className={s.statusGroup}>
-              <span className={s.pulseDot} aria-hidden="true" />
-              <span className={s.statusText}>{statusLabel}</span>
-            </span>
-            <span className={s.sep} aria-hidden="true">·</span>
-          </>
-        ) : null}
-        <span className={s.steps} title={stepTitle}>{stepText}</span>
-        {running ? (
-          <>
-            <span className={s.sep} aria-hidden="true">·</span>
-            <LiveStopwatch
-              running={running}
-              turnStartedAt={turnStartedAt}
-              overrideMs={elapsedMsOverride}
-            />
-          </>
-        ) : null}
-        {avgTps !== undefined ? (
-          <>
-            <span className={`${s.sep} ${s.tpsSep}`} aria-hidden="true">·</span>
-            <span className={s.tps} data-testid="telemetry-tps">
-              {Math.round(avgTps)} tok/s
-            </span>
-          </>
-        ) : null}
-      </div>
-
-      <div className={s.right}>
-        {totalTokens !== undefined ? (
-          <span className={s.tokens} data-testid="telemetry-tokens">
-            {formatCompactTokens(totalTokens)}
-            <span className={s.tokensUnit}> tok</span>
-          </span>
-        ) : null}
-        {cacheHitPct !== undefined ? (
-          <>
-            {totalTokens !== undefined ? <span className={s.sep} aria-hidden="true">·</span> : null}
-            <span className={s.cache} data-testid="telemetry-cache">
-              <span className={s.cachePrefix}>缓存 </span>
-              {cacheHitPct}%
-            </span>
-          </>
-        ) : null}
-        {telemetry.contextUsage ? (
-          <ContextCapsulePopover
-            usage={telemetry.contextUsage}
-            telemetry={telemetry}
-            cacheHitPct={cacheHitPct}
-            avgTps={avgTps}
-          />
-        ) : null}
-        <button
-          type="button"
-          className={s.collapseBtn}
-          onClick={handleCollapse}
-          aria-label="折叠状态条"
-          title="折叠状态条"
-          data-testid="telemetry-collapse-btn"
-        >
-          <CtrlChevronDownIcon size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
   );
 }

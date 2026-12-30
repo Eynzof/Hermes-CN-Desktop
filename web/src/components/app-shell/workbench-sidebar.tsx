@@ -8,7 +8,9 @@ import { useMoaPresetNames } from "@/hooks/use-moa-config";
 import { shouldTriggerArchiveUndoShortcut } from "@/stores/archive-undo";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
+import { resolveSessionRosterBadge, subagentRosterByKeyAtom } from "@/stores/subagent-roster";
 import { subagentsBySessionAtom } from "@/stores/subagents";
+import { useSubagentRosterSync } from "@/hooks/use-subagent-roster-sync";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
@@ -83,7 +85,9 @@ export function WorkbenchSidebar({
   const sidebarPeeking = useAtomValue(sidebarPeekingAtom);
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
+  const subagentRosterByKey = useAtomValue(subagentRosterByKeyAtom);
   const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
+  useSubagentRosterSync();
   const remoteActiveByKey = useAtomValue(gatewayActiveSessionsAtom);
   const queryClient = useQueryClient();
   const profile = useActiveProfileName();
@@ -625,6 +629,7 @@ export function WorkbenchSidebar({
         contextMenuOpen={!!sessionContextMenu && sessionRowKey(sessionContextMenu.session) === sessionRowKey(sess)}
         pendingArchive={pendingArchiveById.get(sessionRowKey(sess)) ?? null}
         moaPresetNames={moaPresetNames}
+        subagentBadge={resolveSessionRosterBadge({ sessionId: sess.id, profile: owner, rosterByKey: subagentRosterByKey, subagentsBySession })}
         onClick={handleSelectSession}
         onHover={handleHoverSession}
         onPrewarm={handlePrewarmSession}

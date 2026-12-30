@@ -40,6 +40,7 @@ export const ICON_NAMES = [
   "chat-image-add",
   "chat-mention",
   "chat-fork",
+  "chat-subsession",
   "chat-reply",
   "chat-undo",
   "chat-copy",
