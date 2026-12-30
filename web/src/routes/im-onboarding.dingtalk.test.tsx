@@ -54,6 +54,7 @@ beforeEach(() => {
     if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing") return { pending: [], approved: [] } as never;
+    if (path.startsWith("/api/config")) return { streaming: { enabled: false }, platforms: {} } as never;
     throw new Error(`unexpected ${path}`);
   });
   desktop.imOnboardingState.mockImplementation(async () => ({
@@ -94,7 +95,7 @@ const confirmed = polled("confirmed", "机器人已创建", {
 } as Partial<ImOnboardingPollResult>);
 
 async function scan() {
-  fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+  fireEvent.click((await screen.findAllByRole("button", { name: "开始扫码" }))[0]!);
   await waitFor(() => expect(desktop.imOnboardingBegin).toHaveBeenCalledWith({ platform: "dingtalk" }));
   const check = await screen.findByRole("button", { name: "立即检查" });
   await waitFor(() => expect((check as HTMLButtonElement).disabled).toBe(false));
@@ -121,7 +122,7 @@ describe("入口开关", () => {
   ])("%s：没有入口，直接输入地址也回到飞书", async (_name, reply) => {
     platforms = reply;
     open();
-    await screen.findByRole("heading", { name: /飞书\s*接入/ });
+    await screen.findByRole("heading", { name: "飞书" });
     expect(screen.queryByText(/钉钉/)).toBeNull();
   });
 
@@ -192,7 +193,7 @@ describe("扫码", () => {
     let ready = (_: unknown) => {};
     desktop.imOnboardingState.mockImplementation(() => new Promise((resolve) => { ready = resolve; }));
     const { unmount } = open();
-    fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+    fireEvent.click((await screen.findAllByRole("button", { name: "开始扫码" }))[0]!);
     expect(desktop.imOnboardingBegin).not.toHaveBeenCalled();
     ready(state);
     await waitFor(() => expect(desktop.imOnboardingBegin).toHaveBeenCalledTimes(1));
@@ -200,7 +201,7 @@ describe("扫码", () => {
 
     desktop.imOnboardingState.mockRejectedValue(new Error("读不到配置"));
     open();
-    fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+    fireEvent.click((await screen.findAllByRole("button", { name: "开始扫码" }))[0]!);
     expect((await screen.findAllByText(/读不到配置/)).length).toBeGreaterThan(0);
     expect(desktop.imOnboardingBegin).toHaveBeenCalledTimes(1);
   });
@@ -246,12 +247,11 @@ describe("扫码", () => {
     await check();
     await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/钉钉已连接/)).toBeNull();
-    // /api/status 不列刚接入的平台，两处状态仍要一致。
+    // /api/status 不列刚接入的平台，状态胶囊仍要立即更新为已连接。
     platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
     status = gateway(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
-    await screen.findByText("当前状态：已连接", { exact: false });
-    await waitFor(() => expect(screen.getByText("平台连接").parentElement?.textContent).toContain("已连接"));
+    await screen.findByText("已连接");
     // 二维码用完后，上方不再提示去扫码。
     expect(screen.queryByText("二维码准备好了")).toBeNull();
   });
@@ -279,7 +279,12 @@ describe("手填和扫码先后保存", () => {
   };
   const calls = () => desktop.imOnboardingApply.mock.calls.map(([input]) => (input.flowId ? "scan" : "manual"));
   async function saveManually() {
-    if (!screen.queryByLabelText(/Client ID/)) fireEvent.click(screen.getByRole("button", { name: /手动填写/ }));
+    if (!screen.queryByLabelText(/Client ID/)) {
+      const toggle =
+        screen.queryByRole("button", { name: /手动填写/ }) ??
+        screen.getByRole("button", { name: /连接详情/ });
+      fireEvent.click(toggle);
+    }
     fireEvent.change(screen.getByLabelText(/Client ID/), { target: { value: "ding-1" } });
     fireEvent.change(screen.getByLabelText(/Client Secret/), { target: { value: "s" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "验证并保存" })); });
@@ -368,23 +373,19 @@ describe("手填和扫码先后保存", () => {
 });
 
 describe("保存结果如实显示", () => {
-  const step = (label: string) => screen.getByText(label, { selector: "b" }).parentElement?.getAttribute("data-done");
-
-  it("保存了但没启动成功时，“验证并启动”和“连上钉钉”都不打勾", async () => {
+  it("保存了但没启动成功时，状态不误判为已连接且展示重启失败原因", async () => {
     // 旧网关还连着旧机器人。
     platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
     status = gateway(true);
     desktop.imOnboardingApply.mockResolvedValue({ ...applied, restart: { requested: true, ok: false, message: "网关没有起来" } });
     open();
-    await waitFor(() => expect(step("连上钉钉")).toBe("true"));
     const check = await scan();
     desktop.imOnboardingPoll.mockResolvedValue(confirmed);
     await check();
     await screen.findByText("网关没有起来");
-    expect(step("扫码创建")).toBe("true");
-    expect(step("自动保存")).toBeNull();
-    expect(step("连上钉钉")).toBeNull();
-    expect(screen.getByText(/没有启动成功，原因见上面/)).toBeTruthy();
+    expect(screen.getByText("需要重启网关")).toBeTruthy();
+    expect(screen.queryByText("已连接")).toBeNull();
+    expect(screen.getByText(/配置已保存到当前档案/)).toBeTruthy();
   });
 
   it.each([
@@ -405,8 +406,7 @@ describe("保存结果如实显示", () => {
     await screen.findAllByText("网关后来已经启动，正在使用新配置。");
     expect(screen.queryByText("网关没有起来")).toBeNull();
     expect(screen.queryByText(/没有启动成功/)).toBeNull();
-    expect(step("自动保存")).toBe("true");
-    expect(step("连上钉钉")).toBe("true");
+    expect(await screen.findByText("已连接")).toBeTruthy();
   });
 
   it("重启失败后旧网关一直没换：不当成恢复", async () => {
@@ -424,7 +424,7 @@ describe("保存结果如实显示", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
     await waitFor(() => expect(asked()).toBeGreaterThan(seen));
     expect(screen.getByText("网关没有起来")).toBeTruthy();
-    expect(step("连上钉钉")).toBeNull();
+    expect(screen.getByText("需要重启网关")).toBeTruthy();
   });
 
   it("读不准谁能用时只说以内核设置为准，不给安心的说法", async () => {
@@ -432,8 +432,7 @@ describe("保存结果如实显示", () => {
       platform: "dingtalk", currentProfile: "default", hermesHome: "/tmp/hh", envPath: "/tmp/hh/.env", configured: {}, dingtalkOpenToAll: null,
     });
     open();
-    await screen.findByText("以内核设置为准");
-    expect(screen.getByText(/这里读不准谁能用/)).toBeTruthy();
+    await screen.findByText(/这里读不准谁能用，以内核设置为准/);
     expect(screen.queryByText(/其他人由你逐个允许/)).toBeNull();
     expect(screen.queryByText(/除你以外，群里每个人都要/)).toBeNull();
     expect(screen.queryByText(/现在群里每个人都能用/)).toBeNull();
@@ -462,8 +461,9 @@ describe("保存结果如实显示", () => {
       expect(Boolean(screen.queryByText(/不用你允许。想改成逐个允许/))).toBe(dingtalkOpenToAll);
       expect(Boolean(screen.queryByRole("link", { name: "打开环境设置" }))).toBe(dingtalkOpenToAll);
       expect(Boolean(screen.queryByText(/现在群里每个人都能用/))).toBe(dingtalkOpenToAll);
-      // 扫码前就提示：换机器人不会让以前的批准失效。
-      expect(screen.getByText(/以前在下面点过“允许”的人仍然有效/)).toBeTruthy();
+      // 展开重新扫码时提前提示：换机器人不会让以前的批准失效。
+      fireEvent.click(screen.getByRole("button", { name: "重新扫码" }));
+      expect(await screen.findByText(/以前在下面点过“允许”的人仍然有效/)).toBeTruthy();
     },
   );
 });
@@ -487,7 +487,8 @@ describe("连接状态说明", () => {
       state: "fatal", error_code: "dingtalk_auth_failed", error_message: "raw english",
     })] });
     open();
-    // 上方提示和底部诊断各一处。
+    await screen.findByText("钉钉不认这组密钥");
+    fireEvent.click(screen.getByRole("button", { name: /连接详情/ }));
     await waitFor(() => expect(screen.getAllByText("钉钉不认这组密钥")).toHaveLength(2));
     expect(screen.queryByText(/raw english/)).toBeNull();
   });
