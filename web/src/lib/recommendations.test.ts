@@ -234,3 +234,19 @@ describe("recommendations 7-day dismiss TTL & global hide-all removal (H268)", (
     ).toBeNull();
   });
 });
+
+it.each(["sidebar.footer", "chat.empty_state", "error.recovery"] as const)(
+  "only selects an active placement in %s on community builds",
+  (slot) => {
+    const placement = { ...samplePlacement, slot };
+    const context = { now: FIXED_NOW, communityFeaturesEnabled: true };
+    expect(selectPlacementForSlot([samplePlacement], slot, context)).toBeNull();
+    expect(selectPlacementForSlot([placement], slot, context)).toEqual(placement);
+    expect(selectPlacementForSlot([placement], slot, {
+      ...context, communityFeaturesEnabled: false,
+    })).toBeNull();
+    expect(selectPlacementForSlot([placement], slot, {
+      ...context, now: Date.parse(placement.expiresAt),
+    })).toBeNull();
+  },
+);

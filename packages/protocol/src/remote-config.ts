@@ -33,6 +33,9 @@ export const RECOMMENDATION_SLOTS = [
   "memory.external",
   "mcp.directory",
   "skills.market",
+  "sidebar.footer",
+  "chat.empty_state",
+  "error.recovery",
 ] as const;
 
 export type RecommendationSlotId = (typeof RECOMMENDATION_SLOTS)[number];
@@ -118,7 +121,7 @@ export function isValidDateOrTimestamp(value: string): boolean {
  * internal suffixes, private/reserved IPv4, or IPv6 literals.
  */
 export function isPublicHttpsUrl(raw: string): boolean {
-  if (!/^https:\/\/[^/\\?#]/i.test(raw) || /[\s\\]/.test(raw)) return false;
+  if (!/^https:\/\/[^/\\?#]/i.test(raw) || /[\s\\]/.test(raw) || hasDisallowedHtmlOrControl(raw)) return false;
   if (/^https:\/\/[^/?#]*@/i.test(raw)) return false;
   let parsed: URL;
   try {
@@ -182,6 +185,13 @@ function plainTextSchema(max: number, min = 1) {
     .refine((v) => v.trim().length >= min, `must contain at least ${min} character(s)`)
     .refine((v) => v.trim().length <= max, `exceeds max length ${max}`)
     .refine((v) => !hasDisallowedHtmlOrControl(v), "must not contain HTML or control characters");
+}
+
+function feedTextSchema(max: number, min = 1) {
+  return plainTextSchema(max, min).refine(
+    (value) => value.length <= max && !/[\t\n\r\u0080-\u009f\u2028\u2029]/.test(value),
+    "invalid single-line text",
+  );
 }
 
 const publicHttpsUrlSchema = z
@@ -265,7 +275,7 @@ export type RemoteConfigSignature = z.infer<typeof RemoteConfigSignatureSchema>;
 // ── 2. Recommendations & Closed Preset Schema ─────────────────────────────
 
 const presetFieldValueSchema = z.union([
-  plainTextSchema(120, 1),
+  feedTextSchema(120, 1),
   z.boolean(),
   z.number().finite(),
 ]);
@@ -319,7 +329,7 @@ export const RemotePlacementPresetSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("mcp_template"),
-      name: plainTextSchema(64, 1),
+      name: feedTextSchema(64, 1),
       transport: z.enum(["http", "sse"]),
       url: publicHttpsUrlSchema,
       docsUrl: publicHttpsUrlSchema.optional(),
@@ -333,21 +343,21 @@ export const RemotePlacementActionSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("external_link"),
-      label: plainTextSchema(40, 1),
+      label: feedTextSchema(40, 1),
       url: publicHttpsUrlSchema,
     })
     .strict(),
   z
     .object({
       type: z.literal("route"),
-      label: plainTextSchema(40, 1),
+      label: feedTextSchema(40, 1),
       target: z.enum(ALLOWED_REMOTE_INTERNAL_ROUTES),
     })
     .strict(),
   z
     .object({
       type: z.literal("apply_preset"),
-      label: plainTextSchema(40, 1),
+      label: feedTextSchema(40, 1),
       preset: RemotePlacementPresetSchema,
     })
     .strict(),
@@ -374,11 +384,11 @@ export const RemotePlacementItemSchema = z
     slot: z.enum(RECOMMENDATION_SLOTS),
     capabilityCategory: z.string().regex(CAPABILITY_CATEGORY_RE),
     vendorId: z.string().regex(PROVIDER_ID_RE),
-    title: plainTextSchema(80, 1),
-    domainLabel: plainTextSchema(80, 1).optional(),
+    title: feedTextSchema(80, 1),
+    domainLabel: feedTextSchema(80, 1).optional(),
     badge: z.enum(["partner", "community_pick", "recommended", "official"]).optional(),
-    badgeLabel: plainTextSchema(32, 1).optional(),
-    summary: plainTextSchema(280, 1),
+    badgeLabel: feedTextSchema(32, 1).optional(),
+    summary: feedTextSchema(280, 1),
     icon: z.string().regex(ICON_KEY_RE).optional(),
     primaryAction: RemotePlacementActionSchema,
     secondaryAction: RemotePlacementActionSchema.optional(),
@@ -388,6 +398,7 @@ export const RemotePlacementItemSchema = z
     publishedAt: z.string().refine(isValidIsoTimestamp, "invalid publishedAt"),
     expiresAt: z.string().refine(isValidIsoTimestamp, "invalid expiresAt"),
   })
+  .strict()
   .refine(
     (item) => Date.parse(item.expiresAt) > Date.parse(item.publishedAt),
     "expiresAt must be strictly after publishedAt",
@@ -407,6 +418,75 @@ export const RemoteRecommendationsFeedSchema = z
   }, "placement ids must be unique");
 
 export type RemoteRecommendationsFeed = z.infer<typeof RemoteRecommendationsFeedSchema>;
+
+// Validate the entire wire envelope before dropping individual incompatible
+// items. Otherwise a future or malformed sibling could mask a duplicate id.
+function feedItems<T extends z.ZodTypeAny>(item: T, limit: number) {
+  return z.array(z.unknown()).max(limit).refine((items) => {
+    const ids = new Set<string>();
+    for (const raw of items) {
+      if (!raw || typeof raw !== "object" || !("id" in raw) || typeof raw.id !== "string") continue;
+      if (ids.has(raw.id)) return false;
+      ids.add(raw.id);
+    }
+    return true;
+  }, "duplicate item id").transform((items): z.output<T>[] => items.flatMap((raw) => {
+    const parsed = item.safeParse(raw);
+    return parsed.success ? [parsed.data] : [];
+  }));
+}
+
+const feedEnvelope = {
+  schemaVersion: z.literal(1),
+  updatedAt: z.string().datetime({ offset: true }).refine(isValidIsoTimestamp),
+};
+const recommendationsWireSchema = z.object({
+  ...feedEnvelope,
+  placements: feedItems(RemotePlacementItemSchema, 50),
+}).strict();
+
+export function parseRemoteRecommendationsFeed(raw: unknown): RemoteRecommendationsFeed | null {
+  const parsed = recommendationsWireSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+const announcementItemSchema = z.object({
+  id: z.string().regex(ITEM_ID_RE),
+  revision: z.number().int().positive(),
+  severity: z.enum(["critical", "warning", "info", "release"])
+    .transform((value) => value === "release" ? "info" as const : value),
+  category: z.enum(["security", "bugfix", "release", "community", "maintenance", "notice"])
+    .transform((value) => value === "community" || value === "maintenance" ? "notice" as const : value),
+  pinned: z.boolean(),
+  title: feedTextSchema(120),
+  summary: feedTextSchema(400),
+  highlights: z.array(feedTextSchema(120)).max(5).optional(),
+  minAppVersion: z.string().regex(VERSION_RE).optional(),
+  maxAppVersion: z.string().regex(VERSION_RE).optional(),
+  minCoreVersion: z.string().regex(VERSION_RE).optional(),
+  maxCoreVersion: z.string().regex(VERSION_RE).optional(),
+  platforms: z.array(z.enum(ALLOWED_REMOTE_PLATFORMS)).min(1).optional(),
+  channels: z.array(z.enum([...ALLOWED_REMOTE_CHANNELS, "prototype"])).min(1).optional(),
+  action: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("route"), label: feedTextSchema(40), target: z.enum(ALLOWED_REMOTE_INTERNAL_ROUTES) }).strict(),
+    z.object({ type: z.literal("external"), label: feedTextSchema(40), target: publicHttpsUrlSchema }).strict(),
+  ]).nullish().transform((value) => value ?? undefined),
+  publishedAt: feedEnvelope.updatedAt,
+  expiresAt: feedEnvelope.updatedAt.optional(),
+}).strict().refine((item) => !item.expiresAt || Date.parse(item.expiresAt) > Date.parse(item.publishedAt));
+
+const announcementItems = feedItems(announcementItemSchema, 20);
+export const RemoteAnnouncementsFeedSchema = z.union([
+  z.object({ ...feedEnvelope, items: announcementItems }).strict(),
+  z.object({ ...feedEnvelope, announcements: announcementItems }).strict()
+    .transform(({ announcements, ...fields }) => ({ ...fields, items: announcements })),
+]);
+export type RemoteAnnouncementsFeed = z.infer<typeof RemoteAnnouncementsFeedSchema>;
+
+export function parseRemoteAnnouncementsFeed(raw: unknown): RemoteAnnouncementsFeed | null {
+  const parsed = RemoteAnnouncementsFeedSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
 
 // ── 3. Providers V2 Schema ────────────────────────────────────────────────
 
@@ -482,3 +562,135 @@ export const RemoteProvidersV2Schema = z.object({
 
 export type RemoteProvidersV2 = z.infer<typeof RemoteProvidersV2Schema>;
 export type RemoteProviderPresetV2 = z.infer<typeof RemoteProviderPresetV2Schema>;
+
+// ── 4. Signed extensions (independent of the frozen six-module manifest) ────
+
+export const REMOTE_CONFIG_EXTENSION_NAMES = ["mcp-directory", "error-hints"] as const;
+export type RemoteConfigExtensionName = (typeof REMOTE_CONFIG_EXTENSION_NAMES)[number];
+export const REMOTE_CONFIG_EXTENSION_LIMITS = {
+  manifest: 64 * 1024,
+  module: 512 * 1024,
+  "mcp-directory": 512 * 1024,
+  "error-hints": 256 * 1024,
+} as const;
+
+const extensionEntry = z.object({
+  path: z.string().max(80),
+  version: z.string().regex(REVISION_RE),
+  sha256: z.string().regex(SHA256_HEX_RE),
+  bytes: z.number().int().min(0).max(REMOTE_CONFIG_EXTENSION_LIMITS.module),
+}).strict();
+
+export const RemoteConfigExtensionsManifestSchema = z.object({
+  schemaVersion: z.literal(1),
+  channel: z.enum(["stable", "canary"]),
+  revision: z.string().regex(REVISION_RE),
+  publishedAt: feedEnvelope.updatedAt,
+  modules: z.record(z.string().regex(/^[a-z][a-z0-9-]{1,47}$/), extensionEntry)
+    .refine((modules) => Object.keys(modules).length <= 32, "too many extensions")
+    .refine((modules) => Object.entries(modules).every(([name, entry]) =>
+      entry.path === `/config/v1/ext/${name}.json` &&
+      (name !== "error-hints" || entry.bytes <= REMOTE_CONFIG_EXTENSION_LIMITS["error-hints"]),
+    ), "invalid extension path or size"),
+  // A 64-byte Ed25519 signature has exactly two padding characters.
+  signature: RemoteConfigSignatureSchema.extend({
+    value: z.string().regex(/^[A-Za-z0-9+/]{85}[AQgw]==$/),
+  }).strict(),
+}).strict();
+export type RemoteConfigExtensionsManifest = z.infer<typeof RemoteConfigExtensionsManifestSchema>;
+export type RemoteConfigExtensionModule = z.infer<typeof extensionEntry>;
+
+const utcTimestamp = z.string().datetime().refine(isValidIsoTimestamp);
+function extensionFeed<T extends z.ZodTypeAny>(entry: T) {
+  return z.object({
+    schemaVersion: z.literal(1),
+    version: z.string().regex(REVISION_RE),
+    updatedAt: utcTimestamp,
+    entries: z.array(entry).max(100).refine(
+      (items) => new Set(items.map((item) => item.id)).size === items.length,
+      "duplicate extension item id",
+    ),
+  }).strict();
+}
+
+function isSafeIconDataUri(value: string): boolean {
+  if (value.length > 16_384) return false;
+  const match = /^data:image\/(png|webp|svg\+xml);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return false;
+  try {
+    const binary = atob(match[2]!);
+    if (btoa(binary) !== match[2]) return false;
+    if (match[1] === "png") return binary.startsWith("\x89PNG\r\n\x1a\n");
+    if (match[1] === "webp") return binary.startsWith("RIFF") && binary.slice(8, 12) === "WEBP";
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const svg = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+    // Only static, self-contained SVG images. Never render as inline markup.
+    if (!/^<svg(?:[\s/>])/.test(svg) || /<\?|<!|&#|\\|\0/.test(svg)) return false;
+    if (/<(?:script|iframe|foreignObject|image|use|style|animate|set|object|embed|a\b)|<\/?[\w.-]+:/i.test(svg)) return false;
+    return !/javascript\s*:|xlink:href|href\s*=|on[a-z]+\s*=|url\s*\(|@import/i.test(svg);
+  } catch {
+    return false;
+  }
+}
+
+const mcpCommon = {
+  id: z.string().regex(ITEM_ID_RE),
+  name: feedTextSchema(80),
+  summary: feedTextSchema(280),
+  category: z.enum(["search", "docs", "dev", "office", "data", "media", "community"]),
+  region: z.enum(["cn", "global"]),
+  badge: z.enum(["official", "community_pick", "recommended"]).optional(),
+  tags: z.array(feedTextSchema(24)).max(8),
+  docsUrl: publicHttpsUrlSchema.optional(),
+  iconDataUri: z.string().refine(isSafeIconDataUri, "invalid MCP icon").optional(),
+};
+
+export const RemoteMcpDirectoryEntrySchema = z.discriminatedUnion("kind", [
+  z.object({
+    ...mcpCommon,
+    kind: z.literal("remote"),
+    transport: z.enum(["http", "sse"]),
+    url: publicHttpsUrlSchema,
+    authHint: feedTextSchema(200).optional(),
+    headerName: z.string().regex(/^[A-Za-z0-9-]{1,64}$/).optional(),
+    envKeyHint: z.string().regex(ENV_KEY_RE).optional(),
+  }).strict(),
+  // Display/copy only. Recipes cannot be used as a remote connection preset.
+  z.object({
+    ...mcpCommon,
+    kind: z.literal("recipe"),
+    recipe: z.object({
+      command: z.enum(["npx", "uvx", "node", "python"]),
+      args: z.array(feedTextSchema(120).refine((arg) => !/[;|&$`><\n\r]/.test(arg))).min(1).max(16),
+      envTemplate: z.record(z.string().regex(ENV_KEY_RE), feedTextSchema(120, 0))
+        .refine((env) => Object.keys(env).length <= 10).optional(),
+      mirrorHint: feedTextSchema(240).optional(),
+    }).strict(),
+  }).strict(),
+]);
+
+export const RemoteMcpDirectorySchema = extensionFeed(RemoteMcpDirectoryEntrySchema);
+export type RemoteMcpDirectory = z.infer<typeof RemoteMcpDirectorySchema>;
+export type RemoteMcpDirectoryEntry = z.infer<typeof RemoteMcpDirectoryEntrySchema>;
+
+export const RemoteErrorHintEntrySchema = z.object({
+  id: z.string().regex(ITEM_ID_RE),
+  match: z.object({
+    source: z.enum(["provider", "im", "runtime", "mcp", "any"]),
+    statusCodes: z.array(z.number().int().min(400).max(599)).min(1).max(10).optional(),
+    substrings: z.array(feedTextSchema(80, 2)).min(1).max(12).optional(),
+  }).strict().refine((match) => !!(match.statusCodes || match.substrings), "empty match"),
+  title: feedTextSchema(100),
+  steps: z.array(feedTextSchema(240)).min(1).max(6),
+  links: z.array(z.object({ label: feedTextSchema(40), url: publicHttpsUrlSchema }).strict())
+    .max(3).optional(),
+  routeAction: z.object({
+    label: feedTextSchema(40),
+    target: z.enum(ALLOWED_REMOTE_INTERNAL_ROUTES),
+  }).strict().optional(),
+  priority: z.number().int().min(0).max(1000),
+  expiresAt: utcTimestamp.optional(),
+}).strict();
+export const RemoteErrorHintsSchema = extensionFeed(RemoteErrorHintEntrySchema);
+export type RemoteErrorHints = z.infer<typeof RemoteErrorHintsSchema>;
+export type RemoteErrorHintEntry = z.infer<typeof RemoteErrorHintEntrySchema>;

@@ -9,6 +9,7 @@ import { fetchExternalConditionalJSON } from "@/lib/transport";
 import {
   compareVersionStamps,
   readRemoteConfigLkgCache,
+  replaceMatchingLkg,
   writeRemoteConfigLkgCache,
   type RemoteConfigLkgCache,
 } from "./cache";
@@ -19,6 +20,7 @@ import {
   type RemoteConfigChannel,
   type RemoteConfigManifestScope,
 } from "./identity";
+import { syncExtensions } from "./extensions";
 import { evaluateLkgCacheForSync } from "./lkg-verify";
 import {
   abortError,
@@ -42,6 +44,7 @@ import {
   isRevisionOlderThanInMemoryFloor,
   readCachedManifestRevision,
   recordVerifiedRevisionFloor,
+  retainScopedExtensions,
   setRemoteConfigState,
   UNVERIFIED_LKG_TRUST,
   type VerifiedLkgTrust,
@@ -139,7 +142,7 @@ function commitUpdatedAttempt(
   lastFailed = attempt.anyModuleFailed;
 
   setRemoteConfigState({
-    ...nextState,
+    ...retainScopedExtensions(nextState),
     refreshing: false,
     lastError: attempt.anyModuleFailed ? "部分远程配置模块拉取失败，已保留可用缓存" : null,
     providerStatusMessage: resolveForcedProviderStatusMessage(attempt, nextState, options.force),
@@ -173,6 +176,7 @@ async function runRefresh(
     metadataOnly: true,
   });
 
+  if (isReset()) return { status: "error", reason: "aborted_by_reset" };
   const existingLkg = readRemoteConfigLkgCache();
   let sameScopeLkg =
     existingLkg && existingLkg.channel === channel && candidateUrls.includes(existingLkg.manifestUrl)
@@ -185,6 +189,12 @@ async function runRefresh(
   const diskCacheStaleAgainstMemory = Boolean(
     sameScopeLkg && isRevisionOlderThanInMemoryFloor(cachedDiskRev, channel, candidateUrls),
   );
+
+  if (diskCacheStaleAgainstMemory && sameScopeLkg?.etag) {
+    const withoutEtag = { ...sameScopeLkg, etag: undefined };
+    replaceMatchingLkg(sameScopeLkg, withoutEtag);
+    sameScopeLkg = withoutEtag;
+  }
 
   let bestPartialAttempt: PreparedUpdatedAttempt | null = null;
   let lastErrorReason: string | null = null;
@@ -246,12 +256,16 @@ async function runRefresh(
             evaluated304.manifestRejected || evaluated304.missingRequiredModuleBytes;
 
           if (stale304AgainstMemory || corrupt304Cache) {
-            if (corrupt304Cache && !stale304AgainstMemory) {
+            if (stale304AgainstMemory) {
+              const withoutEtag = { ...sameScopeLkg, etag: undefined };
+              replaceMatchingLkg(sameScopeLkg, withoutEtag);
+              sameScopeLkg = withoutEtag;
+            } else {
               const cleanedLkg: RemoteConfigLkgCache = {
                 ...evaluated304.sanitizedLkg,
                 etag: undefined,
               };
-              writeRemoteConfigLkgCache(cleanedLkg);
+              replaceMatchingLkg(sameScopeLkg, cleanedLkg);
               sameScopeLkg = evaluated304.manifestRejected ? null : cleanedLkg;
               if (
                 evaluated304.manifestRejected &&
@@ -308,7 +322,7 @@ async function runRefresh(
             appliedSnapshotEpoch += 1;
             const hydrated = buildStateFromLkgCache(updatedLkg, evaluated304.trust, scope);
             setRemoteConfigState({
-              ...hydrated,
+              ...retainScopedExtensions(hydrated),
               refreshing: false,
               providerStatusMessage: options.force
                 ? `服务商预设已是最新（${hydrated.providers.version}）`
@@ -369,7 +383,10 @@ async function runRefresh(
           candidateUrls,
           manifest,
           manifestVerified,
-          manifestEtag: manifestResponse.etag,
+          // The transport echoes the request ETag when a 200 omits the header.
+          // That validator belongs to the previous representation.
+          manifestEtag: manifestResponse.etag === initialEtag && manifest.revision !== cachedDiskRev
+            ? undefined : manifestResponse.etag,
           now,
           sameScopeLkg,
           acceptedCachedRevision,
@@ -377,10 +394,10 @@ async function runRefresh(
           signal: options.signal,
           isReset,
         });
-        if (attemptResult.status === "aborted_by_reset") {
+        if (isReset() || attemptResult.status === "aborted_by_reset") {
           return { status: "error", reason: "aborted_by_reset" };
         }
-        if (attemptResult.status === "aborted_by_signal") {
+        if (options.signal?.aborted || attemptResult.status === "aborted_by_signal") {
           throw abortError();
         }
         const { prepared } = attemptResult;
@@ -425,24 +442,24 @@ async function runRefresh(
     }
 
     if (isReset()) return { status: "error", reason: "aborted_by_reset" };
+    if (options.signal?.aborted) throw abortError();
     if (bestPartialAttempt && bestPartialAttempt.usableModuleCount > 0) {
       return commitUpdatedAttempt(bestPartialAttempt, scope, options);
     }
     throw new Error(rollbackReason ?? lastErrorReason ?? "remote_config_refresh_failed");
   } catch (error) {
+    if (isReset()) return { status: "error", reason: "aborted_by_reset" };
     lastFailed = true;
     const reason = error instanceof Error ? error.message : String(error);
-    if (!isReset()) {
-      setRemoteConfigState(
-        (prev) => ({
-          ...prev,
-          refreshing: false,
-          lastError: reason,
-          providerStatusMessage: options.force ? reason : prev.providerStatusMessage,
-        }),
-        { metadataOnly: true },
-      );
-    }
+    setRemoteConfigState(
+      (prev) => ({
+        ...prev,
+        refreshing: false,
+        lastError: reason,
+        providerStatusMessage: options.force ? reason : prev.providerStatusMessage,
+      }),
+      { metadataOnly: true },
+    );
     return { status: "error", reason };
   }
 }
@@ -456,11 +473,18 @@ export async function hydrateVerifiedRemoteConfigFromLkg(options?: {
   manifestUrl?: string;
   fallbackManifestUrls?: readonly string[];
 }): Promise<boolean> {
+  const scope = resolveRemoteConfigManifestUrls(options);
+  const epoch = resetEpoch;
+  const verified = await hydrateCoreFromLkg(scope);
+  if (epoch !== resetEpoch) return false;
+  await syncExtensions(scope, { cacheOnly: true, isReset: () => epoch !== resetEpoch });
+  return epoch === resetEpoch && verified;
+}
+
+async function hydrateCoreFromLkg(scope: RemoteConfigManifestScope): Promise<boolean> {
   const startAppliedEpoch = appliedSnapshotEpoch;
   const startStoreGen = getRemoteConfigGeneration();
   const startResetEpoch = resetEpoch;
-
-  const scope = resolveRemoteConfigManifestUrls(options);
   const { channel, urls: allowedUrls } = scope;
   if (allowedUrls.length === 0) {
     if (
@@ -518,7 +542,7 @@ export async function hydrateVerifiedRemoteConfigFromLkg(options?: {
   appliedSnapshotEpoch += 1;
   const nextState = buildStateFromLkgCache(evaluated.sanitizedLkg, evaluated.trust, scope);
   setRemoteConfigState((prev) => ({
-    ...nextState,
+    ...retainScopedExtensions(nextState),
     refreshing: prev.refreshing,
     lastError: prev.lastError,
     providerStatusMessage: prev.providerStatusMessage,
@@ -550,17 +574,28 @@ export function refreshRemoteConfig(
   }
   if (!entry) {
     const controller = new AbortController();
+    const epoch = resetEpoch;
+    const isReset = () => epoch !== resetEpoch;
+    const signal = controller.signal;
+    // Publish a real promise and attach the first caller before notifying store
+    // listeners. A synchronous subscriber can safely join the very same run.
+    const run = async (): Promise<RefreshRemoteConfigResult> => {
+      if (isReset()) return { status: "error", reason: "aborted_by_reset" };
+      if (signal.aborted) return { status: "error", reason: abortError().message };
+      const result = await runRefresh({ ...options, signal }, scope);
+      if (!isReset() && !signal.aborted && result.status !== "disabled") {
+        await syncExtensions(scope, { ...options, signal, isReset });
+      }
+      return isReset() ? { status: "error", reason: "aborted_by_reset" } : result;
+    };
     const created: InFlightRefreshEntry = {
       controller,
       activeCallers: 0,
-      promise: null as unknown as Promise<RefreshRemoteConfigResult>,
+      promise: Promise.resolve().then(run).finally(() => {
+        if (inFlightByScope.get(scopeKey) === created) inFlightByScope.delete(scopeKey);
+      }),
     };
     inFlightByScope.set(scopeKey, created);
-    created.promise = runRefresh({ ...options, signal: controller.signal }, scope).finally(() => {
-      if (inFlightByScope.get(scopeKey) === created) {
-        inFlightByScope.delete(scopeKey);
-      }
-    });
     entry = created;
   }
 

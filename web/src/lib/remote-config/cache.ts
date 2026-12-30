@@ -1,4 +1,9 @@
-import type { RemoteConfigManifest, RemoteConfigModuleName } from "@hermes/protocol";
+import type {
+  RemoteConfigExtensionName,
+  RemoteConfigExtensionsManifest,
+  RemoteConfigManifest,
+  RemoteConfigModuleName,
+} from "@hermes/protocol";
 
 export const REMOTE_CONFIG_CACHE_STORAGE_KEY = "hermes.remote-config.lkg.v1";
 
@@ -195,7 +200,77 @@ export function clearRemoteConfigLkgCache(
 ): void {
   try {
     storage?.removeItem(REMOTE_CONFIG_CACHE_STORAGE_KEY);
+    storage?.removeItem(extensionsStorageKey("stable"));
+    storage?.removeItem(extensionsStorageKey("canary"));
   } catch {
     // Ignore storage errors.
+  }
+}
+
+function sameCacheEntry(a: unknown, b: unknown): boolean {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    // A malformed, deeply nested localStorage value is never a match.
+    return false;
+  }
+}
+
+/** Never clear a newer entry's validator after an async check of an older one. */
+export function replaceMatchingLkg(expected: RemoteConfigLkgCache, next: RemoteConfigLkgCache): void {
+  const live = readRemoteConfigLkgCache();
+  if (live && sameCacheEntry(live, expected)) writeRemoteConfigLkgCache(next);
+}
+
+// Extension trust is never serialized. Only store the signed manifest and raw
+// module bytes so all data consumed on cold start must pass the online checks.
+export interface ExtensionsLkg {
+  schemaVersion: 1;
+  scopeKey: string;
+  manifestUrl: string;
+  manifest: RemoteConfigExtensionsManifest;
+  etag?: string;
+  modules: Partial<Record<RemoteConfigExtensionName, string>>;
+}
+
+function extensionsStorageKey(channel: "stable" | "canary"): string {
+  return `hermes.remote-config.extensions.lkg.v1.${channel}`;
+}
+
+export function readExtensionsLkg(channel: "stable" | "canary"): ExtensionsLkg | null {
+  try {
+    const raw = safeStorage()?.getItem(extensionsStorageKey(channel));
+    if (!raw) return null;
+    const entry = JSON.parse(raw);
+    if (!isPlainObject(entry) || entry.schemaVersion !== 1 ||
+      typeof entry.scopeKey !== "string" || typeof entry.manifestUrl !== "string") return null;
+    return {
+      schemaVersion: 1,
+      scopeKey: entry.scopeKey,
+      manifestUrl: entry.manifestUrl,
+      manifest: entry.manifest as RemoteConfigExtensionsManifest,
+      etag: typeof entry.etag === "string" ? entry.etag : undefined,
+      modules: isPlainObject(entry.modules) ? entry.modules : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeExtensionsLkg(channel: "stable" | "canary", cache: ExtensionsLkg): void {
+  try {
+    safeStorage()?.setItem(extensionsStorageKey(channel), JSON.stringify(cache));
+  } catch {
+    // A storage quota failure must not lower the live verified revision floor.
+  }
+}
+
+export function matchesStoredExtensions(channel: "stable" | "canary", cache: ExtensionsLkg): boolean {
+  return sameCacheEntry(readExtensionsLkg(channel), cache);
+}
+
+export function clearMatchingExtensionsEtag(channel: "stable" | "canary", cache: ExtensionsLkg): void {
+  if (cache.etag && matchesStoredExtensions(channel, cache)) {
+    writeExtensionsLkg(channel, { ...cache, etag: undefined });
   }
 }

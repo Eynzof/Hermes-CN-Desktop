@@ -1,6 +1,7 @@
 //! A managed Gateway outlives the desktop. Its control endpoint is the
 //! authority for readiness, identity and restarts.
 
+mod hub;
 mod launch;
 mod provenance;
 pub(crate) use launch::ensure_with;
@@ -746,6 +747,10 @@ pub(crate) async fn acquire_pending(
             cmd.env_remove(key);
         }
     }
+
+    hub::apply_defaults(&mut cmd, &crate::identity::APP_IDENTITY, |key| {
+        std::env::var_os(key).is_some()
+    });
 
     // Security boundary (Core P-192): NEVER pass process-global HERMES_YOLO_MODE
     // into a multiplexed managed Gateway serving all profiles and IM bots.

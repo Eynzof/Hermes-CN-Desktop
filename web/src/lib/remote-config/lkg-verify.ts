@@ -2,12 +2,12 @@ import {
   REMOTE_CONFIG_MODULE_NAMES,
   RemoteConfigManifestSchema,
   RemoteProvidersV2Schema,
-  RemoteRecommendationsFeedSchema,
+  parseRemoteAnnouncementsFeed,
+  parseRemoteRecommendationsFeed,
   type RemoteConfigManifest,
   type RemoteConfigModuleName,
 } from "@hermes/protocol";
 import { parseAboutConfig } from "@/lib/about-config";
-import { parseAnnouncementsFeed } from "@/lib/announcements-feed";
 import { parseChangelogFeed } from "@/lib/changelog-feed";
 import {
   BUNDLED_COMMUNITY_FEED,
@@ -129,12 +129,10 @@ export function validateParsedModuleSync(
         ? v2.data
         : null;
     }
-    case "recommendations": {
-      const parsed = RemoteRecommendationsFeedSchema.safeParse(raw);
-      return parsed.success ? parsed.data : null;
-    }
+    case "recommendations":
+      return parseRemoteRecommendationsFeed(raw);
     case "announcements":
-      return parseAnnouncementsFeed(raw) ? raw : null;
+      return parseRemoteAnnouncementsFeed(raw);
     case "changelog":
       return parseChangelogFeed(raw) ? raw : null;
     case "about":

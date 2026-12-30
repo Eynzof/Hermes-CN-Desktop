@@ -429,6 +429,7 @@ declare global {
       request(input: ElectronApiRequestInput): Promise<ElectronApiRequestResult>;
       externalRequest?(input: ElectronApiRequestInput): Promise<ElectronApiRequestResult>;
       verifyRemoteConfigManifest?(input: VerifyRemoteConfigManifestInput): Promise<VerifyRemoteConfigManifestResult>;
+      verifyRemoteConfigExtensionsManifest?(input: VerifyRemoteConfigManifestInput): Promise<VerifyRemoteConfigManifestResult>;
       uploadFile?(input: FileUploadInput): Promise<ElectronApiRequestResult>;
       downloadExternalImage?(input: DownloadExternalImageInput): Promise<DownloadedImageResult>;
       readClipboardMedia?(): Promise<ClipboardMediaResult>;

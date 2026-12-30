@@ -622,6 +622,7 @@ pub fn run_with_extensions(
             commands::api_proxy::upload_file,
             commands::api_proxy::download_external_image,
             commands::remote_config::verify_remote_config_manifest,
+            commands::remote_config::verify_remote_config_extensions_manifest,
             crate::clipboard_media::read_clipboard_media,
             commands::runtime_manager::runtime_info,
             commands::runtime_manager::runtime_check_update,

@@ -49,12 +49,14 @@ export {
   remoteConfigAnnouncementsAtom,
   remoteConfigChangelogAtom,
   remoteConfigCommunityAtom,
+  remoteConfigExtensionsAtom,
   remoteConfigProvidersAtom,
   remoteConfigRecommendationsAtom,
   remoteConfigStateAtom,
   setRemoteConfigState,
   subscribeRemoteConfigState,
   type RemoteConfigState,
+  type VerifiedRemoteConfigExtensions,
   type VerifiedLkgTrust,
 } from "./store";
 export {
@@ -62,6 +64,7 @@ export {
   bytesToBase64,
   sha256HexBytes,
   verifyManifestWithRust,
+  verifyExtensionsManifestWithRust,
   verifyModuleRawBytes,
   type ManifestVerificationDecision,
 } from "./verify";

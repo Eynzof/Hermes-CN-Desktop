@@ -31,6 +31,9 @@ pub struct AppIdentity {
     pub updater_pubkey: &'static str,
     pub runtime_public_key_pem: &'static str,
     pub ui_public_key_pem: &'static str,
+    pub model_catalog_url: &'static str,
+    pub skills_registry_url: &'static str,
+    pub skills_registry_root_key: &'static str,
     pub remote_config_public_key_pem: &'static str,
 }
 
@@ -67,6 +70,9 @@ pub const IDENTITY_ENV_KEYS: &[&str] = &[
     "HERMES_DESKTOP_UPDATER_PUBKEY",
     "HERMES_DESKTOP_RUNTIME_PUBLIC_KEY_PEM",
     "HERMES_DESKTOP_UI_PUBLIC_KEY_PEM",
+    "HERMES_DESKTOP_MODEL_CATALOG_URL",
+    "HERMES_DESKTOP_SKILLS_REGISTRY_URL",
+    "HERMES_DESKTOP_SKILLS_REGISTRY_ROOT_KEY",
     "HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM",
     "HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS",
     "HERMES_BAKED_SHELL_UPDATE_ENDPOINT",
@@ -157,6 +163,15 @@ mod tests {
         );
         assert_eq!(app.site_base_url, "https://desktop.hermesagent.org.cn");
         assert_eq!(app.ui_base_url, "https://desktop.hermesagent.org.cn/ui");
+        assert_eq!(
+            app.model_catalog_url,
+            "https://hermes-hub.wanderminds.cn/config/v1/model-catalog.json"
+        );
+        assert_eq!(app.skills_registry_url, "https://hermes-hub.wanderminds.cn");
+        assert_eq!(
+            app.skills_registry_root_key,
+            "QesTTLLbNJwo/dyrhtS6d8m7gbRl7nBPIwIWyLn8aPU="
+        );
         assert_eq!(app.shell_update_endpoint, "https://hot-update.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}");
         assert_eq!(
             app.control_hosts,
