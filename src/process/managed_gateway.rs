@@ -748,9 +748,7 @@ pub(crate) async fn acquire_pending(
         }
     }
 
-    hub::apply_defaults(&mut cmd, &crate::identity::APP_IDENTITY, |key| {
-        std::env::var_os(key).is_some()
-    });
+    let driver = hub::apply_defaults(&mut cmd, &gateway_home);
 
     // Security boundary (Core P-192): NEVER pass process-global HERMES_YOLO_MODE
     // into a multiplexed managed Gateway serving all profiles and IM bots.
@@ -773,6 +771,7 @@ pub(crate) async fn acquire_pending(
         .filter(|m| m.pending.is_some())
     {
         crate::network_proxy::gateway::record(meta, &proxy);
+        hub::record_driver(meta, driver);
     }
     Ok(backend)
 }
