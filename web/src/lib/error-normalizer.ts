@@ -31,6 +31,7 @@ export interface NormalizedOperationError {
 const CJK_RE = /[\u4e00-\u9fff]/;
 const AUTH_SESSION_EXPIRED_PREFIX_RE = /^AUTH_SESSION_EXPIRED:\s*/i;
 const TECHNICAL_TAIL_RE =
+  // copy-allow: detect raw HTTP wire prefixes so they never pass through as safe Chinese UI copy
   /(?:Traceback \(most recent call last\)|\n\s*at\s+\S+\s*\(|os error \d+|exit status:\s*\d+|\{"detail"\s*:|^HTTP\s+\d{3}\s*:|AUTH_SESSION_EXPIRED:)/i;
 
 /** Strip the load-bearing wire marker `AUTH_SESSION_EXPIRED:` at display time while flagging expiry. */
