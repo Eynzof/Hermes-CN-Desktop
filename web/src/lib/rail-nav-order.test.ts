@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PINNABLE_RAIL_SHORTCUT_IDS,
   RAIL_NAV_CONFIG_STORAGE_KEY,
   RAIL_NAV_DEFAULT_ORDER,
   RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS,
@@ -129,6 +130,19 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     } finally {
       unsub();
     }
+  });
+
+  it("places mobile-access right after im in PINNABLE_RAIL_SHORTCUT_IDS under Config and supports pinning it", () => {
+    const imIdx = PINNABLE_RAIL_SHORTCUT_IDS.indexOf("im");
+    expect(imIdx).toBeGreaterThanOrEqual(0);
+    expect(PINNABLE_RAIL_SHORTCUT_IDS[imIdx + 1]).toBe("mobile-access");
+
+    pinRailShortcut("mobile-access");
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "mobile-access"]);
+    expect(readRailNavOrder()).toContain("shortcut:mobile-access");
+
+    unpinRailShortcut("mobile-access");
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills"]);
   });
 
   it("normalizes corrupted, duplicate, or legacy persisted orders by dropping stale projects item", () => {

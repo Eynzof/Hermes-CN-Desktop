@@ -307,11 +307,13 @@ describe("AppSidebar platform top-left layout (macOS Overlay vs Windows Proposal
     expect(css).toContain('.dockedPane[data-top-aligned="true"]');
   });
 
-  it("mounts AdvancedSidebar and highlights 高级 when visiting /mobile-access (UI-15)", () => {
+  it("mounts CapabilitySidebar and highlights 配置 when visiting /mobile-access (H270c)", () => {
     renderSidebar("idle", {}, "/mobile-access");
-    expect(screen.getByTestId("mock-advanced-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("mock-capability-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("mock-advanced-sidebar")).toBeNull();
     expect(screen.queryByTestId("mock-workbench-sidebar")).toBeNull();
-    expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBeNull();
     expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
   });
 

@@ -114,9 +114,9 @@ describe("Hub tabs compatibility wrappers (cross-PR end action strip)", () => {
       {
         name: "ConnectionAccessTabs",
         el: <ConnectionAccessTabs active="connection" />,
-        labels: ["连接目标", "远程网页访问", "手机访问"],
-        clickLabel: "手机访问",
-        expectedPath: "/mobile-access",
+        labels: ["连接目标", "远程网页访问"],
+        clickLabel: "远程网页访问",
+        expectedPath: "/webapp-access",
       },
       {
         name: "EngineTabs",

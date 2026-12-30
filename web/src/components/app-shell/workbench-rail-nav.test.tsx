@@ -279,8 +279,8 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     ]);
   });
 
-  it("highlights 高级 (not 配置) when visiting /background, /security, or /mobile-access", () => {
-    for (const route of ["/background", "/security", "/mobile-access"]) {
+  it("highlights 高级 (not 配置) when visiting /background or /security, and highlights 配置 (not 高级) on /mobile-access", () => {
+    for (const route of ["/background", "/security"]) {
       cleanup();
       renderRail(route);
       const configBtn = screen.getByRole("button", { name: "配置" });
@@ -289,6 +289,36 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       expect(advancedBtn.getAttribute("aria-current")).toBe("page");
       expect(configBtn.getAttribute("data-active")).toBeNull();
     }
+
+    cleanup();
+    const mobileView = renderRail("/mobile-access");
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBeNull();
+
+    // Pinning connection must NOT claim /mobile-access; pinning mobile-access claims it exclusively
+    act(() => {
+      pinRailShortcut("connection");
+    });
+    expect(screen.getByRole("button", { name: "连接" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+
+    act(() => {
+      pinRailShortcut("mobile-access");
+    });
+    expect(
+      Array.from(mobileView.container.querySelectorAll('[data-rail-item][data-active="true"]')).map(
+        (el) => el.getAttribute("data-rail-item"),
+      ),
+    ).toEqual(["shortcut:mobile-access"]);
+    const mobileShortcutBtn = screen.getByRole("button", { name: "手机" });
+    expect(mobileShortcutBtn.getAttribute("title")).toBe("手机访问");
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBeNull();
+
+    act(() => {
+      unpinRailShortcut("mobile-access");
+    });
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
   });
 
   it("triggers one-shot icon hover animation on inactive items, suppresses on active/touch/reduced-motion/drag", () => {

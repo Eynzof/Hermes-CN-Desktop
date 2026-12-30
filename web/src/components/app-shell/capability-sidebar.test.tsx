@@ -65,7 +65,7 @@ function renderSidebar(route: string, withQueryClient = true) {
   return render(<QueryClientProvider client={client}>{tree}</QueryClientProvider>);
 }
 
-describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding subtrees", () => {
+describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expanding subtrees", () => {
   beforeEach(() => {
     window.__HERMES_RUNTIME__ = { platform: "tauri" };
   });
@@ -96,7 +96,7 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
     ]);
   });
 
-  it("routes all config pages under 02 config and /background, /console, /env-vars, /mobile-access under 03 advanced", () => {
+  it("routes all config pages (including /mobile-access) under 02 config and /background, /console, /env-vars under 03 advanced", () => {
     const configTab = TOP_TABS.find((tab) => tab.num === "02");
     const advancedTab = TOP_TABS.find((tab) => tab.num === "03");
     expect(configTab?.label).toBe("配置");
@@ -120,20 +120,23 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
       "/plugins",
       "/im/feishu",
       "/im/weixin",
+      "/mobile-access",
+      "/mobile-access/guide",
       "/profiles",
       "/soul",
       "/backup",
       "/config-migration",
     ]) {
       expect(configTab?.matches(p)).toBe(true);
+      expect(advancedTab?.matches(p)).toBe(false);
     }
-    for (const p of ["/background", "/console", "/env-vars", "/mobile-access"]) {
+    for (const p of ["/background", "/console", "/env-vars"]) {
       expect(configTab?.matches(p)).toBe(false);
       expect(advancedTab?.matches(p)).toBe(true);
     }
   });
 
-  it("organizes 02 configuration sidebar into 4 clean groups and 18 visible top-level items", () => {
+  it("organizes 02 configuration sidebar into 4 clean groups and 19 visible top-level items", () => {
     expect(CAPABILITY_SECTIONS.map((s) => s.label)).toEqual([
       "核心与模型",
       "联网与多模态",
@@ -158,6 +161,7 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
       ["插件", "/plugins"],
       ["编程 Agent", "/coding-agents"],
       ["消息接入", "/im/feishu"],
+      ["手机访问", "/mobile-access"],
       ["定时任务", "/cron"],
     ]);
     expect(BACKUP_ITEMS.map((item) => [item.label, item.path])).toEqual([
@@ -181,6 +185,7 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
     ["/plugins", "插件"],
     ["/coding-agents", "编程 Agent"],
     ["/im/weixin", "消息接入"],
+    ["/mobile-access", "手机访问"],
     ["/cron", "定时任务"],
     ["/profiles", "档案管理"],
     ["/soul", "人格与 SOUL"],
@@ -224,18 +229,24 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
     expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
   });
 
-  it("supports pinning/unpinning secondary config items (including 插件) to Level-1 rail", () => {
-    renderSidebar("/plugins");
+  it("supports pinning/unpinning secondary config items (including 插件 and 手机访问) to Level-1 rail", () => {
+    renderSidebar("/mobile-access");
+    const mobileLink = screen.getByRole("link", { name: "手机访问" });
+    expect(mobileLink.querySelector('svg[data-hermes-icon="im-mobile"]')).not.toBeNull();
+    expect(mobileLink.getAttribute("title")).toBe("连接官方 Hermes Agent 手机 App 或手机浏览器中文版");
     expect(readPinnedRailShortcuts()).toEqual(["models", "skills"]);
 
     fireEvent.click(screen.getByTestId("sidebar-pin-plugins"));
     expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins"]);
 
+    fireEvent.click(screen.getByTestId("sidebar-pin-mobile-access"));
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins", "mobile-access"]);
+
     fireEvent.click(screen.getByTestId("sidebar-pin-mcp"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins", "mcp"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins", "mobile-access", "mcp"]);
 
     fireEvent.click(screen.getByTestId("sidebar-pin-skills"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "plugins", "mcp"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "plugins", "mobile-access", "mcp"]);
   });
 
   it("renders independent SVG icons for every 模型 and 记忆系统 L3 child and wires Monoid Collapsible + lockstep chevron", () => {
