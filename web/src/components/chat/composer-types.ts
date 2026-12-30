@@ -11,6 +11,7 @@ import type { ContextInspector } from "@/hooks/use-context-inventory";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import type { MentionAgent } from "@/lib/composer-mentions";
 import type { SlashCommandEntry } from "@/lib/slash-catalog";
+import type { SubagentProgress } from "@/stores/subagents";
 
 export type ComposerAttachmentKind = "image" | "file" | "directory";
 export type ComposerAttachmentSource = "browser" | "path" | "uploaded";
@@ -80,12 +81,21 @@ export interface ComposerTelemetryProps {
   contextInspector?: ContextInspector;
   /** Allow `/compress` guidance in fallback summary when inspector is absent. */
   showCompressCommand?: boolean;
-  /** Optional controlled collapse state (defaults to persisted UI preference). */
-  collapsed?: boolean;
-  /** Optional controlled collapse change callback. */
-  onCollapsedChange?: (collapsed: boolean) => void;
   /** Optional deterministic elapsed override (ms) for tests and previews. */
   elapsedMsOverride?: number;
+}
+
+export interface ComposerSubagentsProps {
+  /** Gateway session ID owning the subagents (for steer/stop/continue RPCs). */
+  sessionId?: string;
+  /** Owning profile for cross-profile RPC scoping. */
+  ownerProfile?: string | null;
+  /** Current session's subagent entries (hidden when empty). */
+  subagents: readonly SubagentProgress[];
+  /** Callback to open a subagent's full conversation view (H272 defaults to right panel; H273 plugs Layer 3). */
+  onOpenSubagentDetail?: (subagentId: string) => void;
+  /** Optional callback triggered after a successful subagent.continue so hydration refreshes promptly. */
+  onSubagentContinued?: () => void;
 }
 
 export interface ComposerSubmitPayload {

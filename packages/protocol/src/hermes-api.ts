@@ -2442,7 +2442,8 @@ export const SessionRedirectResult = z.object({
 export const SubagentSteerResult = z.object({
   status: z.enum(["queued", "rejected"]),
   subagent_id: z.string(),
-});
+  text: z.string().optional(),
+}).passthrough();
 export const SubagentInterruptResult = z.object({
   found: z.boolean(),
   subagent_id: z.string(),

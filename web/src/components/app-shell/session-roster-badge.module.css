@@ -1,0 +1,68 @@
+/* Compact left-sidebar operational subagent roster badge.
+   Strict 4px spatial grid, soft-radius tokens, zero hardcoded hex colors. */
+
+.pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  margin-right: 4px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-pill);
+  font-family: var(--h-font-ui);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.pill[data-tone="run"] {
+  background: var(--h-warn-soft);
+  border-color: var(--h-warn-border);
+  color: var(--h-warn);
+}
+
+.pill[data-tone="err"] {
+  background: var(--h-err-soft);
+  border-color: var(--h-err-border);
+  color: var(--h-err);
+}
+
+.dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: scale(0.75);
+}
+
+.dot[data-tone="run"] {
+  background: var(--h-warn-dot);
+  animation: rosterPulse 1.6s ease-in-out infinite;
+}
+
+.dot[data-tone="err"] {
+  background: var(--h-err-dot);
+}
+
+@keyframes rosterPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.62);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot[data-tone="run"] {
+    animation: none;
+  }
+}

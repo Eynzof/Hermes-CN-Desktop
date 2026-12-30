@@ -1,6 +1,12 @@
 import { atom } from "jotai";
-import type { GatewayEvent } from "@hermes/protocol";
+import type { GatewayEvent, SubagentListResult } from "@hermes/protocol";
+import { explicitProfile } from "@/lib/session-profile";
 import { toolResultError } from "@/lib/tool-result";
+import { getSessionRuntimeAtom } from "./chat";
+import { mergeSubagentListSnapshot } from "./subagent-hydration";
+import { activeProfileAtom } from "./ui";
+
+export { mergeSubagentListSnapshot } from "./subagent-hydration";
 
 // 子代理（subagent）监视状态。后端（Hermes-CN-Core tui_gateway/server.py 的
 // _on_tool_progress）通过 /api/ws 下发 subagent.* 事件，payload 字段已与后端核对：
@@ -24,12 +30,16 @@ export interface SubagentStreamEntry {
 
 export interface SubagentProgress {
   id: string;
+  /** Normalized owning profile (mirrors CliDelegationEntry.profile for cross-profile isolation). */
+  profile?: string;
   parentId: string | null;
   goal: string;
   model?: string;
   status: SubagentStatus;
   taskCount: number;
   taskIndex: number;
+  /** False when taskIndex was defaulted from a SubagentSnapshot lacking wire task_index. */
+  taskIndexAuthoritative?: boolean;
   startedAt: number;
   updatedAt: number;
   durationSeconds?: number;
@@ -43,6 +53,14 @@ export interface SubagentProgress {
   summary?: string;
   /** Active tool while running — cleared on terminal status. */
   currentTool?: string;
+  /** Child's durable stored session ID (used for session.transcript). */
+  childSessionId?: string;
+  /** Whether Core currently accepts steer messages for this child. */
+  acceptingSteer?: boolean;
+  /** Last started tool name reported by subagent.list snapshots. */
+  lastTool?: string;
+  /** Async delegation identifier linking snapshots and durable failed rows. */
+  delegationId?: string;
 }
 
 export interface SubagentNode extends SubagentProgress {
@@ -71,8 +89,11 @@ const str = (v: unknown) => (isStr(v) ? v : "");
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const strList = (v: unknown) => (Array.isArray(v) ? v.filter(isStr) : []);
 
-const asStatus = (v: unknown): SubagentStatus =>
-  v === "completed" || v === "failed" || v === "interrupted" || v === "queued" ? v : "running";
+const asStatus = (v: unknown): SubagentStatus => {
+  if (v === "completed" || v === "failed" || v === "interrupted" || v === "queued") return v;
+  if (v === "error" || v === "timeout") return "failed";
+  return "running";
+};
 
 const compact = (text: string, max = PREVIEW_MAX) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -185,12 +206,15 @@ function toProgress(
 
   return {
     id: prev?.id ?? idOf(payload),
+    profile: prev?.profile,
     parentId: str(payload.parent_id) || prev?.parentId || null,
     goal: str(payload.goal) || prev?.goal || "Subagent",
     model: str(payload.model) || prev?.model,
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
     taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? 0,
+    taskIndexAuthoritative:
+      num(payload.task_index) !== undefined ? true : prev?.taskIndexAuthoritative,
     startedAt: prev?.startedAt ?? now,
     updatedAt: now,
     durationSeconds: num(payload.duration_seconds) ?? prev?.durationSeconds,
@@ -203,6 +227,11 @@ function toProgress(
     stream,
     summary: str(payload.summary) || prev?.summary,
     currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool,
+    childSessionId: str(payload.child_session_id) || prev?.childSessionId,
+    acceptingSteer:
+      typeof payload.accepting_steer === "boolean" ? payload.accepting_steer : prev?.acceptingSteer,
+    lastTool: str(payload.last_tool) || tool || prev?.lastTool,
+    delegationId: str(payload.delegation_id) || prev?.delegationId,
   };
 }
 
@@ -239,9 +268,31 @@ export function markUnfinishedInterrupted(list: readonly SubagentProgress[]): Su
   );
 }
 
-/** 面板「清空已结束」：只留仍在运行/排队的行。 */
-export function dropFinishedSubagents(list: readonly SubagentProgress[]): SubagentProgress[] {
-  const next = list.filter((item) => !TERMINAL.has(item.status));
+/** True for client-synthesized rows without a live Core subagent_id (cannot steer/stop/continue). */
+export function isSyntheticSubagentId(id: string): boolean {
+  return id.startsWith("delegate-tool:") || id.startsWith("delegation:");
+}
+
+/** Scope a session's subagent entries to a single normalized profile. */
+export function subagentsForProfile(
+  list: readonly SubagentProgress[],
+  profile?: string | null,
+): SubagentProgress[] {
+  const target = explicitProfile(profile);
+  return list.filter((entry) => explicitProfile(entry.profile) === target);
+}
+
+/** 面板「清空已结束」：只留仍在运行/排队的行（提供 profile 时仅清理该档案下的条目）。 */
+export function dropFinishedSubagents(
+  list: readonly SubagentProgress[],
+  profile?: string | null,
+): SubagentProgress[] {
+  const target = profile !== undefined ? explicitProfile(profile) : undefined;
+  const next = list.filter(
+    (item) =>
+      !TERMINAL.has(item.status) ||
+      (target !== undefined && explicitProfile(item.profile) !== target),
+  );
   return next.length === list.length ? (list as SubagentProgress[]) : next;
 }
 
@@ -480,16 +531,25 @@ export function createSessionSubagentToneAtom(candidates: readonly (string | und
   });
 }
 
-// Renderer-global singleton: sessions that have emitted native subagent.* events.
-// Once a session goes native we prune synthetic delegate-tool fallback rows and
-// stop synthesizing them, so the two ingestion paths never double-count. Mirrors
-// the upstream nativeSubagentSessionsRef. Survives for the window's lifetime;
-// per-session keys never collide, so leaving stale entries is harmless.
+// Renderer-global singleton: (profile, session_id) pairs that have emitted native subagent.* events.
+// Once a scoped session goes native we prune synthetic delegate-tool fallback rows and
+// stop synthesizing them, so the two ingestion paths never double-count.
 const nativeSubagentSessions = new Set<string>();
+
+function nativeSessionKey(profile: string, sid: string): string {
+  return `${profile}\0${sid}`;
+}
 
 /** Test-only: reset the native-session tracking between cases. */
 export function __resetNativeSubagentSessions() {
   nativeSubagentSessions.clear();
+}
+
+function stampSubagentProfile(
+  items: readonly SubagentProgress[],
+  profile: string,
+): SubagentProgress[] {
+  return items.map((entry) => (entry.profile === profile ? entry : { ...entry, profile }));
 }
 
 /** Route a gateway event into the subagent store. Called from chat.ts's
@@ -497,7 +557,7 @@ export function __resetNativeSubagentSessions() {
  *  events, the delegate_task tool fallback, and per-turn clearing. */
 export const routeSubagentGatewayEventAtom = atom(
   null,
-  (_get, set, event: GatewayEvent, now: number = Date.now()) => {
+  (get, set, event: GatewayEvent, now: number = Date.now()) => {
     const sid = event.session_id;
     if (!sid) return;
     const type = event.type;
@@ -511,15 +571,25 @@ export const routeSubagentGatewayEventAtom = atom(
       return;
     }
 
+    const profile = explicitProfile(
+      str(event.profile).trim() ||
+        get(getSessionRuntimeAtom(sid)).ownerProfile ||
+        get(activeProfileAtom),
+    );
+    const nativeKey = nativeSessionKey(profile, sid);
+
     if (SUBAGENT_EVENT_TYPES.has(type)) {
-      const firstNative = !nativeSubagentSessions.has(sid);
-      nativeSubagentSessions.add(sid);
+      const firstNative = !nativeSubagentSessions.has(nativeKey);
+      nativeSubagentSessions.add(nativeKey);
       const createIfMissing = type === "subagent.spawn_requested" || type === "subagent.start";
       set(subagentsBySessionAtom, (state) => {
-        const prevList = state[sid] ?? [];
-        const base = firstNative ? pruneDelegateFallback(prevList) : prevList;
+        const list = state[sid] ?? [];
+        const prev = subagentsForProfile(list, profile);
+        const base = firstNative ? pruneDelegateFallback(prev) : prev;
         const next = reduceSubagentList(base, payload, createIfMissing, type, now);
-        return next === prevList ? state : { ...state, [sid]: next };
+        if (next === prev) return state;
+        const others = list.filter((entry) => explicitProfile(entry.profile) !== profile);
+        return { ...state, [sid]: [...others, ...stampSubagentProfile(next, profile)] };
       });
       return;
     }
@@ -529,27 +599,65 @@ export const routeSubagentGatewayEventAtom = atom(
     if (
       (type === "tool.start" || type === "tool.generating" || type === "tool.complete") &&
       payload.name === "delegate_task" &&
-      !nativeSubagentSessions.has(sid)
+      !nativeSubagentSessions.has(nativeKey)
     ) {
       const phase: "running" | "complete" = type === "tool.complete" ? "complete" : "running";
       const synth = delegateTaskPayloads(payload, phase, type);
       if (!synth.length) return;
       const eventType = phase === "complete" ? "delegate.complete" : "delegate.running";
       set(subagentsBySessionAtom, (state) => {
-        let list = state[sid] ?? [];
+        const list = state[sid] ?? [];
+        const prev = subagentsForProfile(list, profile);
+        let next = prev;
         for (const p of synth) {
-          list = reduceSubagentList(list, p, true, eventType, now);
+          next = reduceSubagentList(next, p, true, eventType, now);
         }
-        return { ...state, [sid]: list };
+        if (next === prev) return state;
+        const others = list.filter((entry) => explicitProfile(entry.profile) !== profile);
+        return { ...state, [sid]: [...others, ...stampSubagentProfile(next, profile)] };
       });
     }
   },
 );
 
-/** 面板「清空已结束」动作：对给到的候选会话 id 逐个清掉终态行。 */
+/** Hydrate `subagent.list` snapshot (live children + durable failed delegations) for a profile-scoped session. */
+export const hydrateSubagentsAtom = atom(
+  null,
+  (
+    get,
+    set,
+    params: {
+      sessionId: string;
+      ownerProfile?: string | null;
+      snapshot: SubagentListResult;
+      now?: number;
+    },
+  ) => {
+    const sid = params.sessionId.trim();
+    if (!sid) return;
+    const profile = explicitProfile(
+      params.ownerProfile?.trim() ||
+        get(getSessionRuntimeAtom(sid)).ownerProfile ||
+        get(activeProfileAtom),
+    );
+    if ((params.snapshot.subagents?.length ?? 0) > 0) {
+      nativeSubagentSessions.add(nativeSessionKey(profile, sid));
+    }
+    set(subagentsBySessionAtom, (state) => {
+      const list = state[sid] ?? [];
+      const prev = subagentsForProfile(list, profile);
+      const next = mergeSubagentListSnapshot(prev, params.snapshot, params.now);
+      if (next === prev) return state;
+      const others = list.filter((entry) => explicitProfile(entry.profile) !== profile);
+      return { ...state, [sid]: [...others, ...stampSubagentProfile(next, profile)] };
+    });
+  },
+);
+
+/** 面板「清空已结束」动作：对给到的候选会话 id 逐个清掉终态行（按档案隔离）。 */
 export const clearFinishedSubagentsAtom = atom(
   null,
-  (_get, set, sessionIds: (string | undefined)[]) => {
+  (_get, set, sessionIds: (string | undefined)[], profile?: string | null) => {
     set(subagentsBySessionAtom, (state) => {
       let next = state;
       let changed = false;
@@ -557,7 +665,7 @@ export const clearFinishedSubagentsAtom = atom(
         if (!sid) continue;
         const prevList = next[sid];
         if (!prevList?.length) continue;
-        const filtered = dropFinishedSubagents(prevList);
+        const filtered = dropFinishedSubagents(prevList, profile);
         if (filtered !== prevList) {
           if (!changed) {
             next = { ...next };

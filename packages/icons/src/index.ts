@@ -70,6 +70,7 @@ export { ChatAttachIcon } from "./icons/chat-attach";
 export { ChatImageAddIcon } from "./icons/chat-image-add";
 export { ChatMentionIcon } from "./icons/chat-mention";
 export { ChatForkIcon } from "./icons/chat-fork";
+export { ChatSubsessionIcon } from "./icons/chat-subsession";
 export { ChatReplyIcon } from "./icons/chat-reply";
 export { ChatUndoIcon } from "./icons/chat-undo";
 export { ChatCopyIcon } from "./icons/chat-copy";

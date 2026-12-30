@@ -63,6 +63,7 @@ import s from "./preview-rail.module.css";
 
 export interface PreviewRailSubagentTabProps {
   gatewaySessionId?: string;
+  ownerProfile?: string | null;
   subagents: SubagentProgress[];
   cliDelegations: CliDelegationEntry[];
   activeCount: number;
@@ -501,6 +502,7 @@ export function PreviewRail({
             {displayPanel === "subagents" ? (
               <SubagentPanelContent
                 sessionId={subagentTab?.gatewaySessionId}
+                ownerProfile={subagentTab?.ownerProfile}
                 subagents={subagentTab?.subagents ?? []}
                 cliDelegations={subagentTab?.cliDelegations ?? []}
                 onClearFinished={subagentTab?.onClearFinished}

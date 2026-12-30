@@ -9,6 +9,7 @@ import * as Icons from "./index";
 import {
   AiModelIcon,
   ChatAttachIcon,
+  ChatSubsessionIcon,
   HermesIcon,
   ICON_MAP,
   ICON_NAMES,
@@ -31,16 +32,16 @@ function toExpectedExportName(id: IconName): string {
 }
 
 describe("@hermes/icons", () => {
-  it("exports all 155 canonical icons matching single-source SVG files", () => {
-    expect(ICON_NAMES).toHaveLength(155);
-    expect(Object.keys(ICON_MAP)).toHaveLength(155);
+  it("exports all 156 canonical icons matching single-source SVG files", () => {
+    expect(ICON_NAMES).toHaveLength(156);
+    expect(Object.keys(ICON_MAP)).toHaveLength(156);
 
     const svgFiles = fs
       .readdirSync(SVG_DIR)
       .filter((name) => name.endsWith(".svg"))
       .map((name) => name.replace(/\.svg$/, ""))
       .sort();
-    expect(svgFiles).toHaveLength(155);
+    expect(svgFiles).toHaveLength(156);
     expect(svgFiles).toEqual([...ICON_NAMES].sort());
 
     const nonCanonicalExports = new Set([
@@ -53,7 +54,7 @@ describe("@hermes/icons", () => {
     const iconExports = Object.keys(Icons).filter(
       (key) => key.endsWith("Icon") && !nonCanonicalExports.has(key),
     );
-    expect(iconExports).toHaveLength(155);
+    expect(iconExports).toHaveLength(156);
 
     for (const name of ICON_NAMES) {
       const exportName = toExpectedExportName(name);
@@ -147,5 +148,22 @@ describe("@hermes/icons", () => {
     const { container: direct } = render(<NavKanbanIcon size={20} className="x" />);
     const { container: dynamic } = render(<HermesIcon name="nav-kanban" size={20} className="x" />);
     expect(dynamic.innerHTML).toBe(direct.innerHTML);
+  });
+
+  it("exports ChatSubsessionIcon with duotone parent/child geometry and curved connector", () => {
+    const { container, rerender } = render(<ChatSubsessionIcon size={16} />);
+    const svg = container.querySelector('svg[data-hermes-icon="chat-subsession"]');
+    expect(svg).not.toBeNull();
+    expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
+
+    const toneGroup = svg?.querySelector("g.h-icon-tone");
+    expect(toneGroup?.querySelectorAll("rect")).toHaveLength(2);
+
+    const strokeGroup = svg?.querySelector('g[stroke="currentColor"]');
+    expect(strokeGroup?.querySelectorAll("rect")).toHaveLength(2);
+    expect(strokeGroup?.querySelector("path")?.getAttribute("d")).toContain("M6.8 11.5");
+
+    rerender(<ChatSubsessionIcon size={16} duotone={false} />);
+    expect(container.querySelector("g.h-icon-tone")).toBeNull();
   });
 });

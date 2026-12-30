@@ -26,6 +26,8 @@ import {
   SessionUnreadDot,
 } from "@/components/session-origin-badge";
 import { compactModelBadge } from "./workbench-chat-helpers";
+import { SessionRosterBadge } from "./session-roster-badge";
+import type { SessionRosterBadge as SessionRosterBadgeData } from "@/stores/subagent-roster";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
 import r from "./workbench-session-row.module.css";
 
@@ -58,6 +60,8 @@ export interface WorkbenchSessionRowProps {
   pendingArchive?: PendingArchiveEntry | null;
   /** Known MoA preset names so sessions storing bare preset names render `MoA · <preset>`. */
   moaPresetNames?: ReadonlySet<string>;
+  /** Compact operational pill from subagent.roster / live store (never expands child rows). */
+  subagentBadge?: SessionRosterBadgeData | null;
   onClick: (session: SessionSummary) => void;
   onHover?: (session: SessionSummary) => void;
   onPrewarm?: (session: SessionSummary) => void;
@@ -86,6 +90,7 @@ function WorkbenchSessionRowInner({
   contextMenuOpen = false,
   pendingArchive = null,
   moaPresetNames,
+  subagentBadge = null,
   onClick,
   onHover,
   onPrewarm,
@@ -463,6 +468,7 @@ function WorkbenchSessionRowInner({
             <span className={r.srOnly}>{folderName}</span>
           ) : null}
           <div className={r.compactRight}>
+            <SessionRosterBadge badge={subagentBadge} hideOnHover={hasTopActions} />
             {botAgent ? (
               <span
                 className={r.botTag}
@@ -590,7 +596,10 @@ function WorkbenchSessionRowInner({
             </span>
           </div>
 
-          <div className={r.bottomRight}>{renderBrandSlot(false)}</div>
+          <div className={r.bottomRight}>
+            <SessionRosterBadge badge={subagentBadge} />
+            {renderBrandSlot(false)}
+          </div>
         </div>
       </div>
     );
@@ -664,6 +673,15 @@ function arePendingArchivesEqual(
   );
 }
 
+function areRosterBadgesEqual(
+  a: SessionRosterBadgeData | null | undefined,
+  b: SessionRosterBadgeData | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.tone === b.tone && a.label === b.label && a.title === b.title;
+}
+
 function areWorkbenchSessionRowPropsEqual(
   prev: WorkbenchSessionRowProps,
   next: WorkbenchSessionRowProps,
@@ -671,6 +689,7 @@ function areWorkbenchSessionRowPropsEqual(
   return (
     prev.session === next.session &&
     areVisualStatesEqual(prev.visualState, next.visualState) &&
+    areRosterBadgesEqual(prev.subagentBadge, next.subagentBadge) &&
     prev.active === next.active &&
     prev.summary === next.summary &&
     prev.displayMode === next.displayMode &&

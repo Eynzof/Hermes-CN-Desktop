@@ -11,14 +11,17 @@ import {
   delegateTaskPayloads,
   dropFinishedSubagents,
   flattenSubagents,
+  hydrateSubagentsAtom,
   idOf,
   markUnfinishedInterrupted,
+  mergeSubagentListSnapshot,
   pruneDelegateFallback,
   reduceSubagentList,
   routeSubagentGatewayEventAtom,
   subagentAggregateToneAtom,
   subagentAggregateToneBySessionAtom,
   subagentsBySessionAtom,
+  subagentsForProfile,
   triageSubagentRoots,
   type SubagentPayload,
   type SubagentProgress,
@@ -368,5 +371,286 @@ describe("subagent aggregate tone selectors & triage ordering (H250 1.10)", () =
     expect(triaged.attention.map((n) => n.id)).toEqual(["fail-1", "wait-1", "run-1"]);
     expect(triaged.completed.map((n) => n.id)).toEqual(["c-new", "c-old"]);
     expect(triaged.ordered.map((n) => n.id)).toEqual(["fail-1", "wait-1", "run-1", "c-new", "c-old"]);
+  });
+});
+
+describe("mergeSubagentListSnapshot & hydrateSubagentsAtom (H272)", () => {
+  beforeEach(() => {
+    __resetNativeSubagentSessions();
+  });
+
+  it("hydrates missing children and durable failed delegations without clobbering live stream entries", () => {
+    const store = createStore();
+    store.set(
+      routeSubagentGatewayEventAtom,
+      event("subagent.start", "s-hyd", {
+        subagent_id: "sa-live",
+        goal: "Inspect dashboard boot",
+        model: "claude-sonnet-4.6",
+        tool_name: "read_file",
+        tool_preview: "src/process/dashboard.rs",
+      }),
+      NOW,
+    );
+    store.set(
+      routeSubagentGatewayEventAtom,
+      event("subagent.progress", "s-hyd", {
+        subagent_id: "sa-live",
+        text: "Found 800ms retry loop",
+      }),
+      NOW + 1_000,
+    );
+
+    store.set(hydrateSubagentsAtom, {
+      sessionId: "s-hyd",
+      now: NOW + 2_000,
+      snapshot: {
+        subagents: [
+          {
+            subagent_id: "sa-live",
+            goal: "Inspect dashboard boot",
+            status: "running",
+            tool_count: 5,
+            last_tool: "grep",
+            accepting_steer: true,
+            child_session_id: "child-live-01",
+            started_at: Math.floor(NOW / 1000),
+          },
+          {
+            subagent_id: "sa-reloaded",
+            parent_id: "sa-live",
+            goal: "Check cache scope",
+            model: "claude-haiku-4.5",
+            status: "timeout",
+            tool_count: 2,
+            last_tool: "terminal",
+            accepting_steer: false,
+            child_session_id: "child-reloaded-02",
+            started_at: Math.floor((NOW + 500) / 1000),
+          },
+        ],
+        delegations: [
+          {
+            delegation_id: "del-42",
+            task_index: 1,
+            status: "failed",
+            goal: "Verify codesign ticket",
+            error: "codesign timed out after 90s",
+            dispatched_at: Math.floor(NOW / 1000),
+            completed_at: Math.floor((NOW + 90_000) / 1000),
+          },
+        ],
+      },
+    });
+
+    const list = store.get(subagentsBySessionAtom)["s-hyd"]!;
+    expect(list).toHaveLength(3);
+
+    const live = list.find((item) => item.id === "sa-live")!;
+    // Live stream entries remain completely intact!
+    expect(live.stream.length).toBeGreaterThanOrEqual(2);
+    expect(live.stream.some((e) => e.text.includes("Found 800ms retry loop"))).toBe(true);
+    expect(live.childSessionId).toBe("child-live-01");
+    expect(live.acceptingSteer).toBe(true);
+    expect(live.lastTool).toBe("grep");
+    expect(live.toolCount).toBe(5);
+
+    const reloaded = list.find((item) => item.id === "sa-reloaded")!;
+    expect(reloaded.status).toBe("failed");
+    expect(reloaded.parentId).toBe("sa-live");
+    expect(reloaded.childSessionId).toBe("child-reloaded-02");
+    expect(reloaded.startedAt).toBe(Math.floor((NOW + 500) / 1000) * 1000);
+
+    const failedDel = list.find((item) => item.id === "delegation:del-42:1")!;
+    expect(failedDel.status).toBe("failed");
+    expect(failedDel.goal).toBe("Verify codesign ticket");
+    expect(failedDel.summary).toBe("codesign timed out after 90s");
+    expect(failedDel.durationSeconds).toBe(90);
+
+    // Re-hydrating identical snapshot returns the exact same array reference (0 wasted renders).
+    const sameRef = mergeSubagentListSnapshot(
+      list,
+      {
+        subagents: [
+          {
+            subagent_id: "sa-live",
+            goal: "Inspect dashboard boot",
+            status: "running",
+            tool_count: 5,
+            last_tool: "grep",
+            accepting_steer: true,
+            child_session_id: "child-live-01",
+            started_at: Math.floor(NOW / 1000),
+          },
+        ],
+        delegations: [
+          {
+            delegation_id: "del-42",
+            task_index: 1,
+            status: "failed",
+            goal: "Verify codesign ticket",
+            error: "codesign timed out after 90s",
+          },
+        ],
+      },
+      NOW + 5_000,
+    );
+    expect(sameRef).toBe(list);
+  });
+
+  it("prunes delegate-tool synthetic rows on native snapshot hydration and preserves terminal freeze", () => {
+    const existing = [
+      progress({ id: "delegate-tool:t1:0", goal: "Synthetic", status: "running" }),
+      progress({
+        id: "sa-done",
+        goal: "Done work",
+        status: "completed",
+        startedAt: NOW,
+        updatedAt: NOW + 5_000,
+        summary: "All good",
+      }),
+    ];
+
+    const merged = mergeSubagentListSnapshot(
+      existing,
+      {
+        subagents: [
+          {
+            subagent_id: "sa-done",
+            status: "running",
+            started_at: Math.floor(NOW / 1000),
+            child_session_id: "child-done-99",
+          },
+        ],
+        delegations: [],
+      },
+      NOW + 6_000,
+    );
+
+    expect(merged.map((x) => x.id)).toEqual(["sa-done"]);
+    // Terminal status is NOT reverted by an older running snapshot, while childSessionId is backfilled.
+    expect(merged[0]!.status).toBe("completed");
+    expect(merged[0]!.childSessionId).toBe("child-done-99");
+  });
+
+  it("P0: isolates subagents by profile when two profiles share the same sessionId", () => {
+    const store = createStore();
+    store.set(
+      routeSubagentGatewayEventAtom,
+      { ...event("subagent.start", "s-shared", { subagent_id: "sa-def", goal: "Default task" }), profile: "default" },
+      NOW,
+    );
+    store.set(
+      hydrateSubagentsAtom,
+      {
+        sessionId: "s-shared",
+        ownerProfile: "work",
+        now: NOW + 1_000,
+        snapshot: {
+          subagents: [
+            { subagent_id: "sa-work", goal: "Work task", status: "running", started_at: Math.floor(NOW / 1000) },
+          ],
+          delegations: [
+            { delegation_id: "del-w", task_index: 0, status: "failed", goal: "Work failed", error: "boom" },
+          ],
+        },
+      },
+    );
+
+    const all = store.get(subagentsBySessionAtom)["s-shared"]!;
+    expect(subagentsForProfile(all, "default").map((x) => x.id)).toEqual(["sa-def"]);
+    expect(subagentsForProfile(all, "work").map((x) => x.id)).toEqual(["sa-work", "delegation:del-w:0"]);
+
+    // Clearing finished rows for "default" never deletes "work" durable failed rows.
+    store.set(clearFinishedSubagentsAtom, ["s-shared"], "default");
+    expect(subagentsForProfile(store.get(subagentsBySessionAtom)["s-shared"]!, "work").map((x) => x.id)).toEqual([
+      "sa-work",
+      "delegation:del-w:0",
+    ]);
+
+    // Clearing finished rows for "work" drops only work's failed row, keeping work's running row & default's row.
+    store.set(clearFinishedSubagentsAtom, ["s-shared"], "work");
+    expect(subagentsForProfile(store.get(subagentsBySessionAtom)["s-shared"]!, "work").map((x) => x.id)).toEqual([
+      "sa-work",
+    ]);
+    expect(subagentsForProfile(store.get(subagentsBySessionAtom)["s-shared"]!, "default").map((x) => x.id)).toEqual([
+      "sa-def",
+    ]);
+  });
+
+  it("P1-3: never corrupts a running batch sibling or drops failed delegation when snapshot lacks task_index", () => {
+    const merged = mergeSubagentListSnapshot(
+      [],
+      {
+        subagents: [
+          {
+            subagent_id: "sa-run-sibling",
+            delegation_id: "del-batch",
+            goal: "Check boot latency",
+            status: "running",
+            started_at: Math.floor(NOW / 1000),
+          },
+          {
+            subagent_id: "sa-done-sibling",
+            delegation_id: "del-batch",
+            goal: "Check WS handshake",
+            status: "completed",
+            started_at: Math.floor(NOW / 1000),
+          },
+        ],
+        delegations: [
+          {
+            delegation_id: "del-batch",
+            task_index: 0,
+            status: "failed",
+            goal: "Verify codesign ticket",
+            error: "codesign timeout 90s",
+          },
+        ],
+      },
+      NOW + 1_000,
+    );
+
+    expect(merged).toHaveLength(3);
+    const runningSibling = merged.find((x) => x.id === "sa-run-sibling")!;
+    expect(runningSibling.status).toBe("running");
+    expect(runningSibling.summary).toBeUndefined();
+
+    const completedSibling = merged.find((x) => x.id === "sa-done-sibling")!;
+    expect(completedSibling.status).toBe("completed");
+    expect(completedSibling.summary).toBeUndefined();
+
+    const failedDelegation = merged.find((x) => x.id === "delegation:del-batch:0")!;
+    expect(failedDelegation.status).toBe("failed");
+    expect(failedDelegation.summary).toBe("codesign timeout 90s");
+
+    // When a snapshot already has a failed row with matching delegation_id & exact goal, enrich it instead of duplicating.
+    const enriched = mergeSubagentListSnapshot(
+      [],
+      {
+        subagents: [
+          {
+            subagent_id: "sa-failed-snap",
+            delegation_id: "del-batch-2",
+            goal: "Verify codesign ticket",
+            status: "failed",
+            started_at: Math.floor(NOW / 1000),
+          },
+        ],
+        delegations: [
+          {
+            delegation_id: "del-batch-2",
+            task_index: 0,
+            status: "failed",
+            goal: "Verify codesign ticket",
+            error: "codesign timeout 90s",
+          },
+        ],
+      },
+      NOW + 2_000,
+    );
+    expect(enriched).toHaveLength(1);
+    expect(enriched[0]!.id).toBe("sa-failed-snap");
+    expect(enriched[0]!.summary).toBe("codesign timeout 90s");
   });
 });

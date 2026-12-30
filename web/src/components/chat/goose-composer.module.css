@@ -19,10 +19,6 @@
     box-shadow 0.15s;
 }
 
-.box[data-has-ribbon="true"] {
-  padding-top: 0;
-}
-
 .box[data-flush-bottom="true"] {
   border-bottom-width: 0;
   border-bottom-left-radius: 0;

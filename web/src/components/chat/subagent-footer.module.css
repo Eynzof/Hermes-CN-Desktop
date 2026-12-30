@@ -1,0 +1,37 @@
+/* Inline steer & stop controls for SubagentPanel cards.
+   Strict 4px spatial grid, soft-radius tokens, zero hardcoded hex colors. */
+
+.steerForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.steerInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  line-height: 1;
+  outline: none;
+  transition: border-color 0.14s ease;
+}
+
+.steerInput::placeholder {
+  color: var(--h-text-4);
+}
+
+.steerInput:focus {
+  border-color: var(--h-text-2);
+}
+
+.steerInput:disabled {
+  opacity: 0.6;
+}

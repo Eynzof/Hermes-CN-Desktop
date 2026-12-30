@@ -1,0 +1,13 @@
+/* Composer top-right peer floating micro-capsules row.
+   Strict 4px spatial grid, zero hardcoded hex colors. */
+
+.peerRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 4px;
+  margin-bottom: 8px;
+  position: relative;
+  pointer-events: none;
+}

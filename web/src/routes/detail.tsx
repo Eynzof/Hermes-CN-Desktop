@@ -127,10 +127,9 @@ import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import {
   SubagentChatContext,
-  useSessionCliDelegations,
-  useSessionSubagents,
   type SubagentChatContextValue,
 } from "@/components/chat/subagent-panel";
+import { useDetailSubagents } from "@/hooks/use-detail-subagents";
 import { useSessionSwarmMode } from "@/components/chat/use-session-swarm-mode";
 import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
 import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
@@ -159,8 +158,6 @@ import { settleStoppingTurn } from "@/lib/session-workspace";
 import { readSessionTurnState } from "@/stores/session-turn-state";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { useComposerBottomInset } from "@/hooks/use-composer-bottom-inset";
-import { activeCliDelegationCount, clearFinishedCliDelegationsAtom, delegationsForProfile } from "@/stores/cli-delegations";
-import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import {
   chatMessageProjectionOptionsFromRuntime,
   hermesUIMessagesToChatMessages,
@@ -267,34 +264,21 @@ export function DetailRoute() {
     getSessionUsage,
   });
 
-  // 子代理监视（issue #238）：面板按会话 id 读取 subagent 树。store 按事件 session_id
-  // (网关会话 id) keyed，故按 detail 解析出的多个候选 id 取首个命中（覆盖 resume 后
-  // 持久 id / 网关 id 的形态差异）。
-  const subagents = useSessionSubagents([
+  const openSubagentPanel = useCallback(() => preview.select("subagents"), [preview]);
+  const {
+    subagents,
+    cliDelegations,
+    subagentActive,
+    clearFinishedDelegationRows,
+    composerSubagents,
+  } = useDetailSubagents({
+    taskId,
     runtimeSessionId,
     activeMappedGatewaySessionId,
     usageGatewaySessionId,
-    taskId,
-  ]);
-  // 外部 CLI 委派（Claude Code / Codex，P-047）与内部子代理同面板展示。
-  const cliRows = useSessionCliDelegations([runtimeSessionId, activeMappedGatewaySessionId, usageGatewaySessionId, taskId]);
-  const cliDelegations = useMemo(() => delegationsForProfile(cliRows, ownerProfile), [cliRows, ownerProfile]);
-  const subagentActive = activeSubagentCount(subagents) + activeCliDelegationCount(cliDelegations);
-  const clearFinishedSubagents = useSetAtom(clearFinishedSubagentsAtom);
-  const clearFinishedCliDelegations = useSetAtom(clearFinishedCliDelegationsAtom);
-  const clearFinishedDelegationRows = useCallback(() => {
-    const candidates = [runtimeSessionId, activeMappedGatewaySessionId, usageGatewaySessionId, taskId];
-    clearFinishedSubagents(candidates);
-    clearFinishedCliDelegations(candidates, ownerProfile);
-  }, [
     ownerProfile,
-    activeMappedGatewaySessionId,
-    clearFinishedCliDelegations,
-    clearFinishedSubagents,
-    runtimeSessionId,
-    taskId,
-    usageGatewaySessionId,
-  ]);
+    onOpenSubagentPanel: openSubagentPanel,
+  });
   const isOtherProfile = ownerProfile !== activeProfile;
   // 别的档案的对话：全局配置（思考强度、上下文窗口、朗读）按那个档案读。
   const { data: config } = useConfig(true, isOtherProfile ? ownerProfile : undefined);
@@ -1203,7 +1187,6 @@ export function DetailRoute() {
 
   const setActiveArtifact = useSetAtom(activeArtifactSelectionAtom);
   const openChatArtifact = useCallback((selection: ActiveArtifactSelection) => { setActiveArtifact(selection); preview.select("artifacts"); }, [preview, setActiveArtifact]);
-  const openSubagentPanel = useCallback(() => preview.select("subagents"), [preview]);
   const openTraceForMessage = useCallback(
     (target: { messageId?: string; turnIndex?: number }) => {
       setTraceFocus((prev) => ({ messageId: target.messageId, turnIndex: target.turnIndex, nonce: (prev?.nonce ?? 0) + 1 }));
@@ -1402,6 +1385,7 @@ export function DetailRoute() {
               contextUsage={contextUsage}
               contextInspector={contextInspector}
               telemetry={composerTelemetry}
+              subagents={composerSubagents}
             />}
             </div>
           </div>
@@ -1437,6 +1421,7 @@ export function DetailRoute() {
             }}
             subagentTab={{
               gatewaySessionId: runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined,
+              ownerProfile,
               subagents,
               cliDelegations,
               activeCount: subagentActive,

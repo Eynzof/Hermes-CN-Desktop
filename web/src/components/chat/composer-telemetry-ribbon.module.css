@@ -1,163 +1,73 @@
-/* Composer integrated live telemetry ribbon & collapsed ear tab.
+/* Composer context floating micro-capsule & breakdown popover.
    Strict 4px spatial grid, approved soft-radius tokens, zero hardcoded hex colors. */
-
-.ribbon {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 32px;
-  min-height: 32px;
-  margin: 0 -16px 12px;
-  padding: 0 12px 0 16px;
-  border-bottom: 1px solid var(--h-line-soft);
-  border-radius: var(--h-radius-xl) var(--h-radius-xl) 0 0;
-  background: color-mix(in srgb, var(--h-fill-subtle) 85%, transparent);
-  color: var(--h-text-2);
-  font-size: 11.5px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  user-select: none;
-  box-sizing: border-box;
-  transition:
-    color 0.18s ease,
-    background-color 0.18s ease,
-    opacity 0.18s ease;
-}
-
-.ribbon[data-state="idle"] {
-  background: color-mix(in srgb, var(--h-fill-subtle) 55%, transparent);
-  color: var(--h-text-3);
-}
-
-.left,
-.right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.left {
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-.right {
-  flex: 0 0 auto;
-}
-
-.statusGroup {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--h-session-status-running-text);
-  font-weight: 500;
-  flex-shrink: 0;
-}
-
-.pulseDot {
-  width: var(--h-status-dot-size);
-  height: var(--h-status-dot-size);
-  border-radius: 50%;
-  background: var(--h-session-status-running);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-session-status-running) 22%, transparent);
-  flex-shrink: 0;
-  animation: ribbonPulse 1.8s ease-in-out infinite;
-}
-
-.ribbon[data-phase="waiting"] .statusGroup {
-  color: var(--h-text-2);
-}
-
-.ribbon[data-phase="waiting"] .pulseDot {
-  background: var(--h-session-status-waiting);
-  box-shadow: none;
-}
-
-.statusText {
-  flex-shrink: 0;
-}
-
-.sep {
-  color: var(--h-text-4);
-  flex-shrink: 0;
-}
-
-.steps,
-.elapsed,
-.tokens,
-.cache {
-  flex-shrink: 0;
-}
-
-.ribbon[data-state="running"] .steps,
-.ribbon[data-state="running"] .elapsed {
-  color: var(--h-text-2);
-}
-
-.tps {
-  flex-shrink: 0;
-  font-weight: 600;
-  color: var(--h-text);
-  transition: color 0.18s ease;
-}
-
-.ribbon[data-state="idle"] .tps {
-  color: var(--h-text-2);
-}
-
-.tokens,
-.cache {
-  color: var(--h-text-3);
-}
 
 .contextCapsule {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
-  padding: 0 8px;
-  border: 1px solid var(--h-line);
+  height: 28px;
+  padding: 0 12px 0 8px;
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-pill);
-  background: var(--h-bg-input);
+  background: var(--h-bg-elevated);
   color: var(--h-text-2);
-  font-family: inherit;
-  font-size: 11px;
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
+  user-select: none;
+  pointer-events: auto;
+  box-shadow: var(--h-shadow-rest);
   flex-shrink: 0;
   transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease,
-    color 0.15s ease;
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 
-.contextCapsule:hover,
-.contextCapsule[data-open="true"] {
-  border-color: var(--h-line-strong);
+.contextCapsule:hover {
+  border-color: var(--h-text-3);
+  background: var(--h-bg-elevated);
   color: var(--h-text);
+  box-shadow: var(--h-shadow-raised);
+}
+
+.contextCapsule[data-open="true"] {
+  border-color: var(--h-text-2);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  box-shadow: var(--h-shadow-raised);
 }
 
 .contextCapsule[data-tier="warning"] {
   border-color: var(--h-color-warning-border);
-  background: var(--h-color-warning-bg);
   color: var(--h-color-warning-fg);
   font-weight: 600;
 }
 
+.contextCapsule[data-tier="warning"]:hover,
+.contextCapsule[data-tier="warning"][data-open="true"] {
+  border-color: var(--h-color-warning-fg);
+}
+
 .contextCapsule[data-tier="danger"] {
   border-color: var(--h-color-danger-border);
-  background: var(--h-color-danger-bg);
   color: var(--h-color-danger-fg);
   font-weight: 600;
 }
 
+.contextCapsule[data-tier="danger"]:hover,
+.contextCapsule[data-tier="danger"][data-open="true"] {
+  border-color: var(--h-color-danger-fg);
+}
+
 .ring {
   flex: 0 0 auto;
+  display: block;
 }
 
 .ringTrack {
@@ -169,133 +79,26 @@
   transition: stroke-dashoffset 0.25s ease;
 }
 
+.capsuleLabel {
+  line-height: 1;
+}
+
 .capsulePercent {
   line-height: 1;
-}
-
-.collapseBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--h-radius-xs);
-  background: transparent;
   color: var(--h-text-3);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+  font-weight: 400;
 }
 
-.collapseBtn:hover {
-  background: var(--h-fill-subtle);
-  color: var(--h-text);
-}
-
-/* Collapsed floating ear tab positioned flush above top-right of the composer card. */
-.earRow {
-  display: flex;
-  justify-content: flex-end;
-  padding: 0 12px;
-  pointer-events: none;
-}
-
-.earTab {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px 0 4px;
-  border: 1px solid var(--h-line-strong);
-  border-bottom: 0;
-  border-radius: var(--h-radius-sm) var(--h-radius-sm) 0 0;
-  background: color-mix(in srgb, var(--h-bg-soft) 72%, var(--h-bg-input));
-  color: var(--h-text-3);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  white-space: nowrap;
-  user-select: none;
-  pointer-events: auto;
-}
-
-.earExpandBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: var(--h-radius-xs);
-  background: transparent;
-  color: var(--h-text-3);
-  font-family: inherit;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-
-.earExpandBtn:hover {
-  color: var(--h-text);
-}
-
-.earPulseDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--h-session-status-running);
-  transform: scale(0.75);
-  animation: ribbonPulse 1.8s ease-in-out infinite;
-}
-
-.earStat {
-  font-weight: 500;
-}
-
-.earSep {
-  color: var(--h-text-4);
-}
-
-.earContextBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: var(--h-radius-xs);
-  background: transparent;
-  color: var(--h-text-2);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-
-.earContextBtn:hover,
-.earContextBtn[data-open="true"] {
-  color: var(--h-text);
-}
-
-.earContextBtn[data-tier="warning"] {
-  color: var(--h-color-warning-fg);
-  font-weight: 600;
-}
-
-.earContextBtn[data-tier="danger"] {
-  color: var(--h-color-danger-fg);
+.contextCapsule[data-tier="warning"] .capsulePercent,
+.contextCapsule[data-tier="danger"] .capsulePercent {
+  color: inherit;
   font-weight: 600;
 }
 
 /* Context breakdown & telemetry popover */
 .popover {
   display: grid;
-  width: 280px;
+  width: 340px;
   max-width: var(--radix-popover-content-available-width);
   max-height: min(640px, var(--radix-popover-content-available-height));
   gap: 8px;
@@ -427,49 +230,4 @@
 
 .popoverWarning[data-risk="danger"] {
   color: var(--h-color-danger-fg);
-}
-
-@keyframes ribbonPulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(0.88);
-  }
-  50% {
-    opacity: 0.48;
-    transform: scale(0.72);
-  }
-}
-
-/* Narrow-width graceful degradation (< 680px): drop secondary Chinese words first. */
-@container hermes-composer (max-width: 680px) {
-  .ribbon {
-    gap: 4px;
-    padding: 0 8px 0 12px;
-  }
-
-  .left,
-  .right {
-    gap: 4px;
-  }
-
-  .cachePrefix,
-  .statusText,
-  .tokensUnit {
-    display: none;
-  }
-}
-
-@container hermes-composer (max-width: 520px) {
-  .tps,
-  .tpsSep {
-    display: none;
-  }
-}
-
-@container hermes-composer (max-width: 280px) {
-  .ribbon {
-    margin-left: -12px;
-    margin-right: -12px;
-  }
 }

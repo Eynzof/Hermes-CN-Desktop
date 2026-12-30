@@ -1,4 +1,5 @@
 export * from "./hermes-api";
+export * from "./subagent";
 export * from "./live-sessions";
 export * from "./rollback";
 export * from "./channels";
