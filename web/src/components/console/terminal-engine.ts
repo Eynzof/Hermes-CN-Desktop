@@ -1,0 +1,373 @@
+import { Terminal, type IDisposable } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon, type ISearchOptions, type ISearchResultChangeEvent } from "@xterm/addon-search";
+import { SerializeAddon } from "@xterm/addon-serialize";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import type { WebglAddon } from "@xterm/addon-webgl";
+import "@xterm/xterm/css/xterm.css";
+import { openExternalUrl } from "@/lib/external-links";
+import { detectHostOS } from "@/lib/runtime";
+import { readTerminalClipboardText, writeTerminalClipboardText } from "@/lib/terminal-bridge";
+import { attachTerminalImeGuard } from "./terminal-ime";
+import { createTerminalKeyEventHandler, mirrorTerminalSelection } from "./terminal-shortcuts";
+import type { TerminalThemePalette } from "./terminal-theme";
+import { probeWebglSupport, releaseWebglContexts } from "./terminal-webgl-gate";
+
+export const RESIZE_DEBOUNCE_MS = 80;
+export const TERMINAL_FONT_SIZE = 13;
+export const TERMINAL_LINE_HEIGHT = 1.35;
+export const TERMINAL_SCROLLBACK = 10_000;
+
+export interface TerminalEngineCallbacks {
+  onData: (data: string) => void;
+  onResize: (cols: number, rows: number) => void;
+  onOpenSearch: () => void;
+  onToggleDock: () => void;
+  onCloseActiveTab: () => void;
+  getTabCount: () => number;
+  onSearchResultsChange?: (results: ISearchResultChangeEvent) => void;
+}
+
+export interface TerminalSearchQuery {
+  term: string;
+  caseSensitive?: boolean;
+  regex?: boolean;
+}
+
+export interface TerminalEngineController {
+  readonly terminal: Terminal;
+  write: (data: string) => void;
+  writeln: (data: string) => void;
+  paste: (text: string) => void;
+  clear: () => void;
+  focus: () => void;
+  fitNow: () => { cols: number; rows: number };
+  setTheme: (palette: TerminalThemePalette) => void;
+  getSelection: () => string;
+  hasSelection: () => boolean;
+  copySelection: () => Promise<boolean>;
+  pasteFromClipboard: () => Promise<boolean>;
+  selectAll: () => void;
+  findNext: (query: TerminalSearchQuery) => boolean;
+  findPrevious: (query: TerminalSearchQuery) => boolean;
+  clearSearch: () => void;
+  serialize: () => string;
+  getDimensions: () => { cols: number; rows: number };
+  getRendererKind: () => "webgl" | "dom";
+  dispose: () => void;
+}
+
+function resolveMonoFontFamily(container: HTMLElement): string {
+  const fromToken = getComputedStyle(container).getPropertyValue("--h-font-mono").trim();
+  return (
+    fromToken ||
+    'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace'
+  );
+}
+
+/**
+ * Mount a full xterm.js v6 terminal engine with Unicode11, Search, Serialize,
+ * WebLinks, platform-gated WebGL2 (Windows/Linux hardware GPU only; macOS
+ * WKWebView uses optimized DOM), font prewarm, rAF initial fit, and 80ms
+ * debounced `(cols, rows)`-deduplicated ResizeObserver.
+ */
+export function createTerminalEngine(
+  container: HTMLElement,
+  initialPalette: TerminalThemePalette,
+  callbacks: TerminalEngineCallbacks,
+): TerminalEngineController {
+  let disposed = false;
+  let currentPalette = initialPalette;
+  let rendererKind: "webgl" | "dom" = "dom";
+  let webglAddon: WebglAddon | null = null;
+  let lastReportedCols = 0;
+  let lastReportedRows = 0;
+  let resizeTimer: number | null = null;
+  let initialFitFrame: number | null = null;
+  const disposables: IDisposable[] = [];
+
+  const term = new Terminal({
+    allowProposedApi: true,
+    cursorBlink: true,
+    cursorStyle: "bar",
+    fontFamily: resolveMonoFontFamily(container),
+    fontSize: TERMINAL_FONT_SIZE,
+    lineHeight: TERMINAL_LINE_HEIGHT,
+    letterSpacing: 0,
+    minimumContrastRatio: 4.5,
+    scrollback: TERMINAL_SCROLLBACK,
+    convertEol: false,
+    theme: currentPalette.xterm,
+  });
+
+  const fitAddon = new FitAddon();
+  const unicode11Addon = new Unicode11Addon();
+  const searchAddon = new SearchAddon();
+  const serializeAddon = new SerializeAddon();
+  const webLinksAddon = new WebLinksAddon((_event, uri) => {
+    void openExternalUrl(uri);
+  });
+
+  term.loadAddon(fitAddon);
+  term.loadAddon(unicode11Addon);
+  term.unicode.activeVersion = "11";
+  term.loadAddon(searchAddon);
+  term.loadAddon(serializeAddon);
+  term.loadAddon(webLinksAddon);
+
+  term.open(container);
+
+  const imeGuard = attachTerminalImeGuard(container, () => {
+    if (!disposed) term.focus();
+  });
+
+  const copySelection = async (): Promise<boolean> => {
+    const selected = term.getSelection();
+    if (!selected) return false;
+    const ok = await writeTerminalClipboardText(selected);
+    term.clearSelection();
+    return ok;
+  };
+
+  const pasteFromClipboard = async (): Promise<boolean> => {
+    const text = await readTerminalClipboardText();
+    if (!text || disposed) return false;
+    term.paste(text);
+    term.focus();
+    return true;
+  };
+
+  const clearTerminal = () => {
+    if (disposed) return;
+    term.clearSelection();
+    term.clear();
+  };
+
+  term.attachCustomKeyEventHandler(
+    createTerminalKeyEventHandler({
+      hostOS: detectHostOS(),
+      isComposing: imeGuard.isComposing,
+      hasSelection: () => term.hasSelection(),
+      getTabCount: callbacks.getTabCount,
+      onClear: clearTerminal,
+      onCopySelection: () => {
+        void copySelection();
+      },
+      onPaste: () => {
+        void pasteFromClipboard();
+      },
+      onSelectAll: () => term.selectAll(),
+      onOpenSearch: callbacks.onOpenSearch,
+      onToggleDock: callbacks.onToggleDock,
+      onCloseActiveTab: callbacks.onCloseActiveTab,
+    }),
+  );
+
+  disposables.push(
+    term.onSelectionChange(() => {
+      mirrorTerminalSelection(container, term.getSelection(), imeGuard.isComposing());
+    }),
+  );
+
+  disposables.push(
+    term.onData((data) => {
+      if (!disposed) callbacks.onData(data);
+    }),
+  );
+
+  if (callbacks.onSearchResultsChange) {
+    disposables.push(
+      searchAddon.onDidChangeResults((results) => {
+        if (!disposed) callbacks.onSearchResultsChange?.(results);
+      }),
+    );
+  }
+
+  const performFit = (notifyBackend: boolean): { cols: number; rows: number } => {
+    if (disposed) return { cols: term.cols, rows: term.rows };
+    const rect = container.getBoundingClientRect();
+    if (rect.width < 16 || rect.height < 16) {
+      return { cols: term.cols, rows: term.rows };
+    }
+    try {
+      fitAddon.fit();
+    } catch {
+      // Container may be transitioning visibility; next observer tick recovers.
+    }
+    const cols = term.cols;
+    const rows = term.rows;
+    if (notifyBackend && (cols !== lastReportedCols || rows !== lastReportedRows)) {
+      lastReportedCols = cols;
+      lastReportedRows = rows;
+      callbacks.onResize(cols, rows);
+    }
+    return { cols, rows };
+  };
+
+  const scheduleDebouncedFit = () => {
+    if (disposed) return;
+    if (resizeTimer !== null) {
+      window.clearTimeout(resizeTimer);
+    }
+    resizeTimer = window.setTimeout(() => {
+      resizeTimer = null;
+      performFit(true);
+    }, RESIZE_DEBOUNCE_MS);
+  };
+
+  const resizeObserver =
+    typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => {
+          scheduleDebouncedFit();
+        })
+      : null;
+  resizeObserver?.observe(container);
+
+  // First-frame rAF measurement (no 250ms blind delay) + font readiness re-measure.
+  initialFitFrame = window.requestAnimationFrame(() => {
+    initialFitFrame = null;
+    performFit(true);
+  });
+
+  const fonts = typeof document !== "undefined" ? document.fonts : undefined;
+  if (fonts) {
+    const primaryFont = resolveMonoFontFamily(container).split(",")[0]?.trim();
+    const warmup = primaryFont
+      ? Promise.allSettled([
+          fonts.load(`${TERMINAL_FONT_SIZE}px ${primaryFont}`),
+          fonts.ready,
+        ])
+      : fonts.ready;
+    void Promise.resolve(warmup).then(() => {
+      if (disposed) return;
+      term.options.fontFamily = resolveMonoFontFamily(container);
+      performFit(true);
+    });
+  }
+
+  // Platform-gated WebGL2 acceleration: Windows WebView2 / Linux hardware GPU only.
+  const webglProbe = probeWebglSupport();
+  if (webglProbe.supported) {
+    void import("@xterm/addon-webgl")
+      .then(({ WebglAddon: WebglAddonCtor }) => {
+        if (disposed) return;
+        const addon = new WebglAddonCtor();
+        const lossDisposable = addon.onContextLoss(() => {
+          try {
+            addon.dispose();
+          } catch {
+            // Ignore disposal error after context loss.
+          }
+          if (webglAddon === addon) {
+            webglAddon = null;
+            rendererKind = "dom";
+          }
+        });
+        disposables.push(lossDisposable);
+        term.loadAddon(addon);
+        webglAddon = addon;
+        rendererKind = "webgl";
+      })
+      .catch(() => {
+        rendererKind = "dom";
+      });
+  }
+
+  const buildSearchOptions = (query: TerminalSearchQuery): ISearchOptions => ({
+    caseSensitive: Boolean(query.caseSensitive),
+    regex: Boolean(query.regex),
+    decorations: currentPalette.searchDecorations,
+  });
+
+  return {
+    terminal: term,
+    write: (data: string) => {
+      if (!disposed) term.write(data);
+    },
+    writeln: (data: string) => {
+      if (!disposed) term.writeln(data);
+    },
+    paste: (text: string) => {
+      if (!disposed) term.paste(text);
+    },
+    clear: clearTerminal,
+    focus: () => {
+      if (!disposed) term.focus();
+    },
+    fitNow: () => performFit(true),
+    setTheme: (palette: TerminalThemePalette) => {
+      currentPalette = palette;
+      if (!disposed) {
+        term.options.theme = palette.xterm;
+      }
+    },
+    getSelection: () => (disposed ? "" : term.getSelection()),
+    hasSelection: () => (disposed ? false : term.hasSelection()),
+    copySelection,
+    pasteFromClipboard,
+    selectAll: () => {
+      if (!disposed) term.selectAll();
+    },
+    findNext: (query: TerminalSearchQuery) => {
+      if (disposed || !query.term) {
+        searchAddon.clearDecorations();
+        return false;
+      }
+      try {
+        return searchAddon.findNext(query.term, buildSearchOptions(query));
+      } catch {
+        return false;
+      }
+    },
+    findPrevious: (query: TerminalSearchQuery) => {
+      if (disposed || !query.term) {
+        searchAddon.clearDecorations();
+        return false;
+      }
+      try {
+        return searchAddon.findPrevious(query.term, buildSearchOptions(query));
+      } catch {
+        return false;
+      }
+    },
+    clearSearch: () => {
+      if (!disposed) searchAddon.clearDecorations();
+    },
+    serialize: () => (disposed ? "" : serializeAddon.serialize()),
+    getDimensions: () => ({ cols: term.cols, rows: term.rows }),
+    getRendererKind: () => rendererKind,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
+      if (initialFitFrame !== null) {
+        window.cancelAnimationFrame(initialFitFrame);
+        initialFitFrame = null;
+      }
+      resizeObserver?.disconnect();
+      imeGuard.dispose();
+      for (const item of disposables) {
+        try {
+          item.dispose();
+        } catch {
+          // Ignore disposable cleanup failures.
+        }
+      }
+      disposables.length = 0;
+      if (webglAddon) {
+        releaseWebglContexts(container);
+        try {
+          webglAddon.dispose();
+        } catch {
+          // Ignore WebGL addon teardown failures.
+        }
+        webglAddon = null;
+      }
+      term.dispose();
+    },
+  };
+}
