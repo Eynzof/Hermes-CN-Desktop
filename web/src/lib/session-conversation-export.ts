@@ -14,6 +14,7 @@ import {
 import { explicitProfile, withProfileQuery } from "@/lib/session-profile";
 import { getSourceMeta } from "@/lib/source-meta";
 import { fetchJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 export type ConversationExportFormat = "markdown" | "json";
 
@@ -538,6 +539,7 @@ export async function exportSessionConversation(
     if (!result.ok && !result.canceled) {
       throw new Error(result.error || "无法写入 JSON 导出文件");
     }
+    if (result.ok && !result.canceled) recordFeatureUsed("chat_export");
     return {
       ok: result.ok,
       canceled: result.canceled,
@@ -556,6 +558,7 @@ export async function exportSessionConversation(
     if (!result.ok && !result.canceled) {
       throw new Error(result.error || "无法写入对话导出文件");
     }
+    if (result.ok && !result.canceled) recordFeatureUsed("chat_export");
     return {
       ok: result.ok,
       canceled: result.canceled,
@@ -571,6 +574,7 @@ export async function exportSessionConversation(
       ? "text/markdown;charset=utf-8"
       : "application/json;charset=utf-8";
   const bytes = downloadTextInBrowser(fileName, content, mime);
+  recordFeatureUsed("chat_export");
   return {
     ok: true,
     canceled: false,

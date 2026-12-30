@@ -20,6 +20,7 @@ import {
   type GatewayDispatchObserver,
 } from "@/lib/gateway-client";
 import { humanizeGatewayError, parseGatewayResult } from "@/lib/gateway-result";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   requestAttachFile,
   requestAttachImage,
@@ -117,6 +118,21 @@ import {
 } from "@/stores/chat";
 import { beginStoppingTurnAtom, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { activeProfileAtom, sessionTipRedirectAtom } from "@/stores/ui";
+
+const trackedSessionCompress: typeof requestSessionCompress = (...args) => {
+  recordFeatureUsed("model_context");
+  return requestSessionCompress(...args);
+};
+
+const trackedExecSlashCommand: typeof requestExecSlashCommand = (...args) => {
+  recordFeatureUsed("chat_slash_cmd");
+  return requestExecSlashCommand(...args);
+};
+
+const trackedProbeProvider: typeof requestProbeProvider = (...args) => {
+  recordFeatureUsed("model_speed_test");
+  return requestProbeProvider(...args);
+};
 
 export {
   activeSessionNeedsResync,
@@ -576,6 +592,7 @@ export function useGateway() {
     ): Promise<ConfigSetResult> => {
       const result = await requestSetSessionModel(sessionId, model, provider, confirmed, ownerProfile);
       if (result.confirm_required) return result;
+      recordFeatureUsed("chat_model_switch");
       recordRouteFromConfigSetResult(store, {
         profile: ownerProfile ?? sessionProfileOf(sessionId) ?? store.get(activeProfileAtom),
         sessionIds: [sessionId, resolvePersistentSessionId(sessionId)],
@@ -600,6 +617,7 @@ export function useGateway() {
         key: "model",
         value: buildGatewayModelConfigValue(model, provider),
       });
+      recordFeatureUsed("chat_model_switch");
       invalidateModelOptionsCache();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["sessions"] }),
@@ -803,11 +821,11 @@ export function useGateway() {
     resumeSession,
     sendPrompt,
     getSessionUsage: requestSessionUsage,
-    compressSession: requestSessionCompress,
+    compressSession: trackedSessionCompress,
     getModelOptions: requestModelOptions,
     completeSlash: requestCompleteSlash,
     getCommandsCatalog: requestCommandsCatalog,
-    execSlashCommand: requestExecSlashCommand,
+    execSlashCommand: trackedExecSlashCommand,
     completePath: requestCompletePath,
     dispatchCommand: requestDispatchCommand,
     branchLiveSession,
@@ -818,7 +836,7 @@ export function useGateway() {
     rollbackDiff: requestRollbackDiff,
     rollbackRestore: requestRollbackRestore,
     rollbackSessionDiff: requestRollbackSessionDiff,
-    probeProvider: requestProbeProvider,
+    probeProvider: trackedProbeProvider,
     listProviderModels: requestListProviderModels,
     setSessionModel,
     setRuntimeModel,

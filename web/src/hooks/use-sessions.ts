@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { fetchJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { evictTimelinePoolEntry } from "@/components/chat/timeline-pool";
 import {
@@ -713,6 +714,7 @@ export function useBulkArchiveSessions() {
     onSuccess: (result) => {
       if (!isConnectionFenceValid(result.fence)) return;
       if (result.succeededTargets.length === 0) return;
+      recordFeatureUsed("chat_history");
       const byScope = new Map<string, string[]>();
       for (const target of result.succeededTargets) {
         const scope = runtime.isManaged()

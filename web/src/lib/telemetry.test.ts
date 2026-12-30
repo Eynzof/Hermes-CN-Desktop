@@ -9,19 +9,59 @@ import {
   isTelemetryEnabled,
   PING_INTERVAL_MS,
   reportPromoClick,
+  reportUpdateOutcome,
+  sendFeatureUsageTelemetryIfDue,
+  sendStabilityTelemetryIfDue,
   sendTelemetryPingIfDue,
   sendTokenUsageTelemetryIfDue,
   TELEMETRY_ENABLED_KEY,
+  TELEMETRY_LAST_PING_KEY,
+  TELEMETRY_MONTHLY_ID_KEY,
   TELEMETRY_PRIVACY_URL,
+  TELEMETRY_RETRY_BASE_MS,
   TOKEN_USAGE_LAST_REPORTED_KEY,
   setTelemetryEnabledPreference,
   TELEMETRY_SCHEMA_VERSION,
   clearTelemetryLocalState,
   telemetryMonth,
+  telemetryMonthlyId,
 } from "./telemetry";
+import {
+  __resetTelemetryGateForTests,
+  __setDesktopIdentityForTests,
+  resolveTelemetryUrl,
+  resolveTelemetryUrlForIdentity,
+} from "./telemetry-gate";
+import {
+  __resetFeatureTelemetryForTests,
+  flushFeatureTelemetryBucket,
+  recordFeatureUsed,
+  snapshotFeatureTelemetryForReport,
+} from "./telemetry-features";
+import {
+  __resetStabilityTelemetryForTests,
+  flushStabilityTelemetryBucket,
+  recordStabilityError,
+  snapshotStabilityErrorsForReport,
+} from "./telemetry-stability";
+import { readGlobalV3State } from "./telemetry-store";
+import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "./software-update";
+
+/** Exact mirror of native `src/ui_store.rs:21-34` GLOBAL_TELEMETRY_KEYS allowlist. */
+const NATIVE_GLOBAL_TELEMETRY_KEYS = new Set<string>([
+  "hermes.telemetry-enabled",
+  "hermes.telemetry-monthly-id",
+  "hermes.telemetry-last-ping-at",
+  "hermes.telemetry-token-usage-last-reported-at",
+  "hermes.telemetry-usage-min-allowed-at",
+  "hermes.telemetry-device-id",
+  "hermes.hide-community-recommendations",
+  "hermes.dismissed-recommendations",
+]);
 
 const TURN = { scope: "delta" };
 import {
+  flushUiStore,
   getUiTurnStatsWindow,
   initUiStore,
   readUiValue,
@@ -48,12 +88,32 @@ vi.mock("./ui-store", async (importOriginal) => {
 const mockedFetch = vi.mocked(fetchExternalJSON);
 const mockedGetTurnStatsWindow = vi.mocked(getUiTurnStatsWindow);
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() { return store.size; },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => { store.delete(k); },
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+  };
+}
+
 beforeEach(() => {
+  vi.stubGlobal("localStorage", createMemoryStorage());
   __resetUiStoreForTests({});
+  __resetTelemetryGateForTests();
+  __resetFeatureTelemetryForTests();
+  __resetStabilityTelemetryForTests();
   mockedFetch.mockReset();
-  mockedFetch.mockResolvedValue(null);
+  mockedFetch.mockResolvedValue({});
   mockedGetTurnStatsWindow.mockReset();
   mockedGetTurnStatsWindow.mockResolvedValue([]);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("isPingDue", () => {
@@ -76,7 +136,7 @@ describe("sendTelemetryPingIfDue", () => {
     expect(sent).toBe(true);
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockedFetch.mock.calls[0]!;
-    expect(url).toMatch(/\/api\/telemetry$/);
+    expect(url).toMatch(/\/api\/v1\/telemetry$/);
     const payload = JSON.parse(String(init?.body));
     expect(payload).toMatchObject({ event: "ping" });
     expect(payload.device_id).toBeTruthy();
@@ -540,12 +600,12 @@ describe("P0-1 telemetry privacy contracts", () => {
           kv: { ...profileDbs[runtimeObj.currentProfile], ...globalPrefs },
         })),
         uiStoreSetKv: vi.fn(async ({ key, value }: { key: string; value: unknown }) => {
-          if (key.startsWith("hermes.telemetry-")) globalPrefs[key] = value;
+          if (NATIVE_GLOBAL_TELEMETRY_KEYS.has(key)) globalPrefs[key] = value;
           else profileDbs[runtimeObj.currentProfile]![key] = value;
           return true;
         }),
         uiStoreRemoveKv: vi.fn(async ({ key }: { key: string }) => {
-          if (key.startsWith("hermes.telemetry-")) delete globalPrefs[key];
+          if (NATIVE_GLOBAL_TELEMETRY_KEYS.has(key)) delete globalPrefs[key];
           else delete profileDbs[runtimeObj.currentProfile]![key];
           return true;
         }),
@@ -606,14 +666,24 @@ describe("usage window and consent", () => {
     expect(mockedGetTurnStatsWindow).not.toHaveBeenCalled();
   });
 
-  it("preserves the original start across failed delivery and retry", async () => {
+  it("freezes the token window across failed delivery, respects backoff, and advances only to frozen period_end_ms", async () => {
     writeUiValue(floorKey, start);
     mockedGetTurnStatsWindow.mockResolvedValue([row]);
     mockedFetch.mockRejectedValueOnce(new Error("offline"));
     expect(await sendTokenUsageTelemetryIfDue(end)).toBe(false);
     expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, null)).toBeNull();
-    expect(await sendTokenUsageTelemetryIfDue(end + 1)).toBe(true);
-    expect(mockedGetTurnStatsWindow).toHaveBeenLastCalledWith(expect.objectContaining({ sinceMs: start, untilMs: end + 1 }));
+    // Immediate wake inside backoff window does not retry.
+    expect(await sendTokenUsageTelemetryIfDue(end + 501)).toBe(false);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    // Retry after backoff resends the exact frozen window without widening to `now`.
+    const retryAt = end + TELEMETRY_RETRY_BASE_MS;
+    expect(await sendTokenUsageTelemetryIfDue(retryAt)).toBe(true);
+    expect(mockedFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(mockedFetch.mock.calls[1]![1]?.body))).toMatchObject({
+      period_start_ms: start,
+      period_end_ms: end,
+    });
+    expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, 0)).toBe(end);
   });
 
   it("does not backfill an unanchored first window or use a cursor older than consent", async () => {
@@ -629,7 +699,7 @@ describe("usage window and consent", () => {
     writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, start);
     mockedGetTurnStatsWindow.mockResolvedValue([row]);
     let release!: () => void;
-    const reply = new Promise<void>((resolve) => { release = resolve; });
+    const reply = new Promise<Record<string, never>>((resolve) => { release = () => resolve({}); });
     mockedFetch.mockReturnValueOnce(reply);
     const sending = sendTokenUsageTelemetryIfDue(end);
     await vi.waitFor(() => expect(mockedFetch).toHaveBeenCalledTimes(1));
@@ -692,5 +762,207 @@ describe("usage window and consent", () => {
   it("sends the public partner id for AgentKey clicks", () => {
     reportPromoClick("agentkey");
     expect(JSON.parse(String(mockedFetch.mock.calls[0]?.[1]?.body))).toMatchObject({ provider_id: "agentkey" });
+  });
+});
+
+describe("R1 P1 blockers (cross-profile scope, guide route gap, isolated builds, lost-response freeze)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    __resetTelemetryGateForTests();
+  });
+
+  function createNativeProfileHarness() {
+    const globalPrefs: Record<string, unknown> = {};
+    const profileDbs: Record<string, Record<string, unknown>> = { A: {}, B: {} };
+    const runtimeObj = { currentProfile: "B", guideState: "completed" as const, backendReady: true };
+    vi.stubGlobal("window", {
+      __HERMES_RUNTIME__: runtimeObj,
+      hermesDesktop: {
+        uiStoreSnapshot: vi.fn(async () => ({
+          profile: runtimeObj.currentProfile,
+          kv: { ...profileDbs[runtimeObj.currentProfile], ...globalPrefs },
+        })),
+        uiStoreSetKv: vi.fn(async ({ key, value }: { key: string; value: unknown }) => {
+          if (NATIVE_GLOBAL_TELEMETRY_KEYS.has(key)) globalPrefs[key] = value;
+          else profileDbs[runtimeObj.currentProfile]![key] = value;
+          return true;
+        }),
+        uiStoreRemoveKv: vi.fn(async ({ key }: { key: string }) => {
+          if (NATIVE_GLOBAL_TELEMETRY_KEYS.has(key)) delete globalPrefs[key];
+          else delete profileDbs[runtimeObj.currentProfile]![key];
+          return true;
+        }),
+      },
+    });
+    return { globalPrefs, profileDbs, runtimeObj };
+  }
+
+  it("P1-1: wipes Profile B feature/stability counts and ping timestamp on Profile A opt-out + re-enable under real Rust key allowlist", async () => {
+    const { globalPrefs, profileDbs, runtimeObj } = createNativeProfileHarness();
+    const t0 = Date.UTC(2026, 11, 20, 10, 0, 0);
+    await reloadUiStoreForProfile();
+
+    // Record feature + stability + ping in Profile B.
+    expect(await sendTelemetryPingIfDue(t0)).toBe(true);
+    recordFeatureUsed("mcp");
+    recordStabilityError("turn_error", "turn_timeout");
+    flushFeatureTelemetryBucket(t0);
+    flushStabilityTelemetryBucket(t0);
+    await flushUiStore();
+    expect(profileDbs.B).toEqual({});
+    expect(globalPrefs[TELEMETRY_MONTHLY_ID_KEY]).toBeTruthy();
+    expect(globalPrefs[TELEMETRY_LAST_PING_KEY]).toBe(t0);
+
+    // Switch to Profile A, turn statistics off (wiping global store + ping ts), then back on.
+    runtimeObj.currentProfile = "A";
+    await reloadUiStoreForProfile();
+    setTelemetryEnabledPreference(false, t0 + 1_000);
+    await flushUiStore();
+    expect(globalPrefs[TELEMETRY_LAST_PING_KEY]).toBeUndefined();
+    expect(globalPrefs[TELEMETRY_MONTHLY_ID_KEY]).toBeUndefined();
+    setTelemetryEnabledPreference(true, t0 + 2_000);
+    await flushUiStore();
+
+    // Switch back to Profile B and wait one full reporting interval: old counts must stay gone.
+    runtimeObj.currentProfile = "B";
+    await reloadUiStoreForProfile();
+    expect(snapshotFeatureTelemetryForReport().items).toEqual([]);
+    expect(snapshotStabilityErrorsForReport().errors).toEqual([]);
+
+    mockedFetch.mockClear();
+    expect(await sendFeatureUsageTelemetryIfDue(t0 + 2_000 + PING_INTERVAL_MS)).toBe(true);
+    expect(await sendStabilityTelemetryIfDue(t0 + 2_000 + PING_INTERVAL_MS)).toBe(false);
+    const featureBody = JSON.parse(String(mockedFetch.mock.calls[0]![1]?.body));
+    expect(featureBody.features).toEqual([]);
+  });
+
+  it("P1-1: late Profile A in-flight response after switching to Profile B never decrements B counts or advances B cursor", async () => {
+    const { runtimeObj } = createNativeProfileHarness();
+    const start = Date.UTC(2026, 11, 21, 10, 0, 0);
+    const end = start + PING_INTERVAL_MS;
+    runtimeObj.currentProfile = "A";
+    await reloadUiStoreForProfile();
+    writeUiValue("hermes.telemetry-usage-min-allowed-at", start);
+    recordFeatureUsed("skills");
+    flushFeatureTelemetryBucket(start);
+
+    let releaseA!: () => void;
+    mockedFetch.mockReturnValueOnce(new Promise<unknown>((resolve) => { releaseA = () => resolve({}); }));
+    const inFlightA = sendFeatureUsageTelemetryIfDue(end);
+    await vi.waitFor(() => expect(mockedFetch).toHaveBeenCalledTimes(1));
+
+    // Switch to Profile B while A's request is in flight and record 2 new skills uses.
+    runtimeObj.currentProfile = "B";
+    await reloadUiStoreForProfile();
+    recordFeatureUsed("skills");
+    recordFeatureUsed("skills");
+
+    // Profile A's delayed HTTP 200 arrives on Profile B's generation: must not decrement B or advance cursor.
+    releaseA();
+    expect(await inFlightA).toBe(false);
+    expect(snapshotFeatureTelemetryForReport().items).toEqual([
+      expect.objectContaining({ feature_id: "skills", used_count: 2 }),
+    ]);
+    expect(readGlobalV3State().featureLastSentAt).toBeUndefined();
+  });
+
+  it("P1-1: preserves unsent v3 counters across monthly device_id rotation", () => {
+    const dec = Date.UTC(2026, 11, 31, 23, 0, 0);
+    const jan = Date.UTC(2027, 0, 1, 1, 0, 0);
+    const decId = telemetryMonthlyId(dec);
+    recordFeatureUsed("kanban");
+    flushFeatureTelemetryBucket(dec);
+    const janId = telemetryMonthlyId(jan);
+    expect(janId).not.toBe(decId);
+    expect(snapshotFeatureTelemetryForReport().items).toEqual([
+      expect.objectContaining({ feature_id: "kanban", used_count: 1 }),
+    ]);
+  });
+
+  it("P1-2: blocks update_outcome and promo_click on non-replay #/guide even after guideState becomes completed", () => {
+    vi.stubGlobal("window", {
+      __HERMES_RUNTIME__: { guideState: "pending", backendReady: true },
+      location: { pathname: "/", search: "", hash: "#/guide" },
+    });
+    acceptSoftwareUpdateState({ ...INITIAL_UPDATE_STATE, phase: "checking" });
+    // Guide persists completion before navigation leaves #/guide.
+    window.__HERMES_RUNTIME__!.guideState = "completed";
+    acceptSoftwareUpdateState({ ...INITIAL_UPDATE_STATE, phase: "idle" });
+    reportPromoClick("deepseek");
+    expect(mockedFetch).not.toHaveBeenCalled();
+
+    // After navigating away from #/guide, callbacks resume normally.
+    window.location.hash = "#/";
+    reportPromoClick("deepseek");
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("P1-3: ignores VITE_HERMES_TELEMETRY_URL override on Pure, Enterprise, custom Bundle ID, and non-official UI base identities", async () => {
+    vi.stubEnv("VITE_HERMES_TELEMETRY_URL", "https://test.invalid/metrics");
+    const isolatedIdentities = [
+      { label: "pure", communityFeaturesEnabled: false, telemetryUrl: "" },
+      { label: "custom-bundle", communityFeaturesEnabled: false, telemetryUrl: "" },
+      { label: "non-official-ui", communityFeaturesEnabled: false, telemetryUrl: "" },
+    ];
+    for (const id of isolatedIdentities) {
+      expect(resolveTelemetryUrlForIdentity(id, "https://test.invalid/metrics")).toBe("");
+      __setDesktopIdentityForTests(id);
+      expect(resolveTelemetryUrl()).toBe("");
+      expect(isTelemetryEnabled()).toBe(false);
+      expect(await sendTelemetryPingIfDue(Date.UTC(2026, 11, 22, 12))).toBe(false);
+      expect(await sendFeatureUsageTelemetryIfDue(Date.UTC(2026, 11, 23, 12))).toBe(false);
+      reportPromoClick("deepseek");
+      reportUpdateOutcome({ component: "shell", stage: "check", outcome: "success", durationMs: 100, bytes: 0 });
+    }
+    expect(mockedFetch).not.toHaveBeenCalled();
+
+    // Official build honors env override cleanly.
+    __setDesktopIdentityForTests({
+      communityFeaturesEnabled: true,
+      telemetryUrl: "https://hermes-hub.wanderminds.cn/api/v1/telemetry",
+    });
+    expect(resolveTelemetryUrl()).toBe("https://test.invalid/metrics");
+  });
+
+  it("P1-4: freezes feature_usage_daily and stability_daily across lost responses so retry preserves newly recorded usage", async () => {
+    const start = Date.UTC(2026, 11, 24, 10, 0, 0);
+    const end = start + PING_INTERVAL_MS;
+    writeUiValue("hermes.telemetry-usage-min-allowed-at", start);
+    recordFeatureUsed("skills");
+    recordStabilityError("turn_error", "turn_timeout");
+
+    // First POST commits on Hub but response drops on wire.
+    mockedFetch.mockRejectedValueOnce(new Error("socket hang up"));
+    mockedFetch.mockRejectedValueOnce(new Error("socket hang up"));
+    expect(await sendFeatureUsageTelemetryIfDue(end)).toBe(false);
+    expect(await sendStabilityTelemetryIfDue(end)).toBe(false);
+
+    // User records +1 more usage and +1 more error before retry.
+    recordFeatureUsed("skills");
+    recordStabilityError("turn_error", "turn_timeout");
+
+    // Retry after backoff resends ONLY the frozen batch (count 1), then clears ONLY the frozen batch.
+    const retryAt = end + TELEMETRY_RETRY_BASE_MS;
+    mockedFetch.mockResolvedValue({});
+    expect(await sendFeatureUsageTelemetryIfDue(retryAt)).toBe(true);
+    expect(await sendStabilityTelemetryIfDue(retryAt)).toBe(true);
+
+    const retryFeatureBody = JSON.parse(String(mockedFetch.mock.calls[2]![1]?.body));
+    const retryStabilityBody = JSON.parse(String(mockedFetch.mock.calls[3]![1]?.body));
+    expect(retryFeatureBody.features).toEqual([expect.objectContaining({ feature_id: "skills", used_count: 1 })]);
+    expect(retryFeatureBody.period_end_ms).toBe(end);
+    expect(retryStabilityBody.errors).toEqual([expect.objectContaining({ error_code: "turn_timeout", count: 1 })]);
+    expect(retryStabilityBody.period_end_ms).toBe(end);
+
+    // Newly recorded +1 usage and +1 timeout remain intact for the next window!
+    expect(snapshotFeatureTelemetryForReport().items).toEqual([
+      expect.objectContaining({ feature_id: "skills", used_count: 1 }),
+    ]);
+    expect(snapshotStabilityErrorsForReport().errors).toEqual([
+      expect.objectContaining({ error_code: "turn_timeout", count: 1 }),
+    ]);
+    expect(readGlobalV3State().featureLastSentAt).toBe(end);
+    expect(readGlobalV3State().stabilityLastSentAt).toBe(end);
   });
 });

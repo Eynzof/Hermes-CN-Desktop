@@ -7,6 +7,7 @@ import {
   type MemoryPendingItem,
 } from "@hermes/protocol";
 import { fetchJSON, postJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { launchProfile, withProfileQuery } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 
@@ -187,7 +188,10 @@ export function useApprovePendingMemory(profileOverride?: string | null) {
         ...input,
         profile: input.profile?.trim() || defaultProfile,
       }),
-    onSuccess: () => invalidateMemoryPendingQueries(qc),
+    onSuccess: () => {
+      recordFeatureUsed("memory_builtin");
+      invalidateMemoryPendingQueries(qc);
+    },
   });
 }
 
@@ -201,6 +205,9 @@ export function useDiscardPendingMemory(profileOverride?: string | null) {
         ...input,
         profile: input.profile?.trim() || defaultProfile,
       }),
-    onSuccess: () => invalidateMemoryPendingQueries(qc),
+    onSuccess: () => {
+      recordFeatureUsed("memory_builtin");
+      invalidateMemoryPendingQueries(qc);
+    },
   });
 }

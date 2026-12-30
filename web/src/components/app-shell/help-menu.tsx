@@ -18,6 +18,7 @@ import {
   normalizeDemoExitPath,
   useDemoModeSnapshot,
 } from "@/demo/flag";
+import { trackDemoModeEntryClick } from "@/lib/telemetry-hooks";
 import { useAboutConfig } from "@/hooks/use-about-config";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { resolveBugFeedbackUrl } from "@/lib/about-config";
@@ -94,6 +95,7 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
               disabled={demoSnapshot.entering}
               onSelect={() => {
                 if (demoSnapshot.entering) return;
+                trackDemoModeEntryClick();
                 void enterDemoMode({
                   returnPath: normalizeDemoExitPath(
                     `${location.pathname}${location.search}${location.hash}`,

@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { getDefaultStore } from "jotai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { runtime } from "@/lib/runtime";
@@ -97,7 +98,10 @@ export function useAddMcpServer() {
   const profile = useActiveProfileName();
   return useMutation<McpServer, Error, McpServerCreatePayload>({
     mutationFn: (body) => createMcpServer(body, profile),
-    onSuccess: () => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
+    onSuccess: () => {
+      recordFeatureUsed("mcp");
+      return qc.invalidateQueries({ queryKey: [SERVERS_KEY] });
+    },
   });
 }
 
@@ -173,7 +177,11 @@ export function useSetMcpEnabled() {
   return useMutation<McpEnabledResponse, Error, SetMcpEnabledInput>({
     mutationFn: ({ name, enabled }) =>
       putJSON(mcpPath(name, "/enabled", profile), { enabled }, McpEnabledResponse),
-    onSuccess: () => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
+    onSuccess: (_res, vars) => {
+      if (vars.enabled) recordFeatureUsed("mcp");
+      else setFeatureConfigured("mcp", false);
+      return qc.invalidateQueries({ queryKey: [SERVERS_KEY] });
+    },
   });
 }
 

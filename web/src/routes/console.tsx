@@ -17,6 +17,7 @@ import {
 } from "@/components/console/embedded-terminal";
 import { DiagnosticsTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import s from "./console.module.css";
 
 interface CommandAction {
@@ -83,6 +84,7 @@ export function ConsoleRoute() {
 
   const runCommand = (command: string) => {
     if (status !== "ready") return;
+    recordFeatureUsed("pe_console");
     setLastCommand(command);
     terminalRef.current?.runCommand(command);
   };
@@ -103,6 +105,7 @@ export function ConsoleRoute() {
     window.hermesDesktop
       .terminalOpenExternal({ purpose: autoPurpose })
       .then((result) => {
+        recordFeatureUsed("pe_console");
         setExternalOpened(`已在 ${result.terminal} 打开：${result.command}`);
       })
       .catch((err) => {

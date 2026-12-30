@@ -5,6 +5,7 @@ import { launchProfile } from "@/lib/session-profile";
 import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 import { collectScopedWorkspaceIds, isAmbiguousBareWorkspaceKey } from "@/lib/workspace-session-guard";
 import { runtime } from "@/lib/runtime";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 /**
  * 一个项目：名字 + 零到多个文件夹，其中一个是主文件夹（`path`）。
  *
@@ -307,7 +308,7 @@ export function createWorkspaceProject(name: string, folders: string[] = []): Wo
     createdAt: now,
     updatedAt: now,
   };
-  writeWorkspaceProjects([project, ...projects]);
+  writeWorkspaceProjects([project, ...projects]); recordFeatureUsed("projects");
   return project;
 }
 

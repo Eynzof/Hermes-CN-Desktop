@@ -22,6 +22,7 @@ import {
 } from "@/hooks/use-artifacts";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { formatBytes } from "@/lib/preview-rail";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { useConfirm } from "@/lib/use-confirm";
 import {
   ARTIFACT_CATEGORY_TABS,
@@ -255,6 +256,7 @@ export function ArtifactsLibrary() {
 
   const selectArtifact = useCallback(
     (slug: string | null) => {
+      if (slug) recordFeatureUsed("artifacts_hub");
       const nextIdentity = `${libraryProfileRef.current}:${slug ?? ""}`;
       lastUrlTargetRef.current = `${urlProfile ?? ""}:${slug ?? ""}`;
       setSelectedSlug(slug);

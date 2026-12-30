@@ -13,6 +13,7 @@ import { queryClient } from "@/lib/query-client";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { isExplicitProfileRouting } from "@/lib/session-profile";
 import { fetchJSON, uploadKanbanAttachment } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { readUiValue, writeUiValue } from "@/lib/ui-store";
 import {
   bindCompletionNotify,
@@ -453,25 +454,31 @@ function nudged<T>(write: Promise<T>, board?: string): Promise<T> {
   });
 }
 
-export const patchTask = (id: string, patch: Record<string, unknown>, board?: string) =>
-  nudged(kanbanRest(withBoard(`/tasks/${id}`, {}, board), { method: "PATCH", body: patch }), board);
+export const patchTask = (id: string, patch: Record<string, unknown>, board?: string) => {
+  recordFeatureUsed("kanban");
+  return nudged(kanbanRest(withBoard(`/tasks/${id}`, {}, board), { method: "PATCH", body: patch }), board);
+};
 
-export const createTask = (body: Record<string, unknown>, board?: string) =>
-  nudged(kanbanRest<{ task: KanbanTask | null; warning?: string }>(withBoard("/tasks", {}, board), { method: "POST", body }), board);
+export const createTask = (body: Record<string, unknown>, board?: string) => {
+  recordFeatureUsed("kanban");
+  return nudged(kanbanRest<{ task: KanbanTask | null; warning?: string }>(withBoard("/tasks", {}, board), { method: "POST", body }), board);
+};
 
 // 删除会解除下游的阻塞，所以也推一下；显式传入 board 时固定作用在该看板并推该看板调度器。
 export const deleteTask = (id: string, board?: string) =>
   nudged(kanbanRest(withBoard(`/tasks/${id}`, {}, board), { method: "DELETE" }), board);
 
 /** 一个补丁应用到多张卡片，逐个返回结果，界面据此提示部分失败。 */
-export const bulkTasks = (ids: string[], patch: Record<string, unknown>, board?: string) =>
-  nudged(
+export const bulkTasks = (ids: string[], patch: Record<string, unknown>, board?: string) => {
+  recordFeatureUsed("kanban");
+  return nudged(
     kanbanRest<{ results: Array<{ id: string; ok: boolean; error?: string }> }>(withBoard("/tasks/bulk", {}, board), {
       method: "POST",
       body: { ids, ...patch },
     }),
     board,
   );
+};
 
 // 不带 author：内核自己署名（登录身份，否则内核所在机器的账户）。
 export const addComment = (id: string, body: string, board?: string) =>
@@ -501,11 +508,13 @@ export const projectFields = (project: BoardProjectChoice) => ({
   ...(project.id && project.profile ? { project_profile: project.profile } : {}),
 });
 
-export const createBoard = (slug: string, name: string, project?: BoardProjectChoice) =>
-  kanbanRest<{ board: { slug: string } }>("/boards", {
+export const createBoard = (slug: string, name: string, project?: BoardProjectChoice) => {
+  recordFeatureUsed("kanban");
+  return kanbanRest<{ board: { slug: string } }>("/boards", {
     method: "POST",
     body: { slug, name, ...(project?.id ? projectFields(project) : {}) },
   });
+};
 
 /** 辅助模型粗估一个任务（token 数 + 复杂度）。会调模型，只在用户点了才发。 */
 export const estimateTask = (id: string, board?: string) =>

@@ -15,6 +15,7 @@ import {
   type CliDelegationSubEvent,
 } from "../lib/cli-delegation";
 import { parseToolResultRecord, toolResultError } from "../lib/tool-result";
+import { recordFeatureUsed } from "../lib/telemetry-features";
 
 // CLI 委派（Claude Code / Codex / DeepSeek Harness / Gemini CLI）监视状态。
 //
@@ -486,7 +487,10 @@ export const routeCliDelegationGatewayEventAtom = atom(
       const prev = delegationsForProfile(list, profile);
       let next: CliDelegationEntry[];
       switch (type) {
-        case "delegation.cli.started": next = applyStarted(prev, payload, now); break;
+        case "delegation.cli.started":
+          recordFeatureUsed("coding_agents");
+          next = applyStarted(prev, payload, now);
+          break;
         case "delegation.cli.output": next = applyOutput(prev, payload); break;
         case "delegation.cli.completed": next = applyCompleted(prev, payload, now); break;
         case "tool.start": next = applyFallbackToolStart(prev, payload, now); break;

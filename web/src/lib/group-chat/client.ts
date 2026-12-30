@@ -20,6 +20,7 @@ import {
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { parseGatewayResult } from "@/lib/gateway-result";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import type { GroupAttachmentManifestEntry } from "./attachments";
 import type { GroupRosterEntry } from "./roster";
 import { newEventId } from "./roster";
@@ -76,6 +77,7 @@ export async function fetchGroupLog(
 }
 
 export function createGroupRoom(input: { roomId: string; name: string; members: GroupRosterEntry[] }) {
+  recordFeatureUsed("groups_chat");
   return call(GroupsRoomResult, "groups.create", {
     room_id: input.roomId,
     name: input.name,
@@ -95,6 +97,7 @@ export function sendGroupMessage(input: {
   attachments?: GroupAttachmentManifestEntry[];
 }) {
   const eventId = input.eventId ?? newEventId();
+  recordFeatureUsed("groups_chat");
   return call(GroupsSendResult, "groups.send", {
     room_id: input.roomId,
     event_id: eventId,

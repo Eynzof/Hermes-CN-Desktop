@@ -15,6 +15,7 @@ import {
   useTestMessagingPlatform,
 } from "@/hooks/use-im-onboarding";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   captureHomeChannelWriteFence,
   isFenceAbortError,
@@ -319,6 +320,7 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
       },
       {
         onSuccess: (next) => {
+          recordFeatureUsed("im_feishu");
           if (mountedRef.current) {
             setResult(next);
             if (submittedFlowId) {

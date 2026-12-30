@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { ensureBackendCompatible } from "@/lib/version-check";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -274,7 +275,9 @@ export function useToggleSkill(profileOverride?: string | null) {
       );
     },
     // 失效所有档案的 skills query（含 scoped 与活跃），两边都会重新拉。
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
+      if (vars.enabled) recordFeatureUsed("skills");
+      else setFeatureConfigured("skills", false);
       invalidateCommandsCatalogCache();
       return qc.invalidateQueries({ queryKey: ["skills"] });
     },
@@ -600,6 +603,7 @@ export function useInstallOfficialSkill(profileOverride?: string | null) {
       return req;
     },
     onSuccess: () => {
+      recordFeatureUsed("skills");
       invalidateCommandsCatalogCache();
       return qc.invalidateQueries({ queryKey: ["skills"] });
     },

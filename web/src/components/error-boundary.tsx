@@ -2,6 +2,7 @@ import { canGiveFeedback, crashSeed } from "@/lib/feedback";
 import { openFeedback } from "@/stores/feedback";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { debugBus } from "@/lib/debug-bus";
+import { classifyFrontendBoundaryError, recordStabilityError } from "@/lib/telemetry-stability";
 import styles from "./error-boundary.module.css";
 
 interface Props {
@@ -30,6 +31,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    recordStabilityError("frontend_boundary", classifyFrontendBoundaryError(error));
     debugBus.push({
       type: "exception",
       level: "error",

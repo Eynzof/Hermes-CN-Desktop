@@ -8,6 +8,7 @@ import { resetNotificationControlsCache } from "@/lib/notification-dnd";
 import { __resetOnboardingStateCacheForTests } from "@/lib/onboarding-state";
 import { setDemoQueryClient } from "@/lib/query-client";
 import { resetSoulStoresForTests } from "@/lib/soul-store";
+import { flushAllTelemetryBucketsNow } from "@/lib/telemetry";
 import { enterDemoUiStore, exitDemoUiStore } from "@/lib/ui-store";
 import { registerWorkbenchExtension } from "@/lib/workbench-extensions";
 import { btwBySessionKeyAtom } from "@/stores/btw";
@@ -173,6 +174,9 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
     installDemoDesktopBridge(store);
     resetSoulStoresForTests();
     resetNotificationControlsCache();
+    // Flush any pending live telemetry deltas BEFORE entering Demo overlay so
+    // the Demo round-trip generation bump never loses prior activity.
+    flushAllTelemetryBucketsNow();
     enterDemoUiStore(store.uiStoreSeedKv, store.turnStats, "default");
     __resetOnboardingStateCacheForTests();
 

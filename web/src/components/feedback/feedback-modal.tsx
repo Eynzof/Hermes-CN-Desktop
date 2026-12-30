@@ -9,6 +9,7 @@ import {
   type Reproducibility, type Submission, type SubmitResult,
 } from "@/lib/feedback";
 import { feedbackPanelAtom } from "@/stores/feedback";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { MyFeedbackDrawer } from "./my-feedback-drawer";
 import s from "./feedback.module.css";
 
@@ -102,6 +103,7 @@ export function FeedbackModal({ seed = {}, onClose }: { seed?: FeedbackSeed; onC
       } else if (config?.enabled) {
         if (receipt) input.retryTicketId = receipt.ticketId;
         const result = await window.hermesDesktop!.submitFeedback!(input);
+        recordFeatureUsed("feedback_in_app");
         setReceipt(result);
         setSaved(rememberSubmission(config.baseUrl, result, category));
       }

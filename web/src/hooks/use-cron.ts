@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON, deleteJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { runtime } from "@/lib/runtime";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -171,7 +172,10 @@ export function useCreateCronJob() {
       const { profile = "default", ...body } = job;
       return postJSON(`/api/cron/jobs?profile=${encodePart(profile)}`, body, CronJobSchema);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["cron-jobs"] }),
+    onSuccess: () => {
+      recordFeatureUsed("cron");
+      return qc.invalidateQueries({ queryKey: ["cron-jobs"] });
+    },
   });
 }
 
@@ -181,6 +185,7 @@ export function useUpdateCronJob() {
     mutationFn: ({ id, profile = "default", updates }: { id: string; profile?: string; updates: Record<string, any> }) =>
       putJSON(`/api/cron/jobs/${encodePart(id)}?profile=${encodePart(profile)}`, { updates }, CronJobSchema),
     onSuccess: (_job, vars) => {
+      recordFeatureUsed("cron");
       qc.invalidateQueries({ queryKey: ["cron-jobs"] });
       qc.invalidateQueries({ queryKey: ["cron-runs", vars.profile ?? "default", vars.id] });
     },
@@ -246,6 +251,7 @@ export function useCronAction({ followUp = false } = {}) {
     mutationFn: ({ id, profile = "default", action }: CronAction) =>
       postJSON(`/api/cron/jobs/${encodePart(id)}/${action}?profile=${encodePart(profile)}`, {}, CronJobSchema),
     onSuccess: (_job, vars) => {
+      if (vars.action === "trigger" || vars.action === "resume") recordFeatureUsed("cron");
       const refresh = () => {
         void qc.invalidateQueries({ queryKey: ["cron-jobs"] });
         void qc.invalidateQueries({ queryKey: ["cron-runs", vars.profile ?? "default", vars.id] });

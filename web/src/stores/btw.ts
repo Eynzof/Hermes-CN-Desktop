@@ -2,6 +2,7 @@ import { atom, getDefaultStore } from "jotai";
 import type { GatewayEvent } from "@hermes/protocol";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { launchProfile } from "@/lib/session-profile";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 
 export type BtwItemStatus = "loading" | "complete" | "error";
 
@@ -111,6 +112,7 @@ export const startBtwQuestionAtom = atom(
   ) => {
     const key = btwSessionKey(input.profile, input.sessionId);
     if (!key) return;
+    recordFeatureUsed("chat_btw");
     const item: BtwItem = {
       id: input.id,
       question: input.question.trim(),

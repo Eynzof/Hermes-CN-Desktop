@@ -6,6 +6,7 @@ import { ProfileCreateResponse } from "@hermes/protocol";
 import { useGateway } from "@/hooks/use-gateway";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { postJSON } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { groupGatewayPhaseKey } from "@/lib/group-chat/gateway-phase-key";
 import { rememberSessionProfiles, sessionRoute } from "@/lib/session-profile";
 import {
@@ -160,7 +161,10 @@ export function useOpenAgentChat() {
       opening.set(name, run);
       return run.finally(() => opening.delete(name));
     },
-    onSuccess: (route) => navigate(route),
+    onSuccess: (route) => {
+      recordFeatureUsed("agents_multi");
+      navigate(route);
+    },
   });
 }
 
@@ -229,6 +233,7 @@ export function useCreateAgent() {
         hidden: false,
         created: Date.now(),
       });
+      recordFeatureUsed("agents_multi");
       return input.name;
     },
     onSettled: () => invalidateRoster(queryClient),
@@ -307,6 +312,7 @@ export function useProvisionChiefOfStaff() {
         (result.status === "created" || result.status === "existing_preserved") &&
         result.route
       ) {
+        recordFeatureUsed("agents_multi");
         if (result.sessionId) setActiveSessionId(result.sessionId);
         navigate(result.route);
       }

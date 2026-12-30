@@ -2,15 +2,20 @@
 // 地址和奇怪的模型名一律折叠成固定值，不原样上报。
 import { BUILTIN_PROVIDER_CATALOG } from "./provider-catalog-parts/builtin";
 import { isPublicProviderId } from "./provider-catalog-parts/types";
+import { isIpLiteral } from "./telemetry-gate";
 
 const catalogIds = new Set(BUILTIN_PROVIDER_CATALOG.providers.map((provider) => provider.id));
 const PROMO_PARTNER_IDS = new Set(["agentkey"]);
 const MAX_REMOTE_PROVIDER_IDS = 200;
 let remoteIds = new Set<string>();
 
-/** Replace only after verifying a signed catalog. Never register local config or unsigned downloads. */
+/** Replace only after verifying a signed catalog. Never register local config, unsigned downloads, or IP literals. */
 export function registerRemoteTelemetryProviderIds(ids: readonly string[]): void {
-  remoteIds = new Set(ids.slice(0, MAX_REMOTE_PROVIDER_IDS).filter(isPublicProviderId));
+  remoteIds = new Set(
+    ids
+      .slice(0, MAX_REMOTE_PROVIDER_IDS)
+      .filter((id) => isPublicProviderId(id) && !isIpLiteral(id)),
+  );
 }
 
 function isCatalogId(value: string): boolean {

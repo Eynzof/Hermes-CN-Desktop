@@ -1,4 +1,5 @@
 import { fetchJSON, postJSON } from "./transport";
+import { recordFeatureUsed } from "./telemetry-features";
 
 export type WebappAccessMode = "lan" | "public";
 
@@ -53,14 +54,30 @@ export interface SetWebappPasswordInput {
   rotateSessions?: boolean;
 }
 
+let lastKnownWebappAccessStatus: WebappAccessStatus | null = null;
+
+function rememberWebappAccessStatus<T extends WebappAccessStatus>(status: T): T {
+  lastKnownWebappAccessStatus = status;
+  return status;
+}
+
+/** Read-only cache of the latest already-fetched Webapp access status (zero extra network calls). */
+export function getLastKnownWebappAccessStatus(): WebappAccessStatus | null {
+  return lastKnownWebappAccessStatus;
+}
+
+export function __resetWebappAccessStatusForTests(): void {
+  lastKnownWebappAccessStatus = null;
+}
+
 export async function fetchWebappAccessStatus(): Promise<WebappAccessStatus> {
-  return fetchJSON<WebappAccessStatus>("/api/webapp-access/status");
+  return rememberWebappAccessStatus(await fetchJSON<WebappAccessStatus>("/api/webapp-access/status"));
 }
 
 export async function startWebappAccess(
   input: StartWebappAccessInput,
 ): Promise<WebappAccessStatus> {
-  return postJSON<WebappAccessStatus>("/api/webapp-access/start?profile=default", {
+  const result = rememberWebappAccessStatus(await postJSON<WebappAccessStatus>("/api/webapp-access/start?profile=default", {
     mode: input.mode,
     auth_mode: input.authMode ?? "basic",
     ...(input.publicUrl ? { public_url: input.publicUrl } : {}),
@@ -68,46 +85,48 @@ export async function startWebappAccess(
     ...(input.username ? { username: input.username } : {}),
     ...(input.password ? { password: input.password } : {}),
     skip_restart: input.skipRestart ?? true,
-  });
+  }));
+  recordFeatureUsed("mobile_web_access");
+  return result;
 }
 
 export async function stopWebappAccess(options?: {
   skipRestart?: boolean;
   revokeSessions?: boolean;
 }): Promise<WebappAccessStatus> {
-  return postJSON<WebappAccessStatus>("/api/webapp-access/stop?profile=default", {
+  return rememberWebappAccessStatus(await postJSON<WebappAccessStatus>("/api/webapp-access/stop?profile=default", {
     skip_restart: options?.skipRestart ?? true,
     revoke_sessions: options?.revokeSessions ?? true,
-  });
+  }));
 }
 
 export async function setWebappAccessPassword(
   input: SetWebappPasswordInput,
 ): Promise<WebappAccessStatus & { ok: boolean }> {
-  return postJSON<WebappAccessStatus & { ok: boolean }>(
+  return rememberWebappAccessStatus(await postJSON<WebappAccessStatus & { ok: boolean }>(
     "/api/webapp-access/password?profile=default",
     {
       username: input.username,
       password: input.password,
       rotate_sessions: input.rotateSessions ?? true,
     },
-  );
+  ));
 }
 
 export async function signOutWebappAccess(): Promise<WebappAccessStatus & { ok: boolean }> {
-  return postJSON<WebappAccessStatus & { ok: boolean }>(
+  return rememberWebappAccessStatus(await postJSON<WebappAccessStatus & { ok: boolean }>(
     "/api/webapp-access/sign-out?profile=default",
     {},
-  );
+  ));
 }
 
 export async function resetWebappAccess(options?: {
   skipRestart?: boolean;
 }): Promise<WebappAccessStatus & { ok: boolean }> {
-  return postJSON<WebappAccessStatus & { ok: boolean }>(
+  return rememberWebappAccessStatus(await postJSON<WebappAccessStatus & { ok: boolean }>(
     "/api/webapp-access/reset?profile=default",
     { skip_restart: options?.skipRestart ?? true },
-  );
+  ));
 }
 
 function effectiveUrlPort(parsed: URL): number {

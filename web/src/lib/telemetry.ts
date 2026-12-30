@@ -1,417 +1,476 @@
-// 使用统计。上报到落地站的 Cloudflare Worker（POST /api/telemetry →
-// Workers Analytics Engine，境外），默认开启，可在首次引导第 1 步或
-// 「高级 → 偏好设置 → 安全与隐私」关闭（hermes.telemetry-enabled）。
-//
-// 上报内容（schema_version 2）：
-//   - 公共字段：schema_version、按月轮换的随机 id（不是设备指纹，每月换一次，
-//     只用于统计月活）、应用版本、系统类型、语言（如 zh-CN）、服务商目录版本；
-//   - ping：每天一次；
-//   - promo_click：点「前往官网」时带上服务商 id；
-//   - token_usage_daily：本机按「服务商 × 归一化模型」汇总的一天的 Token 用量、
-//     调用次数、轮次和失败轮次。服务商只报目录里的 id，自定义服务商记 custom；
-//     模型名只报主流家族，其余记 other。
-// 不上报：对话内容、提示词、文件、密钥、会话 id、服务地址（域名、域名哈希、
-// 路径）、用户起的服务商名、错误原文、硬件信息。Worker 不保存 IP。
-import { statOutputTokens } from "./turn-usage";
+// 使用统计（Schema v3）。社区版上报到官方统计端点，企业版与纯净版 telemetryUrl 为空，
+// 零外联。默认开启，可在首次引导第 1 步或「高级 → 偏好设置 → 安全与隐私」关闭
+// （hermes.telemetry-enabled）。
 import { fetchExternalJSON } from "./transport";
-import { isDemoMode } from "@/demo/flag";
+import { getUiTurnStatsWindow, readUiValue, writeUiValue } from "./ui-store";
 import {
-  getUiTurnStatsWindow,
-  isUiStoreReady,
-  readUiValue,
-  removeUiValue,
-  writeUiValue,
-  type UiTurnStats,
-} from "./ui-store";
-import { detectHostOS, runtime } from "./runtime";
-import { DESKTOP_VERSION } from "./build-info";
-import { BUILTIN_PROVIDER_CATALOG_VERSION } from "./provider-catalog-parts/builtin";
-import { normalizeModelName, telemetryLocale, telemetryProvider } from "./telemetry-dimensions";
+  canRecordTelemetry,
+  getTelemetryToggleEpoch,
+  isTelemetryEnabled,
+  resolveTelemetryUrl,
+  safeUiStoreGeneration,
+  TELEMETRY_ENABLED_KEY,
+  TELEMETRY_PRIVACY_URL,
+  TELEMETRY_SCHEMA_VERSION,
+} from "./telemetry-gate";
+import {
+  canonicalJsonStringify,
+  clearPendingBatchUnpersisted,
+  compactPendingFeatureBatch,
+  compactPendingStabilityBatch,
+  compactPendingTokenBatch,
+  computeNextRetryState,
+  ensureTelemetryStorageScrubber,
+  hashTelemetryBody,
+  hasRawPendingField,
+  isPendingBatchUnpersisted,
+  isPlausibleTimestamp,
+  isRetryBlocked,
+  markPendingBatchUnpersisted,
+  MAX_FUTURE_CLOCK_SKEW_MS,
+  randomBatchId,
+  readGlobalV3State,
+  scrubDisabledOrLegacyTelemetryStorage,
+  TELEMETRY_LAST_PING_KEY,
+  TELEMETRY_MONTHLY_ID_KEY,
+  TELEMETRY_OVERSIZE_COOLDOWN_MS,
+  TELEMETRY_RATE_LIMIT_BASE_MS,
+  TELEMETRY_RETRY_BASE_MS,
+  TELEMETRY_RETRY_MAX_MS,
+  telemetryMonth,
+  telemetryMonthlyId,
+  TelemetryOversizeError,
+  telemetryUtcDay,
+  TOKEN_USAGE_LAST_REPORTED_KEY,
+  updateGlobalV3State,
+  updateGlobalV3StateDurable,
+  USAGE_MIN_ALLOWED_KEY,
+  validatePendingFeatureBatch,
+  validatePendingStabilityBatch,
+  validatePendingTokenBatch,
+  type StoredPendingTokenBatch,
+} from "./telemetry-store";
+import {
+  clearTelemetryLocalState,
+  flushAllTelemetryBucketsNow,
+  setTelemetryEnabledPreference,
+} from "./telemetry-consent";
+import {
+  acknowledgeFeaturePendingBatch,
+  compactAndPersistFeaturePendingDurable,
+  discardFeaturePendingBatch,
+  freezeFeaturePendingBatchDurable,
+  persistExistingFeaturePendingDurable,
+  snapshotFeatureTelemetryForReport,
+  type ProfileCountBucket,
+  type TelemetryFeatureItem,
+} from "./telemetry-features";
+import { collectReadOnlyCapabilitySnapshot } from "./telemetry-snapshot";
+import {
+  acknowledgeStabilityPendingBatch,
+  compactAndPersistStabilityPendingDurable,
+  discardStabilityPendingBatch,
+  freezeStabilityPendingBatchDurable,
+  persistExistingStabilityPendingDurable,
+  recordStabilityError,
+  snapshotStabilityErrorsForReport,
+  type StabilityCategory,
+  type StabilityErrorBucket,
+  type UpdateMirrorSource,
+  type UpdateOutcomeComponent,
+  type UpdateOutcomeInput,
+  type UpdateOutcomeResult,
+  type UpdateOutcomeStage,
+} from "./telemetry-stability";
+import {
+  buildFeatureUsageTelemetryPayload,
+  buildStabilityTelemetryPayload,
+  buildTelemetryPayload,
+  buildTokenUsagePayloadFromFrozen,
+  buildTokenUsageTelemetryPayload,
+  buildUpdateOutcomePayload,
+  captureColdStartBucketOnce,
+  collectPingContext,
+  createTokenUsageAggregator,
+  hasTurnScopedUsage,
+  sanitizeTelemetryVersion,
+  telemetryArch,
+  telemetryBootstrapOutcome,
+  telemetryColdStartBucket,
+  telemetryConnectionMode,
+  telemetryCoreVersion,
+  telemetryInstallKind,
+  type BasicTelemetryPayload,
+  type FeatureUsageDailyTelemetryPayload,
+  type FeatureUsagePayloadInput,
+  type StabilityDailyTelemetryPayload,
+  type StabilityPayloadInput,
+  type TelemetryArch,
+  type TelemetryBootstrapOutcome,
+  type TelemetryColdStartBucket,
+  type TelemetryConnectionMode,
+  type TelemetryInstallKind,
+  type TelemetryPayload,
+  type TelemetryPingContext,
+  type TokenUsageDailyTelemetryPayload,
+  type TokenUsageTelemetryMetrics,
+  type TokenUsageTelemetryModel,
+  type UpdateOutcomeTelemetryPayload,
+} from "./telemetry-payloads";
 
-const DEFAULT_TELEMETRY_URL = __DESKTOP_IDENTITY__.telemetryUrl;
+export {
+  buildFeatureUsageTelemetryPayload, buildStabilityTelemetryPayload, buildTelemetryPayload,
+  buildTokenUsagePayloadFromFrozen, buildTokenUsageTelemetryPayload, buildUpdateOutcomePayload,
+  captureColdStartBucketOnce, clearTelemetryLocalState, flushAllTelemetryBucketsNow,
+  hasTurnScopedUsage, isTelemetryEnabled, recordStabilityError, sanitizeTelemetryVersion,
+  setTelemetryEnabledPreference, TELEMETRY_ENABLED_KEY, TELEMETRY_LAST_PING_KEY,
+  TELEMETRY_MONTHLY_ID_KEY, TELEMETRY_OVERSIZE_COOLDOWN_MS, TELEMETRY_PRIVACY_URL,
+  TELEMETRY_RATE_LIMIT_BASE_MS, TELEMETRY_RETRY_BASE_MS, TELEMETRY_RETRY_MAX_MS,
+  TELEMETRY_SCHEMA_VERSION, telemetryArch, telemetryBootstrapOutcome, telemetryColdStartBucket,
+  telemetryConnectionMode, telemetryCoreVersion, telemetryInstallKind, telemetryMonth,
+  telemetryMonthlyId, telemetryUtcDay, TOKEN_USAGE_LAST_REPORTED_KEY,
+};
+export type {
+  BasicTelemetryPayload, FeatureUsageDailyTelemetryPayload, FeatureUsagePayloadInput,
+  StabilityCategory, StabilityDailyTelemetryPayload, StabilityErrorBucket, StabilityPayloadInput,
+  TelemetryArch, TelemetryBootstrapOutcome, TelemetryColdStartBucket, TelemetryConnectionMode,
+  TelemetryInstallKind, TelemetryPayload, TelemetryPingContext, TokenUsageDailyTelemetryPayload,
+  TokenUsageTelemetryMetrics, TokenUsageTelemetryModel, UpdateMirrorSource, UpdateOutcomeComponent,
+  UpdateOutcomeInput, UpdateOutcomeResult, UpdateOutcomeStage, UpdateOutcomeTelemetryPayload,
+};
 
-/** 上报格式版本。看板只统计 >= 2 的数据（2 起 Token 是单轮用量，不再是会话累计）。 */
-export const TELEMETRY_SCHEMA_VERSION = 2;
-
-export const TELEMETRY_ENABLED_KEY = "hermes.telemetry-enabled";
-export const TELEMETRY_PRIVACY_URL = "https://hermesagent.org.cn/privacy";
 /**
  * 设置页「使用统计」的一句话说明。安装条款 legal/EULA.zh-CN.txt 里的「使用统计」
  * 段落用同样的说法，改这里要同步改那边。
  */
 export const TELEMETRY_SETTINGS_SUMMARY = "收集必要的使用信息，帮助改进社区版。";
-export const TOKEN_USAGE_LAST_REPORTED_KEY = "hermes.telemetry-token-usage-last-reported-at";
-const USAGE_MIN_ALLOWED_KEY = "hermes.telemetry-usage-min-allowed-at";
 const USAGE_PAGE_SIZE = 20_000;
-let toggleEpoch = 0;
-/** 旧版长期不变的 device_id：升级后删除，不再上报。 */
-const LEGACY_DEVICE_ID_KEY = "hermes.telemetry-device-id";
-const MONTHLY_ID_KEY = "hermes.telemetry-monthly-id";
-const LAST_PING_KEY = "hermes.telemetry-last-ping-at";
-
 export const PING_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const MAX_TOKEN_USAGE_MODELS = 50;
+export const MAX_TELEMETRY_BODY_BYTES = 32_768;
 
-export interface TokenUsageTelemetryMetrics {
-  input_tokens: number;
-  output_tokens: number;
-  total_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  reasoning_tokens: number;
-  api_calls: number;
-  turns: number;
-  failed_turns: number;
+ensureTelemetryStorageScrubber();
+
+function numericTimestamp(value: unknown, now?: number): number | null {
+  const n = typeof value === "number" ? value : Number(value);
+  return isPlausibleTimestamp(n, now) ?? null;
 }
 
-export interface TokenUsageTelemetryModel extends TokenUsageTelemetryMetrics {
-  provider: string;
-  model: string;
+function usageCursor(now?: number): number | null {
+  return numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0), now);
 }
 
-interface TelemetryBasePayload {
-  schema_version: number;
-  device_id: string;
-  app_version: string;
-  os: string;
-  locale: string;
-  catalog_version: string;
+function featureCursor(now?: number): number | null {
+  return numericTimestamp(readGlobalV3State(now).featureLastSentAt, now);
 }
 
-export interface BasicTelemetryPayload extends TelemetryBasePayload {
-  event: "ping" | "promo_click";
-  provider_id?: string;
+function stabilityCursor(now?: number): number | null {
+  return numericTimestamp(readGlobalV3State(now).stabilityLastSentAt, now);
 }
 
-export interface TokenUsageDailyTelemetryPayload extends TelemetryBasePayload {
-  event: "token_usage_daily";
-  period_start_ms: number;
-  period_end_ms: number;
-  totals: TokenUsageTelemetryMetrics;
-  models: TokenUsageTelemetryModel[];
-}
-
-function telemetryUrl(): string {
-  const override = import.meta.env.VITE_HERMES_TELEMETRY_URL;
-  return typeof override === "string" && override.trim()
-    ? override.trim()
-    : DEFAULT_TELEMETRY_URL;
-}
-
-export function isTelemetryEnabled(): boolean {
-  // A stale explicit true in the cache must not override a failed or in-progress load.
-  if (isDemoMode() || !telemetryUrl() || !isUiStoreReady()) return false;
-  const explicit = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined);
-  return explicit === undefined || explicit === true;
-}
-
-function isTelemetryGuideBlocked(): boolean {
-  return runtime.getGuideState() === "pending";
-}
-
-function usageCursor(): number | null {
-  return numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0));
-}
-
-// First launch starts at consent, not a sliding "last 24h". Preserve the last
-// acknowledged window on upgrade. Failed and empty attempts never shift it.
 function ensureUsageFloor(now: number): number {
-  const existing = numericTimestamp(readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, 0));
+  const existing = numericTimestamp(readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, 0), now);
   if (existing !== null) return existing;
-  const floor = usageCursor() ?? now;
+  const floor = usageCursor(now) ?? now;
   writeUiValue(USAGE_MIN_ALLOWED_KEY, floor);
   return floor;
 }
 
-export function advanceTelemetryUsageCursor(now = Date.now()): void {
-  writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, Math.max(usageCursor() ?? 0, now));
+export function advanceTelemetryUsageCursor(nextCursor = Date.now(), now = nextCursor): void {
+  const current = usageCursor(Math.max(nextCursor, now)) ?? 0;
+  writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, Math.max(current, nextCursor));
 }
 
-export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): void {
-  toggleEpoch += 1;
-  const enabled = next === true;
-  const wasDisabled = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined) === false;
-  if (enabled && wasDisabled && !isTelemetryGuideBlocked()) {
-    writeUiValue(USAGE_MIN_ALLOWED_KEY, now);
-    advanceTelemetryUsageCursor(now);
-  }
-  writeUiValue(TELEMETRY_ENABLED_KEY, enabled);
-  if (!enabled || (wasDisabled && isTelemetryGuideBlocked())) clearTelemetryLocalState();
-}
-
-function randomId(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-/** UTC 年月，例如 2026-12。 */
-export function telemetryMonth(now: number): string {
-  const date = new Date(now);
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
-}
-
-/**
- * 按月轮换的随机 id：同一个自然月（UTC）内不变，用来去重统计月活；
- * 跨月重新生成，和上个月的 id 没有任何关联。
- */
-export function telemetryMonthlyId(now = Date.now()): string {
-  removeUiValue(LEGACY_DEVICE_ID_KEY);
-  const month = telemetryMonth(now);
-  const stored = readUiValue<unknown>(MONTHLY_ID_KEY, null);
-  if (
-    stored && typeof stored === "object" &&
-    (stored as Record<string, unknown>).month === month &&
-    typeof (stored as Record<string, unknown>).id === "string" &&
-    (stored as Record<string, string>).id
-  ) {
-    return (stored as Record<string, string>).id;
-  }
-  const id = randomId();
-  writeUiValue(MONTHLY_ID_KEY, { month, id });
-  return id;
-}
-
-/** 关闭统计时清掉本地的统计 id 和待发状态。 */
-export function clearTelemetryLocalState(): void {
-  removeUiValue(LEGACY_DEVICE_ID_KEY);
-  removeUiValue(MONTHLY_ID_KEY);
-  removeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY);
-  removeUiValue(USAGE_MIN_ALLOWED_KEY);
-}
-
-/** 纯函数：距上次 ping 是否已超过间隔（时间戳非法视为“该发”）。 */
 export function isPingDue(lastPingAt: unknown, now: number, interval = PING_INTERVAL_MS): boolean {
   const last = typeof lastPingAt === "number" ? lastPingAt : Number(lastPingAt);
-  if (!Number.isFinite(last) || last <= 0) return true;
+  if (!Number.isFinite(last) || last <= 0 || last > now + MAX_FUTURE_CLOCK_SKEW_MS) return true;
   return now - last >= interval;
 }
 
-export type TelemetryPayload = BasicTelemetryPayload | TokenUsageDailyTelemetryPayload;
-
-function basePayload(deviceId: string): TelemetryBasePayload {
-  return {
-    schema_version: TELEMETRY_SCHEMA_VERSION,
-    device_id: deviceId,
-    app_version: DESKTOP_VERSION,
-    os: detectHostOS(),
-    locale: telemetryLocale(typeof navigator !== "undefined" ? navigator.language : undefined),
-    catalog_version: BUILTIN_PROVIDER_CATALOG_VERSION,
-  };
+function serializeAndMeasure(payload: TelemetryPayload): { body: string; byteLength: number; hash: string } {
+  const body = JSON.stringify(payload);
+  const byteLength = new TextEncoder().encode(body).byteLength;
+  const { period_end_ms: _end, ...stableContent } = payload as unknown as Record<string, unknown>;
+  return { body, byteLength, hash: hashTelemetryBody(canonicalJsonStringify(stableContent)) };
 }
 
-export function buildTelemetryPayload(
-  event: BasicTelemetryPayload["event"],
-  deviceId: string,
-  providerId?: string,
-): BasicTelemetryPayload {
-  const provider = providerId ? telemetryProvider(providerId) : undefined;
-  return {
-    event,
-    ...basePayload(deviceId),
-    ...(provider && provider !== "unknown" ? { provider_id: provider } : {}),
-  };
+function isEmptyJsonObject(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value as Record<string, unknown>).length === 0
+  );
 }
 
-function numericTimestamp(value: unknown): number | null {
-  const n = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-function tokenMetric(value: number | null | undefined): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.trunc(value)
-    : 0;
-}
-
-function emptyTokenUsageMetrics(): TokenUsageTelemetryMetrics {
-  return {
-    input_tokens: 0,
-    output_tokens: 0,
-    total_tokens: 0,
-    cache_read_tokens: 0,
-    cache_write_tokens: 0,
-    reasoning_tokens: 0,
-    api_calls: 0,
-    turns: 0,
-    failed_turns: 0,
-  };
-}
-
-/**
- * 只有带 metadata.turnUsage 的行才知道「本轮」用了多少（见 lib/turn-usage.ts）。
- * 升级前写入的行 token 列是会话累计值，一律不计。
- */
-export function hasTurnScopedUsage(stat: UiTurnStats): boolean {
-  const turnUsage = (stat.metadata as Record<string, unknown> | undefined)?.turnUsage;
-  return !!turnUsage && typeof turnUsage === "object" && !Array.isArray(turnUsage) && Object.keys(turnUsage).length > 0;
-}
-
-function isFailedTurn(stat: UiTurnStats): boolean {
-  const status = (stat.status ?? "").toLowerCase();
-  const finish = (stat.finishReason ?? "").toLowerCase();
-  return status === "error" || status === "failed" || finish === "error";
-}
-
-function tokensForStat(stat: UiTurnStats): TokenUsageTelemetryMetrics {
-  const input = tokenMetric(stat.tokensInput);
-  const output = statOutputTokens(stat);
-  const total = tokenMetric(stat.tokensTotal) || input + output + tokenMetric(stat.cacheRead) + tokenMetric(stat.cacheWrite);
-  return {
-    input_tokens: input,
-    output_tokens: output,
-    total_tokens: total,
-    cache_read_tokens: tokenMetric(stat.cacheRead),
-    cache_write_tokens: tokenMetric(stat.cacheWrite),
-    reasoning_tokens: tokenMetric(stat.reasoningTokens),
-    api_calls: tokenMetric(stat.apiCalls),
-    turns: 1,
-    failed_turns: isFailedTurn(stat) ? 1 : 0,
-  };
-}
-
-function addMetrics(target: TokenUsageTelemetryMetrics, source: TokenUsageTelemetryMetrics): void {
-  target.input_tokens += source.input_tokens;
-  target.output_tokens += source.output_tokens;
-  target.total_tokens += source.total_tokens;
-  target.cache_read_tokens += source.cache_read_tokens;
-  target.cache_write_tokens += source.cache_write_tokens;
-  target.reasoning_tokens += source.reasoning_tokens;
-  target.api_calls += source.api_calls;
-  target.turns += source.turns;
-  target.failed_turns += source.failed_turns;
-}
-
-function providerForStat(stat: UiTurnStats): string {
-  const turnUsage = (stat.metadata as Record<string, unknown> | undefined)?.turnUsage as
-    | Record<string, unknown>
-    | undefined;
-  const raw = stat.provider || (typeof turnUsage?.provider === "string" ? turnUsage.provider : "");
-  return telemetryProvider(raw);
-}
-
-interface UsagePeriod {
-  deviceId: string;
-  periodStartMs: number;
-  periodEndMs: number;
-}
-
-function usageAggregation() {
-  const totals = emptyTokenUsageMetrics();
-  const byModel = new Map<string, TokenUsageTelemetryModel>();
-  const seen = new Set<string>();
-
-  function add(rows: UiTurnStats[]) {
-    for (const stat of rows) {
-      if (!hasTurnScopedUsage(stat)) continue;
-      if (stat.id) {
-        if (seen.has(stat.id)) continue;
-        seen.add(stat.id);
-      }
-      const metrics = tokensForStat(stat);
-      const model = normalizeModelName(stat.model);
-      const provider = providerForStat(stat);
-      const key = `${provider}:${model}`;
-      const existing = byModel.get(key) ?? { ...emptyTokenUsageMetrics(), provider, model };
-      addMetrics(existing, metrics);
-      byModel.set(key, existing);
-      addMetrics(totals, metrics);
-    }
-  }
-
-  function payload(input: UsagePeriod): TokenUsageDailyTelemetryPayload | null {
-    if (totals.turns <= 0) return null;
-
-    return {
-      event: "token_usage_daily",
-      ...basePayload(input.deviceId),
-      period_start_ms: input.periodStartMs,
-      period_end_ms: input.periodEndMs,
-      totals,
-      models: [...byModel.values()]
-        .sort((a, b) => b.total_tokens - a.total_tokens || b.turns - a.turns)
-        .slice(0, MAX_TOKEN_USAGE_MODELS),
-    };
-  }
-
-  return { add, payload };
-}
-
-export function buildTokenUsageTelemetryPayload(
-  rows: UiTurnStats[],
-  input: UsagePeriod,
-): TokenUsageDailyTelemetryPayload | null {
-  const aggregate = usageAggregation();
-  aggregate.add(rows);
-  return aggregate.payload(input);
-}
-
+/** Strict Hub success contract (P2-2): ONLY HTTP 200 with JSON `{}` counts as acknowledged. */
 async function post(payload: TelemetryPayload): Promise<void> {
-  await fetchExternalJSON<unknown>(telemetryUrl(), {
+  const url = resolveTelemetryUrl();
+  if (!url) throw new Error("Telemetry endpoint disabled");
+  const { body, byteLength, hash } = serializeAndMeasure(payload);
+  if (byteLength > MAX_TELEMETRY_BODY_BYTES) {
+    throw new TelemetryOversizeError(hash, byteLength);
+  }
+  const response = await fetchExternalJSON<unknown>(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body,
+    expectedStatus: 200,
   });
+  if (!isEmptyJsonObject(response)) {
+    throw new Error("Telemetry server returned unexpected response body");
+  }
 }
 
-/** 启动 / 每 24h 一次的 ping。失败静默，绝不影响主流程。 */
-export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean> {
-  if (isDemoMode()) return false;
-  if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
-  ensureUsageFloor(now);
-  if (!isPingDue(readUiValue<unknown>(LAST_PING_KEY, 0), now)) return false;
-  // 先落时间戳再发送：失败也等下个周期重试，避免异常时高频打点。
-  writeUiValue(LAST_PING_KEY, now);
+function discardTokenPending(now: number): void {
+  updateGlobalV3State((current) => {
+    const { tokenPending: _p, tokenRetry: _r, ...rest } = current;
+    return rest;
+  }, now);
+}
+
+let pingInFlight: Promise<boolean> | null = null;
+
+async function sendTelemetryPing(now: number): Promise<boolean> {
+  scrubDisabledOrLegacyTelemetryStorage();
+  if (!canRecordTelemetry()) return false;
+  const startEpoch = getTelemetryToggleEpoch();
+  const originGen = safeUiStoreGeneration();
+  const minAllowedMs = ensureUsageFloor(now);
+  if (!isPingDue(readUiValue<unknown>(TELEMETRY_LAST_PING_KEY, 0), now)) return false;
+
+  const stillEnabled = () =>
+    startEpoch === getTelemetryToggleEpoch() &&
+    originGen === safeUiStoreGeneration() &&
+    canRecordTelemetry() &&
+    readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, null) === minAllowedMs;
+
+  const payload = buildTelemetryPayload("ping", telemetryMonthlyId(now), undefined, collectPingContext());
+  const { hash } = serializeAndMeasure(payload);
+  const v3 = readGlobalV3State(now);
+  if (isRetryBlocked(v3.pingRetry, now, hash)) return false;
+
+  updateGlobalV3State((current) => ({ ...current, pingLastAttemptAt: now }), now);
   try {
-    await post(buildTelemetryPayload("ping", telemetryMonthlyId(now)));
+    await post(payload);
+    if (!stillEnabled()) return false;
+    writeUiValue(TELEMETRY_LAST_PING_KEY, now);
+    updateGlobalV3State((current) => {
+      const { pingRetry: _r, ...rest } = current;
+      return rest;
+    }, now);
     return true;
-  } catch {
+  } catch (error) {
+    if (stillEnabled()) {
+      updateGlobalV3State((current) => ({
+        ...current,
+        pingRetry: computeNextRetryState(current.pingRetry, error, now, hash),
+      }), now);
+    }
     return false;
   }
+}
+
+export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean> {
+  if (pingInFlight) return pingInFlight;
+  pingInFlight = sendTelemetryPing(now).finally(() => {
+    pingInFlight = null;
+  });
+  return pingInFlight;
 }
 
 let tokenUsageTelemetryInFlight: Promise<boolean> | null = null;
 
 async function sendTokenUsageTelemetry(untilMs: number): Promise<boolean> {
-  if (isDemoMode() || isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
-  const startEpoch = toggleEpoch;
+  const enteredWallMs = Date.now();
+  scrubDisabledOrLegacyTelemetryStorage();
+  if (!canRecordTelemetry()) return false;
+  const startEpoch = getTelemetryToggleEpoch();
+  const originGen = safeUiStoreGeneration();
   const minAllowedMs = ensureUsageFloor(untilMs);
-  const sinceMs = Math.max(minAllowedMs, usageCursor() ?? 0);
-  if (!isPingDue(sinceMs, untilMs)) return false;
+  const currentCursor = usageCursor(untilMs) ?? 0;
+  const maxEndMs = untilMs + PING_INTERVAL_MS;
 
-  const stillEnabled = () => startEpoch === toggleEpoch && isTelemetryEnabled() && !isTelemetryGuideBlocked()
-    && readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, null) === minAllowedMs;
-  try {
-    const aggregate = usageAggregation();
+  const stillEnabled = () =>
+    startEpoch === getTelemetryToggleEpoch() &&
+    originGen === safeUiStoreGeneration() &&
+    canRecordTelemetry() &&
+    readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, null) === minAllowedMs;
+
+  const verifyCommittedTokenCandidate = (expectedId: string): StoredPendingTokenBatch | null => {
+    if (!stillEnabled() || isPendingBatchUnpersisted(expectedId)) return null;
+    const verified = validatePendingTokenBatch(readGlobalV3State(untilMs).tokenPending, { minAllowedMs, maxEndMs });
+    return verified && verified.batchId === expectedId ? verified : null;
+  };
+
+  const v3Initial = readGlobalV3State(untilMs);
+  let pending: StoredPendingTokenBatch | undefined = validatePendingTokenBatch(
+    v3Initial.tokenPending,
+    { minAllowedMs, maxEndMs },
+  ) ?? undefined;
+
+  // Discard corrupt, tampered, or pre-consent tokenPending WITHOUT advancing cursor (R2 P1-1 & P1-2).
+  if (!pending && hasRawPendingField("tokenPending")) {
+    discardTokenPending(untilMs);
+  }
+  if (pending && currentCursor >= pending.periodEndMs) {
+    discardTokenPending(untilMs);
+    pending = undefined;
+  }
+
+  // P2-1 & R3 P1-4: After 413 cooldown expires, compact oversized pending token batch and verify exact ID after await.
+  if (pending && v3Initial.tokenRetry?.oversizeHash && untilMs >= v3Initial.tokenRetry.nextRetryAt) {
+    const prevBatchId = pending.batchId;
+    const compacted = compactPendingTokenBatch(pending);
+    if (!compacted) {
+      discardTokenPending(untilMs);
+      pending = undefined;
+    } else {
+      markPendingBatchUnpersisted(compacted.batchId);
+      let wrote = false;
+      const durable = await updateGlobalV3StateDurable((current) => {
+        if (!current.tokenPending || current.tokenPending.batchId !== prevBatchId) return current;
+        wrote = true;
+        const { tokenRetry: _r, ...rest } = current;
+        return { ...rest, tokenPending: compacted };
+      }, untilMs);
+      if (durable && wrote && readGlobalV3State(untilMs).tokenPending?.batchId === compacted.batchId) {
+        clearPendingBatchUnpersisted(compacted.batchId);
+      }
+      const verified = durable && wrote ? verifyCommittedTokenCandidate(compacted.batchId) : null;
+      if (!verified) return false;
+      pending = verified;
+    }
+  }
+
+  let payload: TokenUsageDailyTelemetryPayload | null = null;
+  if (pending) {
+    payload = buildTokenUsagePayloadFromFrozen({
+      deviceId: telemetryMonthlyId(untilMs),
+      batchId: pending.batchId,
+      periodStartMs: pending.periodStartMs,
+      periodEndMs: pending.periodEndMs,
+      totals: pending.totals,
+      models: pending.models,
+    });
+    if (!payload) {
+      discardTokenPending(untilMs);
+      return false;
+    }
+    const { hash } = serializeAndMeasure(payload);
+    if (isRetryBlocked(readGlobalV3State(untilMs).tokenRetry, untilMs, hash)) return false;
+    if (isPendingBatchUnpersisted(pending.batchId)) {
+      const candidateId = pending.batchId;
+      let wrote = false;
+      const durable = await updateGlobalV3StateDurable((current) => {
+        if (current.tokenPending && current.tokenPending.batchId !== candidateId) return current;
+        wrote = true;
+        return { ...current, tokenPending: pending };
+      }, untilMs);
+      if (durable && wrote && readGlobalV3State(untilMs).tokenPending?.batchId === candidateId) {
+        clearPendingBatchUnpersisted(candidateId);
+      }
+      const verified = durable && wrote ? verifyCommittedTokenCandidate(candidateId) : null;
+      if (!verified) return false;
+      pending = verified;
+    }
+  } else {
+    // R2 P1-3: Never start a second token_usage_daily window on the same Hub UTC receipt day.
+    if (readGlobalV3State(untilMs).tokenLastReceiptUtcDay === telemetryUtcDay(untilMs)) return false;
+    const sinceMs = Math.max(minAllowedMs, currentCursor);
+    if (!isPingDue(sinceMs, untilMs)) return false;
+    const tokenRetry = readGlobalV3State(untilMs).tokenRetry;
+    if (!tokenRetry?.oversizeHash && isRetryBlocked(tokenRetry, untilMs)) return false;
+
+    const aggregate = createTokenUsageAggregator();
     let afterId: string | undefined;
-    for (;;) {
-      const page = await getUiTurnStatsWindow({
-        sinceMs, untilMs, minAllowedMs, allProfiles: true, limit: USAGE_PAGE_SIZE, afterId,
-      });
-      if (!stillEnabled() || (usageCursor() ?? 0) > sinceMs) return false;
-      aggregate.add(page);
-      if (page.length < USAGE_PAGE_SIZE) break;
-      const lastId = page.at(-1)?.id;
-      if (!lastId || lastId === afterId) return false;
-      afterId = lastId;
+    try {
+      for (;;) {
+        const page = await getUiTurnStatsWindow({
+          sinceMs, untilMs, minAllowedMs, allProfiles: true, limit: USAGE_PAGE_SIZE, afterId,
+        });
+        if (!stillEnabled() || (usageCursor(untilMs) ?? 0) > sinceMs) return false;
+        aggregate.add(page);
+        if (page.length < USAGE_PAGE_SIZE) break;
+        const lastId = page.at(-1)?.id;
+        if (!lastId || lastId === afterId) return false;
+        afterId = lastId;
+      }
+    } catch {
+      return false;
     }
 
-    const payload = aggregate.payload({
+    payload = aggregate.payload({
       deviceId: telemetryMonthlyId(untilMs),
       periodStartMs: sinceMs,
       periodEndMs: untilMs,
     });
     if (!payload || !stillEnabled()) return false;
+    const { byteLength, hash } = serializeAndMeasure(payload);
+    if (isRetryBlocked(readGlobalV3State(untilMs).tokenRetry, untilMs, hash)) return false;
+    if (byteLength > MAX_TELEMETRY_BODY_BYTES) {
+      updateGlobalV3State((current) => ({
+        ...current,
+        tokenRetry: computeNextRetryState(current.tokenRetry, new TelemetryOversizeError(hash, byteLength), untilMs, hash),
+      }), untilMs);
+      return false;
+    }
+
+    const frozen: StoredPendingTokenBatch = {
+      batchId: randomBatchId(),
+      periodStartMs: sinceMs,
+      periodEndMs: untilMs,
+      totals: payload.totals,
+      models: payload.models,
+    };
+    // R2/R3 P1-4: Await durable persistence of the immutable candidate and verify exact ID before POST.
+    markPendingBatchUnpersisted(frozen.batchId);
+    let wrote = false;
+    const durable = await updateGlobalV3StateDurable(
+      (current) => {
+        if (current.tokenPending) return current;
+        wrote = true;
+        return { ...current, tokenPending: frozen };
+      },
+      untilMs,
+    );
+    if (durable && wrote && readGlobalV3State(untilMs).tokenPending?.batchId === frozen.batchId) {
+      clearPendingBatchUnpersisted(frozen.batchId);
+    }
+    const verified = durable && wrote ? verifyCommittedTokenCandidate(frozen.batchId) : null;
+    if (!verified) return false;
+    pending = verified;
+  }
+
+  if (!verifyCommittedTokenCandidate(pending.batchId)) return false;
+  const { hash } = serializeAndMeasure(payload);
+  try {
     await post(payload);
-    // An earlier POST may finish after opt-out and even after opting back in.
-    if (stillEnabled()) advanceTelemetryUsageCursor(untilMs);
-    return true;
-  } catch {
+    if (!stillEnabled() || (usageCursor(untilMs) ?? 0) > pending.periodStartMs) return false;
+    // R3 P1-3: Compute conservative receipt UTC day from fresh clock after ACK while advancing window to periodEndMs.
+    const receiptNow = untilMs + Math.max(0, Date.now() - enteredWallMs);
+    let acked = false;
+    updateGlobalV3State((current) => {
+      if (!current.tokenPending || current.tokenPending.batchId !== pending!.batchId) return current;
+      acked = true;
+      const { tokenPending: _p, tokenRetry: _r, ...rest } = current;
+      return { ...rest, tokenLastReceiptUtcDay: telemetryUtcDay(receiptNow) };
+    }, receiptNow);
+    if (acked) {
+      clearPendingBatchUnpersisted(pending.batchId);
+      advanceTelemetryUsageCursor(pending.periodEndMs, receiptNow);
+    }
+    return acked;
+  } catch (error) {
+    if (stillEnabled()) {
+      updateGlobalV3State((current) => ({
+        ...current,
+        tokenRetry: computeNextRetryState(current.tokenRetry, error, untilMs, hash),
+      }), untilMs);
+    }
     return false;
   }
 }
 
-/** 每 24h 最多一次的 Token 用量汇总上报。失败静默，绝不影响主流程。 */
 export async function sendTokenUsageTelemetryIfDue(now = Date.now()): Promise<boolean> {
   if (tokenUsageTelemetryInFlight) return tokenUsageTelemetryInFlight;
   tokenUsageTelemetryInFlight = sendTokenUsageTelemetry(now).finally(() => {
@@ -420,9 +479,275 @@ export async function sendTokenUsageTelemetryIfDue(now = Date.now()): Promise<bo
   return tokenUsageTelemetryInFlight;
 }
 
-/** 「前往官网」点击事件（fire-and-forget），用于评估各服务商推广位转化。 */
+let featureUsageTelemetryInFlight: Promise<boolean> | null = null;
+
+async function sendFeatureUsageTelemetry(untilMs: number): Promise<boolean> {
+  const enteredWallMs = Date.now();
+  scrubDisabledOrLegacyTelemetryStorage();
+  if (!canRecordTelemetry()) return false;
+  const startEpoch = getTelemetryToggleEpoch();
+  const originGen = safeUiStoreGeneration();
+  const minAllowedMs = ensureUsageFloor(untilMs);
+  const maxEndMs = untilMs + PING_INTERVAL_MS;
+
+  const stillEnabled = () =>
+    startEpoch === getTelemetryToggleEpoch() &&
+    originGen === safeUiStoreGeneration() &&
+    canRecordTelemetry() &&
+    readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, null) === minAllowedMs;
+
+  const verifyCommittedFeatureCandidate = (expectedId: string) => {
+    if (!stillEnabled() || isPendingBatchUnpersisted(expectedId)) return null;
+    const verified = validatePendingFeatureBatch(readGlobalV3State(untilMs).featurePending, { minAllowedMs, maxEndMs });
+    return verified && verified.batchId === expectedId ? verified : null;
+  };
+
+  const v3 = readGlobalV3State(untilMs);
+  let pending = validatePendingFeatureBatch(v3.featurePending, { minAllowedMs, maxEndMs }) ?? undefined;
+  if (!pending && hasRawPendingField("featurePending")) {
+    discardFeaturePendingBatch(untilMs);
+  }
+
+  // P2-1/P2-3 & R3 P1-4: Compact 413-rejected feature batch, requeuing omitted counts and verifying exact candidate ID.
+  if (pending && v3.featureRetry?.oversizeHash && untilMs >= v3.featureRetry.nextRetryAt) {
+    const prevBatchId = pending.batchId;
+    const { compacted, omitted } = compactPendingFeatureBatch(pending);
+    const durable = await compactAndPersistFeaturePendingDurable(prevBatchId, compacted, omitted, untilMs);
+    if (!durable || !stillEnabled()) return false;
+    if (!compacted) {
+      pending = undefined;
+    } else {
+      const verified = verifyCommittedFeatureCandidate(compacted.batchId);
+      if (!verified) return false;
+      pending = verified;
+    }
+  }
+
+  if (!pending) {
+    // R2 P1-3: Never start a second feature_usage_daily window on the same Hub UTC receipt day.
+    if (readGlobalV3State(untilMs).featureLastReceiptUtcDay === telemetryUtcDay(untilMs)) return false;
+    const sinceMs = Math.max(minAllowedMs, featureCursor(untilMs) ?? 0);
+    if (!isPingDue(sinceMs, untilMs)) return false;
+    const retry = readGlobalV3State(untilMs).featureRetry;
+    if (!retry?.oversizeHash && isRetryBlocked(retry, untilMs)) return false;
+    const { profileCountBucket } = collectReadOnlyCapabilitySnapshot(untilMs);
+    if (!stillEnabled() || (featureCursor(untilMs) ?? 0) > sinceMs) return false;
+    const candidate = buildFeatureUsageTelemetryPayload({
+      deviceId: telemetryMonthlyId(untilMs),
+      features: snapshotFeatureTelemetryForReport().items,
+      periodStartMs: sinceMs,
+      periodEndMs: untilMs,
+      installKind: telemetryInstallKind(),
+      connectionMode: telemetryConnectionMode(),
+      profileCountBucket,
+    });
+    const candidateInfo = serializeAndMeasure(candidate);
+    if (isRetryBlocked(readGlobalV3State(untilMs).featureRetry, untilMs, candidateInfo.hash)) return false;
+    if (candidateInfo.byteLength > MAX_TELEMETRY_BODY_BYTES) {
+      updateGlobalV3State((current) => ({
+        ...current,
+        featureRetry: computeNextRetryState(
+          current.featureRetry,
+          new TelemetryOversizeError(candidateInfo.hash, candidateInfo.byteLength),
+          untilMs,
+          candidateInfo.hash,
+        ),
+      }), untilMs);
+      return false;
+    }
+    // R2/R3 P1-4: Await durable persistence of the immutable candidate and verify exact ID before POST.
+    const frozen = await freezeFeaturePendingBatchDurable({
+      periodStartMs: sinceMs,
+      periodEndMs: untilMs,
+      installKind: telemetryInstallKind(),
+      connectionMode: telemetryConnectionMode(),
+      profileCountBucket,
+      now: untilMs,
+    });
+    const verified = frozen && frozen.durable ? verifyCommittedFeatureCandidate(frozen.batch.batchId) : null;
+    if (!verified) return false;
+    pending = verified;
+  } else if (isPendingBatchUnpersisted(pending.batchId)) {
+    const candidateId = pending.batchId;
+    const durable = await persistExistingFeaturePendingDurable(pending, untilMs);
+    const verified = durable ? verifyCommittedFeatureCandidate(candidateId) : null;
+    if (!verified) return false;
+    pending = verified;
+  }
+
+  if (!verifyCommittedFeatureCandidate(pending.batchId)) return false;
+  const payload = buildFeatureUsageTelemetryPayload({
+    deviceId: telemetryMonthlyId(untilMs),
+    features: pending.items as TelemetryFeatureItem[],
+    periodStartMs: pending.periodStartMs,
+    periodEndMs: pending.periodEndMs,
+    installKind: pending.installKind as TelemetryInstallKind | undefined,
+    connectionMode: pending.connectionMode as TelemetryConnectionMode | undefined,
+    profileCountBucket: pending.profileCountBucket as ProfileCountBucket | undefined,
+  });
+  const { hash } = serializeAndMeasure(payload);
+  if (isRetryBlocked(readGlobalV3State(untilMs).featureRetry, untilMs, hash)) return false;
+
+  try {
+    await post(payload);
+    if (!stillEnabled()) return false;
+    const receiptNow = untilMs + Math.max(0, Date.now() - enteredWallMs);
+    return acknowledgeFeaturePendingBatch(pending.batchId, receiptNow);
+  } catch (error) {
+    if (stillEnabled()) {
+      updateGlobalV3State((current) => ({
+        ...current,
+        featureRetry: computeNextRetryState(current.featureRetry, error, untilMs, hash),
+      }), untilMs);
+    }
+    return false;
+  }
+}
+
+export async function sendFeatureUsageTelemetryIfDue(now = Date.now()): Promise<boolean> {
+  if (featureUsageTelemetryInFlight) return featureUsageTelemetryInFlight;
+  featureUsageTelemetryInFlight = sendFeatureUsageTelemetry(now).finally(() => {
+    featureUsageTelemetryInFlight = null;
+  });
+  return featureUsageTelemetryInFlight;
+}
+
+let stabilityTelemetryInFlight: Promise<boolean> | null = null;
+
+async function sendStabilityTelemetry(untilMs: number): Promise<boolean> {
+  const enteredWallMs = Date.now();
+  scrubDisabledOrLegacyTelemetryStorage();
+  if (!canRecordTelemetry()) return false;
+  const startEpoch = getTelemetryToggleEpoch();
+  const originGen = safeUiStoreGeneration();
+  const minAllowedMs = ensureUsageFloor(untilMs);
+  const maxEndMs = untilMs + PING_INTERVAL_MS;
+
+  const stillEnabled = () =>
+    startEpoch === getTelemetryToggleEpoch() &&
+    originGen === safeUiStoreGeneration() &&
+    canRecordTelemetry() &&
+    readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, null) === minAllowedMs;
+
+  const verifyCommittedStabilityCandidate = (expectedId: string) => {
+    if (!stillEnabled() || isPendingBatchUnpersisted(expectedId)) return null;
+    const verified = validatePendingStabilityBatch(readGlobalV3State(untilMs).stabilityPending, { minAllowedMs, maxEndMs });
+    return verified && verified.batchId === expectedId ? verified : null;
+  };
+
+  const v3 = readGlobalV3State(untilMs);
+  let pending = validatePendingStabilityBatch(v3.stabilityPending, { minAllowedMs, maxEndMs }) ?? undefined;
+  // Discard empty/corrupt/pre-consent stabilityPending WITHOUT advancing cursor (R2 P1-1, P1-2, P2-1).
+  if (!pending && hasRawPendingField("stabilityPending")) {
+    discardStabilityPendingBatch(untilMs);
+  }
+
+  // P2-1/P2-3 & R3 P1-4: Compact 413-rejected stability batch, requeuing omitted counts and verifying exact candidate ID.
+  if (pending && v3.stabilityRetry?.oversizeHash && untilMs >= v3.stabilityRetry.nextRetryAt) {
+    const prevBatchId = pending.batchId;
+    const { compacted, omitted } = compactPendingStabilityBatch(pending);
+    const durable = await compactAndPersistStabilityPendingDurable(prevBatchId, compacted, omitted, untilMs);
+    if (!durable || !stillEnabled()) return false;
+    if (!compacted) {
+      pending = undefined;
+    } else {
+      const verified = verifyCommittedStabilityCandidate(compacted.batchId);
+      if (!verified) return false;
+      pending = verified;
+    }
+  }
+
+  if (!pending) {
+    // R2 P1-3: Never start a second stability_daily window on the same Hub UTC receipt day.
+    if (readGlobalV3State(untilMs).stabilityLastReceiptUtcDay === telemetryUtcDay(untilMs)) return false;
+    const sinceMs = Math.max(minAllowedMs, stabilityCursor(untilMs) ?? 0);
+    if (!isPingDue(sinceMs, untilMs)) return false;
+    const retry = readGlobalV3State(untilMs).stabilityRetry;
+    if (!retry?.oversizeHash && isRetryBlocked(retry, untilMs)) return false;
+    const preview = buildStabilityTelemetryPayload({
+      deviceId: telemetryMonthlyId(untilMs),
+      errors: snapshotStabilityErrorsForReport().errors,
+      periodStartMs: sinceMs,
+      periodEndMs: untilMs,
+    });
+    if (!preview) return false;
+    const previewInfo = serializeAndMeasure(preview);
+    if (isRetryBlocked(readGlobalV3State(untilMs).stabilityRetry, untilMs, previewInfo.hash)) return false;
+    if (previewInfo.byteLength > MAX_TELEMETRY_BODY_BYTES) {
+      updateGlobalV3State((current) => ({
+        ...current,
+        stabilityRetry: computeNextRetryState(
+          current.stabilityRetry,
+          new TelemetryOversizeError(previewInfo.hash, previewInfo.byteLength),
+          untilMs,
+          previewInfo.hash,
+        ),
+      }), untilMs);
+      return false;
+    }
+    const frozen = await freezeStabilityPendingBatchDurable({
+      periodStartMs: sinceMs,
+      periodEndMs: untilMs,
+      now: untilMs,
+    });
+    const verified = frozen && frozen.durable ? verifyCommittedStabilityCandidate(frozen.batch.batchId) : null;
+    if (!verified) return false;
+    pending = verified;
+  } else if (isPendingBatchUnpersisted(pending.batchId)) {
+    const candidateId = pending.batchId;
+    const durable = await persistExistingStabilityPendingDurable(pending, untilMs);
+    const verified = durable ? verifyCommittedStabilityCandidate(candidateId) : null;
+    if (!verified) return false;
+    pending = verified;
+  }
+
+  if (!verifyCommittedStabilityCandidate(pending.batchId)) return false;
+  const payload = buildStabilityTelemetryPayload({
+    deviceId: telemetryMonthlyId(untilMs),
+    errors: pending.errors as StabilityErrorBucket[],
+    periodStartMs: pending.periodStartMs,
+    periodEndMs: pending.periodEndMs,
+  });
+  if (!payload) {
+    // Never advance cursor for an empty/invalid stability batch (P2-1).
+    if (stillEnabled()) discardStabilityPendingBatch(untilMs);
+    return false;
+  }
+  const { hash } = serializeAndMeasure(payload);
+  if (isRetryBlocked(readGlobalV3State(untilMs).stabilityRetry, untilMs, hash)) return false;
+
+  try {
+    await post(payload);
+    if (!stillEnabled()) return false;
+    const receiptNow = untilMs + Math.max(0, Date.now() - enteredWallMs);
+    return acknowledgeStabilityPendingBatch(pending.batchId, receiptNow);
+  } catch (error) {
+    if (stillEnabled()) {
+      updateGlobalV3State((current) => ({
+        ...current,
+        stabilityRetry: computeNextRetryState(current.stabilityRetry, error, untilMs, hash),
+      }), untilMs);
+    }
+    return false;
+  }
+}
+
+export async function sendStabilityTelemetryIfDue(now = Date.now()): Promise<boolean> {
+  if (stabilityTelemetryInFlight) return stabilityTelemetryInFlight;
+  stabilityTelemetryInFlight = sendStabilityTelemetry(now).finally(() => {
+    stabilityTelemetryInFlight = null;
+  });
+  return stabilityTelemetryInFlight;
+}
+
+export function reportUpdateOutcome(input: UpdateOutcomeInput, now = Date.now()): void {
+  if (!canRecordTelemetry()) return;
+  const payload = buildUpdateOutcomePayload(input, telemetryMonthlyId(now));
+  if (!payload) return;
+  void post(payload).catch(() => {});
+}
+
 export function reportPromoClick(providerId: string): void {
-  if (isDemoMode()) return;
-  if (isTelemetryGuideBlocked() || !isTelemetryEnabled() || !providerId) return;
+  if (!canRecordTelemetry() || !providerId) return;
   void post(buildTelemetryPayload("promo_click", telemetryMonthlyId(), providerId)).catch(() => {});
 }

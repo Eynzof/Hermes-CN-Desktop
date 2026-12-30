@@ -10,7 +10,16 @@ import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import { startRemoteConfigPoller } from "@/lib/remote-config";
-import { PING_INTERVAL_MS, sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
+import {
+  PING_INTERVAL_MS,
+  sendFeatureUsageTelemetryIfDue,
+  sendStabilityTelemetryIfDue,
+  sendTelemetryPingIfDue,
+  sendTokenUsageTelemetryIfDue,
+} from "@/lib/telemetry";
+import { captureColdStartBucketOnce } from "@/lib/telemetry-payloads";
+import { clearTelemetryRouteContext, setTelemetryRouteContext } from "@/lib/telemetry-gate";
+import { useRouteVisitTelemetry } from "@/lib/telemetry-hooks";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { GatewayRuntime } from "@/components/gateway-runtime";
 import { ProfileSwitchOverlay } from "@/components/profile-switch-overlay";
@@ -279,6 +288,11 @@ export function App() {
   }, [platform, store]);
 
   const location = useLocation();
+  setTelemetryRouteContext(location.pathname, location.search);
+  useEffect(() => () => clearTelemetryRouteContext(), []);
+  useEffect(() => {
+    if (backendReady) captureColdStartBucketOnce();
+  }, [backendReady]);
   const isGuide = location.pathname === "/guide";
   const isFirstRunGuide =
     guideState === "pending" ||
@@ -287,11 +301,16 @@ export function App() {
     hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
   }, [hydrateTheme]);
   useEffect(() => startRemoteConfigPoller(), []);
+  useRouteVisitTelemetry(location.pathname, !isFirstRunGuide && keepingWorkbench);
   useEffect(() => {
     if (isFirstRunGuide) return;
     const check = () => {
       void sendTelemetryPingIfDue();
-      if (backendReady) void sendTokenUsageTelemetryIfDue();
+      void sendStabilityTelemetryIfDue();
+      if (backendReady) {
+        void sendTokenUsageTelemetryIfDue();
+        void sendFeatureUsageTelemetryIfDue();
+      }
     };
     check();
     const timer = window.setInterval(() => { if (isAppVisible()) check(); }, PING_INTERVAL_MS);

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON, raceAbort } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { withProfileQuery } from "@/lib/session-profile";
@@ -206,7 +207,10 @@ export function useAddMemoryEntry() {
       if (!result.success) throw new Error(result.error || "添加记忆失败");
       return result;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["memory"] }),
+    onSuccess: () => {
+      recordFeatureUsed("memory_builtin");
+      return qc.invalidateQueries({ queryKey: ["memory"] });
+    },
   });
 }
 
@@ -221,7 +225,10 @@ export function useUpdateMemoryEntry() {
       if (!result.success) throw new Error(result.error || "更新记忆失败");
       return result;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["memory"] }),
+    onSuccess: () => {
+      recordFeatureUsed("memory_builtin");
+      return qc.invalidateQueries({ queryKey: ["memory"] });
+    },
   });
 }
 
@@ -249,7 +256,10 @@ export function useSaveUserProfile() {
       if (!result.success) throw new Error(result.error || "保存用户画像失败");
       return result;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["memory"] }),
+    onSuccess: () => {
+      recordFeatureUsed("memory_builtin");
+      return qc.invalidateQueries({ queryKey: ["memory"] });
+    },
   });
 }
 
@@ -341,6 +351,7 @@ export function useSaveMemoryProviderConfig() {
       return saveMemoryProviderConfig(provider, values, profile);
     },
     onSuccess: (_result, input) => {
+      recordFeatureUsed("memory_external");
       qc.invalidateQueries({ queryKey: ["memory-provider-config", profile, input.provider] });
       qc.invalidateQueries({ queryKey: ["memory-provider-status", profile, input.provider] });
       qc.invalidateQueries({ queryKey: ["memory-providers", profile] });
@@ -361,6 +372,7 @@ export function useSetupMemoryProvider() {
       );
     },
     onSuccess: (_result, provider) => {
+      recordFeatureUsed("memory_external");
       qc.invalidateQueries({ queryKey: ["memory-provider-config", profile, provider] });
       qc.invalidateQueries({ queryKey: ["memory-provider-status", profile, provider] });
       qc.invalidateQueries({ queryKey: ["memory-providers", profile] });
@@ -391,6 +403,8 @@ export function useSetMemoryProvider(profileOverride?: string | null) {
       return setMemoryProvider(provider, targetProfile);
     },
     onSuccess: (_result, input) => {
+      const provider = typeof input === "string" ? input : input.provider;
+      if (provider && provider.trim()) recordFeatureUsed("memory_external");
       const targetProfile =
         typeof input === "string"
           ? defaultProfile

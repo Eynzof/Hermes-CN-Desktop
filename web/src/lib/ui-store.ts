@@ -99,12 +99,14 @@ function clone<T>(value: T): T {
   }
 }
 
-function persistLocalStorageBackup(): void {
-  if (typeof bridge()?.uiStoreSetKv === "function") return;
+function persistLocalStorageBackup(): boolean {
+  if (typeof bridge()?.uiStoreSetKv === "function") return false;
   try {
+    if (typeof localStorage === "undefined" || typeof localStorage.setItem !== "function") return false;
     localStorage.setItem(UI_STORE_BACKUP_KEY, JSON.stringify(kvCache));
+    return true;
   } catch {
-    // localStorage full or unavailable — silently skip
+    return false;
   }
 }
 
@@ -181,10 +183,11 @@ function syncLockMinGeneration(): void {
   setReconciliationMinProfileGeneration(effectiveMinNativeGeneration());
 }
 
-function canMutateUiStore(): boolean {
+function canMutateUiStore(allowActiveTelemetryTx = false): boolean {
   if (demoOverlay) return true;
   if (isReconciliationLocked() || isHydratedStoreMismatchedWithRuntime()) return false;
   if (storeState === "ready") return true;
+  if (allowActiveTelemetryTx && storeState === "loading" && activeTelemetryTxGen === generation) return true;
   if (storeState === "loading" || storeState === "failed") return false;
   return typeof bridge()?.uiStoreSnapshot !== "function";
 }
@@ -192,51 +195,36 @@ function canMutateUiStore(): boolean {
 // Native KV commands run on separate blocking tasks. Keep consent, floor and
 // progress writes ordered across rapid toggles and profile snapshot reloads.
 let telemetryWrite: Promise<unknown> | undefined;
+let telemetryTransaction: Promise<unknown> | undefined;
+let activeTelemetryTxGen: number | null = null;
 
 function isGlobalPrefKey(key: string): boolean {
-  return (
-    key.startsWith("hermes.telemetry-") ||
-    key === "hermes.hide-community-recommendations" ||
-    key === "hermes.dismissed-recommendations"
-  );
+  return key.startsWith("hermes.telemetry-") || key === "hermes.hide-community-recommendations" || key === "hermes.dismissed-recommendations";
 }
 
-function persistKey(key: string, send: () => Promise<boolean>): void {
-  if (!isGlobalPrefKey(key)) return trackWrite(send());
+function persistKey(key: string, send: () => Promise<boolean>): Promise<boolean> {
+  if (!isGlobalPrefKey(key)) { const p = send(); trackWrite(p); return p; }
   const write = telemetryWrite ? telemetryWrite.then(send, send) : send();
   telemetryWrite = write;
   trackWrite(write);
   const clear = () => { if (telemetryWrite === write) telemetryWrite = undefined; };
   void write.then(clear, clear);
+  return write;
 }
 
-function commitPersistedKey(
-  key: string,
-  op: "set" | "remove",
-  value?: unknown,
-  ownerProfile?: string,
-  isCurrentGeneration = true,
-): void {
-  if (demoOverlay || persistSuppressed) return;
-  // Fail-closed: refuse new current-generation persistence unless store is writable;
-  // pre-switch debounced flushes bound to an earlier accepted generation stay allowed (R6 P2).
-  if (isCurrentGeneration && !canMutateUiStore()) {
-    return;
-  }
+function commitPersistedKey(key: string, op: "set" | "remove", value?: unknown, ownerProfile?: string, isCurrentGeneration = true): Promise<boolean> {
+  if (demoOverlay || persistSuppressed) return Promise.resolve(false);
+  if (isCurrentGeneration && !canMutateUiStore(isGlobalPrefKey(key))) return Promise.resolve(false);
   const native = bridge();
   if (op === "set" && typeof native?.uiStoreSetKv === "function") {
     const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
-    persistKey(key, () => native.uiStoreSetKv!(payload));
-    return;
+    return persistKey(key, () => native.uiStoreSetKv!(payload));
   }
   if (op === "remove" && typeof native?.uiStoreRemoveKv === "function") {
     const payload = ownerProfile ? { key, profile: ownerProfile } : { key };
-    persistKey(key, () => native.uiStoreRemoveKv!(payload));
-    return;
+    return persistKey(key, () => native.uiStoreRemoveKv!(payload));
   }
-  if (isCurrentGeneration) {
-    persistLocalStorageBackup();
-  }
+  return Promise.resolve(isCurrentGeneration ? persistLocalStorageBackup() : false);
 }
 
 function cancelDebouncedKey(key: string): void {
@@ -253,20 +241,12 @@ export function flushDebouncedUiWrites(): void {
   debouncedWrites.clear();
   for (const [key, entry] of entries) {
     clearTimeout(entry.timer);
-    commitPersistedKey(
-      key,
-      entry.op,
-      entry.value,
-      entry.ownerProfile,
-      entry.ownerGeneration === generation,
-    );
+    commitPersistedKey(key, entry.op, entry.value, entry.ownerProfile, entry.ownerGeneration === generation);
   }
 }
 
 function ensureUnloadFlush(): void {
-  if (unloadFlushInstalled || typeof window === "undefined" || typeof window.addEventListener !== "function") {
-    return;
-  }
+  if (unloadFlushInstalled || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
   unloadFlushInstalled = true;
   window.addEventListener("pagehide", flushDebouncedUiWrites);
   window.addEventListener("beforeunload", flushDebouncedUiWrites);
@@ -274,20 +254,13 @@ function ensureUnloadFlush(): void {
 
 function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadResult> {
   if (!options && initialized) {
-    return Promise.resolve(
-      storeReadable && !profileAuthorityUnresolved
-        ? { ok: true, profile: storeProfile }
-        : { ok: false, reason: "invalid-snapshot" },
-    );
+    return Promise.resolve(storeReadable && !profileAuthorityUnresolved ? { ok: true, profile: storeProfile } : { ok: false, reason: "invalid-snapshot" });
   }
   if (!options && initPromise) return initPromise;
   const seq = ++loadSeq;
   storeState = "loading";
   const expectedProfile = options?.expectedProfile?.trim() || currentRuntimeProfile();
-  const explicitNativeGen =
-    typeof options?.expectedNativeGeneration === "number"
-      ? options.expectedNativeGeneration
-      : undefined;
+  const explicitNativeGen = typeof options?.expectedNativeGeneration === "number" ? options.expectedNativeGeneration : undefined;
   loadingProfile = expectedProfile;
   loadingProfileGeneration = explicitNativeGen ?? currentRuntimeProfileGeneration();
   const isSuperseded = (snapshotProfile?: string, snapshotGen?: number) => {
@@ -329,7 +302,9 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       if (typeof native?.uiStoreSnapshot === "function") {
         // Wait for ordering only. A rejected telemetry write must not hide the
         // authoritative snapshot (flushUiStore still surfaces persistence errors).
-        if (telemetryWrite) await telemetryWrite.catch(() => {});
+        for (let i = 0; i < 8 && (telemetryTransaction || telemetryWrite); i += 1) {
+          await (telemetryTransaction ?? telemetryWrite)!.catch(() => {});
+        }
         const snapshot = await native.uiStoreSnapshot();
         if (snapshot && typeof snapshot === "object") {
           snapshotProfile =
@@ -599,49 +574,75 @@ function trackWrite(promise: Promise<unknown> | undefined): void {
 export async function flushUiStore(): Promise<void> {
   flushDebouncedUiWrites();
   await Promise.allSettled([...pendingWrites]);
-  if (lastWriteError) {
-    const error = lastWriteError;
-    lastWriteError = undefined;
-    throw error;
-  }
+  if (lastWriteError) { const error = lastWriteError; lastWriteError = undefined; throw error; }
 }
 
 export function writeUiValue(key: string, value: unknown): boolean {
-  if (!canMutateUiStore()) {
-    console.warn(`[ui-store] Rejected write for "${key}" while store state is "${storeState}"`);
-    return false;
-  }
+  if (!canMutateUiStore()) { console.warn(`[ui-store] Rejected write for "${key}" while store state is "${storeState}"`); return false; }
   cancelDebouncedKey(key);
   (demoOverlay ? demoOverlay.kv : kvCache)[key] = clone(value);
   notify(key);
-  commitPersistedKey(key, "set", value, activeStoreProfile(), true);
+  void commitPersistedKey(key, "set", value, activeStoreProfile(), true);
   return true;
 }
 
+/** Persist `key` and resolve `true` ONLY after native `uiStoreSetKv` (or local backup) commits. */
+export function writeUiValueDurable(key: string, value: unknown): Promise<boolean> {
+  if (demoOverlay || !canMutateUiStore(isGlobalPrefKey(key))) return Promise.resolve(false);
+  cancelDebouncedKey(key); kvCache[key] = clone(value); notify(key);
+  return commitPersistedKey(key, "set", value, activeStoreProfile(), true).then((ok) => ok === true, () => false);
+}
+
+/** Remove `key` and resolve `true` ONLY after native `uiStoreRemoveKv` (or local backup) commits. */
+export function removeUiValueDurable(key: string): Promise<boolean> {
+  if (demoOverlay || !canMutateUiStore(isGlobalPrefKey(key))) return Promise.resolve(false);
+  cancelDebouncedKey(key); delete kvCache[key]; notify(key);
+  return commitPersistedKey(key, "remove", undefined, activeStoreProfile(), true).then((ok) => ok === true, () => false);
+}
+
+/** Serialize a multi-step telemetry consent transaction ahead of profile snapshot reloads and `flushUiStore`. */
+export function runTelemetryTransaction<T>(fn: () => Promise<T>): Promise<T> {
+  const originGen = generation;
+  const prev = telemetryTransaction;
+  const run = async (): Promise<T> => {
+    if (prev) await prev.catch(() => {});
+    const prevGen = activeTelemetryTxGen;
+    activeTelemetryTxGen = originGen;
+    try { return await fn(); } finally { activeTelemetryTxGen = prevGen; }
+  };
+  const tx = run();
+  telemetryTransaction = tx;
+  trackWrite(tx);
+  const clear = () => { if (telemetryTransaction === tx) telemetryTransaction = undefined; };
+  void tx.then(clear, clear);
+  return tx;
+}
+
+/** Update or clear cached keys in-memory only (no disk write) and notify affected key listeners. */
+export function patchUiCacheOnly(updates?: Record<string, unknown>, removals?: readonly string[], notifyKeys?: readonly string[]): void {
+  if (demoOverlay) return;
+  if (updates) { for (const [k, v] of Object.entries(updates)) { cancelDebouncedKey(k); kvCache[k] = clone(v); } }
+  if (removals) { for (const k of removals) { cancelDebouncedKey(k); delete kvCache[k]; } }
+  if (notifyKeys) { for (const k of notifyKeys) notify(k); }
+}
+
+export function hasNativeUiKvPersistence(): boolean { return typeof bridge()?.uiStoreSetKv === "function"; }
+
 export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): boolean {
-  if (!canMutateUiStore()) {
-    console.warn(`[ui-store] Rejected debounced write for "${key}" while store state is "${storeState}"`);
-    return false;
-  }
+  if (!canMutateUiStore()) { console.warn(`[ui-store] Rejected debounced write for "${key}" while store state is "${storeState}"`); return false; }
   cancelDebouncedKey(key);
   (demoOverlay ? demoOverlay.kv : kvCache)[key] = clone(value);
   notify(key);
   ensureUnloadFlush();
   const ownerGeneration = generation;
   const ownerProfile = activeStoreProfile();
-  const timer = setTimeout(() => {
-    debouncedWrites.delete(key);
-    commitPersistedKey(key, "set", value, ownerProfile, generation === ownerGeneration);
-  }, delayMs);
+  const timer = setTimeout(() => { debouncedWrites.delete(key); commitPersistedKey(key, "set", value, ownerProfile, generation === ownerGeneration); }, delayMs);
   debouncedWrites.set(key, { op: "set", value, ownerGeneration, ownerProfile, timer });
   return true;
 }
 
 export function removeUiValue(key: string): boolean {
-  if (!canMutateUiStore()) {
-    console.warn(`[ui-store] Rejected remove for "${key}" while store state is "${storeState}"`);
-    return false;
-  }
+  if (!canMutateUiStore()) { console.warn(`[ui-store] Rejected remove for "${key}" while store state is "${storeState}"`); return false; }
   cancelDebouncedKey(key);
   delete (demoOverlay ? demoOverlay.kv : kvCache)[key];
   notify(key);
@@ -703,6 +704,8 @@ export function __resetUiStoreForTests(
   debouncedWrites.clear();
   pendingWrites.clear();
   telemetryWrite = undefined;
+  telemetryTransaction = undefined;
+  activeTelemetryTxGen = null;
   lastWriteError = undefined;
   kvCache = clone(seed);
   initialized = options.initialized ?? true;
@@ -757,18 +760,12 @@ export async function getUiTurnStatsWindow(input: UiTurnStatsWindowQuery = {}): 
   }
 }
 
-export function recordUiEvent(
-  input: Omit<UiEventInput, "id" | "ts"> & Partial<Pick<UiEventInput, "id" | "ts">>,
-): void {
+export function recordUiEvent(input: Omit<UiEventInput, "id" | "ts"> & Partial<Pick<UiEventInput, "id" | "ts">>): void {
   if (demoOverlay) return;
   const event: UiEventInput = {
     id: input.id ?? `evt-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    ts: input.ts ?? Date.now(),
-    eventName: input.eventName,
-    sessionId: input.sessionId,
-    source: input.source,
-    props: input.props,
-    appVersion: input.appVersion,
+    ts: input.ts ?? Date.now(), eventName: input.eventName, sessionId: input.sessionId,
+    source: input.source, props: input.props, appVersion: input.appVersion,
   };
   void bridge()?.uiStoreRecordEvent?.(event).catch(() => {});
 }
@@ -777,23 +774,13 @@ export function stableTextHash(value: string | undefined): string | undefined {
   const text = (value ?? "").replace(/\s+/g, "").trim();
   if (!text) return undefined;
   let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
+  for (let i = 0; i < text.length; i += 1) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
   return hash.toString(16).padStart(8, "0");
 }
 
 function installGlobalUiStoreBridge(): void {
-  (globalThis as any).__HERMES_UI_STORE__ = {
-    get: readUiValue,
-    set: writeUiValue,
-    remove: removeUiValue,
-    subscribe: subscribeUiStore,
-  };
+  (globalThis as any).__HERMES_UI_STORE__ = { get: readUiValue, set: writeUiValue, remove: removeUiValue, subscribe: subscribeUiStore };
 }
 
-subscribeRuntimeAuthorityChanges(() => {
-  notify();
-});
+subscribeRuntimeAuthorityChanges(() => { notify(); });
 installGlobalUiStoreBridge();

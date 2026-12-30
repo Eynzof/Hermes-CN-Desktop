@@ -45,6 +45,7 @@ import {
   resolveComposerSkillCommand,
 } from "@/lib/composer-skills";
 import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   rememberAnnouncedWorkspace,
   rememberSessionWorkspace,
@@ -166,6 +167,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
     const noticeKey = promptNoticeKey(ownerProfile, target.sessionId, userId);
     let pendingSubmission: string | undefined;
     let optimisticSessionId = target.kind === "new" ? sessionId : undefined;
+    let attachmentTelemetryRecorded = false;
     const paths = new Map<string, string>();
     const files = new Map<string, FileAttachResult>();
     function requireOriginalProfile() {
@@ -436,6 +438,10 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         const prepared = await preparation.finally(() => {
           if (staging === preparation) staging = undefined;
         });
+        if (!attachmentTelemetryRecorded && payload.attachments.length > 0) {
+          attachmentTelemetryRecorded = true;
+          recordFeatureUsed("chat_attachment");
+        }
         dispatch.beforeSend();
         const liveRouteRecord = readSessionRouteFromStore(store, stagingProfile, [
           sessionId,

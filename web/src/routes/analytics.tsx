@@ -22,6 +22,7 @@ import { versionLabel } from "@/lib/build-info";
 import { formatDurationMs, formatTokPerSec, formatTokens, relativeTime } from "@/lib/format";
 import { runtime } from "@/lib/runtime";
 import { getUiTurnStatsWindow, type UiTurnStats } from "@/lib/ui-store";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   CachePerformanceChart,
   ModelTokenChart,
@@ -478,6 +479,7 @@ export function AnalyticsRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = parseAnalyticsTab(searchParams.get("tab"));
   const setActiveTab = (next: AnalyticsTab) => {
+    recordFeatureUsed("analytics_local");
     const params = new URLSearchParams(searchParams);
     if (next === "overview") params.delete("tab");
     else params.set("tab", next);
@@ -551,7 +553,7 @@ export function AnalyticsRoute() {
           }
           actions={(
             <>
-              <PeriodSwitch days={days} onChange={setDays} />
+              <PeriodSwitch days={days} onChange={(next) => { recordFeatureUsed("analytics_local"); setDays(next); }} />
               <Button
                 variant="outline"
                 size="md"

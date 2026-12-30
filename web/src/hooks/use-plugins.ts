@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { withProfileQuery } from "@/lib/session-profile";
@@ -166,8 +167,10 @@ export function useTogglePluginEnabled() {
         {},
         AgentPluginToggleResponse,
       ),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       if (!res.ok) return;
+      if (vars.enabled) recordFeatureUsed("plugins");
+      else setFeatureConfigured("plugins", false);
       void qc.invalidateQueries({ queryKey: [PLUGINS_HUB_QUERY_KEY] });
       void qc.invalidateQueries({ queryKey: [PLUGINS_CATALOG_QUERY_KEY] });
     },
@@ -181,6 +184,7 @@ export function useInstallPlugin() {
       postJSON("/api/dashboard/agent-plugins/install", body, AgentPluginInstallResponse),
     onSuccess: (res) => {
       if (!res.ok) return;
+      recordFeatureUsed("plugins");
       void qc.invalidateQueries({ queryKey: [PLUGINS_HUB_QUERY_KEY] });
       void qc.invalidateQueries({ queryKey: [PLUGINS_CATALOG_QUERY_KEY] });
     },

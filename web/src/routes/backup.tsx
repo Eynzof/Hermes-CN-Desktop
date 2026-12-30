@@ -35,6 +35,7 @@ import {
   reloadUiStoreForProfile,
 } from "@/lib/ui-store";
 import { setWebappActiveProfile } from "@/lib/webapp-auth";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { PROFILE_AWARE_QUERY_KEYS } from "@/hooks/use-profiles";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
@@ -108,6 +109,7 @@ export function BackupRoute() {
         return;
       }
       if (!result.ok) throw new Error(result.error || "导出备份失败");
+      recordFeatureUsed("backup_migration");
       const openError = await openBackupDirectory(result.backupPath);
       setMessage(
         openError
@@ -146,6 +148,7 @@ export function BackupRoute() {
         releaseProfileReconciliationLock(bridgeReconcileToken);
         throw new Error(result.error || "导入备份失败");
       }
+      if (result.ok) recordFeatureUsed("backup_migration");
       const target = result.targetProfileName ?? "restored";
 
       // Authoritative staleness check BEFORE applying runtime state, KV overrides, or
