@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
@@ -240,5 +243,24 @@ describe("侧栏 H200/H220 信息架构升级（来源筛选、渠道浮层、�
       });
     });
     expect(screen.getByTestId("loc").textContent).toBe("/tasks/im-unread?profile=work");
+  });
+
+  it("来源筛选分段按钮采用三等分等宽网格布局，禁止 flex: 1 1 auto 不等宽回归", () => {
+    const cssPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "workbench-chats-toolbar.module.css",
+    );
+    const css = readFileSync(cssPath, "utf8");
+    const segRule = css.match(/\.originSegmented\s*\{([^}]*)\}/)?.[1] ?? "";
+    const btnRule = css.match(/\.originSegBtn\s*\{([^}]*)\}/)?.[1] ?? "";
+
+    expect(segRule).toMatch(/display:\s*grid;/);
+    expect(segRule).toMatch(/grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/);
+    expect(segRule).toMatch(/align-items:\s*center;/);
+
+    expect(btnRule).toMatch(/width:\s*100%;/);
+    expect(btnRule).toMatch(/min-width:\s*0;/);
+    expect(btnRule).toMatch(/padding:\s*0;/);
+    expect(btnRule).not.toMatch(/flex:\s*1\s+1\s+auto/);
   });
 });
