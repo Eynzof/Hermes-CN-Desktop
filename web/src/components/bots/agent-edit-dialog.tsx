@@ -51,7 +51,7 @@ export function agentEditChanges(
 }
 
 /**
- * 编辑智能体：头像（挑一个内置团子，或者上传图片）、头衔、简介。模型、人设（SOUL.md）和技能在档案页里改，这里给个入口。
+ * 编辑智能体：头像（挑一个内置团子，或者上传图片）、头衔、简介。技能与更多设置在档案页里改，这里给个入口。
  */
 export function AgentEditDialog({
   agent,
@@ -120,11 +120,11 @@ export function AgentEditDialog({
             variant="ghost"
             onClick={() => {
               onClose();
-              navigate("/profiles");
+              navigate(`/profiles?profile=${encodeURIComponent(agent.name)}`);
             }}
             disabled={edit.isPending}
           >
-            模型、人设和技能在档案页改
+            技能与更多设置在档案页改
           </Button>
           <span className={s.editFooterActions}>
             <Button variant="outline" onClick={onClose} disabled={edit.isPending}>

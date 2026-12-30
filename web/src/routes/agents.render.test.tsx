@@ -1,40 +1,106 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseRoster, toAgents, botMetaOf, type RosterProfile } from "@/lib/bots/roster";
+import { modelChoiceKey, type ModelChoice } from "@/components/profiles/profile-model-select";
+
+const DEFAULT_CHOICES: ModelChoice[] = [
+  {
+    provider: "openai",
+    model: "gpt-4o",
+    label: "OpenAI · gpt-4o",
+    key: modelChoiceKey("openai", "gpt-4o"),
+  },
+  {
+    provider: "deepseek",
+    model: "deepseek-v4-flash",
+    label: "DeepSeek · deepseek-v4-flash",
+    key: modelChoiceKey("deepseek", "deepseek-v4-flash"),
+  },
+  {
+    provider: "anthropic",
+    model: "claude-sonnet-4",
+    label: "Anthropic · claude-sonnet-4",
+    key: modelChoiceKey("anthropic", "claude-sonnet-4"),
+  },
+];
 
 const h = vi.hoisted(() => ({
-  update: { mutate: vi.fn(), isPending: false, variables: undefined, error: null },
+  profiles: [] as RosterProfile[],
+  update: { mutate: vi.fn(), isPending: false, variables: undefined as { name: string } | undefined, error: null as Error | null },
   provisionChief: { mutate: vi.fn(), isPending: false, error: null as Error | null },
+  setModelMutate: vi.fn(),
+  detachFollowDefaultModel: vi.fn().mockResolvedValue(true),
+  modelChoices: [] as ModelChoice[],
+  modelsLoading: false,
+  modelsError: false,
 }));
-vi.mock("@/hooks/use-agents", async () => {
-  const roster = await import("@/lib/bots/roster");
-  const profiles = roster.parseRoster({
-    profiles: [
-      { name: "default", is_default: true },
-      { name: "alice", description: "查资料", ui_meta: { "hermes-bots": { title: "研究员" } } },
-    ],
-  });
-  const agents = roster.toAgents(profiles);
-  return {
-    useAgents: () => ({
+
+vi.mock("@/hooks/use-agents", () => ({
+  useAgents: () => {
+    const profiles = h.profiles;
+    const agents = toAgents(profiles);
+    return {
       profiles,
       agents,
-      visible: agents,
-      hidden: [],
-      others: profiles.filter((p) => !roster.botMetaOf(p)),
+      visible: agents.filter((a) => !a.hidden),
+      hidden: agents.filter((a) => a.hidden),
+      others: profiles.filter((p) => !botMetaOf(p)),
       isLoading: false,
       isError: false,
       error: null,
       refetch: vi.fn(),
-    }),
-    useOpenAgentChat: () => ({ mutate: vi.fn(), error: null }),
-    useUpdateAgent: () => h.update,
-    useProvisionChiefOfStaff: () => h.provisionChief,
-    useEditAgent: () => ({ mutate: vi.fn(), isPending: false }),
-    useAgentAvatar: () => ({ data: undefined }),
+    };
+  },
+  useOpenAgentChat: () => ({ mutate: vi.fn(), error: null }),
+  useUpdateAgent: () => h.update,
+  useProvisionChiefOfStaff: () => h.provisionChief,
+  useEditAgent: () => ({ mutate: vi.fn(), isPending: false }),
+  useAgentAvatar: () => ({ data: undefined }),
+}));
+
+vi.mock("@/hooks/use-profiles", () => ({
+  useSetProfileModel: () => ({
+    mutate: h.setModelMutate,
+    isPending: false,
+    isError: false,
+    error: null,
+  }),
+}));
+
+vi.mock("@/lib/bots/default-chief-of-staff", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/bots/default-chief-of-staff")>();
+  return {
+    ...original,
+    detachFollowDefaultModel: (...args: unknown[]) => h.detachFollowDefaultModel(...args),
   };
 });
+
+vi.mock("@/components/profiles/profile-model-select", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/components/profiles/profile-model-select")>();
+  return {
+    ...original,
+    useModelChoices: () => ({
+      choices: h.modelChoices,
+      loading: h.modelsLoading,
+      error: h.modelsError,
+    }),
+  };
+});
+
+vi.mock("@/components/profiles/profile-editors", () => ({
+  ProfileSoulDialog: ({ profile, onClose }: { profile: { name: string }; onClose: () => void }) => (
+    <div role="dialog" aria-label="编辑人格（SOUL.md）">
+      <span>{profile.name}</span>
+      <button type="button" onClick={onClose}>
+        关闭人格弹窗
+      </button>
+    </div>
+  ),
+}));
+
 vi.mock("@/components/bots/agent-create-dialog", () => ({ AgentCreateDialog: () => null }));
 
 import { AgentsRoute } from "./agents";
@@ -43,16 +109,71 @@ function Search() {
   return <output data-testid="search">{useLocation().search}</output>;
 }
 
-const renderAt = (url: string) =>
-  render(
-    <MemoryRouter initialEntries={[url]}>
-      <Routes>
-        <Route path="/agents" element={<><AgentsRoute /><Search /></>} />
-      </Routes>
-    </MemoryRouter>,
-  );
+function seedRoster(rawProfiles: unknown[]) {
+  h.profiles = parseRoster({ profiles: rawProfiles });
+}
 
-beforeEach(() => vi.clearAllMocks());
+const renderAt = (url: string) => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[url]}>
+          <Routes>
+            <Route
+              path="/agents"
+              element={
+                <>
+                  <AgentsRoute />
+                  <Search />
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  };
+};
+
+function rowByHandle(handle: string): HTMLElement {
+  const tag = screen.getByText(`@${handle}`);
+  const li = tag.closest("li");
+  if (!li) throw new Error(`row for @${handle} not found`);
+  return li;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.modelChoices = [...DEFAULT_CHOICES];
+  h.modelsLoading = false;
+  h.modelsError = false;
+  h.update.error = null;
+  h.update.isPending = false;
+  h.update.variables = undefined;
+  h.provisionChief.error = null;
+  h.provisionChief.isPending = false;
+  seedRoster([
+    {
+      name: "default",
+      is_default: true,
+      provider: "openai",
+      model: "gpt-4o",
+      description: "主工作档案",
+    },
+    {
+      name: "alice",
+      description: "查资料",
+      provider: "openai",
+      model: "gpt-4o",
+      ui_meta: { "hermes-bots": { title: "研究员", created: 2 } },
+    },
+  ]);
+});
+
 afterEach(cleanup);
 
 describe("智能体页的编辑入口", () => {
@@ -82,3 +203,236 @@ describe("智能体页的编辑入口", () => {
   });
 });
 
+describe("智能体管理页重构（H267）", () => {
+  it("移除「对话」与可见行的「从侧栏隐藏」，仅已隐藏行保留「在侧栏显示」，且简介行不再重复拼接模型名", () => {
+    seedRoster([
+      {
+        name: "default",
+        is_default: true,
+        provider: "openai",
+        model: "gpt-4o",
+        description: "主工作档案",
+      },
+      {
+        name: "alice",
+        description: "查资料",
+        provider: "openai",
+        model: "gpt-4o",
+        ui_meta: { "hermes-bots": { title: "研究员", created: 2 } },
+      },
+      {
+        name: "carol",
+        description: "做审校",
+        provider: "deepseek",
+        model: "deepseek-v4-flash",
+        ui_meta: { "hermes-bots": { title: "审校员", hidden: true, created: 1 } },
+      },
+    ]);
+
+    renderAt("/agents");
+
+    expect(screen.queryByRole("button", { name: "对话" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "从侧栏隐藏" })).toBeNull();
+
+    const aliceRow = rowByHandle("alice");
+    expect(within(aliceRow).queryByRole("button", { name: "在侧栏显示" })).toBeNull();
+    expect(within(aliceRow).getByRole("button", { name: "人设" })).toBeTruthy();
+    expect(within(aliceRow).getByRole("button", { name: "编辑" })).toBeTruthy();
+    expect(within(aliceRow).getByRole("button", { name: "移出名册" })).toBeTruthy();
+    expect(within(aliceRow).getByText("查资料")).toBeTruthy();
+    expect(within(aliceRow).queryByText(/查资料\s*·\s*gpt-4o/)).toBeNull();
+
+    const carolRow = rowByHandle("carol");
+    const showBtn = within(carolRow).getByRole("button", { name: "在侧栏显示" });
+    fireEvent.click(showBtn);
+    expect(h.update.mutate).toHaveBeenCalledWith({
+      name: "carol",
+      patch: { hidden: false },
+    });
+
+    // 其他档案区域保持清爽，并展示其当前模型标签
+    const defaultRow = rowByHandle("hermes");
+    expect(within(defaultRow).getByText("openai · gpt-4o")).toBeTruthy();
+    expect(within(defaultRow).getByRole("button", { name: "设为智能体" })).toBeTruthy();
+  });
+
+  it("点「人设」就地弹出 ProfileSoulDialog，关闭后卸载弹窗", () => {
+    renderAt("/agents");
+    const aliceRow = rowByHandle("alice");
+
+    expect(screen.queryByRole("dialog", { name: "编辑人格（SOUL.md）" })).toBeNull();
+    fireEvent.click(within(aliceRow).getByRole("button", { name: "人设" }));
+
+    const dialog = screen.getByRole("dialog", { name: "编辑人格（SOUL.md）" });
+    expect(dialog.textContent).toContain("alice");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭人格弹窗" }));
+    expect(screen.queryByRole("dialog", { name: "编辑人格（SOUL.md）" })).toBeNull();
+  });
+
+  it("行内快速切换模型：乐观更新且保存中仅禁用当前行并展示加载态，不锁死其他行", () => {
+    seedRoster([
+      {
+        name: "alice",
+        description: "查资料",
+        provider: "openai",
+        model: "gpt-4o",
+        ui_meta: { "hermes-bots": { title: "研究员", created: 2 } },
+      },
+      {
+        name: "bob",
+        description: "写代码",
+        provider: "deepseek",
+        model: "deepseek-v4-flash",
+        ui_meta: { "hermes-bots": { title: "工程师", created: 1 } },
+      },
+    ]);
+
+    renderAt("/agents");
+
+    const aliceRow = rowByHandle("alice");
+    const bobRow = rowByHandle("bob");
+    const aliceSelect = within(aliceRow).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+    const bobSelect = within(bobRow).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+
+    expect(aliceSelect.value).toBe(modelChoiceKey("openai", "gpt-4o"));
+    expect(bobSelect.value).toBe(modelChoiceKey("deepseek", "deepseek-v4-flash"));
+
+    const nextKey = modelChoiceKey("anthropic", "claude-sonnet-4");
+    fireEvent.change(aliceSelect, { target: { value: nextKey } });
+
+    expect(h.setModelMutate).toHaveBeenCalledWith(
+      { name: "alice", provider: "anthropic", model: "claude-sonnet-4" },
+      expect.objectContaining({
+        onSuccess: expect.any(Function),
+        onError: expect.any(Function),
+      }),
+    );
+
+    // 保存中：当前行乐观展示新值、被禁用且显示轻量加载态；其他行不受影响
+    expect(aliceSelect.value).toBe(nextKey);
+    expect(aliceSelect.disabled).toBe(true);
+    expect(within(aliceRow).getByRole("status", { name: "正在保存模型" })).toBeTruthy();
+    expect(bobSelect.disabled).toBe(false);
+    expect(within(bobRow).queryByRole("status", { name: "正在保存模型" })).toBeNull();
+
+    // 成功后解除加载态并保持新值
+    const options = h.setModelMutate.mock.calls[0]![1] as { onSuccess?: () => void };
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(aliceSelect.disabled).toBe(false);
+    expect(within(aliceRow).queryByRole("status", { name: "正在保存模型" })).toBeNull();
+    expect(aliceSelect.value).toBe(nextKey);
+  });
+
+  it("行内切换模型失败时回滚当前行选择器并显示错误横幅", () => {
+    renderAt("/agents");
+    const aliceRow = rowByHandle("alice");
+    const aliceSelect = within(aliceRow).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+
+    const initialKey = modelChoiceKey("openai", "gpt-4o");
+    const nextKey = modelChoiceKey("anthropic", "claude-sonnet-4");
+    fireEvent.change(aliceSelect, { target: { value: nextKey } });
+
+    const options = h.setModelMutate.mock.calls[0]![1] as { onError?: (err: Error) => void };
+    act(() => {
+      options.onError?.(new Error("配额不足"));
+    });
+
+    expect(aliceSelect.disabled).toBe(false);
+    expect(aliceSelect.value).toBe(initialKey);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("研究员");
+    expect(alert.textContent).toContain("配额不足");
+  });
+
+  it("为默认幕僚长切换独立模型成功后调用 detachFollowDefaultModel", () => {
+    seedRoster([
+      {
+        name: "chief-of-staff",
+        description: "长期个人幕僚",
+        provider: "openai",
+        model: "gpt-4o",
+        ui_meta: {
+          "hermes-bots": {
+            title: "幕僚长",
+            builtinTemplate: "chief-of-staff",
+            followDefaultModel: true,
+            created: 3,
+          },
+        },
+      },
+    ]);
+
+    const { queryClient } = renderAt("/agents");
+    const chiefRow = rowByHandle("chief-of-staff");
+    const select = within(chiefRow).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+
+    const nextKey = modelChoiceKey("deepseek", "deepseek-v4-flash");
+    fireEvent.change(select, { target: { value: nextKey } });
+
+    expect(h.setModelMutate).toHaveBeenCalledWith(
+      { name: "chief-of-staff", provider: "deepseek", model: "deepseek-v4-flash" },
+      expect.any(Object),
+    );
+    const options = h.setModelMutate.mock.calls[0]![1] as { onSuccess?: () => void };
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(h.detachFollowDefaultModel).toHaveBeenCalledWith(
+      "chief-of-staff",
+      expect.objectContaining({ queryClient }),
+    );
+  });
+
+  it("当前模型不在候选列表中或无可用服务商时仍清晰展示当前值/提示", () => {
+    h.modelChoices = [DEFAULT_CHOICES[0]!];
+    seedRoster([
+      {
+        name: "alice",
+        description: "自定义中转模型",
+        provider: "custom-relay",
+        model: "my-local-model",
+        ui_meta: { "hermes-bots": { title: "中转研究员", created: 3 } },
+      },
+      {
+        name: "bob",
+        description: "旧配置只有模型名",
+        model: "legacy-only-model",
+        ui_meta: { "hermes-bots": { title: "旧版助手", created: 2 } },
+      },
+      {
+        name: "carol",
+        description: "还没配模型",
+        ui_meta: { "hermes-bots": { title: "空白助手", created: 1 } },
+      },
+    ]);
+
+    renderAt("/agents");
+
+    const aliceSelect = within(rowByHandle("alice")).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+    expect(aliceSelect.value).toBe(modelChoiceKey("custom-relay", "my-local-model"));
+    expect(aliceSelect.selectedOptions[0]?.textContent).toBe("custom-relay · my-local-model");
+
+    const bobSelect = within(rowByHandle("bob")).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+    expect(bobSelect.value).toBe("");
+    expect(bobSelect.selectedOptions[0]?.textContent).toBe("legacy-only-model");
+
+    const carolSelect = within(rowByHandle("carol")).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+    expect(carolSelect.value).toBe("");
+    expect(carolSelect.selectedOptions[0]?.textContent).toBe("未指定模型");
+
+    cleanup();
+    h.modelChoices = [];
+    renderAt("/agents");
+    const noChoiceCarol = within(rowByHandle("carol")).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+    expect(noChoiceCarol.disabled).toBe(true);
+    expect(noChoiceCarol.selectedOptions[0]?.textContent).toBe("未配置可用模型");
+    const noChoiceAlice = within(rowByHandle("alice")).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
+    expect(noChoiceAlice.disabled).toBe(true);
+    expect(noChoiceAlice.selectedOptions[0]?.textContent).toBe("custom-relay · my-local-model");
+  });
+});

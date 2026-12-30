@@ -166,15 +166,50 @@ test("新建智能体：进名册、打开常驻对话、假模型回复、@ 补
   await composer(page).press("Escape");
   await composer(page).fill("");
 
-  // BOT-03：从智能体页、侧栏再打开，都是名册登记的那一个常驻对话，前面的对话还在，不会另建。
+  // H267：/agents 管理页聚焦管理动作（行内模型选择器 + 人设 + 编辑 + 移出名册），移除与侧栏重复的「对话」「从侧栏隐藏」；
+  // 若从侧栏隐藏了某个智能体，管理页保留「在侧栏显示」恢复入口。
   await page.goto("/agents");
-  await pageRow(page, "智能体", NEW).getByRole("button", { name: "对话", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/tasks/${encodeURIComponent(botChatId)}\\?profile=${NEW}$`));
-  expect(sessionIdOf(page)).toBe(botChatId);
-  await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("bot-chat-e2e-hello");
-  await page.goto("/agents");
+  const newRow = pageRow(page, "智能体", NEW);
+  await expect(newRow.getByRole("button", { name: "对话", exact: true })).toHaveCount(0);
+  await expect(newRow.getByRole("button", { name: "从侧栏隐藏", exact: true })).toHaveCount(0);
+  await expect(newRow.getByRole("combobox", { name: "模型" })).toBeVisible();
+  await newRow.getByRole("button", { name: "人设", exact: true }).click();
+  const rowSoul = page.getByRole("dialog", { name: /编辑人格（SOUL\.md）/ });
+  await expect(rowSoul).toContainText(NEW);
+  await page.keyboard.press("Escape");
+  await expect(rowSoul).toBeHidden();
+
+  // 窄窗（960×680）与桌面窗（1280×800 / 1440×900）下均不得产生横向溢出。
+  const prevViewport = page.viewportSize();
+  try {
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1280, height: 800 },
+      { width: 960, height: 680 },
+    ]) {
+      await page.setViewportSize(vp);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow, `viewport ${vp.width}x${vp.height} horizontal overflow`).toBeLessThanOrEqual(1);
+    }
+  } finally {
+    if (prevViewport) await page.setViewportSize(prevViewport);
+  }
+
+  // 从侧栏菜单隐藏后，管理页显示「在侧栏显示」恢复入口；点击后回到侧栏。
+  const sideRow = sidebarRoster(page).locator(`[title="和 ${NEW_TITLE} 的常驻对话"]`);
+  await sideRow.hover();
+  await sidebarRoster(page).getByRole("button", { name: `${NEW_TITLE} 的操作`, exact: true }).click();
+  await page.getByRole("menuitem", { name: /从侧栏隐藏/ }).click();
+  await expect(sidebarRoster(page).getByText(NEW_TITLE, { exact: true })).toHaveCount(0);
+  await expect(newRow.getByRole("button", { name: "在侧栏显示", exact: true })).toBeVisible();
+  await newRow.getByRole("button", { name: "在侧栏显示", exact: true }).click();
+  await expect(newRow.getByRole("button", { name: "在侧栏显示", exact: true })).toHaveCount(0);
+  await expect(sidebarRoster(page).getByText(NEW_TITLE, { exact: true })).toBeVisible();
+
+  // BOT-03：从侧栏再次打开，仍是名册登记的那一个常驻对话，前面的对话还在，不会另建。
   await sidebarRoster(page).getByText(NEW_TITLE, { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/tasks/${encodeURIComponent(botChatId)}\\?profile=${NEW}$`));
+  expect(sessionIdOf(page)).toBe(botChatId);
   await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("bot-chat-e2e-hello");
   const after = (await rosterRow(NEW))!.canonical_session!;
   expect(after.resolved_id || after.id).toBe(botChatId);
@@ -280,7 +315,9 @@ test("移出名册后档案还在，重新设为智能体打开的还是原来�
 
   await pageRow(page, "其他档案", NEW).getByRole("button", { name: "设为智能体" }).click();
   await expect(pageRow(page, "智能体", NEW)).toBeVisible();
-  await pageRow(page, "智能体", NEW).getByRole("button", { name: "对话", exact: true }).click();
+  // 移出名册会清空 hermes-bots 里的头衔，重新设为智能体后侧栏按档案名显示。
+  await expect(sidebarRoster(page).getByText(NEW, { exact: true })).toBeVisible();
+  await sidebarRoster(page).getByText(NEW, { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/tasks/${encodeURIComponent(botChatId!)}\\?profile=${NEW}$`));
   await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("bot-chat-e2e-hello");
 });
