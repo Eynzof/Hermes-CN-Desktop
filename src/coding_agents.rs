@@ -1,4 +1,4 @@
-//! 编程Agent CLI（Claude Code / Codex / DSH / Gemini CLI）的深度检测：安装状态、版本、登录态。
+//! 编程Agent CLI（DSH / Codex / Antigravity CLI / Claude Code）的深度检测：安装状态、版本、登录态。
 //!
 //! 与 environment.rs 的声明式工具体检互补：那边只做 PATH 快检行，这里为
 //! 「编程Agent」设置页提供更完整的状态——覆盖 PATH 之外的常见安装点
@@ -12,7 +12,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use crate::environment::{find_on_path, now_ms, probe_commands};
+use crate::environment::{find_on_path, now_ms, CommandProbe};
 
 pub const CLAUDE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 pub const CODEX_KEYCHAIN_SERVICE: &str = "Codex Auth";
@@ -78,11 +78,11 @@ pub(crate) fn dsh_config_dir(env_override: Option<&str>, home: &Path) -> PathBuf
     }
 }
 
-/// Gemini CLI 配置目录：GEMINI_CLI_HOME 显式优先，否则 ~/.gemini。
-pub(crate) fn gemini_config_dir(env_override: Option<&str>, home: &Path) -> PathBuf {
+/// Antigravity CLI 配置目录：ANTIGRAVITY_CLI_HOME 显式优先，否则 ~/.gemini/antigravity-cli。
+pub(crate) fn antigravity_config_dir(env_override: Option<&str>, home: &Path) -> PathBuf {
     match env_override.map(str::trim) {
         Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => home.join(".gemini"),
+        _ => home.join(".gemini/antigravity-cli"),
     }
 }
 
@@ -234,27 +234,36 @@ fn detect_dsh_login(config_dir: &Path) -> (CodingAgentLoginState, Option<String>
     )
 }
 
-fn detect_gemini_login(config_dir: &Path) -> (CodingAgentLoginState, Option<String>) {
-    // 只检查文件存在性，不读取 OAuth token 内容。
-    let oauth_file = config_dir.join("oauth_creds.json");
-    let accounts_file = config_dir.join("google_accounts.json");
-    if oauth_file.is_file() || accounts_file.is_file() {
-        return (
-            CodingAgentLoginState::LoggedIn,
-            Some("已检测到 ~/.gemini 登录凭据文件".into()),
-        );
-    }
-    if std::env::var_os("GEMINI_API_KEY").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("GOOGLE_API_KEY").is_some_and(|v| !v.is_empty())
+fn detect_antigravity_login(
+    config_dir: &Path,
+    home: &Path,
+    env_is_set: impl Fn(&str) -> bool,
+) -> (CodingAgentLoginState, Option<String>) {
+    // 只查文件元数据，不打开 token。旧版 Google 凭据始终相对用户主目录定位。
+    if std::fs::metadata(config_dir.join("antigravity-oauth-token"))
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
     {
         return (
             CodingAgentLoginState::LoggedIn,
-            Some("已检测到 GEMINI_API_KEY / GOOGLE_API_KEY 环境变量".into()),
+            Some("已检测到 Antigravity 登录凭据".into()),
+        );
+    }
+    let legacy = home.join(".gemini");
+    if legacy.join("oauth_creds.json").is_file() || legacy.join("google_accounts.json").is_file() {
+        return (
+            CodingAgentLoginState::LoggedIn,
+            Some("已检测到 Google 账号凭据".into()),
+        );
+    }
+    if env_is_set("GEMINI_API_KEY") || env_is_set("GOOGLE_API_KEY") {
+        return (
+            CodingAgentLoginState::LoggedIn,
+            Some("已配置 Google API Key 环境变量".into()),
         );
     }
     (
         CodingAgentLoginState::NotLoggedIn,
-        Some("未发现登录凭据，运行 gemini 完成登录或配置 GEMINI_API_KEY".into()),
+        Some("未发现登录凭据，运行 agy 完成登录".into()),
     )
 }
 
@@ -285,13 +294,24 @@ pub(crate) fn dsh_binary_candidates(home: &Path) -> Vec<String> {
     ]
 }
 
-pub(crate) fn gemini_binary_candidates(home: &Path) -> Vec<String> {
-    vec![
-        "gemini".to_string(),
-        home.join(".local/bin/gemini")
-            .to_string_lossy()
-            .into_owned(),
-    ]
+fn antigravity_binary_candidates(home: &Path) -> Vec<String> {
+    let mut candidates = vec!["agy".to_string()];
+    #[cfg(windows)]
+    candidates.extend(["agy.exe".to_string(), "agy.cmd".to_string()]);
+    for dir in [
+        home.join(".local/bin"),
+        home.join(".gemini/antigravity-cli/bin"),
+    ] {
+        // 含目录的路径不会自动补 PATHEXT。
+        #[cfg(windows)]
+        for name in ["agy.exe", "agy.cmd"] {
+            candidates.push(dir.join(name).to_string_lossy().into_owned());
+        }
+        candidates.push(dir.join("agy").to_string_lossy().into_owned());
+    }
+    #[cfg(unix)]
+    candidates.push("/usr/bin/agy".into());
+    candidates
 }
 
 /// 纯路径存在性探测：仅查 PATH 与常见安装点，绝不执行 `--version`。
@@ -313,13 +333,17 @@ pub struct LocalCliPresence {
 pub fn collect_cli_presence_only() -> Vec<LocalCliPresence> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let specs: [(&str, &str, Vec<String>); 4] = [
-        ("codex", "Codex CLI", codex_binary_candidates(&home)),
         (
             "dsh",
-            "DSH (DeepSeek Harness)",
+            "DeepSeek Harness (DSH)",
             dsh_binary_candidates(&home),
         ),
-        ("gemini", "Gemini CLI", gemini_binary_candidates(&home)),
+        ("codex", "Codex", codex_binary_candidates(&home)),
+        (
+            "antigravity",
+            "Antigravity CLI (AGY)",
+            antigravity_binary_candidates(&home),
+        ),
         (
             "claude-code",
             "Claude Code",
@@ -341,25 +365,31 @@ pub fn collect_cli_presence_only() -> Vec<LocalCliPresence> {
 }
 
 pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
+    collect_coding_agents_check_with(crate::environment::probe_commands)
+}
+
+fn collect_coding_agents_check_with(
+    probe_commands: impl Fn(&[&str], &[&str]) -> CommandProbe + Sync,
+) -> CodingAgentsCheckResult {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
 
     let claude_dir = claude_config_dir(std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref(), &home);
     let codex_dir = codex_config_dir(std::env::var("CODEX_HOME").ok().as_deref(), &home);
     let dsh_dir = dsh_config_dir(std::env::var("DSH_HOME").ok().as_deref(), &home);
-    let gemini_dir = gemini_config_dir(std::env::var("GEMINI_CLI_HOME").ok().as_deref(), &home);
+    let agy_dir =
+        antigravity_config_dir(std::env::var("ANTIGRAVITY_CLI_HOME").ok().as_deref(), &home);
 
-    let claude_candidates = claude_binary_candidates(&home);
-    let codex_candidates = codex_binary_candidates(&home);
-    let dsh_candidates = dsh_binary_candidates(&home);
-    let gemini_candidates = gemini_binary_candidates(&home);
+    let probe_version = |candidates: Vec<String>| {
+        let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        probe_commands(&refs, &["--version"])
+    };
 
     // Run all 4 CLI `--version` probes and conditional Keychain / credential
     // metadata checks in parallel so aggregate latency is bounded by the
     // slowest single agent rather than the sum of all 4.
-    let (claude_status, codex_status, dsh_status, gemini_status) = std::thread::scope(|scope| {
+    let agents = std::thread::scope(|scope| {
         let claude_handle = scope.spawn(|| {
-            let refs: Vec<&str> = claude_candidates.iter().map(String::as_str).collect();
-            let probe = probe_commands(&refs, &["--version"]);
+            let probe = probe_version(claude_binary_candidates(&home));
             let (login_state, login_detail) = if probe.found {
                 detect_claude_login(&claude_dir)
             } else {
@@ -381,8 +411,7 @@ pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
         });
 
         let codex_handle = scope.spawn(|| {
-            let refs: Vec<&str> = codex_candidates.iter().map(String::as_str).collect();
-            let probe = probe_commands(&refs, &["--version"]);
+            let probe = probe_version(codex_binary_candidates(&home));
             let (login_state, login_detail) = if probe.found {
                 detect_codex_login(&codex_dir)
             } else {
@@ -405,8 +434,7 @@ pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
         });
 
         let dsh_handle = scope.spawn(|| {
-            let refs: Vec<&str> = dsh_candidates.iter().map(String::as_str).collect();
-            let probe = probe_commands(&refs, &["--version"]);
+            let probe = probe_version(dsh_binary_candidates(&home));
             let (login_state, login_detail) = if probe.found {
                 detect_dsh_login(&dsh_dir)
             } else {
@@ -428,41 +456,47 @@ pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
             }
         });
 
-        let gemini_handle = scope.spawn(|| {
-            let refs: Vec<&str> = gemini_candidates.iter().map(String::as_str).collect();
-            let probe = probe_commands(&refs, &["--version"]);
+        let agy_handle = scope.spawn(|| {
+            let probe = probe_version(antigravity_binary_candidates(&home));
             let (login_state, login_detail) = if probe.found {
-                detect_gemini_login(&gemini_dir)
+                detect_antigravity_login(&agy_dir, &home, |key| {
+                    std::env::var_os(key).is_some_and(|value| !value.is_empty())
+                })
             } else {
                 (CodingAgentLoginState::Unknown, None)
             };
             CodingAgentStatus {
-                id: "gemini".into(),
-                label: "Gemini CLI".into(),
+                id: "antigravity".into(),
+                label: "Antigravity CLI (AGY)".into(),
                 installed: probe.found,
                 version: probe.version.or(probe.error),
                 path: probe.path.map(|p| p.to_string_lossy().into_owned()),
                 login_state,
                 login_detail,
-                config_dir: gemini_dir.to_string_lossy().into_owned(),
-                skill_name: "gemini-cli".into(),
-                install_hint: "npm install -g @google/gemini-cli".into(),
-                login_hint: "运行 gemini 完成登录，或配置 GEMINI_API_KEY 环境变量".into(),
+                config_dir: agy_dir.to_string_lossy().into_owned(),
+                skill_name: "antigravity-cli".into(),
+                install_hint: if cfg!(windows) {
+                    "irm https://antigravity.google/cli/install.ps1 | iex"
+                } else {
+                    "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+                }
+                .into(),
+                login_hint: "运行 agy 按提示完成 Google 账号登录".into(),
             }
         });
 
-        (
-            claude_handle.join().expect("claude agent probe panicked"),
-            codex_handle.join().expect("codex agent probe panicked"),
+        vec![
             dsh_handle.join().expect("dsh agent probe panicked"),
-            gemini_handle.join().expect("gemini agent probe panicked"),
-        )
+            codex_handle.join().expect("codex agent probe panicked"),
+            agy_handle.join().expect("agy agent probe panicked"),
+            claude_handle.join().expect("claude agent probe panicked"),
+        ]
     });
 
     CodingAgentsCheckResult {
         generated_at_ms: now_ms(),
         platform: std::env::consts::OS.to_string(),
-        agents: vec![claude_status, codex_status, dsh_status, gemini_status],
+        agents,
     }
 }
 
@@ -568,12 +602,138 @@ mod tests {
         assert_eq!(codex[0], "codex");
         let dsh = dsh_binary_candidates(home);
         assert_eq!(dsh[0], "dsh");
-        let gemini = gemini_binary_candidates(home);
-        assert_eq!(gemini[0], "gemini");
     }
 
     #[test]
-    fn dsh_and_gemini_config_dirs_and_zero_secret_login_detection() {
+    #[serial_test::serial]
+    fn coding_agents_and_presence_share_product_order() {
+        let expected = [
+            ("dsh", "DeepSeek Harness (DSH)"),
+            ("codex", "Codex"),
+            ("antigravity", "Antigravity CLI (AGY)"),
+            ("claude-code", "Claude Code"),
+        ];
+        // 不调用测试机的真实 CLI，也不访问其凭据。
+        let result = collect_coding_agents_check_with(|_, args| {
+            assert_eq!(args, ["--version"]);
+            crate::environment::probe_commands(&[], args)
+        });
+        assert_eq!(
+            result
+                .agents
+                .iter()
+                .map(|a| (a.id.as_str(), a.label.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let agy = &result.agents[2];
+        assert_eq!(agy.skill_name, "antigravity-cli");
+        assert_eq!(agy.login_hint, "运行 agy 按提示完成 Google 账号登录");
+        #[cfg(windows)]
+        assert_eq!(
+            agy.install_hint,
+            "irm https://antigravity.google/cli/install.ps1 | iex"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            agy.install_hint,
+            "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+        );
+        let presence = collect_cli_presence_only();
+        assert_eq!(
+            presence
+                .iter()
+                .map(|a| (a.id.as_str(), a.label.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn agy_binary_candidates_cover_path_and_common_install_locations() {
+        let home = Path::new("/home/u");
+        let candidates = antigravity_binary_candidates(home);
+        assert_eq!(candidates[0], "agy");
+        for dir in [
+            home.join(".local/bin"),
+            home.join(".gemini/antigravity-cli/bin"),
+        ] {
+            assert!(candidates
+                .iter()
+                .any(|path| Path::new(path) == dir.join("agy")));
+            #[cfg(windows)]
+            for name in ["agy.exe", "agy.cmd"] {
+                assert!(candidates
+                    .iter()
+                    .any(|path| Path::new(path) == dir.join(name)));
+            }
+        }
+        #[cfg(unix)]
+        assert!(candidates.contains(&"/usr/bin/agy".to_string()));
+    }
+
+    #[test]
+    fn agy_config_dir_prefers_explicit_home() {
+        let home = Path::new("/home/u");
+        assert_eq!(
+            antigravity_config_dir(Some(" /custom/agy "), home),
+            PathBuf::from("/custom/agy")
+        );
+        for value in [None, Some("  ")] {
+            assert_eq!(
+                antigravity_config_dir(value, home),
+                home.join(".gemini/antigravity-cli")
+            );
+        }
+    }
+
+    #[test]
+    fn agy_login_uses_only_nonempty_token_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("custom");
+        let token = config.join("antigravity-oauth-token");
+        std::fs::create_dir_all(&token).unwrap();
+        let login = || detect_antigravity_login(&config, dir.path(), |_| false);
+        assert_eq!(login().0, CodingAgentLoginState::NotLoggedIn);
+        assert!(login().1.unwrap().contains("agy"));
+        std::fs::remove_dir(&token).unwrap();
+        std::fs::write(&token, []).unwrap();
+        assert_eq!(login().0, CodingAgentLoginState::NotLoggedIn);
+
+        std::fs::write(&token, b"\xffAGY_TEST_MARKER").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let (state, detail) = login();
+        assert_eq!(state, CodingAgentLoginState::LoggedIn);
+        assert!(!detail.unwrap_or_default().contains("AGY_TEST_MARKER"));
+    }
+
+    #[test]
+    fn agy_login_accepts_legacy_google_files_and_api_key_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join("custom");
+        let legacy = home.join(".gemini");
+        std::fs::create_dir(&legacy).unwrap();
+        for filename in ["oauth_creds.json", "google_accounts.json"] {
+            let path = legacy.join(filename);
+            std::fs::write(&path, "{}").unwrap();
+            let (state, _) = detect_antigravity_login(&config, home, |_| false);
+            assert_eq!(state, CodingAgentLoginState::LoggedIn);
+            std::fs::remove_file(path).unwrap();
+        }
+        for name in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+            let (state, _) = detect_antigravity_login(&config, home, |key| key == name);
+            assert_eq!(state, CodingAgentLoginState::LoggedIn);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn dsh_config_dir_and_zero_secret_login_detection() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
 
@@ -583,25 +743,12 @@ mod tests {
         );
         assert_eq!(dsh_config_dir(None, home), home.join(".dsh"));
 
-        assert_eq!(
-            gemini_config_dir(Some("/custom/gemini"), home),
-            PathBuf::from("/custom/gemini")
-        );
-        assert_eq!(gemini_config_dir(None, home), home.join(".gemini"));
-
         let dsh_dir = home.join("dsh-cfg");
         std::fs::create_dir_all(&dsh_dir).unwrap();
         std::fs::write(dsh_dir.join(".credentials.yaml"), "deepseek: sk-dummy\n").unwrap();
         let (state, detail) = detect_dsh_login(&dsh_dir);
         assert_eq!(state, CodingAgentLoginState::LoggedIn);
         assert!(detail.unwrap().contains(".credentials.yaml"));
-
-        let gemini_dir = home.join("gemini-cfg");
-        std::fs::create_dir_all(&gemini_dir).unwrap();
-        std::fs::write(gemini_dir.join("oauth_creds.json"), "{}").unwrap();
-        let (state, detail) = detect_gemini_login(&gemini_dir);
-        assert_eq!(state, CodingAgentLoginState::LoggedIn);
-        assert!(detail.unwrap().contains("~/.gemini"));
 
         // Path-only probe finds an existing file without executing it.
         let fake_bin = home.join("fake-dsh");

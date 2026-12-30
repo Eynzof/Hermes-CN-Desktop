@@ -295,8 +295,19 @@
 
 /* ── 本机 MCP 选择导入弹窗 ── */
 .discoveryDialog {
-  width: 620px;
-  max-width: calc(100vw - 32px);
+  width: min(760px, calc(100vw - 48px));
+  max-height: min(800px, calc(100vh - 72px));
+}
+
+.discoveryDialog .dialogHead,
+.discoveryDialog .dialogFoot {
+  flex-shrink: 0;
+}
+
+.discoveryDialog .dialogBody {
+  min-height: 0;
+  gap: 12px;
+  padding-block: 12px;
 }
 
 .discoveryToolbar {
@@ -315,7 +326,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 360px;
+  min-height: 0;
+  max-height: min(580px, calc(100vh - 280px));
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -324,7 +336,7 @@
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 12px;
+  padding: 8px 12px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
@@ -359,7 +371,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .discoveryEnvRow {
@@ -373,7 +385,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
+  padding: 0 8px;
   border-radius: var(--h-radius-xs);
   border: 1px solid var(--h-line);
   background: var(--h-bg-chip);

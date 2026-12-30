@@ -273,12 +273,12 @@ fn probe_codex(
         (true, true) => (
             LocalSubscriptionPresenceSignal::Detected,
             LocalSubscriptionEvidenceKind::BinaryAndMarker,
-            "检测到本机已安装 Codex CLI 并存在配置痕迹（仅存在性探测，未读取密钥）",
+            "检测到本机已安装 Codex CLI 并存在配置痕迹",
         ),
         (false, true) => (
             LocalSubscriptionPresenceSignal::Detected,
             LocalSubscriptionEvidenceKind::ConfigMarker,
-            "检测到本机存在 Codex 配置痕迹（仅存在性探测，未读取密钥）",
+            "检测到本机存在 Codex 配置痕迹",
         ),
         (true, false) => (
             LocalSubscriptionPresenceSignal::InstalledOnly,
@@ -339,17 +339,17 @@ fn probe_antigravity(
         (true, _, true) => (
             LocalSubscriptionPresenceSignal::Detected,
             LocalSubscriptionEvidenceKind::BinaryAndMarker,
-            "检测到本机已安装 Antigravity (AGY) 并存在配置目录（仅存在性探测，未读取密钥）",
+            "检测到本机已安装 Antigravity (AGY) 并存在配置目录",
         ),
         (false, true, true) => (
             LocalSubscriptionPresenceSignal::Detected,
             LocalSubscriptionEvidenceKind::AppAndMarker,
-            "检测到本机已安装 Antigravity 应用并存在配置目录（仅存在性探测，未读取密钥）",
+            "检测到本机已安装 Antigravity 应用并存在配置目录",
         ),
         (false, false, true) => (
             LocalSubscriptionPresenceSignal::Detected,
             LocalSubscriptionEvidenceKind::ConfigMarker,
-            "检测到本机存在 Antigravity (AGY) 配置目录（仅存在性探测，未读取密钥）",
+            "检测到本机存在 Antigravity (AGY) 配置目录",
         ),
         (true, _, false) => (
             LocalSubscriptionPresenceSignal::InstalledOnly,
@@ -398,12 +398,12 @@ fn probe_gemini_cli(
         (true, true) => (
             LocalSubscriptionPresenceSignal::Detected,
             LocalSubscriptionEvidenceKind::BinaryAndMarker,
-            "检测到本机已安装 Gemini CLI 并存在凭据文件（仅存在性探测，未读取密钥）",
+            "检测到本机已安装 Gemini CLI 并存在凭据文件",
         ),
         (false, true) => (
             LocalSubscriptionPresenceSignal::Detected,
             LocalSubscriptionEvidenceKind::ConfigMarker,
-            "检测到本机存在 Gemini CLI 凭据文件（仅存在性探测，未读取密钥）",
+            "检测到本机存在 Gemini CLI 凭据文件",
         ),
         (true, false) => (
             LocalSubscriptionPresenceSignal::InstalledOnly,
@@ -547,6 +547,8 @@ mod tests {
         assert!(!serialized.contains(&home.to_string_lossy().to_string()));
 
         assert_eq!(res.tools.len(), 4);
+        assert!(!serialized.contains("仅存在性探测"));
+        assert!(!serialized.contains("未读取密钥"));
 
         let codex = res.tools.iter().find(|t| t.id == "codex").unwrap();
         assert_eq!(codex.installed, true);
