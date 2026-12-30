@@ -296,6 +296,29 @@ export function WebSearchRoute() {
             </div>
           </section>
 
+          <section className={s.card} data-testid="web-network-proxy-entry">
+            <div className={s.row}>
+              <div className={s.rowText}>
+                <div className={s.rowLabel}>
+                  <span>全局网络代理</span>
+                </div>
+                <div className={s.rowSub}>
+                  联网检索与模型调用共用桌面端全局代理设置，可在连接页面配置代理并测试连通性。
+                </div>
+              </div>
+              <div className={s.rowActions}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => navigate("/connection#network-proxy")}
+                >
+                  前往网络代理设置
+                </Button>
+              </div>
+            </div>
+          </section>
+
           <PlacementSlot
             slot="web_search.top"
             configured={searchReady && extractReady}
