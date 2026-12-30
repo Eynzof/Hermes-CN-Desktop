@@ -77,16 +77,34 @@ pub(crate) async fn drain_detached(
     Ok(false)
 }
 
+/// A mode switch can leave our managed Core running behind a remote or
+/// local UI. Only the launch record for this runtime root grants authority
+/// to stop it. Keep the user's next-start preference intact.
+pub(crate) async fn stop_for_full_quit(state: &AppState) -> Result<(), AppError> {
+    let lock = LifecycleLock::acquire().await?;
+    if !managed_gateway::recorded_owner_alive() {
+        return Ok(());
+    }
+    let env = crate::process::managed_env::LaunchEnv::acquire()?;
+    let cached = cached_gateway(state)?.filter(|meta| meta.recorded_owner(&lock));
+    lifecycle::drain_for_quit(&lock, &env, cached).await
+}
+
+fn cached_gateway(
+    state: &AppState,
+) -> Result<Option<managed_gateway::ManagedGatewayMeta>, AppError> {
+    let inner = state.inner.lock()?;
+    Ok(inner
+        .dashboard_handle
+        .as_ref()
+        .and_then(|h| h.managed_gateway.clone()))
+}
+
 pub(crate) async fn owner_for_drain(
     state: &AppState,
     lock: &LifecycleLock,
 ) -> Result<Option<managed_gateway::ManagedGatewayMeta>, AppError> {
-    let meta = {
-        let inner = state.inner.lock()?;
-        let handle = inner.dashboard_handle.as_ref();
-        handle.and_then(|h| h.managed_gateway.clone())
-    };
-    match meta {
+    match cached_gateway(state)? {
         Some(meta) => Ok(Some(meta)),
         None => managed_gateway::discover_for_drain(lock).await,
     }

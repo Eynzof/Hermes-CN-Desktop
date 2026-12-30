@@ -498,6 +498,17 @@ pub(crate) async fn discover_for_drain(
     Ok(discover_existing(lock).await?.map(|owner| owner.meta))
 }
 
+pub(crate) async fn discover_for_quit(
+    lock: &LifecycleLock,
+    env: &Arc<LaunchEnv>,
+    deadline: Instant,
+) -> Result<Option<ManagedGatewayMeta>, AppError> {
+    let Some(ready) = lock.ready_for_quit(env, deadline).await? else {
+        return Ok(None);
+    };
+    Ok(Some(discover(lock, ready, None, env).await?.meta))
+}
+
 async fn discover_existing(lock: &LifecycleLock) -> Result<Option<LiveOwner>, AppError> {
     match lock.ready().await? {
         Some(ready) => discover(lock, ready, None, &LaunchEnv::for_drain())

@@ -203,6 +203,7 @@ impl AppStateInner {
 pub struct AppState {
     pub desktop: std::sync::OnceLock<tauri::AppHandle>,
     pub inner: Mutex<AppStateInner>,
+    pub(crate) full_quit: tokio::sync::OnceCell<()>,
 }
 
 pub(crate) fn checkpoint_ui_wal(home: &str) {
@@ -237,6 +238,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             desktop: Default::default(),
+            full_quit: Default::default(),
             inner: Mutex::new(AppStateInner {
                 api_base_url: String::new(),
                 gateway_url: String::new(),

@@ -71,6 +71,11 @@ pub(super) async fn spawn_for_admission(
     let start = Instant::now();
     let mut exited_since = None;
     loop {
+        // Drop the exact unpublished child and release the lifecycle lock
+        // before full quit looks for a previously admitted gateway.
+        if process_util::app_exiting() {
+            return Err(process_util::app_exiting_error());
+        }
         // A competing gateway may have won the Core lock or a launcher
         // delegated to another process. Never signal the discovered PID.
         if let Some(ready) = lock.ready().await? {

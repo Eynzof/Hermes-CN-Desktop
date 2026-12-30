@@ -50,6 +50,15 @@ pub enum CloseWindowBehavior {
 }
 
 impl CloseWindowBehavior {
+    pub(crate) fn hide_on_window_close(self, tray_available: bool) -> bool {
+        tray_available && matches!(self, Self::KeepBackground | Self::HideOnly)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn hide_on_cmd_q(self, tray_available: bool) -> bool {
+        tray_available && self == Self::KeepBackground
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             CloseWindowBehavior::KeepBackground => "keep-background",
@@ -259,11 +268,39 @@ pub(crate) fn reset_explicit_quit_for_tests() {
     QUIT_CONFIRM_REOPENED_FROM_TRAY.store(false, Ordering::SeqCst);
 }
 
-/// Unconditionally exit the application (tray confirmed exit, NSIS quit signal,
-/// fatal error, etc.).
+/// Only a committed full quit (including NSIS) stops the managed gateway.
+/// Keep the event loop running for WebKit's exit flush and pending IPC.
 pub fn request_unconditional_quit(app: &AppHandle) {
-    mark_explicit_quit_requested();
-    app.exit(0);
+    // Close the confirmation and spawn gates before the async task is polled.
+    crate::process::process_util::mark_app_exiting();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        finish_full_quit(&app.state::<AppState>(), || app.exit(0)).await;
+    });
+}
+
+pub(crate) async fn drain_before_exit(state: &AppState) {
+    state
+        .full_quit
+        .get_or_init(|| async {
+            crate::process::process_util::mark_app_exiting();
+            // NSIS allows 6s before WM_CLOSE and another 3.5s before Kill.
+            // Leave room for its file watcher and the final UI cleanup.
+            let stop = crate::commands::restart::stop_for_full_quit(state);
+            match tokio::time::timeout(std::time::Duration::from_secs(8), stop).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::warn!("Could not confirm managed gateway shutdown: {error}"),
+                Err(_) => log::warn!("Timed out stopping managed gateway on full quit"),
+            }
+        })
+        .await;
+}
+
+pub(crate) async fn finish_full_quit(state: &AppState, exit: impl FnOnce()) {
+    drain_before_exit(state).await;
+    if !EXPLICIT_QUIT_REQUESTED.swap(true, Ordering::SeqCst) {
+        exit();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -292,6 +329,9 @@ pub fn should_confirm_quit(
 /// user can choose `[继续留在后台（推荐）]` or `[停止后台并完全退出]` with a
 /// "下次不再提示" checkbox.
 pub fn request_explicit_quit(app: &AppHandle) {
+    if crate::process::process_util::app_exiting() {
+        return;
+    }
     let hermes_home = app
         .state::<AppState>()
         .inner
@@ -494,6 +534,21 @@ mod tests {
         assert!(!claim_one_shot_hint(home, KV_CLOSE_TO_TRAY_HINT_SHOWN));
         assert!(claim_one_shot_hint(home, KV_CMD_Q_HINT_SHOWN));
         assert!(!claim_one_shot_hint(home, KV_CMD_Q_HINT_SHOWN));
+    }
+
+    #[test]
+    fn close_and_cmd_q_only_hide_when_the_tray_can_restore_the_window() {
+        use CloseWindowBehavior::*;
+        for (behavior, close, cmd_q) in [
+            (KeepBackground, true, true),
+            (HideOnly, true, false),
+            (QuitAll, false, false),
+        ] {
+            assert_eq!(behavior.hide_on_window_close(true), close);
+            assert_eq!(behavior.hide_on_cmd_q(true), cmd_q);
+            assert!(!behavior.hide_on_window_close(false));
+            assert!(!behavior.hide_on_cmd_q(false));
+        }
     }
 
     #[test]

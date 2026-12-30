@@ -389,14 +389,9 @@ pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
     pid_has_exited(pid)
 }
 
-/// `kill(pid, 0)` also succeeds for a zombie: a child of this process that
-/// has exited but is not reaped yet because its `Child` is held elsewhere (the
-/// task waiting for the child). That process has exited.
+/// `kill(pid, 0)` still succeeds for an exited child awaiting reaping.
 pub(crate) fn pid_has_exited(pid: u32) -> bool {
-    if !pid_is_running(pid) {
-        return true;
-    }
-    pid_is_zombie(pid)
+    !pid_is_running(pid) || pid_is_zombie(pid)
 }
 
 #[cfg(target_os = "macos")]
@@ -434,14 +429,18 @@ fn pid_is_zombie(pid: u32) -> bool {
 
 #[cfg(target_os = "linux")]
 fn pid_is_zombie(pid: u32) -> bool {
-    // /proc/<pid>/stat: "pid (comm) state ..."; comm may contain spaces.
-    fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| {
-            let after = &stat[stat.rfind(')')? + 1..];
-            after.split_whitespace().next().map(|state| state == "Z")
-        })
-        .unwrap_or(false)
+    let dir = PathBuf::from(format!("/proc/{pid}"));
+    let stat = fs::read(dir.join("stat")).unwrap_or_default();
+    let suffix = stat.rsplit(|&b| b == b')').next().unwrap_or_default();
+    if !suffix.starts_with(b" Z ") {
+        return stat.is_empty() && !pid_is_running(pid);
+    }
+    // A zombie leader can still have siblings holding gateway.lock.
+    let Ok(mut tasks) = fs::read_dir(dir.join("task")) else {
+        return !pid_is_running(pid);
+    };
+    matches!(tasks.next(), Some(Ok(t)) if t.file_name() == pid.to_string().as_str())
+        && tasks.next().is_none()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
