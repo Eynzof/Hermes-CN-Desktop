@@ -105,4 +105,85 @@ describe("TurnChangesCard & LatestTurnChangesSlot", () => {
     );
     expect(screen.queryByTestId("turn-changes-card")).toBeNull();
   });
+
+  it("discards stale bridge.list responses when entering an early-return branch (busy or unmount)", async () => {
+    let resolveSlow!: (res: {
+      files: Array<{ path: string; added: number; removed: number; status: string; staged: boolean }>;
+      base: string | null;
+      isRepo: boolean;
+      sensitiveFiles: string[];
+    }) => void;
+    const listMock = vi.fn().mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveSlow = res;
+        }),
+    );
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      git: {
+        review: {
+          list: listMock,
+          diff: vi.fn(),
+          stage: vi.fn(),
+          unstage: vi.fn(),
+          revert: vi.fn(),
+          revParse: vi.fn(),
+          commit: vi.fn(),
+          commitContext: vi.fn(),
+          push: vi.fn(),
+          shipInfo: vi.fn(),
+          createPr: vi.fn(),
+        },
+        worktree: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
+        branch: { list: vi.fn(), switch: vi.fn() },
+        repoStatus: vi.fn(),
+      },
+    } as unknown as typeof window.hermesDesktop;
+
+    const baseCtx: ReviewChatContextValue = {
+      sessionId: "sess-1",
+      sessionIds: ["sess-1"],
+      workspaceRoot: "/repo",
+      baseRef: "sha-1",
+      busy: false,
+      refreshTrigger: 0,
+      onOpenReview: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <ReviewChatContext.Provider value={baseCtx}>
+        <LatestTurnChangesSlot sessionId="sess-1" />
+      </ReviewChatContext.Provider>,
+    );
+    expect(listMock).toHaveBeenCalledTimes(1);
+
+    // Transition into busy (early-return branch) before slow list resolves.
+    rerender(
+      <ReviewChatContext.Provider value={{ ...baseCtx, busy: true }}>
+        <LatestTurnChangesSlot sessionId="sess-1" />
+      </ReviewChatContext.Provider>,
+    );
+
+    // Resolve stale response from before busy; must NOT populate files while busy.
+    resolveSlow({
+      files: [{ path: "stale.ts", added: 10, removed: 0, status: "M", staged: false }],
+      base: "sha-1",
+      isRepo: true,
+      sensitiveFiles: [],
+    });
+    await new Promise((res) => setTimeout(res, 10));
+    expect(screen.queryByTestId("turn-changes-card")).toBeNull();
+
+    // When busy becomes false again and the next bridge.list is still pending, stale files must NOT flash.
+    listMock.mockImplementationOnce(() => new Promise(() => {}));
+    rerender(
+      <ReviewChatContext.Provider value={{ ...baseCtx, busy: false }}>
+        <LatestTurnChangesSlot sessionId="sess-1" />
+      </ReviewChatContext.Provider>,
+    );
+    expect(screen.queryByTestId("turn-changes-card")).toBeNull();
+  });
 });

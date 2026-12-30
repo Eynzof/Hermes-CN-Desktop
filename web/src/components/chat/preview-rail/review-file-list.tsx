@@ -16,6 +16,7 @@ interface ReviewFileListProps {
   selectedPath: string | null;
   treeMode: ReviewTreeMode;
   allowRevert: boolean;
+  canRevertAll: boolean;
   onSelect: (file: ReviewFile) => void;
   onRevert: (path: string) => void;
   onRevertAll: () => void;
@@ -41,6 +42,7 @@ export function ReviewFileList({
   selectedPath,
   treeMode,
   allowRevert,
+  canRevertAll,
   onSelect,
   onRevert,
   onRevertAll,
@@ -101,7 +103,7 @@ export function ReviewFileList({
               <DocTreeIcon size={12} aria-hidden="true" />
             )}
           </button>
-          {allowRevert ? (
+          {canRevertAll ? (
             <button
               type="button"
               className={s.iconBtn}
@@ -279,17 +281,29 @@ function FileRow({
           </span>
         ) : null}
         {file.sensitive ? (
-          <span
-            className={s.sensitiveTag}
-            title="敏感文件，默认跳过自动暂存"
-            data-testid="review-sensitive-badge"
-          >
-            <SysLockIcon size={12} aria-hidden="true" />
-            <span>敏感</span>
-          </span>
+          file.hasStaged ? (
+            <span
+              className={s.sensitiveTag}
+              data-staged="true"
+              title="敏感文件已在暂存区，本次提交会包含它"
+              data-testid="review-staged-sensitive-badge"
+            >
+              <SysLockIcon size={12} aria-hidden="true" />
+              <span>已暂存敏感</span>
+            </span>
+          ) : (
+            <span
+              className={s.sensitiveTag}
+              title="敏感文件，暂存区为空时提交会自动跳过"
+              data-testid="review-sensitive-badge"
+            >
+              <SysLockIcon size={12} aria-hidden="true" />
+              <span>敏感</span>
+            </span>
+          )
         ) : null}
         <StatPair added={file.added} removed={file.removed} />
-        {allowRevert ? (
+        {allowRevert && Boolean(file.hasStaged || file.hasUnstaged) ? (
           <button
             type="button"
             className={s.rowRevertBtn}

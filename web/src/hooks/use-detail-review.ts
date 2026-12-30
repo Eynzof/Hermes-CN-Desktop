@@ -61,28 +61,29 @@ export function useDetailReview({
     key ? (turnBaselineBySession.get(key) ?? null) : null,
   );
   const [refreshTrigger, setRefreshTrigger] = useState(0);
-  const prevBusyRef = useRef(busy);
-  const prevKeyRef = useRef(key);
+  const prevBusyRef = useRef<{ key: string; busy: boolean }>({ key, busy });
+  const activeKeyRef = useRef(key);
+  activeKeyRef.current = key;
   const probeSeqRef = useRef(0);
 
   const captureBaseline = useCallback(
     (targetKey: string, targetCwd: string) => {
+      const seq = (probeSeqRef.current += 1);
       const bridge = typeof window !== "undefined" ? window.hermesDesktop?.git?.review : undefined;
       if (!targetKey || !targetCwd || !bridge || runtime.isRemote()) {
         setBaseRef(null);
         return;
       }
-      const seq = (probeSeqRef.current += 1);
       void bridge
         .revParse({ repoPath: targetCwd, ref: "HEAD" })
         .then((sha) => {
-          if (seq !== probeSeqRef.current) return;
+          if (seq !== probeSeqRef.current || activeKeyRef.current !== targetKey) return;
           const clean = sha?.trim() || null;
           turnBaselineBySession.set(targetKey, clean);
           setBaseRef(clean);
         })
         .catch(() => {
-          if (seq !== probeSeqRef.current) return;
+          if (seq !== probeSeqRef.current || activeKeyRef.current !== targetKey) return;
           setBaseRef(null);
         });
     },
@@ -91,25 +92,36 @@ export function useDetailReview({
 
   // Sync baseline when session or workspace changes.
   useEffect(() => {
-    prevKeyRef.current = key;
     if (!key) {
+      probeSeqRef.current += 1;
       setBaseRef(null);
-      return;
+      return () => {
+        probeSeqRef.current += 1;
+      };
     }
     if (turnBaselineBySession.has(key)) {
+      probeSeqRef.current += 1;
       setBaseRef(turnBaselineBySession.get(key) ?? null);
-      return;
+      return () => {
+        probeSeqRef.current += 1;
+      };
     }
     captureBaseline(key, cwd);
+    return () => {
+      probeSeqRef.current += 1;
+    };
   }, [captureBaseline, cwd, key]);
 
   // Capture a fresh baseline when a new turn starts; silently refresh when it settles.
+  // Isolated by `key` so switching from an idle session to a streaming session never
+  // overwrites the target session's pre-turn baseline with a mid-turn HEAD.
   useEffect(() => {
-    const wasBusy = prevBusyRef.current;
-    prevBusyRef.current = busy;
-    if (!wasBusy && busy && key) {
+    const prev = prevBusyRef.current;
+    prevBusyRef.current = { key, busy };
+    if (prev.key !== key) return;
+    if (!prev.busy && busy && key) {
       captureBaseline(key, cwd);
-    } else if (wasBusy && !busy) {
+    } else if (prev.busy && !busy) {
       setRefreshTrigger((n) => n + 1);
     }
   }, [busy, captureBaseline, cwd, key]);

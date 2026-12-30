@@ -61,9 +61,15 @@ const EMPTY_SHIP: ReviewShipInfo = {
   ciChecks: null,
 };
 
-function normalizeFile(file: ReviewFile): ReviewFile {
-  const hasStaged = file.hasStaged ?? file.staged;
-  const hasUnstaged = file.hasUnstaged ?? !file.staged;
+function normalizeFile(file: ReviewFile, scope: ReviewScope): ReviewFile {
+  const hasExplicitZones =
+    file.hasStaged !== undefined || file.hasUnstaged !== undefined;
+  const hasStaged = hasExplicitZones
+    ? Boolean(file.hasStaged)
+    : scope !== "branch" && Boolean(file.staged);
+  const hasUnstaged = hasExplicitZones
+    ? Boolean(file.hasUnstaged)
+    : scope !== "branch" && !file.staged;
   const hasBothZones = file.hasBothZones ?? (hasStaged && hasUnstaged);
   return {
     ...file,
@@ -137,11 +143,13 @@ export interface UseReview {
   shipInfo: ReviewShipInfo;
   shipBusy: boolean;
   generatingCommitMsg: boolean;
+  commitMessage: string;
   actionError: string | null;
   actionFeedback: ReviewFeedback | null;
   treeMode: ReviewTreeMode;
   diffMode: ReviewDiffMode;
   commitDefault: CommitAction;
+  setCommitMessage: (value: string) => void;
   setScope: (scope: ReviewScope, preferredPath?: string | null) => void;
   refresh: () => void;
   selectFile: (file: ReviewFile) => void;
@@ -187,6 +195,7 @@ export function useReview(
   const [shipInfo, setShipInfo] = useState<ReviewShipInfo>(EMPTY_SHIP);
   const [shipBusy, setShipBusy] = useState(false);
   const [generatingCommitMsg, setGeneratingCommitMsg] = useState(false);
+  const [commitMessage, setCommitMessage] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<ReviewFeedback | null>(null);
   const [treeMode, setTreeModeState] = useState<ReviewTreeMode>(() =>
@@ -199,6 +208,21 @@ export function useReview(
     readStored(COMMIT_DEFAULT_KEY, "commit", ["commit", "commitPush"]),
   );
 
+  // Repo generation guard: invalidates stale async reads and mutations when `cwd` switches.
+  const cwdRef = useRef(cwd);
+  const repoGenRef = useRef(0);
+  if (cwdRef.current !== cwd) {
+    cwdRef.current = cwd;
+    repoGenRef.current += 1;
+  }
+  const isCurrentRepo = useCallback(
+    (targetCwd: string, gen: number) =>
+      cwdRef.current === targetCwd && repoGenRef.current === gen,
+    [],
+  );
+
+  const effectiveScope: ReviewScope = scope === "lastTurn" && !baseRef ? "uncommitted" : scope;
+
   const refreshSeq = useRef(0);
   const diffSeq = useRef(0);
   const shipSeq = useRef(0);
@@ -207,47 +231,66 @@ export function useReview(
   const pendingSelectPathRef = useRef<string | null>(null);
   const diffFullLoadedRef = useRef(false);
   diffFullLoadedRef.current = diffFullLoaded;
+  const diffHitHardLimitRef = useRef(false);
+  diffHitHardLimitRef.current = diffFullLoaded && Boolean(diffPreview?.truncated);
 
   const fetchDiff = useCallback(
     async (file: ReviewFile, full: boolean, silent = false): Promise<void> => {
+      const targetCwd = cwd;
+      const gen = repoGenRef.current;
       const seq = (diffSeq.current += 1);
-      if (!bridge || !cwd) {
-        setDiffPreview(null);
-        setDiffFullLoaded(false);
+      if (!bridge || !targetCwd) {
+        if (isCurrentRepo(targetCwd, gen)) {
+          setDiffPreview(null);
+          setDiffFullLoaded(false);
+          diffHitHardLimitRef.current = false;
+        }
         return;
       }
-      if (scope === "lastTurn" && !baseRef) {
-        setDiffPreview(null);
-        setDiffFullLoaded(false);
+      if (effectiveScope === "lastTurn" && !baseRef) {
+        if (isCurrentRepo(targetCwd, gen)) {
+          setDiffPreview(null);
+          setDiffFullLoaded(false);
+          diffHitHardLimitRef.current = false;
+        }
         return;
       }
       if (!silent) setDiffLoading(true);
       try {
         const raw = await bridge.diff({
-          repoPath: cwd,
+          repoPath: targetCwd,
           filePath: file.path,
-          scope,
-          baseRef: scope === "lastTurn" ? baseRef : null,
+          scope: effectiveScope,
+          baseRef: effectiveScope === "lastTurn" ? baseRef : null,
           staged: file.staged,
           full,
         });
-        if (seq !== diffSeq.current || selectedRef.current !== file.path) return;
-        setDiffPreview(normalizeDiffResult(raw));
+        if (!isCurrentRepo(targetCwd, gen) || seq !== diffSeq.current || selectedRef.current !== file.path) {
+          return;
+        }
+        const preview = normalizeDiffResult(raw);
+        setDiffPreview(preview);
         setDiffFullLoaded(full);
+        diffHitHardLimitRef.current = full && preview.truncated;
       } catch (err) {
-        if (seq !== diffSeq.current || selectedRef.current !== file.path) return;
-        setDiffPreview(normalizeDiffResult(""));
-        setDiffFullLoaded(full);
+        if (!isCurrentRepo(targetCwd, gen) || seq !== diffSeq.current || selectedRef.current !== file.path) {
+          return;
+        }
         if (full) {
+          // Preserve existing preview and keep diffFullLoaded false so the user can retry.
           setActionError(`加载完整补丁失败：${err instanceof Error ? err.message : String(err)}`);
+        } else if (!silent) {
+          setDiffPreview(normalizeDiffResult(""));
+          setDiffFullLoaded(false);
+          diffHitHardLimitRef.current = false;
         }
       } finally {
-        if (seq === diffSeq.current && selectedRef.current === file.path) {
+        if (isCurrentRepo(targetCwd, gen) && seq === diffSeq.current && selectedRef.current === file.path) {
           setDiffLoading(false);
         }
       }
     },
-    [baseRef, bridge, cwd, scope],
+    [baseRef, bridge, cwd, effectiveScope, isCurrentRepo],
   );
 
   const selectFile = useCallback(
@@ -255,6 +298,7 @@ export function useReview(
       selectedRef.current = file.path;
       setSelectedPath(file.path);
       setDiffFullLoaded(false);
+      diffHitHardLimitRef.current = false;
       void fetchDiff(file, false, false);
     },
     [fetchDiff],
@@ -262,25 +306,29 @@ export function useReview(
 
   const refresh = useCallback(
     async (opts?: { silent?: boolean }): Promise<ReviewFile[]> => {
+      const targetCwd = cwd;
+      const gen = repoGenRef.current;
       const seq = (refreshSeq.current += 1);
       const silent = opts?.silent ?? false;
 
-      if (!active || !cwd || !bridge) {
-        setFiles([]);
-        setSensitiveFiles([]);
-        setListBase(null);
-        setIsRepo(true);
-        if (seq === refreshSeq.current) setLoading(false);
+      if (!active || !targetCwd || !bridge) {
+        if (isCurrentRepo(targetCwd, gen)) {
+          setFiles([]);
+          setSensitiveFiles([]);
+          setListBase(null);
+          setIsRepo(true);
+          if (seq === refreshSeq.current) setLoading(false);
+        }
         return [];
       }
 
       if (!silent) setLoading(true);
       try {
-        const effectiveBase = scope === "lastTurn" ? baseRef : null;
-        if (scope === "lastTurn" && !effectiveBase) {
+        const effectiveBase = effectiveScope === "lastTurn" ? baseRef : null;
+        if (effectiveScope === "lastTurn" && !effectiveBase) {
           // Verify whether the directory is still a git repo even when no turn baseRef exists.
-          const probe = await bridge.list({ repoPath: cwd, scope: "uncommitted", baseRef: null });
-          if (seq !== refreshSeq.current) return [];
+          const probe = await bridge.list({ repoPath: targetCwd, scope: "uncommitted", baseRef: null });
+          if (!isCurrentRepo(targetCwd, gen) || seq !== refreshSeq.current) return [];
           setIsRepo(probe.isRepo);
           setFiles([]);
           setSensitiveFiles([]);
@@ -288,17 +336,18 @@ export function useReview(
           setSelectedPath(null);
           setDiffPreview(null);
           setDiffFullLoaded(false);
+          diffHitHardLimitRef.current = false;
           return [];
         }
 
         const result = await bridge.list({
-          repoPath: cwd,
-          scope,
+          repoPath: targetCwd,
+          scope: effectiveScope,
           baseRef: effectiveBase,
         });
-        if (seq !== refreshSeq.current) return result.files;
+        if (!isCurrentRepo(targetCwd, gen) || seq !== refreshSeq.current) return [];
 
-        const normalized = result.files.map(normalizeFile);
+        const normalized = result.files.map((file) => normalizeFile(file, effectiveScope));
         const nextSensitive =
           result.sensitiveFiles ?? normalized.filter((f) => f.sensitive).map((f) => f.path);
 
@@ -322,8 +371,9 @@ export function useReview(
           setSelectedPath(target.path);
           if (changedFile) {
             setDiffFullLoaded(false);
+            diffHitHardLimitRef.current = false;
             void fetchDiff(target, false, silent);
-          } else {
+          } else if (!(silent && diffHitHardLimitRef.current)) {
             void fetchDiff(target, diffFullLoadedRef.current, true);
           }
         } else {
@@ -331,37 +381,42 @@ export function useReview(
           setSelectedPath(null);
           setDiffPreview(null);
           setDiffFullLoaded(false);
+          diffHitHardLimitRef.current = false;
         }
 
         return normalized;
       } catch {
-        if (seq === refreshSeq.current && !silent) {
+        if (isCurrentRepo(targetCwd, gen) && seq === refreshSeq.current && !silent) {
           setFiles([]);
           setSensitiveFiles([]);
         }
         return [];
       } finally {
-        if (seq === refreshSeq.current) setLoading(false);
+        if (isCurrentRepo(targetCwd, gen) && seq === refreshSeq.current) setLoading(false);
       }
     },
-    [active, baseRef, bridge, cwd, fetchDiff, scope],
+    [active, baseRef, bridge, cwd, effectiveScope, fetchDiff, isCurrentRepo],
   );
 
   // Always fetch shipInfo when active (even when `files` is empty) so aheadCount,
   // lastCommitSummary, PR link, and CI checks stay visible on clean working trees.
   const refreshShip = useCallback(async (): Promise<void> => {
+    const targetCwd = cwd;
+    const gen = repoGenRef.current;
     const seq = (shipSeq.current += 1);
-    if (!active || !cwd || !bridge) {
-      setShipInfo(EMPTY_SHIP);
+    if (!active || !targetCwd || !bridge) {
+      if (isCurrentRepo(targetCwd, gen)) setShipInfo(EMPTY_SHIP);
       return;
     }
     try {
-      const info = await bridge.shipInfo({ repoPath: cwd });
-      if (seq === shipSeq.current) setShipInfo(normalizeShipInfo(info));
+      const info = await bridge.shipInfo({ repoPath: targetCwd });
+      if (isCurrentRepo(targetCwd, gen) && seq === shipSeq.current) {
+        setShipInfo(normalizeShipInfo(info));
+      }
     } catch {
-      if (seq === shipSeq.current) setShipInfo(EMPTY_SHIP);
+      if (isCurrentRepo(targetCwd, gen) && seq === shipSeq.current) setShipInfo(EMPTY_SHIP);
     }
-  }, [active, bridge, cwd]);
+  }, [active, bridge, cwd, isCurrentRepo]);
 
   const setScope = useCallback((nextScope: ReviewScope, preferredPath?: string | null) => {
     if (preferredPath !== undefined) {
@@ -392,35 +447,46 @@ export function useReview(
     setDiffPreview(null);
     setDiffLoading(false);
     setDiffFullLoaded(false);
+    diffHitHardLimitRef.current = false;
   }, []);
 
-  const afterMutation = useCallback(async () => {
-    bumpGlobalRevision((n) => n + 1);
-    await Promise.all([refresh({ silent: true }), refreshShip()]);
-  }, [bumpGlobalRevision, refresh, refreshShip]);
+  const afterMutation = useCallback(
+    async (targetCwd: string, gen: number) => {
+      if (!isCurrentRepo(targetCwd, gen)) return;
+      bumpGlobalRevision((n) => n + 1);
+      await Promise.all([refresh({ silent: true }), refreshShip()]);
+    },
+    [bumpGlobalRevision, isCurrentRepo, refresh, refreshShip],
+  );
 
-  const runSimpleMutation = useCallback((label: string, fn: () => Promise<void>) => {
-    setActionError(null);
-    setActionFeedback(null);
-    void fn().catch((err) => {
-      setActionError(`${label}失败：${err instanceof Error ? err.message : String(err)}`);
-    });
-  }, []);
+  const runSimpleMutation = useCallback(
+    (label: string, fn: (targetCwd: string, gen: number) => Promise<void>) => {
+      const targetCwd = cwd;
+      const gen = repoGenRef.current;
+      setActionError(null);
+      setActionFeedback(null);
+      void fn(targetCwd, gen).catch((err) => {
+        if (!isCurrentRepo(targetCwd, gen)) return;
+        setActionError(`${label}失败：${err instanceof Error ? err.message : String(err)}`);
+      });
+    },
+    [cwd, isCurrentRepo],
+  );
 
   const stageAll = useCallback(() => {
     if (!bridge || !cwd) return;
-    runSimpleMutation("暂存全部", async () => {
-      await bridge.stage({ repoPath: cwd, filePath: null });
-      await afterMutation();
+    runSimpleMutation("暂存全部", async (targetCwd, gen) => {
+      await bridge.stage({ repoPath: targetCwd, filePath: null });
+      await afterMutation(targetCwd, gen);
     });
   }, [afterMutation, bridge, cwd, runSimpleMutation]);
 
   const stage = useCallback(
     (path: string) => {
       if (!bridge || !cwd) return;
-      runSimpleMutation("暂存", async () => {
-        await bridge.stage({ repoPath: cwd, filePath: path });
-        await afterMutation();
+      runSimpleMutation("暂存", async (targetCwd, gen) => {
+        await bridge.stage({ repoPath: targetCwd, filePath: path });
+        await afterMutation(targetCwd, gen);
       });
     },
     [afterMutation, bridge, cwd, runSimpleMutation],
@@ -429,9 +495,9 @@ export function useReview(
   const unstage = useCallback(
     (path: string) => {
       if (!bridge || !cwd) return;
-      runSimpleMutation("取消暂存", async () => {
-        await bridge.unstage({ repoPath: cwd, filePath: path });
-        await afterMutation();
+      runSimpleMutation("取消暂存", async (targetCwd, gen) => {
+        await bridge.unstage({ repoPath: targetCwd, filePath: path });
+        await afterMutation(targetCwd, gen);
       });
     },
     [afterMutation, bridge, cwd, runSimpleMutation],
@@ -440,25 +506,30 @@ export function useReview(
   // Per contract: revert failures MUST display the real error AND refresh the list.
   const runRevert = useCallback(
     async (filePath: string | null): Promise<boolean> => {
-      if (!bridge || !cwd) return false;
+      const targetCwd = cwd;
+      const gen = repoGenRef.current;
+      if (!bridge || !targetCwd) return false;
       setActionError(null);
       setActionFeedback(null);
       try {
-        await bridge.revert({ repoPath: cwd, filePath });
-        await afterMutation();
+        await bridge.revert({ repoPath: targetCwd, filePath });
+        if (!isCurrentRepo(targetCwd, gen)) return false;
+        await afterMutation(targetCwd, gen);
+        if (!isCurrentRepo(targetCwd, gen)) return false;
         setActionFeedback({
           tone: "success",
           text: filePath ? `已还原 ${filePath}` : "已还原当前目录改动",
         });
         return true;
       } catch (err) {
+        if (!isCurrentRepo(targetCwd, gen)) return false;
         const label = filePath ? "还原" : "还原全部";
         setActionError(`${label}失败：${err instanceof Error ? err.message : String(err)}`);
         await refresh({ silent: true });
         return false;
       }
     },
-    [afterMutation, bridge, cwd, refresh],
+    [afterMutation, bridge, cwd, isCurrentRepo, refresh],
   );
 
   const revert = useCallback((path: string) => runRevert(path), [runRevert]);
@@ -466,12 +537,16 @@ export function useReview(
 
   const commit = useCallback(
     async (message: string, push: boolean): Promise<boolean> => {
-      if (!bridge || !cwd || !message.trim() || shipBusy) return false;
+      const targetCwd = cwd;
+      const gen = repoGenRef.current;
+      if (!bridge || !targetCwd || !message.trim() || shipBusy) return false;
       setActionError(null);
       setActionFeedback(null);
       setShipBusy(true);
       try {
-        const result = await bridge.commit({ repoPath: cwd, message: message.trim(), push });
+        const result = await bridge.commit({ repoPath: targetCwd, message: message.trim(), push });
+        if (!isCurrentRepo(targetCwd, gen)) return false;
+        setCommitMessage("");
         const skipped = result.excludedSensitiveFiles ?? [];
         if (skipped.length > 0) {
           setActionFeedback({
@@ -487,43 +562,51 @@ export function useReview(
             text: push ? "已提交并推送到远端" : "已提交到本地分支",
           });
         }
-        await afterMutation();
+        await afterMutation(targetCwd, gen);
         return true;
       } catch (err) {
+        if (!isCurrentRepo(targetCwd, gen)) return false;
         setActionError(`提交失败：${err instanceof Error ? err.message : String(err)}`);
         await refresh({ silent: true });
         return false;
       } finally {
-        setShipBusy(false);
+        if (isCurrentRepo(targetCwd, gen)) setShipBusy(false);
       }
     },
-    [afterMutation, bridge, cwd, refresh, shipBusy],
+    [afterMutation, bridge, cwd, isCurrentRepo, refresh, shipBusy],
   );
 
   const push = useCallback(async (): Promise<boolean> => {
-    if (!bridge || !cwd || shipBusy) return false;
+    const targetCwd = cwd;
+    const gen = repoGenRef.current;
+    if (!bridge || !targetCwd || shipBusy) return false;
     setActionError(null);
     setActionFeedback(null);
     setShipBusy(true);
     try {
-      await bridge.push({ repoPath: cwd });
+      await bridge.push({ repoPath: targetCwd });
+      if (!isCurrentRepo(targetCwd, gen)) return false;
       setActionFeedback({ tone: "success", text: "已推送到远端" });
-      await afterMutation();
+      await afterMutation(targetCwd, gen);
       return true;
     } catch (err) {
+      if (!isCurrentRepo(targetCwd, gen)) return false;
       setActionError(`推送失败：${err instanceof Error ? err.message : String(err)}`);
       return false;
     } finally {
-      setShipBusy(false);
+      if (isCurrentRepo(targetCwd, gen)) setShipBusy(false);
     }
-  }, [afterMutation, bridge, cwd, shipBusy]);
+  }, [afterMutation, bridge, cwd, isCurrentRepo, shipBusy]);
 
   const generateCommitMessage = useCallback(async (): Promise<string | null> => {
-    if (!bridge || !cwd || generatingCommitMsg) return null;
+    const targetCwd = cwd;
+    const gen = repoGenRef.current;
+    if (!bridge || !targetCwd || generatingCommitMsg) return null;
     setActionError(null);
     setGeneratingCommitMsg(true);
     try {
-      const ctx = await bridge.commitContext({ repoPath: cwd });
+      const ctx = await bridge.commitContext({ repoPath: targetCwd });
+      if (!isCurrentRepo(targetCwd, gen)) return null;
       const suggested = buildSuggestedCommitMessage(ctx, files);
       if (!suggested) {
         setActionFeedback({ tone: "info", text: "暂无可生成说明的非敏感改动" });
@@ -531,15 +614,18 @@ export function useReview(
       }
       return suggested;
     } catch (err) {
+      if (!isCurrentRepo(targetCwd, gen)) return null;
       setActionError(`生成提交说明失败：${err instanceof Error ? err.message : String(err)}`);
       return null;
     } finally {
-      setGeneratingCommitMsg(false);
+      if (isCurrentRepo(targetCwd, gen)) setGeneratingCommitMsg(false);
     }
-  }, [bridge, cwd, files, generatingCommitMsg]);
+  }, [bridge, cwd, files, generatingCommitMsg, isCurrentRepo]);
 
   const createOrOpenPr = useCallback(async (): Promise<void> => {
-    if (!bridge || !cwd || shipBusy) return;
+    const targetCwd = cwd;
+    const gen = repoGenRef.current;
+    if (!bridge || !targetCwd || shipBusy) return;
     const existing = shipInfo.pr;
     if (existing?.url) {
       void window.hermesDesktop?.openExternalUrl?.({ url: existing.url });
@@ -549,16 +635,18 @@ export function useReview(
     setActionFeedback(null);
     setShipBusy(true);
     try {
-      const { url } = await bridge.createPr({ repoPath: cwd });
+      const { url } = await bridge.createPr({ repoPath: targetCwd });
+      if (!isCurrentRepo(targetCwd, gen)) return;
       if (url) void window.hermesDesktop?.openExternalUrl?.({ url });
       setActionFeedback({ tone: "success", text: "已创建 PR" });
-      await afterMutation();
+      await afterMutation(targetCwd, gen);
     } catch (err) {
+      if (!isCurrentRepo(targetCwd, gen)) return;
       setActionError(`创建 PR 失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setShipBusy(false);
+      if (isCurrentRepo(targetCwd, gen)) setShipBusy(false);
     }
-  }, [afterMutation, bridge, cwd, shipBusy, shipInfo.pr]);
+  }, [afterMutation, bridge, cwd, isCurrentRepo, shipBusy, shipInfo.pr]);
 
   const setTreeMode = useCallback((mode: ReviewTreeMode) => {
     setTreeModeState(mode);
@@ -578,12 +666,32 @@ export function useReview(
   const dismissError = useCallback(() => setActionError(null), []);
   const dismissFeedback = useCallback(() => setActionFeedback(null), []);
 
-  // Repo switched -> drop stale selection and messages immediately.
+  // Repo switched -> invalidate all stale sequences and reset repo-scoped state immediately.
   useEffect(() => {
+    refreshSeq.current += 1;
+    diffSeq.current += 1;
+    shipSeq.current += 1;
+    pendingSelectPathRef.current = null;
     clearSelection();
+    setFiles([]);
+    setSensitiveFiles([]);
+    setListBase(null);
+    setIsRepo(true);
+    setLoading(false);
+    setShipInfo(EMPTY_SHIP);
+    setShipBusy(false);
+    setGeneratingCommitMsg(false);
+    setCommitMessage("");
     setActionError(null);
     setActionFeedback(null);
   }, [cwd, clearSelection]);
+
+  // Fall back to uncommitted when switching to a session that has no turn baseline.
+  useEffect(() => {
+    if (scope === "lastTurn" && !baseRef) {
+      setScopeState("uncommitted");
+    }
+  }, [baseRef, scope]);
 
   // Initial load & reload on active / scope / repo / baseRef change.
   useEffect(() => {
@@ -623,7 +731,7 @@ export function useReview(
   const selectedFile = files.find((f) => f.path === selectedPath);
 
   return {
-    scope,
+    scope: effectiveScope,
     baseRef,
     listBase,
     files,
@@ -640,11 +748,13 @@ export function useReview(
     shipInfo,
     shipBusy,
     generatingCommitMsg,
+    commitMessage,
     actionError,
     actionFeedback,
     treeMode,
     diffMode,
     commitDefault,
+    setCommitMessage,
     setScope,
     refresh: () => {
       void refresh();

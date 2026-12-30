@@ -408,6 +408,13 @@
   white-space: nowrap;
 }
 
+.sensitiveTag[data-staged="true"] {
+  border-color: var(--h-err-border);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+  font-weight: 600;
+}
+
 .rowRevertBtn {
   display: inline-flex;
   align-items: center;

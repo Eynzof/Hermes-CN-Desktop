@@ -79,23 +79,27 @@ export function LatestTurnChangesSlot({ sessionId }: { sessionId?: string }) {
     ctx.sessionIds.includes(sessionId);
 
   useEffect(() => {
+    const seq = (seqRef.current += 1);
     const bridge = typeof window !== "undefined" ? window.hermesDesktop?.git?.review : undefined;
     if (!ctx || !sessionMatches || !cwd || !baseRef || busy || !bridge || runtime.isRemote()) {
       setFiles([]);
       return;
     }
 
-    const seq = (seqRef.current += 1);
+    let cancelled = false;
     void bridge
       .list({ repoPath: cwd, scope: "lastTurn", baseRef })
       .then((res) => {
-        if (seq !== seqRef.current) return;
+        if (cancelled || seq !== seqRef.current) return;
         setFiles(res.isRepo ? res.files : []);
       })
       .catch(() => {
-        if (seq !== seqRef.current) return;
+        if (cancelled || seq !== seqRef.current) return;
         setFiles([]);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [baseRef, busy, ctx, cwd, globalRevision, refreshTrigger, sessionMatches]);
 
   if (!ctx || !sessionMatches || busy || files.length === 0) return null;

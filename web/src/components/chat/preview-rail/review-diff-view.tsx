@@ -60,27 +60,38 @@ export function ReviewDiffView({
   );
   const codeLines = useMemo(() => parsedLines.map((line) => line.content), [parsedLines]);
   const langLabel = useMemo(() => reviewLanguageLabel(file.path), [file.path]);
+  const highlightKey = `${file.path}\0${rawDiff}`;
 
-  const [highlightedLines, setHighlightedLines] = useState<ReviewHighlightedLine[]>(() => {
-    const sync = highlightReviewLinesSync(codeLines, file.path);
-    return sync ?? plainHighlightLines(codeLines);
-  });
+  const [asyncHighlight, setAsyncHighlight] = useState<{
+    key: string;
+    lines: ReviewHighlightedLine[];
+  } | null>(null);
+
+  const syncHighlightedLines = useMemo(
+    () => highlightReviewLinesSync(codeLines, file.path),
+    [codeLines, file.path],
+  );
 
   useEffect(() => {
-    const sync = highlightReviewLinesSync(codeLines, file.path);
-    if (sync) {
-      setHighlightedLines(sync);
-      return;
-    }
-    setHighlightedLines(plainHighlightLines(codeLines));
+    if (syncHighlightedLines) return;
     let cancelled = false;
     void highlightReviewLinesAsync(codeLines, file.path).then((result) => {
-      if (!cancelled) setHighlightedLines(result);
+      if (!cancelled) {
+        setAsyncHighlight({ key: highlightKey, lines: result });
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [codeLines, file.path]);
+  }, [codeLines, file.path, highlightKey, syncHighlightedLines]);
+
+  const highlightedLines = useMemo(() => {
+    if (syncHighlightedLines) return syncHighlightedLines;
+    if (asyncHighlight && asyncHighlight.key === highlightKey) {
+      return asyncHighlight.lines;
+    }
+    return plainHighlightLines(codeLines);
+  }, [asyncHighlight, codeLines, highlightKey, syncHighlightedLines]);
 
   const truncated = Boolean(diffPreview?.truncated);
   const isLockfile = diffPreview?.truncationReason === "lockfile";

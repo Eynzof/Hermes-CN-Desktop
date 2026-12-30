@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useAtomValue } from "jotai";
 import {
   AiGitBranchIcon,
@@ -61,7 +61,6 @@ export function ReviewTab({
     : "uncommitted";
   const review = useReview(workspaceRoot, active, { initialScope, baseRef, refreshTrigger });
   const lastHandledNonceRef = useRef(0);
-  const [commitMessage, setCommitMessage] = useState("");
 
   // Honor jump requests from the turn-end summary card ("查看改动").
   useEffect(() => {
@@ -132,9 +131,15 @@ export function ReviewTab({
   }
 
   const hasFiles = review.files.length > 0;
-  const hasUncommittedToCommit = review.scope !== "branch" && hasFiles;
+  const dirtyFiles = review.files.filter((file) => Boolean(file.hasStaged || file.hasUnstaged));
+  const hasDirtyFiles = dirtyFiles.length > 0;
+  const hasUncommittedToCommit = review.scope !== "branch" && hasDirtyFiles;
   const lastCommit = review.shipInfo.lastCommitSummary;
   const aheadCount = review.shipInfo.aheadCount ?? 0;
+  const hasBranchShip = Boolean(
+    review.shipInfo.branch && (review.shipInfo.ghReady || review.shipInfo.ghError),
+  );
+  const hasShipSurface = hasBranchShip || aheadCount > 0 || Boolean(review.shipInfo.pr);
 
   return (
     <div className={s.layout} data-testid="preview-rail-review-tab">
@@ -240,6 +245,7 @@ export function ReviewTab({
             selectedPath={review.selectedPath}
             treeMode={review.treeMode}
             allowRevert={review.scope !== "branch"}
+            canRevertAll={hasUncommittedToCommit}
             onSelect={review.selectFile}
             onRevert={(path) => void handleRevertFile(path)}
             onRevertAll={() => void handleRevertAll()}
@@ -280,7 +286,7 @@ export function ReviewTab({
                 : "当前工作区很干净"}
           </h3>
           <p className={s.stateDesc}>
-            {aheadCount > 0 || review.shipInfo.pr
+            {hasShipSurface
               ? "下方保留推送、PR 与检查状态；也可切到「整条分支」回看提交内容。"
               : "文件修改后会自动出现在这里。"}
           </p>
@@ -309,22 +315,21 @@ export function ReviewTab({
 
       <ReviewShipBar
         hasChangesToCommit={hasUncommittedToCommit}
+        files={dirtyFiles}
         sensitiveFiles={review.sensitiveFiles}
         shipInfo={review.shipInfo}
         busy={review.shipBusy}
         generatingCommitMsg={review.generatingCommitMsg}
-        message={commitMessage}
+        message={review.commitMessage}
         commitDefault={review.commitDefault}
-        onMessageChange={setCommitMessage}
+        onMessageChange={review.setCommitMessage}
         onGenerateCommitMsg={() => {
           void review.generateCommitMessage().then((suggested) => {
-            if (suggested) setCommitMessage(suggested);
+            if (suggested) review.setCommitMessage(suggested);
           });
         }}
         onCommit={(action) => {
-          void review.commit(commitMessage, action === "commitPush").then((ok) => {
-            if (ok) setCommitMessage("");
-          });
+          void review.commit(review.commitMessage, action === "commitPush");
         }}
         onSetCommitDefault={review.setCommitDefault}
         onPush={() => void review.push()}

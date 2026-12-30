@@ -9,12 +9,13 @@ import {
   SysShieldAlertIcon,
 } from "@hermes/icons";
 import { LoadingIndicator, Select } from "@hermes/shared-ui";
-import type { ReviewShipInfo } from "@/lib/runtime";
+import type { ReviewFile, ReviewShipInfo } from "@/lib/runtime";
 import type { CommitAction } from "@/hooks/use-review";
 import s from "./review-ship-bar.module.css";
 
 interface ReviewShipBarProps {
   hasChangesToCommit: boolean;
+  files?: readonly ReviewFile[];
   sensitiveFiles: readonly string[];
   shipInfo: ReviewShipInfo;
   busy: boolean;
@@ -49,8 +50,76 @@ export function buildCiFixPrompt(shipInfo: ReviewShipInfo): string {
   return `${header}${body}\n修复完成后请运行相关测试确认通过。`;
 }
 
+interface SensitiveBannerModel {
+  tone: "danger" | "info" | "warning";
+  role: "alert" | "status";
+  text: string;
+  subtext?: string;
+  chips: string[];
+}
+
+function resolveSensitiveBanner(
+  files: readonly ReviewFile[] | undefined,
+  sensitiveFiles: readonly string[],
+): SensitiveBannerModel | null {
+  const sensitiveSet = new Set(sensitiveFiles);
+  const dirtyFiles = (files ?? []).filter((f) => Boolean(f.hasStaged || f.hasUnstaged));
+  const isSensitive = (f: ReviewFile) => Boolean(f.sensitive || sensitiveSet.has(f.path));
+
+  if (dirtyFiles.length === 0) {
+    if (sensitiveFiles.length === 0) return null;
+    return {
+      tone: "warning",
+      role: "status",
+      text: `检测到 ${sensitiveFiles.length} 个敏感文件，提交时将自动跳过`,
+      chips: [...sensitiveFiles],
+    };
+  }
+
+  const anyStaged = dirtyFiles.some((f) => Boolean(f.hasStaged));
+  const stagedSensitive = dirtyFiles.filter((f) => isSensitive(f) && Boolean(f.hasStaged)).map((f) => f.path);
+  const unstagedSensitive = dirtyFiles.filter((f) => isSensitive(f) && !f.hasStaged).map((f) => f.path);
+
+  if (stagedSensitive.length > 0) {
+    return {
+      tone: "danger",
+      role: "alert",
+      text: `以下 ${stagedSensitive.length} 个敏感文件已在暂存区，本次提交会包含它们，请确认或先取消暂存`,
+      subtext:
+        unstagedSensitive.length > 0
+          ? `另有 ${unstagedSensitive.length} 个未暂存敏感文件不会被本次提交包含`
+          : undefined,
+      chips: stagedSensitive,
+    };
+  }
+
+  if (anyStaged && unstagedSensitive.length > 0) {
+    return {
+      tone: "info",
+      role: "status",
+      text: `本次仅提交暂存区内容，以下 ${unstagedSensitive.length} 个未暂存敏感文件不会被提交`,
+      chips: unstagedSensitive,
+    };
+  }
+
+  if (!anyStaged && unstagedSensitive.length > 0) {
+    const allSensitive = dirtyFiles.every(isSensitive);
+    return {
+      tone: "warning",
+      role: "status",
+      text: allSensitive
+        ? `当前改动均为敏感文件（${unstagedSensitive.length} 个），不会自动暂存提交，请检查后手动暂存`
+        : `检测到 ${unstagedSensitive.length} 个敏感文件，提交时将自动跳过`,
+      chips: unstagedSensitive,
+    };
+  }
+
+  return null;
+}
+
 export function ReviewShipBar({
   hasChangesToCommit,
+  files,
   sensitiveFiles,
   shipInfo,
   busy,
@@ -71,8 +140,9 @@ export function ReviewShipBar({
   const prNumber = shipInfo.pr?.number;
   const ci = shipInfo.ciChecks;
   const showCi = Boolean(ci && ci.status !== "none");
-  const showSensitive = hasChangesToCommit && sensitiveFiles.length > 0;
-  const showCleanShip = !hasChangesToCommit && (aheadCount > 0 || hasPr || showCi);
+  const sensitiveBanner = hasChangesToCommit ? resolveSensitiveBanner(files, sensitiveFiles) : null;
+  const hasBranchShip = Boolean(shipInfo.branch && (shipInfo.ghReady || shipInfo.ghError));
+  const showCleanShip = !hasChangesToCommit && (hasBranchShip || aheadCount > 0 || hasPr || showCi);
 
   if (!hasChangesToCommit && !showCleanShip) {
     return null;
@@ -89,21 +159,29 @@ export function ReviewShipBar({
 
   return (
     <div className={s.shipBar} data-testid="review-ship-bar">
-      {showSensitive ? (
-        <div className={s.sensitiveBanner} role="status" data-testid="review-sensitive-banner">
+      {sensitiveBanner ? (
+        <div
+          className={s.sensitiveBanner}
+          data-tone={sensitiveBanner.tone}
+          role={sensitiveBanner.role}
+          data-testid="review-sensitive-banner"
+        >
           <span className={s.sensitiveIcon} aria-hidden="true">
             <SysShieldAlertIcon size={16} />
           </span>
           <div className={s.sensitiveBody}>
-            <span>已自动跳过 {sensitiveFiles.length} 个敏感文件，避免误提交</span>
+            <span>{sensitiveBanner.text}</span>
+            {sensitiveBanner.subtext ? (
+              <span className={s.sensitiveSubtext}>{sensitiveBanner.subtext}</span>
+            ) : null}
             <div className={s.chipRow}>
-              {sensitiveFiles.slice(0, 4).map((filePath) => (
+              {sensitiveBanner.chips.slice(0, 4).map((filePath) => (
                 <span key={filePath} className={s.sensitiveChip}>
                   {filePath}
                 </span>
               ))}
-              {sensitiveFiles.length > 4 ? (
-                <span className={s.sensitiveChip}>+{sensitiveFiles.length - 4}</span>
+              {sensitiveBanner.chips.length > 4 ? (
+                <span className={s.sensitiveChip}>+{sensitiveBanner.chips.length - 4}</span>
               ) : null}
             </div>
           </div>
@@ -272,9 +350,9 @@ export function ReviewShipBar({
           </div>
         )}
 
-        {!shipInfo.ghReady && !hasPr && shipInfo.ghError ? (
+        {!hasPr && shipInfo.ghError ? (
           <div className={s.ghNotice} data-testid="review-gh-error">
-            PR 暂不可用：{shipInfo.ghError}
+            {shipInfo.ghReady ? `PR 状态读取失败：${shipInfo.ghError}` : `PR 暂不可用：${shipInfo.ghError}`}
           </div>
         ) : null}
       </div>

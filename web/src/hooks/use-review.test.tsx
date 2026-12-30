@@ -236,4 +236,219 @@ describe("useReview (H284a contract alignment)", () => {
     window.dispatchEvent(new Event("focus"));
     await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(countBeforeFocus));
   });
+
+  it("guards against cross-repo async race on cwd switch and resets repo-scoped state", async () => {
+    let resolveRepoACommit!: (value: { ok: boolean; excludedSensitiveFiles: string[] }) => void;
+    let resolveRepoAList!: (value: {
+      files: Array<{ path: string; added: number; removed: number; status: string; staged: boolean }>;
+      base: string | null;
+      isRepo: boolean;
+      sensitiveFiles: string[];
+    }) => void;
+    let rejectRepoAPush!: (err: Error) => void;
+
+    const listMock = vi.fn().mockImplementation(({ repoPath }: { repoPath: string }) => {
+      if (repoPath === "/repo-a") {
+        if (listMock.mock.calls.filter((c) => c[0].repoPath === "/repo-a").length === 1) {
+          return Promise.resolve({
+            files: [{ path: "a.ts", added: 3, removed: 0, status: "M", staged: false }],
+            base: null,
+            isRepo: true,
+            sensitiveFiles: [],
+          });
+        }
+        return new Promise((res) => {
+          resolveRepoAList = res;
+        });
+      }
+      return Promise.resolve({
+        files: [{ path: "b.ts", added: 1, removed: 0, status: "A", staged: false }],
+        base: null,
+        isRepo: true,
+        sensitiveFiles: [],
+      });
+    });
+
+    const shipInfoMock = vi.fn().mockImplementation(({ repoPath }: { repoPath: string }) =>
+      Promise.resolve({
+        ghReady: true,
+        pr: null,
+        branch: repoPath === "/repo-a" ? "feat/repo-a" : "feat/repo-b",
+        aheadCount: repoPath === "/repo-a" ? 3 : 0,
+        lastCommitSummary: null,
+        ciChecks: null,
+      }),
+    );
+
+    const commitMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ ok: boolean; excludedSensitiveFiles: string[] }>((res) => {
+          resolveRepoACommit = res;
+        }),
+    );
+    const pushMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ ok: boolean }>((_res, rej) => {
+          rejectRepoAPush = rej;
+        }),
+    );
+
+    installMockGitBridge({
+      list: listMock,
+      shipInfo: shipInfoMock,
+      commit: commitMock,
+      push: pushMock,
+    });
+
+    const { result, rerender } = renderHook(
+      ({ cwd }) => useReview(cwd, true),
+      { initialProps: { cwd: "/repo-a" } },
+    );
+
+    await waitFor(() => {
+      expect(result.current.files[0]?.path).toBe("a.ts");
+      expect(result.current.shipInfo.branch).toBe("feat/repo-a");
+    });
+
+    act(() => {
+      result.current.setCommitMessage("repo-a commit draft");
+    });
+    expect(result.current.commitMessage).toBe("repo-a commit draft");
+
+    // Start slow commit + slow refresh on /repo-a.
+    let commitPromise!: Promise<boolean>;
+    act(() => {
+      commitPromise = result.current.commit("repo-a commit draft", false);
+      result.current.refresh();
+    });
+    expect(result.current.shipBusy).toBe(true);
+
+    // Switch immediately to /repo-b before /repo-a resolves.
+    rerender({ cwd: "/repo-b" });
+
+    // Repo-scoped transient state must reset immediately on switch.
+    expect(result.current.shipBusy).toBe(false);
+    expect(result.current.commitMessage).toBe("");
+
+    await waitFor(() => {
+      expect(result.current.files[0]?.path).toBe("b.ts");
+      expect(result.current.shipInfo.branch).toBe("feat/repo-b");
+    });
+
+    // Late resolution of /repo-a commit and list MUST NOT pollute /repo-b.
+    await act(async () => {
+      resolveRepoACommit({ ok: true, excludedSensitiveFiles: [".env"] });
+      resolveRepoAList({
+        files: [{ path: "stale-a.ts", added: 99, removed: 0, status: "M", staged: false }],
+        base: null,
+        isRepo: true,
+        sensitiveFiles: [".env"],
+      });
+      const ok = await commitPromise;
+      expect(ok).toBe(false);
+    });
+
+    expect(result.current.files.map((f) => f.path)).toEqual(["b.ts"]);
+    expect(result.current.shipInfo.branch).toBe("feat/repo-b");
+    expect(result.current.actionFeedback).toBeNull();
+    expect(result.current.actionError).toBeNull();
+
+    // Also verify rejected slow push from /repo-b after switching back to /repo-a doesn't leak errors.
+    let pushPromise!: Promise<boolean>;
+    act(() => {
+      pushPromise = result.current.push();
+    });
+    rerender({ cwd: "/repo-a" });
+    await act(async () => {
+      rejectRepoAPush(new Error("repo-b push timeout"));
+      const ok = await pushPromise;
+      expect(ok).toBe(false);
+    });
+    expect(result.current.actionError).toBeNull();
+  });
+
+  it("falls back from lastTurn to uncommitted when switching to a session with baseRef === null", async () => {
+    const listMock = vi.fn().mockResolvedValue({
+      files: [{ path: "dirty.ts", added: 2, removed: 1, status: "M", staged: false }],
+      base: null,
+      isRepo: true,
+      sensitiveFiles: [],
+    });
+    installMockGitBridge({ list: listMock });
+
+    const { result, rerender } = renderHook(
+      ({ baseRef }) => useReview("/repo", true, { initialScope: "lastTurn", baseRef }),
+      { initialProps: { baseRef: "sha-turn-1" as string | null } },
+    );
+
+    await waitFor(() => expect(result.current.scope).toBe("lastTurn"));
+
+    // Switch to a session without a turn baseline.
+    rerender({ baseRef: null });
+
+    await waitFor(() => {
+      expect(result.current.scope).toBe("uncommitted");
+      expect(result.current.files.map((f) => f.path)).toEqual(["dirty.ts"]);
+    });
+    expect(listMock).toHaveBeenLastCalledWith({
+      repoPath: "/repo",
+      scope: "uncommitted",
+      baseRef: null,
+    });
+  });
+
+  it("preserves preview & allows retry on loadFullDiff failure and skips repeated full: true on focus at 2 MiB hard limit", async () => {
+    const diffMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        diff: "@@ -1 +1 @@\n-preview-old\n+preview-new\n",
+        truncated: true,
+        truncationReason: "size",
+        totalLines: 4000,
+        totalBytes: 2_500_000,
+      })
+      .mockRejectedValueOnce(new Error("读取超时"))
+      .mockResolvedValueOnce({
+        diff: "@@ -1 +1 @@\n-full-old\n+full-new\n",
+        truncated: true,
+        truncationReason: "size",
+        totalLines: 4000,
+        totalBytes: 2_500_000,
+      });
+
+    installMockGitBridge({
+      list: vi.fn().mockResolvedValue({
+        files: [{ path: "big.json", added: 3000, removed: 1000, status: "M", staged: false }],
+        base: null,
+        isRepo: true,
+        sensitiveFiles: [],
+      }),
+      diff: diffMock,
+    });
+
+    const { result } = renderHook(() => useReview("/repo", true));
+    await waitFor(() => expect(result.current.diffPreview?.diff).toContain("+preview-new"));
+
+    // First expand fails -> keep existing preview and keep diffFullLoaded = false so retry works.
+    await act(async () => {
+      await result.current.loadFullDiff();
+    });
+    expect(result.current.diffPreview?.diff).toContain("+preview-new");
+    expect(result.current.diffFullLoaded).toBe(false);
+    expect(result.current.actionError).toContain("读取超时");
+
+    // Retry succeeds and hits the 2 MiB hard limit.
+    await act(async () => {
+      await result.current.loadFullDiff();
+    });
+    expect(result.current.diffPreview?.diff).toContain("+full-new");
+    expect(result.current.diffFullLoaded).toBe(true);
+    expect(result.current.diffPreview?.truncated).toBe(true);
+
+    // Window focus silent refresh must NOT re-request diff with full: true when already at 2 MiB cap.
+    const diffCallsBeforeFocus = diffMock.mock.calls.length;
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((res) => setTimeout(res, 20));
+    expect(diffMock.mock.calls.length).toBe(diffCallsBeforeFocus);
+  });
 });

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import type { HermesGitReviewBridge } from "@/lib/runtime";
 import { ReviewTab } from "./review-tab";
+import { ReviewDiffView } from "./review-diff-view";
 
 function installReviewBridge(overrides: Partial<HermesGitReviewBridge> = {}) {
   const review: HermesGitReviewBridge = {
@@ -309,5 +310,397 @@ describe("ReviewTab (H284b lightweight Git panel)", () => {
 
     fireEvent.click(screen.getByTestId("review-open-checkpoints-btn"));
     expect(onOpenCheckpoints).toHaveBeenCalledTimes(1);
+  });
+
+  it("warns accurately for staged sensitive files, staged-index-only, empty-index skip, and sensitive-only changes", async () => {
+    // Case (a): sensitive file is staged -> danger alert warning that commit WILL include it.
+    installReviewBridge({
+      list: vi.fn().mockResolvedValue({
+        files: [
+          {
+            path: ".env.production",
+            added: 2,
+            removed: 0,
+            status: "A",
+            staged: true,
+            hasStaged: true,
+            hasUnstaged: false,
+            hasBothZones: false,
+            sensitive: true,
+          },
+          {
+            path: "src/app.ts",
+            added: 4,
+            removed: 1,
+            status: "M",
+            staged: false,
+            hasStaged: false,
+            hasUnstaged: true,
+            hasBothZones: false,
+            sensitive: false,
+          },
+        ],
+        base: null,
+        isRepo: true,
+        sensitiveFiles: [".env.production"],
+      }),
+    });
+
+    const first = render(
+      <ConfirmProvider>
+        <ReviewTab workspaceRoot="/repo" active />
+      </ConfirmProvider>,
+    );
+
+    await waitFor(() => {
+      const banner = screen.getByTestId("review-sensitive-banner");
+      expect(banner.getAttribute("data-tone")).toBe("danger");
+      expect(banner.textContent).toContain("以下 1 个敏感文件已在暂存区，本次提交会包含它们");
+      expect(banner.textContent).not.toContain("已自动跳过");
+      expect(screen.getByTestId("review-staged-sensitive-badge")).toBeTruthy();
+    });
+    first.unmount();
+
+    // Case (b): index non-empty (normal file staged), sensitive file unstaged.
+    installReviewBridge({
+      list: vi.fn().mockResolvedValue({
+        files: [
+          {
+            path: "src/app.ts",
+            added: 4,
+            removed: 1,
+            status: "M",
+            staged: true,
+            hasStaged: true,
+            hasUnstaged: false,
+            hasBothZones: false,
+            sensitive: false,
+          },
+          {
+            path: ".env.local",
+            added: 2,
+            removed: 0,
+            status: "?",
+            staged: false,
+            hasStaged: false,
+            hasUnstaged: true,
+            hasBothZones: false,
+            sensitive: true,
+          },
+        ],
+        base: null,
+        isRepo: true,
+        sensitiveFiles: [".env.local"],
+      }),
+    });
+
+    const second = render(
+      <ConfirmProvider>
+        <ReviewTab workspaceRoot="/repo" active />
+      </ConfirmProvider>,
+    );
+
+    await waitFor(() => {
+      const banner = screen.getByTestId("review-sensitive-banner");
+      expect(banner.textContent).toContain("本次仅提交暂存区内容，以下 1 个未暂存敏感文件不会被提交");
+    });
+    second.unmount();
+
+    // Case (c1): index empty, mixed sensitive + normal -> auto-skip message.
+    installReviewBridge({
+      list: vi.fn().mockResolvedValue({
+        files: [
+          {
+            path: "src/app.ts",
+            added: 4,
+            removed: 1,
+            status: "M",
+            staged: false,
+            hasStaged: false,
+            hasUnstaged: true,
+            hasBothZones: false,
+            sensitive: false,
+          },
+          {
+            path: ".env.local",
+            added: 2,
+            removed: 0,
+            status: "?",
+            staged: false,
+            hasStaged: false,
+            hasUnstaged: true,
+            hasBothZones: false,
+            sensitive: true,
+          },
+        ],
+        base: null,
+        isRepo: true,
+        sensitiveFiles: [".env.local"],
+      }),
+    });
+
+    const third = render(
+      <ConfirmProvider>
+        <ReviewTab workspaceRoot="/repo" active />
+      </ConfirmProvider>,
+    );
+
+    await waitFor(() => {
+      const banner = screen.getByTestId("review-sensitive-banner");
+      expect(banner.textContent).toContain("检测到 1 个敏感文件，提交时将自动跳过");
+    });
+    third.unmount();
+
+    // Case (c2): index empty, ALL dirty files are sensitive -> will not auto-stage/commit.
+    installReviewBridge({
+      list: vi.fn().mockResolvedValue({
+        files: [
+          {
+            path: ".env.local",
+            added: 2,
+            removed: 0,
+            status: "?",
+            staged: false,
+            hasStaged: false,
+            hasUnstaged: true,
+            hasBothZones: false,
+            sensitive: true,
+          },
+        ],
+        base: null,
+        isRepo: true,
+        sensitiveFiles: [".env.local"],
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <ReviewTab workspaceRoot="/repo" active />
+      </ConfirmProvider>,
+    );
+
+    await waitFor(() => {
+      const banner = screen.getByTestId("review-sensitive-banner");
+      expect(banner.textContent).toContain("不会自动暂存提交");
+    });
+  });
+
+  it("transitions lastTurn to Clean Ship bar after commit and restricts revert to dirty files only", async () => {
+    let committed = false;
+    const listMock = vi.fn().mockImplementation(() => {
+      if (!committed) {
+        return Promise.resolve({
+          files: [
+            {
+              path: "src/already-committed.ts",
+              added: 3,
+              removed: 0,
+              status: "M",
+              staged: false,
+              hasStaged: false,
+              hasUnstaged: false,
+              hasBothZones: false,
+              sensitive: false,
+            },
+            {
+              path: "src/dirty.ts",
+              added: 5,
+              removed: 1,
+              status: "M",
+              staged: false,
+              hasStaged: false,
+              hasUnstaged: true,
+              hasBothZones: false,
+              sensitive: false,
+            },
+          ],
+          base: "sha-turn-base",
+          isRepo: true,
+          sensitiveFiles: [],
+        });
+      }
+      return Promise.resolve({
+        files: [
+          {
+            path: "src/already-committed.ts",
+            added: 3,
+            removed: 0,
+            status: "M",
+            staged: false,
+            hasStaged: false,
+            hasUnstaged: false,
+            hasBothZones: false,
+            sensitive: false,
+          },
+          {
+            path: "src/dirty.ts",
+            added: 5,
+            removed: 1,
+            status: "M",
+            staged: false,
+            hasStaged: false,
+            hasUnstaged: false,
+            hasBothZones: false,
+            sensitive: false,
+          },
+        ],
+        base: "sha-turn-base",
+        isRepo: true,
+        sensitiveFiles: [],
+      });
+    });
+
+    const shipInfoMock = vi.fn().mockImplementation(() =>
+      Promise.resolve({
+        ghReady: true,
+        pr: null,
+        branch: "feat/turn-ship",
+        aheadCount: committed ? 1 : 0,
+        lastCommitSummary: committed
+          ? { sha: "abc1234", message: "feat: finish dirty.ts", relativeTime: "刚刚" }
+          : null,
+        ciChecks: null,
+      }),
+    );
+
+    installReviewBridge({
+      list: listMock,
+      shipInfo: shipInfoMock,
+      commit: vi.fn().mockImplementation(async () => {
+        committed = true;
+        return { ok: true, excludedSensitiveFiles: [] };
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <ReviewTab workspaceRoot="/repo" active baseRef="sha-turn-base" />
+      </ConfirmProvider>,
+    );
+
+    // Switch to lastTurn scope.
+    await waitFor(() => expect(screen.getByRole("tab", { name: "本轮改动" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("tab", { name: "本轮改动" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("review-file-row-src/already-committed.ts")).toBeTruthy();
+      expect(screen.getByTestId("review-file-row-src/dirty.ts")).toBeTruthy();
+    });
+
+    // Only dirty file can be reverted; committed file has no revert button.
+    expect(screen.queryByRole("button", { name: "还原 src/already-committed.ts" })).toBeNull();
+    expect(screen.getByRole("button", { name: "还原 src/dirty.ts" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "还原全部改动" })).toBeTruthy();
+    expect(screen.getByTestId("review-commit-input")).toBeTruthy();
+
+    // Commit while on lastTurn -> must immediately switch to Clean Ship bar and hide revert buttons.
+    fireEvent.change(screen.getByTestId("review-commit-input"), {
+      target: { value: "feat: finish dirty.ts" },
+    });
+    fireEvent.click(screen.getByTestId("review-commit-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("review-commit-input")).toBeNull();
+      expect(screen.getByTestId("review-clean-ship-row")).toBeTruthy();
+      expect(screen.getByTestId("review-push-btn")).toBeTruthy();
+      expect(screen.getByTestId("review-pr-btn")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "还原全部改动" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "还原 src/dirty.ts" })).toBeNull();
+    });
+  });
+
+  it("retains Clean Ship Create PR button after push (aheadCount === 0, pr === null) and surfaces ghError even when ghReady is true", async () => {
+    installReviewBridge({
+      list: vi.fn().mockResolvedValue({ files: [], base: null, isRepo: true, sensitiveFiles: [] }),
+      shipInfo: vi.fn().mockResolvedValue({
+        ghReady: true,
+        ghError: "gh pr view 查询超时",
+        pr: null,
+        branch: "feat/pushed-no-pr",
+        aheadCount: 0,
+        lastCommitSummary: { sha: "deadbeef", message: "chore: ready for pr", relativeTime: "刚刚" },
+        ciChecks: null,
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <ReviewTab workspaceRoot="/repo" active />
+      </ConfirmProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("review-clean-ship-row")).toBeTruthy();
+      const prBtn = screen.getByTestId("review-pr-btn") as HTMLButtonElement;
+      expect(prBtn.disabled).toBe(false);
+      expect(prBtn.textContent).toContain("创建 PR");
+      expect(screen.getByTestId("review-gh-error").textContent).toContain("gh pr view 查询超时");
+    });
+  });
+
+  it("does not flash previous file highlighted tokens on the first render frame when switching files", async () => {
+    const fileA = {
+      path: "src/first.ts",
+      added: 1,
+      removed: 0,
+      status: "M",
+      staged: false,
+    };
+    const diffA = {
+      diff: "@@ -1 +1 @@\n-const alphaOld = 1;\n+const alphaNew = 2;\n",
+      truncated: false,
+      truncationReason: null,
+      totalLines: 3,
+      totalBytes: 56,
+    };
+    const fileB = {
+      path: "scripts/second.sql",
+      added: 1,
+      removed: 0,
+      status: "M",
+      staged: false,
+    };
+    const diffB = {
+      diff: "@@ -1 +1 @@\n-SELECT old_col FROM tbl;\n+SELECT new_col FROM tbl;\n",
+      truncated: false,
+      truncationReason: null,
+      totalLines: 3,
+      totalBytes: 62,
+    };
+
+    const { rerender } = render(
+      <ReviewDiffView
+        file={fileA}
+        diffPreview={diffA}
+        loading={false}
+        diffMode="unified"
+        diffFullLoaded={false}
+        onChangeDiffMode={vi.fn()}
+        onLoadFullDiff={vi.fn()}
+      />,
+    );
+
+    // Wait for fileA's TS highlight to settle.
+    await waitFor(() => {
+      expect(screen.getByTestId("review-diff-unified").textContent).toContain("alphaNew");
+    });
+
+    // Rerender synchronously to fileB (SQL grammar not yet loaded -> async) and check immediately!
+    rerender(
+      <ReviewDiffView
+        file={fileB}
+        diffPreview={diffB}
+        loading={false}
+        diffMode="unified"
+        diffFullLoaded={false}
+        onChangeDiffMode={vi.fn()}
+        onLoadFullDiff={vi.fn()}
+      />,
+    );
+
+    const textOnFirstFrame = screen.getByTestId("review-diff-unified").textContent ?? "";
+    expect(textOnFirstFrame).toContain("SELECT new_col FROM tbl;");
+    expect(textOnFirstFrame).not.toContain("alphaNew");
+    expect(textOnFirstFrame).not.toContain("alphaOld");
   });
 });

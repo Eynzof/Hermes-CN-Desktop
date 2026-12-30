@@ -21,9 +21,29 @@
   color: var(--h-text);
 }
 
+.sensitiveBanner[data-tone="danger"] {
+  background: var(--h-err-soft);
+  border-bottom-color: var(--h-err-border);
+  color: var(--h-err);
+}
+
+.sensitiveBanner[data-tone="info"] {
+  background: var(--h-info-soft);
+  border-bottom-color: var(--h-info-border);
+  color: var(--h-text);
+}
+
 .sensitiveIcon {
   color: var(--h-warn);
   flex: 0 0 auto;
+}
+
+.sensitiveBanner[data-tone="danger"] .sensitiveIcon {
+  color: var(--h-err);
+}
+
+.sensitiveBanner[data-tone="info"] .sensitiveIcon {
+  color: var(--h-info);
 }
 
 .sensitiveBody {
@@ -32,6 +52,11 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.sensitiveSubtext {
+  font-size: 10.5px;
+  color: var(--h-text);
 }
 
 .chipRow {
@@ -51,6 +76,16 @@
   font-family: var(--h-font-mono);
   font-size: 10px;
   color: var(--h-warn);
+}
+
+.sensitiveBanner[data-tone="danger"] .sensitiveChip {
+  border-color: var(--h-err-border);
+  color: var(--h-err);
+}
+
+.sensitiveBanner[data-tone="info"] .sensitiveChip {
+  border-color: var(--h-info-border);
+  color: var(--h-info);
 }
 
 .ciBlock {
