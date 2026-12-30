@@ -6,12 +6,141 @@ import { recordFeatureUsed } from "./telemetry-features";
 export type ProbeErrorKind = NonNullable<ProviderProbeResult["error_kind"]>;
 export type ProbeProtocol = ProviderApiMode | "gemini";
 
-export function probeAuthHeaders(protocol: ProbeProtocol, key: string): Record<string, string> {
+export const COMMANDCODE_SESSION_HEADER = "CommandCode-Session-Id";
+
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/;
+const SENSITIVE_HEADER_NAME_RE = /(?:auth|token|secret|key|pass|cred|cookie|signature|jwt)/i;
+const EPHEMERAL_PROBE_SESSION_RE = /^hermes-probe-[a-f0-9-]+$/i;
+const FORBIDDEN_EXTRA_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "content-type",
+  "accept",
+]);
+const FORBIDDEN_AFFINITY_HEADERS = new Set([
+  ...FORBIDDEN_EXTRA_HEADERS,
+  "authorization",
+  "x-api-key",
+  "x-goog-api-key",
+  "anthropic-version",
+]);
+
+export function isCommandCodeBaseUrl(baseUrl?: string | null): boolean {
+  const trimmed = (baseUrl ?? "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (!host || host.startsWith(".") || host.includes("..")) return false;
+    return host === "commandcode.ai" || host.endsWith(".commandcode.ai");
+  } catch {
+    return false;
+  }
+}
+
+export function probeAuthHeaders(
+  protocol: ProbeProtocol,
+  key: string,
+  baseUrl?: string,
+): Record<string, string> {
   if (protocol === "anthropic_messages") {
+    if (isCommandCodeBaseUrl(baseUrl)) {
+      return { "anthropic-version": "2023-06-01", ...(key && { Authorization: `Bearer ${key}` }) };
+    }
     return { "anthropic-version": "2023-06-01", ...(key && { "x-api-key": key }) };
   }
   if (!key) return {};
   return protocol === "gemini" ? { "x-goog-api-key": key } : { Authorization: `Bearer ${key}` };
+}
+
+function createProbeSessionId(): string {
+  const cryptoObj = globalThis.crypto;
+  if (typeof cryptoObj?.randomUUID === "function") {
+    return `hermes-probe-${cryptoObj.randomUUID().replace(/-/g, "")}`;
+  }
+  if (typeof cryptoObj?.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    return `hermes-probe-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  }
+  return `hermes-probe-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 14)}`;
+}
+
+function sanitizeExtraHeaders(raw?: Record<string, unknown> | null): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  const seenLower = new Map<string, string>();
+  for (const [rawKey, rawValue] of Object.entries(raw)) {
+    const key = rawKey.trim();
+    if (!key || !HEADER_NAME_RE.test(key)) continue;
+    if (rawValue == null) continue;
+    if (typeof rawValue !== "string" && typeof rawValue !== "number" && typeof rawValue !== "boolean") continue;
+    const value = String(rawValue).trim();
+    if (!value || !HEADER_VALUE_RE.test(value)) continue;
+    const lower = key.toLowerCase();
+    const prev = seenLower.get(lower);
+    if (prev) delete result[prev];
+    result[key] = value;
+    seenLower.set(lower, key);
+  }
+  return result;
+}
+
+export function hasConfiguredExtraHeaders(entry: Record<string, unknown> | undefined): boolean {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  return Object.keys(sanitizeExtraHeaders(entry.extra_headers as Record<string, unknown> | undefined)).length > 0;
+}
+
+export function resolveProviderProbeExtraHeaders(
+  entry: Record<string, unknown> | undefined,
+  options?: { expectedBaseUrl?: string; createSessionId?: () => string },
+): Record<string, string> | undefined {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+  if (options?.expectedBaseUrl !== undefined) {
+    const savedUrl = String(entry.base_url ?? entry.url ?? entry.api ?? "").trim().replace(/\/+$/, "");
+    const targetUrl = options.expectedBaseUrl.trim().replace(/\/+$/, "");
+    if (savedUrl && savedUrl !== targetUrl) return undefined;
+  }
+  const headers = sanitizeExtraHeaders(entry.extra_headers as Record<string, unknown> | undefined);
+  if (typeof entry.session_affinity_header === "string") {
+    const affinityName = entry.session_affinity_header.trim();
+    const lowerAffinity = affinityName.toLowerCase();
+    if (
+      affinityName &&
+      HEADER_NAME_RE.test(affinityName) &&
+      !FORBIDDEN_AFFINITY_HEADERS.has(lowerAffinity) &&
+      !Object.keys(headers).some((k) => k.toLowerCase() === lowerAffinity)
+    ) {
+      headers[affinityName] = (options?.createSessionId ?? createProbeSessionId)();
+    }
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined;
+}
+
+export function collectProbeSecrets(
+  apiKey?: string | null,
+  extraHeaders?: Record<string, string> | null,
+): string[] {
+  const secrets = new Set<string>();
+  const trimmedKey = (apiKey ?? "").trim();
+  if (trimmedKey) secrets.add(trimmedKey);
+  const cleaned = sanitizeExtraHeaders(extraHeaders);
+  for (const [key, value] of Object.entries(cleaned)) {
+    if (EPHEMERAL_PROBE_SESSION_RE.test(value)) continue;
+    if (SENSITIVE_HEADER_NAME_RE.test(key)) {
+      if (value.length >= 4 && !/^\d{3}$/.test(value)) secrets.add(value);
+      const scheme = /^(?:bearer|basic|token|apikey)\s+(.+)$/i.exec(value);
+      const inner = scheme?.[1]?.trim() ?? "";
+      if (inner.length >= 4 && !/^\d{3}$/.test(inner)) secrets.add(inner);
+    } else if (value.length >= 6 && !/^(?:http\s+\d{3}|\d{3})$/i.test(value)) {
+      secrets.add(value);
+    }
+  }
+  return Array.from(secrets).sort((a, b) => b.length - a.length);
 }
 
 export function buildChatCompletionsUrl(baseUrl: string): string {
@@ -57,30 +186,39 @@ export function probeErrorKind(statusCode: number | null, message: string): Prob
   return "unknown";
 }
 
-export function redactProbeSecret(text: string, secret?: string | null): string {
-  const trimmed = (secret ?? "").trim();
-  if (!text || !trimmed) return text;
-  let redacted = text.split(trimmed).join("[REDACTED]");
-  const encoded = encodeURIComponent(trimmed);
-  if (encoded !== trimmed) {
-    redacted = redacted.split(encoded).join("[REDACTED]");
+export function redactProbeSecret(
+  text: string,
+  secret?: string | readonly string[] | null,
+): string {
+  if (!text || !secret) return text;
+  const secrets = typeof secret === "string" ? [secret] : secret;
+  let redacted = text;
+  for (const raw of secrets) {
+    const trimmed = (raw ?? "").trim();
+    if (!trimmed) continue;
+    redacted = redacted.split(trimmed).join("[REDACTED]");
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) {
+      redacted = redacted.split(encoded).join("[REDACTED]");
+    }
   }
   return redacted;
 }
 
 export function sanitizeProbeResult(
   result: ProviderProbeResult,
-  secret?: string | null,
+  secret?: string | readonly string[] | null,
 ): ProviderProbeResult {
   if (!result.error) return result;
   const sanitized = redactProbeSecret(result.error, secret);
   return sanitized === result.error ? result : { ...result, error: sanitized };
 }
 
-interface DirectProbeInput {
+export interface DirectProbeInput {
   apiKey: string;
   baseUrl: string;
   model: string;
+  extraHeaders?: Record<string, string>;
 }
 
 async function probeWithMinimalRequest(
@@ -104,18 +242,37 @@ async function probeWithMinimalRequest(
     };
   }
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    ...probeAuthHeaders(protocol, apiKey, baseUrl),
+  };
+  const protectedLower = new Set(FORBIDDEN_EXTRA_HEADERS);
+  for (const existingKey of Object.keys(headers)) {
+    protectedLower.add(existingKey.toLowerCase());
+  }
+  const acceptedExtraHeaders: Record<string, string> = {};
+  for (const [key, value] of Object.entries(sanitizeExtraHeaders(input.extraHeaders))) {
+    if (protectedLower.has(key.toLowerCase())) continue;
+    headers[key] = value;
+    acceptedExtraHeaders[key] = value;
+  }
+  if (
+    isCommandCodeBaseUrl(baseUrl) &&
+    !Object.keys(headers).some((k) => k.toLowerCase() === COMMANDCODE_SESSION_HEADER.toLowerCase())
+  ) {
+    headers[COMMANDCODE_SESSION_HEADER] = createProbeSessionId();
+  }
+  const redactSecrets = collectProbeSecrets(apiKey, acceptedExtraHeaders);
+
   const start = performance.now();
   recordFeatureUsed("model_speed_test");
   try {
     await fetchExternalJSON<unknown>(buildUrl(baseUrl), {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        ...probeAuthHeaders(protocol, apiKey),
-      },
+      headers,
       body: JSON.stringify(buildBody(model)),
-      redactSecrets: apiKey ? [apiKey] : undefined,
+      redactSecrets: redactSecrets.length > 0 ? redactSecrets : undefined,
     });
     return {
       ok: true,
@@ -128,7 +285,7 @@ async function probeWithMinimalRequest(
     };
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
-    const message = redactProbeSecret(rawMessage, apiKey);
+    const message = redactProbeSecret(rawMessage, redactSecrets);
     const statusCode = statusCodeFromErrorMessage(message);
     return {
       ok: false,

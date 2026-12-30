@@ -523,4 +523,44 @@ describe("StepModelSetup custom provider codex_responses (#573)", () => {
     // Zero plaintext secret in config.yaml (#1000).
     expect(JSON.stringify(patch)).not.toContain("sk-relay-secret-573");
   });
+
+  it("forwards saved preset extra_headers and session_affinity_header on direct onboarding probe (H283b)", async () => {
+    mocks.config = {
+      providers: {
+        deepseek: {
+          base_url: "https://api.deepseek.com",
+          extra_headers: { "X-Corp-Proxy": "proxy-token-42" },
+          session_affinity_header: "X-Session-Affinity",
+        },
+      },
+    };
+    mocks.envVars = {
+      DEEPSEEK_API_KEY: { is_set: true, redacted_value: "sk-***1234" },
+    };
+    mocks.revealEnv.mockResolvedValueOnce({ value: "sk-deepseek-saved" });
+    mocks.probeChatCompletions.mockResolvedValueOnce({
+      ok: true,
+      latency_ms: 48,
+      model_count: 1,
+      sample_models: ["deepseek-chat"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    });
+
+    renderStep();
+    fireEvent.click(screen.getByRole("button", { name: "测试连通" }));
+
+    await waitFor(() => expect(mocks.probeChatCompletions).toHaveBeenCalledTimes(1));
+    expect(mocks.probeChatCompletions).toHaveBeenCalledWith({
+      apiKey: "sk-deepseek-saved",
+      baseUrl: "https://api.deepseek.com",
+      model: expect.any(String),
+      extraHeaders: {
+        "X-Corp-Proxy": "proxy-token-42",
+        "X-Session-Affinity": expect.stringMatching(/^hermes-probe-[a-z0-9-]+$/i),
+      },
+    });
+    expect(mocks.probeProvider).not.toHaveBeenCalled();
+  });
 });
