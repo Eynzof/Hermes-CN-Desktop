@@ -6,8 +6,19 @@ import { humanizeGatewayError } from "@/lib/gateway-result";
 
 /** Detect older Core kernels that do not support per-session config.set("swarm_mode"). */
 export function isSessionSwarmModeUnsupportedError(error: unknown): boolean {
-  if (error instanceof GatewayRpcError && (error.code === -32601 || error.code === 4002)) {
-    return true;
+  if (error instanceof GatewayRpcError) {
+    if (error.code === -32601 || error.code === 4002) {
+      return true;
+    }
+    // Older native gateways (e.g. runtime-v1.0.3-cn.17) reject unknown scope-bearing
+    // `config.set("swarm_mode")` with `4001 invalid_params`; match that exact reason
+    // so genuine session errors (e.g. `4001 session not found`) still report normally.
+    if (
+      error.code === 4001 &&
+      (/\binvalid_params\b/i.test(error.message) || error.data?.reason === "invalid_params")
+    ) {
+      return true;
+    }
   }
   const message = error instanceof Error ? error.message : String(error ?? "");
   return /method not found|-32601|unknown config key|not supported|unsupported/i.test(message);

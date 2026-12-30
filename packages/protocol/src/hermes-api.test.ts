@@ -1237,6 +1237,36 @@ describe("Slash catalog & single-message mutation schemas", () => {
     expect(catalog.categories[0]?.name).toBe("Info");
     expect(catalog.plugin_commands.audit).toBe("Audit workspace");
 
+    // Core tui_gateway/command_discovery.py emits `categories[].pairs` (without `commands`).
+    const realWireCatalog = CommandsCatalogResult.parse({
+      pairs: [
+        ["/swarm", "Show swarm status"],
+        ["/zerg", "Coordinate parallel waves"],
+        ["/swarm-it", "Swarm skill"],
+      ],
+      canon: { "/sw": "/swarm" },
+      commands: {
+        "/swarm": { desktop: null, argument_mode: "mixed" },
+        "/zerg": { desktop: null, argument_mode: "mixed" },
+      },
+      categories: [
+        {
+          name: "Session",
+          pairs: [
+            ["/swarm", "Show swarm status"],
+            ["/zerg", "Coordinate parallel waves"],
+          ],
+        },
+      ],
+      skills: { "/swarm-it": { usage: 0, origin: "bundled" } },
+      skill_count: 1,
+    });
+    expect(realWireCatalog.categories[0]?.pairs).toEqual([
+      ["/swarm", "Show swarm status"],
+      ["/zerg", "Coordinate parallel waves"],
+    ]);
+    expect(realWireCatalog.canon["/sw"]).toBe("/swarm");
+
     const exec = SlashExecResult.parse({ output: "Session ok", warning: null });
     expect(exec.output).toBe("Session ok");
   });

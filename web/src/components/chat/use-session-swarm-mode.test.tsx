@@ -300,10 +300,38 @@ describe("useSessionSwarmMode", () => {
     expect(result.current.mode).toBe("zerg");
   });
 
-  it("detects unsupported errors cleanly", () => {
+  it("detects unsupported errors cleanly, including legacy native gateway 4001 invalid_params without misclassifying session errors", async () => {
     expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(-32601, "Method not found"))).toBe(true);
     expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(4002, "bad key"))).toBe(true);
+    expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(4001, "invalid_params"))).toBe(true);
+    expect(
+      isSessionSwarmModeUnsupportedError(
+        new GatewayRpcError(4001, "bad request", { reason: "invalid_params" }),
+      ),
+    ).toBe(true);
+    expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(4001, "session not found"))).toBe(false);
     expect(isSessionSwarmModeUnsupportedError(new Error("unknown config key: swarm_mode"))).toBe(true);
     expect(isSessionSwarmModeUnsupportedError(new Error("network timeout"))).toBe(false);
+
+    // End-to-end hook behavior on old native gateway (runtime-v1.0.3-cn.17).
+    const setSessionSwarmMode = vi
+      .fn()
+      .mockRejectedValue(new GatewayRpcError(4001, "invalid_params"));
+    const { result } = renderHook(() =>
+      useSessionSwarmMode({
+        runtimeSessionId: "gw-legacy-native",
+        runtimeSessionSwarmMode: "off",
+        ensureGatewaySession: async () => "gw-legacy-native",
+        gateway: { setSessionSwarmMode },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.setMode("swarm");
+    });
+
+    expect(result.current.unsupported).toBe(true);
+    expect(result.current.mode).toBe("off");
+    expect(result.current.notice).toBe("当前内核暂不支持蜂群模式，升级内核后可用。");
   });
 });

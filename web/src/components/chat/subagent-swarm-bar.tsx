@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { SessionSwarmMode, SubagentInterruptAllResult } from "@hermes/protocol";
 import { Button } from "@hermes/shared-ui";
 import { formatTokens } from "@/lib/format";
@@ -18,17 +18,19 @@ export function formatSubagentSummaryText(
   const completedCount =
     flat.filter((nd) => nd.status === "completed").length +
     cliDelegations.filter((entry) => entry.status === "completed").length;
+  const stoppedCount =
+    flat.filter((nd) => nd.status === "interrupted").length +
+    cliDelegations.filter((entry) => entry.status === "killed").length;
   const failed =
-    flat.filter((nd) => nd.status === "failed" || nd.status === "interrupted").length +
-    cliDelegations.filter(
-      (entry) => entry.status === "failed" || entry.status === "killed" || entry.status === "lost",
-    ).length;
+    flat.filter((nd) => nd.status === "failed").length +
+    cliDelegations.filter((entry) => entry.status === "failed" || entry.status === "lost").length;
   const tokens =
     flat.reduce((sum, nd) => sum + (nd.inputTokens ?? 0) + (nd.outputTokens ?? 0), 0) +
     cliDelegations.reduce((sum, entry) => sum + cliTokenTotal(entry), 0);
   const parts = [
     active > 0 ? `运行中 ${active}` : "",
     completedCount > 0 ? `已完成 ${completedCount}` : "",
+    stoppedCount > 0 ? `已停止 ${stoppedCount}` : "",
     failed > 0 ? `失败 ${failed}` : "",
     tokens > 0 ? `${formatTokens(tokens)} tok` : "",
   ].filter(Boolean);
@@ -42,6 +44,7 @@ const SWARM_MODE_OPTIONS: ReadonlyArray<{ value: SessionSwarmMode; label: string
 ];
 
 export function SwarmModeBar({ swarmMode }: { swarmMode: SessionSwarmModeController }) {
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const caption = swarmMode.notice
     ? { text: swarmMode.notice, tone: "neutral" as const, isNotice: true }
     : swarmMode.mode === "swarm"
@@ -49,6 +52,27 @@ export function SwarmModeBar({ swarmMode }: { swarmMode: SessionSwarmModeControl
       : swarmMode.mode === "zerg"
         ? { text: "高并发多波次编队 · Token 消耗较高", tone: "warn" as const, isNotice: false }
         : null;
+
+  const handleOptionKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (swarmMode.busy || swarmMode.unsupported) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (index + 1) % SWARM_MODE_OPTIONS.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (index - 1 + SWARM_MODE_OPTIONS.length) % SWARM_MODE_OPTIONS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = SWARM_MODE_OPTIONS.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    optionRefs.current[nextIndex]?.focus();
+    const nextOption = SWARM_MODE_OPTIONS[nextIndex];
+    if (nextOption && nextOption.value !== swarmMode.mode) {
+      void swarmMode.setMode(nextOption.value);
+    }
+  };
 
   return (
     <div className={s.swarmBar} data-testid="subagent-swarm-mode-bar">
@@ -59,17 +83,22 @@ export function SwarmModeBar({ swarmMode }: { swarmMode: SessionSwarmModeControl
           role="radiogroup"
           aria-label="蜂群模式"
         >
-          {SWARM_MODE_OPTIONS.map((option) => {
+          {SWARM_MODE_OPTIONS.map((option, index) => {
             const selected = swarmMode.mode === option.value;
             return (
               <button
                 key={option.value}
+                ref={(el) => {
+                  optionRefs.current[index] = el;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={selected}
+                tabIndex={selected ? 0 : -1}
                 className={s.swarmOption}
                 data-mode={option.value}
                 disabled={swarmMode.busy || swarmMode.unsupported}
+                onKeyDown={(event) => handleOptionKeyDown(event, index)}
                 onClick={() => {
                   if (!selected) void swarmMode.setMode(option.value);
                 }}
@@ -173,9 +202,9 @@ export function SubagentSummaryBar({
   return (
     <div className={s.summaryWrap} data-aggregate-tone={aggregateTone}>
       <div className={s.summaryRow}>
-        <div className={panelStyles.summaryLead}>
+        <div className={s.summaryLead}>
           {toneBadge}
-          <p className={panelStyles.summaryText}>{summaryText}</p>
+          <p className={s.summaryText}>{summaryText}</p>
         </div>
         {canStopAll || canClear ? (
           <div className={s.summaryActions}>

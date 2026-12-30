@@ -105,14 +105,36 @@
 
 .summaryRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: var(--h-space-1) var(--h-space-2);
+  min-width: 0;
+}
+
+.summaryLead {
+  display: flex;
+  align-items: center;
   gap: var(--h-space-2);
   min-width: 0;
+  flex: 1 1 200px;
+}
+
+.summaryText {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .summaryActions {
   flex: 0 0 auto;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: var(--h-space-1);

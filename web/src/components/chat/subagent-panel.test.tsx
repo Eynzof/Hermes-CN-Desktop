@@ -719,4 +719,82 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.queryByText("stale stopAll error")).toBeNull();
     expect(screen.getByRole("button", { name: "全部停止" })).toBeTruthy();
   });
+
+  it("reports user-interrupted subagents separately as 已停止 without raising 异常 tone", () => {
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-stopped"
+        subagents={[
+          subagent({ id: "sub-1", status: "interrupted" }),
+          subagent({ id: "sub-2", status: "interrupted" }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("已停止 2")).toBeTruthy();
+    expect(screen.queryByText(/失败/)).toBeNull();
+    expect(screen.queryByTestId("subagent-aggregate-tone")).toBeNull();
+    expect(document.querySelector('[data-aggregate-tone="idle"]')).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-mixed"
+        subagents={[
+          subagent({ id: "sub-1", status: "interrupted" }),
+          subagent({ id: "sub-2", status: "interrupted" }),
+          subagent({ id: "sub-3", status: "failed" }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("已停止 2 · 失败 1")).toBeTruthy();
+    const failedBadges = screen.getAllByTestId("subagent-aggregate-tone");
+    expect(failedBadges.every((el) => el.getAttribute("data-tone") === "failed")).toBe(true);
+  });
+
+  it("supports roving tabIndex and arrow/Home/End keyboard navigation in SwarmModeBar radiogroup", () => {
+    const setMode = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-kbd"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+
+    const offBtn = screen.getByRole("radio", { name: "关闭" }) as HTMLButtonElement;
+    const swarmBtn = screen.getByRole("radio", { name: "Swarm" }) as HTMLButtonElement;
+    const zergBtn = screen.getByRole("radio", { name: "Zerg" }) as HTMLButtonElement;
+
+    expect(offBtn.tabIndex).toBe(0);
+    expect(swarmBtn.tabIndex).toBe(-1);
+    expect(zergBtn.tabIndex).toBe(-1);
+
+    offBtn.focus();
+    fireEvent.keyDown(offBtn, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(swarmBtn);
+    expect(setMode).toHaveBeenLastCalledWith("swarm");
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-kbd"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
+      />,
+    );
+    expect(zergBtn.tabIndex).toBe(0);
+    expect(offBtn.tabIndex).toBe(-1);
+
+    zergBtn.focus();
+    fireEvent.keyDown(zergBtn, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(swarmBtn);
+    expect(setMode).toHaveBeenLastCalledWith("swarm");
+
+    fireEvent.keyDown(zergBtn, { key: "Home" });
+    expect(document.activeElement).toBe(offBtn);
+    expect(setMode).toHaveBeenLastCalledWith("off");
+
+    fireEvent.keyDown(offBtn, { key: "End" });
+    expect(document.activeElement).toBe(zergBtn);
+  });
 });

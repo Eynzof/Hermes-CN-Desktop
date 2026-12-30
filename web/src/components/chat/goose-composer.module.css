@@ -567,7 +567,7 @@
 
 .skillOption {
   display: grid;
-  grid-template-columns: minmax(128px, 0.35fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(112px, 0.35fr) minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   width: 100%;
@@ -1986,6 +1986,16 @@ button.toolButton:hover:not(:disabled),
 
   .toolButton[data-role="model-picker"] > :not(:first-child) {
     display: none;
+  }
+
+  .skillOption:not([data-kind="mention"]) {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 4px;
+  }
+
+  .skillOption:not([data-kind="mention"]) .skillMeta {
+    justify-self: start;
   }
 }
 

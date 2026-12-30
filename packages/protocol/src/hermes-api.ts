@@ -2466,7 +2466,8 @@ export type CommandsCatalogMeta = z.infer<typeof CommandsCatalogMeta>;
 
 export const CommandsCatalogCategory = z.object({
   name: z.string(),
-  commands: z.array(z.array(z.string())).default([]),
+  pairs: z.array(z.array(z.string())).optional(),
+  commands: z.array(z.array(z.string())).optional(),
 }).passthrough();
 export type CommandsCatalogCategory = z.infer<typeof CommandsCatalogCategory>;
 
