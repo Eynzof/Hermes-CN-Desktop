@@ -109,9 +109,24 @@ describe("buildSlashCatalog", () => {
         "model",
         "reasoning",
         "memory",
+        "swarm",
+        "zerg",
         "help",
       ]),
     );
+    expect(catalog.find((c) => c.token === "swarm")).toMatchObject({
+      displayName: "蜂群模式",
+      category: "对话",
+      kind: "backend",
+      argsHint: "[on|off|zerg|<任务>]",
+      aliases: expect.arrayContaining(["swarm", "sw"]),
+    });
+    expect(catalog.find((c) => c.token === "zerg")).toMatchObject({
+      displayName: "狂暴蜂群",
+      category: "对话",
+      kind: "backend",
+      argsHint: "[on|off|<任务>]",
+    });
   });
 
   it("hides session-only commands in new-chat composers", () => {
@@ -126,6 +141,122 @@ describe("buildSlashCatalog", () => {
     expect(tokens).not.toContain("undo");
     expect(tokens).not.toContain("retry");
     expect(tokens).not.toContain("branch");
+  });
+
+  it("parses real Core commands.catalog `categories[].pairs` wire shape so /swarm, /sw, and /zerg never vanish", () => {
+    const realCoreCatalog: CommandsCatalogResult = {
+      pairs: [
+        ["/new", "Start a new session"],
+        ["/swarm", "Show swarm status, set parallel dispatch, or run a single task"],
+        ["/zerg", "Show swarm status or coordinate parallel waves"],
+        ["/clear", "Clear screen"],
+        ["/swarm-it", "Swarm orchestration skill"],
+      ],
+      sub: {
+        "/swarm": ["on", "off", "swarm", "zerg", "status"],
+        "/zerg": ["on", "off", "status"],
+      },
+      canon: {
+        "/sw": "/swarm",
+        "/swarm": "/swarm",
+        "/zerg": "/zerg",
+      },
+      commands: {
+        "/swarm": { argument_mode: "mixed", desktop: null },
+        "/sw": { argument_mode: "mixed", desktop: null },
+        "/zerg": { argument_mode: "mixed", desktop: null },
+        "/clear": { argument_mode: null, desktop: "terminal" },
+      },
+      categories: [
+        {
+          name: "Session",
+          pairs: [
+            ["/new", "Start a new session"],
+            ["/swarm", "Show swarm status, set parallel dispatch, or run a single task"],
+            ["/zerg", "Show swarm status or coordinate parallel waves"],
+            ["/clear", "Clear screen"],
+          ],
+        },
+      ],
+      skills: {
+        "/swarm-it": { usage: 0, origin: "bundled" },
+      },
+      skill_count: 1,
+      warning: "",
+      plugin_discovery_error: "",
+      plugin_commands: {},
+      plugin_busy_commands: [],
+      retired: {},
+    };
+
+    const catalog = buildSlashCatalog(realCoreCatalog, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    const tokens = catalog.map((item) => item.token);
+
+    expect(tokens).toContain("swarm");
+    expect(tokens).toContain("zerg");
+    expect(tokens).not.toContain("clear");
+    expect(tokens).not.toContain("swarm-it");
+    expect(catalog.find((c) => c.token === "swarm")).toMatchObject({
+      displayName: "蜂群模式",
+      aliases: expect.arrayContaining(["swarm", "sw"]),
+    });
+    expect(catalog.find((c) => c.token === "zerg")).toMatchObject({
+      displayName: "狂暴蜂群",
+    });
+
+    expect(filterSlashCatalog(catalog, "sw")[0]?.token).toBe("swarm");
+    expect(filterSlashCatalog(catalog, "zerg")[0]?.token).toBe("zerg");
+
+    expect(parseSlashExecution("/zerg off", catalog)).toEqual({
+      mode: "backend",
+      command: "/zerg off",
+      name: "zerg",
+      arg: "off",
+    });
+    expect(parseSlashExecution("/sw on", catalog)).toEqual({
+      mode: "backend",
+      command: "/swarm on",
+      name: "swarm",
+      arg: "on",
+    });
+    expect(parseSlashExecution("/swarm 并行核对三个模块", catalog)).toEqual({
+      mode: "backend",
+      command: "/swarm 并行核对三个模块",
+      name: "swarm",
+      arg: "并行核对三个模块",
+    });
+    expect(parseSlashExecution("/zerg 多波次扫描仓库", catalog)).toEqual({
+      mode: "backend",
+      command: "/zerg 多波次扫描仓库",
+      name: "zerg",
+      arg: "多波次扫描仓库",
+    });
+  });
+
+  it("falls back to built-in desktop commands if remote categories carry no usable pairs", () => {
+    const emptyCategoriesCatalog: CommandsCatalogResult = {
+      pairs: [],
+      sub: {},
+      canon: {},
+      commands: {},
+      categories: [{ name: "Session", pairs: [] }],
+      skills: {},
+      skill_count: 0,
+      warning: "",
+      plugin_discovery_error: "",
+      plugin_commands: {},
+      plugin_busy_commands: [],
+      retired: {},
+    };
+
+    const catalog = buildSlashCatalog(emptyCategoriesCatalog, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    expect(catalog.map((c) => c.token)).toEqual(expect.arrayContaining(["swarm", "zerg", "status"]));
   });
 });
 

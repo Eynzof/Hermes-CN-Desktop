@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
 import ReactDOMServer from "react-dom/server";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createStore, Provider } from "jotai";
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import { reduceSubagentList, subagentsBySessionAtom, type SubagentProgress } from "@/stores/subagents";
 
+import type { SessionSwarmModeController } from "./use-session-swarm-mode";
+
 const steerMock = vi.fn();
 const stopMock = vi.fn();
+const stopAllMock = vi.fn();
 
 vi.mock("@/hooks/use-gateway", () => ({
   useSubagentControl: () => ({
     steer: steerMock,
     stop: stopMock,
+    stopAll: stopAllMock,
   }),
 }));
 
@@ -23,7 +27,22 @@ afterEach(() => {
   cleanup();
   steerMock.mockReset();
   stopMock.mockReset();
+  stopAllMock.mockReset();
 });
+
+function makeSwarmMode(
+  overrides: Partial<SessionSwarmModeController> = {},
+): SessionSwarmModeController {
+  return {
+    mode: "off",
+    busy: false,
+    unsupported: false,
+    notice: null,
+    setMode: vi.fn().mockResolvedValue(undefined),
+    dismissNotice: vi.fn(),
+    ...overrides,
+  };
+}
 
 function cliEntry(overrides: Partial<CliDelegationEntry> = {}): CliDelegationEntry {
   return {
@@ -535,5 +554,247 @@ describe("SubagentPanelContent modern redesign", () => {
       </Provider>,
     );
     expect(screen.getByTestId("tone-probe").textContent).toBe("idle");
+  });
+
+  it("renders the compact Swarm mode switcher in both empty and active states with captions and old-Core notice", () => {
+    const setMode = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+
+    expect(screen.getByTestId("preview-rail-subagents-empty")).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "蜂群模式" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "关闭" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByText("主动拆分独立子任务并行委派")).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Swarm" }));
+    expect(setMode).toHaveBeenCalledWith("swarm");
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-1", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: "Swarm" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("主动拆分独立子任务并行委派")).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-1", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: "Zerg" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("高并发多波次编队 · Token 消耗较高")).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[]}
+        swarmMode={makeSwarmMode({
+          mode: "off",
+          unsupported: true,
+          notice: "当前内核暂不支持蜂群模式，升级内核后可用。",
+          setMode,
+        })}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe("当前内核暂不支持蜂群模式，升级内核后可用。");
+    expect((screen.getByRole("radio", { name: "Swarm" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows honest summary counts and triggers stopAll only for controllable running subagents", async () => {
+    stopAllMock.mockResolvedValue({
+      interrupted: 2,
+      total: 2,
+      subagent_ids: ["sub-a", "sub-b"],
+    });
+
+    render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[
+          subagent({ id: "sub-a", status: "running", inputTokens: 1200, outputTokens: 300 }),
+          subagent({ id: "sub-b", status: "running", inputTokens: 500, outputTokens: 0 }),
+          subagent({ id: "delegate-tool:t1", status: "running" }),
+          subagent({ id: "sub-done", status: "completed" }),
+          subagent({ id: "sub-fail", status: "failed" }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("运行中 3 · 已完成 1 · 失败 1 · 2.0k tok")).toBeTruthy();
+    const stopAllBtn = screen.getByRole("button", { name: "全部停止" });
+    fireEvent.click(stopAllBtn);
+
+    await waitFor(() => {
+      expect(stopAllMock).toHaveBeenCalledWith(["sub-a", "sub-b"]);
+    });
+    expect(screen.getByRole("status").textContent).toBe("已请求停止 2 个子任务…");
+  });
+
+  it("hides 全部停止 when only delegate-tool or finished subagents are present", () => {
+    render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[
+          subagent({ id: "delegate-tool:only", status: "running" }),
+          subagent({ id: "sub-done", status: "completed" }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("运行中 1 · 已完成 1")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "全部停止" })).toBeNull();
+  });
+
+  it("clears stopAll status notice once controllable running subagents finish", async () => {
+    stopAllMock.mockResolvedValue({
+      interrupted: 1,
+      total: 1,
+      subagent_ids: ["sub-a"],
+    });
+
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-a", status: "running" })]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "全部停止" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toBe("已请求停止 1 个子任务…");
+    });
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-a", status: "completed" })]}
+      />,
+    );
+    expect(screen.queryByText("已请求停止 1 个子任务…")).toBeNull();
+  });
+
+  it("ignores stale stopAll rejection when sessionId changes mid-flight", async () => {
+    let rejectStopAll!: (error: unknown) => void;
+    stopAllMock.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectStopAll = reject;
+        }),
+    );
+
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-a", status: "running" })]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "全部停止" }));
+    expect(screen.getByRole("button", { name: "正在停止全部子任务…" })).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-2"
+        subagents={[subagent({ id: "sub-b", status: "running" })]}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "全部停止" })).toBeTruthy();
+
+    await act(async () => {
+      rejectStopAll(new Error("stale stopAll error"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("stale stopAll error")).toBeNull();
+    expect(screen.getByRole("button", { name: "全部停止" })).toBeTruthy();
+  });
+
+  it("reports user-interrupted subagents separately as 已停止 without raising 异常 tone", () => {
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-stopped"
+        subagents={[
+          subagent({ id: "sub-1", status: "interrupted" }),
+          subagent({ id: "sub-2", status: "interrupted" }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("已停止 2")).toBeTruthy();
+    expect(screen.queryByText(/失败/)).toBeNull();
+    expect(screen.queryByTestId("subagent-aggregate-tone")).toBeNull();
+    expect(document.querySelector('[data-aggregate-tone="idle"]')).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-mixed"
+        subagents={[
+          subagent({ id: "sub-1", status: "interrupted" }),
+          subagent({ id: "sub-2", status: "interrupted" }),
+          subagent({ id: "sub-3", status: "failed" }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("已停止 2 · 失败 1")).toBeTruthy();
+    const failedBadges = screen.getAllByTestId("subagent-aggregate-tone");
+    expect(failedBadges.every((el) => el.getAttribute("data-tone") === "failed")).toBe(true);
+  });
+
+  it("supports roving tabIndex and arrow/Home/End keyboard navigation in SwarmModeBar radiogroup", () => {
+    const setMode = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-kbd"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+
+    const offBtn = screen.getByRole("radio", { name: "关闭" }) as HTMLButtonElement;
+    const swarmBtn = screen.getByRole("radio", { name: "Swarm" }) as HTMLButtonElement;
+    const zergBtn = screen.getByRole("radio", { name: "Zerg" }) as HTMLButtonElement;
+
+    expect(offBtn.tabIndex).toBe(0);
+    expect(swarmBtn.tabIndex).toBe(-1);
+    expect(zergBtn.tabIndex).toBe(-1);
+
+    offBtn.focus();
+    fireEvent.keyDown(offBtn, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(swarmBtn);
+    expect(setMode).toHaveBeenLastCalledWith("swarm");
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-kbd"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
+      />,
+    );
+    expect(zergBtn.tabIndex).toBe(0);
+    expect(offBtn.tabIndex).toBe(-1);
+
+    zergBtn.focus();
+    fireEvent.keyDown(zergBtn, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(swarmBtn);
+    expect(setMode).toHaveBeenLastCalledWith("swarm");
+
+    fireEvent.keyDown(zergBtn, { key: "Home" });
+    expect(document.activeElement).toBe(offBtn);
+    expect(setMode).toHaveBeenLastCalledWith("off");
+
+    fireEvent.keyDown(offBtn, { key: "End" });
+    expect(document.activeElement).toBe(zergBtn);
   });
 });

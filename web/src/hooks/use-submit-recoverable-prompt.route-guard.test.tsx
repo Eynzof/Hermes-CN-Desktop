@@ -1320,4 +1320,115 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
       expect(onClearDraft).not.toHaveBeenCalled();
     },
   );
+
+  it("never prepends [Hermes UI Workspace] to leading slash commands and announces workspace on the next normal turn", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const gw = createGatewayMock({
+      sendPrompt: vi.fn(
+        async (
+          _sid: string,
+          _promptText: string,
+          opts?: { dispatch?: { onDispatched?: () => void } },
+        ) => {
+          opts?.dispatch?.onDispatched?.();
+        },
+      ),
+    });
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const { result } = renderHook(() => useSubmitRecoverablePrompt(gw as never), { wrapper });
+
+    await act(async () => {
+      await result.current(
+        {
+          kind: "existing",
+          sessionId: "sess-slash-ws",
+          persistentId: "sess-slash-ws",
+          ownerProfile: "default",
+          connect: async () => "gw-slash-ws",
+        },
+        {
+          text: "/zerg on",
+          attachments: [],
+          workspacePath: "/tmp/demo-ws",
+        },
+        { updateAttachment: vi.fn() },
+      );
+    });
+    expect(gw.sendPrompt).toHaveBeenNthCalledWith(
+      1,
+      "gw-slash-ws",
+      "/zerg on",
+      expect.any(Object),
+    );
+
+    await act(async () => {
+      await result.current(
+        {
+          kind: "existing",
+          sessionId: "sess-slash-ws",
+          persistentId: "sess-slash-ws",
+          ownerProfile: "default",
+          connect: async () => "gw-slash-ws",
+        },
+        {
+          text: "/zerg off",
+          attachments: [],
+          workspacePath: "/tmp/demo-ws",
+        },
+        { updateAttachment: vi.fn() },
+      );
+    });
+    expect(gw.sendPrompt).toHaveBeenNthCalledWith(
+      2,
+      "gw-slash-ws",
+      "/zerg off",
+      expect.any(Object),
+    );
+
+    // Next normal prompt still gets the workspace announcement once.
+    await act(async () => {
+      await result.current(
+        {
+          kind: "existing",
+          sessionId: "sess-slash-ws",
+          persistentId: "sess-slash-ws",
+          ownerProfile: "default",
+          connect: async () => "gw-slash-ws",
+        },
+        {
+          text: "开始核对任务",
+          attachments: [],
+          workspacePath: "/tmp/demo-ws",
+        },
+        { updateAttachment: vi.fn() },
+      );
+    });
+    const thirdSent = gw.sendPrompt.mock.calls[2]?.[1] as string;
+    expect(thirdSent).toContain("[Hermes UI Workspace]");
+    expect(thirdSent).toContain("workspace=/tmp/demo-ws");
+    expect(thirdSent.endsWith("开始核对任务")).toBe(true);
+
+    // POSIX file paths with `/` inside the leading token are NOT slash commands.
+    await act(async () => {
+      await result.current(
+        {
+          kind: "existing",
+          sessionId: "sess-path-ws",
+          persistentId: "sess-path-ws",
+          ownerProfile: "default",
+          connect: async () => "gw-path-ws",
+        },
+        {
+          text: "/Users/enzo/project 请帮我检查",
+          attachments: [],
+          workspacePath: "/tmp/demo-path-ws",
+        },
+        { updateAttachment: vi.fn() },
+      );
+    });
+    const pathSent = gw.sendPrompt.mock.calls[3]?.[1] as string;
+    expect(pathSent).toContain("[Hermes UI Workspace]");
+    expect(pathSent).toContain("/Users/enzo/project 请帮我检查");
+  });
 });

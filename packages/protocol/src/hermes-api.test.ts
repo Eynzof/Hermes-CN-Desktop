@@ -48,8 +48,11 @@ import {
   SessionInfo,
   SessionRegenerateResult,
   SessionResumeResult,
+  SessionSwarmMode,
+  SessionSwarmModeConfigResult,
   SessionUndoResult,
   SessionYoloConfigResult,
+  SubagentInterruptAllResult,
   SessionsResponse,
   SkillContentResponse,
   SkillsResponse,
@@ -1234,6 +1237,36 @@ describe("Slash catalog & single-message mutation schemas", () => {
     expect(catalog.categories[0]?.name).toBe("Info");
     expect(catalog.plugin_commands.audit).toBe("Audit workspace");
 
+    // Core tui_gateway/command_discovery.py emits `categories[].pairs` (without `commands`).
+    const realWireCatalog = CommandsCatalogResult.parse({
+      pairs: [
+        ["/swarm", "Show swarm status"],
+        ["/zerg", "Coordinate parallel waves"],
+        ["/swarm-it", "Swarm skill"],
+      ],
+      canon: { "/sw": "/swarm" },
+      commands: {
+        "/swarm": { desktop: null, argument_mode: "mixed" },
+        "/zerg": { desktop: null, argument_mode: "mixed" },
+      },
+      categories: [
+        {
+          name: "Session",
+          pairs: [
+            ["/swarm", "Show swarm status"],
+            ["/zerg", "Coordinate parallel waves"],
+          ],
+        },
+      ],
+      skills: { "/swarm-it": { usage: 0, origin: "bundled" } },
+      skill_count: 1,
+    });
+    expect(realWireCatalog.categories[0]?.pairs).toEqual([
+      ["/swarm", "Show swarm status"],
+      ["/zerg", "Coordinate parallel waves"],
+    ]);
+    expect(realWireCatalog.canon["/sw"]).toBe("/swarm");
+
     const exec = SlashExecResult.parse({ output: "Session ok", warning: null });
     expect(exec.output).toBe("Session ok");
   });
@@ -1385,9 +1418,34 @@ describe("P0-4 pending memory & P0-2 approval/YOLO schemas (Core P-187)", () => 
 
     const resumed = SessionResumeResult.parse({
       session_id: "gw-1",
-      info: { yolo: true },
+      info: { yolo: true, swarm_mode: "swarm" },
     });
     expect(resumed.info?.yolo).toBe(true);
+    expect(resumed.info?.swarm_mode).toBe("swarm");
+
+    expect(SessionSwarmMode.parse("zerg")).toBe("zerg");
+    expect(
+      SessionSwarmModeConfigResult.parse({
+        key: "swarm_mode",
+        value: "zerg",
+        scope: "session",
+      }),
+    ).toEqual({
+      key: "swarm_mode",
+      value: "zerg",
+      scope: "session",
+    });
+    expect(
+      SubagentInterruptAllResult.parse({
+        interrupted: 2,
+        total: 3,
+        subagent_ids: ["sub-1", "sub-2"],
+      }),
+    ).toEqual({
+      interrupted: 2,
+      total: 3,
+      subagent_ids: ["sub-1", "sub-2"],
+    });
   });
 });
 

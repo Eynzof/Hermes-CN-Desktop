@@ -188,6 +188,23 @@ export const CORE_SLASH_COMMANDS_ZH: Readonly<Record<string, CoreCommandMetaZh>>
     kind: "backend",
     priority: 17,
   },
+  swarm: {
+    displayName: "蜂群模式",
+    description: "开启或关闭蜂群并发委派模式，或直接下发单轮蜂群任务",
+    category: "对话",
+    kind: "backend",
+    aliases: ["sw"],
+    argsHint: "[on|off|zerg|<任务>]",
+    priority: 17.5,
+  },
+  zerg: {
+    displayName: "狂暴蜂群",
+    description: "开启高并发多波次编队模式（Token 消耗较高），或下发单轮狂暴任务",
+    category: "对话",
+    kind: "backend",
+    argsHint: "[on|off|<任务>]",
+    priority: 17.6,
+  },
   memory: {
     displayName: "记忆管理",
     description: "查看、检索或管理长期记忆；输入 /memory pending 审查待审记忆 Diff",
@@ -479,37 +496,65 @@ export function buildSlashCatalog(
       }
     }
 
+    let remoteCommandCount = 0;
+    const registerRemotePair = (
+      rawKey: string,
+      rawDesc: string,
+      groupName: string,
+      kindOverride?: SlashCommandKind,
+    ) => {
+      const token = rawKey.replace(/^\/+/, "").trim().toLowerCase();
+      if (!token || HIDDEN_DESKTOP_TOKENS.has(token)) return;
+
+      const meta = remoteCatalog.commands?.[rawKey] ?? remoteCatalog.commands?.[`/${token}`];
+      const desktopFlag = meta?.desktop ?? null;
+      const isClientNative = CLIENT_NATIVE_TOKENS.has(token);
+      if (
+        !isClientNative &&
+        kindOverride !== "quick" &&
+        kindOverride !== "plugin" &&
+        (desktopFlag === "terminal" ||
+          desktopFlag === "messaging" ||
+          desktopFlag === "composer-voice" ||
+          meta?.slash_exec === false)
+      ) {
+        return;
+      }
+      // Core marks /model desktop="hidden" in some builds because desktop has a picker;
+      // keep known desktop-useful commands while respecting terminal/messaging exclusions.
+      register(toEntry(token, rawDesc, groupName, aliasesByCanon.get(token) ?? [], kindOverride));
+      remoteCommandCount += 1;
+    };
+
     for (const group of remoteCatalog.categories) {
       const isQuick = group.name === "User commands";
       const isPlugin = group.name === "Plugin commands";
-      for (const pair of group.commands) {
-        const rawKey = pair[0] ?? "";
-        const rawDesc = pair[1] ?? "";
-        const token = rawKey.replace(/^\/+/, "").trim().toLowerCase();
-        if (!token || HIDDEN_DESKTOP_TOKENS.has(token)) continue;
+      const kind: SlashCommandKind | undefined = isQuick
+        ? "quick"
+        : isPlugin
+          ? "plugin"
+          : undefined;
+      // Core's `tui_gateway/command_discovery.py` emits `categories[].pairs`;
+      // keep `group.commands` as a compatibility fallback.
+      const groupPairs =
+        (group.pairs?.length ?? 0) > 0 ? (group.pairs ?? []) : (group.commands ?? []);
+      for (const pair of groupPairs) {
+        registerRemotePair(pair[0] ?? "", pair[1] ?? "", group.name, kind);
+      }
+    }
 
-        const meta = remoteCatalog.commands?.[rawKey] ?? remoteCatalog.commands?.[`/${token}`];
-        const desktopFlag = meta?.desktop ?? null;
-        const isClientNative = CLIENT_NATIVE_TOKENS.has(token);
-        if (
-          !isClientNative &&
-          !isQuick &&
-          !isPlugin &&
-          (desktopFlag === "terminal" ||
-            desktopFlag === "messaging" ||
-            desktopFlag === "composer-voice" ||
-            meta?.slash_exec === false)
-        ) {
-          continue;
-        }
-        // Core marks /model desktop="hidden" in some builds because desktop has a picker;
-        // keep known desktop-useful commands while respecting terminal/messaging exclusions.
-        const kind: SlashCommandKind | undefined = isQuick
-          ? "quick"
-          : isPlugin
-            ? "plugin"
-            : undefined;
-        register(toEntry(token, rawDesc, group.name, aliasesByCanon.get(token) ?? [], kind));
+    // Fallback to top-level `pairs` (excluding registered skills) if categories yielded no commands.
+    if (remoteCommandCount === 0 && remoteCatalog.pairs.length > 0) {
+      const skillTokens = new Set(
+        Object.keys(remoteCatalog.skills ?? {}).map((key) =>
+          key.replace(/^\/+/, "").trim().toLowerCase(),
+        ),
+      );
+      for (const pair of remoteCatalog.pairs) {
+        const rawKey = pair[0] ?? "";
+        const token = rawKey.replace(/^\/+/, "").trim().toLowerCase();
+        if (!token || skillTokens.has(token)) continue;
+        registerRemotePair(rawKey, pair[1] ?? "", "Session");
       }
     }
 
@@ -518,6 +563,15 @@ export function buildSlashCatalog(
       const token = pname.replace(/^\/+/, "").trim().toLowerCase();
       if (!token || entries.has(token)) continue;
       register(toEntry(token, pdesc, "Plugin commands", [], "plugin"));
+      remoteCommandCount += 1;
+    }
+
+    // If a remote payload had empty categories/pairs, keep the built-in desktop fallback.
+    if (remoteCommandCount === 0) {
+      for (const token of Object.keys(CORE_SLASH_COMMANDS_ZH)) {
+        if (token === SKILL_NAMESPACE) continue;
+        register(toEntry(token, "", "对话"));
+      }
     }
   } else {
     // Fallback: Core `v1.0-stable` built-in desktop-supported commands.

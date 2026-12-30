@@ -10,6 +10,8 @@ import {
   SessionRegenerateResult,
   SessionUndoResult,
   SessionYoloConfigResult,
+  type SessionSwarmMode,
+  type SessionSwarmModeConfigResult,
   type MessagesResponse,
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
@@ -40,9 +42,8 @@ import {
   requestSessionTitle,
   requestSessionUsage,
   requestSetSessionModel,
+  requestSetSessionSwarmMode,
   requestSetSessionYolo,
-  requestSubagentInterrupt,
-  requestSubagentSteer,
 } from "@/lib/gateway-rpc";
 import {
   requestRollbackDiff,
@@ -108,6 +109,7 @@ import {
   markSessionInterruptedAtom,
   resetChatSessionAtom,
   setSessionErrorAtom,
+  setSessionSwarmModeAtom,
   setSessionYoloAtom,
   startPromptAtom,
   type ImageEntry,
@@ -196,6 +198,7 @@ export function useGateway() {
   const bindPromptReceipt = useSetAtom(bindPromptReceiptAtom);
   const setSessionError = useSetAtom(setSessionErrorAtom);
   const setSessionYoloInStore = useSetAtom(setSessionYoloAtom);
+  const setSessionSwarmModeInStore = useSetAtom(setSessionSwarmModeAtom);
   const setSessionTipRedirect = useSetAtom(sessionTipRedirectAtom);
   const setPickedEffort = useSetAtom(pickedEffortsAtom);
 
@@ -658,6 +661,27 @@ export function useGateway() {
     [ensureSubscribed, setSessionYoloInStore],
   );
 
+  const setSessionSwarmMode = useCallback(
+    async (
+      sessionId: string,
+      mode: SessionSwarmMode,
+      opts?: { scope?: string; profile?: string | null },
+    ): Promise<SessionSwarmModeConfigResult> => {
+      const sid = sessionId.trim();
+      if (!sid) throw new Error("缺少有效会话 ID，无法切换蜂群模式");
+      ensureSubscribed();
+      const result = await requestSetSessionSwarmMode(
+        sid,
+        mode,
+        opts?.scope ?? "session",
+        opts?.profile,
+      );
+      setSessionSwarmModeInStore({ sessionId: sid, mode: result.value });
+      return result;
+    },
+    [ensureSubscribed, setSessionSwarmModeInStore],
+  );
+
   const interruptSession = useCallback(
     async (sessionId: string, ownerProfile?: string) => {
       const owner = ownerProfile ?? store.get(chatRuntimeBySessionAtom)[sessionId]?.ownerProfile ?? sessionProfileOf(sessionId);
@@ -802,6 +826,7 @@ export function useGateway() {
     saveExpiredApprovalRule: requestSaveExpiredApprovalRule,
     getSessionYolo,
     setSessionYolo,
+    setSessionSwarmMode,
     attachImage: requestAttachImage,
     attachImageBytes: requestAttachImageBytes,
     attachFile: requestAttachFile,
@@ -814,21 +839,4 @@ export function useGateway() {
   };
 }
 
-/** Uses the existing session transport so Core can verify child ownership. */
-export function useSubagentControl(sessionId?: string) {
-  const steer = useCallback(
-    async (subagentId: string, text: string) => {
-      if (!sessionId) throw new Error("请先打开一个对话。");
-      return requestSubagentSteer(sessionId, subagentId, text);
-    },
-    [sessionId],
-  );
-  const stop = useCallback(
-    async (subagentId: string) => {
-      if (!sessionId) throw new Error("请先打开一个对话。");
-      return requestSubagentInterrupt(sessionId, subagentId);
-    },
-    [sessionId],
-  );
-  return { steer, stop };
-}
+export { useSubagentControl } from "./use-subagent-control";

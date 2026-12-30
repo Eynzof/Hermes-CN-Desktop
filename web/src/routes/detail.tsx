@@ -130,6 +130,7 @@ import {
   useSessionSubagents,
   type SubagentChatContextValue,
 } from "@/components/chat/subagent-panel";
+import { useSessionSwarmMode } from "@/components/chat/use-session-swarm-mode";
 import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
 import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
@@ -546,6 +547,7 @@ export function DetailRoute() {
     ensureGatewaySession,
     gateway,
   });
+  const sessionSwarmMode = useSessionSwarmMode({ runtimeSessionId, runtimeSessionSwarmMode: runtime.sessionSwarmMode, ownerProfile, ensureGatewaySession, gateway });
 
   // Follow the backend's compression tip (issue #305). When a session.resume is
   // redirected to a live continuation (recorded in sessionTipRedirectAtom), the
@@ -1438,6 +1440,7 @@ export function DetailRoute() {
               cliDelegations,
               activeCount: subagentActive,
               onClearFinished: clearFinishedDelegationRows,
+              swarmMode: sessionSwarmMode,
             }}
             findTab={{
               query: find.query,

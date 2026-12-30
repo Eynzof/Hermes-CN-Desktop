@@ -42,6 +42,7 @@ import type { PreviewRailTraceTabProps } from "./trace-context";
 import { ArtifactsTab } from "./artifacts-tab";
 import { FindTab, type FindTabProps } from "./find-tab";
 import { SubagentPanelContent } from "../subagent-panel";
+import type { SessionSwarmModeController } from "../use-session-swarm-mode";
 import {
   createInitialRailMotionState,
   prefersReducedMotion,
@@ -66,6 +67,7 @@ export interface PreviewRailSubagentTabProps {
   cliDelegations: CliDelegationEntry[];
   activeCount: number;
   onClearFinished?: () => void;
+  swarmMode?: SessionSwarmModeController;
 }
 
 interface PreviewRailProps {
@@ -502,6 +504,7 @@ export function PreviewRail({
                 subagents={subagentTab?.subagents ?? []}
                 cliDelegations={subagentTab?.cliDelegations ?? []}
                 onClearFinished={subagentTab?.onClearFinished}
+                swarmMode={subagentTab?.swarmMode}
               />
             ) : null}
             {displayPanel === "find" && findTab ? <FindTab {...findTab} /> : null}

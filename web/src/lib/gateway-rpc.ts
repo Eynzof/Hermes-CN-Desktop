@@ -12,11 +12,14 @@ import {
   SessionCompressResult,
   SessionRedirectResult,
   SessionRetryNowResult,
+  type SessionSwarmMode,
+  SessionSwarmModeConfigResult,
   SessionTitleResult,
   SessionUsageResult,
   SessionYoloConfigResult,
   SlashCompletionResult,
   SlashExecResult,
+  SubagentInterruptAllResult,
   SubagentInterruptResult,
   SubagentSteerResult,
 } from "@hermes/protocol";
@@ -473,6 +476,27 @@ export async function requestSetSessionYolo(
   );
 }
 
+export async function requestSetSessionSwarmMode(
+  sessionId: string,
+  mode: SessionSwarmMode,
+  scope = "session",
+  profile?: string | null,
+): Promise<SessionSwarmModeConfigResult> {
+  ensureGatewayRuntime();
+  const wired = sessionWireProfile(sessionId, profile ?? undefined);
+  return parseGatewayResult(
+    SessionSwarmModeConfigResult,
+    await getGatewayClient().request("config.set", {
+      session_id: sessionId,
+      key: "swarm_mode",
+      value: mode,
+      scope,
+      ...(wired ? { profile: wired } : {}),
+    }),
+    "config.set",
+  );
+}
+
 export async function requestRetryNowSession(
   gatewaySessionId: string,
   ownerProfile?: string | null,
@@ -553,6 +577,20 @@ export async function requestSubagentInterrupt(
       ...(profile ? { profile } : {}),
     }),
     "subagent.interrupt",
+  );
+}
+
+export async function requestSubagentInterruptAll(
+  sessionId: string,
+): Promise<SubagentInterruptAllResult> {
+  const profile = sessionWireProfile(sessionId);
+  return parseGatewayResult(
+    SubagentInterruptAllResult,
+    await getGatewayClient().request("subagent.interrupt_all", {
+      session_id: sessionId,
+      ...(profile ? { profile } : {}),
+    }),
+    "subagent.interrupt_all",
   );
 }
 
