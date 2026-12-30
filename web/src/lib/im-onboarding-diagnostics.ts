@@ -425,16 +425,22 @@ const TELEGRAM_PROBLEMS = {
   },
 } satisfies Record<string, ImDiagnosticIssue>;
 
+const TELEGRAM_GATEWAY_OR_STATE_RE =
+  /\b(?:gateway is not running|not reported a connection|is disabled|restart the gateway)\b/i;
+const TELEGRAM_NETWORK_ERROR_RE =
+  /api\.telegram\.org|connect(?:error|timeout|refused|reset)|connection\s+(?:refused|reset|timed?\s*out|closed|error)|failed to connect|timed?\s*out|proxy|socks|econn|enet|ssl|tls|network\s*error/i;
+
 /** Telegram 连接问题：先认 Core 错误码，再从英文报错文本识别。 */
 export function explainTelegramFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim() ?? "";
   let code = errorCode ?? "";
+  if (code !== "telegram_connect_error" && !(code in TELEGRAM_PROBLEMS) && TELEGRAM_GATEWAY_OR_STATE_RE.test(raw)) return null;
   if (code === "telegram_connect_error" || !(code in TELEGRAM_PROBLEMS)) {
     if (/\b409\b|conflict|other getupdates/i.test(raw)) code = "telegram_polling_conflict";
     else if (/invalid\s*token|unauthori[sz]ed|\b401\b|token.*rejected/i.test(raw)) code = "telegram_auth_error";
     else if (/python-telegram-bot|not installed/i.test(raw)) code = "missing_dependency";
     else if (/missing required setup|no bot token|TELEGRAM_BOT_TOKEN/i.test(raw)) code = "missing_credentials";
-    else if (code === "telegram_connect_error" || /api\.telegram\.org|timed out|proxy|network|connect/i.test(raw)) code = "telegram_network_error";
+    else if (code === "telegram_connect_error" || TELEGRAM_NETWORK_ERROR_RE.test(raw)) code = "telegram_network_error";
   }
   const problem = TELEGRAM_PROBLEMS[code as keyof typeof TELEGRAM_PROBLEMS];
   return problem ? { ...problem, evidence: raw || code } : null;

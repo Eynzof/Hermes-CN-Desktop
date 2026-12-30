@@ -5,6 +5,7 @@ import {
   ImRefreshIcon,
   SysFailIcon,
   SysSuccessIcon,
+  SysWarnIcon,
 } from "@hermes/icons";
 import type {
   MessagingPlatformInfo,
@@ -143,6 +144,12 @@ export function ImHeroBand({
     notStarted,
   });
   const testMessage = testResult?.message ?? textFromError(testError);
+  const rawTestPosture = (testResult as { auth_posture?: unknown } | null | undefined)?.auth_posture;
+  const testDenyAll =
+    Boolean(testResult?.ok) &&
+    typeof rawTestPosture === "string" &&
+    rawTestPosture.trim().toLowerCase() === "deny_all";
+  const testBannerTone = testResult?.ok && !testDenyAll ? "ok" : "warn";
   const gatewayStopped =
     platformInfo?.state === "gateway_stopped" ||
     (Boolean(statusData) && !statusData?.gateway_running);
@@ -314,11 +321,13 @@ export function ImHeroBand({
       {testMessage ? (
         <div
           className={s.testBanner}
-          data-tone={testResult?.ok ? "ok" : "warn"}
+          data-tone={testBannerTone}
           role="status"
         >
-          {testResult?.ok ? (
+          {testResult?.ok && !testDenyAll ? (
             <SysSuccessIcon size={16} aria-hidden="true" />
+          ) : testDenyAll ? (
+            <SysWarnIcon size={16} aria-hidden="true" />
           ) : (
             <SysFailIcon size={16} aria-hidden="true" />
           )}

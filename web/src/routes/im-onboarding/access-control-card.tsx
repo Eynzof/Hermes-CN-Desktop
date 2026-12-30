@@ -43,6 +43,8 @@ export interface EditablePolicyProps {
   onAllowedUsersChange: (next: string) => void;
   allowlistPlaceholder: string;
   allowlistHint: string;
+  /** Optional inline validation error displayed below the allowlist input. */
+  allowlistError?: string | null;
   /** Optional extra note inside allowlist manager (e.g., include scanned user checkbox). */
   allowlistExtra?: ReactNode;
 }
@@ -166,7 +168,15 @@ export function AccessControlCard({
             value={editablePolicy.value}
             options={POLICY_OPTIONS}
             onValueChange={(next) => {
-              if (!isRemote) editablePolicy.onChange(next);
+              if (isRemote) return;
+              if (
+                next === "allowlist" &&
+                !editablePolicy.allowedUsersInput.trim() &&
+                !editablePolicy.allowlistSummary
+              ) {
+                setManageOpen(true);
+              }
+              editablePolicy.onChange(next);
             }}
           />
         ) : pairingModeBadge ? (
@@ -301,6 +311,11 @@ export function AccessControlCard({
                 spellCheck={false}
               />
               <small>{editablePolicy.allowlistHint}</small>
+              {editablePolicy.allowlistError ? (
+                <span className={s.inlineError} role="alert">
+                  {editablePolicy.allowlistError}
+                </span>
+              ) : null}
             </label>
           </div>
         </Collapsible>

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MessagingPlatformInfo } from "@hermes/protocol";
-import { SysFailIcon, SysSuccessIcon } from "@hermes/icons";
+import { SysFailIcon, SysSuccessIcon, SysWarnIcon } from "@hermes/icons";
 import {
   captureHomeChannelWriteFence,
   isWriteFenceValid,
@@ -103,10 +103,17 @@ export function DisconnectPlatformSection({
         platform === "weixin"
           ? "（如之前曾手动配置过本地文件，停用后不会自动重连。）"
           : "";
+      const partialWarnings: string[] = [];
       if (!outcome.homeChannelCleared) {
+        partialWarnings.push(`未能清空默认通知频道绑定：${outcome.homeChannelWarning ?? "未知原因"}`);
+      }
+      if (outcome.hiddenEnvCleared === false) {
+        partialWarnings.push(outcome.hiddenEnvWarning ?? "部分隐藏配置项未能清理");
+      }
+      if (partialWarnings.length > 0) {
         setFeedback({
           tone: "warn",
-          text: `已停用${label}并清除已保存的凭证配置，但未能清空默认通知频道绑定：${outcome.homeChannelWarning ?? "未知原因"}${weixinScopeNote}`,
+          text: `已停用${label}并清除已保存的凭证配置，但${partialWarnings.join("；")}${weixinScopeNote}`,
         });
       } else if (hotApplied) {
         setFeedback({
@@ -152,7 +159,11 @@ export function DisconnectPlatformSection({
 
       {feedback ? (
         <div className={s.notice} data-tone={feedback.tone} role="status">
-          <SysSuccessIcon size={16} aria-hidden="true" />
+          {feedback.tone === "warn" ? (
+            <SysWarnIcon size={16} aria-hidden="true" />
+          ) : (
+            <SysSuccessIcon size={16} aria-hidden="true" />
+          )}
           <span>{feedback.text}</span>
         </div>
       ) : null}
