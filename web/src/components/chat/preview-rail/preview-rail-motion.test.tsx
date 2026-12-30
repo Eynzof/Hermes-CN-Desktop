@@ -304,4 +304,88 @@ describe("PreviewRail symmetric open/close lifecycle", () => {
     expect(shell.getAttribute("data-resizing")).toBeNull();
     expect(panel.getAttribute("data-resizing")).toBeNull();
   });
+
+  it("P1-2: snaps immediately to closed (0px width/flexBasis) when instantClose is true so mutually exclusive CheckpointDrawer never squeezes chat", () => {
+    // Pure reducer: open -> closed with instantClose skips closing animation
+    const opened = createInitialRailMotionState({
+      sessionId: "sess-1",
+      open: true,
+      active: "files",
+      targetWidth: 480,
+    });
+    const snappedClosed = reduceRailMotionState(opened, {
+      sessionId: "sess-1",
+      open: false,
+      active: null,
+      targetWidth: 480,
+      reducedMotion: false,
+      instantClose: true,
+    });
+    expect(snappedClosed.phase).toBe("closed");
+    expect(snappedClosed.open).toBe(false);
+    expect(snappedClosed.displayedPanel).toBeNull();
+    expect(snappedClosed.snap).toBe(true);
+
+    // Pure reducer: already-closing -> instantClose immediately settles to closed
+    const midClosing = reduceRailMotionState(opened, {
+      sessionId: "sess-1",
+      open: false,
+      active: null,
+      targetWidth: 480,
+      reducedMotion: false,
+    });
+    expect(midClosing.phase).toBe("closing");
+    const forceClosed = reduceRailMotionState(midClosing, {
+      sessionId: "sess-1",
+      open: false,
+      active: null,
+      targetWidth: 480,
+      reducedMotion: false,
+      instantClose: true,
+    });
+    expect(forceClosed.phase).toBe("closed");
+    expect(forceClosed.snap).toBe(true);
+
+    // Component integration: switching to CheckpointDrawer snaps PreviewRail to 0px on frame 0
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <PreviewRail
+              sessionId="sess-handoff"
+              workspaceRoot=""
+              open
+              active="files"
+              onSelect={vi.fn()}
+            />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const shell = screen.getByTestId("preview-rail-shell");
+    expect(shell.getAttribute("data-state")).toBe("open");
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <PreviewRail
+              sessionId="sess-handoff"
+              workspaceRoot=""
+              open={false}
+              instantClose
+              active={null}
+              onSelect={vi.fn()}
+            />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(shell.getAttribute("data-state")).toBe("closed");
+    expect(shell.getAttribute("data-snap")).toBe("true");
+    expect(shell.style.width).toBe("0px");
+    expect(shell.style.flexBasis).toBe("0px");
+    expect(screen.queryByRole("complementary", { name: "预览面板" })).toBeNull();
+  });
 });

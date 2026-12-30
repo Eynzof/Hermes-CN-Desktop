@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { createElement, StrictMode, useRef } from "react";
+import { createStore, Provider as JotaiProvider } from "jotai";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { terminalDockModeAtom } from "@/stores/terminal";
 import {
   computeOverlayHeaderRightInset,
   computeSplitDefaultWidth,
@@ -256,6 +258,98 @@ describe("useRightPanelLayout hook (breakpoint snap, StrictMode safety, lossless
     expect(probe.getAttribute("data-snap")).toBe("false");
   });
 
+  it("P1-1: never leaves data-snap stuck true when innerRaf clear and next ResizeObserver drag tick land in the same render batch under StrictMode", () => {
+    const rafMap = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafMap.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      rafMap.delete(id);
+    });
+
+    let currentHostWidth = 900;
+
+    function ContinuousDragProbe({ open }: { open: boolean }) {
+      const shellRef = useRef<HTMLDivElement>(null);
+      const layout = useRightPanelLayout({
+        containerRef: shellRef,
+        open,
+      });
+      return createElement(
+        "div",
+        {
+          ref: (node: HTMLDivElement | null) => {
+            if (node) {
+              Object.defineProperty(node, "clientWidth", {
+                configurable: true,
+                get: () => currentHostWidth,
+              });
+            }
+          },
+        },
+        createElement("div", {
+          ref: shellRef,
+          "data-testid": "drag-probe",
+          "data-width": String(layout.renderedWidth),
+          "data-snap": layout.snap ? "true" : "false",
+        }),
+      );
+    }
+
+    const { rerender } = render(
+      createElement(StrictMode, null, createElement(ContinuousDragProbe, { open: true })),
+    );
+    const probe = screen.getByTestId("drag-probe");
+
+    const flushAllPendingRafs = () => {
+      const entries = [...rafMap.entries()];
+      rafMap.clear();
+      for (const [, cb] of entries) cb(16);
+    };
+
+    // Settle initial mount if any
+    act(() => flushAllPendingRafs());
+    act(() => flushAllPendingRafs());
+    expect(probe.getAttribute("data-snap")).toBe("false");
+
+    // Drag tick 1 -> snapping=true, outerRaf scheduled
+    currentHostWidth = 860;
+    act(() => triggerResizeObservers());
+    expect(probe.getAttribute("data-snap")).toBe("true");
+
+    // Flush outerRaf -> schedules innerRaf
+    act(() => flushAllPendingRafs());
+    expect(probe.getAttribute("data-snap")).toBe("true");
+    expect(rafMap.size).toBeGreaterThan(0);
+
+    // CRITICAL RACE (P1-1): innerRaf (snapping -> false) and ResizeObserver drag tick 2
+    // land in the EXACT same React batch! Render sets snapping back to true.
+    currentHostWidth = 820;
+    act(() => {
+      flushAllPendingRafs();
+      triggerResizeObservers();
+    });
+    expect(probe.getAttribute("data-snap")).toBe("true");
+    // A fresh outerRaf MUST be scheduled even though snapping stayed true across commit!
+    expect(rafMap.size).toBeGreaterThan(0);
+
+    // Flushing the new double-rAF MUST cleanly release data-snap back to false!
+    act(() => flushAllPendingRafs());
+    expect(probe.getAttribute("data-snap")).toBe("true");
+    act(() => flushAllPendingRafs());
+    expect(probe.getAttribute("data-snap")).toBe("false");
+
+    // Closing panel while snapping is active immediately resets snap to false
+    currentHostWidth = 780;
+    act(() => triggerResizeObservers());
+    expect(probe.getAttribute("data-snap")).toBe("true");
+    rerender(createElement(StrictMode, null, createElement(ContinuousDragProbe, { open: false })));
+    expect(probe.getAttribute("data-snap")).toBe("false");
+  });
+
   it("coordinates PreviewRail and CheckpointDrawer mutual exclusion and overlay reporting without clobbering", () => {
     const closeCheckpoints = vi.fn();
     let reportPreviewRef: ((s: { open: boolean; isOverlay: boolean; renderedWidth: number; hostWidth: number | undefined }) => void) | null = null;
@@ -300,5 +394,72 @@ describe("useRightPanelLayout hook (breakpoint snap, StrictMode safety, lossless
       createElement(StrictMode, null, createElement(CoordProbe, { previewPanel: "artifacts", checkpointsOpen: true })),
     );
     expect(closeCheckpoints).toHaveBeenCalledTimes(1);
+  });
+
+  it("H282b: auto-dismisses narrow right overlay (z=32) when GlobalTerminalDock opens or maximizes, without dismissing Split rails or blocking overlay re-open over terminal", () => {
+    const store = createStore();
+    const onAutoDismiss = vi.fn();
+
+    function TerminalAwareProbe({ hostWidth, open }: { hostWidth: number; open: boolean }) {
+      const ref = useRef<HTMLDivElement>(null);
+      const layout = useRightPanelLayout({
+        containerRef: ref,
+        hostWidthOverride: hostWidth,
+        open,
+        onAutoDismiss,
+      });
+      return createElement("div", {
+        ref,
+        "data-testid": "term-probe",
+        "data-overlay": layout.isOverlay ? "true" : "false",
+      });
+    }
+
+    const { rerender } = render(
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(TerminalAwareProbe, { hostWidth: 568, open: true }),
+      ),
+    );
+    expect(screen.getByTestId("term-probe").getAttribute("data-overlay")).toBe("true");
+    expect(onAutoDismiss).not.toHaveBeenCalled();
+
+    // 1. Opening terminal drawer while narrow overlay is open -> auto-dismisses right overlay (zero occlusion/deadlock)
+    act(() => store.set(terminalDockModeAtom, "drawer"));
+    expect(onAutoDismiss).toHaveBeenCalledTimes(1);
+
+    // 2. User explicitly re-opens overlay while terminal is already open/maximized -> stays open (no spontaneous dismiss)
+    act(() => store.set(terminalDockModeAtom, "maximized"));
+    onAutoDismiss.mockClear();
+    rerender(
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(TerminalAwareProbe, { hostWidth: 568, open: false }),
+      ),
+    );
+    rerender(
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(TerminalAwareProbe, { hostWidth: 568, open: true }),
+      ),
+    );
+    expect(onAutoDismiss).not.toHaveBeenCalled();
+
+    // 3. In Split mode (>= 721px), opening/maximizing terminal NEVER dismisses the docked Split rail
+    act(() => store.set(terminalDockModeAtom, "closed"));
+    rerender(
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(TerminalAwareProbe, { hostWidth: 1000, open: true }),
+      ),
+    );
+    expect(screen.getByTestId("term-probe").getAttribute("data-overlay")).toBe("false");
+    act(() => store.set(terminalDockModeAtom, "drawer"));
+    act(() => store.set(terminalDockModeAtom, "maximized"));
+    expect(onAutoDismiss).not.toHaveBeenCalled();
   });
 });

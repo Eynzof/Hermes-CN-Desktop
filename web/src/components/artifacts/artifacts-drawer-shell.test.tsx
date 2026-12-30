@@ -204,4 +204,17 @@ describe("ArtifactsLibrary responsive grid & ArtifactsDrawerShell (H265)", () =>
     expect(shell.style.width).toBe("620px");
     expect(screen.getByRole("separator", { name: "调整产物预览抽屉宽度" })).toBeTruthy();
   });
+
+  it("H282b Monoid overlay: positions /artifacts overlay against .page (top: 0 over floating toolbar) rather than trapped inside .workspace", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const libCss = fs.readFileSync(path.resolve(dir, "artifacts-library.module.css"), "utf8");
+    const shellCss = fs.readFileSync(path.resolve(dir, "artifacts-drawer-shell.module.css"), "utf8");
+
+    expect(libCss).toMatch(/\.page\s*\{[^}]*position:\s*relative;/s);
+    expect(libCss).not.toMatch(/\.workspace\s*\{[^}]*position:\s*relative;/s);
+    expect(shellCss).toMatch(/\.shell\[data-overlay="true"\]\s*\{[^}]*top:\s*0;[^}]*z-index:\s*var\(--h-z-right-overlay,\s*32\)/s);
+  });
 });

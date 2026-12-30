@@ -7,8 +7,9 @@ import { createStore, Provider as JotaiProvider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setExperimentalFeatureOverride } from "@/lib/features";
+import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
-import { sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
+import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { AppShell, SIDEBAR_PEEK_LEAVE_DEBOUNCE_MS } from "./app-shell";
 import { DEFAULT_WORKBENCH_PANE_WIDTH, WORKBENCH_SIDEBAR_PANE_WIDTH_KEY } from "./use-sidebar-width";
 
@@ -28,8 +29,13 @@ vi.mock("./app-sidebar", () => ({
   AppSidebar: () => <div data-testid="mock-app-sidebar">SIDEBAR</div>,
 }));
 
+const bannerMock = vi.hoisted(() => ({
+  showBanner: false,
+}));
+
 vi.mock("./connection-target-notice", () => ({
-  ConnectionTargetNotice: () => null,
+  ConnectionTargetNotice: () =>
+    bannerMock.showBanner ? <div data-testid="mock-top-banner">BANNER</div> : null,
 }));
 
 vi.mock("./workbench-extension-slots", () => ({
@@ -45,6 +51,7 @@ vi.mock("./use-active-top-tab", () => ({
 }));
 
 beforeEach(() => {
+  bannerMock.showBanner = false;
   __resetUiStoreForTests();
   window.localStorage.removeItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY);
   Object.defineProperty(window.navigator, "platform", {
@@ -240,23 +247,23 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
       return Number(m![1]);
     };
 
-    const zRightOverlay = readToken("--h-z-right-overlay");
     const zDrilldown = readToken("--h-z-subagent-drilldown");
     const zTerminalMax = readToken("--h-z-terminal-max");
     const zToolbar = readToken("--h-z-floating-toolbar");
+    const zRightOverlay = readToken("--h-z-right-overlay");
     const zSidebarPeek = readToken("--h-z-sidebar-peek");
     const zPopover = readToken("--h-z-popover");
 
-    expect(zRightOverlay).toBe(26);
     expect(zDrilldown).toBe(27);
     expect(zTerminalMax).toBe(28);
     expect(zToolbar).toBe(30);
+    expect(zRightOverlay).toBe(32);
     expect(zSidebarPeek).toBe(45);
     expect(zPopover).toBe(50);
-    expect(zRightOverlay).toBeLessThan(zDrilldown);
     expect(zDrilldown).toBeLessThan(zTerminalMax);
     expect(zTerminalMax).toBeLessThan(zToolbar);
-    expect(zToolbar).toBeLessThan(40);
+    expect(zToolbar).toBeLessThan(zRightOverlay);
+    expect(zRightOverlay).toBeLessThan(40);
     expect(40).toBeLessThan(44);
     expect(44).toBeLessThan(zSidebarPeek);
     expect(zSidebarPeek).toBeLessThan(zPopover);
@@ -282,7 +289,38 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
       "utf8",
     );
     expect(railShellCss).toMatch(
-      /\.shell\[data-overlay="true"\]\s*\{[^}]*z-index:\s*var\(--h-z-right-overlay/s,
+      /\.shell\[data-overlay="true"\]\s*\{[^}]*z-index:\s*var\(--h-z-right-overlay,\s*32\)/s,
+    );
+    expect(railShellCss).toMatch(
+      /\.shell\[data-overlay="true"\]\s*>\s*\.inner\s*\{[^}]*padding-top:\s*0;/s,
+    );
+
+    const previewRailCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/chat/preview-rail/preview-rail.module.css"),
+      "utf8",
+    );
+    expect(previewRailCss).toMatch(/\.panel\[data-overlay="true"\]\s*\{[^}]*padding-top:\s*0;/s);
+
+    const groupCollabCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/group-chat/group-collab-rail/group-collab-rail.module.css"),
+      "utf8",
+    );
+    expect(groupCollabCss).toMatch(/\.panel\[data-overlay="true"\]\s*\{[^}]*padding-top:\s*0;/s);
+
+    const checkpointCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/chat/checkpoint-drawer.module.css"),
+      "utf8",
+    );
+    expect(checkpointCss).toMatch(
+      /\.drawer\[data-overlay="true"\]\s*\{[^}]*z-index:\s*var\(--h-z-right-overlay,\s*32\)[^}]*padding-top:\s*0;/s,
+    );
+
+    const artifactsDrawerCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/artifacts/artifacts-drawer-shell.module.css"),
+      "utf8",
+    );
+    expect(artifactsDrawerCss).toMatch(
+      /\.shell\[data-overlay="true"\]\s*\{[^}]*z-index:\s*var\(--h-z-right-overlay,\s*32\)/s,
     );
 
     const drilldownCss = fs.readFileSync(
@@ -298,5 +336,101 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
     expect(terminalCss).toMatch(
       /\.dock\[data-mode="maximized"\]\s*\{[^}]*z-index:\s*var\(--h-z-terminal-max/s,
     );
+  });
+
+  it("H282b: clears 48px right-rail top inset when a top banner pushes mainRoutePane below floating toolbar (keeps 48px without banner)", () => {
+    const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+    const appShellCss = fs.readFileSync(
+      path.resolve(webDir, "src/components/app-shell/app-shell.module.css"),
+      "utf8",
+    );
+    const detailCss = fs.readFileSync(path.resolve(webDir, "src/routes/detail.module.css"), "utf8");
+    const groupRoomCss = fs.readFileSync(
+      path.resolve(webDir, "src/routes/group-room.module.css"),
+      "utf8",
+    );
+
+    expect(appShellCss).toMatch(/\.mainRoutePane\s*\{[^}]*--h-shell-route-top-inset:\s*48px;/s);
+    expect(appShellCss).toMatch(
+      /\.topBannerStack:not\(:empty\)\s*\+\s*\.mainRoutePane\s*\{[^}]*--h-shell-route-top-inset:\s*0px;/s,
+    );
+    expect(detailCss).toContain("--h-preview-rail-top-inset: var(--h-shell-route-top-inset, 48px);");
+    expect(groupRoomCss).toContain("--h-preview-rail-top-inset: var(--h-shell-route-top-inset, 48px);");
+
+    // Normal mode: banner stack renders empty (:empty matches -> keeps 48px inset)
+    const store = createStore();
+    const { unmount } = render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppShell>
+            <div>MAIN</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+    const emptyStack = screen.getByTestId("shell-top-banner-stack");
+    expect(emptyStack.childElementCount).toBe(0);
+    unmount();
+
+    // Banner active mode: banner stack is non-empty (:not(:empty) matches -> clears inset to 0px)
+    bannerMock.showBanner = true;
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppShell>
+            <div>MAIN</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+    const filledStack = screen.getByTestId("shell-top-banner-stack");
+    expect(filledStack.childElementCount).toBe(1);
+    expect(screen.getByTestId("mock-top-banner")).toBeTruthy();
+  });
+
+  it("P2-1: Esc dismisses top-layer sidebar peek (z=45, priority 30) BEFORE right-panel overlay (z=32, priority 28)", () => {
+    const store = createStore();
+    store.set(sidebarCollapsedAtom, true);
+    store.set(sidebarPeekingAtom, true);
+
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppShell>
+            <div>MAIN</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    const onRightOverlayClose = vi.fn();
+    const unregister = registerGlobalShortcut({
+      id: "test.right-overlay.escape",
+      priority: 28,
+      allowInEditable: false,
+      handler: (event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        onRightOverlayClose();
+        return true;
+      },
+    });
+
+    try {
+      // First Escape dismisses sidebar peek (z=45) without closing underlying right overlay (z=26)
+      act(() => {
+        fireEvent.keyDown(window, { key: "Escape" });
+      });
+      expect(store.get(sidebarPeekingAtom)).toBe(false);
+      expect(onRightOverlayClose).not.toHaveBeenCalled();
+
+      // Second Escape closes right overlay
+      act(() => {
+        fireEvent.keyDown(window, { key: "Escape" });
+      });
+      expect(onRightOverlayClose).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+    }
   });
 });

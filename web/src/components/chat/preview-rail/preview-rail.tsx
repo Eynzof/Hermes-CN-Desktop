@@ -14,6 +14,7 @@ import {
   AiTerminalIcon,
   ChatCollapseIcon,
   ChatExpandIcon,
+  ChatPreviewRailIcon,
   ChatSearchIcon,
   DocHtmlIcon,
   DocMarkdownIcon,
@@ -92,6 +93,8 @@ interface PreviewRailProps {
   workspaceRoot: string;
   /** Whether the right rail is logically open. Defaults to `Boolean(active)`. */
   open?: boolean;
+  /** Snap immediately to 0px closed when dismissed by a mutually exclusive right pane. */
+  instantClose?: boolean;
   active: PreviewPanel | null;
   onSelect: (panel: PreviewPanel) => void;
   /** @deprecated Panel closing is handled by the chat header toggle button. */
@@ -164,6 +167,7 @@ export function PreviewRail({
   sessionId,
   workspaceRoot,
   open,
+  instantClose = false,
   active,
   onSelect,
   onClose,
@@ -198,6 +202,7 @@ export function PreviewRail({
   const layout = useRightPanelLayout({
     containerRef: shellRef,
     open: isOpen,
+    onAutoDismiss: onClose,
     preferredWidth,
     isWide,
     variant: normalizedActive === "artifacts" ? "artifacts" : "default",
@@ -263,6 +268,7 @@ export function PreviewRail({
     active: normalizedActive,
     targetWidth,
     reducedMotion: prefersReducedMotion(),
+    instantClose,
   });
   if (nextMotionState !== motionState) {
     setMotionState(nextMotionState);
@@ -321,7 +327,7 @@ export function PreviewRail({
     if (!isOpen || !onClose) return;
     return registerGlobalShortcut({
       id: "preview-rail.escape",
-      priority: 10,
+      priority: layout.isOverlay ? 28 : 10,
       allowInEditable: false,
       handler: (event) => {
         if (event.key !== "Escape") return;
@@ -334,7 +340,7 @@ export function PreviewRail({
         return true;
       },
     });
-  }, [isOpen, onClose]);
+  }, [isOpen, layout.isOverlay, onClose]);
 
   // Safety fallback when transitionend is suppressed (background tab, jsdom, or zero-delta).
   useEffect(() => {
@@ -496,26 +502,40 @@ export function PreviewRail({
                 );
               })}
             </div>
-            {layout.canToggleWide ? (
+            {layout.canToggleWide || (layout.isOverlay && onClose) ? (
               <div className={s.headerActions}>
-                <button
-                  className={isWide ? s.wideToggle : s.wideIconBtn}
-                  type="button"
-                  aria-label={isWide ? "收起宽屏" : "宽屏展开"}
-                  aria-pressed={isWide}
-                  title={isWide ? "收起宽屏" : "宽屏展开"}
-                  data-testid="preview-rail-wide-toggle"
-                  onClick={handleWideToggle}
-                >
-                  {isWide ? (
-                    <>
-                      <ChatCollapseIcon size={12} aria-hidden />
-                      <span>收起宽屏</span>
-                    </>
-                  ) : (
-                    <ChatExpandIcon size={16} aria-hidden />
-                  )}
-                </button>
+                {layout.canToggleWide ? (
+                  <button
+                    className={isWide ? s.wideToggle : s.wideIconBtn}
+                    type="button"
+                    aria-label={isWide ? "收起宽屏" : "宽屏展开"}
+                    aria-pressed={isWide}
+                    title={isWide ? "收起宽屏" : "宽屏展开"}
+                    data-testid="preview-rail-wide-toggle"
+                    onClick={handleWideToggle}
+                  >
+                    {isWide ? (
+                      <>
+                        <ChatCollapseIcon size={12} aria-hidden />
+                        <span>收起宽屏</span>
+                      </>
+                    ) : (
+                      <ChatExpandIcon size={16} aria-hidden />
+                    )}
+                  </button>
+                ) : null}
+                {layout.isOverlay && onClose ? (
+                  <button
+                    className={shellStyles.overlayCloseBtn}
+                    type="button"
+                    aria-label="收起侧栏"
+                    title="收起侧栏 (Esc)"
+                    data-testid="preview-rail-overlay-close"
+                    onClick={onClose}
+                  >
+                    <ChatPreviewRailIcon size={20} aria-hidden="true" />
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </header>

@@ -58,6 +58,8 @@ export interface RailMotionInput {
   active: PreviewPanel | null;
   targetWidth: number;
   reducedMotion: boolean;
+  /** Snap immediately to closed (0px) when closing for a mutually exclusive right pane. */
+  instantClose?: boolean;
 }
 
 export function createInitialRailMotionState(input: {
@@ -115,10 +117,11 @@ export function reduceRailMotionState(
   }
 
   // User closed the rail (from open or reversing mid-open).
-  // Keep displayedPanel and lock inner width until transitionend settles to "closed".
+  // Keep displayedPanel and lock inner width until transitionend settles to "closed",
+  // unless reducedMotion or a mutually exclusive right pane (instantClose) requires zero-frame handoff.
   if (prev.open && !input.open) {
     const durationMs = railMoveDurationMs(input.targetWidth);
-    if (input.reducedMotion) {
+    if (input.reducedMotion || input.instantClose) {
       return {
         sessionId: input.sessionId,
         open: false,
@@ -126,7 +129,7 @@ export function reduceRailMotionState(
         displayedPanel: null,
         lockedWidth: null,
         durationMs,
-        snap: false,
+        snap: Boolean(input.instantClose),
       };
     }
     return {
@@ -137,6 +140,20 @@ export function reduceRailMotionState(
       lockedWidth: input.targetWidth,
       durationMs,
       snap: false,
+    };
+  }
+
+  // If a closing animation was already in flight when a mutually exclusive right pane opened,
+  // settle immediately so both right panels never occupy horizontal layout space together.
+  if (!input.open && input.instantClose && prev.phase === "closing") {
+    return {
+      sessionId: input.sessionId,
+      open: false,
+      phase: "closed",
+      displayedPanel: null,
+      lockedWidth: null,
+      durationMs: prev.durationMs,
+      snap: true,
     };
   }
 

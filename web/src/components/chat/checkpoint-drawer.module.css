@@ -19,10 +19,17 @@
   right: 0;
   bottom: 0;
   flex: 0 0 0px;
-  z-index: var(--h-z-right-overlay, 26);
+  z-index: var(--h-z-right-overlay, 32);
+  padding-top: 0;
   border-left: 1px solid var(--h-line-strong);
   box-shadow: var(--h-shadow-float);
   background: var(--h-bg-pane);
+}
+
+.drawer[data-overlay="true"] .header {
+  min-height: 48px;
+  padding: 8px 12px 8px 16px;
+  box-sizing: border-box;
 }
 
 .drawer[data-resizing="true"],

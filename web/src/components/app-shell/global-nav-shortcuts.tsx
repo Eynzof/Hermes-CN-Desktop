@@ -443,10 +443,11 @@ export function GlobalNavigationShortcuts() {
         },
       }),
 
-      // Layered Escape: dismiss peeking sidebar only when no input, dialog, or menu owns Esc
+      // Layered Escape: dismiss peeking sidebar (z=45) before lower drilldown (25) / right overlay (10),
+      // while still respecting modals, command palette, popovers, menus, and editable inputs.
       registerGlobalShortcut({
         id: "panel.dismiss-sidebar-peek",
-        priority: 10,
+        priority: 30,
         allowInEditable: false,
         handler: (event) => {
           if (

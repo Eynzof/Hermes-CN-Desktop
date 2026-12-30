@@ -167,6 +167,8 @@ export interface ArtifactsDrawerShellProps {
   workspaceWidth?: number;
   /** Called when drag-resizing starts/stops so sibling panes can pause transitions too. */
   onResizingChange?: (resizing: boolean) => void;
+  /** Optional close callback used to auto-dismiss narrow overlay when GlobalTerminalDock opens. */
+  onClose?: () => void;
   /** Render the drawer interior for the currently displayed key (preserved while closing). */
   renderContent: (displayedKey: string) => ReactNode;
 }
@@ -175,6 +177,7 @@ export function ArtifactsDrawerShell({
   activeKey,
   workspaceWidth,
   onResizingChange,
+  onClose,
   renderContent,
 }: ArtifactsDrawerShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -189,6 +192,7 @@ export function ArtifactsDrawerShell({
     containerRef: shellRef,
     hostWidthOverride: workspaceWidth,
     open: activeKey !== null,
+    onAutoDismiss: onClose,
     preferredWidth: customWidth,
     fallbackWidth: FALLBACK_DEFAULT_DRAWER_WIDTH,
     splitThreshold: ARTIFACTS_DRAWER_SPLIT_THRESHOLD,
@@ -410,7 +414,9 @@ export function ArtifactsDrawerHeader({
       <button
         type="button"
         className={s.closeBtn}
+        data-testid="artifacts-drawer-close"
         aria-label="关闭预览抽屉"
+        title="关闭预览抽屉 (Esc)"
         onClick={onClose}
       >
         <CtrlCloseIcon size={16} aria-hidden="true" />

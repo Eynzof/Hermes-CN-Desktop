@@ -6,6 +6,7 @@ import { getDefaultStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
 import {
   __resetPreviewRailAutoOpenStateForTests,
@@ -588,5 +589,81 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     );
 
     expect(getDefaultStore().get(previewRailDismissedSessionsAtom)["sess-manual-close"]).toBe(true);
+  });
+
+  it("H282b Monoid overlay: renders top-right 「收起侧栏」 close button in Overlay mode and aligns Esc priority with z-order (Overlay 28 > Drilldown 25 > Split 10)", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onClose = vi.fn();
+    let hostW = 568;
+
+    const renderWithHost = () => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <div
+              ref={(node) => {
+                if (node) {
+                  Object.defineProperty(node, "clientWidth", {
+                    configurable: true,
+                    get: () => hostW,
+                  });
+                }
+              }}
+            >
+              <PreviewRail
+                sessionId="sess-monoid-overlay"
+                workspaceRoot=""
+                open
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={onClose}
+              />
+            </div>
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(renderWithHost());
+    const closeBtn = screen.getByTestId("preview-rail-overlay-close");
+    expect(closeBtn.getAttribute("aria-label")).toBe("收起侧栏");
+    expect(closeBtn.getAttribute("title")).toBe("收起侧栏 (Esc)");
+    expect(screen.queryByTestId("preview-rail-wide-toggle")).toBeNull();
+
+    // Clicking the built-in top-right 「收起侧栏」 button dismisses the overlay
+    fireEvent.click(closeBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Overlay Esc (priority 28) beats SubagentDrilldown Esc (priority 25) because overlay z=32 > drilldown z=27
+    onClose.mockClear();
+    const drilldownEsc = vi.fn();
+    const unregisterDrilldown = registerEscapeHandler({
+      id: "test.drilldown-esc",
+      priority: 25,
+      handler: (event) => {
+        event.preventDefault();
+        drilldownEsc();
+        return true;
+      },
+    });
+    try {
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(drilldownEsc).not.toHaveBeenCalled();
+
+      // In Split mode (>= 721px), built-in overlay close button disappears and Drilldown Esc (25) beats Split Esc (10)
+      hostW = 920;
+      onClose.mockClear();
+      fireEvent(window, new Event("resize"));
+      rerender(renderWithHost());
+      expect(screen.queryByTestId("preview-rail-overlay-close")).toBeNull();
+      expect(screen.getByTestId("preview-rail-wide-toggle")).toBeTruthy();
+
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(drilldownEsc).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      unregisterDrilldown();
+    }
   });
 });

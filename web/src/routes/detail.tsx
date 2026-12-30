@@ -629,6 +629,10 @@ export function DetailRoute() {
     ensureGatewaySession, closeSession, resumeSession, onBeforeOpen: closePreviewForCheckpoints,
   });
   const rightOverlay = useMergedRightOverlay(preview.panel, checkpoints.isOpen, checkpoints.close);
+  const openSubagentDetailFromRail = useCallback((id: string) => {
+    if (rightOverlay.isOverlayActive) preview.select(null);
+    openSubagentDetail(id);
+  }, [openSubagentDetail, preview, rightOverlay.isOverlayActive]);
   const messageActions = useMessageActions({
     taskId,
     restSessionId,
@@ -1404,7 +1408,8 @@ export function DetailRoute() {
           <PreviewRail
             sessionId={taskId}
             workspaceRoot={effectiveWorkspace}
-            open={Boolean(preview.panel)}
+            open={Boolean(preview.panel) && !checkpoints.isOpen}
+            instantClose={checkpoints.isOpen}
             active={preview.panel}
             onSelect={preview.select}
             onClose={() => preview.select(null)}
@@ -1437,7 +1442,7 @@ export function DetailRoute() {
               activeCount: subagentActive,
               onClearFinished: clearFinishedDelegationRows,
               swarmMode: sessionSwarmMode,
-              onOpenSubagentDetail: openSubagentDetail,
+              onOpenSubagentDetail: openSubagentDetailFromRail,
             }}
             findTab={{
               query: find.query,

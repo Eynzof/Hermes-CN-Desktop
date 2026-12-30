@@ -7,6 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type TransitionEvent as ReactTransitionEvent,
 } from "react";
+import { ChatPreviewRailIcon } from "@hermes/icons";
 import type {
   GroupDriverStatus,
   GroupRoom,
@@ -87,6 +88,7 @@ export function GroupCollabRail({
   const layout = useRightPanelLayout({
     containerRef: shellRef,
     open,
+    onAutoDismiss: onClose,
     preferredWidth,
     fallbackWidth: DEFAULT_WIDTH,
     minPanelWidth: MIN_WIDTH,
@@ -148,7 +150,7 @@ export function GroupCollabRail({
     if (!open || !onClose) return;
     return registerGlobalShortcut({
       id: "group-collab-rail.escape",
-      priority: 10,
+      priority: layout.isOverlay ? 28 : 10,
       allowInEditable: false,
       handler: (event) => {
         if (event.key !== "Escape") return;
@@ -161,7 +163,7 @@ export function GroupCollabRail({
         return true;
       },
     });
-  }, [open, onClose]);
+  }, [layout.isOverlay, open, onClose]);
 
   const handleShellTransitionEnd = useCallback(
     (event: ReactTransitionEvent<HTMLDivElement>) => {
@@ -257,6 +259,18 @@ export function GroupCollabRail({
                 <span>设置与规则</span>
               </button>
             </div>
+            {layout.isOverlay && onClose ? (
+              <button
+                type="button"
+                className={shellStyles.overlayCloseBtn}
+                aria-label="收起侧栏"
+                title="收起侧栏 (Esc)"
+                data-testid="group-collab-overlay-close"
+                onClick={onClose}
+              >
+                <ChatPreviewRailIcon size={20} aria-hidden="true" />
+              </button>
+            ) : null}
           </header>
 
           <div className={s.body}>

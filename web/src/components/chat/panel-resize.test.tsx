@@ -25,9 +25,16 @@ function ResizeHarness({
   max?: number;
   storageKey?: string;
 }) {
-  const { width, resizing, onResizeStart } = usePanelWidth(defaultWidth, min, max, { storageKey });
+  const { width, preferredWidth, resizing, onResizeStart } = usePanelWidth(defaultWidth, min, max, {
+    storageKey,
+  });
   return (
-    <div data-testid="panel-box" data-width={width} data-resizing={resizing ? "true" : undefined}>
+    <div
+      data-testid="panel-box"
+      data-width={width}
+      data-preferred-width={preferredWidth === null ? "null" : String(preferredWidth)}
+      data-resizing={resizing ? "true" : undefined}
+    >
       <PanelResizeHandle
         ariaLabel="调整面板宽度"
         resizing={resizing}
@@ -74,5 +81,29 @@ describe("usePanelWidth 320px floor & localStorage persistence", () => {
     window.localStorage.setItem("test:panel:width", "120");
     render(<ResizeHarness storageKey="test:panel:width" />);
     expect(screen.getByTestId("panel-box").getAttribute("data-width")).toBe("320");
+  });
+
+  it("P2-2: accidental click without dragging does NOT persist width or lock dynamic default", () => {
+    render(<ResizeHarness storageKey="test:panel:width" />);
+    const box = screen.getByTestId("panel-box");
+    const handle = screen.getByRole("separator", { name: "调整面板宽度" });
+
+    expect(box.getAttribute("data-preferred-width")).toBe("null");
+    expect(window.localStorage.getItem("test:panel:width")).toBeNull();
+
+    // Pointerdown followed immediately by pointerup with zero pointermove
+    dispatchPointer(handle, "pointerdown", 500);
+    dispatchPointer(window, "pointerup", 500);
+
+    expect(box.getAttribute("data-preferred-width")).toBe("null");
+    expect(window.localStorage.getItem("test:panel:width")).toBeNull();
+
+    // Pointerdown + zero-delta pointermove jitter + pointerup still must NOT lock width
+    dispatchPointer(handle, "pointerdown", 500);
+    dispatchPointer(window, "pointermove", 500);
+    dispatchPointer(window, "pointerup", 500);
+
+    expect(box.getAttribute("data-preferred-width")).toBe("null");
+    expect(window.localStorage.getItem("test:panel:width")).toBeNull();
   });
 });

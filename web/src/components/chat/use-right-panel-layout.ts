@@ -6,6 +6,8 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { useAtomValue } from "jotai";
+import { terminalDockModeAtom, type TerminalDockMode } from "@/stores/terminal";
 
 const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -90,6 +92,8 @@ export interface UseRightPanelLayoutOptions
   open: boolean;
   /** Optional mounted flag (e.g. while closing animation is in flight). Defaults to `open`. */
   mounted?: boolean;
+  /** Optional callback invoked to auto-dismiss narrow overlay (z=32) when GlobalTerminalDock opens or maximizes. */
+  onAutoDismiss?: () => void;
 }
 
 export interface UseRightPanelLayoutReturn extends RightPanelLayoutResult {
@@ -216,6 +220,7 @@ interface SnapTrackerState {
   prevOverlay: boolean;
   prevHostWidth: number | undefined;
   snapping: boolean;
+  snapToken: number;
 }
 
 export function useRightPanelLayout({
@@ -223,6 +228,7 @@ export function useRightPanelLayout({
   hostWidthOverride,
   open,
   mounted,
+  onAutoDismiss,
   preferredWidth,
   isWide,
   variant,
@@ -299,12 +305,14 @@ export function useRightPanelLayout({
     prevOverlay: layout.isOverlay,
     prevHostWidth: layout.hostWidth,
     snapping: false,
+    snapToken: 0,
   }));
 
   if (
     snapState.prevOpen !== open ||
     snapState.prevOverlay !== layout.isOverlay ||
-    snapState.prevHostWidth !== layout.hostWidth
+    snapState.prevHostWidth !== layout.hostWidth ||
+    (!isActive && snapState.snapping)
   ) {
     const openingFromClosed = !snapState.prevOpen && open;
     const crossedBreakpoint = snapState.prevOverlay !== layout.isOverlay;
@@ -316,38 +324,67 @@ export function useRightPanelLayout({
       snapState.prevHostWidth === undefined &&
       layout.hostWidth !== undefined &&
       layout.isOverlay;
+    const shouldSnap =
+      !openingFromClosed &&
+      isActive &&
+      (crossedBreakpoint || resizedHost || firstOverlayMeasure);
 
-    const nextSnapping = openingFromClosed
-      ? false
-      : isActive && (crossedBreakpoint || resizedHost || firstOverlayMeasure)
-        ? true
-        : snapState.snapping;
+    const nextSnapping =
+      !isActive || openingFromClosed
+        ? false
+        : shouldSnap
+          ? true
+          : snapState.snapping;
 
     setSnapState({
       prevOpen: open,
       prevOverlay: layout.isOverlay,
       prevHostWidth: layout.hostWidth,
       snapping: nextSnapping,
+      snapToken: shouldSnap ? snapState.snapToken + 1 : snapState.snapToken,
     });
   }
 
   useEffect(() => {
     if (!snapState.snapping) return;
+    const scheduledToken = snapState.snapToken;
     if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
-      setSnapState((cur) => (cur.snapping ? { ...cur, snapping: false } : cur));
+      setSnapState((cur) =>
+        cur.snapping && cur.snapToken === scheduledToken
+          ? { ...cur, snapping: false }
+          : cur,
+      );
       return;
     }
     let innerRaf = 0;
     const outerRaf = window.requestAnimationFrame(() => {
       innerRaf = window.requestAnimationFrame(() => {
-        setSnapState((cur) => (cur.snapping ? { ...cur, snapping: false } : cur));
+        setSnapState((cur) =>
+          cur.snapping && cur.snapToken === scheduledToken
+            ? { ...cur, snapping: false }
+            : cur,
+        );
       });
     });
     return () => {
       window.cancelAnimationFrame(outerRaf);
       if (innerRaf) window.cancelAnimationFrame(innerRaf);
     };
-  }, [snapState.snapping]);
+  }, [snapState.snapping, snapState.snapToken]);
+
+  const terminalDockMode = useAtomValue(terminalDockModeAtom);
+  const prevTerminalModeRef = useRef<TerminalDockMode>(terminalDockMode);
+  useEffect(() => {
+    const prev = prevTerminalModeRef.current;
+    prevTerminalModeRef.current = terminalDockMode;
+    if (prev === terminalDockMode) return;
+    const expandedTerminal =
+      (prev === "closed" && (terminalDockMode === "drawer" || terminalDockMode === "maximized")) ||
+      (prev === "drawer" && terminalDockMode === "maximized");
+    if (expandedTerminal && open && layout.isOverlay) {
+      onAutoDismiss?.();
+    }
+  }, [layout.isOverlay, onAutoDismiss, open, terminalDockMode]);
 
   return {
     ...layout,
@@ -366,7 +403,7 @@ export function useMergedRightOverlay(
   closeCheckpoints: () => void,
 ) {
   const prevPreviewPanelRef = useRef<string | null>(previewPanel);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const prev = prevPreviewPanelRef.current;
     prevPreviewPanelRef.current = previewPanel;
     if (previewPanel !== null && previewPanel !== prev && checkpointsOpen) {

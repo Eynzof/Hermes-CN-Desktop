@@ -16,6 +16,17 @@
   font-family: var(--h-font-cn);
 }
 
+.panel[data-overlay="true"] {
+  padding-top: 0;
+  background: var(--h-bg-pane);
+}
+
+.panel[data-overlay="true"] .header {
+  min-height: 48px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+}
+
 .header {
   flex: 0 0 auto;
   display: flex;
@@ -29,6 +40,7 @@
 
 .tabs {
   flex: 1 1 auto;
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;

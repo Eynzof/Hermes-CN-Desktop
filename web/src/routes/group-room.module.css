@@ -1,7 +1,7 @@
 .page {
   --conversation-max-width: 780px;
   --h-group-header-h: 100px;
-  --h-preview-rail-top-inset: 48px;
+  --h-preview-rail-top-inset: var(--h-shell-route-top-inset, 48px);
   position: relative;
   flex: 1;
   min-width: 0;

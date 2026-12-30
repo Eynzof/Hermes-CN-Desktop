@@ -35,14 +35,15 @@
   pointer-events: none;
 }
 
-/* Narrow-workspace Overlay mode (workspaceWidth < 640px): protects 280px list floor without scrim. */
+/* Narrow-workspace Overlay mode (workspaceWidth < 640px): full-height opaque cover from top: 0
+ * above ShellFloatingToolbar (z=32 > 30), protecting 280px list floor without scrim. */
 .shell[data-overlay="true"] {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
   flex: 0 0 0px;
-  z-index: var(--h-z-right-overlay, 26);
+  z-index: var(--h-z-right-overlay, 32);
   overflow: hidden;
 }
 
@@ -55,6 +56,12 @@
 .shell[data-overlay="true"] > .drawer {
   border-left: 1px solid var(--h-line-strong);
   background: var(--h-bg-pane);
+}
+
+.shell[data-overlay="true"] .drawerHeader {
+  min-height: 48px;
+  padding: 8px 12px 8px 16px;
+  box-sizing: border-box;
 }
 
 .shell[data-resizing="true"],

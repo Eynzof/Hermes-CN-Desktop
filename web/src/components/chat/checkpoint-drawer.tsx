@@ -151,6 +151,7 @@ export function CheckpointDrawer({
   const layout = useRightPanelLayout({
     containerRef: drawerRef,
     open,
+    onAutoDismiss: onClose,
     preferredWidth,
     fallbackWidth: 440,
     minPanelWidth: RIGHT_PANEL_MIN_WIDTH,
@@ -185,7 +186,7 @@ export function CheckpointDrawer({
     if (!open) return;
     return registerEscapeHandler({
       id: "checkpoint-drawer.escape",
-      priority: 10,
+      priority: layout.isOverlay ? 28 : 10,
       allowInEditable: false,
       handler: (event) => {
         if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) {
@@ -197,7 +198,7 @@ export function CheckpointDrawer({
         return true;
       },
     });
-  }, [onClose, open]);
+  }, [layout.isOverlay, onClose, open]);
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent) => {
@@ -543,7 +544,8 @@ export function CheckpointDrawer({
             type="button"
             className={s.iconButton}
             onClick={onClose}
-            title="关闭面板"
+            data-testid="checkpoint-drawer-close"
+            title={layout.isOverlay ? "收起侧栏 (Esc)" : "关闭面板"}
             aria-label="关闭文件检查点"
           >
             <CtrlCloseIcon size={12} aria-hidden="true" />

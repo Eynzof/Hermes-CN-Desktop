@@ -119,6 +119,7 @@ export function usePanelWidth(
       };
 
       const onMove = (move: globalThis.PointerEvent) => {
+        if (!moved && Math.abs(startX - move.clientX) < 1) return;
         moved = true;
         pendingWidth = clampWidth(startWidth + (startX - move.clientX), min, effectiveMax);
         setHasUserWidth(true);
@@ -140,10 +141,10 @@ export function usePanelWidth(
           commit();
           if (moved || prevHasUserWidth) {
             setHasUserWidth(true);
-          }
-          if (storageKey) {
-            writeStoredPanelWidth(storageKey, pendingWidth);
-            setHasPersistedWidth(true);
+            if (storageKey) {
+              writeStoredPanelWidth(storageKey, pendingWidth);
+              setHasPersistedWidth(true);
+            }
           }
         } else if (resetState) {
           setWidth(prevWidth);

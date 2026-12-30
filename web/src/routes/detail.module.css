@@ -2,7 +2,7 @@
   --conversation-max-width: 780px;
   --h-timeline-top-inset: 60px;
   --h-timeline-bottom-inset: 148px;
-  --h-preview-rail-top-inset: 48px;
+  --h-preview-rail-top-inset: var(--h-shell-route-top-inset, 48px);
   position: relative;
   flex: 1;
   min-width: 0;
@@ -30,13 +30,6 @@
   flex-direction: column;
   overflow: hidden;
   container: chat-column / inline-size;
-}
-
-/* Lift .chatColumn's container-query stacking context to z=27 while SubagentDrilldown
- * is open over a right-panel Overlay (z=26), keeping it strictly below maximized terminal (z=28)
- * and the top-right floating toolbar (z=30). */
-.chatColumn[data-drilldown-open="true"][data-right-overlay="true"] {
-  z-index: var(--h-z-subagent-drilldown, 27);
 }
 
 /* Full-width bottom floating composer dock: timeline extends full height
