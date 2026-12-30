@@ -48,7 +48,10 @@ function ScrollHarness({
   onHandle,
 }: {
   latest?: ChatMessage;
-  onHandle: (handle: { pinToBottom: () => void; jumpToLatest: () => void }) => void;
+  onHandle: (handle: {
+    pinToBottom: () => void;
+    jumpToLatest: (opts?: { explicitUserJump?: boolean }) => void;
+  }) => void;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -143,7 +146,10 @@ function installManualRaf() {
 describe("useTimelineScroll bottom inset resilience", () => {
   it("observes timeline content border-box and re-pins only while following", () => {
     globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
-    let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
+    let handle: {
+      pinToBottom: () => void;
+      jumpToLatest: (opts?: { explicitUserJump?: boolean }) => void;
+    } | null = null;
 
     const { getByTestId, container } = render(
       <ScrollHarness
@@ -186,7 +192,7 @@ describe("useTimelineScroll bottom inset resilience", () => {
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
 
     act(() => {
-      handle!.jumpToLatest();
+      handle!.jumpToLatest({ explicitUserJump: false });
     });
     expect(metrics.getScrollTop()).toBe(820);
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
@@ -205,7 +211,10 @@ describe("useTimelineScroll bottom inset resilience", () => {
       }),
     );
 
-    let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
+    let handle: {
+      pinToBottom: () => void;
+      jumpToLatest: (opts?: { explicitUserJump?: boolean }) => void;
+    } | null = null;
     const { getByTestId, container, rerender } = render(
       <ScrollHarness
         latest={{ id: "m1", role: "assistant", createdAt: 1, status: "streaming", text: "hello" }}
@@ -272,7 +281,7 @@ describe("useTimelineScroll bottom inset resilience", () => {
 
     // Re-enter following -> large jump > 400px snaps directly.
     act(() => {
-      handle!.jumpToLatest();
+      handle!.jumpToLatest({ explicitUserJump: false });
     });
     expect(metrics.getScrollTop()).toBe(1000);
     metrics.setScrollHeight(2100);
@@ -311,7 +320,10 @@ describe("useTimelineScroll bottom inset resilience", () => {
       }),
     );
 
-    let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
+    let handle: {
+      pinToBottom: () => void;
+      jumpToLatest: (opts?: { explicitUserJump?: boolean }) => void;
+    } | null = null;
     const { getByTestId, container } = render(
       <ScrollHarness
         latest={{ id: "m1", role: "assistant", createdAt: 1, status: "streaming", text: "hello" }}
@@ -360,7 +372,7 @@ describe("useTimelineScroll bottom inset resilience", () => {
 
     // Case B: User drags scrollbar UP by 1px and rAF tick fires BEFORE onScroll.
     act(() => {
-      handle!.jumpToLatest();
+      handle!.jumpToLatest({ explicitUserJump: false });
     });
     expect(metrics.getScrollTop()).toBe(800);
     metrics.setScrollHeight(920 + 600); // target = 920
@@ -647,7 +659,10 @@ describe("useTimelineScroll CapAtTop vs ToFoot (H250 1.1)", () => {
       })),
     );
 
-    let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
+    let handle: {
+      pinToBottom: () => void;
+      jumpToLatest: (opts?: { explicitUserJump?: boolean }) => void;
+    } | null = null;
     const { getByTestId, container, rerender } = render(
       <CapAtTopHarness
         latest={{ id: "a-long", role: "assistant", createdAt: 2, status: "streaming", text: "intro" }}
@@ -717,6 +732,120 @@ describe("useTimelineScroll CapAtTop vs ToFoot (H250 1.1)", () => {
     );
     expect(metrics.getScrollTop()).toBe(2600);
     expect(container.firstElementChild?.getAttribute("data-follow-role")).toBe("ToFoot");
+  });
+
+  it("animates smoothly via fast ease-out rAF on explicit jumpToLatest, tracks dynamic height, and cancels on mid-flight upward scroll (H265)", () => {
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+    const raf = installManualRaf();
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockReturnValue({
+        matches: false,
+        media: "",
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    );
+
+    let handle: {
+      pinToBottom: () => void;
+      jumpToLatest: (opts?: { explicitUserJump?: boolean }) => void;
+    } | null = null;
+    const { getByTestId, container } = render(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "complete", text: "long chat" }}
+        onHandle={(next) => { handle = next; }}
+      />,
+    );
+
+    const viewport = getByTestId("viewport");
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 3600,
+      clientHeight: 600,
+      scrollTop: 200,
+    });
+    act(() => {
+      fireEvent.scroll(viewport);
+    });
+
+    // 1. Clicking "回到底部" (default explicitUserJump=true) schedules rAF instead of snapping at 0ms.
+    act(() => {
+      handle!.jumpToLatest();
+    });
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
+    expect(raf.pendingCount()).toBe(1);
+    expect(metrics.getScrollTop()).toBe(200);
+
+    // Intermediate frame progresses smoothly partway toward target (3000) without snapping immediately.
+    act(() => {
+      raf.step(16.67);
+    });
+    const afterFrame1 = metrics.getScrollTop();
+    expect(afterFrame1).toBeGreaterThan(200);
+    expect(afterFrame1).toBeLessThan(3000);
+    expect(raf.pendingCount()).toBe(1);
+
+    // Dynamic height grows mid-animation (e.g. new content arrives) -> smoothly lands on updated bottom (3200).
+    metrics.setScrollHeight(3800);
+    let frames = 1;
+    while (raf.pendingCount() > 0 && frames < 30) {
+      frames += 1;
+      act(() => {
+        raf.step(16.67);
+      });
+    }
+    expect(frames).toBeGreaterThan(2);
+    expect(frames).toBeLessThanOrEqual(16);
+    expect(metrics.getScrollTop()).toBe(3200);
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
+
+    // 2. User wheels upward mid-flight -> immediately cancels rAF and enters reading mode.
+    metrics.setScrollTop(400);
+    act(() => {
+      fireEvent.scroll(viewport);
+    });
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
+
+    act(() => {
+      handle!.jumpToLatest();
+    });
+    expect(raf.pendingCount()).toBe(1);
+    act(() => {
+      raf.step(16.67);
+    });
+    const midFlightTop = metrics.getScrollTop();
+    expect(midFlightTop).toBeGreaterThan(400);
+    expect(midFlightTop).toBeLessThan(3200);
+
+    act(() => {
+      fireEvent.wheel(viewport, { deltaY: -60 });
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
+    expect(metrics.getScrollTop()).toBe(midFlightTop);
+
+    // 3. Upward scrollbar drag mid-flight (before onScroll) also aborts cleanly in rAF step.
+    act(() => {
+      handle!.jumpToLatest();
+    });
+    act(() => {
+      raf.step(16.67);
+    });
+    const draggedTop = metrics.getScrollTop() - 2;
+    metrics.setScrollTop(draggedTop);
+    act(() => {
+      raf.step(16.67);
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
+    expect(metrics.getScrollTop()).toBe(draggedTop);
+
+    // 4. explicitUserJump: false remains synchronous (0ms, no rAF).
+    act(() => {
+      handle!.jumpToLatest({ explicitUserJump: false });
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(metrics.getScrollTop()).toBe(3200);
   });
 
   it("P0-1: keeps CapAtTop armed after startPromptAtom + jumpRef followAcceptedSend and pinRef composer resize", () => {

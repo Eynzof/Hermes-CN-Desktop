@@ -1,13 +1,15 @@
 .alert {
-  --h-alert-fg: var(--h-color-fg-muted);
-  --h-alert-bg: var(--h-color-bg-subtle);
-  --h-alert-border: var(--h-color-border-default);
+  --h-alert-fg: var(--h-color-fg-subtle);
+  --h-alert-accent: var(--h-line-strong);
+  --h-alert-bg: var(--h-bg-soft);
+  --h-alert-border: var(--h-line);
 
   min-width: 0;
   border: 1px solid var(--h-alert-border);
+  border-left: 3px solid var(--h-alert-accent);
   border-radius: var(--h-alert-radius);
   background: var(--h-alert-bg);
-  color: var(--h-alert-fg);
+  color: var(--h-color-fg-default);
   font-family: var(--h-font-ui);
   font-size: 12px;
   line-height: var(--h-line-height-normal);
@@ -15,43 +17,49 @@
 }
 
 .alert[data-tone="neutral"] {
-  --h-alert-fg: var(--h-color-fg-muted);
-  --h-alert-bg: var(--h-color-bg-subtle);
-  --h-alert-border: var(--h-color-border-default);
+  --h-alert-fg: var(--h-color-fg-subtle);
+  --h-alert-accent: var(--h-line-strong);
+  --h-alert-bg: var(--h-bg-soft);
+  --h-alert-border: var(--h-line);
 }
 
 .alert[data-tone="accent"] {
   --h-alert-fg: var(--h-color-accent-fg);
-  --h-alert-bg: var(--h-color-accent-soft);
-  --h-alert-border: var(--h-color-accent-border);
+  --h-alert-accent: var(--h-color-accent-fg);
+  --h-alert-bg: var(--h-bg-soft);
+  --h-alert-border: var(--h-line);
 }
 
 .alert[data-tone="info"] {
   --h-alert-fg: var(--h-color-info-fg);
-  --h-alert-bg: var(--h-color-info-bg);
-  --h-alert-border: var(--h-color-info-border);
+  --h-alert-accent: var(--h-color-info-fg);
+  --h-alert-bg: var(--h-bg-soft);
+  --h-alert-border: var(--h-line);
 }
 
 .alert[data-tone="success"],
 .alert[data-tone="ok"] {
   --h-alert-fg: var(--h-color-success-fg);
-  --h-alert-bg: var(--h-color-success-bg);
-  --h-alert-border: var(--h-color-success-border);
+  --h-alert-accent: var(--h-status-success-dot);
+  --h-alert-bg: var(--h-bg-soft);
+  --h-alert-border: var(--h-line);
 }
 
 .alert[data-tone="warning"],
 .alert[data-tone="warn"] {
   --h-alert-fg: var(--h-color-warning-fg);
-  --h-alert-bg: var(--h-color-warning-bg);
-  --h-alert-border: var(--h-color-warning-border);
+  --h-alert-accent: var(--h-status-warning-dot);
+  --h-alert-bg: var(--h-bg-soft);
+  --h-alert-border: var(--h-line);
 }
 
 .alert[data-tone="danger"],
 .alert[data-tone="error"],
 .alert[data-tone="err"] {
   --h-alert-fg: var(--h-color-danger-fg);
-  --h-alert-bg: var(--h-color-danger-bg);
-  --h-alert-border: var(--h-color-danger-border);
+  --h-alert-accent: var(--h-status-danger-dot);
+  --h-alert-bg: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+  --h-alert-border: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
 }
 
 .alert[data-size="sm"] {
@@ -60,12 +68,12 @@
 }
 
 .alert[data-size="md"] {
-  padding: 16px 16px;
+  padding: 12px 16px;
 }
 
 .alert[data-layout="inline"] {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
@@ -78,6 +86,10 @@
   flex: 1;
 }
 
+.alert[data-layout="inline"]:not([data-has-title="true"]) .main {
+  align-items: center;
+}
+
 .icon {
   display: inline-flex;
   align-items: center;
@@ -87,6 +99,14 @@
      single-line alerts and pinned to the first line on wrapped alerts. */
   height: calc(1em * var(--h-line-height-normal));
   color: var(--h-alert-fg);
+}
+
+.alert[data-has-title="true"] .icon {
+  height: 16px;
+}
+
+.alert[data-layout="inline"]:not([data-has-title="true"]) .icon {
+  height: auto;
 }
 
 .icon > svg {
@@ -103,7 +123,7 @@
   margin: 0 0 4px;
   color: var(--h-color-fg-default);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: var(--h-line-height-tight);
 }
 
@@ -131,12 +151,31 @@
   color: var(--h-color-fg-default);
 }
 
+.content > p,
 .content :where(p) {
   margin: 0;
 }
 
+.content > p:first-child {
+  margin-top: 0;
+}
+
+.content > p:last-child {
+  margin-bottom: 0;
+}
+
+.content > p + p,
 .content :where(p + p) {
   margin-top: 8px;
+}
+
+.content :where(code) {
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-color-fg-default);
+  font-family: var(--h-font-mono);
+  font-size: 0.92em;
 }
 
 .actions {
@@ -145,4 +184,13 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.alert[data-layout="stack"] .actions {
+  margin-top: 8px;
+  justify-content: flex-start;
+}
+
+.alert[data-layout="stack"][data-has-icon="true"] .actions {
+  padding-left: 24px;
 }

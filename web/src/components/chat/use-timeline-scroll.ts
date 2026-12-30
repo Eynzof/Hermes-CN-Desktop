@@ -12,6 +12,9 @@ const SMOOTH_FOLLOW_LARGE_JUMP_PX = 400;
 const SMOOTH_FOLLOW_TAU_MS = 45;
 const MIN_SCROLL_DT_MS = 4;
 const MAX_SCROLL_DT_MS = 50;
+const JUMP_ANIMATION_DURATION_MS = 200;
+const JUMP_ANIMATION_MIN_DISTANCE_PX = 1;
+const JUMP_FIRST_FRAME_MS = 16.67;
 
 /** Comfortable top breathing room kept above a streaming assistant reply when CapAtTop engages. */
 export const CAP_AT_TOP_MARGIN_PX = 24;
@@ -139,6 +142,7 @@ export function useTimelineScroll(
   latestRoleRef.current = latest?.role;
   const smoothRafRef = useRef<number | null>(null);
   const smoothLastTsRef = useRef(0);
+  const jumpAnimatingRef = useRef(false);
 
   const setStreamingCappedState = useCallback((next: boolean) => {
     if (streamingCappedRef.current === next) return;
@@ -168,6 +172,7 @@ export function useTimelineScroll(
       smoothRafRef.current = null;
     }
     smoothLastTsRef.current = 0;
+    jumpAnimatingRef.current = false;
   }, []);
 
   const changeMode = useCallback(
@@ -239,6 +244,8 @@ export function useTimelineScroll(
   const followBottomOnResize = useCallback(() => {
     const el = viewport.current;
     if (!el || current.current !== "following") return;
+    // Active explicit jump-to-bottom animation tracks live target on every rAF frame.
+    if (jumpAnimatingRef.current && smoothRafRef.current !== null) return;
     // Do not catapult the clicked tool header upward when a user manually expands/collapses
     // a disclosure in a finished chat (Monoid press_stays coordination).
     if (el.dataset.disclosureAnimating && !isStreamingRef.current) {
@@ -377,6 +384,103 @@ export function useTimelineScroll(
     [cancelSmoothFollow, viewport, changeMode],
   );
 
+  const animateJumpToTarget = useCallback(
+    (
+      resolveTarget: (
+        el: HTMLElement,
+      ) => { target: number; capped: boolean; maxScrollTop: number },
+    ) => {
+      cancelSmoothFollow();
+      const el = viewport.current;
+      if (!el || current.current !== "following") return;
+
+      const initial = resolveTarget(el);
+      if (initial.capped && latestIdRef.current) {
+        cappedMessageIdRef.current = latestIdRef.current;
+      }
+      setStreamingCappedState(initial.capped);
+
+      const startTop = el.scrollTop;
+      const distance = Math.abs(initial.target - startTop);
+      const canAnimate =
+        !prefersReducedMotion() &&
+        (typeof document === "undefined" || !document.hidden) &&
+        typeof window !== "undefined" &&
+        typeof window.requestAnimationFrame === "function" &&
+        distance > JUMP_ANIMATION_MIN_DISTANCE_PX;
+
+      if (!canAnimate) {
+        el.scrollTop = initial.target;
+        lastTop.current = el.scrollTop;
+        lastAppliedTopRef.current = el.scrollTop;
+        return;
+      }
+
+      lastTop.current = startTop;
+      lastAppliedTopRef.current = startTop;
+      let startTs: number | null = null;
+
+      const stepJump = (now: number) => {
+        smoothRafRef.current = null;
+        const node = viewport.current;
+        if (!node || current.current !== "following") {
+          jumpAnimatingRef.current = false;
+          return;
+        }
+
+        const resolved = resolveTarget(node);
+        if (resolved.capped && latestIdRef.current) {
+          cappedMessageIdRef.current = latestIdRef.current;
+        }
+        setStreamingCappedState(resolved.capped);
+
+        const prevApplied = lastAppliedTopRef.current;
+        if (
+          prevApplied !== null &&
+          node.scrollTop <= prevApplied - UPWARD_DRAG_EPSILON_PX &&
+          resolved.maxScrollTop - node.scrollTop > bottomTolerance
+        ) {
+          jumpAnimatingRef.current = false;
+          lastTop.current = node.scrollTop;
+          changeMode("reading");
+          return;
+        }
+
+        if (prefersReducedMotion() || (typeof document !== "undefined" && document.hidden)) {
+          jumpAnimatingRef.current = false;
+          node.scrollTop = resolved.target;
+          lastTop.current = node.scrollTop;
+          lastAppliedTopRef.current = node.scrollTop;
+          return;
+        }
+
+        if (startTs === null) startTs = now - JUMP_FIRST_FRAME_MS;
+        const elapsed = Math.max(0, now - startTs);
+        const t = Math.min(1, elapsed / JUMP_ANIMATION_DURATION_MS);
+        const eased = 1 - (1 - t) ** 3;
+        const nextTop = t >= 1 ? resolved.target : startTop + (resolved.target - startTop) * eased;
+
+        node.scrollTop = nextTop;
+        lastTop.current = node.scrollTop;
+        lastAppliedTopRef.current = node.scrollTop;
+
+        if (t >= 1 || Math.abs(resolved.target - node.scrollTop) <= 0.5) {
+          node.scrollTop = resolved.target;
+          lastTop.current = node.scrollTop;
+          lastAppliedTopRef.current = node.scrollTop;
+          jumpAnimatingRef.current = false;
+          return;
+        }
+
+        smoothRafRef.current = window.requestAnimationFrame(stepJump);
+      };
+
+      jumpAnimatingRef.current = true;
+      smoothRafRef.current = window.requestAnimationFrame(stepJump);
+    },
+    [cancelSmoothFollow, changeMode, setStreamingCappedState, viewport],
+  );
+
   const jumpToLatest = useCallback(
     (jumpOptions?: { explicitUserJump?: boolean }) => {
       const explicitUserJump = jumpOptions?.explicitUserJump ?? true;
@@ -386,17 +490,23 @@ export function useTimelineScroll(
         cappedMessageIdRef.current = null;
         setStreamingCappedState(false);
         changeMode("following");
-        pinToBottom();
+        animateJumpToTarget((el) => {
+          const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+          return { target: maxScrollTop, capped: false, maxScrollTop };
+        });
         return;
       }
       if (!explicitUserJump) {
         uncappedMessageIdRef.current = null;
         cappedMessageIdRef.current = null;
+        changeMode("following");
+        pinToFollowTarget();
+        return;
       }
       changeMode("following");
-      pinToFollowTarget();
+      animateJumpToTarget(resolveTargetScrollTop);
     },
-    [changeMode, pinToBottom, pinToFollowTarget, setStreamingCappedState],
+    [animateJumpToTarget, changeMode, pinToFollowTarget, resolveTargetScrollTop, setStreamingCappedState],
   );
 
   const scrollToPosition = useCallback(

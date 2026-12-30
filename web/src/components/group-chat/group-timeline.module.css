@@ -471,9 +471,10 @@
   justify-content: space-between;
   gap: 8px;
   padding: 12px 12px;
-  border: 1px solid var(--h-warn-border, var(--h-line));
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  background: var(--h-warn-soft, var(--h-bg-soft));
+  background: var(--h-bg-soft);
   color: var(--h-text);
   font-size: 13px;
 }

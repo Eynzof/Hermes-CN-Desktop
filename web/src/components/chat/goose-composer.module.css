@@ -721,9 +721,10 @@
   align-items: center;
   gap: 8px;
   margin-top: 8px;
-  border: 1px solid color-mix(in srgb, var(--h-warn) 38%, var(--h-line));
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  background: color-mix(in srgb, var(--h-warn-soft) 52%, var(--h-bg-input));
+  background: var(--h-bg-soft);
   color: var(--h-text);
   font-size: 12px;
   line-height: 1.45;
@@ -731,8 +732,9 @@
 }
 
 .contextWarning[data-risk="danger"] {
-  border-color: color-mix(in srgb, var(--h-err) 45%, var(--h-line));
-  background: color-mix(in srgb, var(--h-err) 11%, var(--h-bg-input));
+  border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
+  border-left-color: var(--h-status-danger-dot);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
 }
 
 .contextWarning span {
@@ -1146,10 +1148,11 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  border: 1px solid color-mix(in srgb, var(--h-warn) 34%, var(--h-line));
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  background: color-mix(in srgb, var(--h-warn-soft) 55%, var(--h-bg-pane));
-  color: var(--h-text-2);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
   font-size: 11px;
   line-height: 1.45;
   padding: 8px 8px;

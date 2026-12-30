@@ -5,7 +5,6 @@
 // re-login that reuses the existing OAuth window / cookie session, then forces
 // the gateway to reconnect.
 import { useEffect, useState } from "react";
-import { SysWarnIcon } from "@hermes/icons";
 import { Alert, Button } from "@hermes/shared-ui";
 import {
   notifyConnectionAuthRestored,
@@ -81,16 +80,17 @@ export function ConnectionAuthBanner() {
 
   return (
     <div style={{ position: "fixed", bottom: 16, left: 16, right: 16, zIndex: 50, maxWidth: 520, margin: "0 auto" }}>
-      <Alert tone="error" size="sm">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <SysWarnIcon size={16} />
-            远程登录已过期，需要重新登录才能继续连接。
-          </span>
-          <Button type="button" variant="solid" tone="accent" onClick={() => void handleRelogin()} loading={busy}>
+      <Alert
+        tone="error"
+        size="sm"
+        layout="inline"
+        actions={(
+          <Button type="button" variant="solid" tone="accent" size="xs" onClick={() => void handleRelogin()} loading={busy}>
             重新登录
           </Button>
-        </div>
+        )}
+      >
+        远程登录已过期，需要重新登录才能继续连接。
       </Alert>
     </div>
   );

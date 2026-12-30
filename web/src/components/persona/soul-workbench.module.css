@@ -142,20 +142,24 @@
 }
 
 .banner[data-tone="info"] {
-  background: var(--h-accent-soft);
+  border-left: 3px solid var(--h-color-info-fg);
+  background: var(--h-bg-soft);
 }
 
 .banner[data-tone="warn"] {
-  background: var(--h-warn-soft);
+  border-left: 3px solid var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
 }
 
 .banner[data-tone="ok"] {
-  background: var(--h-ok-soft);
+  border-left: 3px solid var(--h-status-success-dot);
+  background: var(--h-bg-soft);
 }
 
 .banner[data-tone="error"] {
-  background: var(--h-err-soft);
-  color: var(--h-err);
+  border-left: 3px solid var(--h-status-danger-dot);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+  color: var(--h-text);
 }
 
 .bannerActions {

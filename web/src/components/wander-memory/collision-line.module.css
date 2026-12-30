@@ -12,8 +12,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 8px 12px;
-  background: var(--h-warn-soft);
-  border: 1px solid var(--h-warn-border);
+  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
 }
 

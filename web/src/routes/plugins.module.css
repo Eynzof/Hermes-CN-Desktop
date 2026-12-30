@@ -55,29 +55,50 @@
 .notice {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   padding: 12px 16px;
   border-radius: var(--h-radius-md);
   font-size: 12.5px;
   line-height: 1.55;
   border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-line-strong);
   background: var(--h-bg-soft);
-  color: var(--h-text-2);
+  color: var(--h-text);
+}
+
+.noticeIcon {
+  flex: 0 0 auto;
+  color: var(--h-color-fg-subtle);
 }
 
 .notice[data-tone="ok"] {
-  border-color: var(--h-color-success-border);
-  background: var(--h-color-success-bg);
+  border-color: var(--h-line);
+  border-left-color: var(--h-status-success-dot);
+  background: var(--h-bg-soft);
+}
+
+.notice[data-tone="ok"] .noticeIcon {
+  color: var(--h-color-success-fg);
 }
 
 .notice[data-tone="warn"] {
-  border-color: var(--h-color-warning-border);
-  background: var(--h-color-warning-bg);
+  border-color: var(--h-line);
+  border-left-color: var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
+}
+
+.notice[data-tone="warn"] .noticeIcon {
+  color: var(--h-color-warning-fg);
 }
 
 .notice[data-tone="err"] {
-  border-color: var(--h-color-danger-border);
-  background: var(--h-color-danger-bg);
+  border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
+  border-left-color: var(--h-status-danger-dot);
+  background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+}
+
+.notice[data-tone="err"] .noticeIcon {
+  color: var(--h-color-danger-fg);
 }
 
 .noticeBody {

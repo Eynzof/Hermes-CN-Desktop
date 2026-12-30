@@ -7,17 +7,18 @@
   gap: 8px;
   margin-bottom: 8px;
   padding: 8px 12px;
-  border: 1px solid var(--h-color-warning-border);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  background: var(--h-color-warning-bg);
-  color: var(--h-color-warning-fg);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
   font-size: 12px;
   line-height: 1.5;
 }
 
 .textWrap {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   flex: 1;
   min-width: 0;
@@ -25,7 +26,7 @@
 
 .icon {
   flex: 0 0 auto;
-  margin-top: 4px;
+  color: var(--h-color-warning-fg);
 }
 
 .actions {
@@ -70,7 +71,11 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--h-color-warning-fg);
+  color: var(--h-text-3);
+}
+
+.dismissBtn:hover:not(:disabled) {
+  color: var(--h-text);
 }
 
 .primaryBtn:disabled,
