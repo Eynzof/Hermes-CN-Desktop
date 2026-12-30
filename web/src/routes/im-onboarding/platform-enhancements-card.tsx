@@ -1,14 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AiVoiceIcon, ImRefreshIcon, NavExternalIcon } from "@hermes/icons";
-import type { ImPlatform } from "@hermes/protocol";
 import { Switch } from "@hermes/shared-ui";
 import { isBundledOnlyPluginMode } from "@/components/plugins/plugin-model";
 import { isDemoMode } from "@/demo/flag";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { usePluginsCatalog, usePluginsHub } from "@/hooks/use-plugins";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
-import { IM_PLATFORM_LABELS } from "@/lib/im-onboarding-diagnostics";
+import { IM_PLATFORM_LABELS, type ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import s from "../im-onboarding.module.css";
 import c from "./im-cards.module.css";
@@ -18,7 +17,7 @@ const DINGTALK_FILES_TEXT = "xlsx、pdf、zip、rar、doc、docx";
 
 function readPlatformStreamingEnabled(
   config: Record<string, unknown> | undefined,
-  platform: "feishu" | "wecom" | "dingtalk",
+  platform: "feishu" | "wecom" | "dingtalk" | "telegram",
 ): boolean {
   const streaming = config?.streaming as Record<string, unknown> | undefined;
   const globalEnabled = Boolean(streaming?.enabled) && streaming?.transport !== "off";
@@ -63,7 +62,7 @@ function readVoiceSummary(config: Record<string, unknown> | undefined, platformL
 }
 
 export interface PlatformEnhancementsCardProps {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   gatewayStart: GatewayStartControl;
 }
 
@@ -137,7 +136,7 @@ export function PlatformEnhancementsCard({
   const config = configQuery.data as Record<string, unknown> | undefined;
 
   const handleToggleStreaming = async (
-    targetPlatform: "feishu" | "wecom" | "dingtalk",
+    targetPlatform: "feishu" | "wecom" | "dingtalk" | "telegram",
     next: boolean,
   ) => {
     if (isRemote) return;
@@ -170,12 +169,13 @@ export function PlatformEnhancementsCard({
     }
   };
 
-  const titleByPlatform: Record<ImPlatform, string> = {
+  const titleByPlatform: Record<ImOnboardingPlatform, string> = {
     feishu: "飞书体验增强与插件",
     weixin: "微信体验与运行边界",
     dingtalk: "钉钉体验增强与运行边界",
     wecom: "企业微信体验增强与运行边界",
     qqbot: "QQ 体验与运行边界",
+    telegram: "Telegram 体验增强与运行边界",
   };
 
   const voice = readVoiceSummary(config, label);
@@ -315,6 +315,43 @@ export function PlatformEnhancementsCard({
             </div>
             <p className={c.featureTileDesc}>
               处理完成后自动添加表情回应；支持文字、图片、MP4 视频及 {DINGTALK_FILES_TEXT} 文件。
+            </p>
+          </div>
+        </div>
+      ) : platform === "telegram" ? (
+        <div className={c.featureGrid3}>
+          <div className={c.featureTile}>
+            <div className={c.featureTileTop}>
+              <span className={c.featureTileTitle}>流式回复（消息实时刷新）</span>
+              <Switch
+                aria-label="流式回复（消息实时刷新）"
+                checked={readPlatformStreamingEnabled(config, "telegram")}
+                disabled={isRemote || patchConfig.isPending}
+                onCheckedChange={(checked) => void handleToggleStreaming("telegram", checked)}
+              />
+            </div>
+            <p className={c.featureTileDesc}>
+              回复边生成边刷新当前消息，长回答无需干等；开关变更需重启网关生效。
+            </p>
+          </div>
+
+          <div className={c.featureTile}>
+            <div className={c.featureTileTop}>
+              <span className={c.featureTileTitle}>话题群组与内联按钮</span>
+              <span className={s.statusPill} data-tone="ok">内置已启用</span>
+            </div>
+            <p className={c.featureTileDesc}>
+              支持超级群话题路由、图片文件收发、斜杠命令与高风险命令内联审批按钮。
+            </p>
+          </div>
+
+          <div className={c.featureTile}>
+            <div className={c.featureTileTop}>
+              <span className={c.featureTileTitle}>代理与网络容灾</span>
+              <span className={s.statusPill} data-tone="ok">支持专属代理</span>
+            </div>
+            <p className={c.featureTileDesc}>
+              默认沿用全局网络代理，也支持单独配置专属代理；未配代理时自动启用备用连接通道。
             </p>
           </div>
         </div>

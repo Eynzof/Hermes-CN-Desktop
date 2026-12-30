@@ -7,7 +7,6 @@ import {
   SysSuccessIcon,
 } from "@hermes/icons";
 import type {
-  ImPlatform,
   MessagingPlatformInfo,
   MessagingPlatformTestResponse,
   StatusResponse,
@@ -16,13 +15,14 @@ import {
   IM_PLATFORM_LABELS,
   platformStateLabel,
   type ImDiagnosticIssue,
+  type ImOnboardingPlatform,
 } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import s from "../im-onboarding.module.css";
 import { textFromError, type GatewayStartControl } from "./shared";
 
 export interface ImHeroBandProps {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   connectedView: boolean;
   /** Short human-readable subtitle (setup guidance or connected identity summary). */
   subtitle: string;
@@ -45,6 +45,8 @@ export interface ImHeroBandProps {
   onOpenRescan?: () => void;
   onToggleRescan?: () => void;
   rescanDisabled?: boolean;
+  /** Optional secondary action in connected view (e.g. Telegram credential edit toggle). */
+  secondaryAction?: ReactNode;
   /** Gateway start control for stopped gateway repair banner. */
   gatewayStart?: GatewayStartControl;
   /** True when credentials were saved but gateway restart failed (do not claim connected). */
@@ -125,6 +127,7 @@ export function ImHeroBand({
   onOpenRescan,
   onToggleRescan,
   rescanDisabled = false,
+  secondaryAction,
   gatewayStart,
   notStarted = false,
   extraBanner,
@@ -199,6 +202,7 @@ export function ImHeroBand({
                   <span>{rescanOpen ? "收起扫码" : "重新扫码"}</span>
                 </button>
               ) : null}
+              {secondaryAction}
             </>
           ) : (
             <div className={s.miniSteps} aria-label="接入步骤">

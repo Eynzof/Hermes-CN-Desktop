@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AiTurboIcon, NavExternalIcon } from "@hermes/icons";
-import type { ImPlatform } from "@hermes/protocol";
 import { Switch } from "@hermes/shared-ui";
 import { useAutostart } from "@/hooks/use-autostart";
 import {
@@ -17,7 +16,7 @@ import {
   wakeReasonLabel,
   watchdogPhaseLabel,
 } from "@/lib/background-service";
-import { IM_PLATFORM_LABELS } from "@/lib/im-onboarding-diagnostics";
+import { IM_PLATFORM_LABELS, type ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import s from "../im-onboarding.module.css";
 import c from "./im-cards.module.css";
@@ -26,7 +25,7 @@ export function GatewayReadyStrip({
   platform,
   gatewayRunning,
 }: {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   gatewayRunning?: boolean;
 }) {
   const label = IM_PLATFORM_LABELS[platform];
@@ -51,7 +50,7 @@ export function GatewayReadyStrip({
   );
 }
 
-export function GatewayKeepaliveCard({ platform }: { platform: ImPlatform }) {
+export function GatewayKeepaliveCard({ platform }: { platform: ImOnboardingPlatform }) {
   const isRemote = runtime.isRemote();
   const { supported: bridgeSupported, data: snapshot } = useBackgroundService();
   const saveSettings = useSaveBackgroundSettings();

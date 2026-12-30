@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ImPlatform, MessagingPlatformInfo } from "@hermes/protocol";
+import type { MessagingPlatformInfo } from "@hermes/protocol";
 import { SysFailIcon, SysSuccessIcon } from "@hermes/icons";
 import {
   captureHomeChannelWriteFence,
@@ -9,13 +9,13 @@ import {
 } from "@/hooks/use-home-channel";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { IM_PLATFORM_LABELS } from "@/lib/im-onboarding-diagnostics";
+import { IM_PLATFORM_LABELS, type ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import { useConfirm } from "@/lib/use-confirm";
 import s from "./disconnect-platform-section.module.css";
 
 export interface DisconnectPlatformSectionProps {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   platformLabel?: string;
   platformInfo?: MessagingPlatformInfo | null;
   hasSavedCredentials: boolean;

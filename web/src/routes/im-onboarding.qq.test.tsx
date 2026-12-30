@@ -198,10 +198,10 @@ describe("QQ 能力探测与旧内核守卫", () => {
     expect(kernelSupportsQqbot([])).toBe(false);
     expect(
       detectImPlatformCapabilities([dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn14), qqPlatform(qqCn13)]),
-    ).toEqual({ dingtalk: true, wecom: true, qqbot: false });
+    ).toEqual({ dingtalk: true, wecom: true, qqbot: false, telegram: false });
     expect(
       detectImPlatformCapabilities([dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn14), qqPlatform(qqCn14)]),
-    ).toEqual({ dingtalk: true, wecom: true, qqbot: true });
+    ).toEqual({ dingtalk: true, wecom: true, qqbot: true, telegram: false });
     expect(sectionFromPath("/im/qq")).toBe("qqbot");
   });
 

@@ -5,13 +5,13 @@ import {
   MessagingChannelsResponse,
   MessagingPlatformUpdateResponse,
   type HomeChannelMutationResponse as HomeChannelMutationResponseType,
-  type ImPlatform,
   type MessagingChannelsResponse as MessagingChannelsResponseType,
   type MessagingPlatformInfo,
   type MessagingPlatformUpdateResponse as MessagingPlatformUpdateResponseType,
   type SetHomeChannelInput,
   type StatusResponse,
 } from "@hermes/protocol";
+import type { ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   buildDeleteHomeChannelUrl,
@@ -263,7 +263,7 @@ export interface EnablePlatformVariables extends WriteFenceInput {
  * Updates `enabled` in Core's `config.yaml` for a platform without modifying `.env` credentials
  * (used to restore `enabled: true` after deliberate reconnect or pause before lossless bot swap).
  */
-export function useEnableMessagingPlatform(platform: ImPlatform) {
+export function useEnableMessagingPlatform(platform: ImOnboardingPlatform) {
   const qc = useQueryClient();
   const activeProfile = useActiveProfileName();
   const remoteError = makeRemoteError(REMOTE_ENABLE_BLOCKED_MSG);
@@ -314,7 +314,7 @@ export interface DisconnectPlatformResult {
   homeChannelWarning: string | null;
 }
 
-export function useDisconnectMessagingPlatform(platform: ImPlatform) {
+export function useDisconnectMessagingPlatform(platform: ImOnboardingPlatform) {
   const qc = useQueryClient();
   const activeProfile = useActiveProfileName();
   const remoteError = makeRemoteError(REMOTE_DISCONNECT_BLOCKED_MSG);

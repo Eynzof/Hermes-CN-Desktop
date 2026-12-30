@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChatSaveIcon, CtrlCheckIcon, SysFailIcon } from "@hermes/icons";
-import type { ImPlatform, PairingUser } from "@hermes/protocol";
+import type { PairingUser } from "@hermes/protocol";
 import { SegmentedControl, Switch, type SegmentedOption } from "@hermes/shared-ui";
 import { approveErrorText } from "@/components/pairing/pairing-requests";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useApprovePairing, usePairing } from "@/hooks/use-pairing";
-import { IM_PLATFORM_LABELS } from "@/lib/im-onboarding-diagnostics";
+import { IM_PLATFORM_LABELS, type ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
 import {
   captureWriteFence,
@@ -60,7 +60,7 @@ export interface GroupChatControlProps {
 }
 
 export interface AccessControlCardProps {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   /** Feishu & Weixin expose 3-way policy selector; DingTalk / WeCom / QQ use pairing + openToAll notice. */
   editablePolicy?: EditablePolicyProps;
   /** For pairing-only platforms (DingTalk / WeCom / QQ). */

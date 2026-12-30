@@ -14,6 +14,8 @@ import {
 
 export { feishuCredentialsConfigured, reconcileFeishuPlatformInfo };
 
+export type ImOnboardingPlatform = ImPlatform | "telegram";
+
 const FEISHU_RECEIVE_EVENT = "im.message.receive_v1";
 
 type ImDiagnosticLevel = "ok" | "warn" | "error";
@@ -37,7 +39,7 @@ export interface ImDiagnosticBundle {
   kind: "hermes-im-onboarding-diagnosis";
   version: 1;
   generatedAt: string;
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   platformLabel: string;
   currentProfile: string;
   hermesHome?: string | null;
@@ -89,7 +91,7 @@ export interface ImDiagnosticBundle {
 }
 
 export interface BuildImDiagnosticInput {
-  platform: ImPlatform;
+  platform: ImOnboardingPlatform;
   currentProfile?: string | null;
   hermesHome?: string | null;
   envPath?: string | null;
@@ -108,31 +110,34 @@ export interface BuildImDiagnosticInput {
   credential?: ImCredentialSummary | null;
 }
 
-const DIAGNOSTIC_REQUIRED_KEYS: Record<ImPlatform, string[]> = {
+const DIAGNOSTIC_REQUIRED_KEYS: Record<ImOnboardingPlatform, string[]> = {
   feishu: ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
   weixin: ["WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"],
   dingtalk: ["DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"],
   wecom: ["WECOM_BOT_ID", "WECOM_SECRET"],
   qqbot: ["QQ_APP_ID", "QQ_CLIENT_SECRET"],
+  telegram: ["TELEGRAM_BOT_TOKEN"],
 };
 
-export const IM_PLATFORM_LABELS: Record<ImPlatform, string> = {
+export const IM_PLATFORM_LABELS: Record<ImOnboardingPlatform, string> = {
   feishu: "飞书",
   weixin: "微信",
   dingtalk: "钉钉",
   wecom: "企业微信",
   qqbot: "QQ",
+  telegram: "Telegram",
 };
 
-const DIAGNOSTIC_POLICY_KEYS: Record<ImPlatform, string[]> = {
+const DIAGNOSTIC_POLICY_KEYS: Record<ImOnboardingPlatform, string[]> = {
   feishu: ["FEISHU_DM_POLICY", "FEISHU_ALLOWED_USERS", "FEISHU_HOME_CHANNEL", "FEISHU_GROUP_POLICY"],
   weixin: ["WEIXIN_DM_POLICY", "WEIXIN_ALLOWED_USERS", "WEIXIN_HOME_CHANNEL", "WEIXIN_ALLOW_ALL_USERS"],
   dingtalk: ["DINGTALK_DM_POLICY", "DINGTALK_ALLOWED_USERS", "DINGTALK_ALLOW_ALL_USERS", "DINGTALK_HOME_CHANNEL"],
   wecom: ["WECOM_DM_POLICY", "WECOM_GROUP_POLICY", "WECOM_ALLOWED_USERS", "WECOM_ALLOW_ALL_USERS", "WECOM_HOME_CHANNEL"],
   qqbot: ["QQ_DM_POLICY", "QQ_GROUP_POLICY", "QQ_ALLOWED_USERS", "QQ_ALLOW_ALL_USERS", "QQ_HOME_CHANNEL", "QQBOT_HOME_CHANNEL"],
+  telegram: ["TELEGRAM_ALLOWED_USERS", "TELEGRAM_ALLOW_ALL_USERS", "TELEGRAM_PROXY", "TELEGRAM_REQUIRE_MENTION", "TELEGRAM_HOME_CHANNEL"],
 };
 
-const MISSING_CREDENTIAL_COPY: Record<ImPlatform, Pick<ImDiagnosticIssue, "detail" | "nextStep">> = {
+const MISSING_CREDENTIAL_COPY: Record<ImOnboardingPlatform, Pick<ImDiagnosticIssue, "detail" | "nextStep">> = {
   feishu: {
     detail: "还没有填好飞书的 App ID 和 App Secret。",
     nextStep: "先扫码绑定飞书应用，或在高级设置里填入已有应用密钥。",
@@ -152,6 +157,10 @@ const MISSING_CREDENTIAL_COPY: Record<ImPlatform, Pick<ImDiagnosticIssue, "detai
   qqbot: {
     detail: "还没有保存 QQ 机器人的 AppID 和 AppSecret。",
     nextStep: "用手机 QQ 扫码绑定机器人，完成后会自动校验并保存；已有 QQ 机器人也可以展开手动填写。",
+  },
+  telegram: {
+    detail: "还没有保存 Telegram 机器人的 Bot Token。",
+    nextStep: "在 Telegram 中通过 @BotFather 获取 Bot Token，粘贴到本页保存即可。",
   },
 };
 
@@ -383,18 +392,68 @@ export function explainQqFailure(errorCode?: string | null, rawMessage?: string 
   return null;
 }
 
-export function explainMessagingFailure(platform: ImPlatform, rawMessage?: string | null): ImDiagnosticIssue | null {
+const TELEGRAM_PROBLEMS = {
+  telegram_auth_error: {
+    level: "error",
+    title: "Telegram Bot Token 无效",
+    detail: "Bot Token 不正确或已被撤销，网关不会自动重试。",
+    nextStep: "在 Telegram 中找 @BotFather 核对或重新生成 Token 后保存。",
+  },
+  telegram_polling_conflict: {
+    level: "error",
+    title: "Telegram 机器人连接冲突",
+    detail: "有另一台设备或另一处网关正在使用同一个 Bot Token 轮询消息。",
+    nextStep: "关闭其他实例后等待约半分钟，再点击测试连接或重启网关。",
+  },
+  telegram_network_error: {
+    level: "warn",
+    title: "暂时连不上 Telegram 服务",
+    detail: "当前网络无法访问 Telegram 接口，网关正在后台自动重连。",
+    nextStep: "检查「网络代理」全局设置，或在本页填入专属 Telegram 代理后保存。",
+  },
+  missing_dependency: {
+    level: "error",
+    title: "Telegram 接入组件不完整",
+    detail: "内核缺少 python-telegram-bot 运行依赖。",
+    nextStep: "更新或重新安装桌面端后重启网关。",
+  },
+  missing_credentials: {
+    level: "warn",
+    title: "Telegram 还没有接入",
+    detail: "还没有保存 Telegram 机器人的 Bot Token。",
+    nextStep: "粘贴从 @BotFather 获取的 Bot Token 并保存。",
+  },
+} satisfies Record<string, ImDiagnosticIssue>;
+
+/** Telegram 连接问题：先认 Core 错误码，再从英文报错文本识别。 */
+export function explainTelegramFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
+  const raw = rawMessage?.trim() ?? "";
+  let code = errorCode ?? "";
+  if (code === "telegram_connect_error" || !(code in TELEGRAM_PROBLEMS)) {
+    if (/\b409\b|conflict|other getupdates/i.test(raw)) code = "telegram_polling_conflict";
+    else if (/invalid\s*token|unauthori[sz]ed|\b401\b|token.*rejected/i.test(raw)) code = "telegram_auth_error";
+    else if (/python-telegram-bot|not installed/i.test(raw)) code = "missing_dependency";
+    else if (/missing required setup|no bot token|TELEGRAM_BOT_TOKEN/i.test(raw)) code = "missing_credentials";
+    else if (code === "telegram_connect_error" || /api\.telegram\.org|timed out|proxy|network|connect/i.test(raw)) code = "telegram_network_error";
+  }
+  const problem = TELEGRAM_PROBLEMS[code as keyof typeof TELEGRAM_PROBLEMS];
+  return problem ? { ...problem, evidence: raw || code } : null;
+}
+
+export function explainMessagingFailure(platform: ImOnboardingPlatform, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim();
   if (!raw) return null;
   const message = raw.toLowerCase();
 
-  // 先认钉钉、企业微信和 QQ 自己的错误：原文里可能带 port=，避免被下面误判成端口占用。
+  // 先认钉钉、企业微信、QQ 和 Telegram 自己的错误：原文里可能带 port=，避免被下面误判成端口占用。
   const dingtalk = platform === "dingtalk" ? explainDingtalkFailure(null, raw) : null;
   if (dingtalk) return dingtalk;
   const wecom = platform === "wecom" ? explainWecomFailure(null, raw) : null;
   if (wecom) return wecom;
   const qq = platform === "qqbot" ? explainQqFailure(null, raw) : null;
   if (qq) return qq;
+  const telegram = platform === "telegram" ? explainTelegramFailure(null, raw) : null;
+  if (telegram) return telegram;
 
   if (/address already in use|eaddrinuse|\bport\b|端口|占用/.test(message)) {
     return {
@@ -512,13 +571,16 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   ].filter(Boolean) as string[];
   const issues: ImDiagnosticIssue[] = [];
 
-  const effectivePlatformInfo = reconcileFeishuPlatformInfo({
-    platform: input.platform,
-    currentProfile: input.currentProfile,
-    statusData: input.statusData,
-    platformInfo: input.platformInfo,
-    testResult: input.testResult,
-  });
+  const effectivePlatformInfo =
+    input.platform === "feishu"
+      ? reconcileFeishuPlatformInfo({
+          platform: "feishu",
+          currentProfile: input.currentProfile,
+          statusData: input.statusData,
+          platformInfo: input.platformInfo,
+          testResult: input.testResult,
+        })
+      : input.platformInfo;
   const envCredentialsSet = DIAGNOSTIC_REQUIRED_KEYS[input.platform].every((key) => isConfigured(configured, key));
   const hasRequiredCredential = input.platform === "feishu"
     ? feishuCredentialsConfigured(effectivePlatformInfo, configured)
@@ -570,7 +632,9 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
         ? explainWecomFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
         : input.platform === "qqbot"
           ? explainQqFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
-          : null
+          : input.platform === "telegram"
+            ? explainTelegramFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
+            : null
     : null;
   addIssue(issues, officialProblem);
   if (officialState && officialState !== "connected" && !officialProblem) {
@@ -710,7 +774,8 @@ export function buildImDiagnosticPrompt(bundle: ImDiagnosticBundle): string {
 5. 如果是钉钉，优先检查扫码是否完成、企业管理员是否审批、密钥是否有效、网络或代理是否能连上钉钉、对方是否已被允许使用。
 6. 如果是企业微信，优先检查 Bot ID / Secret 是否有效（wecom_auth_failed）、是否多端同挂同一个机器人被顶掉（wecom_kicked）、网络或代理能否连上 openws.work.weixin.qq.com（wecom_ws_disconnected）、用户是否已私聊发“你好”并在桌面端点“允许”、群聊是否显式开启了 WECOM_GROUP_POLICY=open。
 7. 如果是 QQ，优先检查 AppID / AppSecret 与当前出口公网 IP 白名单（qq_auth_failed）、是否开通私聊与群聊 @ 事件权限（qq_intent_not_authorized / 4014）、是否将测试 QQ 号/测试群加入沙箱或已发布上线（qq_bot_offline_or_sandbox / 4914）、机器人是否被封禁（qq_bot_banned / 4915）、网络与长连接是否波动（qq_ws_disconnected），以及群聊是否显式开启了 QQ_GROUP_POLICY=open。
-8. 如果证据不足，请让用户回到接入页点击“检测连接”或“重新扫码”，不要让用户执行复杂命令。
+8. 如果是 Telegram，优先检查 Bot Token 是否有效（telegram_auth_error）、是否多端同时轮询导致冲突（telegram_polling_conflict）、网络或代理能否连上 api.telegram.org（telegram_network_error），以及是否已放行用户或填写数字用户 ID 白名单。
+9. 如果证据不足，请让用户回到接入页点击“检测连接”或核对凭据，不要让用户执行复杂命令。
 
 诊断信息 JSON：
 \`\`\`json

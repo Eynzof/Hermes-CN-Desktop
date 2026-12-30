@@ -24,8 +24,8 @@ const mocks = vi.hoisted(() => ({
   activeProfile: "default",
   pendingCount: 0,
   supportedProviders: ["openviking", "hindsight"] as Array<"openviking" | "hindsight">,
-  imCapabilities: { dingtalk: true, wecom: true, qqbot: true } as
-    | { dingtalk: boolean; wecom: boolean; qqbot: boolean }
+  imCapabilities: { dingtalk: true, wecom: true, qqbot: true, telegram: true } as
+    | { dingtalk: boolean; wecom: boolean; qqbot: boolean; telegram: boolean }
     | undefined,
   messagingPlatforms: undefined as MessagingPlatformInfo[] | undefined,
   messagingPlatformsError: false,
@@ -83,7 +83,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     mocks.activeProfile = "default";
     mocks.pendingCount = 0;
     mocks.supportedProviders = ["openviking", "hindsight"];
-    mocks.imCapabilities = { dingtalk: true, wecom: true, qqbot: true };
+    mocks.imCapabilities = { dingtalk: true, wecom: true, qqbot: true, telegram: true };
     mocks.messagingPlatforms = undefined;
     mocks.messagingPlatformsError = false;
     mocks.statusData = {
@@ -95,13 +95,14 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     __resetRailNavOrderForTests();
   });
 
-  it("exposes 5 IM platform tabs in order for the horizontal tab panel", () => {
+  it("exposes 6 IM platform tabs in order for the horizontal tab panel", () => {
     expect(IM_PLATFORM_TABS.map((item) => [item.label, item.path, item.brand])).toEqual([
       ["飞书", "/im/feishu", "feishu"],
       ["微信", "/im/weixin", "weixin"],
       ["钉钉", "/im/dingtalk", "dingtalk"],
       ["企业微信", "/im/wecom", "wecom"],
       ["QQ", "/im/qq", "qq"],
+      ["Telegram", "/im/telegram", "telegram"],
     ]);
   });
 
@@ -316,7 +317,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
   });
 
   it("auto-expands 消息接入 subtree with ImPlatformIcon, capability gating, connected green dot, and QueryClient-free fallback", () => {
-    mocks.imCapabilities = { dingtalk: true, wecom: false, qqbot: true };
+    mocks.imCapabilities = { dingtalk: true, wecom: false, qqbot: true, telegram: false };
     mocks.messagingPlatforms = [
       MessagingPlatformInfo.parse({ id: "feishu", name: "Feishu", enabled: true, configured: true, gateway_running: true, state: "connected" }),
       MessagingPlatformInfo.parse({ id: "qqbot", name: "QQ", enabled: true, configured: true, gateway_running: true, state: "running" }),
