@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(config["plugins"]["updater"]["pubkey"], app.updater_pubkey);
         assert_eq!(app.runtime_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqPkLQ4o67G2GMTgkQQQZXWwDBZM/4hqq5thSZSNhoC0=\n-----END PUBLIC KEY-----\n");
         assert_eq!(app.ui_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=\n-----END PUBLIC KEY-----\n");
-        assert_eq!(app.remote_config_public_key_pem, "");
+        assert_eq!(app.remote_config_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASwQjl5hVYVdpZQ2SimrlnFP4tZ1d9PX4F9e/GClHbX8=\n-----END PUBLIC KEY-----\n");
     }
 
     #[tokio::test]

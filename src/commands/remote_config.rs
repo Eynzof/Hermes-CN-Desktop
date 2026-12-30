@@ -484,10 +484,93 @@ mod tests {
         assert_eq!(result.verified, false);
         assert!(result.reason.is_some());
 
-        // Default baked community identity has empty key until provisioned.
+        // Baked community identity has a provisioned Ed25519 public key and fails closed on unsigned manifests.
         let cmd_result = verify_remote_config_manifest(manifest).unwrap();
-        assert_eq!(cmd_result.configured, false);
+        assert_eq!(cmd_result.configured, true);
         assert_eq!(cmd_result.verified, false);
+        assert_eq!(cmd_result.reason.as_deref(), Some("missing_signature"));
+    }
+
+    #[test]
+    fn baked_community_public_key_verifies_live_production_signature_contract() {
+        let mut live_manifest = VerifyRemoteConfigManifestInput {
+            schema_version: 1,
+            channel: "stable".to_string(),
+            revision: "2026.12.30.1".to_string(),
+            published_at: "2026-12-30T04:00:00Z".to_string(),
+            modules: BTreeMap::from([
+                (
+                    "about".to_string(),
+                    RemoteConfigManifestModuleInput {
+                        version: "2026.12.30.1".to_string(),
+                        sha256: "d146a326ea7c7c4741fe9ef3422b46b47222b78d6f101c706a883165344f1bbb"
+                            .to_string(),
+                        bytes: 2983,
+                    },
+                ),
+                (
+                    "announcements".to_string(),
+                    RemoteConfigManifestModuleInput {
+                        version: "2026.12.30.1".to_string(),
+                        sha256: "3296b821ad54456d6339e97205cd6c829767c2c24258beac2459336c34a68e21"
+                            .to_string(),
+                        bytes: 1206,
+                    },
+                ),
+                (
+                    "changelog".to_string(),
+                    RemoteConfigManifestModuleInput {
+                        version: "2026.12.30.1".to_string(),
+                        sha256: "e9e75c2bd6c3d4ba2f348737df29cc232e00cbba1fd29127fe6ae4b2c84f9601"
+                            .to_string(),
+                        bytes: 11594,
+                    },
+                ),
+                (
+                    "community".to_string(),
+                    RemoteConfigManifestModuleInput {
+                        version: "2026.12.30.1".to_string(),
+                        sha256: "9caf76b3b9d1a652896b345d6cad7e46f65685f2005e859ec596bc824ce00835"
+                            .to_string(),
+                        bytes: 3066,
+                    },
+                ),
+                (
+                    "providers".to_string(),
+                    RemoteConfigManifestModuleInput {
+                        version: "2026.12.30.1".to_string(),
+                        sha256: "9dd7b6b09ffa78075c6a0e4da0ac8037ec04ae2e8473cff85edb4a68513d26e5"
+                            .to_string(),
+                        bytes: 84601,
+                    },
+                ),
+                (
+                    "recommendations".to_string(),
+                    RemoteConfigManifestModuleInput {
+                        version: "2026.12.30.1".to_string(),
+                        sha256: "a33c572d94925fcb60dfed19e461d311bff2bb088b1b2e31d999c410d20417d7"
+                            .to_string(),
+                        bytes: 5079,
+                    },
+                ),
+            ]),
+            signature: Some(RemoteConfigSignatureInput {
+                algorithm: "ed25519".to_string(),
+                key_id: "rc-2026-v1".to_string(),
+                value: "U+deDtojqex/tHpI/pHAaLwalbt5Wc1O/m6P/kP2bZFkxDAXvZ+4MSV6yN/1T0sBSbkhhd3LYKJZvAaB1pfxCg=="
+                    .to_string(),
+            }),
+        };
+
+        let ok = verify_remote_config_manifest(live_manifest.clone()).unwrap();
+        assert_eq!(ok.configured, true);
+        assert_eq!(ok.verified, true);
+        assert_eq!(ok.reason, None);
+
+        live_manifest.revision = "2026.12.30.2".to_string();
+        let bad = verify_remote_config_manifest(live_manifest).unwrap();
+        assert_eq!(bad.configured, true);
+        assert_eq!(bad.verified, false);
     }
 
     #[test]
