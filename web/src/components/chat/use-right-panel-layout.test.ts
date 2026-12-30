@@ -462,4 +462,85 @@ describe("useRightPanelLayout hook (breakpoint snap, StrictMode safety, lossless
     act(() => store.set(terminalDockModeAtom, "maximized"));
     expect(onAutoDismiss).not.toHaveBeenCalled();
   });
+
+  it("RC1-P1-03: locks default width variant while open so switching to/from artifacts causes 0px width jump, while opening closed->artifacts still uses artifacts default", () => {
+    function VariantProbe({
+      hostWidth,
+      open,
+      variant,
+      variantResetKey,
+    }: {
+      hostWidth: number;
+      open: boolean;
+      variant: "default" | "artifacts";
+      variantResetKey?: string;
+    }) {
+      const ref = useRef<HTMLDivElement>(null);
+      const layout = useRightPanelLayout({
+        containerRef: ref,
+        hostWidthOverride: hostWidth,
+        open,
+        variant,
+        variantResetKey,
+      });
+      return createElement("div", {
+        ref,
+        "data-testid": "variant-probe",
+        "data-width": String(layout.renderedWidth),
+        "data-effective-variant": layout.effectiveVariant,
+      });
+    }
+
+    // 1. Open on "default" at 1048px (398px) -> switching to "artifacts" while open MUST stay 398px (0px delta)
+    const { rerender } = render(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 1048, open: true, variant: "default", variantResetKey: "s1" })),
+    );
+    const probe = screen.getByTestId("variant-probe");
+    expect(probe.getAttribute("data-width")).toBe("398");
+    expect(probe.getAttribute("data-effective-variant")).toBe("default");
+
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 1048, open: true, variant: "artifacts", variantResetKey: "s1" })),
+    );
+    expect(probe.getAttribute("data-width")).toBe("398");
+    expect(probe.getAttribute("data-effective-variant")).toBe("default");
+
+    // 2. Close -> reopen directly into "artifacts" -> adopts 48% artifacts width (503px)
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 1048, open: false, variant: "default", variantResetKey: "s1" })),
+    );
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 1048, open: true, variant: "artifacts", variantResetKey: "s1" })),
+    );
+    expect(probe.getAttribute("data-width")).toBe("503");
+    expect(probe.getAttribute("data-effective-variant")).toBe("artifacts");
+
+    // 3. While open on "artifacts" (503px), switching back to "default" keeps 503px (0px delta)
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 1048, open: true, variant: "default", variantResetKey: "s1" })),
+    );
+    expect(probe.getAttribute("data-width")).toBe("503");
+    expect(probe.getAttribute("data-effective-variant")).toBe("artifacts");
+
+    // 4. Closing keeps lockedVariant ("artifacts" / 503px) so close slide never squishes,
+    //    then reopening to "default" adopts 398px cleanly.
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 1048, open: false, variant: "default", variantResetKey: "s1" })),
+    );
+    expect(probe.getAttribute("data-width")).toBe("503");
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 1048, open: true, variant: "default", variantResetKey: "s1" })),
+    );
+    expect(probe.getAttribute("data-width")).toBe("398");
+
+    // 5. Same stability at 1120x760 hostWidth=728 (360px locked across variant switches)
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 728, open: true, variant: "default", variantResetKey: "s1" })),
+    );
+    expect(probe.getAttribute("data-width")).toBe("360");
+    rerender(
+      createElement(StrictMode, null, createElement(VariantProbe, { hostWidth: 728, open: true, variant: "artifacts", variantResetKey: "s1" })),
+    );
+    expect(probe.getAttribute("data-width")).toBe("360");
+  });
 });

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import type { HermesGitReviewBridge } from "@/lib/runtime";
 import { ReviewTab } from "./review-tab";
 import { ReviewDiffView } from "./review-diff-view";
+import { ReviewShipBar } from "./review-ship-bar";
 
 function installReviewBridge(overrides: Partial<HermesGitReviewBridge> = {}) {
   const review: HermesGitReviewBridge = {
@@ -702,5 +705,103 @@ describe("ReviewTab (H284b lightweight Git panel)", () => {
     expect(textOnFirstFrame).toContain("SELECT new_col FROM tbl;");
     expect(textOnFirstFrame).not.toContain("alphaNew");
     expect(textOnFirstFrame).not.toContain("alphaOld");
+  });
+
+  it("RC1-P1-02: wraps long split diff lines without overflow:hidden hard clipping and preserves syntax + empty cells", async () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/preview-rail/review-diff-view.module.css"),
+      "utf8",
+    );
+    const splitCodeMatch = css.match(/^\.splitCode\s*\{([^}]*)\}/ms);
+    expect(splitCodeMatch).not.toBeNull();
+    expect(splitCodeMatch![1]).toMatch(/white-space:\s*pre-wrap;/);
+    expect(splitCodeMatch![1]).toMatch(/overflow-wrap:\s*anywhere;/);
+    expect(splitCodeMatch![1]).toMatch(/word-break:\s*break-word;/);
+    expect(splitCodeMatch![1]).not.toMatch(/overflow:\s*hidden/);
+    expect(css).not.toMatch(/\.splitTable\s*\{[^}]*min-width:\s*560px/s);
+
+    const longUrl = "https://example.com/very/long/unbroken/endpoint/segment/for/split/diff/wrapping/verification/1234567890abcdef";
+    const diff = {
+      diff: [
+        "@@ -1,2 +1,3 @@",
+        `-export const endpoint = "${longUrl}/v1";`,
+        `+export const endpoint = "${longUrl}/v2";`,
+        `+export const extraAddedLine = "aligned with empty left cell";`,
+      ].join("\n"),
+      truncated: false,
+      truncationReason: null,
+      totalLines: 4,
+      totalBytes: 260,
+    };
+    const { container } = render(
+      <ReviewDiffView
+        file={{ path: "src/config.ts", added: 2, removed: 1, status: "M", staged: false }}
+        diffPreview={diff}
+        loading={false}
+        diffMode="split"
+        diffFullLoaded={false}
+        onChangeDiffMode={vi.fn()}
+        onLoadFullDiff={vi.fn()}
+      />,
+    );
+
+    const split = screen.getByTestId("review-diff-split");
+    expect(split.textContent).toContain(`${longUrl}/v1`);
+    expect(split.textContent).toContain(`${longUrl}/v2`);
+    expect(container.querySelectorAll('[data-kind="empty"]').length).toBe(1);
+    await waitFor(() => {
+      expect(container.querySelectorAll('span[data-syn="keyword"]').length).toBeGreaterThan(0);
+    });
+  });
+
+  it("RC1-P2-03: shows ⌘Enter on macOS and Ctrl+Enter on Windows in ReviewShipBar commit placeholder", () => {
+    const platformDesc = Object.getOwnPropertyDescriptor(navigator, "platform");
+    const uaDesc = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    const setHost = (platform: string, userAgent: string) => {
+      Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: userAgent });
+    };
+    const shipProps = {
+      hasChangesToCommit: true,
+      files: [],
+      sensitiveFiles: [],
+      shipInfo: {
+        ghReady: true,
+        pr: null,
+        branch: "main",
+        aheadCount: 0,
+        lastCommitSummary: null,
+        ciChecks: null,
+      },
+      busy: false,
+      generatingCommitMsg: false,
+      message: "",
+      commitDefault: "commit" as const,
+      onMessageChange: vi.fn(),
+      onGenerateCommitMsg: vi.fn(),
+      onCommit: vi.fn(),
+      onSetCommitDefault: vi.fn(),
+      onPush: vi.fn(),
+      onPr: vi.fn(),
+    };
+
+    try {
+      setHost("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+      const macView = render(<ReviewShipBar {...shipProps} />);
+      expect(screen.getByTestId("review-commit-input").getAttribute("placeholder")).toBe(
+        "输入提交说明（⌘Enter 提交）",
+      );
+      macView.unmount();
+
+      setHost("Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+      const winView = render(<ReviewShipBar {...shipProps} />);
+      const placeholder = screen.getByTestId("review-commit-input").getAttribute("placeholder") ?? "";
+      expect(placeholder).toBe("输入提交说明（Ctrl+Enter 提交）");
+      expect(placeholder).not.toContain("⌘");
+      winView.unmount();
+    } finally {
+      if (platformDesc) Object.defineProperty(navigator, "platform", platformDesc);
+      if (uaDesc) Object.defineProperty(navigator, "userAgent", uaDesc);
+    }
   });
 });

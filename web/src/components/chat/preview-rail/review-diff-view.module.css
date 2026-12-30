@@ -233,7 +233,15 @@
 
 /* Split diff layout */
 .splitTable {
-  min-width: 560px;
+  width: 100%;
+  min-width: 0;
+}
+
+.splitTable .uRow {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .splitHead {
@@ -241,12 +249,13 @@
   top: 0;
   z-index: 1;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   border-bottom: 1px solid var(--h-line-soft);
   background: var(--h-bg-soft);
 }
 
 .splitColTitle {
+  min-width: 0;
   padding: 4px 12px;
   font-family: var(--h-font-ui);
   font-size: 10.5px;
@@ -260,7 +269,7 @@
 
 .splitPair {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
 .splitCell {
@@ -297,8 +306,10 @@
 }
 
 .splitCode {
-  white-space: pre;
-  overflow: hidden;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-size: 11px;
   line-height: 1.55;
   color: var(--h-text);
@@ -350,5 +361,14 @@
 @container review-pane (max-width: 400px) {
   .uRow {
     grid-template-columns: 28px 28px 16px minmax(0, 1fr);
+  }
+
+  .splitCell {
+    grid-template-columns: 28px 12px minmax(0, 1fr);
+    padding: 0 4px 0 4px;
+  }
+
+  .splitCell .lineNum {
+    padding-right: 4px;
   }
 }
