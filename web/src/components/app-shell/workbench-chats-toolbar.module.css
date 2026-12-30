@@ -89,10 +89,10 @@
 }
 
 .originSegBtn {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 4px;
   border: 0;
   border-radius: var(--h-radius-sm);
   background: transparent;
@@ -100,9 +100,19 @@
   font-family: var(--h-font-ui);
   font-size: 11.5px;
   font-weight: 500;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   cursor: pointer;
   white-space: nowrap;
   transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
+}
+
+.originSegIcon {
+  flex-shrink: 0;
+  display: block;
 }
 
 .originSegBtn:hover {

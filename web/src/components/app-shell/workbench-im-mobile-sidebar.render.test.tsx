@@ -158,7 +158,7 @@ describe("侧栏 H200/H220 信息架构升级（来源筛选、渠道浮层、�
     expect(screen.getByTestId("workbench-origin-filter")).toBeTruthy();
   });
 
-  it("存在 IM 会话或配置时展示「全部 | 本地 | 消息平台」筛选条，筛选浮层支持按渠道（飞书/微信/手机端等）过滤", () => {
+  it("存在 IM 会话或配置时展示「全部 | 本机 | 消息平台」筛选条（含本机与消息平台图标），筛选浮层支持按渠道（飞书/微信/手机端等）过滤", () => {
     mocks.sessions = [
       makeSession("local-1", "本地代码评审", { source: "gui" }),
       makeSession("feishu-1", "飞书群聊汇报", { source: "feishu", unread: true }),
@@ -172,28 +172,37 @@ describe("侧栏 H200/H220 信息架构升级（来源筛选、渠道浮层、�
 
     const { container } = renderSidebar();
 
-    // Origin filter bar appears with 全部 / 本地 / 消息平台
+    // Origin filter bar appears with 全部 / 本机 / 消息平台 and no stale「本地」label
     const originBar = screen.getByTestId("workbench-origin-filter");
     expect(originBar).toBeTruthy();
+
+    const allRadio = screen.getByRole("radio", { name: "全部" });
+    const localRadio = screen.getByRole("radio", { name: "本机" });
+    const imRadio = screen.getByRole("radio", { name: "消息平台" });
+    expect(screen.queryByRole("radio", { name: "本地" })).toBeNull();
+
+    expect(allRadio.querySelectorAll("svg")).toHaveLength(0);
+    expect(localRadio.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(1);
+    expect(imRadio.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(1);
 
     // Mobile session displays unified「手机端」badge
     const mobileRow = container.querySelector('[data-session-id="mobile-1"]') as HTMLElement;
     expect(mobileRow.querySelector('[data-mobile-badge="true"]')?.textContent).toContain("手机端");
 
     // 消息平台 filter shows only IM sessions
-    fireEvent.click(screen.getByRole("radio", { name: "消息平台" }));
+    fireEvent.click(imRadio);
     expect(container.querySelector('[data-session-id="feishu-1"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="wechat-1"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="local-1"]')).toBeNull();
 
     // Local filter shows local & mobile sessions, excludes IM
-    fireEvent.click(screen.getByRole("radio", { name: "本地" }));
+    fireEvent.click(localRadio);
     expect(container.querySelector('[data-session-id="local-1"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="mobile-1"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="feishu-1"]')).toBeNull();
 
     // Reset back to all, then filter by specific channel in filter popover (飞书 & 手机端)
-    fireEvent.click(screen.getByRole("radio", { name: "全部" }));
+    fireEvent.click(allRadio);
     fireEvent.click(screen.getByTestId("workbench-filter-trigger"));
     fireEvent.click(screen.getByRole("radio", { name: /飞书/ }));
     expect(container.querySelector('[data-session-id="feishu-1"]')).not.toBeNull();

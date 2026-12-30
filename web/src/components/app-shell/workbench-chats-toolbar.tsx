@@ -4,6 +4,8 @@ import {
   ChatArchiveIcon,
   ChatSearchIcon,
   CtrlCloseIcon,
+  ImChatMultiIcon,
+  ImDesktopIcon,
   NavHistoryIcon,
   NavNewChatIcon,
 } from "@hermes/icons";
@@ -23,10 +25,11 @@ import t from "./workbench-chats-toolbar.module.css";
 const ORIGIN_OPTIONS: ReadonlyArray<{
   id: WorkbenchOriginFilter;
   label: string;
+  icon?: typeof ImDesktopIcon;
 }> = [
   { id: "all", label: "全部" },
-  { id: "local", label: "本地" },
-  { id: "im", label: "消息平台" },
+  { id: "local", label: "本机", icon: ImDesktopIcon },
+  { id: "im", label: "消息平台", icon: ImChatMultiIcon },
 ];
 
 export interface WorkbenchChatsToolbarProps {
@@ -149,6 +152,7 @@ export function WorkbenchChatsToolbar({
           <div className={t.originSegmented} role="radiogroup" aria-label="来源分类">
             {ORIGIN_OPTIONS.map((option) => {
               const active = originFilter === option.id;
+              const Icon = option.icon;
               return (
                 <button
                   key={option.id}
@@ -160,7 +164,10 @@ export function WorkbenchChatsToolbar({
                   data-active={active ? "true" : undefined}
                   onClick={() => onOriginFilterChange(option.id)}
                 >
-                  {option.label}
+                  {Icon ? (
+                    <Icon size={12} className={t.originSegIcon} aria-hidden="true" />
+                  ) : null}
+                  <span>{option.label}</span>
                 </button>
               );
             })}
