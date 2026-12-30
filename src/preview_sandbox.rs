@@ -1,6 +1,6 @@
-//! Loopback-only sandbox preview server for Artifact files.
-//!
-//! Serves versioned artifact assets on `http://127.0.0.1:<port>/p/<nonce>/a/<slug>/v/<version>/<path>`
+//! Loopback-only preview server for artifacts and registered workspace files.
+//! The /w/ route has a separate local-only policy. The artifact route below
+//! serves versioned artifact assets on `http://127.0.0.1:<port>/p/<nonce>/a/<slug>/v/<version>/<path>`
 //! by streaming raw bytes from the active Core connection (Managed / Local / Remote,
 //! including Bearer token or OAuth cookie auth) and rewriting security headers uniformly:
 //! - Strict normal-mode or pure-offline CSP (hot-swappable via `AtomicBool`, no restart)
@@ -8,6 +8,9 @@
 //! - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`
 //! - `Access-Control-Allow-Origin: *` only on validated sandbox paths
 //! - Non-intrusive 2-theme HTML bridge `<script>` injected only into `200 OK` `text/html` responses
+
+pub mod workspace;
+mod workspace_http;
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -89,6 +92,7 @@ pub struct PreviewSandboxHandle {
     port: u16,
     nonce: String,
     pure_offline: Arc<AtomicBool>,
+    roots: Arc<Mutex<workspace::RootRegistry>>,
 }
 
 impl PreviewSandboxHandle {
@@ -116,6 +120,7 @@ impl PreviewSandboxHandle {
     pub(crate) fn dummy_for_tests(pure_offline: bool) -> Self {
         Self {
             port: 0,
+            roots: Default::default(),
             nonce: "test-nonce".to_string(),
             pure_offline: Arc::new(AtomicBool::new(pure_offline)),
         }
@@ -321,6 +326,7 @@ pub fn start_for_app(
     let pure_offline = Arc::new(AtomicBool::new(initial_pure_offline));
     let handle = PreviewSandboxHandle {
         port,
+        roots: Default::default(),
         nonce,
         pure_offline,
     };
@@ -367,6 +373,7 @@ pub async fn start_with_upstream<U: SandboxUpstream>(
     let pure_offline = Arc::new(AtomicBool::new(initial_pure_offline));
     let handle = PreviewSandboxHandle {
         port,
+        roots: Default::default(),
         nonce,
         pure_offline,
     };
@@ -655,6 +662,9 @@ async fn handle_request<U: SandboxUpstream>(
     handle: PreviewSandboxHandle,
     upstream: Arc<U>,
 ) -> Result<Response<SandboxBody>, Infallible> {
+    if request.uri().path().starts_with("/w/") {
+        return Ok(workspace_http::serve(request, handle, upstream).await);
+    }
     if !valid_host(request.headers().get(HOST), handle.port()) {
         return Ok(rejected_response(StatusCode::FORBIDDEN, "Forbidden host"));
     }
