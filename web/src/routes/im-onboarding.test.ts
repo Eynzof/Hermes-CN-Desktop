@@ -79,6 +79,7 @@ describe("im onboarding routing helpers", () => {
     expect(sectionFromPath("/im/weixin")).toBe("weixin");
     expect(sectionFromPath("/im/qq")).toBe("qqbot");
     expect(sectionFromPath("/im/qqbot")).toBe("qqbot");
+    expect(sectionFromPath("/im/telegram")).toBe("telegram");
     expect(sectionFromPath("/models")).toBeNull();
   });
 

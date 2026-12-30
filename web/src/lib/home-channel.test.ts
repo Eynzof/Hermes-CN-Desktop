@@ -209,6 +209,30 @@ describe("resolvePlatformClearEnvKeys", () => {
       "WEIXIN_ACCOUNT_ID",
       "WEIXIN_TOKEN",
     ]);
+    expect(resolvePlatformClearEnvKeys("telegram", null)).toEqual([
+      "TELEGRAM_BOT_TOKEN",
+    ]);
+  });
+
+  it("intersects telegram clear_env with Core declared env_vars so hidden keys are never sent", () => {
+    const telegramInfo = MessagingPlatformInfo.parse({
+      id: "telegram",
+      name: "Telegram",
+      env_vars: [
+        { key: "TELEGRAM_BOT_TOKEN", required: true, is_password: true },
+        { key: "TELEGRAM_ALLOWED_USERS", required: false },
+        { key: "TELEGRAM_WEBHOOK_SECRET", required: false, is_password: true },
+        { key: "TELEGRAM_CUSTOM_UNOWNED_KEY", required: false },
+      ],
+    });
+    const keys = resolvePlatformClearEnvKeys("telegram", telegramInfo);
+    expect(keys).toEqual([
+      "TELEGRAM_BOT_TOKEN",
+      "TELEGRAM_ALLOWED_USERS",
+      "TELEGRAM_WEBHOOK_SECRET",
+    ]);
+    expect(keys).not.toContain("TELEGRAM_PROXY");
+    expect(keys).not.toContain("TELEGRAM_CUSTOM_UNOWNED_KEY");
   });
 
   it("P1-2: restricts clear_env to platform-owned allowlist and never deletes wecom_callback or QQ_STT_API_KEY", () => {

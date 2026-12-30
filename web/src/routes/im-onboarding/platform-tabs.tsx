@@ -31,7 +31,7 @@ export interface ImPlatformTabMeta {
   label: string;
   path: string;
   brand: ImPlatformBrandId;
-  capabilityKey?: "dingtalk" | "wecom" | "qqbot";
+  capabilityKey?: "dingtalk" | "wecom" | "qqbot" | "telegram";
 }
 
 export const IM_PLATFORM_TABS: readonly ImPlatformTabMeta[] = [
@@ -40,6 +40,7 @@ export const IM_PLATFORM_TABS: readonly ImPlatformTabMeta[] = [
   { value: "dingtalk", label: "钉钉", path: "/im/dingtalk", brand: "dingtalk", capabilityKey: "dingtalk" },
   { value: "wecom", label: "企业微信", path: "/im/wecom", brand: "wecom", capabilityKey: "wecom" },
   { value: "qqbot", label: "QQ", path: "/im/qq", brand: "qq", capabilityKey: "qqbot" },
+  { value: "telegram", label: "Telegram", path: "/im/telegram", brand: "telegram", capabilityKey: "telegram" },
 ];
 
 const PATH_BY_SECTION: Record<ImSection, string> = {
@@ -48,6 +49,7 @@ const PATH_BY_SECTION: Record<ImSection, string> = {
   dingtalk: "/im/dingtalk",
   wecom: "/im/wecom",
   qqbot: "/im/qq",
+  telegram: "/im/telegram",
 };
 
 type TabDotTone = "ok" | "warn" | null;
