@@ -26,6 +26,9 @@ pub struct SessionInfo {
     pub profile: String,
     pub cwd: String,
     pub shell: String,
+    pub hermes_home: String,
+    pub hermes_bin: Option<String>,
+    pub hermes_ready: bool,
     pub pid: Option<u32>,
     pub alive: bool,
     pub exit_code: Option<i32>,
@@ -37,6 +40,9 @@ pub struct SessionInfo {
 #[serde(rename_all = "camelCase")]
 pub struct TerminalAttachResult {
     pub terminal_id: String,
+    pub hermes_home: String,
+    pub hermes_bin: Option<String>,
+    pub hermes_ready: bool,
     pub alive: bool,
     pub exit_code: Option<i32>,
     pub last_seq: u64,
@@ -101,6 +107,9 @@ impl History {
         let start = self.chunks.partition_point(|event| event.seq <= after);
         TerminalAttachResult {
             terminal_id: self.info.terminal_id.clone(),
+            hermes_home: self.info.hermes_home.clone(),
+            hermes_bin: self.info.hermes_bin.clone(),
+            hermes_ready: self.info.hermes_ready,
             alive: self.info.alive,
             exit_code: self.info.exit_code,
             last_seq: self.info.last_seq,
@@ -246,6 +255,9 @@ mod tests {
             profile: "p".into(),
             cwd: ".".into(),
             shell: "sh".into(),
+            hermes_home: "home".into(),
+            hermes_bin: Some("desktop-bin/hermes".into()),
+            hermes_ready: true,
             pid: Some(123),
             alive: true,
             exit_code: None,

@@ -46,6 +46,9 @@ pub struct TerminalStartInput {
     pub cols: Option<u16>,
     pub rows: Option<u16>,
     pub initial_input: Option<String>,
+    /// Negotiated once, when the PTY starts. Older callers omit this field.
+    #[serde(default)]
+    pub appearance: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,6 +59,9 @@ pub struct TerminalStartResult {
     pub shell: String,
     pub profile: String,
     pub hermes_home: String,
+    /// The managed CLI entrypoint on PATH, not the underlying kernel binary.
+    pub hermes_bin: Option<String>,
+    pub hermes_ready: bool,
     pub managed_runtime: Option<ManagedRuntimeSummary>,
 }
 
@@ -156,24 +162,13 @@ fn terminal_start_impl(
 ) -> Result<TerminalStartResult, String> {
     let cols = normalize_size(input.cols, DEFAULT_COLS, MAX_COLS);
     let rows = normalize_size(input.rows, DEFAULT_ROWS, MAX_ROWS);
-    let cwd = resolve_cwd(input.cwd.as_deref(), &context)?;
-    let shell = default_shell_program();
-    let runtime_summary = prepare_managed_runtime_shim().transpose()?;
-    let mut cmd = CommandBuilder::new(&shell);
-    #[cfg(windows)]
-    cmd.args(windows_shell_args(&shell));
-    cmd.cwd(&cwd);
-    apply_terminal_env(&mut cmd, &context, runtime_summary.as_ref(), &shell);
-
+    let (cmd, result) = prepare_start(
+        context,
+        &input,
+        default_shell_program(),
+        prepare_managed_runtime_shim()?,
+    )?;
     let initial = initial_input_for(input.purpose.as_deref(), input.initial_input.as_deref());
-    let result = TerminalStartResult {
-        terminal_id: new_terminal_id(),
-        cwd: cwd.to_string_lossy().to_string(),
-        shell,
-        profile: context.profile,
-        hermes_home: context.hermes_home,
-        managed_runtime: runtime_summary,
-    };
     TERMINALS.start(
         cmd,
         PtySize {
@@ -188,6 +183,39 @@ fn terminal_start_impl(
         },
     )?;
     Ok(result)
+}
+
+fn prepare_start(
+    context: TerminalContext,
+    input: &TerminalStartInput,
+    shell: String,
+    runtime_summary: Option<ManagedRuntimeSummary>,
+) -> Result<(CommandBuilder, TerminalStartResult), String> {
+    let (context, cwd) = context.resolve_paths(input.cwd.as_deref())?;
+    let mut cmd = CommandBuilder::new(&shell);
+    #[cfg(windows)]
+    cmd.args(windows_shell_args(&shell));
+    cmd.cwd(&cwd);
+    apply_terminal_env(&mut cmd, &context, runtime_summary.as_ref(), &shell)?;
+    match input.appearance.as_deref() {
+        Some("light") => cmd.env("COLORFGBG", "0;15"),
+        Some("dark") => cmd.env("COLORFGBG", "15;0"),
+        _ => {}
+    }
+    let hermes_bin = runtime_summary
+        .as_ref()
+        .map(|summary| hermes_shim_path(summary).to_string_lossy().into_owned());
+    let result = TerminalStartResult {
+        terminal_id: new_terminal_id(),
+        cwd: cwd.to_string_lossy().to_string(),
+        shell,
+        profile: context.profile,
+        hermes_home: context.hermes_home,
+        hermes_ready: hermes_bin.is_some(),
+        hermes_bin,
+        managed_runtime: runtime_summary,
+    };
+    Ok((cmd, result))
 }
 
 fn require_local_terminal(state: &AppState) -> Result<(), String> {
@@ -301,7 +329,7 @@ fn default_shell_program() -> String {
 fn default_shell_program() -> String {
     env::var("SHELL")
         .ok()
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| {
             ["/bin/zsh", "/bin/bash"]
                 .into_iter()
@@ -311,49 +339,52 @@ fn default_shell_program() -> String {
         })
 }
 
-fn resolve_cwd(requested: Option<&str>, context: &TerminalContext) -> Result<PathBuf, String> {
-    if let Some(value) = requested.map(str::trim).filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(value);
-        if path.is_dir() {
-            return Ok(path);
-        }
-        return Err(format!("目录不存在：{value}"));
-    }
+impl TerminalContext {
+    // Resolve home even for explicit working directories. The child and all
+    // session snapshots must agree, including during early/offline startup.
+    fn resolve_paths(mut self, requested: Option<&str>) -> Result<(Self, PathBuf), String> {
+        let absolute =
+            |path: &Path| std::path::absolute(path).map_err(|e| format!("无法解析终端目录：{e}"));
+        let cwd = if let Some(value) = requested.filter(|v| !v.trim().is_empty()) {
+            // Prefer the exact tab path. Trailing spaces are legal on Unix.
+            let path = [Path::new(value), Path::new(value.trim())]
+                .into_iter()
+                .find(|path| path.is_dir())
+                .ok_or_else(|| format!("目录不存在：{value}"))?;
+            Some(absolute(path)?)
+        } else {
+            None
+        };
 
-    if let Some(home) =
-        crate::process::managed_env::isolated_home().map_err(|err| err.to_string())?
-    {
-        return Ok(home);
+        let home = match crate::process::managed_env::isolated_home().map_err(|e| e.to_string())? {
+            Some(registered) => registered,
+            None => {
+                let home = [&self.hermes_home, &self.hermes_home_base]
+                    .into_iter()
+                    .find(|path| !path.trim().is_empty())
+                    .map_or_else(runtime::hermes_home_dir, PathBuf::from);
+                fs::create_dir_all(&home)
+                    .map_err(|e| format!("无法打开 Hermes 目录 {}：{e}", home.display()))?;
+                home
+            }
+        };
+        let home = absolute(&home)?;
+        self.hermes_home = home.to_string_lossy().into_owned();
+        Ok((self, cwd.unwrap_or(home)))
     }
-    let candidates = [
-        PathBuf::from(&context.hermes_home),
-        PathBuf::from(&context.hermes_home_base),
-        crate::process::managed_env::fallback_home().map_err(|err| err.to_string())?,
-    ];
-
-    for path in candidates {
-        if path.as_os_str().is_empty() {
-            continue;
-        }
-        if fs::create_dir_all(&path).is_ok() && path.is_dir() {
-            return Ok(path);
-        }
-    }
-
-    dirs::home_dir().ok_or_else(|| "无法确定终端工作目录。".to_string())
 }
 
-fn prepare_managed_runtime_shim() -> Option<Result<ManagedRuntimeSummary, String>> {
-    let (record, cli) = runtime::current_runtime_with_cli()?;
-    Some(cli.map(|_| {
-        ManagedRuntimeSummary {
-            runtime_version: record.runtime_version,
-            executable_path: record.executable_path,
-            shim_dir: runtime::runtime_root()
-                .join("desktop-bin")
-                .to_string_lossy()
-                .to_string(),
-        }
+fn prepare_managed_runtime_shim() -> Result<Option<ManagedRuntimeSummary>, String> {
+    let Some((record, cli)) = runtime::current_runtime_with_cli() else {
+        return Ok(None);
+    };
+    cli?;
+    let shim_dir = std::path::absolute(runtime::desktop_cli_dir())
+        .map_err(|e| format!("无法解析 Hermes 命令目录：{e}"))?;
+    Ok(Some(ManagedRuntimeSummary {
+        runtime_version: record.runtime_version,
+        executable_path: record.executable_path,
+        shim_dir: shim_dir.to_string_lossy().into_owned(),
     }))
 }
 
@@ -374,26 +405,34 @@ fn apply_terminal_env(
     context: &TerminalContext,
     runtime_summary: Option<&ManagedRuntimeSummary>,
     shell: &str,
-) {
+) -> Result<(), String> {
     // CommandBuilder starts with all inherited variables. Apply a real
     // allowlist, including on Windows where it also imports registry values.
     cmd.env_clear();
-    let vars = build_terminal_env(context, runtime_summary, shell);
+    let vars = build_terminal_env(context, runtime_summary, shell)?;
     for (key, value) in vars {
         cmd.env(&key, &value);
     }
+    Ok(())
 }
 
 fn build_terminal_env(
     context: &TerminalContext,
     runtime_summary: Option<&ManagedRuntimeSummary>,
     shell: &str,
-) -> BTreeMap<String, String> {
+) -> Result<BTreeMap<String, String>, String> {
     let mut vars = BTreeMap::new();
 
     for (key, value) in env::vars_os() {
         if let (Ok(key), Ok(value)) = (key.into_string(), value.into_string()) {
-            if should_forward_env(&key) {
+            // Windows names are case-insensitive. Fold them before applying
+            // defaults so e.g. "Prompt" and "PROMPT" cannot compete.
+            let key = if cfg!(windows) {
+                key.to_ascii_uppercase()
+            } else {
+                key
+            };
+            if should_forward_env(&key) && !value.trim().is_empty() {
                 vars.insert(key, value);
             }
         }
@@ -404,21 +443,9 @@ fn build_terminal_env(
         crate::process::managed_env::current_managed_policy_dir(),
     );
 
-    vars.insert(
-        "TERM".to_string(),
-        env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string()),
-    );
-    vars.insert("COLORTERM".to_string(), "truecolor".to_string());
-    vars.insert("CLICOLOR".to_string(), "1".to_string());
-    vars.insert("CLICOLOR_FORCE".to_string(), "1".to_string());
-    vars.insert("FORCE_COLOR".to_string(), "1".to_string());
+    vars.entry("TERM".into())
+        .or_insert_with(|| "xterm-256color".into());
     vars.insert("TERM_PROGRAM".to_string(), "Hermes Console".to_string());
-    vars.insert("LSCOLORS".to_string(), "GxFxCxDxBxegedabagaced".to_string());
-    vars.insert(
-        "GREP_COLORS".to_string(),
-        "mt=01;38;5;214:ms=01;38;5;214:mc=01;38;5;214:sl=:cx=:fn=38;5;81:ln=38;5;244:bn=38;5;144:se=38;5;244"
-            .to_string(),
-    );
     apply_color_prompt_env(&mut vars, shell);
     vars.insert("HERMES_DESKTOP_TERMINAL".to_string(), "1".to_string());
     vars.insert("HERMES_HOME".to_string(), context.hermes_home.clone());
@@ -470,17 +497,15 @@ fn build_terminal_env(
     // The shell is spawned non-login (no `-l`), so it will not rebuild PATH
     // from .zprofile itself — inject it even without a managed runtime,
     // overriding the GUI-truncated process PATH forwarded above.
-    let effective = crate::path_resolver::effective_path_os()
-        .to_string_lossy()
-        .to_string();
+    let mut path = crate::path_resolver::effective_entries();
+    path.retain(|dir| dir.is_absolute());
     // Prepend the bundled node bin dir (P-032) so `hermes --tui`, `npx`, and
     // node-based MCP/lint tools resolve node/npm/npx in the in-app + external
     // terminal without a host Node install. HERMES_NODE/HERMES_TUI_DIR make
     // the TUI launcher deterministic and source-checkout-free.
-    let mut path = effective;
     if let Some(node_bin) = runtime::current_node_bin_dir() {
-        let node_bin = node_bin.to_string_lossy().into_owned();
-        path = prepend_path(&node_bin, &path);
+        path.retain(|dir| dir != &node_bin);
+        path.insert(0, node_bin);
     }
     if let Some(node) = runtime::current_node_binary() {
         vars.insert(
@@ -494,42 +519,68 @@ fn build_terminal_env(
             tui_dir.to_string_lossy().into_owned(),
         );
     }
-    vars.insert("PATH".to_string(), path.clone());
-
     if let Some(summary) = runtime_summary {
-        vars.insert("PATH".to_string(), prepend_path(&summary.shim_dir, &path));
+        let shim = PathBuf::from(&summary.shim_dir);
+        path.retain(|dir| dir != &shim);
+        path.insert(0, shim);
         vars.insert(
             "HERMES_MANAGED_RUNTIME".to_string(),
             summary.executable_path.clone(),
         );
     }
 
-    vars
+    // Use platform PATH quoting, and never split a managed directory with
+    // a literal ':' on Unix into two unintended search locations.
+    let path = env::join_paths(path).map_err(|e| format!("无法设置终端 PATH：{e}"))?;
+    vars.insert("PATH".into(), path.to_string_lossy().into_owned());
+    vars.retain(|_, value| !value.trim().is_empty());
+    Ok(vars)
 }
 
 fn apply_color_prompt_env(vars: &mut BTreeMap<String, String>, shell: &str) {
+    if vars.contains_key("NO_COLOR")
+        || ["CLICOLOR", "FORCE_COLOR"]
+            .iter()
+            .any(|key| vars.get(*key).is_some_and(|value| value == "0"))
+    {
+        return;
+    }
+    let has_ps1 = vars.contains_key("PS1");
+    let mut default = |key: &str, value: &str| {
+        vars.entry(key.into()).or_insert_with(|| value.into());
+    };
+    default("COLORTERM", "truecolor");
+    default("CLICOLOR", "1");
+    default("CLICOLOR_FORCE", "1");
+    default("FORCE_COLOR", "1");
+    default("LSCOLORS", "GxFxCxDxBxegedabagaced");
+    default(
+        "GREP_COLORS",
+        "mt=01;33:ms=01;33:mc=01;33:sl=:cx=:fn=36:ln=34:bn=34:se=0",
+    );
     let shell_name = Path::new(shell)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(shell)
         .to_ascii_lowercase();
 
-    if cfg!(target_os = "windows") {
-        vars.insert("PROMPT".to_string(), "$E[38;5;214m$P$E[0m$G ".to_string());
+    if matches!(
+        shell_name.as_str(),
+        "cmd.exe" | "powershell.exe" | "pwsh.exe"
+    ) {
+        default("PROMPT", "$E[36m$P$E[0m$G ");
     } else if shell_name.contains("zsh") {
-        vars.insert(
-            "PROMPT".to_string(),
-            "%F{244}%n@%m%f %F{214}%1~%f %# ".to_string(),
-        );
+        if !has_ps1 {
+            default("PROMPT", "%F{cyan}%n@%m%f %F{blue}%1~%f %# ");
+        }
     } else if shell_name.contains("fish") {
-        vars.insert("fish_color_cwd".to_string(), "yellow".to_string());
-        vars.insert("fish_color_command".to_string(), "cyan".to_string());
-        vars.insert("fish_color_param".to_string(), "normal".to_string());
+        default("fish_color_cwd", "yellow");
+        default("fish_color_command", "cyan");
+        default("fish_color_param", "normal");
     } else {
-        vars.insert(
-            "PS1".to_string(),
-            "\\[\x1b[38;5;244m\\]\\u@\\h\\[\x1b[0m\\] \\[\x1b[38;5;214m\\]\\W\\[\x1b[0m\\] \\\\$ "
-                .to_string(),
+        default(
+            "PS1",
+            "\\[\x1b[36m\\]\\u@\\h\\[\x1b[0m\\] \\[\x1b[34m\\]\\W\\[\x1b[0m\\] \\$ ",
         );
     }
 }
@@ -549,11 +600,14 @@ fn ensure_terminal_encoding(vars: &mut BTreeMap<String, String>, windows: bool) 
         .filter_map(|key| vars.get(key))
         .find(|value| !value.trim().is_empty());
     if !locale.is_some_and(|value| value.to_ascii_lowercase().replace('-', "").contains("utf8")) {
-        vars.insert("LC_CTYPE".into(), "UTF-8".into());
+        vars.entry("LC_CTYPE".into())
+            .or_insert_with(|| "UTF-8".into());
     }
     if windows {
-        vars.insert("PYTHONUTF8".into(), "1".into());
-        vars.insert("PYTHONIOENCODING".into(), "utf-8".into());
+        vars.entry("PYTHONUTF8".into())
+            .or_insert_with(|| "1".into());
+        vars.entry("PYTHONIOENCODING".into())
+            .or_insert_with(|| "utf-8".into());
     }
 }
 
@@ -566,6 +620,21 @@ fn should_forward_env(key: &str) -> bool {
             | "USERNAME"
             | "LOGNAME"
             | "SHELL"
+            | "TERM"
+            | "COLORTERM"
+            | "COLORFGBG"
+            | "CLICOLOR"
+            | "CLICOLOR_FORCE"
+            | "FORCE_COLOR"
+            | "NO_COLOR"
+            | "LSCOLORS"
+            | "LS_COLORS"
+            | "GREP_COLORS"
+            | "PS1"
+            | "PROMPT"
+            | "fish_color_cwd"
+            | "fish_color_command"
+            | "fish_color_param"
             | "LANG"
             | "TMPDIR"
             | "TEMP"
@@ -587,7 +656,7 @@ fn should_forward_env(key: &str) -> bool {
             | "SSL_CERT_DIR"
             | "REQUESTS_CA_BUNDLE"
             | "HERMES_MANAGED_DIR"
-    ) || key.starts_with("LC_")
+    ) || (key.starts_with("LC_") && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
         || matches!(
             key.to_ascii_uppercase().as_str(),
             "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY" | "DDGS_PROXY" | "PRIMP_PROXY"
@@ -605,24 +674,13 @@ fn should_forward_env(key: &str) -> bool {
                     | "HOMEDRIVE"
                     | "HOMEPATH"
                     | "PSMODULEPATH"
+                    | "PYTHONUTF8"
+                    | "PYTHONIOENCODING"
                     | "PROCESSOR_ARCHITECTURE"
                     | "NUMBER_OF_PROCESSORS"
                     | "OS"
                     | "USERDOMAIN"
             ))
-}
-
-fn prepend_path(dir: &str, existing: &str) -> String {
-    let sep = if cfg!(target_os = "windows") {
-        ";"
-    } else {
-        ":"
-    };
-    if existing.trim().is_empty() {
-        dir.to_string()
-    } else {
-        format!("{dir}{sep}{existing}")
-    }
 }
 
 fn initial_input_for(purpose: Option<&str>, explicit: Option<&str>) -> Option<String> {
@@ -701,6 +759,228 @@ mod tests {
 
     #[cfg(unix)]
     use super::session::tests::test_terminal;
+
+    fn test_context(root: &Path) -> TerminalContext {
+        let home = root.join("hermes-home").display().to_string();
+        TerminalContext {
+            hermes_home: home.clone(),
+            hermes_home_base: home,
+            profile: "default".into(),
+            api_base_url: String::new(),
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn start_negotiates_only_known_appearances_on_the_pty() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = test_context(dir.path());
+        let inherited = env::var("COLORFGBG").ok().filter(|v| !v.trim().is_empty());
+        for (json, expected) in [
+            (serde_json::json!({"appearance":"light"}), Some("0;15")),
+            (serde_json::json!({"appearance":"dark"}), Some("15;0")),
+            (serde_json::json!({}), inherited.as_deref()),
+            (
+                serde_json::json!({"appearance":"light; echo x"}),
+                inherited.as_deref(),
+            ),
+        ] {
+            let input = serde_json::from_value(json).unwrap();
+            let (cmd, _) = prepare_start(context.clone(), &input, "bash".into(), None).unwrap();
+            assert_eq!(cmd.get_env("COLORFGBG").and_then(|v| v.to_str()), expected);
+        }
+    }
+
+    #[test]
+    fn default_grep_and_prompts_use_the_terminal_palette() {
+        for (shell, key, foreground, reset) in [
+            ("cmd.exe", "PROMPT", "$E[36m", "$E[0m"),
+            ("bash", "PS1", "\x1b[36m", "\x1b[0m"),
+            ("zsh", "PROMPT", "%F{cyan}", "%f"),
+        ] {
+            let mut vars = BTreeMap::new();
+            apply_color_prompt_env(&mut vars, shell);
+            assert!(!vars["GREP_COLORS"].contains("38;5;"));
+            assert!(vars["GREP_COLORS"].contains("mt=01;33"));
+            let prompt = &vars[key];
+            assert!(
+                prompt.contains(foreground) && prompt.contains(reset),
+                "{prompt}"
+            );
+            assert!(
+                !prompt.contains("38;5;") && !prompt.contains("214") && !prompt.contains("244")
+            );
+        }
+    }
+
+    #[test]
+    fn color_defaults_respect_custom_prompts() {
+        for (shell, key) in [
+            ("cmd.exe", "PROMPT"),
+            ("bash", "PS1"),
+            ("zsh", "PROMPT"),
+            ("fish", "fish_color_cwd"),
+        ] {
+            let mut vars = BTreeMap::from([
+                (key.to_string(), "custom".into()),
+                ("GREP_COLORS".into(), "mt=32".into()),
+                ("COLORFGBG".into(), "2;7".into()),
+            ]);
+            apply_color_prompt_env(&mut vars, shell);
+            assert_eq!(vars[key], "custom");
+            assert_eq!(vars["GREP_COLORS"], "mt=32");
+            assert_eq!(vars["COLORFGBG"], "2;7");
+        }
+        for (key, value) in [("NO_COLOR", "1"), ("CLICOLOR", "0"), ("FORCE_COLOR", "0")] {
+            let mut vars = BTreeMap::from([(key.to_string(), value.to_string())]);
+            apply_color_prompt_env(&mut vars, "bash");
+            assert_eq!(vars.len(), 1);
+            assert_eq!(vars[key], value);
+        }
+    }
+
+    pub(super) fn test_cli(root: &Path) -> ManagedRuntimeSummary {
+        let bin = root.join("User's CLI; $HOME").join("desktop-bin");
+        fs::create_dir_all(&bin).unwrap();
+        let runtime = ManagedRuntimeSummary {
+            runtime_version: "1.2.3".into(),
+            executable_path: root.join("kernel").display().to_string(),
+            shim_dir: bin.display().to_string(),
+        };
+        let shim = hermes_shim_path(&runtime);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(
+                &shim,
+                "#!/bin/sh\nprintf '%s|%s' \"$PWD\" \"$HERMES_HOME\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        fs::write(&shim, "@echo off\r\n").unwrap();
+        runtime
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn start_reports_the_cli_on_path_and_the_home_used_by_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = test_context(dir.path());
+        let input = serde_json::from_value(serde_json::json!({})).unwrap();
+        let runtime = test_cli(dir.path());
+        let bin = PathBuf::from(&runtime.shim_dir);
+        let shim = bin.join(if cfg!(windows) {
+            "hermes.cmd"
+        } else {
+            "hermes"
+        });
+        let (cmd, result) =
+            prepare_start(context.clone(), &input, "sh".into(), Some(runtime)).unwrap();
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["cwd"], context.hermes_home);
+        assert_eq!(json["hermesHome"], context.hermes_home);
+        assert_eq!(
+            cmd.get_env("HERMES_HOME").unwrap(),
+            context.hermes_home.as_str()
+        );
+        assert_eq!(
+            env::split_paths(cmd.get_env("PATH").unwrap()).next(),
+            Some(bin)
+        );
+        assert_eq!(json["hermesBin"], serde_json::json!(shim));
+        assert_eq!(json["hermesReady"], true);
+        assert_eq!(json["managedRuntime"]["runtimeVersion"], "1.2.3");
+        let (_, result) = prepare_start(context, &input, "sh".into(), None).unwrap();
+        let json = serde_json::to_value(result).unwrap();
+        assert_eq!(json.get("hermesBin"), Some(&serde_json::Value::Null));
+        assert_eq!(json["hermesReady"], false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn real_pty_runs_the_managed_cli_and_replays_its_launch_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut context = test_context(&root);
+        context.profile = "work".into();
+        let home = root.join("hermes-home/profiles/work");
+        context.hermes_home = home.display().to_string();
+        let input = serde_json::from_value(serde_json::json!({"appearance":"dark"})).unwrap();
+        let (mut cmd, start) =
+            prepare_start(context, &input, "/bin/sh".into(), Some(test_cli(&root))).unwrap();
+        cmd.args([
+            "-c",
+            r#"printf '%s|%s|' "$COLORFGBG" "$HERMES_PROFILE"; hermes"#,
+        ]);
+        let manager = Arc::new(TerminalManager::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        manager
+            .start(cmd, PtySize::default(), &start, None, move |event| {
+                if event.kind == "exit" {
+                    let _ = tx.send(event.exit_code);
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            Some(0)
+        );
+        let replay = manager.attach(&start.terminal_id, 0).unwrap();
+        let data: String = replay
+            .chunks
+            .iter()
+            .filter_map(|c| c.data.as_deref())
+            .collect();
+        assert_eq!(
+            data,
+            format!("15;0|work|{}|{}", home.display(), home.display())
+        );
+        let start = serde_json::to_value(start).unwrap();
+        for info in [
+            serde_json::to_value(&manager.list()[0]).unwrap(),
+            serde_json::to_value(replay).unwrap(),
+        ] {
+            for key in ["hermesHome", "hermesBin", "hermesReady"] {
+                assert_eq!(&info[key], &start[key]);
+            }
+            assert_eq!(info["alive"], false);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_colon_in_the_unix_shim_directory_cannot_add_a_search_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = test_cli(&dir.path().join("two:paths"));
+        let context = test_context(dir.path());
+        assert!(build_terminal_env(&context, Some(&runtime), "bash").is_err());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn empty_home_falls_back_consistently_even_with_an_explicit_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = test_context(dir.path());
+        context.hermes_home.clear();
+        context.profile.clear();
+        let home = Path::new(&context.hermes_home_base);
+        for cwd in [None, Some(dir.path())] {
+            let input = serde_json::from_value(serde_json::json!({"cwd":cwd})).unwrap();
+            let (cmd, result) = prepare_start(context.clone(), &input, "sh".into(), None).unwrap();
+            assert_eq!(Path::new(&result.cwd), cwd.unwrap_or(home));
+            assert!(home.is_dir());
+            assert_eq!(Path::new(&result.hermes_home), home);
+            assert_eq!(cmd.get_env("HERMES_HOME"), Some(home.as_os_str()));
+            assert!(cmd.get_env("HERMES_PROFILE").is_none());
+            assert!(cmd
+                .iter_full_env_as_str()
+                .all(|(_, v)| !v.trim().is_empty()));
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -807,7 +1087,7 @@ mod tests {
         };
         let mut cmd = CommandBuilder::new("shell");
         cmd.env("UNLISTED_TEST_VALUE", "sentinel");
-        apply_terminal_env(&mut cmd, &context, None, "shell");
+        apply_terminal_env(&mut cmd, &context, None, "shell").unwrap();
         assert!(cmd.get_env("UNLISTED_TEST_VALUE").is_none());
         assert_eq!(cmd.get_env("HERMES_PROFILE").unwrap(), "sample");
         let mut vars = BTreeMap::from([("HERMES_MANAGED_DIR".into(), "parent".into())]);
@@ -849,6 +1129,11 @@ mod tests {
         }
         for name in [
             "SSH_AUTH_SOCK",
+            "COLORFGBG",
+            "GREP_COLORS",
+            "PS1",
+            "PROMPT",
+            "NO_COLOR",
             "EDITOR",
             "VISUAL",
             "XDG_CONFIG_HOME",
@@ -866,6 +1151,8 @@ mod tests {
             "HERMES_GATEWAY_TOKEN",
             "OTHER_PROXY",
             "SSH_PRIVATE_KEY",
+            "LC_NAME; echo bad",
+            "PROMPT_COMMAND",
             "PATH_EXTRA",
         ] {
             assert!(!should_forward_env(name), "{name}");
@@ -942,7 +1229,7 @@ mod tests {
             shim_dir: "/runtime/desktop-bin".to_string(),
         };
 
-        let env_vars = build_terminal_env(&context, Some(&runtime), "/bin/zsh");
+        let env_vars = build_terminal_env(&context, Some(&runtime), "/bin/zsh").unwrap();
 
         assert_eq!(
             env_vars.get(runtime::RUNTIME_ROOT_ENV).map(String::as_str),
@@ -984,7 +1271,7 @@ mod tests {
             api_base_url: String::new(),
         };
 
-        let env_vars = build_terminal_env(&context, None, "/bin/zsh");
+        let env_vars = build_terminal_env(&context, None, "/bin/zsh").unwrap();
 
         let expected = crate::path_resolver::effective_path_os()
             .to_string_lossy()
