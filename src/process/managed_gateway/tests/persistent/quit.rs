@@ -471,6 +471,81 @@ async fn full_quit_uncached_recovers_from_a_stale_cached_generation() {
 
 #[tokio::test]
 #[serial]
+async fn full_quit_waits_for_a_late_gateway_unlock_only_during_final_confirmation() {
+    let _fixture = Fixture::new("unused");
+    let env = LaunchEnv::acquire().unwrap();
+    let lock = LifecycleLock::acquire().await.unwrap();
+    // Model the last reference to gateway.lock outliving the peer and socket.
+    let tail = fs::File::create(lock.home.join("gateway.lock")).unwrap();
+    fs2::FileExt::lock_exclusive(&tail).unwrap();
+    let locator = lock.host.join("isolated-gateway-home.json");
+    fs::write(&locator, "{}").unwrap();
+    let fast = Duration::from_millis(150);
+    assert!(tokio::time::timeout(fast, lock.confirm_stopped())
+        .await
+        .expect("ordinary confirmation must still fail immediately")
+        .is_err());
+    let quit = lifecycle::drain_for_quit(&lock, &env, None);
+    tokio::pin!(quit);
+    assert!(
+        tokio::time::timeout(fast, &mut quit).await.is_err(),
+        "full quit abandoned cleanup before the last file reference closed"
+    );
+    assert!(locator.exists());
+    drop(tail);
+    tokio::time::timeout(Duration::from_secs(2), quit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!locator.exists());
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_bounds_a_persistent_gateway_lock_and_preserves_the_locator() {
+    let _fixture = Fixture::new("unused");
+    let env = LaunchEnv::acquire().unwrap();
+    let lock = LifecycleLock::acquire().await.unwrap();
+    let held = fs::File::create(lock.home.join("gateway.lock")).unwrap();
+    fs2::FileExt::lock_exclusive(&held).unwrap();
+    let locator = lock.host.join("isolated-gateway-home.json");
+    fs::write(&locator, "{}").unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_millis(1500),
+        lifecycle::drain_for_quit(&lock, &env, None),
+    )
+    .await
+    .expect("full quit waited indefinitely for gateway.lock");
+    assert!(matches!(result, Err(AppError::RuntimeUnavailable(_))));
+    assert!(locator.exists());
+}
+
+#[tokio::test]
+#[serial]
+async fn full_quit_rechecks_the_owner_when_a_late_lock_is_released() {
+    let _fixture = Fixture::new("unused");
+    let env = LaunchEnv::acquire().unwrap();
+    let lock = LifecycleLock::acquire().await.unwrap();
+    let held = fs::File::create(lock.home.join("gateway.lock")).unwrap();
+    fs2::FileExt::lock_exclusive(&held).unwrap();
+    let quit = lifecycle::drain_for_quit(&lock, &env, None);
+    tokio::pin!(quit);
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut quit)
+        .await
+        .is_err());
+    // The replacement has a launch record but has not bound a socket yet.
+    let peer = Peer::read(std::process::id()).unwrap();
+    let new = Provenance::current("replacement".into(), peer).unwrap();
+    lifecycle::write_record(&lock.owner_path(), &new).unwrap();
+    drop(held);
+    let result = tokio::time::timeout(Duration::from_millis(350), quit)
+        .await
+        .expect("a new owner must stop the retry immediately");
+    assert!(matches!(result, Err(AppError::RuntimeUnavailable(_))));
+}
+
+#[tokio::test]
+#[serial]
 async fn full_quit_draining_reclaims_the_owned_kanban_worker() {
     use crate::win_console::HideConsoleWindow;
     let _fixture = Fixture::new("http://127.0.0.1:0");

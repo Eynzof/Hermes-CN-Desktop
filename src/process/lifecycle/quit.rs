@@ -28,7 +28,7 @@ pub(crate) async fn drain_for_quit(
             Ok(Ok(Stop::Force)) => {
                 // The committed force path already reclaims workers.
                 force_stop(lock, &meta, Some(deadline)).await?;
-                return lock.confirm_stopped().await;
+                return lock.confirm_stopped_for_quit().await;
             }
             Ok(Err(error)) => return Err(error),
             Ok(Ok(Stop::Draining)) | Err(_) => {
@@ -39,7 +39,7 @@ pub(crate) async fn drain_for_quit(
             }
         }
     }
-    lock.confirm_stopped().await?;
+    lock.confirm_stopped_for_quit().await?;
     env.validate()?;
     let home = env.policy.gateway_home();
     let guard = lock.clone();

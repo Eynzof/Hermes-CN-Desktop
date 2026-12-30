@@ -164,6 +164,14 @@ impl LifecycleLock {
     }
 
     async fn probe_owner(&self, expected: Option<&Owner>) -> Result<Probe, AppError> {
+        let result = self.probe_control_and_owner(expected).await?;
+        if matches!(result, Probe::Absent) && self.gateway_locked()? {
+            return Ok(Probe::InTransition);
+        }
+        Ok(result)
+    }
+
+    async fn probe_control_and_owner(&self, expected: Option<&Owner>) -> Result<Probe, AppError> {
         // An unreachable verified peer still excludes every other launch.
         // Only explicit recovery may stop it without the original socket.
         if self.lost_owner().is_some() {
@@ -192,9 +200,6 @@ impl LifecycleLock {
                 Probe::Absent => return Ok(Probe::InTransition),
                 _ => {}
             }
-        }
-        if matches!(result, Probe::Absent) && self.gateway_locked()? {
-            return Ok(Probe::InTransition);
         }
         Ok(result)
     }
@@ -273,12 +278,31 @@ impl LifecycleLock {
     }
 
     pub async fn confirm_stopped(&self) -> Result<(), AppError> {
-        if !matches!(self.probe_owner(None).await?, Probe::Absent) {
-            return Err(AppError::RuntimeUnavailable(
-                "检测到另一个网关，已取消更改".into(),
-            ));
+        self.confirm_stopped_inner(false).await
+    }
+
+    pub(super) async fn confirm_stopped_for_quit(&self) -> Result<(), AppError> {
+        // The kernel can release the last file reference after the peer exits.
+        // This window is also bounded by the outer full-quit timeout.
+        tokio::time::timeout(Duration::from_millis(750), self.confirm_stopped_inner(true))
+            .await
+            .map_err(|_| AppError::RuntimeUnavailable("退出时等待网关释放锁超时".into()))?
+    }
+
+    async fn confirm_stopped_inner(&self, retry_lock: bool) -> Result<(), AppError> {
+        // Retry only a lone lock. A new owner or listener always fails closed.
+        while matches!(self.probe_control_and_owner(None).await?, Probe::Absent) {
+            if !self.gateway_locked()? {
+                return self.forget_home();
+            }
+            if !retry_lock {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        self.forget_home()
+        Err(AppError::RuntimeUnavailable(
+            "检测到另一个网关，已取消更改".into(),
+        ))
     }
 
     pub(crate) fn forget_home(&self) -> Result<(), AppError> {
