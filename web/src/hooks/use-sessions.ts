@@ -83,6 +83,7 @@ import {
   describeArchiveFailure,
   normalizeSessionTargets,
   restoreRemovedArchiveCacheEntries,
+  usesCoreSessionArchive,
   type ArchiveSessionsFailure,
   type ArchiveSessionsResult,
   type ArchiveTargetRef,
@@ -203,13 +204,9 @@ export function isUninitializedSessionStoreError(error: unknown): boolean {
   return /^HTTP 503:/.test(error.message) && /session store is not initialized/i.test(error.message);
 }
 
-function isRemoteConnection(): boolean {
-  return typeof window !== "undefined" && runtime.isRemote();
-}
-
 function sessionsPath(limit: number, offset: number, includeArchived: boolean, profile?: string | null): string {
   const archiveParam = includeArchived
-    ? (isRemoteConnection() ? "&archived=include" : "&include_archived=true")
+    ? (usesCoreSessionArchive() ? "&archived=include" : "&include_archived=true")
     : "";
   return withProfileQuery(
     `/api/sessions?limit=${limit}&offset=${offset}&order=recent${archiveParam}`,

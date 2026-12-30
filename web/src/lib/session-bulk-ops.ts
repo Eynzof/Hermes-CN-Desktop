@@ -11,6 +11,7 @@ import {
   isConnectionSwitchedError,
   type BackendConnectionFence,
 } from "@/lib/connection-fence";
+import { isDemoMode } from "@/demo/flag";
 import { runtime } from "@/lib/runtime";
 import { scopedSessionKey } from "@/lib/session-key";
 import { explicitProfile } from "@/lib/session-profile";
@@ -18,8 +19,36 @@ import { deleteJSON, postJSON } from "@/lib/transport";
 import { MutationOkResponse, type SearchResult, type SessionSummary, type SessionsResponse } from "@hermes/protocol";
 import type { QueryClient } from "@tanstack/react-query";
 
-function isRemoteConnection(): boolean {
-  return typeof window !== "undefined" && runtime.isRemote();
+/**
+ * Whether session archive reads (`archived=include`) and writes (`PATCH /api/sessions/{id}`)
+ * must target Core's native session router directly instead of Desktop's local Rust `api_proxy`
+ * archive subresource (`POST/DELETE /api/sessions/{id}/archive` + `include_archived=true`).
+ *
+ * True in Remote mode (Rust `api_proxy` skips local archive interception) and on non-Tauri
+ * browser surfaces served directly by Core (Gateway Webapp, standalone Core dashboard,
+ * explicit non-companion `platform: "web"`, or production web bundles without desktop IPC).
+ * False in Demo mode (`demo/rest-router.ts`), Tauri/Electron Managed & Local desktop modes,
+ * Browser Companion Local mode (proxied through Rust `api_proxy`), Vite dev (`hermesSessionArchivePlugin`),
+ * and jsdom/node unit tests that simulate Managed desktop without setting a web surface.
+ */
+export function usesCoreSessionArchive(): boolean {
+  if (typeof window === "undefined") return false;
+  if (isDemoMode()) return false;
+  if (runtime.isRemote?.()) return true;
+  if (runtime.isGatewayWebapp?.()) return true;
+  const rt = window.__HERMES_RUNTIME__;
+  const hasDesktopBridge =
+    runtime.platform === "tauri" ||
+    runtime.platform === "electron" ||
+    Boolean(window.__TAURI_INTERNALS__) ||
+    typeof window.hermesDesktop?.request === "function";
+  if (hasDesktopBridge || rt?.browserCompanion) return false;
+  return (
+    Boolean(window.__HERMES_UI_SURFACE__) ||
+    window.__HERMES_DASHBOARD_PROFILE__ !== undefined ||
+    rt?.platform === "web" ||
+    Boolean(import.meta.env?.PROD)
+  );
 }
 
 // v1.0 内核在没有网关的 Desktop 后端里，每次删除都要拿 profile 的独占维护锁；
@@ -220,8 +249,10 @@ export async function archiveSessionRequest(
   assertConnectionFence(fence);
   // Core's HTTP router does not expose POST/DELETE /api/sessions/{id}/archive
   // (that subresource is intercepted locally by Desktop's Rust api_proxy only
-  // when not in remote mode). In Remote mode, archive via Core's fenced PATCH.
-  if (isRemoteConnection()) {
+  // in non-remote desktop / browser-companion local modes). In Remote mode and
+  // direct browser/Webapp surfaces without Rust api_proxy, archive via Core's
+  // fenced PATCH /api/sessions/{id}.
+  if (usesCoreSessionArchive()) {
     await patchSessionFenced({ id, profile }, { archived }, undefined, undefined, { fence });
     return;
   }
