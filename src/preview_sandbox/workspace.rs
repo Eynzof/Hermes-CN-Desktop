@@ -8,6 +8,7 @@ use super::{
 };
 use crate::connection::require_local_filesystem;
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 
 const MAX_ROOTS: usize = 64;
 
@@ -24,12 +25,53 @@ pub struct WorkspacePreviewRoot {
     pub nonce: String,
 }
 
+/// Snapshot the configured paths without doing filesystem I/O under the state lock.
+pub(crate) fn private_dirs(state: &AppState, capability: &str) -> AppResult<[PathBuf; 3]> {
+    let (home, base) = {
+        let inner = state.inner.lock()?;
+        require_local_filesystem(inner.connection_mode, capability)?;
+        (
+            PathBuf::from(&inner.hermes_home),
+            PathBuf::from(&inner.hermes_home_base),
+        )
+    };
+    Ok([home, base, crate::process::runtime::runtime_root()])
+}
+
+#[derive(Clone)]
+pub(crate) struct WorkspaceRoot {
+    path: PathBuf,
+    excluded: Vec<PathBuf>,
+}
+
+impl WorkspaceRoot {
+    pub(crate) fn checked(path: &Path, private: &[PathBuf]) -> AppResult<Self> {
+        let root = canonical_root(path)?;
+        let mut excluded = Vec::new();
+        for dir in private.iter().filter(|dir| !dir.as_os_str().is_empty()) {
+            let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            if root.starts_with(&real) {
+                return Err(denied());
+            }
+            // A normal parent workspace may itself contain a custom data directory.
+            if real.starts_with(&root) {
+                excluded.push(real);
+            }
+        }
+        Ok(Self {
+            path: root,
+            excluded,
+        })
+    }
+}
+
 #[derive(Default)]
-pub(super) struct RootRegistry(VecDeque<(String, PathBuf)>);
+pub(super) struct RootRegistry(VecDeque<(String, WorkspaceRoot)>);
 
 impl RootRegistry {
-    fn register(&mut self, root: PathBuf) -> AppResult<String> {
-        if let Some(entry) = self.touch(|(_, path)| path == &root) {
+    fn register(&mut self, root: WorkspaceRoot) -> AppResult<String> {
+        if let Some(entry) = self.touch(|(_, current)| current.path == root.path) {
+            entry.1 = root;
             return Ok(entry.0.clone());
         }
         let nonce = generate_nonce()?;
@@ -38,25 +80,28 @@ impl RootRegistry {
         Ok(nonce)
     }
 
-    pub(super) fn lookup(&mut self, nonce: &str) -> Option<PathBuf> {
+    pub(super) fn lookup(&mut self, nonce: &str) -> Option<WorkspaceRoot> {
         self.touch(|(key, _)| constant_time_eq(key.as_bytes(), nonce.as_bytes()))
             .map(|(_, path)| path.clone())
     }
 
     fn touch(
         &mut self,
-        matches: impl Fn(&(String, PathBuf)) -> bool,
-    ) -> Option<&(String, PathBuf)> {
+        matches: impl Fn(&(String, WorkspaceRoot)) -> bool,
+    ) -> Option<&mut (String, WorkspaceRoot)> {
         let index = self.0.iter().position(matches)?;
         let entry = self.0.remove(index)?;
         self.0.push_front(entry);
-        self.0.front()
+        self.0.front_mut()
     }
 }
 
 impl PreviewSandboxHandle {
     pub fn register_workspace_root(&self, root: &Path) -> AppResult<WorkspacePreviewRoot> {
-        let root = canonical_root(root)?;
+        self.register_checked_root(WorkspaceRoot::checked(root, &[])?)
+    }
+
+    fn register_checked_root(&self, root: WorkspaceRoot) -> AppResult<WorkspacePreviewRoot> {
         let nonce = self.roots.lock()?.register(root)?;
         Ok(WorkspacePreviewRoot {
             base_url: format!("{}/w/{nonce}", self.base_url()),
@@ -70,14 +115,27 @@ pub async fn register_workspace_preview_root(
     state: tauri::State<'_, AppState>,
     input: WorkspaceRootInput,
 ) -> AppResult<WorkspacePreviewRoot> {
-    let handle = {
-        let inner = state.inner.lock()?;
-        require_local_filesystem(inner.connection_mode, "工作区预览")?;
-        inner.preview_sandbox.clone().ok_or(AppError::NotReady)?
-    };
-    tokio::task::spawn_blocking(move || handle.register_workspace_root(Path::new(&input.root_path)))
-        .await
-        .map_err(|_| AppError::Internal("工作区预览注册中断".into()))?
+    let private = private_dirs(&state, "工作区预览")?;
+    let existing = state.inner.lock()?.preview_sandbox.clone();
+    let desktop = state.desktop.get().cloned();
+    tokio::task::spawn_blocking(move || {
+        let root = WorkspaceRoot::checked(Path::new(&input.root_path), &private)?;
+        let handle = if let Some(handle) = existing {
+            handle
+        } else {
+            // Reuse the artifact command's private ensure_sandbox_handle path
+            // to retry a failed startup bind with the persisted offline policy.
+            let app = desktop.ok_or(AppError::NotReady)?;
+            let state = app.state::<AppState>();
+            crate::commands::artifacts::artifact_sandbox_info(app.clone(), state.clone())
+                .map_err(AppError::Internal)?;
+            let handle = state.inner.lock()?.preview_sandbox.clone();
+            handle.ok_or(AppError::NotReady)?
+        };
+        handle.register_checked_root(root)
+    })
+    .await
+    .map_err(|_| AppError::Internal("工作区预览注册中断".into()))?
 }
 
 fn denied() -> AppError {
@@ -86,6 +144,7 @@ fn denied() -> AppError {
 
 fn credential_dir(path: &Path) -> bool {
     const SENSITIVE: &[&str] = &[
+        ".hermes",
         ".ssh",
         ".aws",
         ".gnupg",
@@ -156,13 +215,18 @@ fn safe_segment(segment: &str) -> bool {
 /// Both entry points supply a canonical root and a decoded, slash-separated
 /// relative name. Validate both sides of symlinks, then return the open handle
 /// so neither consumer has to re-open the path after validation.
-pub(crate) fn resolve_within_root_strict(root: &Path, relative: &str) -> AppResult<File> {
+pub(crate) fn resolve_within_root_strict(root: &WorkspaceRoot, relative: &str) -> AppResult<File> {
     if !relative.split('/').all(safe_segment) {
         return Err(denied());
     }
-    let real = root.join(relative).canonicalize().map_err(|_| denied())?;
-    let inside = real.strip_prefix(root).map_err(|_| denied())?;
-    if inside.as_os_str().is_empty()
+    let candidate = root.path.join(relative);
+    let real = candidate.canonicalize().map_err(|_| denied())?;
+    let inside = real.strip_prefix(&root.path).map_err(|_| denied())?;
+    if root
+        .excluded
+        .iter()
+        .any(|dir| candidate.starts_with(dir) || real.starts_with(dir))
+        || inside.as_os_str().is_empty()
         || !inside
             .iter()
             .all(|part| part.to_str().is_some_and(safe_segment))
@@ -253,17 +317,37 @@ mod tests {
     }
 
     #[test]
+    fn hermes_home_is_denied_before_and_after_canonicalization() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in [".hermes", ".HERMES", ".hermes/profiles/default"] {
+            let root = temp.path().join(name);
+            fs::create_dir_all(&root).unwrap();
+            assert!(canonical_root(&root).is_err(), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("alias");
+            std::os::unix::fs::symlink(temp.path().join(".hermes"), &alias).unwrap();
+            assert!(canonical_root(&alias).is_err());
+        }
+    }
+
+    #[test]
     fn roots_are_session_scoped_bounded_and_recent_reads_refresh_them() {
         let mut roots = RootRegistry::default();
-        let first = roots.register(PathBuf::from("0")).unwrap();
-        let second = roots.register(PathBuf::from("1")).unwrap();
+        let root = |name: &str| WorkspaceRoot {
+            path: PathBuf::from(name),
+            excluded: Vec::new(),
+        };
+        let first = roots.register(root("0")).unwrap();
+        let second = roots.register(root("1")).unwrap();
         for i in 2..MAX_ROOTS {
-            roots.register(PathBuf::from(i.to_string())).unwrap();
+            roots.register(root(&i.to_string())).unwrap();
         }
         roots.lookup(&first).unwrap();
-        roots.register(PathBuf::from("new")).unwrap();
+        roots.register(root("new")).unwrap();
         assert!(roots.lookup(&second).is_none());
-        assert_eq!(roots.register(PathBuf::from("0")).unwrap(), first);
+        assert_eq!(roots.register(root("0")).unwrap(), first);
         assert_eq!(roots.0.len(), MAX_ROOTS);
     }
 

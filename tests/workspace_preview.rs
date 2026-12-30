@@ -291,6 +291,7 @@ async fn denied_names_and_paths_are_indistinguishable_from_missing_files() {
 }
 
 #[test]
+#[serial_test::serial]
 fn native_commands_match_the_bridge_and_obey_connection_mode() {
     use hermes_agent_cn::connection::ConnectionMode;
     use hermes_agent_cn::state::AppState;
@@ -423,4 +424,128 @@ async fn range_crosses_multiple_stream_chunks_without_trailing_bytes() {
         .await;
     assert_eq!(body.len(), 136001);
     assert!(body == bytes[65000..=201000]);
+}
+
+// Only synthetic data under TempDir. Exercise the same roots via both commands
+// and the already-issued HTTP URL of an otherwise ordinary parent workspace.
+async fn assert_private_roots(
+    ws: &Workspace,
+    state: hermes_agent_cn::state::AppState,
+    dirs: &[&str],
+) {
+    use hermes_agent_cn::commands::tabular_preview::{read_tabular_preview, TabularInput};
+    use hermes_agent_cn::preview_sandbox::workspace::{
+        register_workspace_preview_root, WorkspaceRootInput,
+    };
+    use tauri::Manager;
+
+    state.inner.lock().unwrap().preview_sandbox = Some(ws.server.handle().clone());
+    let app = tauri::test::mock_app();
+    app.manage(state);
+    let root = ws.root.path();
+    let register = |path: &std::path::Path| {
+        register_workspace_preview_root(
+            app.state(),
+            WorkspaceRootInput {
+                root_path: path.to_str().unwrap().into(),
+            },
+        )
+    };
+    let read = |path: &std::path::Path, rel_path: String| {
+        read_tabular_preview(
+            app.state(),
+            TabularInput {
+                root_path: path.to_str().unwrap().into(),
+                rel_path,
+                max_rows: None,
+            },
+        )
+    };
+    let mut denied = Vec::new();
+    for dir in dirs {
+        let path = root.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        for name in ["auth.json", "config.yaml", "state.db", "connection.json"] {
+            fs::write(path.join(name), "a,b\n1,2\n").unwrap();
+        }
+        denied.push((
+            register(&path).await.is_err(),
+            read(&path, "auth.json".into()).await.is_err(),
+        ));
+    }
+    assert_eq!(
+        denied,
+        vec![(true, true); dirs.len()],
+        "registration/table for {dirs:?}"
+    );
+    fs::write(root.join("normal.csv"), "a,b\n1,2").unwrap();
+    let parent = register(root).await.unwrap();
+    assert!(parent.base_url.ends_with(&ws.prefix));
+    assert!(read(root, "normal.csv".into()).await.is_ok());
+    ws.get("normal.csv", 200).await;
+    for dir in dirs {
+        for name in ["auth.json", "config.yaml", "state.db", "connection.json"] {
+            let relative = format!("{dir}/{name}");
+            assert!(read(root, relative.clone()).await.is_err(), "{relative}");
+            ws.get(&relative, 404).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn hermes_private_roots_and_aliases_are_denied_on_both_entry_points() {
+    let ws = Workspace::new().await;
+    let root = ws.root.path();
+    fs::create_dir_all(root.join(".hermes")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join(".hermes"), root.join("alias")).unwrap();
+    let names = [
+        ".hermes",
+        ".HERMES",
+        ".hermes/profiles/default",
+        #[cfg(unix)]
+        "alias",
+    ];
+    assert_private_roots(&ws, hermes_agent_cn::state::AppState::new(), &names).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn hermes_custom_homes_and_desktop_runtime_are_denied_on_both_entry_points() {
+    use hermes_agent_cn::process::runtime::RUNTIME_ROOT_ENV;
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var(RUNTIME_ROOT_ENV, value);
+            } else {
+                std::env::remove_var(RUNTIME_ROOT_ENV);
+            }
+        }
+    }
+
+    let ws = Workspace::new().await;
+    let root = ws.root.path();
+    let _restore = Restore(std::env::var_os(RUNTIME_ROOT_ENV));
+    std::env::set_var(RUNTIME_ROOT_ENV, root.join("runtime"));
+    let state = hermes_agent_cn::state::AppState::new();
+    {
+        let mut inner = state.inner.lock().unwrap();
+        inner.hermes_home = root.join("custom").to_str().unwrap().into();
+        inner.hermes_home_base = root.join("base").to_str().unwrap().into();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("runtime"), root.join("runtime-alias")).unwrap();
+    let names = [
+        "custom",
+        "custom/child",
+        "base",
+        "base/child",
+        "runtime",
+        "runtime/child",
+        #[cfg(unix)]
+        "runtime-alias",
+    ];
+    assert_private_roots(&ws, state, &names).await;
 }

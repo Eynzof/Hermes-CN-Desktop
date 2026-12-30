@@ -201,9 +201,13 @@ fn start_capture(
         if reply.is_closed() {
             return;
         }
-        // SAFETY: WebKit supplies a nullable NSImage valid through this callback.
-        let result = unsafe { image.as_ref() }
-            .filter(|_| error.is_null())
+        let image = if error.is_null() {
+            // SAFETY: On success WebKit supplies a nullable NSImage valid through this callback.
+            unsafe { image.as_ref() }
+        } else {
+            None
+        };
+        let result = image
             .and_then(NSImage::TIFFRepresentation)
             .filter(|data| data.length() <= 96 * 1024 * 1024)
             .map(|data| Capture {
