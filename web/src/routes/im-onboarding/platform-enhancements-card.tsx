@@ -69,7 +69,6 @@ export interface PlatformEnhancementsCardProps {
 
 function FeishuCard2Tile() {
   const hubQuery = usePluginsHub();
-  const catalogQuery = usePluginsCatalog(true);
   const runtimeInfoQuery = useRuntimeInfo();
 
   const bundledOnly = isBundledOnlyPluginMode({
@@ -84,6 +83,12 @@ function FeishuCard2Tile() {
     hubQuery.data?.plugins?.some(
       (row) => row.name === "feishu-card2" || row.catalog_name === "feishu-card2",
     ),
+  );
+  const bundleDetectionPending =
+    hubQuery.isLoading ||
+    (runtime.platform === "tauri" && runtime.isManaged() && runtimeInfoQuery.isLoading);
+  const catalogQuery = usePluginsCatalog(
+    !bundleDetectionPending && !bundledOnly && !feishuCard2Installed,
   );
   const feishuCard2InCatalog = Boolean(
     catalogQuery.data?.entries?.some((entry) => entry.name === "feishu-card2"),

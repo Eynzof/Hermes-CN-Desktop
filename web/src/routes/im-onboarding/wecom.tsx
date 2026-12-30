@@ -410,6 +410,7 @@ export function WecomRoute() {
             testPending={testPlatform.isPending}
             onTest={() => testPlatform.mutate()}
             rescanOpen={showRescanPanel}
+            onOpenRescan={() => setRescanOpen(true)}
             onToggleRescan={() => {
               if (showRescanPanel) {
                 setRescanOpen(false);

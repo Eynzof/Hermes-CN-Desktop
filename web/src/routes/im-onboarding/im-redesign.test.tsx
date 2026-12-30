@@ -7,6 +7,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { MessagingPlatformInfo, StatusResponse } from "@hermes/protocol";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { ConfirmProvider } from "@/lib/use-confirm";
+import { activeProfileAtom } from "@/stores/ui";
 import { ImOnboardingRoute, ImPlatformTabs } from "./index";
 
 vi.mock("@/lib/transport", async (original) => ({
@@ -105,6 +106,7 @@ describe("H263 IM onboarding dual-state redesign", () => {
   const originalDesktop = window.hermesDesktop;
 
   beforeEach(() => {
+    window.localStorage.clear();
     Element.prototype.scrollIntoView = vi.fn();
     window.__HERMES_RUNTIME__ = {
       platform: "tauri",
@@ -118,6 +120,8 @@ describe("H263 IM onboarding dual-state redesign", () => {
 
   afterEach(() => {
     cleanup();
+    createStore().set(activeProfileAtom, "default");
+    window.localStorage.clear();
     window.__HERMES_RUNTIME__ = originalRuntime;
     window.hermesDesktop = originalDesktop;
     vi.resetAllMocks();
@@ -657,5 +661,745 @@ describe("H263 IM onboarding dual-state redesign", () => {
     expect(await screen.findByText("QQ 机器人未开通私聊或群聊 @ 事件权限（4014）")).toBeTruthy();
     expect(screen.getByText("QQ 体验与运行边界")).toBeTruthy();
     expect(screen.queryByRole("switch", { name: /流式回复/ })).toBeNull();
+  });
+
+  it("P0 (a): ImPlatformTabs on non-default profile 'work' never leaks default profile green dots under loading, 404, or disabled/null state", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "work",
+    };
+
+    const statusWithDefaultOnline = StatusResponse.parse({
+      version: "1.0.9",
+      release_date: "2026-12-30",
+      gateway_running: true,
+      gateway_state: "running",
+      gateway_exit_reason: null,
+      gateway_updated_at: null,
+      gateway_platforms: {
+        feishu: { state: "connected", error_code: null, error_message: null, updated_at: null },
+        weixin: { state: "connected", error_code: null, error_message: null, updated_at: null },
+      },
+      active_sessions: 0,
+    });
+
+    const renderTabsForWork = () => {
+      const store = createStore();
+      store.set(activeProfileAtom, "work");
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      return render(
+        <Provider store={store}>
+          <QueryClientProvider client={qc}>
+            <MemoryRouter initialEntries={["/im/feishu"]}>
+              <ImPlatformTabs active="feishu" />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </Provider>,
+      );
+    };
+
+    // Sub-case 1: /api/messaging/platforms?profile=work still loading
+    vi.mocked(fetchJSON).mockImplementation((path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) return new Promise(() => {}) as never;
+      if (path.startsWith("/api/status")) return Promise.resolve(statusWithDefaultOnline) as never;
+      return Promise.resolve({}) as never;
+    });
+    const loadingView = renderTabsForWork();
+    await waitFor(() =>
+      expect(vi.mocked(fetchJSON)).toHaveBeenCalledWith(
+        expect.stringContaining("/api/status"),
+        expect.anything(),
+        expect.anything(),
+      ),
+    );
+    expect(loadingView.container.querySelectorAll('[data-tab-status-dot="ok"]').length).toBe(0);
+    expect(screen.getByTestId("im-tabs-summary").textContent).not.toContain("个平台在线");
+    loadingView.unmount();
+
+    // Sub-case 2: /api/messaging/platforms?profile=work returns 404
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) throw new Error("HTTP 404: Not Found");
+      if (path.startsWith("/api/status")) return statusWithDefaultOnline as never;
+      return {} as never;
+    });
+    const errorView = renderTabsForWork();
+    await waitFor(() =>
+      expect(vi.mocked(fetchJSON)).toHaveBeenCalledWith(
+        "/api/messaging/platforms?profile=work",
+        expect.anything(),
+        expect.anything(),
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(errorView.container.querySelectorAll('[data-tab-status-dot="ok"]').length).toBe(0);
+    expect(screen.getByTestId("im-tabs-summary").textContent).not.toContain("个平台在线");
+    errorView.unmount();
+
+    // Sub-case 3: /api/messaging/platforms?profile=work returns { enabled: false, configured: false, state: null }
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: [
+            MessagingPlatformInfo.parse({
+              id: "feishu",
+              name: "Feishu",
+              enabled: false,
+              configured: false,
+              state: null,
+              env_vars: [],
+            }),
+            MessagingPlatformInfo.parse({
+              id: "weixin",
+              name: "Weixin",
+              enabled: false,
+              configured: false,
+              state: null,
+              env_vars: [],
+            }),
+          ],
+        } as never;
+      }
+      if (path.startsWith("/api/status")) return statusWithDefaultOnline as never;
+      return {} as never;
+    });
+    const disabledView = renderTabsForWork();
+    await waitFor(() =>
+      expect(screen.getByTestId("im-tabs-summary").textContent).toContain("当前档案：work"),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(disabledView.container.querySelectorAll('[data-tab-status-dot="ok"]').length).toBe(0);
+    expect(screen.getByTestId("im-tabs-summary").textContent).not.toContain("个平台在线");
+    disabledView.unmount();
+  });
+
+  it("P0 (b): ImPlatformTabs ignores api_server running entry and respects writer_pid guard on legacy fallback", async () => {
+    // Legacy kernel 404 fallback on default profile with api_server: running + feishu: connected
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) throw new Error("HTTP 404: Not Found");
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.9",
+          release_date: "2026-12-30",
+          gateway_running: true,
+          gateway_pid: 4242,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          gateway_platforms: {
+            api_server: { state: "running", error_code: null, error_message: null, updated_at: null },
+            feishu: {
+              state: "connected",
+              error_code: null,
+              error_message: null,
+              updated_at: null,
+              writer_pid: 4242,
+            },
+            weixin: {
+              state: "connected",
+              error_code: null,
+              error_message: null,
+              updated_at: null,
+              writer_pid: 9999,
+            },
+          },
+          active_sessions: 0,
+        } as never;
+      }
+      return {} as never;
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/im/feishu"]}>
+            <ImPlatformTabs active="feishu" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    // Only feishu (writer_pid === gateway_pid) counts; api_server is ignored and stale weixin writer_pid is rejected.
+    await screen.findByText(/1 个平台在线/);
+    expect(container.querySelectorAll('[data-tab-status-dot="ok"]').length).toBe(1);
+  });
+
+  it("P0 (c): ImPlatformTabs shows 0 green dots when gateway_running is false despite stale gateway_platforms", async () => {
+    const staleStatus = StatusResponse.parse({
+      version: "1.0.9",
+      release_date: "2026-12-30",
+      gateway_running: false,
+      gateway_state: "stopped",
+      gateway_exit_reason: null,
+      gateway_updated_at: null,
+      gateway_platforms: {
+        feishu: { state: "connected", error_code: null, error_message: null, updated_at: null },
+        weixin: { state: "connected", error_code: null, error_message: null, updated_at: null },
+      },
+      active_sessions: 0,
+    });
+
+    // Case 1: legacy 404 fallback + gateway_running: false
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) throw new Error("HTTP 404: Not Found");
+      if (path.startsWith("/api/status")) return staleStatus as never;
+      return {} as never;
+    });
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view1 = render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc1}>
+          <MemoryRouter initialEntries={["/im/feishu"]}>
+            <ImPlatformTabs active="feishu" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await waitFor(() =>
+      expect(vi.mocked(fetchJSON)).toHaveBeenCalledWith(
+        expect.stringContaining("/api/status"),
+        expect.anything(),
+        expect.anything(),
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(view1.container.querySelectorAll('[data-tab-status-dot="ok"]').length).toBe(0);
+    expect(screen.getByTestId("im-tabs-summary").textContent).not.toContain("个平台在线");
+    view1.unmount();
+
+    // Case 2: platform rows present with state: null / connected while gateway_running: false
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: [
+            MessagingPlatformInfo.parse({
+              id: "feishu",
+              name: "Feishu",
+              enabled: true,
+              configured: true,
+              state: null,
+              env_vars: [],
+            }),
+            MessagingPlatformInfo.parse({
+              id: "weixin",
+              name: "Weixin",
+              enabled: true,
+              configured: true,
+              state: "connected",
+              env_vars: [],
+            }),
+          ],
+        } as never;
+      }
+      if (path.startsWith("/api/status")) return staleStatus as never;
+      return {} as never;
+    });
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view2 = render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc2}>
+          <MemoryRouter initialEntries={["/im/feishu"]}>
+            <ImPlatformTabs active="feishu" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(view2.container.querySelectorAll('[data-tab-status-dot="ok"]').length).toBe(0);
+    expect(screen.getByTestId("im-tabs-summary").textContent).not.toContain("个平台在线");
+    view2.unmount();
+  });
+
+  it("P1: Feishu Setup preserves pre-selected open policy when QR omits openId and renders styled Field for allowlist", async () => {
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: cnPlatforms.map((p) =>
+            p.id === "feishu" ? { ...p, configured: false, enabled: false, state: "not_configured" } : p,
+          ),
+        } as never;
+      }
+      if (path.startsWith("/api/status")) {
+        return StatusResponse.parse({
+          version: "1.0.9",
+          release_date: "2026-12-30",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          gateway_platforms: {},
+          active_sessions: 0,
+        }) as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      return {} as never;
+    });
+    vi.mocked(putJSON).mockResolvedValue({ ok: true } as never);
+
+    const imOnboardingApply = vi.fn(async () => ({
+      ok: true,
+      platform: "feishu",
+      currentProfile: "default",
+      envPath: "/tmp/h/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+    window.hermesDesktop = {
+      imOnboardingState: vi.fn(async () => ({
+        platform: "feishu",
+        currentProfile: "default",
+        hermesHome: "/tmp/h",
+        envPath: "/tmp/h/.env",
+        configured: {},
+        feishuGroupPolicy: "disabled",
+      })),
+      imOnboardingBegin: vi.fn(async () => ({
+        flowId: "feishu-no-openid",
+        platform: "feishu",
+        status: "pending",
+        qrUrl: "https://example.test/feishu",
+        qrScanData: "https://example.test/feishu",
+        intervalSeconds: 5,
+        expiresAtMs: Date.now() + 300_000,
+      })),
+      imOnboardingPoll: vi.fn(async () => ({
+        flowId: "feishu-no-openid",
+        platform: "feishu",
+        status: "confirmed",
+        intervalSeconds: 5,
+        expiresAtMs: Date.now() + 300_000,
+        credentialSummary: {
+          appId: { isSet: true, redactedValue: "cli_••1111" },
+          appSecret: { isSet: true, redactedValue: "••••2222" },
+        },
+      })),
+      imOnboardingApply,
+    } as unknown as typeof window.hermesDesktop;
+
+    renderApp("/im/feishu");
+    await screen.findByText("用手机飞书扫一扫");
+
+    // Pre-select "所有私聊可用" BEFORE scanning
+    fireEvent.click(screen.getByRole("radio", { name: "所有私聊可用" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
+    await waitFor(() => expect(window.hermesDesktop!.imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await screen.findByText(/扫码结果/);
+
+    // Pre-selection "open" must NOT be silently dropped to "pairing"
+    expect(screen.getByRole("radio", { name: "所有私聊" }).getAttribute("aria-checked")).toBe("true");
+
+    // Switch briefly to "仅限名单" to verify styled <Field> replaces broken s.fieldTop
+    fireEvent.click(screen.getByRole("radio", { name: "仅限名单" }));
+    const allowInput = screen.getByPlaceholderText("ou_xxx,ou_yyy");
+    const fieldLabel = allowInput.closest("label");
+    expect(fieldLabel?.getAttribute("title")).toBe("FEISHU_ALLOWED_USERS");
+    expect(fieldLabel?.querySelector("small")?.textContent).toContain("open_id");
+
+    // Switch back to "所有私聊" and save
+    fireEvent.click(screen.getByRole("radio", { name: "所有私聊" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并启动网关" }));
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
+    expect((imOnboardingApply.mock.calls[0] as unknown as [{ settings: Record<string, string> }])[0].settings.FEISHU_ALLOW_ALL_USERS).toBe("true");
+  });
+
+  it("P1: Feishu Connected re-scan preserves saved open and multi-user allowlist policies without resetting to scanned", async () => {
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) return { platforms: cnPlatforms } as never;
+      if (path.startsWith("/api/status")) {
+        return StatusResponse.parse({
+          version: "1.0.9",
+          release_date: "2026-12-30",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          gateway_platforms: {},
+          active_sessions: 0,
+        }) as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      if (path.startsWith("/api/config")) return { streaming: { enabled: false }, stt: { enabled: true } } as never;
+      if (path.startsWith("/api/dashboard/plugins/hub")) return { plugins: [] } as never;
+      return {} as never;
+    });
+    vi.mocked(putJSON).mockResolvedValue({ ok: true } as never);
+
+    // Sub-case 1: saved "open" policy preserved across Connected re-scan
+    const applyOpen = vi.fn(async () => ({
+      ok: true,
+      platform: "feishu",
+      currentProfile: "default",
+      envPath: "/tmp/h/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+    window.hermesDesktop = {
+      imOnboardingState: vi.fn(async () => ({
+        platform: "feishu",
+        currentProfile: "default",
+        hermesHome: "/tmp/h",
+        envPath: "/tmp/h/.env",
+        configured: {
+          FEISHU_APP_ID: { isSet: true, redactedValue: "cli_••1111" },
+          FEISHU_APP_SECRET: { isSet: true, redactedValue: "••••2222" },
+          FEISHU_ALLOW_ALL_USERS: { isSet: true, value: "true", redactedValue: "true" },
+        },
+        feishuGroupPolicy: "disabled",
+      })),
+      imOnboardingBegin: vi.fn(async () => ({
+        flowId: "rescan-open-1",
+        platform: "feishu",
+        status: "pending",
+        qrUrl: "https://example.test/feishu",
+        qrScanData: "https://example.test/feishu",
+        intervalSeconds: 5,
+        expiresAtMs: Date.now() + 300_000,
+      })),
+      imOnboardingPoll: vi.fn(async () => ({
+        flowId: "rescan-open-1",
+        platform: "feishu",
+        status: "confirmed",
+        intervalSeconds: 5,
+        expiresAtMs: Date.now() + 300_000,
+        credentialSummary: {
+          appId: { isSet: true, redactedValue: "cli_••3333" },
+          appSecret: { isSet: true, redactedValue: "••••4444" },
+          openId: { isSet: true, redactedValue: "ou_••rescan", fingerprint: "sha256:r1" },
+        },
+      })),
+      imOnboardingApply: applyOpen,
+    } as unknown as typeof window.hermesDesktop;
+
+    const openView = renderApp("/im/feishu");
+    await screen.findByText("谁能和它对话");
+    // Polish 1: persistent open-mode warning visible even when !dirty && !manageOpen
+    expect(screen.getByTestId("access-control-open-warning")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "重新扫码" }));
+    fireEvent.click(await screen.findByRole("button", { name: "开始扫码" }));
+    await waitFor(() => expect(window.hermesDesktop!.imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await screen.findByText(/扫码结果/);
+    fireEvent.click(screen.getByRole("button", { name: "保存并启动网关" }));
+    await waitFor(() => expect(applyOpen).toHaveBeenCalledTimes(1));
+    expect((applyOpen.mock.calls[0] as unknown as [{ settings: Record<string, string> }])[0].settings.FEISHU_ALLOW_ALL_USERS).toBe("true");
+    openView.unmount();
+
+    // Sub-case 2: saved multi-user allowlist preserved (not wiped to scannedOpenId) across Connected re-scan
+    const applyAllowlist = vi.fn(async () => ({
+      ok: true,
+      platform: "feishu",
+      currentProfile: "default",
+      envPath: "/tmp/h/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+    window.hermesDesktop = {
+      imOnboardingState: vi.fn(async () => ({
+        platform: "feishu",
+        currentProfile: "default",
+        hermesHome: "/tmp/h",
+        envPath: "/tmp/h/.env",
+        configured: {
+          FEISHU_APP_ID: { isSet: true, redactedValue: "cli_••1111" },
+          FEISHU_APP_SECRET: { isSet: true, redactedValue: "••••2222" },
+          FEISHU_ALLOW_ALL_USERS: { isSet: true, value: "false", redactedValue: "false" },
+          FEISHU_ALLOWED_USERS: { isSet: true, redactedValue: "ou_••u1,ou_••u2" },
+        },
+        feishuGroupPolicy: "disabled",
+      })),
+      imOnboardingBegin: vi.fn(async () => ({
+        flowId: "rescan-allow-1",
+        platform: "feishu",
+        status: "pending",
+        qrUrl: "https://example.test/feishu",
+        qrScanData: "https://example.test/feishu",
+        intervalSeconds: 5,
+        expiresAtMs: Date.now() + 300_000,
+      })),
+      imOnboardingPoll: vi.fn(async () => ({
+        flowId: "rescan-allow-1",
+        platform: "feishu",
+        status: "confirmed",
+        intervalSeconds: 5,
+        expiresAtMs: Date.now() + 300_000,
+        credentialSummary: {
+          appId: { isSet: true, redactedValue: "cli_••5555" },
+          appSecret: { isSet: true, redactedValue: "••••6666" },
+          openId: { isSet: true, redactedValue: "ou_••rescan2", fingerprint: "sha256:r2" },
+        },
+      })),
+      imOnboardingApply: applyAllowlist,
+    } as unknown as typeof window.hermesDesktop;
+
+    renderApp("/im/feishu");
+    await screen.findByText("谁能和它对话");
+    fireEvent.click(screen.getByRole("button", { name: "重新扫码" }));
+    fireEvent.click(await screen.findByRole("button", { name: "开始扫码" }));
+    await waitFor(() => expect(window.hermesDesktop!.imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await screen.findByText(/扫码结果/);
+    fireEvent.click(screen.getByRole("button", { name: "保存并启动网关" }));
+    await waitFor(() => expect(applyAllowlist).toHaveBeenCalledTimes(1));
+    const allowSettings = (applyAllowlist.mock.calls[0] as unknown as [{ settings: Record<string, string> }])[0].settings;
+    expect(allowSettings.FEISHU_ALLOW_ALL_USERS).toBe("false");
+    expect(allowSettings).not.toHaveProperty("FEISHU_ALLOWED_USERS");
+  });
+
+  it("P1: Weixin Setup highlights default allowlist, preserves explicit pairing after QR, and supports manual wxid fallback when QR omits userId", async () => {
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: cnPlatforms.map((p) =>
+            p.id === "weixin" ? { ...p, configured: false, enabled: false, state: "not_configured" } : p,
+          ),
+        } as never;
+      }
+      if (path.startsWith("/api/status")) {
+        return StatusResponse.parse({
+          version: "1.0.9",
+          release_date: "2026-12-30",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          gateway_platforms: {},
+          active_sessions: 0,
+        }) as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      return {} as never;
+    });
+    vi.mocked(putJSON).mockResolvedValue({ ok: true } as never);
+
+    // Sub-case 1: initial default is allowlist; explicit pairing choice survives QR confirm with userId
+    const applyPairing = vi.fn(async () => ({
+      ok: true,
+      platform: "weixin",
+      currentProfile: "default",
+      envPath: "/tmp/h/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+    window.hermesDesktop = {
+      imOnboardingState: vi.fn(async () => ({
+        platform: "weixin",
+        currentProfile: "default",
+        hermesHome: "/tmp/h",
+        envPath: "/tmp/h/.env",
+        configured: {},
+      })),
+      imOnboardingBegin: vi.fn(async () => ({
+        flowId: "wx-pairing-1",
+        platform: "weixin",
+        status: "pending",
+        qrUrl: "https://example.test/wx",
+        qrScanData: "https://example.test/wx",
+        intervalSeconds: 2,
+        expiresAtMs: Date.now() + 300_000,
+      })),
+      imOnboardingPoll: vi.fn(async () => ({
+        flowId: "wx-pairing-1",
+        platform: "weixin",
+        status: "confirmed",
+        intervalSeconds: 2,
+        expiresAtMs: Date.now() + 300_000,
+        credentialSummary: {
+          accountId: { isSet: true, redactedValue: "wx_••new", fingerprint: "sha256:wx1" },
+          token: { isSet: true, redactedValue: "••••tok", fingerprint: "sha256:tok1" },
+          userId: { isSet: true, redactedValue: "wxid_••me", fingerprint: "sha256:u1" },
+        },
+      })),
+      imOnboardingApply: applyPairing,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const pairingView = renderApp("/im/weixin");
+    await screen.findByText("用手机微信扫一扫");
+    // Default radio matches "仅限扫码本人（默认）"
+    expect(screen.getByRole("radio", { name: "仅限扫码本人（默认）" }).getAttribute("aria-checked")).toBe("true");
+    // Explicitly choose pairing BEFORE scanning
+    fireEvent.click(screen.getByRole("radio", { name: "陌生人先申请我批准" }));
+    expect(screen.getByRole("radio", { name: "陌生人先申请我批准" }).getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
+    await waitFor(() => expect(window.hermesDesktop!.imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await screen.findByText(/已拿到微信扫码信息/);
+
+    // Must NOT be silently overwritten back to allowlist
+    expect(screen.getByRole("radio", { name: "陌生人先申请我批准" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "保存并启动网关" }));
+    await waitFor(() => expect(applyPairing).toHaveBeenCalledTimes(1));
+    expect((applyPairing.mock.calls[0] as unknown as [{ settings: Record<string, string> }])[0].settings.WEIXIN_DM_POLICY).toBe("pairing");
+    pairingView.unmount();
+
+    // Sub-case 2: default allowlist + QR confirms WITHOUT userId renders manual wxid input so save is never deadlocked
+    const applyManualAllow = vi.fn(async () => ({
+      ok: true,
+      platform: "weixin",
+      currentProfile: "default",
+      envPath: "/tmp/h/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+    window.hermesDesktop = {
+      imOnboardingState: vi.fn(async () => ({
+        platform: "weixin",
+        currentProfile: "default",
+        hermesHome: "/tmp/h",
+        envPath: "/tmp/h/.env",
+        configured: {},
+      })),
+      imOnboardingBegin: vi.fn(async () => ({
+        flowId: "wx-no-uid-1",
+        platform: "weixin",
+        status: "pending",
+        qrUrl: "https://example.test/wx",
+        qrScanData: "https://example.test/wx",
+        intervalSeconds: 2,
+        expiresAtMs: Date.now() + 300_000,
+      })),
+      imOnboardingPoll: vi.fn(async () => ({
+        flowId: "wx-no-uid-1",
+        platform: "weixin",
+        status: "confirmed",
+        intervalSeconds: 2,
+        expiresAtMs: Date.now() + 300_000,
+        credentialSummary: {
+          accountId: { isSet: true, redactedValue: "wx_••new2", fingerprint: "sha256:wx2" },
+          token: { isSet: true, redactedValue: "••••tok2", fingerprint: "sha256:tok2" },
+        },
+      })),
+      imOnboardingApply: applyManualAllow,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    renderApp("/im/weixin");
+    await screen.findByText("用手机微信扫一扫");
+    fireEvent.click(screen.getByRole("button", { name: "开始扫码" }));
+    await waitFor(() => expect(window.hermesDesktop!.imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await screen.findByText(/已拿到微信扫码信息/);
+
+    const wxidInput = screen.getByPlaceholderText("wxid_xxx,wxid_yyy");
+    const saveBtn = screen.getByRole("button", { name: "保存并启动网关" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.change(wxidInput, { target: { value: "wxid_manual_owner" } });
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+    await waitFor(() => expect(applyManualAllow).toHaveBeenCalledTimes(1));
+    expect((applyManualAllow.mock.calls[0] as unknown as [{ settings: Record<string, string> }])[0].settings).toMatchObject({
+      WEIXIN_DM_POLICY: "allowlist",
+      WEIXIN_ALLOWED_USERS: "wxid_manual_owner",
+    });
+  });
+
+  it("Polish: repair banner rescan keeps panel open, bundledOnly skips catalog fetch, and Weixin summarizes multi-user allowlist", async () => {
+    const fetchedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      fetchedPaths.push(path);
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: [
+            ...cnPlatforms.filter((p) => p.id !== "feishu"),
+            MessagingPlatformInfo.parse({
+              id: "feishu",
+              name: "Feishu",
+              enabled: true,
+              configured: true,
+              state: "fatal",
+              error_code: "auth_failed",
+              error_message: "invalid app_secret",
+              env_vars: [],
+            }),
+          ],
+        } as never;
+      }
+      if (path.startsWith("/api/status")) {
+        return StatusResponse.parse({
+          version: "1.0.9",
+          release_date: "2026-12-30",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          gateway_platforms: {},
+          active_sessions: 0,
+        }) as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      if (path.startsWith("/api/config")) return { streaming: { enabled: false }, stt: { enabled: true } } as never;
+      if (path.startsWith("/api/dashboard/plugins/hub")) return { plugins: [] } as never;
+      if (path.startsWith("/api/dashboard/plugins/catalog")) return { entries: [] } as never;
+      return {} as never;
+    });
+
+    window.hermesDesktop = {
+      imOnboardingState: vi.fn(async ({ platform }: { platform: string }) =>
+        platform === "feishu"
+          ? {
+              platform: "feishu",
+              currentProfile: "default",
+              hermesHome: "/tmp/h",
+              envPath: "/tmp/h/.env",
+              configured: {
+                FEISHU_APP_ID: { isSet: true, redactedValue: "cli_••1234" },
+                FEISHU_APP_SECRET: { isSet: true, redactedValue: "••••5678" },
+              },
+              feishuGroupPolicy: "disabled",
+            }
+          : {
+              platform: "weixin",
+              currentProfile: "default",
+              hermesHome: "/tmp/h",
+              envPath: "/tmp/h/.env",
+              configured: {
+                WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••1234" },
+                WEIXIN_TOKEN: { isSet: true, redactedValue: "••••5678" },
+                WEIXIN_DM_POLICY: { isSet: true, value: "allowlist", redactedValue: "allowlist" },
+                WEIXIN_ALLOWED_USERS: {
+                  isSet: true,
+                  value: "wxid_a,wxid_b,wxid_c",
+                  redactedValue: "wxid_••a,wxid_••b,wxid_••c",
+                },
+              },
+            },
+      ),
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply: vi.fn(),
+      getRuntimeInfo: vi.fn(async () => ({
+        packaged: true,
+        current: { runtimeFlavor: "cn", kernelVersion: "1.0.9" },
+      })),
+    } as unknown as typeof window.hermesDesktop;
+
+    // 1. Feishu bundledOnly mode skips /api/dashboard/plugins/catalog AND repair "立即重新扫码" never collapses an already-open panel
+    const feishuView = renderApp("/im/feishu");
+    const repairRescanBtn = await screen.findByRole("button", { name: "立即重新扫码" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fetchedPaths.some((p) => p.startsWith("/api/dashboard/plugins/catalog"))).toBe(false);
+
+    // Open rescan panel first via top button, then click repair banner "立即重新扫码" -> MUST stay open!
+    fireEvent.click(screen.getByRole("button", { name: "重新扫码" }));
+    expect(screen.getByRole("button", { name: "收起扫码" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(repairRescanBtn);
+    expect(screen.getByRole("button", { name: "收起扫码" }).getAttribute("aria-expanded")).toBe("true");
+    feishuView.unmount();
+
+    // 2. Weixin Connected multi-user allowlist summary says "已允许 3 位成员私聊" instead of "扫码本人"
+    renderApp("/im/weixin");
+    expect(await screen.findByText(/已允许 3 位成员私聊/)).toBeTruthy();
+    expect(screen.queryByText(/扫码本人（/)).toBeNull();
   });
 });

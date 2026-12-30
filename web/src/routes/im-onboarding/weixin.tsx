@@ -56,6 +56,12 @@ import {
   type DmPolicy,
 } from "./shared";
 import { useWeixinSaveController } from "./use-weixin-save";
+import {
+  formatWeixinAllowlistSummary,
+  hasExplicitWeixinSavedPolicy,
+  resolveWeixinSavedDmPolicy,
+} from "./weixin-helpers";
+import { WeixinManualFields } from "./weixin-manual-fields";
 import { WeixinRecoveryBanners } from "./weixin-recovery-banners";
 
 const WEIXIN_SCANNED_USER_ID_TOKEN = "__HERMES_SCANNED_WEIXIN_USER_ID__";
@@ -104,6 +110,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const profileDisplay = useProfileDisplayResolver();
 
   const [dmPolicyDraft, setDmPolicyDraft] = useState<DmPolicy | null>(null);
+  const [setupPolicyChoice, setSetupPolicyChoice] = useState<"allowlist" | "pairing" | "open">("allowlist");
   const [lastSavedDmPolicy, setLastSavedDmPolicy] = useState<DmPolicy | null>(null);
   const [allowedUsers, setAllowedUsers] = useState("");
   const [rescanOpen, setRescanOpen] = useState(false);
@@ -138,17 +145,8 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   }, [observedHome, onObservedHome]);
 
   const configured = stateQuery.data?.configured ?? {};
-  const savedDmPolicy: DmPolicy = (() => {
-    const raw = (configured.WEIXIN_DM_POLICY?.value ?? configured.WEIXIN_DM_POLICY?.redactedValue)
-      ?.trim()
-      .toLowerCase();
-    if (raw === "open" || configured.WEIXIN_ALLOW_ALL_USERS?.value?.trim().toLowerCase() === "true") {
-      return "open";
-    }
-    if (raw === "allowlist") return "allowlist";
-    return lastSavedDmPolicy ?? "pairing";
-  })();
-  const dmPolicy: DmPolicy = dmPolicyDraft ?? savedDmPolicy;
+  const savedDmPolicy = resolveWeixinSavedDmPolicy(configured, lastSavedDmPolicy);
+  const hasExplicitSavedPolicy = hasExplicitWeixinSavedPolicy(configured, lastSavedDmPolicy);
   const setDmPolicy = useCallback((value: DmPolicy) => setDmPolicyDraft(value), []);
 
   const status = pollResult?.status ?? flow?.status;
@@ -183,12 +181,15 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       messagingPlatformQuery.data?.configured,
   );
   const useSavedCredentials = !hasManualCredentialInput && !canApplyQr && canApplySaved;
+  const effectiveDefaultPolicy: DmPolicy =
+    !canApplySaved && !hasManualCredentialInput ? setupPolicyChoice : savedDmPolicy;
+  const dmPolicy: DmPolicy = dmPolicyDraft ?? effectiveDefaultPolicy;
   const scannedUserId = useQrCredentials && isSet(credential?.userId) ? credential.userId : null;
 
   const useScannedUserId = Boolean(scannedUserId) && dmPolicy === "allowlist";
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
   const keepSavedAllowlist =
-    useSavedCredentials &&
+    (useSavedCredentials || (canApplySaved && useQrCredentials)) &&
     dmPolicy === "allowlist" &&
     Boolean(configured.WEIXIN_ALLOWED_USERS?.isSet || result?.ok) &&
     manualAllowedCount === 0 &&
@@ -357,12 +358,6 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     };
   }, [flow?.flowId, poll.mutateAsync, pollResult?.status]);
 
-  useEffect(() => {
-    if (useQrCredentials && scannedUserId && dmPolicy === "pairing" && !dmPolicyDraft) {
-      setDmPolicy("allowlist");
-    }
-  }, [useQrCredentials, scannedUserId?.fingerprint, dmPolicy, dmPolicyDraft, setDmPolicy]);
-
   const explicitlyDisabled =
     messagingPlatformQuery.data?.state === "disabled" ||
     (messagingPlatformQuery.data?.configured === true &&
@@ -372,6 +367,27 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     canApplySaved &&
     (!explicitlyDisabled || Boolean(homeClearRecovery && detailsOpen)) &&
     !(manualOpenInSetup && hasManualCredentialInput);
+
+  useEffect(() => {
+    if (
+      connectedView &&
+      !hasExplicitSavedPolicy &&
+      useQrCredentials &&
+      scannedUserId &&
+      dmPolicy === "pairing" &&
+      !dmPolicyDraft
+    ) {
+      setDmPolicy("allowlist");
+    }
+  }, [
+    connectedView,
+    hasExplicitSavedPolicy,
+    useQrCredentials,
+    scannedUserId?.fingerprint,
+    dmPolicy,
+    dmPolicyDraft,
+    setDmPolicy,
+  ]);
 
   useEffect(() => {
     if (connectedView && manualOpenInSetup && !hasManualCredentialInput) {
@@ -469,69 +485,31 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       : null;
 
   const manualFields = (
-    <div className={s.anchorBlock}>
-      <Field label="微信接入账号" desc="扫码成功后自动带出；恢复旧配置时才需要手动填。" meta="WEIXIN_ACCOUNT_ID">
-        <input
-          value={accountId}
-          onChange={(e) => setAccountId(e.target.value)}
-          placeholder={last(credential?.accountId ?? configured.WEIXIN_ACCOUNT_ID)}
-        />
-      </Field>
-      <Field label="微信接入口令" desc="敏感信息，只保存在当前档案。" meta="WEIXIN_TOKEN">
-        <input
-          type="password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          placeholder={last(credential?.token ?? configured.WEIXIN_TOKEN)}
-        />
-      </Field>
-      {hasPartialManualCredentials ? (
-        <div className={s.errorBox} role="alert" data-testid="weixin-partial-manual-error">
-          <SysFailIcon size={16} aria-hidden="true" />
-          <span>
-            切换或手动填写微信账号时，必须同时填写新的微信接入账号和接入口令；仅修改访问策略请将这两栏留空。
-          </span>
-        </div>
-      ) : null}
-      {manualValidationError ? (
-        <div className={s.errorBox} role="alert" data-testid="weixin-invalid-manual-error">
-          <SysFailIcon size={16} aria-hidden="true" />
-          <span>{manualValidationError}</span>
-        </div>
-      ) : null}
-      <Field label="消息接口地址" desc="保持默认即可，不确定就别改。" meta="WEIXIN_BASE_URL">
-        <input
-          value={baseUrl}
-          onChange={(e) => {
-            setBaseUrl(e.target.value);
-            setBaseUrlEdited(true);
-          }}
-        />
-      </Field>
-      <Field label="媒体接口地址" desc="用于图片、文件等媒体内容，默认即可。" meta="WEIXIN_CDN_BASE_URL">
-        <input
-          value={cdnBaseUrl}
-          onChange={(e) => {
-            setCdnBaseUrl(e.target.value);
-            setCdnBaseUrlEdited(true);
-          }}
-        />
-      </Field>
-      <div className={s.sectionActions}>
-        <button
-          type="button"
-          className={`${s.btn} ${s.primary}`}
-          onClick={() => void save()}
-          disabled={!canSubmitManualSave}
-        >
-          <ChatSaveIcon size={16} aria-hidden="true" />
-          <span>{manualSaveLabel}</span>
-        </button>
-        {!isRemote && !initialReadsReady ? (
-          <small className={s.scopeNote}>正在读取当前微信绑定与平台状态…</small>
-        ) : null}
-      </div>
-    </div>
+    <WeixinManualFields
+      accountId={accountId}
+      onAccountIdChange={setAccountId}
+      accountIdPlaceholder={last(credential?.accountId ?? configured.WEIXIN_ACCOUNT_ID)}
+      token={token}
+      onTokenChange={setToken}
+      tokenPlaceholder={last(credential?.token ?? configured.WEIXIN_TOKEN)}
+      hasPartialManualCredentials={hasPartialManualCredentials}
+      manualValidationError={manualValidationError}
+      baseUrl={baseUrl}
+      onBaseUrlChange={(next) => {
+        setBaseUrl(next);
+        setBaseUrlEdited(true);
+      }}
+      cdnBaseUrl={cdnBaseUrl}
+      onCdnBaseUrlChange={(next) => {
+        setCdnBaseUrl(next);
+        setCdnBaseUrlEdited(true);
+      }}
+      onSave={() => void save()}
+      canSubmitManualSave={canSubmitManualSave}
+      manualSaveLabel={manualSaveLabel}
+      isRemote={isRemote}
+      initialReadsReady={initialReadsReady}
+    />
   );
 
   const qrCard = (
@@ -554,7 +532,12 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
               label: "接入后谁可以私聊",
               value: normalizeEditableDmPolicy(dmPolicy),
               options: SETUP_POLICY_OPTIONS,
-              onChange: (next) => setDmPolicy(next as DmPolicy),
+              onChange: (next) => {
+                if (next === "allowlist" || next === "pairing" || next === "open") {
+                  setSetupPolicyChoice(next);
+                }
+                setDmPolicy(next as DmPolicy);
+              },
             }
       }
       onStart={start}
@@ -578,6 +561,21 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                 账号 <code>{last(credential.accountId)}</code> 和口令会自动保存；默认主通道请在绑定后的「默认主通道」卡片设置，或由首条获准私聊自动绑定。
               </span>
             </div>
+          ) : null}
+          {!connectedView && (useQrCredentials || useManualCredentials) && dmPolicy === "allowlist" && !scannedUserId ? (
+            <Field
+              label="指定允许成员 ID"
+              desc="本次扫码未返回个人微信 ID，请手动填写至少一个允许的 wxid，或切换上方策略为「陌生人先申请我批准」。"
+              meta="WEIXIN_ALLOWED_USERS"
+            >
+              <input
+                value={allowedUsers}
+                onChange={(e) => setAllowedUsers(e.target.value)}
+                placeholder="wxid_xxx,wxid_yyy"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
           ) : null}
           {!(connectedView ? hasManualCredentialInput : manualOpenInSetup) ? (
             <div className={s.sectionActions}>
@@ -643,6 +641,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             testPending={testPlatform.isPending}
             onTest={() => testPlatform.mutate()}
             rescanOpen={rescanOpen || (Boolean(flow) && consumedFlowId !== flow?.flowId)}
+            onOpenRescan={() => setRescanOpen(true)}
             onToggleRescan={() => {
               if (rescanOpen || (Boolean(flow) && consumedFlowId !== flow?.flowId)) {
                 setRescanOpen(false);
@@ -718,9 +717,9 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                       setDmPolicyDraft(null);
                       setAllowedUsers("");
                     },
-                    allowlistSummary: configured.WEIXIN_ALLOWED_USERS?.isSet
-                      ? `扫码本人（${last(configured.WEIXIN_ALLOWED_USERS)}）`
-                      : null,
+                    allowlistSummary: formatWeixinAllowlistSummary(
+                      configured.WEIXIN_ALLOWED_USERS,
+                    ),
                     allowedUsersInput: allowedUsers,
                     onAllowedUsersChange: (next) => {
                       setAllowedUsers(next);

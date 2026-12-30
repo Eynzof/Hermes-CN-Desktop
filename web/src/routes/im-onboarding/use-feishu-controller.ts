@@ -66,6 +66,7 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
   const [setupPolicyChoice, setSetupPolicyChoice] = useState<"scanned" | "pairing" | "open">("scanned");
   const [allowedUsers, setAllowedUsers] = useState("");
   const [includeScannedOpenId, setIncludeScannedOpenId] = useState(true);
+  const [includeScannedOnRescan, setIncludeScannedOnRescan] = useState(false);
   const [groupDraft, setGroupDraft] = useState<{ home: string; enabled: boolean } | null>(null);
   const [rescanOpen, setRescanOpen] = useState(false);
   const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
@@ -190,6 +191,10 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
     setConsumedFlowId(null);
     setFlow(null);
     setPollResult(null);
+    setIncludeScannedOnRescan(false);
+    if (!connectedView) {
+      setDmPolicyDraft(null);
+    }
     flowHomeRef.current = undefined;
     const startedHome = stateQuery.data?.hermesHome;
     begin.mutate(
@@ -230,23 +235,36 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
   );
 
   useEffect(() => {
-    if (canApplyQr && scannedOpenId && !dmPolicyDraft) {
-      setDmPolicy(setupPolicyChoice === "scanned" ? "scanned" : setupPolicyChoice);
-      setIncludeScannedOpenId(true);
+    if (!canApplyQr || connectedView || dmPolicyDraft) return;
+    if (setupPolicyChoice === "open" || setupPolicyChoice === "pairing") {
+      setDmPolicy(setupPolicyChoice);
+      return;
     }
-  }, [canApplyQr, scannedOpenId?.fingerprint, dmPolicyDraft, setDmPolicy, setupPolicyChoice]);
+    if (scannedOpenId) {
+      setDmPolicy("scanned");
+      setIncludeScannedOpenId(true);
+    } else {
+      setDmPolicy("allowlist");
+    }
+  }, [canApplyQr, connectedView, scannedOpenId?.fingerprint, dmPolicyDraft, setDmPolicy, setupPolicyChoice]);
 
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
+  const effectiveIncludeScannedOpenId = connectedView
+    ? includeScannedOnRescan
+    : includeScannedOpenId;
+  const setEffectiveIncludeScannedOpenId = connectedView
+    ? setIncludeScannedOnRescan
+    : setIncludeScannedOpenId;
   const useScannedOpenId =
     Boolean(scannedOpenId) &&
-    (dmPolicy === "scanned" || (dmPolicy === "allowlist" && includeScannedOpenId));
+    (dmPolicy === "scanned" || (dmPolicy === "allowlist" && effectiveIncludeScannedOpenId));
   const dmPolicyTouched = Boolean(
     (dmPolicyDraft && (dmPolicyDraft.home === undefined || dmPolicyDraft.home === stateQuery.data?.hermesHome)) ||
       manualAllowedCount > 0 ||
       useScannedOpenId,
   );
   const preserveSavedAllowlist =
-    useSavedCredentials &&
+    (useSavedCredentials || (connectedView && canApplyQr)) &&
     Boolean(configured.FEISHU_ALLOWED_USERS?.isSet) &&
     !useScannedOpenId &&
     manualAllowedCount === 0 &&
@@ -306,6 +324,7 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
             if (submittedFlowId) {
               setConsumedFlowId(submittedFlowId);
               setDmPolicyDraft((prev) => (prev?.value === "scanned" ? null : prev));
+              setIncludeScannedOnRescan(false);
               setRescanOpen(false);
             } else {
               setDmPolicyDraft(null);
@@ -368,6 +387,7 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
   const policyDirty = Boolean(
     (dmPolicyDraft && dmPolicy !== savedDmPolicy) ||
       manualAllowedCount > 0 ||
+      (connectedView && canApplyQr && includeScannedOnRescan) ||
       (groupDraft && groupEnabled !== savedGroupEnabled),
   );
 
@@ -456,6 +476,7 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
     setEnableError(null);
     setDmPolicyDraft(null);
     setGroupDraft(null);
+    setIncludeScannedOnRescan(false);
     setRescanOpen(false);
     testPlatform.reset();
   };
@@ -475,8 +496,8 @@ export function useFeishuController(onObservedHome: (home: string | undefined) =
     setSetupPolicyChoice,
     allowedUsers,
     setAllowedUsers,
-    includeScannedOpenId,
-    setIncludeScannedOpenId,
+    includeScannedOpenId: effectiveIncludeScannedOpenId,
+    setIncludeScannedOpenId: setEffectiveIncludeScannedOpenId,
     groupDraft,
     setGroupDraft,
     groupEnabled,

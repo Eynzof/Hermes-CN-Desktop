@@ -16,6 +16,7 @@ import { SetupQrCard } from "./setup-qr-card";
 import {
   ApplyResult,
   FEISHU_GROUP_SCOPE,
+  Field,
   HomeChannelCard,
   last,
   textFromError,
@@ -30,6 +31,12 @@ const SETUP_POLICY_OPTIONS = [
 
 const SETUP_POLICY_OPTIONS_WITH_ALLOWLIST = [
   { value: "scanned", label: "仅限扫码本人" },
+  { value: "pairing", label: "需我批准" },
+  { value: "allowlist", label: "仅限名单" },
+  { value: "open", label: "所有私聊" },
+] as const;
+
+const SETUP_POLICY_OPTIONS_NO_OPEN_ID = [
   { value: "pairing", label: "需我批准" },
   { value: "allowlist", label: "仅限名单" },
   { value: "open", label: "所有私聊" },
@@ -183,7 +190,11 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
           : {
               label: "接入后谁可以私聊",
               value: canApplyQr ? dmPolicy : setupPolicyChoice,
-              options: canApplyQr ? SETUP_POLICY_OPTIONS_WITH_ALLOWLIST : SETUP_POLICY_OPTIONS,
+              options: canApplyQr
+                ? scannedOpenId
+                  ? SETUP_POLICY_OPTIONS_WITH_ALLOWLIST
+                  : SETUP_POLICY_OPTIONS_NO_OPEN_ID
+                : SETUP_POLICY_OPTIONS,
               onChange: (next) => {
                 if (next === "scanned" || next === "pairing" || next === "open") {
                   setSetupPolicyChoice(next);
@@ -225,7 +236,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
               </span>
             </div>
           ) : null}
-          {canApplyQr && dmPolicy === "allowlist" ? (
+          {!connectedView && canApplyQr && dmPolicy === "allowlist" ? (
             <div className={s.anchorBlock}>
               {scannedOpenId ? (
                 <label className={s.checkToggle}>
@@ -239,11 +250,15 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                   </span>
                 </label>
               ) : null}
-              <label className={s.field}>
-                <div className={s.fieldTop}>
-                  <span>指定允许成员 ID</span>
-                  <code>FEISHU_ALLOWED_USERS</code>
-                </div>
+              <Field
+                label="指定允许成员 ID"
+                desc={
+                  scannedOpenId
+                    ? "输入飞书用户 open_id，多个用英文逗号分隔。"
+                    : "本次扫码未返回个人 open_id，请填写至少一个允许的飞书用户 ID，或切换上方策略。"
+                }
+                meta="FEISHU_ALLOWED_USERS"
+              >
                 <input
                   value={allowedUsers}
                   onChange={(e) => setAllowedUsers(e.target.value)}
@@ -251,7 +266,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                   autoComplete="off"
                   spellCheck={false}
                 />
-              </label>
+              </Field>
             </div>
           ) : null}
           {canApplyQr || !connectedView ? (
@@ -295,6 +310,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             testPending={testPlatform.isPending}
             onTest={() => testPlatform.mutate()}
             rescanOpen={rescanOpen || (Boolean(flow) && consumedFlowId !== flow?.flowId)}
+            onOpenRescan={() => setRescanOpen(true)}
             onToggleRescan={() => {
               if (rescanOpen || (Boolean(flow) && consumedFlowId !== flow?.flowId)) {
                 setRescanOpen(false);

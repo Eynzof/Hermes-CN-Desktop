@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChatSaveIcon, CtrlCheckIcon } from "@hermes/icons";
+import { ChatSaveIcon, CtrlCheckIcon, SysFailIcon } from "@hermes/icons";
 import type { ImPlatform, PairingUser } from "@hermes/protocol";
 import { SegmentedControl, Switch, type SegmentedOption } from "@hermes/shared-ui";
 import { approveErrorText } from "@/components/pairing/pairing-requests";
@@ -182,6 +182,24 @@ export function AccessControlCard({
           unsure={openToAll === null}
           gatewayStart={gatewayStart}
         />
+      ) : null}
+
+      {editablePolicy && editablePolicy.value === "open" ? (
+        <div
+          className={s.errorBox}
+          role="alert"
+          data-testid="access-control-open-warning"
+        >
+          <SysFailIcon size={16} aria-hidden="true" />
+          <div>
+            <b>当前已开放所有{platformLabel}私聊</b>
+            <span>
+              {editablePolicy.dirty
+                ? "保存后任何能找到机器人的账号都可直接对话，不建议长期开放。"
+                : "任何能找到机器人的账号都无需批准即可直接对话，建议切回「需我批准」或「仅限名单」。"}
+            </span>
+          </div>
+        </div>
       ) : null}
 
       <section

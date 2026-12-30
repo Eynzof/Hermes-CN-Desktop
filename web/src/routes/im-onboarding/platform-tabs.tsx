@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ImPlatformIcon, type ImPlatformBrandId } from "@hermes/icons";
@@ -15,10 +15,16 @@ import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
 import { reconcileFeishuPlatformInfo } from "@/lib/im-onboarding-diagnostics";
+import { runtime } from "@/lib/runtime";
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
+import { subscribeRuntimeChanged } from "@/lib/write-fence";
 import s from "../im-onboarding.module.css";
 import type { ImSection } from "./shared";
+
+function getIsRemoteSnapshot(): boolean {
+  return runtime.isRemote();
+}
 
 export interface ImPlatformTabMeta {
   value: ImSection;
@@ -46,56 +52,112 @@ const PATH_BY_SECTION: Record<ImSection, string> = {
 
 type TabDotTone = "ok" | "warn" | null;
 
-function resolveTabDotTone(
-  section: ImSection,
-  activeProfile: string,
-  platformInfo: MessagingPlatformInfo | undefined,
+const ONLINE_STATES = new Set(["connected", "running", "online"]);
+const ISSUE_STATES = new Set([
+  "connecting",
+  "starting",
+  "reconnecting",
+  "retrying",
+  "pending_restart",
+  "degraded",
+  "error",
+  "failed",
+  "fatal",
+  "startup_failed",
+  "disconnected",
+  "gateway_stopped",
+]);
+
+function isStaleStatusPlatformRecord(
+  statusPlatform: unknown,
   statusData: ReturnType<typeof useStatus>["data"],
-): TabDotTone {
+): boolean {
+  if (!statusPlatform || typeof statusPlatform !== "object") return true;
+  const writerPid = (statusPlatform as { writer_pid?: unknown }).writer_pid;
+  if (
+    typeof writerPid === "number" &&
+    typeof statusData?.gateway_pid === "number" &&
+    writerPid !== statusData.gateway_pid
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveTabDotTone(input: {
+  section: ImSection;
+  activeProfile: string;
+  isRemote: boolean;
+  platformInfo: MessagingPlatformInfo | undefined;
+  platformsQueryIsError: boolean;
+  statusData: ReturnType<typeof useStatus>["data"];
+}): TabDotTone {
+  const { section, activeProfile, isRemote, platformInfo, platformsQueryIsError, statusData } = input;
+  const isDefaultProfile = activeProfile.trim() === "default";
+
   const effectiveInfo =
     section === "feishu"
       ? reconcileFeishuPlatformInfo({
           platform: "feishu",
-          currentProfile: activeProfile,
+          currentProfile: isRemote ? undefined : activeProfile,
           statusData,
           platformInfo,
         })
       : platformInfo;
-  const runtimeState = (
-    effectiveInfo?.state ??
-    statusData?.gateway_platforms?.[section]?.state ??
-    ""
-  )
-    .trim()
-    .toLowerCase();
 
-  if (runtimeState === "connected" || runtimeState === "running" || runtimeState === "online") {
-    return "ok";
-  }
+  // Authoritative per-profile platform row: never fall back to unprofiled /api/status.
+  if (effectiveInfo) {
+    if (effectiveInfo.enabled === false) {
+      return null;
+    }
 
-  if (effectiveInfo?.enabled === false) {
+    const gatewayStopped =
+      effectiveInfo.gateway_running === false ||
+      (isDefaultProfile && statusData?.gateway_running === false);
+    if (gatewayStopped) {
+      return effectiveInfo.configured || Boolean(effectiveInfo.error_code) ? "warn" : null;
+    }
+
+    const runtimeState = (effectiveInfo.state ?? "").trim().toLowerCase();
+    if (ONLINE_STATES.has(runtimeState)) {
+      return effectiveInfo.configured === false ? null : "ok";
+    }
+
+    if (ISSUE_STATES.has(runtimeState) && (effectiveInfo.configured || Boolean(effectiveInfo.error_code))) {
+      return "warn";
+    }
+
     return null;
   }
 
-  const hasIssueState = [
-    "connecting",
-    "starting",
-    "reconnecting",
-    "retrying",
-    "pending_restart",
-    "degraded",
-    "error",
-    "failed",
-    "fatal",
-    "startup_failed",
-    "disconnected",
-    "gateway_stopped",
-  ].includes(runtimeState);
-
-  if (hasIssueState && (effectiveInfo?.configured || Boolean(effectiveInfo?.error_code))) {
-    return "warn";
+  // Legacy-kernel fallback ONLY when /api/messaging/platforms errored (e.g. 404 on old Core),
+  // strictly scoped to local default profile with a live running gateway and matching writer_pid.
+  if (
+    isRemote ||
+    !isDefaultProfile ||
+    !platformsQueryIsError ||
+    statusData?.gateway_running !== true
+  ) {
+    return null;
   }
 
+  const gatewayState = statusData.gateway_state?.trim().toLowerCase();
+  if (gatewayState && gatewayState !== "running") {
+    return null;
+  }
+
+  const statusPlatform = statusData.gateway_platforms?.[section];
+  if (!statusPlatform || isStaleStatusPlatformRecord(statusPlatform, statusData)) {
+    return null;
+  }
+
+  const fallbackState = (statusPlatform.state ?? "").trim().toLowerCase();
+  if (ONLINE_STATES.has(fallbackState)) {
+    return "ok";
+  }
+  if (ISSUE_STATES.has(fallbackState)) {
+    return "warn";
+  }
   return null;
 }
 
@@ -107,6 +169,11 @@ export interface ImPlatformTabsProps {
 export function ImPlatformTabs({ active, profileLabel }: ImPlatformTabsProps) {
   const navigate = useNavigate();
   const activeProfile = useActiveProfileName();
+  const isRemote = useSyncExternalStore(
+    subscribeRuntimeChanged,
+    getIsRemoteSnapshot,
+    getIsRemoteSnapshot,
+  );
   const profileDisplay = useProfileDisplayResolver();
   const capabilities = useImPlatformCapabilities();
   const statusQuery = useStatus();
@@ -136,10 +203,17 @@ export function ImPlatformTabs({ active, profileLabel }: ImPlatformTabsProps) {
     const platformList = platformsQuery.data ?? [];
     return visibleTabs.map((tab) => {
       const info = platformList.find((item) => item.id === tab.value);
-      const tone = resolveTabDotTone(tab.value, activeProfile, info, statusQuery.data);
+      const tone = resolveTabDotTone({
+        section: tab.value,
+        activeProfile,
+        isRemote,
+        platformInfo: info,
+        platformsQueryIsError: platformsQuery.isError,
+        statusData: statusQuery.data,
+      });
       return { tab, tone };
     });
-  }, [activeProfile, platformsQuery.data, statusQuery.data, visibleTabs]);
+  }, [activeProfile, isRemote, platformsQuery.data, platformsQuery.isError, statusQuery.data, visibleTabs]);
 
   const onlineCount = useMemo(
     () => tabMetaWithTone.filter((entry) => entry.tone === "ok").length,

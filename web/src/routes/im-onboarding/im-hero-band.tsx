@@ -42,6 +42,7 @@ export interface ImHeroBandProps {
   onTest?: () => void;
   /** Connected view re-scan drawer toggle. */
   rescanOpen?: boolean;
+  onOpenRescan?: () => void;
   onToggleRescan?: () => void;
   rescanDisabled?: boolean;
   /** Gateway start control for stopped gateway repair banner. */
@@ -118,6 +119,7 @@ export function ImHeroBand({
   testPending = false,
   onTest,
   rescanOpen = false,
+  onOpenRescan,
   onToggleRescan,
   rescanDisabled = false,
   gatewayStart,
@@ -266,11 +268,17 @@ export function ImHeroBand({
             </span>
           </div>
           <div className={s.repairActions}>
-            {connectedView && onToggleRescan && !isRemote ? (
+            {connectedView && (onOpenRescan || onToggleRescan) && !isRemote ? (
               <button
                 type="button"
                 className={`${s.btn} ${s.primary}`}
-                onClick={onToggleRescan}
+                onClick={() => {
+                  if (onOpenRescan) {
+                    onOpenRescan();
+                  } else if (!rescanOpen) {
+                    onToggleRescan?.();
+                  }
+                }}
                 disabled={rescanDisabled}
               >
                 <ImQrScanIcon size={12} aria-hidden="true" />
