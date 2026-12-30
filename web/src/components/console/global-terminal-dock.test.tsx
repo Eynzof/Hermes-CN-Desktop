@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { forwardRef, useEffect, useImperativeHandle } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
@@ -366,5 +368,16 @@ describe("GlobalTerminalPane & Ctrl+` persistence (H277b)", () => {
       fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
     });
     expect(store.get(terminalDockModeAtom)).toBe("drawer");
+  });
+
+  it("H281b: keeps terminal tab font-weight invariant on active toggle to prevent horizontal jitter", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/console/global-terminal-dock.module.css"),
+      "utf8",
+    );
+    const activeMatch = css.match(/\.tab\[data-active="true"\]\s*\{([^}]*)\}/);
+    expect(activeMatch).not.toBeNull();
+    expect(activeMatch![1]).not.toMatch(/font-weight\s*:/);
+    expect(css).toMatch(/\.tab\s*\{[^}]*font-weight:\s*500;/s);
   });
 });

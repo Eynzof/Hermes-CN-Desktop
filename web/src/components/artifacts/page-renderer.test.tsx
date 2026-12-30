@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -399,5 +401,17 @@ export default function Counter() {
     expect(srcDoc.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
     expect(srcDoc).toContain("connect-src 'none'");
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+  });
+
+  it("H281b: keeps viewport segBtn font-weight invariant on active toggle and respects artifacts.module.css <= 1060 line ratchet", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/artifacts/artifacts.module.css"),
+      "utf8",
+    );
+    expect(css.split("\n").length).toBeLessThanOrEqual(1060);
+    const activeMatch = css.match(/\.segBtn\[data-active="true"\]\s*\{([^}]*)\}/);
+    expect(activeMatch).not.toBeNull();
+    expect(activeMatch![1]).not.toMatch(/font-weight\s*:/);
+    expect(css).toMatch(/\.segBtn\s*\{[^}]*font-weight:\s*500;/s);
   });
 });

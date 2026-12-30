@@ -618,10 +618,10 @@ export function SubagentDrilldown({
               <div className={s.composerHint}>
                 <span>
                   {isRunning
-                    ? "通道：subagent.steer（下一轮工具边界生效）"
-                    : "通道：subagent.continue（恢复完整上下文与原工作目录）"}
+                    ? "插话引导将在下一轮工具调用前生效"
+                    : "继续对话将恢复完整上下文与原工作目录"}
                 </span>
-                <span>Esc 返回主会话 · [ / ] 切换兄弟</span>
+                <span>Esc 返回主会话 · [ / ] 切换同批子任务</span>
               </div>
             </>
           )}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NETWORK_PROXY_PROBE_STATUSES } from "@hermes/protocol";
 import {
+  CORE_STACK_DESCRIPTORS,
   DEFAULT_NETWORK_PROXY_CONFIG,
   buildNetworkProxyConfig,
   describeProxyIpcError,
@@ -192,5 +193,18 @@ describe("network-proxy-model validation & parsing", () => {
     expect(networkProxyConfigsEqual(a, b)).toBe(true);
     expect(networkProxyConfigsEqual(a, { ...b, mode: "direct" })).toBe(false);
     expect(networkProxyConfigsEqual(a, { ...b, bypass: [".corp.local"] })).toBe(false);
+  });
+
+  it("H281b: keeps CORE_STACK_DESCRIPTORS free of IM terminology, camelCase mcpHttp, and raw library names in primary copy", () => {
+    for (const item of CORE_STACK_DESCRIPTORS) {
+      const visible = `${item.label} ${item.scope} ${item.unsupportedNote ?? ""}`;
+      expect(visible).not.toMatch(/\bIM\b/);
+      expect(visible).not.toContain("mcpHttp");
+      expect(visible).not.toMatch(/\b(?:httpx|requests|ddgs|aiohttp)\b/);
+    }
+    const aiohttp = CORE_STACK_DESCRIPTORS.find((d) => d.key === "aiohttp");
+    expect(aiohttp?.scope).toBe("消息平台接入与异步插件会话");
+    const mcp = CORE_STACK_DESCRIPTORS.find((d) => d.key === "mcpHttp");
+    expect(mcp?.label).toBe("远程 MCP 服务");
   });
 });

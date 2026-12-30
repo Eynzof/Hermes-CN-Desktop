@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1044,5 +1046,68 @@ describe("SubagentDrilldown (Layer 3)", () => {
       expect(screen.getByText("续聊追加行")).toBeTruthy();
     });
     expect(scrollEl.scrollTop).toBe(90);
+  });
+
+  it("H281b: clears floating toolbar via top inset, uses @container (max-width: 720px), hides transcript x-overflow, and removes raw RPC/jargon from footer", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/subagent-drilldown.module.css"),
+      "utf8",
+    );
+    expect(css).toContain("padding-top: var(--h-preview-rail-top-inset, var(--h-shell-top-strip-h, 44px));");
+    expect(css).toContain("@container (max-width: 720px)");
+    expect(css).not.toContain("@media (max-width: 720px)");
+    expect(css).toMatch(/\.head\s*\{[^}]*flex-wrap:\s*wrap;/s);
+    expect(css).toMatch(/\.transcriptScroll\s*\{[^}]*overflow-x:\s*hidden;/s);
+
+    const store = makeOpenStore();
+    rpcMocks.requestSubagentTranscript.mockResolvedValue({
+      session_id: "sess-1",
+      subagent_id: "sa-copy",
+      available: true,
+      running: true,
+      next_cursor: null,
+      reset: false,
+      rows: [],
+    });
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-copy"
+          subagents={[makeSubagent({ id: "sa-copy", status: "running" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    const runningText = screen.getByTestId("subagent-drilldown").textContent ?? "";
+    expect(runningText).not.toContain("subagent.steer");
+    expect(runningText).not.toContain("subagent.continue");
+    expect(runningText).not.toContain("切换兄弟");
+    expect(runningText).toContain("插话引导将在下一轮工具调用前生效");
+    expect(runningText).toContain("切换同批子任务");
+
+    rerender(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-copy"
+          subagents={[makeSubagent({ id: "sa-copy", status: "completed" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    const doneText = screen.getByTestId("subagent-drilldown").textContent ?? "";
+    expect(doneText).not.toContain("subagent.steer");
+    expect(doneText).not.toContain("subagent.continue");
+    expect(doneText).not.toContain("切换兄弟");
+    expect(doneText).toContain("继续对话将恢复完整上下文与原工作目录");
+    expect(doneText).toContain("切换同批子任务");
   });
 });

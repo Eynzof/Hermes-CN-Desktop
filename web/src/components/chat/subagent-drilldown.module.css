@@ -7,6 +7,8 @@
   z-index: 24;
   display: flex;
   flex-direction: column;
+  padding-top: var(--h-preview-rail-top-inset, var(--h-shell-top-strip-h, 44px));
+  box-sizing: border-box;
   background: var(--h-bg-canvas);
   color: var(--h-text);
   font-family: var(--h-font-ui);
@@ -45,8 +47,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 12px 20px;
+  border-top: 1px solid var(--h-line-soft);
   border-bottom: 1px solid var(--h-line);
   background: var(--h-bg-canvas);
 }
@@ -56,7 +60,7 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 160px;
 }
 
 .backBtn {
@@ -95,10 +99,12 @@
 }
 
 .headRight {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
 }
 
 .stepper {
@@ -249,6 +255,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   padding: 20px 24px;
 }
@@ -350,7 +357,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   font-size: 11px;
   color: var(--h-text-4);
 }
@@ -365,7 +373,7 @@
   line-height: 1.5;
 }
 
-@media (max-width: 720px) {
+@container (max-width: 720px) {
   .overlay[data-layout="drawer"] {
     width: 100%;
     left: 0;
