@@ -3,7 +3,10 @@ import {
   RemoteConfigManifestSchema,
   RemoteProvidersV2Schema,
   RemoteRecommendationsFeedSchema,
+  parseRemoteAnnouncementsFeed,
   type RemoteConfigModuleName,
+  type RemoteErrorHints,
+  type RemoteMcpDirectory,
   type RemoteRecommendationsFeed,
 } from "@hermes/protocol";
 import {
@@ -14,7 +17,6 @@ import {
 } from "@/lib/about-config";
 import {
   EMPTY_ANNOUNCEMENTS_FEED,
-  parseAnnouncementsFeed,
   type AnnouncementsFeed,
 } from "@/lib/announcements-feed";
 import {
@@ -71,7 +73,17 @@ export const UNVERIFIED_LKG_TRUST: VerifiedLkgTrust = {
   verifiedModules: new Set(),
 };
 
+/** Constructed only after verifying the extension signature and all known module bytes. */
+export interface VerifiedRemoteConfigExtensions {
+  scopeKey: string;
+  revision: string;
+  verified: true;
+  mcpDirectory: RemoteMcpDirectory | null;
+  errorHints: RemoteErrorHints | null;
+}
+
 export interface RemoteConfigState {
+  extensions: VerifiedRemoteConfigExtensions | null;
   channel: RemoteConfigChannel;
   /** Canonical `(channel, sorted mirror URLs)` scope key that produced this snapshot (P2-4). */
   scopeKey?: string;
@@ -195,7 +207,7 @@ export function isCachedModuleDataStructurallyValid(
       case "recommendations":
         return RemoteRecommendationsFeedSchema.safeParse(data).success;
       case "announcements":
-        return parseAnnouncementsFeed(data) !== null;
+        return parseRemoteAnnouncementsFeed(data) !== null;
       case "changelog":
         return parseChangelogFeed(data) !== null;
       case "about":
@@ -223,6 +235,7 @@ function syncRemoteTelemetryIds(catalog: ProviderCatalog, verified: boolean): vo
 export function buildBundledRemoteConfigState(): RemoteConfigState {
   return {
     channel: "stable",
+    extensions: null,
     revision: null,
     manifestVerified: false,
     announcementsLoaded: false,
@@ -355,7 +368,7 @@ export function buildStateFromLkgCache(
   let announcementsVerified = false;
   if (lkg.modules.announcements) {
     try {
-      const parsed = parseAnnouncementsFeed(readModulePayload("announcements"));
+      const parsed = parseRemoteAnnouncementsFeed(readModulePayload("announcements"));
       if (parsed) {
         announcements = parsed;
         announcementsLoaded = true;
@@ -528,6 +541,12 @@ export function getRemoteConfigState(): RemoteConfigState {
   return currentState;
 }
 
+/** Replacing the core snapshot must not drop a separately verified snapshot in the same scope. */
+export function retainScopedExtensions(next: RemoteConfigState): RemoteConfigState {
+  const extensions = currentState.extensions;
+  return extensions && extensions.scopeKey === next.scopeKey ? { ...next, extensions } : next;
+}
+
 export function setRemoteConfigState(
   updater: RemoteConfigState | ((prev: RemoteConfigState) => RemoteConfigState),
   options?: { metadataOnly?: boolean },
@@ -574,6 +593,9 @@ remoteConfigStateBaseAtom.onMount = (setValue) => {
 };
 
 export const remoteConfigStateAtom = atom((get) => get(remoteConfigStateBaseAtom));
+export const remoteConfigExtensionsAtom = atom((get) =>
+  isCommunityFeaturesEnabled() ? get(remoteConfigStateBaseAtom).extensions : null,
+);
 export const remoteConfigProvidersAtom = atom((get) => get(remoteConfigStateBaseAtom).providers);
 export const remoteConfigAboutAtom = atom((get) => get(remoteConfigStateBaseAtom).about);
 export const remoteConfigChangelogAtom = atom((get) => get(remoteConfigStateBaseAtom).changelog);

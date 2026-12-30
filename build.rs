@@ -61,6 +61,9 @@ fn is_community_build_isolated(defaults: &Value, identity: &Value) -> bool {
         "control_hosts",
         "download_hosts",
         "update_repository",
+        "model_catalog_url",
+        "skills_registry_url",
+        "skills_registry_root_key",
     ];
     let community_control_hosts: Vec<String> = defaults["control_hosts"]
         .as_str()
@@ -150,7 +153,14 @@ fn compile_identity() {
     }
     // Enforce unified community isolation in Rust identical to Vite `webIdentity`.
     if is_community_build_isolated(&defaults, &identity) {
-        identity["remote_config_public_key_pem"] = Value::String(String::new());
+        for field in [
+            "remote_config_public_key_pem",
+            "model_catalog_url",
+            "skills_registry_url",
+            "skills_registry_root_key",
+        ] {
+            identity[field] = Value::String(String::new());
+        }
     }
     // A CLI-only identifier override would otherwise still drain and update
     // the Community runtime. Keep the existing staging signing-key override.

@@ -200,6 +200,12 @@ const tauriBridge = {
     return invokeCommand("verify_remote_config_manifest", { input });
   },
 
+  async verifyRemoteConfigExtensionsManifest(
+    input: VerifyRemoteConfigManifestInput,
+  ): Promise<VerifyRemoteConfigManifestResult> {
+    return invokeCommand("verify_remote_config_extensions_manifest", { input });
+  },
+
   async uploadFile(input: FileUploadInput): Promise<ApiRequestResult> {
     const base64 = arrayBufferToBase64(input.data);
     return invokeCommand("upload_file", {

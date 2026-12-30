@@ -5,6 +5,7 @@ import {
   RemoteProvidersV2Schema,
   type RemoteConfigManifest,
   type RemoteConfigManifestModule,
+  type RemoteConfigExtensionName,
   type RemoteConfigModuleName,
 } from "@hermes/protocol";
 import { BUILTIN_PROVIDER_CATALOG_VERSION } from "@/lib/provider-catalog";
@@ -140,7 +141,9 @@ export async function withMirrorAttemptSignal<T>(
     }, timeoutMs);
   }
   try {
-    return await work(controller.signal);
+    const result = await work(controller.signal);
+    if (controller.signal.aborted) throw abortError();
+    return result;
   } catch (error) {
     if (parentSignal?.aborted) {
       throw abortError();
@@ -207,21 +210,22 @@ export async function resolveCachedManifestProvenance(
  * Because SHA-256 pins the exact wire payload, falling back to another mirror origin
  * for a failed/tampered/timed-out module is 100% cryptographically safe.
  */
-export async function fetchModuleWithMirrorFallback(params: {
-  name: RemoteConfigModuleName;
-  modMeta: RemoteConfigManifestModule;
-  manifestVerified: boolean;
+export async function fetchModuleWithMirrorFallback<T>(params: {
+  name: RemoteConfigModuleName | RemoteConfigExtensionName;
+  modMeta: Pick<RemoteConfigManifestModule, "path" | "sha256" | "bytes">;
+  maxBytes: number;
+  parse: (data: unknown) => T | null | Promise<T | null>;
   manifestMirrorOrder: readonly string[];
   mirrorTimeoutMs?: number;
   signal?: AbortSignal;
   isReset: () => boolean;
 }): Promise<
-  | { status: "ok"; data: unknown; rawBase64: string }
+  | { status: "ok"; data: T; rawBase64: string }
   | { status: "aborted_by_reset" }
   | { status: "aborted_by_signal" }
   | { status: "failed" }
 > {
-  const { name, modMeta, manifestVerified, manifestMirrorOrder, mirrorTimeoutMs, signal, isReset } =
+  const { name, modMeta, maxBytes, parse, manifestMirrorOrder, mirrorTimeoutMs, signal, isReset } =
     params;
 
   for (let i = 0; i < manifestMirrorOrder.length; i += 1) {
@@ -235,7 +239,7 @@ export async function fetchModuleWithMirrorFallback(params: {
     try {
       const modRes = await withMirrorAttemptSignal(signal, timeoutMs, modUrl, (attemptSignal) =>
         fetchExternalConditionalJSON<unknown>(modUrl, {
-          maxBytes: REMOTE_CONFIG_SIZE_LIMITS[name],
+          maxBytes,
           signal: attemptSignal,
           verifyRaw: async (rawBytes, rawSha256Hint) => {
             const check = await verifyModuleRawBytes(rawBytes, modMeta, rawSha256Hint);
@@ -251,7 +255,7 @@ export async function fetchModuleWithMirrorFallback(params: {
 
       // SHA-256 + byte length already matched exact manifest digest; schema failure cannot be
       // repaired by fetching identical bytes from another mirror.
-      const validated = await parseAndValidateModulePayload(name, modRes.data, manifestVerified);
+      const validated = await parse(modRes.data);
       if (isReset()) return { status: "aborted_by_reset" };
       if (signal?.aborted) return { status: "aborted_by_signal" };
       if (validated === null) return { status: "failed" };
@@ -354,6 +358,7 @@ export async function prepareUpdatedAttemptForManifest(params: {
       manifestVerified,
     );
     if (isReset()) return { status: "aborted_by_reset" };
+    if (signal?.aborted) return { status: "aborted_by_signal" };
     if (reverifiedCache) {
       nextModules[name] = {
         sha256: modMeta.sha256,
@@ -376,14 +381,15 @@ export async function prepareUpdatedAttemptForManifest(params: {
     const modFetch = await fetchModuleWithMirrorFallback({
       name,
       modMeta,
-      manifestVerified,
+      maxBytes: REMOTE_CONFIG_SIZE_LIMITS[name],
+      parse: (data) => parseAndValidateModulePayload(name, data, manifestVerified),
       manifestMirrorOrder: moduleMirrorOrder,
       mirrorTimeoutMs,
       signal,
       isReset,
     });
-    if (modFetch.status === "aborted_by_reset") return { status: "aborted_by_reset" };
-    if (modFetch.status === "aborted_by_signal") return { status: "aborted_by_signal" };
+    if (isReset() || modFetch.status === "aborted_by_reset") return { status: "aborted_by_reset" };
+    if (signal?.aborted || modFetch.status === "aborted_by_signal") return { status: "aborted_by_signal" };
     if (modFetch.status === "failed") {
       anyModuleFailed = true;
       failedModuleCount += 1;

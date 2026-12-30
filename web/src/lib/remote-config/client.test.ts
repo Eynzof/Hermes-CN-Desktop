@@ -20,6 +20,7 @@ import {
   resolveRemoteConfigManifestUrls,
   sha256HexBytes,
   startRemoteConfigPoller,
+  subscribeRemoteConfigState,
   writeRemoteConfigLkgCache,
 } from "./index";
 
@@ -2852,5 +2853,69 @@ describe("Shanghai Hub primary + Cloudflare automatic failover (D5)", () => {
       verified: true,
       manifestUrl: SHANGHAI_MANIFEST_URL,
     });
+  });
+});
+
+describe("core and extensions integration", () => {
+  it("keeps all six modules verified across future items, missing extensions, 304 and restart", async () => {
+    const fixture = await buildSignedTestFixture({ criticalAnnouncement: true });
+    for (const [name, key, change] of [
+      ["recommendations", "placements", { slot: "future.slot" }],
+      ["announcements", "announcements", { category: "future" }],
+    ] as const) {
+      const payload = JSON.parse(fixture.moduleBodies[name]!);
+      payload[key].unshift({ ...payload[key][0], ...change, id: "future-item" });
+      const body = JSON.stringify(payload);
+      const wire = await makeRawExternalResponse(body);
+      fixture.moduleBodies[name] = body;
+      const modules = fixture.manifest.modules as Record<string, Record<string, unknown>>;
+      modules[name] = { ...modules[name], sha256: wire.rawSha256, bytes: wire.rawBytesLen };
+    }
+    wireProbeResponses(fixture, { verifyResult: { verified: true, configured: true } });
+    const verify = vi.fn();
+    Object.assign(window.hermesDesktop!, { verifyRemoteConfigExtensionsManifest: verify });
+    const result = await refreshRemoteConfig();
+    expect(result).toMatchObject({ status: "updated", verified: true });
+    expect(result.status === "updated" && result.fetchedModules).toHaveLength(6);
+    expect(mockExternalRequest.mock.calls.slice(-2).map(([input]) => input.path)).toEqual([
+      SHANGHAI_MANIFEST_URL.replace("manifest.json", "extensions.json"),
+      CLOUDFLARE_MANIFEST_URL.replace("manifest.json", "extensions.json"),
+    ]);
+    expect(verify).not.toHaveBeenCalled();
+    expect(getRemoteConfigState()).toMatchObject({ extensions: null, lastError: null, manifestVerified: true });
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "not-modified", verified: true });
+    __resetRemoteConfigClientForTests();
+    expect(await hydrateVerifiedRemoteConfigFromLkg()).toBe(true);
+    const state = getRemoteConfigState();
+    expect(state.recommendations.placements.map((item) => item.id)).toEqual(["rec-web-remote-2026"]);
+    expect(state.announcements.items.map((item) => item.id)).toEqual(["ann-2026-12-31"]);
+  });
+
+  it("publishes the in-flight promise before a synchronous store subscriber can join", async () => {
+    const fixture = await buildSignedTestFixture();
+    wireProbeResponses(fixture, { verifyResult: { verified: true, configured: true } });
+    let nested: ReturnType<typeof refreshRemoteConfig> | undefined;
+    const unsubscribe = subscribeRemoteConfigState(() => {
+      if (getRemoteConfigState().refreshing && !nested) nested = refreshRemoteConfig();
+    });
+    try {
+      const outer = refreshRemoteConfig();
+      expect((await outer).status).toBe("updated");
+      expect(nested).toBe(outer);
+      expect(mockExternalRequest).toHaveBeenCalledTimes(7);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("does not carry a stale ETag through a changed 200 response without an ETag", async () => {
+    const one = await buildSignedTestFixture({ revision: "2026.12.31.1" });
+    const two = await buildSignedTestFixture({ revision: "2026.12.31.2" });
+    wireProbeResponses(one, { verifyResult: { configured: true, verified: true } });
+    await refreshRemoteConfig();
+    expect(readRemoteConfigLkgCache()?.etag).toBeDefined();
+    mockExternalRequest.mockResolvedValueOnce(await makeRawExternalResponse(JSON.stringify(two.manifest)));
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "updated", revision: "2026.12.31.2" });
+    expect(readRemoteConfigLkgCache()?.etag).toBeUndefined();
   });
 });

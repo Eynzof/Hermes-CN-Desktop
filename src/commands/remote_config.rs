@@ -160,6 +160,42 @@ pub fn build_canonical_manifest_payload(
     Ok(lines.join("\n").into_bytes())
 }
 
+/// The extension manifest signs the whole map, including names unknown to this
+/// release. BTreeMap iteration is ASCII order for the restricted key alphabet.
+pub fn build_canonical_extensions_manifest_payload(
+    input: &VerifyRemoteConfigManifestInput,
+) -> Result<Vec<u8>, String> {
+    if input.schema_version != 1 || !matches!(input.channel.as_str(), "stable" | "canary") {
+        return Err("invalid extensions schema or channel".to_string());
+    }
+    if input.modules.len() > 32 {
+        return Err("too many extension modules".to_string());
+    }
+    let mut lines = vec![
+        "hermes-remote-config-ext-v1".to_string(),
+        input.schema_version.to_string(),
+        input.channel.clone(),
+        validate_single_line_token(&input.revision, "revision", false)?.to_string(),
+        validate_single_line_token(&input.published_at, "publishedAt", false)?.to_string(),
+    ];
+    for (name, entry) in &input.modules {
+        if !(2..=48).contains(&name.len())
+            || !name.as_bytes()[0].is_ascii_lowercase()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        {
+            return Err("invalid extension module name".to_string());
+        }
+        let version = validate_single_line_token(&entry.version, "module.version", true)?;
+        if !is_valid_sha256_hex(&entry.sha256) || entry.bytes > 512 * 1024 {
+            return Err(format!("invalid extension metadata for {name}"));
+        }
+        lines.push(format!("{name}:{version}:{}:{}", entry.sha256, entry.bytes));
+    }
+    Ok(lines.join("\n").into_bytes())
+}
+
 /// Extracts one or more SPKI Ed25519 public key PEM blocks from a configured
 /// key bundle string to support zero-downtime key rotation.
 ///
@@ -205,6 +241,29 @@ pub fn extract_public_key_pems(raw: &str) -> Result<Vec<String>, String> {
 pub fn verify_remote_config_manifest_with_key(
     input: &VerifyRemoteConfigManifestInput,
     public_key_pem_bundle: &str,
+) -> VerifyRemoteConfigManifestResult {
+    verify_manifest_signature(
+        input,
+        public_key_pem_bundle,
+        build_canonical_manifest_payload,
+    )
+}
+
+pub fn verify_remote_config_extensions_manifest_with_key(
+    input: &VerifyRemoteConfigManifestInput,
+    public_key_pem_bundle: &str,
+) -> VerifyRemoteConfigManifestResult {
+    verify_manifest_signature(
+        input,
+        public_key_pem_bundle,
+        build_canonical_extensions_manifest_payload,
+    )
+}
+
+fn verify_manifest_signature(
+    input: &VerifyRemoteConfigManifestInput,
+    public_key_pem_bundle: &str,
+    canonical_payload: fn(&VerifyRemoteConfigManifestInput) -> Result<Vec<u8>, String>,
 ) -> VerifyRemoteConfigManifestResult {
     let pems = match extract_public_key_pems(public_key_pem_bundle) {
         Ok(blocks) if blocks.is_empty() => {
@@ -280,7 +339,7 @@ pub fn verify_remote_config_manifest_with_key(
     };
     let _ = decoded;
 
-    let payload = match build_canonical_manifest_payload(input) {
+    let payload = match canonical_payload(input) {
         Ok(bytes) => bytes,
         Err(reason) => {
             return VerifyRemoteConfigManifestResult {
@@ -319,6 +378,16 @@ pub fn verify_remote_config_manifest(
     input: VerifyRemoteConfigManifestInput,
 ) -> AppResult<VerifyRemoteConfigManifestResult> {
     Ok(verify_remote_config_manifest_with_key(
+        &input,
+        APP_IDENTITY.remote_config_public_key_pem,
+    ))
+}
+
+#[tauri::command]
+pub fn verify_remote_config_extensions_manifest(
+    input: VerifyRemoteConfigManifestInput,
+) -> AppResult<VerifyRemoteConfigManifestResult> {
+    Ok(verify_remote_config_extensions_manifest_with_key(
         &input,
         APP_IDENTITY.remote_config_public_key_pem,
     ))
@@ -400,6 +469,120 @@ mod tests {
             key_id: "rc-2026-v1".to_string(),
             value: base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
         });
+    }
+
+    #[test]
+    fn extension_payload_signs_unknown_modules_in_ascii_order_and_fails_closed() {
+        let (key, pem) = keypair(42);
+        let (_, other) = keypair(43);
+        let mut manifest = sample_manifest();
+        let meta = manifest.modules["about"].clone();
+        manifest.modules.clear();
+        let header = "hermes-remote-config-ext-v1\n1\nstable\n2026.12.30.1\n2026-12-30T04:00:00Z";
+        assert_eq!(
+            build_canonical_extensions_manifest_payload(&manifest).unwrap(),
+            header.as_bytes()
+        );
+        for name in ["mcp-directory", "future0", "future-module", "error-hints"] {
+            manifest.modules.insert(name.into(), meta.clone());
+        }
+        let line = format!("{}:{}:{}", meta.version, meta.sha256, meta.bytes);
+        let expected = format!(
+            "{header}\nerror-hints:{line}\nfuture-module:{line}\nfuture0:{line}\nmcp-directory:{line}"
+        );
+        assert_eq!(
+            build_canonical_extensions_manifest_payload(&manifest).unwrap(),
+            expected.as_bytes()
+        );
+        manifest.signature = Some(RemoteConfigSignatureInput {
+            algorithm: "ed25519".into(),
+            key_id: "rc-2026-v1".into(),
+            value: base64::engine::general_purpose::STANDARD
+                .encode(key.sign(expected.as_bytes()).to_bytes()),
+        });
+        let verify = verify_remote_config_extensions_manifest_with_key;
+        assert!(verify(&manifest, &format!("{other}{pem}")).verified);
+        assert!(!verify(&manifest, &format!("{pem}junk")).verified);
+        assert!(
+            !verify(
+                &manifest,
+                &format!("{pem}{PEM_BEGIN_MARKER}\nAAAA\n{PEM_END_MARKER}")
+            )
+            .verified
+        );
+        assert!(!verify(&manifest, "").configured);
+        assert!(!verify_remote_config_manifest_with_key(&manifest, &pem).verified);
+        manifest.modules.get_mut("future0").unwrap().bytes += 1;
+        assert!(!verify(&manifest, &pem).verified);
+
+        let mut core = sample_manifest();
+        sign_manifest(&key, &mut core);
+        assert!(!verify(&core, &pem).verified);
+    }
+
+    #[test]
+    fn extensions_match_node_crypto_signatures_for_empty_and_future_modules() {
+        // Independent Node crypto.sign(null, Buffer.from(lines.join("\n")), key) fixtures.
+        let pem = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5/3evh2dRBZsqfuK5C39ssTDu8ExcsbVZ928+dXGbCQ=\n-----END PUBLIC KEY-----\n";
+        let mut input = VerifyRemoteConfigManifestInput {
+            schema_version: 1,
+            channel: "canary".into(),
+            revision: "2026.12.31.1".into(),
+            published_at: "2026-12-31T00:00:00Z".into(),
+            modules: BTreeMap::new(),
+            signature: Some(RemoteConfigSignatureInput {
+                algorithm: "ed25519".into(),
+                key_id: "rc-2026-v1".into(),
+                value: "isl6QPIjPap6UM64HgF5uKmq8vHUEdkWy4zXuHN9eMk/obJlLbz70sNo/bgJJ5AxQuzAsyoNHsmVgOPqxdKjBw==".into(),
+            }),
+        };
+        assert!(verify_remote_config_extensions_manifest_with_key(&input, pem).verified);
+        for name in ["mcp-directory", "future-2", "error-hints"] {
+            input.modules.insert(
+                name.into(),
+                RemoteConfigManifestModuleInput {
+                    version: input.revision.clone(),
+                    sha256: "a".repeat(64),
+                    bytes: 128,
+                },
+            );
+        }
+        input.signature.as_mut().unwrap().value = "qYM2ZccEEW4EoucDKOngaqnnh1UeDawgMnxWaN36kINoxALi9utVUvlmZ+ih72JSARxkCz+Cq0uQv4G+bReBBA==".into();
+        assert!(verify_remote_config_extensions_manifest_with_key(&input, pem).verified);
+    }
+
+    #[test]
+    fn extension_manifest_rejects_invalid_names_count_and_fields() {
+        let mut input = sample_manifest();
+        let meta = input.modules["about"].clone();
+        let build = build_canonical_extensions_manifest_payload;
+        for invalid in [
+            "",
+            "a",
+            "-ab",
+            "2x",
+            "AA",
+            "a_b",
+            "a.b",
+            "a/b",
+            "a\nb",
+            "a中",
+            &"a".repeat(49),
+        ] {
+            input.modules = BTreeMap::from([(invalid.to_owned(), meta.clone())]);
+            assert!(build(&input).is_err());
+        }
+        input.modules = (0..32).map(|i| (format!("a{i}"), meta.clone())).collect();
+        assert!(build(&input).is_ok());
+        input.modules.insert("a".repeat(48), meta.clone());
+        assert!(build(&input).is_err());
+        input.modules.remove("a0");
+        assert!(build(&input).is_ok());
+        input.modules.get_mut("a1").unwrap().version = "1:injected".into();
+        assert!(build(&input).is_err());
+        input.modules.get_mut("a1").unwrap().version = "1".into();
+        input.modules.get_mut("a1").unwrap().bytes = 512 * 1024 + 1;
+        assert!(build(&input).is_err());
     }
 
     #[test]

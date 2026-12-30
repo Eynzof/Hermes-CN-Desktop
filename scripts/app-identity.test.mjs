@@ -6,7 +6,40 @@ import { devRuntimeRoot, runtimeRootEnv } from "./dev-runtime-root.mjs";
 const example = { HERMES_DESKTOP_APP_IDENTIFIER: "org.example.reader" };
 const sources = ["site_base_url", "shell_update_endpoint", "release_manifest_url", "runtime_base_url", "ui_base_url",
   "download_url", "control_hosts", "download_hosts", "update_repository", "updater_pubkey",
-  "runtime_public_key_pem", "ui_public_key_pem", "remote_config_public_key_pem"];
+  "runtime_public_key_pem", "ui_public_key_pem", "remote_config_public_key_pem",
+  "model_catalog_url", "skills_registry_url", "skills_registry_root_key"];
+
+test("only official community builds keep the model catalog and both registry pins", () => {
+  const pins = {
+    model_catalog_url: "https://hermes-hub.wanderminds.cn/config/v1/model-catalog.json",
+    skills_registry_url: "https://hermes-hub.wanderminds.cn",
+    skills_registry_root_key: "QesTTLLbNJwo/dyrhtS6d8m7gbRl7nBPIwIWyLn8aPU=",
+  };
+  const overrides = {};
+  for (const [name, value] of Object.entries(pins)) {
+    assert.equal(resolveAppIdentity({})[name], value);
+    overrides["HERMES_DESKTOP_" + name.toUpperCase()] = value;
+  }
+  for (const isolated of [
+    example,
+    { HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS: "1" },
+    { HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS: " TRUE " },
+    { HERMES_DESKTOP_SITE_BASE_URL: "https://enterprise.example.test" },
+    { HERMES_DESKTOP_UI_BASE_URL: "https://enterprise.example.test/ui" },
+    { HERMES_DESKTOP_MODEL_CATALOG_URL: "https://catalog.example.test" },
+    { HERMES_DESKTOP_SKILLS_REGISTRY_URL: "https://skills.example.test" },
+    { HERMES_DESKTOP_SKILLS_REGISTRY_ROOT_KEY: "other" },
+  ]) {
+    const env = { ...overrides, ...isolated };
+    const identity = resolveAppIdentity(env);
+    for (const field of [...Object.keys(pins), "remote_config_public_key_pem"]) {
+      assert.equal(identity[field], "", field);
+    }
+    const renderer = webIdentity(identity, env);
+    assert.equal(renderer.communityFeaturesEnabled, false);
+    assert.doesNotMatch(JSON.stringify({ identity, renderer }), /wanderminds|QesTTLLb/i);
+  }
+});
 
 test("one identifier isolates every OS namespace, including dev and inherited overrides", () => {
   assert.deepEqual(resolveAppIdentity({}), community);

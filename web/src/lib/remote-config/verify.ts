@@ -1,4 +1,4 @@
-import type { RemoteConfigManifest, RemoteConfigManifestModule } from "@hermes/protocol";
+import type { RemoteConfigExtensionsManifest, RemoteConfigManifest, RemoteConfigManifestModule } from "@hermes/protocol";
 import type { VerifyRemoteConfigManifestInput } from "@/lib/runtime";
 
 export type ManifestVerificationDecision =
@@ -83,7 +83,9 @@ export async function verifyModuleRawBytes(
   return { ok: true };
 }
 
-function toRustVerifyInput(manifest: RemoteConfigManifest): VerifyRemoteConfigManifestInput {
+function toRustVerifyInput(
+  manifest: RemoteConfigManifest | RemoteConfigExtensionsManifest,
+): VerifyRemoteConfigManifestInput {
   const modules: VerifyRemoteConfigManifestInput["modules"] = {};
   for (const [name, mod] of Object.entries(manifest.modules)) {
     modules[name] = {
@@ -100,6 +102,20 @@ function toRustVerifyInput(manifest: RemoteConfigManifest): VerifyRemoteConfigMa
     modules,
     ...(manifest.signature ? { signature: manifest.signature } : {}),
   };
+}
+
+/** Extensions have no unsigned fallback, including on offline hydration. */
+export async function verifyExtensionsManifestWithRust(
+  manifest: RemoteConfigExtensionsManifest,
+): Promise<boolean> {
+  try {
+    const result = await window.hermesDesktop?.verifyRemoteConfigExtensionsManifest?.(
+      toRustVerifyInput(manifest),
+    );
+    return result?.configured === true && result.verified === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

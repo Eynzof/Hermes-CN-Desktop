@@ -31,6 +31,9 @@ pub struct AppIdentity {
     pub updater_pubkey: &'static str,
     pub runtime_public_key_pem: &'static str,
     pub ui_public_key_pem: &'static str,
+    pub model_catalog_url: &'static str,
+    pub skills_registry_url: &'static str,
+    pub skills_registry_root_key: &'static str,
     pub remote_config_public_key_pem: &'static str,
 }
 
@@ -67,6 +70,9 @@ pub const IDENTITY_ENV_KEYS: &[&str] = &[
     "HERMES_DESKTOP_UPDATER_PUBKEY",
     "HERMES_DESKTOP_RUNTIME_PUBLIC_KEY_PEM",
     "HERMES_DESKTOP_UI_PUBLIC_KEY_PEM",
+    "HERMES_DESKTOP_MODEL_CATALOG_URL",
+    "HERMES_DESKTOP_SKILLS_REGISTRY_URL",
+    "HERMES_DESKTOP_SKILLS_REGISTRY_ROOT_KEY",
     "HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM",
     "HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS",
     "HERMES_BAKED_SHELL_UPDATE_ENDPOINT",

@@ -16,7 +16,9 @@ const legacy = {
   ui_public_key_pem: "HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT",
 };
 const urlFields = ["site_base_url", "release_manifest_url", "runtime_base_url", "ui_base_url", "download_url", "shell_update_endpoint"];
-const sourceFields = [...urlFields, "control_hosts", "download_hosts", "update_repository"];
+// These three defaults form a pinned community source. A different value isolates the build.
+const hubFields = ["model_catalog_url", "skills_registry_url", "skills_registry_root_key"];
+const sourceFields = [...urlFields, "control_hosts", "download_hosts", "update_repository", ...hubFields];
 const updateFields = [
   ...sourceFields,
   "updater_pubkey",
@@ -160,6 +162,7 @@ export function resolveAppIdentity(env = process.env) {
   // `remote_config_public_key_pem` in Rust to stay 100% aligned with Vite isolation.
   if (isCommunityBuildIsolated(identity, env)) {
     identity.remote_config_public_key_pem = "";
+    for (const field of hubFields) identity[field] = "";
   }
   for (const field of urlFields) {
     if (identity[field]) checkedUrl(identity[field], field);
@@ -188,7 +191,7 @@ export function resolveAppIdentity(env = process.env) {
   return identity;
 }
 
-const SHANGHAI_HUB_BASE_URL = "https://hermes-hub.wanderminds.cn";
+const SHANGHAI_HUB_BASE_URL = community.skills_registry_url;
 
 // Only expose fields needed by the renderer. Changing the distribution site
 // must never implicitly redirect usage reports to the new host.
