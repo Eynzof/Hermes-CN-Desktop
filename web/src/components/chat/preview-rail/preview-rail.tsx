@@ -34,7 +34,6 @@ import {
   type PreviewRailSelection,
 } from "@/stores/preview-rail";
 import { resolvePersistentSessionId } from "@/lib/session-map";
-import { sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
 import { useConfirm } from "@/lib/use-confirm";
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import type { SubagentProgress } from "@/stores/subagents";
@@ -105,7 +104,6 @@ const MIN_CHAT_COLUMN_WIDTH = 360;
 const MIN_EXPANDED_CHAT_COLUMN_WIDTH = 260;
 const WIDE_EXPANDED_THRESHOLD = 1000;
 const MIN_CLAMPED_RAIL_WIDTH = DEFAULT_MIN_PANEL_WIDTH;
-export const NARROW_RAIL_AUTO_COLLAPSE_SIDEBAR_WIDTH = 1040;
 
 export type RailClampMode = "default" | "expanded";
 
@@ -181,22 +179,10 @@ export function PreviewRail({
   const panelRef = useRef<HTMLElement>(null);
 
   const setDismissedSessions = useSetAtom(previewRailDismissedSessionsAtom);
-  const [sidebarCollapsed, setSidebarCollapsed] = useAtom(sidebarCollapsedAtom);
   const [isWide, setIsWide] = useState(false);
   const [hasUserDragged, setHasUserDragged] = useState(false);
   const [hostWidth, setHostWidth] = useState<number | undefined>(undefined);
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerWidth : 0,
-  );
   const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
-  const sidebarCollapsedRef = useRef(sidebarCollapsed);
-  sidebarCollapsedRef.current = sidebarCollapsed;
-  const prevSidebarCollapsedRef = useRef(sidebarCollapsed);
-  const autoCollapsedSidebarRef = useRef(false);
-  const prevNarrowGuardRef = useRef<{ open: boolean; narrow: boolean }>({
-    open: false,
-    narrow: false,
-  });
   const maxDragWidth = clampRailWidth(840, hostWidth, "expanded");
   const { width: draggedWidth, resizing, hasPersistedWidth, onResizeStart } = usePanelWidth(
     DEFAULT_RAIL_WIDTH,
@@ -298,7 +284,6 @@ export function PreviewRail({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const sync = () => {
-      setViewportWidth(window.innerWidth);
       const parentWidth = shellRef.current?.parentElement?.clientWidth;
       if (parentWidth && parentWidth > 0) {
         setHostWidth(parentWidth);
@@ -318,44 +303,6 @@ export function PreviewRail({
       ro?.disconnect();
     };
   }, [isWide]);
-
-  // At <= 1040px viewport width, auto-collapse the left sidebar when opening PreviewRail
-  // so the chat column stays >= 360px, and restore it when closed/widened unless overridden.
-  useEffect(() => {
-    const isNarrowViewport =
-      viewportWidth > 0 && viewportWidth <= NARROW_RAIL_AUTO_COLLAPSE_SIDEBAR_WIDTH;
-    const prev = prevNarrowGuardRef.current;
-    const justEnteredNarrowOpen =
-      isOpen && isNarrowViewport && (!prev.open || !prev.narrow);
-    prevNarrowGuardRef.current = { open: isOpen, narrow: isNarrowViewport };
-
-    if (justEnteredNarrowOpen) {
-      if (!sidebarCollapsedRef.current) {
-        autoCollapsedSidebarRef.current = true;
-        setSidebarCollapsed(true);
-      }
-    } else if ((!isOpen || !isNarrowViewport) && autoCollapsedSidebarRef.current) {
-      autoCollapsedSidebarRef.current = false;
-      setSidebarCollapsed(false);
-    }
-  }, [isOpen, setSidebarCollapsed, viewportWidth]);
-
-  useEffect(() => {
-    if (prevSidebarCollapsedRef.current && !sidebarCollapsed && autoCollapsedSidebarRef.current) {
-      autoCollapsedSidebarRef.current = false;
-    }
-    prevSidebarCollapsedRef.current = sidebarCollapsed;
-  }, [sidebarCollapsed]);
-
-  useEffect(
-    () => () => {
-      if (autoCollapsedSidebarRef.current) {
-        autoCollapsedSidebarRef.current = false;
-        setSidebarCollapsed(false);
-      }
-    },
-    [setSidebarCollapsed],
-  );
 
   useEffect(() => {
     if (!isOpen || !onClose) return;

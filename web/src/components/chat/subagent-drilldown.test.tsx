@@ -222,6 +222,13 @@ describe("SubagentDrilldown (Layer 3)", () => {
             display_kind: "steer",
             text: "顺便检查一下退避上限",
           },
+          {
+            row_id: 13,
+            role: "user",
+            row_kind: "message",
+            display_kind: "continue",
+            text: "补充记录重试间隔",
+          },
         ],
       })
       .mockResolvedValueOnce({
@@ -288,9 +295,15 @@ describe("SubagentDrilldown (Layer 3)", () => {
     expect(diffView.textContent).toContain("let poll = 800;");
     expect(diffView.textContent).toContain("let poll = 120;");
 
-    // Steer bubble rendered distinctly
-    expect(screen.getByTestId("drilldown-steer-bubble").textContent).toContain("用户插话");
-    expect(screen.getByTestId("drilldown-steer-bubble").textContent).toContain("顺便检查一下退避上限");
+    // Steer and continue bubbles rendered distinctly without raw RPC identifiers
+    const bubbles = screen.getAllByTestId("drilldown-steer-bubble");
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles[0]!.textContent).toContain("用户插话");
+    expect(bubbles[0]!.textContent).not.toContain("subagent.steer");
+    expect(bubbles[0]!.textContent).toContain("顺便检查一下退避上限");
+    expect(bubbles[1]!.textContent).toContain("用户续聊");
+    expect(bubbles[1]!.textContent).not.toContain("subagent.continue");
+    expect(bubbles[1]!.textContent).toContain("补充记录重试间隔");
 
     // Load earlier page via loadMore cursor pagination
     fireEvent.click(screen.getByTestId("drilldown-load-more"));
@@ -346,6 +359,8 @@ describe("SubagentDrilldown (Layer 3)", () => {
       expect(screen.getByTestId("drilldown-tail-fallback")).toBeTruthy();
     });
     expect(screen.getByTestId("drilldown-stream-fallback").textContent).toContain("Cargo.toml");
+    expect(screen.getByTestId("drilldown-tail-fallback").textContent).toContain("实时输出日志");
+    expect(screen.getByTestId("drilldown-tail-fallback").textContent).not.toContain("subagent.tail");
     expect(screen.getByTestId("drilldown-tail-fallback").textContent).toContain("Finished dev profile");
     expect(screen.getByTestId("drilldown-tail-fallback").textContent).toContain("已截断");
     expect(screen.getByTestId("drilldown-live-bar")).toBeTruthy();

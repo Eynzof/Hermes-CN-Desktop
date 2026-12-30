@@ -76,20 +76,21 @@
 }
 
 .forkPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline-block;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
   height: 20px;
   padding: 0 8px;
+  box-sizing: border-box;
   border-radius: var(--h-radius-xs);
   border: 1px solid var(--h-ok-border);
   background: var(--h-ok-soft);
   color: var(--h-ok);
   font-size: 10.5px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 18px;
+  vertical-align: middle;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -172,19 +173,20 @@
 }
 
 .modelChip {
+  display: inline-block;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  display: inline-flex;
-  align-items: center;
   height: 20px;
   padding: 0 8px;
+  box-sizing: border-box;
   border-radius: var(--h-radius-xs);
   border: 1px solid var(--h-line-soft);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-size: 11px;
-  line-height: 1;
+  line-height: 18px;
+  vertical-align: middle;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, getDefaultStore, Provider } from "jotai";
+import { getDefaultStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
@@ -11,7 +11,6 @@ import {
   __resetPreviewRailAutoOpenStateForTests,
   previewRailDismissedSessionsAtom,
 } from "@/stores/preview-rail";
-import { sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
 import { PREVIEW_RAIL_WIDTH_STORAGE_KEY } from "../panel-resize";
 import type { ChatMessage } from "../chat-types";
 import { MessageTimeline } from "../message-timeline";
@@ -526,142 +525,5 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     );
 
     expect(getDefaultStore().get(previewRailDismissedSessionsAtom)["sess-manual-close"]).toBe(true);
-  });
-
-  it("H281b: auto-collapses left sidebar when PreviewRail opens at <= 1040px viewport and restores cleanly without fighting manual overrides or wide viewports", () => {
-    const prevInnerWidth = window.innerWidth;
-    const setViewportWidth = (width: number) => {
-      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
-      window.dispatchEvent(new Event("resize"));
-    };
-
-    try {
-      const store = createStore();
-      store.set(sidebarCollapsedAtom, false);
-      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-      // 1. Wide viewport (1280px): opening PreviewRail must NOT collapse sidebar.
-      setViewportWidth(1280);
-      const { rerender, unmount } = render(
-        <Provider store={store}>
-          <QueryClientProvider client={qc}>
-            <MemoryRouter>
-              <ConfirmProvider>
-                <PreviewRail
-                  sessionId="sess-auto-collapse"
-                  workspaceRoot=""
-                  open
-                  active="files"
-                  onSelect={vi.fn()}
-                  onClose={vi.fn()}
-                />
-              </ConfirmProvider>
-            </MemoryRouter>
-          </QueryClientProvider>
-        </Provider>,
-      );
-      expect(store.get(sidebarCollapsedAtom)).toBe(false);
-
-      // 2. Resizing down to 960px while open auto-collapses sidebar so chat column stays >= 360px.
-      act(() => {
-        setViewportWidth(960);
-      });
-      expect(store.get(sidebarCollapsedAtom)).toBe(true);
-
-      // 3. Closing PreviewRail restores the auto-collapsed sidebar.
-      rerender(
-        <Provider store={store}>
-          <QueryClientProvider client={qc}>
-            <MemoryRouter>
-              <ConfirmProvider>
-                <PreviewRail
-                  sessionId="sess-auto-collapse"
-                  workspaceRoot=""
-                  open={false}
-                  active={null}
-                  onSelect={vi.fn()}
-                  onClose={vi.fn()}
-                />
-              </ConfirmProvider>
-            </MemoryRouter>
-          </QueryClientProvider>
-        </Provider>,
-      );
-      expect(store.get(sidebarCollapsedAtom)).toBe(false);
-
-      // 4. Re-opening at 960px auto-collapses again, and manual sidebar re-expand is respected (not fought).
-      rerender(
-        <Provider store={store}>
-          <QueryClientProvider client={qc}>
-            <MemoryRouter>
-              <ConfirmProvider>
-                <PreviewRail
-                  sessionId="sess-auto-collapse"
-                  workspaceRoot=""
-                  open
-                  active="files"
-                  onSelect={vi.fn()}
-                  onClose={vi.fn()}
-                />
-              </ConfirmProvider>
-            </MemoryRouter>
-          </QueryClientProvider>
-        </Provider>,
-      );
-      expect(store.get(sidebarCollapsedAtom)).toBe(true);
-
-      act(() => {
-        store.set(sidebarCollapsedAtom, false);
-      });
-      expect(store.get(sidebarCollapsedAtom)).toBe(false);
-
-      // 5. If sidebar was already manually collapsed before opening at 960px, closing PreviewRail must NOT reopen it.
-      unmount();
-      store.set(sidebarCollapsedAtom, true);
-      const manualRender = render(
-        <Provider store={store}>
-          <QueryClientProvider client={qc}>
-            <MemoryRouter>
-              <ConfirmProvider>
-                <PreviewRail
-                  sessionId="sess-manual-collapsed"
-                  workspaceRoot=""
-                  open
-                  active="files"
-                  onSelect={vi.fn()}
-                  onClose={vi.fn()}
-                />
-              </ConfirmProvider>
-            </MemoryRouter>
-          </QueryClientProvider>
-        </Provider>,
-      );
-      expect(store.get(sidebarCollapsedAtom)).toBe(true);
-      manualRender.rerender(
-        <Provider store={store}>
-          <QueryClientProvider client={qc}>
-            <MemoryRouter>
-              <ConfirmProvider>
-                <PreviewRail
-                  sessionId="sess-manual-collapsed"
-                  workspaceRoot=""
-                  open={false}
-                  active={null}
-                  onSelect={vi.fn()}
-                  onClose={vi.fn()}
-                />
-              </ConfirmProvider>
-            </MemoryRouter>
-          </QueryClientProvider>
-        </Provider>,
-      );
-      expect(store.get(sidebarCollapsedAtom)).toBe(true);
-    } finally {
-      Object.defineProperty(window, "innerWidth", {
-        configurable: true,
-        writable: true,
-        value: prevInnerWidth,
-      });
-    }
   });
 });

@@ -613,7 +613,8 @@ describe("InlineDelegateCard (Layer 1)", () => {
     expect(css).toMatch(/\.head\s*\{[^}]*flex-wrap:\s*wrap;/s);
     expect(css).toMatch(/\.headLeft\s*\{[^}]*overflow:\s*hidden;/s);
     expect(css).toMatch(/\.headTitle\s*\{[^}]*text-overflow:\s*ellipsis;/s);
-    expect(css).toMatch(/\.forkPill\s*\{[^}]*text-overflow:\s*ellipsis;/s);
+    expect(css).toMatch(/\.forkPill\s*\{[^}]*display:\s*inline-block;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(css).toMatch(/\.modelChip\s*\{[^}]*display:\s*inline-block;[^}]*text-overflow:\s*ellipsis;/s);
     expect(css).toMatch(/\.rowBody\s*\{[^}]*overflow:\s*hidden;/s);
   });
 });
