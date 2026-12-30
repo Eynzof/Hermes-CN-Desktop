@@ -80,6 +80,7 @@ const ModelsMoaRoute = lazy(() => routeLoaders.modelsMoa().then((m) => ({ defaul
 const SubscriptionsRoute = lazy(() => routeLoaders.subscriptions().then((m) => ({ default: m.SubscriptionsRoute })));
 const WebSearchRoute = lazy(() => routeLoaders.webSearch().then((m) => ({ default: m.WebSearchRoute })));
 const BrowserSettingsRoute = lazy(() => routeLoaders.browserSettings().then((m) => ({ default: m.BrowserSettingsRoute })));
+const ComputerUseRoute = lazy(() => import("@/routes/computer-use").then((m) => ({ default: m.ComputerUseRoute })));
 const VisionSettingsRoute = lazy(() => routeLoaders.visionSettings().then((m) => ({ default: m.VisionSettingsRoute })));
 const ImageGenRoute = lazy(() => routeLoaders.imageGen().then((m) => ({ default: m.ImageGenRoute })));
 const VoiceRoute = lazy(() => routeLoaders.voice().then((m) => ({ default: m.VoiceRoute })));
@@ -162,6 +163,7 @@ function BackendApp() {
               <Route path="/subscriptions" element={bound(<SubscriptionsRoute />)} />
               <Route path="/web" element={bound(<WebSearchRoute />)} />
               <Route path="/browser" element={bound(<BrowserSettingsRoute />)} />
+              <Route path="/computer-use" element={bound(<ComputerUseRoute />)} />
               <Route path="/vision" element={bound(<VisionSettingsRoute />)} />
               <Route path="/image-gen" element={bound(<ImageGenRoute />)} />
               <Route path="/voice" element={bound(<VoiceRoute />)} />

@@ -72,7 +72,7 @@ function renderSidebar(route: string, withQueryClient = true) {
   return render(<QueryClientProvider client={client}>{tree}</QueryClientProvider>);
 }
 
-describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expanding subtrees", () => {
+describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-expanding subtrees", () => {
   beforeEach(() => {
     window.__HERMES_RUNTIME__ = { platform: "tauri" };
   });
@@ -118,6 +118,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
       "/subscriptions",
       "/web",
       "/browser",
+      "/computer-use",
       "/vision",
       "/image-gen",
       "/voice",
@@ -145,7 +146,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     }
   });
 
-  it("organizes 02 configuration sidebar into 4 clean groups and 19 visible top-level items", () => {
+  it("organizes 02 configuration sidebar into 4 clean groups and 20 visible top-level items", () => {
     expect(CAPABILITY_SECTIONS.map((s) => s.label)).toEqual([
       "核心与模型",
       "联网与多模态",
@@ -160,6 +161,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     expect(WEB_MULTIMODAL_ITEMS.map((item) => [item.label, item.path])).toEqual([
       ["联网检索", "/web"],
       ["浏览器自动化", "/browser"],
+      ["电脑操控", "/computer-use"],
       ["图片理解", "/vision"],
       ["图片生成", "/image-gen"],
       ["语音", "/voice"],
@@ -186,6 +188,7 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     ["/capabilities", "能力总览"],
     ["/web", "联网检索"],
     ["/browser", "浏览器自动化"],
+    ["/computer-use", "电脑操控"],
     ["/vision", "图片理解"],
     ["/image-gen", "图片生成"],
     ["/voice", "语音"],
@@ -331,6 +334,10 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     expect(screen.getByRole("link", { name: "微信" }).querySelector('svg[data-im-platform="weixin"]')).not.toBeNull();
     expect(screen.getByRole("link", { name: "钉钉" }).querySelector('svg[data-im-platform="dingtalk"]')).not.toBeNull();
     expect(screen.getByRole("link", { name: "QQ" }).querySelector('svg[data-im-platform="qq"]')).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Telegram" }).querySelector('svg[data-im-platform="telegram"]')).not.toBeNull();
+    expect(screen.getByRole("link", { name: "消息接入" }).getAttribute("title")).toBe(
+      "接入飞书、微信、钉钉、企业微信、QQ 或 Telegram，在聊天工具里和 Hermes 对话",
+    );
     expect(screen.queryByRole("link", { name: "企业微信" })).toBeNull();
 
     expect(screen.getByTestId("sidebar-im-online-dot-feishu")).toBeTruthy();

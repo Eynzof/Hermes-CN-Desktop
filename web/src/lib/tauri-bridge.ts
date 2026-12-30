@@ -171,8 +171,37 @@ const feedbackBridge: import("./feedback").FeedbackBridge = {
   feedbackPostReply: ({ ticketId, ticketToken, body }) => invokeCommand("feedback_post_reply", { ticketId, ticketToken, body }),
 };
 
+const computerUseBridge: import("./computer-use").ComputerUseBridge = {
+  computerUseDriverInfo: () => invokeCommand("computer_use_driver_info"),
+  computerUseInstallDriver: ({ force = false } = {}) =>
+    invokeCommand("computer_use_install_driver", { force }),
+  computerUseUninstallDriver: () => invokeCommand("computer_use_uninstall_driver"),
+  onComputerUseInstallProgress(handler) {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<import("./computer-use").ComputerUseInstallProgressPayload>(
+          "computer-use:install-progress",
+          (event) => {
+            handler(event.payload);
+          },
+        ))
+      .then((fn) => {
+        if (disposed) safeUnlisten(fn);
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      safeUnlisten(unlisten);
+    };
+  },
+};
+
 const tauriBridge = {
   ...feedbackBridge,
+  ...computerUseBridge,
   ...networkProxyBridge,
   ...(detectHostOS() === "windows" && window.location.origin === __DESKTOP_IDENTITY__.windowsOrigin ? {
     getMicrophoneBlocked: () => invokeCommand<boolean>("windows_microphone_permission", { reset: false }),
