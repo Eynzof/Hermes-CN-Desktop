@@ -28,11 +28,6 @@ import {
   visibleSidebarSessionsAtom,
   type VisibleSidebarSession,
 } from "@/stores/sidebar-collapse";
-import {
-  closeTerminalDockAtom,
-  consoleRouteActiveAtom,
-  toggleTerminalDockAtom,
-} from "@/stores/terminal";
 import { activeSessionIdAtom, commandPaletteOpenAtom } from "@/stores/ui";
 
 const MODAL_DIALOG_SELECTOR = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]';
@@ -160,33 +155,6 @@ export function GlobalNavigationShortcuts() {
       hasBlockingOverlay();
 
     const unsubs = [
-      // Ctrl+`: toggle global embedded terminal drawer (works everywhere, including inside terminal)
-      registerGlobalShortcut({
-        id: "panel.terminal-toggle",
-        label: "打开 / 收起内置终端",
-        group: "panels",
-        keys: { mac: "Ctrl+`", other: "Ctrl+`" },
-        priority: 95,
-        allowInEditable: true,
-        handler: (event) => {
-          if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-          if (event.key !== "`" && event.code !== "Backquote") return;
-          if (isBlockedByModal()) return false;
-          event.preventDefault();
-          if (store.get(consoleRouteActiveAtom)) {
-            store.set(closeTerminalDockAtom);
-            if (latestRef.current.location.key !== "default") {
-              latestRef.current.navigate(-1);
-            } else {
-              latestRef.current.navigate("/");
-            }
-          } else {
-            store.set(toggleTerminalDockAtom);
-          }
-          return true;
-        },
-      }),
-
       // ⌘\ (Ctrl+\): toggle Arc-style sidebar collapse
       registerGlobalShortcut({
         id: "panel.sidebar-toggle",

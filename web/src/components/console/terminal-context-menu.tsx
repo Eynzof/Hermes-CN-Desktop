@@ -12,6 +12,7 @@ export interface TerminalContextMenuProps {
   hasSelection: boolean;
   canOpenExternal: boolean;
   onCopy: () => void;
+  onCopyAskAssistant?: () => void;
   onPaste: () => void;
   onFind: () => void;
   onClear: () => void;
@@ -25,6 +26,7 @@ export function TerminalContextMenu({
   hasSelection,
   canOpenExternal,
   onCopy,
+  onCopyAskAssistant,
   onPaste,
   onFind,
   onClear,
@@ -114,6 +116,19 @@ export function TerminalContextMenu({
         <span className={s.shortcut}>{isMac ? "⌘C" : "Ctrl+C"}</span>
       </button>
 
+      {onCopyAskAssistant ? (
+        <button
+          type="button"
+          role="menuitem"
+          className={s.item}
+          data-testid="terminal-ctx-ask-assistant"
+          disabled={!hasSelection}
+          onClick={() => runAndClose(onCopyAskAssistant)}
+        >
+          <span>复制去问助手</span>
+        </button>
+      ) : null}
+
       <button
         type="button"
         role="menuitem"
@@ -158,7 +173,7 @@ export function TerminalContextMenu({
         data-testid="terminal-ctx-restart"
         onClick={() => runAndClose(onRestartTab)}
       >
-        <span>重建标签</span>
+        <span>重连终端</span>
       </button>
 
       <button

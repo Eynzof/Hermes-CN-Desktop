@@ -9,23 +9,31 @@ import "@xterm/xterm/css/xterm.css";
 import { openExternalUrl } from "@/lib/external-links";
 import { detectHostOS } from "@/lib/runtime";
 import { readTerminalClipboardText, writeTerminalClipboardText } from "@/lib/terminal-bridge";
+import { clampTerminalFontSize, DEFAULT_TERMINAL_FONT_SIZE } from "@/stores/terminal";
 import { attachTerminalImeGuard } from "./terminal-ime";
-import { createTerminalKeyEventHandler, mirrorTerminalSelection } from "./terminal-shortcuts";
-import type { TerminalThemePalette } from "./terminal-theme";
+import {
+  createTerminalKeyEventHandler,
+  mirrorTerminalSelection,
+  type TerminalZoomAction,
+} from "./terminal-shortcuts";
+import { formatOscColorReply, type TerminalThemePalette } from "./terminal-theme";
 import { probeWebglSupport, releaseWebglContexts } from "./terminal-webgl-gate";
 
 export const RESIZE_DEBOUNCE_MS = 80;
-export const TERMINAL_FONT_SIZE = 13;
-export const TERMINAL_LINE_HEIGHT = 1.35;
+export const TERMINAL_FONT_SIZE = DEFAULT_TERMINAL_FONT_SIZE;
+export const TERMINAL_LINE_HEIGHT = 1.4;
 export const TERMINAL_SCROLLBACK = 10_000;
 
 export interface TerminalEngineCallbacks {
+  initialFontSize?: number;
   onData: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
   onOpenSearch: () => void;
-  onToggleDock: () => void;
   onCloseActiveTab: () => void;
   getTabCount: () => number;
+  onZoom?: (action: TerminalZoomAction) => void;
+  onSelectionChange?: (selection: string) => void;
+  onFocusChange?: (focused: boolean) => void;
   onSearchResultsChange?: (results: ISearchResultChangeEvent) => void;
 }
 
@@ -44,6 +52,7 @@ export interface TerminalEngineController {
   focus: () => void;
   fitNow: () => { cols: number; rows: number };
   setTheme: (palette: TerminalThemePalette) => void;
+  setFontSize: (fontSize: number) => void;
   getSelection: () => string;
   hasSelection: () => boolean;
   copySelection: () => Promise<boolean>;
@@ -62,15 +71,15 @@ function resolveMonoFontFamily(container: HTMLElement): string {
   const fromToken = getComputedStyle(container).getPropertyValue("--h-font-mono").trim();
   return (
     fromToken ||
-    'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace'
+    'ui-monospace, "SF Mono", "Symbols Nerd Font Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace'
   );
 }
 
 /**
  * Mount a full xterm.js v6 terminal engine with Unicode11, Search, Serialize,
- * WebLinks, platform-gated WebGL2 (Windows/Linux hardware GPU only; macOS
- * WKWebView uses optimized DOM), font prewarm, rAF initial fit, and 80ms
- * debounced `(cols, rows)`-deduplicated ResizeObserver.
+ * WebLinks, OSC 10/11 dynamic color query responses, appearance-aware contrast
+ * protection (4.5 light / 3.0 dark), font-size scaling, platform-gated WebGL2,
+ * font prewarm, rAF initial fit, and 80ms debounced ResizeObserver.
  */
 export function createTerminalEngine(
   container: HTMLElement,
@@ -79,6 +88,7 @@ export function createTerminalEngine(
 ): TerminalEngineController {
   let disposed = false;
   let currentPalette = initialPalette;
+  let currentFontSize = clampTerminalFontSize(callbacks.initialFontSize ?? TERMINAL_FONT_SIZE);
   let rendererKind: "webgl" | "dom" = "dom";
   let webglAddon: WebglAddon | null = null;
   let lastReportedCols = 0;
@@ -91,11 +101,12 @@ export function createTerminalEngine(
     allowProposedApi: true,
     cursorBlink: true,
     cursorStyle: "bar",
+    cursorInactiveStyle: "outline",
     fontFamily: resolveMonoFontFamily(container),
-    fontSize: TERMINAL_FONT_SIZE,
+    fontSize: currentFontSize,
     lineHeight: TERMINAL_LINE_HEIGHT,
     letterSpacing: 0,
-    minimumContrastRatio: 4.5,
+    minimumContrastRatio: currentPalette.minimumContrastRatio,
     scrollback: TERMINAL_SCROLLBACK,
     convertEol: false,
     theme: currentPalette.xterm,
@@ -116,7 +127,43 @@ export function createTerminalEngine(
   term.loadAddon(serializeAddon);
   term.loadAddon(webLinksAddon);
 
+  // Answer OSC 10 (foreground) and OSC 11 (background) color queries so modern CLIs/TUIs
+  // detect light vs dark surfaces dynamically even after live theme hot-swapping.
+  disposables.push(
+    term.parser.registerOscHandler(10, (data) => {
+      if (data.trim() !== "?") return false;
+      const fg = currentPalette.xterm.foreground ?? "#18181b";
+      if (!disposed) {
+        callbacks.onData(`\x1b]10;${formatOscColorReply(fg)}\x1b\\`);
+      }
+      return true;
+    }),
+  );
+  disposables.push(
+    term.parser.registerOscHandler(11, (data) => {
+      if (data.trim() !== "?") return false;
+      const bg = currentPalette.xterm.background ?? "#ffffff";
+      if (!disposed) {
+        callbacks.onData(`\x1b]11;${formatOscColorReply(bg)}\x1b\\`);
+      }
+      return true;
+    }),
+  );
+
   term.open(container);
+
+  const onFocusIn = () => {
+    if (!disposed) callbacks.onFocusChange?.(true);
+  };
+  const onFocusOut = (event: FocusEvent) => {
+    if (disposed) return;
+    if (event.relatedTarget instanceof Node && container.contains(event.relatedTarget)) {
+      return;
+    }
+    callbacks.onFocusChange?.(false);
+  };
+  container.addEventListener("focusin", onFocusIn);
+  container.addEventListener("focusout", onFocusOut);
 
   const imeGuard = attachTerminalImeGuard(
     container,
@@ -167,14 +214,16 @@ export function createTerminalEngine(
       },
       onSelectAll: () => term.selectAll(),
       onOpenSearch: callbacks.onOpenSearch,
-      onToggleDock: callbacks.onToggleDock,
       onCloseActiveTab: callbacks.onCloseActiveTab,
+      onZoom: callbacks.onZoom,
     }),
   );
 
   disposables.push(
     term.onSelectionChange(() => {
-      mirrorTerminalSelection(container, term.getSelection(), imeGuard.isComposing());
+      const selected = term.getSelection();
+      mirrorTerminalSelection(container, selected, imeGuard.isComposing());
+      if (!disposed) callbacks.onSelectionChange?.(selected);
     }),
   );
 
@@ -243,7 +292,7 @@ export function createTerminalEngine(
     const primaryFont = resolveMonoFontFamily(container).split(",")[0]?.trim();
     const warmup = primaryFont
       ? Promise.allSettled([
-          fonts.load(`${TERMINAL_FONT_SIZE}px ${primaryFont}`),
+          fonts.load(`${currentFontSize}px ${primaryFont}`),
           fonts.ready,
         ])
       : fonts.ready;
@@ -308,6 +357,16 @@ export function createTerminalEngine(
       currentPalette = palette;
       if (!disposed) {
         term.options.theme = palette.xterm;
+        term.options.minimumContrastRatio = palette.minimumContrastRatio;
+      }
+    },
+    setFontSize: (fontSize: number) => {
+      const clamped = clampTerminalFontSize(fontSize);
+      if (clamped === currentFontSize) return;
+      currentFontSize = clamped;
+      if (!disposed) {
+        term.options.fontSize = clamped;
+        performFit(true);
       }
     },
     getSelection: () => (disposed ? "" : term.getSelection()),
@@ -348,6 +407,8 @@ export function createTerminalEngine(
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      container.removeEventListener("focusin", onFocusIn);
+      container.removeEventListener("focusout", onFocusOut);
       if (resizeTimer !== null) {
         window.clearTimeout(resizeTimer);
         resizeTimer = null;

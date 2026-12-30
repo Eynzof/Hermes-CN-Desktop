@@ -1,0 +1,682 @@
+/* Unified V2.1 Terminal Workspace
+ * Shared 100% by `/console` (variant="console") and Right Preview Rail (variant="rail").
+ * Controlled via [data-terminal-appearance="light" | "dark"] so "light + force dark"
+ * switches toolbar, tabs, path pill/popover, search bar, command sidebar, and canvas together.
+ */
+
+.workspace {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--h-term-bg, var(--h-bg-canvas));
+  color: var(--h-term-fg, var(--h-text));
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* ── Compact Workspace Toolbar (36px on /console, 32px in Right Rail) ─────── */
+
+.toolbar {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--h-term-chrome-bg, var(--h-bg-pane));
+  border-bottom: 1px solid var(--h-term-border, var(--h-line));
+  flex-shrink: 0;
+  user-select: none;
+  position: relative;
+  z-index: 24;
+  box-sizing: border-box;
+}
+
+.workspace[data-variant="rail"] .toolbar {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  gap: 4px;
+}
+
+.toolbarLeft {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tabsTrack {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabsTrack::-webkit-scrollbar {
+  display: none;
+}
+
+.termTab {
+  height: 24px;
+  max-width: 184px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h-term-fg-muted, var(--h-text-2));
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.workspace[data-variant="rail"] .termTab {
+  font-size: 11.5px;
+  max-width: 128px;
+}
+
+.termTab:hover {
+  background: var(--h-term-fill-subtle, var(--h-fill-subtle));
+  color: var(--h-term-fg, var(--h-text));
+}
+
+.termTab[data-active="true"] {
+  background: var(--h-term-fill-active, var(--h-fill-selected));
+  color: var(--h-term-fg, var(--h-text));
+}
+
+.tabSelect {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.tabTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 112px;
+}
+
+.tabRenameInput {
+  width: 104px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--h-term-border-strong, var(--h-accent-border));
+  border-radius: var(--h-radius-xs);
+  background: var(--h-term-input-bg, var(--h-bg-input));
+  color: var(--h-term-fg, var(--h-text));
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  outline: none;
+}
+
+.statusDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--h-term-fg-dim, var(--h-text-4));
+}
+
+.statusDot[data-status="ready"] {
+  background: var(--h-term-ok-dot, var(--h-ok-dot));
+}
+
+.statusDot[data-status="starting"] {
+  background: var(--h-term-warn-dot, var(--h-warn-dot));
+}
+
+.statusDot[data-status="error"] {
+  background: var(--h-term-err-dot, var(--h-err-dot));
+}
+
+.profileBadge {
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-term-warn-border, var(--h-warn-border));
+  background: var(--h-term-warn-soft, var(--h-warn-soft));
+  color: var(--h-term-warn, var(--h-warn));
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exitBadge {
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-term-fill-subtle, var(--h-bg-chip));
+  color: var(--h-term-fg-muted, var(--h-text-3));
+}
+
+.exitBadge[data-failed="true"] {
+  background: var(--h-term-err-soft, var(--h-err-soft));
+  color: var(--h-term-err, var(--h-err));
+}
+
+.tabCloseBtn {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-term-fg-dim, var(--h-text-3));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.12s, background-color 0.12s, color 0.12s;
+}
+
+.termTab:hover .tabCloseBtn,
+.termTab:focus-within .tabCloseBtn,
+.termTab[data-active="true"] .tabCloseBtn {
+  opacity: 1;
+}
+
+.tabCloseBtn:hover {
+  background: var(--h-term-fill-active, var(--h-fill-selected));
+  color: var(--h-term-fg, var(--h-text));
+}
+
+.toolbarRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.iconBtn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-term-fg-muted, var(--h-text-2));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: var(--h-term-fill-subtle, var(--h-fill-subtle));
+  color: var(--h-term-fg, var(--h-text));
+}
+
+.iconBtn[data-active="true"] {
+  background: var(--h-term-fill-active, var(--h-fill-selected));
+  color: var(--h-term-fg, var(--h-text));
+}
+
+.iconBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.actionLabel {
+  font-size: 11.5px;
+  padding-right: 4px;
+}
+
+.sep {
+  width: 1px;
+  height: 16px;
+  background: var(--h-term-border, var(--h-line));
+  flex: 0 0 auto;
+}
+
+/* ── Font Size Stepper (A- / A+) ──────────────────────────────────────────── */
+
+.fontStepper {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-term-border, var(--h-line));
+  background: var(--h-term-fill-subtle, var(--h-fill-subtle));
+  height: 24px;
+  padding: 0 4px;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.fontStepBtn {
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-term-fg-muted, var(--h-text-2));
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.fontStepBtn:hover:not(:disabled) {
+  background: var(--h-term-fill-active, var(--h-fill-selected));
+  color: var(--h-term-fg, var(--h-text));
+}
+
+.fontStepBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ── Reconnect / Clear Popover Menu ───────────────────────────────────────── */
+
+.menuWrap {
+  position: relative;
+}
+
+.popoverMenu {
+  position: absolute;
+  top: 28px;
+  right: 0;
+  z-index: var(--h-z-popover, 50);
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--h-term-border-strong, var(--h-line-strong));
+  border-radius: var(--h-radius-md);
+  background: var(--h-term-popover-bg, var(--h-bg-elevated));
+  color: var(--h-term-fg, var(--h-text));
+  box-shadow: var(--h-term-popover-shadow, var(--h-shadow-modal));
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.popoverItem {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-term-fg, var(--h-text));
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.popoverItem:hover:not(:disabled) {
+  background: var(--h-term-fill-active, var(--h-fill-selected));
+}
+
+.popoverItem:disabled {
+  color: var(--h-term-fg-dim, var(--h-text-4));
+  cursor: not-allowed;
+}
+
+/* ── Notice Strip ─────────────────────────────────────────────────────────── */
+
+.noticeStrip {
+  min-height: 32px;
+  padding: 4px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--h-term-border-soft, var(--h-line-soft));
+  flex-shrink: 0;
+}
+
+.noticeStrip[data-tone="warn"] {
+  background: var(--h-term-warn-soft, var(--h-warn-soft));
+  color: var(--h-term-warn, var(--h-warn));
+}
+
+.noticeStrip[data-tone="info"] {
+  background: var(--h-term-info-soft, var(--h-info-soft));
+  color: var(--h-term-info, var(--h-info));
+}
+
+.noticeStrip[data-tone="error"] {
+  background: var(--h-term-err-soft, var(--h-err-soft));
+  color: var(--h-term-err, var(--h-err));
+}
+
+.noticeStrip[data-tone="ok"] {
+  background: var(--h-term-ok-soft, var(--h-ok-soft));
+  color: var(--h-term-ok, var(--h-ok));
+}
+
+.noticeAction {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* ── Workspace Body & Terminal Surface ────────────────────────────────────── */
+
+.body {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  position: relative;
+  overflow: hidden;
+  background: var(--h-term-bg, var(--h-bg-canvas));
+}
+
+.terminalStage {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--h-term-bg, var(--h-bg-canvas));
+}
+
+.tabPane {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tabPane[data-hidden="true"] {
+  display: none;
+}
+
+.surfaceRoot {
+  position: relative;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
+  background: var(--h-term-surface-bg, var(--h-term-bg, var(--h-bg-canvas)));
+  color: var(--h-term-surface-fg, var(--h-term-fg, var(--h-text)));
+  padding: 12px 16px 8px 16px;
+}
+
+/* Subtle top focus hairline so keyboard focus in terminal vs chat is immediately legible */
+.surfaceRoot::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: transparent;
+  pointer-events: none;
+  z-index: 8;
+  transition: background-color 140ms ease;
+}
+
+.surfaceRoot[data-focused="true"]::before {
+  background: var(--h-term-focus-edge, var(--h-line-strong));
+}
+
+.xtermMount {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.surfaceRoot :global(.xterm) {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.surfaceRoot :global(.xterm-viewport) {
+  background-color: transparent !important;
+  scrollbar-color: var(--h-term-scrollbar, var(--h-scrollbar-thumb)) transparent;
+}
+
+.surfaceRoot :global(.xterm-screen) {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* Hover-reveal rounded 6px visual pill thumb inside an 8px 4px-grid track */
+.surfaceRoot :global(.xterm .xterm-scrollable-element > .scrollbar.vertical) {
+  width: 8px !important;
+}
+
+.surfaceRoot :global(.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider) {
+  width: 8px !important;
+  background: var(--h-term-scrollbar, var(--h-scrollbar-thumb)) !important;
+  border: 1px solid transparent;
+  background-clip: content-box !important;
+  border-radius: 9999px;
+  opacity: 0;
+  transition: opacity 180ms ease, background-color 140ms ease;
+}
+
+.surfaceRoot:hover :global(.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider),
+.surfaceRoot :global(.xterm .xterm-scrollable-element > .scrollbar.vertical.visible > .slider) {
+  opacity: 1;
+}
+
+.surfaceRoot :global(.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover) {
+  background: var(--h-term-scrollbar-hover, var(--h-scrollbar-hover)) !important;
+}
+
+/* Theme-synchronized Chinese IME composition overlay */
+.surfaceRoot :global(.xterm .composition-view) {
+  background: var(--h-term-ime-bg, var(--h-bg-elevated)) !important;
+  color: var(--h-term-ime-fg, var(--h-text)) !important;
+  border: 1px solid var(--h-term-ime-border, var(--h-line-strong));
+  border-radius: var(--h-radius-xs);
+  padding: 0 4px;
+  box-shadow: var(--h-shadow-rest);
+}
+
+/* ── Selection Floating Pill「复制去问助手」 ──────────────────────────────── */
+
+.askAssistantPill {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 18;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--h-radius-pill);
+  border: 0;
+  background: var(--h-term-pill-bg, var(--h-accent));
+  color: var(--h-term-pill-fg, var(--h-accent-contrast));
+  box-shadow: var(--h-term-pill-shadow, var(--h-shadow-float));
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.askAssistantPill:hover {
+  opacity: 0.92;
+}
+
+/* ── Drag & Drop File Overlay ─────────────────────────────────────────────── */
+
+.dragOverlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 20;
+  border-radius: var(--h-radius-lg);
+  border: 1.5px dashed var(--h-term-drop-border, var(--h-info-border));
+  background: var(--h-term-drop-backdrop, var(--h-info-soft));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.dragCard {
+  padding: 12px 16px;
+  border-radius: var(--h-radius-lg);
+  border: 1px solid var(--h-term-border-strong, var(--h-line-strong));
+  background: var(--h-term-drop-card-bg, var(--h-bg-elevated));
+  box-shadow: var(--h-term-popover-shadow, var(--h-shadow-float));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  text-align: center;
+}
+
+.dragIconRing {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--h-radius-md);
+  background: var(--h-term-info-soft, var(--h-info-soft));
+  border: 1px solid var(--h-term-info-border, var(--h-info-border));
+  color: var(--h-term-info, var(--h-info));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dragTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--h-term-fg, var(--h-text));
+}
+
+.dragPath {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-term-fg-2, var(--h-text-2));
+  background: var(--h-term-code-bg, var(--h-bg-code));
+  border: 1px solid var(--h-term-border, var(--h-line));
+  border-radius: var(--h-radius-xs);
+  padding: 4px 8px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dragHint {
+  font-size: 11px;
+  color: var(--h-term-fg-muted, var(--h-text-3));
+}
+
+/* ── Unsupported / Lightweight Toast ──────────────────────────────────────── */
+
+.unsupportedNotice {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--h-term-fg-muted, var(--h-text-3));
+  font-size: 12.5px;
+  pointer-events: none;
+}
+
+.unsupportedSub {
+  font-size: 11.5px;
+  color: var(--h-term-fg-dim, var(--h-text-4));
+}
+
+.toast {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 30;
+  padding: 8px 12px;
+  border-radius: var(--h-radius-md);
+  background: var(--h-term-pill-bg, var(--h-accent));
+  color: var(--h-term-pill-fg, var(--h-accent-contrast));
+  box-shadow: var(--h-term-pill-shadow, var(--h-shadow-float));
+  font-size: 12px;
+  line-height: 1.4;
+  max-width: 320px;
+  pointer-events: none;
+}
+
+.loadingPane {
+  flex: 1 1 0%;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--h-term-fg-muted, var(--h-text-3));
+  background: var(--h-term-bg, var(--h-bg-canvas));
+}
+
+@media (max-width: 960px) {
+  .actionLabel {
+    display: none;
+  }
+}

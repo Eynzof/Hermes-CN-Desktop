@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useContext, useEffect, useMemo, useRef } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
-import { DiagnosticsTabs } from "@/components/app-shell/advanced-hub-tabs";
+import type { StatusResponse } from "@hermes/protocol";
 import { GlobalTerminalDock } from "@/components/console/global-terminal-dock";
-import { TopBar } from "@/components/top-bar/top-bar";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { onWindowDragMouseDown } from "@/lib/window-drag";
 import {
-  consoleHostTopAtom,
+  activeTerminalTabIdAtom,
   consoleRouteActiveAtom,
-  globalTerminalDockMountedAtom,
   pendingTerminalLaunchAtom,
   terminalActivatedAtom,
   terminalAliveCountAtom,
@@ -26,14 +27,14 @@ function parseRunPurpose(search: string): TerminalPurpose | null {
 
 export function ConsoleRoute() {
   const location = useLocation();
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  const queryClient = useContext(QueryClientContext);
+  const activeProfile = useActiveProfileName();
   const lastLaunchSearchRef = useRef<string | null>(null);
 
-  const dockMounted = useAtomValue(globalTerminalDockMountedAtom);
   const aliveCount = useAtomValue(terminalAliveCountAtom);
   const tabs = useAtomValue(terminalTabsAtom);
+  const activeTabId = useAtomValue(activeTerminalTabIdAtom);
   const setConsoleActive = useSetAtom(consoleRouteActiveAtom);
-  const setConsoleHostTop = useSetAtom(consoleHostTopAtom);
   const setActivated = useSetAtom(terminalActivatedAtom);
   const setPendingLaunch = useSetAtom(pendingTerminalLaunchAtom);
 
@@ -43,7 +44,7 @@ export function ConsoleRoute() {
     setActivated(true);
     setConsoleActive(true);
     return () => {
-      // Never terminate any PTY process when leaving /console — only relinquish route mode.
+      // Never terminate any PTY process when leaving /console.
       setConsoleActive(false);
     };
   }, [setActivated, setConsoleActive]);
@@ -56,40 +57,50 @@ export function ConsoleRoute() {
     setPendingLaunch({ purpose: deepLinkPurpose, nonce: Date.now() });
   }, [deepLinkPurpose, location.pathname, location.search, setPendingLaunch]);
 
-  // Keep the persistent root terminal dock aligned cleanly below TopBar + DiagnosticsTabs
-  // without reparenting the xterm DOM tree.
-  useLayoutEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
-    const measure = () => {
-      const mainSlot = el.closest('[data-testid="app-shell-main-slot"]') ?? el.parentElement;
-      if (!mainSlot) return;
-      const top = Math.max(0, Math.round(el.getBoundingClientRect().top - mainSlot.getBoundingClientRect().top));
-      if (top > 0) setConsoleHostTop(top);
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [setConsoleHostTop]);
+  const activeTab = useMemo(
+    () => tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null,
+    [activeTabId, tabs],
+  );
 
-  const subtitle = useMemo(() => {
-    if (aliveCount > 0) return `${aliveCount} 个终端运行中 · 切页保持连接`;
-    if (tabs.length > 0) return "终端会话已暂停";
-    return "全局持久终端";
-  }, [aliveCount, tabs.length]);
+  const cachedStatus = queryClient?.getQueryData<StatusResponse>(["status", activeProfile]);
+  const fallbackHomePath = cachedStatus?.hermes_home ?? null;
+
+  const statusMeta = useMemo(() => {
+    if (activeTab?.status === "error") {
+      return { tone: "error" as const, label: "内核连接异常" };
+    }
+    if (activeTab?.status === "closed") {
+      return { tone: "warn" as const, label: "会话已结束" };
+    }
+    if (aliveCount > 0 || activeTab?.status === "ready") {
+      return { tone: "ok" as const, label: "Hermes 已就绪" };
+    }
+    return { tone: "ok" as const, label: "Hermes 已就绪" };
+  }, [activeTab?.status, aliveCount]);
 
   return (
     <main className={s.page} data-testid="console-route">
-      <TopBar title="命令行" sub={subtitle} />
-      <DiagnosticsTabs active="console" />
-      <div
-        ref={hostRef}
-        className={s.consoleHost}
-        data-testid="console-route-host"
+      <header
+        className={s.topBar}
+        data-window-drag
+        onMouseDown={onWindowDragMouseDown}
       >
-        {!dockMounted ? <GlobalTerminalDock embeddedFallback /> : null}
+        <div className={s.topBarInner}>
+          <h1 className={s.pageTitle}>命令行</h1>
+          <span
+            className={s.statusPill}
+            data-tone={statusMeta.tone}
+            data-testid="console-status-pill"
+          >
+            <span className={s.statusDot} aria-hidden="true" />
+            <span>{statusMeta.label}</span>
+          </span>
+          <span className={s.subHint}>已自动定位至社区版内置内核目录</span>
+        </div>
+      </header>
+
+      <div className={s.consoleHost} data-testid="console-route-host">
+        <GlobalTerminalDock variant="console" fallbackHomePath={fallbackHomePath} />
       </div>
     </main>
   );

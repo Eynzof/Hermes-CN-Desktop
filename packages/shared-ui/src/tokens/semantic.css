@@ -14,8 +14,11 @@
   /* QR quiet-zone surface stays crisp white with dark caption ink in every theme for scan contrast. */
   --h-color-bg-qr: #ffffff;
   --h-color-fg-on-qr: var(--h-color-ink-600);
-  /* Embedded xterm PTY surface stays deep carbon across light and dark themes. */
-  --h-color-bg-terminal: var(--h-color-ink-050);
+  /* Unified terminal workspace surface aliases (follow theme or data-terminal-appearance). */
+  --h-color-bg-terminal-surface: var(--h-term-bg);
+  --h-color-bg-terminal-chrome: var(--h-term-chrome-bg);
+  --h-color-fg-terminal: var(--h-term-fg);
+  --h-color-border-terminal: var(--h-term-border);
   --h-texture-pinhole-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M0 0H24M0 0V24' fill='none' stroke='%233f3f3c' stroke-opacity='.055' stroke-width='1'/%3E%3Ccircle cx='0' cy='0' r='1.5' fill='%233f3f3c' fill-opacity='.18'/%3E%3C/svg%3E");
   --h-color-bg-subtle: var(--h-bg-soft);
   --h-color-bg-input: var(--h-bg-input);

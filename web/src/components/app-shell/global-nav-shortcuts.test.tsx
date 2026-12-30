@@ -316,19 +316,23 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
     }
   });
 
-  it("H266: normalizes legacy persisted 'review'/'terminal' panel values to 'files' so ⌘W guards unsaved edits", () => {
+  it("H285b: normalizes hidden 'review' panel to 'files' while preserving restored 'terminal' panel", () => {
     const store = createStore();
     const storageKey = previewPanelStorageKey("default", "sess-legacy");
 
-    for (const legacyPanel of ["review", "terminal"] as const) {
-      writeUiValue(storageKey, legacyPanel);
-      const target = resolveOpenPreviewRailTarget("/tasks/sess-legacy", "", "default");
-      expect(target).toEqual({
-        storageKey,
-        hasUrlParam: false,
-        activePanel: "files",
-      });
-    }
+    writeUiValue(storageKey, "review");
+    expect(resolveOpenPreviewRailTarget("/tasks/sess-legacy", "", "default")).toEqual({
+      storageKey,
+      hasUrlParam: false,
+      activePanel: "files",
+    });
+
+    writeUiValue(storageKey, "terminal");
+    expect(resolveOpenPreviewRailTarget("/tasks/sess-legacy", "", "default")).toEqual({
+      storageKey,
+      hasUrlParam: false,
+      activePanel: "terminal",
+    });
 
     // With legacy persisted "review" and dirty editor, ⌘W must open discard confirm instead of closing silently
     writeUiValue(storageKey, "review");
@@ -352,5 +356,17 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
     // Storage key must remain intact until user confirms discard
     expect(readUiValue(storageKey, null)).toBe("review");
     expect(screen.getByText("放弃未保存的修改？")).toBeTruthy();
+
+    // Ctrl+` no longer intercepts globally now that bottom terminal dock is removed
+    const backquoteEvent = new KeyboardEvent("keydown", {
+      key: "`",
+      code: "Backquote",
+      ctrlKey: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(backquoteEvent);
+    });
+    expect(backquoteEvent.defaultPrevented).toBe(false);
   });
 });

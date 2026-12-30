@@ -7,19 +7,28 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { useAtomValue } from "jotai";
+import { useAtomValue, useSetAtom } from "jotai";
+import { AiSkillsIcon, DocUploadIcon } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
-import type { TerminalStartResult } from "@/lib/runtime";
+import {
+  detectHostOS,
+  type TerminalStartInput,
+  type TerminalStartResult,
+} from "@/lib/runtime";
 import {
   attachTerminalStream,
   startAndAttachTerminalStream,
   terminalBridge,
+  writeTerminalClipboardText,
   type SequencedTerminalEventPayload,
   type TerminalAttachResult,
 } from "@/lib/terminal-bridge";
 import {
+  stepTerminalFontSizeAtom,
+  terminalFontSizeAtom,
   terminalForceDarkInLightAtom,
   type TerminalPurpose,
   type TerminalStatus,
@@ -33,11 +42,24 @@ import {
   TerminalContextMenu,
   type TerminalContextMenuState,
 } from "./terminal-context-menu";
+import {
+  extractDroppedPathsFromDataTransfer,
+  formatDroppedPathsForTerminal,
+} from "./terminal-path-utils";
 import { TerminalSearchBar } from "./terminal-search-bar";
-import { buildXtermTheme, resolveTerminalAppearance } from "./terminal-theme";
-import s from "./global-terminal-dock.module.css";
+import {
+  buildXtermTheme,
+  resolveTerminalAppearance,
+  type TerminalAppearance,
+} from "./terminal-theme";
+import s from "./terminal-workspace.module.css";
 
 export type { TerminalPurpose, TerminalStatus };
+
+/** Forward-compatible input shape carrying optional `appearance` for H285a Rust backend. */
+type TerminalStartInputWithAppearance = TerminalStartInput & {
+  appearance?: TerminalAppearance;
+};
 
 export interface EmbeddedTerminalHandle {
   /** Write a command followed by Enter into the live terminal (no-op until ready). */
@@ -77,7 +99,7 @@ export interface EmbeddedTerminalProps {
   onExit?: (exitCode: number | null) => void;
   onTruncated?: (truncated: boolean) => void;
   onError?: (message: string | null) => void;
-  onToggleDock?: () => void;
+  onNotify?: (message: string) => void;
   onCloseTab?: () => void;
   onRestartTab?: () => void;
   onOpenExternal?: () => void;
@@ -97,65 +119,88 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       onExit,
       onTruncated,
       onError,
-      onToggleDock,
+      onNotify,
       onCloseTab,
       onRestartTab,
       onOpenExternal,
     },
     ref,
   ) {
+    const surfaceRef = useRef<HTMLDivElement | null>(null);
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const engineRef = useRef<TerminalEngineController | null>(null);
-    const terminalIdRef = useRef<string | null>(existingTerminalId);
+    // Freeze the initial attach ID for this mount instance so receiving a new `terminalId`
+    // from `onSession` does not tear down and re-attach an already-live fresh session,
+    // while remounting the tab across `/console` <-> right rail attaches cleanly.
+    const [mountAttachId] = useState<string | null>(() => existingTerminalId);
+    const terminalIdRef = useRef<string | null>(mountAttachId);
+    const dragDepthRef = useRef(0);
+
     const [status, setStatus] = useState<TerminalStatus>("starting");
+    const [focused, setFocused] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchResults, setSearchResults] = useState({ resultIndex: -1, resultCount: 0 });
     const [contextMenu, setContextMenu] = useState<TerminalContextMenuState | null>(null);
-    const [hasSelection, setHasSelection] = useState(false);
+    const [selectedText, setSelectedText] = useState("");
+    const [dragPreviewPaths, setDragPreviewPaths] = useState<string[] | null>(null);
 
     const { config: themeConfig } = useTheme();
     const forceDarkInLight = useAtomValue(terminalForceDarkInLightAtom);
+    const fontSize = useAtomValue(terminalFontSizeAtom);
+    const stepFontSize = useSetAtom(stepTerminalFontSizeAtom);
     const appearance = resolveTerminalAppearance(themeConfig.theme, forceDarkInLight);
     const palette = useMemo(() => buildXtermTheme(appearance), [appearance]);
+    const hostOS = detectHostOS();
 
     // Keep latest callbacks & active flag in refs so parent re-renders never recreate the PTY/xterm engine.
     const callbacksRef = useRef({
       active,
       tabCount,
+      appearance,
+      fontSize,
       onStatusChange,
       onSession,
       onExit,
       onTruncated,
       onError,
-      onToggleDock,
+      onNotify,
       onCloseTab,
       onRestartTab,
       onOpenExternal,
+      stepFontSize,
     });
     callbacksRef.current = {
       active,
       tabCount,
+      appearance,
+      fontSize,
       onStatusChange,
       onSession,
       onExit,
       onTruncated,
       onError,
-      onToggleDock,
+      onNotify,
       onCloseTab,
       onRestartTab,
       onOpenExternal,
+      stepFontSize,
     };
 
     useEffect(() => {
       callbacksRef.current.onStatusChange?.(status);
     }, [status]);
 
-    // Hot-swap xterm theme whenever app theme or "keep dark in light mode" changes.
+    // Hot-swap xterm theme + dynamic minimumContrastRatio (4.5 light / 3.0 dark).
     useEffect(() => {
       engineRef.current?.setTheme(palette);
     }, [palette]);
 
-    // Fit cleanly when a hidden drawer or inactive tab becomes visible.
+    // Hot-update xterm font size whenever persisted zoom changes.
+    useEffect(() => {
+      engineRef.current?.setFontSize(fontSize);
+    }, [fontSize]);
+
+    // Fit cleanly when an inactive tab becomes visible.
     useEffect(() => {
       if (!active) return;
       const frame = window.requestAnimationFrame(() => {
@@ -175,6 +220,29 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         setStatus("error");
       });
     }, []);
+
+    const insertDroppedPaths = useCallback(
+      (paths: readonly string[]) => {
+        const formatted = formatDroppedPathsForTerminal(paths, hostOS);
+        if (!formatted) return;
+        writeRaw(formatted);
+        callbacksRef.current.onNotify?.(
+          paths.length === 1 ? "已填入转义路径" : `已填入 ${paths.length} 个转义路径`,
+        );
+      },
+      [hostOS, writeRaw],
+    );
+
+    const handleCopyAskAssistant = useCallback(async () => {
+      const text = (engineRef.current?.getSelection() || selectedText).trim();
+      if (!text) return;
+      const ok = await writeTerminalClipboardText(text);
+      engineRef.current?.terminal.clearSelection();
+      setSelectedText("");
+      callbacksRef.current.onNotify?.(
+        ok ? "已复制选中输出，可直接粘贴到对话询问助手" : "复制失败，请手动使用 ⌘C 复制",
+      );
+    }, [selectedText]);
 
     useImperativeHandle(
       ref,
@@ -212,13 +280,57 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       [writeRaw],
     );
 
+    // Native Tauri OS file-drop support (active tab hit-tested against this terminal surface).
+    useEffect(() => {
+      if (!active) {
+        setDragPreviewPaths(null);
+        return;
+      }
+      const onFileDrop = window.hermesDesktop?.onFileDrop;
+      if (!onFileDrop) return;
+
+      const isPointInsideSurface = (position?: { x: number; y: number }): boolean => {
+        const el = surfaceRef.current;
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        if (!position) return true;
+        return (
+          position.x >= rect.left &&
+          position.x <= rect.right &&
+          position.y >= rect.top &&
+          position.y <= rect.bottom
+        );
+      };
+
+      return onFileDrop((payload) => {
+        if (payload.phase === "leave") {
+          setDragPreviewPaths(null);
+          return;
+        }
+        if (!isPointInsideSurface(payload.position)) {
+          setDragPreviewPaths(null);
+          return;
+        }
+        if (payload.phase === "enter" || payload.phase === "over") {
+          setDragPreviewPaths(payload.paths);
+          return;
+        }
+        if (payload.phase === "drop") {
+          setDragPreviewPaths(null);
+          if (payload.paths.length > 0) {
+            insertDroppedPaths(payload.paths);
+          }
+        }
+      });
+    }, [active, insertDroppedPaths]);
+
     useEffect(() => {
       const container = viewportRef.current;
       if (!container) return;
 
       if (!terminalBridge.isSupported()) {
         setStatus("unsupported");
-        callbacksRef.current.onError?.("终端只能在桌面端使用。");
         return;
       }
 
@@ -227,6 +339,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       let lastSeq = 0;
 
       const engine = createTerminalEngine(container, palette, {
+        initialFontSize: callbacksRef.current.fontSize,
         onData: (data) => {
           const id = terminalIdRef.current;
           if (!id) return;
@@ -242,9 +355,11 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
           void terminalBridge.resize({ terminalId: id, cols, rows }).catch(() => {});
         },
         onOpenSearch: () => setSearchOpen(true),
-        onToggleDock: () => callbacksRef.current.onToggleDock?.(),
         onCloseActiveTab: () => callbacksRef.current.onCloseTab?.(),
         getTabCount: () => callbacksRef.current.tabCount,
+        onZoom: (action) => callbacksRef.current.stepFontSize(action),
+        onSelectionChange: (text) => setSelectedText(text),
+        onFocusChange: (nextFocused) => setFocused(nextFocused),
         onSearchResultsChange: (results) => setSearchResults(results),
       });
       engineRef.current = engine;
@@ -284,10 +399,10 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         }
       };
 
-      if (existingTerminalId) {
-        terminalIdRef.current = existingTerminalId;
+      if (mountAttachId) {
+        terminalIdRef.current = mountAttachId;
         streamCleanup = attachTerminalStream({
-          terminalId: existingTerminalId,
+          terminalId: mountAttachId,
           afterSeq: 0,
           onAttached: applyAttachedSnapshot,
           onEvent: handleEvent,
@@ -307,8 +422,14 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         }
 
         const dims = engine.getDimensions();
+        const startInput: TerminalStartInputWithAppearance = {
+          purpose,
+          cols: dims.cols,
+          rows: dims.rows,
+          appearance: callbacksRef.current.appearance,
+        };
         streamCleanup = startAndAttachTerminalStream({
-          input: { purpose, cols: dims.cols, rows: dims.rows },
+          input: startInput,
           onStarted: (result) => {
             if (disposed) return;
             terminalIdRef.current = result.terminalId;
@@ -342,14 +463,53 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         engine.dispose();
         engineRef.current = null;
       };
-      // Palette changes are hot-swapped via setTheme(); callbacks live in callbacksRef.
+      // Palette & fontSize hot-swap via setters; callbacks live in callbacksRef.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [existingTerminalId, purpose, showBanner]);
+    }, [mountAttachId, purpose, showBanner]);
+
+    const handleDragEnter = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+      const types = Array.from(event.dataTransfer?.types ?? []);
+      if (!types.includes("Files") && !types.includes("text/uri-list")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepthRef.current += 1;
+      setDragPreviewPaths(extractDroppedPathsFromDataTransfer(event.dataTransfer));
+    }, []);
+
+    const handleDragOver = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+      const types = Array.from(event.dataTransfer?.types ?? []);
+      if (!types.includes("Files") && !types.includes("text/uri-list")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+    }, []);
+
+    const handleDragLeave = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setDragPreviewPaths(null);
+      }
+    }, []);
+
+    const handleDrop = useCallback(
+      (event: ReactDragEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+        dragDepthRef.current = 0;
+        setDragPreviewPaths(null);
+        const paths = extractDroppedPathsFromDataTransfer(event.dataTransfer);
+        if (paths.length > 0) {
+          insertDroppedPaths(paths);
+        }
+      },
+      [insertDroppedPaths],
+    );
 
     const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
       event.preventDefault();
       event.stopPropagation();
-      setHasSelection(Boolean(engineRef.current?.hasSelection()));
       setContextMenu({ x: event.clientX, y: event.clientY });
     }, []);
 
@@ -371,18 +531,52 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       engineRef.current?.focus();
     }, []);
 
+    const hasSelection = selectedText.trim().length > 0;
     const wrapperStyle = palette.cssVars as CSSProperties;
+    const dragSample =
+      dragPreviewPaths && dragPreviewPaths.length > 0
+        ? formatDroppedPathsForTerminal(dragPreviewPaths.slice(0, 2), hostOS).trim()
+        : null;
 
     return (
       <div
+        ref={surfaceRef}
         className={`${s.surfaceRoot}${className ? ` ${className}` : ""}`}
         style={wrapperStyle}
         data-terminal-surface="true"
         data-terminal-appearance={appearance}
         data-terminal-status={status}
+        data-focused={focused ? "true" : undefined}
         onContextMenu={handleContextMenu}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
       >
         <div ref={viewportRef} className={s.xtermMount} />
+
+        {status === "unsupported" ? (
+          <div className={s.unsupportedNotice} data-testid="terminal-unsupported-notice">
+            <span>本地内置终端仅在桌面端应用中可用。</span>
+            <span className={s.unsupportedSub}>
+              社区版桌面端会自动挂载内置 hermes 内核环境与运行目录。
+            </span>
+          </div>
+        ) : null}
+
+        {hasSelection && !searchOpen ? (
+          <button
+            type="button"
+            className={s.askAssistantPill}
+            data-testid="terminal-ask-assistant-pill"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void handleCopyAskAssistant()}
+            title="复制选中输出并粘贴到对话让助手排查"
+          >
+            <AiSkillsIcon size={12} aria-hidden="true" />
+            <span>复制去问助手</span>
+          </button>
+        ) : null}
 
         <TerminalSearchBar
           open={searchOpen}
@@ -394,6 +588,19 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
           onClose={handleSearchClose}
         />
 
+        {dragPreviewPaths !== null ? (
+          <div className={s.dragOverlay} data-testid="terminal-drag-overlay" aria-hidden="true">
+            <div className={s.dragCard}>
+              <div className={s.dragIconRing}>
+                <DocUploadIcon size={16} aria-hidden="true" />
+              </div>
+              <div className={s.dragTitle}>松开以自动填入转义路径</div>
+              {dragSample ? <div className={s.dragPath}>{dragSample}</div> : null}
+              <div className={s.dragHint}>拖入文件或文件夹，自动转义空格与中文路径</div>
+            </div>
+          </div>
+        ) : null}
+
         <TerminalContextMenu
           position={contextMenu}
           hasSelection={hasSelection}
@@ -401,6 +608,9 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
           onCopy={() => {
             void engineRef.current?.copySelection();
             engineRef.current?.focus();
+          }}
+          onCopyAskAssistant={() => {
+            void handleCopyAskAssistant();
           }}
           onPaste={() => {
             void engineRef.current?.pasteFromClipboard();

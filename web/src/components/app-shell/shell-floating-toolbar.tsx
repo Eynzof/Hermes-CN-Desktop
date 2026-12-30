@@ -1,8 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { useNavigate } from "react-router-dom";
 import {
-  AiTerminalIcon,
   ChatMuteIcon,
   ChatSearchIcon,
   UiBellIcon,
@@ -20,13 +18,6 @@ import {
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { useNotificationControls } from "@/lib/notification-dnd";
 import { detectHostOS } from "@/lib/runtime";
-import {
-  closeTerminalDockAtom,
-  consoleRouteActiveAtom,
-  terminalAliveCountAtom,
-  terminalVisibleAtom,
-  toggleTerminalDockAtom,
-} from "@/stores/terminal";
 import { HelpMenu } from "./help-menu";
 import { useShellToolbarSlot } from "./shell-toolbar-slot-context";
 import s from "./shell-floating-toolbar.module.css";
@@ -43,20 +34,6 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
   const inboxOpen = useAtomValue(notificationInboxOpenAtom);
   const inboxBadge = useAtomValue(notificationInboxBadgeAtom);
   const toggleInbox = useSetAtom(toggleNotificationInboxAtom);
-  const navigate = useNavigate();
-  const consoleRouteActive = useAtomValue(consoleRouteActiveAtom);
-  const terminalVisible = useAtomValue(terminalVisibleAtom);
-  const terminalAliveCount = useAtomValue(terminalAliveCountAtom);
-  const toggleTerminalDock = useSetAtom(toggleTerminalDockAtom);
-  const closeTerminalDock = useSetAtom(closeTerminalDockAtom);
-  const handleTerminalToggle = () => {
-    if (consoleRouteActive) {
-      closeTerminalDock();
-      navigate("/");
-      return;
-    }
-    toggleTerminalDock();
-  };
   const dndControls = useNotificationControls();
 
   const isDarkTheme = themeConfig.theme === "dark-modern";
@@ -75,10 +52,6 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
       : inboxBadge.badgeMode === "dot"
         ? `通知中心（有未读动态，${inboxShortcut}）`
         : `通知中心 (${inboxShortcut})`;
-  const terminalLabel =
-    terminalAliveCount > 0
-      ? `内置终端（${terminalAliveCount} 个运行中，Ctrl+\`）`
-      : "内置终端 (Ctrl+`)";
   const BellIcon = dndControls.dndActive
     ? ChatMuteIcon
     : inboxBadge.badgeMode === "urgent"
@@ -123,35 +96,6 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
           data-no-drag
         >
           <ChatSearchIcon size={16} aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          className={`${s.iconBtn} ${s.bellBtn}`}
-          data-testid="floating-terminal-trigger"
-          data-state={terminalVisible ? "open" : undefined}
-          data-running={terminalAliveCount > 0 ? "true" : "false"}
-          onClick={handleTerminalToggle}
-          title={terminalLabel}
-          aria-label={terminalLabel}
-          aria-pressed={terminalVisible}
-          data-no-drag
-        >
-          <AiTerminalIcon size={16} aria-hidden="true" />
-          {terminalAliveCount > 0 ? (
-            <span
-              className={s.unreadDot}
-              style={{
-                background: "var(--h-ok-dot)",
-                width: 4,
-                height: 4,
-                top: 4,
-                right: 4,
-              }}
-              data-testid="floating-terminal-running-dot"
-              aria-hidden="true"
-            />
-          ) : null}
         </button>
 
         <button

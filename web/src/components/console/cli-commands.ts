@@ -1,14 +1,20 @@
+export interface CliSecondaryCommand {
+  label: string;
+  command: string;
+}
+
 export interface CliCommandEntry {
   id: string;
   label: string;
   command: string;
   desc: string;
   /**
-   * True only for read-only diagnostics/inspection commands that are safe to
-   * trigger immediately via the small Play button. Mutating or high-risk
-   * commands MUST stay false (insert-only, requiring explicit Enter confirmation).
+   * True only for read-only inspection commands safe to trigger immediately via
+   * the Play button. Mutating or interactive commands MUST stay insert-only.
    */
   allowDirectRun: boolean;
+  /** Optional mutating or interactive companion command (always insert-only). */
+  secondaryCommand?: CliSecondaryCommand;
 }
 
 export interface CliCommandGroup {
@@ -17,188 +23,103 @@ export interface CliCommandGroup {
   items: readonly CliCommandEntry[];
 }
 
+/**
+ * Source-verified `1 + 7` Hermes CLI quick commands (V2.1):
+ * - 1 general root entry (`hermes --help` / `hermes`)
+ * - 7 advanced CLI capabilities not yet covered by desktop UI
+ * All desktop-covered commands (`doctor`, `config show`, `update`, `plugins`,
+ * `logs`, and non-existent `channels status`) are intentionally excluded.
+ */
 export const CLI_COMMAND_GROUPS: readonly CliCommandGroup[] = [
   {
-    id: "diagnostics",
-    title: "诊断排障",
+    id: "root",
+    title: "常规根命令",
     items: [
       {
-        id: "doctor",
-        label: "全面体检",
-        command: "hermes doctor",
-        desc: "检查内核、依赖与当前档案运行环境。",
+        id: "root-help",
+        label: "命令总览与交互",
+        command: "hermes --help",
+        desc: "查看内核全部命令总览，或填入 hermes 启动交互式终端对话。",
         allowDirectRun: true,
-      },
-      {
-        id: "doctor-live",
-        label: "在线连通探活",
-        command: "hermes doctor --live",
-        desc: "附带实时网络、代理与模型接口探活测试。",
-        allowDirectRun: true,
-      },
-      {
-        id: "verify",
-        label: "校验配置完整性",
-        command: "hermes verify",
-        desc: "核验配置文件与托管运行时状态。",
-        allowDirectRun: true,
-      },
-      {
-        id: "doctor-fix",
-        label: "自动诊断修复",
-        command: "hermes doctor --fix",
-        desc: "尝试自动修复环境异常（写操作，填入后确认执行）。",
-        allowDirectRun: false,
+        secondaryCommand: {
+          label: "填入 hermes",
+          command: "hermes",
+        },
       },
     ],
   },
   {
-    id: "config",
-    title: "配置读写",
-    items: [
-      {
-        id: "config-show",
-        label: "查看当前配置",
-        command: "hermes config show",
-        desc: "打印当前档案生效的核心配置摘要。",
-        allowDirectRun: true,
-      },
-      {
-        id: "config-get",
-        label: "读取指定配置键",
-        command: "hermes config get ",
-        desc: "填入后补全点路径键名（如 display.theme）。",
-        allowDirectRun: false,
-      },
-      {
-        id: "config-set",
-        label: "写入配置项",
-        command: "hermes config set ",
-        desc: "直接修改 config.yaml 指定键值（高风险，仅填入）。",
-        allowDirectRun: false,
-      },
-      {
-        id: "setup",
-        label: "交互配置向导",
-        command: "hermes setup",
-        desc: "启动交互式向导补齐模型、密钥与目录。",
-        allowDirectRun: false,
-      },
-    ],
-  },
-  {
-    id: "auth",
-    title: "模型与凭据",
+    id: "advanced",
+    title: "进阶内核命令",
     items: [
       {
         id: "auth-list",
-        label: "查看凭据池",
+        label: "多账号凭据池",
         command: "hermes auth list",
-        desc: "列出当前档案所有模型凭据池与健康状态。",
+        desc: "查看与添加多账号凭据池，支持轮询与优先级调度。",
+        allowDirectRun: true,
+        secondaryCommand: {
+          label: "填入 auth add",
+          command: "hermes auth add",
+        },
+      },
+      {
+        id: "approvals-suggest",
+        label: "审批白名单建议",
+        command: "hermes approvals suggest",
+        desc: "扫描历史审批记录，提炼免重复确认的白名单规则建议。",
         allowDirectRun: true,
       },
       {
-        id: "fallback-check",
-        label: "测试回退链",
-        command: "hermes fallback check --live",
-        desc: "实测主模型与回退链各节点可用性。",
+        id: "computer-use-status",
+        label: "电脑操控驱动体检",
+        command: "hermes computer-use status",
+        desc: "检查或安装电脑操控 cua-driver 驱动状态。",
         allowDirectRun: true,
+        secondaryCommand: {
+          label: "填入 install",
+          command: "hermes computer-use install",
+        },
       },
       {
-        id: "auth-refresh",
-        label: "刷新 OAuth 凭据",
-        command: "hermes auth refresh",
-        desc: "强制刷新过期 OAuth 令牌（填入后确认）。",
-        allowDirectRun: false,
-      },
-      {
-        id: "auth-priority",
-        label: "调整凭据优先级",
-        command: "hermes auth priority ",
-        desc: "调整多凭据池调度权重（填入参数后执行）。",
-        allowDirectRun: false,
-      },
-    ],
-  },
-  {
-    id: "extensions",
-    title: "插件与扩展",
-    items: [
-      {
-        id: "plugins-list",
-        label: "已装插件清单",
-        command: "hermes plugins list",
-        desc: "查看已安装插件及启用状态。",
+        id: "webhook-list",
+        label: "Webhook 事件路由",
+        command: "hermes webhook list",
+        desc: "查看与订阅 Webhook 外部事件自动触发路由。",
         allowDirectRun: true,
+        secondaryCommand: {
+          label: "填入 subscribe",
+          command: "hermes webhook subscribe ",
+        },
       },
       {
         id: "hooks-list",
-        label: "生命周期钩子",
+        label: "生命周期脚本钩子",
         command: "hermes hooks list",
-        desc: "列出当前生效的扩展钩子与监听事件。",
+        desc: "查看与调试生命周期 Shell 脚本钩子。",
+        allowDirectRun: true,
+        secondaryCommand: {
+          label: "填入 test",
+          command: "hermes hooks test ",
+        },
+      },
+      {
+        id: "send-list",
+        label: "脚本直发消息平台",
+        command: "hermes send --list",
+        desc: "列出已配置目标通道与发送示例，用于脚本直发消息。",
         allowDirectRun: true,
       },
       {
-        id: "worktree-list",
-        label: "查看 Worktree",
-        command: "hermes worktree list",
-        desc: "审计当前工作区关联的 Git worktree。",
+        id: "peer-list",
+        label: "多机网关节点互联",
+        command: "hermes peer list",
+        desc: "查看与登记多机 Hermes 网关互联节点。",
         allowDirectRun: true,
-      },
-      {
-        id: "egress-status",
-        label: "出口网络状态",
-        command: "hermes egress status",
-        desc: "检查出口代理与防火墙白名单状态。",
-        allowDirectRun: true,
-      },
-      {
-        id: "worktree-prune",
-        label: "清理过期 Worktree",
-        command: "hermes worktree prune",
-        desc: "回收残留工作树目录（破坏性写操作，仅填入）。",
-        allowDirectRun: false,
-      },
-    ],
-  },
-  {
-    id: "gateway",
-    title: "网关与日志",
-    items: [
-      {
-        id: "gateway-status",
-        label: "查看网关状态",
-        command: "hermes gateway status",
-        desc: "确认消息网关是否在线及绑定档案。",
-        allowDirectRun: true,
-      },
-      {
-        id: "logs-follow",
-        label: "实时跟踪日志",
-        command: "hermes logs -f",
-        desc: "流式查看最新运行日志（Ctrl+C 退出）。",
-        allowDirectRun: true,
-      },
-      {
-        id: "sessions-list",
-        label: "本地会话列表",
-        command: "hermes sessions list",
-        desc: "列出当前档案保存的本地对话记录。",
-        allowDirectRun: true,
-      },
-      {
-        id: "gateway-setup",
-        label: "消息平台接入向导",
-        command: "hermes gateway setup",
-        desc: "交互配置飞书、企微、钉钉或微信网关。",
-        allowDirectRun: false,
-      },
-      {
-        id: "tui",
-        label: "打开交互 TUI",
-        command: "hermes --tui",
-        desc: "进入命令行全屏交互界面。",
-        allowDirectRun: false,
+        secondaryCommand: {
+          label: "填入 peer add",
+          command: "hermes peer add ",
+        },
       },
     ],
   },
@@ -214,7 +135,10 @@ export function filterCliCommandGroups(query: string): CliCommandGroup[] {
     const matchedItems = groupMatch
       ? group.items
       : group.items.filter((item) => {
-          const hay = `${item.label} ${item.command} ${item.desc}`.toLowerCase();
+          const secondary = item.secondaryCommand
+            ? `${item.secondaryCommand.label} ${item.secondaryCommand.command}`
+            : "";
+          const hay = `${item.label} ${item.command} ${secondary} ${item.desc}`.toLowerCase();
           return hay.includes(normalized);
         });
     if (matchedItems.length > 0) {

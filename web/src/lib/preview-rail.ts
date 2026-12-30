@@ -21,7 +21,7 @@ export const DEFAULT_PREVIEW_PANEL: PreviewPanel = "files";
 export const PREVIEW_PANEL_QUERY_KEY = "panel";
 
 /** Panels hidden from the chat right rail; legacy persisted or URL values fall back to `files`. */
-const HIDDEN_LEGACY_PREVIEW_PANELS: ReadonlySet<string> = new Set(["review", "terminal"]);
+const HIDDEN_LEGACY_PREVIEW_PANELS: ReadonlySet<string> = new Set(["review"]);
 
 export function normalizePreviewPanel(value: unknown): PreviewPanel {
   if (typeof value !== "string" || HIDDEN_LEGACY_PREVIEW_PANELS.has(value)) {
