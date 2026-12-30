@@ -36,6 +36,52 @@
   pointer-events: none;
 }
 
+/* Narrow-host Overlay mode (hostWidth < 721px, aligned with Monoid panel_node.pion):
+ * full-height opaque right-edge cover from top: 0 above ShellFloatingToolbar (z=32 > 30),
+ * zero layout column width, non-modal without scrim. */
+.shell[data-overlay="true"] {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  flex: 0 0 0px;
+  z-index: var(--h-z-right-overlay, 32);
+  overflow: hidden;
+}
+
+.shell[data-overlay="true"][data-state="open"],
+.shell[data-overlay="true"][data-state="opening"] {
+  overflow: hidden;
+  box-shadow: var(--h-shadow-float);
+}
+
+.shell[data-overlay="true"] > .inner {
+  padding-top: 0;
+  border-left: 1px solid var(--h-line-strong);
+  background: var(--h-bg-pane);
+}
+
+.overlayCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-2);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.overlayCloseBtn:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
 .shell[data-resizing="true"],
 .shell[data-snap="true"] {
   transition: none;

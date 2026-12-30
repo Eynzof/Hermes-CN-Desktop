@@ -717,6 +717,7 @@ export function ArtifactsLibrary() {
               activeKey={selectedSlug}
               workspaceWidth={workspaceWidth}
               onResizingChange={setDrawerResizing}
+              onClose={() => selectArtifact(null)}
               renderContent={(displayedSlug) => {
                 const isLive = selectedSlug === displayedSlug;
                 const snapshot =

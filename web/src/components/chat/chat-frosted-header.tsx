@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ChatMoreIcon,
@@ -34,6 +34,10 @@ export interface ChatFrostedHeaderProps {
   };
   /** When true, PreviewRail occupies the right edge so the floating global toolbar sits above it. */
   previewOpen: boolean;
+  /** When true, the open right pane floats as a non-modal overlay over the chat column. */
+  previewOverlay?: boolean;
+  /** Right padding inset (px) when an overlay leaves enough exposed chat area on the left. */
+  rightOverlayInset?: number;
   previewToggleTitle: string;
   subagentActive: number;
   onTogglePreview: () => void;
@@ -61,6 +65,8 @@ export function ChatFrostedHeader({
   homeChannelAction,
   sessionExport,
   previewOpen,
+  previewOverlay = false,
+  rightOverlayInset,
   previewToggleTitle,
   subagentActive,
   onTogglePreview,
@@ -201,11 +207,18 @@ export function ChatFrostedHeader({
     </>
   );
 
+  const headerStyle =
+    previewOverlay && typeof rightOverlayInset === "number"
+      ? ({ "--h-header-overlay-right-inset": `${rightOverlayInset}px` } as CSSProperties)
+      : undefined;
+
   return (
     <header
       className={s.header}
+      style={headerStyle}
       data-preview-open={previewOpen ? "true" : "false"}
       data-right-pane-open={previewOpen || checkpointsOpen ? "true" : "false"}
+      data-preview-overlay={previewOverlay ? "true" : undefined}
       data-testid="chat-frosted-header"
       data-window-drag
       onMouseDown={onWindowDragMouseDown}

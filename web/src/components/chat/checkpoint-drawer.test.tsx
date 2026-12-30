@@ -315,4 +315,55 @@ describe("CheckpointDrawer", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/配置.*未开启|新建对话/);
   });
+
+  it("H282b: switches CheckpointDrawer to 460px overlay below 721px, hides resize handle, protects 360px chat floor in split, and closes on Escape", async () => {
+    let hostW = 568;
+    const onClose = vi.fn();
+    const list = vi.fn().mockResolvedValue({ enabled: true, checkpoints: [] });
+
+    renderWithQuery(
+      <div
+        ref={(node) => {
+          if (node) {
+            Object.defineProperty(node, "clientWidth", {
+              configurable: true,
+              get: () => hostW,
+            });
+          }
+        }}
+      >
+        <CheckpointDrawer
+          open
+          ensureGatewaySession={vi.fn().mockResolvedValue("gw-1")}
+          messages={sampleMessages}
+          onClose={onClose}
+          rpc={{ list, diff: vi.fn(), restore: vi.fn() }}
+        />
+      </div>,
+    );
+
+    const drawer = screen.getByTestId("checkpoint-drawer");
+    expect(drawer.getAttribute("data-overlay")).toBe("true");
+    expect(drawer.style.width).toBe("460px");
+    expect(drawer.style.flexBasis).toBe("0px");
+    expect(screen.queryByRole("separator", { name: "调整文件检查点面板宽度" })).toBeNull();
+
+    // Widen to 728px -> Split mode, width clamped <= 368px (chat >= 360px), resize handle visible
+    hostW = 728;
+    fireEvent(window, new Event("resize"));
+    expect(drawer.getAttribute("data-overlay")).toBeNull();
+    expect(Number.parseFloat(drawer.style.width)).toBeLessThanOrEqual(368);
+    expect(screen.getByRole("separator", { name: "调整文件检查点面板宽度" })).toBeTruthy();
+
+    // Escape closes CheckpointDrawer when no blocking overlay is present
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    dialog.remove();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

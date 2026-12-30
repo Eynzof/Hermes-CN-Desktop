@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
 import {
   __resetPreviewRailAutoOpenStateForTests,
@@ -241,27 +242,40 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     expect(handle.getAttribute("data-resizing")).toBeNull();
   });
 
-  it("UI-01 & P0-1: clamps default open width on 1120px, preserves 1280px drag/wide headroom, avoids narrow drag dead-zone & frame-0 jump, and blocks Esc on overlays", () => {
-    // 1120x760 (hostWidth=708): default open keeps chat >= 360px (rail=348); expanded allows up to 448px
-    expect(clampRailWidth(480, 708, "default")).toBe(348);
-    expect(clampRailWidth(480, 708, "expanded")).toBe(448);
-    expect(safeWideRailWidth(708)).toBe(448);
+  it("H282b: switches PreviewRail to 460px overlay below 721px, preserves >=360px chat floor in split, preserves dragged width across breakpoint, and blocks Esc on overlays", () => {
+    // Below 721px (e.g. 1120x760 with wide sidebar -> hostWidth=708): Overlay 460px (no 260px chat squeeze!)
+    expect(clampRailWidth(480, 708)).toBe(460);
+    expect(safeWideRailWidth(708)).toBe(460);
 
-    // 1280x800 (hostWidth=868): default open=480, drag +80px reaches 560 (>530), wide reaches 608 (>560)
-    expect(clampRailWidth(480, 868, "default")).toBe(480);
-    expect(clampRailWidth(560, 868, "expanded")).toBe(560);
-    expect(safeWideRailWidth(868)).toBe(608);
+    // 1120x760 with default 392px sidebar (hostWidth=728 >= 721): Split cap = 728 - 360 = 368
+    expect(clampRailWidth(480, 728)).toBe(368);
+    expect(safeWideRailWidth(728)).toBe(368);
 
-    // 1440x900 (hostWidth=1028): default=480, wide=668 (chat >= 360px)
-    expect(clampRailWidth(480, 1028, "default")).toBe(480);
-    expect(clampRailWidth(920, 1028, "expanded")).toBe(668);
-    expect(safeWideRailWidth(1028)).toBe(668);
+    // 1280x800 with default 392px sidebar (hostWidth=888 >= 721): Split cap = 888 - 360 = 528
+    expect(clampRailWidth(480, 888)).toBe(480);
+    expect(clampRailWidth(560, 888)).toBe(528);
+    expect(safeWideRailWidth(888)).toBe(528);
+
+    // 1440x900 with default 392px sidebar (hostWidth=1048): cap = 1048 - 360 = 688 (chat >= 360px)
+    expect(clampRailWidth(480, 1048)).toBe(480);
+    expect(clampRailWidth(920, 1048)).toBe(688);
+    expect(safeWideRailWidth(1048)).toBe(688);
     expect(clampRailWidth(480, 0)).toBe(480);
 
-    // Verify continuous hostWidth observation while closed (no frame-0 jump) + narrow drag without dead zone
     const qcNarrow = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    function NarrowHarness({ parentWidth }: { parentWidth: number }) {
+    function ResponsiveHarness({
+      initialHostWidth,
+      initialPanel = "subagents",
+    }: {
+      initialHostWidth: number;
+      initialPanel?: "subagents" | "artifacts";
+    }) {
       const [open, setOpen] = useState(false);
+      const hostWRef = useRef(initialHostWidth);
+      const setHostWidthNow = (next: number) => {
+        hostWRef.current = next;
+        window.dispatchEvent(new Event("resize"));
+      };
       return (
         <QueryClientProvider client={qcNarrow}>
           <MemoryRouter>
@@ -272,7 +286,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
                   if (node) {
                     Object.defineProperty(node, "clientWidth", {
                       configurable: true,
-                      value: parentWidth,
+                      get: () => hostWRef.current,
                     });
                   }
                 }}
@@ -280,11 +294,25 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
                 <button type="button" data-testid="open-rail-btn" onClick={() => setOpen(true)}>
                   open
                 </button>
+                <button
+                  type="button"
+                  data-testid="resize-host-overlay"
+                  onClick={() => setHostWidthNow(680)}
+                >
+                  narrow
+                </button>
+                <button
+                  type="button"
+                  data-testid="resize-host-wide"
+                  onClick={() => setHostWidthNow(1048)}
+                >
+                  wide
+                </button>
                 <PreviewRail
                   sessionId="sess-narrow"
                   workspaceRoot=""
                   open={open}
-                  active={open ? "subagents" : null}
+                  active={open ? initialPanel : null}
                   onSelect={vi.fn()}
                   onClose={() => setOpen(false)}
                   subagentTab={{
@@ -306,38 +334,74 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
       fireEvent(target, event);
     };
 
-    // 1120x760 hostWidth=708: opening from closed starts directly at 348px (no 480px jump) and drags narrower down to 320px floor
-    const narrowRender = render(<NarrowHarness parentWidth={708} />);
+    // 1. Narrow host (< 721px, e.g. 708px): opens directly as 460px non-modal Overlay (flexBasis 0px, no resize handle, no wide toggle)
+    const overlayRender = render(<ResponsiveHarness initialHostWidth={708} />);
     fireEvent.click(screen.getByTestId("open-rail-btn"));
-    const narrowShell = screen.getByTestId("preview-rail-shell");
-    expect(narrowShell.style.width).toBe("348px");
+    const overlayShell = screen.getByTestId("preview-rail-shell");
+    expect(overlayShell.getAttribute("data-overlay")).toBe("true");
+    expect(overlayShell.style.width).toBe("460px");
+    expect(overlayShell.style.flexBasis).toBe("0px");
+    expect(screen.queryByRole("separator", { name: "调整预览面板宽度" })).toBeNull();
+    expect(screen.queryByTestId("preview-rail-wide-toggle")).toBeNull();
+    overlayRender.unmount();
 
-    const narrowHandle = screen.getByRole("separator", { name: "调整预览面板宽度" });
-    dispatchPointer(narrowHandle, "pointerdown", 500);
+    // 2. 1120x760 default sidebar (hostWidth=728 >= 721): Split mode, normal tab=360px, drag down to 320px floor works
+    const split1120Render = render(<ResponsiveHarness initialHostWidth={728} />);
+    fireEvent.click(screen.getByTestId("open-rail-btn"));
+    const split1120Shell = screen.getByTestId("preview-rail-shell");
+    expect(split1120Shell.getAttribute("data-overlay")).toBeNull();
+    expect(split1120Shell.style.width).toBe("360px");
+
+    const split1120Handle = screen.getByRole("separator", { name: "调整预览面板宽度" });
+    dispatchPointer(split1120Handle, "pointerdown", 500);
     dispatchPointer(window, "pointermove", 548);
     dispatchPointer(window, "pointerup", 548);
-    expect(narrowShell.style.width).toBe("320px");
+    expect(split1120Shell.style.width).toBe("320px");
     expect(window.localStorage.getItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY)).toBe("320");
-    narrowRender.unmount();
+    split1120Render.unmount();
 
-    // Clear persisted width before testing default 1280x800 laptop baseline
+    // Clear persisted width before testing 1440x900 dynamic defaults + lossless Overlay roundtrip
     window.localStorage.removeItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY);
 
-    // 1280x800 hostWidth=868: default=480px, drag left 80px -> 560px (>530), wide toggle -> 608px (>560)
-    const laptopRender = render(<NarrowHarness parentWidth={868} />);
+    // 3. 1440x900 (hostWidth=1048): normal default = floor(1048*0.38) = 398px; drag wider to 560px -> narrow to 680px Overlay (460px, localStorage STILL 560!) -> widen back to 1048px -> restores 560px!
+    const desktopRender = render(<ResponsiveHarness initialHostWidth={1048} />);
     fireEvent.click(screen.getByTestId("open-rail-btn"));
-    const laptopShell = screen.getByTestId("preview-rail-shell");
-    expect(laptopShell.style.width).toBe("480px");
+    const desktopShell = screen.getByTestId("preview-rail-shell");
+    expect(desktopShell.getAttribute("data-overlay")).toBeNull();
+    expect(desktopShell.style.width).toBe("398px");
 
-    const laptopHandle = screen.getByRole("separator", { name: "调整预览面板宽度" });
-    dispatchPointer(laptopHandle, "pointerdown", 600);
-    dispatchPointer(window, "pointermove", 520);
-    dispatchPointer(window, "pointerup", 520);
-    expect(laptopShell.style.width).toBe("560px");
+    const desktopHandle = screen.getByRole("separator", { name: "调整预览面板宽度" });
+    dispatchPointer(desktopHandle, "pointerdown", 600);
+    dispatchPointer(window, "pointermove", 438);
+    dispatchPointer(window, "pointerup", 438);
+    expect(desktopShell.style.width).toBe("560px");
+    expect(window.localStorage.getItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY)).toBe("560");
 
+    // Cross below 721px -> instant snap Overlay 460px; localStorage must NOT be overwritten
+    fireEvent.click(screen.getByTestId("resize-host-overlay"));
+    expect(desktopShell.getAttribute("data-overlay")).toBe("true");
+    expect(desktopShell.getAttribute("data-snap")).toBe("true");
+    expect(desktopShell.style.width).toBe("460px");
+    expect(desktopShell.style.flexBasis).toBe("0px");
+    expect(window.localStorage.getItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY)).toBe("560");
+
+    // Widen back to 1048px -> restores Split + original dragged 560px!
+    fireEvent.click(screen.getByTestId("resize-host-wide"));
+    expect(desktopShell.getAttribute("data-overlay")).toBeNull();
+    expect(desktopShell.style.width).toBe("560px");
+    expect(window.localStorage.getItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY)).toBe("560");
+
+    // Wide toggle at 1048px reaches 688px (protecting 360px chat column)
     fireEvent.click(screen.getByTestId("preview-rail-wide-toggle"));
-    expect(laptopShell.style.width).toBe("608px");
-    laptopRender.unmount();
+    expect(desktopShell.style.width).toBe("688px");
+    desktopRender.unmount();
+
+    // 4. Artifacts tab default at 1440x900 (hostWidth=1048) uses 48% ratio -> 503px
+    window.localStorage.removeItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY);
+    const artifactsRender = render(<ResponsiveHarness initialHostWidth={1048} initialPanel="artifacts" />);
+    fireEvent.click(screen.getByTestId("open-rail-btn"));
+    expect(screen.getByTestId("preview-rail-shell").style.width).toBe("503px");
+    artifactsRender.unmount();
 
     // Escape close & overlay blocking checks
     const onClose = vi.fn();
@@ -525,5 +589,81 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     );
 
     expect(getDefaultStore().get(previewRailDismissedSessionsAtom)["sess-manual-close"]).toBe(true);
+  });
+
+  it("H282b Monoid overlay: renders top-right 「收起侧栏」 close button in Overlay mode and aligns Esc priority with z-order (Overlay 28 > Drilldown 25 > Split 10)", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onClose = vi.fn();
+    let hostW = 568;
+
+    const renderWithHost = () => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <div
+              ref={(node) => {
+                if (node) {
+                  Object.defineProperty(node, "clientWidth", {
+                    configurable: true,
+                    get: () => hostW,
+                  });
+                }
+              }}
+            >
+              <PreviewRail
+                sessionId="sess-monoid-overlay"
+                workspaceRoot=""
+                open
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={onClose}
+              />
+            </div>
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(renderWithHost());
+    const closeBtn = screen.getByTestId("preview-rail-overlay-close");
+    expect(closeBtn.getAttribute("aria-label")).toBe("收起侧栏");
+    expect(closeBtn.getAttribute("title")).toBe("收起侧栏 (Esc)");
+    expect(screen.queryByTestId("preview-rail-wide-toggle")).toBeNull();
+
+    // Clicking the built-in top-right 「收起侧栏」 button dismisses the overlay
+    fireEvent.click(closeBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Overlay Esc (priority 28) beats SubagentDrilldown Esc (priority 25) because overlay z=32 > drilldown z=27
+    onClose.mockClear();
+    const drilldownEsc = vi.fn();
+    const unregisterDrilldown = registerEscapeHandler({
+      id: "test.drilldown-esc",
+      priority: 25,
+      handler: (event) => {
+        event.preventDefault();
+        drilldownEsc();
+        return true;
+      },
+    });
+    try {
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(drilldownEsc).not.toHaveBeenCalled();
+
+      // In Split mode (>= 721px), built-in overlay close button disappears and Drilldown Esc (25) beats Split Esc (10)
+      hostW = 920;
+      onClose.mockClear();
+      fireEvent(window, new Event("resize"));
+      rerender(renderWithHost());
+      expect(screen.queryByTestId("preview-rail-overlay-close")).toBeNull();
+      expect(screen.getByTestId("preview-rail-wide-toggle")).toBeTruthy();
+
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(drilldownEsc).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      unregisterDrilldown();
+    }
   });
 });

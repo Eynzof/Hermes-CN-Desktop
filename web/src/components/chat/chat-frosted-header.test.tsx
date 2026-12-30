@@ -118,6 +118,41 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
     expect(header.getAttribute("data-right-pane-open")).toBe("true");
   });
 
+  it("H282b: marks data-preview-overlay and sets overlay right inset when right panel floats over chat column", () => {
+    render(
+      <MemoryRouter initialEntries={["/tasks/s1"]}>
+        <ShellToolbarSlotProvider>
+          <ShellFloatingToolbar />
+          <ChatFrostedHeader
+            title="窄窗覆层测试"
+            previewOpen
+            previewOverlay
+            rightOverlayInset={476}
+            previewToggleTitle="预览面板"
+            subagentActive={0}
+            onTogglePreview={vi.fn()}
+            sessionYolo={{
+              sessionYolo: false,
+              globalYolo: false,
+              busy: false,
+              unsupported: false,
+              onToggle: vi.fn(),
+              onOpenGlobalSettings: vi.fn(),
+            }}
+            conversationWidthMode="large"
+            onConversationWidthChange={vi.fn()}
+            checkpointsOpen={false}
+            onToggleCheckpoints={vi.fn()}
+          />
+        </ShellToolbarSlotProvider>
+      </MemoryRouter>,
+    );
+
+    const header = screen.getByTestId("chat-frosted-header");
+    expect(header.getAttribute("data-preview-overlay")).toBe("true");
+    expect(header.style.getPropertyValue("--h-header-overlay-right-inset")).toBe("476px");
+  });
+
   it("does NOT render a Bot identity strip on regular sessions, and renders botIdentity when provided", () => {
     const { rerender } = render(
       <MemoryRouter initialEntries={["/tasks/s-regular"]}>

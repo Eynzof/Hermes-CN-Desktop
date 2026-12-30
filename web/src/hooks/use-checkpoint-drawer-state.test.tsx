@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,5 +65,42 @@ describe("useCheckpointDrawerState.recycleGatewaySession", () => {
     expect(await result.current.recycleGatewaySession("gw-stale")).toBeNull();
     expect(closeSession).not.toHaveBeenCalled();
     expect(resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("H282b: invokes onBeforeOpen when opening or toggling open so PreviewRail and CheckpointDrawer stay mutually exclusive", () => {
+    const onBeforeOpen = vi.fn();
+    const { wrapper } = makeWrapper();
+
+    const { result } = renderHook(
+      () =>
+        useCheckpointDrawerState({
+          taskId: "20261227_000001_abc",
+          restSessionId: "20261227_000001_abc",
+          ownerProfile: "default",
+          busy: false,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-1"),
+          onBeforeOpen,
+        }),
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.toggle();
+    });
+    expect(result.current.isOpen).toBe(true);
+    expect(onBeforeOpen).toHaveBeenCalledTimes(1);
+
+    // Toggling closed must NOT invoke onBeforeOpen
+    act(() => {
+      result.current.toggle();
+    });
+    expect(result.current.isOpen).toBe(false);
+    expect(onBeforeOpen).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.open({ focusHash: "abc123" });
+    });
+    expect(result.current.isOpen).toBe(true);
+    expect(onBeforeOpen).toHaveBeenCalledTimes(2);
   });
 });

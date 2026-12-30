@@ -288,8 +288,10 @@ function AppShellLayout({ children }: AppShellProps) {
       <div className={s.mainSlot} style={mainStyle} data-testid="app-shell-main-slot">
         <ShellFloatingToolbar onWidthChange={handleToolbarWidth} />
         <NotificationInboxHost />
-        <ConnectionTargetNotice />
-        <WorkbenchBannerSlots />
+        <div className={s.topBannerStack} data-testid="shell-top-banner-stack">
+          <ConnectionTargetNotice />
+          <WorkbenchBannerSlots />
+        </div>
         <div className={s.mainRoutePane}>{children}</div>
         <GlobalTerminalDock />
         <ArchiveUndoToast />

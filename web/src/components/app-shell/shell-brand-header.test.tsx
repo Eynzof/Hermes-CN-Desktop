@@ -217,6 +217,28 @@ describe("ShellBrandHeader", () => {
       css.match(/\.versionTag\[data-compact="true"\]\s+\.versionText\s*\{[^}]*\}/)?.[0] ?? "";
     expect(compactVersionTextRule).toContain("text-box-trim: none");
     expect(compactVersionTextRule).toMatch(/line-height:\s*(?:14px|16px)/);
+
+    // H282b: brand shrinks cleanly, versionTag stays non-shrinking, and edition hides below 380px
+    const brandRule = css.match(/\.brand\s*\{[^}]*\}/)?.[0] ?? "";
+    const brandTitleRule = css.match(/\.brandTitle\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(brandRule).toContain("flex: 1 1 auto");
+    expect(brandRule).toContain("min-width: 0");
+    expect(brandRule).toContain("overflow: hidden");
+    expect(brandTitleRule).toContain("min-width: 0");
+    expect(brandTitleRule).toContain("overflow: hidden");
+    expect(brandTitleRule).toContain("text-overflow: ellipsis");
+    expect(versionTagRule).toContain("flex: 0 0 auto");
+    expect(css).toMatch(
+      /@container\s+sidebar-brand-strip\s+\(width\s*<\s*380px\)[\s\S]*?\.edition\s*\{[^}]*display:\s*none/s,
+    );
+
+    const appShellCss = fs.readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "app-shell.module.css"),
+      "utf8",
+    );
+    expect(appShellCss).toMatch(
+      /\.sidebarTopStrip\s*\{[^}]*container:\s*sidebar-brand-strip\s*\/\s*inline-size/s,
+    );
   });
 
   it("renders RailBrandHeader and compact version tag states within 72px rail budget without losing full title/aria-label", () => {

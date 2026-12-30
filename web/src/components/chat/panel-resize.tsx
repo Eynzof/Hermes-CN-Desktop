@@ -13,6 +13,11 @@ export const PREVIEW_RAIL_WIDTH_STORAGE_KEY = "hermes:preview-rail:width";
 export interface UsePanelWidthOptions {
   /** Optional localStorage key to persist the panel width across sessions. */
   storageKey?: string;
+  /**
+   * Optional absolute upper bound used when reading persisted width on mount so
+   * opening on a narrow window never truncates the user's saved Split preference.
+   */
+  storedMax?: number;
 }
 
 function clampWidth(value: number, min: number, max: number): number {
@@ -46,6 +51,15 @@ function writeStoredPanelWidth(storageKey: string | undefined, width: number): v
   }
 }
 
+function clearStoredPanelWidth(storageKey: string | undefined): void {
+  if (!storageKey || typeof window === "undefined") return;
+  try {
+    window.localStorage?.removeItem(storageKey);
+  } catch {
+    // Ignore quota or privacy-mode storage errors.
+  }
+}
+
 /** 右侧面板拖宽：向左拖增宽（dx 取 startX - clientX），夹在 [min, max]，按 rAF 合帧避免 120Hz+ 指针事件触发全树回流。 */
 export function usePanelWidth(
   defaultWidth: number,
@@ -54,17 +68,21 @@ export function usePanelWidth(
   options?: UsePanelWidthOptions,
 ) {
   const storageKey = options?.storageKey;
+  const storedUpperBound = options?.storedMax ?? max;
   const initialStored = useRef<number | null | undefined>(undefined);
   if (initialStored.current === undefined) {
-    initialStored.current = readStoredPanelWidth(storageKey, min, max);
+    initialStored.current = readStoredPanelWidth(storageKey, min, storedUpperBound);
   }
 
   const [width, setWidth] = useState<number>(() =>
     initialStored.current !== null && initialStored.current !== undefined
       ? initialStored.current
-      : clampWidth(defaultWidth, min, max),
+      : clampWidth(defaultWidth, min, storedUpperBound),
   );
   const [hasPersistedWidth, setHasPersistedWidth] = useState<boolean>(
+    () => initialStored.current !== null && initialStored.current !== undefined,
+  );
+  const [hasUserWidth, setHasUserWidth] = useState<boolean>(
     () => initialStored.current !== null && initialStored.current !== undefined,
   );
   const [resizing, setResizing] = useState(false);
@@ -75,15 +93,20 @@ export function usePanelWidth(
   }, []);
 
   const onResizeStart = useCallback(
-    (event: ReactPointerEvent, startWidthOverride?: number) => {
+    (event: ReactPointerEvent, startWidthOverride?: number, maxOverride?: number) => {
       event.preventDefault();
       cleanupRef.current?.();
+      const effectiveMax =
+        typeof maxOverride === "number" && Number.isFinite(maxOverride) ? maxOverride : max;
       const startX = event.clientX;
+      const prevWidth = width;
+      const prevHasUserWidth = hasUserWidth;
       const startWidth =
         typeof startWidthOverride === "number" && Number.isFinite(startWidthOverride)
-          ? clampWidth(startWidthOverride, min, max)
-          : width;
+          ? clampWidth(startWidthOverride, min, effectiveMax)
+          : clampWidth(width, min, effectiveMax);
       let pendingWidth = startWidth;
+      let moved = false;
       let rafId = 0;
       setResizing(true);
       if (startWidth !== width) {
@@ -96,7 +119,10 @@ export function usePanelWidth(
       };
 
       const onMove = (move: globalThis.PointerEvent) => {
-        pendingWidth = clampWidth(startWidth + (startX - move.clientX), min, max);
+        if (!moved && Math.abs(startX - move.clientX) < 1) return;
+        moved = true;
+        pendingWidth = clampWidth(startWidth + (startX - move.clientX), min, effectiveMax);
+        setHasUserWidth(true);
         if (typeof window.requestAnimationFrame !== "function") {
           commit();
           return;
@@ -113,10 +139,16 @@ export function usePanelWidth(
         }
         if (flush) {
           commit();
-          if (storageKey) {
-            writeStoredPanelWidth(storageKey, pendingWidth);
-            setHasPersistedWidth(true);
+          if (moved || prevHasUserWidth) {
+            setHasUserWidth(true);
+            if (storageKey) {
+              writeStoredPanelWidth(storageKey, pendingWidth);
+              setHasPersistedWidth(true);
+            }
           }
+        } else if (resetState) {
+          setWidth(prevWidth);
+          setHasUserWidth(prevHasUserWidth);
         }
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
@@ -134,9 +166,26 @@ export function usePanelWidth(
       window.addEventListener("blur", onCancel);
       cleanupRef.current = () => finish(false, false);
     },
-    [max, min, storageKey, width],
+    [hasUserWidth, max, min, storageKey, width],
   );
-  return { width, resizing, hasPersistedWidth, onResizeStart };
+
+  const resetWidth = useCallback(() => {
+    cleanupRef.current?.();
+    clearStoredPanelWidth(storageKey);
+    setHasPersistedWidth(false);
+    setHasUserWidth(false);
+    setWidth(clampWidth(defaultWidth, min, storedUpperBound));
+    setResizing(false);
+  }, [defaultWidth, min, storageKey, storedUpperBound]);
+
+  return {
+    width,
+    preferredWidth: hasUserWidth ? width : null,
+    resizing,
+    hasPersistedWidth,
+    onResizeStart,
+    resetWidth,
+  };
 }
 
 /** 面板左缘的隐形拖宽热区；宿主需 position: relative，热区居中跨左缘分隔线，仅在悬停或拖拽时轻柔高亮。 */

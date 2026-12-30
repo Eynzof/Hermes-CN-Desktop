@@ -10,6 +10,10 @@ import {
   type TransitionEvent as ReactTransitionEvent,
 } from "react";
 import { CtrlCloseIcon } from "@hermes/icons";
+import {
+  RIGHT_PANEL_OVERLAY_MAX_WIDTH,
+  useRightPanelLayout,
+} from "@/components/chat/use-right-panel-layout";
 import { prefersReducedMotion } from "@/lib/monoid-move-motion";
 import { isUiStoreReady, readUiValue, removeUiValue, writeUiValue } from "@/lib/ui-store";
 import s from "./artifacts-drawer-shell.module.css";
@@ -17,6 +21,7 @@ import s from "./artifacts-drawer-shell.module.css";
 export const ARTIFACTS_DRAWER_WIDTH_STORAGE_KEY = "hermes.artifacts-drawer-width";
 export const MIN_DRAWER_WIDTH = 360;
 export const MIN_LIST_PANE_WIDTH = 280;
+export const ARTIFACTS_DRAWER_SPLIT_THRESHOLD = MIN_DRAWER_WIDTH + MIN_LIST_PANE_WIDTH;
 export const FALLBACK_DEFAULT_DRAWER_WIDTH = 560;
 export const MAX_DEFAULT_DRAWER_WIDTH = 720;
 export const DRAWER_ANIMATION_MS = 260;
@@ -162,6 +167,8 @@ export interface ArtifactsDrawerShellProps {
   workspaceWidth?: number;
   /** Called when drag-resizing starts/stops so sibling panes can pause transitions too. */
   onResizingChange?: (resizing: boolean) => void;
+  /** Optional close callback used to auto-dismiss narrow overlay when GlobalTerminalDock opens. */
+  onClose?: () => void;
   /** Render the drawer interior for the currently displayed key (preserved while closing). */
   renderContent: (displayedKey: string) => ReactNode;
 }
@@ -170,6 +177,7 @@ export function ArtifactsDrawerShell({
   activeKey,
   workspaceWidth,
   onResizingChange,
+  onClose,
   renderContent,
 }: ArtifactsDrawerShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -180,9 +188,22 @@ export function ArtifactsDrawerShell({
   const [resizing, setResizing] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
-  const defaultWidth = computeDefaultDrawerWidth(workspaceWidth);
-  const maxWidth = computeMaxDrawerWidth(workspaceWidth);
-  const targetWidth = clampDrawerWidth(customWidth ?? defaultWidth, workspaceWidth);
+  const layout = useRightPanelLayout({
+    containerRef: shellRef,
+    hostWidthOverride: workspaceWidth,
+    open: activeKey !== null,
+    onAutoDismiss: onClose,
+    preferredWidth: customWidth,
+    fallbackWidth: FALLBACK_DEFAULT_DRAWER_WIDTH,
+    splitThreshold: ARTIFACTS_DRAWER_SPLIT_THRESHOLD,
+    minMainWidth: MIN_LIST_PANE_WIDTH,
+    overlayMaxWidth: RIGHT_PANEL_OVERLAY_MAX_WIDTH,
+    minPanelWidth: MIN_DRAWER_WIDTH,
+    maxPanelWidth: computeMaxDrawerWidth(workspaceWidth),
+    computeDefaultSplitWidth: (w) => computeDefaultDrawerWidth(w),
+  });
+  const maxWidth = layout.maxSplitWidth;
+  const targetWidth = layout.renderedWidth;
 
   const [motionState, setMotionState] = useState<DrawerMotionState>(() => ({
     phase: activeKey !== null ? "open" : "closed",
@@ -225,6 +246,7 @@ export function ArtifactsDrawerShell({
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!layout.resizable) return;
       event.preventDefault();
       dragCleanupRef.current?.();
 
@@ -281,7 +303,7 @@ export function ArtifactsDrawerShell({
       window.addEventListener("blur", onCancel);
       dragCleanupRef.current = () => finish(false, false);
     },
-    [onResizingChange, targetWidth],
+    [layout.resizable, onResizingChange, targetWidth],
   );
 
   const handleResizeDoubleClick = useCallback(() => {
@@ -324,7 +346,7 @@ export function ArtifactsDrawerShell({
   const shellWidth = isLogicallyOpen ? targetWidth : 0;
   const shellStyle: CSSProperties = {
     width: shellWidth,
-    flexBasis: shellWidth,
+    flexBasis: layout.isOverlay ? 0 : shellWidth,
   };
 
   return (
@@ -333,12 +355,14 @@ export function ArtifactsDrawerShell({
       className={s.shell}
       data-testid="artifacts-drawer-shell"
       data-state={activeMotion.phase}
+      data-overlay={layout.isOverlay ? "true" : undefined}
       data-resizing={resizing ? "true" : undefined}
+      data-snap={layout.snap ? "true" : undefined}
       aria-hidden={!isLogicallyOpen ? "true" : undefined}
       style={shellStyle}
       onTransitionEnd={handleShellTransitionEnd}
     >
-      {isLogicallyOpen ? (
+      {isLogicallyOpen && layout.resizable ? (
         <div
           className={s.resizeHandle}
           role="separator"
@@ -390,7 +414,9 @@ export function ArtifactsDrawerHeader({
       <button
         type="button"
         className={s.closeBtn}
+        data-testid="artifacts-drawer-close"
         aria-label="关闭预览抽屉"
+        title="关闭预览抽屉 (Esc)"
         onClick={onClose}
       >
         <CtrlCloseIcon size={16} aria-hidden="true" />

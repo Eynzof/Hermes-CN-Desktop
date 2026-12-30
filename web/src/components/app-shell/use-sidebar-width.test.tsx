@@ -93,18 +93,18 @@ describe("useSidebarWidth", () => {
     vi.restoreAllMocks();
   });
 
-  it("defaults to 340px pane and 412px total sidebar width", () => {
-    expect(DEFAULT_WORKBENCH_PANE_WIDTH).toBe(340);
-    expect(DEFAULT_WORKBENCH_SIDEBAR_WIDTH).toBe(412);
-    expect(readStoredWorkbenchPaneWidth()).toBe(340);
+  it("defaults to 320px pane and 392px total sidebar width", () => {
+    expect(DEFAULT_WORKBENCH_PANE_WIDTH).toBe(320);
+    expect(DEFAULT_WORKBENCH_SIDEBAR_WIDTH).toBe(392);
+    expect(readStoredWorkbenchPaneWidth()).toBe(320);
 
     render(<SidebarWidthHarness />);
 
     const shell = screen.getByTestId("harness-shell");
-    expect(shell.getAttribute("data-pane-width")).toBe("340");
-    expect(shell.getAttribute("data-sidebar-width")).toBe("412");
-    expect(document.documentElement.style.getPropertyValue("--h-workbench-pane-w")).toBe("340px");
-    expect(document.documentElement.style.getPropertyValue("--h-workbench-sidebar-w")).toBe("412px");
+    expect(shell.getAttribute("data-pane-width")).toBe("320");
+    expect(shell.getAttribute("data-sidebar-width")).toBe("392");
+    expect(document.documentElement.style.getPropertyValue("--h-workbench-pane-w")).toBe("320px");
+    expect(document.documentElement.style.getPropertyValue("--h-workbench-sidebar-w")).toBe("392px");
   });
 
   it("drags to resize, prevents text selection while dragging, and persists on pointerup", () => {
@@ -112,7 +112,7 @@ describe("useSidebarWidth", () => {
     const handle = screen.getByTestId("sidebar-resize-handle");
     const shell = screen.getByTestId("harness-shell");
 
-    dispatchPointerDown(handle, 412);
+    dispatchPointerDown(handle, 392);
     expect(shell.getAttribute("data-resizing")).toBe("true");
     expect(document.body.style.userSelect).toBe("none");
     expect(document.body.style.cursor).toBe("col-resize");
@@ -186,7 +186,7 @@ describe("useSidebarWidth", () => {
     expect(shell.getAttribute("data-sidebar-width")).toBe("532");
   });
 
-  it("resets back to default 340px / 412px on double-click and clears localStorage", () => {
+  it("resets back to default 320px / 392px on double-click and clears localStorage", () => {
     window.localStorage.setItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY, "436");
     render(<SidebarWidthHarness />);
 
@@ -196,15 +196,15 @@ describe("useSidebarWidth", () => {
 
     fireEvent.doubleClick(handle);
 
-    expect(shell.getAttribute("data-pane-width")).toBe("340");
-    expect(shell.getAttribute("data-sidebar-width")).toBe("412");
+    expect(shell.getAttribute("data-pane-width")).toBe("320");
+    expect(shell.getAttribute("data-sidebar-width")).toBe("392");
     expect(window.localStorage.getItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY)).toBeNull();
-    expect(document.documentElement.style.getPropertyValue("--h-workbench-pane-w")).toBe("340px");
-    expect(document.documentElement.style.getPropertyValue("--h-workbench-sidebar-w")).toBe("412px");
+    expect(document.documentElement.style.getPropertyValue("--h-workbench-pane-w")).toBe("320px");
+    expect(document.documentElement.style.getPropertyValue("--h-workbench-sidebar-w")).toBe("392px");
   });
 
-  it("ignores corrupted localStorage values and falls back to 340px", () => {
+  it("ignores corrupted localStorage values and falls back to 320px", () => {
     window.localStorage.setItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY, "not-a-number");
-    expect(readStoredWorkbenchPaneWidth()).toBe(340);
+    expect(readStoredWorkbenchPaneWidth()).toBe(320);
   });
 });

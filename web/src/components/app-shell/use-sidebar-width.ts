@@ -9,7 +9,7 @@ import {
 export const WORKBENCH_SIDEBAR_PANE_WIDTH_KEY = "hermes.workbench.sidebar-pane-width.v1";
 
 export const WORKBENCH_RAIL_WIDTH = 72;
-export const DEFAULT_WORKBENCH_PANE_WIDTH = 340;
+export const DEFAULT_WORKBENCH_PANE_WIDTH = 320;
 export const MIN_WORKBENCH_PANE_WIDTH = 240;
 export const MAX_WORKBENCH_PANE_WIDTH = 460;
 export const MIN_MAIN_CANVAS_WIDTH = 480;

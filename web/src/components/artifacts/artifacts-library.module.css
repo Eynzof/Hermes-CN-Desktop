@@ -2,6 +2,7 @@
    4px spatial grid, restrained soft-radius scale, design tokens only (--h-*). */
 
 .page {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

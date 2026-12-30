@@ -608,4 +608,63 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("H282b: switches GroupCollabRail to 460px non-modal overlay below 721px with top-right 「收起侧栏」 close button and enforces >= 360px group chat floor in split", () => {
+    let hostW = 568;
+    const onClose = vi.fn();
+    const renderRail = () => (
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <div
+            ref={(node) => {
+              if (node) {
+                Object.defineProperty(node, "clientWidth", {
+                  configurable: true,
+                  get: () => hostW,
+                });
+              }
+            }}
+          >
+            <GroupCollabRail
+              room={room}
+              context={{ purpose: "", notes: "", routing: "everyone", lead_member_id: "" }}
+              driver={null}
+              live={new Map()}
+              busy={false}
+              open
+              onClose={onClose}
+              activeTab="members"
+              onSelectTab={vi.fn()}
+              attachments={[]}
+              deliverables={[]}
+              onMention={vi.fn()}
+              onJumpToMessage={vi.fn()}
+              onArchived={vi.fn()}
+              onDisbanded={vi.fn()}
+            />
+          </div>
+        </MemberDirectoryProvider>
+      </MemoryRouter>
+    );
+
+    const { rerender } = render(renderRail());
+    const shell = screen.getByTestId("group-collab-rail-shell");
+    expect(shell.getAttribute("data-overlay")).toBe("true");
+    expect(shell.style.width).toBe("460px");
+    expect(shell.style.flexBasis).toBe("0px");
+    expect(screen.queryByRole("separator", { name: "调整群协作面板宽度" })).toBeNull();
+    const overlayCloseBtn = screen.getByTestId("group-collab-overlay-close");
+    expect(overlayCloseBtn.getAttribute("aria-label")).toBe("收起侧栏");
+    fireEvent.click(overlayCloseBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Widen past 721px (e.g. 728px) -> returns to Split with resize handle, hides overlay close button
+    hostW = 728;
+    fireEvent(window, new Event("resize"));
+    rerender(renderRail());
+    expect(shell.getAttribute("data-overlay")).toBeNull();
+    expect(shell.style.width).toBe("360px");
+    expect(screen.getByRole("separator", { name: "调整群协作面板宽度" })).toBeTruthy();
+    expect(screen.queryByTestId("group-collab-overlay-close")).toBeNull();
+  });
 });

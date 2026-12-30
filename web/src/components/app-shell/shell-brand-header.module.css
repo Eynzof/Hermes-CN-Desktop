@@ -1,4 +1,4 @@
-/* Single-row brand lockup + unified restrained version/update tag in the 44px top strip (412px default total sidebar). */
+/* Single-row brand lockup + unified restrained version/update tag in the 44px top strip (392px default total sidebar). */
 
 .header {
   flex: 1 1 auto;
@@ -17,7 +17,9 @@
 }
 
 .brand {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -36,6 +38,9 @@
    share the exact same font family, 12px size, line-height, and baseline. */
 .brandTitle {
   display: inline-block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--h-font-ui);
   font-size: var(--h-font-size-sm);
   line-height: 1;
@@ -244,6 +249,12 @@
   }
   to {
     transform: rotate(360deg);
+  }
+}
+
+@container sidebar-brand-strip (width < 380px) {
+  .edition {
+    display: none;
   }
 }
 

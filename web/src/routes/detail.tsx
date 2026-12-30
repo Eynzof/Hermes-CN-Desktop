@@ -130,6 +130,7 @@ import { SubagentDrilldown } from "@/components/chat/subagent-drilldown";
 import { appendComposerQuote, useDetailSubagents } from "@/hooks/use-detail-subagents";
 import { useSessionSwarmMode } from "@/components/chat/use-session-swarm-mode";
 import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
+import { useMergedRightOverlay } from "@/components/chat/use-right-panel-layout";
 import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
 import {
@@ -622,15 +623,16 @@ export function DetailRoute() {
     [taskId],
   );
   const rewindDialog = useRewindConfirmDialog();
+  const closePreviewForCheckpoints = useCallback(() => preview.select(null), [preview]);
   const checkpoints = useCheckpointDrawerState({
-    taskId,
-    restSessionId,
-    ownerProfile,
-    busy: runtimeIsBusy,
-    ensureGatewaySession,
-    closeSession,
-    resumeSession,
+    taskId, restSessionId, ownerProfile, busy: runtimeIsBusy,
+    ensureGatewaySession, closeSession, resumeSession, onBeforeOpen: closePreviewForCheckpoints,
   });
+  const rightOverlay = useMergedRightOverlay(preview.panel, checkpoints.isOpen, checkpoints.close);
+  const openSubagentDetailFromRail = useCallback((id: string) => {
+    if (rightOverlay.isOverlayActive) preview.select(null);
+    openSubagentDetail(id);
+  }, [openSubagentDetail, preview, rightOverlay.isOverlayActive]);
   const messageActions = useMessageActions({
     taskId,
     restSessionId,
@@ -1217,7 +1219,14 @@ export function DetailRoute() {
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <div className={s.workArea}>
-        <div ref={chatColumnRef} className={s.chatColumn} data-part="chat-column" data-home-send-enter={homeSendEnter.active ? "true" : undefined}>
+        <div
+          ref={chatColumnRef}
+          className={s.chatColumn}
+          data-part="chat-column"
+          data-drilldown-open={drilldownProps ? "true" : undefined}
+          data-right-overlay={rightOverlay.isOverlayActive ? "true" : undefined}
+          data-home-send-enter={homeSendEnter.active ? "true" : undefined}
+        >
           <ChatFrostedHeader
             title={title}
             sub={topBarSub}
@@ -1227,6 +1236,8 @@ export function DetailRoute() {
             sessionExport={restSessionId || taskId ? h232.sessionExport : undefined}
             moaIdentity={!chatAgent ? <SessionMoaHeaderPill selection={contextSelection} /> : undefined}
             previewOpen={Boolean(preview.panel)}
+            previewOverlay={rightOverlay.isOverlayActive}
+            rightOverlayInset={rightOverlay.headerRightInset}
             previewToggleTitle={previewToggleTitle}
             subagentActive={subagentActive}
             onTogglePreview={preview.toggle}
@@ -1397,10 +1408,12 @@ export function DetailRoute() {
           <PreviewRail
             sessionId={taskId}
             workspaceRoot={effectiveWorkspace}
-            open={Boolean(preview.panel)}
+            open={Boolean(preview.panel) && !checkpoints.isOpen}
+            instantClose={checkpoints.isOpen}
             active={preview.panel}
             onSelect={preview.select}
             onClose={() => preview.select(null)}
+            onOverlayStateChange={rightOverlay.reportPreview}
             traceTab={{
               sessionId: restSessionId ?? taskId,
               gatewaySessionId: runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined,
@@ -1429,7 +1442,7 @@ export function DetailRoute() {
               activeCount: subagentActive,
               onClearFinished: clearFinishedDelegationRows,
               swarmMode: sessionSwarmMode,
-              onOpenSubagentDetail: openSubagentDetail,
+              onOpenSubagentDetail: openSubagentDetailFromRail,
             }}
             findTab={{
               query: find.query,
@@ -1456,6 +1469,7 @@ export function DetailRoute() {
           initialTargetHash={checkpoints.targetHash}
           highlightFiles={checkpoints.highlightFiles}
           onClose={checkpoints.close}
+          onOverlayStateChange={rightOverlay.reportCheckpoint}
           onHistoryRewound={checkpoints.handleHistoryRewound}
         />
         <RewindConfirmDialog
