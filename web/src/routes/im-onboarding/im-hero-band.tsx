@@ -98,7 +98,7 @@ function resolveStatusPill(input: {
   if (state === "fatal" || state === "error" || state === "startup_failed") {
     return { label: platformStateLabel(state), tone: "error" };
   }
-  if (state === "disconnected" || state === "gateway_stopped") {
+  if (state === "disconnected") {
     return { label: platformStateLabel(state), tone: "warn" };
   }
   if (state === "disabled") {

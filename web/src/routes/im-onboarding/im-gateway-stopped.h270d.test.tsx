@@ -143,6 +143,117 @@ describe("H270d RC3-BLK-02: IM gateway stopped consistency", () => {
     expect(screen.queryByText("后台守护中")).toBeNull();
   });
 
+  it.each([
+    ["stale connected platformInfo", [makePlatform({ state: "connected", gateway_running: true })]],
+    ["null platformInfo", []],
+  ])("Case 2B: GatewayKeepaliveCard shows 待命 (never 后台守护中) when status.gateway_running === false despite stale desktop backgroundStatus.gateway.running === true (%s)", async (_label, platformRows) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const bgSnapshot = {
+      settings: {
+        closeBehavior: "keep-background",
+        preventAppNap: true,
+        preventSleepDuringWork: true,
+        preventSleepOnAcGateway: false,
+        wakeReconnectEnabled: true,
+        confirmBeforeQuit: true,
+      },
+      gateway: { running: true, watchdogPhase: "running" },
+      activeTurns: 0,
+      activeTurnsUnknown: false,
+    };
+    qc.setQueryData(["status", "default"], makeStoppedStatus({ gateway_running: false, gateway_state: "stopped" }));
+    qc.setQueryData(["background-service"], bgSnapshot);
+    qc.setQueryData(["messaging-platforms", "default"], platformRows);
+
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) return { platforms: platformRows } as never;
+      if (path === "/api/status") return makeStoppedStatus({ gateway_running: false, gateway_state: "stopped" }) as never;
+      throw new Error(`unexpected ${path}`);
+    });
+    window.hermesDesktop = {
+      backgroundStatus: vi.fn().mockResolvedValue(bgSnapshot),
+    } as unknown as typeof window.hermesDesktop;
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <GatewayKeepaliveCard platform="feishu" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("待命")).toBeTruthy();
+    expect(screen.queryByText("后台守护中")).toBeNull();
+  });
+
+  it("Case 2C: GatewayKeepaliveCard shows 待命 (never 后台守护中) when platformInfo reports { state: startup_failed, gateway_running: false } despite stale desktop backgroundStatus.gateway.running === true", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const bgSnapshot = {
+      settings: {
+        closeBehavior: "keep-background",
+        preventAppNap: true,
+        preventSleepDuringWork: true,
+        preventSleepOnAcGateway: false,
+        wakeReconnectEnabled: true,
+        confirmBeforeQuit: true,
+      },
+      gateway: { running: true, watchdogPhase: "running" },
+      activeTurns: 0,
+      activeTurnsUnknown: false,
+    };
+    const startupFailedRow = makePlatform({ state: "startup_failed", gateway_running: false });
+    qc.setQueryData(["status", "default"], makeStoppedStatus({ gateway_running: true, gateway_state: "running" }));
+    qc.setQueryData(["background-service"], bgSnapshot);
+    qc.setQueryData(["messaging-platforms", "default"], [startupFailedRow]);
+
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) return { platforms: [startupFailedRow] } as never;
+      if (path === "/api/status") return makeStoppedStatus({ gateway_running: true, gateway_state: "running" }) as never;
+      throw new Error(`unexpected ${path}`);
+    });
+    window.hermesDesktop = {
+      backgroundStatus: vi.fn().mockResolvedValue(bgSnapshot),
+    } as unknown as typeof window.hermesDesktop;
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <GatewayKeepaliveCard platform="feishu" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("待命")).toBeTruthy();
+    expect(screen.queryByText("后台守护中")).toBeNull();
+  });
+
+  it("useMessagingPlatform invalidates status and background-service once when gateway_running flips false even with stale connected state", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    let currentPlatform = makePlatform({ state: "connected", gateway_running: true });
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) return { platforms: [currentPlatform] } as never;
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useMessagingPlatform("feishu"), { wrapper });
+    await waitFor(() => expect(result.current.data?.gateway_running).toBe(true));
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    currentPlatform = makePlatform({ state: "connected", gateway_running: false });
+    await result.current.refetch();
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["status"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["background-service"] });
+    });
+  });
+
   it("useMessagingPlatform invalidates status and background-service once when gateway transitions to gateway_stopped", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const invalidateSpy = vi.spyOn(qc, "invalidateQueries");

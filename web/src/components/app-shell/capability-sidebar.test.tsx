@@ -460,5 +460,19 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     expect(screen.getByRole("link", { name: "编程 Agent" }).getAttribute("title")).toBe(
       "检测本机的 DeepSeek Harness、Codex CLI、Antigravity CLI (AGY) 与 Claude Code，设置委派任务",
     );
+
+    // Per-platform row reporting gateway_running: false also extinguishes green dot even if /api/status is still stale running.
+    cleanup();
+    mocks.statusData = {
+      version: "1.0.9",
+      gateway_running: true,
+      gateway_state: "running",
+      gateway_platforms: { feishu: { state: "connected" } },
+    };
+    mocks.messagingPlatforms = [
+      MessagingPlatformInfo.parse({ id: "feishu", name: "Feishu", enabled: true, configured: true, gateway_running: false, state: "connected" }),
+    ];
+    renderSidebar("/im/feishu");
+    expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
   });
 });

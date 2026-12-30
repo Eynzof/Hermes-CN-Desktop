@@ -98,7 +98,7 @@ async function resolvePendingModelInfo(params: {
   const { queryClient, profile, refetch } = params;
   const key = modelInfoQueryKey(profile);
   let fetchPromise: Promise<ModelInfo | undefined> | null = null;
-  if (queryClient && queryClient.getQueryCache().find({ queryKey: key })) {
+  if (queryClient && runtime.isBackendReady() && queryClient.getQueryCache().find({ queryKey: key })) {
     fetchPromise = queryClient.ensureQueryData<ModelInfo>({
       queryKey: key,
       queryFn: ({ signal }) => fetchModelInfo(profile, signal),

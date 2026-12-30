@@ -259,7 +259,7 @@ function isImPlatformConnected(input: {
           })
         : matched;
     if (!effective) return false;
-    if (effective.state === "gateway_stopped") return false;
+    if (effective.state === "gateway_stopped" || effective.gateway_running === false) return false;
     if (effective.enabled === false || effective.configured === false) return false;
     return platformHealthTone(effective.state) === "ok";
   }

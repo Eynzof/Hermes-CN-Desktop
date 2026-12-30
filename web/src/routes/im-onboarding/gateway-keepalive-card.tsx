@@ -63,9 +63,9 @@ export function GatewayKeepaliveCard({ platform }: { platform: ImPlatform }) {
 
   const settings = snapshot?.settings ?? DEFAULT_BACKGROUND_SETTINGS;
   const gateway = snapshot?.gateway;
-  const platformGatewayStopped = platformInfo?.state === "gateway_stopped";
-  const statusGatewayStopped =
-    status?.gateway_running === false && gateway?.running !== true;
+  const platformGatewayStopped =
+    platformInfo?.state === "gateway_stopped" || platformInfo?.gateway_running === false;
+  const statusGatewayStopped = status?.gateway_running === false;
   const gatewayRunning =
     !platformGatewayStopped &&
     !statusGatewayStopped &&

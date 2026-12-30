@@ -180,12 +180,11 @@ function messagingGatewayPhase(
   info: MessagingPlatformInfo | null | undefined,
 ): "stopped" | "running" | null {
   if (!info) return null;
-  if (info.state === "gateway_stopped") return "stopped";
+  if (info.state === "gateway_stopped" || info.gateway_running === false) return "stopped";
   if (info.gateway_running === true) return "running";
   if (info.state === "connected" || info.state === "running" || info.state === "online") {
     return "running";
   }
-  if (info.gateway_running === false) return "stopped";
   return null;
 }
 
