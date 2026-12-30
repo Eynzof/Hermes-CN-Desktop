@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { resolveD1DatabaseIdentifier } from "./d1-database.mjs";
+import { extractUpdaterNotes, validateReleaseNotesBody } from "./release-notes.mjs";
 
 const FIXED_REPOSITORY = "Eynzof/Hermes-CN-Desktop";
 const RESTRICTED_RINGS = new Set(["prototype", "canary", "beta"]);
@@ -250,6 +251,14 @@ export function validateReleaseChannel(releaseView, channel) {
   }
 }
 
+export function resolveUpdaterNotes(releaseView, { tag, channel }) {
+  const rawBody = typeof releaseView?.body === "string" ? releaseView.body : "";
+  if (channel === "stable") {
+    validateReleaseNotesBody(rawBody, { tag, channel });
+  }
+  return extractUpdaterNotes(rawBody, { tag });
+}
+
 function insertReleaseSql(release, audit) {
   const fields = [
     "id", "sequence", "channel", "version", "target", "arch", "bundle_type",
@@ -278,6 +287,7 @@ function registerDraft(options) {
   );
   if (releaseView.tagName !== tag) throw new Error("GitHub Release tag 不匹配");
   validateReleaseChannel(releaseView, channel);
+  const updaterNotes = resolveUpdaterNotes(releaseView, { tag, channel });
   const directory = mkdtempSync(path.join(tmpdir(), "hermes-hot-update-"));
   try {
     const recordFile = downloadReleaseAsset(tag, "release-record.json", directory);
@@ -321,7 +331,7 @@ function registerDraft(options) {
         bundled_core_version: record.bundledCoreVersion,
         bundled_runtime_version: record.bundledRuntimeVersion,
         runtime_revision: record.runtimeRevision,
-        notes: releaseView.body || "",
+        notes: updaterNotes,
         pub_date: releaseView.publishedAt || releaseView.createdAt,
         status: "draft",
         rollout_percent: 0,

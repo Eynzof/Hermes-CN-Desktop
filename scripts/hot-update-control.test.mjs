@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   releaseMutationSql,
   releaseSummary,
+  resolveUpdaterNotes,
   sqlValue,
   validateReleaseChannel,
 } from "./hot-update-control.mjs";
@@ -76,4 +77,37 @@ test("release summary accepts only typed, public status fields", () => {
   assert.equal(JSON.stringify(releaseSummary({
     status: "Bearer hidden", version: "1.0.8-secret", channel: "private", rollout_percent: ["hidden"],
   })), "{}");
+});
+
+test("resolveUpdaterNotes rejects placeholder notes on stable and extracts concise updater copy", () => {
+  assert.throws(
+    () =>
+      resolveUpdaterNotes(
+        { body: "固定 Desktop/Core/Runtime 输入构建。Windows 系统签名模式：none；所有更新包采用 Tauri 签名。" },
+        { tag: "v1.0.8", channel: "stable" },
+      ),
+    /占位文案/,
+  );
+  const richBody = `# Hermes Agent 中文社区桌面版 v1.0.8
+
+## 核心亮点
+
+- 全新全幅三栏桌面壳与 120Hz 流畅度优化，切换会话不再卡顿。
+- 新增内置产物库与企微、QQ 机器人图形化接入引导。
+
+## 安装包与平台说明
+
+| 平台 | 文件 |
+| --- | --- |
+| Windows | setup.exe |
+
+<details>
+<summary>构建溯源与校验信息</summary>
+- Desktop 源码提交：abc
+</details>
+`;
+  const notes = resolveUpdaterNotes({ body: richBody }, { tag: "v1.0.8", channel: "stable" });
+  assert.match(notes, /全新全幅三栏桌面壳/);
+  assert.doesNotMatch(notes, /setup\.exe/);
+  assert.doesNotMatch(notes, /构建溯源与校验信息/);
 });

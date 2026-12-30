@@ -37,7 +37,7 @@ description: Use BEFORE preparing or publishing any Hermes Agent CN Desktop rele
 4. ☑️ **macOS 走完公证/装订**（`release-desktop.yml:153-293`）。未公证会被 Gatekeeper 拦。
 5. ☑️ **Windows 现状未签名**（无 Authenticode）→ 覆盖装会触发 SmartScreen。发版说明里明确告知用户点"仍要运行"，或本次补 Authenticode（见 `docs/hot-update.md` §9）。
 6. ☑️ **版本号同步**：改根 `package.json` "version" 后 `pnpm run version:sync`，`pnpm version:check` 通过（这步与 `desktop-release-sync-landing` 重叠，以那篇为准）。
-7. ☑️ **发版说明提示"安装前先退出正在运行的桌面端"**（外壳 .exe/.app 文件锁；托管网关独立运行，升级由桌面端协调停止）。
+7. ☑️ **正式版发布说明入库并过闸门**：正式版必须在仓库 `docs/release/notes/vX.Y.Z.md` 维护面向用户的中文更新说明（包含"安装前先退出正在运行的桌面端"与 Windows SmartScreen 提示）。可用 `pnpm release:notes:draft -- --tag vX.Y.Z` 基于提交历史起草并润色，提交前运行 `pnpm release:notes:check -- --tag vX.Y.Z --channel stable` 校验通过；`release-desktop.yml` 的 `preflight` 与 `publish` 阶段均会强拦缺稿或占位文案，并自动同步到 GitHub Release、CNB 公开 Release 与应用内更新弹窗。
 8. ☑️ **先发 canary 给开发团队覆盖装验证**（见下"灰度优先"），确认 reconcile 行为符合预期，再放 stable。
 9. ☑️ stable/正式公开版本发完后转 `desktop-release-sync-landing`：同步 landing 官网版本 + `https://desktop.hermesagent.org.cn/latest.json`。RC / beta / alpha / canary 等预发布或内测版本禁止同步 Landing，禁止让官网或 public `latest.json` 指向预发布版本。
 

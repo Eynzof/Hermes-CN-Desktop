@@ -156,6 +156,9 @@ jobs:
             test "$source_sha" = "$(git rev-parse "$tag^{commit}")"
           fi
           node scripts/desktop-release-policy.mjs validate
+          if [[ -z "$RECOVERY_SOURCE_SHA" ]]; then
+            node scripts/release-notes.mjs validate --tag "$tag" --channel "$channel"
+          fi
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
           test "$(node -p "require('./tauri.conf.json').identifier")" = "cn.org.hermesagent.desktop"
           node scripts/check-desktop-core-compatibility.mjs --runtime-schema 2
@@ -744,6 +747,8 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
       RELEASE_SHA: ${{ needs.preflight.outputs.source_sha }}
+      RELEASE_CHANNEL: ${{ needs.preflight.outputs.channel }}
+      RELEASE_RUNTIME_TAG: ${{ needs.preflight.outputs.runtime_tag }}
       PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
       RELEASE_ENVIRONMENT: ${{ inputs.release_environment }}
       INPUT_CHANNEL: ${{ inputs.channel }}
@@ -754,6 +759,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -787,6 +793,23 @@ jobs:
             release-assets/release-record.json
           if-no-files-found: error
           retention-days: 30
+      - name: Render release notes for draft
+        env:
+          RECOVERY_SOURCE_SHA: ${{ inputs.recovery_source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RECOVERY_SOURCE_SHA" || ! -f scripts/release-notes.mjs ]]; then
+            printf 'Historical recovery build for %s (%s).\n' "$RELEASE_TAG" "$RELEASE_SHA" > "$RUNNER_TEMP/release-notes.md"
+          else
+            node scripts/release-notes.mjs render \
+              --tag "$RELEASE_TAG" \
+              --channel "$RELEASE_CHANNEL" \
+              --record release-assets/release-record.json \
+              --windows-signing "$WINDOWS_SIGNING" \
+              --runtime-tag "$RELEASE_RUNTIME_TAG" \
+              --desktop-sha "$RELEASE_SHA" \
+              --out "$RUNNER_TEMP/release-notes.md"
+          fi
       - name: Create private draft from the pinned source SHA
         if: inputs.draft_mode != 'manual'
         env:
@@ -801,7 +824,7 @@ jobs:
           fi
           args=(release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --draft --latest=false \
             --title "Hermes Agent 中文社区桌面版 $RELEASE_TAG" \
-            --notes "固定 Desktop/Core/Runtime 输入构建。Windows 系统签名模式：$WINDOWS_SIGNING；所有更新包采用 Tauri 签名。")
+            --notes-file "$RUNNER_TEMP/release-notes.md")
           if [[ -n "$RECOVERY_SOURCE_SHA" ]]; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$RECOVERY_SOURCE_SHA"
             args+=(--verify-tag)
@@ -866,8 +889,20 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir release-assets
           node scripts/desktop-release-policy.mjs verify release-assets
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/release.json"
+            --json isDraft,isPrerelease,targetCommitish,name,body > "$RUNNER_TEMP/release.json"
           node scripts/desktop-release-policy.mjs verify-stage release-assets "$RUNNER_TEMP/release.json"
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/release.json", "utf8"));
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/release-body.md", String(data.body || ""), "utf8");
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/release-title.txt", String(data.name || ""), "utf8");
+          '
+          if [[ "$RELEASE_ACTION" == "publish" ]]; then
+            node scripts/release-notes.mjs validate-body \
+              --tag "$RELEASE_TAG" \
+              --channel "$INPUT_CHANNEL" \
+              --body-file "$RUNNER_TEMP/release-body.md"
+          fi
           source_sha="$(node -p "require('./release-assets/release-record.json').desktopSha")"
           if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
             test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$source_sha"
@@ -896,9 +931,15 @@ jobs:
             ttl="30"
             extra_args+=(--prerelease)
           fi
+          release_title="$(cat "$RUNNER_TEMP/release-title.txt" 2>/dev/null || true)"
+          if [[ -z "$release_title" ]]; then
+            release_title="Hermes Agent 中文社区桌面版 $RELEASE_TAG"
+          fi
           node scripts/sync-release-to-cnb.mjs \
             --cnb-repo "$CNB_DESKTOP_REPO" \
             --tag "$RELEASE_TAG" \
+            --name "$release_title" \
+            --body-file "$RUNNER_TEMP/release-body.md" \
             --ttl "$ttl" \
             --assets-dir release-assets \
             "${extra_args[@]}"
