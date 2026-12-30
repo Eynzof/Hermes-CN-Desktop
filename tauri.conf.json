@@ -44,8 +44,8 @@
     "homepage": "https://hermesagent.org.cn",
     "copyright": "Copyright © 2026 Hermes Agent CN Contributors",
     "category": "DeveloperTool",
-    "shortDescription": "Hermes Agent Chinese Community Desktop",
-    "longDescription": "Desktop app for Hermes Agent Chinese Community Edition.",
+    "shortDescription": "Hermes Agent 中文社区版桌面端",
+    "longDescription": "Hermes Agent 中文社区版桌面应用，支持对话、定时任务和消息通道管理。",
     "licenseFile": "legal/EULA.zh-CN.rtf",
     "resources": {
       "static/bundled-runtime/": "bundled-runtime/",

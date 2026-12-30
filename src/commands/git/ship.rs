@@ -78,7 +78,7 @@ pub(super) fn run_gh(mut cmd: Command, args: &[&str], timeout: Duration) -> AppR
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1");
     let (out, totals) = process::capture(cmd, timeout, 1024 * 1024)
-        .map_err(|err| AppError::Git(format!("无法执行 gh {action}：{err}")))?;
+        .map_err(|err| process::spawn_error("gh", err))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     // gh signals failed and pending checks with codes 1 and 8. Preserve the
     // structured result in these cases, without accepting an API error as CI.
@@ -88,7 +88,7 @@ pub(super) fn run_gh(mut cmd: Command, args: &[&str], timeout: Duration) -> AppR
             && stdout.trim_start().starts_with('['))
     {
         if totals.bytes != out.stdout.len() {
-            return Err(AppError::Git(format!("gh {action} 输出过大")));
+            return Err(AppError::Git("GitHub 返回的数据过大".into()));
         }
         return Ok(stdout.into_owned());
     }
@@ -97,21 +97,41 @@ pub(super) fn run_gh(mut cmd: Command, args: &[&str], timeout: Duration) -> AppR
     if action == "pr checks" && detail.starts_with("no checks reported") {
         return Ok("[]".into());
     }
-    let start = detail.ceil_char_boundary(detail.len().saturating_sub(1024));
-    Err(AppError::Git(format!(
-        "gh {action} 失败（{}） {}",
-        out.status,
-        &detail[start..]
-    )))
+    // "No PR" is an ordinary empty result, like "no checks" above.
+    if action == "pr view" && detail.contains("no pull requests found") {
+        return Ok(String::new());
+    }
+    Err(process::exit_error("gh", out.status.code(), detail))
+}
+
+fn relative_time(timestamp: u64, now: u64) -> String {
+    // Use duration ranges until 30 days, then the UTC calendar date.
+    let elapsed = now.saturating_sub(timestamp);
+    match elapsed {
+        0..60 => "刚刚".into(),
+        60..3_600 => format!("{} 分钟前", elapsed / 60),
+        3_600..86_400 => format!("{} 小时前", elapsed / 3_600),
+        86_400..2_592_000 => format!("{} 天前", elapsed / 86_400),
+        _ => {
+            let instant = std::time::UNIX_EPOCH + Duration::from_secs(timestamp);
+            crate::process::process_util::utc_timestamp(instant)[..10].to_owned()
+        }
+    }
 }
 
 fn summary(cwd: &Path) -> Option<CommitSummary> {
-    let line = run_git(cwd, &["log", "-1", "--format=%H%x00%s%x00%cr"]).ok()?;
+    let line = run_git(cwd, &["log", "-1", "--format=%H%x00%s%x00%ct"]).ok()?;
     let mut fields = line.trim_end().splitn(3, '\0');
     Some(CommitSummary {
         sha: fields.next()?.to_owned(),
         message: fields.next()?.to_owned(),
-        relative_time: fields.next()?.to_owned(),
+        relative_time: relative_time(
+            fields.next()?.parse().ok()?,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs(),
+        ),
     })
 }
 
@@ -144,7 +164,7 @@ pub(super) fn ship_info_impl(repo_path: &str, gh: &Path, budget: Duration) -> Sh
     let probe = |args: &[&str]| {
         let timeout = budget
             .checked_sub(start.elapsed())
-            .ok_or_else(|| AppError::Git("gh 查询超时".into()))?;
+            .ok_or_else(|| AppError::Git("查询 GitHub 超时".into()))?;
         run_gh(command(gh, &cwd), args, timeout)
     };
     if let Err(error) = probe(&["auth", "status"]) {
@@ -158,12 +178,7 @@ pub(super) fn ship_info_impl(repo_path: &str, gh: &Path, budget: Duration) -> Sh
                 .ok()
                 .filter(|pr| !pr.url.is_empty());
         }
-        Err(error) => {
-            let detail = error.to_string();
-            if !detail.contains("no pull requests found") {
-                info.gh_error = Some(detail);
-            }
-        }
+        Err(error) => info.gh_error = Some(error.to_string()),
     }
     if let Some(pr) = &info.pr {
         info.ci_checks = probe(&[
@@ -181,8 +196,26 @@ pub(super) fn ship_info_impl(repo_path: &str, gh: &Path, budget: Duration) -> Sh
 
 #[cfg(test)]
 mod tests {
-    use super::summarize_checks;
+    use super::{relative_time, summarize_checks};
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn commit_time_covers_clock_skew_boundaries_and_older_dates() {
+        let then = 1_704_067_200; // 2024-01-01 UTC
+        assert_eq!(relative_time(then, then - 1), "刚刚");
+        for (seconds, expected) in [
+            (59, "刚刚"),
+            (60, "1 分钟前"),
+            (3599, "59 分钟前"),
+            (3_600, "1 小时前"),
+            (86399, "23 小时前"),
+            (86_400, "1 天前"),
+            (30 * 86_400 - 1, "29 天前"),
+            (30 * 86_400, "2024-01-01"),
+        ] {
+            assert_eq!(relative_time(then, then + seconds), expected);
+        }
+    }
 
     #[test]
     fn check_details_skip_blank_descriptions_and_states() {

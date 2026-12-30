@@ -139,7 +139,10 @@ pub async fn terminal_start(
     input: TerminalStartInput,
 ) -> Result<TerminalStartResult, String> {
     let context = {
-        let inner = state.inner.lock().map_err(|e| e.to_string())?;
+        let inner = state
+            .inner
+            .lock()
+            .map_err(|e| crate::error::AppError::from(e).to_string())?;
         crate::connection::require_local_filesystem(inner.connection_mode, "本机终端")
             .map_err(|e| e.to_string())?;
         TerminalContext {
@@ -152,7 +155,7 @@ pub async fn terminal_start(
 
     tauri::async_runtime::spawn_blocking(move || terminal_start_impl(app, context, input))
         .await
-        .map_err(|e| format!("终端启动任务失败：{e}"))?
+        .map_err(|e| crate::error::logged_error("终端启动任务失败，请重试", e))?
 }
 
 fn terminal_start_impl(
@@ -222,7 +225,7 @@ fn require_local_terminal(state: &AppState) -> Result<(), String> {
     let mode = state
         .inner
         .lock()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::error::AppError::from(e).to_string())?
         .connection_mode;
     crate::connection::require_local_filesystem(mode, "本机终端").map_err(|e| e.to_string())
 }
@@ -248,7 +251,10 @@ pub async fn terminal_open_external(
     input: TerminalOpenExternalInput,
 ) -> Result<TerminalOpenExternalResult, String> {
     let context = {
-        let inner = state.inner.lock().map_err(|e| e.to_string())?;
+        let inner = state
+            .inner
+            .lock()
+            .map_err(|e| crate::error::AppError::from(e).to_string())?;
         crate::connection::require_local_filesystem(inner.connection_mode, "本机外部终端")
             .map_err(|e| e.to_string())?;
         TerminalContext {
@@ -261,7 +267,7 @@ pub async fn terminal_open_external(
 
     tauri::async_runtime::spawn_blocking(move || external::open(context, input))
         .await
-        .map_err(|e| format!("外部终端启动任务失败：{e}"))?
+        .map_err(|e| crate::error::logged_error("外部终端启动任务失败，请重试", e))?
 }
 
 #[tauri::command]
@@ -287,7 +293,7 @@ pub fn terminal_resize(input: TerminalResizeInput) -> Result<bool, String> {
 pub async fn terminal_close(input: TerminalCloseInput) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || TERMINALS.close(&input.terminal_id))
         .await
-        .map_err(|e| format!("关闭终端任务失败：{e}"))?;
+        .map_err(|e| crate::error::logged_error("关闭终端任务失败，请重试", e))?;
     Ok(true)
 }
 

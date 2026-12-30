@@ -149,7 +149,7 @@ impl BackendSnapshot {
 }
 
 pub(crate) fn stale() -> AppError {
-    AppError::GatewayWs("gateway link superseded".into())
+    AppError::GatewayWs("已切换到新的实时连接".into())
 }
 
 pub type GatewayWebSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -198,6 +198,10 @@ impl From<AppError> for CoreConnectError {
     }
 }
 
+fn ws_error(cause: impl std::fmt::Display) -> AppError {
+    AppError::GatewayWs("无法建立实时连接，请检查服务状态或网络设置".into()).with_raw(cause)
+}
+
 /// HTTP status of a rejected WebSocket upgrade, if that is what failed.
 pub fn ws_http_status(err: &tokio_tungstenite::tungstenite::Error) -> Option<u16> {
     match err {
@@ -235,35 +239,31 @@ pub async fn connect_native_gateway_socket(
                 .await
                 .map_err(|err| {
                     CoreConnectError::from(AppError::GatewayWs(format!(
-                        "本地 Gateway WS 票据签发失败: {err}"
+                        "无法获取实时连接凭据：{err}"
                     )))
                 })?;
-            let ws_url = build_native_gateway_ws_url(origin, "/api/ws", &[])
-                .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
-            let mut req = ws_url
-                .into_client_request()
-                .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
+            let ws_url = build_native_gateway_ws_url(origin, "/api/ws", &[]).map_err(ws_error)?;
+            let mut req = ws_url.into_client_request().map_err(ws_error)?;
             let subprotocol = gateway_ws_subprotocol_header(&ticket);
             req.headers_mut().insert(
                 HeaderName::from_static("sec-websocket-protocol"),
-                HeaderValue::from_str(&subprotocol)
-                    .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?,
+                HeaderValue::from_str(&subprotocol).map_err(ws_error)?,
             );
             let (ws, resp) = connect(req).await.map_err(|err| CoreConnectError {
                 http_status: ws_http_status(&err),
                 // Local native Gateway HTTP 401/403 (e.g. draining 1013
                 // rejected before accept, or restarting ticket store) is
                 // retryable — never surface OAuth AuthSessionExpired / 4401.
-                error: AppError::GatewayWs(err.to_string()),
+                error: ws_error(err),
             })?;
             let echoed = resp
                 .headers()
                 .get("sec-websocket-protocol")
                 .and_then(|v| v.to_str().ok());
             if echoed != Some(GATEWAY_WS_PROTOCOL) {
-                return Err(CoreConnectError::from(AppError::GatewayWs(format!(
-                    "本地 Gateway 未协商 {GATEWAY_WS_PROTOCOL} 子协议 (got {echoed:?})"
-                ))));
+                return Err(CoreConnectError::from(AppError::GatewayWs(
+                    "本地服务不支持所需的实时连接协议，请检查内核版本".into(),
+                )));
             }
             Ok(ws)
         }
@@ -282,26 +282,23 @@ pub async fn connect_native_gateway_socket(
                 .await
                 .map_err(|err| {
                     CoreConnectError::from(AppError::GatewayWs(format!(
-                        "本地 Gateway 插件 WS 票据签发失败: {err}"
+                        "无法获取插件连接凭据：{err}"
                     )))
                 })?;
             let ws_url =
                 build_native_gateway_ws_url(origin, plugin_socket.path, &plugin_socket.query)
-                    .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
-            let mut req = ws_url
-                .into_client_request()
-                .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
+                    .map_err(ws_error)?;
+            let mut req = ws_url.into_client_request().map_err(ws_error)?;
             req.headers_mut().insert(
                 HeaderName::from_static("x-hermes-gateway-ticket"),
-                HeaderValue::from_str(&ticket)
-                    .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?,
+                HeaderValue::from_str(&ticket).map_err(ws_error)?,
             );
             connect(req)
                 .await
                 .map(|(ws, _)| ws)
                 .map_err(|err| CoreConnectError {
                     http_status: ws_http_status(&err),
-                    error: AppError::GatewayWs(err.to_string()),
+                    error: ws_error(err),
                 })
         }
     }
@@ -356,7 +353,7 @@ async fn dial(
     };
     let failure = |err: tokio_tungstenite::tungstenite::Error| CoreConnectError {
         http_status: ws_http_status(&err),
-        error: AppError::GatewayWs(err.to_string()),
+        error: ws_error(err),
     };
     let base = &owner.base_url;
     match &owner.auth {
@@ -433,11 +430,11 @@ fn map_ws_connect_error(err: tokio_tungstenite::tungstenite::Error) -> AppError 
         let status = resp.status().as_u16();
         if status == 401 || status == 403 {
             return AppError::AuthSessionExpired(format!(
-                "gateway rejected the WebSocket upgrade with HTTP {status}"
+                "远程登录已失效，请重新登录（HTTP {status}）"
             ));
         }
     }
-    AppError::GatewayWs(err.to_string())
+    ws_error(err)
 }
 
 #[cfg(test)]
@@ -697,7 +694,7 @@ mod tests {
             .expect_err("missing echoed subprotocol must fail");
         let err_msg = err.error.to_string();
         assert!(
-            err_msg.contains(GATEWAY_WS_PROTOCOL) || err_msg.contains("SubProtocol"),
+            err_msg.contains("实时连接") && !err_msg.contains("SubProtocol"),
             "unexpected error: {err_msg}"
         );
 
@@ -720,7 +717,7 @@ mod tests {
             .expect_err("draining 403 must fail connect");
         assert_eq!(drain_err.http_status, Some(403));
         assert!(
-            matches!(drain_err.error, AppError::GatewayWs(_)),
+            drain_err.error.code() == "gateway_ws",
             "draining local Gateway must not surface AuthSessionExpired, got {:?}",
             drain_err.error
         );

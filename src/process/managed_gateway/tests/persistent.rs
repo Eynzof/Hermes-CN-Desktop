@@ -347,7 +347,7 @@ async fn competing_unknown_owner_during_the_probe_cannot_bypass_admission() {
         .err()
         .unwrap()
         .to_string()
-        .contains("无法核实运行中网关"));
+        .contains("无法核实正在运行的内核版本"));
     assert!(peer.verify());
     assert_eq!(
         fs::read_to_string(lock.home.join("spawns")).unwrap(),
@@ -607,7 +607,7 @@ async fn launcher_exit_refuses_a_winner_without_verifiable_provenance() {
     let home = runtime::hermes_home_dir();
     fs::write(home.join("race"), "").unwrap();
     let err = ensure_managed_backend().await.err().unwrap();
-    assert!(err.to_string().contains("无法核实运行中网关"));
+    assert!(err.to_string().contains("无法核实正在运行的内核版本"));
     let lock = LifecycleLock::acquire().await.unwrap();
     assert!(!lock.owner_path().exists());
     let meta = discover_for_drain(&lock).await.unwrap().unwrap();
@@ -717,7 +717,7 @@ async fn incompatible_rollback_and_local_update_leave_the_live_owner_and_record_
     let err = replace_runtime(&state, &lock, Replacement::Rollback(target), false)
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("runtime-v1.0.3-cn.15"));
+    assert!(err.to_string().contains("v1.0.3-cn.15"));
     assert!(peer.verify());
     assert_eq!(
         runtime::read_current_record().unwrap().runtime_version,
@@ -741,7 +741,7 @@ async fn old_release_never_launches_and_reattach_requires_the_managed_probe() {
     let pointer = runtime::current_record_path_display();
     fs::write(&pointer, serde_json::to_vec(&record).unwrap()).unwrap();
     let error = ensure_managed_backend().await.err().unwrap().to_string();
-    assert!(error.contains("runtime-v1.0.3-cn.15") && error.contains("更新"));
+    assert!(error.contains("v1.0.3-cn.15") && error.contains("更新"));
     assert!(!runtime::hermes_home_dir().join("spawns").exists());
 
     fs::write(&pointer, serde_json::to_vec(&original).unwrap()).unwrap();
@@ -752,11 +752,9 @@ async fn old_release_never_launches_and_reattach_requires_the_managed_probe() {
         attach_for_boot(&lock, None, false).await,
         ensure_locked(&lock).await.map(Some),
     ] {
-        assert!(result
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("managed_lifecycle_revision"));
+        let error = result.err().unwrap().to_string();
+        assert!(error.contains("「高级 → 引擎与连接 → 内核管理」"));
+        assert!(!error.contains("managed_lifecycle_revision"));
     }
     let meta = owner.handle.managed_gateway.unwrap();
     assert!(meta.peer.verify());
@@ -783,7 +781,7 @@ async fn missing_revision_or_failed_probe_only_runs_the_probe() {
         .unwrap();
         let error = ensure_managed_backend().await.err().unwrap().to_string();
         assert!(
-            error.contains("runtime-v1.0.3-cn.15") && error.contains("更新"),
+            error.contains("v1.0.3-cn.15") && error.contains("更新"),
             "{error}"
         );
         assert_eq!(

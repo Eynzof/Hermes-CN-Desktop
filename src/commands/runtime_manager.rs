@@ -81,7 +81,7 @@ pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::Runtime
 
     let mut info = task::spawn_blocking(move || runtime::get_runtime_info(last_error))
         .await
-        .map_err(|err| AppError::Internal(format!("runtime info task failed: {}", err)))?;
+        .map_err(|err| AppError::Internal("无法获取内核信息，请重试".into()).with_raw(err))?;
     info.process = process;
     let view = desktop_control::observe_runtime(info.current.is_some(), managed_running);
     info.managed_runtime_lifecycle_state = view.lifecycle.into();
@@ -140,7 +140,7 @@ pub fn set_guide_state(
         "completed" => GuideState::Completed,
         other => {
             return Err(AppError::InvalidRequest(format!(
-                "未知的引导状态: {}",
+                "未知的引导状态：{}",
                 other
             )))
         }
@@ -183,7 +183,7 @@ pub(crate) async fn install_update(
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
     let _guard = restart::RestartGuard::try_begin(state)?.ok_or(AppError::ProfileSwitchInFlight)?;
-    crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "Runtime 更新")?;
+    crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "内核更新")?;
     let lock = LifecycleLock::acquire().await?;
     let preflight = LaunchEnv::acquire()?;
     let staged = match preflight.stage(runtime::stage_update(None, false)).await {
@@ -253,10 +253,7 @@ pub(crate) async fn replace_runtime_with(
     if (result.ok && start) || (!result.ok && running) {
         if let Err(err) = resume_after_install(state, lock, preparing).await {
             result.ok = false;
-            result.error = Some(format!(
-                "{}；内核启动失败：{err}",
-                result.error.unwrap_or_default()
-            ));
+            result.error = Some(restart_failure(result.error.as_deref(), &err));
         }
     }
     state
@@ -326,7 +323,7 @@ pub async fn managed_runtime_install(
     if !install.ok || runtime::read_current_record().is_none() {
         let error = install
             .error
-            .unwrap_or_else(|| "没有可用的内置或在线 runtime 安装源".to_string());
+            .unwrap_or_else(|| "未找到随附的内核安装包，也无法在线下载安装".to_string());
         return runtime_control_snapshot(&state, Some(error));
     }
     desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped)?;
@@ -373,7 +370,7 @@ pub async fn managed_runtime_start(
     if !is_managed {
         return runtime_control_snapshot(
             &state,
-            Some("当前正在使用外部 Hermes，请使用“启动并切换到内置内核”".to_string()),
+            Some("当前正在使用外部内核，请使用“启动并切换到内置内核”".to_string()),
         );
     }
     let Some(_guard) = restart::RestartGuard::try_begin(&state)? else {
@@ -451,7 +448,7 @@ pub async fn managed_runtime_restart(
     if !is_managed {
         return runtime_control_snapshot(
             &state,
-            Some("当前正在使用外部 Hermes，不支持重启内置内核".to_string()),
+            Some("当前正在使用外部内核，不支持重启内置内核".to_string()),
         );
     }
     let Some(outcome) = begin_guarded_managed_restart(&state).await? else {
@@ -577,11 +574,34 @@ pub async fn managed_runtime_reinstall(
     runtime_control_snapshot(&state, result.error)
 }
 
+fn restart_failure(previous: Option<&str>, err: &AppError) -> String {
+    match previous.filter(|message| !message.trim().is_empty()) {
+        Some(message) => format!("{message}；内核启动失败：{err}"),
+        None => format!("内核已替换，但启动失败：{err}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pretty_assertions::assert_eq;
     use serial_test::serial;
     use tempfile::TempDir;
+
+    #[test]
+    fn restart_error_only_uses_a_separator_after_an_existing_error() {
+        let error = AppError::Internal("服务未响应".into());
+        for previous in [None, Some("  ")] {
+            assert_eq!(
+                restart_failure(previous, &error),
+                "内核已替换，但启动失败：服务未响应"
+            );
+        }
+        assert_eq!(
+            restart_failure(Some("安装失败"), &error),
+            "安装失败；内核启动失败：服务未响应"
+        );
+    }
 
     #[test]
     fn reinstall_prefers_bundled_runtime_then_falls_back_to_signed_channel() {
@@ -646,7 +666,7 @@ pub async fn runtime_rollback(
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
     {
         let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "Runtime 回滚")?;
+        crate::connection::require_managed_mode(inner.connection_mode, "内核回退")?;
     }
     let Some(_guard) = restart::RestartGuard::try_begin(&state)? else {
         return Err(AppError::RuntimeUnavailable(
@@ -691,12 +711,12 @@ pub(crate) async fn auto_rollback_to_verified_lkg(
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
     {
         let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "内核自动回滚")?;
+        crate::connection::require_managed_mode(inner.connection_mode, "内核自动回退")?;
     }
     let pre_lock_control = desktop_control::control_for_start()?;
     if pre_lock_control.managed_runtime_desired_state != ManagedRuntimeDesiredState::Running {
         return Err(AppError::RuntimeUnavailable(
-            "托管内核已停止，跳过自动回滚".to_string(),
+            "内置内核已停止，跳过自动回退".to_string(),
         ));
     }
     let lock = LifecycleLock::acquire().await?;
@@ -705,7 +725,7 @@ pub(crate) async fn auto_rollback_to_verified_lkg(
     let control = desktop_control::control_for_start()?;
     if control.managed_runtime_desired_state != ManagedRuntimeDesiredState::Running {
         return Err(AppError::RuntimeUnavailable(
-            "托管内核已停止，跳过自动回滚".to_string(),
+            "内置内核已停止，跳过自动回退".to_string(),
         ));
     }
     let preflight = LaunchEnv::acquire()?;
@@ -728,7 +748,7 @@ pub(crate) async fn auto_rollback_to_verified_lkg(
         return Err(AppError::RuntimeUnavailable(
             result
                 .error
-                .unwrap_or_else(|| "自动回滚至上一稳定内核失败".to_string()),
+                .unwrap_or_else(|| "自动回退至上一稳定内核失败".to_string()),
         ));
     }
     // Persist quarantine only AFTER replace_runtime_with cleanly publishes the

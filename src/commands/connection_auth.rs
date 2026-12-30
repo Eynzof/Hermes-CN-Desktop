@@ -138,7 +138,7 @@ pub async fn connection_oauth_login(
 
     let login_url = format!("{}/login", base_url);
     let url = url::Url::parse(&login_url)
-        .map_err(|e| AppError::InvalidRequest(format!("登录地址无效（{login_url}）：{e}")))?;
+        .map_err(|e| AppError::InvalidRequest("登录地址无效".into()).with_raw(e))?;
 
     // A prior window may linger if a previous attempt was force-closed.
     if let Some(existing) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
@@ -151,12 +151,12 @@ pub async fn connection_oauth_login(
         .title("登录远程 Hermes Agent")
         .inner_size(520.0, 720.0)
         .build()
-        .map_err(|e| AppError::Internal(format!("打开登录窗口失败：{e}")))?;
+        .map_err(|e| AppError::Internal("无法打开登录窗口".into()).with_raw(e))?;
 
     let previous = oauth_session::session_for(&base_url)?;
     let session = Arc::new(oauth_session::OauthSession::new(&base_url)?);
     let probe_url = url::Url::parse(&base_url)
-        .map_err(|e| AppError::InvalidRequest(format!("远程服务地址无效：{e}")))?;
+        .map_err(|e| AppError::InvalidRequest("远程服务地址无效".into()).with_raw(e))?;
 
     let start = std::time::Instant::now();
     loop {
@@ -238,7 +238,10 @@ pub async fn connection_password_login(
         }))
         .send()
         .await
-        .map_err(|e| AppError::DashboardProbe(format!("密码登录请求失败：{e}")))?;
+        .map_err(|e| {
+            AppError::DashboardProbe("密码登录请求失败，请检查网络连接".into())
+                .with_raw(e.without_url())
+        })?;
 
     let status = resp.status().as_u16();
     match status {
@@ -254,7 +257,7 @@ pub async fn connection_password_login(
             return Ok(OauthLoginResult {
                 ok: false,
                 identity: None,
-                error: Some("该网关不支持密码登录（provider 未启用）".to_string()),
+                error: Some("此服务未启用密码登录".to_string()),
             })
         }
         429 => {
@@ -268,7 +271,7 @@ pub async fn connection_password_login(
             return Ok(OauthLoginResult {
                 ok: false,
                 identity: None,
-                error: Some("网关未注册任何登录方式".to_string()),
+                error: Some("此服务尚未设置登录方式".to_string()),
             })
         }
         other => {

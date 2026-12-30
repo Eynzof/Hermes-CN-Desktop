@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{AppError, AppResult};
+use crate::error::{logged_error, AppError, AppResult};
 use crate::process::ws_dialer::{connect_captured, stale, BackendSnapshot};
 use crate::state::{AppState, AppStateInner};
 use crate::{tray, turn_notify};
@@ -153,7 +153,7 @@ impl Spool {
         // Repeating the last ACK after a lost IPC reply is safe.
         if ack < self.ack || ack > self.offered || max == 0 {
             return Err(AppError::InvalidRequest(
-                "invalid gateway poll cursor or limit".into(),
+                "消息读取位置或数量无效，请重新连接".into(),
             ));
         }
         while self.ack < ack {
@@ -326,7 +326,7 @@ pub async fn gateway_link_open(
                     );
                     (code, e.error.to_string())
                 }
-                _ => (None, "gateway dial timed out".into()),
+                _ => (None, "实时连接超时，请检查网络或内核状态".into()),
             };
             let mut inner = state.inner.lock()?;
             let link = current(&mut inner, id)?;
@@ -492,10 +492,13 @@ where
             }
             Ok(_) => (),
             Err(WsError::Capacity(_)) => return LinkClose::overflow(id),
-            Err(error) => return LinkClose::new(id, "reader", None, error.to_string()),
+            Err(error) => {
+                let reason = logged_error("接收消息失败，请重新连接", error);
+                return LinkClose::new(id, "reader", None, reason);
+            }
         }
     }
-    LinkClose::new(id, "eof", None, "stream ended")
+    LinkClose::new(id, "eof", None, "实时连接已断开")
 }
 
 async fn pump<W, R, F>(
@@ -517,7 +520,7 @@ where
         close = &mut reader => return close,
         result = write_frames(sink,rx,pong_notify) => match result {
             Ok(()) => return LinkClose::new(id,"client",None,"closed"),
-            Err(error) => error.to_string(),
+            Err(error) => logged_error("发送消息失败，请重新连接", error),
         },
     };
     // Keep the receiver alive until the close has been classified. A concurrent
@@ -559,11 +562,7 @@ pub async fn gateway_link_send(
     link_id: u64,
     data: String,
 ) -> AppResult<Option<LinkClose>> {
-    if data.len() > MAX_FRAME_BYTES {
-        return Err(AppError::InvalidRequest(
-            "gateway frame exceeds 16 MiB".into(),
-        ));
-    }
+    outbound::check_frame_size(data.len())?;
     let observed = turn_notify::parse_outbound(&data);
     {
         let mut inner = state.inner.lock()?;
@@ -627,6 +626,7 @@ pub(crate) fn cycle_link(state: &AppState) {
 mod tests {
     use super::*;
     use futures_util::{sink, stream};
+    use pretty_assertions::assert_eq;
     use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
     use tokio_tungstenite::WebSocketStream;
 
@@ -643,7 +643,9 @@ mod tests {
         for text in ["α", "b", "c"] {
             queue.push(1, text.into()).unwrap();
         }
-        assert!(queue.poll(1, 1, 1).is_err());
+        let error = queue.poll(1, 1, 1).unwrap_err();
+        assert_eq!(error.code(), "invalid_request");
+        assert!(error.to_string().contains("消息读取位置或数量无效"));
         let first = queue.poll(1, 0, 1).unwrap();
         assert_eq!(first.frames[0].data, "α");
         assert_eq!((first.status.oldest_idx, first.status.latest_idx), (1, 3));
@@ -920,6 +922,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(close.origin, "writer");
+        assert_eq!(close.reason, "发送消息失败，请重新连接");
     }
 
     #[tokio::test]

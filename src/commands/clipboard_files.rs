@@ -166,12 +166,13 @@ fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 
 #[cfg(target_os = "linux")]
 fn selection() -> AppResult<Vec<PathBuf>> {
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| AppError::FileError(e.to_string()))?;
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| {
+        AppError::FileError("无法读取剪贴板中的文件，请重新复制".into()).with_raw(e)
+    })?;
     match clipboard.get().file_list() {
         Ok(files) => Ok(linux_paths(files)),
         Err(arboard::Error::ContentNotAvailable) => Ok(Vec::new()),
-        Err(e) => Err(AppError::FileError(e.to_string())),
+        Err(e) => Err(AppError::FileError("无法读取剪贴板中的文件，请重新复制".into()).with_raw(e)),
     }
 }
 
@@ -295,7 +296,9 @@ pub async fn read_clipboard_files(
     require_local_filesystem(state.inner.lock()?.connection_mode, "文件粘贴")?;
     let files = tauri::async_runtime::spawn_blocking(|| selection().map(validate_files))
         .await
-        .map_err(|e| AppError::FileError(e.to_string()))??;
+        .map_err(|e| {
+            AppError::FileError("无法读取剪贴板中的文件，请重新复制".into()).with_raw(e)
+        })??;
     require_local_filesystem(state.inner.lock()?.connection_mode, "文件粘贴")?;
     Ok(files)
 }

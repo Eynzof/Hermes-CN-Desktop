@@ -173,6 +173,31 @@ impl Store {
     }
 }
 
+/// Settings return stable codes to their own UI. Other screens need standalone text.
+pub(crate) fn describe_error(code: &str) -> &'static str {
+    match code {
+        "proxy_auth_unsupported" => "代理地址不支持用户名或密码",
+        "proxy_busy" | "proxy_gateway_busy" => "正在更新代理设置，请稍后重试",
+        "proxy_client_unavailable" => "无法初始化网络连接，请检查代理设置",
+        "proxy_invalid_bypass" => "代理例外地址格式不正确",
+        "proxy_invalid_config" => "代理设置无效，请重新设置网络代理",
+        "proxy_invalid_host" => "代理服务器地址无效",
+        "proxy_invalid_port" => "代理端口无效，请输入 1 到 65535 之间的整数",
+        "proxy_invalid_target" => "代理测试地址无效",
+        "proxy_read_failed" => "无法读取代理设置，请检查数据目录的访问权限",
+        "proxy_write_failed" => "无法保存代理设置，请检查数据目录的写入权限",
+        "proxy_scope_unavailable" => "无法确定当前档案的代理设置",
+        "proxy_version_overflow" => "代理设置已达到修改次数上限",
+        "proxy_gateway_drain_failed" => "本地服务仍在处理请求，请稍后重试",
+        "proxy_gateway_preflight_failed" => "无法确认本地服务是否可以重启",
+        "proxy_gateway_recovery_failed" => "无法恢复本地服务，请手动重启内核",
+        "proxy_gateway_restart_failed" => "本地服务重启失败，请检查代理设置",
+        "proxy_gateway_rolled_back" => "无法应用代理设置，已恢复原设置",
+        "proxy_gateway_unverified" => "无法确认本地服务是否已应用代理设置",
+        _ => "网络代理异常，请检查代理设置",
+    }
+}
+
 pub(crate) fn current() -> Result<Arc<Snapshot>, &'static str> {
     let home = match managed_env::current_managed_gateway_scope() {
         managed_env::ManagedGatewayScope::Shared => runtime::hermes_home_dir(),

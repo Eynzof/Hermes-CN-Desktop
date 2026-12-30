@@ -91,7 +91,7 @@ pub fn require_managed_mode(mode: ConnectionMode, capability: &str) -> AppResult
         Ok(())
     } else {
         Err(AppError::InvalidRequest(format!(
-            "{} 仅适用于桌面端内置内核；当前正在使用外部 Hermes",
+            "{} 仅适用于桌面端内置内核；当前正在使用外部内核",
             capability
         )))
     }
@@ -102,7 +102,7 @@ pub fn require_local_filesystem(mode: ConnectionMode, capability: &str) -> AppRe
         Ok(())
     } else {
         Err(AppError::InvalidRequest(format!(
-            "{} 依赖桌面端本机文件或进程，远端 Hermes 模式下已禁用",
+            "{} 依赖桌面端本机文件或进程，连接远程内核时无法使用",
             capability
         )))
     }
@@ -405,13 +405,13 @@ fn write_config_to(path: &PathBuf, config: &ConnectionConfig) -> AppResult<()> {
         }),
     };
 
-    let parent = path
-        .parent()
-        .ok_or_else(|| AppError::FileError(format!("no parent dir for {}", path.display())))?;
+    let parent = path.parent().ok_or_else(|| {
+        AppError::FileError(format!("无法确定连接设置的保存目录：{}", path.display()))
+    })?;
     fs::create_dir_all(parent)?;
 
     let json = serde_json::to_string_pretty(&file)
-        .map_err(|e| AppError::Internal(format!("serialize connection config: {}", e)))?;
+        .map_err(|e| AppError::Internal("无法生成连接设置".into()).with_raw(e))?;
 
     let tmp_path = path.with_extension("json.tmp");
     fs::write(&tmp_path, format!("{}\n", json))?;
@@ -430,13 +430,11 @@ fn write_config_to(path: &PathBuf, config: &ConnectionConfig) -> AppResult<()> {
 pub fn normalize_remote_base_url(raw: &str) -> AppResult<String> {
     let value = raw.trim();
     if value.is_empty() {
-        return Err(AppError::InvalidRequest(
-            "远程 Hermes Agent 地址不能为空".to_string(),
-        ));
+        return Err(AppError::InvalidRequest("远程内核地址不能为空".to_string()));
     }
 
     let mut parsed = url::Url::parse(value)
-        .map_err(|e| AppError::InvalidRequest(format!("远程地址无效: {}", e)))?;
+        .map_err(|e| AppError::InvalidRequest("远程地址格式无效".into()).with_raw(e))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(AppError::InvalidRequest(format!(
             "远程地址必须是 http:// 或 https://，当前为 {}://",
@@ -459,7 +457,7 @@ fn normalize_base_url(raw: &str, empty_message: &str, invalid_prefix: &str) -> A
     }
 
     let mut parsed = url::Url::parse(value)
-        .map_err(|e| AppError::InvalidRequest(format!("{}无效: {}", invalid_prefix, e)))?;
+        .map_err(|e| AppError::InvalidRequest(format!("{invalid_prefix}格式无效")).with_raw(e))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(AppError::InvalidRequest(format!(
             "{}必须是 http:// 或 https://，当前为 {}://",
@@ -489,10 +487,10 @@ fn is_loopback_host(parsed: &url::Url) -> bool {
 /// Normalize a local CLI dashboard URL. Unlike remote URLs, this must stay on
 /// loopback so the desktop never treats a LAN/Internet host as “local”.
 pub fn normalize_local_base_url(raw: &str) -> AppResult<String> {
-    let parsed = normalize_base_url(raw, "本地 Hermes Agent 地址不能为空", "本地地址")?;
+    let parsed = normalize_base_url(raw, "本地服务地址不能为空", "本地地址")?;
     if !is_loopback_host(&parsed) {
         return Err(AppError::InvalidRequest(
-            "本地连接仅允许 localhost / 127.0.0.1 / ::1 地址".to_string(),
+            "本地连接仅支持 localhost、127.0.0.1 或 ::1".to_string(),
         ));
     }
     Ok(parsed.to_string().trim_end_matches('/').to_string())
@@ -506,7 +504,7 @@ pub fn token_preview(token: &str) -> Option<String> {
     }
     let chars: Vec<char> = token.chars().collect();
     if chars.len() <= 8 {
-        Some("set".to_string())
+        Some("已设置".to_string())
     } else {
         let tail: String = chars[chars.len() - 6..].iter().collect();
         Some(format!("...{}", tail))
@@ -536,12 +534,12 @@ pub fn resolve_connection_backend() -> Result<ConnectionBackend, String> {
     if let Some(raw_url) = env_non_empty(ENV_REMOTE_URL) {
         let token = env_non_empty(ENV_REMOTE_TOKEN).ok_or_else(|| {
             format!(
-                "设置了 {} 但缺少 {}：远程模式需要 session token",
+                "设置了 {} 但缺少 {}：远程连接需要会话令牌",
                 ENV_REMOTE_URL, ENV_REMOTE_TOKEN
             )
         })?;
         let base_url = normalize_remote_base_url(&raw_url)
-            .map_err(|e| format!("{} 无效: {}", ENV_REMOTE_URL, e))?;
+            .map_err(|e| format!("{} 无效：{}", ENV_REMOTE_URL, e))?;
         // Env override stays token-only by design (documented): OAuth sessions
         // are interactive and cannot be provisioned from a static env var.
         return Ok(ConnectionBackend::Remote(RemoteBackend {
@@ -563,7 +561,7 @@ pub fn resolve_connection_backend() -> Result<ConnectionBackend, String> {
                 Ok(base_url) => Ok(ConnectionBackend::Local(LocalBackend { base_url })),
                 Err(err) => {
                     log::warn!(
-                        "connection.json 中的本地连接地址无效（{}）；回退到本机内核",
+                        "connection.json 中的本地连接地址无效（{}）；回退到内置内核",
                         err
                     );
                     Ok(ConnectionBackend::Managed)
@@ -572,7 +570,7 @@ pub fn resolve_connection_backend() -> Result<ConnectionBackend, String> {
         }
         ConnectionMode::Remote => {
             let Some(raw_url) = config.remote_url.clone() else {
-                log::warn!("connection.json 选择了远程模式但缺少 URL；回退到本机内核");
+                log::warn!("connection.json 选择了远程模式但缺少 URL；回退到内置内核");
                 return Ok(ConnectionBackend::Managed);
             };
             let auth = match config.remote_auth_mode {
@@ -584,7 +582,7 @@ pub fn resolve_connection_backend() -> Result<ConnectionBackend, String> {
                 RemoteAuthMode::Token => {
                     let Some(token) = config.remote_token.clone() else {
                         log::warn!(
-                            "connection.json 选择了远程 token 模式但缺少 token；回退到本机内核"
+                            "connection.json 选择了远程 token 模式但缺少 token；回退到内置内核"
                         );
                         return Ok(ConnectionBackend::Managed);
                     };
@@ -599,7 +597,7 @@ pub fn resolve_connection_backend() -> Result<ConnectionBackend, String> {
                 })),
                 Err(err) => {
                     log::warn!(
-                        "connection.json 中的远程地址无效（{}）；回退到本机内核",
+                        "connection.json 中的远程地址无效（{}）；回退到内置内核",
                         err
                     );
                     Ok(ConnectionBackend::Managed)
@@ -742,8 +740,8 @@ mod tests {
     #[test]
     fn token_preview_masks_short_tokens() {
         assert_eq!(token_preview(""), None);
-        assert_eq!(token_preview("abc").as_deref(), Some("set"));
-        assert_eq!(token_preview("12345678").as_deref(), Some("set"));
+        assert_eq!(token_preview("abc").as_deref(), Some("已设置"));
+        assert_eq!(token_preview("12345678").as_deref(), Some("已设置"));
     }
 
     #[test]
@@ -1058,8 +1056,8 @@ mod tests {
         assert!(require_managed_mode(ConnectionMode::Managed, "backup").is_ok());
         let local = require_managed_mode(ConnectionMode::Local, "backup").unwrap_err();
         let remote = require_managed_mode(ConnectionMode::Remote, "migration").unwrap_err();
-        assert!(local.to_string().contains("外部 Hermes"));
-        assert!(remote.to_string().contains("外部 Hermes"));
+        assert!(local.to_string().contains("外部内核"));
+        assert!(remote.to_string().contains("外部内核"));
         assert!(require_local_filesystem(ConnectionMode::Managed, "files").is_ok());
         assert!(require_local_filesystem(ConnectionMode::Local, "files").is_ok());
         assert!(require_local_filesystem(ConnectionMode::Remote, "files").is_err());

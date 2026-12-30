@@ -16,14 +16,14 @@ pub enum AppError {
     #[error("无法连接到内核服务（{0}）")]
     DashboardUnreachable(String),
 
-    #[error("内核状态探测失败：{0}")]
+    #[error("检查内核状态失败：{0}")]
     DashboardProbe(String),
 
     // --- Gateway ---
-    #[error("无法接管网关，请在同一登录会话中以普通用户身份重新启动网关。{0}")]
+    #[error("{0}")]
     GatewayOwnerRefused(#[from] crate::process::gateway_control_windows::RefusedOwner),
 
-    #[error("网关 WebSocket 错误：{0}")]
+    #[error("实时连接异常：{0}")]
     GatewayWs(String),
 
     // --- Runtime management ---
@@ -39,13 +39,13 @@ pub enum AppError {
     #[error("内置内核签名校验失败：{0}")]
     RuntimeSignatureInvalid(String),
 
-    #[error("内置内核 SHA-256 校验不一致：期望 {expected}，实际 {actual}")]
+    #[error("内核文件完整性校验未通过，请重新下载安装。")]
     RuntimeChecksumMismatch { expected: String, actual: String },
 
     #[error("内置内核解压失败：{0}")]
     RuntimeExtractFailed(String),
 
-    #[error("内置内核自检失败：{0}")]
+    #[error("内置内核启动验证失败：{0}")]
     RuntimeSmokeFailed(String),
 
     #[error("内置内核安装失败：{0}")]
@@ -54,7 +54,7 @@ pub enum AppError {
     #[error("内置内核不可用：{0}")]
     RuntimeUnavailable(String),
 
-    #[error("没有可回滚的上一版本内置内核")]
+    #[error("没有可回退的上一版本内置内核")]
     RuntimeNoPreviousVersion,
 
     // --- Profile ---
@@ -67,7 +67,7 @@ pub enum AppError {
     #[error("正在切换档案，请稍后再试")]
     ProfileSwitchInFlight,
 
-    #[error("当前桌面端并非本机内核的托管者，无法执行此操作")]
+    #[error("当前未连接到内置内核，无法执行此操作")]
     ProfileNotOwner,
 
     #[error("切换档案失败：{0}")]
@@ -77,10 +77,10 @@ pub enum AppError {
     #[error("请求参数无效：{0}")]
     InvalidRequest(String),
 
-    #[error("本地 API 代理出错：{0}")]
+    #[error("请求本地服务失败：{0}")]
     ProxyError(String),
 
-    #[error("本地 API 代理请求超时：{0}")]
+    #[error("请求本地服务超时：{0}")]
     ProxyTimeout(String),
 
     #[error("请求地址超出允许范围：{0}")]
@@ -101,11 +101,15 @@ pub enum AppError {
     Git(String),
 
     // --- State ---
-    #[error("桌面端内部状态锁异常，请重启应用")]
+    #[error("桌面端运行状态异常，请重启应用")]
     StateLockPoisoned,
 
     #[error("桌面端运行环境尚未就绪")]
     NotReady,
+
+    // Keep foreign diagnostics out of Display (also used in notifications).
+    #[error("{}", error.diagnostic_message())]
+    WithDiagnostics { error: Box<AppError>, raw: String },
 
     // --- Generic (escape hatch for truly unexpected errors) ---
     #[error("{0}")]
@@ -123,6 +127,28 @@ struct AppErrorIpc {
 }
 
 impl AppError {
+    pub(crate) fn with_raw(self, cause: impl std::fmt::Display) -> Self {
+        let raw = cause.to_string();
+        if raw.is_empty() {
+            return self;
+        }
+        Self::WithDiagnostics {
+            error: Box::new(self),
+            raw,
+        }
+    }
+
+    // Network conversions supply a complete summary. A directly constructed
+    // proxy error still formats its caller-provided context with the usual prefix.
+    fn diagnostic_message(&self) -> &dyn std::fmt::Display {
+        match self {
+            Self::ProxyTimeout(summary)
+            | Self::ProxyError(summary)
+            | Self::DashboardUnreachable(summary) => summary,
+            _ => self,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             AppError::DashboardStartup(_) => "dashboard_startup",
@@ -161,6 +187,7 @@ impl AppError {
             AppError::Git(_) => "git",
             AppError::StateLockPoisoned => "state_lock_poisoned",
             AppError::NotReady => "not_ready",
+            AppError::WithDiagnostics { error, .. } => error.code(),
             AppError::Internal(_) => "internal",
         }
     }
@@ -195,6 +222,7 @@ impl AppError {
             AppError::FileError(_) => "file",
             AppError::Git(_) => "git",
             AppError::StateLockPoisoned | AppError::NotReady => "state",
+            AppError::WithDiagnostics { error, .. } => error.kind(),
             AppError::Internal(_) => "internal",
         }
     }
@@ -203,6 +231,11 @@ impl AppError {
         match self {
             AppError::RuntimeChecksumMismatch { expected, actual } => {
                 Some(serde_json::json!({ "expected": expected, "actual": actual }))
+            }
+            AppError::WithDiagnostics { error, raw } => {
+                let mut details = error.details().unwrap_or_else(|| serde_json::json!({}));
+                details["raw"] = raw.clone().into();
+                Some(details)
             }
             AppError::ProxyTimeout(_) => Some(serde_json::json!({ "timeout": true })),
             _ => None,
@@ -236,27 +269,48 @@ impl<T> From<std::sync::PoisonError<T>> for AppError {
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
         if e.is_timeout() {
-            AppError::ProxyTimeout(e.to_string())
+            AppError::ProxyTimeout("请求超时，请检查网络或代理设置".into())
         } else if e.is_connect() {
-            AppError::DashboardUnreachable(e.to_string())
+            AppError::DashboardUnreachable("无法连接到本地服务，请确认内核已启动".into())
+        } else if e.is_decode() {
+            AppError::ProxyError("服务响应解析失败".into())
         } else {
-            AppError::ProxyError(e.to_string())
+            AppError::ProxyError("网络请求失败".into())
         }
+        .with_raw(e)
     }
 }
 
 // Convenience: convert IO errors
 impl From<std::io::Error> for AppError {
     fn from(e: std::io::Error) -> Self {
-        AppError::FileError(e.to_string())
+        use std::io::ErrorKind;
+        let message = match e.kind() {
+            ErrorKind::NotFound => "找不到指定文件或目录",
+            ErrorKind::PermissionDenied => "没有访问权限",
+            ErrorKind::AlreadyExists => "目标已存在",
+            ErrorKind::TimedOut => "操作超时",
+            ErrorKind::InvalidInput => "输入路径或参数无效",
+            ErrorKind::ReadOnlyFilesystem => "文件系统为只读",
+            ErrorKind::StorageFull => "磁盘空间不足",
+            _ => "文件读写失败",
+        };
+        AppError::FileError(message.into()).with_raw(e)
     }
 }
 
 // Convenience: convert URL parse errors
 impl From<url::ParseError> for AppError {
     fn from(e: url::ParseError) -> Self {
-        AppError::InvalidRequest(e.to_string())
+        AppError::InvalidRequest("地址格式不正确，请检查后重试".into()).with_raw(e)
     }
+}
+
+/// For legacy string-only results which have no IPC details field.
+/// Callers must strip credentials (including request URLs) first.
+pub(crate) fn logged_error(message: &str, cause: impl std::fmt::Display) -> String {
+    log::warn!("{message}：{cause}");
+    message.to_owned()
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -269,18 +323,139 @@ mod tests {
 
     #[test]
     fn proxy_timeout_preserves_its_ipc_code_and_exposes_a_typed_detail() {
-        let timeout = serde_json::to_value(AppError::ProxyTimeout("probe".into())).unwrap();
+        let timeout =
+            serde_json::to_value(AppError::ProxyTimeout("请稍后再试".into()).with_raw("")).unwrap();
         assert_eq!(timeout["code"], "proxy_error");
-        assert_eq!(timeout["details"]["timeout"], true);
-        let other = serde_json::to_value(AppError::ProxyError("probe".into())).unwrap();
+        assert_eq!(timeout["details"], serde_json::json!({"timeout": true}));
+        assert_eq!(timeout["message"], "请求本地服务超时：请稍后再试");
+        let other = serde_json::to_value(AppError::ProxyError("服务未启动".into())).unwrap();
         assert!(other["details"].is_null());
+        assert_eq!(other["message"], "请求本地服务失败：服务未启动");
+    }
+
+    #[test]
+    fn windows_owner_errors_preserve_codes_and_display_only_the_localized_reason() {
+        use crate::process::gateway_control_windows::RefusedOwner::*;
+        for (reason, code, phrase) in [
+            (GatewayElevated, "gateway_elevated", "管理员身份"),
+            (
+                GatewayOtherSession,
+                "gateway_other_session",
+                "其他 Windows 登录会话",
+            ),
+            (Unverified, "gateway_owner_refused", "无法验证"),
+        ] {
+            let err = AppError::from(reason);
+            assert_eq!(err.code(), code);
+            assert_eq!(err.kind(), "dashboard");
+            assert_eq!(err.to_string(), reason.to_string());
+            assert!(err.to_string().contains(phrase));
+            assert!(!err.to_string().contains(':'));
+        }
+    }
+
+    #[tokio::test]
+    async fn network_diagnostics_are_separate_from_the_message_and_timeout_flag() {
+        use std::time::Duration;
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/slow"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let timeout = client
+            .get(format!("{}/slow", server.uri()))
+            .timeout(Duration::from_millis(100))
+            .send()
+            .await
+            .unwrap_err();
+        let raw = timeout.to_string();
+        let json = serde_json::to_value(AppError::from(timeout)).unwrap();
+        assert_eq!(
+            json["details"],
+            serde_json::json!({"timeout": true, "raw": raw})
+        );
+        assert_eq!(json["code"], "proxy_error");
+        assert_eq!(json["kind"], "api_proxy");
+        assert_eq!(json["message"], "请求超时，请检查网络或代理设置");
+        let decode = client
+            .get(server.uri())
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_err();
+        let raw = decode.to_string();
+        let json = serde_json::to_value(AppError::from(decode)).unwrap();
+        assert_eq!(json["message"], "服务响应解析失败");
+        assert_eq!(json["details"]["raw"], raw);
+        assert!(json["details"]["timeout"].is_null());
+
+        let http_error = client
+            .get(server.uri())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        let raw = http_error.to_string();
+        let json = serde_json::to_value(AppError::from(http_error)).unwrap();
+        assert_eq!(json["message"], "网络请求失败");
+        assert_eq!(json["details"]["raw"], raw);
+    }
+
+    #[tokio::test]
+    async fn connection_failure_preserves_the_dashboard_contract() {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let error = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}"))
+            .send()
+            .await
+            .unwrap_err();
+        let raw = error.to_string();
+        let json = serde_json::to_value(AppError::from(error)).unwrap();
+        assert_eq!(json["code"], "dashboard_unreachable");
+        assert_eq!(json["kind"], "dashboard");
+        assert_eq!(json["message"], "无法连接到本地服务，请确认内核已启动");
+        assert_eq!(json["details"]["raw"], raw);
+    }
+
+    #[test]
+    fn file_error_summaries_do_not_depend_on_the_os_locale() {
+        use std::io::ErrorKind::*;
+        for (kind, summary) in [
+            (NotFound, "找不到指定文件或目录"),
+            (AlreadyExists, "目标已存在"),
+            (TimedOut, "操作超时"),
+            (InvalidInput, "输入路径或参数无效"),
+            (ReadOnlyFilesystem, "文件系统为只读"),
+            (StorageFull, "磁盘空间不足"),
+            (Other, "文件读写失败"),
+        ] {
+            let error = std::io::Error::new(kind, "foreign OS error");
+            let json = serde_json::to_value(AppError::from(error)).unwrap();
+            assert_eq!(json["message"], format!("文件操作失败：{summary}"));
+            assert_eq!(json["details"]["raw"], "foreign OS error");
+        }
     }
 
     #[test]
     fn from_io_error_maps_to_file_error() {
         let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
         let app: AppError = io_err.into();
-        assert!(matches!(app, AppError::FileError(msg) if msg.contains("denied")));
+        let json = serde_json::to_value(app).unwrap();
+        assert_eq!(json["code"], "file_error");
+        assert_eq!(json["kind"], "file");
+        assert_eq!(json["message"], "文件操作失败：没有访问权限");
+        assert_eq!(json["details"]["raw"], "denied");
     }
 
     #[test]
@@ -305,7 +480,14 @@ mod tests {
     fn from_url_parse_error_maps_to_invalid_request() {
         let err: url::ParseError = url::Url::parse("not a url").unwrap_err();
         let app: AppError = err.into();
-        assert!(matches!(app, AppError::InvalidRequest(_)));
+        let json = serde_json::to_value(app).unwrap();
+        assert_eq!(json["code"], "invalid_request");
+        assert_eq!(json["kind"], "api_proxy");
+        assert_eq!(
+            json["message"],
+            "请求参数无效：地址格式不正确，请检查后重试"
+        );
+        assert_eq!(json["details"]["raw"], err.to_string());
     }
 
     #[test]
@@ -336,15 +518,15 @@ mod tests {
     }
 
     #[test]
-    fn display_runtime_checksum_mismatch_includes_both_fields() {
+    fn display_runtime_checksum_mismatch_keeps_hashes_out_of_the_message() {
         let err = AppError::RuntimeChecksumMismatch {
             expected: "abc".to_string(),
             actual: "def".to_string(),
         };
-        let msg = err.to_string();
-        assert!(msg.contains("abc"));
-        assert!(msg.contains("def"));
-        assert!(msg.contains("SHA-256"));
+        assert_eq!(
+            err.to_string(),
+            "内核文件完整性校验未通过，请重新下载安装。"
+        );
     }
 
     #[test]
@@ -365,7 +547,7 @@ mod tests {
     #[test]
     fn display_runtime_no_previous_version_is_static() {
         let err = AppError::RuntimeNoPreviousVersion;
-        assert_eq!(err.to_string(), "没有可回滚的上一版本内置内核");
+        assert_eq!(err.to_string(), "没有可回退的上一版本内置内核");
     }
 
     #[test]

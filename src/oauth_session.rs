@@ -257,9 +257,8 @@ pub struct OauthSession {
 
 impl OauthSession {
     pub(crate) fn new(base_url: &str) -> Result<Self, AppError> {
-        let url = Url::parse(base_url).map_err(|e| {
-            AppError::InvalidRequest(format!("invalid dashboard url {base_url}: {e}"))
-        })?;
+        let url = Url::parse(base_url)
+            .map_err(|e| AppError::InvalidRequest("远程内核地址无效".into()).with_raw(e))?;
         let jar = Arc::new(SessionCookieJar::new(&url));
         let builder = reqwest::Client::builder();
         let builder = if crate::network_proxy::loopback(&url) {
@@ -275,7 +274,7 @@ impl OauthSession {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(SESSION_HTTP_TIMEOUT)
             .build()
-            .map_err(|e| AppError::Internal(format!("build session http client: {e}")))?;
+            .map_err(|e| AppError::Internal("无法初始化远程登录连接".into()).with_raw(e))?;
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             jar,
@@ -320,54 +319,47 @@ impl OauthSession {
     /// means the session is dead → the authoritative liveness signal.
     pub async fn mint_ws_ticket(&self) -> Result<String, AppError> {
         let url = format!("{}/api/auth/ws-ticket", self.base_url);
-        let resp = self
-            .client
-            .post(&url)
-            .send()
-            .await
-            .map_err(|e| AppError::GatewayWs(format!("mint ws ticket: {e}")))?;
+        let resp = self.client.post(&url).send().await.map_err(|e| {
+            AppError::GatewayWs("无法获取实时连接凭据".into()).with_raw(e.without_url())
+        })?;
         if resp.status().as_u16() == 401 {
             return Err(AppError::AuthSessionExpired(
-                "远程登录会话已过期，获取 WebSocket 凭证失败，请重新登录".to_string(),
+                "远程登录已过期，请重新登录".to_string(),
             ));
         }
         if !resp.status().is_success() {
             return Err(AppError::GatewayWs(format!(
-                "ws-ticket endpoint returned HTTP {}",
+                "获取实时连接凭据失败（HTTP {}）",
                 resp.status().as_u16()
             )));
         }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AppError::GatewayWs(format!("parse ws ticket: {e}")))?;
+        let body: serde_json::Value = resp.json().await.map_err(|e| {
+            AppError::GatewayWs("无法解析实时连接凭据".into()).with_raw(e.without_url())
+        })?;
         body.get("ticket")
             .and_then(|t| t.as_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| AppError::GatewayWs("ws-ticket response missing 'ticket'".to_string()))
+            .ok_or_else(|| AppError::GatewayWs("远程服务未返回实时连接凭据".to_string()))
     }
 
     /// Fetch the logged-in identity. 401 ⇒ not authenticated.
     pub async fn fetch_me(&self) -> Result<AuthIdentity, AppError> {
         let url = format!("{}/api/auth/me", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| AppError::DashboardProbe(format!("fetch auth/me: {e}")))?;
+        let resp = self.client.get(&url).send().await.map_err(|e| {
+            AppError::DashboardProbe("无法读取远程登录信息".into()).with_raw(e.without_url())
+        })?;
         if resp.status().as_u16() == 401 {
             return Err(AppError::AuthSessionExpired("尚未登录远程服务".to_string()));
         }
         if !resp.status().is_success() {
             return Err(AppError::DashboardProbe(format!(
-                "auth/me returned HTTP {}",
+                "获取远程登录信息失败（HTTP {}）",
                 resp.status().as_u16()
             )));
         }
-        resp.json::<AuthIdentity>()
-            .await
-            .map_err(|e| AppError::DashboardProbe(format!("parse auth/me: {e}")))
+        resp.json::<AuthIdentity>().await.map_err(|e| {
+            AppError::DashboardProbe("无法解析远程登录信息".into()).with_raw(e.without_url())
+        })
     }
 }
 

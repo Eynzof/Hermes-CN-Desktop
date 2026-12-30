@@ -245,15 +245,13 @@ fn run_git_ok(cwd: &Path, args: &[&str]) -> String {
 fn resolve_repo_dir(repo_path: &str) -> AppResult<PathBuf> {
     let raw = repo_path.trim();
     if raw.is_empty() {
-        return Err(AppError::InvalidRequest("Empty repo path".to_string()));
+        return Err(AppError::InvalidRequest("仓库路径不能为空".to_string()));
     }
-    let real = PathBuf::from(raw)
-        .canonicalize()
-        .map_err(|e| AppError::FileError(format!("Repo path not accessible: {e}")))?;
+    let real = PathBuf::from(raw).canonicalize().map_err(|e| {
+        AppError::FileError("无法访问仓库路径，请检查路径和访问权限".into()).with_raw(e)
+    })?;
     if !real.is_dir() {
-        return Err(AppError::FileError(
-            "Repo path is not a directory".to_string(),
-        ));
+        return Err(AppError::FileError("仓库路径必须指向目录".to_string()));
     }
     Ok(real)
 }
@@ -669,7 +667,7 @@ pub async fn git_review_create_pr(
         let url = stdout
             .lines()
             .rfind(|l| !l.trim().is_empty())
-            .ok_or_else(|| AppError::Git("gh 未返回拉取请求地址".into()))?
+            .ok_or_else(|| AppError::Git("GitHub 未返回拉取请求地址".into()))?
             .trim()
             .to_string();
         Ok(CreatePrResult { url })
@@ -988,7 +986,7 @@ fn require_local_branch(cwd: &Path, branch: &str) -> AppResult<()> {
     if local_branch_exists(cwd, branch) {
         Ok(())
     } else {
-        Err(AppError::Git(format!("分支 '{branch}' 不存在。")))
+        Err(AppError::Git(format!("分支「{branch}」不存在。")))
     }
 }
 
@@ -1117,7 +1115,7 @@ fn add_worktree_impl(
         )
         .is_err()
         {
-            return Err(AppError::Git(format!("Base ref '{base}' not found.")));
+            return Err(AppError::Git(format!("找不到基准分支或提交「{base}」")));
         }
     }
 
@@ -1274,7 +1272,7 @@ where
 {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|err| AppError::Git(format!("Git task join error: {err}")))?
+        .map_err(|err| AppError::Git("后台任务异常结束，请重试".into()).with_raw(err))?
 }
 
 #[tauri::command]
@@ -1352,7 +1350,7 @@ fn branch_switch_impl(input: BranchSwitchInput) -> AppResult<BranchSwitchResult>
     // sanitize (it would rewrite `feat#123` / strip CJK names). Verify instead.
     let target = input.branch.trim().to_string();
     if target.is_empty() {
-        return Err(AppError::Git("Branch name is required.".to_string()));
+        return Err(AppError::Git("请填写分支名称。".to_string()));
     }
     require_local_branch(&cwd, &target)?;
     run_git(&cwd, &["switch", "--", &target])?;
@@ -1810,7 +1808,10 @@ mod tests {
 
         let err =
             add_worktree_impl(&repo, Some("thing"), None, Some("no-such-base"), None).unwrap_err();
-        assert!(err.to_string().contains("not found"), "clear error: {err}");
+        assert!(
+            err.to_string().contains("找不到基准分支或提交"),
+            "clear error: {err}"
+        );
         assert!(
             !dir.path().join(".worktrees").exists(),
             "nothing written on failure"

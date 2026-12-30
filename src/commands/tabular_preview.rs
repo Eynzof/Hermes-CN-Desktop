@@ -56,7 +56,7 @@ pub async fn read_tabular_preview(
 fn read_table(input: &TabularInput, private: &[PathBuf]) -> AppResult<TabularPreview> {
     let root = WorkspaceRoot::checked(Path::new(&input.root_path), private)?;
     let file = resolve_within_root_strict(&root, &input.rel_path)?;
-    let too_large = || AppError::InvalidRequest("表格预览限 32 MiB 以内的文件".into());
+    let too_large = || AppError::InvalidRequest("表格预览限 32 MB 以内的文件".into());
     let size = file.metadata()?.len();
     if size > MAX_FILE_BYTES {
         return Err(too_large());
@@ -164,7 +164,7 @@ fn sniff_delimiter(bytes: &[u8], tsv: bool) -> u8 {
 
 fn parse_records(text: &str, encoding: &str, delim: u8, limit: usize) -> AppResult<TabularPreview> {
     // csv indexes every field in a record before returning it. Prevent a line
-    // of millions of separators from amplifying the 32 MiB input into offsets.
+    // of millions of separators from amplifying the 32 MB input into offsets.
     if text
         .as_bytes()
         .split(|b| matches!(b, b'\r' | b'\n'))

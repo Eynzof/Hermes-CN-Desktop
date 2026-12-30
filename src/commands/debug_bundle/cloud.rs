@@ -428,7 +428,7 @@ impl Bundle {
         }
         let bytes = zip.finish().map_err(|_| ZIP_ERROR)?.into_inner();
         if bytes.len() > MAX_ZIP {
-            return Err("诊断附件超过 5 MiB，请减少文件".into());
+            return Err("诊断附件超过 5 MB，请减少文件".into());
         }
         Ok(bytes)
     }
@@ -715,6 +715,6 @@ mod tests {
         assert!(bundle
             .zip(&bundle.defaults(), None)
             .unwrap_err()
-            .contains("5 MiB"));
+            .contains("5 MB"));
     }
 }

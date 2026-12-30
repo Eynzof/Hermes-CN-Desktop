@@ -254,7 +254,7 @@ impl Api {
         })
         .to_string();
         if body.len() > MAX_JSON {
-            return Err("反馈数据超过 64 KiB".into());
+            return Err("反馈数据超过 64 KB".into());
         }
         let ticket: Ticket = receive(
             self.client

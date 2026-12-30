@@ -21,7 +21,7 @@ mod wecom;
 fn http() -> Result<Client, AppError> {
     crate::network_proxy::current()
         .map(|pool| pool.clients.im.clone())
-        .map_err(|code| AppError::Internal(code.into()))
+        .map_err(|code| AppError::Internal(crate::network_proxy::describe_error(code).into()))
 }
 
 static FLOWS: LazyLock<Mutex<HashMap<String, FlowState>>> =
@@ -444,7 +444,7 @@ fn ensure_flow_matches_home(flow_id: Option<&str>, current: &str) -> Result<(), 
 fn ensure_local_onboarding_mode(mode: crate::connection::ConnectionMode) -> Result<(), AppError> {
     if mode == crate::connection::ConnectionMode::Remote {
         return Err(AppError::InvalidRequest(
-            "当前已连接远程 Hermes，桌面端消息接入向导仅管理本机配置，不会写入本机 .env 或修改远程服务器。请直接在远程主机配置消息平台，或切回本机内置内核后再操作。".to_string(),
+            "当前已连接远程内核。请在远程主机上配置消息通道，或切回内置内核后再操作。".to_string(),
         ));
     }
     Ok(())
@@ -766,23 +766,45 @@ fn is_valid_env_key(key: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+fn field_name(key: &str) -> &'static str {
+    match key {
+        "WEIXIN_ACCOUNT_ID" => "微信账号 ID",
+        "WEIXIN_TOKEN" => "微信令牌",
+        "FEISHU_APP_ID" => "飞书应用 ID",
+        "FEISHU_APP_SECRET" => "飞书应用密钥",
+        "WECOM_BOT_ID" => "企业微信机器人 ID",
+        "WECOM_SECRET" => "企业微信机器人密钥",
+        "QQ_APP_ID" => "QQ 机器人应用 ID",
+        "QQ_CLIENT_SECRET" => "QQ 机器人应用密钥",
+        "DINGTALK_CLIENT_ID" => "钉钉应用 ID",
+        "DINGTALK_CLIENT_SECRET" => "钉钉应用密钥",
+        _ if key.ends_with("_HOME_CHANNEL") => "默认接收会话",
+        _ if key.ends_with("_ALLOWED_USERS") => "允许的用户列表",
+        _ if key.ends_with("_DM_POLICY") => "私聊权限",
+        _ if key.ends_with("_GROUP_POLICY") => "群聊权限",
+        _ => "此设置项",
+    }
+}
+
 fn validate_env_patch(
     platform: ImPlatform,
     patch: &BTreeMap<String, String>,
 ) -> Result<(), AppError> {
     for (key, value) in patch {
         if !is_valid_env_key(key) {
-            return Err(AppError::InvalidRequest(format!("Invalid env key: {key}")));
+            return Err(AppError::InvalidRequest(
+                "设置项名称无效，请重新填写".into(),
+            ));
         }
         if !platform.allowed_keys().contains(&key.as_str()) {
-            return Err(AppError::InvalidRequest(format!(
-                "{key} is not allowed for {} onboarding",
-                platform.as_str()
-            )));
+            return Err(AppError::InvalidRequest(
+                "当前消息平台不支持此设置项".into(),
+            ));
         }
         if value.contains('\n') || value.contains('\r') || value.bytes().any(|b| b == 0) {
             return Err(AppError::InvalidRequest(format!(
-                "Invalid value for {key}: newline and NUL are not allowed"
+                "{}不能包含换行符或空字符",
+                field_name(key)
             )));
         }
     }
@@ -893,7 +915,8 @@ fn resolve_feishu_scanned_open_id_token(
         .map(str::to_string)
         .ok_or_else(|| {
             AppError::InvalidRequest(format!(
-                "Scanned Feishu open_id is not available; enter {key} manually"
+                "未能获取飞书扫码用户信息，请手动填写{}",
+                field_name(key)
             ))
         })
 }
@@ -932,7 +955,8 @@ fn resolve_weixin_scanned_user_id_token(
         .map(str::to_string)
         .ok_or_else(|| {
             AppError::InvalidRequest(format!(
-                "Scanned Weixin user_id is not available; enter {key} manually"
+                "未能获取微信扫码用户信息，请手动填写{}",
+                field_name(key)
             ))
         })
 }
@@ -970,7 +994,7 @@ async fn feishu_registration_post(domain: &str, body: &[(&str, &str)]) -> Result
         .await?;
     let text = res.text().await.unwrap_or_default();
     serde_json::from_str(&text)
-        .map_err(|e| AppError::ProxyError(format!("Invalid Feishu registration JSON: {e}")))
+        .map_err(|e| AppError::ProxyError("无法解析飞书注册信息，请重新扫码".into()).with_raw(e))
 }
 
 async fn begin_feishu(input: &ImOnboardingBeginInput) -> Result<ImOnboardingBeginResult, AppError> {
@@ -987,7 +1011,7 @@ async fn begin_feishu(input: &ImOnboardingBeginInput) -> Result<ImOnboardingBegi
         .unwrap_or(false);
     if !supported {
         return Err(AppError::ProxyError(
-            "Feishu / Lark registration does not support client_secret auth".to_string(),
+            "飞书或 Lark 暂不支持使用应用密钥注册，请使用扫码授权".to_string(),
         ));
     }
 
@@ -1005,9 +1029,7 @@ async fn begin_feishu(input: &ImOnboardingBeginInput) -> Result<ImOnboardingBegi
         .get("device_code")
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            AppError::ProxyError("Feishu registration did not return device_code".to_string())
-        })?
+        .ok_or_else(|| AppError::ProxyError("未能获取飞书设备授权码，请重新扫码".to_string()))?
         .to_string();
     let mut qr_url = begin
         .get("verification_uri_complete")
@@ -1123,9 +1145,9 @@ async fn poll_feishu(flow_id: &str) -> Result<ImOnboardingPollResult, AppError> 
         match flows.get(flow_id) {
             Some(FlowState::Feishu(flow)) => flow.clone(),
             _ => {
-                return Err(AppError::InvalidRequest(format!(
-                    "Unknown Feishu flow: {flow_id}"
-                )))
+                return Err(AppError::InvalidRequest(
+                    "飞书扫码会话已失效，请重新扫码".into(),
+                ))
             }
         }
     };
@@ -1246,7 +1268,7 @@ async fn weixin_get(base_url: &str, endpoint: &str) -> Result<Value, AppError> {
         .await?;
     let text = res.text().await.unwrap_or_default();
     serde_json::from_str(&text)
-        .map_err(|e| AppError::ProxyError(format!("Invalid Weixin QR JSON: {e}")))
+        .map_err(|e| AppError::ProxyError("无法解析微信二维码信息，请重试".into()).with_raw(e))
 }
 
 async fn refresh_weixin_qr(flow: &mut WeixinFlow) -> Result<(), AppError> {
@@ -1255,7 +1277,7 @@ async fn refresh_weixin_qr(flow: &mut WeixinFlow) -> Result<(), AppError> {
         .get("qrcode")
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| AppError::ProxyError("Weixin QR response missing qrcode".to_string()))?
+        .ok_or_else(|| AppError::ProxyError("未能获取微信二维码，请重新生成".to_string()))?
         .to_string();
     let qrcode_url = qr_resp
         .get("qrcode_img_content")
@@ -1280,7 +1302,7 @@ async fn begin_weixin(input: &ImOnboardingBeginInput) -> Result<ImOnboardingBegi
         .get("qrcode")
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| AppError::ProxyError("Weixin QR response missing qrcode".to_string()))?
+        .ok_or_else(|| AppError::ProxyError("未能获取微信二维码，请重新生成".to_string()))?
         .to_string();
     let qrcode_url = qr_resp
         .get("qrcode_img_content")
@@ -1323,9 +1345,9 @@ async fn poll_weixin(flow_id: &str) -> Result<ImOnboardingPollResult, AppError> 
         match flows.get(flow_id) {
             Some(FlowState::Weixin(flow)) => flow.clone(),
             _ => {
-                return Err(AppError::InvalidRequest(format!(
-                    "Unknown Weixin flow: {flow_id}"
-                )))
+                return Err(AppError::InvalidRequest(
+                    "微信扫码会话已失效，请重新扫码".into(),
+                ))
             }
         }
     };
@@ -1833,7 +1855,7 @@ fn validate_required(
                     .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "请填写 FEISHU_APP_ID 和 FEISHU_APP_SECRET".to_string(),
+                    "请填写飞书应用 ID 和应用密钥".to_string(),
                 ));
             }
             let mode = patch
@@ -1842,7 +1864,7 @@ fn validate_required(
                 .unwrap_or_else(|| "websocket".to_string());
             if !matches!(mode.as_str(), "websocket" | "webhook") {
                 return Err(AppError::InvalidRequest(
-                    "FEISHU_CONNECTION_MODE 仅支持 websocket 或 webhook".to_string(),
+                    "飞书连接方式请选择长连接或回调地址".to_string(),
                 ));
             }
             if mode == "webhook" {
@@ -1856,8 +1878,7 @@ fn validate_required(
                     .unwrap_or(false);
                 if !has_verification_token && !has_encrypt_key {
                     return Err(AppError::InvalidRequest(
-                        "Webhook 模式必须填写 FEISHU_VERIFICATION_TOKEN 或 FEISHU_ENCRYPT_KEY"
-                            .to_string(),
+                        "使用回调地址时，请填写飞书验证令牌或加密密钥".to_string(),
                     ));
                 }
             }
@@ -1873,7 +1894,7 @@ fn validate_required(
                     .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "请填写 WEIXIN_ACCOUNT_ID 和 WEIXIN_TOKEN".to_string(),
+                    "请填写微信账号 ID 和微信令牌".to_string(),
                 ));
             }
             let dm_policy = patch
@@ -1885,7 +1906,7 @@ fn validate_required(
                 "open" | "allowlist" | "pairing" | "disabled"
             ) {
                 return Err(AppError::InvalidRequest(
-                    "WEIXIN_DM_POLICY 仅支持 open、allowlist、pairing 或 disabled".to_string(),
+                    "微信私聊权限请选择开放、仅允许名单、配对或禁用".to_string(),
                 ));
             }
         }
@@ -1895,18 +1916,14 @@ fn validate_required(
                 .map(|v| v.trim().is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest(
-                    "请填写 DINGTALK_CLIENT_ID".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("请填写钉钉应用 ID".to_string()));
             }
             if patch
                 .get("DINGTALK_CLIENT_SECRET")
                 .map(|v| v.trim().is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest(
-                    "请填写 DINGTALK_CLIENT_SECRET".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("请填写钉钉应用密钥".to_string()));
             }
         }
         ImPlatform::Wecom => {
@@ -1915,14 +1932,18 @@ fn validate_required(
                 .map(|v| unquoted(dotenv_value(v)).is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest("请填写 WECOM_BOT_ID".to_string()));
+                return Err(AppError::InvalidRequest(
+                    "请填写企业微信机器人 ID".to_string(),
+                ));
             }
             if patch
                 .get("WECOM_SECRET")
                 .map(|v| unquoted(dotenv_value(v)).is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest("请填写 WECOM_SECRET".to_string()));
+                return Err(AppError::InvalidRequest(
+                    "请填写企业微信机器人密钥".to_string(),
+                ));
             }
             if let Some(group_policy) = patch
                 .get("WECOM_GROUP_POLICY")
@@ -1934,8 +1955,7 @@ fn validate_required(
                     "open" | "allowlist" | "pairing" | "disabled"
                 ) {
                     return Err(AppError::InvalidRequest(
-                        "WECOM_GROUP_POLICY 仅支持 open、allowlist、pairing 或 disabled"
-                            .to_string(),
+                        "企业微信群聊权限请选择开放、仅允许名单、配对或禁用".to_string(),
                     ));
                 }
             }
@@ -1946,7 +1966,9 @@ fn validate_required(
                 .map(|v| unquoted(dotenv_value(v)).is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest("请填写 QQ_APP_ID".to_string()));
+                return Err(AppError::InvalidRequest(
+                    "请填写 QQ 机器人应用 ID".to_string(),
+                ));
             }
             if patch
                 .get("QQ_CLIENT_SECRET")
@@ -1954,7 +1976,7 @@ fn validate_required(
                 .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "请填写 QQ_CLIENT_SECRET".to_string(),
+                    "请填写 QQ 机器人应用密钥".to_string(),
                 ));
             }
             for key in ["QQ_DM_POLICY", "QQ_GROUP_POLICY"] {
@@ -1968,7 +1990,8 @@ fn validate_required(
                         "open" | "allowlist" | "pairing" | "disabled"
                     ) {
                         return Err(AppError::InvalidRequest(format!(
-                            "{key} 仅支持 open、allowlist、pairing 或 disabled"
+                            "QQ 机器人{}请选择开放、仅允许名单、配对或禁用",
+                            field_name(key)
                         )));
                     }
                 }
@@ -2060,7 +2083,7 @@ fn stage_weixin_account_store(
     let token = patch
         .get("WEIXIN_TOKEN")
         .filter(|v| !v.trim().is_empty())
-        .ok_or_else(|| AppError::InvalidRequest("请填写 WEIXIN_TOKEN".into()))?;
+        .ok_or_else(|| AppError::InvalidRequest("请填写微信令牌".into()))?;
     let account_dir = Path::new(hermes_home).join("weixin").join("accounts");
     fs::create_dir_all(&account_dir)?;
     let account_path = account_dir.join(format!("{}.json", account_id));
@@ -2101,7 +2124,10 @@ fn validate_path_segment<'a>(value: &'a str, label: &str) -> Result<&'a str, App
         || trimmed.chars().any(char::is_control)
         || reserved
     {
-        return Err(AppError::InvalidRequest(format!("{label} 不能用作文件名")));
+        return Err(AppError::InvalidRequest(format!(
+            "{}格式无效，请检查后重试",
+            field_name(label)
+        )));
     }
     Ok(trimmed)
 }
@@ -2138,7 +2164,7 @@ pub async fn im_onboarding_state(
         state_snapshot(input.platform, &hermes_home, &current_profile)
     })
     .await
-    .map_err(|err| AppError::Internal(format!("im onboarding state join error: {err}")))?
+    .map_err(|err| AppError::Internal("无法获取消息通道接入状态，请重试".into()).with_raw(err))?
 }
 
 #[tauri::command]
@@ -2273,9 +2299,11 @@ where
                 None => fs::remove_file(&path),
             }
             .map_err(|_| {
-                AppError::FileError("微信账号保存失败，无法还原 .env，请检查档案目录权限".into())
+                AppError::FileError("微信账号保存失败，无法还原原有设置，请检查档案目录权限".into())
             })?;
-            return Err(AppError::FileError("微信账号保存失败，已还原 .env".into()));
+            return Err(AppError::FileError(
+                "微信账号保存失败，已还原原有设置".into(),
+            ));
         }
         // Best-effort cleanup of the previous bot's account file after switching Weixin bots.
         // Skip deletion on case-insensitive / same-file aliases (e.g. APFS/NTFS `Bot -> bot`)
@@ -2453,12 +2481,25 @@ mod tests {
     }
 
     #[test]
+    fn validation_names_the_field_without_echoing_the_env_key_or_value() {
+        let patch = BTreeMap::from([(
+            "FEISHU_APP_SECRET".to_string(),
+            "private\nvalue".to_string(),
+        )]);
+        let error = validate_env_patch(ImPlatform::Feishu, &patch).unwrap_err();
+        pretty_assertions::assert_eq!(
+            error.to_string(),
+            "请求参数无效：飞书应用密钥不能包含换行符或空字符"
+        );
+    }
+
+    #[test]
     fn env_patch_rejects_cross_platform_keys() {
         let dir = TempDir::new().unwrap();
         let env_path = dir.path().join(".env");
         let patch = BTreeMap::from([("WEIXIN_TOKEN".to_string(), "x".to_string())]);
         let err = write_env_patch(&env_path, ImPlatform::Feishu, &patch).unwrap_err();
-        assert!(err.to_string().contains("not allowed"));
+        assert!(err.to_string().contains("不支持此设置项"));
     }
 
     #[test]
@@ -2507,7 +2548,7 @@ mod tests {
             expected_hermes_home: None,
         };
         let err = apply_patch_from_input(&input).unwrap_err();
-        assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
+        assert!(err.to_string().contains("微信账号 ID"));
     }
 
     #[test]
@@ -2606,7 +2647,7 @@ mod tests {
 
         let err = apply_patch_from_input(&input).unwrap_err();
 
-        assert!(err.to_string().contains("Scanned Feishu open_id"));
+        assert!(err.to_string().contains("未能获取飞书扫码用户信息"));
         FLOWS.lock().unwrap().remove(&flow_id);
     }
 
@@ -2630,7 +2671,7 @@ mod tests {
         };
 
         let err = apply_patch_from_input(&input).unwrap_err();
-        assert!(err.to_string().contains("FEISHU_VERIFICATION_TOKEN"));
+        assert!(err.to_string().contains("飞书验证令牌"));
 
         let ok_input = ImOnboardingApplyInput {
             platform: ImPlatform::Feishu,
@@ -2877,7 +2918,7 @@ mod tests {
         fs::write(&env, "EXISTING=1\n").unwrap();
         let err = save_weixin(tmp.path(), account).await.unwrap_err();
         assert!(matches!(err, AppError::InvalidRequest(_)));
-        assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
+        assert!(err.to_string().contains("微信账号 ID"));
         assert!(!err.to_string().contains("test-new-token"));
         assert!(!tmp.path().join(".env.backups").exists());
         assert!(!tmp.path().join("weixin").exists());
@@ -2972,7 +3013,7 @@ mod tests {
         ]);
         let err =
             stage_weixin_account_store(dir.path().to_str().unwrap(), &patch, None).unwrap_err();
-        assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
+        assert!(err.to_string().contains("微信账号 ID"));
     }
 
     #[tokio::test]
@@ -3183,7 +3224,7 @@ mod tests {
             verify_and_apply_env_patch(&incomplete_switch, home, "", None, || Ok(home.to_string()))
                 .await
                 .unwrap_err();
-        assert!(err.to_string().contains("WEIXIN_TOKEN"), "{err}");
+        assert!(err.to_string().contains("微信令牌"), "{err}");
 
         // 2. Switching to a new bot with fresh credentials clears old home/allowlist/allow_all and removes old account file.
         let flow_id = "weixin-switch-bot-test".to_string();
@@ -3411,7 +3452,7 @@ mod tests {
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(
-            err.to_string().contains("DINGTALK_CLIENT_ID"),
+            err.to_string().contains("钉钉应用 ID"),
             "should reject empty client_id: {}",
             err
         );
@@ -3429,7 +3470,7 @@ mod tests {
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(
-            err.to_string().contains("DINGTALK_CLIENT_ID"),
+            err.to_string().contains("钉钉应用 ID"),
             "should reject missing client_id: {}",
             err
         );
@@ -3586,7 +3627,7 @@ mod tests {
             .expect_err(
                 "changing WEIXIN_ACCOUNT_ID via settings alone must never inherit old token",
             );
-        assert!(err.to_string().contains("WEIXIN_TOKEN"), "{err}");
+        assert!(err.to_string().contains("微信令牌"), "{err}");
     }
 
     #[tokio::test]
@@ -3805,7 +3846,7 @@ mod tests {
             .expect_err(
                 "orphan WEIXIN_TOKEN without proven matching account ID must never be inherited",
             );
-        assert!(err.to_string().contains("WEIXIN_TOKEN"), "{err}");
+        assert!(err.to_string().contains("微信令牌"), "{err}");
     }
 }
 

@@ -3,6 +3,18 @@ use crate::win_console::HideConsoleWindow;
 use serde_json::json;
 use std::process::Command;
 
+#[test]
+fn settings_codes_have_independent_localized_descriptions() {
+    use pretty_assertions::assert_eq;
+    let code = Config::parse(config("http", "localhost", 0)).err().unwrap();
+    assert_eq!(code, "proxy_invalid_port");
+    assert!(describe_error(code).contains("端口"));
+    assert_eq!(
+        describe_error("proxy_unknown"),
+        "网络代理异常，请检查代理设置"
+    );
+}
+
 fn config(scheme: &str, host: &str, port: u32) -> serde_json::Value {
     json!({"schemaVersion":1,"mode":"manual","manual":{
         "scheme":scheme,"host":host,"port":port,"credentialRef":null

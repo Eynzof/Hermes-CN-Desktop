@@ -12,25 +12,23 @@ fn validate_current_runtime_containment(root: &Path) -> Result<(), AppError> {
         return Ok(());
     }
     let record = runtime::read_current_record().ok_or_else(|| {
-        AppError::RuntimeUnavailable(
-            "current.json 无法解析或指向无效内核，已拒绝自动删除".to_string(),
-        )
+        AppError::RuntimeUnavailable("内核安装记录无效，已停止自动删除".to_string())
     })?;
     let versions = root.join("versions");
     let canonical_versions = versions
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("无法校验 runtime versions 目录: {}", e)))?;
+        .map_err(|e| AppError::FileError("无法检查内核版本目录".into()).with_raw(e))?;
     let canonical_runtime = PathBuf::from(&record.path)
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("无法校验当前 runtime 目录: {}", e)))?;
+        .map_err(|e| AppError::FileError("无法检查当前内核目录".into()).with_raw(e))?;
     let canonical_executable = PathBuf::from(&record.executable_path)
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("无法校验 runtime 可执行文件: {}", e)))?;
+        .map_err(|e| AppError::FileError("无法检查内核程序".into()).with_raw(e))?;
     if !canonical_runtime.starts_with(&canonical_versions)
         || !canonical_executable.starts_with(&canonical_runtime)
     {
         return Err(AppError::OriginViolation(format!(
-            "runtime 路径不在受管目录内: {}",
+            "内核路径不在安装目录内：{}",
             canonical_runtime.display()
         )));
     }
@@ -62,29 +60,31 @@ fn uninstall_runtime_payload_with(
 
     let had_versions = versions
         .try_exists()
-        .map_err(|e| AppError::FileError(format!("无法检查内核版本目录：{e}")))?;
+        .map_err(|e| AppError::FileError("无法检查内核版本目录".into()).with_raw(e))?;
     if had_versions {
         dir_ops::rename(&versions, &quarantine).map_err(|e| {
-            AppError::FileError(format!("无法隔离 runtime 目录（内核可能仍在运行）: {}", e))
+            AppError::FileError("无法移动内核目录，请先确认内核已停止运行".into()).with_raw(e)
         })?;
     }
     let restore_versions = || {
-        dir_ops::rename(&quarantine, &versions)
-            .map_err(|e| format!("无法恢复内核目录 {}：{e}", quarantine.display()))
+        dir_ops::rename(&quarantine, &versions).map_err(|e| {
+            log::warn!("无法恢复内核目录 {}：{e}", quarantine.display());
+            format!("无法恢复内核目录（原目录保留于 {}）", quarantine.display())
+        })
     };
     if current.exists() {
         if let Err(error) = std::fs::remove_file(&current) {
             if had_versions {
                 if let Err(rollback) = restore_versions() {
-                    return Err(AppError::FileError(format!(
-                        "无法删除 current.json：{error}；{rollback}"
-                    )));
+                    return Err(
+                        AppError::FileError(format!("无法删除内核安装记录；{rollback}"))
+                            .with_raw(error),
+                    );
                 }
             }
-            return Err(AppError::FileError(format!(
-                "无法删除 current.json，已回滚 runtime 目录: {}",
-                error
-            )));
+            return Err(
+                AppError::FileError("无法删除内核安装记录，已回退内核目录".into()).with_raw(error),
+            );
         }
     }
 
@@ -92,17 +92,19 @@ fn uninstall_runtime_payload_with(
         if let Err(error) = remove_versions(&quarantine) {
             let rollback = restore_versions().and_then(|()| {
                 if let Some(contents) = current_contents {
-                    std::fs::write(&current, contents)
-                        .map_err(|e| format!("无法恢复 current.json：{e}"))?;
+                    std::fs::write(&current, contents).map_err(|e| {
+                        log::warn!("无法恢复 current.json：{e}");
+                        "无法恢复内核版本记录".to_string()
+                    })?;
                 }
                 Ok(())
             });
             let detail = rollback
                 .err()
-                .unwrap_or_else(|| "已回滚内核目录和版本记录".into());
-            return Err(AppError::FileError(format!(
-                "无法删除 runtime 版本目录: {error}；{detail}"
-            )));
+                .unwrap_or_else(|| "已回退内核目录和版本记录".into());
+            return Err(
+                AppError::FileError(format!("无法删除内核版本目录；{detail}")).with_raw(error),
+            );
         }
     }
 
@@ -111,7 +113,8 @@ fn uninstall_runtime_payload_with(
     for path in [root.join("downloads"), root.join("gateway-locks")] {
         if path.exists() {
             if let Err(error) = dir_ops::remove_dir_all(&path) {
-                cleanup_errors.push(format!("{}: {}", path.display(), error));
+                log::warn!("无法清理内核缓存 {}：{error}", path.display());
+                cleanup_errors.push(path.display().to_string());
             }
         }
     }
@@ -270,7 +273,7 @@ mod tests {
             .unwrap();
 
             let error = uninstall_runtime_payload(root).expect_err("must reject invalid record");
-            assert!(error.to_string().contains("current.json"));
+            assert!(error.to_string().contains("内核安装记录无效"));
             assert!(root.join("current.json").exists());
         });
     }
@@ -291,7 +294,7 @@ mod tests {
             // write_current_record creates the normal version directory but the
             // executable field points outside it, which must fail containment.
             let error = uninstall_runtime_payload(root).expect_err("must reject escape");
-            assert!(error.to_string().contains("受管目录"));
+            assert!(error.to_string().contains("安装目录"));
             assert!(root.join("current.json").exists());
             assert!(exe.exists());
         });
@@ -331,8 +334,13 @@ mod tests {
             })
             .unwrap_err();
             let message = error.to_string();
-            assert!(message.contains("locked"));
             assert!(message.contains("versions.uninstalling-"), "{message}");
+            let serialized = serde_json::to_value(&error).unwrap();
+            let raw = serialized
+                .pointer("/details/raw")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            assert!(raw.contains("locked"), "raw diagnostic missing: {raw}");
             assert!(versions.join("other").exists());
         });
     }
@@ -354,7 +362,7 @@ mod tests {
             })
             .unwrap_err();
 
-            assert!(error.to_string().contains("已回滚"));
+            assert!(error.to_string().contains("已回退"));
             assert!(root.join("versions/1.0.0").exists());
             assert_eq!(std::fs::read(root.join("current.json")).unwrap(), original);
         });

@@ -17,11 +17,11 @@ pub fn windows_pipe_name(canonical: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RefusedOwner {
-    #[error("gateway_elevated: restart the gateway without administrator privileges")]
+    #[error("本地服务当前以管理员身份运行，请关闭后以普通用户身份重新启动。")]
     GatewayElevated,
-    #[error("gateway_other_session: restart the gateway in this Windows session")]
+    #[error("本地服务正在其他 Windows 登录会话中运行，请在当前会话重新启动。")]
     GatewayOtherSession,
-    #[error("authorization: cannot verify named-pipe peer")]
+    #[error("无法验证本地服务进程身份，已拒绝连接。请重启应用后重试。")]
     Unverified,
 }
 

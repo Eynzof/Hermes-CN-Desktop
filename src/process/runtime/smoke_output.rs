@@ -148,10 +148,10 @@ pub(super) async fn wait(mut child: Child, limit: Duration) -> Result<(), String
         output.end_line(0);
         output.end_line(1);
         *saved = output.lines.into_iter().collect::<Vec<_>>().join("\n");
-        match output.first.into_iter().flatten().next() {
-            Some(detail) => format!("{reason}: {detail}"),
-            None => reason,
+        if let Some(detail) = output.first.into_iter().flatten().next() {
+            log::warn!("{reason}：{detail}");
         }
+        reason
     })
 }
 
@@ -178,7 +178,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn timeout_reports_child_output_even_when_a_descendant_holds_the_pipe() {
+    #[serial_test::serial]
+    async fn timeout_keeps_child_output_out_of_the_message_even_with_an_open_pipe() {
         let child = tokio::process::Command::new("sh")
             .args(["-c", "printf '启动超时原因' >&2; sleep 2 & wait"])
             .stdout(std::process::Stdio::piped())
@@ -193,9 +194,11 @@ mod tests {
         .unwrap()
         .unwrap_err();
         assert!(
-            result.contains("timed out") && result.contains("启动超时原因"),
+            result.contains("启动验证超时") && !result.contains("启动超时原因"),
             "{result}"
         );
+        assert!(last_failure_output().contains("启动超时原因"));
+        clear_last_failure();
     }
 
     #[test]

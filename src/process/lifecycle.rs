@@ -35,7 +35,10 @@ pub(crate) struct LifecycleLock {
 }
 
 fn io_error(err: std::io::Error) -> AppError {
-    AppError::RuntimeUnavailable(err.to_string())
+    AppError::RuntimeUnavailable(crate::error::logged_error(
+        "无法访问内核状态文件，请检查数据目录权限",
+        err,
+    ))
 }
 
 fn control_error(err: ControlError) -> AppError {
@@ -135,13 +138,13 @@ fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppErr
         .is_some_and(|value| value != false)
     {
         return Err(AppError::DashboardProbe(
-            "此网关仅提供会话服务，无法接管 IM 和定时任务".into(),
+            "此内核只支持对话，无法处理消息通道和定时任务".into(),
         ));
     }
     match value["state"].as_str() {
         Some("starting" | "draining") => return Ok(Probe::InTransition),
         Some("ready") => {}
-        _ => return Err(AppError::DashboardProbe("无法识别托管网关状态".into())),
+        _ => return Err(AppError::DashboardProbe("无法识别内置内核状态".into())),
     }
     value["profile_id"] = Value::String(home_str);
     value["control_home"] = Value::Null;
@@ -149,8 +152,8 @@ fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppErr
     if !matches_birth(&peer, &value["start_time"]) {
         return Err(AppError::ProfileNotOwner);
     }
-    let endpoint: GatewayEndpoint =
-        serde_json::from_value(value).map_err(|e| AppError::DashboardProbe(e.to_string()))?;
+    let endpoint: GatewayEndpoint = serde_json::from_value(value)
+        .map_err(|e| AppError::DashboardProbe("内核返回的状态信息格式无效".into()).with_raw(e))?;
     endpoint.validate_local().map_err(control_error)?;
     Ok(Probe::Ready(Box::new(Identified {
         home: home.to_owned(),
@@ -162,7 +165,8 @@ fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppErr
 pub(crate) fn write_record(path: &Path, value: &impl serde::Serialize) -> Result<(), AppError> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or(AppError::NotReady)?)
         .map_err(io_error)?;
-    serde_json::to_writer(&mut temp, value).map_err(|e| AppError::FileError(e.to_string()))?;
+    serde_json::to_writer(&mut temp, value)
+        .map_err(|e| AppError::FileError("无法生成内核状态记录".into()).with_raw(e))?;
     temp.as_file().sync_all().map_err(io_error)?;
     temp.persist(path).map_err(|e| io_error(e.error))?;
     Ok(())
@@ -322,7 +326,9 @@ pub(super) async fn drain_with<F: std::future::Future<Output = Decision>>(
                 peer.wait_then_escalate(&runtime::runtime_root(), MARKER_GRACE)
             })
             .await
-            .map_err(|e| AppError::Internal(e.to_string()))?
+            .map_err(|e| {
+                AppError::Internal("等待内核停止的任务异常结束，请重试".into()).with_raw(e)
+            })?
             .map_err(AppError::RuntimeUnavailable)?;
         }
         Ok(Stop::Force) => force_stop(lock, meta, None).await?,
@@ -387,9 +393,9 @@ async fn wait_for_idle<F: std::future::Future<Output = Decision>>(
                 if let Some(work) = reply["waiting_on"].as_array() {
                     break work.len();
                 }
-                AppError::DashboardProbe("无法核实网关待处理任务".into())
+                AppError::DashboardProbe("无法确认内核中待处理的任务".into())
             }
-            Ok(_) => return Err(AppError::RuntimeUnavailable("网关拒绝暂停".into())),
+            Ok(_) => return Err(AppError::RuntimeUnavailable("内核拒绝暂停".into())),
             Err(_) if meta.peer.exited() => return Ok(Stop::Exited),
             Err(error) if unavailable(&error) => control_error(error),
             Err(error) => return Err(control_error(error)),
@@ -557,7 +563,7 @@ async fn force_stop(
         outcome
     })
     .await
-    .map_err(|e| AppError::Internal(e.to_string()))?
+    .map_err(|e| AppError::Internal("等待内核停止的任务异常结束，请重试".into()).with_raw(e))?
 }
 
 fn stop_committed(
@@ -607,7 +613,7 @@ fn stop_committed(
     });
     match request {
         Ok(reply) if reply["pausing"] == true || reply["already_stopping"] == true => {}
-        Ok(_) => return Err(AppError::RuntimeUnavailable("网关未确认停止".into())),
+        Ok(_) => return Err(AppError::RuntimeUnavailable("内核未确认停止".into())),
         Err(_) if meta.peer.exited() => return Ok(()),
         Err(error) if unavailable(&error) => {
             meta.peer

@@ -7,6 +7,7 @@
 pub(super) mod dir_ops;
 pub(crate) mod smoke_output;
 
+use crate::error::logged_error;
 use crate::win_console::HideConsoleWindow;
 use std::fs;
 use std::io::Read;
@@ -418,8 +419,8 @@ fn legacy_appdata_runtime_root() -> PathBuf {
     let base =
         resolve_runtime_data_base(dirs::data_dir(), dirs::home_dir()).unwrap_or_else(|err| {
             panic!(
-                "无法确定可写的数据目录：系统数据目录与用户主目录都不可用。\
-                请设置环境变量 {RUNTIME_ROOT_ENV} 指向一个可写目录后重试。: {err:?}"
+                "无法确定可写的数据目录：{err}。\
+                请设置环境变量 {RUNTIME_ROOT_ENV} 指向一个可写目录后重试。"
             )
         });
     crate::identity::APP_IDENTITY.runtime_path(&base, runtime_subdir_name())
@@ -556,8 +557,7 @@ fn preserve_local_source_runtime() -> bool {
 
 fn archive_local_source_record(current: &RuntimeInstallRecord) -> Result<(), String> {
     let archive_path = runtime_root().join(LOCAL_SOURCE_ARCHIVE_FILE);
-    write_json_file(&archive_path, current)
-        .map_err(|e| format!("failed to archive local-source runtime record: {}", e))
+    write_json_file(&archive_path, current).map_err(|e| logged_error("无法存档本地内核版本记录", e))
 }
 
 /// Resolve the base directory under which the managed runtime tree lives,
@@ -577,7 +577,7 @@ fn resolve_runtime_data_base(
     if let Some(home) = home_dir {
         return Ok(home.join(".local").join("share"));
     }
-    Err("system data dir and home dir are both unavailable".to_string())
+    Err("系统数据目录与用户主目录都不可用".to_string())
 }
 
 pub fn hermes_home_dir() -> PathBuf {
@@ -616,17 +616,12 @@ impl StagingDir {
     pub(super) fn create(versions: &Path, prefix: &str) -> Result<Self, String> {
         let lease = staging_lock(versions)?;
         reap_orphans(&lease, versions, prefix);
-        fs2::FileExt::lock_shared(&lease).map_err(|e| e.to_string())?;
+        fs2::FileExt::lock_shared(&lease).map_err(|e| logged_error("无法访问安装临时目录", e))?;
         let dir = tempfile::Builder::new()
             .prefix(prefix)
             .rand_bytes(STAGING_SUFFIX_LEN)
             .tempdir_in(versions)
-            .map_err(|e| {
-                format!(
-                    "Failed to create staging dir in {}: {e}",
-                    versions.display()
-                )
-            })?;
+            .map_err(|e| logged_error("无法创建安装临时目录，请检查写入权限", e))?;
         // Take over cleanup from TempDir: its destructor silently ignores locks.
         Ok(Self {
             dir: dir.keep(),
@@ -664,18 +659,22 @@ fn is_link(metadata: &fs::Metadata) -> bool {
 fn staging_lock(versions: &Path) -> Result<fs::File, String> {
     let root = runtime_root();
     if fs::symlink_metadata(&root).is_ok_and(|metadata| is_link(&metadata)) {
-        return Err(format!("Unsafe staging root: {}", root.display()));
+        return Err(format!("安装临时目录位置不安全：{}", root.display()));
     }
     let lock_path = versions.join(".staging.lock");
-    let relative = lock_path.strip_prefix(&root).map_err(|e| e.to_string())?;
+    let relative = lock_path
+        .strip_prefix(&root)
+        .map_err(|e| logged_error("无法访问安装临时目录", e))?;
     let mut path = root;
     for component in relative.components() {
         path.push(component);
         match fs::symlink_metadata(&path) {
             Ok(m) if is_link(&m) || (path == lock_path && !m.is_file()) => {
-                return Err(format!("Unsafe staging path: {}", path.display()));
+                return Err(format!("安装临时路径不安全：{}", path.display()));
             }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(logged_error("无法访问安装临时目录", e))
+            }
             _ => {}
         }
     }
@@ -685,7 +684,7 @@ fn staging_lock(versions: &Path) -> Result<fs::File, String> {
         .create(true)
         .truncate(false)
         .open(lock_path)
-        .map_err(|e| e.to_string())
+        .map_err(|e| logged_error("无法访问安装临时目录", e))
 }
 
 fn reap_orphans(lease: &fs::File, versions: &Path, prefix: &str) {
@@ -739,7 +738,7 @@ pub(crate) fn cleanup_staging_dirs() {
 
 fn create_runtime_staging_dir() -> Result<StagingDir, String> {
     let versions = versions_root();
-    ensure_managed_subdir(&versions, "versions")?;
+    ensure_managed_subdir(&versions, "版本")?;
     StagingDir::create(&versions, RUNTIME_STAGING_PREFIX)
 }
 
@@ -801,23 +800,27 @@ pub fn last_good_record_path() -> PathBuf {
     runtime_root().join(LAST_GOOD_FILE)
 }
 
+fn state_write_error(error: impl std::fmt::Display) -> String {
+    logged_error("无法保存内核状态", error)
+}
+
 fn write_scoped_runtime_json<T: Serialize>(file_name: &str, data: &T) -> Result<PathBuf, String> {
     let root = runtime_root();
     if fs::symlink_metadata(&root).is_ok_and(|metadata| is_link(&metadata)) {
-        return Err(format!("Unsafe runtime root: {}", root.display()));
+        return Err(format!("内核目录位置不安全：{}", root.display()));
     }
-    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&root).map_err(state_write_error)?;
     let target = root.join(file_name);
     if fs::symlink_metadata(&target).is_ok_and(|metadata| is_link(&metadata) || !metadata.is_file())
     {
-        return Err(format!("Unsafe runtime state file: {}", target.display()));
+        return Err(format!("内核状态文件位置不安全：{}", target.display()));
     }
-    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    let mut temp = tempfile::NamedTempFile::new_in(&root).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(data).map_err(state_write_error)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&root).map_err(state_write_error)?;
     std::io::Write::write_all(&mut temp, format!("{json}\n").as_bytes())
-        .map_err(|e| e.to_string())?;
-    temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(&target).map_err(|e| e.error.to_string())?;
+        .map_err(state_write_error)?;
+    temp.as_file().sync_all().map_err(state_write_error)?;
+    temp.persist(&target).map_err(state_write_error)?;
     Ok(target)
 }
 
@@ -846,7 +849,7 @@ pub fn quarantine_runtime_version(
 ) -> Result<BadRuntimeVersions, String> {
     let version = runtime_version.trim();
     if version.is_empty() {
-        return Err("Cannot quarantine empty runtime version".to_string());
+        return Err("无法隔离版本号为空的内核".to_string());
     }
     let mut bad = read_bad_versions();
     bad.schema_version = LKG_STATE_SCHEMA_VERSION;
@@ -913,13 +916,13 @@ pub fn promote_current_runtime_to_lkg() -> Result<Option<LastGoodRuntimeRecord>,
         );
         return Ok(None);
     }
-    let managed_versions = ensure_managed_subdir(&versions_root(), "versions")?;
+    let managed_versions = ensure_managed_subdir(&versions_root(), "版本")?;
     let canonical_path = Path::new(&current.path)
         .canonicalize()
-        .map_err(|e| format!("Failed to canonicalize runtime path for LKG promotion: {e}"))?;
+        .map_err(|e| logged_error("无法确认稳定版本的内核目录", e))?;
     let canonical_exe = Path::new(&current.executable_path)
         .canonicalize()
-        .map_err(|e| format!("Failed to canonicalize executable path for LKG promotion: {e}"))?;
+        .map_err(|e| logged_error("无法确认稳定版本的内核程序路径", e))?;
     if !canonical_path.starts_with(&managed_versions) || !canonical_exe.starts_with(&canonical_path)
     {
         log::warn!(
@@ -1017,12 +1020,16 @@ fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_str(&content).ok()
 }
 
+fn version_write_error(error: impl std::fmt::Display) -> String {
+    logged_error("无法保存版本信息", error)
+}
+
 fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        fs::create_dir_all(parent).map_err(version_write_error)?;
     }
-    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    fs::write(path, format!("{}\n", json)).map_err(|e| e.to_string())
+    let json = serde_json::to_string_pretty(data).map_err(version_write_error)?;
+    fs::write(path, format!("{}\n", json)).map_err(version_write_error)
 }
 
 #[cfg(windows)]
@@ -1095,7 +1102,7 @@ pub(crate) fn cli_entrypoint_status(
 
 fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), String> {
     use std::io::Write;
-    fs::create_dir_all(dir).map_err(|e| format!("无法创建 Hermes 命令目录：{e}"))?;
+    fs::create_dir_all(dir).map_err(|e| logged_error("无法创建 Hermes 命令目录", e))?;
     let script = cli_script(dir, executable);
     let mut errors = Vec::new();
     for &name in CLI_ENTRYPOINTS {
@@ -1752,23 +1759,23 @@ pub fn prepend_bundled_node_to_path(base: std::ffi::OsString) -> std::ffi::OsStr
     std::env::join_paths(dirs).unwrap_or(base)
 }
 
+fn resource_error(error: impl std::fmt::Display) -> String {
+    logged_error("无法同步内置资源", error)
+}
+
 fn sync_dashboard_web_dist_from_resource(
     resource_dir: Option<&Path>,
     runtime_dir: &Path,
 ) -> Result<Option<PathBuf>, String> {
-    let source = bundled_dashboard_web_dist_dir(resource_dir).ok_or_else(|| {
-        "Bundled dashboard web_dist resource directory is unavailable".to_string()
-    })?;
+    let source = bundled_dashboard_web_dist_dir(resource_dir)
+        .ok_or_else(|| "找不到随附的控制台资源目录".to_string())?;
     if !source.join("index.html").is_file() {
-        return Err(format!(
-            "Bundled dashboard web_dist is missing index.html at {}",
-            source.display()
-        ));
+        return Err(format!("控制台资源缺少首页文件：{}", source.display()));
     }
 
     let target = runtime_dashboard_web_dist_dir(runtime_dir);
     if target.exists() {
-        fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        fs::remove_dir_all(&target).map_err(resource_error)?;
     }
     copy_dir_all(&source, &target)?;
     Ok(Some(target))
@@ -1778,18 +1785,15 @@ fn sync_bundled_skills_from_resource(
     resource_dir: Option<&Path>,
     runtime_dir: &Path,
 ) -> Result<Option<PathBuf>, String> {
-    let source = bundled_skills_dir(resource_dir)
-        .ok_or_else(|| "Bundled skills resource directory is unavailable".to_string())?;
+    let source =
+        bundled_skills_dir(resource_dir).ok_or_else(|| "找不到内置技能目录".to_string())?;
     if !contains_skill_markdown(&source) {
-        return Err(format!(
-            "Bundled skills resource is missing SKILL.md files at {}",
-            source.display()
-        ));
+        return Err(format!("内置技能缺少 SKILL.md 文件：{}", source.display()));
     }
 
     let target = runtime_bundled_skills_dir(runtime_dir);
     if target.exists() {
-        fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        fs::remove_dir_all(&target).map_err(resource_error)?;
     }
     copy_dir_all(&source, &target)?;
     Ok(Some(target))
@@ -1799,8 +1803,8 @@ fn sync_bundled_plugins_from_resource(
     resource_dir: Option<&Path>,
     runtime_dir: &Path,
 ) -> Result<Option<PathBuf>, String> {
-    let source = bundled_plugins_dir(resource_dir)
-        .ok_or_else(|| "Bundled plugins resource directory is unavailable".to_string())?;
+    let source =
+        bundled_plugins_dir(resource_dir).ok_or_else(|| "找不到内置插件目录".to_string())?;
     validate_bundled_plugins_tree(&source)?;
 
     let target = runtime_bundled_plugins_dir(runtime_dir);
@@ -1817,18 +1821,18 @@ fn sync_bundled_plugins_from_resource(
 /// in the Core `plugins/` tree this resource is staged from; wiping the whole
 /// directory would remove them from the desktop.
 fn remove_replaced_plugins(source: &Path, target: &Path) -> Result<(), String> {
-    for entry in fs::read_dir(target).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(target).map_err(resource_error)? {
+        let entry = entry.map_err(resource_error)?;
         let path = entry.path();
-        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-            fs::remove_file(&path).map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(resource_error)?.is_dir() {
+            fs::remove_file(&path).map_err(resource_error)?;
             continue;
         }
         let replacement = source.join(entry.file_name());
         if replacement.is_dir() {
             remove_replaced_plugins(&replacement, &path)?;
         } else if !contains_plugin_manifest(&path) {
-            fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+            fs::remove_dir_all(&path).map_err(resource_error)?;
         }
     }
     Ok(())
@@ -1917,13 +1921,13 @@ fn validate_manifest_for_current_platform(
 ) -> Result<String, String> {
     if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
         return Err(format!(
-            "Manifest schemaVersion is {}, expected {}",
+            "内核更新清单格式不兼容，收到版本 {}，需要版本 {}",
             manifest.schema_version, MANIFEST_SCHEMA_VERSION
         ));
     }
     if manifest.platform != current_platform() || manifest.arch != current_arch() {
         return Err(format!(
-            "Manifest is for {}-{}, not {}-{}",
+            "内核更新包与当前平台不兼容，适用于 {}-{}，当前为 {}-{}",
             manifest.platform,
             manifest.arch,
             current_platform(),
@@ -1948,14 +1952,14 @@ fn validate_manifest_for_shell(
     matrix.check(desktop_version, &manifest.runtime_version)?;
     let rule = matrix
         .rule_for_desktop(desktop_version)
-        .ok_or_else(|| format!("兼容矩阵未声明 Desktop {desktop_version}"))?;
+        .ok_or_else(|| format!("缺少桌面端 {desktop_version} 的内核兼容信息"))?;
     if !rule.runtime_manifest_schemas.is_empty()
         && !rule
             .runtime_manifest_schemas
             .contains(&manifest.schema_version)
     {
         return Err(format!(
-            "Desktop {} 不接受 runtime manifest schema {}",
+            "桌面端 {} 与内核更新清单格式 {} 不兼容",
             desktop_version, manifest.schema_version
         ));
     }
@@ -2118,7 +2122,7 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
                 update_available: false,
                 current_runtime_version: None,
                 manifest: None,
-                error: Some(code.into()),
+                error: Some(crate::network_proxy::describe_error(code).into()),
             }
         }
     };
@@ -2148,7 +2152,7 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
                         current_runtime_version: None,
                         manifest: None,
                         error: Some(format!(
-                            "Manifest schemaVersion is {}, expected {}",
+                            "内核更新清单格式不兼容，收到版本 {}，需要版本 {}",
                             manifest.schema_version, MANIFEST_SCHEMA_VERSION
                         )),
                     };
@@ -2160,7 +2164,7 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
                         current_runtime_version: None,
                         manifest: None,
                         error: Some(format!(
-                            "Manifest is for {}-{}, not {}-{}",
+                            "内核更新包与当前平台不兼容，适用于 {}-{}，当前为 {}-{}",
                             manifest.platform,
                             manifest.arch,
                             current_platform(),
@@ -2198,7 +2202,10 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
                 update_available: false,
                 current_runtime_version: None,
                 manifest: None,
-                error: Some(format!("Failed to parse manifest: {}", e)),
+                error: Some(logged_error(
+                    "无法解析内核更新清单，请稍后重试",
+                    e.without_url(),
+                )),
             },
         },
         Ok(res) => RuntimeUpdateCheckResult {
@@ -2206,14 +2213,20 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
             update_available: false,
             current_runtime_version: None,
             manifest: None,
-            error: Some(format!("HTTP {}", res.status())),
+            error: Some(format!(
+                "获取内核更新清单失败（HTTP {}）",
+                res.status().as_u16()
+            )),
         },
         Err(e) => RuntimeUpdateCheckResult {
             ok: false,
             update_available: false,
             current_runtime_version: None,
             manifest: None,
-            error: Some(e.to_string()),
+            error: Some(logged_error(
+                "获取内核更新清单失败，请检查网络或代理设置",
+                e.without_url(),
+            )),
         },
     }
 }
@@ -2262,14 +2275,14 @@ pub(crate) fn verify_payload_signature(
     use ed25519_dalek::{Signature, VerifyingKey};
 
     let key = VerifyingKey::from_public_key_pem(public_key_pem.trim())
-        .map_err(|e| format!("Invalid public key PEM: {}", e))?;
+        .map_err(|e| logged_error("更新签名公钥格式无效", e))?;
 
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(signature_b64)
-        .map_err(|e| format!("Invalid signature base64: {}", e))?;
+        .map_err(|e| logged_error("更新签名编码无效", e))?;
 
     let signature =
-        Signature::from_slice(&sig_bytes).map_err(|e| format!("Invalid signature: {}", e))?;
+        Signature::from_slice(&sig_bytes).map_err(|e| logged_error("更新签名格式无效", e))?;
 
     key.verify_strict(payload, &signature)
         .map_err(|_| "更新包签名校验失败".to_string())
@@ -2287,56 +2300,36 @@ pub(crate) fn safe_version_segment(version: &str) -> Result<String, String> {
     const MAX_VERSION_SEGMENT_LEN: usize = 120;
 
     if version.is_empty() {
-        return Err("runtimeVersion must not be empty".to_string());
+        return Err("版本号不能为空".to_string());
     }
     if version == "." || version == ".." {
-        return Err(format!(
-            "runtimeVersion must be a normal path segment, got {version:?}"
-        ));
+        return Err("版本号不能包含路径".to_owned());
     }
     if version.len() > MAX_VERSION_SEGMENT_LEN {
-        return Err(format!(
-            "runtimeVersion exceeds {MAX_VERSION_SEGMENT_LEN} bytes"
-        ));
+        return Err(format!("版本号不能超过 {MAX_VERSION_SEGMENT_LEN} 字节"));
     }
     if !version
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
     {
-        return Err(
-            "runtimeVersion may only contain ASCII letters, digits, '.', '_', '+' and '-'"
-                .to_string(),
-        );
+        return Err("版本号只能包含英文字母、数字、点、下划线、加号和连字符".to_string());
     }
 
     Ok(version.to_string())
 }
 
 fn ensure_managed_subdir(path: &Path, label: &str) -> Result<PathBuf, String> {
-    fs::create_dir_all(path).map_err(|error| {
-        format!(
-            "Failed to create managed {label} directory {}: {}",
-            path.display(),
-            error
-        )
-    })?;
-    let canonical_root = runtime_root().canonicalize().map_err(|error| {
-        format!(
-            "Failed to validate runtime root {}: {}",
-            runtime_root().display(),
-            error
-        )
-    })?;
-    let canonical_path = path.canonicalize().map_err(|error| {
-        format!(
-            "Failed to validate managed {label} directory {}: {}",
-            path.display(),
-            error
-        )
-    })?;
+    fs::create_dir_all(path)
+        .map_err(|error| logged_error(&format!("无法创建内核{label}目录"), error))?;
+    let canonical_root = runtime_root()
+        .canonicalize()
+        .map_err(|error| logged_error("无法检查内核目录", error))?;
+    let canonical_path = path
+        .canonicalize()
+        .map_err(|error| logged_error(&format!("无法检查内核{label}目录"), error))?;
     if canonical_path == canonical_root || !canonical_path.starts_with(&canonical_root) {
         return Err(format!(
-            "Managed {label} directory escapes runtime root: {}",
+            "{label}目录超出内核目录范围：{}",
             canonical_path.display()
         ));
     }
@@ -2344,23 +2337,18 @@ fn ensure_managed_subdir(path: &Path, label: &str) -> Result<PathBuf, String> {
 }
 
 fn prepare_runtime_cache_target(target: &Path) -> Result<(), String> {
-    ensure_managed_subdir(&downloads_root(), "downloads")?;
+    ensure_managed_subdir(&downloads_root(), "下载")?;
     match fs::symlink_metadata(target) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(format!(
-            "Refusing to overwrite symlinked runtime cache file {}",
+            "内核缓存文件是符号链接，无法覆盖：{}",
             target.display()
         )),
-        Ok(metadata) if !metadata.is_file() => Err(format!(
-            "Runtime cache target is not a regular file: {}",
-            target.display()
-        )),
+        Ok(metadata) if !metadata.is_file() => {
+            Err(format!("内核缓存路径未指向普通文件：{}", target.display()))
+        }
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "Failed to inspect runtime cache target {}: {}",
-            target.display(),
-            error
-        )),
+        Err(error) => Err(logged_error("无法检查内核缓存文件", error)),
     }
 }
 
@@ -2369,37 +2357,26 @@ fn validate_runtime_target(target: &Path) -> Result<(), String> {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
-            return Err(format!(
-                "Failed to inspect existing runtime target {}: {}",
-                target.display(),
-                error
-            ));
+            return Err(logged_error("无法检查内核目录", error));
         }
     };
     if metadata.file_type().is_symlink() {
         return Err(format!(
-            "Refusing to replace symlinked runtime target {}",
+            "内核目录是符号链接，无法替换：{}",
             target.display()
         ));
     }
     if !metadata.is_dir() {
-        return Err(format!(
-            "Existing runtime target is not a directory: {}",
-            target.display()
-        ));
+        return Err(format!("内核安装路径未指向目录：{}", target.display()));
     }
 
-    let versions = ensure_managed_subdir(&versions_root(), "versions")?;
-    let canonical_target = target.canonicalize().map_err(|error| {
-        format!(
-            "Failed to validate existing runtime target {}: {}",
-            target.display(),
-            error
-        )
-    })?;
+    let versions = ensure_managed_subdir(&versions_root(), "版本")?;
+    let canonical_target = target
+        .canonicalize()
+        .map_err(|error| logged_error("无法检查内核目录", error))?;
     if canonical_target == versions || !canonical_target.starts_with(&versions) {
         return Err(format!(
-            "Refusing to remove runtime target outside versions root: {}",
+            "无法删除内核版本目录以外的文件：{}",
             canonical_target.display()
         ));
     }
@@ -2413,14 +2390,14 @@ async fn wait_for_smoke_child(
 ) -> Result<(), String> {
     match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(status)) => Err(format!("Smoke check exited with code {:?}", status.code())),
-        Ok(Err(e)) => Err(format!("Smoke check wait failed: {}", e)),
+        Ok(Ok(status)) => Err(match status.code() {
+            Some(code) => format!("内置内核启动验证失败（退出码 {code}）"),
+            None => "内置内核启动验证失败，进程被信号终止".into(),
+        }),
+        Ok(Err(e)) => Err(logged_error("无法获取内置内核启动验证结果", e)),
         Err(_) => {
             let _ = child.kill().await;
-            Err(format!(
-                "Smoke check timed out after {}s",
-                timeout.as_secs()
-            ))
+            Err(format!("内置内核启动验证超时（{} 秒）", timeout.as_secs()))
         }
     }
 }
@@ -2466,15 +2443,23 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
                 } else {
                     ""
                 };
-                return Err(format!(
-                    "{hint}Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
+                log::warn!(
+                    "Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
                     executable_display,
                     executable_path.is_file(),
                     size,
                     cwd_display,
                     workdir_display,
                     e
-                ));
+                );
+                return Err(if hint.is_empty() {
+                    "无法启动内置内核进行验证，请检查文件和运行权限".into()
+                } else {
+                    format!(
+                        "{hint}文件：{executable_display}，错误码：{}",
+                        e.raw_os_error().unwrap_or_default()
+                    )
+                });
             }
         }
     };
@@ -2619,28 +2604,30 @@ impl StagedRuntime {
         let replaced = self.target.exists();
         if replaced {
             dir_ops::rename(&self.target, &backup)
-                .map_err(|e| format!("无法备份原内核目录：{e}"))?;
+                .map_err(|e| logged_error("无法备份原内核目录，请检查文件占用和目录权限", e))?;
         }
         let moved = dir_ops::rename(self.staging.path(), &self.target);
         let moved_into_place = moved.is_ok();
         let publish = moved
-            .map_err(|e| format!("无法移入新内核目录：{e}"))
+            .map_err(|e| logged_error("无法移入新内核目录，请检查文件占用和目录权限", e))
             .and_then(|_| {
                 publish_current_record(&installed)
-                    .map_err(|e| format!("无法写入内核记录 current.json：{e}"))
+                    .map_err(|e| logged_error("无法写入内核记录 current.json", e))
             });
         if let Err(mut error) = publish {
             // A target that appeared after a failed rename isn't ours to move.
             if moved_into_place {
                 if let Err(rollback) = dir_ops::rename(&self.target, self.staging.path()) {
-                    error.push_str(&format!("；无法移出新内核目录：{rollback}"));
+                    log::warn!("无法移出新内核目录：{rollback}");
+                    error.push_str("；无法移出新内核目录");
                 }
             }
             if replaced {
                 if let Err(rollback) = dir_ops::rename(&backup, &self.target) {
+                    log::warn!("无法恢复原内核目录：{rollback}");
                     quarantine.keep();
                     return Err(format!(
-                        "{error}；无法恢复原内核：{rollback}；原版本保留于 {}",
+                        "{error}；无法恢复原内核，原版本保留于 {}",
                         backup.display()
                     ));
                 }
@@ -2670,26 +2657,24 @@ async fn stage_payload(
     let staging = create_runtime_staging_dir()?;
     validate_runtime_target(&target)?;
     if source == "bundled" && payload.is_dir() {
-        let name = payload.file_name().ok_or("Invalid bundled tree")?;
+        let name = payload.file_name().ok_or("内置内核目录结构无效")?;
         copy_dir_all(payload, &staging.path().join(name))?;
     } else {
         let cache = downloads_root().join(format!("{segment}.zip"));
         prepare_runtime_cache_target(&cache)?;
         if payload != cache {
-            fs::copy(payload, &cache).map_err(|e| e.to_string())?;
+            fs::copy(payload, &cache).map_err(|e| logged_error("无法准备内核安装文件", e))?;
         }
         if file_sha256(&cache).as_deref() != Some(&manifest.sha256.to_lowercase()) {
-            return Err("Runtime artifact SHA-256 mismatch".into());
+            return Err("内核更新包完整性校验未通过，请重新下载".into());
         }
         extract_zip_with_limit(&cache, staging.path(), MAX_RUNTIME_ZIP_TOTAL_BYTES)?;
     }
-    let executable = find_executable_in(staging.path(), 2).ok_or("No runtime executable found")?;
-    smoke_check_runtime(&executable)
-        .await
-        .map_err(|e| format!("Smoke check failed: {e}"))?;
+    let executable = find_executable_in(staging.path(), 2).ok_or("找不到内核程序，请重新安装")?;
+    smoke_check_runtime(&executable).await?;
     let executable = executable
         .strip_prefix(staging.path())
-        .map_err(|e| e.to_string())?
+        .map_err(|e| logged_error("无法准备内核安装文件", e))?
         .to_owned();
     write_json_file(&staging.path().join(MANIFEST_FILE), &manifest)?;
     Ok(StagedRuntime {
@@ -2810,7 +2795,7 @@ pub async fn install_bundled_runtime_if_needed(
             installed: None,
             previous: None,
             error: Some(format!(
-                "Bundled runtime manifest exists but runtime payload is missing: {} or {}",
+                "内置内核安装文件缺失，已检查 {} 和 {}",
                 artifact_path.display(),
                 expanded_runtime_dir.display()
             )),
@@ -2824,10 +2809,7 @@ pub async fn install_bundled_runtime_if_needed(
                 ok: false,
                 installed: None,
                 previous: None,
-                error: Some(format!(
-                    "Failed to parse bundled runtime manifest: {}",
-                    manifest_path.display()
-                )),
+                error: Some(format!("无法解析内置内核清单：{}", manifest_path.display())),
             };
         }
     };
@@ -2896,7 +2878,7 @@ pub async fn install_bundled_runtime_if_needed(
                         ok: false,
                         installed: None,
                         previous: Some(current),
-                        error: Some(format!("Bundled runtime resource sync failed: {}", e)),
+                        error: Some(format!("同步内置内核资源失败：{}", e)),
                     };
                 }
                 return RuntimeInstallUpdateResult {
@@ -2958,7 +2940,7 @@ pub async fn install_bundled_runtime_if_needed(
             ok: false,
             installed: None,
             previous: None,
-            error: Some(format!("Bundled runtime signature check failed: {}", e)),
+            error: Some(format!("内置内核签名校验失败：{}", e)),
         };
     }
 
@@ -2981,29 +2963,32 @@ async fn prepare_update(resolved: &RuntimeUpdateManifest, reinstall: bool) -> Re
     if !reinstall && !runtime_candidate_is_newer(resolved) {
         return Err("当前内核已经是此版本或更新版本".into());
     }
-    let url = url::Url::parse(&resolved.artifact_url).map_err(|e| e.to_string())?;
+    let url = url::Url::parse(&resolved.artifact_url)
+        .map_err(|e| logged_error("更新包下载地址无效", e))?;
     if url.scheme() != "https" {
-        return Err("artifact_url must be https".into());
+        return Err("更新包下载地址必须使用 HTTPS".into());
     }
     let path = downloads_root().join(format!("{version}.zip"));
     if file_sha256(&path).as_deref() == Some(&resolved.sha256.to_lowercase()) {
         return Ok(());
     }
-    let response = crate::network_proxy::current()?
+    let response = crate::network_proxy::current()
+        .map_err(crate::network_proxy::describe_error)?
         .clients
         .runtime
         .get(url)
         .timeout(RUNTIME_ARTIFACT_HTTP_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Download failed: {e}"))?
+        .map_err(|e| logged_error("下载内核更新包失败，请检查网络或代理设置", e.without_url()))?
         .error_for_status()
-        .map_err(|e| format!("Download failed: {e}"))?;
+        .map_err(|e| logged_error("下载内核更新包失败，请检查网络或代理设置", e.without_url()))?;
     let bytes = crate::update_operation::response_bytes(response).await?;
     prepare_runtime_cache_target(&path)?;
-    fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    fs::write(&path, bytes)
+        .map_err(|e| logged_error("无法保存更新包，请检查磁盘空间和写入权限", e))?;
     if file_sha256(&path).as_deref() != Some(&resolved.sha256.to_lowercase()) {
-        return Err("SHA-256 校验失败：内核更新包完整性校验未通过".into());
+        return Err("内核更新包完整性校验未通过，请重新下载".into());
     }
     Ok(())
 }
@@ -3102,11 +3087,11 @@ fn rollback_candidate_for_version(
     target_runtime_version: &str,
 ) -> Result<RuntimeInstallRecord, String> {
     let target_version_segment = safe_version_segment(target_runtime_version)
-        .map_err(|error| format!("Invalid previous runtime version: {error}"))?;
-    ensure_managed_subdir(&versions_root(), "versions")?;
+        .map_err(|error| format!("上一版本内核的版本号无效：{error}"))?;
+    ensure_managed_subdir(&versions_root(), "版本")?;
     let target_path = versions_root().join(target_version_segment);
     let executable = find_executable_in(&target_path, 2)
-        .ok_or_else(|| format!("Previous executable not found: {}", target_path.display()))?;
+        .ok_or_else(|| format!("找不到上一版本的内核程序：{}", target_path.display()))?;
     let target_manifest: Option<RuntimeUpdateManifest> =
         read_json_file(&target_path.join(MANIFEST_FILE));
 
@@ -3148,7 +3133,7 @@ fn rollback_candidate() -> RuntimeInstallUpdateResult {
                 ok: false,
                 installed: None,
                 previous: None,
-                error: Some("No current runtime record".to_string()),
+                error: Some("找不到当前内核的安装记录".to_string()),
             };
         }
     };
@@ -3160,7 +3145,7 @@ fn rollback_candidate() -> RuntimeInstallUpdateResult {
                 ok: false,
                 installed: None,
                 previous: None,
-                error: Some("No previous version recorded".to_string()),
+                error: Some("没有可回退的上一版本内置内核".to_string()),
             };
         }
     };
@@ -3171,7 +3156,7 @@ fn rollback_candidate() -> RuntimeInstallUpdateResult {
             installed: None,
             previous: Some(current),
             error: Some(format!(
-                "Previous runtime version {} is quarantined due to repeated crashes",
+                "上一版本内核 {} 因多次异常退出已被隔离，无法回退",
                 prev_runtime_version
             )),
         };
@@ -3197,18 +3182,17 @@ fn rollback_candidate() -> RuntimeInstallUpdateResult {
 /// crashing runtime and has not been quarantined in `runtime-bad-versions.json`.
 pub(crate) fn verified_lkg_rollback_candidate(
 ) -> Result<(RuntimeInstallRecord, RuntimeInstallRecord), String> {
-    let current = read_current_record().ok_or_else(|| "No current runtime record".to_string())?;
-    let lkg = read_last_good_record()
-        .ok_or_else(|| "No verified last-good runtime recorded".to_string())?;
+    let current = read_current_record().ok_or_else(|| "找不到当前内核的安装记录".to_string())?;
+    let lkg = read_last_good_record().ok_or_else(|| "没有通过验证的稳定内核版本".to_string())?;
     if lkg.runtime_version == current.runtime_version {
         return Err(format!(
-            "Verified last-good runtime {} matches crashing version",
+            "上次验证可用的内核 {} 与当前异常的版本相同",
             lkg.runtime_version
         ));
     }
     if is_version_quarantined(&lkg.runtime_version) {
         return Err(format!(
-            "Verified last-good runtime {} is quarantined",
+            "上次验证可用的内核 {} 已被隔离",
             lkg.runtime_version
         ));
     }
@@ -3225,10 +3209,10 @@ async fn validate_rollback_record(
     let executable = Path::new(&record.executable_path);
     if !executable
         .canonicalize()
-        .map_err(|e| e.to_string())?
-        .starts_with(ensure_managed_subdir(&versions_root(), "versions")?)
+        .map_err(|e| logged_error("找不到可回退的内核程序", e))?
+        .starts_with(ensure_managed_subdir(&versions_root(), "版本")?)
     {
-        return Err("回滚目标不在受管目录内".into());
+        return Err("回退目标不在内核安装目录内".into());
     }
     if let Some(manifest) =
         read_json_file::<RuntimeUpdateManifest>(&Path::new(&record.path).join(MANIFEST_FILE))
@@ -3280,13 +3264,20 @@ const MAX_ZIP_TOTAL_BYTES: u64 = 500 * 1024 * 1024; // 500 MB
 // Runtime bundles need more room than the separately updated UI bundle.
 const MAX_RUNTIME_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+fn extract_error(error: impl std::fmt::Display) -> String {
+    logged_error(
+        "无法解压更新包，请检查文件是否完整以及磁盘空间是否充足",
+        error,
+    )
+}
+
 fn validate_zip_entry_counts(
     archive: &mut zip::ZipArchive<fs::File>,
 ) -> Result<(usize, usize), String> {
     let entry_count = archive.len();
     if entry_count > MAX_ZIP_ENTRIES {
         return Err(format!(
-            "Zip contains {} entries (limit {})",
+            "压缩包有 {} 个条目，超过上限 {}",
             entry_count, MAX_ZIP_ENTRIES
         ));
     }
@@ -3297,7 +3288,7 @@ fn validate_zip_entry_counts(
     // cn.7 runtime (4011 files + 996 directory records).
     let mut file_count = 0usize;
     for index in 0..entry_count {
-        let entry = archive.by_index(index).map_err(|e| e.to_string())?;
+        let entry = archive.by_index(index).map_err(extract_error)?;
         if !entry.is_dir() {
             file_count += 1;
         }
@@ -3305,7 +3296,7 @@ fn validate_zip_entry_counts(
 
     if file_count > MAX_ZIP_FILES {
         return Err(format!(
-            "Zip contains {} files (limit {})",
+            "压缩包有 {} 个文件，超过上限 {}",
             file_count, MAX_ZIP_FILES
         ));
     }
@@ -3358,10 +3349,10 @@ pub(crate) fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
 /// the `--verify-runtime-zip` release CLI self-check (avoiding a redundant
 /// debug `cargo test` compilation during release builds).
 pub fn verify_runtime_zip_archive(zip_path: &Path) -> Result<PathBuf, String> {
-    let dest = tempfile::TempDir::new().map_err(|e| format!("failed to create tempdir: {e}"))?;
+    let dest = tempfile::TempDir::new().map_err(|e| logged_error("无法创建解压临时目录", e))?;
     extract_zip_with_limit(zip_path, dest.path(), MAX_RUNTIME_ZIP_TOTAL_BYTES)?;
-    let executable = find_executable_in(dest.path(), 2)
-        .ok_or_else(|| "runtime executable missing after extraction".to_string())?;
+    let executable =
+        find_executable_in(dest.path(), 2).ok_or_else(|| "解压后找不到内核程序".to_string())?;
     let relative = executable
         .strip_prefix(dest.path())
         .map(Path::to_path_buf)
@@ -3435,29 +3426,24 @@ where
 }
 
 fn extract_zip_with_limit(zip_path: &Path, dest: &Path, max_bytes: u64) -> Result<(), String> {
-    let file = fs::File::open(zip_path).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let file = fs::File::open(zip_path).map_err(extract_error)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(extract_error)?;
     validate_zip_entry_counts(&mut archive)?;
 
     let dest = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf());
     let mut total_bytes: u64 = 0;
 
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let mut entry = archive.by_index(i).map_err(extract_error)?;
 
         // Prevent zip-slip: use enclosed_name() which rejects ".." and absolute paths
         let relative = match entry.enclosed_name() {
             Some(p) => p.to_path_buf(),
-            None => {
-                return Err(format!(
-                    "Refusing path traversal in zip: {:?}",
-                    entry.name()
-                ))
-            }
+            None => return Err(format!("压缩包包含不安全的路径：{:?}", entry.name())),
         };
         let out_path = dest.join(&relative);
         if !out_path.starts_with(&dest) {
-            return Err(format!("Path escapes destination: {:?}", relative));
+            return Err(format!("文件路径超出解压目录：{:?}", relative));
         }
 
         #[cfg(unix)]
@@ -3468,18 +3454,18 @@ fn extract_zip_with_limit(zip_path: &Path, dest: &Path, max_bytes: u64) -> Resul
         let is_symlink = false;
 
         if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&out_path).map_err(extract_error)?;
         } else {
             total_bytes += entry.size();
             if total_bytes > max_bytes {
                 return Err(format!(
-                    "Zip exceeds size limit ({} MB)",
+                    "解压后大小超过上限（{} MB）",
                     max_bytes / 1024 / 1024
                 ));
             }
 
             if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                fs::create_dir_all(parent).map_err(extract_error)?;
             }
 
             if is_symlink {
@@ -3488,9 +3474,9 @@ fn extract_zip_with_limit(zip_path: &Path, dest: &Path, max_bytes: u64) -> Resul
                     let mut target_bytes = Vec::new();
                     entry
                         .read_to_end(&mut target_bytes)
-                        .map_err(|e| e.to_string())?;
+                        .map_err(extract_error)?;
                     let target = String::from_utf8(target_bytes)
-                        .map_err(|e| format!("Invalid UTF-8 symlink target: {}", e))?;
+                        .map_err(|e| logged_error("压缩包中的符号链接编码无效", e))?;
                     let target_path = Path::new(&target);
 
                     // Relative symlinks may legitimately use `..` to point at a
@@ -3502,23 +3488,22 @@ fn extract_zip_with_limit(zip_path: &Path, dest: &Path, max_bytes: u64) -> Resul
                     // (or are absolute).
                     let link_parent = out_path.parent().unwrap_or(dest.as_path());
                     if !symlink_target_within(&dest, link_parent, target_path) {
-                        return Err(format!("Refusing unsafe symlink target: {:?}", target));
+                        return Err(format!("压缩包包含不安全的符号链接：{:?}", target));
                     }
-                    std::os::unix::fs::symlink(target_path, &out_path)
-                        .map_err(|e| e.to_string())?;
+                    std::os::unix::fs::symlink(target_path, &out_path).map_err(extract_error)?;
                 }
                 #[cfg(not(unix))]
-                return Err("Zip symlink entries are only supported on Unix platforms".to_string());
+                return Err("此系统无法解压包含符号链接的压缩包".to_string());
             } else {
-                let mut out_file = fs::File::create(&out_path).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+                let mut out_file = fs::File::create(&out_path).map_err(extract_error)?;
+                std::io::copy(&mut entry, &mut out_file).map_err(extract_error)?;
 
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     if let Some(mode) = mode {
                         fs::set_permissions(&out_path, fs::Permissions::from_mode(mode))
-                            .map_err(|e| e.to_string())?;
+                            .map_err(extract_error)?;
                     }
                 }
             }
@@ -3659,23 +3644,17 @@ fn format_sample_paths(paths: &[PathBuf]) -> String {
 
 fn validate_bundled_plugins_tree(dir: &Path) -> Result<(), String> {
     if !dir.is_dir() {
-        return Err(format!(
-            "Bundled plugins resource directory is missing: {}",
-            dir.display()
-        ));
+        return Err(format!("内置插件目录缺失：{}", dir.display()));
     }
     if !contains_plugin_manifest(dir) {
-        return Err(format!(
-            "Bundled plugins resource is missing plugin.yaml files at {}",
-            dir.display()
-        ));
+        return Err(format!("内置插件缺少 plugin.yaml 文件：{}", dir.display()));
     }
 
     let mut missing_inits = Vec::new();
     collect_missing_plugin_inits(dir, &mut missing_inits);
     if !missing_inits.is_empty() {
         return Err(format!(
-            "Bundled plugins resource has plugin manifests without __init__.py: {}",
+            "内置插件缺少 __init__.py 文件：{}",
             format_sample_paths(&missing_inits)
         ));
     }
@@ -3684,7 +3663,7 @@ fn validate_bundled_plugins_tree(dir: &Path) -> Result<(), String> {
     collect_missing_dashboard_plugin_apis(dir, &mut missing_apis);
     if !missing_apis.is_empty() {
         return Err(format!(
-            "Bundled dashboard plugins declare missing api files: {}",
+            "内置插件缺少接口文件：{}",
             format_sample_paths(&missing_apis)
         ));
     }
@@ -3692,22 +3671,26 @@ fn validate_bundled_plugins_tree(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn copy_error(error: impl std::fmt::Display) -> String {
+    logged_error("无法复制安装文件，请检查磁盘空间和写入权限", error)
+}
+
 pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
+    fs::create_dir_all(dst).map_err(copy_error)?;
+    for entry in fs::read_dir(src).map_err(copy_error)? {
+        let entry = entry.map_err(copy_error)?;
         let target = dst.join(entry.file_name());
-        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        let file_type = entry.file_type().map_err(copy_error)?;
         #[cfg(unix)]
         if file_type.is_symlink() {
-            let link_target = fs::read_link(entry.path()).map_err(|e| e.to_string())?;
-            std::os::unix::fs::symlink(link_target, &target).map_err(|e| e.to_string())?;
+            let link_target = fs::read_link(entry.path()).map_err(copy_error)?;
+            std::os::unix::fs::symlink(link_target, &target).map_err(copy_error)?;
             continue;
         }
         if file_type.is_dir() {
             copy_dir_all(&entry.path(), &target)?;
         } else {
-            fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            fs::copy(entry.path(), &target).map_err(copy_error)?;
         }
     }
     Ok(())
@@ -4074,7 +4057,7 @@ mod tests {
             std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
         }
         for result in [update, reinstall] {
-            assert!(result.unwrap_err().contains("runtime-v1.0.3-cn.15"));
+            assert!(result.unwrap_err().contains("v1.0.3-cn.15"));
         }
     }
 
@@ -4479,7 +4462,7 @@ mod tests {
         manifest.runtime_version = "..".to_string();
 
         let error = validate_manifest_for_current_platform(&manifest).unwrap_err();
-        assert!(error.contains("normal path segment"));
+        assert!(error.contains("版本号不能包含路径"));
     }
 
     #[tokio::test]
@@ -4500,7 +4483,7 @@ mod tests {
         assert!(result
             .error
             .as_deref()
-            .is_some_and(|error| error.contains("runtimeVersion")));
+            .is_some_and(|error| error.contains("版本号")));
     }
 
     #[test]
@@ -4545,7 +4528,7 @@ mod tests {
         assert!(result
             .error
             .as_deref()
-            .is_some_and(|error| error.contains("Invalid previous runtime version")));
+            .is_some_and(|error| error.contains("上一版本内核的版本号无效")));
         assert_eq!(
             after.map(|record| record.runtime_version),
             Some("current".to_string())
@@ -4564,7 +4547,7 @@ mod tests {
         let error = validate_runtime_target(&versions).unwrap_err();
 
         std::env::remove_var(RUNTIME_ROOT_ENV);
-        assert!(error.contains("outside versions root"));
+        assert!(error.contains("版本目录以外"));
         assert!(versions.exists());
     }
 
@@ -4582,10 +4565,10 @@ mod tests {
         symlink(&outside, runtime_root.join("versions")).unwrap();
         std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
 
-        let error = ensure_managed_subdir(&versions_root(), "versions").unwrap_err();
+        let error = ensure_managed_subdir(&versions_root(), "版本").unwrap_err();
 
         std::env::remove_var(RUNTIME_ROOT_ENV);
-        assert!(error.contains("escapes runtime root"));
+        assert!(error.contains("超出内核目录范围"));
         assert!(outside.exists());
     }
 
@@ -4608,7 +4591,7 @@ mod tests {
         let error = prepare_runtime_cache_target(&cache_target).unwrap_err();
 
         std::env::remove_var(RUNTIME_ROOT_ENV);
-        assert!(error.contains("symlinked runtime cache"));
+        assert!(error.contains("内核缓存文件是符号链接"));
         assert_eq!(std::fs::read(outside).unwrap(), b"preserve");
     }
 
@@ -4686,7 +4669,7 @@ mod tests {
         let err = wait_for_smoke_child(child, Duration::from_millis(50))
             .await
             .expect_err("hung smoke child should time out");
-        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(err.contains("启动验证超时"), "unexpected error: {err}");
     }
 
     #[test]
@@ -5045,7 +5028,7 @@ mod tests {
         let mut m = fixture_manifest();
         m.signature = "!!!not base64!!!".to_string();
         let err = verify_signature_with_key(&m, &pem).unwrap_err();
-        assert!(err.contains("Invalid signature base64"));
+        assert!(err.contains("更新签名编码无效"));
     }
 
     #[test]
@@ -5067,7 +5050,7 @@ mod tests {
         let bad_pem = "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n";
         let m = fixture_manifest();
         let err = verify_signature_with_key(&m, bad_pem).unwrap_err();
-        assert!(err.contains("Invalid public key PEM"));
+        assert!(err.contains("更新签名公钥格式无效"));
     }
 
     #[test]
@@ -5082,7 +5065,7 @@ mod tests {
         );
         assert!(verify_signature_with_key(&m, &pem).is_ok());
         let err = verify_signature_with_key(&m, &raw_key_pem).unwrap_err();
-        assert!(err.contains("Invalid public key PEM"));
+        assert!(err.contains("更新签名公钥格式无效"));
     }
 
     #[test]
@@ -5090,7 +5073,7 @@ mod tests {
         let bad_pem = "-----BEGIN PUBLIC KEY-----\n!!!\n-----END PUBLIC KEY-----\n";
         let m = fixture_manifest();
         let err = verify_signature_with_key(&m, bad_pem).unwrap_err();
-        assert!(err.contains("Invalid public key PEM"));
+        assert!(err.contains("更新签名公钥格式无效"));
     }
 
     // -------- extract_zip --------
@@ -5129,7 +5112,7 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
 
         let err = extract_zip_with_limit(&zip_path, &dest, 9).unwrap_err();
-        assert!(err.contains("Zip exceeds size limit"));
+        assert!(err.contains("解压后大小超过上限"));
         assert!(!dest.join("second").exists());
 
         extract_zip_with_limit(&zip_path, &dest, 10).unwrap();
@@ -5146,7 +5129,7 @@ mod tests {
 
         let err = extract_zip(&zip_path, &dest).unwrap_err();
         assert!(
-            err.contains("path traversal") || err.contains("escapes destination"),
+            err.contains("不安全的路径") || err.contains("超出解压目录"),
             "unexpected error: {}",
             err
         );
@@ -5173,7 +5156,7 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "Zip contains {} files (limit {})",
+                "压缩包有 {} 个文件，超过上限 {}",
                 MAX_ZIP_FILES + 1,
                 MAX_ZIP_FILES
             )
@@ -5221,7 +5204,7 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "Zip contains {} entries (limit {})",
+                "压缩包有 {} 个条目，超过上限 {}",
                 MAX_ZIP_ENTRIES + 1,
                 MAX_ZIP_ENTRIES
             )
@@ -5360,7 +5343,7 @@ mod tests {
 
         let err = extract_zip(&zip_path, &dest).unwrap_err();
         assert!(
-            err.contains("unsafe symlink target"),
+            err.contains("不安全的符号链接"),
             "unexpected error: {}",
             err
         );
@@ -5430,7 +5413,7 @@ mod tests {
 
         let err = extract_zip(&zip_path, &dest).unwrap_err();
         assert!(
-            err.contains("unsafe symlink target"),
+            err.contains("不安全的符号链接"),
             "unexpected error: {}",
             err
         );
@@ -5582,7 +5565,7 @@ mod tests {
 
         let err = sync_bundled_skills_from_resource(Some(&resource), &runtime).unwrap_err();
 
-        assert!(err.contains("missing SKILL.md"), "unexpected error: {err}");
+        assert!(err.contains("缺少 SKILL.md"), "unexpected error: {err}");
         assert!(!runtime.join("_internal").join("skills").exists());
     }
 
@@ -5716,10 +5699,7 @@ mod tests {
 
         let err = sync_bundled_plugins_from_resource(Some(&resource), &runtime).unwrap_err();
 
-        assert!(
-            err.contains("without __init__.py"),
-            "unexpected error: {err}"
-        );
+        assert!(err.contains("缺少 __init__.py"), "unexpected error: {err}");
         assert!(!runtime.join("_internal").join("plugins").exists());
     }
 
@@ -5747,7 +5727,7 @@ mod tests {
 
         let err = sync_bundled_plugins_from_resource(Some(&resource), &runtime).unwrap_err();
 
-        assert!(err.contains("missing api files"), "unexpected error: {err}");
+        assert!(err.contains("缺少接口文件"), "unexpected error: {err}");
         assert!(!runtime.join("_internal").join("plugins").exists());
     }
 
@@ -6571,7 +6551,7 @@ esac
         let corrupt = apply_prepared_runtime(manifest).await;
         assert_eq!(
             corrupt.error.as_deref(),
-            Some("Runtime artifact SHA-256 mismatch")
+            Some("内核更新包完整性校验未通过，请重新下载")
         );
         assert!(read_current_record().is_none());
     }
@@ -6660,11 +6640,7 @@ esac
         let manual = rollback_candidate();
         assert!(!manual.ok);
         assert!(
-            manual
-                .error
-                .as_deref()
-                .unwrap_or("")
-                .contains("quarantined"),
+            manual.error.as_deref().unwrap_or("").contains("已被隔离"),
             "{:?}",
             manual.error
         );
@@ -6673,7 +6649,7 @@ esac
         seed_test_version_on_disk(root.path(), "1.0.3-cn.18", Some("1.0.3-cn.16"));
         quarantine_runtime_version("1.0.3-cn.16", "lkg-also-failed").unwrap();
         let err = verified_lkg_rollback_candidate().unwrap_err();
-        assert!(err.contains("quarantined"), "{err}");
+        assert!(err.contains("已被隔离"), "{err}");
 
         match prev_env {
             Some(v) => std::env::set_var(RUNTIME_ROOT_ENV, v),

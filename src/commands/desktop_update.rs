@@ -92,7 +92,10 @@ async fn fetch_desktop_update_manifest_from(
                 ok: false,
                 manifest_url: manifest_url.to_string(),
                 manifest: None,
-                error: Some(format!("检查更新失败：{}", error)),
+                error: Some(crate::error::logged_error(
+                    "检查更新失败，请检查网络或代理设置",
+                    error.without_url(),
+                )),
                 checked_at_ms,
             }
         }
@@ -121,7 +124,10 @@ async fn fetch_desktop_update_manifest_from(
             ok: false,
             manifest_url: manifest_url.to_string(),
             manifest: None,
-            error: Some(format!("检查更新失败：更新信息格式异常（{}）", error)),
+            error: Some(crate::error::logged_error(
+                "检查更新失败：更新信息格式异常",
+                error.without_url(),
+            )),
             checked_at_ms,
         },
     }
@@ -136,7 +142,7 @@ pub async fn desktop_check_update() -> DesktopUpdateManifestFetchResult {
                 ok: false,
                 manifest_url: DESKTOP_UPDATE_MANIFEST_URL.into(),
                 manifest: None,
-                error: Some(code.into()),
+                error: Some(crate::network_proxy::describe_error(code).into()),
                 checked_at_ms: now_ms(),
             }
         }

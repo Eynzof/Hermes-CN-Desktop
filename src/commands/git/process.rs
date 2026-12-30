@@ -41,7 +41,7 @@ fn disable_filters(cwd: &Path, cmd: &mut Command, read_only: bool) -> AppResult<
         r"^filter\..*\.(clean|smudge|process|required)$",
     ]);
     let (out, totals) = capture(probe, Duration::from_secs(2), 64 * 1024)
-        .map_err(|err| AppError::Git(format!("无法检查 Git 过滤器：{err}")))?;
+        .map_err(|err| AppError::Git("无法检查 Git 过滤器".into()).with_raw(err))?;
     if out.status.code() == Some(1) && out.stdout.is_empty() && out.stderr.is_empty() {
         return Ok(());
     }
@@ -172,9 +172,57 @@ pub(super) fn output_with_timeout(cmd: Command, timeout: Duration) -> io::Result
     capture(cmd, timeout, usize::MAX).map(|(output, _)| output)
 }
 
+pub(super) fn spawn_error(tool: &str, err: io::Error) -> AppError {
+    let message = match err.kind() {
+        io::ErrorKind::NotFound => format!("找不到 {tool}，请确认已安装"),
+        io::ErrorKind::TimedOut => format!("{tool} 命令执行超时，请稍后再试"),
+        _ => format!("无法执行 {tool} 命令，请检查访问权限"),
+    };
+    AppError::Git(message).with_raw(err)
+}
+
+pub(super) fn exit_error(tool: &str, code: Option<i32>, detail: &str) -> AppError {
+    let lower = detail.to_ascii_lowercase();
+    let message = if lower.contains("not a git repository") {
+        "所选目录不属于 Git 仓库"
+    } else if lower.contains("nothing to commit") || lower.contains("no changes added to commit") {
+        "没有可提交的更改"
+    } else if lower.contains("non-fast-forward")
+        || lower.contains("[rejected]")
+        || lower.contains("failed to push some refs")
+    {
+        "推送被拒绝，请先同步远程分支并检查推送权限"
+    } else if lower.contains("not logged") || lower.contains("gh auth login") {
+        "尚未登录 GitHub，请先登录 GitHub CLI"
+    } else if lower.contains("authentication failed")
+        || lower.contains("could not read username")
+        || lower.contains("permission denied")
+    {
+        "身份验证失败或权限不足，请检查登录状态和仓库权限"
+    } else if lower.contains("conflict")
+        || lower.contains("unmerged files")
+        || lower.contains("resolve your current index")
+    {
+        "存在合并冲突，请先解决冲突"
+    } else if lower.contains("index.lock") {
+        "仓库正在被占用，请等待其他 Git 操作完成"
+    } else if lower.contains("unable to reach api") || lower.contains("error connecting to") {
+        "无法连接到 GitHub，请检查网络或代理设置"
+    } else if tool == "gh" {
+        "GitHub 操作未完成，请检查登录状态和网络连接"
+    } else {
+        "命令未能完成，请检查仓库状态"
+    };
+    let status = match code {
+        Some(code) => format!("退出码 {code}"),
+        None => "进程被信号终止".to_owned(),
+    };
+    AppError::Git(format!("{message}（{status}）")).with_raw(detail)
+}
+
 pub(super) fn run_git(cwd: &Path, args: &[&str]) -> AppResult<String> {
     let output = output_with_timeout(git_command(cwd, args)?, CHILD_TIMEOUT)
-        .map_err(|err| AppError::Git(format!("无法执行 Git 命令：{err}")))?;
+        .map_err(|err| spawn_error("Git", err))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -184,11 +232,34 @@ pub(super) fn run_git(cwd: &Path, args: &[&str]) -> AppResult<String> {
         } else {
             detail
         };
-        Err(AppError::Git(format!(
-            "git {} 失败（{}） {}",
-            args.first().unwrap_or(&""),
-            output.status,
-            detail.trim()
-        )))
+        Err(exit_error("git", output.status.code(), detail.trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn git_errors_keep_c_locale_diagnostics_out_of_the_message() {
+        for (raw, phrase) in [
+            ("fatal: not a git repository", "不属于 Git 仓库"),
+            ("nothing to commit", "没有可提交"),
+            ("! [rejected] main -> main (non-fast-forward)", "推送被拒绝"),
+            ("Authentication failed", "身份验证失败"),
+            ("CONFLICT (content): Merge conflict", "合并冲突"),
+            ("You are not logged into any GitHub hosts", "尚未登录"),
+        ] {
+            let err = exit_error("git", Some(128), raw);
+            let json = serde_json::to_value(&err).unwrap();
+            assert_eq!(json["details"]["raw"], raw);
+            assert!(err.to_string().contains(phrase));
+            assert!(err.to_string().ends_with("（退出码 128）"));
+            assert!(!err.to_string().contains(raw));
+        }
+        assert!(exit_error("git", None, "")
+            .to_string()
+            .contains("进程被信号终止"));
     }
 }

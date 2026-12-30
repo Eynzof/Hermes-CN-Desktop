@@ -33,7 +33,9 @@ pub async fn coding_agents_check(
                 collect_coding_agents_check()
             })
             .await
-            .map_err(|err| format!("coding agents check join error: {err}"))
+            .map_err(|err| {
+                crate::error::logged_error("检查编程助手时后台任务异常结束，请重试", err)
+            })
         })
         .await
         .map_err(AppError::Internal)

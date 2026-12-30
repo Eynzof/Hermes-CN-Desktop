@@ -168,12 +168,15 @@ pub async fn export_debug_bundle(
     let mut result =
         tauri::async_runtime::spawn_blocking(move || build_debug_bundle(snapshot, input))
             .await
-            .map_err(|e| AppError::Internal(format!("Debug bundle task failed: {e}")))??;
+            .map_err(|e| {
+                AppError::Internal("导出诊断包的任务异常结束，请重试".into()).with_raw(e)
+            })??;
 
     if let Err(err) = open::that(&result.directory_path) {
-        result
-            .warnings
-            .push(format!("导出成功，但自动打开文件夹失败: {err}"));
+        result.warnings.push(crate::error::logged_error(
+            "导出成功，但无法自动打开文件夹",
+            err,
+        ));
     }
 
     Ok(result)
@@ -264,7 +267,7 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
     }
 
     let runtime_info_value = serde_json::to_value(&runtime_info)
-        .map_err(|e| AppError::Internal(format!("Failed to serialize runtime info: {e}")))?;
+        .map_err(|e| AppError::Internal("无法生成内核诊断信息".into()).with_raw(e))?;
 
     let hermes_home = process
         .as_ref()
@@ -429,7 +432,7 @@ impl DebugBundleWriter {
 
     fn add_json(&mut self, entry_name: &str, value: &Value) -> AppResult<()> {
         let text = serde_json::to_string_pretty(&redact_json(value))
-            .map_err(|e| AppError::Internal(format!("Failed to serialize JSON: {e}")))?;
+            .map_err(|e| AppError::Internal("无法生成诊断数据".into()).with_raw(e))?;
         self.write_entry(entry_name, &format!("{text}\n"))
     }
 
@@ -472,8 +475,10 @@ impl DebugBundleWriter {
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(err) => {
-                self.warnings
-                    .push(format!("无法读取文件 {}: {err}", path.display()));
+                self.warnings.push(crate::error::logged_error(
+                    &format!("无法读取文件：{}", path.display()),
+                    err,
+                ));
                 return Ok(());
             }
         };
@@ -487,8 +492,8 @@ impl DebugBundleWriter {
         }
         if self.source_bytes >= MAX_TOTAL_SOURCE_BYTES {
             self.warnings.push(format!(
-                "已达到 debug 包源文件读取上限 {} bytes，跳过 {}",
-                MAX_TOTAL_SOURCE_BYTES,
+                "已达到诊断包的读取上限 {} MB，跳过 {}",
+                MAX_TOTAL_SOURCE_BYTES / 1024 / 1024,
                 path.display()
             ));
             return Ok(());
@@ -499,14 +504,14 @@ impl DebugBundleWriter {
         if CONFIG_FILES.contains(&name.as_str())
             && size > MAX_TEXT_FILE_BYTES.min(MAX_TOTAL_SOURCE_BYTES - self.source_bytes)
         {
-            return self.add_text(entry_name, "[配置文件超出读取上限，内容已省略]");
+            return self.add_text(entry_name, "[设置内容超出读取上限，内容已省略]");
         }
         let take_tail = size > MAX_TEXT_FILE_BYTES;
         let read_bytes = if take_tail {
             self.warnings.push(format!(
-                "{} 超过 {} bytes，仅收录尾部内容",
+                "{} 超过 {} MB，仅收录尾部内容",
                 path.display(),
-                MAX_TEXT_FILE_BYTES
+                MAX_TEXT_FILE_BYTES / 1024 / 1024
             ));
             file.seek_to_tail(MAX_TEXT_FILE_BYTES)?;
             MAX_TEXT_FILE_BYTES
@@ -543,7 +548,7 @@ impl DebugBundleWriter {
                 .and_then(|value| serde_yaml::to_string(&redact_json(&value)))
             {
                 Ok(text) => self.write_entry(entry_name, &text),
-                Err(_) => self.add_text(entry_name, "[无法解析配置文件，内容已省略]"),
+                Err(_) => self.add_text(entry_name, "[无法解析设置，内容已省略]"),
             };
         }
         if matches!(name.as_str(), "auth.json" | ".anthropic_oauth.json") {
@@ -571,7 +576,7 @@ impl DebugBundleWriter {
     fn add_redacted_dir(&mut self, dir: &Path, zip_prefix: &str) -> AppResult<()> {
         if !dir.exists() {
             self.warnings
-                .push(format!("目录不存在，已跳过: {}", dir.display()));
+                .push(format!("目录不存在，已跳过：{}", dir.display()));
             return Ok(());
         }
         let meta = fs::symlink_metadata(dir)?;
@@ -582,7 +587,7 @@ impl DebugBundleWriter {
         }
         if !meta.is_dir() {
             self.warnings
-                .push(format!("不是目录，已跳过: {}", dir.display()));
+                .push(format!("不是目录，已跳过：{}", dir.display()));
             return Ok(());
         }
 
@@ -591,8 +596,10 @@ impl DebugBundleWriter {
             let mut entries = match fs::read_dir(&current) {
                 Ok(entries) => entries.filter_map(Result::ok).collect::<Vec<_>>(),
                 Err(err) => {
-                    self.warnings
-                        .push(format!("无法读取目录 {}: {err}", current.display()));
+                    self.warnings.push(crate::error::logged_error(
+                        &format!("无法读取目录：{}", current.display()),
+                        err,
+                    ));
                     continue;
                 }
             };
@@ -603,8 +610,10 @@ impl DebugBundleWriter {
                 let meta = match fs::symlink_metadata(&path) {
                     Ok(meta) => meta,
                     Err(err) => {
-                        self.warnings
-                            .push(format!("无法读取路径 {}: {err}", path.display()));
+                        self.warnings.push(crate::error::logged_error(
+                            &format!("无法读取路径：{}", path.display()),
+                            err,
+                        ));
                         continue;
                     }
                 };
@@ -660,7 +669,7 @@ fn add_config_snapshots(bundle: &mut DebugBundleWriter, snapshot: &DebugStateSna
     if home.as_os_str().is_empty() {
         bundle
             .warnings
-            .push("HERMES_HOME 为空，无法收录配置摘要".to_string());
+            .push("未指定数据目录，无法收录配置摘要".to_string());
         return;
     }
 
@@ -809,7 +818,7 @@ fn selected_environment() -> Value {
             "manualScheme":(pool.config.mode==crate::network_proxy::Mode::Manual).then(||pool.config.manual.scheme()),
             "system":pool.summary(),
         }),
-        Err(code) => json!({"error":code}),
+        Err(code) => json!({"error":crate::network_proxy::describe_error(code), "code": code}),
     };
     vars.insert("networkProxy".into(), summary);
     Value::Object(vars)
@@ -1118,12 +1127,12 @@ fn sanitize_component(value: &str) -> String {
 }
 
 fn zip_err(err: zip::result::ZipError) -> AppError {
-    AppError::FileError(format!("Zip 写入失败: {err}"))
+    AppError::FileError("无法写入诊断压缩包".into()).with_raw(err)
 }
 
 fn debug_bundle_readme(window_title: &str) -> String {
     format!(
-        "{window_title} debug 包。\n\n这个压缩包包含桌面端运行态、内核 runtime 信息、前端 Debug 面板快照、已脱敏配置摘要，以及 HERMES_HOME / gateway runtime 下的日志文件。\n导出时已自动脱敏密钥凭据、邮箱地址、本机用户主目录用户名以及外部 URL 查询参数。\n请直接把整个 zip 发给开发者用于排查问题。\n"
+        "{window_title} 诊断包。\n\n此压缩包包含桌面端和内核的运行信息、调试面板快照、已脱敏的设置摘要，以及数据目录和本地服务目录中的日志。\n导出时已自动脱敏密钥凭据、邮箱地址、本机用户主目录用户名以及外部 URL 查询参数。\n请将完整压缩包提供给开发者用于排查问题。\n"
     )
 }
 
@@ -1463,18 +1472,18 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
     fn debug_bundle_readme_uses_compiled_window_title() {
         let current = debug_bundle_readme(crate::identity::APP_IDENTITY.window_title);
         assert!(current.starts_with(&format!(
-            "{} debug 包。\n\n",
+            "{} 诊断包。\n\n",
             crate::identity::APP_IDENTITY.window_title
         )));
         if crate::identity::APP_IDENTITY.app_identifier == crate::identity::COMMUNITY_APP_IDENTIFIER
         {
-            assert!(current.starts_with("Hermes Agent 中文社区桌面版 debug 包。\n\n"));
+            assert!(current.starts_with("Hermes Agent 中文社区桌面版 诊断包。\n\n"));
         } else {
             assert!(!current.contains("Hermes Agent"));
         }
 
         let custom = debug_bundle_readme("Example Reader");
-        assert!(custom.starts_with("Example Reader debug 包。\n\n"));
+        assert!(custom.starts_with("Example Reader 诊断包。\n\n"));
         assert!(!custom.contains("Hermes Agent"));
         assert!(custom.contains("邮箱"));
         assert!(custom.contains("用户主目录"));

@@ -21,7 +21,7 @@ where
 {
     tauri::async_runtime::spawn_blocking(f)
         .await
-        .map_err(|e| AppError::Internal(format!("ui_store task failed: {e}")))?
+        .map_err(|e| AppError::Internal("界面数据读写任务异常结束，请重试".into()).with_raw(e))?
 }
 
 /// Resolve the target `HERMES_HOME` for a UI store KV write/remove.
@@ -50,13 +50,11 @@ fn resolve_kv_home(state: &AppState, requested_profile: Option<&str>) -> AppResu
         return Ok(active_home);
     }
     if !is_valid_profile_name(profile) {
-        return Err(AppError::InvalidRequest(format!(
-            "Invalid UI store profile name: {profile}"
-        )));
+        return Err(AppError::InvalidRequest(format!("档案名称无效：{profile}")));
     }
     if home_base.trim().is_empty() {
         return Err(AppError::InvalidRequest(format!(
-            "Cannot target profile {profile} without a configured hermes_home_base"
+            "尚未设置数据目录，无法保存档案「{profile}」的界面数据"
         )));
     }
     let target: PathBuf = if profile == "default" {
@@ -66,7 +64,7 @@ fn resolve_kv_home(state: &AppState, requested_profile: Option<&str>) -> AppResu
     };
     if profile != "default" && !target.is_dir() {
         return Err(AppError::InvalidRequest(format!(
-            "Profile directory missing for UI store write: {}",
+            "找不到档案目录，无法保存界面数据：{}",
             target.display()
         )));
     }

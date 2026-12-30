@@ -45,7 +45,9 @@ pub async fn export_session_json(
     let write_result =
         tauri::async_runtime::spawn_blocking(move || fs::write(&write_path, content))
             .await
-            .map_err(|error| AppError::Internal(error.to_string()))?;
+            .map_err(|error| {
+                AppError::Internal("导出会话的任务异常结束，请重试".into()).with_raw(error)
+            })?;
 
     match write_result {
         Ok(()) => Ok(ExportSessionJsonResult {
@@ -60,7 +62,7 @@ pub async fn export_session_json(
             canceled: false,
             path: Some(path.to_string_lossy().to_string()),
             bytes: 0,
-            error: Some(error.to_string()),
+            error: Some(AppError::from(error).to_string()),
         }),
     }
 }
@@ -82,7 +84,7 @@ async fn choose_session_save_path(
             let _ = tx.send(result);
         });
     rx.await
-        .map_err(|error| AppError::Internal(error.to_string()))
+        .map_err(|error| AppError::Internal("无法获取保存位置，请重试".into()).with_raw(error))
 }
 
 fn safe_file_name(file_name: &str) -> String {
