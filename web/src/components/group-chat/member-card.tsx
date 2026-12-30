@@ -97,7 +97,7 @@ interface GroupMemberCardProps {
   side?: "right" | "bottom";
 }
 
-/** 群成员的资料卡：本机成员提供 @ / 发消息 / 编辑 / 人格 / 模型 / 技能；远端 peer 仅保留 @ 此成员，绝不绑定本机同名档案。 */
+/** 群成员的资料卡：本机成员提供 @ / 发消息 / 编辑 / 人格 / 模型 / 技能 6 个同级图标按钮；远端 peer 仅保留 @ 此成员，绝不绑定本机同名档案。 */
 export function GroupMemberCard({ member, trigger, onMention, onError, side = "right" }: GroupMemberCardProps) {
   const { name } = useMemberIdentity(member);
   const localProfile = resolveLocalMemberProfile(member);
@@ -110,8 +110,7 @@ export function GroupMemberCard({ member, trigger, onMention, onError, side = "r
       remote={!isLocal}
       avatar={<GroupMemberAvatar member={member} size={64} />}
       trigger={trigger}
-      actions={isLocal ? ["mention", "chat", "edit"] : ["mention"]}
-      links={isLocal ? ["soul", "model", "skills"] : []}
+      actions={isLocal ? ["mention", "chat", "edit", "soul", "model", "skills"] : ["mention"]}
       onMention={onMention}
       onError={onError}
       side={side}
