@@ -248,11 +248,22 @@ describe("Config & Capability IA integration and guardrails", () => {
     expect(screen.getByRole("link", { name: "语音" }).getAttribute("href")).toBe("/voice");
   });
 
-  it("mounts H147/PR #946 MoaPanel untouched inside /models/moa page with dedicated heading", () => {
+  it("mounts H147/PR #946 MoaPanel untouched inside /models/moa page with ModelsHubTabs horizontal bar", () => {
     renderRoutes("/models/moa");
     expect(screen.getByTestId("h147-moa-panel")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "多模型协作" })).toBeTruthy();
-    expect(screen.queryByRole("tab")).toBeNull();
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(5);
+    expect(screen.getByRole("tab", { name: /^主模型/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /^账号订阅/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /^辅助模型/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /^上下文/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /^多模型协作/ }).getAttribute("aria-selected")).toBe("true");
+    for (const tab of tabs) {
+      expect(tab.querySelector("svg")).not.toBeNull();
+    }
+    fireEvent.click(screen.getByRole("tab", { name: /^上下文/ }));
+    expect(screen.getByTestId("loc").textContent).toBe("/models/context");
   });
 
   it("T5 guardrail: buildOwnedAuxiliaryResetPatch resets only active owned background tasks (excluding vision, compression, and deprecated web_extract/skills_hub)", () => {

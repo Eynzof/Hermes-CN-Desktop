@@ -295,4 +295,24 @@ describe("SkillsRoute query cleanup, error retry, toggle guard, and copy notice"
       expect(settledButtons[2]!.disabled).toBe(false);
     });
   });
+
+  it("syncs ?tab= bidirectionally between URL and PageTabs without stripping non-default ?tab= and preserves dirty discard guard", async () => {
+    state.skills = [
+      { name: "alpha-skill", description: "Alpha", category: "productivity", enabled: true, provenance: "bundled" },
+      { name: "user-skill", description: "User", category: "productivity", enabled: true, provenance: "agent" },
+    ];
+
+    renderSkills("/skills?tab=official");
+    expect(screen.getByRole("tab", { name: /官方技能库/ }).getAttribute("aria-selected")).toBe("true");
+    // Must keep ?tab=official in URL so sidebar L3 item stays highlighted
+    expect(screen.getByTestId("location-search").textContent).toBe("?tab=official");
+
+    fireEvent.click(screen.getByRole("tab", { name: /技能市场/ }));
+    expect(screen.getByRole("tab", { name: /技能市场/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("location-search").textContent).toBe("?tab=market");
+
+    fireEvent.click(screen.getByRole("tab", { name: /内置技能/ }));
+    expect(screen.getByRole("tab", { name: /内置技能/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("location-search").textContent).toBe("");
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   ChatSearchIcon,
@@ -152,20 +152,22 @@ export function SkillsRoute() {
     }
     return set;
   }, [bundledStatus, skills]);
-  const urlTab = parseSkillTabParam(searchParams.get("tab"));
-  const [tab, setTab] = useState<Tab>(() => urlTab ?? "builtin");
-  useEffect(() => {
-    if (!urlTab) return;
-    setTab(urlTab);
-    setSelectedName(null);
-    if (urlTab !== "user") setUserActionMessage(null);
+  const effectiveUrlTab: Tab = parseSkillTabParam(searchParams.get("tab")) ?? "builtin";
+  const [tab, setTab] = useState<Tab>(() => effectiveUrlTab);
+  const pendingUrlTabRef = useRef<Tab | null>(null);
+  const expectedUrlTabRef = useRef<Tab | null>(null);
+  const effectiveUrlTabRef = useRef<Tab>(effectiveUrlTab);
+  effectiveUrlTabRef.current = effectiveUrlTab;
+  const syncUrlTab = useCallback((nextTab: Tab) => {
+    expectedUrlTabRef.current = effectiveUrlTabRef.current === nextTab ? null : nextTab;
     setSearchParams((prev) => {
-      if (!prev.has("tab")) return prev;
+      const want = nextTab === "builtin" ? null : nextTab;
+      if (prev.get("tab") === want) return prev;
       const next = new URLSearchParams(prev);
-      next.delete("tab");
+      if (want) next.set("tab", want); else next.delete("tab");
       return next;
     }, { replace: true });
-  }, [setSearchParams, urlTab]);
+  }, [setSearchParams]);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -198,9 +200,23 @@ export function SkillsRoute() {
     managedProfileName,
     onRestoredDraft: (restoredName) => {
       setTab("user");
+      syncUrlTab("user");
       setSelectedName(restoredName);
     },
   });
+  useEffect(() => {
+    if (expectedUrlTabRef.current !== null) {
+      if (effectiveUrlTab === expectedUrlTabRef.current) expectedUrlTabRef.current = null;
+      return;
+    }
+    if (effectiveUrlTab === tab) { pendingUrlTabRef.current = null; return; }
+    if (pendingUrlTabRef.current === effectiveUrlTab) return;
+    pendingUrlTabRef.current = effectiveUrlTab;
+    runAfterDiscardGuard(
+      () => { pendingUrlTabRef.current = null; setTab(effectiveUrlTab); setSelectedName(null); if (effectiveUrlTab !== "user") setUserActionMessage(null); },
+      () => { pendingUrlTabRef.current = null; syncUrlTab(tab); },
+    );
+  }, [effectiveUrlTab, runAfterDiscardGuard, syncUrlTab, tab]);
   const { handleDeleteSkill, isSkillDeletePending } = useSafeSkillDelete({
     scope,
     managedProfileName,
@@ -226,23 +242,17 @@ export function SkillsRoute() {
     [skills, essential],
   );
 
-  const { builtin, user } = useMemo(() => {
-    return {
-      builtin: effectiveSkills.filter((sk) => !isUserSkill(sk)),
-      user: effectiveSkills.filter((sk) => isUserSkill(sk)),
-    };
-  }, [effectiveSkills]);
-
+  const { builtin, user } = useMemo(
+    () => ({ builtin: effectiveSkills.filter((sk) => !isUserSkill(sk)), user: effectiveSkills.filter((sk) => isUserSkill(sk)) }),
+    [effectiveSkills],
+  );
   const visibleEssential = useMemo(
     () => builtin.filter((sk) => isRequiredCoreSkill(sk, essential)).map((sk) => sk.name),
     [builtin, essential],
   );
-
   const currentList = tab === "builtin" ? builtin : tab === "user" ? user : [];
   const enabledCount = effectiveSkills.filter((sk) => sk.enabled).length;
-  const managedProfilePath = profilesQuery.data?.find(
-    (profile) => profile.name === managedProfileName,
-  )?.path;
+  const managedProfilePath = profilesQuery.data?.find((profile) => profile.name === managedProfileName)?.path;
   const userSkillsPath = childPath(managedProfilePath, "skills");
 
   const copyDialog = useSkillCopyDialog({
@@ -265,6 +275,7 @@ export function SkillsRoute() {
       setFilter("all");
       setSearch("");
       setTab("user");
+      syncUrlTab("user");
       setUserActionMessage({
         tone: "ok",
         text: `已创建 ${name}，可以打开目录继续编辑。`,
@@ -330,7 +341,9 @@ export function SkillsRoute() {
     runAfterDiscardGuard(
       () => {
         pendingDeepLinkSkillRef.current = null;
-        setTab(isUserSkill(target) ? "user" : "builtin");
+        const nextTab: Tab = isUserSkill(target) ? "user" : "builtin";
+        setTab(nextTab);
+        syncUrlTab(nextTab);
         setFilter("all");
         setSearch("");
         setSelectedName(target.name);
@@ -400,20 +413,8 @@ export function SkillsRoute() {
     ? (liveEditingSkill ?? activeEditingTarget.skill)
     : (filtered.find((sk) => sk.name === selectedName) ?? filtered[0] ?? null);
 
-  const {
-    handleToggleLock,
-    isSkillLockPending,
-    visibleLockErrors,
-    dismissLockErrors,
-    lockUnsupported,
-  } = useSkillLockController({
-    scope,
-    managedProfileName,
-    selectedSkillName: selected?.name ?? null,
-    skills: effectiveSkills,
-    listStaleOrFailed: isError,
-    refetch,
-  });
+  const { handleToggleLock, isSkillLockPending, visibleLockErrors, dismissLockErrors, lockUnsupported } =
+    useSkillLockController({ scope, managedProfileName, selectedSkillName: selected?.name ?? null, skills: effectiveSkills, listStaleOrFailed: isError, refetch });
 
   const tabActions = (
     <div className={s.tabActions}>
@@ -470,12 +471,7 @@ export function SkillsRoute() {
             setTab(nextTab);
             setSelectedName(null);
             if (nextTab !== "user") setUserActionMessage(null);
-            setSearchParams((prev) => {
-              if (!prev.has("tab")) return prev;
-              const next = new URLSearchParams(prev);
-              next.delete("tab");
-              return next;
-            }, { replace: true });
+            syncUrlTab(nextTab);
           });
         }}
         end={tabActions}
@@ -583,6 +579,7 @@ export function SkillsRoute() {
           profileOverride={scope}
           onOpenInstalledSkill={(name) => {
             setTab("user");
+            syncUrlTab("user");
             setFilter("all");
             setSearch("");
             setSelectedName(name);

@@ -227,10 +227,11 @@ describe("H177/H180 advanced IA routing, splits, and backward compatibility", ()
     expect(screen.getByTestId("loc").textContent).toBe(expected);
   });
 
-  it("moves assistant appearance into /theme alongside H162 blob motion and renders dedicated TopBar titles without redundant hub tabs", () => {
+  it("moves assistant appearance into /theme alongside H162 blob motion and renders dedicated TopBar titles with PreferencesTabs", () => {
     renderWithRoutes("/common");
     expect(screen.getByRole("heading", { name: "常规" })).toBeTruthy();
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByRole("tab", { name: "常规" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "外观" }).querySelector("svg")).not.toBeNull();
     expect(screen.getByText("后台服务与开机自启")).toBeTruthy();
     expect(screen.queryByText("Hermes 名称")).toBeNull();
     expect(screen.queryByText("危险命令审批模式")).toBeNull();
@@ -241,7 +242,7 @@ describe("H177/H180 advanced IA routing, splits, and backward compatibility", ()
     cleanup();
     renderWithRoutes("/theme");
     expect(screen.getByRole("heading", { name: "外观" })).toBeTruthy();
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByRole("tab", { name: "外观" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("界面主题与排版")).toBeTruthy();
     expect(screen.getByText("助手形象与动效")).toBeTruthy();
     expect(screen.getByText("Hermes 名称")).toBeTruthy();
@@ -249,22 +250,24 @@ describe("H177/H180 advanced IA routing, splits, and backward compatibility", ()
     expect(screen.getByText("小团子动效")).toBeTruthy();
   });
 
-  it("renders approval mode, artifact sandbox, and telemetry inside /security page without hub tabs", () => {
+  it("renders approval mode, artifact sandbox, and telemetry inside /security page with PreferencesTabs", () => {
     renderWithRoutes("/common#approval-mode");
     expect(screen.getByTestId("loc").textContent).toBe("/security#approval-mode");
     expect(screen.getByRole("heading", { name: "安全与隐私" })).toBeTruthy();
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByRole("tab", { name: "安全与隐私" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("危险命令审批模式")).toBeTruthy();
     expect(screen.getByTestId("artifact-sandbox-offline-setting")).toBeTruthy();
     expect(screen.getByText("使用统计")).toBeTruthy();
   });
 
-  it("replaces inline ManagedRuntimePanel in /connection with single-row ManagedKernelStrip and navigates cleanly to /kernel", async () => {
+  it("replaces inline ManagedRuntimePanel in /connection with single-row ManagedKernelStrip, renders ConnectionAccessTabs and EngineTabs, and navigates cleanly to /kernel", async () => {
     await act(async () => {
       renderWithRoutes("/connection");
     });
     expect(screen.getByRole("heading", { name: "连接与访问" })).toBeTruthy();
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByRole("tab", { name: "连接目标" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "远程网页访问" }).querySelector("svg")).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "手机访问" }).querySelector("svg")).not.toBeNull();
     expect(screen.getByTestId("managed-kernel-summary-strip")).toBeTruthy();
     expect(screen.queryByTestId("managed-runtime-panel")).toBeNull();
     expect(screen.getByRole("heading", { name: "网页访问" })).toBeTruthy();
@@ -272,24 +275,26 @@ describe("H177/H180 advanced IA routing, splits, and backward compatibility", ()
     fireEvent.click(screen.getByRole("button", { name: "前往内核管理 →" }));
     expect(screen.getByTestId("loc").textContent).toBe("/kernel");
     expect(screen.getByRole("heading", { name: "内核管理" })).toBeTruthy();
-    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByRole("tab", { name: "内核管理" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("managed-runtime-panel")).toBeTruthy();
   });
 
-  it("preserves /updates?advanced=1 expansion and /logs query parameters with independent TopBar titles", async () => {
+  it("preserves /updates?advanced=1 expansion and /logs query parameters with horizontal hub tabs", async () => {
     await act(async () => {
       renderWithRoutes("/updates?advanced=1");
     });
     expect(screen.getByTestId("loc").textContent).toBe("/updates?advanced=1");
     expect(screen.getByRole("heading", { name: "软件更新" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "关于" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "软件更新" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "关于" }).querySelector("svg")).not.toBeNull();
     expect(screen.getByTestId("updates-advanced-toggle").getAttribute("aria-expanded")).toBe("true");
 
     cleanup();
     renderWithRoutes("/logs?file=errors&level=ERROR&lines=200");
     expect(screen.getByTestId("loc").textContent).toBe("/logs?file=errors&level=ERROR&lines=200");
     expect(screen.getByRole("heading", { name: "运行日志" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "调试与排障" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "运行日志" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "调试与排障" }).querySelector("svg")).not.toBeNull();
   });
 
   it("keeps OfflineShell regression-free without leaking online-only hub tabs on /debug and /updates", async () => {

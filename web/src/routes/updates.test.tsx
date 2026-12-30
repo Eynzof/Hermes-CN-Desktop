@@ -96,10 +96,17 @@ describe("consumer software updates", () => {
     expect(screen.getByText("查看日志").getAttribute("href")).toBe("/logs");
   });
 
-  it("opens the offline diagnostic route from advanced updates", async () => {
+  it("opens the offline diagnostic route from advanced updates and hides UpdatesAboutTabs when showHubTabs=false", async () => {
     await act(async () => { render(<MemoryRouter><UpdatesRoute showHubTabs={false} /></MemoryRouter>); });
+    expect(screen.queryByRole("tab", { name: "软件更新" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "关于" })).toBeNull();
     fireEvent.click(screen.getByTestId("updates-advanced-toggle"));
     expect(screen.getByText("查看日志").getAttribute("href")).toBe("/debug");
+
+    cleanup();
+    await act(async () => { render(<MemoryRouter><UpdatesRoute /></MemoryRouter>); });
+    expect(screen.getByRole("tab", { name: "软件更新" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "关于" }).querySelector("svg")).not.toBeNull();
   });
 
   it("replaces old category filter pills with desktop/core segmented tabs and version badges", async () => {

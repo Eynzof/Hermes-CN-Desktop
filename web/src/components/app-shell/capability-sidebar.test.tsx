@@ -22,6 +22,15 @@ import { TOP_TABS } from "./use-active-top-tab";
 const mocks = vi.hoisted(() => ({
   pendingCount: 0,
   supportedProviders: ["openviking", "hindsight"] as Array<"openviking" | "hindsight">,
+  imCapabilities: { dingtalk: true, wecom: true, qqbot: true } as
+    | { dingtalk: boolean; wecom: boolean; qqbot: boolean }
+    | undefined,
+  statusData: {
+    version: "1.0.9",
+    gateway_running: true,
+    gateway_state: "running",
+    gateway_platforms: {} as Record<string, { state: string }>,
+  },
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
@@ -36,15 +45,23 @@ vi.mock("@/hooks/use-memory-provider-support", () => ({
   useSupportedMemoryProviders: () => mocks.supportedProviders,
 }));
 
-function renderSidebar(route: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[route]}>
-        <CapabilitySidebar />
-      </MemoryRouter>
-    </QueryClientProvider>,
+vi.mock("@/hooks/use-im-onboarding", () => ({
+  useImPlatformCapabilities: () => mocks.imCapabilities,
+}));
+
+vi.mock("@/hooks/use-status", () => ({
+  useStatus: () => ({ data: mocks.statusData, isError: false }),
+}));
+
+function renderSidebar(route: string, withQueryClient = true) {
+  const tree = (
+    <MemoryRouter initialEntries={[route]}>
+      <CapabilitySidebar />
+    </MemoryRouter>
   );
+  if (!withQueryClient) return render(tree);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={client}>{tree}</QueryClientProvider>);
 }
 
 describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding subtrees", () => {
@@ -52,6 +69,13 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
     cleanup();
     mocks.pendingCount = 0;
     mocks.supportedProviders = ["openviking", "hindsight"];
+    mocks.imCapabilities = { dingtalk: true, wecom: true, qqbot: true };
+    mocks.statusData = {
+      version: "1.0.9",
+      gateway_running: true,
+      gateway_state: "running",
+      gateway_platforms: {},
+    };
     __resetRailNavOrderForTests();
   });
 
@@ -205,5 +229,115 @@ describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding s
 
     fireEvent.click(screen.getByTestId("sidebar-pin-skills"));
     expect(readPinnedRailShortcuts()).toEqual(["models", "plugins", "mcp"]);
+  });
+
+  it("renders independent SVG icons for every 模型 and 记忆系统 L3 child and wires Monoid Collapsible + lockstep chevron", () => {
+    renderSidebar("/models");
+    const modelsSubtree = screen.getByTestId("sidebar-subtree-models");
+    const modelLinks = Array.from(modelsSubtree.querySelectorAll("a"));
+    expect(modelLinks).toHaveLength(5);
+    const modelIcons = modelLinks.map((a) => a.querySelector("svg")?.getAttribute("data-hermes-icon"));
+    expect(modelIcons).toEqual([
+      "ai-model",
+      "nav-user",
+      "ui-sliders",
+      "ai-context",
+      "doc-tree",
+    ]);
+    const collapsible = modelsSubtree.closest<HTMLElement>('[data-collapsible="true"]');
+    expect(collapsible?.getAttribute("data-mode")).toBe("fold");
+    expect(
+      screen
+        .getByTestId("sidebar-expand-models")
+        .querySelector('[data-collapsible-chevron="true"][data-lockstep="true"]'),
+    ).not.toBeNull();
+
+    cleanup();
+    renderSidebar("/memory");
+    const memorySubtree = screen.getByTestId("sidebar-subtree-memory");
+    const memoryLinks = Array.from(memorySubtree.querySelectorAll("a"));
+    expect(memoryLinks).toHaveLength(5);
+    const memoryIcons = memoryLinks.map((a) => a.querySelector("svg")?.getAttribute("data-hermes-icon"));
+    expect(memoryIcons).toEqual([
+      "ai-memory",
+      "im-connect",
+      "ui-sliders",
+      "ai-database",
+      "ai-memory-ext",
+    ]);
+  });
+
+  it("auto-expands 消息接入 subtree with ImPlatformIcon, capability gating, connected green dot, and QueryClient-free fallback", () => {
+    mocks.imCapabilities = { dingtalk: true, wecom: false, qqbot: true };
+    mocks.statusData.gateway_platforms = {
+      feishu: { state: "connected" },
+      qqbot: { state: "running" },
+      weixin: { state: "disconnected" },
+    };
+    renderSidebar("/im/feishu");
+
+    const subtree = screen.getByTestId("sidebar-subtree-im");
+    expect(subtree).toBeTruthy();
+    expect(screen.getByRole("link", { name: "飞书" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("link", { name: "飞书" }).querySelector('svg[data-im-platform="feishu"]')).not.toBeNull();
+    expect(screen.getByRole("link", { name: "微信" }).querySelector('svg[data-im-platform="weixin"]')).not.toBeNull();
+    expect(screen.getByRole("link", { name: "钉钉" }).querySelector('svg[data-im-platform="dingtalk"]')).not.toBeNull();
+    expect(screen.getByRole("link", { name: "QQ" }).querySelector('svg[data-im-platform="qq"]')).not.toBeNull();
+    expect(screen.queryByRole("link", { name: "企业微信" })).toBeNull();
+
+    expect(screen.getByTestId("sidebar-im-online-dot-feishu")).toBeTruthy();
+    expect(screen.getByTestId("sidebar-im-online-dot-qq")).toBeTruthy();
+    expect(screen.queryByTestId("sidebar-im-online-dot-weixin")).toBeNull();
+
+    // Degrades gracefully when rendered without a QueryClientProvider
+    cleanup();
+    renderSidebar("/im/weixin", false);
+    expect(screen.getByTestId("sidebar-subtree-im")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "飞书" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "微信" }).getAttribute("data-active")).toBe("true");
+    expect(screen.queryByTestId("sidebar-im-online-dot-feishu")).toBeNull();
+  });
+
+  it("auto-expands 技能 subtree (5 items matching skills.tsx PageTabs) and syncs active state with ?tab=", () => {
+    renderSidebar("/skills");
+    const subtree = screen.getByTestId("sidebar-subtree-skills");
+    expect(subtree).toBeTruthy();
+    const expected: Array<[string, string, string]> = [
+      ["内置技能", "/skills?tab=builtin", "nav-artifacts"],
+      ["官方技能库", "/skills?tab=official", "doc-bundle"],
+      ["技能市场", "/skills?tab=market", "nav-marketplace"],
+      ["统计", "/skills?tab=stats", "sys-analytics"],
+      ["我的技能", "/skills?tab=user", "nav-user"],
+    ];
+    for (const [label, href, iconId] of expected) {
+      const link = screen.getByRole("link", { name: label });
+      expect(link.getAttribute("href")).toBe(href);
+      expect(link.querySelector(`svg[data-hermes-icon="${iconId}"]`)).not.toBeNull();
+    }
+    expect(screen.getByRole("link", { name: "内置技能" }).getAttribute("data-active")).toBe("true");
+
+    cleanup();
+    renderSidebar("/skills?tab=stats");
+    expect(screen.getByRole("link", { name: "统计" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("link", { name: "内置技能" }).getAttribute("data-active")).toBeNull();
+  });
+
+  it("auto-expands 插件 subtree (2 items matching plugins.tsx PageTabs) and syncs active state with ?tab=", () => {
+    renderSidebar("/plugins");
+    const subtree = screen.getByTestId("sidebar-subtree-plugins");
+    expect(subtree).toBeTruthy();
+    const installedLink = screen.getByRole("link", { name: "已安装" });
+    const catalogLink = screen.getByRole("link", { name: "插件目录" });
+    expect(installedLink.getAttribute("href")).toBe("/plugins?tab=installed");
+    expect(catalogLink.getAttribute("href")).toBe("/plugins?tab=catalog");
+    expect(installedLink.querySelector('svg[data-hermes-icon="doc-bundle"]')).not.toBeNull();
+    expect(catalogLink.querySelector('svg[data-hermes-icon="nav-marketplace"]')).not.toBeNull();
+    expect(installedLink.getAttribute("data-active")).toBe("true");
+    expect(catalogLink.getAttribute("data-active")).toBeNull();
+
+    cleanup();
+    renderSidebar("/plugins?tab=catalog");
+    expect(screen.getByRole("link", { name: "插件目录" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("link", { name: "已安装" }).getAttribute("data-active")).toBeNull();
   });
 });
