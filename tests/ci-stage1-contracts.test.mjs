@@ -151,3 +151,45 @@ test("workspace package.json files do not keep unbacked eslint shell scripts", (
     );
   }
 });
+
+test("AGENTS.md, CLAUDE.md, docs/agents, and repo skills stay bounded and free of drifted references", () => {
+  const agentsMd = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
+  const claudeMd = readFileSync(new URL("../CLAUDE.md", import.meta.url), "utf8");
+
+  assert.ok(
+    agentsMd.length <= 12000,
+    `AGENTS.md must stay <= 12000 chars (got ${agentsMd.length})`,
+  );
+  assert.ok(
+    claudeMd.length <= 2048,
+    `CLAUDE.md must stay a thin pointer <= 2048 chars (got ${claudeMd.length})`,
+  );
+  assert.match(claudeMd, /AGENTS\.md/, "CLAUDE.md must point to AGENTS.md");
+
+  for (const rel of [
+    "../AGENTS.md",
+    "../CLAUDE.md",
+    "../docs/agents/README.md",
+    "../docs/agents/git-workflow.md",
+    "../.codex/skills/desktop-release-preflight/SKILL.md",
+    "../.codex/skills/desktop-release-sync-landing/SKILL.md",
+    "../.codex/skills/desktop-dual-repo-test/SKILL.md",
+  ]) {
+    const text = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.doesNotMatch(
+      text,
+      /Eynzof\/hermes-agent-cn-desktop-landing/,
+      `${rel} must use Hermes-Agent-CN-Community/hermes-agent-cn-desktop-landing`,
+    );
+    assert.doesNotMatch(
+      text,
+      /\bruntime-v0\.\d+|\bv0\.3\.\d+|Version:\s*0\.6\./,
+      `${rel} must not hardcode retired 0.x release pins`,
+    );
+    assert.doesNotMatch(
+      text,
+      /\b(?:runtime\.rs|release-runtime\.yml|release-desktop\.yml):\d+/,
+      `${rel} must cite symbol names instead of brittle line numbers`,
+    );
+  }
+});
