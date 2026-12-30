@@ -1,5 +1,6 @@
 use super::*;
 use crate::commands::connection::apply_managed_with;
+use crate::update_config::UpdateTestEnv;
 use tauri::{
     test::{mock_builder, mock_context, noop_assets},
     Manager,
@@ -37,8 +38,8 @@ enum UpdateRoute {
     SoftwareUpdate,
 }
 
-// Exercise the real prepared-update verifier and extractor without a download.
-pub(super) fn signed_update(program: &str) -> runtime::RuntimeUpdateManifest {
+// Keep the environment guard alive until the serialized test finishes verifying the update.
+pub(super) fn signed_update(program: &str) -> (runtime::RuntimeUpdateManifest, UpdateTestEnv) {
     use base64::Engine;
     use ed25519_dalek::{pkcs8::EncodePublicKey, Signer, SigningKey};
     use std::io::Write;
@@ -57,11 +58,7 @@ pub(super) fn signed_update(program: &str) -> runtime::RuntimeUpdateManifest {
         .verifying_key()
         .to_public_key_pem(Default::default())
         .unwrap();
-    fs::write(
-        crate::update_config::update_config_path(),
-        json!({"runtimePublicKeyPem": pem}).to_string(),
-    )
-    .unwrap();
+    let key_override = UpdateTestEnv::set("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
     let platform = runtime::current_platform();
     let arch = runtime::current_arch();
     let url = "https://example.invalid/runtime.zip";
@@ -71,7 +68,7 @@ pub(super) fn signed_update(program: &str) -> runtime::RuntimeUpdateManifest {
     );
     let signature =
         base64::engine::general_purpose::STANDARD.encode(key.sign(payload.as_bytes()).to_bytes());
-    runtime::RuntimeUpdateManifest {
+    let manifest = runtime::RuntimeUpdateManifest {
         schema_version: 2,
         channel: "stable".into(),
         runtime_version: version.into(),
@@ -87,7 +84,8 @@ pub(super) fn signed_update(program: &str) -> runtime::RuntimeUpdateManifest {
         source_commit: "fixture".into(),
         min_app_version: None,
         created_at: None,
-    }
+    };
+    (manifest, key_override)
 }
 
 async fn check_policy_drift(change: UpdateRoute) {
@@ -117,8 +115,9 @@ fi"#;
         .unwrap()
         .replace(r#"[ "$*" = "gateway --help" ] && exit 0"#, smoke)
         .replace("$0.", &format!("{}.", target.display()));
-    let update = if matches!(change, UpdateRoute::SoftwareUpdate) {
-        Some(signed_update(&script))
+    let (update, _key) = if matches!(change, UpdateRoute::SoftwareUpdate) {
+        let (manifest, key) = signed_update(&script);
+        (Some(manifest), Some(key))
     } else {
         let version = "1.0.3-cn.15";
         let previous = runtime::runtime_root()
@@ -131,7 +130,7 @@ fi"#;
         let mut record = runtime::read_current_record().unwrap();
         record.previous_runtime_version = Some(version.into());
         assert!(runtime::publish_record(record).ok);
-        None
+        (None, None)
     };
     let machine = f.base.join("machine");
     fs::create_dir(&machine).unwrap();
@@ -229,7 +228,7 @@ async fn round4_software_auto_rollback_keeps_the_update_policy_during_verificati
         fs::create_dir_all(previous.parent().unwrap()).unwrap();
         fs::copy(&current, &previous).unwrap();
         runtime::write_test_current_record(&previous);
-        let update = signed_update(&fs::read_to_string(current).unwrap());
+        let (update, _key) = signed_update(&fs::read_to_string(current).unwrap());
         let app = mock_app();
         let state = app.state::<AppState>();
         managed_env::TEST_MACHINE_DIR
