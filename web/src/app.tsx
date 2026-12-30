@@ -191,6 +191,7 @@ function BackendApp() {
               <Route path="/config" element={bound(<AdvancedRoute />)} />
               <Route path="/connection" element={bound(<AdvancedRoute />)} />
               <Route path="/webapp-access" element={bound(<AdvancedRoute />)} />
+              <Route path="/external-access" element={bound(<AdvancedRoute />)} />
               <Route path="/mobile-access" element={bound(<MobileAccessRoute />)} />
               <Route path="/kernel" element={bound(<AdvancedRoute />)} />
               <Route path="/background" element={bound(<BackgroundRoute />)} />

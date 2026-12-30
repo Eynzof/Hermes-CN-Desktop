@@ -19,6 +19,7 @@ import {
   ThemeSection,
 } from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
+import { ExternalAccessSection } from "./settings-external-access-section";
 import { WebappAccessSection } from "./settings-webapp-access-section";
 import { EnvironmentSection } from "./environment";
 import { EnvVarsSection } from "./env-vars";
@@ -31,6 +32,7 @@ type AdvancedSection =
   | "config"
   | "connection"
   | "webapp-access"
+  | "external-access"
   | "kernel"
   | "env"
   | "env-vars"
@@ -43,6 +45,7 @@ const SECTION_PATHS: Record<AdvancedSection, string> = {
   config: "/config",
   connection: "/connection",
   "webapp-access": "/webapp-access",
+  "external-access": "/external-access",
   kernel: "/kernel",
   env: "/env",
   "env-vars": "/env-vars",
@@ -56,6 +59,7 @@ const LEGACY_SECTION_PATHS: Record<string, AdvancedSection> = {
   "/advanced/config": "config",
   "/advanced/connection": "connection",
   "/advanced/webapp-access": "webapp-access",
+  "/advanced/external-access": "external-access",
   "/advanced/kernel": "kernel",
   "/advanced/env": "env",
   "/advanced/env-vars": "env-vars",
@@ -89,6 +93,11 @@ const SECTION_META: Record<AdvancedSection, { title: string; sub: string; tabs: 
     title: "远程网页访问",
     sub: "配置本机与远程浏览器访问地址、账号密码与会话控制。",
     tabs: <ConnectionAccessTabs active="webapp-access" />,
+  },
+  "external-access": {
+    title: "外部工具接入",
+    sub: "CLI、MCP、ACP 与本地接口",
+    tabs: <ConnectionAccessTabs active="external-access" />,
   },
   kernel: {
     title: "内核管理",
@@ -173,6 +182,7 @@ export function AdvancedRoute() {
       {section === "config" && <ConfigSection showHeading={false} />}
       {section === "connection" && <ConnectionSection showHeading={false} />}
       {section === "webapp-access" && <WebappAccessSection />}
+      {section === "external-access" && <ExternalAccessSection />}
       {section === "kernel" && <KernelSection showHeading={false} />}
       {section === "env" && <EnvironmentSection showHeading={false} />}
       {section === "env-vars" && <EnvVarsSection />}

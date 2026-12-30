@@ -61,6 +61,7 @@ export interface RailShortcutDef {
 export const CONNECTION_ACCESS_ROUTES = [
   "/connection",
   "/webapp-access",
+  "/external-access",
 ] as const;
 
 export function isConnectionAccessRoute(pathname: string): boolean {

@@ -92,6 +92,7 @@ describe("AdvancedSidebar H241 flattened 4-group 17-item IA", () => {
     ["/security", "安全与隐私"],
     ["/connection", "连接与访问"],
     ["/webapp-access", "连接与访问"],
+    ["/external-access", "连接与访问"],
     ["/background", "后台服务"],
     ["/kernel", "内核管理"],
     ["/config", "高级参数"],
@@ -158,8 +159,9 @@ describe("AdvancedSidebar H241 flattened 4-group 17-item IA", () => {
     const expected: Array<[string, string]> = [
       ["连接目标", "im-connect"],
       ["远程网页访问", "im-network"],
+      ["外部工具接入", "nav-external"],
     ];
-    expect(subtree.querySelectorAll("a")).toHaveLength(2);
+    expect(subtree.querySelectorAll("a")).toHaveLength(3);
     for (const [label, iconId] of expected) {
       const link = screen.getByRole("link", { name: label });
       expect(link.querySelector(`svg[data-hermes-icon="${iconId}"]`)).not.toBeNull();

@@ -152,6 +152,7 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
     path === "/config" ||
     path === "/connection" ||
     path === "/webapp-access" ||
+    path === "/external-access" ||
     path === "/kernel" ||
     path === "/env" ||
     path === "/env-vars" ||
