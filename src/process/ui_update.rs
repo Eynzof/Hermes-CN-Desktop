@@ -24,7 +24,6 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -41,13 +40,11 @@ const UI_ARTIFACT_HTTP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// still never collide on the same tempdir prefix.
 pub(super) const UI_STAGING_PREFIX: &str = ".installing-ui-";
 
-static UI_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) fn update_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .user_agent("hermes-agent-cn-desktop-ui-update")
-        .build()
-        .expect("valid UI update HTTP client")
-});
+}
 
 /// Signed UI update manifest. Field order is load-bearing: the Ed25519
 /// payload joins exactly these ten fields with `\n` (see
@@ -505,7 +502,13 @@ pub async fn check_ui_update() -> UiUpdateCheckResult {
         }
     };
 
-    match UI_HTTP_CLIENT
+    let pool = match crate::network_proxy::current() {
+        Ok(pool) => pool,
+        Err(code) => return err_check(code.into()),
+    };
+    match pool
+        .clients
+        .ui
         .get(&url)
         .header("X-Hermes-Desktop-Version", env!("CARGO_PKG_VERSION"))
         .header(reqwest::header::ACCEPT, "application/json")
@@ -645,7 +648,9 @@ pub async fn prepare_ui_update(manifest: &UiUpdateManifest) -> Result<(), String
     if runtime::file_sha256(&path).as_deref() == Some(&manifest.sha256.to_lowercase()) {
         return Ok(());
     }
-    let response = UI_HTTP_CLIENT
+    let response = crate::network_proxy::current()?
+        .clients
+        .ui
         .get(url)
         .timeout(UI_ARTIFACT_HTTP_TIMEOUT)
         .send()

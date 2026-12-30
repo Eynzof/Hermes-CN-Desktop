@@ -18,12 +18,11 @@ mod dingtalk;
 mod qq;
 mod wecom;
 
-static HTTP: LazyLock<Client> = LazyLock::new(|| {
-    Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .expect("valid IM onboarding HTTP client")
-});
+fn http() -> Result<Client, AppError> {
+    crate::network_proxy::current()
+        .map(|pool| pool.clients.im.clone())
+        .map_err(|code| AppError::Internal(code.into()))
+}
 
 static FLOWS: LazyLock<Mutex<HashMap<String, FlowState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -963,7 +962,7 @@ async fn feishu_registration_post(domain: &str, body: &[(&str, &str)]) -> Result
         feishu_accounts_base(domain),
         FEISHU_REGISTRATION_PATH
     );
-    let res = HTTP
+    let res = http()?
         .post(url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .form(body)
@@ -1068,7 +1067,10 @@ async fn probe_feishu_bot(credential: &FeishuCredential) -> (Option<String>, Opt
         "{}/open-apis/auth/v3/tenant_access_token/internal",
         feishu_open_base(&credential.domain)
     );
-    let Ok(resp) = HTTP
+    let Ok(client) = http() else {
+        return (None, None);
+    };
+    let Ok(resp) = client
         .post(token_url)
         .json(&serde_json::json!({
             "app_id": credential.app_id,
@@ -1092,7 +1094,7 @@ async fn probe_feishu_bot(credential: &FeishuCredential) -> (Option<String>, Opt
         "{}/open-apis/bot/v3/info",
         feishu_open_base(&credential.domain)
     );
-    let Ok(resp) = HTTP.get(bot_url).bearer_auth(access_token).send().await else {
+    let Ok(resp) = client.get(bot_url).bearer_auth(access_token).send().await else {
         return (None, None);
     };
     let Ok(bot_json) = resp.json::<Value>().await else {
@@ -1235,7 +1237,7 @@ async fn weixin_get(base_url: &str, endpoint: &str) -> Result<Value, AppError> {
         base_url.trim_end_matches('/'),
         endpoint.trim_start_matches('/')
     );
-    let res = HTTP
+    let res = http()?
         .get(url)
         .timeout(Duration::from_secs(35))
         .header("iLink-App-Id", "bot")

@@ -746,7 +746,19 @@ pub(crate) async fn acquire_pending(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    launch::spawn_for_admission(lock, env, record, cmd, &effective_path).await
+    let proxy = crate::network_proxy::gateway::prepare(&mut cmd, &gateway_home)
+        .map_err(|code| AppError::RuntimeUnavailable(code.into()))?;
+    let backend = launch::spawn_for_admission(lock, env, record, cmd, &effective_path).await?;
+    // Only pending proves this is our exact child, not a competing owner.
+    if let Some(meta) = backend
+        .handle
+        .managed_gateway
+        .as_ref()
+        .filter(|m| m.pending.is_some())
+    {
+        crate::network_proxy::gateway::record(meta, &proxy);
+    }
+    Ok(backend)
 }
 
 #[cfg(test)]

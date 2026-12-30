@@ -864,9 +864,18 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
     }
 }
 
-async fn check_dashboard_status(api_base_url: &str, token: Option<&str>) -> EnvironmentCheckItem {
+pub(crate) async fn check_dashboard_status(
+    api_base_url: &str,
+    token: Option<&str>,
+) -> EnvironmentCheckItem {
     let url = format!("{}/api/status", api_base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    static CLIENTS: std::sync::LazyLock<crate::network_proxy::GatewayClients> =
+        std::sync::LazyLock::new(|| {
+            crate::network_proxy::GatewayClients::new(|| {
+                reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+            })
+        });
+    let client = CLIENTS.for_url(api_base_url);
     let mut req = client.get(&url).timeout(std::time::Duration::from_secs(4));
     if let Some(token) = token {
         req = req.header("X-Hermes-Session-Token", token);

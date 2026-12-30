@@ -14,11 +14,8 @@ const ATTACHED_DASHBOARD_TIMEOUT: Duration = Duration::from_secs(5);
 static SESSION_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"__HERMES_SESSION_TOKEN__="([^"]+)""#).expect("valid session token regex")
 });
-static PROBE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
-        .build()
-        .expect("valid dashboard probe HTTP client")
+static PROBE_HTTP_CLIENT: LazyLock<crate::network_proxy::GatewayClients> = LazyLock::new(|| {
+    crate::network_proxy::GatewayClients::new(|| reqwest::Client::builder().timeout(PROBE_TIMEOUT))
 });
 static SESSION_TOKEN_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -27,11 +24,10 @@ static SESSION_TOKEN_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .build()
         .expect("valid dashboard session token HTTP client")
 });
-static ATTACHED_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(ATTACHED_DASHBOARD_TIMEOUT)
-        .build()
-        .expect("valid attached dashboard HTTP client")
+static ATTACHED_HTTP_CLIENT: LazyLock<crate::network_proxy::GatewayClients> = LazyLock::new(|| {
+    crate::network_proxy::GatewayClients::new(|| {
+        reqwest::Client::builder().timeout(ATTACHED_DASHBOARD_TIMEOUT)
+    })
 });
 
 fn probe_dashboard_port(api_base_url: &str) -> bool {
@@ -65,6 +61,7 @@ pub async fn probe_dashboard(api_base_url: &str) -> bool {
     let url = format!("{}/api/status", api_base_url);
 
     match PROBE_HTTP_CLIENT
+        .for_url(api_base_url)
         .get(&url)
         .header("Accept", "application/json")
         .send()
@@ -85,6 +82,7 @@ pub async fn probe_attached_dashboard(api_base_url: &str) -> bool {
 
     for attempt in 0..3 {
         match ATTACHED_HTTP_CLIENT
+            .for_url(api_base_url)
             .get(&url)
             .header("Accept", "application/json")
             .send()
@@ -154,6 +152,7 @@ pub async fn fetch_attached_dashboard_hermes_home(api_base_url: &str) -> Option<
 
     for attempt in 0..3 {
         match ATTACHED_HTTP_CLIENT
+            .for_url(api_base_url)
             .get(&url)
             .header("Accept", "application/json")
             .send()

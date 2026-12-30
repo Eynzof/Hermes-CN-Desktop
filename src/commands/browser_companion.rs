@@ -51,12 +51,12 @@ const COMPANION_TOKEN_HEADER: &str = "x-hermes-browser-token";
 
 type CompanionBody = Full<Bytes>;
 
-static PROXY_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("valid browser companion HTTP client")
+static PROXY_HTTP_CLIENT: LazyLock<crate::network_proxy::GatewayClients> = LazyLock::new(|| {
+    crate::network_proxy::GatewayClients::new(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(180))
+            .redirect(reqwest::redirect::Policy::none())
+    })
 });
 
 #[derive(Debug, Serialize)]
@@ -570,7 +570,7 @@ fn runtime_config_response(
 }
 
 async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Response<CompanionBody> {
-    let (base_url, auth) = {
+    let (base_url, auth, mode) = {
         let state = app.state::<AppState>();
         let inner = match state.inner.lock() {
             Ok(inner) => inner,
@@ -578,7 +578,11 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
                 return text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
             }
         };
-        (inner.api_base_url.clone(), inner.dashboard_auth())
+        (
+            inner.api_base_url.clone(),
+            inner.dashboard_auth(),
+            inner.connection_mode,
+        )
     };
     if base_url.trim().is_empty() {
         return text_response(StatusCode::SERVICE_UNAVAILABLE, "Hermes Core 尚未就绪");
@@ -608,7 +612,14 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
     };
 
     let mut upstream = match &auth {
-        DashboardAuth::Token(_) => PROXY_HTTP_CLIENT.request(method, &target),
+        DashboardAuth::Token(_) => {
+            let client = if mode == crate::connection::ConnectionMode::Remote {
+                PROXY_HTTP_CLIENT.for_url(&base_url)
+            } else {
+                &PROXY_HTTP_CLIENT.direct
+            };
+            client.request(method, &target)
+        }
         DashboardAuth::Oauth(session) => session.client().request(method, &target),
         // Browser Companion must never mint native local-gateway owner tickets (Astra P0-03).
         DashboardAuth::Unavailable | DashboardAuth::NativeGateway(_) => {

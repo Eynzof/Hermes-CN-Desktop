@@ -85,6 +85,7 @@ fn desktop_builder<R: tauri::Runtime>(
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(crate::network_proxy::NetworkProxyState::default())
         .manage(app_state);
     extend(builder)
 }
@@ -542,6 +543,10 @@ pub fn run_with_extensions(
             commands::fatal_error::fatal_error_and_exit,
             #[cfg(windows)]
             commands::microphone::windows_microphone_permission,
+            commands::proxy::proxy_get_status,
+            commands::proxy::proxy_test_draft,
+            commands::proxy::proxy_save_config,
+            commands::proxy::proxy_reset_to_system,
             commands::connection::get_connection_config,
             commands::connection::save_connection_config,
             commands::connection::probe_connection_config,

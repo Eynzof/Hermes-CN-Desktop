@@ -59,21 +59,19 @@ static REMOTE_PROXY_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("valid remote proxy client")
 });
 
-fn proxy_client(remote: bool) -> &'static reqwest::Client {
-    if remote {
+fn proxy_client(remote: bool, base: &str) -> &'static reqwest::Client {
+    if remote && !url::Url::parse(base).is_ok_and(|url| crate::network_proxy::loopback(&url)) {
         &REMOTE_PROXY_HTTP_CLIENT
     } else {
         &LOOPBACK_PROXY_HTTP_CLIENT
     }
 }
 
-static EXTERNAL_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) fn external_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .timeout(EXTERNAL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("valid external HTTP client")
-});
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApiCaller {
@@ -878,7 +876,7 @@ async fn api_request_impl_inner(
     let http_method = method.parse().unwrap_or(reqwest::Method::GET);
     let mut req = match &auth {
         ProxyAuth::Token(_) | ProxyAuth::NativeGateway(_) => {
-            let request = proxy_client(is_remote).request(http_method, &full_url);
+            let request = proxy_client(is_remote, &full_url).request(http_method, &full_url);
             if is_audio {
                 request.timeout(DASHBOARD_AUDIO_PROXY_TIMEOUT)
             } else {
@@ -1457,8 +1455,12 @@ pub async fn download_external_image_impl(
 ) -> Result<DownloadExternalImageResult, AppError> {
     use base64::Engine;
 
+    let snapshot =
+        crate::network_proxy::current().map_err(|code| AppError::Internal(code.into()))?;
     for redirect_count in 0..=MAX_EXTERNAL_IMAGE_REDIRECTS {
-        let response = EXTERNAL_HTTP_CLIENT
+        let response = snapshot
+            .clients
+            .external
             .get(target_url.clone())
             .header(
                 reqwest::header::ACCEPT,
@@ -1541,7 +1543,9 @@ pub async fn external_request_impl(
     input: ApiRequestInput,
     target_url: url::Url,
 ) -> Result<ApiRequestResult, AppError> {
-    external_request_impl_with_client(input, target_url, &EXTERNAL_HTTP_CLIENT).await
+    let snapshot =
+        crate::network_proxy::current().map_err(|code| AppError::Internal(code.into()))?;
+    external_request_impl_with_client(input, target_url, &snapshot.clients.external).await
 }
 
 async fn external_request_impl_with_client(
@@ -1664,7 +1668,7 @@ pub async fn upload_file_impl_with_gateway_ticket(
         api_base_url,
         session_token,
         gateway_ticket,
-        proxy_client(remote),
+        proxy_client(remote, api_base_url),
     )
     .await
 }
@@ -1756,7 +1760,10 @@ pub async fn upload_file(
         }
         BackendSnapshot::capture(&inner)
     };
-    let client = proxy_client(owner.mode == crate::connection::ConnectionMode::Remote);
+    let client = proxy_client(
+        owner.mode == crate::connection::ConnectionMode::Remote,
+        &owner.base_url,
+    );
     match &owner.auth {
         crate::state::DashboardAuth::Unavailable => Err(AppError::NotReady),
         crate::state::DashboardAuth::NativeGateway(native) => {

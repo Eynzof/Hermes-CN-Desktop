@@ -69,7 +69,7 @@ async fn registration_post(step: &str, body: &Value) -> Result<Value, AppError> 
         log::warn!("[im-onboarding] 钉钉扫码接口 {step} 失败：{reason}");
         AppError::Internal(NETWORK_ERROR.to_string())
     };
-    let res = HTTP.post(url).json(body).send().await.map_err(|err| {
+    let res = http()?.post(url).json(body).send().await.map_err(|err| {
         failed(if err.is_timeout() {
             "超时"
         } else {
@@ -428,7 +428,7 @@ fn open_to_all(env: &BTreeMap<String, String>, config: Option<&serde_yaml::Value
 /// 保存前用官方接口验一次密钥。验不过就不写配置，也不重启网关。
 pub(super) async fn verify(patch: &BTreeMap<String, String>) -> Result<(), AppError> {
     let value = |key: &str| unquoted(patch.get(key).map(String::as_str).unwrap_or_default());
-    let res = HTTP
+    let res = http()?
         .post(format!("{}/v1.0/oauth2/accessToken", open_api_base()))
         .json(&serde_json::json!({
             "appKey": value("DINGTALK_CLIENT_ID"),
