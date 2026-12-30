@@ -3,6 +3,7 @@ import type { CommandsCatalogResult } from "@hermes/protocol";
 import {
   buildSlashCatalog,
   filterSlashCatalog,
+  isReservedSwarmSlashCommand,
   parseSlashExecution,
 } from "./slash-catalog";
 
@@ -396,5 +397,81 @@ describe("parseSlashExecution", () => {
       name: "zerg",
       arg: "off",
     });
+  });
+
+  it("H278: enforces strict word boundaries for swarm reserved commands and conservatively blocks when remote catalog is not loaded", () => {
+    // Exact reserved tokens (case-insensitive, with or without args/leading space)
+    for (const input of [
+      "/swarm",
+      "/swarm on",
+      "  /SWARM\toff",
+      "/zerg",
+      "/zerg off",
+      "/sw",
+      "/sw on",
+      "/SW 并行扫描",
+    ]) {
+      expect(isReservedSwarmSlashCommand(input)).toBe(true);
+    }
+
+    // Strict word-boundary negative controls: must NEVER match similar words or paths
+    for (const input of [
+      "/swap",
+      "/swap 1 2",
+      "/switch",
+      "/switch dark",
+      "/swift",
+      "/swift build",
+      "/swagger",
+      "/swagger ui",
+      "/swarm-it",
+      "/sw/path/file.ts",
+      "/zergling",
+      "hello /swarm on",
+      "",
+    ]) {
+      expect(isReservedSwarmSlashCommand(input)).toBe(false);
+    }
+
+    // Static fallback catalog contains swarm/zerg, yet before remote sync confirms
+    // support (`remoteCatalogLoaded: false`) swarm tokens must conservatively resolve
+    // to client `unsupported_swarm` without touching negative controls.
+    const staticFallbackCatalog = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: false,
+    });
+    expect(
+      parseSlashExecution("/swarm on", staticFallbackCatalog, { remoteCatalogLoaded: false }),
+    ).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "on",
+    });
+    expect(
+      parseSlashExecution("/zerg off", staticFallbackCatalog, { remoteCatalogLoaded: false }),
+    ).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "off",
+    });
+    expect(
+      parseSlashExecution("/sw on", staticFallbackCatalog, { remoteCatalogLoaded: false }),
+    ).toEqual({
+      mode: "client",
+      action: "unsupported_swarm",
+      arg: "on",
+    });
+    expect(
+      parseSlashExecution("/swap 1 2", staticFallbackCatalog, { remoteCatalogLoaded: false }),
+    ).toBeNull();
+    expect(
+      parseSlashExecution("/switch dark", staticFallbackCatalog, { remoteCatalogLoaded: false }),
+    ).toBeNull();
+    expect(
+      parseSlashExecution("/swift build", staticFallbackCatalog, { remoteCatalogLoaded: false }),
+    ).toBeNull();
+    expect(
+      parseSlashExecution("/swagger ui", staticFallbackCatalog, { remoteCatalogLoaded: false }),
+    ).toBeNull();
   });
 });

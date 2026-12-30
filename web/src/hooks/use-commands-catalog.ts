@@ -15,6 +15,13 @@ export interface UseCommandsCatalogOptions {
 }
 
 export const CATALOG_FOCUS_REFETCH_MIN_GAP_MS = 2_000;
+export const CATALOG_ENSURE_SYNC_TIMEOUT_MS = 2_500;
+
+export interface EnsureCommandsCatalogResult {
+  commands: SlashCommandEntry[];
+  rawCatalog: CommandsCatalogResult | null;
+  synced: boolean;
+}
 
 const CATALOG_CACHE_TTL_MS = 60_000;
 const SKILLS_CHANGED_COALESCE_MS = 20;
@@ -29,6 +36,7 @@ const catalogCache = new Map<string, { data: CommandsCatalogResult | null; fetch
 const lastCatalogAttemptByKey = new Map<string, number>();
 const lastFocusCatalogAtByKey = new Map<string, number>();
 const inFlightCatalogCountByKey = new Map<string, number>();
+const inFlightPromiseByKey = new Map<string, Promise<CommandsCatalogResult | null>>();
 const latestSeqByKey = new Map<string, number>();
 const pendingTrailingRefreshByKey = new Map<string, PendingTrailingRefresh>();
 const trailingTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
@@ -40,6 +48,20 @@ let globalSeqCounter = 0;
 
 function normalizeProfileKey(profile?: string | null): string {
   return profile?.trim() || "default";
+}
+
+function isCatalogMethodUnsupportedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return typeof error === "string" && /method not found|unknown method|-32601/i.test(error);
+  }
+  const code = (error as { code?: unknown }).code;
+  if (code === -32601) return true;
+  if (typeof code === "number" && code !== -32601) return false;
+  const message =
+    error instanceof Error
+      ? error.message
+      : String((error as { message?: unknown }).message ?? "");
+  return /method not found|unknown method|-32601/i.test(message);
 }
 
 function nextSeqForKey(key: string): number {
@@ -262,6 +284,7 @@ export function __resetCommandsCatalogCacheForTests(): void {
   lastCatalogAttemptByKey.clear();
   lastFocusCatalogAtByKey.clear();
   inFlightCatalogCountByKey.clear();
+  inFlightPromiseByKey.clear();
   latestSeqByKey.clear();
   pendingTrailingRefreshByKey.clear();
   for (const timer of trailingTimerByKey.values()) {
@@ -311,6 +334,7 @@ export function useCommandsCatalog({
   }, []);
 
   const activeKeyRef = useRef(cacheKey);
+  const prevConnectionStateRef = useRef(connectionState);
   const latestRequestIdRef = useRef(0);
   if (activeKeyRef.current !== cacheKey) {
     activeKeyRef.current = cacheKey;
@@ -321,25 +345,32 @@ export function useCommandsCatalog({
     const cached = catalogCache.get(cacheKey);
     return cached && Date.now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS ? cached.data : null;
   });
+  const [synced, setSynced] = useState<boolean>(() => {
+    const cached = catalogCache.get(cacheKey);
+    return Boolean(cached && Date.now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS);
+  });
   const [loading, setLoading] = useState(false);
 
   const fetchCatalog = useCallback(
-    async (force = false) => {
+    async (force = false): Promise<CommandsCatalogResult | null> => {
       if (!enabled || connectionState !== "open" || typeof getCommandsCatalog !== "function") {
         if (mountedRef.current) setLoading(false);
-        return;
+        return null;
       }
       const requestKey = cacheKey;
       const cached = catalogCache.get(requestKey);
       if (!force && cached && Date.now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) {
         if (mountedRef.current && activeKeyRef.current === requestKey) {
           setRawCatalog(cached.data);
+          setSynced(true);
           setLoading(false);
         }
-        return;
+        return cached.data;
       }
-      if (!force && (inFlightCatalogCountByKey.get(requestKey) ?? 0) > 0) {
-        return;
+      if (!force) {
+        const existing = inFlightPromiseByKey.get(requestKey);
+        if (existing) return existing;
+        if ((inFlightCatalogCountByKey.get(requestKey) ?? 0) > 0) return null;
       }
 
       pendingTrailingRefreshByKey.delete(requestKey);
@@ -356,40 +387,62 @@ export function useCommandsCatalog({
       lastCatalogAttemptByKey.set(requestKey, Date.now());
       inFlightCatalogCountByKey.set(requestKey, (inFlightCatalogCountByKey.get(requestKey) ?? 0) + 1);
       setLoading(true);
-      try {
-        const result = await getCommandsCatalog({
-          sessionId,
-          cwd: cwd || undefined,
-          profile,
-        });
-        if (isFreshSeq()) {
-          catalogCache.set(requestKey, { data: result, fetchedAt: Date.now() });
-          notifyKeyStateListeners(requestKey, result);
+      let settled = false;
+      let runPromise: Promise<CommandsCatalogResult | null> | null = null;
+      runPromise = (async (): Promise<CommandsCatalogResult | null> => {
+        try {
+          const result = await getCommandsCatalog({
+            sessionId,
+            cwd: cwd || undefined,
+            profile,
+          });
+          if (isFreshSeq()) {
+            catalogCache.set(requestKey, { data: result, fetchedAt: Date.now() });
+            notifyKeyStateListeners(requestKey, result);
+            if (isCurrent()) {
+              setRawCatalog(result);
+              setSynced(true);
+            }
+          }
+          return result;
+        } catch (err) {
+          // Only cache null when Core permanently reports method-not-found (-32601).
+          // Transient disconnects/timeouts leave cache clear & synced=false so reconnect/retry self-heals.
+          if (isFreshSeq()) {
+            if (isCatalogMethodUnsupportedError(err)) {
+              catalogCache.set(requestKey, { data: null, fetchedAt: Date.now() });
+              notifyKeyStateListeners(requestKey, null);
+              if (isCurrent()) {
+                setRawCatalog(null);
+                setSynced(true);
+              }
+            } else if (isCurrent()) {
+              setRawCatalog(null);
+              setSynced(false);
+            }
+          }
+          return null;
+        } finally {
+          settled = true;
+          if (runPromise && inFlightPromiseByKey.get(requestKey) === runPromise) {
+            inFlightPromiseByKey.delete(requestKey);
+          }
+          const remaining = (inFlightCatalogCountByKey.get(requestKey) ?? 1) - 1;
+          if (remaining <= 0) {
+            inFlightCatalogCountByKey.delete(requestKey);
+            flushPendingTrailingRefresh(requestKey);
+          } else {
+            inFlightCatalogCountByKey.set(requestKey, remaining);
+          }
           if (isCurrent()) {
-            setRawCatalog(result);
+            setLoading(false);
           }
         }
-      } catch {
-        // Older Core or disconnected gateway: fall back cleanly to built-in catalog.
-        if (isFreshSeq()) {
-          catalogCache.set(requestKey, { data: null, fetchedAt: Date.now() });
-          notifyKeyStateListeners(requestKey, null);
-          if (isCurrent()) {
-            setRawCatalog(null);
-          }
-        }
-      } finally {
-        const remaining = (inFlightCatalogCountByKey.get(requestKey) ?? 1) - 1;
-        if (remaining <= 0) {
-          inFlightCatalogCountByKey.delete(requestKey);
-          flushPendingTrailingRefresh(requestKey);
-        } else {
-          inFlightCatalogCountByKey.set(requestKey, remaining);
-        }
-        if (isCurrent()) {
-          setLoading(false);
-        }
+      })();
+      if (!settled) {
+        inFlightPromiseByKey.set(requestKey, runPromise);
       }
+      return runPromise;
     },
     [cacheKey, connectionState, cwd, enabled, getCommandsCatalog, profile, sessionId],
   );
@@ -409,6 +462,7 @@ export function useCommandsCatalog({
     const onState = (data: CommandsCatalogResult | null) => {
       if (mountedRef.current && activeKeyRef.current === cacheKey) {
         setRawCatalog(data);
+        setSynced(true);
       }
     };
     let refetchers = activeRefetchersByKey.get(cacheKey);
@@ -440,14 +494,24 @@ export function useCommandsCatalog({
   }, [cacheKey, connectionState, enabled, fetchCatalog, getCommandsCatalog]);
 
   useEffect(() => {
+    const prevConn = prevConnectionStateRef.current;
+    prevConnectionStateRef.current = connectionState;
+    if (prevConn !== "open" && connectionState === "open") {
+      const existing = catalogCache.get(cacheKey);
+      if (existing && existing.data === null) {
+        catalogCache.delete(cacheKey);
+      }
+    }
     const cached = catalogCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) {
       setRawCatalog(cached.data);
+      setSynced(true);
       setLoading(false);
       return;
     }
     // Clear stale catalog from the previous profile/session immediately while the new scope loads.
     setRawCatalog(null);
+    setSynced(false);
     // Defer uncached slash-catalog RPC past the first paint frame so session
     // switches never contend with command discovery on the critical render path.
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
@@ -461,7 +525,7 @@ export function useCommandsCatalog({
       };
     }
     void fetchCatalog(false);
-  }, [cacheKey, fetchCatalog]);
+  }, [cacheKey, connectionState, fetchCatalog]);
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
@@ -494,10 +558,106 @@ export function useCommandsCatalog({
     [includeSessionCommands, rawCatalog, skillsAvailable],
   );
 
+  const ensureSynced = useCallback(
+    async (timeoutMs = CATALOG_ENSURE_SYNC_TIMEOUT_MS): Promise<EnsureCommandsCatalogResult> => {
+      const requestKey = activeKeyRef.current;
+      const toResult = (
+        data: CommandsCatalogResult | null,
+        didSync: boolean,
+      ): EnsureCommandsCatalogResult => ({
+        commands: buildSlashCatalog(data, {
+          skillsAvailable,
+          includeSessionCommands,
+        }),
+        rawCatalog: data,
+        synced: didSync,
+      });
+
+      const cached = catalogCache.get(requestKey);
+      if (cached && Date.now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) {
+        return toResult(cached.data, true);
+      }
+
+      if (!enabled || typeof getCommandsCatalog !== "function") {
+        return toResult(rawCatalog, synced);
+      }
+
+      let tempListener: ((data: CommandsCatalogResult | null) => void) | null = null;
+      const cleanupTempListener = () => {
+        if (!tempListener) return;
+        const listeners = keyStateListeners.get(requestKey);
+        listeners?.delete(tempListener);
+        if (listeners && listeners.size === 0) {
+          keyStateListeners.delete(requestKey);
+        }
+        tempListener = null;
+      };
+
+      let waitPromise: Promise<{ data: CommandsCatalogResult | null; didSync: boolean }>;
+      const existingInFlight = inFlightPromiseByKey.get(requestKey);
+      if (existingInFlight) {
+        waitPromise = existingInFlight.then((data) => ({
+          data,
+          didSync: data !== null || catalogCache.has(requestKey),
+        }));
+      } else if (connectionState === "open") {
+        waitPromise = fetchCatalog(false).then((data) => ({
+          data,
+          didSync: data !== null || catalogCache.has(requestKey),
+        }));
+      } else {
+        waitPromise = new Promise<{ data: CommandsCatalogResult | null; didSync: boolean }>(
+          (resolve) => {
+            tempListener = (data) => {
+              cleanupTempListener();
+              resolve({ data, didSync: true });
+            };
+            let listeners = keyStateListeners.get(requestKey);
+            if (!listeners) {
+              listeners = new Set();
+              keyStateListeners.set(requestKey, listeners);
+            }
+            listeners.add(tempListener);
+          },
+        );
+      }
+
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: CommandsCatalogResult | null; didSync: boolean }>(
+        (resolve) => {
+          timeoutId = setTimeout(() => {
+            cleanupTempListener();
+            resolve({ data: null, didSync: false });
+          }, Math.max(0, timeoutMs));
+        },
+      );
+
+      try {
+        const settled = await Promise.race([waitPromise, timeoutPromise]);
+        return toResult(settled.data, settled.didSync);
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+        cleanupTempListener();
+      }
+    },
+    [
+      connectionState,
+      enabled,
+      fetchCatalog,
+      getCommandsCatalog,
+      includeSessionCommands,
+      rawCatalog,
+      skillsAvailable,
+      synced,
+    ],
+  );
+
   return {
     commands,
     rawCatalog,
     loading,
+    synced,
     refetch: () => fetchCatalog(true),
+    ensureSynced,
   };
 }

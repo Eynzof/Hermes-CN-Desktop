@@ -566,4 +566,201 @@ describe("useCommandsCatalog cross-profile race & focus/external-import sync (R3
       vi.useRealTimers();
     }
   });
+
+  it("H278: ensureSynced joins/starts a single initial commands.catalog RPC and reports synced state cleanly", async () => {
+    let resolveCatalog!: (res: CommandsCatalogResult) => void;
+    const oldKernelCatalog = makeCatalog([]);
+    gatewayMocks.getCommandsCatalog.mockImplementationOnce(
+      () =>
+        new Promise<CommandsCatalogResult>((resolve) => {
+          resolveCatalog = resolve;
+        }),
+    );
+
+    const { result } = renderHook(() => useCommandsCatalog({ profile: "cold-sync" }));
+    expect(result.current.synced).toBe(false);
+    expect(result.current.rawCatalog).toBeNull();
+
+    // Calling ensureSynced before rAF fires starts exactly one RPC and resolves when it settles.
+    const syncPromise = result.current.ensureSynced(1_000);
+    expect(gatewayMocks.getCommandsCatalog).toHaveBeenCalledTimes(1);
+
+    // Second concurrent call shares the exact same in-flight RPC.
+    const secondSyncPromise = result.current.ensureSynced(1_000);
+    expect(gatewayMocks.getCommandsCatalog).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveCatalog(oldKernelCatalog);
+      await Promise.resolve();
+    });
+
+    const [firstRes, secondRes] = await Promise.all([syncPromise, secondSyncPromise]);
+    expect(firstRes.synced).toBe(true);
+    expect(firstRes.rawCatalog).toEqual(oldKernelCatalog);
+    expect(firstRes.commands.some((entry) => entry.token === "swarm")).toBe(false);
+    expect(secondRes.synced).toBe(true);
+    expect(secondRes.rawCatalog).toEqual(oldKernelCatalog);
+    await waitFor(() => expect(result.current.synced).toBe(true));
+    expect(gatewayMocks.getCommandsCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it("H278: ensureSynced resolves conservatively with rawCatalog=null on short timeout and recovers when gateway opens in time", async () => {
+    vi.useFakeTimers();
+    try {
+      gatewayMocks.connectionState = "closed";
+      const { result, rerender } = renderHook(() => useCommandsCatalog({ profile: "cold-timeout" }));
+
+      // Timeout while gateway stays closed -> returns synced=false, rawCatalog=null.
+      const timedOutPromise = result.current.ensureSynced(120);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(130);
+      });
+      const timedOut = await timedOutPromise;
+      expect(timedOut.synced).toBe(false);
+      expect(timedOut.rawCatalog).toBeNull();
+
+      // Now gateway opens while a new ensureSynced wait is active -> resolves with remote catalog.
+      const newKernelCatalog: CommandsCatalogResult = {
+        ...makeCatalog([]),
+        pairs: [
+          ["/new", "Start new"],
+          ["/swarm", "Swarm mode"],
+        ],
+        canon: { "/sw": "/swarm" },
+        commands: {
+          "/new": { desktop: null, slash_exec: true },
+          "/swarm": { desktop: null, slash_exec: true },
+        },
+        categories: [
+          {
+            name: "Session",
+            pairs: [
+              ["/new", "Start new"],
+              ["/swarm", "Swarm mode"],
+            ],
+          },
+        ],
+      };
+      gatewayMocks.getCommandsCatalog.mockResolvedValueOnce(newKernelCatalog);
+
+      const waitForOpenPromise = result.current.ensureSynced(500);
+      gatewayMocks.connectionState = "open";
+      rerender();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      const opened = await waitForOpenPromise;
+      expect(opened.synced).toBe(true);
+      expect(opened.rawCatalog).toEqual(newKernelCatalog);
+      expect(opened.commands.some((entry) => entry.token === "swarm")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("H278 P1-1: never locks 60s negative cache on transient failure and re-probes immediately after closed -> open reconnect", async () => {
+    const newKernelCatalog: CommandsCatalogResult = {
+      ...makeCatalog([]),
+      pairs: [
+        ["/new", "Start new"],
+        ["/swarm", "Swarm mode"],
+      ],
+      canon: { "/sw": "/swarm" },
+      commands: {
+        "/new": { desktop: null, slash_exec: true },
+        "/swarm": { desktop: null, slash_exec: true },
+      },
+      categories: [
+        {
+          name: "Session",
+          pairs: [
+            ["/new", "Start new"],
+            ["/swarm", "Swarm mode"],
+          ],
+        },
+      ],
+    };
+
+    // 1. Transient failure (disconnect/timeout) must NOT lock synced=true or 60s null cache.
+    gatewayMocks.getCommandsCatalog
+      .mockRejectedValueOnce(new Error("gateway disconnected"))
+      .mockResolvedValueOnce(newKernelCatalog);
+
+    const { result, rerender } = renderHook(() => useCommandsCatalog({ profile: "transient-retry" }));
+    const first = await result.current.ensureSynced(500);
+    expect(first.rawCatalog).toBeNull();
+    expect(first.synced).toBe(false);
+    expect(result.current.synced).toBe(false);
+
+    // Gateway reconnects (closed -> open) within <1s -> immediately fetches new kernel catalog.
+    gatewayMocks.connectionState = "closed";
+    rerender();
+    gatewayMocks.connectionState = "open";
+    rerender();
+
+    await waitFor(() => expect(result.current.rawCatalog).toEqual(newKernelCatalog));
+    expect(result.current.synced).toBe(true);
+    expect(result.current.commands.some((entry) => entry.token === "swarm")).toBe(true);
+    expect(gatewayMocks.getCommandsCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it("H278 P1-1: clears permanent -32601 negative cache on closed -> open reconnect so upgraded kernels self-heal immediately", async () => {
+    const notFound = Object.assign(new Error("Method not found: commands.catalog"), { code: -32601 });
+    const newKernelCatalog: CommandsCatalogResult = {
+      ...makeCatalog([]),
+      pairs: [
+        ["/new", "Start new"],
+        ["/swarm", "Swarm mode"],
+      ],
+      canon: { "/sw": "/swarm" },
+      commands: {
+        "/new": { desktop: null, slash_exec: true },
+        "/swarm": { desktop: null, slash_exec: true },
+      },
+      categories: [{ name: "Session", pairs: [["/new", "Start new"], ["/swarm", "Swarm mode"]] }],
+    };
+
+    gatewayMocks.getCommandsCatalog
+      .mockRejectedValueOnce(notFound)
+      .mockResolvedValueOnce(newKernelCatalog);
+
+    const { result, rerender } = renderHook(() => useCommandsCatalog({ profile: "legacy-upgrade" }));
+    const first = await result.current.ensureSynced(500);
+    expect(first.rawCatalog).toBeNull();
+    expect(first.synced).toBe(true);
+    // Same connection: negative cache avoids redundant RPC spam.
+    const cachedSecond = await result.current.ensureSynced(500);
+    expect(cachedSecond.synced).toBe(true);
+    expect(gatewayMocks.getCommandsCatalog).toHaveBeenCalledTimes(1);
+
+    // Reconnect (closed -> open): negative null cache is cleared and new kernel catalog is fetched.
+    gatewayMocks.connectionState = "closed";
+    rerender();
+    gatewayMocks.connectionState = "open";
+    rerender();
+
+    await waitFor(() => expect(result.current.rawCatalog).toEqual(newKernelCatalog));
+    expect(result.current.synced).toBe(true);
+    expect(gatewayMocks.getCommandsCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it("H278 P2-3: does not leak inFlightPromiseByKey when getCommandsCatalog throws synchronously", async () => {
+    const recoveredCatalog = makeCatalog(["/recovered"]);
+    gatewayMocks.getCommandsCatalog
+      .mockImplementationOnce(() => {
+        throw new Error("sync transport boom");
+      })
+      .mockResolvedValueOnce(recoveredCatalog);
+
+    const { result } = renderHook(() => useCommandsCatalog({ profile: "sync-throw" }));
+    const first = await result.current.ensureSynced(500);
+    expect(first.rawCatalog).toBeNull();
+    expect(first.synced).toBe(false);
+
+    // Subsequent ensureSynced must not be stuck on a leaked settled in-flight entry.
+    const second = await result.current.ensureSynced(500);
+    expect(second.synced).toBe(true);
+    expect(second.rawCatalog).toEqual(recoveredCatalog);
+    expect(gatewayMocks.getCommandsCatalog).toHaveBeenCalledTimes(2);
+  });
 });

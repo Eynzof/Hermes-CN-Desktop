@@ -160,6 +160,7 @@
   width: 100%;
   box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-height: 40px;
@@ -177,6 +178,11 @@
 }
 
 .bulkBar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
   height: var(--h-button-height-sm);
   padding: 0 12px;
   border: 1px solid var(--h-line);
@@ -185,6 +191,8 @@
   color: var(--h-text-2);
   cursor: pointer;
   font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
   font-family: var(--h-font-cn);
 }
 
@@ -198,16 +206,9 @@
   opacity: 0.52;
 }
 
-.bulkPrimary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--h-text) !important;
-}
+.bulkPrimary { color: var(--h-text) !important; }
 
 .bulkDanger {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
   color: var(--h-err) !important;
   margin-left: auto;
@@ -506,6 +507,7 @@
 }
 
 @container history-page (max-width: 780px) {
+  .bulkBar button { padding: 0 8px; }
   .colWorkspace { display: none; }
   .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 88px 124px 76px 28px; }
   .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 24px minmax(180px, 1fr) 80px 112px 72px 28px; gap: 8px; }

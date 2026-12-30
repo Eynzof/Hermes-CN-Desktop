@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import fs from "node:fs";
+import path from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -360,5 +362,28 @@ describe("HistoryRoute 5-state semantic icons", () => {
       (el) => el.textContent?.trim(),
     );
     expect(tabLabels).toEqual(["全部档案", "默认档案", "财务官", "研究员", "sandbox"]);
+  });
+
+  it("H278: keeps /history bulk toolbar 28px buttons single-line and wrappable at narrow viewports without overflow", () => {
+    const cssPath = path.resolve(process.cwd(), "src/routes/history.module.css");
+    const css = fs.readFileSync(cssPath, "utf8");
+
+    const bulkBarMatch = css.match(/\.bulkBar\s*\{([^}]*)\}/);
+    expect(bulkBarMatch?.[1]).toContain("flex-wrap: wrap");
+
+    const bulkButtonMatch = css.match(/\.bulkBar button\s*\{([^}]*)\}/);
+    expect(bulkButtonMatch?.[1]).toContain("white-space: nowrap");
+    expect(bulkButtonMatch?.[1]).toContain("flex-shrink: 0");
+    expect(bulkButtonMatch?.[1]).toContain("display: inline-flex");
+    expect(bulkButtonMatch?.[1]).toContain("align-items: center");
+    expect(bulkButtonMatch?.[1]).toContain("line-height: 1");
+
+    state.sessionsByProfile = {
+      default: [session("s-bulk-1", "批量操作会话")],
+    };
+    renderHistory();
+    fireEvent.click(screen.getByRole("button", { name: "批量操作" }));
+    expect(screen.getByRole("button", { name: "全选筛选结果" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "退出批量操作" })).toBeTruthy();
   });
 });
