@@ -2,7 +2,9 @@ import { atom } from "jotai";
 import type { ApprovalFileDiff } from "@hermes/protocol";
 import type { CanonicalApprovalChoice } from "@hermes/gateway-client";
 import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
+import { resolveSessionIdAliases } from "@/lib/session-map";
 import type {
+  ChatSessionRuntime,
   PendingApproval,
   PendingClarification,
   PendingSecretPrompt,
@@ -266,22 +268,177 @@ export const recordSettledDecisionAtom = atom(
   },
 );
 
+export type ClearSettledDecisionsTarget =
+  | string
+  | {
+      sessionId?: string | null;
+      sessionIds?: readonly (string | null | undefined)[];
+      profile?: string | null;
+    };
+
 export const clearSettledDecisionsForSessionAtom = atom(
   null,
-  (
-    get,
-    set,
-    target: string | { sessionId: string; profile?: string | null },
-  ) => {
-    const key =
+  (get, set, target: ClearSettledDecisionsTarget) => {
+    const profile =
       typeof target === "string"
-        ? settledDecisionsKey("default", target)
-        : settledDecisionsKey(target.profile, target.sessionId);
-    if (!key) return;
+        ? normalizeSettledProfile("default")
+        : normalizeSettledProfile(target.profile);
+    const rawIds =
+      typeof target === "string"
+        ? [target]
+        : [target.sessionId, ...(target.sessionIds ?? [])];
+
+    const keysToDelete = new Set<string>();
+    for (const rawId of rawIds) {
+      const cleanId = rawId?.trim();
+      if (!cleanId) continue;
+      for (const alias of resolveSessionIdAliases(cleanId, { includeExpired: true })) {
+        const key = settledDecisionsKey(profile, alias);
+        if (key) keysToDelete.add(key);
+      }
+    }
+    if (keysToDelete.size === 0) return;
+
     const map = get(settledDecisionsBySessionAtom);
-    if (!(key in map)) return;
-    const next = { ...map };
-    delete next[key];
-    set(settledDecisionsBySessionAtom, next);
+    let changed = false;
+    let next: Record<string, SettledDecision[]> | null = null;
+    for (const key of keysToDelete) {
+      if (!(key in map)) continue;
+      if (!next) next = { ...map };
+      delete next[key];
+      changed = true;
+    }
+    if (changed && next) {
+      set(settledDecisionsBySessionAtom, next);
+    }
   },
 );
+
+export function hasPendingDecisionCards(
+  runtime:
+    | Pick<ChatSessionRuntime, "pendingApprovals" | "pendingClarifications" | "pendingSecrets">
+    | undefined,
+): boolean {
+  if (!runtime) return false;
+  return (
+    runtime.pendingApprovals.length > 0 ||
+    (runtime.pendingClarifications?.length ?? 0) > 0 ||
+    (runtime.pendingSecrets?.length ?? 0) > 0
+  );
+}
+
+/**
+ * Returns true when a gateway event transitions a session out of an active turn
+ * into a terminal/idle state with no remaining pending decision cards.
+ */
+export function shouldClearSettledOnTurnTransition(
+  before: ChatSessionRuntime | undefined,
+  after: ChatSessionRuntime | undefined,
+  eventType?: string,
+): boolean {
+  if (!after || after === before) return false;
+  if (hasPendingDecisionCards(after)) return false;
+
+  const wasStreaming =
+    before?.streamStatus === "streaming" || before?.streamStatus === "connecting";
+  const isTerminalStatus =
+    after.streamStatus === "idle" ||
+    after.streamStatus === "complete" ||
+    after.streamStatus === "error";
+
+  if (wasStreaming && isTerminalStatus) {
+    return true;
+  }
+
+  if (
+    (eventType === "message.complete" ||
+      eventType === "error" ||
+      eventType === "turn.failed") &&
+    after.lastActivityAt !== before?.lastActivityAt &&
+    isTerminalStatus
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export interface TimelineDecisionBoundaryMessage {
+  role: string;
+  status?: string;
+  createdAt: number;
+  compacted?: boolean;
+  stats?: { durationMs?: number };
+}
+
+/**
+ * Latest wall-clock boundary (epoch ms) across non-compacted user messages and
+ * completed assistant replies. Settled decisions strictly older than this
+ * boundary belong to an earlier turn and must not render beneath newer messages.
+ */
+export function latestSettledDecisionBoundaryAt(
+  messages: readonly TimelineDecisionBoundaryMessage[] | undefined,
+): number | undefined {
+  if (!messages?.length) return undefined;
+  let latest: number | undefined;
+  for (const message of messages) {
+    if (message.compacted) continue;
+    if (
+      typeof message.createdAt !== "number" ||
+      !Number.isFinite(message.createdAt) ||
+      message.createdAt <= 0
+    ) {
+      continue;
+    }
+    let boundaryAt: number | undefined;
+    if (message.role === "user") {
+      boundaryAt = message.createdAt;
+    } else if (message.role === "assistant" && message.status !== "streaming") {
+      const durationMs =
+        typeof message.stats?.durationMs === "number" &&
+        Number.isFinite(message.stats.durationMs) &&
+        message.stats.durationMs > 0
+          ? message.stats.durationMs
+          : 0;
+      boundaryAt = message.createdAt + durationMs;
+    }
+    if (boundaryAt !== undefined && (latest === undefined || boundaryAt > latest)) {
+      latest = boundaryAt;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Render-time safety net for `DetailPendingOverlays`: when no pending cards are
+ * active, drops any settled decision that predates the latest completed
+ * assistant reply / user message (or the latest settled turn when idle).
+ */
+export function filterVisibleSettledDecisions(
+  decisions: readonly SettledDecision[],
+  options: {
+    hasPendingCards: boolean;
+    latestTimelineBoundaryAt?: number;
+    runtimeIsBusy?: boolean;
+    settledTurnAt?: number;
+  },
+): SettledDecision[] {
+  if (decisions.length === 0) return [];
+  if (options.hasPendingCards) return [...decisions];
+  const timelineBoundary = options.latestTimelineBoundaryAt;
+  const settledTurnBoundary =
+    !options.runtimeIsBusy &&
+    typeof options.settledTurnAt === "number" &&
+    Number.isFinite(options.settledTurnAt)
+      ? options.settledTurnAt
+      : undefined;
+  return decisions.filter((decision) => {
+    if (timelineBoundary !== undefined && decision.settledAt < timelineBoundary) {
+      return false;
+    }
+    if (settledTurnBoundary !== undefined && decision.settledAt <= settledTurnBoundary) {
+      return false;
+    }
+    return true;
+  });
+}
