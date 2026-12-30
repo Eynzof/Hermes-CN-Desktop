@@ -178,6 +178,59 @@ export function safeWriteUiValueDurable(key: string, value: unknown): Promise<bo
   }
 }
 
+export function safeRemoveUiValueDurable(key: string): Promise<boolean> {
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(uiStore, "removeUiValueDurable") &&
+      typeof uiStore.removeUiValueDurable === "function"
+    ) {
+      return uiStore.removeUiValueDurable(key);
+    }
+    return Promise.resolve(safeRemoveUiValue(key));
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+export function safeRunTelemetryTransaction<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(uiStore, "runTelemetryTransaction") &&
+      typeof uiStore.runTelemetryTransaction === "function"
+    ) {
+      return uiStore.runTelemetryTransaction(fn);
+    }
+  } catch {}
+  return fn();
+}
+
+export function safePatchUiCacheOnly(
+  updates?: Record<string, unknown>,
+  removals?: readonly string[],
+  notifyKeys?: readonly string[],
+): void {
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(uiStore, "patchUiCacheOnly") &&
+      typeof uiStore.patchUiCacheOnly === "function"
+    ) {
+      uiStore.patchUiCacheOnly(updates, removals, notifyKeys);
+    }
+  } catch {}
+}
+
+export function safeHasNativeUiKvPersistence(): boolean {
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(uiStore, "hasNativeUiKvPersistence") &&
+      typeof uiStore.hasNativeUiKvPersistence === "function" &&
+      uiStore.hasNativeUiKvPersistence()
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function safePeekUiValue(key: string): unknown {
   try {
     if (

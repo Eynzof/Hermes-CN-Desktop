@@ -88,7 +88,20 @@ vi.mock("./ui-store", async (importOriginal) => {
 const mockedFetch = vi.mocked(fetchExternalJSON);
 const mockedGetTurnStatsWindow = vi.mocked(getUiTurnStatsWindow);
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() { return store.size; },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => { store.delete(k); },
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+  };
+}
+
 beforeEach(() => {
+  vi.stubGlobal("localStorage", createMemoryStorage());
   __resetUiStoreForTests({});
   __resetTelemetryGateForTests();
   __resetFeatureTelemetryForTests();
@@ -97,6 +110,10 @@ beforeEach(() => {
   mockedFetch.mockResolvedValue({});
   mockedGetTurnStatsWindow.mockReset();
   mockedGetTurnStatsWindow.mockResolvedValue([]);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("isPingDue", () => {

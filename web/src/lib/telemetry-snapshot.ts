@@ -332,10 +332,17 @@ export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
     const activeImCounts = new Map<TelemetryFeatureId, number>();
     let mobileActive = 0;
     const seenSessionIds = new Set<string>();
-    const sessionSources = [
-      queryClient.getQueryData<unknown>(["sessions", activeProfile]),
-      queryClient.getQueryData<unknown>(["sessions"]),
-    ].filter((data) => data !== undefined && data !== null);
+    const sessionSources: unknown[] = [];
+    if (typeof queryClient.getQueriesData === "function") {
+      for (const [, data] of queryClient.getQueriesData<unknown>({ queryKey: ["sessions", activeProfile] })) {
+        if (data !== undefined && data !== null) sessionSources.push(data);
+      }
+    } else {
+      const exactScoped = queryClient.getQueryData<unknown>(["sessions", activeProfile]);
+      if (exactScoped !== undefined && exactScoped !== null) sessionSources.push(exactScoped);
+    }
+    const unkeyedSessions = queryClient.getQueryData<unknown>(["sessions"]);
+    if (unkeyedSessions !== undefined && unkeyedSessions !== null) sessionSources.push(unkeyedSessions);
     for (const data of sessionSources) {
       const sessions = Array.isArray(data)
         ? data

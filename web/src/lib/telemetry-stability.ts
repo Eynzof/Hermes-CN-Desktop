@@ -17,11 +17,13 @@ import {
   getTelemetryToggleEpoch,
   safeAddDocumentListener,
   safeAddWindowListener,
+  safeSubscribeUiStore,
   safeUiStoreGeneration,
   subscribeTelemetryGateChange,
 } from "./telemetry-gate";
 import {
   clearPendingBatchUnpersisted,
+  isPlausibleTimestamp,
   LEGACY_STABILITY_BUCKET_KEY,
   LEGACY_STABILITY_LAST_REPORTED_KEY,
   markPendingBatchUnpersisted,
@@ -170,6 +172,13 @@ let dirtyGeneration = -1;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let windowLifecycleInstalled = false;
 let documentLifecycleInstalled = false;
+let hydrationRecoveryInstalled = false;
+/** Retryable copy of an uncommitted frozen delta so failed freezes survive profile reload (R3 P1-5). */
+let uncommittedFrozen: {
+  epoch: number;
+  batch: StoredPendingStabilityBatch;
+  dirtySnapshot: Map<string, StabilityErrorBucket>;
+} | null = null;
 
 function cancelPersistTimer(): void {
   if (persistTimer !== null) {
@@ -178,14 +187,47 @@ function cancelPersistTimer(): void {
   }
 }
 
+function ensureHydrationRecovery(): void {
+  if (hydrationRecoveryInstalled) return;
+  hydrationRecoveryInstalled = true;
+  safeSubscribeUiStore(() => {
+    if (uncommittedFrozen) syncDirtyState();
+  });
+}
+
 function syncDirtyState(): void {
   const epoch = getTelemetryToggleEpoch();
   const gen = safeUiStoreGeneration();
-  if (dirtyEpoch !== epoch || dirtyGeneration !== gen) {
+  if (dirtyEpoch !== epoch) {
     cancelPersistTimer();
     dirtyDeltas.clear();
+    uncommittedFrozen = null;
     dirtyEpoch = epoch;
     dirtyGeneration = gen;
+    return;
+  }
+  if (dirtyGeneration !== gen) {
+    cancelPersistTimer();
+    dirtyDeltas.clear();
+    dirtyGeneration = gen;
+    if (uncommittedFrozen && uncommittedFrozen.epoch === epoch && canRecordTelemetry()) {
+      const v3 = readGlobalV3State();
+      const alreadyPersisted =
+        v3.stabilityPending?.batchId === uncommittedFrozen.batch.batchId ||
+        (typeof v3.stabilityLastSentAt === "number" && v3.stabilityLastSentAt >= uncommittedFrozen.batch.periodEndMs);
+      if (!alreadyPersisted) {
+        for (const [k, delta] of uncommittedFrozen.dirtySnapshot) {
+          const cur = dirtyDeltas.get(k);
+          dirtyDeltas.set(k, {
+            category: delta.category,
+            error_code: delta.error_code,
+            count: clampCount((cur?.count ?? 0) + delta.count),
+          });
+        }
+        if (dirtyDeltas.size > 0) schedulePersist();
+      }
+      uncommittedFrozen = null;
+    }
   }
 }
 
@@ -238,7 +280,17 @@ export function flushStabilityTelemetryBucket(now = Date.now()): void {
   cancelPersistTimer();
   try {
     syncDirtyState();
-    if (dirtyDeltas.size === 0 || !canRecordTelemetry()) return;
+    if (!canRecordTelemetry()) return;
+    if (dirtyDeltas.size === 0) {
+      if (
+        uncommittedFrozen &&
+        uncommittedFrozen.epoch === getTelemetryToggleEpoch() &&
+        readGlobalV3State(now).stabilityPending?.batchId === uncommittedFrozen.batch.batchId
+      ) {
+        updateGlobalV3State((current) => current, now);
+      }
+      return;
+    }
     const snapshot = new Map(dirtyDeltas);
     const wrote = updateGlobalV3State((current) => {
       const base = parseStoredBuckets(current.stability);
@@ -312,6 +364,7 @@ export function recordStabilityError(category: StabilityCategory, errorCode: str
 export function clearStabilityTelemetryState(): void {
   cancelPersistTimer();
   dirtyDeltas.clear();
+  uncommittedFrozen = null;
   dirtyEpoch = getTelemetryToggleEpoch();
   dirtyGeneration = safeUiStoreGeneration();
   invalidateActiveUpdateStage();
@@ -331,17 +384,20 @@ export function snapshotStabilityErrorsForReport(): {
   return { errors, counts };
 }
 
-/** Durably freeze a bounded pending stability batch before POST (R2 P1-4). */
+/**
+ * Durably freeze a bounded pending stability batch before POST (R2 P1-4, R3 P1-4/P1-5).
+ * Always returns the ORIGINAL immutable candidate batch.
+ */
 export async function freezeStabilityPendingBatchDurable(input: {
   periodStartMs: number;
   periodEndMs: number;
   now: number;
 }): Promise<{ batch: StoredPendingStabilityBatch; durable: boolean } | null> {
   if (!canRecordTelemetry()) return null;
-  const existingPending = readGlobalV3State().stabilityPending;
-  if (existingPending) return { batch: existingPending, durable: true };
+  if (readGlobalV3State(input.now).stabilityPending) return null;
 
   syncDirtyState();
+  const startEpoch = getTelemetryToggleEpoch();
   const { errors } = snapshotStabilityErrorsForReport();
   if (errors.length === 0) return null;
   const pendingDirty = new Map(dirtyDeltas);
@@ -356,8 +412,13 @@ export async function freezeStabilityPendingBatchDurable(input: {
   };
 
   markPendingBatchUnpersisted(batch.batchId);
+  uncommittedFrozen = { epoch: startEpoch, batch, dirtySnapshot: pendingDirty };
+  ensureHydrationRecovery();
+
+  let wroteCandidate = false;
   const durable = await updateGlobalV3StateDurable((current) => {
     if (current.stabilityPending) return current;
+    wroteCandidate = true;
     const live = parseStoredBuckets(current.stability);
     for (const [k, delta] of pendingDirty) {
       const existing = live.get(k);
@@ -380,8 +441,32 @@ export async function freezeStabilityPendingBatchDurable(input: {
     return { ...current, stability: serializeBucketMap(live), stabilityPending: batch };
   }, input.now);
 
-  if (durable) clearPendingBatchUnpersisted(batch.batchId);
-  return { batch: readGlobalV3State().stabilityPending ?? batch, durable };
+  if (!wroteCandidate) {
+    clearPendingBatchUnpersisted(batch.batchId);
+    if (uncommittedFrozen?.batch.batchId === batch.batchId) uncommittedFrozen = null;
+    if (startEpoch === getTelemetryToggleEpoch()) {
+      for (const [k, delta] of pendingDirty) {
+        const cur = dirtyDeltas.get(k);
+        dirtyDeltas.set(k, {
+          category: delta.category,
+          error_code: delta.error_code,
+          count: clampCount((cur?.count ?? 0) + delta.count),
+        });
+      }
+      if (dirtyDeltas.size > 0) schedulePersist();
+    }
+    return null;
+  }
+
+  if (durable) {
+    if (readGlobalV3State(input.now).stabilityPending?.batchId === batch.batchId) {
+      clearPendingBatchUnpersisted(batch.batchId);
+    }
+    if (uncommittedFrozen?.batch.batchId === batch.batchId) uncommittedFrozen = null;
+  } else if (startEpoch !== getTelemetryToggleEpoch()) {
+    if (uncommittedFrozen?.batch.batchId === batch.batchId) uncommittedFrozen = null;
+  }
+  return { batch, durable };
 }
 
 export async function persistExistingStabilityPendingDurable(
@@ -390,15 +475,67 @@ export async function persistExistingStabilityPendingDurable(
   clearRetry = false,
 ): Promise<boolean> {
   markPendingBatchUnpersisted(batch.batchId);
+  let wrote = false;
   const durable = await updateGlobalV3StateDurable((current) => {
+    if (current.stabilityPending && current.stabilityPending.batchId !== batch.batchId) return current;
+    wrote = true;
     const { stabilityRetry: _r, ...rest } = current;
     return {
       ...(clearRetry ? rest : current),
       stabilityPending: batch,
     };
   }, now);
-  if (durable) clearPendingBatchUnpersisted(batch.batchId);
-  return durable;
+  if (durable && wrote) {
+    if (readGlobalV3State(now).stabilityPending?.batchId === batch.batchId) {
+      clearPendingBatchUnpersisted(batch.batchId);
+    }
+    if (uncommittedFrozen?.batch.batchId === batch.batchId) uncommittedFrozen = null;
+  }
+  return durable && wrote;
+}
+
+/**
+ * Atomically replace or clear a 413-rejected stability pending batch while requeuing
+ * omitted counts back into live storage (R3 P1-4, P2-3).
+ */
+export async function compactAndPersistStabilityPendingDurable(
+  prevBatchId: string,
+  compacted: StoredPendingStabilityBatch | null,
+  omitted: readonly StoredStabilityBucket[],
+  now: number,
+): Promise<boolean> {
+  if (compacted) markPendingBatchUnpersisted(compacted.batchId);
+  let wrote = false;
+  const durable = await updateGlobalV3StateDurable((current) => {
+    if (!current.stabilityPending || current.stabilityPending.batchId !== prevBatchId) return current;
+    wrote = true;
+    const live = parseStoredBuckets(current.stability);
+    for (const item of omitted) {
+      if (!VALID_STABILITY_CATEGORIES.has(item.category)) continue;
+      const category = item.category as StabilityCategory;
+      const errorCode = sanitizeStabilityErrorCode(item.error_code);
+      const count = clampCount(item.count);
+      if (count < 1) continue;
+      const key = bucketKey(category, errorCode);
+      const existing = live.get(key);
+      if (!existing && live.size >= MAX_STABILITY_BUCKETS) continue;
+      live.set(key, { category, error_code: errorCode, count: clampCount((existing?.count ?? 0) + count) });
+    }
+    const { stabilityPending: _p, stabilityRetry: _r, ...rest } = current;
+    return {
+      ...rest,
+      stability: serializeBucketMap(live),
+      ...(compacted ? { stabilityPending: compacted } : {}),
+    };
+  }, now);
+  if (durable && wrote) {
+    clearPendingBatchUnpersisted(prevBatchId);
+    if (uncommittedFrozen?.batch.batchId === prevBatchId) uncommittedFrozen = null;
+    if (compacted && readGlobalV3State(now).stabilityPending?.batchId === compacted.batchId) {
+      clearPendingBatchUnpersisted(compacted.batchId);
+    }
+  }
+  return durable && wrote;
 }
 
 /** Discard a corrupt, empty, pre-consent, or unshrinkable stability batch WITHOUT advancing cursor. */
@@ -416,7 +553,8 @@ export function acknowledgeStabilityPendingBatch(batchId: string, now = Date.now
     const pending = current.stabilityPending;
     if (!pending || pending.batchId !== batchId) return current;
     acked = true;
-    const nextCursor = Math.max(current.stabilityLastSentAt ?? 0, pending.periodEndMs);
+    const prevCursor = isPlausibleTimestamp(current.stabilityLastSentAt, now) ?? 0;
+    const nextCursor = Math.max(prevCursor, pending.periodEndMs);
     const { stabilityPending: _p, stabilityRetry: _r, ...rest } = current;
     return {
       ...rest,
@@ -424,7 +562,10 @@ export function acknowledgeStabilityPendingBatch(batchId: string, now = Date.now
       stabilityLastReceiptUtcDay: telemetryUtcDay(now),
     };
   }, now);
-  if (acked) clearPendingBatchUnpersisted(batchId);
+  if (acked) {
+    clearPendingBatchUnpersisted(batchId);
+    if (uncommittedFrozen?.batch.batchId === batchId) uncommittedFrozen = null;
+  }
   return acked;
 }
 
@@ -508,7 +649,15 @@ export function observeSoftwareUpdateTransition(
   const nextStage = phaseToStage(next.phase);
 
   if (prev.phase === next.phase) {
-    if (nextStage && activeUpdateStage && activeUpdateStage.stage === nextStage) {
+    // R3 P2-4: Same-phase component handoffs apply ONLY to multi-component stages
+    // (`download`/`install`), never to an explicit `check` (so repeated `checking`
+    // snapshots carrying stale `runtime` never split one failed UI check into two events).
+    if (
+      (nextStage === "download" || nextStage === "install") &&
+      activeUpdateStage &&
+      activeUpdateStage.stage === nextStage &&
+      !activeUpdateStage.fromExplicitRequest
+    ) {
       const nextExplicit = explicitComponentOf(next.currentComponent);
       if (nextExplicit && nextExplicit !== activeUpdateStage.component) {
         const finished = activeUpdateStage;
@@ -624,6 +773,7 @@ export function observeSoftwareUpdateTransition(
 export function __resetStabilityTelemetryForTests(): void {
   cancelPersistTimer();
   dirtyDeltas.clear();
+  uncommittedFrozen = null;
   dirtyEpoch = -1;
   dirtyGeneration = -1;
   windowLifecycleInstalled = false;

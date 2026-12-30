@@ -68,7 +68,20 @@ vi.mock("./transport", () => ({
 
 const mockedFetch = vi.mocked(fetchExternalJSON);
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() { return store.size; },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => { store.delete(k); },
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+  };
+}
+
 beforeEach(() => {
+  vi.stubGlobal("localStorage", createMemoryStorage());
   __resetDemoFlagForTests();
   __resetUiStoreForTests({});
   __resetTelemetryGateForTests();

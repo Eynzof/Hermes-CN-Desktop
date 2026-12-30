@@ -479,7 +479,7 @@ export function createTokenUsageAggregator() {
       const nextModelMetrics = tryAddMetrics(existing, metrics);
       const nextTotals = tryAddMetrics(totals, metrics);
       if (!nextModelMetrics || !nextTotals) continue;
-      byModel.set(key, { ...nextModelMetrics, provider, model });
+      byModel.set(key, { provider, model, ...nextModelMetrics });
       totals = nextTotals;
     }
   }
