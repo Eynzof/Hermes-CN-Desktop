@@ -869,4 +869,59 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     fireEvent.click(screen.getByRole("menuitem", { name: "固定到上方" }));
     expect(pinnedSection.querySelector('[data-session-id="s-pin-me"]')).toBeTruthy();
   });
+
+  it("H269 P1: 真实派发 pointerdown + click 二次点击同一行「更多操作」按钮可干净收起菜单，不会关闭后立刻重开", () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    state.sessions = [
+      row("s-toggle-a", "测试二次点击关闭甲", "default", { last_active: nowSec - 10 }),
+      row("s-toggle-b", "测试二次点击关闭乙", "default", { last_active: nowSec - 60 }),
+    ];
+
+    const { container } = renderSidebar();
+    const rowA = container.querySelector('[data-session-id="s-toggle-a"]') as HTMLElement;
+    const rowB = container.querySelector('[data-session-id="s-toggle-b"]') as HTMLElement;
+    const moreA = rowA.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement;
+    const moreB = rowB.querySelector('button[aria-label="更多操作"]') as HTMLButtonElement;
+
+    // 1st click: pointerdown + click opens menu on rowA
+    act(() => {
+      moreA.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      fireEvent.click(moreA);
+    });
+    expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
+    expect(moreA.getAttribute("data-state")).toBe("open");
+
+    // 2nd click on the same open trigger (separate pointerdown tick then click tick, mirroring Chromium):
+    // must keep menu open across pointerdown and cleanly close it on click (NOT reopen!).
+    const svgInsideA = moreA.querySelector("svg") as SVGElement;
+    act(() => {
+      svgInsideA.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
+    act(() => {
+      fireEvent.click(moreA);
+    });
+    expect(screen.queryByTestId("workbench-session-context-menu")).toBeNull();
+    expect(moreA.getAttribute("data-state")).toBeNull();
+
+    // Re-open on rowA, then click rowB's trigger -> switches cleanly to rowB
+    act(() => {
+      moreA.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      fireEvent.click(moreA);
+    });
+    expect(rowA.getAttribute("data-menu-open")).toBe("true");
+    act(() => {
+      moreB.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      fireEvent.click(moreB);
+    });
+    expect(screen.getByTestId("workbench-session-context-menu")).toBeTruthy();
+    expect(rowA.getAttribute("data-menu-open")).toBeNull();
+    expect(rowB.getAttribute("data-menu-open")).toBe("true");
+  });
 });

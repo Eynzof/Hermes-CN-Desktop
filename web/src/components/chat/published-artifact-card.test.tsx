@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
@@ -572,5 +574,23 @@ describe("PublishedArtifactCard in MessageBubble", () => {
     );
     expect(titleEl.parentElement?.contains(kindBadge)).toBe(false);
     expect(titleEl.parentElement?.contains(versionBadge)).toBe(false);
+  });
+
+  it("H269 P2: allows trailing badges and 查看产物 to wrap cleanly inside narrow <=360px container so 960x680 preview-rail never clips right edge", () => {
+    const cssPath = path.resolve(
+      process.cwd(),
+      fs.existsSync(path.resolve(process.cwd(), "src/components/chat/published-artifact-card.module.css"))
+        ? "src/components/chat/published-artifact-card.module.css"
+        : "web/src/components/chat/published-artifact-card.module.css",
+    );
+    const css = fs.readFileSync(cssPath, "utf8");
+    const containerIdx = css.indexOf("@container published-artifact-card (max-width: 360px)");
+    expect(containerIdx).toBeGreaterThan(-1);
+    const narrowBlock = css.slice(containerIdx);
+    const trailingMatch = narrowBlock.match(/\.trailing\s*\{([^}]*)\}/);
+    expect(trailingMatch).not.toBeNull();
+    const trailingBody = trailingMatch![1] ?? "";
+    expect(trailingBody).toMatch(/flex-wrap\s*:\s*wrap/);
+    expect(trailingBody).toMatch(/gap\s*:\s*4px\s+8px/);
   });
 });

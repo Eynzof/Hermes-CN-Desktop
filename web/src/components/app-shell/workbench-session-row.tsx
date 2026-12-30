@@ -97,7 +97,6 @@ function WorkbenchSessionRowInner({
 }: WorkbenchSessionRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLSpanElement | null>(null);
-  const suppressNextMenuOpenRef = useRef(false);
   const sidebarCollapsed = useAtomValue(sidebarCollapsedAtom);
   const sidebarPeeking = useAtomValue(sidebarPeekingAtom);
   const sidebarHidden = sidebarCollapsed && !sidebarPeeking;
@@ -279,17 +278,10 @@ function WorkbenchSessionRowInner({
           aria-label="更多操作"
           aria-haspopup="menu"
           aria-expanded={contextMenuOpen}
-          onPointerDown={(event) => {
-            event.stopPropagation();
-            suppressNextMenuOpenRef.current = contextMenuOpen;
-          }}
+          onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation();
             hideExpandedTitle();
-            if (suppressNextMenuOpenRef.current) {
-              suppressNextMenuOpenRef.current = false;
-              return;
-            }
             const rect = event.currentTarget.getBoundingClientRect();
             onOpenMenu?.(session, rect.left, rect.bottom + 4);
           }}

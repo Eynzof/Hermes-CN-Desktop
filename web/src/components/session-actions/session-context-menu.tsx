@@ -49,6 +49,13 @@ export function SessionContextMenu({
     if (!open) return;
     const handlePointerDown = (event: PointerEvent) => {
       if (menuRef.current?.contains(event.target as Node)) return;
+      const targetEl =
+        event.target instanceof Element
+          ? event.target
+          : (event.target as Node | null)?.parentElement ?? null;
+      if (targetEl?.closest('button[data-more-action="true"][data-state="open"]')) {
+        return;
+      }
       onClose();
     };
     const handleKeyDown = (event: KeyboardEvent) => {

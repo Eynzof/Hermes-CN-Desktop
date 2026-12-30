@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Popover } from "@hermes/shared-ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SessionContextMenu } from "./session-context-menu";
 import { SessionRowMenu } from "./session-row-menu";
 
 afterEach(cleanup);
@@ -91,5 +92,46 @@ describe("会话菜单：固定到上方、移到项目与复制会话 ID", () =
     fireEvent.click(copyItem);
     expect(onCopySessionId).toHaveBeenCalledTimes(1);
     expect(writeText).toHaveBeenCalledWith(sessionId);
+  });
+
+  it("H269 P1: SessionContextMenu 捕获 pointerdown 时跳过当前已打开的「更多操作」触发按钮，交由点击逻辑干净收起", () => {
+    const onClose = vi.fn();
+    const noop = () => {};
+    render(
+      <div>
+        <button type="button" data-more-action="true" data-state="open" aria-label="当前行更多">
+          <svg data-testid="open-more-svg" />
+        </button>
+        <button type="button" data-more-action="true" aria-label="另一行更多">
+          <svg data-testid="other-more-svg" />
+        </button>
+        <div data-testid="outside-area">outside</div>
+        <SessionContextMenu
+          open
+          x={120}
+          y={160}
+          onClose={onClose}
+          pinned={false}
+          onTogglePin={noop}
+          onRename={noop}
+          onBranch={noop}
+          onExport={noop}
+          onArchive={noop}
+          onDelete={noop}
+        />
+      </div>,
+    );
+
+    // Clicking/pointerdown on the open trigger button or its nested svg must NOT fire onClose on capture.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "当前行更多" }));
+    fireEvent.pointerDown(screen.getByTestId("open-more-svg"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Clicking another row's closed trigger button or outside area still closes the menu.
+    fireEvent.pointerDown(screen.getByTestId("other-more-svg"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(screen.getByTestId("outside-area"));
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });
