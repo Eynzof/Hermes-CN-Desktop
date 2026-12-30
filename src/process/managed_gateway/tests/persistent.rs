@@ -1026,3 +1026,99 @@ fn check_release_accepts_preview_suffix_at_or_above_floor_and_rejects_pre_floor_
     assert!(check_release("runtime-vdev-local-20261229").is_err());
     assert!(check_release("1.0.3-beta.1").is_err());
 }
+
+#[tokio::test]
+#[serial]
+async fn network_proxy_version_follows_the_admitted_child_across_reattach_and_restart() {
+    use crate::network_proxy::{gateway, settings_path, Config, Mode, STORE};
+    let (origin, _requests) = crate::kanban_exit::tests::fake_dashboard(|line| {
+        let body = if line.contains("/dispatch/freeze") {
+            json!({"frozen":true,"drained":true,"in_flight":0})
+        } else {
+            json!({"ok":true,"boards":[],"workers":[]})
+        };
+        (200, body.to_string())
+    });
+    let _fixture = Fixture::new(&origin);
+    let home = runtime::hermes_home_dir();
+    let path = settings_path(&home);
+    let first = ensure_managed_backend().await.unwrap();
+    let original = first.handle.managed_gateway.unwrap();
+    assert_eq!(
+        gateway::running(&home).await.unwrap().unwrap().version,
+        Some(1)
+    );
+    let mut config = Config::default();
+    config.mode = Mode::Direct;
+    STORE.publish(path, config, 2).unwrap();
+    let attached = ensure_managed_backend()
+        .await
+        .unwrap()
+        .handle
+        .managed_gateway
+        .unwrap();
+    assert_eq!(attached.peer, original.peer);
+    assert_eq!(
+        gateway::running(&home).await.unwrap().unwrap().version,
+        Some(1)
+    );
+    let lock = LifecycleLock::acquire().await.unwrap();
+    lifecycle::drain(&lock, &attached, None).await.unwrap();
+    let next = ensure_locked(&lock)
+        .await
+        .unwrap()
+        .handle
+        .managed_gateway
+        .unwrap();
+    assert_ne!(next.peer, original.peer);
+    assert_eq!(
+        gateway::running(&home).await.unwrap().unwrap().version,
+        Some(2)
+    );
+    // Save a different manual draft, then discard all in-memory history.
+    // A new Desktop can recover the live Direct preference from disk alone.
+    let fresh = crate::network_proxy::Store::default();
+    let draft = Config::parse(
+        json!({"schemaVersion":1,"mode":"manual","bypass":["private.invalid"],
+        "manual":{"scheme":"http","host":"127.0.0.1","port":7890,"credentialRef":null}}),
+    )
+    .unwrap();
+    fresh.publish(settings_path(&home), draft, 3).unwrap();
+    drop(fresh);
+    let reopened = crate::network_proxy::Store::default();
+    let running = gateway::running(&home).await.unwrap().unwrap();
+    let failed = reopened.read(settings_path(&home)).unwrap();
+    assert_eq!(failed.version, 3);
+    let restored = crate::commands::proxy::restore_preference(
+        &reopened,
+        &home,
+        &running,
+        None,
+        failed.version,
+    )
+    .unwrap();
+    assert_eq!(restored.config.mode.as_str(), "direct");
+    assert_eq!(restored.version, 4);
+    let file = settings_path(&home).with_extension("launch.json");
+    let mut stamp: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(!stamp.to_string().contains("private.invalid"));
+    assert_eq!(stamp["config"]["mode"], "direct");
+    assert_eq!(stamp["pid"], next.peer.pid);
+    assert_eq!(stamp["start_time"], next.peer.start_time);
+    let mut poisoned = stamp.clone();
+    poisoned["config"]["manual"]["host"] = json!("name:credential@localhost");
+    lifecycle::write_record(&file, &poisoned).unwrap();
+    assert!(gateway::running(&home)
+        .await
+        .unwrap()
+        .unwrap()
+        .config
+        .is_none());
+    stamp["start_time"] = json!(0);
+    lifecycle::write_record(&file, &stamp).unwrap();
+    assert_eq!(
+        gateway::running(&home).await.unwrap().unwrap().version,
+        None
+    );
+    lifecycle::drain(&lock, &next, None).await.unwrap();
+}

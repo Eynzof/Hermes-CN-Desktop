@@ -77,7 +77,7 @@ async fn qr_get(url: String, step: &str) -> Result<Value, AppError> {
         log::warn!("[im-onboarding] 企业微信扫码接口 {step} 失败：{reason}");
         AppError::Internal(NETWORK_ERROR.to_string())
     };
-    let res = HTTP
+    let res = http()?
         .get(url)
         .header(reqwest::header::USER_AGENT, USER_AGENT)
         .send()
@@ -428,7 +428,11 @@ fn status_reports_wecom_connected(body: &Value) -> bool {
 }
 
 async fn get_dashboard_json(base: &str, path: &str, session_token: Option<&str>) -> Option<Value> {
-    let mut req = HTTP
+    let mut req = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?
         .get(format!("{base}{path}"))
         .timeout(GATEWAY_STATUS_TIMEOUT);
     if let Some(token) = session_token.map(str::trim).filter(|t| !t.is_empty()) {

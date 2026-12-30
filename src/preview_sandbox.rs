@@ -63,14 +63,15 @@ const THEME_BRIDGE_SCRIPT: &str = r##"<script data-hermes-theme-bridge>(function
 
 type SandboxBody = BoxBody<Bytes, std::io::Error>;
 
-static SANDBOX_PROXY_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("valid artifact preview sandbox HTTP client")
-});
+static SANDBOX_PROXY_HTTP_CLIENT: LazyLock<crate::network_proxy::GatewayClients> =
+    LazyLock::new(|| {
+        crate::network_proxy::GatewayClients::new(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none())
+        })
+    });
 
 /// Public IPC payload returned by `artifact_sandbox_info` and
 /// `set_artifact_sandbox_offline`.
@@ -730,6 +731,7 @@ async fn handle_request<U: SandboxUpstream>(
     let mut upstream_res = match send_upstream_request(
         &reqwest_method,
         &upstream_url,
+        target.connection_mode,
         &target.auth,
         target.profile.as_deref(),
         &forwarded_headers,
@@ -765,6 +767,7 @@ async fn handle_request<U: SandboxUpstream>(
                 if let Ok(retried) = send_upstream_request(
                     &reqwest_method,
                     &upstream_url,
+                    target.connection_mode,
                     &retry_auth,
                     target.profile.as_deref(),
                     &forwarded_headers,
@@ -878,6 +881,7 @@ fn extract_forwarded_request_headers(headers: &hyper::HeaderMap) -> Vec<(HeaderN
 async fn send_upstream_request(
     method: &reqwest::Method,
     url: &str,
+    mode: ConnectionMode,
     auth: &DashboardAuth,
     profile: Option<&str>,
     forwarded_headers: &[(HeaderName, HeaderValue)],
@@ -885,7 +889,13 @@ async fn send_upstream_request(
     let mut builder = match auth {
         DashboardAuth::Unavailable => return Err("内核尚未就绪".into()),
         DashboardAuth::Token(_) | DashboardAuth::NativeGateway(_) => {
-            SANDBOX_PROXY_HTTP_CLIENT.request(method.clone(), url)
+            let client =
+                if mode == ConnectionMode::Remote && matches!(auth, DashboardAuth::Token(_)) {
+                    SANDBOX_PROXY_HTTP_CLIENT.for_url(url)
+                } else {
+                    &SANDBOX_PROXY_HTTP_CLIENT.direct
+                };
+            client.request(method.clone(), url)
         }
         DashboardAuth::Oauth(session) => session.client().request(method.clone(), url),
     };

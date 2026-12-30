@@ -1,6 +1,5 @@
 //! Anonymous feedback goes directly to the configured intake, never through Core.
 //! Keep only bounded, reviewable snapshots and short-lived upload state in memory.
-mod proxy;
 
 use super::api_proxy::is_blocked_external_ip;
 use super::debug_bundle::cloud::{self, Bundle, Capture, DebugEntry};
@@ -162,37 +161,35 @@ async fn resolve_host(domain: &str, port: u16) -> Result<Vec<SocketAddr>, String
 
 impl Api {
     async fn connect() -> Result<Self, String> {
-        Self::connect_with(
-            feedback_get_config().base_url,
-            resolve_host,
-            proxy::system_proxy,
-        )
+        Self::connect_with(feedback_get_config().base_url, resolve_host, || {
+            crate::network_proxy::current()
+                .map(|pool| pool.clients.feedback.clone())
+                .map_err(|_| NETWORK.to_owned())
+        })
         .await
     }
 
     async fn connect_with(
         base: String,
         lookup: impl AsyncFnOnce(&str, u16) -> Result<Vec<SocketAddr>, String>,
-        system_proxy: impl FnOnce() -> Option<reqwest::Proxy>,
+        official_client: impl FnOnce() -> Result<Client, String>,
     ) -> Result<Self, String> {
         let url = endpoint(&base).ok_or(DISABLED)?;
         let mut builder = client_builder().https_only(true);
-        // Only the fixed, TLS-authenticated intake may use the system proxy
-        // or a tunnel's synthetic DNS answers. Overrides must connect directly
-        // to the validated addresses, without a second lookup or a redirect.
+        // Only the authenticated fixed intake uses the global pool.
         if base == format!("{OFFICIAL}/api/feedback") {
-            if let Some(proxy) = system_proxy() {
-                builder = builder.proxy(proxy);
+            return Ok(Self {
+                client: official_client()?,
+                base,
+            });
+        }
+        builder = builder.no_proxy();
+        if let Some(domain) = url.domain() {
+            let addrs = lookup(domain, url.port_or_known_default().unwrap_or(443)).await?;
+            if addrs.is_empty() || addrs.iter().any(|a| blocked(a.ip())) {
+                return Err(NETWORK.into());
             }
-        } else {
-            builder = builder.no_proxy();
-            if let Some(domain) = url.domain() {
-                let addrs = lookup(domain, url.port_or_known_default().unwrap_or(443)).await?;
-                if addrs.is_empty() || addrs.iter().any(|a| blocked(a.ip())) {
-                    return Err(NETWORK.into());
-                }
-                builder = builder.resolve_to_addrs(domain, &addrs);
-            }
+            builder = builder.resolve_to_addrs(domain, &addrs);
         }
         Ok(Self {
             client: builder.build().map_err(|_| NETWORK)?,
@@ -319,7 +316,7 @@ impl Api {
     }
 }
 
-fn client_builder() -> reqwest::ClientBuilder {
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
@@ -754,7 +751,13 @@ mod tests {
         let api = Api::connect_with(
             base.clone(),
             async |_, _| panic!("the official intake must use the system resolver or proxy"),
-            || None,
+            || {
+                Ok(client_builder()
+                    .https_only(true)
+                    .no_proxy()
+                    .build()
+                    .unwrap())
+            },
         )
         .await
         .unwrap();
@@ -803,7 +806,14 @@ mod tests {
         let api = Api::connect_with(
             format!("{OFFICIAL}/api/feedback"),
             async |_, _| panic!(),
-            || Some(proxy),
+            || {
+                Ok(client_builder()
+                    .https_only(true)
+                    .no_proxy()
+                    .proxy(proxy)
+                    .build()
+                    .unwrap())
+            },
         )
         .await
         .unwrap();

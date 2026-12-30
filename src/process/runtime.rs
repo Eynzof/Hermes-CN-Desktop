@@ -84,13 +84,11 @@ fn smoke_timeout() -> Duration {
 // exits). This hardens both the real post-install path and the smoke-check test
 // under cargo's multi-threaded runner.
 const SMOKE_SPAWN_RETRIES: u32 = 5;
-static RUNTIME_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) fn update_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(RUNTIME_HTTP_CONNECT_TIMEOUT)
         .user_agent("hermes-agent-cn-desktop-update-check")
-        .build()
-        .expect("valid runtime update HTTP client")
-});
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2097,7 +2095,21 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
         }
     };
 
-    match RUNTIME_HTTP_CLIENT
+    let pool = match crate::network_proxy::current() {
+        Ok(pool) => pool,
+        Err(code) => {
+            return RuntimeUpdateCheckResult {
+                ok: false,
+                update_available: false,
+                current_runtime_version: None,
+                manifest: None,
+                error: Some(code.into()),
+            }
+        }
+    };
+    match pool
+        .clients
+        .runtime
         .get(&url)
         .header("X-Hermes-Desktop-Version", env!("CARGO_PKG_VERSION"))
         .header(reqwest::header::ACCEPT, "application/json")
@@ -2947,7 +2959,9 @@ async fn prepare_update(resolved: &RuntimeUpdateManifest, reinstall: bool) -> Re
     if file_sha256(&path).as_deref() == Some(&resolved.sha256.to_lowercase()) {
         return Ok(());
     }
-    let response = RUNTIME_HTTP_CLIENT
+    let response = crate::network_proxy::current()?
+        .clients
+        .runtime
         .get(url)
         .timeout(RUNTIME_ARTIFACT_HTTP_TIMEOUT)
         .send()

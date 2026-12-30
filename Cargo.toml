@@ -29,6 +29,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "multipart",
     "rustls-tls",
+    "socks",
     "stream",
 ] }
 cookie = "0.18"
