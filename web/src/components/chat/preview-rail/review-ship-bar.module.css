@@ -1,0 +1,364 @@
+/* Safe bottom ship bar: sensitive file guard, CI status & commit/push/PR (H284b).
+   Strict 4px spatial grid, soft-radius tokens, zero hardcoded colors. */
+
+.shipBar {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+}
+
+.sensitiveBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--h-warn-soft);
+  border-bottom: 1px solid var(--h-warn-border);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--h-text);
+}
+
+.sensitiveBanner[data-tone="danger"] {
+  background: var(--h-err-soft);
+  border-bottom-color: var(--h-err-border);
+  color: var(--h-err);
+}
+
+.sensitiveBanner[data-tone="info"] {
+  background: var(--h-info-soft);
+  border-bottom-color: var(--h-info-border);
+  color: var(--h-text);
+}
+
+.sensitiveIcon {
+  color: var(--h-warn);
+  flex: 0 0 auto;
+}
+
+.sensitiveBanner[data-tone="danger"] .sensitiveIcon {
+  color: var(--h-err);
+}
+
+.sensitiveBanner[data-tone="info"] .sensitiveIcon {
+  color: var(--h-info);
+}
+
+.sensitiveBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sensitiveSubtext {
+  font-size: 10.5px;
+  color: var(--h-text);
+}
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sensitiveChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 20px;
+  border: 1px solid var(--h-warn-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  color: var(--h-warn);
+}
+
+.sensitiveBanner[data-tone="danger"] .sensitiveChip {
+  border-color: var(--h-err-border);
+  color: var(--h-err);
+}
+
+.sensitiveBanner[data-tone="info"] .sensitiveChip {
+  border-color: var(--h-info-border);
+  color: var(--h-info);
+}
+
+.ciBlock {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.ciStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 11.5px;
+}
+
+.ciStrip[data-status="pass"] {
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.ciStrip[data-status="pending"] {
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+}
+
+.ciStrip[data-status="fail"] {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.ciLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 500;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ciDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.ciStrip[data-status="pass"] .ciDot { background: var(--h-ok-dot); }
+.ciStrip[data-status="pending"] .ciDot { background: var(--h-warn-dot); }
+.ciStrip[data-status="fail"] .ciDot { background: var(--h-err-dot); }
+
+.ciSummaryText {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ciFixBtn {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-err-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-err);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ciFixBtn:hover {
+  background: var(--h-err);
+  color: var(--h-accent-contrast);
+  border-color: var(--h-err);
+}
+
+.ciFailedList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  background: var(--h-bg-soft);
+  border-top: 1px solid var(--h-err-border);
+}
+
+.ciFailedItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.ciFailedName {
+  font-family: var(--h-font-mono);
+  font-weight: 600;
+  color: var(--h-err);
+}
+
+.ciFailedDetail {
+  color: var(--h-text-2);
+  word-break: break-word;
+}
+
+.shipInner {
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.commitInputWrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
+}
+
+.commitInputWrap:focus-within {
+  border-color: var(--h-accent-border);
+}
+
+.commitInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+}
+
+.commitInput::placeholder {
+  color: var(--h-text-4);
+}
+
+.aiGenBtn {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.aiGenBtn:hover:not(:disabled) {
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.aiGenBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.shipActionsRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shipCommitGrow {
+  flex: 1;
+  min-width: 0;
+}
+
+.shipCleanRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shipCleanMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--h-text-2);
+}
+
+.shipCleanActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.ghNotice {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--h-text-3);
+  word-break: break-word;
+}
+
+.primaryBtn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-accent);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.primaryBtn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.primaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.secondaryBtn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-elevated);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.secondaryBtn:hover:not(:disabled) {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  border-color: var(--h-accent-border);
+}
+
+.secondaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

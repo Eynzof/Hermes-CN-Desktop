@@ -133,6 +133,7 @@ import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
 import { useMergedRightOverlay } from "@/components/chat/use-right-panel-layout";
 import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
+import { ReviewChatContext, useDetailReview } from "@/hooks/use-detail-review";
 import {
   TraceChatContext,
   type TraceChatContextValue,
@@ -1199,6 +1200,8 @@ export function DetailRoute() {
     [preview],
   );
   const traceChatContextValue = useMemo<TraceChatContextValue>(() => ({ openTraceForMessage }), [openTraceForMessage]);
+  const openReviewPanel = useCallback(() => preview.select("review"), [preview]);
+  const detailReview = useDetailReview({ sessionId: taskId, runtimeSessionId, workspaceRoot: effectiveWorkspace, busy: runtimeIsBusy, onOpenReviewPanel: openReviewPanel, onOpenCheckpoints: checkpoints.open, onAskAgentFix: prefillComposerText });
   const artifactChatContextValue = useMemo<ArtifactChatContextValue>(
     () => ({ sessionId: restSessionId ?? taskId ?? undefined, sessionTitle: title, openArtifact: openChatArtifact }),
     [openChatArtifact, restSessionId, taskId, title],
@@ -1264,6 +1267,7 @@ export function DetailRoute() {
             <SubagentChatContext.Provider value={subagentChatContextValue}>
               <ArtifactChatContext.Provider value={artifactChatContextValue}>
                 <TraceChatContext.Provider value={traceChatContextValue}>
+                  <ReviewChatContext.Provider value={detailReview.chatContextValue}>
                   <TimelinePool
                     activeKey={taskId ? `${ownerProfile}:${taskId}` : ""}
                     layoutKey={conversationWidthMode}
@@ -1314,6 +1318,7 @@ export function DetailRoute() {
                       onLoadOlderFromServer: messagesQuery.loadOlderMessages,
                     }}
                   />
+                  </ReviewChatContext.Provider>
                 </TraceChatContext.Provider>
               </ArtifactChatContext.Provider>
             </SubagentChatContext.Provider>
@@ -1414,6 +1419,7 @@ export function DetailRoute() {
             onSelect={preview.select}
             onClose={() => preview.select(null)}
             onOverlayStateChange={rightOverlay.reportPreview}
+            reviewTab={detailReview.reviewTabProps}
             traceTab={{
               sessionId: restSessionId ?? taskId,
               gatewaySessionId: runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined,

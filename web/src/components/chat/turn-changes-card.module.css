@@ -1,0 +1,85 @@
+/* Compact single-line turn-end Git changes summary card (H284b).
+   Strict 4px spatial grid, soft-radius tokens, zero hardcoded colors. */
+
+.card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.icon {
+  color: var(--h-text-2);
+  flex: 0 0 auto;
+  display: inline-flex;
+}
+
+.text {
+  font-weight: 500;
+  color: var(--h-text);
+  white-space: nowrap;
+}
+
+.stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.statAdd {
+  color: var(--h-ok);
+}
+
+.statDel {
+  color: var(--h-err);
+}
+
+.openBtn {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.openBtn:hover {
+  background: var(--h-bg-elevated);
+  color: var(--h-text);
+  border-color: var(--h-accent-border);
+}

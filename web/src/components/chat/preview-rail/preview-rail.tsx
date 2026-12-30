@@ -33,8 +33,10 @@ import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import type { SubagentProgress } from "@/stores/subagents";
 import { WebPreviewTab } from "./web-preview-tab";
 import { FilePreviewTab } from "./file-preview-tab";
+import { ReviewTab } from "./review-tab";
 import { TraceTab } from "./trace-tab";
 import type { PreviewRailTraceTabProps } from "./trace-context";
+import type { PreviewRailReviewTabProps } from "@/hooks/use-detail-review";
 import { ArtifactsTab } from "./artifacts-tab";
 import { TerminalTab } from "./terminal-tab";
 import { FindTab, type FindTabProps } from "./find-tab";
@@ -95,6 +97,8 @@ interface PreviewRailProps {
   onClose?: () => void;
   /** Reports overlay layout state so header & drilldown coordinate with right overlay. */
   onOverlayStateChange?: (state: RightPanelOverlayState) => void;
+  /** Embedded 改动（Git）tab data & handlers. */
+  reviewTab?: PreviewRailReviewTabProps;
   /** Embedded 轨迹 / 进程日志 tab data & handlers. */
   traceTab?: PreviewRailTraceTabProps;
   /** Embedded 子 Agent tab data & handlers. */
@@ -148,8 +152,7 @@ const TABS: Array<{
   // 网页预览暂时隐藏（用处不大）。保留代码与 WebPreviewTab，方便后续按需重启用。
   { key: "web", label: "网页", hidden: true },
   { key: "files", label: "文件" },
-  // 改动（Git Diff）暂保留隐藏，待下一批 H284b 点亮；顶栏已升级为纯文字紧凑胶囊就绪。
-  { key: "review", label: "改动", hidden: true },
+  { key: "review", label: "改动" },
   { key: "logs", label: "轨迹" },
   { key: "artifacts", label: "产物" },
   { key: "terminal", label: "终端" },
@@ -166,6 +169,7 @@ export function PreviewRail({
   onSelect,
   onClose,
   onOverlayStateChange,
+  reviewTab,
   traceTab,
   subagentTab,
   findTab,
@@ -275,7 +279,8 @@ export function PreviewRail({
     ? normalizePreviewPanel(activeMotion.displayedPanel)
     : null;
   const isMounted = activeMotion.phase !== "closed" && displayPanel !== null;
-  const localOnlyPanel = displayPanel === "files" || displayPanel === "terminal";
+  const localOnlyPanel =
+    displayPanel === "files" || displayPanel === "review" || displayPanel === "terminal";
 
   const setActive = async (panel: PreviewPanel) => {
     if (!activeMotion.open || !displayPanel || panel === displayPanel) return;
@@ -453,11 +458,14 @@ export function PreviewRail({
               onWheel={handleTabsWheel}
             >
               {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon, iconOnly }) => {
-                const isLocalDisabled = remote && (key === "files" || key === "terminal");
+                const isLocalDisabled =
+                  remote && (key === "files" || key === "review" || key === "terminal");
                 const tabTitle = isLocalDisabled
                   ? key === "terminal"
                     ? "连接远程 Hermes 时无法使用本机终端"
-                    : "连接远程 Hermes 时无法使用本机文件"
+                    : key === "review"
+                      ? "连接远程 Hermes 时无法使用本机改动"
+                      : "连接远程 Hermes 时无法使用本机文件"
                   : key === "find"
                     ? "查找当前会话（⌘F）"
                     : key === "subagents" && subagentActive > 0
@@ -542,7 +550,9 @@ export function PreviewRail({
               <div className={s.notice}>
                 {displayPanel === "terminal"
                   ? "连接远程 Hermes 时，不会打开这台电脑上的本机终端。"
-                  : "连接远程 Hermes 时，不会读取或操作这台电脑上的本机文件。"}
+                  : displayPanel === "review"
+                    ? "连接远程 Hermes 时，不会读取或操作这台电脑上的本机 Git 改动。"
+                    : "连接远程 Hermes 时，不会读取或操作这台电脑上的本机文件。"}
               </div>
             ) : null}
             {!localOnlyPanel && displayPanel === "web" ? (
@@ -556,6 +566,14 @@ export function PreviewRail({
                 workspaceRoot={workspaceRoot}
                 filePath={selection.filePath}
                 onSelectFile={(path) => patchSelection({ filePath: path })}
+              />
+            ) : null}
+            {!remote && displayPanel === "review" ? (
+              <ReviewTab
+                sessionId={sessionId}
+                workspaceRoot={workspaceRoot}
+                active={displayPanel === "review"}
+                {...reviewTab}
               />
             ) : null}
             {!remote && displayPanel === "terminal" ? (

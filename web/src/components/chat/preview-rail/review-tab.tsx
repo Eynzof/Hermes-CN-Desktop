@@ -1,593 +1,341 @@
-import { useMemo, useState } from "react";
+import { useEffect, useRef } from "react";
+import { useAtomValue } from "jotai";
 import {
+  AiGitBranchIcon,
   AiGitReviewIcon,
-  ChatUndoIcon,
+  CtrlCheckIcon,
   CtrlCloseIcon,
-  CtrlMinusIcon,
-  CtrlPlusIcon,
-  DocListIcon,
-  DocTreeIcon,
   ImRefreshIcon,
 } from "@hermes/icons";
-import type { ReviewFile } from "@/lib/runtime";
-import { Dialog, LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
-import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
-import { buildReviewFlatList, buildReviewTree, type ReviewTreeNode } from "@/lib/review-tree";
-import { useReview, type CommitAction } from "@/hooks/use-review";
-import s from "./preview-rail.module.css";
+import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
+import type { ReviewScope } from "@/lib/runtime";
+import { useOptionalConfirm } from "@/lib/use-confirm";
+import { useReview } from "@/hooks/use-review";
+import { reviewRailFocusRequestAtom } from "@/stores/review-rail";
+import { ReviewFileList } from "./review-file-list";
+import { ReviewDiffView } from "./review-diff-view";
+import { ReviewShipBar } from "./review-ship-bar";
+import { ReviewNonGitEmpty } from "./review-non-git-empty";
+import s from "./review-tab.module.css";
 
-interface ReviewTabProps {
+export interface ReviewTabProps {
+  /** Active conversation id (matches focus requests from TurnChangesCard). */
+  sessionId?: string;
   /** Session workspace root — the repo the pane reads as source of truth. */
   workspaceRoot: string;
   /** Whether the review tab is the active rail panel (gates auto-refresh). */
   active: boolean;
+  /** Turn baseline commit SHA for `lastTurn` scope. */
+  baseRef?: string | null;
+  /** Incrementing trigger bumped when a conversation turn completes. */
+  refreshTrigger?: number;
+  /** Opens the session file checkpoints drawer (non-Git graceful fallback). */
+  onOpenCheckpoints?: () => void;
+  /** Fills the chat composer with a CI failure fix prompt. */
+  onAskAgentFix?: (prompt: string) => void;
 }
 
-// Per git status letter: a tone so the file's nature reads at a glance.
-const STATUS_TONE: Record<string, string> = {
-  A: "added",
-  C: "added",
-  D: "removed",
-  M: "modified",
-  R: "renamed",
-  U: "conflict",
-  "?": "untracked",
-};
+const SCOPE_OPTIONS: Array<{ key: ReviewScope; label: string }> = [
+  { key: "lastTurn", label: "本轮改动" },
+  { key: "uncommitted", label: "未提交" },
+  { key: "branch", label: "整条分支" },
+];
 
-function statusTone(status: string): string {
-  return STATUS_TONE[status] ?? "modified";
-}
+export function ReviewTab({
+  sessionId,
+  workspaceRoot,
+  active,
+  baseRef = null,
+  refreshTrigger = 0,
+  onOpenCheckpoints,
+  onAskAgentFix,
+}: ReviewTabProps) {
+  const confirmApi = useOptionalConfirm();
+  const focusRequest = useAtomValue(reviewRailFocusRequestAtom);
+  const matchingInitialFocus =
+    focusRequest && (!sessionId || focusRequest.sessionId === sessionId) ? focusRequest : null;
+  const initialScope: ReviewScope = matchingInitialFocus
+    ? matchingInitialFocus.scope === "lastTurn" && !baseRef
+      ? "uncommitted"
+      : matchingInitialFocus.scope
+    : "uncommitted";
+  const review = useReview(workspaceRoot, active, { initialScope, baseRef, refreshTrigger });
+  const lastHandledNonceRef = useRef(0);
 
-export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
-  const review = useReview(workspaceRoot, active);
-  const {
-    files,
-    loading,
-    hasBridge,
-    isRepo,
-    selectedFile,
-    diff,
-    diffLoading,
-    shipInfo,
-    shipBusy,
-    actionError,
-    treeMode,
-    commitDefault,
-  } = review;
+  // Honor jump requests from the turn-end summary card ("查看改动").
+  useEffect(() => {
+    if (!active || !focusRequest) return;
+    if (sessionId && focusRequest.sessionId !== sessionId) return;
+    if (focusRequest.nonce === lastHandledNonceRef.current) return;
+    lastHandledNonceRef.current = focusRequest.nonce;
 
-  // Revert is destructive (no undo), so it always routes through a confirm. The
-  // target is `{ path }` where `path === null` means "revert all".
-  const [revertTarget, setRevertTarget] = useState<{ path: string | null } | null>(null);
-  const [message, setMessage] = useState("");
+    const targetScope: ReviewScope =
+      focusRequest.scope === "lastTurn" && !baseRef ? "uncommitted" : focusRequest.scope;
+    review.setScope(targetScope, focusRequest.filePath ?? null);
+  }, [active, baseRef, focusRequest, review, sessionId]);
 
-  const nodes = useMemo(
-    () => (treeMode === "tree" ? buildReviewTree(files) : buildReviewFlatList(files)),
-    [files, treeMode],
+  const handleRevertFile = async (filePath: string) => {
+    const ok = confirmApi
+      ? await confirmApi.confirm({
+          title: "还原文件",
+          body: `确定还原 ${filePath} 的本地改动吗？丢弃后无法恢复。`,
+          confirmLabel: "还原",
+          cancelLabel: "取消",
+          danger: true,
+        })
+      : true;
+    if (!ok) return;
+    await review.revert(filePath);
+  };
+
+  const handleRevertAll = async () => {
+    const ok = confirmApi
+      ? await confirmApi.confirm({
+          title: "还原全部改动",
+          body: "当前目录内所有未提交改动将被丢弃且无法恢复，确定继续吗？",
+          confirmLabel: "还原全部",
+          cancelLabel: "取消",
+          danger: true,
+        })
+      : true;
+    if (!ok) return;
+    await review.revertAll();
+  };
+
+  if (!workspaceRoot.trim()) {
+    return (
+      <div className={s.centerState} data-testid="review-no-workspace">
+        <div className={s.stateIcon} aria-hidden="true">
+          <AiGitReviewIcon size={20} />
+        </div>
+        <h3 className={s.stateTitle}>尚未设置工作区</h3>
+        <p className={s.stateDesc}>为当前对话选择本地文件夹后，即可查看文件改动。</p>
+      </div>
+    );
+  }
+
+  if (!review.hasBridge) {
+    return (
+      <div className={s.centerState} data-testid="review-no-bridge">
+        <div className={s.stateIcon} aria-hidden="true">
+          <AiGitReviewIcon size={20} />
+        </div>
+        <h3 className={s.stateTitle}>请在桌面端查看改动</h3>
+        <p className={s.stateDesc}>本地 Git 对比与提交功能仅在桌面客户端可用。</p>
+      </div>
+    );
+  }
+
+  if (!review.isRepo && !review.loading) {
+    return <ReviewNonGitEmpty onOpenCheckpoints={onOpenCheckpoints} />;
+  }
+
+  const hasFiles = review.files.length > 0;
+  const dirtyFiles = review.files.filter((file) => Boolean(file.hasStaged || file.hasUnstaged));
+  const hasDirtyFiles = dirtyFiles.length > 0;
+  const hasUncommittedToCommit = review.scope !== "branch" && hasDirtyFiles;
+  const lastCommit = review.shipInfo.lastCommitSummary;
+  const aheadCount = review.shipInfo.aheadCount ?? 0;
+  const hasBranchShip = Boolean(
+    review.shipInfo.branch && (review.shipInfo.ghReady || review.shipInfo.ghError),
   );
-
-  const hasFiles = files.length > 0;
-
-  if (!workspaceRoot) {
-    return (
-      <div className={s.empty}>
-        <AiGitReviewIcon size={24} aria-hidden />
-        <p>这个对话还没有设置工作区，没有可审查的改动。</p>
-      </div>
-    );
-  }
-
-  // Pure-browser web mode has no desktop git bridge — say so instead of the
-  // misleading "not a git repo".
-  if (!hasBridge) {
-    return (
-      <div className={s.empty}>
-        <AiGitReviewIcon size={24} aria-hidden />
-        <p>审查改动需要在桌面端使用。</p>
-      </div>
-    );
-  }
-
-  if (!isRepo && !loading) {
-    return (
-      <div className={s.empty}>
-        <AiGitReviewIcon size={24} aria-hidden />
-        <p>当前工作区不是 Git 仓库，没有可审查的改动。</p>
-      </div>
-    );
-  }
+  const hasShipSurface = hasBranchShip || aheadCount > 0 || Boolean(review.shipInfo.pr);
 
   return (
-    <div className={s.reviewLayout}>
-      <div className={s.reviewToolbar}>
-        <span className={s.reviewToolbarTitle}>改动</span>
-        <button
-          type="button"
-          className={s.iconBtn}
-          onClick={() => review.setTreeMode(treeMode === "tree" ? "list" : "tree")}
-          disabled={!hasFiles}
-          title={treeMode === "tree" ? "切换为列表视图" : "切换为树状视图"}
-          aria-label={treeMode === "tree" ? "切换为列表视图" : "切换为树状视图"}
-        >
-          {treeMode === "tree" ? <DocListIcon size={12} aria-hidden /> : <DocTreeIcon size={12} aria-hidden />}
-        </button>
-        <button
-          type="button"
-          className={s.iconBtn}
-          onClick={review.stageAll}
-          disabled={!hasFiles}
-          title="暂存全部"
-          aria-label="暂存全部"
-        >
-          <CtrlPlusIcon size={12} aria-hidden />
-        </button>
-        <button
-          type="button"
-          className={s.iconBtn}
-          onClick={() => setRevertTarget({ path: null })}
-          disabled={!hasFiles}
-          title="还原全部改动"
-          aria-label="还原全部改动"
-        >
-          <ChatUndoIcon size={12} aria-hidden />
-        </button>
-        <button
-          type="button"
-          className={s.iconBtn}
-          onClick={review.refresh}
-          title="刷新改动列表"
-          aria-label="刷新改动列表"
-        >
-          {loading ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} aria-hidden />}
-        </button>
+    <div className={s.layout} data-testid="preview-rail-review-tab">
+      <div className={s.topBar}>
+        <div className={s.scopeGroup} role="tablist" aria-label="改动范围">
+          {SCOPE_OPTIONS.map((opt) => {
+            const disabled = opt.key === "lastTurn" && !baseRef;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="tab"
+                aria-selected={review.scope === opt.key}
+                className={s.scopeBtn}
+                data-active={review.scope === opt.key ? "true" : undefined}
+                disabled={disabled}
+                title={disabled ? "当前暂无本轮基准提交" : undefined}
+                onClick={() => review.setScope(opt.key)}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className={s.topMeta}>
+          {review.shipInfo.branch || (!review.loading && review.shipInfo.lastCommitSummary) ? (
+            <span
+              className={s.branchPill}
+              title={review.shipInfo.branch ?? "分离 HEAD"}
+              data-testid="review-branch-pill"
+            >
+              <AiGitBranchIcon size={12} aria-hidden="true" />
+              <span className={s.branchName}>{review.shipInfo.branch ?? "分离 HEAD"}</span>
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className={s.iconBtn}
+            onClick={review.refresh}
+            title="刷新改动列表"
+            aria-label="刷新改动列表"
+          >
+            {review.loading ? (
+              <LoadingIndicator size="xs" />
+            ) : (
+              <ImRefreshIcon size={12} aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </div>
 
-      {actionError ? (
-        <div className={s.reviewError} role="alert">
-          <span>{actionError}</span>
-          <button type="button" className={s.reviewErrorClose} onClick={review.dismissError} aria-label="关闭">
-            <CtrlCloseIcon size={12} aria-hidden />
+      {review.actionError ? (
+        <div className={s.banner} data-tone="error" role="alert" data-testid="review-error-banner">
+          <div className={s.bannerBody}>
+            <span>{review.actionError}</span>
+          </div>
+          <button
+            type="button"
+            className={s.bannerClose}
+            onClick={review.dismissError}
+            aria-label="关闭错误提示"
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
           </button>
         </div>
       ) : null}
 
-      <div className={s.reviewTree}>
-        {hasFiles ? (
-          <ReviewNodeList
-            nodes={nodes}
-            depth={0}
-            selectedPath={review.selectedPath}
-            onSelect={review.selectFile}
-            onStage={review.stage}
-            onUnstage={review.unstage}
-            onRevert={(path) => setRevertTarget({ path })}
-          />
-        ) : loading ? (
-          <LoadingState variant="block" label="正在读取改动…" />
-        ) : (
-          <div className={s.reviewHint}>没有未提交的改动。</div>
-        )}
-      </div>
-
-      {selectedFile ? (
-        <div className={s.reviewDiffPane}>
-          <div className={s.reviewDiffHeader}>
-            <span className={s.reviewDiffPath} title={selectedFile.path}>
-              {selectedFile.path}
-            </span>
-            <DiffCount added={selectedFile.added} removed={selectedFile.removed} />
-            <button
-              type="button"
-              className={s.iconBtn}
-              onClick={() =>
-                selectedFile.staged
-                  ? review.unstage(selectedFile.path)
-                  : review.stage(selectedFile.path)
-              }
-              title={selectedFile.staged ? "取消暂存" : "暂存"}
-              aria-label={selectedFile.staged ? "取消暂存" : "暂存"}
-            >
-              {selectedFile.staged ? <CtrlMinusIcon size={12} aria-hidden /> : <CtrlPlusIcon size={12} aria-hidden />}
-            </button>
-            <button
-              type="button"
-              className={s.iconBtn}
-              onClick={review.clearSelection}
-              title="关闭"
-              aria-label="关闭差异"
-            >
-              <CtrlCloseIcon size={12} aria-hidden />
-            </button>
+      {review.actionFeedback ? (
+        <div
+          className={s.banner}
+          data-tone={review.actionFeedback.tone}
+          role="status"
+          data-testid="review-feedback-banner"
+        >
+          <div className={s.bannerBody}>
+            <span>{review.actionFeedback.text}</span>
+            {review.actionFeedback.items && review.actionFeedback.items.length > 0 ? (
+              <div className={s.chipRow}>
+                {review.actionFeedback.items.map((item) => (
+                  <span key={item} className={s.sensitiveChip}>
+                    {item}
+                  </span>
+                ))}
+              </div>
+            ) : null}
           </div>
-          <div className={s.reviewDiffBody}>
-            {diffLoading ? (
-              <LoadingState variant="block" label="正在读取差异…" />
-            ) : diff ? (
-              <DiffView diff={diff} />
-            ) : (
-              <div className={s.reviewHint}>没有差异内容。</div>
-            )}
-          </div>
+          <button
+            type="button"
+            className={s.bannerClose}
+            onClick={review.dismissFeedback}
+            aria-label="关闭提示"
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+          </button>
         </div>
       ) : null}
 
       {hasFiles ? (
-        <ReviewShipBar
-          ghReady={shipInfo.ghReady}
-          hasPr={Boolean(shipInfo.pr?.url)}
-          busy={shipBusy}
-          message={message}
-          commitDefault={commitDefault}
-          onMessageChange={setMessage}
-          onCommit={(action) => {
-            void review.commit(message, action === "commitPush").then((ok) => {
-              if (ok) setMessage("");
-            });
-          }}
-          onSetCommitDefault={review.setCommitDefault}
-          onPr={review.createOrOpenPr}
-        />
-      ) : null}
-
-      {revertTarget ? (
-        <RevertConfirm
-          target={revertTarget}
-          onCancel={() => setRevertTarget(null)}
-          onConfirm={() => {
-            const target = revertTarget;
-            setRevertTarget(null);
-            if (target.path === null) {
-              review.revertAll();
-            } else {
-              review.revert(target.path);
+        <>
+          <ReviewFileList
+            files={review.files}
+            selectedPath={review.selectedPath}
+            treeMode={review.treeMode}
+            allowRevert={review.scope !== "branch"}
+            canRevertAll={hasUncommittedToCommit}
+            onSelect={review.selectFile}
+            onRevert={(path) => void handleRevertFile(path)}
+            onRevertAll={() => void handleRevertAll()}
+            onToggleTreeMode={() =>
+              review.setTreeMode(review.treeMode === "tree" ? "list" : "tree")
             }
-          }}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function ReviewNodeList({
-  nodes,
-  depth,
-  selectedPath,
-  onSelect,
-  onStage,
-  onUnstage,
-  onRevert,
-}: {
-  nodes: ReviewTreeNode[];
-  depth: number;
-  selectedPath: string | null;
-  onSelect: (file: ReviewFile) => void;
-  onStage: (path: string) => void;
-  onUnstage: (path: string) => void;
-  onRevert: (path: string) => void;
-}) {
-  return (
-    <>
-      {nodes.map((node) =>
-        node.isDir ? (
-          <ReviewDirRow
-            key={node.id}
-            node={node}
-            depth={depth}
-            selectedPath={selectedPath}
-            onSelect={onSelect}
-            onStage={onStage}
-            onUnstage={onUnstage}
-            onRevert={onRevert}
           />
-        ) : (
-          <ReviewFileRow
-            key={node.id}
-            node={node}
-            depth={depth}
-            selected={node.file?.path === selectedPath}
-            onSelect={onSelect}
-            onStage={onStage}
-            onUnstage={onUnstage}
-            onRevert={onRevert}
-          />
-        ),
-      )}
-    </>
-  );
-}
-
-function ReviewDirRow({
-  node,
-  depth,
-  selectedPath,
-  onSelect,
-  onStage,
-  onUnstage,
-  onRevert,
-}: {
-  node: ReviewTreeNode;
-  depth: number;
-  selectedPath: string | null;
-  onSelect: (file: ReviewFile) => void;
-  onStage: (path: string) => void;
-  onUnstage: (path: string) => void;
-  onRevert: (path: string) => void;
-}) {
-  const [open, setOpen] = useState(true);
-  return (
-    <>
-      <button
-        type="button"
-        className={s.reviewRow}
-        style={{ paddingLeft: depth * 12 + 8 }}
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        title={node.name}
-      >
-        <CollapsibleChevron open={open} size={12} />
-        <span className={s.reviewRowName}>{node.name}</span>
-        <DiffCount added={node.added} removed={node.removed} />
-      </button>
-      <Collapsible open={open && Boolean(node.children?.length)}>
-        {node.children ? (
-          <ReviewNodeList
-            nodes={node.children}
-            depth={depth + 1}
-            selectedPath={selectedPath}
-            onSelect={onSelect}
-            onStage={onStage}
-            onUnstage={onUnstage}
-            onRevert={onRevert}
-          />
-        ) : null}
-      </Collapsible>
-    </>
-  );
-}
-
-function ReviewFileRow({
-  node,
-  depth,
-  selected,
-  onSelect,
-  onStage,
-  onUnstage,
-  onRevert,
-}: {
-  node: ReviewTreeNode;
-  depth: number;
-  selected: boolean;
-  onSelect: (file: ReviewFile) => void;
-  onStage: (path: string) => void;
-  onUnstage: (path: string) => void;
-  onRevert: (path: string) => void;
-}) {
-  const file = node.file;
-  if (!file) return null;
-
-  return (
-    <div
-      className={s.reviewRow}
-      data-selected={selected ? "true" : undefined}
-      style={{ paddingLeft: depth * 12 + 8 }}
-      onClick={() => onSelect(file)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onSelect(file);
-        }
-      }}
-      role="button"
-      tabIndex={0}
-      title={file.path}
-    >
-      <span className={s.reviewStatus} data-tone={statusTone(file.status)} aria-hidden>
-        {file.status}
-      </span>
-      <span className={s.reviewRowName}>{node.name}</span>
-      {node.dir ? <span className={s.reviewRowDir}>{node.dir}</span> : null}
-      <span className={s.reviewRowActions}>
-        <button
-          type="button"
-          className={s.reviewRowBtn}
-          onClick={(event) => {
-            event.stopPropagation();
-            file.staged ? onUnstage(file.path) : onStage(file.path);
-          }}
-          title={file.staged ? "取消暂存" : "暂存"}
-          aria-label={file.staged ? "取消暂存" : "暂存"}
-        >
-          {file.staged ? <CtrlMinusIcon size={12} aria-hidden /> : <CtrlPlusIcon size={12} aria-hidden />}
-        </button>
-        <button
-          type="button"
-          className={s.reviewRowBtn}
-          onClick={(event) => {
-            event.stopPropagation();
-            onRevert(file.path);
-          }}
-          title="还原"
-          aria-label="还原"
-        >
-          <ChatUndoIcon size={12} aria-hidden />
-        </button>
-      </span>
-      <DiffCount added={node.added} removed={node.removed} className={s.reviewRowCount} />
-      {file.staged ? <span className={s.reviewStagedDot} title="已暂存" aria-hidden /> : null}
-    </div>
-  );
-}
-
-function DiffCount({
-  added,
-  removed,
-  className,
-}: {
-  added: number;
-  removed: number;
-  className?: string;
-}) {
-  return (
-    <span className={className ? `${s.diffCount} ${className}` : s.diffCount}>
-      {added > 0 ? <span className={s.diffCountAdd}>+{added}</span> : null}
-      {removed > 0 ? <span className={s.diffCountDel}>−{removed}</span> : null}
-    </span>
-  );
-}
-
-// Classify one unified-diff line so it can be tinted. Order matters: file/meta
-// headers and the hunk marker are checked before the bare +/- content lines.
-function diffLineKind(line: string): string {
-  if (line.startsWith("+++") || line.startsWith("---")) return "meta";
-  if (
-    line.startsWith("diff ") ||
-    line.startsWith("index ") ||
-    line.startsWith("new file") ||
-    line.startsWith("deleted file") ||
-    line.startsWith("rename ") ||
-    line.startsWith("similarity ") ||
-    line.startsWith("Binary files")
-  ) {
-    return "meta";
-  }
-  if (line.startsWith("@@")) return "hunk";
-  if (line.startsWith("+")) return "add";
-  if (line.startsWith("-")) return "del";
-  return "context";
-}
-
-function DiffView({ diff }: { diff: string }) {
-  // Drop a trailing empty line so the view doesn't end on a blank row.
-  const lines = useMemo(() => diff.replace(/\n$/, "").split("\n"), [diff]);
-  return (
-    <pre className={s.diffPre}>
-      {lines.map((line, index) => (
-        <span key={index} className={s.diffLine} data-kind={diffLineKind(line)}>
-          {line || " "}
-        </span>
-      ))}
-    </pre>
-  );
-}
-
-function ReviewShipBar({
-  ghReady,
-  hasPr,
-  busy,
-  message,
-  commitDefault,
-  onMessageChange,
-  onCommit,
-  onSetCommitDefault,
-  onPr,
-}: {
-  ghReady: boolean;
-  hasPr: boolean;
-  busy: boolean;
-  message: string;
-  commitDefault: CommitAction;
-  onMessageChange: (value: string) => void;
-  onCommit: (action: CommitAction) => void;
-  onSetCommitDefault: (action: CommitAction) => void;
-  onPr: () => void;
-}) {
-  const canCommit = message.trim().length > 0 && !busy;
-  const prLabel = hasPr ? "打开 PR" : "创建 PR";
-
-  return (
-    <div className={s.reviewShip}>
-      <textarea
-        className={s.reviewCommitInput}
-        value={message}
-        onChange={(event) => onMessageChange(event.target.value)}
-        onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-            event.preventDefault();
-            if (canCommit) onCommit(commitDefault);
-          }
-        }}
-        placeholder="提交说明（⌘/Ctrl+Enter 提交）"
-        rows={1}
-        spellCheck={false}
-      />
-      <div className={s.reviewShipActions}>
-        <button
-          type="button"
-          className={s.reviewCommitBtn}
-          disabled={!canCommit}
-          onClick={() => onCommit(commitDefault)}
-        >
-          {commitDefault === "commitPush" ? "提交并推送" : "提交"}
-        </button>
-        <Select
-          controlSize="sm"
-          fullWidth={false}
-          value={commitDefault}
-          disabled={busy}
-          onChange={(event) => onSetCommitDefault(event.target.value as CommitAction)}
-          aria-label="提交方式"
-          title="默认提交方式"
-        >
-          <option value="commit">提交</option>
-          <option value="commitPush">提交并推送</option>
-        </Select>
-        <button
-          type="button"
-          className={s.iconBtn}
-          disabled={!ghReady || busy}
-          onClick={onPr}
-          title={ghReady ? prLabel : "需要安装并登录 GitHub CLI（gh）"}
-          aria-label={prLabel}
-        >
-          <AiGitReviewIcon size={16} aria-hidden />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function RevertConfirm({
-  target,
-  onCancel,
-  onConfirm,
-}: {
-  target: { path: string | null };
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const all = target.path === null;
-  const title = all ? "还原全部改动" : "还原文件";
-  return (
-    <Dialog.Root open onOpenChange={(next) => { if (!next) onCancel(); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className={s.reviewModalBackdrop} />
-        <Dialog.Content
-          className={s.reviewModal}
-          aria-label={title}
-          aria-describedby={undefined}
-          onEscapeKeyDown={(event) => {
-            if (event.isComposing || event.keyCode === 229) event.preventDefault();
-          }}
-        >
-          <Dialog.Title className={s.reviewModalTitle}>{title}</Dialog.Title>
-          <div className={s.reviewModalBody}>
-            工作区里的这些改动会被丢弃，而且无法恢复。
-            {!all && target.path ? <span className={s.reviewModalPath}>{target.path}</span> : null}
+          {review.selectedFile ? (
+            <ReviewDiffView
+              file={review.selectedFile}
+              diffPreview={review.diffPreview}
+              loading={review.diffLoading}
+              diffMode={review.diffMode}
+              diffFullLoaded={review.diffFullLoaded}
+              onChangeDiffMode={review.setDiffMode}
+              onLoadFullDiff={() => void review.loadFullDiff()}
+            />
+          ) : (
+            <div className={s.centerState}>
+              <p className={s.stateDesc}>点击上方文件查看代码差异。</p>
+            </div>
+          )}
+        </>
+      ) : review.loading ? (
+        <div className={s.centerState}>
+          <LoadingState variant="block" label="正在读取改动…" />
+        </div>
+      ) : (
+        <div className={s.centerState} data-testid="review-clean-state">
+          <div className={s.stateIcon} data-tone="ok" aria-hidden="true">
+            <CtrlCheckIcon size={20} />
           </div>
-          <div className={s.reviewModalActions}>
-            <button type="button" className={s.reviewModalBtn} onClick={onCancel}>
-              取消
-            </button>
+          <h3 className={s.stateTitle}>
+            {review.scope === "branch"
+              ? "当前分支暂无差异"
+              : review.scope === "lastTurn"
+                ? "本轮未产生新改动"
+                : "当前工作区很干净"}
+          </h3>
+          <p className={s.stateDesc}>
+            {hasShipSurface
+              ? "下方保留推送、PR 与检查状态；也可切到「整条分支」回看提交内容。"
+              : "文件修改后会自动出现在这里。"}
+          </p>
+          {lastCommit ? (
+            <div className={s.lastCommitCard} data-testid="review-last-commit-card">
+              <div className={s.lastCommitTop}>
+                <span>最近提交</span>
+                <span className={s.commitSha}>
+                  {lastCommit.sha.slice(0, 7)} · {lastCommit.relativeTime}
+                </span>
+              </div>
+              <div className={s.lastCommitMsg}>{lastCommit.message}</div>
+            </div>
+          ) : null}
+          {review.scope !== "branch" && (aheadCount > 0 || review.shipInfo.pr) ? (
             <button
               type="button"
-              className={s.reviewModalBtn}
-              data-variant="danger"
-              onClick={onConfirm}
+              className={s.secondaryBtn}
+              onClick={() => review.setScope("branch")}
             >
-              {all ? "还原全部" : "还原"}
+              查看整条分支改动
             </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          ) : null}
+        </div>
+      )}
+
+      <ReviewShipBar
+        hasChangesToCommit={hasUncommittedToCommit}
+        files={dirtyFiles}
+        sensitiveFiles={review.sensitiveFiles}
+        shipInfo={review.shipInfo}
+        busy={review.shipBusy}
+        generatingCommitMsg={review.generatingCommitMsg}
+        message={review.commitMessage}
+        commitDefault={review.commitDefault}
+        onMessageChange={review.setCommitMessage}
+        onGenerateCommitMsg={() => {
+          void review.generateCommitMessage().then((suggested) => {
+            if (suggested) review.setCommitMessage(suggested);
+          });
+        }}
+        onCommit={(action) => {
+          void review.commit(review.commitMessage, action === "commitPush");
+        }}
+        onSetCommitDefault={review.setCommitDefault}
+        onPush={() => void review.push()}
+        onPr={() => void review.createOrOpenPr()}
+        onAskAgentFix={onAskAgentFix}
+      />
+    </div>
   );
 }
