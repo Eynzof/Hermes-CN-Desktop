@@ -533,3 +533,113 @@ exit 1"#,
     assert_eq!(info["lastCommitSummary"]["message"], "init");
     assert_eq!(info["ciChecks"], Value::Null);
 }
+
+fn assert_first_push_keeps_branch_name(name: &str) {
+    let dir = init_repo();
+    let path = dir.path();
+    let remote = tempfile::tempdir().unwrap();
+    git(remote.path(), &["init", "-q", "--bare"]);
+    git(
+        remote.path(),
+        &["config", "receive.denyNonFastForwards", "true"],
+    );
+    git(
+        path,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git(path, &["config", "push.default", "nothing"]);
+
+    let reference = format!("refs/heads/{name}");
+    git(path, &["update-ref", &reference, "HEAD"]);
+    git(path, &["symbolic-ref", "HEAD", &reference]);
+    assert!(!has_upstream(path));
+    push_current(path).unwrap();
+
+    let refs = run_git(
+        remote.path(),
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+    )
+    .unwrap();
+    assert_eq!(refs.trim(), reference);
+    assert_eq!(
+        run_git(remote.path(), &["rev-parse", "--verify", &reference]).unwrap(),
+        run_git(path, &["rev-parse", "--verify", "HEAD"]).unwrap()
+    );
+    assert!(has_upstream(path));
+}
+
+#[test]
+fn first_push_treats_a_dash_prefix_as_branch_data() {
+    // A harmless option makes argument parsing observable without running any helper.
+    assert_first_push_keeps_branch_name("--dry-run");
+}
+
+#[test]
+fn first_push_keeps_a_literal_plus_in_the_destination() {
+    assert_first_push_keeps_branch_name("+topic");
+}
+
+#[test]
+fn branch_base_accepts_only_remote_default_branch_targets() {
+    let dir = init_repo();
+    let path = dir.path();
+    let trunk = run_git(path, &["rev-parse", "HEAD"]).unwrap();
+    git(path, &["switch", "-qc", "topic"]);
+    git(path, &["commit", "--allow-empty", "-qm", "topic"]);
+    for name in ["--dry-run", "+topic"] {
+        let local = format!("refs/heads/{name}");
+        git(path, &["update-ref", &local, "HEAD"]);
+        git(path, &["symbolic-ref", "refs/remotes/origin/HEAD", &local]);
+        assert_eq!(branch_base(path).as_deref(), Some(trunk.trim()));
+    }
+    git(path, &["update-ref", "refs/remotes/origin/stable", "HEAD"]);
+    git(
+        path,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/stable",
+        ],
+    );
+    let head = run_git(path, &["rev-parse", "HEAD"]).unwrap();
+    assert_eq!(branch_base(path).as_deref(), Some(head.trim()));
+}
+
+#[test]
+fn worktree_rejects_an_option_like_base_before_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = add_worktree_impl(
+        &dir.path().to_string_lossy(),
+        Some("test"),
+        None,
+        Some(" --quiet"),
+        None,
+    );
+    assert!(matches!(result, Err(AppError::InvalidRequest(_))));
+    assert!(!dir.path().join(".git").exists());
+}
+
+#[test]
+fn staged_rename_patch_keeps_both_paths_and_worktree_edits() {
+    let dir = init_repo();
+    let path = dir.path();
+    let old = "old name.txt";
+    let new = "new name.txt";
+    let content = "stable data\n".repeat(20);
+    fs::write(path.join(old), &content).unwrap();
+    git(path, &["add", old]);
+    git(path, &["commit", "-qm", "before rename"]);
+    git(path, &["mv", old, new]);
+    git(path, &["config", "diff.renames", "false"]);
+    for edited in [false, true] {
+        if edited {
+            fs::write(path.join(new), format!("{content}extra\n")).unwrap();
+        }
+        let result = diff(path, new, true, Some(false));
+        let patch = result["diff"].as_str().unwrap();
+        assert!(patch.contains("rename from old name.txt"), "{patch}");
+        assert!(patch.contains("rename to new name.txt"), "{patch}");
+        assert!(!patch.contains("new file mode") && !patch.contains("+stable data"));
+        assert_eq!(patch.contains("+extra"), edited);
+    }
+}

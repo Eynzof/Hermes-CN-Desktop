@@ -33,6 +33,37 @@ pub(super) fn review_diff_impl(input: &ReviewDiffInput) -> ReviewDiff {
     }
 }
 
+// A path-limited status sees only the destination of a staged move (A or
+// AM). Look up rename pairs in the index only for that case. Limit expensive
+// inexact matching and never enumerate unrelated untracked directories.
+fn staged_rename_source(cwd: &Path, path: &str) -> Option<String> {
+    let raw = run_git(
+        cwd,
+        &[
+            "diff",
+            "--cached",
+            "--find-renames",
+            "-l1000",
+            "--diff-filter=R",
+            "--name-status",
+            "-z",
+            "--",
+        ],
+    )
+    .ok()?;
+    let mut fields = raw.split_terminator('\0');
+    while let Some(code) = fields.next() {
+        if !code.starts_with('R') {
+            return None;
+        }
+        let old = fields.next()?;
+        if fields.next()? == path {
+            return Some(old.to_owned());
+        }
+    }
+    None
+}
+
 fn diff_preview(input: &ReviewDiffInput) -> Option<DiffPreview> {
     let cwd = review_root(&input.repo_path).ok()?;
     let path = input.file_path.as_str();
@@ -99,10 +130,20 @@ fn diff_preview(input: &ReviewDiffInput) -> Option<DiffPreview> {
             } else {
                 "HEAD"
             };
-            let mut args = vec!["diff", base, "--", path];
-            if let Some(old) = entry.and_then(|e| e.original.as_deref()) {
-                args.push(old);
-            }
+            let original = entry.and_then(|e| match e.x {
+                'A' => staged_rename_source(&cwd, path),
+                'R' => e.original.clone(),
+                _ => None,
+            });
+            let mut args = vec![
+                "diff",
+                "--find-renames",
+                "--end-of-options",
+                base,
+                "--",
+                path,
+            ];
+            args.extend(original.as_deref());
             capture(&args)?
         }
     };

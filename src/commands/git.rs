@@ -341,18 +341,28 @@ fn cap_text(text: &str, max_chars: usize, label: &str) -> String {
 /// default branch, falling back to common trunk names. Mirrors `branchBase`.
 fn branch_base(cwd: &Path) -> Option<String> {
     let mut candidates = Vec::new();
-    let head = run_git_ok(cwd, &["rev-parse", "--abbrev-ref", "origin/HEAD"])
-        .trim()
-        .to_string();
-    if !head.is_empty() {
-        candidates.push(head);
+    // Keep the full ref. A repository-controlled symref need not point to
+    // origin, and abbreviating it can turn the target into an option.
+    let remote = run_git_ok(
+        cwd,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    );
+    let remote = remote.trim();
+    if remote
+        .strip_prefix("refs/remotes/origin/")
+        .is_some_and(|head| !head.is_empty() && !head.starts_with('-'))
+    {
+        candidates.push(remote);
     }
-    for trunk in ["origin/main", "origin/master", "main", "master"] {
-        candidates.push(trunk.to_string());
-    }
+    candidates.extend([
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+        "refs/heads/main",
+        "refs/heads/master",
+    ]);
 
     for reference in candidates {
-        let base = run_git_ok(cwd, &["merge-base", "HEAD", &reference])
+        let base = run_git_ok(cwd, &["merge-base", "--", "HEAD", reference])
             .trim()
             .to_string();
         if !base.is_empty() {
@@ -364,14 +374,14 @@ fn branch_base(cwd: &Path) -> Option<String> {
 
 /// Current branch name, or None when detached / no commits.
 fn current_branch(cwd: &Path) -> Option<String> {
-    let name = run_git_ok(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .trim()
-        .to_string();
-    if name.is_empty() || name == "HEAD" {
-        None
-    } else {
-        Some(name)
-    }
+    run_git_ok(
+        cwd,
+        &["rev-parse", "--verify", "--symbolic-full-name", "HEAD"],
+    )
+    .trim()
+    .strip_prefix("refs/heads/")
+    .filter(|name| !name.is_empty())
+    .map(str::to_owned)
 }
 
 /// Whether the current branch has an upstream configured.
@@ -392,7 +402,18 @@ fn push_current(cwd: &Path) -> AppResult<()> {
     if has_upstream(cwd) {
         run_git(cwd, &["push"])?;
     } else if let Some(branch) = current_branch(cwd) {
-        run_git(cwd, &["push", "-u", "origin", &branch])?;
+        // End option parsing and keep a leading '+' inside the branch name,
+        // never at the start of the push refspec.
+        run_git(
+            cwd,
+            &[
+                "push",
+                "-u",
+                "origin",
+                "--",
+                &format!("refs/heads/{branch}"),
+            ],
+        )?;
     } else {
         return Err(AppError::Git(
             "没有可推送的本地分支，请先切换分支并提交。".into(),
@@ -501,9 +522,12 @@ fn review_rev_parse_impl(repo_path: &str, reference: Option<&str>) -> AppResult<
     let Ok(cwd) = resolve_repo_dir(repo_path) else {
         return Ok(None);
     };
-    let sha = run_git(&cwd, &["rev-parse", reference])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    let sha = run_git(
+        &cwd,
+        &["rev-parse", "--verify", "--end-of-options", reference],
+    )
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default();
     Ok(if sha.is_empty() { None } else { Some(sha) })
 }
 
@@ -1057,6 +1081,10 @@ fn add_worktree_impl(
     base: Option<&str>,
     existing_branch: Option<&str>,
 ) -> AppResult<WorktreeAddResult> {
+    let base = base.map(str::trim).filter(|b| !b.is_empty());
+    if let Some(base) = base {
+        ensure_safe_ref(base)?;
+    }
     let resolved = resolve_repo_dir(repo_path)?;
     // A new project folder may not be a git repo yet — init it (with a root
     // commit) so the worktree has something to branch from.
@@ -1075,10 +1103,20 @@ fn add_worktree_impl(
         sanitized
     };
 
-    let base_owned = base.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
-    if let Some(base) = base_owned.as_deref() {
+    if let Some(base) = base {
         let probe = format!("{base}^{{commit}}");
-        if run_git(&root, &["rev-parse", "--verify", "--quiet", &probe]).is_err() {
+        if run_git(
+            &root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &probe,
+            ],
+        )
+        .is_err()
+        {
             return Err(AppError::Git(format!("Base ref '{base}' not found.")));
         }
     }
@@ -1093,9 +1131,7 @@ fn add_worktree_impl(
         run_git(&root, &["worktree", "add", "--", &dir_str, &branch_name])?;
     } else {
         let mut args: Vec<&str> = vec!["worktree", "add", "-b", &branch_name, "--", &dir_str];
-        if let Some(base) = base_owned.as_deref() {
-            args.push(base);
-        }
+        args.extend(base);
         run_git(&root, &args)?;
     }
     ensure_worktrees_excluded(&root);

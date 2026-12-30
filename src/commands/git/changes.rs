@@ -122,8 +122,19 @@ impl ReviewFile {
 }
 
 fn range_files(cwd: &Path, range: &str) -> BTreeMap<String, ReviewFile> {
-    let mut counts = numstat_map(cwd, &[range]);
-    let raw = run_git_ok(cwd, &["diff", "--name-status", "-z", "-M", range, "--"]);
+    let mut counts = numstat_map(cwd, &["--end-of-options", range]);
+    let raw = run_git_ok(
+        cwd,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "-M",
+            "--end-of-options",
+            range,
+            "--",
+        ],
+    );
     let mut fields = raw.split_terminator('\0');
     let mut files = BTreeMap::new();
     while let Some(code) = fields.next().and_then(|code| code.chars().next()) {

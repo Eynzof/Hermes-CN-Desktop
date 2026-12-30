@@ -52,7 +52,7 @@ fn summarize_checks(raw: &str) -> Option<CiChecks> {
                     detail: check
                         .description
                         .filter(|s| !s.trim().is_empty())
-                        .or(check.state)
+                        .or_else(|| check.state.filter(|s| !s.trim().is_empty()))
                         .unwrap_or(check.bucket),
                 });
             }
@@ -177,4 +177,29 @@ pub(super) fn ship_info_impl(repo_path: &str, gh: &Path, budget: Duration) -> Sh
         .and_then(|raw| summarize_checks(&raw));
     }
     info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summarize_checks;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn check_details_skip_blank_descriptions_and_states() {
+        let checks = summarize_checks(
+            r#"[
+          {"name":"a","bucket":"fail","description":"reason","state":"FAILURE"},
+          {"name":"b","bucket":"fail","description":" ","state":"FAILURE"},
+          {"name":"c","bucket":"cancel","description":"","state":"  "},
+          {"name":"d","bucket":"fail","state":""}
+        ]"#,
+        )
+        .unwrap();
+        let details: Vec<_> = checks
+            .failed_items
+            .iter()
+            .map(|item| item.detail.as_str())
+            .collect();
+        assert_eq!(details, ["reason", "FAILURE", "cancel", "fail"]);
+    }
 }
