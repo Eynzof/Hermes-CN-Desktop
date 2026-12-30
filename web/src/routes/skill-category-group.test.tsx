@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -351,5 +353,121 @@ describe("SkillsRoute collapsible category groups", () => {
     });
     expect(reopeningPanel.dataset.state).toBe("open");
     expect(headEl.style.getPropertyValue("--disclosure-progress")).toBe("1");
+  });
+
+  it("[P1] remounts Collapsible across tabs sharing a category name with zero ghost closing/opening animation", () => {
+    const clock = installRafClock();
+    mockCollapsibleHeight(220);
+
+    state.skills = [
+      ...SAMPLE_SKILLS.map((sk) => ({ ...sk })),
+      {
+        name: "custom-maps",
+        description: "User custom maps",
+        category: "productivity",
+        enabled: true,
+        provenance: "agent",
+      },
+    ];
+    state.bundled = { ...SAMPLE_BUNDLED };
+    render(
+      <MemoryRouter initialEntries={["/skills"]}>
+        <ConfirmProvider>
+          <SkillsRoute />
+        </ConfirmProvider>
+      </MemoryRouter>,
+    );
+
+    // Switch to My Skills and collapse user:productivity completely.
+    fireEvent.click(screen.getByRole("tab", { name: /我的技能/ }));
+    const userProdToggle = getGroupToggle("效率工具");
+    fireEvent.click(userProdToggle);
+    act(() => {
+      clock.advanceBy(800, 16);
+    });
+    expect(userProdToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(userProdToggle.getAttribute("aria-controls")!)).toBeNull();
+
+    // Switch back to Builtin: builtin:productivity must mount immediately open (no ghost opening animation).
+    fireEvent.click(screen.getByRole("tab", { name: /内置技能/ }));
+    const builtinProdToggle = getGroupToggle("效率工具");
+    const builtinProdPanel = document.getElementById(builtinProdToggle.getAttribute("aria-controls")!)!;
+    expect(builtinProdToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(builtinProdPanel.dataset.state).toBe("open");
+    expect(builtinProdPanel.dataset.durationMs).toBe("0");
+    expect(builtinProdToggle.parentElement?.style.getPropertyValue("--disclosure-progress")).toBe("1");
+
+    // Switch back to My Skills: user:productivity must mount immediately closed (no ghost closing flash of custom-maps).
+    fireEvent.click(screen.getByRole("tab", { name: /我的技能/ }));
+    const collapsedUserProdToggle = getGroupToggle("效率工具");
+    expect(collapsedUserProdToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(collapsedUserProdToggle.getAttribute("aria-controls")!)).toBeNull();
+    expect(collapsedUserProdToggle.parentElement?.style.getPropertyValue("--disclosure-progress")).toBe("0");
+  });
+
+  it("[P2] clears searchToggleOverride on search clear so repeating the same query force-expands the group", () => {
+    renderSkillsRoute();
+
+    const searchInput = screen.getByPlaceholderText("搜索技能名称或描述…");
+    fireEvent.change(searchInput, { target: { value: "提醒事项" } });
+
+    const firstSearchToggle = getGroupToggle("苹果生态");
+    expect(firstSearchToggle.getAttribute("aria-expanded")).toBe("true");
+
+    // Collapse the group during search A, then clear search, then search A again.
+    fireEvent.click(firstSearchToggle);
+    expect(firstSearchToggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.change(searchInput, { target: { value: "" } });
+    fireEvent.change(searchInput, { target: { value: "提醒事项" } });
+
+    const repeatedSearchToggle = getGroupToggle("苹果生态");
+    const panelId = repeatedSearchToggle.getAttribute("aria-controls")!;
+    expect(repeatedSearchToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(document.getElementById(panelId)!).getByText("Apple 提醒事项")).toBeTruthy();
+  });
+
+  it("[P2] omits duplicate slug for untranslated custom categories and truncates long category titles without clipping count", () => {
+    const longCustomCategory = "custom-enterprise-workflow-orchestration-and-automation-category-v2";
+    state.skills = [
+      {
+        name: "custom-orchestrator",
+        description: "Orchestrator",
+        category: longCustomCategory,
+        enabled: true,
+        provenance: "bundled",
+      },
+    ];
+    state.bundled = {
+      off: false,
+      total: 1,
+      enabled: 1,
+      restore_disabled: [],
+      essential: [],
+    };
+    render(
+      <MemoryRouter initialEntries={["/skills"]}>
+        <ConfirmProvider>
+          <SkillsRoute />
+        </ConfirmProvider>
+      </MemoryRouter>,
+    );
+
+    const toggle = getGroupToggle(longCustomCategory);
+    const spans = Array.from(toggle.querySelectorAll("span"));
+    // Untranslated category (label === category) renders [title, count], not duplicate [title, slug, count].
+    expect(spans).toHaveLength(2);
+    expect(spans[0]?.textContent).toBe(longCustomCategory);
+    expect(spans[1]?.textContent).toBe("1");
+
+    const css = fs.readFileSync(path.resolve(__dirname, "skill-category-group.module.css"), "utf8");
+    const titleRuleMatch = css.match(/\.groupHeadCn\s*\{([^}]+)\}/);
+    expect(titleRuleMatch).toBeTruthy();
+    const titleRule = titleRuleMatch![1]!;
+    expect(titleRule).toMatch(/min-width:\s*0/);
+    expect(titleRule).toMatch(/overflow:\s*hidden/);
+    expect(titleRule).toMatch(/text-overflow:\s*ellipsis/);
+    expect(titleRule).toMatch(/flex:\s*0\s+1\s+auto/);
+    expect(titleRule).not.toMatch(/flex-shrink:\s*0/);
   });
 });

@@ -12,15 +12,19 @@ import s from "./skill-category-group.module.css";
  */
 export function useSkillCategoryCollapse(tab: SkillTab, search: string) {
   const [collapsedCategories, setCollapsedCategories] = useState<ReadonlySet<string>>(() => new Set());
-  const [searchToggleOverride, setSearchToggleOverride] = useState<{
-    query: string;
-    collapsed: ReadonlySet<string>;
-  }>({ query: "", collapsed: new Set() });
-
   const trimmedSearch = search.trim();
+  const [trackedSearch, setTrackedSearch] = useState(trimmedSearch);
+  const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+
+  if (trackedSearch !== trimmedSearch) {
+    setTrackedSearch(trimmedSearch);
+    if (searchCollapsed.size > 0) {
+      setSearchCollapsed(new Set());
+    }
+  }
+
   const isSearching = trimmedSearch.length > 0;
-  const activeSearchCollapsed =
-    isSearching && searchToggleOverride.query === trimmedSearch ? searchToggleOverride.collapsed : null;
+  const activeSearchCollapsed = isSearching && trackedSearch === trimmedSearch ? searchCollapsed : null;
 
   const isCategoryOpen = useCallback(
     (category: string): boolean => {
@@ -35,11 +39,11 @@ export function useSkillCategoryCollapse(tab: SkillTab, search: string) {
     (category: string) => {
       const groupKey = `${tab}:${category}`;
       if (trimmedSearch.length > 0) {
-        setSearchToggleOverride((prev) => {
-          const next = prev.query === trimmedSearch ? new Set(prev.collapsed) : new Set<string>();
+        setSearchCollapsed((prev) => {
+          const next = new Set(prev);
           if (next.has(groupKey)) next.delete(groupKey);
           else next.add(groupKey);
-          return { query: trimmedSearch, collapsed: next };
+          return next;
         });
         return;
       }
@@ -148,8 +152,10 @@ export function SkillCategoryGroup({
             size={12}
             className={s.groupChevron}
           />
-          <span className={s.groupHeadCn}>{label}</span>
-          <span className={s.groupHeadEn}>{category}</span>
+          <span className={s.groupHeadCn} title={label}>{label}</span>
+          {label !== category ? (
+            <span className={s.groupHeadEn} title={category}>{category}</span>
+          ) : null}
           <span className={s.groupHeadNum}>{items.length}</span>
         </button>
 

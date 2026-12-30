@@ -145,6 +145,8 @@ export function SkillsRoute() {
   }, [awaitingDeepLink, scope, setSearchParams]);
 
   const { data: skills, dataUpdatedAt, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
+  const skillsRef = useRef(skills);
+  skillsRef.current = skills;
   const bundledQuery = useBundledSkills(scope);
   const switchBundled = useSwitchBundledSkills(scope);
   const bundledStatus = bundledQuery.data ?? null;
@@ -207,6 +209,7 @@ export function SkillsRoute() {
   } = useSkillEditorSession({
     managedProfileName,
     onRestoredDraft: (restoredName) => {
+      ensureExpanded("user", resolveSkillCategory(restoredName, skillsRef.current?.find((sk) => sk.name === restoredName)?.category));
       setTab("user");
       syncUrlTab("user");
       setSelectedName(restoredName);
@@ -279,6 +282,7 @@ export function SkillsRoute() {
         return;
       }
       clearEditing();
+      ensureExpanded("user", resolveSkillCategory(name, skillsRef.current?.find((sk) => sk.name === name)?.category));
       setSelectedName(name);
       setFilter("all");
       setSearch("");
@@ -362,7 +366,7 @@ export function SkillsRoute() {
         stripSkillQuery();
       },
     );
-  }, [active, editingTarget, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
+  }, [active, editingTarget, ensureExpanded, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
 
   // 过滤 + 搜索
   const filtered = useMemo(() => {
@@ -592,6 +596,7 @@ export function SkillsRoute() {
         <OfflineOfficialSkillsPanel
           profileOverride={scope}
           onOpenInstalledSkill={(name) => {
+            ensureExpanded("user", resolveSkillCategory(name, skillsRef.current?.find((sk) => sk.name === name)?.category));
             setTab("user");
             syncUrlTab("user");
             setFilter("all");
@@ -681,7 +686,7 @@ export function SkillsRoute() {
               ) : (
                 grouped.map(([category, items]) => (
                   <SkillCategoryGroup
-                    key={category}
+                    key={`${tab}:${category}`}
                     category={category}
                     label={translateCategory(category)}
                     items={items}

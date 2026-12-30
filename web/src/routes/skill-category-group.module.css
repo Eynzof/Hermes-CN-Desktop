@@ -91,8 +91,11 @@
   font-size: 11px;
   font-weight: 600;
   line-height: 16px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 0;
   transition: color 120ms ease;
 }
 
@@ -104,7 +107,7 @@
 .groupHeadEn {
   color: var(--h-text-3);
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 999 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
