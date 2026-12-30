@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   TCC_RESET_COMMAND,
   formatVersionTag,
+  isUnsupportedDesktopIpcError,
   type ComputerUseDriverInfo,
   type ComputerUseInstallProgressPayload,
   type ComputerUseStatus,
@@ -780,6 +781,18 @@ describe("ComputerUseRoute", () => {
     await waitFor(() => {
       expect(screen.getByTestId("computer-use-notice").textContent).toContain("驱动安装已完成");
     });
+  });
+
+  it("classifies only missing Tauri IPC commands as unsupported and never misclassifies HTTP 404/405 download errors", () => {
+    expect(isUnsupportedDesktopIpcError(new Error("Command computer_use_install_driver not found"))).toBe(true);
+    expect(isUnsupportedDesktopIpcError(new Error("unknown command: computer_use_driver_info"))).toBe(true);
+    expect(isUnsupportedDesktopIpcError({ code: "command_not_found", message: "missing" })).toBe(true);
+    expect(isUnsupportedDesktopIpcError(new Error("command computer_use_install_driver not allowed by ACL"))).toBe(true);
+
+    expect(isUnsupportedDesktopIpcError(new Error("HTTP 404 Not Found while downloading cua-driver"))).toBe(false);
+    expect(isUnsupportedDesktopIpcError(new Error("HTTP 405 Method Not Allowed from mirror"))).toBe(false);
+    expect(isUnsupportedDesktopIpcError({ code: "not_found", message: "release asset not found" })).toBe(false);
+    expect(isUnsupportedDesktopIpcError(new Error("unsupported platform architecture"))).toBe(false);
   });
 
   it("formats pure version numbers with cua-driver prefix while preserving custom backend display names", () => {

@@ -252,7 +252,7 @@ export function isUnsupportedDesktopIpcError(error: unknown): boolean {
   if (!error) return false;
   const record = isRecord(error) ? error : null;
   const code = typeof record?.code === "string" ? record.code.toLowerCase() : "";
-  if (code === "not_found" || code === "unsupported" || code === "command_not_found") {
+  if (code === "command_not_found") {
     return true;
   }
   const message =
@@ -261,13 +261,12 @@ export function isUnsupportedDesktopIpcError(error: unknown): boolean {
       : typeof record?.message === "string"
         ? record.message
         : String(error);
-  const lower = message.toLowerCase();
   return (
-    lower.includes("not found") ||
-    lower.includes("unknown command") ||
-    lower.includes("not allowed") ||
-    lower.includes("unsupported") ||
-    lower.includes("cannot read properties of undefined")
+    /\bcommand\b[^\n]*\bnot found\b/i.test(message) ||
+    /\bunknown command\b/i.test(message) ||
+    /\bcommand\b[^\n]*\bnot allowed\b/i.test(message) ||
+    /\bnot allowed by acl\b/i.test(message) ||
+    /cannot read properties of undefined/i.test(message)
   );
 }
 
