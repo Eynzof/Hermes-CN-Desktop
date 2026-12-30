@@ -569,7 +569,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             crate::commands::notify::notify_background_system(
                 &app,
                 "内置内核多次异常退出",
-                "已达到自动重启上限并暂停重启，请打开「后台服务」检查运行状态或手动重启。",
+                "已达到自动重启上限并暂停重启，请在「PE 模式 → 内核」检查运行状态、回滚版本或手动重启。",
                 true,
             );
             crate::tray::sync_menu_from_runtime(&app);

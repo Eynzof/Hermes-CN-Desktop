@@ -92,7 +92,7 @@ describe("状态栏", () => {
     expect(updateLink().querySelector("[data-attention]")?.getAttribute("data-attention")).toBe("false");
   });
 
-  it("离线控制台不传版本时，没有更新只显示应用版本，不带图标", () => {
+  it("PE 模式不传版本时，没有更新只显示应用版本，不带图标", () => {
     update.state = { ...INITIAL_UPDATE_STATE, currentVersion: "1.0.4" };
     render(<MemoryRouter><SoftwareUpdateStatus /></MemoryRouter>);
     const link = updateLink();

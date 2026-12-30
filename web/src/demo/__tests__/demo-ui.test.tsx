@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
   normalizeDemoExitPath,
   setDemoModeSnapshotInternal,
 } from "@/demo/flag";
+import { DemoModeRouterHost } from "@/demo/demo-mode-root";
 import { DemoModeBanner } from "@/demo/components/demo-mode-banner";
 import { DemoTourChip } from "@/demo/components/demo-tour-chip";
 import { StepWelcome } from "@/components/onboarding/step-welcome";
@@ -38,6 +39,7 @@ describe("Demo Mode UI chrome & entry points", () => {
     cleanup();
     __resetDemoFlagForTests();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("detects ?demo=1 in both search and hash URLs and normalizes exit targets safely", () => {
@@ -96,6 +98,29 @@ describe("Demo Mode UI chrome & entry points", () => {
     );
     expect(screen.getByText("演示模式不写入真实密钥")).toBeTruthy();
   });
+
+  it("hides the unreachable model route when the real backend is offline", async () => {
+    vi.stubGlobal("__HERMES_RUNTIME__", { backendReady: false });
+    setDemoModeSnapshotInternal({
+      active: true,
+      entryContext: { returnPath: "/", enteredFromGuide: false, hadConfiguredModel: false },
+    });
+    render(<MemoryRouter><DemoModeBanner /></MemoryRouter>);
+    expect(screen.queryByRole("button", { name: "去配置模型" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "退出演示" }));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/", { replace: true }));
+    expect(mockNavigate).not.toHaveBeenCalledWith("/models", expect.anything());
+  });
+
+  it.each([[false, "正在返回 PE 模式…"], [true, "正在返回工作台…"]] as const)(
+    "uses the live destination when leaving a demo (backendReady=%s)",
+    (backendReady, expected) => {
+      vi.stubGlobal("__HERMES_RUNTIME__", { backendReady });
+      setDemoModeSnapshotInternal({ active: false, exiting: true, exitingTargetPath: "/" });
+      render(<MemoryRouter><DemoModeRouterHost renderApp={() => null} /></MemoryRouter>);
+      expect(screen.getByRole("status").textContent).toBe(expected);
+    },
+  );
 
   it("renders 5-stop collapsible DemoTourChip and navigates across scenario stops", () => {
     setDemoModeSnapshotInternal({

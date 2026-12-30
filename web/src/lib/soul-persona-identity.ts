@@ -107,7 +107,24 @@ export function extractPersonaSummary(content: string, maxChars = 96): string {
   return joined ? truncateText(joined, maxChars) : "";
 }
 
-export type ActivePersonaSource = "preset" | "market" | "custom" | "empty";
+// Match whole paragraphs only, in sync with the managed home seeds in environment.rs.
+const defaultStyle =
+  "Be direct: match the length of your reply to the weight of the ask — a one-line question " +
+  "gets a one-line answer, and finished work gets a short report of what changed, what's " +
+  "verified, and what's left, never a replay of the process. No filler (\"Great question,\" " +
+  "\"I'd be happy to\"), no restating the request back, no re-summarizing what you already " +
+  "said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, " +
+  "say so plainly. Agree because it's right, not because the user said it. Depth is earned — " +
+  "give it when the user asks for detail, teaches, or the stakes demand it, not by default.";
+const defaultLanguage = " Always respond in Simplified Chinese unless the user requests another language.";
+const upstreamDefault = `You are Hermes Agent, built by Nous Research. ${defaultStyle}`;
+const defaultPersonas = new Set([
+  upstreamDefault,
+  upstreamDefault + defaultLanguage,
+  `You are Hermes Agent, running inside the Hermes Agent Chinese Community Desktop app. ${defaultStyle}${defaultLanguage}`,
+]);
+
+export type ActivePersonaSource = "default" | "preset" | "market" | "custom" | "empty";
 
 export interface ActivePersonaIdentity {
   source: ActivePersonaSource;
@@ -185,6 +202,19 @@ export function resolveActivePersona({
         };
       }
     }
+  }
+
+  if (defaultPersonas.has(trimmed)) {
+    return {
+      source: "default",
+      title: "默认人格",
+      badgeLabel: null,
+      category: null,
+      summary: "直接回答问题，按需展开细节，完成任务后简要汇报结果。",
+      chars,
+      marketPersonaId: null,
+      presetId: null,
+    };
   }
 
   // 3. 自定义 Markdown 标题

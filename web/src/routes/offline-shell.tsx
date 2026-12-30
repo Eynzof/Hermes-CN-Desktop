@@ -2,18 +2,21 @@ import { canGiveFeedback } from "@/lib/feedback";
 import { openFeedback } from "@/stores/feedback";
 import { useState } from "react";
 import { DebugRoute } from "./debug";
-import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
   ImDriveIcon,
   ImMobileIcon,
   ImNetworkIcon,
   NavExternalIcon,
   NavGuideIcon,
+  SysDebugIcon,
   SysOfflineIcon,
   UiPaletteIcon,
+  UiUpdateIcon,
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
+import { onWindowDragMouseDown } from "@/lib/window-drag";
 import { openExternalUrl } from "@/lib/external-links";
 import { enterDemoMode } from "@/demo/flag";
 import { ThemeSection } from "./settings";
@@ -26,10 +29,14 @@ import { SoftwareUpdateStatus } from "@/components/app-shell/software-update-sta
 
 function OfflinePage({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
   return (
-    <section className={s.page}>
-      <header><p>Hermes 桌面端 · 离线模式</p><h1>{title}</h1><span>{sub}</span></header>
+    <main className={s.page}>
+      <header data-window-drag onMouseDown={onWindowDragMouseDown}>
+        <p>Hermes 桌面端 · PE 模式（内核未运行）</p>
+        <h1>{title}</h1>
+        <span>{sub}</span>
+      </header>
       <div className={s.body}>{children}</div>
-    </section>
+    </main>
   );
 }
 
@@ -74,7 +81,7 @@ function ManagedStartupRecovery() {
     >
       <div className={s.empty}>
         <ImDriveIcon size={32} />
-        <div className={s.recoveryActions}>
+        <div>
           <Button variant="solid" tone="accent" disabled={restarting} onClick={() => void restart()}>
             {restarting ? "正在启动内核…" : "重新启动内核"}
           </Button>
@@ -151,13 +158,13 @@ function OfflineHome() {
   }
 
   return (
-    <OfflinePage title="还没有可用的 Hermes" sub="内置内核已停止或已卸载。你可以连接外部 Hermes，或重新启用内置内核。">
+    <OfflinePage title="还没有可用的 Hermes" sub="当前处于 PE 模式（内置内核已停止或未安装）。你可以在此启停或重装内核、连接外部 Hermes，或导出诊断包。">
       <div className={s.empty}>
         <SysOfflineIcon size={32} />
-        <h2>工作台暂时离线</h2>
+        <h2>当前处于 PE 模式</h2>
         <p>对话、模型、技能、MCP 等页面都需要连上 Hermes 才能使用，连上后会自动恢复。</p>
         <div>
-          <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><NavGuideIcon size={12} />打开新手引导</Button>
+          <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide?replay=1"; }}><NavGuideIcon size={12} />打开新手引导</Button>
           <DemoEntryAction label="先逛逛演示模式" />
         </div>
       </div>
@@ -166,17 +173,30 @@ function OfflineHome() {
 }
 
 function OfflineAbout() {
+  const navigate = useNavigate();
+  const feedbackAvailable = canGiveFeedback();
   return (
-    <OfflinePage title="关于与帮助" sub="离线时也可以访问社区和使用文档。">
+    <OfflinePage
+      title="关于与帮助"
+      sub={feedbackAvailable
+        ? "在 PE 模式下也可以提交反馈、导出诊断包或访问社区文档。"
+        : "在 PE 模式下也可以导出诊断包或访问社区文档。"}
+    >
       <div className={s.cards}>
-        {canGiveFeedback() && (
-          <article>
-            <ImDriveIcon size={20} /><h2>反馈与诊断</h2><p>内核离线时也能提交反馈或导出诊断包。</p>
-            <Button variant="solid" tone="accent" onClick={() => openFeedback({ category: "startup_failure" })}>一键反馈</Button>
-          </article>
-        )}
+        <article>
+          <SysDebugIcon size={20} /><h2>反馈与诊断</h2>
+          <p>{feedbackAvailable
+            ? "内核未运行时也能直接提交反馈，或前往「调试与排障」导出脱敏诊断包。"
+            : "在 PE 模式下，可前往「调试与排障」导出脱敏诊断包。"}</p>
+          <div className={s.cardActions}>
+            {feedbackAvailable && (
+              <Button variant="solid" tone="accent" onClick={() => openFeedback({ category: "startup_failure" })}>一键反馈</Button>
+            )}
+            <Button variant="outline" onClick={() => navigate("/debug")}>前往调试与排障</Button>
+          </div>
+        </article>
         <article><ImNetworkIcon size={20} /><h2>中文社区官网</h2><p>查看最新文档、安装说明和社区联系方式。</p><Button variant="outline" onClick={() => void openExternalUrl("https://hermesagent.org.cn")}><NavExternalIcon size={12} />打开官网</Button></article>
-        <article><NavGuideIcon size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或者连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide"; }}>打开引导</Button></article>
+        <article><NavGuideIcon size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或者连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide?replay=1"; }}>打开引导</Button></article>
       </div>
     </OfflinePage>
   );
@@ -187,31 +207,37 @@ export function OfflineShell() {
   return (
     <div className={s.shell}>
       <aside>
-        <div className={s.brand}><HermesLogoMark className={s.brandMark} size={32} /><div><strong>Hermes Agent</strong><small>离线控制台</small></div></div>
+        <div className={s.brand} data-window-drag onMouseDown={onWindowDragMouseDown}>
+          <HermesLogoMark className={s.brandMark} size={32} />
+          <div><strong>Hermes Agent</strong><small>PE 模式 · 离线维护</small></div>
+        </div>
         <nav>
-          <Link data-active={pathname === "/" ? "true" : undefined} to="/"><SysOfflineIcon size={16} />离线状态</Link>
+          <Link data-active={pathname === "/" ? "true" : undefined} to="/"><SysOfflineIcon size={16} />PE 状态</Link>
           <Link data-active={pathname === "/connection" ? "true" : undefined} to="/connection"><ImNetworkIcon size={16} />连接</Link>
           <Link data-active={pathname === "/kernel" ? "true" : undefined} to="/kernel"><ImDriveIcon size={16} />内核</Link>
           <Link data-active={pathname === "/theme" ? "true" : undefined} to="/theme"><UiPaletteIcon size={16} />主题</Link>
-          <Link data-active={pathname === "/updates" ? "true" : undefined} to="/updates"><ImDriveIcon size={16} />软件更新</Link>
+          <Link data-active={pathname === "/updates" ? "true" : undefined} to="/updates"><UiUpdateIcon size={16} />软件更新</Link>
           <Link data-active={pathname === "/mobile-access" ? "true" : undefined} to="/mobile-access"><ImMobileIcon size={16} />手机教程</Link>
+          <Link data-active={pathname === "/debug" ? "true" : undefined} to="/debug"><SysDebugIcon size={16} />调试与排障</Link>
           <Link data-active={pathname === "/about" ? "true" : undefined} to="/about"><NavGuideIcon size={16} />关于</Link>
         </nav>
       </aside>
-      <main>
-        <Routes>
-          <Route path="/" element={<OfflineHome />} />
-          <Route path="/connection" element={<OfflinePage title="连接外部 Hermes" sub="连接本机或远程服务器上的 Hermes。"><ConnectionSection showHeading={false} /></OfflinePage>} />
-          <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
-          <Route path="/theme" element={<OfflinePage title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
-          <Route path="/updates" element={<UpdatesRoute showHubTabs={false} />} />
-          <Route path="/mobile-access" element={<MobileAccessRoute offlineMode showHubTabs={false} />} />
-          <Route path="/about" element={<OfflineAbout />} />
-          <Route path="/debug" element={<DebugRoute showHubTabs={false} />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+      <div className={s.main}>
+        <div className={s.route}>
+          <Routes>
+            <Route path="/" element={<OfflineHome />} />
+            <Route path="/connection" element={<OfflinePage title="连接外部 Hermes" sub="连接本机或远程服务器上的 Hermes。"><ConnectionSection showHeading={false} /></OfflinePage>} />
+            <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
+            <Route path="/theme" element={<OfflinePage title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
+            <Route path="/updates" element={<UpdatesRoute showHubTabs={false} />} />
+            <Route path="/mobile-access" element={<MobileAccessRoute offlineMode showHubTabs={false} />} />
+            <Route path="/about" element={<OfflineAbout />} />
+            <Route path="/debug" element={<DebugRoute showHubTabs={false} />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </div>
         <footer className={s.updateFooter}><SoftwareUpdateStatus /></footer>
-      </main>
+      </div>
     </div>
   );
 }

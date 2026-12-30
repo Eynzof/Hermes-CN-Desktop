@@ -8,6 +8,7 @@ import {
   ChatPlayIcon,
   ChatStopIcon,
   DocDownloadIcon,
+  DocFolderOpenIcon,
   ImDriveIcon,
   ImRefreshIcon,
   ImResetIcon,
@@ -20,6 +21,7 @@ import { gatewayRestartButtonLabel, gatewayRestartTitle } from "@/lib/gateway-re
 import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-presentation";
 import { runVerifiedConnectionSwitch } from "@/lib/connection-fence";
 import { useConfirm } from "@/lib/use-confirm";
+import { redactSummary } from "@/lib/debug-redact";
 import { runtime } from "@/lib/runtime";
 import {
   DEFAULT_RELEASE_MANIFEST_URL,
@@ -44,6 +46,7 @@ type RuntimeAction =
   | "stop"
   | "uninstall"
   | "reinstall"
+  | "rollback"
   | "switch";
 
 function StandaloneGatewayRestartButton({ disabled }: { disabled: boolean }) {
@@ -293,6 +296,52 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
   const standaloneOfflineKernel =
     typeof window !== "undefined" && window.__HERMES_RUNTIME__?.backendReady === false;
 
+  const info = runtimeInfoQuery.data;
+  const root = info?.runtimeRoot;
+  const previousVersion = info?.current?.previousRuntimeVersion;
+  // No process record exists after a deliberate stop. The managed desktop
+  // keeps its data beside versions/ in runtimeRoot, including portable builds.
+  const defaultHome = root
+    ? `${root.replace(/[\\/]+$/, "")}${root.includes("\\") ? "\\" : "/"}hermes-home`
+    : undefined;
+  const dataHome = (managed && info?.process?.hermesHome) || defaultHome;
+  const canOpenFolder = Boolean(desktop?.openWorkspacePath) && !(attached && runtime.isRemote());
+
+  async function openFolder(path: string | undefined) {
+    if (!path || !canOpenFolder || !desktop?.openWorkspacePath) return;
+    setMessage(null);
+    try {
+      const result = await desktop.openWorkspacePath({ path });
+      if (!result.ok) setMessage({ tone: "error", text: redactSummary(result.body || "打开目录失败") });
+    } catch (error) {
+      setMessage({ tone: "error", text: redactSummary(error instanceof Error ? error.message : String(error)) });
+    }
+  }
+
+  async function restoreRuntime() {
+    if (!managed || !previousVersion || anyBusy) return;
+    if (!await confirm({
+      title: "恢复上一版内核",
+      body: `将恢复到 ${previousVersion}，配置和对话会保留。已停止的内核会保持停止。`,
+      confirmLabel: "恢复上一版",
+    })) return;
+
+    setBusy("rollback");
+    setMessage(null);
+    try {
+      const result = await updates.rollback("runtime");
+      if (result.error || result.phase !== "completed") {
+        setMessage({ tone: "error", text: redactSummary(result.error?.message || "内核恢复未完成") });
+        return;
+      }
+      setMessage({ tone: "ok", text: `已恢复到内核 ${previousVersion}。` });
+    } catch (error) {
+      setMessage({ tone: "error", text: redactSummary(error instanceof Error ? error.message : String(error)) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <section className={s.panel} data-compact={compact ? "true" : undefined}>
       {!advancedUpdates && <>
@@ -415,12 +464,34 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             卸载内核
           </Button>
         )}
-        <Button variant="ghost" onClick={() => void refresh()} disabled={anyBusy}>
+        <Button variant="ghost" onClick={() => {
+          void refresh();
+          if (standaloneOfflineKernel && desktop?.getRuntimeInfo) void runtimeInfoQuery.refetch();
+        }} disabled={anyBusy}>
           {busy === "refresh" ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} />}
           刷新
         </Button>
       </div>
 
+      {standaloneOfflineKernel && (
+        <>
+          {info?.lastError && <Alert tone="error" size="sm">{redactSummary(info.lastError)}</Alert>}
+          <div className={s.actions}>
+            <Button variant="outline" disabled={!canOpenFolder || !dataHome} onClick={() => void openFolder(dataHome)}>
+              <DocFolderOpenIcon size={12} />打开数据目录
+            </Button>
+            <Button variant="outline" disabled={!canOpenFolder || !root} onClick={() => void openFolder(root)}>
+              <DocFolderOpenIcon size={12} />打开内核目录
+            </Button>
+            {previousVersion && (
+              <Button variant="outline" disabled={anyBusy || !managed} onClick={() => void restoreRuntime()}>
+                {busy === "rollback" ? <LoadingIndicator size="xs" /> : <ImResetIcon size={12} />}
+                恢复上一版内核
+              </Button>
+            )}
+          </div>
+        </>
+      )}
       <Link to="/updates" className={s.updatePageLink}>软件更新 →</Link>
       </>}
 

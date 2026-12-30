@@ -15,7 +15,9 @@ export function DemoModeBanner() {
 
   if (!snapshot.active) return null;
 
-  const showConfigureCta = snapshot.entryContext?.hadConfiguredModel === false;
+  // runtime.isBackendReady() describes the simulated gateway during a demo.
+  const showConfigureCta = window.__HERMES_RUNTIME__?.backendReady !== false
+    && snapshot.entryContext?.hadConfiguredModel === false;
 
   const handleConfigureModel = () => {
     const target = snapshot.entryContext?.enteredFromGuide ? "/guide?step=2" : "/models";

@@ -37,13 +37,14 @@ function ManagedKernelStripWithQuery() {
   const { data: info } = useRuntimeInfo();
   const process = info?.process;
   const runtimeTag = kernelRuntimeTagLabel(info?.current);
-  const running = Boolean(process?.pid || info?.mode === "managed");
-  const tone = process?.pid ? "ok" : info?.lastError ? "warn" : "ok";
-  const statusText = process?.pid
-    ? "内置内核运行中"
-    : info?.current
-      ? "内置内核已安装"
-      : "内置内核由桌面端托管";
+  const tone = process?.pid ? "ok" : info?.lastError ? "warn" : undefined;
+  const statusText = !info
+    ? "正在读取内核状态…"
+    : process?.pid
+      ? "内置内核运行中"
+      : info.lastError
+        ? "内置内核异常"
+        : info.current ? "内置内核已停止" : "内置内核未安装";
   const metaParts = [
     runtimeTag || null,
     process?.pid ? `PID ${process.pid}` : null,
@@ -52,7 +53,7 @@ function ManagedKernelStripWithQuery() {
   return (
     <div className={s.strip} data-testid="managed-kernel-summary-strip">
       <div className={s.copy}>
-        <span className={s.dot} data-tone={running ? tone : undefined} aria-hidden="true" />
+        <span className={s.dot} data-tone={tone} aria-hidden="true" />
         <div className={s.summary}>
           <div className={s.titleRow}>
             <span>{statusText}</span>
@@ -72,7 +73,7 @@ export function ManagedKernelStrip() {
     return (
       <div className={s.strip} data-testid="managed-kernel-summary-strip">
         <div className={s.copy}>
-          <span className={s.dot} data-tone="ok" aria-hidden="true" />
+          <span className={s.dot} aria-hidden="true" />
           <div className={s.summary}>
             <div className={s.titleRow}>
               <span>内置内核由桌面端托管</span>

@@ -1170,7 +1170,7 @@ pub async fn api_request_from_state_for_caller(
                 );
             }
         }
-        return native_request(
+        let response = native_request(
             state,
             &owner,
             native,
@@ -1178,7 +1178,25 @@ pub async fn api_request_from_state_for_caller(
             purpose,
             target_profile.as_deref(),
         )
-        .await;
+        .await?;
+        // Core seeds the upstream persona before returning POST /api/profiles.
+        // Do not wait for a profile switch or use a path supplied by the server.
+        if purpose == GatewayTicketPurpose::NativeProfileCreate
+            && mode == crate::connection::ConnectionMode::Managed
+            && response.ok
+            && owner.check(state).is_ok()
+            && serde_json::from_str::<serde_json::Value>(&response.body)
+                .is_ok_and(|body| body["ok"] == true)
+        {
+            if let Some(name) = parsed_body.as_ref().and_then(|body| body["name"].as_str()) {
+                let name = name.trim().to_ascii_lowercase();
+                if name != "default" && crate::profile_name::is_valid_profile_name(&name) {
+                    let home = super::profiles::profile_hermes_home(&hermes_home_base, &name);
+                    crate::environment::seed_managed_soul(&home, true);
+                }
+            }
+        }
+        return Ok(response);
     }
 
     let session_token = match auth {
@@ -2242,6 +2260,107 @@ mod native_retry_tests {
         );
         assert_eq!(state.inner.lock().unwrap().api_base_url, first.uri());
         result.map(|r| r.status)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn desktop_soul_enriches_only_successful_managed_profile_creates() {
+        use crate::connection::ConnectionMode;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let target = base.join("profiles/work");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("config.yaml"), "").unwrap();
+        let socket = base.join("gateway.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let app = tauri::test::mock_app();
+        let state = AppState::new();
+        let server = MockServer::start().await;
+        let endpoint = GatewayEndpoint {
+            profile_id: base.to_string_lossy().into_owned(),
+            instance_id: "owner".into(),
+            authority_epoch: 1,
+            runtime_protocol: 1,
+            api_origin: server.uri(),
+            capabilities: vec!["session-authority-v1".into()],
+            supervisor: String::new(),
+            control_home: None,
+            code_sha: None,
+            transport: None,
+        };
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = server.uri();
+            inner.hermes_home_base = endpoint.profile_id.clone();
+            inner.native_gateway = Some(Arc::new(NativeGatewayClient::new(
+                endpoint,
+                None,
+                vec![],
+                vec![],
+            )));
+        }
+        let tickets = tokio::spawn(async move {
+            loop {
+                let (pipe, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(pipe);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["params"]["purpose"], "native-profile-create");
+                let reply = serde_json::json!({"id":1,"protocol":1,"ok":true,"result":{
+                    "profile_id":req["params"]["profile_id"],"instance_id":"owner","ticket":"create"}});
+                stream
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        for (mode, status, ok, name, seeded) in [
+            (ConnectionMode::Local, 200, true, "work", false),
+            (ConnectionMode::Managed, 409, false, "work", false),
+            (ConnectionMode::Managed, 200, false, "work", false),
+            (ConnectionMode::Managed, 200, true, "../work", false),
+            (ConnectionMode::Managed, 200, true, "default", false),
+            (ConnectionMode::Managed, 200, true, "Work", true),
+        ] {
+            state.inner.lock().unwrap().connection_mode = mode;
+            let _mock = Mock::given(method("POST"))
+                .and(path("/api/profiles"))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                        "name": name, "ok": ok, "path": base,
+                    })),
+                )
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let input = ApiRequestInput {
+                path: "/api/profiles".into(),
+                method: Some("POST".into()),
+                headers: None,
+                body: Some(serde_json::json!({"name": name}).to_string()),
+            };
+            let response = api_request_from_state_for_caller(
+                app.handle(),
+                input,
+                &state,
+                ApiCaller::NativeDesktop,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status, status);
+            assert!(!base.join("SOUL.md").exists());
+            assert_eq!(
+                target.join("SOUL.md").exists(),
+                seeded,
+                "{mode:?} {status} {name}"
+            );
+        }
+        tickets.abort();
     }
 
     #[tokio::test]
