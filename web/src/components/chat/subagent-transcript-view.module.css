@@ -458,6 +458,20 @@
   font-size: 12px;
 }
 
+.inlineErrorBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-err-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .errorCard {
   padding: 12px 16px;
   border: 1px solid var(--h-err-border);

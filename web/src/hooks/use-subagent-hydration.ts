@@ -1,13 +1,31 @@
-import { useCallback, useEffect, useRef } from "react";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { atom, useAtomValue, useSetAtom } from "jotai";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import { captureConnectionFence, isConnectionFenceValid } from "@/lib/connection-fence";
 import { GatewayRpcError, getGatewayClient } from "@/lib/gateway-client";
+import { explicitProfile } from "@/lib/session-profile";
 import { requestSubagentList } from "@/lib/subagent-rpc";
 import { gwConnectionAtom } from "@/stores/chat";
 import { hydrateSubagentsAtom } from "@/stores/subagents";
 
 const POST_ATTACH_RETRY_MS = 1_200;
+
+export function subagentHydratedScopeKey(
+  sessionId?: string | null,
+  ownerProfile?: string | null,
+): string | null {
+  const sid = sessionId?.trim();
+  if (!sid) return null;
+  return `${explicitProfile(ownerProfile)}\0${sid}`;
+}
+
+/**
+ * Per-(profile, sessionId) map recording whether the initial `subagent.list`
+ * hydration probe has settled for that session scope.
+ */
+export const subagentHydratedScopesAtom = atom<Record<string, boolean>>({});
+
+const FALSE_ATOM = atom(false);
 
 export interface UseSubagentHydrationOptions {
   /** Live gateway session id (or persistent id once attached). */
@@ -29,7 +47,8 @@ function isPreAttachError(error: unknown): boolean {
  * is viewed, resumed, reconnected, or returns from hidden visibility.
  * Uses `BackendConnectionFence` + request sequencing to discard stale responses
  * across session switches/disconnects, retries once on pre-attach 4001/not_found,
- * and never polls wastefully while hidden or disconnected.
+ * exposes a per-(sessionId, ownerProfile) `hydrated` settled flag, and never
+ * polls wastefully while hidden or disconnected.
  */
 export function useSubagentHydration({
   sessionId,
@@ -38,10 +57,30 @@ export function useSubagentHydration({
 }: UseSubagentHydrationOptions) {
   const connectionState = useAtomValue(gwConnectionAtom);
   const hydrateSubagents = useSetAtom(hydrateSubagentsAtom);
+  const setHydratedScopes = useSetAtom(subagentHydratedScopesAtom);
+  const scopeKey = subagentHydratedScopeKey(sessionId, ownerProfile);
+  const scopedHydratedAtom = useMemo(
+    () =>
+      scopeKey
+        ? atom((get) => Boolean(get(subagentHydratedScopesAtom)[scopeKey]))
+        : FALSE_ATOM,
+    [scopeKey],
+  );
+  const hydrated = useAtomValue(scopedHydratedAtom);
+
   const reqSeqRef = useRef(0);
   const retryTimerRef = useRef<number | undefined>(undefined);
   const retriedOnceRef = useRef(false);
   const mountedRef = useRef(true);
+
+  const markScopeSettled = useCallback(
+    (sid: string, profile?: string | null) => {
+      const key = subagentHydratedScopeKey(sid, profile);
+      if (!key) return;
+      setHydratedScopes((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+    },
+    [setHydratedScopes],
+  );
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current !== undefined) {
@@ -77,6 +116,7 @@ export function useSubagentHydration({
         }
         retriedOnceRef.current = false;
         hydrateSubagents({ sessionId: sid, ownerProfile, snapshot });
+        markScopeSettled(sid, ownerProfile);
       } catch (error) {
         if (
           !mountedRef.current ||
@@ -94,10 +134,20 @@ export function useSubagentHydration({
             if (!mountedRef.current || reqSeqRef.current !== seq) return;
             void runFetch(false);
           }, POST_ATTACH_RETRY_MS);
+          return;
         }
+        markScopeSettled(sid, ownerProfile);
       }
     },
-    [clearRetryTimer, connectionState, enabled, hydrateSubagents, ownerProfile, sessionId],
+    [
+      clearRetryTimer,
+      connectionState,
+      enabled,
+      hydrateSubagents,
+      markScopeSettled,
+      ownerProfile,
+      sessionId,
+    ],
   );
 
   const refresh = useCallback(() => runFetch(true), [runFetch]);
@@ -154,5 +204,5 @@ export function useSubagentHydration({
     };
   }, [clearRetryTimer, connectionState, enabled, ownerProfile, runFetch, sessionId]);
 
-  return { refresh };
+  return { refresh, hydrated };
 }

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -34,6 +35,8 @@ import {
 import { SubagentTranscriptView } from "./subagent-transcript-view";
 import { formatSubagentDuration, formatSubagentModelName } from "./subagent-trace-format";
 import s from "./subagent-drilldown.module.css";
+
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export interface SubagentDrilldownProps {
   activeId: string;
@@ -94,8 +97,15 @@ export function SubagentDrilldown({
   const [stopping, setStopping] = useState(false);
   const [notice, setNotice] = useState<ComposerNotice | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [reconciledFallback, setReconciledFallback] = useState<{
+    key: string;
+    running: boolean;
+  } | null>(null);
+
   const actionSeqRef = useRef(0);
   const imeComposingRef = useRef(false);
+  const transcriptScrollRef = useRef<HTMLDivElement>(null);
+  const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
 
   useEffect(
     () => () => {
@@ -104,18 +114,28 @@ export function SubagentDrilldown({
     [],
   );
 
-  // Auto-close drill-down cleanly if sessionId or ownerProfile switches underneath
-  // so stale subagents from another session/profile can never bleed through.
-  const scopeRef = useRef({ sessionId, ownerProfile });
+  // Lock drill-down to the scope it mounted in: once sessionId (after initial bind) or
+  // ownerProfile changes, stay inert until unmounted so internal hook state resets can
+  // NEVER re-enable a stray `session.transcript` RPC for the new scope.
+  const mountedScopeRef = useRef({ sessionId, ownerProfile });
+  if (
+    !mountedScopeRef.current.sessionId &&
+    sessionId &&
+    mountedScopeRef.current.ownerProfile === ownerProfile
+  ) {
+    mountedScopeRef.current = { sessionId, ownerProfile };
+  }
+  const scopeMismatch =
+    mountedScopeRef.current.ownerProfile !== ownerProfile ||
+    Boolean(mountedScopeRef.current.sessionId && mountedScopeRef.current.sessionId !== sessionId);
+  const scopeCloseFiredRef = useRef<string | null>(null);
   useEffect(() => {
-    const prev = scopeRef.current;
-    const profileChanged = prev.ownerProfile !== ownerProfile;
-    const sessionChanged = Boolean(prev.sessionId && prev.sessionId !== sessionId);
-    scopeRef.current = { sessionId, ownerProfile };
-    if (profileChanged || sessionChanged) {
-      onClose();
-    }
-  }, [onClose, ownerProfile, sessionId]);
+    if (!scopeMismatch) return;
+    const key = `${ownerProfile ?? ""}\0${sessionId ?? ""}`;
+    if (scopeCloseFiredRef.current === key) return;
+    scopeCloseFiredRef.current = key;
+    onClose();
+  }, [onClose, ownerProfile, scopeMismatch, sessionId]);
 
   const scopedSubagents = useMemo(
     () =>
@@ -123,24 +143,52 @@ export function SubagentDrilldown({
     [ownerProfile, subagents],
   );
 
+  const scopedFallback = useMemo(() => {
+    if (!fallbackSubagent) return null;
+    if (ownerProfile === undefined) return fallbackSubagent;
+    return subagentsForProfile([fallbackSubagent], ownerProfile)[0] ?? null;
+  }, [fallbackSubagent, ownerProfile]);
+
+  const liveMatch = useMemo(
+    () => scopedSubagents.some((item) => item.id === activeId),
+    [activeId, scopedSubagents],
+  );
+
   const ordered = useMemo(() => {
     const tree = buildSubagentTree(scopedSubagents);
     const list = flattenSubagents(triageSubagentRoots(tree).ordered);
-    if (
-      fallbackSubagent &&
-      fallbackSubagent.id === activeId &&
-      !list.some((item) => item.id === activeId)
-    ) {
-      return [...list, fallbackSubagent];
+    if (scopedFallback && scopedFallback.id === activeId && !liveMatch) {
+      return [...list, scopedFallback];
     }
     return list;
-  }, [activeId, fallbackSubagent, scopedSubagents]);
+  }, [activeId, liveMatch, scopedFallback, scopedSubagents]);
 
   const currentIdx = ordered.findIndex((item) => item.id === activeId);
-  const activeItem = currentIdx >= 0 ? ordered[currentIdx]! : null;
-  const isRunning = activeItem
-    ? activeItem.status === "running" || activeItem.status === "queued"
+  const rawActiveItem = !scopeMismatch && currentIdx >= 0 ? ordered[currentIdx]! : null;
+  const itemScopeKey = `${sessionId ?? ""}\0${ownerProfile ?? ""}\0${activeId}`;
+  const rawIsRunning = rawActiveItem
+    ? rawActiveItem.status === "running" || rawActiveItem.status === "queued"
     : false;
+
+  // For fallback historical snapshots not in the live store, reconcile running state against
+  // Core's authoritative `session.transcript.running` so finished rows immediately switch to
+  // `order: "latest"` + `subagent.continue` and stop polling.
+  const reconciledFallbackRunning =
+    !liveMatch && reconciledFallback?.key === itemScopeKey ? reconciledFallback.running : null;
+  const isRunning = liveMatch ? rawIsRunning : (reconciledFallbackRunning ?? rawIsRunning);
+
+  const activeItem = useMemo<SubagentProgress | null>(() => {
+    if (!rawActiveItem) return null;
+    if (liveMatch || reconciledFallbackRunning === null) return rawActiveItem;
+    if (!reconciledFallbackRunning && rawIsRunning) {
+      return { ...rawActiveItem, status: "completed" };
+    }
+    if (reconciledFallbackRunning && !rawIsRunning) {
+      return { ...rawActiveItem, status: "running" };
+    }
+    return rawActiveItem;
+  }, [liveMatch, rawActiveItem, rawIsRunning, reconciledFallbackRunning]);
+
   const isSynthetic = activeItem ? isSyntheticSubagentId(activeItem.id) : true;
   const steerBlocked = activeItem?.acceptingSteer === false;
 
@@ -148,19 +196,63 @@ export function SubagentDrilldown({
     sessionId,
     subagentId: activeItem?.id ?? null,
     ownerProfile,
-    enabled: Boolean(activeItem && sessionId && !isSynthetic),
+    enabled: !scopeMismatch && Boolean(activeItem && sessionId && !isSynthetic),
     running: isRunning,
   });
 
-  // Reset transient composer state when switching siblings or session/profile scope.
+  useEffect(() => {
+    if (liveMatch || scopeMismatch || !rawActiveItem) return;
+    if (transcript.authoritativeRunning === null) return;
+    setReconciledFallback((prev) =>
+      prev?.key === itemScopeKey && prev.running === transcript.authoritativeRunning
+        ? prev
+        : { key: itemScopeKey, running: transcript.authoritativeRunning! },
+    );
+  }, [itemScopeKey, liveMatch, rawActiveItem, scopeMismatch, transcript.authoritativeRunning]);
+
+  // Auto-close orphaned drill-down if the target disappears (e.g. cleared finished rows).
+  useEffect(() => {
+    if (!scopeMismatch && !activeItem) {
+      onClose();
+    }
+  }, [activeItem, onClose, scopeMismatch]);
+
+  // Reset transient composer state and scroll position when switching siblings or scope.
   useEffect(() => {
     actionSeqRef.current += 1;
     imeComposingRef.current = false;
+    pendingScrollAnchorRef.current = null;
     setInputText("");
     setBusy(false);
     setStopping(false);
     setNotice(null);
+    if (transcriptScrollRef.current) {
+      transcriptScrollRef.current.scrollTop = 0;
+    }
   }, [activeId, ownerProfile, sessionId]);
+
+  // Preserve visual scroll position across `loadMore()` prepends via scrollHeight delta.
+  useIsomorphicLayoutEffect(() => {
+    const el = transcriptScrollRef.current;
+    const anchor = pendingScrollAnchorRef.current;
+    if (!el || !anchor) return;
+    pendingScrollAnchorRef.current = null;
+    const delta = el.scrollHeight - anchor.scrollHeight;
+    if (delta > 0) {
+      el.scrollTop = anchor.scrollTop + delta;
+    }
+  }, [transcript.rows.length]);
+
+  const handleLoadMore = useCallback(async () => {
+    const el = transcriptScrollRef.current;
+    if (el) {
+      pendingScrollAnchorRef.current = {
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+      };
+    }
+    await transcript.loadMore();
+  }, [transcript]);
 
   useEffect(() => {
     if (!isRunning) {
@@ -181,8 +273,9 @@ export function SubagentDrilldown({
     [currentIdx, onSelectSubagent, ordered],
   );
 
-  // Esc closes drill-down when no nested dialog/popover claims Escape and focus is outside editable inputs.
+  // Esc closes drill-down only while an active item is mounted, outside editable inputs & overlays.
   useEffect(() => {
+    if (!activeItem) return;
     return registerEscapeHandler({
       id: "subagent-drilldown.escape",
       priority: 25,
@@ -197,10 +290,11 @@ export function SubagentDrilldown({
         return true;
       },
     });
-  }, [onClose]);
+  }, [activeItem, onClose]);
 
-  // `[` / `]` cycle siblings in triage order when focus is NOT in an editable control.
+  // `[` / `]` cycle siblings in triage order only while an active item is mounted & outside inputs.
   useEffect(() => {
+    if (!activeItem) return;
     return registerGlobalShortcut({
       id: "subagent-drilldown.step",
       priority: 25,
@@ -225,14 +319,16 @@ export function SubagentDrilldown({
         return false;
       },
     });
-  }, [currentIdx, ordered.length, stepBy]);
+  }, [activeItem, currentIdx, ordered.length, stepBy]);
 
   if (!activeItem) return null;
 
   const durationSeconds =
     typeof activeItem.durationSeconds === "number"
       ? Math.max(0, Math.round(activeItem.durationSeconds))
-      : Math.max(0, Math.round((now - activeItem.startedAt) / 1000));
+      : isRunning
+        ? Math.max(0, Math.round((now - activeItem.startedAt) / 1000))
+        : undefined;
   const durationLabel = formatSubagentDuration(durationSeconds) || (isRunning ? "0s" : "");
   const totalTokens = (activeItem.inputTokens ?? 0) + (activeItem.outputTokens ?? 0);
   const shortModel = formatSubagentModelName(activeItem.model);
@@ -300,7 +396,7 @@ export function SubagentDrilldown({
         setInputText("");
         setNotice({ text: "已恢复子会话上下文并继续执行…" });
         onSubagentContinued?.();
-        void transcript.refresh();
+        void transcript.refresh({ quiet: true });
       } else {
         setNotice({
           text: result.error || "无法继续该子会话，请在主会话中继续追问。",
@@ -322,6 +418,7 @@ export function SubagentDrilldown({
       return;
     }
     if (event.key === "Escape") {
+      event.preventDefault();
       event.stopPropagation();
       event.currentTarget.blur();
       return;
@@ -425,10 +522,16 @@ export function SubagentDrilldown({
         </span>
       </div>
 
-      <div className={s.transcriptScroll}>
+      <div
+        ref={transcriptScrollRef}
+        className={s.transcriptScroll}
+        data-testid="drilldown-transcript-scroll"
+      >
         <SubagentTranscriptView
+          key={activeItem.id}
           subagent={activeItem}
           transcript={transcript}
+          onLoadMore={handleLoadMore}
           onQuoteToMain={onQuoteToMain}
           onClose={onClose}
         />

@@ -132,11 +132,13 @@ export interface SubagentChatContextValue {
   openSubagentPanel: () => void;
   /** Opens Layer 3 full-fidelity drill-down for a specific subagent. */
   openSubagentDetail?: (subagentId: string, fallback?: SubagentProgress) => void;
-  /** Profile-scoped live subagents for the current session (for Layer 1 inline card join). */
+  /** Whether initial `subagent.list` hydration has settled for the active session scope. */
+  hydrated?: boolean;
+  /** Optional explicit live subagents override (primarily for isolated component tests). */
   subagents?: readonly SubagentProgress[];
-  /** Current gateway session ID for direct store lookups. */
+  /** Optional gateway session ID override (primarily for isolated component tests). */
   sessionId?: string;
-  /** Owning profile name for strict multi-profile isolation. */
+  /** Optional owning profile override (primarily for isolated component tests). */
   ownerProfile?: string;
 }
 

@@ -14,10 +14,12 @@ import { ToolDiffStatsBadge, ToolDiffView } from "./tool-diff-view";
 import s from "./subagent-transcript-view.module.css";
 
 const MAX_TOOL_PREVIEW_LINES = 14;
+const MAX_TOOL_PREVIEW_CHARS = 1200;
 
 export interface SubagentTranscriptViewProps {
   subagent: SubagentProgress;
   transcript: SubagentTranscriptState;
+  onLoadMore?: () => Promise<void> | void;
   onQuoteToMain?: (promptText: string) => void;
   onClose?: () => void;
 }
@@ -187,8 +189,19 @@ function TranscriptToolStep({ row, index }: { row: SubagentTranscriptRow; index:
   }, [argSummary, detail.input?.text, detail.output?.text, diffBlock]);
 
   const lines = useMemo(() => (textBody ? textBody.split("\n") : []), [textBody]);
-  const isLong = lines.length > MAX_TOOL_PREVIEW_LINES;
-  const visibleText = isLong && !expanded ? lines.slice(0, MAX_TOOL_PREVIEW_LINES).join("\n") : textBody;
+  const isLongLines = lines.length > MAX_TOOL_PREVIEW_LINES;
+  const isLongChars = textBody.length > MAX_TOOL_PREVIEW_CHARS;
+  const isLong = isLongLines || isLongChars;
+  const visibleText = useMemo(() => {
+    if (!isLong || expanded) return textBody;
+    const lineSliced = isLongLines ? lines.slice(0, MAX_TOOL_PREVIEW_LINES).join("\n") : textBody;
+    return lineSliced.length > MAX_TOOL_PREVIEW_CHARS
+      ? `${lineSliced.slice(0, MAX_TOOL_PREVIEW_CHARS)}…`
+      : lineSliced;
+  }, [expanded, isLong, isLongLines, lines, textBody]);
+  const expandLabel = isLongLines
+    ? `展开全部 (${lines.length} 行)`
+    : `展开全部 (${textBody.length} 字符)`;
 
   return (
     <div
@@ -215,7 +228,7 @@ function TranscriptToolStep({ row, index }: { row: SubagentTranscriptRow; index:
               aria-expanded={expanded}
               onClick={() => setExpanded((prev) => !prev)}
             >
-              {expanded ? "收起" : `展开全部 (${lines.length} 行)`}
+              {expanded ? "收起" : expandLabel}
             </button>
           ) : null}
         </div>
@@ -274,6 +287,7 @@ function segmentTranscriptRows(rows: readonly SubagentTranscriptRow[]): Transcri
 export function SubagentTranscriptView({
   subagent,
   transcript,
+  onLoadMore,
   onQuoteToMain,
   onClose,
 }: SubagentTranscriptViewProps) {
@@ -322,6 +336,12 @@ export function SubagentTranscriptView({
   const hasStructuredRows = transcript.source === "transcript" && transcript.rows.length > 0;
   const hasTailFallback = transcript.source === "tail" && Boolean(transcript.tailText.trim());
   const hasStreamFallback = preparedTrace.items.length > 0;
+  const showEmptyFallback =
+    !hasStructuredRows && !transcript.loading && !hasStreamFallback && !hasTailFallback && !summaryText && !isRunning;
+  const triggerLoadMore = () => {
+    if (onLoadMore) void onLoadMore();
+    else void transcript.loadMore();
+  };
 
   return (
     <div className={s.root} data-testid="subagent-transcript-view">
@@ -332,9 +352,22 @@ export function SubagentTranscriptView({
             className={s.loadMoreBtn}
             data-testid="drilldown-load-more"
             disabled={transcript.loadingMore}
-            onClick={() => void transcript.loadMore()}
+            onClick={triggerLoadMore}
           >
             {transcript.loadingMore ? "加载更早记录中…" : "加载更早记录"}
+          </button>
+        </div>
+      ) : null}
+
+      {transcript.error && !showEmptyFallback ? (
+        <div className={s.inlineErrorBar} data-testid="drilldown-transcript-error" role="alert">
+          <span>{`加载对话记录失败：${transcript.error}`}</span>
+          <button
+            type="button"
+            className={s.actionBtn}
+            onClick={transcript.loadMoreError ? triggerLoadMore : () => void transcript.refresh()}
+          >
+            重试
           </button>
         </div>
       ) : null}
@@ -384,7 +417,8 @@ export function SubagentTranscriptView({
             const text = coerceRowText(row).trim();
             if (!text) return null;
             const bubbleMeta = resolveUserBubbleTag(row);
-            if (index === 0 && !bubbleMeta.isBubble) {
+            const isTrueFirstRow = index === 0 && !transcript.hasMore;
+            if (isTrueFirstRow && !bubbleMeta.isBubble) {
               if (text === subagent.goal.trim()) return null;
               if (text.startsWith("CONTEXT:") && text.length > 220) {
                 return <CollapsibleUserContext key={`ctx-${row.row_id ?? index}`} text={text} />;
@@ -400,7 +434,7 @@ export function SubagentTranscriptView({
                   <div className={s.steerTag}>
                     {bubbleMeta.isBubble
                       ? bubbleMeta.label
-                      : index === 0
+                      : isTrueFirstRow
                         ? "委托输入"
                         : "用户补充"}
                   </div>

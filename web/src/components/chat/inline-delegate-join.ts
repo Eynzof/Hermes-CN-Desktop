@@ -10,7 +10,7 @@ import { prepareSubagentTrace } from "./subagent-trace-format";
 
 export interface InlineDelegateRow {
   key: string;
-  /** Real or synthetic subagent_id when known; undefined for legacy rows with no id. */
+  /** Real or synthetic subagent_id when known; undefined for legacy/refused rows with no id. */
   subagentId?: string;
   /** Joined live SubagentProgress entry when matched in the session store. */
   live?: SubagentProgress;
@@ -40,9 +40,23 @@ export interface InlineDelegateBatch {
   hasFork: boolean;
 }
 
+export interface BuildInlineDelegateBatchOptions {
+  /** Whether initial `subagent.list` hydration has settled for this (sessionId, ownerProfile). */
+  hydrated?: boolean;
+  /** Reference wall-clock ms (defaults to `Date.now()`); injectable for deterministic tests. */
+  now?: number;
+}
+
 const CONTROL_ONLY_ACTIONS = new Set(["list", "steer", "stop"]);
+const TERMINAL_STATUSES: ReadonlySet<SubagentStatus> = new Set([
+  "completed",
+  "failed",
+  "interrupted",
+]);
 const WINDOW_PRE_SLACK_MS = 2_000;
 const WINDOW_POST_SLACK_MS = 5_000;
+/** Only a very recently dispatched background call stays provisionally running pre-hydration. */
+const FRESH_DISPATCH_WINDOW_MS = 60_000;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -168,7 +182,9 @@ function rowSeverityRank(status: SubagentStatus): number {
  * `SubagentProgress[]` from `subagentsBySessionAtom`.
  *
  * Matching precedence (strict anti-collision):
- * 1. Exact `subagent_id`
+ * 1. Exact `subagent_id` — when `delegation_id` is known on both sides, requires matching
+ *    `delegation_id` so `action: "continue"` (which reuses `subagent_id` with a new
+ *    `delegation_id`) never cross-joins or retroactively corrupts earlier batch cards.
  * 2. Exact `delegation_id` + `task_index` (or exact `delegation:{id}:{idx}`)
  * 3. Exact synthetic `delegate-tool:{tool_id}:{idx}`
  * 4. Time-window-bounded `(taskCount, taskIndex, goal)` fallback ONLY when neither
@@ -178,10 +194,16 @@ export function buildInlineDelegateBatch(
   tool: ChatToolItem,
   liveSubagents: readonly SubagentProgress[],
   ownerProfile?: string | null,
+  options?: BuildInlineDelegateBatchOptions,
 ): InlineDelegateBatch {
   const scopedLive =
     ownerProfile !== undefined ? subagentsForProfile(liveSubagents, ownerProfile) : liveSubagents;
+  const now = options?.now ?? Date.now();
+  const hydrated = options?.hydrated;
   const args = asRecord(tool.arguments);
+  const isContinueAction =
+    typeof args.action === "string" && args.action.trim().toLowerCase() === "continue";
+  const continueMessage = isContinueAction ? firstStr(args.message) : "";
   const rawResult = tool.summary ?? tool.preview;
   const result = parseMaybeRecord(rawResult);
   const resultErr = toolResultError(rawResult) || firstStr(result.error, tool.error);
@@ -214,7 +236,8 @@ export function buildInlineDelegateBatch(
     : [];
 
   const resultEntriesByIndex = new Map<number, Record<string, unknown>>();
-  const collectResultArray = (arr: unknown, defaultPos = true) => {
+  const refusedIndexes = new Set<number>();
+  const collectResultArray = (arr: unknown, defaultPos = true, markRefused = false) => {
     if (!Array.isArray(arr)) return;
     arr.forEach((raw, pos) => {
       const rec = parseMaybeRecord(raw);
@@ -223,12 +246,13 @@ export function buildInlineDelegateBatch(
       if (idx < 0) return;
       const did = firstStr(rec.delegation_id);
       if (did) batchDelegationIds.add(did);
+      if (markRefused) refusedIndexes.add(idx);
       resultEntriesByIndex.set(idx, rec);
     });
   };
   collectResultArray(result.results);
   collectResultArray(result.inline_results);
-  collectResultArray(result.refused);
+  collectResultArray(result.refused, false, true);
 
   const rawArgTasks = Array.isArray(args.tasks) ? args.tasks.map(parseMaybeRecord) : [];
   const maxResultIdx =
@@ -236,17 +260,29 @@ export function buildInlineDelegateBatch(
   const slotCount = Math.max(
     rawArgTasks.length,
     maxResultIdx,
-    resultSubagentIds.length,
+    resultSubagentIds.length + refusedIndexes.size,
     resultGoals.length,
     1,
   );
 
   const isDispatched =
     typeof result.status === "string" && result.status.trim().toLowerCase() === "dispatched";
+  // Background dispatch results stay persisted in SQLite forever as `status: "dispatched"`.
+  // Only treat an unmatched dispatched slot as provisionally running while the tool call
+  // itself is running OR before initial hydration settles on a freshly dispatched call.
+  const dispatchAnchorMs = tool.completedAt ?? tool.startedAt;
+  const isFreshlyDispatched =
+    dispatchAnchorMs > 0 &&
+    now >= dispatchAnchorMs &&
+    now - dispatchAnchorMs < FRESH_DISPATCH_WINDOW_MS;
+  const allowProvisionalDispatchedRunning =
+    tool.status === "running" || (hydrated === false && isFreshlyDispatched);
+
   const topModel = firstStr(args.model, result.model) || undefined;
   const topMode = normalizeMode(args.mode ?? result.mode);
   const claimedLiveIds = new Set<string>();
   let inferredBatchDelegationId: string | undefined;
+  let runnableSubagentCursor = 0;
 
   const isWithinToolWindow = (live: SubagentProgress): boolean => {
     const startMin = tool.startedAt - WINDOW_PRE_SLACK_MS;
@@ -264,15 +300,22 @@ export function buildInlineDelegateBatch(
   for (let idx = 0; idx < slotCount; idx += 1) {
     const argTask = rawArgTasks[idx] ?? (slotCount === 1 ? args : {});
     const resEntry = resultEntriesByIndex.get(idx);
+    const isRefused = refusedIndexes.has(idx);
     const isSingleFlat = slotCount === 1 && !resEntry;
 
-    const explicitSubagentId =
-      firstStr(
-        resEntry?.subagent_id,
-        resultSubagentIds[idx],
-        argTask.subagent_id,
-        isSingleFlat ? result.subagent_id : undefined,
-      ) || undefined;
+    // In Core, `result.subagent_ids` contains ONLY runnable children (refused tasks are omitted).
+    const positionalSubagentId = isRefused
+      ? undefined
+      : (resultSubagentIds[runnableSubagentCursor++] || undefined);
+
+    const explicitSubagentId = isRefused
+      ? firstStr(resEntry?.subagent_id) || undefined
+      : firstStr(
+          resEntry?.subagent_id,
+          positionalSubagentId,
+          argTask.subagent_id,
+          isSingleFlat ? result.subagent_id : undefined,
+        ) || undefined;
     const slotDelegationId =
       firstStr(
         resEntry?.delegation_id,
@@ -282,11 +325,11 @@ export function buildInlineDelegateBatch(
 
     const staticGoal =
       firstStr(
+        isContinueAction ? continueMessage : undefined,
         argTask.goal,
         resEntry?.goal,
         resultGoals[idx],
         slotCount === 1 ? args.goal : undefined,
-        slotCount === 1 && args.action === "continue" ? args.message : undefined,
         slotCount === 1 ? tool.context : undefined,
       ) || `子任务 ${idx + 1}`;
     const staticModel =
@@ -299,17 +342,21 @@ export function buildInlineDelegateBatch(
     const mode = normalizeMode(resEntry?.mode ?? argTask.mode) ?? topMode;
 
     const explicitStatus = normalizeStatus(
-      resEntry?.status ?? (isSingleFlat ? result.status : undefined),
+      resEntry?.status ?? (isSingleFlat && !isDispatched ? result.status : undefined),
     );
     const staticStatus: SubagentStatus =
       explicitStatus ??
-      (isDispatched
-        ? "running"
-        : tool.status === "running"
-          ? "running"
-          : tool.status === "error" || Boolean(resultErr)
-            ? "failed"
-            : "completed");
+      (isRefused
+        ? "failed"
+        : isDispatched
+          ? allowProvisionalDispatchedRunning
+            ? "running"
+            : "completed"
+          : tool.status === "running"
+            ? "running"
+            : tool.status === "error" || Boolean(resultErr)
+              ? "failed"
+              : "completed");
 
     const staticError =
       firstStr(
@@ -322,25 +369,57 @@ export function buildInlineDelegateBatch(
         resEntry?.summary,
         isSingleFlat && !isDispatched ? result.summary : undefined,
       ) || undefined;
+    // Never derive subagent duration from `completedAt - startedAt` on a background dispatch
+    // (that measures only the dispatch RPC latency, not the child's execution time).
     const staticDuration =
       finiteNum(resEntry?.duration_seconds) ??
       (isSingleFlat ? finiteNum(result.duration_seconds) : undefined) ??
-      (slotCount === 1 && tool.completedAt && tool.completedAt >= tool.startedAt
+      (!isDispatched &&
+      slotCount === 1 &&
+      tool.completedAt !== undefined &&
+      tool.completedAt >= tool.startedAt
         ? Math.round((tool.completedAt - tool.startedAt) / 1000)
         : undefined);
 
-    // Match live SubagentProgress strictly without cross-batch goal collisions.
+    // Match live SubagentProgress strictly without cross-batch or continue-reuse collisions.
     let matchedLive: SubagentProgress | undefined;
 
-    // 1. Exact subagent_id match
+    // 1. Exact subagent_id match (fenced by delegation_id and continue-running recency)
     if (explicitSubagentId) {
-      matchedLive = scopedLive.find(
-        (item) => !claimedLiveIds.has(item.id) && item.id === explicitSubagentId,
-      );
+      const allowedDelegations = slotDelegationId
+        ? new Set([slotDelegationId, ...batchDelegationIds])
+        : batchDelegationIds;
+      matchedLive = scopedLive.find((item) => {
+        if (claimedLiveIds.has(item.id) || item.id !== explicitSubagentId) return false;
+        if (
+          allowedDelegations.size > 0 &&
+          item.delegationId &&
+          !allowedDelegations.has(item.delegationId)
+        ) {
+          return false;
+        }
+        if (isContinueAction && tool.status === "running") {
+          if (TERMINAL_STATUSES.has(item.status)) return false;
+          if (item.startedAt < tool.startedAt - WINDOW_PRE_SLACK_MS) return false;
+        }
+        // Prevent an already-completed earlier batch card from adopting a later reused-id run
+        // whose live event hasn't stamped its new delegationId yet.
+        if (
+          !isContinueAction &&
+          !isDispatched &&
+          tool.status !== "running" &&
+          tool.completedAt !== undefined &&
+          !item.delegationId &&
+          item.startedAt > tool.completedAt + WINDOW_POST_SLACK_MS
+        ) {
+          return false;
+        }
+        return true;
+      });
     }
 
     // 2. Exact delegation_id match
-    if (!matchedLive && (slotDelegationId || batchDelegationIds.size > 0)) {
+    if (!matchedLive && !isRefused && (slotDelegationId || batchDelegationIds.size > 0)) {
       const targetDelegationIds = slotDelegationId
         ? new Set([slotDelegationId, ...batchDelegationIds])
         : batchDelegationIds;
@@ -357,7 +436,7 @@ export function buildInlineDelegateBatch(
     }
 
     // 3. Exact synthetic delegate-tool fallback match
-    if (!matchedLive) {
+    if (!matchedLive && !isRefused) {
       const syntheticToolId = `delegate-tool:${tool.tool_id}:${idx}`;
       matchedLive = scopedLive.find(
         (item) => !claimedLiveIds.has(item.id) && item.id === syntheticToolId,
@@ -365,7 +444,7 @@ export function buildInlineDelegateBatch(
     }
 
     // 4. Mid-flight live match ONLY when tool call has neither subagent_id nor delegation_id yet
-    if (!matchedLive && !explicitSubagentId && batchDelegationIds.size === 0) {
+    if (!matchedLive && !isRefused && !explicitSubagentId && batchDelegationIds.size === 0) {
       matchedLive = scopedLive.find((item) => {
         if (claimedLiveIds.has(item.id)) return false;
         if (
@@ -394,7 +473,10 @@ export function buildInlineDelegateBatch(
 
     const effectiveId = matchedLive?.id ?? explicitSubagentId;
     const effectiveStatus = matchedLive?.status ?? staticStatus;
-    const effectiveGoal = matchedLive?.goal || staticGoal;
+    const effectiveGoal =
+      isContinueAction && continueMessage
+        ? continueMessage
+        : (matchedLive?.goal || staticGoal);
     const effectiveModel = matchedLive?.model || staticModel;
     const effectiveDuration = matchedLive?.durationSeconds ?? staticDuration;
     const effectiveSummary = matchedLive?.summary || staticError || staticSummary;

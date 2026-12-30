@@ -41,8 +41,8 @@ vi.mock("@/lib/gateway-client", async () => {
 import { useSubagentHydration } from "./use-subagent-hydration";
 
 function Probe({ sessionId, ownerProfile }: { sessionId?: string; ownerProfile?: string }) {
-  useSubagentHydration({ sessionId, ownerProfile });
-  return null;
+  const { hydrated } = useSubagentHydration({ sessionId, ownerProfile });
+  return <span data-testid="hydrated">{String(hydrated)}</span>;
 }
 
 beforeEach(() => {
@@ -188,5 +188,45 @@ describe("useSubagentHydration", () => {
 
     expect(mocks.requestSubagentList).toHaveBeenCalledTimes(2);
     expect(store.get(subagentsBySessionAtom)["sess-reattach"]?.[0]?.id).toBe("sa-after-attach");
+  });
+
+  it("H273 P0-1: tracks per-(sessionId, ownerProfile) hydrated settled flag, waits through 4001 retry, and isolates profiles", async () => {
+    vi.useFakeTimers();
+    const store = createStore();
+    store.set(gwConnectionAtom, "open");
+
+    mocks.requestSubagentList
+      .mockRejectedValueOnce(new GatewayRpcError(4001, "session not found or not owned"))
+      .mockResolvedValueOnce({ subagents: [], delegations: [] });
+
+    const { getByTestId, rerender } = render(
+      <Provider store={store}>
+        <Probe sessionId="sess-hyd" ownerProfile="work" />
+      </Provider>,
+    );
+
+    // First call failed with transient 4001 -> bounded retry scheduled -> still not settled!
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getByTestId("hydrated").textContent).toBe("false");
+
+    // Once retry settles, hydrated flips true for (sess-hyd, work).
+    await act(async () => {
+      vi.advanceTimersByTime(1_300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getByTestId("hydrated").textContent).toBe("true");
+
+    // Switching to another profile starts unsettled until its own subagent.list resolves.
+    mocks.requestSubagentList.mockImplementationOnce(() => new Promise(() => {}));
+    rerender(
+      <Provider store={store}>
+        <Probe sessionId="sess-hyd" ownerProfile="default" />
+      </Provider>,
+    );
+    expect(getByTestId("hydrated").textContent).toBe("false");
   });
 });

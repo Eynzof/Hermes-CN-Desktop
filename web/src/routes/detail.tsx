@@ -127,7 +127,7 @@ import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { SubagentChatContext } from "@/components/chat/subagent-panel";
 import { SubagentDrilldown } from "@/components/chat/subagent-drilldown";
-import { useDetailSubagents } from "@/hooks/use-detail-subagents";
+import { appendComposerQuote, useDetailSubagents } from "@/hooks/use-detail-subagents";
 import { useSessionSwarmMode } from "@/components/chat/use-session-swarm-mode";
 import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
 import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
@@ -1065,6 +1065,7 @@ export function DetailRoute() {
       setSessionReasoningEffort, setPickedEffort, appendNotice,
     });
   const onEditDeliveryNotice = useCallback((n: (typeof deliveryNotices)[number]) => pullPromptNoticeToComposer(store, n, prefillComposerText, () => readLiveDraft()?.text ?? storedComposerDraft), [prefillComposerText, readLiveDraft, store, storedComposerDraft]);
+  const quoteToMainComposer = useCallback((quoteText: string) => prefillComposerText(appendComposerQuote(readLiveDraft()?.text ?? storedComposerDraft, quoteText)), [prefillComposerText, readLiveDraft, storedComposerDraft]);
   const onDismissDeliveryNotice = useCallback((n: (typeof deliveryNotices)[number]) => dismissPromptNotice(store, n), [store]);
 
   const onStop = useCallback(async () => {
@@ -1390,7 +1391,7 @@ export function DetailRoute() {
             </div>
           </div>
           <SendFlightOverlay sessionId={taskId} />
-          {drilldownProps ? <SubagentDrilldown {...drilldownProps} onQuoteToMain={prefillComposerText} /> : null}
+          {drilldownProps ? <SubagentDrilldown {...drilldownProps} onQuoteToMain={h232.composerLocked ? undefined : quoteToMainComposer} /> : null}
         </div>
         {taskId ? (
           <PreviewRail

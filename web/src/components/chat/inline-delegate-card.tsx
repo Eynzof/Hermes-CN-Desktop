@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { useAtomValue } from "jotai";
+import { atom, useAtomValue } from "jotai";
 import { ChatSubsessionIcon, CtrlChevronRightIcon } from "@hermes/icons";
+import {
+  subagentHydratedScopeKey,
+  subagentHydratedScopesAtom,
+} from "@/hooks/use-subagent-hydration";
 import {
   subagentsBySessionAtom,
   subagentsForProfile,
@@ -11,16 +15,23 @@ import { buildInlineDelegateBatch, type InlineDelegateRow } from "./inline-deleg
 import { SubagentStatusIcon } from "./subagent-card-parts";
 import { useSubagentChat } from "./subagent-panel";
 import { formatSubagentDuration, formatSubagentModelName } from "./subagent-trace-format";
+import { useTimelineSubagentSlot } from "./timeline-subagent-slot";
 import s from "./inline-delegate-card.module.css";
+
+const EMPTY_SUBAGENTS: readonly SubagentProgress[] = [];
+const EMPTY_SUBAGENTS_ATOM = atom<readonly SubagentProgress[]>(EMPTY_SUBAGENTS);
+const UNDEFINED_BOOL_ATOM = atom<boolean | undefined>(undefined);
 
 export interface InlineDelegateCardProps {
   tool: ChatToolItem;
-  /** Optional explicit live subagents (defaults to profile-scoped SubagentChatContext / store). */
+  /** Optional explicit live subagents (defaults to slot/store scoped lookup). */
   liveSubagents?: readonly SubagentProgress[];
   /** Optional explicit session ID for direct store lookup when rendered outside DetailRoute. */
   sessionId?: string;
   /** Explicit profile scope for strict multi-profile isolation. */
   ownerProfile?: string | null;
+  /** Explicit override for whether initial `subagent.list` hydration has settled. */
+  hydrated?: boolean;
   /** Optional direct drill-down opener override (defaults to SubagentChatContext). */
   onOpenSubagentDetail?: (subagentId: string, fallback?: SubagentProgress) => void;
 }
@@ -45,15 +56,41 @@ export function InlineDelegateCard({
   liveSubagents,
   sessionId,
   ownerProfile,
+  hydrated,
   onOpenSubagentDetail,
 }: InlineDelegateCardProps) {
   const subagentChat = useSubagentChat();
-  const bySession = useAtomValue(subagentsBySessionAtom);
+  const slot = useTimelineSubagentSlot();
   const [completedOpen, setCompletedOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  const effectiveProfile = ownerProfile !== undefined ? ownerProfile : subagentChat?.ownerProfile;
-  const effectiveSessionId = sessionId ?? subagentChat?.sessionId;
+  const isActive = slot ? slot.active : true;
+  const effectiveProfile =
+    ownerProfile !== undefined
+      ? ownerProfile
+      : (slot?.ownerProfile ?? subagentChat?.ownerProfile);
+  const effectiveSessionId = sessionId ?? slot?.sessionId ?? subagentChat?.sessionId;
+
+  // Avoid global `subagentsBySessionAtom` subscription when scoped subagents are provided,
+  // and slice strictly to this slot's session ID so other sessions never wake Keep-Alive panes.
+  const hasExplicitLive = liveSubagents !== undefined || subagentChat?.subagents !== undefined;
+  const scopedLiveAtom = useMemo(() => {
+    if (hasExplicitLive || !effectiveSessionId) return EMPTY_SUBAGENTS_ATOM;
+    return atom((get) => get(subagentsBySessionAtom)[effectiveSessionId] ?? EMPTY_SUBAGENTS);
+  }, [effectiveSessionId, hasExplicitLive]);
+  const storeSubagents = useAtomValue(scopedLiveAtom);
+
+  const hydrationKey = subagentHydratedScopeKey(effectiveSessionId, effectiveProfile);
+  const scopedHydratedAtom = useMemo(() => {
+    if (hydrated !== undefined || !hydrationKey) return UNDEFINED_BOOL_ATOM;
+    return atom<boolean | undefined>((get) => {
+      const map = get(subagentHydratedScopesAtom);
+      return hydrationKey in map ? Boolean(map[hydrationKey]) : undefined;
+    });
+  }, [hydrated, hydrationKey]);
+  const storeHydrated = useAtomValue(scopedHydratedAtom);
+  const effectiveHydrated =
+    hydrated ?? storeHydrated ?? (isActive ? subagentChat?.hydrated : undefined);
 
   const resolvedLive = useMemo<readonly SubagentProgress[]>(() => {
     if (liveSubagents !== undefined) {
@@ -61,29 +98,39 @@ export function InlineDelegateCard({
         ? subagentsForProfile(liveSubagents, effectiveProfile)
         : liveSubagents;
     }
-    if (subagentChat?.subagents) {
-      return subagentChat.subagents;
-    }
-    if (effectiveSessionId) {
-      const list = bySession[effectiveSessionId] ?? [];
+    if (subagentChat?.subagents !== undefined) {
       return effectiveProfile !== undefined
-        ? subagentsForProfile(list, effectiveProfile)
-        : list;
+        ? subagentsForProfile(subagentChat.subagents, effectiveProfile)
+        : subagentChat.subagents;
     }
-    return [];
-  }, [bySession, effectiveProfile, effectiveSessionId, liveSubagents, subagentChat?.subagents]);
+    if (!effectiveSessionId) return EMPTY_SUBAGENTS;
+    return effectiveProfile !== undefined
+      ? subagentsForProfile(storeSubagents, effectiveProfile)
+      : storeSubagents;
+  }, [
+    effectiveProfile,
+    effectiveSessionId,
+    liveSubagents,
+    storeSubagents,
+    subagentChat?.subagents,
+  ]);
 
   const batch = useMemo(
-    () => buildInlineDelegateBatch(tool, resolvedLive, effectiveProfile),
-    [effectiveProfile, resolvedLive, tool],
+    () =>
+      buildInlineDelegateBatch(tool, resolvedLive, effectiveProfile, {
+        hydrated: effectiveHydrated,
+        now,
+      }),
+    [effectiveHydrated, effectiveProfile, now, resolvedLive, tool],
   );
 
+  // Suspend the 1s elapsed timer when hidden inside a Keep-Alive TimelinePool slot.
   useEffect(() => {
-    if (batch.runningCount <= 0) return;
+    if (!isActive || batch.runningCount <= 0) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [batch.runningCount]);
+  }, [batch.runningCount, isActive]);
 
   const summaryBits = [
     batch.failedCount > 0 ? `${batch.failedCount} 异常` : "",
@@ -98,16 +145,18 @@ export function InlineDelegateCard({
   const visibleRows =
     hasFoldableCompleted && !completedOpen ? batch.activeOrErr : batch.rows;
 
+  const detailOpener = onOpenSubagentDetail ?? subagentChat?.openSubagentDetail;
+  const canFallbackToPanel = !detailOpener && Boolean(subagentChat?.openSubagentPanel);
+
   const handleOpenRow = (row: InlineDelegateRow) => {
-    const opener = onOpenSubagentDetail ?? subagentChat?.openSubagentDetail;
-    if (row.subagentId && opener) {
-      opener(row.subagentId, row.live ?? row.fallbackProgress);
+    if (row.subagentId && detailOpener) {
+      detailOpener(row.subagentId, row.live ?? row.fallbackProgress);
       return;
     }
-    subagentChat?.openSubagentPanel?.();
+    if (canFallbackToPanel) {
+      subagentChat?.openSubagentPanel?.();
+    }
   };
-
-  const canClickFallbackPanel = Boolean(subagentChat?.openSubagentPanel);
 
   return (
     <section
@@ -139,9 +188,9 @@ export function InlineDelegateCard({
         {visibleRows.map((row) => {
           const shortModel = formatSubagentModelName(row.model);
           const elapsed = formatRowElapsed(row, now);
-          const clickable =
-            (row.canOpenDetail && Boolean(onOpenSubagentDetail ?? subagentChat?.openSubagentDetail)) ||
-            canClickFallbackPanel;
+          const clickable = row.canOpenDetail
+            ? Boolean(detailOpener || subagentChat?.openSubagentPanel)
+            : canFallbackToPanel;
 
           const body = (
             <>

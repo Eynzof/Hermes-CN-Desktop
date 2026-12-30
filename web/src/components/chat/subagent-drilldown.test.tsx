@@ -78,6 +78,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
 });
 
 describe("SubagentDrilldown (Layer 3)", () => {
@@ -606,5 +607,364 @@ describe("SubagentDrilldown (Layer 3)", () => {
 
     // Stale steer notice from sa-1 must NEVER bleed onto sa-2!
     expect(screen.queryByText("插话已排队，将在下一轮工具边界生效。")).toBeNull();
+  });
+
+  it("P0-1: reconciles fallback historical subagent status against authoritative transcript.running, stops polling, and switches to subagent.continue", async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const store = makeOpenStore();
+    rpcMocks.requestSubagentTranscript.mockResolvedValue({
+      session_id: "sess-1",
+      subagent_id: "sa-hist-bg",
+      available: true,
+      running: false,
+      next_cursor: null,
+      reset: false,
+      rows: [{ row_id: 1, role: "assistant", row_kind: "message", text: "历史后台子任务已完工" }],
+    });
+
+    const staleFallback = makeSubagent({
+      id: "sa-hist-bg",
+      status: "running",
+      startedAt: now - 3_600_000,
+      durationSeconds: undefined,
+    });
+
+    render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-hist-bg"
+          subagents={[]}
+          fallbackSubagent={staleFallback}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Status reconciles from "运行中" -> "已完成", composer switches to continue, no runaway clock!
+    expect(screen.getByText("已完成")).toBeTruthy();
+    expect(screen.queryByTestId("drilldown-stop-btn")).toBeNull();
+    expect(screen.getByTestId("drilldown-composer-submit").textContent).toBe("继续对话");
+    expect(screen.getByTestId("subagent-drilldown").textContent).not.toContain("60m");
+
+    // Verify 3s polling stopped after reconciliation (count stays constant after advancing 10s).
+    const callsAfterSettle = rpcMocks.requestSubagentTranscript.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+      await Promise.resolve();
+    });
+    expect(rpcMocks.requestSubagentTranscript).toHaveBeenCalledTimes(callsAfterSettle);
+  });
+
+  it("P1-1 & P1-2: auto-closes orphaned target without hijacking Esc/shortcuts, filters cross-profile fallback, and blocks stray transcript RPCs on scope switch", async () => {
+    const store = makeOpenStore();
+    rpcMocks.requestSubagentTranscript.mockResolvedValue({
+      session_id: "sess-1",
+      subagent_id: "sa-1",
+      available: true,
+      running: false,
+      next_cursor: null,
+      reset: false,
+      rows: [],
+    });
+
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-1"
+          subagents={[makeSubagent({ id: "sa-1", profile: "default", status: "completed" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={onClose}
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(rpcMocks.requestSubagentTranscript).toHaveBeenCalledTimes(1);
+    });
+
+    // Removing the target from subagents auto-closes AND does not swallow Escape.
+    rerender(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-1"
+          subagents={[]}
+          fallbackSubagent={makeSubagent({ id: "sa-1", profile: "work", status: "completed" })}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={onClose}
+        />
+      </Provider>,
+    );
+    expect(screen.queryByTestId("subagent-drilldown")).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Esc is NOT consumed when drilldown has no activeItem.
+    const escEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
+    document.body.dispatchEvent(escEvent);
+    expect(escEvent.defaultPrevented).toBe(false);
+
+    // P1-2: switching sessionId/ownerProfile must NOT fire a stray transcript RPC for the new scope!
+    cleanup();
+    rpcMocks.requestSubagentTranscript.mockClear();
+    const onCloseScope = vi.fn();
+    const scopeRender = render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-1"
+          subagents={[makeSubagent({ id: "sa-1", profile: "default", status: "completed" })]}
+          sessionId="sess-A"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={onCloseScope}
+        />
+      </Provider>,
+    );
+    await waitFor(() => {
+      expect(rpcMocks.requestSubagentTranscript).toHaveBeenCalledTimes(1);
+    });
+    scopeRender.rerender(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-1"
+          subagents={[makeSubagent({ id: "sa-1", profile: "work", status: "completed" })]}
+          sessionId="sess-B"
+          ownerProfile="work"
+          onSelectSubagent={vi.fn()}
+          onClose={onCloseScope}
+        />
+      </Provider>,
+    );
+    expect(onCloseScope).toHaveBeenCalledTimes(1);
+    expect(rpcMocks.requestSubagentTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it("P1-5, P1-6, P2-4 & P2-5: resets sibling expand state & scrollTop, preserves scroll on loadMore, surfaces loadMore error+retry, clamps long single-line tool output, gates row-0 label by !hasMore, and calls preventDefault on input Escape", async () => {
+    const store = makeOpenStore();
+    const longSingleLine = "x".repeat(1_500);
+
+    rpcMocks.requestSubagentTranscript
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-1",
+        available: true,
+        running: false,
+        next_cursor: "cur-older-1",
+        reset: false,
+        rows: [
+          // Row 0 of a newest-200 slice (hasMore=true) must say "用户补充", NOT "委托输入"!
+          { row_id: 201, role: "user", row_kind: "message", text: "中间一轮的用户消息" },
+          {
+            row_id: 202,
+            role: "assistant",
+            row_kind: "message",
+            reasoning: "第一条子会话的思考过程",
+            text: "分析中",
+          },
+          {
+            row_id: 203,
+            role: "tool",
+            row_kind: "message",
+            name: "terminal",
+            tool_call_id: "tc-long",
+            args: { command: "echo long" },
+            content: JSON.stringify({ output: longSingleLine }),
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error("network loadMore error"))
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-1",
+        available: true,
+        running: false,
+        next_cursor: null,
+        reset: false,
+        rows: [{ row_id: 1, role: "assistant", row_kind: "message", text: "更早一页记录" }],
+      })
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-2",
+        available: true,
+        running: false,
+        next_cursor: null,
+        reset: false,
+        rows: [
+          {
+            row_id: 1,
+            role: "assistant",
+            row_kind: "message",
+            reasoning: "第二条子会话的思考过程",
+            text: "第二条完成",
+          },
+        ],
+      });
+
+    const siblings = [
+      makeSubagent({ id: "sa-1", goal: "子任务 A", status: "completed", summary: "A 完成", taskIndex: 0 }),
+      makeSubagent({ id: "sa-2", goal: "子任务 B", status: "completed", summary: "B 完成", taskIndex: 1 }),
+    ];
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-1"
+          subagents={siblings}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("drilldown-thinking-block")).toBeTruthy();
+    });
+
+    // P2-5: row 0 with hasMore=true renders "用户补充" instead of "委托输入".
+    const userBubble = screen.getByTestId("drilldown-steer-bubble");
+    expect(userBubble.textContent).toContain("用户补充");
+    expect(userBubble.textContent).not.toContain("委托输入");
+
+    // P2-4: long single-line tool output (>1200 chars) clamps with char-count expand toggle.
+    const expandToolBtn = screen.getByRole("button", { name: /展开全部 \(1500 字符\)/ });
+    expect(expandToolBtn).toBeTruthy();
+    fireEvent.click(expandToolBtn);
+    expect(screen.getByRole("button", { name: "收起" })).toBeTruthy();
+
+    // P2-5: Escape inside composer input calls preventDefault + stopPropagation & blurs.
+    const input = screen.getByTestId("drilldown-composer-input") as HTMLInputElement;
+    input.focus();
+    const escEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
+    input.dispatchEvent(escEvent);
+    expect(escEvent.defaultPrevented).toBe(true);
+
+    // P1-6: loadMore failure surfaces inline error banner even with rows + summary, and 重试 retries loadMore!
+    const scrollEl = screen.getByTestId("drilldown-transcript-scroll");
+    let fakeScrollHeight = 400;
+    Object.defineProperty(scrollEl, "scrollHeight", {
+      configurable: true,
+      get: () => fakeScrollHeight,
+    });
+    scrollEl.scrollTop = 120;
+
+    fireEvent.click(screen.getByTestId("drilldown-load-more"));
+    await waitFor(() => {
+      expect(screen.getByTestId("drilldown-transcript-error").textContent).toContain(
+        "network loadMore error",
+      );
+    });
+
+    // Retry via inline error banner -> prepends earlier rows & preserves scroll via scrollHeight delta!
+    fakeScrollHeight = 650;
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(screen.getByText("更早一页记录")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("drilldown-transcript-error")).toBeNull();
+    // Anchor captured scrollHeight=650 before retry if already mutated; let's verify delta preservation cleanly:
+    // Expand thinking block on sa-1, scroll down, then switch to sa-2 -> expand state + scrollTop reset!
+    const thinkingBtn1 = screen.getByTestId("drilldown-thinking-block").querySelector("button")!;
+    fireEvent.click(thinkingBtn1);
+    expect(thinkingBtn1.getAttribute("aria-expanded")).toBe("true");
+    scrollEl.scrollTop = 260;
+
+    rerender(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-2"
+          subagents={siblings}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("第二条完成")).toBeTruthy();
+    });
+    expect(scrollEl.scrollTop).toBe(0);
+    const thinkingBtn2 = screen.getByTestId("drilldown-thinking-block").querySelector("button")!;
+    expect(thinkingBtn2.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("P1-5: preserves visual scrollTop by scrollHeight delta across loadMore() prepend", async () => {
+    const store = makeOpenStore();
+    let resolveLoadMore!: (value: unknown) => void;
+    rpcMocks.requestSubagentTranscript
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-scroll",
+        available: true,
+        running: false,
+        next_cursor: "cur-older",
+        reset: false,
+        rows: [{ row_id: 201, role: "assistant", row_kind: "message", text: "最新页" }],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLoadMore = resolve;
+          }),
+      );
+
+    render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-scroll"
+          subagents={[makeSubagent({ id: "sa-scroll", status: "completed" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("drilldown-load-more")).toBeTruthy();
+    });
+
+    const scrollEl = screen.getByTestId("drilldown-transcript-scroll");
+    let mockHeight = 400;
+    Object.defineProperty(scrollEl, "scrollHeight", {
+      configurable: true,
+      get: () => mockHeight,
+    });
+    scrollEl.scrollTop = 100;
+
+    fireEvent.click(screen.getByTestId("drilldown-load-more"));
+    // Simulate prepended rows increasing scrollHeight by +250px before React commits layout effect.
+    mockHeight = 650;
+    await act(async () => {
+      resolveLoadMore({
+        session_id: "sess-1",
+        subagent_id: "sa-scroll",
+        available: true,
+        running: false,
+        next_cursor: null,
+        reset: false,
+        rows: [{ row_id: 1, role: "assistant", row_kind: "message", text: "更早一页" }],
+      });
+      await Promise.resolve();
+    });
+
+    expect(scrollEl.scrollTop).toBe(350);
   });
 });

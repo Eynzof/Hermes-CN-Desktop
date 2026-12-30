@@ -16,6 +16,7 @@ import {
 import {
   activeSubagentCount,
   clearFinishedSubagentsAtom,
+  subagentsForProfile,
   type SubagentProgress,
 } from "@/stores/subagents";
 
@@ -30,7 +31,20 @@ export interface UseDetailSubagentsParams {
 
 interface DrilldownTarget {
   id: string;
+  scopeKey: string;
   fallback?: SubagentProgress;
+}
+
+/**
+ * Append a quoted subagent error/conclusion below any existing unsaved composer draft
+ * without clobbering what the user has already typed.
+ */
+export function appendComposerQuote(existingDraft: string, quoteText: string): string {
+  const quote = quoteText.trim();
+  if (!quote) return existingDraft;
+  const existing = existingDraft.trimEnd();
+  if (!existing.trim()) return quote;
+  return `${existing}\n\n${quote}`;
 }
 
 /**
@@ -48,12 +62,18 @@ export function useDetailSubagents({
 }: UseDetailSubagentsParams) {
   const gatewaySessionId =
     runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined;
+  const currentScopeKey = `${ownerProfile}\0${taskId ?? gatewaySessionId ?? ""}`;
+  const currentScopeKeyRef = useRef(currentScopeKey);
+  currentScopeKeyRef.current = currentScopeKey;
 
   const hydration = useSubagentHydration({
     sessionId: gatewaySessionId,
     ownerProfile,
     enabled: Boolean(gatewaySessionId),
   });
+  // Cold historical sessions with no attached gateway session have no in-flight
+  // `subagent.list` hydration pending, so settled = true immediately.
+  const isHydrated = !gatewaySessionId || hydration.hydrated;
 
   const subagents = useSessionSubagents(
     [runtimeSessionId, activeMappedGatewaySessionId, usageGatewaySessionId, taskId],
@@ -74,19 +94,26 @@ export function useDetailSubagents({
 
   const [drilldownTarget, setDrilldownTarget] = useState<DrilldownTarget | null>(null);
 
-  // Close any open drill-down overlay cleanly whenever the viewed session or profile switches.
-  const scopeRef = useRef({ ownerProfile, taskId, gatewaySessionId });
+  // Synchronously validate scope + live/fallback existence so a session/profile switch
+  // or clearing finished rows NEVER leaves a 1-frame stale overlay, stray transcript RPC,
+  // or orphaned activeDetailId blocking Layer 2 popover / Esc.
+  const activeTarget = useMemo(() => {
+    if (!drilldownTarget || drilldownTarget.scopeKey !== currentScopeKey) return null;
+    if (subagents.some((item) => item.id === drilldownTarget.id)) return drilldownTarget;
+    if (
+      drilldownTarget.fallback &&
+      subagentsForProfile([drilldownTarget.fallback], ownerProfile).length > 0
+    ) {
+      return drilldownTarget;
+    }
+    return null;
+  }, [currentScopeKey, drilldownTarget, ownerProfile, subagents]);
+
   useEffect(() => {
-    const prev = scopeRef.current;
-    const profileChanged = prev.ownerProfile !== ownerProfile;
-    const taskChanged = prev.taskId !== taskId;
-    const fallbackSessionChanged =
-      !taskId && Boolean(prev.gatewaySessionId && prev.gatewaySessionId !== gatewaySessionId);
-    scopeRef.current = { ownerProfile, taskId, gatewaySessionId };
-    if (profileChanged || taskChanged || fallbackSessionChanged) {
+    if (drilldownTarget && !activeTarget) {
       setDrilldownTarget(null);
     }
-  }, [gatewaySessionId, ownerProfile, taskId]);
+  }, [activeTarget, drilldownTarget]);
 
   const clearFinishedSubagents = useSetAtom(clearFinishedSubagentsAtom);
   const clearFinishedCliDelegations = useSetAtom(clearFinishedCliDelegationsAtom);
@@ -113,9 +140,12 @@ export function useDetailSubagents({
     (subagentId: string, fallback?: SubagentProgress) => {
       const id = subagentId.trim();
       if (!id) return;
+      const scopeKey = currentScopeKeyRef.current;
       setDrilldownTarget((prev) => ({
         id,
-        fallback: fallback ?? (prev?.id === id ? prev.fallback : undefined),
+        scopeKey,
+        fallback:
+          fallback ?? (prev?.id === id && prev.scopeKey === scopeKey ? prev.fallback : undefined),
       }));
     },
     [],
@@ -134,12 +164,12 @@ export function useDetailSubagents({
       sessionId: gatewaySessionId,
       ownerProfile,
       subagents,
-      activeDetailId: drilldownTarget?.id ?? null,
+      activeDetailId: activeTarget?.id ?? null,
       onOpenSubagentDetail: openSubagentDetail,
       onSubagentContinued,
     }),
     [
-      drilldownTarget?.id,
+      activeTarget?.id,
       gatewaySessionId,
       onSubagentContinued,
       openSubagentDetail,
@@ -148,23 +178,24 @@ export function useDetailSubagents({
     ],
   );
 
+  // Keep SubagentChatContext strictly stable (callbacks + hydration settled flag only,
+  // never the frequently-updating subagents array) so Keep-Alive TimelinePool panes
+  // are never woken up by live subagent stream updates.
   const subagentChatContextValue = useMemo<SubagentChatContextValue>(
     () => ({
       openSubagentPanel: onOpenSubagentPanel,
       openSubagentDetail,
-      subagents,
-      sessionId: gatewaySessionId,
-      ownerProfile,
+      hydrated: isHydrated,
     }),
-    [gatewaySessionId, onOpenSubagentPanel, openSubagentDetail, ownerProfile, subagents],
+    [isHydrated, onOpenSubagentPanel, openSubagentDetail],
   );
 
   const drilldownProps = useMemo<Omit<SubagentDrilldownProps, "onQuoteToMain"> | null>(() => {
-    if (!drilldownTarget) return null;
+    if (!activeTarget) return null;
     return {
-      activeId: drilldownTarget.id,
+      activeId: activeTarget.id,
       subagents,
-      fallbackSubagent: drilldownTarget.fallback ?? null,
+      fallbackSubagent: activeTarget.fallback ?? null,
       sessionId: gatewaySessionId,
       ownerProfile,
       onSelectSubagent: openSubagentDetail,
@@ -172,8 +203,8 @@ export function useDetailSubagents({
       onSubagentContinued,
     };
   }, [
+    activeTarget,
     closeSubagentDetail,
-    drilldownTarget,
     gatewaySessionId,
     onSubagentContinued,
     openSubagentDetail,
@@ -183,6 +214,7 @@ export function useDetailSubagents({
 
   return {
     gatewaySessionId,
+    hydrated: isHydrated,
     subagents,
     cliDelegations,
     subagentActive,

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@hermes/shared-ui";
 import type { useSubagentControl } from "@/hooks/use-gateway";
 import { humanizeGatewayError } from "@/lib/gateway-result";
@@ -32,11 +32,20 @@ export function SubagentFooter({
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [stopping, setStopping] = useState(false);
+  const actionSeqRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      actionSeqRef.current += 1;
+    },
+    [],
+  );
 
   // Reset transient stop/steer state when the child exits running (e.g. completes/fails
   // before later being resumed via subagent.continue) or when the card id changes.
   useEffect(() => {
     if (!showControls) {
+      actionSeqRef.current += 1;
       setStopping(false);
       setPending(false);
       setSteerPending(false);
@@ -45,6 +54,7 @@ export function SubagentFooter({
   }, [showControls]);
 
   useEffect(() => {
+    actionSeqRef.current += 1;
     setStopping(false);
     setPending(false);
     setSteerPending(false);
@@ -63,9 +73,11 @@ export function SubagentFooter({
     event.preventDefault();
     const trimmed = steerText.trim();
     if (!controls?.steer || !trimmed || steerPending || stopping || steerBlocked) return;
+    const seq = (actionSeqRef.current += 1);
     setSteerPending(true);
     try {
       const result = await controls.steer(id, trimmed);
+      if (actionSeqRef.current !== seq) return;
       if (result.status === "queued") {
         setSteerText("");
         setNotice("插话已排队，将在下一轮工具边界生效。");
@@ -73,23 +85,27 @@ export function SubagentFooter({
         setNotice("插话未送达，子任务可能已结束。");
       }
     } catch (error) {
+      if (actionSeqRef.current !== seq) return;
       setNotice(humanizeGatewayError(error));
     } finally {
-      setSteerPending(false);
+      if (actionSeqRef.current === seq) setSteerPending(false);
     }
   };
 
   const stop = async () => {
     if (!controls?.stop) return;
+    const seq = (actionSeqRef.current += 1);
     setPending(true);
     try {
       const result = await controls.stop(id);
+      if (actionSeqRef.current !== seq) return;
       setNotice(result.found ? "正在停止，等子任务退出…" : "子任务已经结束或离线。");
       setStopping(result.found);
     } catch (error) {
+      if (actionSeqRef.current !== seq) return;
       setNotice(humanizeGatewayError(error));
     } finally {
-      setPending(false);
+      if (actionSeqRef.current === seq) setPending(false);
     }
   };
 

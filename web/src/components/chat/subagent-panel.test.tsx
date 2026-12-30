@@ -888,4 +888,41 @@ describe("SubagentPanelContent modern redesign", () => {
     fireEvent.click(screen.getByRole("button", { name: "完整对话 ↗" }));
     expect(onOpenSubagentDetail).toHaveBeenCalledWith("sa-wb-1");
   });
+
+  it("H273 P2-5: ignores stale SubagentFooter steer/stop response after subagent finishes", async () => {
+    let resolveSteer!: (value: unknown) => void;
+    steerMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSteer = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-footer-race"
+        subagents={[subagent({ id: "sub-race-1", status: "running", acceptingSteer: true })]}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText("插话纠偏…");
+    fireEvent.change(input, { target: { value: "改查接口" } });
+    fireEvent.click(screen.getByRole("button", { name: "插话" }));
+
+    // Subagent finishes while steer is still in-flight -> controls disappear and seq bumps.
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-footer-race"
+        subagents={[subagent({ id: "sub-race-1", status: "completed" })]}
+      />,
+    );
+
+    await act(async () => {
+      resolveSteer({ status: "queued", subagent_id: "sub-race-1" });
+      await Promise.resolve();
+    });
+
+    // Stale steer notice must NOT render onto the completed card!
+    expect(screen.queryByText(/插话已排队/)).toBeNull();
+  });
 });
