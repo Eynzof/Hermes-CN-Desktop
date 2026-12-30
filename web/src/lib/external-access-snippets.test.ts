@@ -51,7 +51,11 @@ describe("external-access-snippets", () => {
       expect(snip.pathLabel).not.toContain("~");
       const parsed = JSON.parse(snip.code) as {
         mcpServers: {
-          hermes: { command: string; args: string[]; env: { HERMES_HOME: string } };
+          hermes: {
+            command: string;
+            args: string[];
+            env: { HERMES_HOME: string; HERMES_DESKTOP_MANAGED: string };
+          };
         };
       };
       expect(parsed.mcpServers.hermes.command).toBe(commandPath);
@@ -62,7 +66,10 @@ describe("external-access-snippets", () => {
         "work",
         "--read-only",
       ]);
-      expect(parsed.mcpServers.hermes.env).toEqual({ HERMES_HOME: hermesHome });
+      expect(parsed.mcpServers.hermes.env).toEqual({
+        HERMES_HOME: hermesHome,
+        HERMES_DESKTOP_MANAGED: "1",
+      });
     }
 
     const codex = buildMcpSnippet({
@@ -85,6 +92,7 @@ describe("external-access-snippets", () => {
         "",
         "[mcp_servers.hermes.env]",
         `HERMES_HOME = "${hermesHome}"`,
+        'HERMES_DESKTOP_MANAGED = "1"',
       ].join("\n"),
     );
     expect(codex.code).not.toContain("~");
@@ -109,7 +117,10 @@ describe("external-access-snippets", () => {
     expect(agyWin.code).toContain("C:\\\\Program Files\\\\Hermes CN\\\\bin\\\\hermes.cmd");
     const agyParsed = JSON.parse(agyWin.code);
     expect(agyParsed.mcpServers.hermes.command).toBe(winCmd);
-    expect(agyParsed.mcpServers.hermes.env).toEqual({ HERMES_HOME: winHome });
+    expect(agyParsed.mcpServers.hermes.env).toEqual({
+      HERMES_HOME: winHome,
+      HERMES_DESKTOP_MANAGED: "1",
+    });
     expect(agyWin.pathLabel).toBe("C:\\Users\\Jane Doe\\.gemini\\antigravity\\mcp_config.json");
     expect(agyWin.pathLabel).not.toContain("~");
 
@@ -131,6 +142,7 @@ describe("external-access-snippets", () => {
     expect(codexWin.code).toContain(
       'HERMES_HOME = "C:\\\\Users\\\\Jane Doe\\\\AppData\\\\Roaming\\\\Hermes\\\\runtime\\\\hermes-home"',
     );
+    expect(codexWin.code).toContain('HERMES_DESKTOP_MANAGED = "1"');
 
     // Direct binary invocation (not installed) injects HERMES_HOME and places --profile before chat.
     const cliWin = buildCliExampleCommand({
@@ -198,23 +210,24 @@ describe("external-access-snippets", () => {
       if (editor === "zed") {
         expect(snip.pathLabel).toBe(zedConfigPath);
         expect(parsed.agent_servers.Hermes).toEqual({
+          type: "custom",
           command: commandPath,
           args: ["acp"],
-          env: { HERMES_HOME: hermesHome },
+          env: { HERMES_HOME: hermesHome, HERMES_DESKTOP_MANAGED: "1" },
         });
       } else if (editor === "jetbrains") {
         expect(snip.pathLabel).toBe("/Users/enzo/.jetbrains/acp.json");
         expect(parsed.agent_servers["Hermes CN Desktop"]).toEqual({
           command: commandPath,
           args: ["acp"],
-          env: { HERMES_HOME: hermesHome },
+          env: { HERMES_HOME: hermesHome, HERMES_DESKTOP_MANAGED: "1" },
         });
       } else {
         expect(parsed.acp.agents.hermes).toEqual({
           transport: "stdio",
           command: commandPath,
           args: ["acp"],
-          env: { HERMES_HOME: hermesHome },
+          env: { HERMES_HOME: hermesHome, HERMES_DESKTOP_MANAGED: "1" },
         });
       }
     }

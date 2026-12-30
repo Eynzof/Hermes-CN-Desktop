@@ -136,10 +136,16 @@ export function buildMcpArgs(profile: string, allowAsk: boolean): string[] {
   return ["mcp", "serve", "--profile", target, allowAsk ? "--allow-ask" : "--read-only"];
 }
 
-function buildEnvRecord(hermesHome: string | null | undefined): { HERMES_HOME: string } | undefined {
+interface ExternalAccessSnippetEnv {
+  HERMES_HOME?: string;
+  HERMES_DESKTOP_MANAGED: "1";
+}
+
+function buildEnvRecord(hermesHome: string | null | undefined): ExternalAccessSnippetEnv {
   const trimmed = hermesHome?.trim();
-  if (!trimmed) return undefined;
-  return { HERMES_HOME: trimmed };
+  return trimmed
+    ? { HERMES_HOME: trimmed, HERMES_DESKTOP_MANAGED: "1" }
+    : { HERMES_DESKTOP_MANAGED: "1" };
 }
 
 export function buildMcpSnippet(options: {
@@ -164,10 +170,13 @@ export function buildMcpSnippet(options: {
       "[mcp_servers.hermes]",
       `command = "${escapeTomlString(commandPath)}"`,
       `args = [${encodedArgs}]`,
+      "",
+      "[mcp_servers.hermes.env]",
     ];
-    if (env) {
-      lines.push("", "[mcp_servers.hermes.env]", `HERMES_HOME = "${escapeTomlString(env.HERMES_HOME)}"`);
+    if (env.HERMES_HOME) {
+      lines.push(`HERMES_HOME = "${escapeTomlString(env.HERMES_HOME)}"`);
     }
+    lines.push(`HERMES_DESKTOP_MANAGED = "${env.HERMES_DESKTOP_MANAGED}"`);
     return {
       pathLabel: joinHomePath(homeDir, platform, [".codex", "config.toml"], ".codex/config.toml"),
       format: "toml",
@@ -187,14 +196,10 @@ export function buildMcpSnippet(options: {
     generic: "MCP stdio JSON",
   };
 
-  const serverEntry: {
-    command: string;
-    args: string[];
-    env?: { HERMES_HOME: string };
-  } = {
+  const serverEntry = {
     command: commandPath,
     args,
-    ...(env ? { env } : {}),
+    env,
   };
 
   const payload = {
@@ -246,9 +251,10 @@ export function buildAcpSnippet(options: {
       code: formatCompactJson({
         agent_servers: {
           Hermes: {
+            type: "custom",
             command: commandPath,
             args,
-            ...(env ? { env } : {}),
+            env,
           },
         },
       }),
@@ -264,7 +270,7 @@ export function buildAcpSnippet(options: {
           "Hermes CN Desktop": {
             command: commandPath,
             args,
-            ...(env ? { env } : {}),
+            env,
           },
         },
       }),
@@ -281,7 +287,7 @@ export function buildAcpSnippet(options: {
             transport: "stdio",
             command: commandPath,
             args,
-            ...(env ? { env } : {}),
+            env,
           },
         },
       },
