@@ -1,11 +1,14 @@
-import { EmbeddedTerminal } from "@/components/console/embedded-terminal";
-import s from "./preview-rail.module.css";
+import { GlobalTerminalDock } from "@/components/console/global-terminal-dock";
 
-// Reuses the shared xterm widget. Mounting/unmounting with the tab means a
-// fresh terminal each time the tab is opened, which is fine for the rail.
-export function TerminalTab() {
-  if (!window.hermesDesktop?.terminalStart) {
-    return <div className={s.empty}>终端只能在桌面端使用。</div>;
-  }
-  return <EmbeddedTerminal purpose="shell" showBanner={false} className={s.terminalSurface} />;
+export interface TerminalTabProps {
+  workspaceRoot?: string;
+}
+
+/**
+ * Right Preview Rail「终端」tab: reuses the exact same unified V2.1 terminal
+ * workspace & shared persistent PTY pool as `/console` (zero bottom dock,
+ * zero split, zero port scanner).
+ */
+export function TerminalTab({ workspaceRoot }: TerminalTabProps) {
+  return <GlobalTerminalDock variant="rail" fallbackHomePath={workspaceRoot || null} />;
 }

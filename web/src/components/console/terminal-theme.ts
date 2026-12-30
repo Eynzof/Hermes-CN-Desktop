@@ -13,10 +13,14 @@ export interface TerminalSearchDecorations {
 
 export interface TerminalThemePalette {
   appearance: TerminalAppearance;
+  minimumContrastRatio: number;
   xterm: ITheme;
   searchDecorations: TerminalSearchDecorations;
   cssVars: Record<string, string>;
 }
+
+export const LIGHT_MINIMUM_CONTRAST_RATIO = 4.5;
+export const DARK_MINIMUM_CONTRAST_RATIO = 3.0;
 
 /**
  * Resolve effective terminal palette from the app theme (`light-modern` | `dark-modern`)
@@ -30,49 +34,81 @@ export function resolveTerminalAppearance(
   return forceDarkInLight ? "dark" : "light";
 }
 
+/**
+ * Format a `#RRGGBB` hex color into xterm's standard 16-bit-per-channel
+ * OSC 10/11 reply string (`rgb:RRRR/GGGG/BBBB`).
+ */
+export function formatOscColorReply(hex: string): string {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length === 6 && /^[0-9a-fA-F]{6}$/.test(clean)) {
+    const r = clean.slice(0, 2).toLowerCase();
+    const g = clean.slice(2, 4).toLowerCase();
+    const b = clean.slice(4, 6).toLowerCase();
+    return `rgb:${r}${r}/${g}${g}/${b}${b}`;
+  }
+  return "rgb:ffff/ffff/ffff";
+}
+
+/**
+ * Zero-color-cast pure white `#ffffff` canvas aligned with `light-modern`.
+ * All 14 non-white ANSI slots meet WCAG AA >= 4.5:1 on `#ffffff`; `white` and
+ * `brightWhite` stay light-neutral so TUI reverse-video status bars remain crisp,
+ * while foreground white text is protected by `minimumContrastRatio: 4.5`.
+ */
 const LIGHT_XTERM_THEME: ITheme = {
-  background: "#f8f9fa",
+  background: "#ffffff",
   foreground: "#18181b",
   cursor: "#18181b",
-  cursorAccent: "#f8f9fa",
-  selectionBackground: "rgba(29, 103, 242, 0.22)",
-  selectionInactiveBackground: "rgba(24, 24, 27, 0.12)",
+  cursorAccent: "#ffffff",
+  selectionBackground: "rgba(29, 103, 242, 0.16)",
+  selectionInactiveBackground: "rgba(24, 24, 27, 0.1)",
+  scrollbarSliderBackground: "rgba(24, 24, 27, 0.2)",
+  scrollbarSliderHoverBackground: "rgba(24, 24, 27, 0.4)",
+  scrollbarSliderActiveBackground: "rgba(24, 24, 27, 0.52)",
   black: "#18181b",
-  red: "#b91c1c",
-  green: "#166534",
-  yellow: "#854d0e",
-  blue: "#1e40af",
-  magenta: "#6b21a8",
-  cyan: "#155e75",
-  white: "#52525b",
-  brightBlack: "#52525b",
-  brightRed: "#dc2626",
+  red: "#cf222e",
+  green: "#116329",
+  yellow: "#9a6700",
+  blue: "#0969da",
+  magenta: "#8250df",
+  cyan: "#0e7490",
+  white: "#d4d4d8",
+  brightBlack: "#656d76",
+  brightRed: "#b91c1c",
   brightGreen: "#15803d",
-  brightYellow: "#a16207",
+  brightYellow: "#854d0e",
   brightBlue: "#1d4ed8",
   brightMagenta: "#7e22ce",
-  brightCyan: "#0e7490",
-  brightWhite: "#27272a",
+  brightCyan: "#0f766e",
+  brightWhite: "#e4e4e7",
 };
 
+/**
+ * Neutral carbon `#111111` canvas aligned 1:1 with `dark-modern` `--h-bg-canvas`
+ * (zero blue cast). Paired with `minimumContrastRatio: 3.0` so dim comments and
+ * box borders preserve visual hierarchy instead of washing out to flat white.
+ */
 const DARK_XTERM_THEME: ITheme = {
-  background: "#141416",
-  foreground: "#e4e4e7",
-  cursor: "#f4f4f5",
-  cursorAccent: "#141416",
-  selectionBackground: "rgba(96, 165, 250, 0.28)",
-  selectionInactiveBackground: "rgba(255, 255, 255, 0.14)",
-  black: "#27272a",
+  background: "#111111",
+  foreground: "#ededeb",
+  cursor: "#f1f1ef",
+  cursorAccent: "#111111",
+  selectionBackground: "rgba(114, 179, 251, 0.22)",
+  selectionInactiveBackground: "rgba(255, 255, 255, 0.12)",
+  scrollbarSliderBackground: "rgba(255, 255, 255, 0.22)",
+  scrollbarSliderHoverBackground: "rgba(255, 255, 255, 0.42)",
+  scrollbarSliderActiveBackground: "rgba(255, 255, 255, 0.54)",
+  black: "#262626",
   red: "#f87171",
-  green: "#4ade80",
+  green: "#34d399",
   yellow: "#fbbf24",
   blue: "#60a5fa",
   magenta: "#c084fc",
   cyan: "#22d3ee",
-  white: "#e4e4e7",
-  brightBlack: "#71717a",
+  white: "#e5e5e3",
+  brightBlack: "#737373",
   brightRed: "#fca5a5",
-  brightGreen: "#86efac",
+  brightGreen: "#6ee7b7",
   brightYellow: "#fde047",
   brightBlue: "#93c5fd",
   brightMagenta: "#d8b4fe",
@@ -102,15 +138,16 @@ export function buildXtermTheme(appearance: TerminalAppearance): TerminalThemePa
   if (appearance === "dark") {
     return {
       appearance: "dark",
+      minimumContrastRatio: DARK_MINIMUM_CONTRAST_RATIO,
       xterm: DARK_XTERM_THEME,
       searchDecorations: DARK_SEARCH_DECORATIONS,
       cssVars: {
-        "--h-term-surface-bg": "#141416",
-        "--h-term-surface-fg": "#e4e4e7",
-        "--h-term-ime-bg": "#27272a",
-        "--h-term-ime-fg": "#fafafa",
+        "--h-term-surface-bg": "#111111",
+        "--h-term-surface-fg": "#ededeb",
+        "--h-term-ime-bg": "#202020",
+        "--h-term-ime-fg": "#f1f1ef",
         "--h-term-ime-border": "rgba(255, 255, 255, 0.22)",
-        "--h-term-scrollbar-thumb": "rgba(255, 255, 255, 0.24)",
+        "--h-term-scrollbar-thumb": "rgba(255, 255, 255, 0.22)",
         "--h-term-scrollbar-hover": "rgba(255, 255, 255, 0.42)",
         "--vscode-scrollbar-shadow": "transparent",
       },
@@ -119,15 +156,16 @@ export function buildXtermTheme(appearance: TerminalAppearance): TerminalThemePa
 
   return {
     appearance: "light",
+    minimumContrastRatio: LIGHT_MINIMUM_CONTRAST_RATIO,
     xterm: LIGHT_XTERM_THEME,
     searchDecorations: LIGHT_SEARCH_DECORATIONS,
     cssVars: {
-      "--h-term-surface-bg": "#f8f9fa",
+      "--h-term-surface-bg": "#ffffff",
       "--h-term-surface-fg": "#18181b",
       "--h-term-ime-bg": "#ffffff",
       "--h-term-ime-fg": "#18181b",
       "--h-term-ime-border": "rgba(24, 24, 27, 0.18)",
-      "--h-term-scrollbar-thumb": "rgba(24, 24, 27, 0.22)",
+      "--h-term-scrollbar-thumb": "rgba(24, 24, 27, 0.2)",
       "--h-term-scrollbar-hover": "rgba(24, 24, 27, 0.4)",
       "--vscode-scrollbar-shadow": "transparent",
     },

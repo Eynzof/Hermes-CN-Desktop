@@ -1,51 +1,22 @@
-import { lazy, Suspense, useEffect } from "react";
-import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
-import {
-  consoleRouteActiveAtom,
-  globalTerminalDockMountedAtom,
-  runColdTerminalDiscoveryOnce,
-  terminalActivatedAtom,
-  terminalDockModeAtom,
-} from "@/stores/terminal";
-import s from "./global-terminal-dock.module.css";
+import { lazy, Suspense } from "react";
+import s from "./terminal-workspace.module.css";
 
 // Strictly lazy-loaded so `@xterm/*` (vendor-terminal chunk) NEVER enters the startup bundle.
-const LazyGlobalTerminalPane = lazy(() => import("./global-terminal-pane"));
+const LazyTerminalWorkspace = lazy(() => import("./terminal-workspace"));
 
 export interface GlobalTerminalDockProps {
-  embeddedFallback?: boolean;
+  variant?: "console" | "rail";
+  fallbackHomePath?: string | null;
 }
 
-export function GlobalTerminalDock({ embeddedFallback = false }: GlobalTerminalDockProps) {
-  const store = useStore();
-  const [activated, setActivated] = useAtom(terminalActivatedAtom);
-  const dockMode = useAtomValue(terminalDockModeAtom);
-  const consoleRouteActive = useAtomValue(consoleRouteActiveAtom);
-  const setMounted = useSetAtom(globalTerminalDockMountedAtom);
-
-  useEffect(() => {
-    if (embeddedFallback) return;
-    setMounted(true);
-    return () => setMounted(false);
-  }, [embeddedFallback, setMounted]);
-
-  // Mark activated as soon as user opens drawer, maximizes, or visits /console.
-  useEffect(() => {
-    if (embeddedFallback || consoleRouteActive || dockMode !== "closed") {
-      setActivated(true);
-    }
-  }, [consoleRouteActive, dockMode, embeddedFallback, setActivated]);
-
-  // Single-shot cold-start discovery (no xterm import): restores surviving Rust PTY
-  // sessions once after a webview reload, and NEVER re-runs when closing the last tab.
-  useEffect(() => {
-    if (embeddedFallback) return;
-    runColdTerminalDiscoveryOnce(store);
-  }, [embeddedFallback, store]);
-
-  const shouldRender = embeddedFallback || activated || consoleRouteActive || dockMode !== "closed";
-  if (!shouldRender) return null;
-
+/**
+ * Lazy boundary mounting the unified V2.1 terminal workspace inside `/console`
+ * or Right Preview Rail `<TerminalTab />` without leaking `@xterm/*` into cold start.
+ */
+export function GlobalTerminalDock({
+  variant = "console",
+  fallbackHomePath = null,
+}: GlobalTerminalDockProps) {
   return (
     <Suspense
       fallback={
@@ -54,7 +25,7 @@ export function GlobalTerminalDock({ embeddedFallback = false }: GlobalTerminalD
         </div>
       }
     >
-      <LazyGlobalTerminalPane embeddedFallback={embeddedFallback} />
+      <LazyTerminalWorkspace variant={variant} fallbackHomePath={fallbackHomePath} />
     </Suspense>
   );
 }

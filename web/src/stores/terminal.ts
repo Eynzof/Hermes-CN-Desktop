@@ -16,6 +16,10 @@ export interface TerminalTabState {
   customTitle: string | null;
   purpose: TerminalPurpose;
   cwd: string | null;
+  hermesHome: string | null;
+  hermesBin: string | null;
+  hermesReady: boolean | null;
+  runtimeVersion: string | null;
   shell: string | null;
   profile: string | null;
   status: TerminalStatus;
@@ -32,7 +36,11 @@ export interface PendingTerminalLaunch {
 }
 
 export const TERMINAL_FORCE_DARK_STORAGE_KEY = "hermes-terminal-force-dark";
+export const TERMINAL_FONT_SIZE_STORAGE_KEY = "hermes-terminal-font-size";
 export const TERMINAL_DRAWER_HEIGHT_STORAGE_KEY = "hermes-terminal-drawer-height";
+export const MIN_TERMINAL_FONT_SIZE = 11;
+export const MAX_TERMINAL_FONT_SIZE = 18;
+export const DEFAULT_TERMINAL_FONT_SIZE = 13;
 export const MIN_TERMINAL_DRAWER_HEIGHT = 180;
 export const DEFAULT_TERMINAL_DRAWER_RATIO = 0.35;
 
@@ -50,19 +58,35 @@ export function basenameOfPath(value: string | null | undefined): string {
   return parts[parts.length - 1] || cleaned;
 }
 
+/**
+ * Format a compact 2-segment path label (e.g. `runtime/hermes-home`) for the
+ * kernel path capsule in the terminal toolbar.
+ */
+export function formatShortKernelPath(value: string | null | undefined): string {
+  if (!value) return "runtime/hermes-home";
+  const cleaned = value.replace(/[\\/]+$/, "");
+  if (!cleaned) return "runtime/hermes-home";
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return parts[0] || "runtime/hermes-home";
+}
+
 export function formatTerminalTabTitle(
-  shell: string | null | undefined,
+  _shell: string | null | undefined,
   cwd: string | null | undefined,
   purpose: TerminalPurpose = "shell",
 ): string {
   if (purpose === "gatewaySetup") return "网关接入";
   if (purpose === "gatewayStatus") return "网关状态";
-  const shellName = basenameOfPath(shell).replace(/\.exe$/i, "");
   const dirName = basenameOfPath(cwd);
-  if (shellName && dirName) return `${shellName} · ${dirName}`;
-  if (shellName) return shellName;
-  if (dirName) return dirName;
-  return "终端";
+  return dirName || "hermes-home";
+}
+
+export function clampTerminalFontSize(size: number): number {
+  if (!Number.isFinite(size)) return DEFAULT_TERMINAL_FONT_SIZE;
+  return Math.max(MIN_TERMINAL_FONT_SIZE, Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(size)));
 }
 
 export function createTabFromPurpose(
@@ -77,6 +101,10 @@ export function createTabFromPurpose(
     customTitle: null,
     purpose,
     cwd: null,
+    hermesHome: null,
+    hermesBin: null,
+    hermesReady: null,
+    runtimeVersion: null,
     shell: null,
     profile,
     status: "starting",
@@ -96,6 +124,10 @@ export function createTabFromSessionInfo(info: TerminalSessionInfo): TerminalTab
     customTitle: null,
     purpose: "shell",
     cwd: info.cwd,
+    hermesHome: info.hermesHome ?? null,
+    hermesBin: info.hermesBin ?? null,
+    hermesReady: typeof info.hermesReady === "boolean" ? info.hermesReady : null,
+    runtimeVersion: null,
     shell: info.shell,
     profile: info.profile,
     status: info.alive ? "ready" : "closed",
@@ -118,23 +150,29 @@ export function resolveDefaultDrawerHeight(viewportHeight: number): number {
   return clampDrawerHeight(safeViewport * DEFAULT_TERMINAL_DRAWER_RATIO, safeViewport);
 }
 
-/** Whether the terminal dock has ever been activated in this window (keeps xterm lazy on cold start). */
+/** Whether the terminal workspace has ever been activated in this window. */
 export const terminalActivatedAtom = atom<boolean>(false);
 
-/** Dock presentation mode when not on `/console`. */
+/** Retained closed-by-default dock mode atom for right-panel layout compatibility. */
 export const terminalDockModeAtom = atom<TerminalDockMode>("closed");
 
-/** True while `/console` route is mounted; renders the same persistent pool inside `/console`. */
+/** True while `/console` route is mounted. */
 export const consoleRouteActiveAtom = atom<boolean>(false);
 
-/** Offset from top of `.mainSlot` to `/console` host area so the persistent dock never reparents. */
-export const consoleHostTopAtom = atom<number>(84);
+/** Retained host-top offset atom for legacy references. */
+export const consoleHostTopAtom = atom<number>(44);
 
-/** True when root `AppShell` has mounted `GlobalTerminalDock` (guards standalone test renders). */
+/** Always false once bottom GlobalTerminalDock is retired from AppShell. */
 export const globalTerminalDockMountedAtom = atom<boolean>(false);
 
-/** Collapsible CLI quick-command drawer inside the terminal pane. */
-export const terminalCliDrawerOpenAtom = atom<boolean>(false);
+/**
+ * User toggle preference for the `/console` right-side command sidebar:
+ * `null` = responsive auto (open on wide >= 1040px, collapsed on narrow < 1040px).
+ */
+export const terminalCliDrawerPrefAtom = atom<boolean | null>(null);
+
+/** Legacy boolean drawer atom kept for compatibility. */
+export const terminalCliDrawerOpenAtom = atom<boolean>(true);
 
 /** Persisted preference: keep dark terminal palette even in `light-modern` app theme. */
 export const terminalForceDarkInLightAtom = atom<boolean>(
@@ -146,7 +184,33 @@ export const setTerminalForceDarkInLightAtom = atom(null, (_get, set, next: bool
   writeUiValue(TERMINAL_FORCE_DARK_STORAGE_KEY, next);
 });
 
-/** Persisted drawer height in pixels (`null` uses 35% of current viewport). */
+/** Persisted terminal font size (11–18px, default 13px). */
+export const terminalFontSizeAtom = atom<number>(
+  clampTerminalFontSize(
+    readUiValue<number>(TERMINAL_FONT_SIZE_STORAGE_KEY, DEFAULT_TERMINAL_FONT_SIZE),
+  ),
+);
+
+export const setTerminalFontSizeAtom = atom(null, (_get, set, nextSize: number) => {
+  const clamped = clampTerminalFontSize(nextSize);
+  set(terminalFontSizeAtom, clamped);
+  writeUiValue(TERMINAL_FONT_SIZE_STORAGE_KEY, clamped);
+});
+
+export const stepTerminalFontSizeAtom = atom(
+  null,
+  (get, set, action: "in" | "out" | "reset") => {
+    const current = get(terminalFontSizeAtom);
+    const next =
+      action === "reset"
+        ? DEFAULT_TERMINAL_FONT_SIZE
+        : clampTerminalFontSize(current + (action === "in" ? 1 : -1));
+    set(terminalFontSizeAtom, next);
+    writeUiValue(TERMINAL_FONT_SIZE_STORAGE_KEY, next);
+  },
+);
+
+/** Persisted drawer height in pixels (retained for compatibility). */
 export const terminalDrawerHeightAtom = atom<number | null>(
   readUiValue<number | null>(TERMINAL_DRAWER_HEIGHT_STORAGE_KEY, null),
 );
@@ -158,31 +222,31 @@ export const setTerminalDrawerHeightAtom = atom(null, (_get, set, heightPx: numb
 
 export type TerminalDiscoveryState = "idle" | "discovering" | "done";
 
-/** Single-shot cold-start `terminal_list` discovery state shared by dock & pane. */
+/** Single-shot cold-start `terminal_list` discovery state shared across `/console` and rail. */
 export const terminalDiscoveryStateAtom = atom<TerminalDiscoveryState>("idle");
 
-/** All persistent terminal tabs managed by the single root pool. */
+/** All persistent terminal tabs managed by the shared PTY pool. */
 export const terminalTabsAtom = atom<TerminalTabState[]>([]);
 
-/** Currently selected tab ID in the root pool. */
+/** Currently selected tab ID in the shared PTY pool. */
 export const activeTerminalTabIdAtom = atom<string | null>(null);
 
 /** Pending launch request from deep links like `/console?run=gateway-setup`. */
 export const pendingTerminalLaunchAtom = atom<PendingTerminalLaunch | null>(null);
 
-/** Whether the terminal pool is visibly shown (drawer, maximized, or `/console`). */
+/** Whether the terminal route is active. */
 export const terminalVisibleAtom = atom<boolean>((get) => {
   return get(consoleRouteActiveAtom) || get(terminalDockModeAtom) !== "closed";
 });
 
-/** Number of tabs with a live or starting PTY process (drives top-right toolbar green dot). */
+/** Number of tabs with a live or starting PTY process. */
 export const terminalAliveCountAtom = atom<number>((get) => {
   return get(terminalTabsAtom).filter(
     (tab) => tab.status === "ready" || (tab.status === "starting" && tab.terminalId !== null),
   ).length;
 });
 
-/** Toggle bottom terminal drawer (`Ctrl+\`` or top-right toolbar button). */
+/** Retained no-op-safe atoms for compatibility. */
 export const toggleTerminalDockAtom = atom(null, (get, set) => {
   const mode = get(terminalDockModeAtom);
   if (mode === "closed") {
@@ -193,7 +257,6 @@ export const toggleTerminalDockAtom = atom(null, (get, set) => {
   }
 });
 
-/** Open terminal dock explicitly in drawer or maximized mode. */
 export const openTerminalDockAtom = atom(
   null,
   (_get, set, mode: Exclude<TerminalDockMode, "closed"> = "drawer") => {
@@ -202,7 +265,6 @@ export const openTerminalDockAtom = atom(
   },
 );
 
-/** Collapse terminal dock without terminating any PTY process. */
 export const closeTerminalDockAtom = atom(null, (_get, set) => {
   set(terminalDockModeAtom, "closed");
 });

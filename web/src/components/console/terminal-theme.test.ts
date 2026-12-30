@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { buildXtermTheme, resolveTerminalAppearance } from "./terminal-theme";
+import {
+  buildXtermTheme,
+  DARK_MINIMUM_CONTRAST_RATIO,
+  formatOscColorReply,
+  LIGHT_MINIMUM_CONTRAST_RATIO,
+  resolveTerminalAppearance,
+} from "./terminal-theme";
 
 function linearize(c: number): number {
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -20,7 +26,7 @@ function contrastRatio(fgHex: string, bgHex: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-describe("terminal-theme (H277b)", () => {
+describe("terminal-theme (V2.1)", () => {
   it("follows light-modern by default and respects forceDarkInLight override", () => {
     expect(resolveTerminalAppearance("light-modern", false)).toBe("light");
     expect(resolveTerminalAppearance("light-modern", true)).toBe("dark");
@@ -28,19 +34,21 @@ describe("terminal-theme (H277b)", () => {
     expect(resolveTerminalAppearance("dark-modern", true)).toBe("dark");
   });
 
-  it("provides soft high-contrast light palette and carbon dark palette without harsh #080807/#000", () => {
+  it("aligns light canvas to #ffffff and dark canvas to neutral carbon #111111 with split contrast floors", () => {
     const light = buildXtermTheme("light");
     const dark = buildXtermTheme("dark");
 
     expect(light.appearance).toBe("light");
-    expect(light.xterm.background).not.toBe("#000000");
-    expect(light.xterm.background).not.toBe("#080807");
+    expect(light.xterm.background).toBe("#ffffff");
     expect(light.xterm.foreground).toBe("#18181b");
+    expect(light.minimumContrastRatio).toBe(LIGHT_MINIMUM_CONTRAST_RATIO);
+    expect(light.minimumContrastRatio).toBe(4.5);
 
     expect(dark.appearance).toBe("dark");
-    expect(dark.xterm.background).toBe("#141416");
-    expect(dark.xterm.background).not.toBe("#080807");
-    expect(dark.xterm.cursor).not.toBe("#ffb35c");
+    expect(dark.xterm.background).toBe("#111111");
+    expect(dark.xterm.foreground).toBe("#ededeb");
+    expect(dark.minimumContrastRatio).toBe(DARK_MINIMUM_CONTRAST_RATIO);
+    expect(dark.minimumContrastRatio).toBe(3.0);
 
     // Search decorations must use #RRGGBB format required by @xterm/addon-search
     expect(light.searchDecorations.matchBackground).toMatch(/^#[0-9a-fA-F]{6}$/);
@@ -49,10 +57,10 @@ describe("terminal-theme (H277b)", () => {
     expect(dark.searchDecorations.activeMatchBackground).toMatch(/^#[0-9a-fA-F]{6}$/);
   });
 
-  it("P2-4: ensures all 16 light ANSI colors meet WCAG AA >= 4.5:1 on #f8f9fa", () => {
+  it("keeps all 14 non-white light ANSI colors at WCAG AA >= 4.5:1 on #ffffff while preserving light-safe white/brightWhite for TUI bars", () => {
     const light = buildXtermTheme("light");
     const bg = light.xterm.background!;
-    const ansiKeys = [
+    const chromaticAnsiKeys = [
       "black",
       "red",
       "green",
@@ -60,7 +68,6 @@ describe("terminal-theme (H277b)", () => {
       "blue",
       "magenta",
       "cyan",
-      "white",
       "brightBlack",
       "brightRed",
       "brightGreen",
@@ -68,12 +75,25 @@ describe("terminal-theme (H277b)", () => {
       "brightBlue",
       "brightMagenta",
       "brightCyan",
-      "brightWhite",
     ] as const;
 
-    for (const key of ansiKeys) {
+    for (const key of chromaticAnsiKeys) {
       const fg = light.xterm[key]!;
       expect(contrastRatio(fg, bg), `light ANSI ${key} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5);
     }
+
+    // Light white/brightWhite must stay bright neutral so TUI reverse-video status bars don't turn dark mud
+    const whiteLum = hexLuminance(light.xterm.white!);
+    const brightWhiteLum = hexLuminance(light.xterm.brightWhite!);
+    expect(whiteLum).toBeGreaterThan(0.5);
+    expect(brightWhiteLum).toBeGreaterThanOrEqual(whiteLum);
+    expect(contrastRatio(light.xterm.black!, light.xterm.brightWhite!)).toBeGreaterThanOrEqual(10);
+  });
+
+  it("formats #RRGGBB hex into standard xterm OSC 10/11 rgb:RRRR/GGGG/BBBB replies", () => {
+    expect(formatOscColorReply("#ffffff")).toBe("rgb:ffff/ffff/ffff");
+    expect(formatOscColorReply("#111111")).toBe("rgb:1111/1111/1111");
+    expect(formatOscColorReply("#18181b")).toBe("rgb:1818/1818/1b1b");
+    expect(formatOscColorReply("#ededeb")).toBe("rgb:eded/eded/ebeb");
   });
 });

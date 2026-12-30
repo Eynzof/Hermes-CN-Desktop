@@ -10,17 +10,10 @@ import {
 } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
-  AiGitReviewIcon,
-  AiTerminalIcon,
   ChatCollapseIcon,
   ChatExpandIcon,
   ChatPreviewRailIcon,
   ChatSearchIcon,
-  DocHtmlIcon,
-  DocMarkdownIcon,
-  DocTreeIcon,
-  NavAgentIcon,
-  NavArtifactsIcon,
 } from "@hermes/icons";
 import {
   normalizePreviewPanel,
@@ -43,6 +36,7 @@ import { FilePreviewTab } from "./file-preview-tab";
 import { TraceTab } from "./trace-tab";
 import type { PreviewRailTraceTabProps } from "./trace-context";
 import { ArtifactsTab } from "./artifacts-tab";
+import { TerminalTab } from "./terminal-tab";
 import { FindTab, type FindTabProps } from "./find-tab";
 import { SubagentPanelContent } from "../subagent-panel";
 import type { SessionSwarmModeController } from "../use-session-swarm-mode";
@@ -147,19 +141,19 @@ export function safeWideRailWidth(hostWidth?: number): number {
 const TABS: Array<{
   key: PreviewPanel;
   label: string;
-  icon: typeof DocHtmlIcon;
+  icon?: typeof ChatSearchIcon;
   iconOnly?: boolean;
   hidden?: boolean;
 }> = [
   // 网页预览暂时隐藏（用处不大）。保留代码与 WebPreviewTab，方便后续按需重启用。
-  { key: "web", label: "网页", icon: DocHtmlIcon, hidden: true },
-  { key: "files", label: "文件", icon: DocMarkdownIcon },
-  // 改动（Git Diff）与内嵌终端暂从右侧预览栏隐藏（终端统一走全局 /console）；源文件保留不动。
-  { key: "review", label: "改动", icon: AiGitReviewIcon, hidden: true },
-  { key: "terminal", label: "终端", icon: AiTerminalIcon, hidden: true },
-  { key: "logs", label: "轨迹", icon: DocTreeIcon },
-  { key: "artifacts", label: "产物", icon: NavArtifactsIcon },
-  { key: "subagents", label: "子 Agent", icon: NavAgentIcon },
+  { key: "web", label: "网页", hidden: true },
+  { key: "files", label: "文件" },
+  // 改动（Git Diff）暂保留隐藏，待下一批 H284b 点亮；顶栏已升级为纯文字紧凑胶囊就绪。
+  { key: "review", label: "改动", hidden: true },
+  { key: "logs", label: "轨迹" },
+  { key: "artifacts", label: "产物" },
+  { key: "terminal", label: "终端" },
+  { key: "subagents", label: "子 Agent" },
   { key: "find", label: "查找", icon: ChatSearchIcon, iconOnly: true },
 ];
 
@@ -281,7 +275,7 @@ export function PreviewRail({
     ? normalizePreviewPanel(activeMotion.displayedPanel)
     : null;
   const isMounted = activeMotion.phase !== "closed" && displayPanel !== null;
-  const localOnlyPanel = displayPanel === "files";
+  const localOnlyPanel = displayPanel === "files" || displayPanel === "terminal";
 
   const setActive = async (panel: PreviewPanel) => {
     if (!activeMotion.open || !displayPanel || panel === displayPanel) return;
@@ -438,6 +432,7 @@ export function PreviewRail({
           className={`${s.panel} ${shellStyles.inner}`}
           aria-label="预览面板"
           data-wide={!layout.isOverlay && innerWidth >= 700 ? "true" : undefined}
+          data-compact={innerWidth < 420 ? "true" : undefined}
           data-overlay={layout.isOverlay ? "true" : undefined}
           data-resizing={resizing ? "true" : undefined}
           style={{ width: innerWidth }}
@@ -458,9 +453,11 @@ export function PreviewRail({
               onWheel={handleTabsWheel}
             >
               {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon, iconOnly }) => {
-                const isLocalDisabled = remote && key === "files";
+                const isLocalDisabled = remote && (key === "files" || key === "terminal");
                 const tabTitle = isLocalDisabled
-                  ? "连接远程 Hermes 时无法使用本机文件"
+                  ? key === "terminal"
+                    ? "连接远程 Hermes 时无法使用本机终端"
+                    : "连接远程 Hermes 时无法使用本机文件"
                   : key === "find"
                     ? "查找当前会话（⌘F）"
                     : key === "subagents" && subagentActive > 0
@@ -480,7 +477,7 @@ export function PreviewRail({
                     title={tabTitle}
                     onClick={() => void setActive(key)}
                   >
-                    <Icon size={12} aria-hidden />
+                    {iconOnly && Icon ? <Icon size={12} aria-hidden /> : null}
                     {iconOnly ? null : label}
                     {key === "files" && editorDirty ? (
                       <span
@@ -543,7 +540,9 @@ export function PreviewRail({
           <div className={s.body}>
             {remote && localOnlyPanel ? (
               <div className={s.notice}>
-                连接远程 Hermes 时，不会读取或操作这台电脑上的本机文件。
+                {displayPanel === "terminal"
+                  ? "连接远程 Hermes 时，不会打开这台电脑上的本机终端。"
+                  : "连接远程 Hermes 时，不会读取或操作这台电脑上的本机文件。"}
               </div>
             ) : null}
             {!localOnlyPanel && displayPanel === "web" ? (
@@ -558,6 +557,9 @@ export function PreviewRail({
                 filePath={selection.filePath}
                 onSelectFile={(path) => patchSelection({ filePath: path })}
               />
+            ) : null}
+            {!remote && displayPanel === "terminal" ? (
+              <TerminalTab workspaceRoot={workspaceRoot} />
             ) : null}
             {displayPanel === "logs" ? (
               <TraceTab

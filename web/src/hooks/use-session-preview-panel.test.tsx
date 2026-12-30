@@ -39,7 +39,7 @@ describe("conversation preview panel", () => {
     expect(next.result.current.panel).toBe("subagents");
   });
 
-  it("falls back legacy persisted or deep-linked review/terminal panels to files", () => {
+  it("falls back hidden review panel to files while keeping restored terminal panel active", () => {
     writeUiValue(previewPanelStorageKey("default", "legacy-review"), "review");
     const reviewView = mount("/", "legacy-review");
     expect(reviewView.result.current.panel).toBe("files");
@@ -47,13 +47,13 @@ describe("conversation preview panel", () => {
 
     writeUiValue(previewPanelStorageKey("default", "legacy-terminal"), "terminal");
     const terminalView = mount("/", "legacy-terminal");
-    expect(terminalView.result.current.panel).toBe("files");
+    expect(terminalView.result.current.panel).toBe("terminal");
 
     act(() => terminalView.result.current.navigate("/?panel=review"));
     expect(terminalView.result.current.panel).toBe("files");
 
     act(() => terminalView.result.current.navigate("/?panel=terminal"));
-    expect(terminalView.result.current.panel).toBe("files");
+    expect(terminalView.result.current.panel).toBe("terminal");
   });
 
   it("isolates the same session id between profiles and connections", () => {

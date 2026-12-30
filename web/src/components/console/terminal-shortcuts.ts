@@ -1,6 +1,8 @@
 import type { HostOS } from "@/lib/runtime";
 import { isImeKeyEvent } from "./terminal-ime";
 
+export type TerminalZoomAction = "in" | "out" | "reset";
+
 export interface TerminalShortcutCallbacks {
   hostOS: HostOS;
   isComposing: () => boolean;
@@ -11,8 +13,8 @@ export interface TerminalShortcutCallbacks {
   onPaste: () => void;
   onSelectAll: () => void;
   onOpenSearch: () => void;
-  onToggleDock: () => void;
   onCloseActiveTab: () => void;
+  onZoom?: (action: TerminalZoomAction) => void;
 }
 
 /**
@@ -35,27 +37,35 @@ export function createTerminalKeyEventHandler(
     }
 
     const key = event.key.toLowerCase();
+    const isPrimaryMod = isMac
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey;
 
-    // 2. Ctrl+` toggles the global terminal dock even when terminal is focused.
-    if (
-      event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.shiftKey &&
-      (event.key === "`" || event.code === "Backquote")
-    ) {
-      event.preventDefault();
-      event.stopPropagation();
-      callbacks.onToggleDock();
+    // 2. ⌘⇧P (macOS) / Ctrl+Shift+P (Win/Linux): let Command Palette open without sending bytes to PTY.
+    if (isPrimaryMod && event.shiftKey && !event.altKey && key === "p") {
       return false;
     }
 
-    // 3. ⌘⇧P (macOS) / Ctrl+Shift+P (Win/Linux): let Command Palette open without sending bytes to PTY.
-    const isPaletteAlt = isMac
-      ? event.metaKey && !event.ctrlKey && event.shiftKey && !event.altKey && key === "p"
-      : event.ctrlKey && !event.metaKey && event.shiftKey && !event.altKey && key === "p";
-    if (isPaletteAlt) {
-      return false;
+    // 3. Font-size zoom: ⌘+/⌘-/⌘0 (macOS) or Ctrl++/Ctrl+-/Ctrl+0 (Win/Linux).
+    if (callbacks.onZoom && isPrimaryMod && !event.altKey) {
+      if (event.key === "+" || event.key === "=" || event.code === "Equal" || event.code === "NumpadAdd") {
+        event.preventDefault();
+        event.stopPropagation();
+        callbacks.onZoom("in");
+        return false;
+      }
+      if (!event.shiftKey && (event.key === "-" || event.code === "Minus" || event.code === "NumpadSubtract")) {
+        event.preventDefault();
+        event.stopPropagation();
+        callbacks.onZoom("out");
+        return false;
+      }
+      if (!event.shiftKey && (event.key === "0" || event.code === "Digit0" || event.code === "Numpad0")) {
+        event.preventDefault();
+        event.stopPropagation();
+        callbacks.onZoom("reset");
+        return false;
+      }
     }
 
     // 4. Ctrl+K on ALL platforms goes straight to Shell (Readline kill-line).
@@ -72,10 +82,7 @@ export function createTerminalKeyEventHandler(
     }
 
     // 6. ⌘F (macOS) / Ctrl+F (Win/Linux): open built-in terminal search bar.
-    const isFind = isMac
-      ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && key === "f"
-      : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === "f";
-    if (isFind) {
+    if (isPrimaryMod && !event.altKey && !event.shiftKey && key === "f") {
       event.preventDefault();
       event.stopPropagation();
       callbacks.onOpenSearch();

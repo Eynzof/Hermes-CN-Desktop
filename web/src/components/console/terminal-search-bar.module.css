@@ -1,47 +1,47 @@
 .bar {
   position: absolute;
-  top: 8px;
-  right: 12px;
-  z-index: 20;
+  top: 12px;
+  right: 16px;
+  z-index: 22;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 32px;
   padding: 0 8px;
-  border: 1px solid var(--h-line-strong);
+  border: 1px solid var(--h-term-border-strong, var(--h-line-strong));
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-elevated);
-  color: var(--h-text);
-  box-shadow: var(--h-shadow-float);
+  background: var(--h-term-popover-bg, var(--h-bg-elevated));
+  color: var(--h-term-fg, var(--h-text));
+  box-shadow: var(--h-term-popover-shadow, var(--h-shadow-float));
 }
 
 .input {
-  width: 168px;
+  width: 148px;
   min-width: 0;
   height: 24px;
   border: 0;
   outline: none;
   background: transparent;
-  color: var(--h-text);
-  font-family: var(--h-font-ui);
+  color: var(--h-term-fg, var(--h-text));
+  font-family: var(--h-font-mono);
   font-size: 12px;
 }
 
 .input::placeholder {
-  color: var(--h-text-4);
+  color: var(--h-term-fg-dim, var(--h-text-4));
 }
 
 .counter {
   font-family: var(--h-font-mono);
   font-size: 11px;
-  color: var(--h-text-3);
+  color: var(--h-term-fg-muted, var(--h-text-3));
   padding: 0 4px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
 .counter[data-empty="true"] {
-  color: var(--h-err);
+  color: var(--h-term-err, var(--h-err));
 }
 
 .toggleBtn,
@@ -50,9 +50,9 @@
   min-width: 24px;
   padding: 0 4px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--h-radius-xs);
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--h-term-fg-muted, var(--h-text-2));
   font-family: var(--h-font-mono);
   font-size: 11px;
   display: inline-flex;
@@ -63,13 +63,13 @@
 
 .toggleBtn:hover,
 .iconBtn:hover:not(:disabled) {
-  color: var(--h-text);
-  background: var(--h-fill-subtle);
+  color: var(--h-term-fg, var(--h-text));
+  background: var(--h-term-fill-subtle, var(--h-fill-subtle));
 }
 
 .toggleBtn[data-active="true"] {
-  color: var(--h-accent-contrast);
-  background: var(--h-accent);
+  color: var(--h-term-pill-fg, var(--h-accent-contrast));
+  background: var(--h-term-pill-bg, var(--h-accent));
 }
 
 .iconBtn:disabled {
@@ -80,5 +80,5 @@
 .sep {
   width: 1px;
   height: 16px;
-  background: var(--h-line-soft);
+  background: var(--h-term-border-soft, var(--h-line-soft));
 }

@@ -75,6 +75,8 @@
 
 .tabIconOnly { width: 24px; padding: 0; }
 
+.panel[data-compact="true"] .tab { padding: 0 4px; font-size: 11px; }
+
 .tabCountBadge {
   display: inline-flex;
   align-items: center;
@@ -1133,13 +1135,6 @@
   flex: 1;
   min-width: 0;
   color: var(--h-text-2);
-}
-
-/* Terminal tab fills the body; the surface paints its own dark theme. */
-.terminalSurface {
-  flex: 1;
-  min-height: 0;
-  padding: 8px;
 }
 
 /* ── Spot editor (in-place file editing) ─────────────────────────────────── */

@@ -16,7 +16,6 @@ import { scheduleGroupsIdlePrewarm } from "@/hooks/use-group-prefetch";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
-import { GlobalTerminalDock } from "@/components/console/global-terminal-dock";
 import { NotificationInboxHost } from "@/components/notifications/notification-inbox-host";
 import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { AppSidebar } from "./app-sidebar";
@@ -293,7 +292,6 @@ function AppShellLayout({ children }: AppShellProps) {
           <WorkbenchBannerSlots />
         </div>
         <div className={s.mainRoutePane}>{children}</div>
-        <GlobalTerminalDock />
         <ArchiveUndoToast />
       </div>
 

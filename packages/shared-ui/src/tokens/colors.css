@@ -199,3 +199,104 @@
   --rust: var(--h-err);
   --sky: var(--h-info);
 }
+
+/* ── Unified terminal workspace surface tokens (Light Default / Dark / Light Force-Dark)
+   When [data-terminal-appearance="dark"] is mounted on a terminal workspace in light-modern,
+   its toolbar, tabs, path pill/popover, search bar, command sidebar, and xterm canvas switch
+   together as a cohesive dark block (zero white-header-over-dark-box split). */
+:root,
+[data-theme="light-modern"],
+[data-terminal-appearance="light"] {
+  --h-term-bg: #ffffff;
+  --h-term-chrome-bg: #fafafa;
+  --h-term-aside-bg: #fafafa;
+  --h-term-card-bg: #ffffff;
+  --h-term-card-hover: #f4f5f7;
+  --h-term-input-bg: #ffffff;
+  --h-term-code-bg: #f4f5f7;
+  --h-term-popover-bg: #ffffff;
+  --h-term-border: rgba(24, 24, 27, 0.09);
+  --h-term-border-soft: rgba(24, 24, 27, 0.055);
+  --h-term-border-strong: rgba(24, 24, 27, 0.16);
+  --h-term-fill-subtle: rgba(24, 24, 27, 0.045);
+  --h-term-fill-active: rgba(24, 24, 27, 0.085);
+  --h-term-focus-edge: rgba(24, 24, 27, 0.25);
+  --h-term-fg: #18181b;
+  --h-term-fg-2: #3f3f46;
+  --h-term-fg-muted: #575760;
+  --h-term-fg-dim: #71717a;
+  --h-term-ok: #147537;
+  --h-term-ok-dot: #22c55e;
+  --h-term-ok-soft: rgba(34, 197, 94, 0.1);
+  --h-term-ok-border: rgba(34, 197, 94, 0.28);
+  --h-term-warn: #a14d08;
+  --h-term-warn-dot: #f59e0b;
+  --h-term-warn-soft: rgba(245, 158, 11, 0.1);
+  --h-term-warn-border: rgba(245, 158, 11, 0.28);
+  --h-term-err: #c52222;
+  --h-term-err-dot: #ef4444;
+  --h-term-err-soft: rgba(239, 68, 68, 0.1);
+  --h-term-info: #1d4ed8;
+  --h-term-info-soft: rgba(59, 130, 246, 0.1);
+  --h-term-info-border: rgba(59, 130, 246, 0.26);
+  --h-term-pill-bg: #18181b;
+  --h-term-pill-fg: #ffffff;
+  --h-term-pill-shadow: 0 4px 14px rgba(17, 24, 39, 0.18), 0 1px 3px rgba(17, 24, 39, 0.12);
+  --h-term-popover-shadow: 0 8px 28px rgba(17, 24, 39, 0.12), 0 1px 3px rgba(17, 24, 39, 0.06);
+  --h-term-scrollbar: rgba(24, 24, 27, 0.2);
+  --h-term-scrollbar-hover: rgba(24, 24, 27, 0.4);
+  --h-term-ime-bg: #ffffff;
+  --h-term-ime-fg: #18181b;
+  --h-term-ime-border: rgba(24, 24, 27, 0.18);
+  --h-term-drop-backdrop: rgba(245, 248, 255, 0.56);
+  --h-term-drop-border: rgba(29, 103, 242, 0.56);
+  --h-term-drop-card-bg: rgba(255, 255, 255, 0.96);
+}
+
+[data-theme="dark-modern"],
+[data-terminal-appearance="dark"] {
+  --h-term-bg: #111111;
+  --h-term-chrome-bg: #161616;
+  --h-term-aside-bg: #141414;
+  --h-term-card-bg: #1c1c1c;
+  --h-term-card-hover: #242424;
+  --h-term-input-bg: #191919;
+  --h-term-code-bg: #121212;
+  --h-term-popover-bg: #1c1c1c;
+  --h-term-border: rgba(255, 255, 255, 0.09);
+  --h-term-border-soft: rgba(255, 255, 255, 0.055);
+  --h-term-border-strong: rgba(255, 255, 255, 0.16);
+  --h-term-fill-subtle: rgba(255, 255, 255, 0.055);
+  --h-term-fill-active: rgba(255, 255, 255, 0.1);
+  --h-term-focus-edge: rgba(241, 241, 239, 0.34);
+  --h-term-fg: #ededeb;
+  --h-term-fg-2: #d4d4d0;
+  --h-term-fg-muted: #a6a6a1;
+  --h-term-fg-dim: #787873;
+  --h-term-ok: #34d399;
+  --h-term-ok-dot: #34d399;
+  --h-term-ok-soft: rgba(52, 211, 153, 0.14);
+  --h-term-ok-border: rgba(52, 211, 153, 0.34);
+  --h-term-warn: #fbbf24;
+  --h-term-warn-dot: #fbbf24;
+  --h-term-warn-soft: rgba(251, 191, 36, 0.14);
+  --h-term-warn-border: rgba(251, 191, 36, 0.34);
+  --h-term-err: #f87171;
+  --h-term-err-dot: #f87171;
+  --h-term-err-soft: rgba(248, 113, 113, 0.15);
+  --h-term-info: #72b3fb;
+  --h-term-info-soft: rgba(59, 130, 246, 0.15);
+  --h-term-info-border: rgba(59, 130, 246, 0.34);
+  --h-term-pill-bg: #f1f1ef;
+  --h-term-pill-fg: #111111;
+  --h-term-pill-shadow: 0 6px 20px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --h-term-popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --h-term-scrollbar: rgba(255, 255, 255, 0.22);
+  --h-term-scrollbar-hover: rgba(255, 255, 255, 0.42);
+  --h-term-ime-bg: #202020;
+  --h-term-ime-fg: #f1f1ef;
+  --h-term-ime-border: rgba(255, 255, 255, 0.22);
+  --h-term-drop-backdrop: rgba(17, 17, 17, 0.58);
+  --h-term-drop-border: rgba(114, 179, 251, 0.62);
+  --h-term-drop-card-bg: rgba(26, 26, 26, 0.96);
+}

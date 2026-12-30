@@ -4,26 +4,49 @@ import path from "node:path";
 import { forwardRef, useEffect, useImperativeHandle } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetUiStoreForTests, readUiValue } from "@/lib/ui-store";
-import { GlobalNavigationShortcuts } from "@/components/app-shell/global-nav-shortcuts";
 import type { TerminalSessionInfo } from "@/lib/terminal-bridge";
 import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  TERMINAL_FONT_SIZE_STORAGE_KEY,
   TERMINAL_FORCE_DARK_STORAGE_KEY,
-  consoleRouteActiveAtom,
   pendingTerminalLaunchAtom,
-  terminalDockModeAtom,
+  terminalFontSizeAtom,
   terminalForceDarkInLightAtom,
   terminalTabsAtom,
 } from "@/stores/terminal";
 import type { EmbeddedTerminalHandle, EmbeddedTerminalProps } from "./embedded-terminal";
-import GlobalTerminalPane from "./global-terminal-pane";
+import TerminalWorkspace from "./terminal-workspace";
 
 const closeSpy = vi.fn();
 const listSpy = vi.fn<() => Promise<TerminalSessionInfo[]>>(async () => []);
+const openWorkspacePathSpy = vi.fn(async () => ({
+  ok: true,
+  status: 200,
+  statusText: "OK",
+  headers: {},
+  body: "",
+}));
 let startSeq = 1;
-let lastOnToggleDock: (() => void) | undefined;
+let mountedIds: Array<string | null | undefined> = [];
+let mockAttachPayload: Partial<{
+  hermesHome: string | null;
+  hermesBin: string | null;
+  hermesReady: boolean;
+}> | null = null;
+
+vi.mock("@hermes/shared-ui", async () => {
+  const actual = await vi.importActual<typeof import("@hermes/shared-ui")>("@hermes/shared-ui");
+  return {
+    ...actual,
+    useTheme: () => ({
+      config: { theme: "light-modern" },
+      update: vi.fn(),
+    }),
+  };
+});
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
@@ -40,29 +63,47 @@ vi.mock("@/lib/terminal-bridge", () => ({
     openExternal: vi.fn(async () => ({
       ok: true,
       terminal: "Terminal",
-      cwd: "/tmp/demo",
+      cwd: "/Users/test/runtime/hermes-home",
       command: "zsh",
     })),
   },
+  writeTerminalClipboardText: vi.fn(async () => true),
 }));
 
 vi.mock("./embedded-terminal", () => ({
   EmbeddedTerminal: forwardRef<EmbeddedTerminalHandle, EmbeddedTerminalProps>(
     function MockEmbeddedTerminal(
-      { onSession, onStatusChange, existingTerminalId, onToggleDock },
+      { onSession, onAttached, onStatusChange, existingTerminalId },
       ref,
     ) {
-      lastOnToggleDock = onToggleDock;
+      mountedIds.push(existingTerminalId);
       const assignedId = existingTerminalId ?? `term-mock-${startSeq++}`;
       useEffect(() => {
         onStatusChange?.("ready");
-        if (!existingTerminalId) {
+        if (existingTerminalId && mockAttachPayload) {
+          onAttached?.({
+            terminalId: existingTerminalId,
+            alive: true,
+            exitCode: null,
+            lastSeq: 1,
+            truncated: false,
+            chunks: [],
+            ...mockAttachPayload,
+          });
+        } else if (!existingTerminalId) {
           onSession?.({
             terminalId: assignedId,
-            cwd: "/Users/test/workspace",
+            cwd: "/Users/test/runtime/hermes-home",
             shell: "/bin/zsh",
             profile: "default",
-            hermesHome: "/Users/test/.hermes",
+            hermesHome: "/Users/test/runtime/hermes-home",
+            hermesBin: "/Users/test/runtime/desktop-bin/hermes",
+            hermesReady: true,
+            managedRuntime: {
+              runtimeVersion: "v1.1.0",
+              executablePath: "/Users/test/runtime/venv/bin/hermes",
+              shimDir: "/Users/test/runtime/desktop-bin",
+            },
           });
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,89 +126,133 @@ vi.mock("./embedded-terminal", () => ({
   ),
 }));
 
-function LocationProbe() {
-  const loc = useLocation();
-  return <div data-testid="loc">{loc.pathname}</div>;
-}
-
 beforeEach(() => {
   __resetUiStoreForTests();
   closeSpy.mockClear();
   listSpy.mockReset();
   listSpy.mockResolvedValue([]);
+  openWorkspacePathSpy.mockClear();
   startSeq = 1;
-  lastOnToggleDock = undefined;
+  mountedIds = [];
+  mockAttachPayload = null;
+  window.hermesDesktop = {
+    ...(window.hermesDesktop ?? {}),
+    openWorkspacePath: openWorkspacePathSpy,
+  } as typeof window.hermesDesktop;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
 });
 
 afterEach(() => {
   cleanup();
   __resetUiStoreForTests();
+  delete window.hermesDesktop;
 });
 
-describe("GlobalTerminalPane & Ctrl+` persistence (H277b)", () => {
-  it("toggles drawer with Ctrl+`, maximizes/restores, persists force-dark switch, and only closes PTY on tab close", async () => {
+describe("TerminalWorkspace unified /console & right-rail surface (V2.1)", () => {
+  it("switches entire workspace to dark surface on light-force-dark, persists font zoom, opens kernel path popover, and manages tabs", async () => {
     const store = createStore();
-    store.set(terminalDockModeAtom, "closed");
 
     render(
       <JotaiProvider store={store}>
-        <MemoryRouter initialEntries={["/common"]}>
-          <GlobalNavigationShortcuts />
-          <GlobalTerminalPane />
+        <MemoryRouter initialEntries={["/console"]}>
+          <TerminalWorkspace variant="console" />
         </MemoryRouter>
       </JotaiProvider>,
     );
 
-    const dock = screen.getByTestId("global-terminal-dock");
-    expect(dock.getAttribute("data-mode")).toBe("closed");
-
-    act(() => {
-      fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
-    });
-    expect(dock.getAttribute("data-mode")).toBe("drawer");
+    const ws = screen.getByTestId("terminal-workspace");
+    expect(ws.getAttribute("data-terminal-appearance")).toBe("light");
 
     await waitFor(() => {
       expect(store.get(terminalTabsAtom)).toHaveLength(1);
     });
-    const firstTabId = store.get(terminalTabsAtom)[0]!.id;
+    expect(screen.getByTestId("cli-command-drawer")).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId("terminal-maximize-btn"));
-    expect(dock.getAttribute("data-mode")).toBe("maximized");
-    fireEvent.click(screen.getByTestId("terminal-maximize-btn"));
-    expect(dock.getAttribute("data-mode")).toBe("drawer");
-
-    fireEvent.click(screen.getByTestId("terminal-more-menu-btn"));
+    // Toggle "keep dark in light mode": whole workspace switches to dark appearance with plain user-facing toast
     fireEvent.click(screen.getByTestId("terminal-force-dark-toggle"));
+    expect(ws.getAttribute("data-terminal-appearance")).toBe("dark");
     expect(store.get(terminalForceDarkInLightAtom)).toBe(true);
     expect(readUiValue(TERMINAL_FORCE_DARK_STORAGE_KEY, false)).toBe(true);
+    expect(screen.getByTestId("terminal-workspace-toast").textContent).toBe("已切换为深色终端");
 
-    act(() => {
-      fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
-    });
-    expect(dock.getAttribute("data-mode")).toBe("closed");
-    expect(closeSpy).not.toHaveBeenCalled();
-    expect(store.get(terminalTabsAtom)).toHaveLength(1);
+    // Font size stepper persists to ui-store
+    expect(store.get(terminalFontSizeAtom)).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+    fireEvent.click(screen.getByTestId("terminal-font-inc"));
+    expect(store.get(terminalFontSizeAtom)).toBe(DEFAULT_TERMINAL_FONT_SIZE + 1);
+    expect(readUiValue(TERMINAL_FONT_SIZE_STORAGE_KEY, DEFAULT_TERMINAL_FONT_SIZE)).toBe(
+      DEFAULT_TERMINAL_FONT_SIZE + 1,
+    );
 
-    act(() => {
-      fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
+    // Kernel path pill & popover displays HERMES_HOME + hermes bin and opens Finder/Explorer
+    const pathPill = screen.getByTestId("kernel-path-pill");
+    expect(pathPill.textContent).toContain("runtime/hermes-home");
+    fireEvent.click(pathPill);
+    expect(screen.getByTestId("kernel-path-popover")).toBeTruthy();
+    expect(screen.getByTestId("kernel-path-home-value").textContent).toBe(
+      "/Users/test/runtime/hermes-home",
+    );
+    expect(screen.getByTestId("kernel-path-bin-value").textContent).toContain(
+      "/Users/test/runtime/desktop-bin/hermes",
+    );
+    expect(screen.getByTestId("kernel-path-badge").getAttribute("data-tone")).toBe("ok");
+    fireEvent.click(screen.getByTestId("kernel-path-reveal"));
+    await waitFor(() => {
+      expect(openWorkspacePathSpy).toHaveBeenCalledWith({
+        path: "/Users/test/runtime/hermes-home",
+      });
     });
+
+    // Multi-tab create & close only closes PTY on explicit close
+    const firstTabId = store.get(terminalTabsAtom)[0]!.id;
     fireEvent.click(screen.getByTestId("terminal-new-tab-btn"));
     expect(store.get(terminalTabsAtom)).toHaveLength(2);
+    expect(closeSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId(`terminal-tab-close-${firstTabId}`));
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(store.get(terminalTabsAtom)).toHaveLength(1);
   });
 
-  it("P1-2: spawns a fresh shell tab when reopened after closing the last tab and never resurrects exited sessions", async () => {
+  it("shares the exact same PTY session seamlessly between /console and Right Preview Rail without respawning", async () => {
     const store = createStore();
-    store.set(terminalDockModeAtom, "drawer");
+
+    const first = render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/console"]}>
+          <TerminalWorkspace variant="console" />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(store.get(terminalTabsAtom)[0]?.terminalId).toBe("term-mock-1");
+    });
+    first.unmount();
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    // Mount in Right Preview Rail -> attaches directly to existing "term-mock-1"
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/tasks/sess-1?panel=terminal"]}>
+          <TerminalWorkspace variant="rail" />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    expect(screen.getByTestId("terminal-workspace").getAttribute("data-variant")).toBe("rail");
+    expect(screen.queryByTestId("cli-command-drawer")).toBeNull();
+    expect(screen.getByTestId("mock-xterm-term-mock-1")).toBeTruthy();
+    expect(mountedIds[mountedIds.length - 1]).toBe("term-mock-1");
+  });
+
+  it("auto-collapses right command sidebar below 1040px and supports IME-safe tab rename", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 960 });
+    const store = createStore();
 
     render(
       <JotaiProvider store={store}>
-        <MemoryRouter initialEntries={["/common"]}>
-          <GlobalNavigationShortcuts />
-          <GlobalTerminalPane />
+        <MemoryRouter initialEntries={["/console"]}>
+          <TerminalWorkspace variant="console" />
         </MemoryRouter>
       </JotaiProvider>,
     );
@@ -175,42 +260,28 @@ describe("GlobalTerminalPane & Ctrl+` persistence (H277b)", () => {
     await waitFor(() => {
       expect(store.get(terminalTabsAtom)).toHaveLength(1);
     });
-    const firstTab = store.get(terminalTabsAtom)[0]!;
-    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("cli-command-drawer")).toBeNull();
 
-    // Close the ONLY tab -> dock closes, list() is NOT re-invoked to resurrect exited sessions.
-    listSpy.mockResolvedValue([
-      {
-        terminalId: "term-exited-ghost",
-        profile: "default",
-        cwd: "/tmp",
-        shell: "/bin/zsh",
-        pid: 999,
-        alive: false,
-        exitCode: 0,
-        createdAtMs: 1,
-        lastSeq: 1,
-      },
-    ]);
-    fireEvent.click(screen.getByTestId(`terminal-tab-close-${firstTab.id}`));
-    expect(store.get(terminalDockModeAtom)).toBe("closed");
-    expect(store.get(terminalTabsAtom)).toHaveLength(0);
+    // IME-safe double-click rename
+    const tabId = store.get(terminalTabsAtom)[0]!.id;
+    const tabBtn = screen.getByTestId(`terminal-tab-${tabId}`).querySelector("button")!;
+    fireEvent.doubleClick(tabBtn);
 
-    // Reopen drawer via Ctrl+` -> MUST automatically spawn a fresh shell tab (never stay blank or resurrect ghost).
+    const renameInput = screen.getByLabelText("重命名终端标签") as HTMLInputElement;
+    fireEvent.change(renameInput, { target: { value: "内核排查" } });
     act(() => {
-      fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
+      renameInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      );
     });
-    expect(store.get(terminalDockModeAtom)).toBe("drawer");
+    expect(screen.getByLabelText("重命名终端标签")).toBeTruthy();
 
-    await waitFor(() => {
-      expect(store.get(terminalTabsAtom)).toHaveLength(1);
-    });
-    expect(store.get(terminalTabsAtom)[0]!.id).not.toBe(firstTab.id);
-    expect(store.get(terminalTabsAtom)[0]!.terminalId).not.toBe("term-exited-ghost");
-    expect(listSpy).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    expect(screen.queryByLabelText("重命名终端标签")).toBeNull();
+    expect(store.get(terminalTabsAtom)[0]!.customTitle).toBe("内核排查");
   });
 
-  it("P1-2: slow list() resolution never overwrites a concurrent pendingLaunch tab", async () => {
+  it("preserves pendingLaunch tab against slow terminal_list() resolution", async () => {
     let resolveList!: (sessions: TerminalSessionInfo[]) => void;
     listSpy.mockImplementation(
       () =>
@@ -220,12 +291,10 @@ describe("GlobalTerminalPane & Ctrl+` persistence (H277b)", () => {
     );
 
     const store = createStore();
-    store.set(terminalDockModeAtom, "drawer");
-
     render(
       <JotaiProvider store={store}>
         <MemoryRouter initialEntries={["/console?run=gateway-setup"]}>
-          <GlobalTerminalPane />
+          <TerminalWorkspace variant="console" />
         </MemoryRouter>
       </JotaiProvider>,
     );
@@ -236,7 +305,6 @@ describe("GlobalTerminalPane & Ctrl+` persistence (H277b)", () => {
     await waitFor(() => {
       expect(store.get(terminalTabsAtom)).toHaveLength(1);
     });
-    expect(store.get(terminalTabsAtom)[0]!.purpose).toBe("gatewaySetup");
 
     await act(async () => {
       resolveList([
@@ -255,24 +323,38 @@ describe("GlobalTerminalPane & Ctrl+` persistence (H277b)", () => {
       await Promise.resolve();
     });
 
-    // Must preserve the pendingLaunch tab instead of overwriting with stale list() result.
     expect(store.get(terminalTabsAtom)).toHaveLength(1);
     expect(store.get(terminalTabsAtom)[0]!.purpose).toBe("gatewaySetup");
   });
 
-  it("P1-4: Ctrl+` inside focused terminal on /console exits /console without polluting terminalDockModeAtom", async () => {
-    const store = createStore();
-    store.set(consoleRouteActiveAtom, true);
-    store.set(terminalDockModeAtom, "closed");
+  it("backfills hermesHome/hermesBin/hermesReady from terminal_list & terminal_attach and warns when hermesReady is false", async () => {
+    listSpy.mockResolvedValue([
+      {
+        terminalId: "term-restored-1",
+        profile: "default",
+        cwd: "/Users/test/runtime/hermes-home",
+        shell: "/bin/zsh",
+        pid: 42,
+        alive: true,
+        exitCode: null,
+        createdAtMs: 1,
+        lastSeq: 3,
+        hermesHome: "/Users/test/runtime/hermes-home",
+        hermesBin: null,
+        hermesReady: false,
+      },
+    ]);
+    mockAttachPayload = {
+      hermesHome: "/Users/test/runtime/hermes-home",
+      hermesBin: null,
+      hermesReady: false,
+    };
 
+    const store = createStore();
     render(
       <JotaiProvider store={store}>
-        <MemoryRouter initialEntries={["/common", "/console"]} initialIndex={1}>
-          <LocationProbe />
-          <GlobalTerminalPane />
-          <Routes>
-            <Route path="*" element={null} />
-          </Routes>
+        <MemoryRouter initialEntries={["/console"]}>
+          <TerminalWorkspace variant="console" />
         </MemoryRouter>
       </JotaiProvider>,
     );
@@ -280,104 +362,27 @@ describe("GlobalTerminalPane & Ctrl+` persistence (H277b)", () => {
     await waitFor(() => {
       expect(store.get(terminalTabsAtom)).toHaveLength(1);
     });
-    expect(screen.getByTestId("loc").textContent).toBe("/console");
-    expect(lastOnToggleDock).toBeTypeOf("function");
+    const restored = store.get(terminalTabsAtom)[0]!;
+    expect(restored.hermesHome).toBe("/Users/test/runtime/hermes-home");
+    expect(restored.hermesBin).toBeNull();
+    expect(restored.hermesReady).toBe(false);
 
-    act(() => {
-      lastOnToggleDock?.();
-    });
-
-    expect(screen.getByTestId("loc").textContent).toBe("/common");
-    expect(store.get(terminalDockModeAtom)).toBe("closed");
-  });
-
-  it("P2-3: tab rename input ignores Enter/Escape while IME composition is active", async () => {
-    const store = createStore();
-    store.set(terminalDockModeAtom, "drawer");
-
-    render(
-      <JotaiProvider store={store}>
-        <MemoryRouter initialEntries={["/common"]}>
-          <GlobalTerminalPane />
-        </MemoryRouter>
-      </JotaiProvider>,
+    fireEvent.click(screen.getByTestId("kernel-path-pill"));
+    expect(screen.getByTestId("kernel-path-badge").getAttribute("data-tone")).toBe("warn");
+    expect(screen.getByTestId("kernel-path-badge").textContent).toBe("未检测到内置 CLI");
+    expect(screen.getByTestId("kernel-path-bin-value").textContent).toBe(
+      "未检测到内置 hermes 可执行文件",
     );
-
-    await waitFor(() => {
-      expect(store.get(terminalTabsAtom)).toHaveLength(1);
-    });
-
-    const tabId = store.get(terminalTabsAtom)[0]!.id;
-    const tabBtn = screen.getByTestId(`terminal-tab-${tabId}`).querySelector("button")!;
-    fireEvent.doubleClick(tabBtn);
-
-    const renameInput = screen.getByLabelText("重命名终端标签") as HTMLInputElement;
-    fireEvent.change(renameInput, { target: { value: "zhongwen" } });
-
-    const imeEnter = new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
-    act(() => {
-      renameInput.dispatchEvent(imeEnter);
-    });
-    // Still renaming — IME Enter must NOT prematurely commit!
-    expect(screen.getByLabelText("重命名终端标签")).toBeTruthy();
-
-    fireEvent.keyDown(renameInput, { key: "Enter" });
-    expect(screen.queryByLabelText("重命名终端标签")).toBeNull();
-    expect(store.get(terminalTabsAtom)[0]!.customTitle).toBe("zhongwen");
-  });
-
-  it("P2-1: blocks Ctrl+` when a fullscreen artifact overlay or native open <dialog> is active", () => {
-    const store = createStore();
-    store.set(terminalDockModeAtom, "closed");
-
-    render(
-      <JotaiProvider store={store}>
-        <MemoryRouter initialEntries={["/common"]}>
-          <GlobalNavigationShortcuts />
-        </MemoryRouter>
-      </JotaiProvider>,
-    );
-
-    const slides = document.createElement("div");
-    slides.setAttribute("data-testid", "artifact-slides-renderer");
-    slides.setAttribute("data-fullscreen", "true");
-    document.body.appendChild(slides);
-    try {
-      act(() => {
-        fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
-      });
-      expect(store.get(terminalDockModeAtom)).toBe("closed");
-    } finally {
-      slides.remove();
-    }
-
-    const nativeDialog = document.createElement("dialog");
-    nativeDialog.setAttribute("open", "");
-    document.body.appendChild(nativeDialog);
-    try {
-      act(() => {
-        fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
-      });
-      expect(store.get(terminalDockModeAtom)).toBe("closed");
-    } finally {
-      nativeDialog.remove();
-    }
-
-    // Once overlays close, Ctrl+` toggles normally.
-    act(() => {
-      fireEvent.keyDown(window, { key: "`", code: "Backquote", ctrlKey: true });
-    });
-    expect(store.get(terminalDockModeAtom)).toBe("drawer");
   });
 
   it("H281b: keeps terminal tab font-weight invariant on active toggle to prevent horizontal jitter", () => {
     const css = fs.readFileSync(
-      path.resolve(process.cwd(), "src/components/console/global-terminal-dock.module.css"),
+      path.resolve(process.cwd(), "src/components/console/terminal-workspace.module.css"),
       "utf8",
     );
-    const activeMatch = css.match(/\.tab\[data-active="true"\]\s*\{([^}]*)\}/);
+    const activeMatch = css.match(/\.termTab\[data-active="true"\]\s*\{([^}]*)\}/);
     expect(activeMatch).not.toBeNull();
     expect(activeMatch![1]).not.toMatch(/font-weight\s*:/);
-    expect(css).toMatch(/\.tab\s*\{[^}]*font-weight:\s*500;/s);
+    expect(css).toMatch(/\.termTab\s*\{[^}]*font-weight:\s*500;/s);
   });
 });

@@ -26,8 +26,10 @@
   --h-font-ui: "HarmonyOS Sans SC", "HarmonyOS Sans", "Microsoft YaHei UI",
     "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
   --h-font-cn: var(--h-font-ui);
-  /* Use a fixed-width face for code, then the bundled sans for missing CJK glyphs. */
+  /* Use a fixed-width face with Nerd Font & CJK monospace fallbacks before sans CJK. */
   --h-font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SF Mono",
+    "Symbols Nerd Font Mono", "JetBrainsMono Nerd Font", "MesloLGS NF",
+    "Sarasa Mono SC", "Maple Mono NF CN",
     Menlo, Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New",
     "HarmonyOS Sans SC", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace;
 }
@@ -40,6 +42,7 @@ body[data-hermes-host-os="macos"] {
   --h-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
     "Hiragino Sans GB", system-ui, sans-serif;
   --h-font-cn: var(--h-font-ui);
-  --h-font-mono: "SF Mono", Menlo, Monaco, Consolas, "PingFang SC",
-    "Hiragino Sans GB", monospace;
+  --h-font-mono: "SF Mono", "Symbols Nerd Font Mono", "JetBrainsMono Nerd Font",
+    "MesloLGS NF", "Sarasa Mono SC", "Maple Mono NF CN",
+    Menlo, Monaco, Consolas, "PingFang SC", "Hiragino Sans GB", monospace;
 }

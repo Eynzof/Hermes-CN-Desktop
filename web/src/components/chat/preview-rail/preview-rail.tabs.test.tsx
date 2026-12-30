@@ -153,6 +153,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
 
     render(<IntegratedFindHarness initialTab="subagents" />);
     expect((screen.getByRole("tab", { name: "文件" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("tab", { name: "终端" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("tab", { name: "子 Agent" }) as HTMLButtonElement).disabled).toBe(false);
     const findTab = screen.getByRole("tab", { name: "查找" }) as HTMLButtonElement;
     expect(findTab.disabled).toBe(false);
@@ -486,7 +487,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     listbox.remove();
   });
 
-  it("hides 改动 (review) and 终端 (terminal) tabs and falls back legacy active values to 文件 without triggering Git queries (H268)", () => {
+  it("H285b: keeps 改动 (review) hidden, restores 终端 (terminal) with pure-text compact tabs, and falls back review to 文件 without Git queries", () => {
     const gitStatus = vi.fn();
     const prevDesktop = window.hermesDesktop;
     window.hermesDesktop = {
@@ -517,15 +518,24 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
         "文件",
         "轨迹",
         "产物",
+        "终端",
         "子 Agent",
         "查找",
       ]);
+      // Pure text tabs contain zero redundant leading icons (only icon-only 查找 carries an svg)
+      for (const tab of tabs) {
+        if (tab.getAttribute("data-icon-only") === "true") {
+          expect(tab.querySelector("svg")).not.toBeNull();
+        } else {
+          expect(tab.querySelector("svg")).toBeNull();
+        }
+      }
       expect(screen.queryByRole("tab", { name: "改动" })).toBeNull();
-      expect(screen.queryByRole("tab", { name: "终端" })).toBeNull();
+      expect(screen.getByRole("tab", { name: "终端" })).toBeTruthy();
       expect(screen.getByRole("tab", { name: "文件" }).getAttribute("aria-selected")).toBe("true");
       expect(gitStatus).not.toHaveBeenCalled();
 
-      // Legacy "terminal" active value also smoothly falls back to 文件 without mounting TerminalTab
+      // Restored "terminal" active value selects the 终端 tab cleanly
       rerender(
         <QueryClientProvider client={qc}>
           <MemoryRouter>
@@ -541,8 +551,7 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
           </MemoryRouter>
         </QueryClientProvider>,
       );
-      expect(screen.getByRole("tab", { name: "文件" }).getAttribute("aria-selected")).toBe("true");
-      expect(screen.queryByText("正在加载终端…")).toBeNull();
+      expect(screen.getByRole("tab", { name: "终端" }).getAttribute("aria-selected")).toBe("true");
       expect(gitStatus).not.toHaveBeenCalled();
     } finally {
       if (prevDesktop === undefined) delete window.hermesDesktop;

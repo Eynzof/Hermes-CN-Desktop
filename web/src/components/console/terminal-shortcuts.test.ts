@@ -21,14 +21,14 @@ function createCallbacks(overrides: Partial<TerminalShortcutCallbacks> = {}) {
     onPaste: vi.fn(),
     onSelectAll: vi.fn(),
     onOpenSearch: vi.fn(),
-    onToggleDock: vi.fn(),
     onCloseActiveTab: vi.fn(),
+    onZoom: vi.fn(),
     ...overrides,
   };
   return callbacks;
 }
 
-describe("terminal-shortcuts arbitration (H277b)", () => {
+describe("terminal-shortcuts arbitration (V2.1)", () => {
   it("macOS ⌘K clears terminal without opening command palette, while Ctrl+K passes through to shell", () => {
     const callbacks = createCallbacks({ hostOS: "macos" });
     const handler = createTerminalKeyEventHandler(callbacks);
@@ -64,15 +64,35 @@ describe("terminal-shortcuts arbitration (H277b)", () => {
     expect(callbacks.onCopySelection).toHaveBeenCalledTimes(1);
   });
 
-  it("Ctrl+` toggles dock even while terminal is focused on all platforms", () => {
+  it("lets Ctrl+` pass through cleanly to the shell now that bottom dock shortcut is removed", () => {
     for (const hostOS of ["macos", "windows", "linux"] as const) {
       const callbacks = createCallbacks({ hostOS });
       const handler = createTerminalKeyEventHandler(callbacks);
       const evt = makeKeyEvent({ key: "`", code: "Backquote", ctrlKey: true });
-      expect(handler(evt)).toBe(false);
-      expect(evt.defaultPrevented).toBe(true);
-      expect(callbacks.onToggleDock).toHaveBeenCalledTimes(1);
+      expect(handler(evt)).toBe(true);
+      expect(evt.defaultPrevented).toBe(false);
     }
+  });
+
+  it("supports ⌘+/⌘-/⌘0 (macOS) and Ctrl+=/Ctrl+-/Ctrl+0 (Win/Linux) font zoom", () => {
+    const macCallbacks = createCallbacks({ hostOS: "macos" });
+    const macHandler = createTerminalKeyEventHandler(macCallbacks);
+
+    expect(macHandler(makeKeyEvent({ key: "=", code: "Equal", metaKey: true }))).toBe(false);
+    expect(macHandler(makeKeyEvent({ key: "-", code: "Minus", metaKey: true }))).toBe(false);
+    expect(macHandler(makeKeyEvent({ key: "0", code: "Digit0", metaKey: true }))).toBe(false);
+    expect(macCallbacks.onZoom).toHaveBeenNthCalledWith(1, "in");
+    expect(macCallbacks.onZoom).toHaveBeenNthCalledWith(2, "out");
+    expect(macCallbacks.onZoom).toHaveBeenNthCalledWith(3, "reset");
+
+    const winCallbacks = createCallbacks({ hostOS: "windows" });
+    const winHandler = createTerminalKeyEventHandler(winCallbacks);
+    expect(winHandler(makeKeyEvent({ key: "+", code: "Equal", ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(winHandler(makeKeyEvent({ key: "-", code: "Minus", ctrlKey: true }))).toBe(false);
+    expect(winHandler(makeKeyEvent({ key: "0", code: "Digit0", ctrlKey: true }))).toBe(false);
+    expect(winCallbacks.onZoom).toHaveBeenNthCalledWith(1, "in");
+    expect(winCallbacks.onZoom).toHaveBeenNthCalledWith(2, "out");
+    expect(winCallbacks.onZoom).toHaveBeenNthCalledWith(3, "reset");
   });
 
   it("handles ⌘F/Ctrl+F search, Ctrl+W shell passthrough, macOS ⌘W multi-tab close, and IME bypass", () => {
@@ -97,8 +117,8 @@ describe("terminal-shortcuts arbitration (H277b)", () => {
     expect(handler(imeCmdK)).toBe(true);
     expect(callbacks.onClear).not.toHaveBeenCalled();
 
-    const ime229 = makeKeyEvent({ key: "k", metaKey: true, keyCode: 229 });
+    const ime229 = makeKeyEvent({ key: "=", code: "Equal", metaKey: true, keyCode: 229 });
     expect(handler(ime229)).toBe(true);
-    expect(callbacks.onClear).not.toHaveBeenCalled();
+    expect(callbacks.onZoom).not.toHaveBeenCalled();
   });
 });

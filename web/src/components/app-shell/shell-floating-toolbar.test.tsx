@@ -146,5 +146,7 @@ describe("ShellFloatingToolbar notification bell trigger (Monoid 1.11)", () => {
     expect(bell.getAttribute("data-badge-mode")).toBe("dot");
     expect(screen.getByTestId("floating-notifications-dot")).toBeTruthy();
     expect(screen.queryByTestId("floating-notifications-badge")).toBeNull();
+    // V2.1: floating toolbar no longer renders the >_ terminal drawer button
+    expect(screen.queryByTestId("floating-terminal-trigger")).toBeNull();
   });
 });

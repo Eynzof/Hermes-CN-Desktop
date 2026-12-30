@@ -3,11 +3,11 @@
   z-index: var(--h-z-popover);
   min-width: 192px;
   padding: 4px;
-  border: 1px solid var(--h-line-strong);
+  border: 1px solid var(--h-term-border-strong, var(--h-line-strong));
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-elevated);
-  color: var(--h-text);
-  box-shadow: var(--h-shadow-modal);
+  background: var(--h-term-popover-bg, var(--h-bg-elevated));
+  color: var(--h-term-fg, var(--h-text));
+  box-shadow: var(--h-term-popover-shadow, var(--h-shadow-modal));
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -20,7 +20,7 @@
   border: 0;
   border-radius: var(--h-radius-sm);
   background: transparent;
-  color: var(--h-text);
+  color: var(--h-term-fg, var(--h-text));
   font-family: var(--h-font-ui);
   font-size: 12px;
   display: flex;
@@ -32,22 +32,22 @@
 }
 
 .item:hover:not(:disabled) {
-  background: var(--h-fill-selected);
+  background: var(--h-term-fill-active, var(--h-fill-selected));
 }
 
 .item:disabled {
-  color: var(--h-text-4);
+  color: var(--h-term-fg-dim, var(--h-text-4));
   cursor: not-allowed;
 }
 
 .shortcut {
   font-family: var(--h-font-mono);
   font-size: 11px;
-  color: var(--h-text-3);
+  color: var(--h-term-fg-muted, var(--h-text-3));
 }
 
 .separator {
   height: 1px;
   margin: 4px 4px;
-  background: var(--h-line-soft);
+  background: var(--h-term-border-soft, var(--h-line-soft));
 }

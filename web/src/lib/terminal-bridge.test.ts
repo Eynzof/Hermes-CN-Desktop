@@ -60,14 +60,23 @@ describe("terminal-bridge (H277b)", () => {
   it("subscribes to terminal-output before calling terminal_attach and deduplicates strictly by seq", async () => {
     const { bridge, callOrder, emit, resolveAttach } = createMockBridge();
     const received: SequencedTerminalEventPayload[] = [];
+    const replayFlags: boolean[] = [];
+    const timeline: string[] = [];
     const onAttached = vi.fn();
 
     const dispose = attachTerminalStream({
       terminalId: "term-1",
       afterSeq: 0,
       bridge,
-      onEvent: (event) => received.push(event),
+      onEvent: (event, meta) => {
+        received.push(event);
+        replayFlags.push(Boolean(meta?.isReplay));
+        timeline.push(`${meta?.isReplay ? "replay" : "live"}:${event.seq}`);
+      },
       onAttached,
+      onReplayEnd: () => {
+        timeline.push("replay-end");
+      },
     });
 
     // Must subscribe BEFORE attach so no live frame is lost in the window.
@@ -102,6 +111,8 @@ describe("terminal-bridge (H277b)", () => {
       [2, "chunk-2-snap"],
       [3, "chunk-3-live"],
     ]);
+    expect(replayFlags).toEqual([true, true, false]);
+    expect(timeline).toEqual(["replay:1", "replay:2", "replay-end", "live:3"]);
 
     emit({ terminalId: "term-1", seq: 2, kind: "data", data: "dup-2" });
     emit({ terminalId: "term-1", seq: 3, kind: "data", data: "dup-3" });
