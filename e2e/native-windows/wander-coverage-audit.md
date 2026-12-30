@@ -2,7 +2,7 @@
 
 2026-09-07 对照安装版对应的 Desktop 提交 `55c672c` 重新核查七个 Wander 路由。此前六项前置条件写成“Wander 测试账号或服务配置”，过早把本地服务测试归入账号阻塞；这是测试清单错误。
 
-实际页面调用独立的 MemOS REST / WS / FS 服务，默认端口 18400 / 18401 / 18402，无云账号鉴权。`docs/wander-memory-merge.md` 的第 1、3、5 节，以及 `web/src/lib/wander-memory/endpoints.ts`、`client.ts` 与各路由是事实来源。服务代码采用 Desktop 现有集成固定的 `Wander-Minds/Wander-Memory@efea8c6b0ea8c16cf1593082a93905acd7a055e3`，不是当前 Wander-Memory 本地默认分支的旧实现。
+实际页面调用独立的 MemOS REST / WS / FS 服务，默认端口 18400 / 18401 / 18402，无云账号鉴权。`docs/archive/wander-memory-merge.md` 的第 1、3、5 节，以及 `web/src/lib/wander-memory/endpoints.ts`、`client.ts` 与各路由是事实来源。服务代码采用 Desktop 现有集成固定的 `Wander-Minds/Wander-Memory@efea8c6b0ea8c16cf1593082a93905acd7a055e3`，不是当前 Wander-Memory 本地默认分支的旧实现。
 
 | 编号 | 当前页面实际提供的操作 | 旧清单中误写的操作 |
 |---|---|---|
