@@ -453,7 +453,8 @@ describe("workbench-extension-slots", () => {
         <AppSidebar />
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("mock-advanced-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("mock-capability-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("mock-advanced-sidebar")).toBeNull();
     expect(screen.queryByTestId("hijack-pane")).toBeNull();
     mobileAccessView.unmount();
 

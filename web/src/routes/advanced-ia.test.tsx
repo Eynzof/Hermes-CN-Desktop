@@ -265,9 +265,10 @@ describe("H177/H180 advanced IA routing, splits, and backward compatibility", ()
       renderWithRoutes("/connection");
     });
     expect(screen.getByRole("heading", { name: "连接与访问" })).toBeTruthy();
+    expect(screen.getByText("管理内核连接目标与远程网页访问。")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "连接目标" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tab", { name: "远程网页访问" }).querySelector("svg")).not.toBeNull();
-    expect(screen.getByRole("tab", { name: "手机访问" }).querySelector("svg")).not.toBeNull();
+    expect(screen.queryByRole("tab", { name: "手机访问" })).toBeNull();
     expect(screen.getByTestId("managed-kernel-summary-strip")).toBeTruthy();
     expect(screen.queryByTestId("managed-runtime-panel")).toBeNull();
     expect(screen.getByRole("heading", { name: "网页访问" })).toBeTruthy();

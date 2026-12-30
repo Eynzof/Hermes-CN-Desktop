@@ -17,7 +17,6 @@ import {
   SysWarnIcon,
 } from "@hermes/icons";
 import { Alert, Badge, Button, CopyButton, LoadingIndicator } from "@hermes/shared-ui";
-import { ConnectionAccessTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { openExternalUrl } from "@/lib/external-links";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "./section-shell";
@@ -97,13 +96,12 @@ function SafeNavigateButton(props: {
 export interface MobileAccessRouteProps {
   /** When rendered inside OfflineShell (Core stopped), keep the 4-step offline guide directly usable. */
   offlineMode?: boolean;
-  /** Hide online-only ConnectionAccessTabs when rendered outside the online AppShell. */
+  /** Retained for caller compatibility (e.g. OfflineShell); standalone Config page renders no ConnectionAccessTabs. */
   showHubTabs?: boolean;
 }
 
 export function MobileAccessRoute({
   offlineMode,
-  showHubTabs = true,
 }: MobileAccessRouteProps = {}) {
   const isOffline = offlineMode ?? !runtime.isBackendReady();
   const isBrowserSurface =
@@ -280,7 +278,6 @@ export function MobileAccessRoute({
     <SectionShell
       title="手机 App 与移动访问"
       sub="复用本机「远程网页访问」配置连接官方 Hermes Agent 手机 App，或直接在手机浏览器使用中文网页版。"
-      tabs={showHubTabs && !isOffline ? <ConnectionAccessTabs active="mobile-access" /> : undefined}
     >
       <div className={s.stack} data-testid="mobile-access-page">
         {feedback ? (

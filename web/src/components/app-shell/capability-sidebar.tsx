@@ -23,6 +23,7 @@ import {
   ImChatMultiIcon,
   ImConnectIcon,
   ImDesktopIcon,
+  ImMobileIcon,
   ImNetworkIcon,
   ImPlatformIcon,
   NavArtifactsIcon,
@@ -164,6 +165,7 @@ export const EXTENSION_ITEMS: readonly CapabilityItem[] = [
   { label: "插件", path: "/plugins", icon: DocBundleIcon, shortcutId: "plugins", title: "管理已安装插件与浏览官方插件目录", children: PLUGINS_SUB_ITEMS },
   { label: "编程 Agent", path: "/coding-agents", icon: AiCodingAgentIcon, shortcutId: "coding-agents", title: "检测本机的 Claude Code、Codex CLI，设置委派任务" },
   { label: "消息接入", path: "/im/feishu", icon: ImChatMultiIcon, shortcutId: "im", title: "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话", matches: isImRoute, children: IM_SUB_ITEMS },
+  { label: "手机访问", path: "/mobile-access", icon: ImMobileIcon, shortcutId: "mobile-access", title: "连接官方 Hermes Agent 手机 App 或手机浏览器中文版" },
   { label: "定时任务", path: "/cron", icon: AiCronIcon, shortcutId: "cron" },
 ];
 

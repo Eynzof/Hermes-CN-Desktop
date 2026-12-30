@@ -522,7 +522,7 @@ describe("MobileAccessRoute", () => {
     expect(screen.queryByRole("tab", { name: "手机访问" })).toBeNull();
   });
 
-  it("renders ConnectionAccessTabs when online with showHubTabs=true and hides them when showHubTabs=false", async () => {
+  it("renders as an independent Config page without ConnectionAccessTabs while keeping showHubTabs prop compatibility (H270c)", async () => {
     vi.spyOn(webappApi, "fetchWebappAccessStatus").mockResolvedValue(publicHttpsStatus());
     vi.spyOn(transport, "fetchJSON").mockImplementation(async (path: string) => {
       if (path === "/api/health") return { ok: true, version: "1.0.8" } as never;
@@ -535,9 +535,11 @@ describe("MobileAccessRoute", () => {
 
     renderMobileAccess();
     await screen.findByTestId("mobile-access-live-url");
-    expect(screen.getByRole("tab", { name: "手机访问" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("tab", { name: "连接目标" }).querySelector("svg")).not.toBeNull();
-    expect(screen.getByRole("tab", { name: "远程网页访问" }).querySelector("svg")).not.toBeNull();
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "连接目标" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "远程网页访问" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "手机访问" })).toBeNull();
+    expect(screen.getByRole("button", { name: "前往远程网页访问设置" })).toBeTruthy();
 
     cleanup();
     render(

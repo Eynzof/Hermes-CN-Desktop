@@ -99,7 +99,6 @@ const ADVANCED_ROUTES = [
   "/config",
   "/connection",
   "/webapp-access",
-  "/mobile-access",
   "/background",
   "/kernel",
   "/env",
@@ -154,6 +153,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/cron") ||
       path.startsWith("/coding-agents") ||
       isImRoute(path) ||
+      isRoute(path, "/mobile-access") ||
       isMemorySystemRoute(path),
   },
   {

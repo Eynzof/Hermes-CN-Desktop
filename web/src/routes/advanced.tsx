@@ -82,7 +82,7 @@ const SECTION_META: Record<AdvancedSection, { title: string; sub: string; tabs: 
   },
   connection: {
     title: "连接与访问",
-    sub: "管理内核连接目标、远程网页访问与手机 App 接入。",
+    sub: "管理内核连接目标与远程网页访问。",
     tabs: <ConnectionAccessTabs active="connection" />,
   },
   "webapp-access": {

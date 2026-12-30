@@ -21,6 +21,7 @@ import {
   ImDesktopIcon,
   ImDriveIcon,
   ImGatewayIcon,
+  ImMobileIcon,
   ImNetworkIcon,
   SysAnalyticsIcon,
   SysDebugIcon,
@@ -60,7 +61,6 @@ export interface RailShortcutDef {
 export const CONNECTION_ACCESS_ROUTES = [
   "/connection",
   "/webapp-access",
-  "/mobile-access",
 ] as const;
 
 export function isConnectionAccessRoute(pathname: string): boolean {
@@ -189,6 +189,15 @@ export const RAIL_SHORTCUT_DEFS: Record<RailShortcutId, RailShortcutDef> = {
     icon: ImChatMultiIcon,
     section: "config",
     matches: (p) => isRoute(p, "/im"),
+  },
+  "mobile-access": {
+    id: "mobile-access",
+    label: "手机",
+    fullLabel: "手机访问",
+    path: "/mobile-access",
+    icon: ImMobileIcon,
+    section: "config",
+    matches: (p) => isRoute(p, "/mobile-access"),
   },
   cron: {
     id: "cron",

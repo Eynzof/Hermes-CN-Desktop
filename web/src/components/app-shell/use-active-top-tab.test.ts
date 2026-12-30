@@ -31,24 +31,31 @@ describe("TOP_TABS", () => {
     expect(EXTENSION_ITEMS.some((item) => item.label === "插件" && item.path === "/plugins")).toBe(true);
   });
 
-  it("keeps IM routes under the 02 config tab", () => {
+  it("keeps IM and mobile-access routes under the 02 config tab", () => {
     expect(tabFor("/im/feishu")).toBe("skills");
     expect(tabFor("/im/weixin")).toBe("skills");
     expect(tabFor("/im/dingtalk")).toBe("skills");
     expect(tabFor("/im/wecom")).toBe("skills");
     expect(tabFor("/im/qq")).toBe("skills");
+    expect(tabFor("/mobile-access")).toBe("skills");
+    expect(tabFor("/mobile-access/guide")).toBe("skills");
+    expect(tabFor("/mobile-accessx")).toBeUndefined();
     expect(EXTENSION_ITEMS.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
+    const imIdx = EXTENSION_ITEMS.findIndex((item) => item.path === "/im/feishu");
+    expect(EXTENSION_ITEMS[imIdx + 1]).toMatchObject({
+      label: "手机访问",
+      path: "/mobile-access",
+      shortcutId: "mobile-access",
+    });
   });
 
-  it("routes background service, security, console, env-vars, and mobile-access under the 03 advanced tab", () => {
+  it("routes background service, security, console, and env-vars under the 03 advanced tab", () => {
     expect(tabFor("/background")).toBe("advanced");
     expect(tabFor("/background/status")).toBe("advanced");
     expect(tabFor("/backgroundx")).toBeUndefined();
     expect(tabFor("/security")).toBe("advanced");
     expect(tabFor("/console")).toBe("advanced");
     expect(tabFor("/env-vars")).toBe("advanced");
-    expect(tabFor("/mobile-access")).toBe("advanced");
-    expect(tabFor("/mobile-access/guide")).toBe("advanced");
     expect(CONFIG_ITEMS.some((item) => item.path === "/background")).toBe(false);
   });
 
@@ -75,7 +82,6 @@ describe("TOP_TABS", () => {
       "/config",
       "/connection",
       "/webapp-access",
-      "/mobile-access",
       "/background",
       "/kernel",
       "/env",

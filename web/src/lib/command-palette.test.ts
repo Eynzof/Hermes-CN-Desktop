@@ -328,6 +328,11 @@ describe("command palette item building and filtering", () => {
       expect(groupLabels(query)).toContain(cmd!.label);
     }
 
+    const mobileCmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-mobile-access");
+    expect(mobileCmd?.subtitle).toContain("配置 ·");
+    expect(mobileCmd?.subtitle).not.toContain("引擎与连接");
+    expect(groupLabels("手机访问")).toContain("手机 App 与移动访问");
+
     const restartCmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-restart-gateway");
     expect(restartCmd?.action).toEqual({ type: "action", actionId: "restart-gateway" });
     expect(groupLabels("重启网关")).toContain("重启网关");

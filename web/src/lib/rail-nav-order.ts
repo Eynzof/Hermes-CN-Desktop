@@ -20,6 +20,7 @@ export const PINNABLE_RAIL_SHORTCUT_IDS = [
   "plugins",
   "coding-agents",
   "im",
+  "mobile-access",
   "cron",
   "profiles",
   "soul",

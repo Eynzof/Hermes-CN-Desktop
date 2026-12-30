@@ -6,7 +6,6 @@ import {
   ImConnectIcon,
   ImDriveIcon,
   ImGatewayIcon,
-  ImMobileIcon,
   ImNetworkIcon,
   SysDebugIcon,
   SysEnvIcon,
@@ -36,13 +35,11 @@ export const PREFERENCES_ROUTES = [
 export const CONNECTION_ACCESS_ROUTES = [
   "/connection",
   "/webapp-access",
-  "/mobile-access",
 ] as const;
 
 export const ENGINE_ROUTES = [
   "/connection",
   "/webapp-access",
-  "/mobile-access",
   "/background",
   "/kernel",
   "/config",
@@ -90,7 +87,7 @@ export interface AdvancedHubTabMeta<Value extends string> {
 }
 
 export type PreferencesTabId = "common" | "theme" | "notifications" | "security";
-export type ConnectionAccessTabId = "connection" | "webapp-access" | "mobile-access";
+export type ConnectionAccessTabId = "connection" | "webapp-access";
 export type EngineTabId = "connection" | "background" | "kernel" | "config" | "env-vars";
 export type DiagnosticsTabId = "health" | "env" | "logs" | "debug" | "console";
 export type UpdatesAboutTabId = "updates" | "about";
@@ -105,7 +102,6 @@ export const PREFERENCES_TABS: readonly AdvancedHubTabMeta<PreferencesTabId>[] =
 export const CONNECTION_ACCESS_TABS: readonly AdvancedHubTabMeta<ConnectionAccessTabId>[] = [
   { value: "connection", label: "连接目标", path: "/connection", icon: ImConnectIcon },
   { value: "webapp-access", label: "远程网页访问", path: "/webapp-access", icon: ImNetworkIcon },
-  { value: "mobile-access", label: "手机访问", path: "/mobile-access", icon: ImMobileIcon },
 ];
 
 export const ENGINE_TABS: readonly AdvancedHubTabMeta<EngineTabId>[] = [

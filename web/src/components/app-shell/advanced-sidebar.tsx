@@ -7,7 +7,6 @@ import {
   ImConnectIcon,
   ImDriveIcon,
   ImGatewayIcon,
-  ImMobileIcon,
   ImNetworkIcon,
   SysAnalyticsIcon,
   SysDebugIcon,
@@ -80,13 +79,6 @@ export const CONNECTION_ACCESS_SUB_ITEMS: readonly AdvancedSubItem[] = [
     title: "配置局域网或 HTTPS 远程浏览器访问与账号密码",
     matches: (p) => isRoute(p, "/webapp-access"),
   },
-  {
-    label: "手机访问",
-    path: "/mobile-access",
-    icon: ImMobileIcon,
-    title: "连接官方 Hermes Agent 手机 App 或手机浏览器中文版",
-    matches: (p) => isRoute(p, "/mobile-access"),
-  },
 ];
 
 export const ANALYTICS_SUB_ITEMS: readonly AdvancedSubItem[] = [
@@ -145,7 +137,7 @@ export const ENGINE_ITEMS: readonly AdvancedItem[] = [
     path: "/connection",
     icon: ImConnectIcon,
     shortcutId: "connection",
-    title: "内核连接目标、远程网页访问与手机 App 接入",
+    title: "内核连接目标与远程网页访问",
     matches: isConnectionAccessRoute,
     children: CONNECTION_ACCESS_SUB_ITEMS,
   },

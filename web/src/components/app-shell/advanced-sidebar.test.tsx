@@ -92,7 +92,6 @@ describe("AdvancedSidebar H241 flattened 4-group 17-item IA", () => {
     ["/security", "安全与隐私"],
     ["/connection", "连接与访问"],
     ["/webapp-access", "连接与访问"],
-    ["/mobile-access", "连接与访问"],
     ["/background", "后台服务"],
     ["/kernel", "内核管理"],
     ["/config", "高级参数"],
@@ -151,21 +150,25 @@ describe("AdvancedSidebar H241 flattened 4-group 17-item IA", () => {
     expect(readPinnedRailShortcuts()).not.toContain("logs");
   });
 
-  it("auto-expands 连接与访问 subtree (连接目标/远程网页访问/手机访问) with independent icons and Monoid Collapsible", () => {
-    const { container } = renderSidebar("/mobile-access");
+  it("auto-expands 连接与访问 subtree (连接目标/远程网页访问 only; 手机访问 moved to 配置) with independent icons and Monoid Collapsible", () => {
+    const { container } = renderSidebar("/webapp-access");
     const subtree = screen.getByTestId("sidebar-subtree-connection");
     expect(subtree).toBeTruthy();
 
     const expected: Array<[string, string]> = [
       ["连接目标", "im-connect"],
       ["远程网页访问", "im-network"],
-      ["手机访问", "im-mobile"],
     ];
+    expect(subtree.querySelectorAll("a")).toHaveLength(2);
     for (const [label, iconId] of expected) {
       const link = screen.getByRole("link", { name: label });
       expect(link.querySelector(`svg[data-hermes-icon="${iconId}"]`)).not.toBeNull();
     }
-    expect(screen.getByRole("link", { name: "手机访问" }).getAttribute("data-active")).toBe("true");
+    expect(screen.queryByRole("link", { name: "手机访问" })).toBeNull();
+    expect(screen.getByRole("button", { name: "连接与访问" }).getAttribute("title")).toBe(
+      "内核连接目标与远程网页访问",
+    );
+    expect(screen.getByRole("link", { name: "远程网页访问" }).getAttribute("data-active")).toBe("true");
     expect(screen.getByRole("link", { name: "连接目标" }).getAttribute("data-active")).toBeNull();
 
     // Uses Monoid Collapsible (fold mode) and lockstep CollapsibleChevron
@@ -178,6 +181,14 @@ describe("AdvancedSidebar H241 flattened 4-group 17-item IA", () => {
     fireEvent.click(expandBtn);
     expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector('[data-testid="sidebar-subtree-connection"]')).toBeNull();
+
+    // Visiting /mobile-access does not match 连接与访问 in AdvancedSidebar
+    cleanup();
+    const mobileView = renderSidebar("/mobile-access");
+    expect(
+      mobileView.container.querySelectorAll('[data-sidebar-nav-item][data-active="true"]'),
+    ).toHaveLength(0);
+    expect(screen.queryByTestId("sidebar-subtree-connection")).toBeNull();
   });
 
   it("auto-expands 数据分析 subtree (用量概览/性能指标) with ?tab=performance highlight and independent icons", () => {
