@@ -243,19 +243,40 @@ describe("CapabilitySidebar H241/H270c flattened 4-group 19-item IA + auto-expan
     const mobileLink = screen.getByRole("link", { name: "手机访问" });
     expect(mobileLink.querySelector('svg[data-hermes-icon="im-mobile"]')).not.toBeNull();
     expect(mobileLink.getAttribute("title")).toBe("连接官方 Hermes Agent 手机 App 或手机浏览器中文版");
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
 
     fireEvent.click(screen.getByTestId("sidebar-pin-plugins"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "plugins"]);
 
     fireEvent.click(screen.getByTestId("sidebar-pin-mobile-access"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins", "mobile-access"]);
+    expect(readPinnedRailShortcuts()).toEqual([
+      "models",
+      "skills",
+      "im",
+      "profiles",
+      "mcp",
+      "plugins",
+      "mobile-access",
+    ]);
 
     fireEvent.click(screen.getByTestId("sidebar-pin-mcp"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins", "mobile-access", "mcp"]);
+    expect(readPinnedRailShortcuts()).toEqual([
+      "models",
+      "skills",
+      "im",
+      "profiles",
+      "plugins",
+      "mobile-access",
+    ]);
 
     fireEvent.click(screen.getByTestId("sidebar-pin-skills"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "plugins", "mobile-access", "mcp"]);
+    expect(readPinnedRailShortcuts()).toEqual([
+      "models",
+      "im",
+      "profiles",
+      "plugins",
+      "mobile-access",
+    ]);
   });
 
   it("renders independent SVG icons for every 模型 and 记忆系统 L3 child and wires Monoid Collapsible + lockstep chevron", () => {

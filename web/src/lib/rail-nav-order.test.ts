@@ -28,7 +28,7 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     __resetRailNavOrderForTests();
   });
 
-  it("returns default 9-item (5 workbench + 2 shortcuts + 2 system) order with 产物库 before 看板", () => {
+  it("returns default 12-item (5 workbench + 5 shortcuts + 2 system) order with 产物库 before 看板", () => {
     expect(readRailNavOrder()).toEqual([
       "chats",
       "agents",
@@ -37,11 +37,53 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
       "kanban",
       "shortcut:models",
       "shortcut:skills",
+      "shortcut:im",
+      "shortcut:profiles",
+      "shortcut:mcp",
       "config",
       "advanced",
     ]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
     expect(readPinnedRailShortcuts()).toEqual([...RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS]);
     expect(isDefaultRailNavOrder(readRailNavOrder())).toBe(true);
+  });
+
+  it("preserves existing customized v2 localStorage config without injecting new factory defaults", () => {
+    const customV2 = {
+      version: 2,
+      order: [
+        "chats",
+        "agents",
+        "groups",
+        "artifacts",
+        "kanban",
+        "shortcut:models",
+        "shortcut:logs",
+        "config",
+        "advanced",
+      ],
+      pinned: ["models", "logs"],
+    };
+    window.localStorage.setItem(RAIL_NAV_CONFIG_STORAGE_KEY, JSON.stringify(customV2));
+
+    const loaded = readRailNavConfig();
+    expect(loaded.pinned).toEqual(["models", "logs"]);
+    expect(loaded.order).toEqual(customV2.order);
+    expect(isDefaultRailNavOrder(loaded.order)).toBe(false);
+
+    // Users who explicitly unpinned every shortcut also stay empty on upgrade.
+    const emptyPinnedV2 = {
+      version: 2,
+      order: ["chats", "agents", "groups", "artifacts", "kanban", "config", "advanced"],
+      pinned: [],
+    };
+    window.localStorage.setItem(RAIL_NAV_CONFIG_STORAGE_KEY, JSON.stringify(emptyPinnedV2));
+    expect(readPinnedRailShortcuts()).toEqual([]);
+    expect(readRailNavOrder()).toEqual(emptyPinnedV2.order);
+
+    // Explicit reset restores the 5-item v1.1.0 factory default.
+    expect(resetRailNavOrder()).toEqual(RAIL_NAV_DEFAULT_ORDER);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
   });
 
   it("persists reordered items to v2 localStorage and resets cleanly", () => {
@@ -54,6 +96,9 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
       "artifacts",
       "shortcut:models",
       "shortcut:skills",
+      "shortcut:im",
+      "shortcut:profiles",
+      "shortcut:mcp",
       "config",
       "advanced",
     ]);
@@ -76,7 +121,7 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
 
     const migrated = readRailNavConfig();
     expect(migrated.version).toBe(2);
-    expect(migrated.pinned).toEqual(["models", "skills"]);
+    expect(migrated.pinned).toEqual(["models", "skills", "im", "profiles", "mcp"]);
     expect(migrated.order).toEqual([
       "chats",
       "groups",
@@ -85,6 +130,9 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
       "artifacts",
       "shortcut:models",
       "shortcut:skills",
+      "shortcut:im",
+      "shortcut:profiles",
+      "shortcut:mcp",
       "config",
       "advanced",
     ]);
@@ -95,7 +143,10 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     const mixedV1 = migrateV1RailNavOrder(["chats", "config", "agents", "groups", "kanban", "artifacts", "advanced"]);
     expect(mixedV1.order.indexOf("shortcut:models")).toBe(1);
     expect(mixedV1.order.indexOf("shortcut:skills")).toBe(2);
-    expect(mixedV1.order.indexOf("config")).toBe(3);
+    expect(mixedV1.order.indexOf("shortcut:im")).toBe(3);
+    expect(mixedV1.order.indexOf("shortcut:profiles")).toBe(4);
+    expect(mixedV1.order.indexOf("shortcut:mcp")).toBe(5);
+    expect(mixedV1.order.indexOf("config")).toBe(6);
   });
 
   it("supports pinning, unpinning, toggling shortcuts and notifying subscribers", () => {
@@ -103,7 +154,7 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     const unsub = subscribeRailNavConfigChanges(listener);
     try {
       pinRailShortcut("logs");
-      expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "logs"]);
+      expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "logs"]);
       expect(readRailNavOrder()).toEqual([
         "chats",
         "agents",
@@ -112,20 +163,23 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
         "kanban",
         "shortcut:models",
         "shortcut:skills",
+        "shortcut:im",
+        "shortcut:profiles",
+        "shortcut:mcp",
         "shortcut:logs",
         "config",
         "advanced",
       ]);
 
       unpinRailShortcut("models");
-      expect(readPinnedRailShortcuts()).toEqual(["skills", "logs"]);
+      expect(readPinnedRailShortcuts()).toEqual(["skills", "im", "profiles", "mcp", "logs"]);
       expect(readRailNavOrder()).not.toContain("shortcut:models");
 
       toggleRailShortcut("logs");
-      expect(readPinnedRailShortcuts()).toEqual(["skills"]);
+      expect(readPinnedRailShortcuts()).toEqual(["skills", "im", "profiles", "mcp"]);
 
       toggleRailShortcut("models");
-      expect(readPinnedRailShortcuts()).toEqual(["skills", "models"]);
+      expect(readPinnedRailShortcuts()).toEqual(["skills", "im", "profiles", "mcp", "models"]);
       expect(listener).toHaveBeenCalledTimes(4);
     } finally {
       unsub();
@@ -138,11 +192,11 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     expect(PINNABLE_RAIL_SHORTCUT_IDS[imIdx + 1]).toBe("mobile-access");
 
     pinRailShortcut("mobile-access");
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "mobile-access"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "mobile-access"]);
     expect(readRailNavOrder()).toContain("shortcut:mobile-access");
 
     unpinRailShortcut("mobile-access");
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
   });
 
   it("normalizes corrupted, duplicate, or legacy persisted orders by dropping stale projects item", () => {
@@ -159,15 +213,16 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
   });
 
   it("renders group dividers at zone boundaries only when workbench, shortcut, and system zones stay cleanly partitioned", () => {
-    // Default 5 workbench + 2 shortcuts + 2 system -> dividers before index 5 and index 7.
+    // Default 5 workbench + 5 shortcuts + 2 system -> dividers before index 5 and index 10.
     const dividerIndices = RAIL_NAV_DEFAULT_ORDER.flatMap((_, idx) =>
       shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, idx) ? [idx] : [],
     );
-    expect(dividerIndices).toEqual([5, 7]);
+    expect(dividerIndices).toEqual([5, 10]);
 
     // Unpinning all shortcuts leaves a single divider between workbench and system.
-    unpinRailShortcut("models");
-    unpinRailShortcut("skills");
+    for (const id of RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS) {
+      unpinRailShortcut(id);
+    }
     const noShortcutOrder = readRailNavOrder();
     expect(
       noShortcutOrder.flatMap((_, idx) =>
