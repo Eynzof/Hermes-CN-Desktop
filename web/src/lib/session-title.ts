@@ -11,11 +11,96 @@ const CLAUSE_BREAK_RE = /[，、：,:;]/;
 const ASCII_WORD_CHAR_RE = /[A-Za-z0-9_-]/;
 const TRAILING_PUNCT_RE = /[，。！？；：、,.;:!?\-—·…\s]+$/;
 
+// 桌面端发信前注入的 `[Hermes UI Image]...[/Hermes UI Image]` 图片协议块，
+// 含多图、带/不带 `description:`、被 SQLite 折叠为空格或任意位置截断的半截残段。
+const HERMES_UI_IMAGE_COMPLETE_RE =
+  /(?:^\s*Hermes UI Image\]|\[Hermes UI Image\])([\s\S]*?)\[\/Hermes UI Image\]/gi;
+const HERMES_UI_IMAGE_TRUNCATED_RE = /\[Hermes UI Image\]([\s\S]*)$/i;
+const HERMES_UI_IMAGE_MISSING_OPEN_TRUNCATED_RE =
+  /^\s*Hermes UI Image\](?:\s*(?:name=|description:|\.{3}|…|$)([\s\S]*)|\s+[a-z]{1,4}(?:\.{3}|…)$)/i;
+const IMAGE_FALLBACK_PREAMBLE_RE =
+  /\[The user attached an image[\s\S]*?\]\s*(?:\[(?:If you need a closer look,? use|You can examine it with) vision_analyze (?:with |using )?image_url: [^\]\n]+\])?/gi;
+const IMAGE_ATTACHED_AT_RE = /\[Image attached at: [^\]\n]+\]/gi;
+const IMAGE_DIRECTIVE_LINE_RE = /^[ \t]*@image:(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)[ \t]*$/gm;
+const SCREENSHOT_PLACEHOLDER_LINE_RE = /^[ \t]*\[screenshot\][ \t]*$/gm;
+
 function compactText(value: string | null | undefined): string {
   return value?.replace(/\s+/g, " ").trim() ?? "";
 }
 
+function extractImageBlockName(body: string, isTruncated: boolean): string {
+  const match = body.match(/(?:^|\s)name=([^\n]*)/i);
+  if (!match) return "";
+  let candidate = (match[1] ?? "").trim();
+  if (!candidate || /^description:/i.test(candidate)) return "";
+  candidate = candidate
+    .replace(/\s*\[\/[^\]]*$/, "")
+    .replace(/\s+description:[\s\S]*$/i, "");
+  if (isTruncated) {
+    candidate = candidate.replace(
+      /\s+d(?:e(?:s(?:c(?:r(?:i(?:p(?:t(?:i(?:o(?:n:?)?)?)?)?)?)?)?)?)?)?(?:\.{3}|…)?$/i,
+      "",
+    );
+  }
+  candidate = candidate.replace(/(?:\.{3}|…)+$/, "").trim();
+  if (!candidate || /^description:?$/i.test(candidate)) return "";
+  return candidate;
+}
+
+function sanitizeHermesUiImageText(value: string | null | undefined): {
+  hadImageBlock: boolean;
+  firstImageName: string;
+  text: string;
+} {
+  if (!value) {
+    return { hadImageBlock: false, firstImageName: "", text: "" };
+  }
+  let hadImageBlock = false;
+  let firstImageName = "";
+  const recordName = (body: string, isTruncated: boolean) => {
+    if (!firstImageName) {
+      firstImageName = extractImageBlockName(body, isTruncated);
+    }
+  };
+
+  let text = value.replace(/\r\n?/g, "\n");
+  text = text.replace(HERMES_UI_IMAGE_COMPLETE_RE, (_full, body: string) => {
+    hadImageBlock = true;
+    recordName(body, false);
+    return "\n";
+  });
+  text = text.replace(HERMES_UI_IMAGE_TRUNCATED_RE, (_full, body: string) => {
+    hadImageBlock = true;
+    recordName(body, true);
+    return "";
+  });
+  text = text.replace(HERMES_UI_IMAGE_MISSING_OPEN_TRUNCATED_RE, (full) => {
+    hadImageBlock = true;
+    const afterTag = full.replace(/^\s*Hermes UI Image\]/i, "");
+    recordName(afterTag, true);
+    return "";
+  });
+
+  if (hadImageBlock) {
+    text = text
+      .replace(IMAGE_FALLBACK_PREAMBLE_RE, " ")
+      .replace(IMAGE_ATTACHED_AT_RE, " ")
+      .replace(IMAGE_DIRECTIVE_LINE_RE, "")
+      .replace(SCREENSHOT_PLACEHOLDER_LINE_RE, "");
+  }
+
+  return { hadImageBlock, firstImageName, text };
+}
+
 function previewText(value: string | null | undefined): string {
+  const imageSanitized = sanitizeHermesUiImageText(value);
+  if (imageSanitized.hadImageBlock) {
+    const visible = stripMarkdownPreview(imageSanitized.text);
+    if (visible) return visible;
+    return imageSanitized.firstImageName
+      ? `图片：${imageSanitized.firstImageName}`
+      : "图片对话";
+  }
   return stripMarkdownPreview(value) || compactText(value);
 }
 

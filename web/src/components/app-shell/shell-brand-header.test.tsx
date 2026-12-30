@@ -353,4 +353,165 @@ describe("ShellBrandHeader", () => {
     fireEvent.click(pill);
     expect(screen.getByTestId("location").textContent).toBe("/updates");
   });
+
+  it("keeps calm neutral version tag with tooltip on passive background check failures (RC1-P3-03)", () => {
+    const baseState: SoftwareUpdateState = {
+      ...INITIAL_UPDATE_STATE,
+      currentVersion: "1.1.0",
+    };
+
+    const unconfiguredError = {
+      code: "source_unconfigured",
+      message: "当前环境尚未配置更新服务，可在高级更新选项中查看。",
+      detail: "内测设备令牌未配置，请重新导入邀请配置",
+    };
+    const offlineCheckError = {
+      code: "update_failed",
+      message: "更新未完成，请稍后重试；详细原因可在高级选项中查看。",
+      detail: "error sending request for url (https://updates.example.com/v1/check)",
+    };
+
+    // Case 1: unconfigured / missing invite token (both standard header and compact rail).
+    for (const compact of [false, true]) {
+      const tag = resolveVersionTag(
+        {
+          ...baseState,
+          phase: "error",
+          targets: [],
+          warnings: [unconfiguredError],
+          error: unconfiguredError,
+        },
+        true,
+        "v1.1.0",
+        { compact },
+      );
+      expect(tag).toEqual({
+        tone: "neutral",
+        iconKind: "none",
+        label: "v1.1.0",
+        ariaLabel: "当前版本 v1.1.0 · 自动检查更新暂未连上，点击前往软件更新查看",
+        title: "当前版本 v1.1.0 · 自动检查更新暂未连上，点击前往软件更新查看",
+        attention: false,
+      });
+    }
+
+    // Case 2: offline / unreachable background check where Rust check emits update_failed from warnings[0].
+    renderHeader("error", {
+      currentVersion: "1.1.0",
+      targets: [],
+      warnings: [offlineCheckError],
+      error: offlineCheckError,
+    });
+    const pill = screen.getByTestId("shell-version-pill");
+    expect(pill.textContent).toBe("v1.1.0");
+    expect(pill.getAttribute("data-tone")).toBe("neutral");
+    expect(pill.getAttribute("data-icon-kind")).toBe("none");
+    expect(pill.getAttribute("data-has-icon")).toBe("false");
+    expect(pill.getAttribute("data-attention")).toBe("false");
+    expect(pill.getAttribute("title")).toBe(
+      "当前版本 v1.1.0 · 自动检查更新暂未连上，点击前往软件更新查看",
+    );
+    expect(screen.queryByTestId("shell-version-icon")).toBeNull();
+
+    // Clicking still navigates directly to /updates for details and manual retry.
+    fireEvent.click(pill);
+    expect(screen.getByTestId("location").textContent).toBe("/updates");
+  });
+
+  it("preserves red error alert badge for active download/verify/apply/rollback failures or pending targets (RC1-P3-03)", () => {
+    const baseState: SoftwareUpdateState = {
+      ...INITIAL_UPDATE_STATE,
+      currentVersion: "1.1.0",
+    };
+
+    const activeCases: Array<{ name: string; state: SoftwareUpdateState }> = [
+      {
+        name: "download_failed without targets",
+        state: {
+          ...baseState,
+          phase: "error",
+          error: { code: "download_failed", message: "下载失败", detail: "network reset" },
+        },
+      },
+      {
+        name: "apply_failed without targets",
+        state: {
+          ...baseState,
+          phase: "error",
+          error: { code: "apply_failed", message: "安装失败", detail: "exit code 1" },
+        },
+      },
+      {
+        name: "draft_save_failed",
+        state: {
+          ...baseState,
+          phase: "error",
+          error: { code: "draft_save_failed", message: "草稿还没保存", detail: "flush failed" },
+        },
+      },
+      {
+        name: "verification_failed",
+        state: {
+          ...baseState,
+          phase: "error",
+          error: { code: "verification_failed", message: "校验未通过", detail: "sha256 mismatch" },
+        },
+      },
+      {
+        name: "storage_failed",
+        state: {
+          ...baseState,
+          phase: "error",
+          error: { code: "storage_failed", message: "磁盘空间不足", detail: "ENOSPC" },
+        },
+      },
+      {
+        name: "rollback update_failed (warnings empty)",
+        state: {
+          ...baseState,
+          phase: "error",
+          targets: [],
+          warnings: [],
+          error: { code: "update_failed", message: "更新未完成", detail: "rollback failed" },
+        },
+      },
+      {
+        name: "source_unconfigured or update_failed while targets are already pending",
+        state: {
+          ...baseState,
+          phase: "error",
+          targets: [
+            {
+              kind: "app",
+              version: "1.1.1",
+              currentVersion: "1.1.0",
+              notes: null,
+              publishedAt: null,
+              size: 1024,
+            },
+          ],
+          warnings: [{ code: "source_unconfigured", message: "未配置", detail: "token missing" }],
+          error: { code: "source_unconfigured", message: "未配置", detail: "token missing" },
+        },
+      },
+    ];
+
+    for (const item of activeCases) {
+      expect(resolveVersionTag(item.state, true, "v1.1.0"), item.name).toMatchObject({
+        tone: "error",
+        iconKind: "warn",
+        label: "更新失败",
+        attention: true,
+      });
+      expect(
+        resolveVersionTag(item.state, true, "v1.1.0", { compact: true }),
+        `${item.name} (compact)`,
+      ).toMatchObject({
+        tone: "error",
+        iconKind: "warn",
+        label: "失败",
+        attention: true,
+      });
+    }
+  });
 });

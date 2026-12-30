@@ -222,19 +222,65 @@
   min-width: 0;
 }
 
+.cmdScrollWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
 .cmdLeft {
   display: flex;
   align-items: center;
-  gap: 8px;
   min-width: 0;
   flex: 1;
   overflow-x: auto;
   scrollbar-width: none;
+  border-radius: var(--h-radius-xs);
+}
+.cmdLeft::-webkit-scrollbar { display: none; }
+.cmdLeft:focus-visible { outline: 1px solid var(--h-line-strong); outline-offset: 0; }
+
+.cmdLeft[data-overflow-left="false"][data-overflow-right="true"] {
+  -webkit-mask-image: linear-gradient(to right, var(--h-text) 0, var(--h-text) calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, var(--h-text) 0, var(--h-text) calc(100% - 24px), transparent 100%);
+}
+.cmdLeft[data-overflow-left="true"][data-overflow-right="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, var(--h-text) 16px, var(--h-text) calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, var(--h-text) 16px, var(--h-text) calc(100% - 24px), transparent 100%);
+}
+.cmdLeft[data-overflow-left="true"][data-overflow-right="false"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, var(--h-text) 16px, var(--h-text) 100%);
+  mask-image: linear-gradient(to right, transparent 0, var(--h-text) 16px, var(--h-text) 100%);
 }
 
-.cmdLeft::-webkit-scrollbar {
-  display: none;
+.cmdScrollTrack {
+  position: absolute;
+  inset: auto 0 -4px 0;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line-soft);
+  pointer-events: none;
+  opacity: 0;
+  transform: scaleY(0.5);
+  transform-origin: center;
+  transition: opacity 150ms ease;
 }
+.cmdBar:hover .cmdScrollTrack,
+.cmdBar:focus-within .cmdScrollTrack,
+.cmdBar[data-scrolling="true"] .cmdScrollTrack { opacity: 1; }
+
+.cmdScrollThumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-scrollbar-thumb);
+  transition: background-color 150ms ease;
+}
+.cmdBar:hover .cmdScrollThumb,
+.cmdBar:focus-within .cmdScrollThumb { background: var(--h-scrollbar-thumb-hover); }
 
 .cmdTag {
   flex-shrink: 0;

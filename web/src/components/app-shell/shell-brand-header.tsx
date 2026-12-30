@@ -11,7 +11,11 @@ import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
-import { showsUpdateIndicator, updateStatusLabel } from "@/lib/software-update";
+import {
+  isPassiveUpdateCheckError,
+  showsUpdateIndicator,
+  updateStatusLabel,
+} from "@/lib/software-update";
 import s from "./shell-brand-header.module.css";
 
 const DESKTOP_VERSION_PARAM = versionLabel(DESKTOP_VERSION);
@@ -164,7 +168,18 @@ export function resolveVersionTag(
         title: `${statusText} · 点击前往软件更新`,
         attention: true,
       };
-    case "error":
+    case "error": {
+      if (isPassiveUpdateCheckError(state)) {
+        const prompt = `当前版本 ${uiVersion} · 自动检查更新暂未连上，点击前往软件更新查看`;
+        return {
+          tone: "neutral",
+          iconKind: "none",
+          label: uiVersion,
+          ariaLabel: prompt,
+          title: prompt,
+          attention: false,
+        };
+      }
       return {
         tone: "error",
         iconKind: "warn",
@@ -173,6 +188,7 @@ export function resolveVersionTag(
         title: `${statusText} · 点击前往软件更新`,
         attention: true,
       };
+    }
     default:
       return {
         tone: "neutral",

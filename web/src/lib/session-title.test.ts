@@ -91,4 +91,160 @@ describe("session title helpers", () => {
     expect(longWithSuffix).not.toContain("...");
     expect(textVisualWidth(longWithSuffix)).toBeLessThanOrEqual(GENERATED_TITLE_MAX_WIDTH);
   });
+
+  it("strips complete [Hermes UI Image] blocks and keeps visible user text", () => {
+    const multiline = [
+      "[Hermes UI Image]",
+      "name=rc1-icon.png",
+      "description:",
+      "[User attached image: rc1-icon.png]",
+      "[/Hermes UI Image]",
+      "",
+      "帮我看下这张图里的配色是否协调",
+    ].join("\n");
+    expect(sessionDisplayTitle({ id: "s1", title: null, preview: multiline })).toBe(
+      "帮我看下这张图里的配色是否协调",
+    );
+    expect(titleFromPrompt(multiline)).toBe("帮我看下这张图里的配色是否协调");
+
+    const singleLine =
+      "[Hermes UI Image] name=rc1-icon.png description: [User attached image: rc1-icon.png] [/Hermes UI Image] 检查这个按钮对齐";
+    expect(sessionDisplayTitle({ id: "s2", title: "", preview: singleLine })).toBe("检查这个按钮对齐");
+
+    const withoutDescription =
+      "[Hermes UI Image] name=photo.jpg [/Hermes UI Image] 这张照片在哪拍的";
+    expect(sessionDisplayTitle({ id: "s3", title: null, preview: withoutDescription })).toBe(
+      "这张照片在哪拍的",
+    );
+
+    const multipleImages = [
+      "[Hermes UI Image]",
+      "name=before.png",
+      "description:",
+      "Before screenshot",
+      "[/Hermes UI Image]",
+      "",
+      "[Hermes UI Image]",
+      "name=after.png",
+      "description:",
+      "After screenshot",
+      "[/Hermes UI Image]",
+      "",
+      "对比两张截图的差异",
+    ].join("\n");
+    expect(sessionDisplayTitle({ id: "s4", title: null, preview: multipleImages })).toBe(
+      "对比两张截图的差异",
+    );
+
+    const withWorkspaceAndImage = [
+      "[Hermes UI Workspace]",
+      "workspace=/Users/enzo/demo",
+      "instruction=Treat this as workspace.",
+      "[/Hermes UI Workspace]",
+      "",
+      "[Hermes UI Image]",
+      "name=ga.png",
+      "description:",
+      "[User attached image: ga.png]",
+      "[/Hermes UI Image]",
+      "",
+      "分析这张报表",
+    ].join("\n");
+    expect(sessionDisplayTitle({ id: "s5", title: null, preview: withWorkspaceAndImage })).toBe(
+      "分析这张报表",
+    );
+  });
+
+  it("falls back to readable image title for image-only or SQLite-truncated [Hermes UI Image] previews", () => {
+    expect(
+      sessionDisplayTitle({
+        id: "s-trunc-1",
+        title: null,
+        preview: "[Hermes UI Image] name=rc1-icon.png description: [User at...",
+      }),
+    ).toBe("图片：rc1-icon.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-trunc-space",
+        title: null,
+        preview: "[Hermes UI Image] name=my screen shot.png description: [User at...",
+      }),
+    ).toBe("图片：my screen shot.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-trunc-desc-word",
+        title: null,
+        preview: "[Hermes UI Image] name=rc1-icon.png descr...",
+      }),
+    ).toBe("图片：rc1-icon.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-no-desc-only",
+        title: null,
+        preview: "[Hermes UI Image]\nname=photo.jpg\n[/Hermes UI Image]",
+      }),
+    ).toBe("图片：photo.jpg");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-multi-trunc",
+        title: null,
+        preview:
+          "[Hermes UI Image] name=first.png description: ok [/Hermes UI Image] [Hermes UI Image] name=second.png description: [User at...",
+      }),
+    ).toBe("图片：first.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-workspace-then-image-only",
+        title: null,
+        preview:
+          "[Hermes UI Workspace]\nworkspace=/demo\ninstruction=root\n[/Hermes UI Workspace]\n\n[Hermes UI Image]\nname=shot.png\ndescription:\n[User attached image: upload.png]\n[/Hermes UI Image]\n\n@image:/opt/hermes/images/upload.png\n[screenshot]",
+      }),
+    ).toBe("图片：shot.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-missing-bracket",
+        title: null,
+        preview: "Hermes UI Image] name=legacy.png description: [User at...",
+      }),
+    ).toBe("图片：legacy.png");
+
+    for (const noName of [
+      "[Hermes UI Image]",
+      "[Hermes UI Image]...",
+      "[Hermes UI Image] nam...",
+      "[Hermes UI Image] name=",
+      "[Hermes UI Image] name=...",
+      "[Hermes UI Image] name= description: [User at...",
+      "Hermes UI Image]...",
+    ]) {
+      const display = sessionDisplayTitle({ id: "s-no-name", title: null, preview: noName });
+      expect(display).toBe("图片对话");
+      expect(display).not.toContain("[Hermes UI Image]");
+      expect(display).not.toContain("description:");
+    }
+  });
+
+  it("preserves formal titles and ordinary text mentioning Hermes UI Image", () => {
+    expect(
+      sessionDisplayTitle({
+        id: "s-formal",
+        title: "RC1 图标验收",
+        preview: "[Hermes UI Image] name=rc1-icon.png description: [User at...",
+      }),
+    ).toBe("RC1 图标验收");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-prose",
+        title: null,
+        preview: "请解释一下 Hermes UI Image 的协议格式",
+      }),
+    ).toBe("请解释一下 Hermes UI Image 的协议格式");
+  });
 });
