@@ -1959,6 +1959,14 @@ button.toolButton:hover:not(:disabled),
     min-width: 76px;
     padding: 0 12px;
   }
+
+  .sessionWorkspace > .workspaceFullName {
+    display: none;
+  }
+
+  .sessionWorkspace > .workspaceCompactName {
+    display: inline;
+  }
 }
 
 @container hermes-composer (max-width: 620px) {
@@ -2021,16 +2029,6 @@ button.toolButton:hover:not(:disabled),
   }
 }
 
-@container hermes-composer (max-width: 760px) {
-  .sessionWorkspace > .workspaceFullName {
-    display: none;
-  }
-
-  .sessionWorkspace > .workspaceCompactName {
-    display: inline;
-  }
-}
-
 @container hermes-composer (max-width: 420px) {
   .toolbar:has([data-selected-workspace]) {
     flex-wrap: wrap;
@@ -2040,9 +2038,7 @@ button.toolButton:hover:not(:disabled),
     flex-wrap: wrap;
     overflow: visible;
   }
-}
 
-@container hermes-composer (max-width: 420px) {
   .toolbar:has(.sessionWorkspace) {
     position: relative;
     padding-top: calc(var(--composer-tool-height) + 4px);
