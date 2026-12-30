@@ -37,6 +37,7 @@ export function SubscriptionDefaultModelBar({
     [modelInfo, modelOptions, provider],
   );
   const [selectedModel, setSelectedModel] = useState(state.defaultModel);
+  const [userEdited, setUserEdited] = useState(false);
 
   const { setDefaultModel, isPending, error, savedModel, resetFeedback } =
     useSetSubscriptionDefaultModel(profile);
@@ -44,13 +45,11 @@ export function SubscriptionDefaultModelBar({
     useSubscriptionConnectionTools(profile);
 
   useEffect(() => {
-    setSelectedModel((prev) => {
-      if (prev && state.models.includes(prev)) return prev;
-      if (!prev && state.defaultModel) return state.defaultModel;
-      if (state.isCurrentProvider && state.currentModel && !prev) return state.currentModel;
-      return prev || state.defaultModel;
-    });
-  }, [state.currentModel, state.defaultModel, state.isCurrentProvider, state.models]);
+    if (userEdited) return;
+    if (state.defaultModel) {
+      setSelectedModel(state.defaultModel);
+    }
+  }, [state.defaultModel, userEdited]);
 
   const trimmedModel = selectedModel.trim();
   const isAlreadyDefault = Boolean(
@@ -69,6 +68,7 @@ export function SubscriptionDefaultModelBar({
   const modelsLinkHref = `/models?provider=${encodeURIComponent(provider.id)}`;
 
   const handleModelChange = (next: string) => {
+    setUserEdited(true);
     setSelectedModel(next);
     resetFeedback();
   };

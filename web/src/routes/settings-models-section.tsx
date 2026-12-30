@@ -827,11 +827,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     }).length,
     [config],
   );
-  const configuredCount = useMemo(
-    () => primaryProviders.filter((provider) =>
-      providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)).length,
-    [primaryProviders, config, resolvedEnvVars],
-  );
+  const configuredCount = providerGroupCounts.configured;
   const currentProviderOAuthLoggedIn = useMemo(
     () => oauthProviders?.some((provider) =>
       provider.status.logged_in &&

@@ -50,6 +50,7 @@ export function SubscriptionModelDetailPanel({
     [modelInfo, modelOptions, provider],
   );
   const [selectedModel, setSelectedModel] = useState(state.defaultModel);
+  const [userEdited, setUserEdited] = useState(false);
 
   const { setDefaultModel, isPending, error, savedModel, resetFeedback } =
     useSetSubscriptionDefaultModel(profile);
@@ -64,17 +65,18 @@ export function SubscriptionModelDetailPanel({
   } = useSubscriptionConnectionTools(profile);
 
   useEffect(() => {
+    setUserEdited(false);
     setSelectedModel(state.defaultModel);
     resetFeedback();
     clearTestResult();
   }, [provider.id, clearTestResult, resetFeedback]);
 
   useEffect(() => {
-    setSelectedModel((prev) => {
-      if (prev) return prev;
-      return state.defaultModel;
-    });
-  }, [state.defaultModel]);
+    if (userEdited) return;
+    if (state.defaultModel) {
+      setSelectedModel(state.defaultModel);
+    }
+  }, [state.defaultModel, userEdited]);
 
   const trimmedModel = selectedModel.trim();
   const isAlreadyDefault = Boolean(
@@ -184,6 +186,7 @@ export function SubscriptionModelDetailPanel({
               label={`${display.title} 模型`}
               value={selectedModel}
               onChange={(next) => {
+                setUserEdited(true);
                 setSelectedModel(next);
                 resetFeedback();
                 clearTestResult();
@@ -229,6 +232,7 @@ export function SubscriptionModelDetailPanel({
                 data-active={trimmedModel === id ? "true" : undefined}
                 disabled={!isLoggedIn}
                 onClick={() => {
+                  setUserEdited(true);
                   setSelectedModel(id);
                   resetFeedback();
                   clearTestResult();
@@ -272,7 +276,9 @@ export function SubscriptionModelDetailPanel({
                 ? "授权已过期，请先重新登录"
                 : isAlreadyDefault
                   ? "当前已将该模型设为默认模型"
-                  : "将此订阅模型设为默认主模型"
+                  : isLockedModel
+                    ? "当前套餐暂不支持此模型"
+                    : "将此订阅模型设为默认主模型"
           }
         >
           {isAlreadyDefault ? "已是默认模型" : "设为默认模型"}

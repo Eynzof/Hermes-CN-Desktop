@@ -329,11 +329,13 @@ export function buildSubscriptionDefaultModelPatch(
       default: selection.model.trim(),
       base_url: null,
       api_mode: null,
+      api: null,
       api_key: null,
+      apiKey: null,
       api_key_env: null,
       key_env: null,
+      context_length: null,
     },
-    model_context_length: 0,
   };
 }
 

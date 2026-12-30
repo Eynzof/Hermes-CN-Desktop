@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ModelOptionsResult,
@@ -17,13 +18,18 @@ import {
   refreshModelOptions,
 } from "@/lib/model-options-cache";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
-import { withProfileQuery } from "@/lib/session-profile";
+import {
+  getProfileSwitchGeneration,
+  isCurrentProfileGeneration,
+  withProfileQuery,
+} from "@/lib/session-profile";
 import {
   buildSubscriptionDefaultModelPatch,
   findSubscriptionModelProviderRow,
   isSubscriptionProviderExpired,
 } from "@/lib/subscription-providers";
 import { fetchJSON } from "@/lib/transport";
+import { activeProfileAtom } from "@/stores/ui";
 
 export interface SubscriptionConnectionTestResult {
   ok: boolean;
@@ -36,6 +42,36 @@ export interface SubscriptionConnectionTestResult {
   message?: string;
 }
 
+function isRouteMissingError(cause: unknown): boolean {
+  if (cause && typeof cause === "object" && "status" in cause) {
+    const status = Number((cause as { status?: unknown }).status);
+    if (status === 404 || status === 405) return true;
+  }
+  const message = cause instanceof Error ? cause.message : String(cause ?? "");
+  return /\bHTTP\s+(?:404|405)\b/i.test(message);
+}
+
+function useProfileScopeGuard(profile: string) {
+  const store = useStore();
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  return useCallback(
+    (startGen: number, expectedStoreProfile: string) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      profileRef.current === profile &&
+      store.get(activeProfileAtom) === expectedStoreProfile,
+    [profile, store],
+  );
+}
+
 export function useSubscriptionModelOptions(profile: string, enabled = true) {
   const { getModelOptions } = useGateway();
   const scope = backendScopeKey();
@@ -43,7 +79,7 @@ export function useSubscriptionModelOptions(profile: string, enabled = true) {
     queryKey: modelOptionsQueryKey(profile, scope),
     enabled,
     queryFn: async () => {
-      const result = await getModelOptions();
+      const result = await getModelOptions(undefined, profile);
       return result ?? { providers: [] };
     },
     staleTime: MODEL_OPTIONS_CACHE_TTL_MS,
@@ -52,10 +88,11 @@ export function useSubscriptionModelOptions(profile: string, enabled = true) {
 }
 
 export function useSetSubscriptionDefaultModel(profile: string) {
+  const store = useStore();
   const queryClient = useQueryClient();
   const { data: config } = useConfig(true, profile);
   const saveConfig = useSaveConfig(profile);
-  const { setRuntimeModel } = useGateway();
+  const isScopeActive = useProfileScopeGuard(profile);
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string>("");
   const [savedModel, setSavedModel] = useState<string | null>(null);
@@ -68,6 +105,8 @@ export function useSetSubscriptionDefaultModel(profile: string) {
         setError("请先选择或输入模型 ID。");
         return false;
       }
+      const startGen = getProfileSwitchGeneration();
+      const startStoreProfile = store.get(activeProfileAtom);
       setIsPending(true);
       setError("");
       setSavedModel(null);
@@ -83,6 +122,8 @@ export function useSetSubscriptionDefaultModel(profile: string) {
             });
           });
         }
+
+        if (!isScopeActive(startGen, startStoreProfile)) return false;
 
         rememberLastUsedModel({
           model,
@@ -103,27 +144,25 @@ export function useSetSubscriptionDefaultModel(profile: string) {
           queryClient.invalidateQueries({ queryKey: ["config"] }),
           queryClient.invalidateQueries({ queryKey: ["model-info"] }),
           queryClient.invalidateQueries({ queryKey: ["model-options"] }),
+          queryClient.invalidateQueries({ queryKey: ["profiles"] }),
         ]);
         void refreshModelOptions(queryClient);
 
-        if (typeof setRuntimeModel === "function") {
-          try {
-            await setRuntimeModel(model, providerId);
-          } catch (runtimeError) {
-            console.warn("设置订阅默认模型后热切换运行模型失败（默认配置已保存）", runtimeError);
-          }
-        }
-
+        if (!isScopeActive(startGen, startStoreProfile)) return false;
         setSavedModel(model);
         return true;
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause || "设置默认模型失败，请重试。"));
+        if (isScopeActive(startGen, startStoreProfile)) {
+          setError(cause instanceof Error ? cause.message : String(cause || "设置默认模型失败，请重试。"));
+        }
         return false;
       } finally {
-        setIsPending(false);
+        if (isScopeActive(startGen, startStoreProfile)) {
+          setIsPending(false);
+        }
       }
     },
-    [config, profile, queryClient, saveConfig, setRuntimeModel],
+    [config, isScopeActive, profile, queryClient, saveConfig, store],
   );
 
   const resetFeedback = useCallback(() => {
@@ -141,8 +180,10 @@ export function useSetSubscriptionDefaultModel(profile: string) {
 }
 
 export function useSubscriptionConnectionTools(profile: string) {
+  const store = useStore();
   const queryClient = useQueryClient();
   const { getModelOptions } = useGateway();
+  const isScopeActive = useProfileScopeGuard(profile);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
   const [isTesting, setIsTesting] = useState(false);
@@ -155,31 +196,46 @@ export function useSubscriptionConnectionTools(profile: string) {
         undefined,
         ModelOptionsResult,
       );
-      if (restResult && Array.isArray(restResult.providers)) {
-        invalidateModelOptionsCache();
-        queryClient.setQueryData(modelOptionsQueryKey(profile), restResult);
-        return restResult;
+      if (!restResult || !Array.isArray(restResult.providers)) {
+        throw new Error("服务返回了无效的模型列表响应");
       }
-    } catch {
-      // Fall back to gateway model.options RPC when REST refresh is unavailable.
+      invalidateModelOptionsCache();
+      queryClient.setQueryData(modelOptionsQueryKey(profile), restResult);
+      return restResult;
+    } catch (cause) {
+      // Only fall back to gateway WS model.options when an older backend lacks
+      // the REST /api/model/options route (HTTP 404/405). Never mask 5xx,
+      // timeout, or network failures with a potentially cached WS response.
+      if (!isRouteMissingError(cause)) {
+        throw cause;
+      }
+      invalidateModelOptionsCache();
+      const gwResult = await getModelOptions(undefined, profile);
+      if (!gwResult || !Array.isArray(gwResult.providers)) {
+        throw new Error("无法获取订阅模型列表");
+      }
+      queryClient.setQueryData(modelOptionsQueryKey(profile), gwResult);
+      return gwResult;
     }
-    invalidateModelOptionsCache();
-    const gwResult = (await getModelOptions()) ?? { providers: [] };
-    queryClient.setQueryData(modelOptionsQueryKey(profile), gwResult);
-    return gwResult;
   }, [getModelOptions, profile, queryClient]);
 
   const refreshModels = useCallback(async () => {
+    const startGen = getProfileSwitchGeneration();
+    const startStoreProfile = store.get(activeProfileAtom);
     setIsRefreshing(true);
     setRefreshError("");
     try {
       await fetchFreshModelOptions();
     } catch (cause) {
-      setRefreshError(cause instanceof Error ? cause.message : String(cause || "刷新模型列表失败，请重试。"));
+      if (isScopeActive(startGen, startStoreProfile)) {
+        setRefreshError(cause instanceof Error ? cause.message : String(cause || "刷新模型列表失败，请重试。"));
+      }
     } finally {
-      setIsRefreshing(false);
+      if (isScopeActive(startGen, startStoreProfile)) {
+        setIsRefreshing(false);
+      }
     }
-  }, [fetchFreshModelOptions]);
+  }, [fetchFreshModelOptions, isScopeActive, store]);
 
   const testConnection = useCallback(
     async (provider: OAuthProvider, targetModel?: string): Promise<SubscriptionConnectionTestResult> => {
@@ -193,108 +249,126 @@ export function useSubscriptionConnectionTools(profile: string) {
         return res;
       }
 
+      const startGen = getProfileSwitchGeneration();
+      const startStoreProfile = store.get(activeProfileAtom);
       setIsTesting(true);
       setTestResult(null);
       const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const commitResult = (res: SubscriptionConnectionTestResult) => {
+        if (isScopeActive(startGen, startStoreProfile)) setTestResult(res);
+        return res;
+      };
+
       try {
-        let freshProvider: OAuthProvider = provider;
+        let freshProvider: OAuthProvider | undefined;
         try {
           const oauthRes = await fetchJSON(
             withProfileQuery("/api/providers/oauth?refresh=true", profile),
             undefined,
             OAuthProvidersResponse,
           );
-          if (oauthRes && Array.isArray(oauthRes.providers)) {
-            queryClient.setQueryData<OAuthProvider[]>(["oauth-providers", profile], oauthRes.providers);
-            const matched = oauthRes.providers.find((item) => item.id === provider.id);
-            if (matched) freshProvider = matched;
+          if (!oauthRes || !Array.isArray(oauthRes.providers)) {
+            return commitResult({
+              ok: false,
+              kind: "error",
+              message: "无法解析订阅授权状态，请稍后重试。",
+            });
           }
+          if (!isScopeActive(startGen, startStoreProfile)) {
+            return { ok: false, kind: "error", message: "档案已切换" };
+          }
+          queryClient.setQueryData<OAuthProvider[]>(["oauth-providers", profile], oauthRes.providers);
+          freshProvider = oauthRes.providers.find((item) => item.id === provider.id);
         } catch (oauthCause) {
-          const res: SubscriptionConnectionTestResult = {
+          return commitResult({
             ok: false,
             kind: "error",
             message: oauthCause instanceof Error ? oauthCause.message : String(oauthCause || "无法读取订阅授权状态"),
-          };
-          setTestResult(res);
-          return res;
+          });
+        }
+
+        if (!freshProvider) {
+          return commitResult({
+            ok: false,
+            kind: "auth",
+            message: "内核未返回该订阅服务商的授权状态，请前往「账号订阅」确认登录。",
+          });
         }
 
         if (!freshProvider.status.logged_in) {
-          const res: SubscriptionConnectionTestResult = {
+          return commitResult({
             ok: false,
             kind: "auth",
             message: "订阅登录态已失效，请前往「账号订阅」重新登录。",
-          };
-          setTestResult(res);
-          return res;
+          });
         }
         if (isSubscriptionProviderExpired(freshProvider)) {
-          const res: SubscriptionConnectionTestResult = {
+          return commitResult({
             ok: false,
             kind: "auth",
             message: "订阅授权已过期，请前往「账号订阅」重新登录。",
-          };
-          setTestResult(res);
-          return res;
+          });
         }
         if (freshProvider.status.error) {
-          const res: SubscriptionConnectionTestResult = {
+          return commitResult({
             ok: false,
             kind: "auth",
             message: freshProvider.status.error,
-          };
-          setTestResult(res);
-          return res;
+          });
         }
 
         const options = await fetchFreshModelOptions();
+        if (!isScopeActive(startGen, startStoreProfile)) {
+          return { ok: false, kind: "error", message: "档案已切换" };
+        }
         const row = findSubscriptionModelProviderRow(options, freshProvider);
-        if (row?.catalog_state === "reauth") {
-          const res: SubscriptionConnectionTestResult = {
+        if (!row || (row as { authenticated?: unknown }).authenticated === false) {
+          return commitResult({
+            ok: false,
+            kind: "auth",
+            message: "订阅未通过内核鉴权或登录态已失效，请前往「账号订阅」重新登录。",
+          });
+        }
+        if (row.catalog_state === "reauth") {
+          return commitResult({
             ok: false,
             kind: "auth",
             message: "订阅授权需要重新验证，请前往「账号订阅」重新登录。",
-          };
-          setTestResult(res);
-          return res;
+          });
         }
-        if (row?.catalog_state === "error") {
-          const res: SubscriptionConnectionTestResult = {
+        if (row.catalog_state === "error") {
+          return commitResult({
             ok: false,
             kind: "error",
             message: row.warning || "拉取订阅模型列表失败，请检查网络后重试。",
-          };
-          setTestResult(res);
-          return res;
+          });
         }
 
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
         const latencyMs = Math.max(1, Math.round(now - startedAt));
-        const models = row?.models ?? [];
+        const models = row.models ?? [];
         const trimmedTarget = (targetModel ?? "").trim();
-        const res: SubscriptionConnectionTestResult = {
+        return commitResult({
           ok: true,
           latencyMs,
           modelCount: models.length,
           modelListed: trimmedTarget ? models.includes(trimmedTarget) : true,
           accountEmail: freshProvider.status.account_email || freshProvider.status.email || null,
-          warning: row?.warning,
-        };
-        setTestResult(res);
-        return res;
+          warning: row.warning,
+        });
       } catch (cause) {
-        const res: SubscriptionConnectionTestResult = {
+        return commitResult({
           ok: false,
           kind: "error",
           message: cause instanceof Error ? cause.message : String(cause || "连接测试失败，请稍后重试。"),
-        };
-        setTestResult(res);
-        return res;
+        });
       } finally {
-        setIsTesting(false);
+        if (isScopeActive(startGen, startStoreProfile)) {
+          setIsTesting(false);
+        }
       }
     },
-    [fetchFreshModelOptions, profile, queryClient],
+    [fetchFreshModelOptions, isScopeActive, profile, queryClient, store],
   );
 
   const clearTestResult = useCallback(() => {

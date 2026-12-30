@@ -471,21 +471,25 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
     fireEvent.click(setDefaultBtn);
 
     await waitFor(() => expect(mockSaveConfigMutateAsync).toHaveBeenCalledTimes(1));
-    expect(mockSaveConfigMutateAsync).toHaveBeenCalledWith(
+    const savedPatch = mockSaveConfigMutateAsync.mock.calls[0]?.[0];
+    expect(savedPatch).toEqual(
       expect.objectContaining({
         model: expect.objectContaining({
           provider: "google-ai-ultra",
           default: "gemini-4-hydrogen",
           base_url: null,
           api_mode: null,
+          api: null,
           api_key: null,
+          apiKey: null,
           api_key_env: null,
           key_env: null,
+          context_length: null,
         }),
-        model_context_length: 0,
       }),
     );
-    expect(mockSetRuntimeModel).toHaveBeenCalledWith("gemini-4-hydrogen", "google-ai-ultra");
+    expect(savedPatch).not.toHaveProperty("model_context_length");
+    expect(mockSetRuntimeModel).not.toHaveBeenCalled();
     expect(await within(ultraCard).findByText(/已将 gemini-4-hydrogen 设为默认模型/)).toBeTruthy();
   });
 
