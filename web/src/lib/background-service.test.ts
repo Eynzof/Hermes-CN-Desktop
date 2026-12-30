@@ -77,6 +77,7 @@ describe("background-service helpers", () => {
   it("formats watchdog phases, wake reasons, and quit confirmation summaries", () => {
     expect(watchdogPhaseLabel("running").tone).toBe("ok");
     expect(watchdogPhaseLabel("paused").tone).toBe("error");
+    expect(watchdogPhaseLabel("off").detail).toBe("接入飞书、微信、企业微信、钉钉、QQ 或 Telegram 后自动保活");
     expect(wakeReasonLabel("system_resume")).toBe("系统合盖或休眠唤醒");
 
     const summary = formatQuitConfirmSummary({

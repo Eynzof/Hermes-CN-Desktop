@@ -344,6 +344,9 @@ describe("command palette item building and filtering", () => {
     for (const query of ["/im/telegram", "telegram", "电报", "tg"]) {
       expect(groupLabels(query)).toContain("消息接入 · Telegram");
     }
+    const imTop8Labels = filterCommandPaletteGroups(buildCommandPaletteItems({}), "im", { maxPerGroup: 8 })
+      .flatMap((group) => group.items.map((item) => item.label));
+    expect(imTop8Labels).toContain("消息接入 · Telegram");
 
     for (const cmd of COMMAND_PALETTE_COMMANDS) {
       expect(cmd.subtitle ?? "").not.toMatch(/^\/[a-z0-9/_-]+(?:\?[a-z0-9=&_-]+)?\s*·/i);
