@@ -1,0 +1,89 @@
+.bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  padding-left: 48px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.label {
+  flex: 0 0 auto;
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pickerWrap {
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 340px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.modelsLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-elevated);
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.modelsLink:hover {
+  border-color: var(--h-accent-border);
+  color: var(--h-accent);
+}
+
+.hint {
+  margin: 0;
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.success {
+  margin: 0;
+  color: var(--h-ok);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.error {
+  margin: 0;
+  color: var(--h-err);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@media (max-width: 720px) {
+  .bar {
+    padding-left: 0;
+  }
+
+  .pickerWrap {
+    max-width: none;
+  }
+}

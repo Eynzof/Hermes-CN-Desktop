@@ -46,8 +46,20 @@ function RunningGlyph({ animated }: { animated: boolean }) {
       fill="none"
       aria-hidden="true"
     >
-      <circle cx="10" cy="10" r="7.25" stroke="currentColor" strokeWidth="1.6" />
-      <path d="M10 4.5A5.5 5.5 0 0 1 10 15.5Z" fill="currentColor" />
+      <circle
+        cx="10"
+        cy="10"
+        r="7"
+        stroke="currentColor"
+        strokeOpacity="0.22"
+        strokeWidth="2.1"
+      />
+      <path
+        d="M10 3A7 7 0 1 1 3.94 13.5"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

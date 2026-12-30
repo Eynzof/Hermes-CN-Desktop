@@ -119,9 +119,9 @@ export function resolveOpenPreviewRailTarget(
   const params = new URLSearchParams(search);
   const fromUrl = params.get(PREVIEW_PANEL_QUERY_KEY);
   const hasUrlParam = fromUrl !== null;
-  const saved = readUiValue<PreviewPanel | null>(storageKey, null);
+  const saved = readUiValue<PreviewPanel | string | null>(storageKey, null);
   if (!hasUrlParam && saved === null) return null;
-  const activePanel = hasUrlParam ? normalizePreviewPanel(fromUrl) : saved!;
+  const activePanel = hasUrlParam ? normalizePreviewPanel(fromUrl) : normalizePreviewPanel(saved);
   return { storageKey, hasUrlParam, activePanel };
 }
 

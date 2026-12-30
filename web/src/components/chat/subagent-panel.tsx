@@ -629,7 +629,7 @@ export function SubagentPanelContent({
             <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />
             <p className={s.emptyTitle}>还没有子 Agent</p>
             <p className={s.emptyDesc}>
-              当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex、DeepSeek Harness、Gemini CLI 等外部编程 Agent 时，
+              当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex、DeepSeek Harness、Antigravity CLI (AGY) 等外部编程 Agent 时，
               这里会实时显示它们的层级、状态和输出。
             </p>
           </div>

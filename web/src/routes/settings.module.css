@@ -417,8 +417,10 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  border: 1px solid var(--h-color-warning-border);
-  background: var(--h-color-warning-bg);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
 }
 
 .modelsLoadError strong,
@@ -452,10 +454,11 @@
 
 .localContextWarning {
   margin-top: 8px;
-  border: 1px solid var(--h-color-warning-border);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
   border-radius: var(--h-radius-md);
-  background: var(--h-color-warning-bg);
-  color: var(--h-text-2);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
   padding: 8px 12px;
   font-size: 11.5px;
   line-height: 1.55;
@@ -3078,8 +3081,9 @@ button.providerWebsiteButton:hover {
 }
 
 .auxWarning {
-  border: 1px solid var(--h-color-warning-border);
-  background: var(--h-color-warning-bg);
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-status-warning-dot);
+  background: var(--h-bg-soft);
   color: var(--h-text);
 }
 

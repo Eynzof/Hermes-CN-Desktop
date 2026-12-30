@@ -14,7 +14,8 @@ import {
   visibleSidebarSessionsAtom,
 } from "@/stores/sidebar-collapse";
 import { activeSessionIdAtom } from "@/stores/ui";
-import { GlobalNavigationShortcuts } from "./global-nav-shortcuts";
+import { ConfirmProvider } from "@/lib/use-confirm";
+import { GlobalNavigationShortcuts, resolveOpenPreviewRailTarget } from "./global-nav-shortcuts";
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
@@ -313,5 +314,43 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
     } finally {
       invalidateAttachedSessions();
     }
+  });
+
+  it("H266: normalizes legacy persisted 'review'/'terminal' panel values to 'files' so ⌘W guards unsaved edits", () => {
+    const store = createStore();
+    const storageKey = previewPanelStorageKey("default", "sess-legacy");
+
+    for (const legacyPanel of ["review", "terminal"] as const) {
+      writeUiValue(storageKey, legacyPanel);
+      const target = resolveOpenPreviewRailTarget("/tasks/sess-legacy", "", "default");
+      expect(target).toEqual({
+        storageKey,
+        hasUrlParam: false,
+        activePanel: "files",
+      });
+    }
+
+    // With legacy persisted "review" and dirty editor, ⌘W must open discard confirm instead of closing silently
+    writeUiValue(storageKey, "review");
+    store.set(previewEditorDirtyAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/tasks/sess-legacy"]}>
+          <ConfirmProvider>
+            <GlobalNavigationShortcuts />
+            <LocationProbe />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    const event = new KeyboardEvent("keydown", { key: "w", metaKey: true, cancelable: true });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    // Storage key must remain intact until user confirms discard
+    expect(readUiValue(storageKey, null)).toBe("review");
+    expect(screen.getByText("放弃未保存的修改？")).toBeTruthy();
   });
 });
