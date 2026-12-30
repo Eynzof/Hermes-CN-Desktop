@@ -318,6 +318,7 @@ describe("command palette item building and filtering", () => {
       ["/im/dingtalk", "钉钉"],
       ["/im/wecom", "企业微信"],
       ["/im/qq", "QQ"],
+      ["/im/telegram", "Telegram"],
     ];
 
     for (const [route, query] of requiredRoutes) {
@@ -336,6 +337,13 @@ describe("command palette item building and filtering", () => {
     const restartCmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-restart-gateway");
     expect(restartCmd?.action).toEqual({ type: "action", actionId: "restart-gateway" });
     expect(groupLabels("重启网关")).toContain("重启网关");
+
+    const telegramCmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-im-telegram");
+    expect(telegramCmd?.label).not.toMatch(/\bIM\b/);
+    expect(telegramCmd?.subtitle ?? "").not.toMatch(/\bIM\b/);
+    for (const query of ["/im/telegram", "telegram", "电报", "tg"]) {
+      expect(groupLabels(query)).toContain("消息接入 · Telegram");
+    }
 
     for (const cmd of COMMAND_PALETTE_COMMANDS) {
       expect(cmd.subtitle ?? "").not.toMatch(/^\/[a-z0-9/_-]+(?:\?[a-z0-9=&_-]+)?\s*·/i);

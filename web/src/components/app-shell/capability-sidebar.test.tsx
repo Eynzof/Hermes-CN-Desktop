@@ -337,7 +337,7 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-
     expect(screen.getByRole("link", { name: "QQ" }).querySelector('svg[data-im-platform="qq"]')).not.toBeNull();
     expect(screen.queryByRole("link", { name: "Telegram" })).toBeNull();
     expect(screen.getByRole("link", { name: "消息接入" }).getAttribute("title")).toBe(
-      "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话",
+      "接入飞书、微信、钉钉、企业微信、QQ 或 Telegram，在聊天工具里和 Hermes 对话",
     );
     expect(screen.queryByRole("link", { name: "企业微信" })).toBeNull();
 
@@ -411,6 +411,34 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-
     expect(screen.queryByTestId("sidebar-im-online-dot-dingtalk")).toBeNull();
     expect(screen.queryByTestId("sidebar-im-online-dot-wecom")).toBeNull();
     expect(screen.queryByTestId("sidebar-im-online-dot-qq")).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-telegram")).toBeNull();
+  });
+
+  it("shows Telegram under 消息接入 with online dot when imCapabilities.telegram is true and hides it when false", () => {
+    mocks.imCapabilities = { dingtalk: false, wecom: false, qqbot: false, telegram: true };
+    mocks.messagingPlatforms = [
+      MessagingPlatformInfo.parse({
+        id: "telegram",
+        name: "Telegram",
+        enabled: true,
+        configured: true,
+        gateway_running: true,
+        state: "connected",
+      }),
+    ];
+    renderSidebar("/im/telegram");
+
+    const telegramLink = screen.getByRole("link", { name: "Telegram" });
+    expect(telegramLink.getAttribute("href")).toBe("/im/telegram");
+    expect(telegramLink.getAttribute("data-active")).toBe("true");
+    expect(telegramLink.querySelector('svg[data-im-platform="telegram"]')).not.toBeNull();
+    expect(screen.getByTestId("sidebar-im-online-dot-telegram")).toBeTruthy();
+
+    cleanup();
+    mocks.imCapabilities = { dingtalk: false, wecom: false, qqbot: false, telegram: false };
+    renderSidebar("/im/telegram");
+    expect(screen.queryByRole("link", { name: "Telegram" })).toBeNull();
+    expect(screen.queryByTestId("sidebar-im-online-dot-telegram")).toBeNull();
   });
 
   it("P0: isolates per-profile messaging platforms and never lets non-default profiles fall back to status.gateway_platforms", () => {

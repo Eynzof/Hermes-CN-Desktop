@@ -37,6 +37,8 @@ describe("background-service helpers", () => {
     expect(imPlatformLabel("qqbot")).toBe("QQ");
     expect(imPlatformRoute("qqbot")).toBe("/im/qq");
     expect(imPlatformRoute("qq")).toBe("/im/qq");
+    expect(imPlatformLabel("telegram")).toBe("Telegram");
+    expect(imPlatformRoute("telegram")).toBe("/im/telegram");
 
     expect(platformHealthTone("connected")).toBe("ok");
     expect(platformHealthTone("connecting")).toBe("warn");
