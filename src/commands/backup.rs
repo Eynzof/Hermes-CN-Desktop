@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -13,8 +13,12 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::commands::restart::{self, RespawnOutcome};
 use crate::error::{AppError, AppResult};
+use crate::process::gateway_control::{self, GatewayTicketPurpose};
+use crate::process::lifecycle;
+use crate::process::managed_gateway::ManagedGatewayMeta;
+use crate::process::ws_dialer::BackendSnapshot;
 use crate::profile_name::{profile_has_core_identity, profile_is_tombstoned};
-use crate::state::AppState;
+use crate::state::{AppState, DashboardAuth};
 
 const BACKUP_SCHEMA_VERSION: u32 = 1;
 const BACKUP_KIND: &str = "hermes-profile-backup";
@@ -1352,7 +1356,7 @@ pub async fn backup_export_profile(
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct SoftSwitchRestoreOutcome {
     ok: bool,
     api_base_url: Option<String>,
@@ -1488,38 +1492,153 @@ fn validate_restored_profile_servable(
     Ok(())
 }
 
-fn soft_switch_restored_profile(
+const RESTORE_READY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Core's periodic profile scan can be 30s away. Pin the live control peer
+/// before requesting a scan, then exercise the same profile grant and local
+/// config read that the desktop needs immediately after switching.
+async fn rescan_and_read_restored_profile(
+    owner: &BackendSnapshot,
+    meta: Option<&ManagedGatewayMeta>,
+    profile: &str,
+    target_home: &Path,
+) -> AppResult<()> {
+    let DashboardAuth::NativeGateway(native) = &owner.auth else {
+        return Err(AppError::NotReady);
+    };
+    let endpoint = native.endpoint();
+    let base = Path::new(&owner.home_base);
+    let control_error =
+        |err: gateway_control::GatewayControlError| AppError::DashboardProbe(err.to_string());
+    endpoint.validate_local().map_err(control_error)?;
+    if endpoint.api_origin != owner.base_url
+        || !same_path(Path::new(endpoint.effective_control_home()), base)
+        || !same_path(Path::new(&endpoint.profile_id), base)
+    {
+        return Err(AppError::ProfileNotOwner);
+    }
+    let lifecycle::Probe::Ready(live) = lifecycle::probe(base).await? else {
+        return Err(AppError::NotReady);
+    };
+    if live.endpoint.instance_id != endpoint.instance_id
+        || live.endpoint.api_origin != endpoint.api_origin
+        || meta.is_some_and(|m| m.peer != live.peer || m.instance_id != endpoint.instance_id)
+    {
+        return Err(AppError::ProfileNotOwner);
+    }
+    let (reply, _) = gateway_control::lifecycle_request(
+        base,
+        "rescan-profiles",
+        serde_json::json!({}),
+        Some(&live.peer),
+        RESTORE_READY_TIMEOUT,
+    )
+    .await
+    .map_err(control_error)?;
+    if reply["multiplex"] == false
+        || !reply["served_profiles"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == profile))
+    {
+        return Err(AppError::NotReady);
+    }
+
+    let ticket = native
+        .mint_ticket(
+            GatewayTicketPurpose::NativeHttp,
+            Some(profile),
+            RESTORE_READY_TIMEOUT,
+        )
+        .await
+        .map_err(control_error)?;
+    let config = super::api_proxy::api_request_impl_native_gateway(
+        super::api_proxy::ApiRequestInput {
+            path: gateway_control::append_profile_query("/api/config", profile),
+            method: None,
+            headers: None,
+            body: None,
+        },
+        &endpoint.api_origin,
+        &ticket,
+        &target_home.to_string_lossy(),
+        &owner.home_base,
+    )
+    .await?;
+    if config.status != 200
+        || !serde_json::from_str::<serde_json::Value>(&config.body).is_ok_and(|v| v.is_object())
+    {
+        return Err(AppError::NotReady);
+    }
+    Ok(())
+}
+
+async fn soft_switch_restored_profile(
+    state: &AppState,
+    ctx: &ManagedImportContext,
+    target_profile: &str,
+    target_home: &Path,
+) -> AppResult<SoftSwitchRestoreOutcome> {
+    let (owner, meta) = {
+        let inner = state.inner.lock()?;
+        if verify_managed_import_context_locked(&inner, ctx).is_err()
+            || check_unified_managed_gateway_locked(&inner, &ctx.base).is_err()
+        {
+            return Ok(SoftSwitchRestoreOutcome::changed(target_profile));
+        }
+        let meta = inner
+            .dashboard_handle
+            .as_ref()
+            .and_then(|h| h.managed_gateway.clone());
+        (BackendSnapshot::capture(&inner), meta)
+    };
+    // A single deadline covers identify, rescan, ticket and the HTTP read.
+    let ready =
+        rescan_and_read_restored_profile(&owner, meta.as_ref(), target_profile, target_home);
+    if !matches!(
+        tokio::time::timeout(RESTORE_READY_TIMEOUT, ready).await,
+        Ok(Ok(()))
+    ) {
+        return Ok(SoftSwitchRestoreOutcome {
+            error: Some(format!("备份已恢复到新档案 {target_profile}，但网关尚未确认该档案可用。已保留当前档案，请稍后手动切换。")),
+            ..Default::default()
+        });
+    }
+    commit_restored_soft_switch(state, &ctx.base, target_profile, target_home, &owner)
+}
+
+impl SoftSwitchRestoreOutcome {
+    fn changed(profile: &str) -> Self {
+        Self {
+            error: Some(format!(
+                "备份已恢复到新档案 {profile}，但连接或当前档案已变更，已跳过自动切换。"
+            )),
+            ..Default::default()
+        }
+    }
+}
+
+fn commit_restored_soft_switch(
     state: &AppState,
     base: &Path,
     target_profile: &str,
     target_home: &Path,
+    owner: &BackendSnapshot,
 ) -> AppResult<SoftSwitchRestoreOutcome> {
     if let Err(reason) = validate_restored_profile_servable(base, target_profile, target_home) {
         return Ok(SoftSwitchRestoreOutcome {
-            ok: false,
-            api_base_url: None,
-            gateway_url: None,
-            profile_generation: None,
-            warning: None,
             error: Some(reason),
+            ..Default::default()
         });
     }
     let target_home_str = target_home.to_string_lossy().to_string();
     let sandbox_offline = crate::ui_store::artifact_sandbox_offline(&target_home_str);
     let mut inner = state.inner.lock()?;
-    if let Err(reason) = check_unified_managed_gateway_locked(&inner, base) {
-        return Ok(SoftSwitchRestoreOutcome {
-            ok: false,
-            api_base_url: None,
-            gateway_url: None,
-            profile_generation: None,
-            warning: None,
-            error: Some(reason),
-        });
+    if !owner.matches(&inner)
+        || super::profiles::require_named_profiles(&inner).is_err()
+        || check_unified_managed_gateway_locked(&inner, base).is_err()
+    {
+        return Ok(SoftSwitchRestoreOutcome::changed(target_profile));
     }
-    let sticky_warning = write_active_profile_sticky(base, target_profile)
-        .err()
-        .map(|err| format!("已恢复并切换，但写入 active_profile 失败：{err}"));
     inner.profile_generation = inner
         .profile_generation
         .checked_add(1)
@@ -1528,15 +1647,19 @@ fn soft_switch_restored_profile(
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home_str;
     restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
-    let outcome = SoftSwitchRestoreOutcome {
+    let mut outcome = SoftSwitchRestoreOutcome {
         ok: true,
         api_base_url: Some(inner.api_base_url.clone()),
         gateway_url: Some(inner.gateway_url.clone()),
         profile_generation: Some(committed_gen),
-        warning: sticky_warning,
+        warning: None,
         error: None,
     };
     drop(inner);
+    // RestartGuard still serializes profile switches while persisting the selection.
+    outcome.warning = write_active_profile_sticky(base, target_profile)
+        .err()
+        .map(|err| format!("已恢复并切换，但写入 active_profile 失败：{err}"));
     crate::gateway_telemetry::trigger_wake("profile");
     Ok(outcome)
 }
@@ -1943,46 +2066,26 @@ where
             ));
         }
         RestoreSwitchPlan::UnifiedSoftSwitch => {
+            // Publication is complete. Do not hold the cross-process lifecycle
+            // lock during the probe or restart a shared gateway on a failed read.
+            drop(lock);
             let outcome =
-                soft_switch_restored_profile(state, &base, &target_profile, &target_home)?;
-            if outcome.ok {
-                let mut result = base_result(
-                    true,
-                    outcome.api_base_url,
-                    outcome.gateway_url,
-                    None,
-                    None,
-                    None,
-                    Some(true),
-                    outcome.profile_generation,
-                );
-                if let Some(warning) = outcome.warning {
-                    result.warnings.push(warning);
-                }
-                return Ok(result);
+                soft_switch_restored_profile(state, &ctx, &target_profile, &target_home).await?;
+            // The UI treats ok=true without softSwitched as a completed restart.
+            let mut result = base_result(
+                outcome.ok,
+                outcome.api_base_url,
+                outcome.gateway_url,
+                None,
+                outcome.error,
+                None,
+                Some(outcome.ok),
+                outcome.profile_generation,
+            );
+            if let Some(warning) = outcome.warning {
+                result.warnings.push(warning);
             }
-            let still_managed = state
-                .inner
-                .lock()
-                .map(|inner| {
-                    inner.connection_mode == crate::connection::ConnectionMode::Managed
-                        && !inner.hermes_home_base.trim().is_empty()
-                        && same_path(Path::new(&inner.hermes_home_base), &base)
-                })
-                .unwrap_or(false);
-            if !still_managed {
-                return Ok(base_result(
-                    false,
-                    None,
-                    None,
-                    None,
-                    outcome.error,
-                    None,
-                    None,
-                    None,
-                ));
-            }
-            restart::stop_current_dashboard(state, &lock).await?;
+            return Ok(result);
         }
         RestoreSwitchPlan::ManagedRestartFallback => {}
     }
@@ -2067,6 +2170,19 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    #[cfg(unix)]
+    mod rescan;
+
+    struct EnvGuard(Option<std::ffi::OsString>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, v),
+                None => std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV),
+            }
+        }
+    }
 
     fn write(path: &Path, content: &str) {
         if let Some(parent) = path.parent() {
@@ -2772,7 +2888,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn soft_switch_restored_profile_switches_in_place_on_unified_gateway() {
+    fn commit_restored_soft_switch_preserves_the_unified_gateway() {
         let tmp = TempDir::new().unwrap();
         let base = tmp.path();
         let restored_home = base.join("profiles/restored-work");
@@ -2803,8 +2919,10 @@ mod tests {
         }
 
         assert!(is_unified_managed_gateway(&state).unwrap());
+        let owner = BackendSnapshot::capture(&state.inner.lock().unwrap());
         let outcome =
-            soft_switch_restored_profile(&state, base, "restored-work", &restored_home).unwrap();
+            commit_restored_soft_switch(&state, base, "restored-work", &restored_home, &owner)
+                .unwrap();
         assert!(outcome.ok);
         assert_eq!(
             outcome.api_base_url.as_deref(),
@@ -2910,8 +3028,9 @@ mod tests {
             inner.native_gateway = Some(native.clone());
         }
         assert!(!is_unified_managed_gateway(&state).unwrap());
+        let owner = BackendSnapshot::capture(&state.inner.lock().unwrap());
         let outcome =
-            soft_switch_restored_profile(&state, base, "restored-valid", &restored_with_cfg)
+            commit_restored_soft_switch(&state, base, "restored-valid", &restored_with_cfg, &owner)
                 .unwrap();
         assert!(
             !outcome.ok,
@@ -2938,9 +3057,15 @@ mod tests {
             inner.dashboard_handle = Some(handle);
             inner.native_gateway = Some(native);
         }
-        let bare_outcome =
-            soft_switch_restored_profile(&owned_state, base, "restored-bare-cron", &bare_cron_home)
-                .unwrap();
+        let owned = BackendSnapshot::capture(&owned_state.inner.lock().unwrap());
+        let bare_outcome = commit_restored_soft_switch(
+            &owned_state,
+            base,
+            "restored-bare-cron",
+            &bare_cron_home,
+            &owned,
+        )
+        .unwrap();
         assert!(
             !bare_outcome.ok,
             "must refuse soft switch when restored dir has no Core identity marker"
@@ -2955,9 +3080,14 @@ mod tests {
             let mut inner = owned_state.inner.lock().unwrap();
             inner.hermes_home_base = other_base.to_string_lossy().to_string();
         }
-        let mismatch_outcome =
-            soft_switch_restored_profile(&owned_state, base, "restored-valid", &restored_with_cfg)
-                .unwrap();
+        let mismatch_outcome = commit_restored_soft_switch(
+            &owned_state,
+            base,
+            "restored-valid",
+            &restored_with_cfg,
+            &owned,
+        )
+        .unwrap();
         assert!(!mismatch_outcome.ok);
         assert!(!active_profile_sticky_path(base).exists());
         assert_eq!(owned_state.inner.lock().unwrap().current_profile, "default");
@@ -3099,15 +3229,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn r4_p2_1_lifecycle_lock_failure_discards_hidden_staging_dir() {
-        struct EnvGuard(Option<std::ffi::OsString>);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(v) => std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, v),
-                    None => std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV),
-                }
-            }
-        }
         let tmp = TempDir::new().unwrap();
         let _env_guard = EnvGuard(std::env::var_os(crate::process::runtime::RUNTIME_ROOT_ENV));
         std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, tmp.path());
@@ -3191,15 +3312,6 @@ mod tests {
     #[serial_test::serial]
     async fn r6_p0_1_and_p0_2_sanitizes_cloned_ui_store_active_profile_and_aborts_when_profile_switched_during_import(
     ) {
-        struct EnvGuard(Option<std::ffi::OsString>);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(v) => std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, v),
-                    None => std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV),
-                }
-            }
-        }
         let tmp = TempDir::new().unwrap();
         let _env_guard = EnvGuard(std::env::var_os(crate::process::runtime::RUNTIME_ROOT_ENV));
         std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, tmp.path());
@@ -3302,11 +3414,11 @@ mod tests {
             run_backup_import_profile(&state_ok, None, move || async move { Ok(Some(zip_clone2)) })
                 .await
                 .unwrap();
-        assert!(
-            restored.ok,
-            "normal import should succeed: {:?}",
-            restored.error
-        );
+        // This fixture has no running gateway. Disk normalization must hold
+        // even when the new profile cannot be activated yet.
+        assert!(!restored.ok);
+        assert_eq!(restored.soft_switched, Some(false));
+        assert_eq!(state_ok.inner.lock().unwrap().current_profile, "alpha");
         let target_home = managed_home.join("profiles/restored-work");
         let snap = crate::ui_store::snapshot(&target_home.to_string_lossy()).unwrap();
         assert_eq!(
