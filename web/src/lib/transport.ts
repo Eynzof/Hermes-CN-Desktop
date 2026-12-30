@@ -273,6 +273,8 @@ export async function fetchDevSessionToken(): Promise<string | undefined> {
 export interface ExternalRequestInit extends RequestInit {
   redactSecrets?: readonly string[];
   omitErrorBody?: boolean;
+  /** When set, reject any HTTP status other than this exact status code (e.g. 200). */
+  expectedStatus?: number;
 }
 
 /** Diagnostics must inspect non-JSON/failed replies without logging provider data to debugBus. */
@@ -357,7 +359,7 @@ export async function fetchExternalJSON<T>(
   if (isDemoMode()) {
     throw new Error("演示模式已拦截外部网络请求");
   }
-  const { redactSecrets, omitErrorBody, ...fetchInit } = init ?? {};
+  const { redactSecrets, omitErrorBody, expectedStatus, ...fetchInit } = init ?? {};
   const headers = (fetchInit.headers as Record<string, string>) ?? {};
   const safeUrl = sanitizeTransportText(url, redactSecrets);
   const externalRequest = window.hermesDesktop?.externalRequest;
@@ -374,7 +376,7 @@ export async function fetchExternalJSON<T>(
       signal,
     );
     throwIfAborted(signal);
-    if (!result.ok) {
+    if (!result.ok || (expectedStatus !== undefined && result.status !== expectedStatus)) {
       const safeBody = sanitizeErrorBody(result.body, { redactSecrets, omitErrorBody });
       reportRestFailure(fetchInit.method ?? "GET", safeUrl, result.status, safeBody);
       throw new Error(`HTTP ${result.status}: ${safeBody}`);
@@ -386,7 +388,7 @@ export async function fetchExternalJSON<T>(
   try {
     return await fetchExternalBrowser(url, { ...fetchInit, headers }, async res => {
       receivedResponse = true;
-      if (!res.ok) {
+      if (!res.ok || (expectedStatus !== undefined && res.status !== expectedStatus)) {
         const safeBody = sanitizeErrorBody(await res.text(), { redactSecrets, omitErrorBody });
         reportRestFailure(fetchInit.method ?? "GET", safeUrl, res.status, safeBody);
         throw new Error(`HTTP ${res.status}: ${safeBody}`);

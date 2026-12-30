@@ -682,7 +682,7 @@ describe("usage window and consent", () => {
     writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, start);
     mockedGetTurnStatsWindow.mockResolvedValue([row]);
     let release!: () => void;
-    const reply = new Promise<void>((resolve) => { release = resolve; });
+    const reply = new Promise<Record<string, never>>((resolve) => { release = () => resolve({}); });
     mockedFetch.mockReturnValueOnce(reply);
     const sending = sendTokenUsageTelemetryIfDue(end);
     await vi.waitFor(() => expect(mockedFetch).toHaveBeenCalledTimes(1));

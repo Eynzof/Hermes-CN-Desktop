@@ -164,6 +164,34 @@ export function safeWriteUiValue(key: string, value: unknown): boolean {
   }
 }
 
+export function safeWriteUiValueDurable(key: string, value: unknown): Promise<boolean> {
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(uiStore, "writeUiValueDurable") &&
+      typeof uiStore.writeUiValueDurable === "function"
+    ) {
+      return uiStore.writeUiValueDurable(key, value);
+    }
+    return Promise.resolve(safeWriteUiValue(key, value));
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+export function safePeekUiValue(key: string): unknown {
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(uiStore, "peekUiValue") &&
+      typeof uiStore.peekUiValue === "function"
+    ) {
+      return uiStore.peekUiValue(key);
+    }
+    return safeReadUiValue<unknown>(key, undefined);
+  } catch {
+    return undefined;
+  }
+}
+
 export function safeRemoveUiValue(key: string): boolean {
   try {
     return Object.prototype.hasOwnProperty.call(uiStore, "removeUiValue") &&
@@ -312,14 +340,24 @@ export function isIpLiteral(raw: string): boolean {
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const FALLBACK_ID_PATTERN = /^[a-z0-9]{6,16}-[a-z0-9]{4,16}$/;
+const FALLBACK_ID_PATTERN = /^fb-([a-z0-9]{7,12})-[a-z0-9]{8,16}$/;
+const MIN_FALLBACK_TS_MS = Date.UTC(2020, 0, 1);
+const MAX_FALLBACK_TS_MS = Date.UTC(2100, 0, 1);
 
-/** Validates that a restored monthly device_id matches our client-generated format. */
+/**
+ * Validates that a restored monthly device_id matches our strict client-generated
+ * format (RFC UUID or explicit `fb-<base36-ts>-<rand>` fallback with valid epoch).
+ * Rejects arbitrary slugs (e.g. `sample-project`), IP literals, and oversized values.
+ */
 export function isValidGeneratedDeviceId(raw: unknown): raw is string {
   if (typeof raw !== "string") return false;
   const id = raw.trim();
   if (!id || id.length > 64 || isIpLiteral(id)) return false;
-  return UUID_PATTERN.test(id) || FALLBACK_ID_PATTERN.test(id);
+  if (UUID_PATTERN.test(id)) return true;
+  const fbMatch = FALLBACK_ID_PATTERN.exec(id);
+  if (!fbMatch) return false;
+  const ts = parseInt(fbMatch[1]!, 36);
+  return Number.isSafeInteger(ts) && ts >= MIN_FALLBACK_TS_MS && ts <= MAX_FALLBACK_TS_MS;
 }
 
 export function __resetTelemetryGateForTests(): void {

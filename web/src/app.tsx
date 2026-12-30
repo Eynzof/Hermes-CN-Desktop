@@ -301,7 +301,7 @@ export function App() {
     hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
   }, [hydrateTheme]);
   useEffect(() => startRemoteConfigPoller(), []);
-  useRouteVisitTelemetry(location.pathname, !isFirstRunGuide);
+  useRouteVisitTelemetry(location.pathname, !isFirstRunGuide && keepingWorkbench);
   useEffect(() => {
     if (isFirstRunGuide) return;
     const check = () => {

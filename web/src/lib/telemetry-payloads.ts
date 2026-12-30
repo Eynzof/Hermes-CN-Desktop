@@ -14,6 +14,7 @@ import {
   type TelemetryFeatureItem,
 } from "./telemetry-features";
 import { isIpLiteral, TELEMETRY_SCHEMA_VERSION } from "./telemetry-gate";
+import { validatePendingTokenBatch } from "./telemetry-store";
 import {
   classifyMirrorSource,
   MAX_STABILITY_BUCKETS,
@@ -513,21 +514,29 @@ export function buildTokenUsageTelemetryPayload(
 
 export function buildTokenUsagePayloadFromFrozen(input: {
   deviceId: string;
+  batchId?: string;
   periodStartMs: number;
   periodEndMs: number;
   totals: TokenUsageTelemetryMetrics;
   models: TokenUsageTelemetryModel[];
 }): TokenUsageDailyTelemetryPayload | null {
-  if (!input.totals || input.totals.turns <= 0) return null;
-  const start = safeIntRange(input.periodStartMs, 0, Number.MAX_SAFE_INTEGER);
-  const end = Math.max(start, safeIntRange(input.periodEndMs, 0, Number.MAX_SAFE_INTEGER));
+  // R2 P1-2: Enforce deep whitelist, safe-int, detail <= total, and strict
+  // provider/model normalization at serialization time as well as hydration.
+  const validated = validatePendingTokenBatch({
+    batchId: input.batchId ?? "frozen",
+    periodStartMs: input.periodStartMs,
+    periodEndMs: input.periodEndMs,
+    totals: input.totals,
+    models: input.models,
+  });
+  if (!validated) return null;
   return {
     event: "token_usage_daily",
     ...basePayload(input.deviceId),
-    period_start_ms: start,
-    period_end_ms: end,
-    totals: input.totals,
-    models: input.models.slice(0, MAX_TOKEN_USAGE_MODELS),
+    period_start_ms: validated.periodStartMs,
+    period_end_ms: validated.periodEndMs,
+    totals: validated.totals,
+    models: validated.models.slice(0, MAX_TOKEN_USAGE_MODELS),
   };
 }
 

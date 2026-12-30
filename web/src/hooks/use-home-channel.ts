@@ -29,7 +29,7 @@ import {
   isCurrentProfileGeneration,
 } from "@/lib/session-profile";
 import { deleteJSON, fetchJSON, putJSON } from "@/lib/transport";
-import { recordFeatureUsed } from "@/lib/telemetry-features";
+import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import {
   assertWriteFence,
   captureWriteFence,
@@ -186,6 +186,7 @@ export function useSetHomeChannel(options?: { profile?: string }) {
     },
     onSuccess: (data, variables) => {
       recordFeatureUsed("im_home_channel");
+      setFeatureConfigured("im_home_channel", true);
       const originConn =
         variables.fence?.connectionScope ??
         variables.expectedConnectionScope ??
@@ -235,7 +236,7 @@ export function useClearHomeChannel(options?: { profile?: string }) {
       return response;
     },
     onSuccess: (data, variables) => {
-      recordFeatureUsed("im_home_channel");
+      setFeatureConfigured("im_home_channel", false);
       const originConn =
         variables.fence?.connectionScope ??
         variables.expectedConnectionScope ??

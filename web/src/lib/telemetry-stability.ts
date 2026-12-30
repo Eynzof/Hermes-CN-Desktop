@@ -1,12 +1,17 @@
 // Schema v3 stability & update outcome local aggregation (`stability_daily` & `update_outcome`).
 //
 // Strict parity with `hermes-hub-infra/internal/telemetry/report.go` & `docs/PROTOCOL.md`.
-// Only closed-enum snake_case error codes are ever recorded — zero stack traces,
-// raw messages, URLs, paths, or user content. Persists device-wide inside global `v3`
-// storage (`hermes.telemetry-monthly-id`) so opt-out and delivery stay uniform across
-// profiles (P1-1), freezes pending batches across lost responses (P1-4), and cancels
-// active update stages on any gate change (P1-2).
+// Persists device-wide inside global `v3` storage, freezes pending batches durably
+// before POST (R2 P1-4), records UTC receipt day on 200 (R2 P1-3), prioritizes
+// explicit update check requests over stale targets (P2-6), and tracks window/document
+// lifecycle listeners independently (P2-8).
 import type { SoftwareUpdateComponent, SoftwareUpdateState } from "@hermes/protocol";
+import {
+  STABILITY_ERROR_CODES,
+  UPDATE_ERROR_CODES,
+  VALID_STABILITY_CATEGORIES,
+  type StabilityCategory,
+} from "./telemetry-catalog";
 import {
   canRecordTelemetry,
   getTelemetryToggleEpoch,
@@ -16,14 +21,20 @@ import {
   subscribeTelemetryGateChange,
 } from "./telemetry-gate";
 import {
+  clearPendingBatchUnpersisted,
   LEGACY_STABILITY_BUCKET_KEY,
   LEGACY_STABILITY_LAST_REPORTED_KEY,
+  markPendingBatchUnpersisted,
   randomBatchId,
   readGlobalV3State,
+  telemetryUtcDay,
   updateGlobalV3State,
+  updateGlobalV3StateDurable,
   type StoredPendingStabilityBatch,
   type StoredStabilityBucket,
 } from "./telemetry-store";
+
+export { STABILITY_ERROR_CODES, UPDATE_ERROR_CODES, type StabilityCategory };
 
 /** Legacy per-profile keys retained only as exported references / cleanup targets. */
 export const TELEMETRY_STABILITY_BUCKET_KEY = LEGACY_STABILITY_BUCKET_KEY;
@@ -36,56 +47,6 @@ export type UpdateOutcomeComponent = "shell" | "runtime" | "ui";
 export type UpdateOutcomeStage = "check" | "download" | "verify" | "install";
 export type UpdateOutcomeResult = "success" | "failed" | "fallback" | "cancelled";
 export type UpdateMirrorSource = "cnb" | "r2" | "github" | "hub" | "unknown";
-
-export type StabilityCategory =
-  | "rust_panic"
-  | "frontend_boundary"
-  | "core_crash"
-  | "ws_disconnect"
-  | "turn_error";
-
-export const UPDATE_ERROR_CODES: ReadonlySet<string> = new Set([
-  "update_check_failed",
-  "update_download_failed",
-  "update_verify_failed",
-  "update_install_failed",
-  "update_bridge_error",
-  "update_draft_save_failed",
-  "update_unknown_error",
-]);
-
-export const STABILITY_ERROR_CODES: ReadonlySet<string> = new Set([
-  "render_error",
-  "type_error",
-  "range_error",
-  "reference_error",
-  "syntax_error",
-  "chunk_load_error",
-  "ws_connection_lost",
-  "ws_protocol_error",
-  "ws_auth_failed",
-  "ws_connect_failed",
-  "turn_stream_error",
-  "turn_rate_limit",
-  "turn_timeout",
-  "turn_auth_error",
-  "turn_network_error",
-  "turn_context_overflow",
-  "turn_provider_error",
-  "turn_unknown_error",
-  "core_unreachable",
-  "core_crash_exit",
-  ...UPDATE_ERROR_CODES,
-  "unknown_error",
-]);
-
-const VALID_STABILITY_CATEGORIES = new Set<string>([
-  "rust_panic",
-  "frontend_boundary",
-  "core_crash",
-  "ws_disconnect",
-  "turn_error",
-]);
 
 const CODE_PATTERN = /^[a-z0-9_]{1,48}$/;
 
@@ -114,9 +75,6 @@ function safeHostname(raw: string | undefined): string {
   }
 }
 
-// Compile-time brand isolation: derive official mirror hostnames strictly from
-// `__DESKTOP_IDENTITY__` when `communityFeaturesEnabled === true` so isolated
-// builds embed zero brand host literals in this module.
 const OFFICIAL_HUB_HOST = __DESKTOP_IDENTITY__.communityFeaturesEnabled
   ? safeHostname(__DESKTOP_IDENTITY__.telemetryUrl)
   : "";
@@ -210,7 +168,8 @@ let dirtyDeltas = new Map<string, StabilityErrorBucket>();
 let dirtyEpoch = -1;
 let dirtyGeneration = -1;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
-let lifecycleInstalled = false;
+let windowLifecycleInstalled = false;
+let documentLifecycleInstalled = false;
 
 function cancelPersistTimer(): void {
   if (persistTimer !== null) {
@@ -298,19 +257,29 @@ export function flushStabilityTelemetryBucket(now = Date.now()): void {
   } catch {}
 }
 
+const onWindowStabilityFlush = () => flushStabilityTelemetryBucket();
+const onDocumentStabilityVisibilityFlush = () => {
+  try {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      flushStabilityTelemetryBucket();
+    }
+  } catch {}
+};
+
 function ensureLifecycleFlush(): void {
-  if (lifecycleInstalled) return;
-  const onFlush = () => flushStabilityTelemetryBucket();
-  const winInstalled =
-    safeAddWindowListener("pagehide", onFlush) && safeAddWindowListener("beforeunload", onFlush);
-  safeAddDocumentListener("visibilitychange", () => {
-    try {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        flushStabilityTelemetryBucket();
-      }
-    } catch {}
-  });
-  if (winInstalled) lifecycleInstalled = true;
+  if (!windowLifecycleInstalled) {
+    if (
+      safeAddWindowListener("pagehide", onWindowStabilityFlush) &&
+      safeAddWindowListener("beforeunload", onWindowStabilityFlush)
+    ) {
+      windowLifecycleInstalled = true;
+    }
+  }
+  if (!documentLifecycleInstalled) {
+    if (safeAddDocumentListener("visibilitychange", onDocumentStabilityVisibilityFlush)) {
+      documentLifecycleInstalled = true;
+    }
+  }
 }
 
 function schedulePersist(): void {
@@ -322,7 +291,6 @@ function schedulePersist(): void {
   }, TELEMETRY_STABILITY_FLUSH_INTERVAL_MS);
 }
 
-/** Record a closed-enum stability error counter into the bounded device-wide bucket. */
 export function recordStabilityError(category: StabilityCategory, errorCode: string): void {
   try {
     if (!VALID_STABILITY_CATEGORIES.has(category) || !canRecordTelemetry()) return;
@@ -363,19 +331,22 @@ export function snapshotStabilityErrorsForReport(): {
   return { errors, counts };
 }
 
-/** Freeze a bounded pending stability batch inside global `v3` storage (P1-4). */
-export function freezeStabilityPendingBatch(input: {
+/** Durably freeze a bounded pending stability batch before POST (R2 P1-4). */
+export async function freezeStabilityPendingBatchDurable(input: {
   periodStartMs: number;
   periodEndMs: number;
   now: number;
-}): StoredPendingStabilityBatch | null {
+}): Promise<{ batch: StoredPendingStabilityBatch; durable: boolean } | null> {
   if (!canRecordTelemetry()) return null;
-  flushStabilityTelemetryBucket(input.now);
   const existingPending = readGlobalV3State().stabilityPending;
-  if (existingPending) return existingPending;
+  if (existingPending) return { batch: existingPending, durable: true };
 
+  syncDirtyState();
   const { errors } = snapshotStabilityErrorsForReport();
   if (errors.length === 0) return null;
+  const pendingDirty = new Map(dirtyDeltas);
+  cancelPersistTimer();
+  dirtyDeltas.clear();
 
   const batch: StoredPendingStabilityBatch = {
     batchId: randomBatchId(),
@@ -384,9 +355,19 @@ export function freezeStabilityPendingBatch(input: {
     errors: errors.map((e) => ({ ...e })),
   };
 
-  const froze = updateGlobalV3State((current) => {
+  markPendingBatchUnpersisted(batch.batchId);
+  const durable = await updateGlobalV3StateDurable((current) => {
     if (current.stabilityPending) return current;
     const live = parseStoredBuckets(current.stability);
+    for (const [k, delta] of pendingDirty) {
+      const existing = live.get(k);
+      if (!existing && live.size >= MAX_STABILITY_BUCKETS) continue;
+      live.set(k, {
+        category: delta.category,
+        error_code: delta.error_code,
+        count: clampCount((existing?.count ?? 0) + delta.count),
+      });
+    }
     for (const item of batch.errors) {
       if (!VALID_STABILITY_CATEGORIES.has(item.category)) continue;
       const key = bucketKey(item.category as StabilityCategory, sanitizeStabilityErrorCode(item.error_code));
@@ -396,14 +377,36 @@ export function freezeStabilityPendingBatch(input: {
       if (remaining <= 0) live.delete(key);
       else live.set(key, { ...existing, count: remaining });
     }
-    return {
-      ...current,
-      stability: serializeBucketMap(live),
-      stabilityPending: batch,
-    };
+    return { ...current, stability: serializeBucketMap(live), stabilityPending: batch };
   }, input.now);
 
-  return froze ? (readGlobalV3State().stabilityPending ?? batch) : null;
+  if (durable) clearPendingBatchUnpersisted(batch.batchId);
+  return { batch: readGlobalV3State().stabilityPending ?? batch, durable };
+}
+
+export async function persistExistingStabilityPendingDurable(
+  batch: StoredPendingStabilityBatch,
+  now: number,
+  clearRetry = false,
+): Promise<boolean> {
+  markPendingBatchUnpersisted(batch.batchId);
+  const durable = await updateGlobalV3StateDurable((current) => {
+    const { stabilityRetry: _r, ...rest } = current;
+    return {
+      ...(clearRetry ? rest : current),
+      stabilityPending: batch,
+    };
+  }, now);
+  if (durable) clearPendingBatchUnpersisted(batch.batchId);
+  return durable;
+}
+
+/** Discard a corrupt, empty, pre-consent, or unshrinkable stability batch WITHOUT advancing cursor. */
+export function discardStabilityPendingBatch(now = Date.now()): void {
+  updateGlobalV3State((current) => {
+    const { stabilityPending: _p, stabilityRetry: _r, ...rest } = current;
+    return rest;
+  }, now);
 }
 
 export function acknowledgeStabilityPendingBatch(batchId: string, now = Date.now()): boolean {
@@ -415,8 +418,13 @@ export function acknowledgeStabilityPendingBatch(batchId: string, now = Date.now
     acked = true;
     const nextCursor = Math.max(current.stabilityLastSentAt ?? 0, pending.periodEndMs);
     const { stabilityPending: _p, stabilityRetry: _r, ...rest } = current;
-    return { ...rest, stabilityLastSentAt: nextCursor };
+    return {
+      ...rest,
+      stabilityLastSentAt: nextCursor,
+      stabilityLastReceiptUtcDay: telemetryUtcDay(now),
+    };
   }, now);
+  if (acked) clearPendingBatchUnpersisted(batchId);
   return acked;
 }
 
@@ -427,9 +435,10 @@ let activeUpdateStage: {
   startedAt: number;
   component: UpdateOutcomeComponent;
   explicitComponent: boolean;
+  fromExplicitRequest: boolean;
 } | null = null;
 let pendingCheckComponent: UpdateOutcomeComponent | null = null;
-let gateUnsubscribed = false;
+let gateSubscribed = false;
 
 export function invalidateActiveUpdateStage(): void {
   activeUpdateStage = null;
@@ -437,8 +446,8 @@ export function invalidateActiveUpdateStage(): void {
 }
 
 function ensureUpdateGateSubscription(): void {
-  if (gateUnsubscribed) return;
-  gateUnsubscribed = true;
+  if (gateSubscribed) return;
+  gateSubscribed = true;
   subscribeTelemetryGateChange(() => {
     invalidateActiveUpdateStage();
   });
@@ -467,7 +476,7 @@ function phaseToStage(phase: SoftwareUpdateState["phase"]): UpdateOutcomeStage |
   return null;
 }
 
-/** Remember which component was requested in `checkSoftwareUpdate(component)`. */
+/** Remember which component was explicitly requested in `checkSoftwareUpdate(component)`. */
 export function markSoftwareUpdateCheckRequested(component: SoftwareUpdateComponent = "all"): void {
   ensureUpdateGateSubscription();
   if (!canRecordTelemetry()) {
@@ -479,10 +488,10 @@ export function markSoftwareUpdateCheckRequested(component: SoftwareUpdateCompon
 
 /**
  * Transition observer called from `acceptSoftwareUpdateState(next)`.
- * - Enforces eligible start & gate continuity (P1-2): never tracks or emits when
- *   telemetry is blocked (including non-replay `#/guide`), and requires an eligible
- *   start for every terminal outcome.
- * - Carries requested check component and tracks same-phase component switches.
+ * - Enforces eligible start & gate continuity (P1-2).
+ * - Prioritizes an explicit check request (e.g. `ui`) over stale targets carried
+ *   into `checking` from a previous check, and resets the explicit request on
+ *   completion or cancellation (P2-6).
  */
 export function observeSoftwareUpdateTransition(
   prev: SoftwareUpdateState,
@@ -498,7 +507,6 @@ export function observeSoftwareUpdateTransition(
   const prevStage = phaseToStage(prev.phase);
   const nextStage = phaseToStage(next.phase);
 
-  // Follow same-phase component changes (e.g. downloading runtime -> downloading ui).
   if (prev.phase === next.phase) {
     if (nextStage && activeUpdateStage && activeUpdateStage.stage === nextStage) {
       const nextExplicit = explicitComponentOf(next.currentComponent);
@@ -509,6 +517,7 @@ export function observeSoftwareUpdateTransition(
           startedAt: now,
           component: nextExplicit,
           explicitComponent: true,
+          fromExplicitRequest: false,
         };
         return {
           component: finished.component,
@@ -524,18 +533,30 @@ export function observeSoftwareUpdateTransition(
   }
 
   if (nextStage) {
+    if (nextStage === "check" && pendingCheckComponent) {
+      // P2-6: Explicit request (e.g. `checkSoftwareUpdate("ui")`) overrides stale targets.
+      activeUpdateStage = {
+        stage: "check",
+        startedAt: now,
+        component: pendingCheckComponent,
+        explicitComponent: true,
+        fromExplicitRequest: true,
+      };
+      pendingCheckComponent = null;
+      return null;
+    }
+    pendingCheckComponent = null;
     const resolved = resolveStateComponent(next);
-    const component =
-      nextStage === "check" && !resolved.explicit && pendingCheckComponent
-        ? pendingCheckComponent
-        : resolved.component;
-    const explicitComponent =
-      resolved.explicit || (nextStage === "check" && pendingCheckComponent !== null);
-    activeUpdateStage = { stage: nextStage, startedAt: now, component, explicitComponent };
+    activeUpdateStage = {
+      stage: nextStage,
+      startedAt: now,
+      component: resolved.component,
+      explicitComponent: resolved.explicit,
+      fromExplicitRequest: false,
+    };
     return null;
   }
 
-  // Require an eligible start for any terminal outcome.
   if (!prevStage || !activeUpdateStage || activeUpdateStage.stage !== prevStage) {
     invalidateActiveUpdateStage();
     return null;
@@ -544,13 +565,15 @@ export function observeSoftwareUpdateTransition(
   const startedAt = activeUpdateStage.startedAt;
   const nextExplicit = explicitComponentOf(next.currentComponent);
   const nextResolved = resolveStateComponent(next);
-  const component: UpdateOutcomeComponent = nextExplicit
-    ? nextExplicit
-    : activeUpdateStage.explicitComponent
-      ? activeUpdateStage.component
-      : nextResolved.explicit
-        ? nextResolved.component
-        : activeUpdateStage.component;
+  const component: UpdateOutcomeComponent = activeUpdateStage.fromExplicitRequest
+    ? activeUpdateStage.component
+    : nextExplicit
+      ? nextExplicit
+      : activeUpdateStage.explicitComponent
+        ? activeUpdateStage.component
+        : nextResolved.explicit
+          ? nextResolved.component
+          : activeUpdateStage.component;
   invalidateActiveUpdateStage();
 
   const durationMs = Math.max(0, Math.min(3_600_000, Math.trunc(now - startedAt)));
@@ -603,5 +626,7 @@ export function __resetStabilityTelemetryForTests(): void {
   dirtyDeltas.clear();
   dirtyEpoch = -1;
   dirtyGeneration = -1;
+  windowLifecycleInstalled = false;
+  documentLifecycleInstalled = false;
   invalidateActiveUpdateStage();
 }

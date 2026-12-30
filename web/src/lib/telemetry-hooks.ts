@@ -8,6 +8,7 @@ import {
   canRecordTelemetry,
   safeAddWindowListener,
   safeIsDemoMode,
+  safeReadUiValue,
   safeRemoveWindowListener,
   safeSubscribeUiStore,
   subscribeTelemetryGateChange,
@@ -33,11 +34,24 @@ function isBrowserOnline(): boolean {
   return typeof navigator === "undefined" || navigator.onLine !== false;
 }
 
+function activeProfileScope(): string {
+  const runtimeProfile =
+    typeof window !== "undefined" && typeof window.__HERMES_RUNTIME__?.currentProfile === "string"
+      ? window.__HERMES_RUNTIME__.currentProfile.trim()
+      : "";
+  if (runtimeProfile) return runtimeProfile;
+  const stored = safeReadUiValue<unknown>("hermes.active-profile", "");
+  return typeof stored === "string" && stored.trim() ? stored.trim() : "default";
+}
+
 /**
  * Centralized >= 3s canonical route visit observer (used once in `App`).
- * Only starts when mounted, visible, online, and permitted by the unified
- * telemetry gate; immediately cancels on hide, offline, opt-out, guide block,
- * or Demo entry and starts a fresh 3s dwell if eligibility returns.
+ * - Starts only when route is displayed (`enabled`, excluding OfflineShell),
+ *   visible, online, and permitted by the unified telemetry gate.
+ * - Preserves an active dwell timer across unrelated `ui-store` mutations
+ *   (e.g. composer draft saves) while eligibility stays true (P2-5).
+ * - Immediately cancels on hide, offline, opt-out, guide block, or Demo entry
+ *   and requires a fresh 3s dwell if eligibility returns.
  */
 export function useRouteVisitTelemetry(pathname: string, enabled: boolean): void {
   useEffect(() => {
@@ -58,8 +72,16 @@ export function useRouteVisitTelemetry(pathname: string, enabled: boolean): void
       enabled && isAppVisible() && isBrowserOnline() && !safeIsDemoMode() && canRecordTelemetry();
 
     const syncTimer = () => {
-      clearTimer();
-      if (recorded || !isEligibleNow()) return;
+      if (recorded) {
+        clearTimer();
+        return;
+      }
+      if (!isEligibleNow()) {
+        clearTimer();
+        return;
+      }
+      // Keep running timer intact while eligibility remains unchanged (P2-5).
+      if (timer !== null) return;
       timer = setTimeout(() => {
         timer = null;
         if (recorded || !isEligibleNow()) return;
@@ -102,7 +124,12 @@ export function trackChatPromptSubmission(text: string, retry = false): void {
   } catch {}
 }
 
-/** Records model-capability signals when a chat turn completes (`model_local_llm`, `model_moa`, `model_oauth_sub`). */
+type OAuthCacheRow = { id?: string; route_slugs?: string[]; status?: { logged_in?: boolean } };
+
+/**
+ * Records model-capability signals when a chat turn completes.
+ * Reads ONLY the active profile's scoped OAuth cache (never another profile's cache, P2-7).
+ */
 export function trackCompletedTurnProvider(provider: string | undefined): void {
   try {
     if (!canRecordTelemetry()) return;
@@ -116,31 +143,46 @@ export function trackCompletedTurnProvider(provider: string | undefined): void {
       recordFeatureUsed("model_moa");
       return;
     }
-    for (const [, list] of queryClient.getQueriesData<
-      Array<{ id?: string; route_slugs?: string[]; status?: { logged_in?: boolean } }>
-    >({ queryKey: ["oauth-providers"] })) {
-      if (!Array.isArray(list)) continue;
-      if (
-        list.some(
-          (p) =>
-            p?.status?.logged_in === true &&
-            (p.id === clean || (Array.isArray(p.route_slugs) && p.route_slugs.includes(clean))),
-        )
-      ) {
-        recordFeatureUsed("model_oauth_sub");
-        return;
-      }
+    const profile = activeProfileScope();
+    const list =
+      queryClient.getQueryData<OAuthCacheRow[]>(["oauth-providers", profile]) ??
+      queryClient.getQueryData<OAuthCacheRow[]>(["oauth-providers"]);
+    if (!Array.isArray(list)) return;
+    if (
+      list.some(
+        (p) =>
+          p?.status?.logged_in === true &&
+          (p.id === clean || (Array.isArray(p.route_slugs) && p.route_slugs.includes(clean))),
+      )
+    ) {
+      recordFeatureUsed("model_oauth_sub");
     }
   } catch {}
 }
 
 const WEB_EXECUTION_TOOLS = new Set(["web", "web_search", "web_extract", "web_fetch", "fetch", "fetch_url"]);
+const BROWSER_EXECUTION_TOOLS = new Set([
+  "browser",
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_click",
+  "browser_type",
+  "browser_scroll",
+  "browser_back",
+  "browser_press",
+  "browser_close",
+  "browser_get_images",
+  "browser_vision",
+  "browser_console",
+  "browser_open",
+  "browser_exec",
+  "browser_screenshot",
+]);
 const IMAGE_GEN_EXECUTION_TOOLS = new Set(["image_generate", "generate_image", "image_gen"]);
 
 /**
- * Records real execution of allowlisted built-in capability tools (`web_search`,
- * `browser_auto`, `image_gen`) on gateway `tool.start` events — strictly separate
- * from settings toggles. Never retains raw tool names or arguments.
+ * Records real execution of strictly allowlisted built-in capability tools
+ * (`web_search`, `browser_auto`, `image_gen`) on gateway `tool.start` events (P2-7).
  */
 export function trackToolExecutionStart(payload: unknown): void {
   try {
@@ -151,7 +193,7 @@ export function trackToolExecutionStart(payload: unknown): void {
     if (!key) return;
     if (WEB_EXECUTION_TOOLS.has(key)) {
       recordFeatureUsed("web_search");
-    } else if (key === "browser" || key.startsWith("browser_")) {
+    } else if (BROWSER_EXECUTION_TOOLS.has(key)) {
       recordFeatureUsed("browser_auto");
     } else if (IMAGE_GEN_EXECUTION_TOOLS.has(key)) {
       recordFeatureUsed("image_gen");
@@ -159,7 +201,6 @@ export function trackToolExecutionStart(payload: unknown): void {
   } catch {}
 }
 
-/** Records closed-enum turn error stability counter without ever keeping raw message text. */
 export function trackTurnStabilityError(message: unknown): void {
   try {
     if (!canRecordTelemetry()) return;

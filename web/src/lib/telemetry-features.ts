@@ -1,11 +1,19 @@
 // 51-feature closed-enum local aggregator for Schema v3 (`feature_usage_daily`).
 //
 // Strict 1:1 parity with `hermes-hub-infra/internal/telemetry/catalog.go:5-57` and
-// `docs/PROTOCOL.md`. Never records custom names, prompts, URLs, session IDs,
-// project IDs, or local paths. Persists device-wide inside global `v3` storage
-// (`hermes.telemetry-monthly-id`) so opt-out and delivery stay uniform across
-// all profiles (P1-1), freezes pending batches across lost responses (P1-4),
-// and guarantees zero writes in Demo Mode (H258) or first-run onboarding (#962).
+// `docs/PROTOCOL.md`. Persists device-wide inside global `v3` storage, freezes
+// pending batches durably before POST (R2 P1-4), records UTC receipt day on 200
+// (R2 P1-3), and tracks window/document listeners independently (P2-8).
+import {
+  isTelemetryFeatureId,
+  TELEMETRY_FEATURE_GROUPS,
+  TELEMETRY_FEATURE_IDS,
+  VALID_ITEM_COUNT_BUCKETS,
+  type ItemCountBucket,
+  type ProfileCountBucket,
+  type TelemetryFeatureGroup,
+  type TelemetryFeatureId,
+} from "./telemetry-catalog";
 import {
   canRecordTelemetry,
   getTelemetryToggleEpoch,
@@ -14,14 +22,28 @@ import {
   safeUiStoreGeneration,
 } from "./telemetry-gate";
 import {
+  clearPendingBatchUnpersisted,
   LEGACY_FEATURE_BUCKET_KEY,
   LEGACY_FEATURE_LAST_REPORTED_KEY,
+  markPendingBatchUnpersisted,
   randomBatchId,
   readGlobalV3State,
+  telemetryUtcDay,
   updateGlobalV3State,
+  updateGlobalV3StateDurable,
   type StoredFeatureBucketEntry,
   type StoredPendingFeatureBatch,
 } from "./telemetry-store";
+
+export {
+  isTelemetryFeatureId,
+  TELEMETRY_FEATURE_GROUPS,
+  TELEMETRY_FEATURE_IDS,
+  type ItemCountBucket,
+  type ProfileCountBucket,
+  type TelemetryFeatureGroup,
+  type TelemetryFeatureId,
+};
 
 /** Legacy per-profile keys retained only as exported references / cleanup targets. */
 export const TELEMETRY_FEATURE_BUCKET_KEY = LEGACY_FEATURE_BUCKET_KEY;
@@ -30,83 +52,6 @@ export const TELEMETRY_FEATURE_FLUSH_INTERVAL_MS = 60_000;
 export const TELEMETRY_VISIT_DWELL_MS = 3_000;
 export const MAX_FEATURE_COUNT = 9_999;
 export const MAX_FEATURES_PER_REPORT = 60;
-
-export type TelemetryFeatureGroup =
-  | "workbench"
-  | "collab"
-  | "im"
-  | "extensions"
-  | "capabilities"
-  | "system";
-
-export type ItemCountBucket = "0" | "1" | "2-5" | "6+";
-export type ProfileCountBucket = "1" | "2-3" | "4+";
-
-const VALID_ITEM_COUNT_BUCKETS = new Set<string>(["0", "1", "2-5", "6+"]);
-
-/**
- * Exact 51-item closed-enum catalog matching `hermes-hub-infra/internal/telemetry/catalog.go`.
- * - workbench: 15, collab: 6, im: 7, extensions: 5, capabilities: 10, system: 8
- */
-export const TELEMETRY_FEATURE_GROUPS = {
-  chat_standard: "workbench",
-  chat_btw: "workbench",
-  chat_model_switch: "workbench",
-  chat_slash_cmd: "workbench",
-  chat_attachment: "workbench",
-  chat_voice_stt: "workbench",
-  chat_voice_tts: "workbench",
-  chat_preview_files: "workbench",
-  chat_preview_artifacts: "workbench",
-  chat_preview_trace: "workbench",
-  chat_preview_subagents: "workbench",
-  chat_cmd_k: "workbench",
-  chat_history: "workbench",
-  chat_export: "workbench",
-  chat_folders: "workbench",
-  agents_multi: "collab",
-  groups_chat: "collab",
-  swarm_zerg: "collab",
-  kanban: "collab",
-  artifacts_hub: "collab",
-  projects: "collab",
-  im_feishu: "im",
-  im_weixin: "im",
-  im_dingtalk: "im",
-  im_wecom: "im",
-  im_qq: "im",
-  im_home_channel: "im",
-  mobile_web_access: "im",
-  skills: "extensions",
-  mcp: "extensions",
-  plugins: "extensions",
-  cron: "extensions",
-  coding_agents: "extensions",
-  model_oauth_sub: "capabilities",
-  model_local_llm: "capabilities",
-  model_speed_test: "capabilities",
-  model_moa: "capabilities",
-  model_context: "capabilities",
-  web_search: "capabilities",
-  browser_auto: "capabilities",
-  image_gen: "capabilities",
-  memory_builtin: "capabilities",
-  memory_external: "capabilities",
-  profiles_multi: "system",
-  soul_persona: "system",
-  backup_migration: "system",
-  background_daemon: "system",
-  demo_mode: "system",
-  feedback_in_app: "system",
-  analytics_local: "system",
-  pe_console: "system",
-} as const satisfies Record<string, TelemetryFeatureGroup>;
-
-export type TelemetryFeatureId = keyof typeof TELEMETRY_FEATURE_GROUPS;
-
-export const TELEMETRY_FEATURE_IDS = Object.freeze(
-  Object.keys(TELEMETRY_FEATURE_GROUPS) as TelemetryFeatureId[],
-);
 
 export interface FeatureBucketEntry {
   used: number;
@@ -134,10 +79,6 @@ interface FeatureDirtyDelta {
   visit: number;
   configured?: boolean;
   bucket?: ItemCountBucket;
-}
-
-export function isTelemetryFeatureId(value: unknown): value is TelemetryFeatureId {
-  return typeof value === "string" && Object.prototype.hasOwnProperty.call(TELEMETRY_FEATURE_GROUPS, value);
 }
 
 export function clampFeatureCount(value: unknown): number {
@@ -169,7 +110,8 @@ let dirtyDeltas = new Map<TelemetryFeatureId, FeatureDirtyDelta>();
 let dirtyEpoch = -1;
 let dirtyGeneration = -1;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
-let lifecycleInstalled = false;
+let windowLifecycleInstalled = false;
+let documentLifecycleInstalled = false;
 
 function cancelPersistTimer(): void {
   if (persistTimer !== null) {
@@ -262,19 +204,29 @@ export function flushFeatureTelemetryBucket(now = Date.now()): void {
   } catch {}
 }
 
+const onWindowFeatureFlush = () => flushFeatureTelemetryBucket();
+const onDocumentFeatureVisibilityFlush = () => {
+  try {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      flushFeatureTelemetryBucket();
+    }
+  } catch {}
+};
+
 function ensureLifecycleFlush(): void {
-  if (lifecycleInstalled) return;
-  const onFlush = () => flushFeatureTelemetryBucket();
-  const winInstalled =
-    safeAddWindowListener("pagehide", onFlush) && safeAddWindowListener("beforeunload", onFlush);
-  safeAddDocumentListener("visibilitychange", () => {
-    try {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        flushFeatureTelemetryBucket();
-      }
-    } catch {}
-  });
-  if (winInstalled) lifecycleInstalled = true;
+  if (!windowLifecycleInstalled) {
+    if (
+      safeAddWindowListener("pagehide", onWindowFeatureFlush) &&
+      safeAddWindowListener("beforeunload", onWindowFeatureFlush)
+    ) {
+      windowLifecycleInstalled = true;
+    }
+  }
+  if (!documentLifecycleInstalled) {
+    if (safeAddDocumentListener("visibilitychange", onDocumentFeatureVisibilityFlush)) {
+      documentLifecycleInstalled = true;
+    }
+  }
 }
 
 function schedulePersist(): void {
@@ -304,7 +256,6 @@ export function getLiveFeatureUsedCount(featureId: TelemetryFeatureId): number {
   return currentCombinedMap().get(featureId)?.used ?? 0;
 }
 
-/** Record a real user interaction for one of the 51 closed-enum features. */
 export function recordFeatureUsed(
   featureId: TelemetryFeatureId,
   itemCountBucket?: ItemCountBucket,
@@ -319,7 +270,6 @@ export function recordFeatureUsed(
   } catch {}
 }
 
-/** Record a valid page visit (>= 3s dwell on a canonical route). */
 export function recordFeatureVisit(featureId: TelemetryFeatureId): void {
   try {
     if (!isTelemetryFeatureId(featureId) || !canRecordTelemetry()) return;
@@ -329,7 +279,6 @@ export function recordFeatureVisit(featureId: TelemetryFeatureId): void {
   } catch {}
 }
 
-/** Update configured state (and optional coarse scale bucket) for a feature. */
 export function setFeatureConfigured(
   featureId: TelemetryFeatureId,
   configured: boolean,
@@ -355,7 +304,6 @@ export function setFeatureConfigured(
   } catch {}
 }
 
-/** Immediately wipe in-memory dirty deltas & timers (global storage cleared by telemetry-store). */
 export function clearFeatureTelemetryState(): void {
   cancelPersistTimer();
   dirtyDeltas.clear();
@@ -363,7 +311,6 @@ export function clearFeatureTelemetryState(): void {
   dirtyGeneration = safeUiStoreGeneration();
 }
 
-/** Build deterministic, server-validated feature list from live global bucket + dirty deltas. */
 export function snapshotFeatureTelemetryForReport(): FeatureSnapshotResult {
   if (!canRecordTelemetry()) return { items: [], counts: {} };
   const combined = currentCombinedMap();
@@ -393,23 +340,27 @@ export function snapshotFeatureTelemetryForReport(): FeatureSnapshotResult {
 }
 
 /**
- * Freeze a bounded pending `feature_usage_daily` batch inside global `v3` storage
- * and subtract its frozen counts from the live incremental bucket atomically (P1-4).
+ * Durably freeze a bounded pending `feature_usage_daily` batch inside global `v3`
+ * storage and await native persistence commit BEFORE dispatch (R2 P1-4).
  */
-export function freezeFeaturePendingBatch(input: {
+export async function freezeFeaturePendingBatchDurable(input: {
   periodStartMs: number;
   periodEndMs: number;
   installKind?: string;
   connectionMode?: string;
   profileCountBucket?: ProfileCountBucket;
   now: number;
-}): StoredPendingFeatureBatch | null {
+}): Promise<{ batch: StoredPendingFeatureBatch; durable: boolean } | null> {
   if (!canRecordTelemetry()) return null;
-  flushFeatureTelemetryBucket(input.now);
   const existingPending = readGlobalV3State().featurePending;
-  if (existingPending) return existingPending;
+  if (existingPending) return { batch: existingPending, durable: true };
 
+  syncDirtyState();
   const { items } = snapshotFeatureTelemetryForReport();
+  const pendingDirty = new Map(dirtyDeltas);
+  cancelPersistTimer();
+  dirtyDeltas.clear();
+
   const batch: StoredPendingFeatureBatch = {
     batchId: randomBatchId(),
     periodStartMs: input.periodStartMs,
@@ -420,9 +371,19 @@ export function freezeFeaturePendingBatch(input: {
     ...(input.profileCountBucket ? { profileCountBucket: input.profileCountBucket } : {}),
   };
 
-  const froze = updateGlobalV3State((current) => {
+  markPendingBatchUnpersisted(batch.batchId);
+  const durable = await updateGlobalV3StateDurable((current) => {
     if (current.featurePending) return current;
     const live = parseStoredFeatures(current.features);
+    for (const [id, delta] of pendingDirty) {
+      const existing = live.get(id) ?? { used: 0, visit: 0, configured: false };
+      const used = clampFeatureCount(existing.used + delta.used);
+      const visit = clampFeatureCount(existing.visit + delta.visit);
+      const configured = delta.configured !== undefined ? delta.configured : existing.configured;
+      const bucket = delta.bucket !== undefined ? delta.bucket : existing.bucket;
+      if (used === 0 && visit === 0 && !configured && bucket === undefined) live.delete(id);
+      else live.set(id, { used, visit, configured, ...(bucket ? { bucket } : {}) });
+    }
     for (const item of batch.items) {
       if (!isTelemetryFeatureId(item.feature_id)) continue;
       const entry = live.get(item.feature_id);
@@ -434,10 +395,36 @@ export function freezeFeaturePendingBatch(input: {
     return { ...current, features: serializeFeatureMap(live), featurePending: batch };
   }, input.now);
 
-  return froze ? (readGlobalV3State().featurePending ?? batch) : null;
+  if (durable) clearPendingBatchUnpersisted(batch.batchId);
+  return { batch: readGlobalV3State().featurePending ?? batch, durable };
 }
 
-/** Clear ONLY the acknowledged pending batch and advance cursor to its frozen periodEndMs. */
+export async function persistExistingFeaturePendingDurable(
+  batch: StoredPendingFeatureBatch,
+  now: number,
+  clearRetry = false,
+): Promise<boolean> {
+  markPendingBatchUnpersisted(batch.batchId);
+  const durable = await updateGlobalV3StateDurable((current) => {
+    const { featureRetry: _r, ...rest } = current;
+    return {
+      ...(clearRetry ? rest : current),
+      featurePending: batch,
+    };
+  }, now);
+  if (durable) clearPendingBatchUnpersisted(batch.batchId);
+  return durable;
+}
+
+/** Discard a corrupt, pre-consent, or unshrinkable pending batch WITHOUT advancing cursor. */
+export function discardFeaturePendingBatch(now = Date.now()): void {
+  updateGlobalV3State((current) => {
+    const { featurePending: _p, featureRetry: _r, ...rest } = current;
+    return rest;
+  }, now);
+}
+
+/** Clear ONLY the acknowledged pending batch, advance cursor to frozen periodEndMs, and record UTC receipt day (R2 P1-3). */
 export function acknowledgeFeaturePendingBatch(batchId: string, now = Date.now()): boolean {
   if (!canRecordTelemetry()) return false;
   let acked = false;
@@ -447,16 +434,16 @@ export function acknowledgeFeaturePendingBatch(batchId: string, now = Date.now()
     acked = true;
     const nextCursor = Math.max(current.featureLastSentAt ?? 0, pending.periodEndMs);
     const { featurePending: _p, featureRetry: _r, ...rest } = current;
-    return { ...rest, featureLastSentAt: nextCursor };
+    return {
+      ...rest,
+      featureLastSentAt: nextCursor,
+      featureLastReceiptUtcDay: telemetryUtcDay(now),
+    };
   }, now);
+  if (acked) clearPendingBatchUnpersisted(batchId);
   return acked;
 }
 
-/**
- * Pure canonical pathname → feature_id mapper for the centralized 3s route
- * dwell observer. Strips query strings, hashes, session IDs, project paths,
- * and room IDs — never retains URL params or dynamic segments.
- */
 export function resolveRouteFeatureId(pathname: string): TelemetryFeatureId | null {
   const clean = (pathname || "/").split(/[?#]/, 1)[0]!.replace(/\/+$/, "") || "/";
   if (clean === "/" || clean.startsWith("/tasks/")) return "chat_standard";
@@ -502,4 +489,6 @@ export function __resetFeatureTelemetryForTests(): void {
   dirtyDeltas.clear();
   dirtyEpoch = -1;
   dirtyGeneration = -1;
+  windowLifecycleInstalled = false;
+  documentLifecycleInstalled = false;
 }

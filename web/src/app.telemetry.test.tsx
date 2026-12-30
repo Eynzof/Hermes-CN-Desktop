@@ -12,7 +12,7 @@ import { __resetTelemetryGateForTests } from "./lib/telemetry-gate";
 import { __resetStabilityTelemetryForTests } from "./lib/telemetry-stability";
 import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "./lib/software-update";
 import { fetchExternalJSON } from "./lib/transport";
-import { __resetUiStoreForTests } from "./lib/ui-store";
+import { __resetUiStoreForTests, writeUiValue } from "./lib/ui-store";
 import { App } from "./app";
 
 let navigateFromGuide: ((to: string) => void) | null = null;
@@ -192,6 +192,48 @@ describe("App telemetry first-run gate (P0-1 & P1-2)", () => {
       expect(telemetryMocks.recordFeatureVisit).toHaveBeenCalledWith("analytics_local");
 
       view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not count route dwell while OfflineShell is rendered, and keeps dwell intact across unrelated ui-store writes", () => {
+    vi.useFakeTimers();
+    try {
+      window.__HERMES_RUNTIME__ = {
+        platform: "tauri",
+        backendReady: false,
+        guideState: "completed",
+      };
+      const offlineView = render(
+        <MemoryRouter initialEntries={["/analytics"]}>
+          <App />
+        </MemoryRouter>,
+      );
+      act(() => vi.advanceTimersByTime(5_000));
+      expect(telemetryMocks.recordFeatureVisit).not.toHaveBeenCalled();
+      offlineView.unmount();
+
+      window.__HERMES_RUNTIME__ = {
+        platform: "tauri",
+        backendReady: true,
+        guideState: "completed",
+      };
+      const liveView = render(
+        <MemoryRouter initialEntries={["/analytics"]}>
+          <App />
+        </MemoryRouter>,
+      );
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+        writeUiValue("draft.unrelated", "v1");
+        vi.advanceTimersByTime(1_000);
+        writeUiValue("draft.unrelated", "v2");
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(telemetryMocks.recordFeatureVisit).toHaveBeenCalledTimes(1);
+      expect(telemetryMocks.recordFeatureVisit).toHaveBeenCalledWith("analytics_local");
+      liveView.unmount();
     } finally {
       vi.useRealTimers();
     }

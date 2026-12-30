@@ -99,13 +99,10 @@ function clone<T>(value: T): T {
   }
 }
 
-function persistLocalStorageBackup(): void {
-  if (typeof bridge()?.uiStoreSetKv === "function") return;
-  try {
-    localStorage.setItem(UI_STORE_BACKUP_KEY, JSON.stringify(kvCache));
-  } catch {
-    // localStorage full or unavailable — silently skip
-  }
+function persistLocalStorageBackup(): boolean {
+  if (typeof bridge()?.uiStoreSetKv === "function") return true;
+  if (typeof localStorage === "undefined") return true;
+  try { localStorage.setItem(UI_STORE_BACKUP_KEY, JSON.stringify(kvCache)); return true; } catch { return false; }
 }
 
 function currentRuntimeProfile(): string | undefined {
@@ -194,49 +191,32 @@ function canMutateUiStore(): boolean {
 let telemetryWrite: Promise<unknown> | undefined;
 
 function isGlobalPrefKey(key: string): boolean {
-  return (
-    key.startsWith("hermes.telemetry-") ||
-    key === "hermes.hide-community-recommendations" ||
-    key === "hermes.dismissed-recommendations"
-  );
+  return key.startsWith("hermes.telemetry-") || key === "hermes.hide-community-recommendations" || key === "hermes.dismissed-recommendations";
 }
 
-function persistKey(key: string, send: () => Promise<boolean>): void {
-  if (!isGlobalPrefKey(key)) return trackWrite(send());
+function persistKey(key: string, send: () => Promise<boolean>): Promise<boolean> {
+  if (!isGlobalPrefKey(key)) { const p = send(); trackWrite(p); return p; }
   const write = telemetryWrite ? telemetryWrite.then(send, send) : send();
   telemetryWrite = write;
   trackWrite(write);
   const clear = () => { if (telemetryWrite === write) telemetryWrite = undefined; };
   void write.then(clear, clear);
+  return write;
 }
 
-function commitPersistedKey(
-  key: string,
-  op: "set" | "remove",
-  value?: unknown,
-  ownerProfile?: string,
-  isCurrentGeneration = true,
-): void {
-  if (demoOverlay || persistSuppressed) return;
-  // Fail-closed: refuse new current-generation persistence unless store is writable;
-  // pre-switch debounced flushes bound to an earlier accepted generation stay allowed (R6 P2).
-  if (isCurrentGeneration && !canMutateUiStore()) {
-    return;
-  }
+function commitPersistedKey(key: string, op: "set" | "remove", value?: unknown, ownerProfile?: string, isCurrentGeneration = true): Promise<boolean> {
+  if (demoOverlay || persistSuppressed) return Promise.resolve(false);
+  if (isCurrentGeneration && !canMutateUiStore()) return Promise.resolve(false);
   const native = bridge();
   if (op === "set" && typeof native?.uiStoreSetKv === "function") {
     const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
-    persistKey(key, () => native.uiStoreSetKv!(payload));
-    return;
+    return persistKey(key, () => native.uiStoreSetKv!(payload));
   }
   if (op === "remove" && typeof native?.uiStoreRemoveKv === "function") {
     const payload = ownerProfile ? { key, profile: ownerProfile } : { key };
-    persistKey(key, () => native.uiStoreRemoveKv!(payload));
-    return;
+    return persistKey(key, () => native.uiStoreRemoveKv!(payload));
   }
-  if (isCurrentGeneration) {
-    persistLocalStorageBackup();
-  }
+  return Promise.resolve(isCurrentGeneration ? persistLocalStorageBackup() : true);
 }
 
 function cancelDebouncedKey(key: string): void {
@@ -614,8 +594,17 @@ export function writeUiValue(key: string, value: unknown): boolean {
   cancelDebouncedKey(key);
   (demoOverlay ? demoOverlay.kv : kvCache)[key] = clone(value);
   notify(key);
-  commitPersistedKey(key, "set", value, activeStoreProfile(), true);
+  void commitPersistedKey(key, "set", value, activeStoreProfile(), true);
   return true;
+}
+
+/** Persist `key` and resolve `true` ONLY after native `uiStoreSetKv` (or local backup) commits. */
+export function writeUiValueDurable(key: string, value: unknown): Promise<boolean> {
+  if (demoOverlay || !canMutateUiStore()) return Promise.resolve(false);
+  cancelDebouncedKey(key);
+  kvCache[key] = clone(value);
+  notify(key);
+  return commitPersistedKey(key, "set", value, activeStoreProfile(), true).then((ok) => ok === true, () => false);
 }
 
 export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): boolean {
@@ -757,18 +746,12 @@ export async function getUiTurnStatsWindow(input: UiTurnStatsWindowQuery = {}): 
   }
 }
 
-export function recordUiEvent(
-  input: Omit<UiEventInput, "id" | "ts"> & Partial<Pick<UiEventInput, "id" | "ts">>,
-): void {
+export function recordUiEvent(input: Omit<UiEventInput, "id" | "ts"> & Partial<Pick<UiEventInput, "id" | "ts">>): void {
   if (demoOverlay) return;
   const event: UiEventInput = {
     id: input.id ?? `evt-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    ts: input.ts ?? Date.now(),
-    eventName: input.eventName,
-    sessionId: input.sessionId,
-    source: input.source,
-    props: input.props,
-    appVersion: input.appVersion,
+    ts: input.ts ?? Date.now(), eventName: input.eventName, sessionId: input.sessionId,
+    source: input.source, props: input.props, appVersion: input.appVersion,
   };
   void bridge()?.uiStoreRecordEvent?.(event).catch(() => {});
 }
@@ -777,23 +760,13 @@ export function stableTextHash(value: string | undefined): string | undefined {
   const text = (value ?? "").replace(/\s+/g, "").trim();
   if (!text) return undefined;
   let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
+  for (let i = 0; i < text.length; i += 1) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
   return hash.toString(16).padStart(8, "0");
 }
 
 function installGlobalUiStoreBridge(): void {
-  (globalThis as any).__HERMES_UI_STORE__ = {
-    get: readUiValue,
-    set: writeUiValue,
-    remove: removeUiValue,
-    subscribe: subscribeUiStore,
-  };
+  (globalThis as any).__HERMES_UI_STORE__ = { get: readUiValue, set: writeUiValue, remove: removeUiValue, subscribe: subscribeUiStore };
 }
 
-subscribeRuntimeAuthorityChanges(() => {
-  notify();
-});
+subscribeRuntimeAuthorityChanges(() => { notify(); });
 installGlobalUiStoreBridge();

@@ -53,6 +53,19 @@ function activeProfileHint(): string {
   return typeof stored === "string" && stored.trim() ? stored.trim() : "default";
 }
 
+function globalCachedData<T>(key: readonly unknown[]): T | undefined {
+  try {
+    const exact = queryClient.getQueryData<T>(key);
+    if (exact !== undefined && exact !== null) return exact;
+  } catch {}
+  return undefined;
+}
+
+/**
+ * Profile-scoped cache reader (P2-7): reads ONLY the active profile's key
+ * (`[...prefix, activeProfile]`) or exact unkeyed `prefix` — NEVER scans another
+ * profile's cached credentials, plugins, or status.
+ */
 function scopedCachedData<T>(prefix: readonly unknown[]): T | undefined {
   try {
     const profile = activeProfileHint();
@@ -60,9 +73,6 @@ function scopedCachedData<T>(prefix: readonly unknown[]): T | undefined {
     if (scoped !== undefined && scoped !== null) return scoped;
     const exact = queryClient.getQueryData<T>(prefix);
     if (exact !== undefined && exact !== null) return exact;
-    for (const [, data] of queryClient.getQueriesData<T>({ queryKey: prefix })) {
-      if (data !== undefined && data !== null) return data;
-    }
   } catch {}
   return undefined;
 }
@@ -106,7 +116,7 @@ export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
   } catch {}
 
   try {
-    const profiles = scopedCachedData<Array<{ name?: string }>>(["profiles"]);
+    const profiles = globalCachedData<Array<{ name?: string }>>(["profiles"]);
     if (Array.isArray(profiles) && profiles.length > 0) {
       profileCountBucket = toProfileCountBucket(profiles.length);
       setFeatureConfigured("profiles_multi", profiles.length >= 2, toItemCountBucket(profiles.length));
@@ -114,7 +124,7 @@ export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
   } catch {}
 
   try {
-    const roster = scopedCachedData<Array<{ uiMeta?: Record<string, unknown> }>>(["agents", "roster"]);
+    const roster = globalCachedData<Array<{ uiMeta?: Record<string, unknown> }>>(["agents", "roster"]);
     if (Array.isArray(roster)) {
       const agentCount = roster.filter((row) => isPlainRecord(row?.uiMeta?.["hermes-bots"])).length;
       setFeatureConfigured("agents_multi", agentCount > 0, toItemCountBucket(agentCount));
@@ -171,7 +181,7 @@ export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
   } catch {}
 
   try {
-    const codingCheck = scopedCachedData<{ agents?: Array<{ installed?: boolean; available?: boolean }> }>(["desktop-coding-agents-check"]);
+    const codingCheck = globalCachedData<{ agents?: Array<{ installed?: boolean; available?: boolean }> }>(["desktop-coding-agents-check"]);
     if (Array.isArray(codingCheck?.agents)) {
       const installedCount = codingCheck.agents.filter((a) => a?.installed || a?.available).length;
       setFeatureConfigured("coding_agents", installedCount > 0, toItemCountBucket(installedCount));
@@ -249,23 +259,31 @@ export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
   } catch {}
 
   try {
-    const bg = scopedCachedData<{
-      settings?: { closeToTray?: boolean; preventSleep?: boolean; keepGatewayAlive?: boolean };
+    const bg = globalCachedData<{
+      settings?: {
+        closeBehavior?: string;
+        preventAppNap?: boolean;
+        preventSleepDuringWork?: boolean;
+        preventSleepOnAcGateway?: boolean;
+        wakeReconnectEnabled?: boolean;
+      };
       autostart?: { enabled?: boolean };
     }>(["background-service"]);
     if (bg) {
       const enabled = Boolean(
         bg.autostart?.enabled ||
-        bg.settings?.closeToTray ||
-        bg.settings?.keepGatewayAlive ||
-        bg.settings?.preventSleep,
+        (bg.settings?.closeBehavior && bg.settings.closeBehavior !== "quit-all") ||
+        bg.settings?.preventAppNap ||
+        bg.settings?.preventSleepDuringWork ||
+        bg.settings?.preventSleepOnAcGateway ||
+        bg.settings?.wakeReconnectEnabled,
       );
       setFeatureConfigured("background_daemon", enabled);
     }
   } catch {}
 
   try {
-    const webapp = getLastKnownWebappAccessStatus() ?? scopedCachedData<WebappAccessStatus>(["webapp-access-status"]);
+    const webapp = getLastKnownWebappAccessStatus() ?? globalCachedData<WebappAccessStatus>(["webapp-access-status"]);
     if (webapp) {
       setFeatureConfigured("mobile_web_access", Boolean(webapp.enabled || verifyWebappServing(webapp)));
     }
@@ -310,10 +328,15 @@ export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
 
   try {
     const cutoff = now - 24 * 60 * 60 * 1000;
+    const activeProfile = activeProfileHint();
     const activeImCounts = new Map<TelemetryFeatureId, number>();
     let mobileActive = 0;
     const seenSessionIds = new Set<string>();
-    for (const [, data] of queryClient.getQueriesData<unknown>({ queryKey: ["sessions"] })) {
+    const sessionSources = [
+      queryClient.getQueryData<unknown>(["sessions", activeProfile]),
+      queryClient.getQueryData<unknown>(["sessions"]),
+    ].filter((data) => data !== undefined && data !== null);
+    for (const data of sessionSources) {
       const sessions = Array.isArray(data)
         ? data
         : data && typeof data === "object" && Array.isArray((data as { sessions?: unknown[] }).sessions)
@@ -322,6 +345,9 @@ export function collectReadOnlyCapabilitySnapshot(now = Date.now()): {
       for (const raw of sessions) {
         if (!raw || typeof raw !== "object") continue;
         const session = raw as Record<string, unknown>;
+        if (typeof session.profile === "string" && session.profile.trim() && session.profile.trim() !== activeProfile) {
+          continue;
+        }
         const sid = typeof session.id === "string" ? session.id : "";
         if (sid) {
           if (seenSessionIds.has(sid)) continue;
