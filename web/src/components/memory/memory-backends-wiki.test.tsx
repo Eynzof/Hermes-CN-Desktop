@@ -76,7 +76,7 @@ vi.mock("@/hooks/use-memory", () => ({
   useMemoryProviderConfig: () => ({
     data: {
       name: "wander_memory_core",
-      label: "Wander Memory",
+      label: "个人记忆星图",
       fields: [],
       setup: { dependencies_installed: true },
     },
@@ -384,7 +384,7 @@ describe("MemoryBackendsPanel dynamic graph-memory provider", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getAllByText("Wander Memory（个人记忆星图）").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("个人记忆星图").length).toBeGreaterThanOrEqual(2);
     const summaryLabel = screen.getByText("总体状态").parentElement;
     expect(summaryLabel?.textContent).toContain("当前启用");
     expect(screen.getByTestId("memconfig-open-wiki-link").getAttribute("href")).toBe("/wiki");

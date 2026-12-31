@@ -22,7 +22,7 @@ export const MEMORY_BACKEND_META: Record<string, MemoryBackendMeta> = {
     offlineHint: "请确认 Hindsight API 已启动，并且这台电脑能访问到。Hermes 不会替你启动或停止它。",
   },
   [GRAPH_MEMORY_PROTOCOL.providerId]: {
-    label: "Wander Memory（个人记忆星图）",
+    label: "个人记忆星图",
     description: "基于本地块图与双链的个人长期记忆系统，自动沉淀星图与演进脉络，原内置记忆文件完整保留。",
     offlineHint: "请确认已安装并启用个人记忆星图插件。",
   },

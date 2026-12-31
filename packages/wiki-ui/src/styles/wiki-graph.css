@@ -282,7 +282,7 @@
   border-left: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   box-shadow: var(--h-shadow-float);
-  z-index: 10;
+  z-index: 20;
 }
 
 .wk-graph-drawer-head {

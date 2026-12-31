@@ -164,6 +164,7 @@ export function extractWikiRecallsFromMessage(
     name?: string;
     output?: string;
     preview?: string;
+    summary?: string;
     result?: unknown;
     status?: string;
   }) => {
@@ -171,7 +172,7 @@ export function extractWikiRecallsFromMessage(
     if (tool.status === "error") return;
     const parsed = parseWikiToolComplete({
       name: tool.name,
-      result: tool.result ?? tool.output ?? tool.preview,
+      result: tool.result ?? tool.output ?? tool.preview ?? tool.summary,
     });
     if (!parsed) return;
     for (const page of parsed.pages) {

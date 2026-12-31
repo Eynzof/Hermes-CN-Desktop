@@ -106,7 +106,16 @@ interface SimState {
 }
 
 const MAX_CONCURRENT_COMETS = 6;
-const BREATHE_IDLE_WINDOW_MS = 18_000;
+const BREATHE_EMPTY_WINDOW_MS = 18_000;
+const BREATHE_NORMAL_WINDOW_MS = 3_000;
+const BREATHE_LARGE_WINDOW_MS = 2_400;
+const LARGE_GRAPH_NODE_THRESHOLD = 150;
+
+function breatheWindowForNodeCount(nodeCount: number): number {
+  if (nodeCount === 0) return BREATHE_EMPTY_WINDOW_MS;
+  if (nodeCount >= LARGE_GRAPH_NODE_THRESHOLD) return BREATHE_LARGE_WINDOW_MS;
+  return BREATHE_NORMAL_WINDOW_MS;
+}
 
 export function useWikiGraphCanvas({
   stageRef,
@@ -167,7 +176,7 @@ export function useWikiGraphCanvas({
     w: 800,
     h: 560,
     animTime: 0,
-    breatheUntilMs: Date.now() + BREATHE_IDLE_WINDOW_MS,
+    breatheUntilMs: Date.now() + breatheWindowForNodeCount(dataset.nodes.length),
     physicsAccum: 0,
     dragReleasedAtMs: null,
     comets: [],
@@ -361,7 +370,7 @@ export function useWikiGraphCanvas({
     };
 
     const extendBreathe = () => {
-      st.breatheUntilMs = Date.now() + BREATHE_IDLE_WINDOW_MS;
+      st.breatheUntilMs = Date.now() + breatheWindowForNodeCount(st.nodes.length);
     };
 
     const resize = () => {

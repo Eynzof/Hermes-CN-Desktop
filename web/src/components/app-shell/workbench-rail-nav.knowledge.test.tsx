@@ -57,7 +57,7 @@ afterEach(() => {
 });
 
 describe("WorkbenchRailNav single active highlight on /knowledge, /wiki and /memory/wiki (P1-4)", () => {
-  it("highlights only 记忆星图 at /knowledge when Wander Memory is enabled and no extension overrides it", () => {
+  it("highlights only 记忆星图 at /knowledge when graph memory is enabled and no extension overrides it", () => {
     render(
       <MemoryRouter initialEntries={["/knowledge"]}>
         <WorkbenchRailNav activeRailView="chats" onSelectRailView={vi.fn()} />

@@ -74,7 +74,7 @@ export function ExternalMemoryTakeoverBanner({
   const isGraphMemory = activeProvider === WIKI_MEMORY_PROVIDER_ID;
   const meta = getMemoryBackendMeta(activeProvider);
   const heading = isGraphMemory
-    ? "当前已由 Wander Memory（个人记忆星图）接管"
+    ? "当前已由个人记忆星图接管"
     : `当前已由「${meta.label}」接管`;
 
   const handleRestore = async () => {

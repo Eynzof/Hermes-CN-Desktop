@@ -266,7 +266,8 @@ function WikiMemoryPlateModalInner({
         g.fillStyle = colors.err;
         g.font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif';
         g.textAlign = "right";
-        g.fillText("含私人内容 · 仅限本机留存", W - 54, H - 38);
+        // Place cleanly above the footer divider so it never collides with the 5th metric column on 1:1 / 3:4 / 16:9.
+        g.fillText("含私人内容 · 仅限本机留存", W - 54, fy - 14);
       }
     }
   }, [

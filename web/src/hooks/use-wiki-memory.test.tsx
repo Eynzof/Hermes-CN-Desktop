@@ -278,7 +278,7 @@ describe("Graph memory atomic switch, durable rollback, authority lock & dynamic
     expect(
       memoryProvidersForKernel("0.23.6", ["openviking", "hindsight", "wander_memory_core"]),
     ).toEqual(["openviking", "wander_memory_core"]);
-    expect(getMemoryBackendMeta("wander_memory_core").label).toBe("Wander Memory（个人记忆星图）");
+    expect(getMemoryBackendMeta("wander_memory_core").label).toBe("个人记忆星图");
   });
 
   it("computes availability and renders takeover banner with star-map jump and durable 1-click restore", async () => {
@@ -298,7 +298,7 @@ describe("Graph memory atomic switch, durable rollback, authority lock & dynamic
     );
 
     expect(screen.getByTestId("external-memory-takeover-banner").textContent).toContain(
-      "当前已由 Wander Memory（个人记忆星图）接管",
+      "当前已由个人记忆星图接管",
     );
     const wikiLink = screen.getByTestId("takeover-banner-wiki-link");
     expect(wikiLink.getAttribute("href")).toBe("/wiki");

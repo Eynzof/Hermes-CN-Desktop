@@ -269,6 +269,7 @@
   bottom: 16px;
   z-index: 14;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
@@ -323,6 +324,7 @@
 
 .wk-hud-timeline {
   flex: 1 1 240px;
+  min-width: 240px;
   max-width: 400px;
   padding: 8px 12px;
   display: flex;
@@ -445,8 +447,51 @@
   padding-top: 4px;
 }
 
+@container (max-width: 1180px) {
+  .wk-bottom-dock--shifted .wk-hud-timeline {
+    display: none;
+  }
+}
+
+@container (max-width: 960px) {
+  .wk-bottom-dock--shifted {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .wk-bottom-dock--shifted .wk-legend-line {
+    display: none;
+  }
+
+  .wk-bottom-dock--shifted .wk-stat-line {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
+@container (max-width: 760px) {
+  .wk-bottom-dock {
+    gap: 8px;
+  }
+
+  .wk-hud-timeline {
+    display: none;
+  }
+
+  .wk-stat-line,
+  .wk-legend-line {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
 @container (max-width: 720px) {
-  .wk-bottom-dock--shifted,
+  .wk-bottom-dock--shifted {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   .wk-whisper-banner--shifted {
     right: 12px;
     left: 12px;

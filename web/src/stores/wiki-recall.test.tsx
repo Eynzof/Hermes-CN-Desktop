@@ -4,6 +4,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/components/chat/chat-types";
+import {
+  hermesUIMessagesToChatMessages,
+  legacySessionMessagesToHermesUIMessages,
+} from "@/components/chat/message-adapter";
 import { WikiRecallPill } from "@/components/chat/wiki-recall-pill";
 import {
   __resetWorkbenchExtensionsForTests,
@@ -325,5 +329,75 @@ describe("wiki-recall WS parser, profile isolation, bounded eviction & WikiRecal
       </Provider>,
     );
     expect(screen.queryByTestId("chat-wiki-recall-pill")).toBeNull();
+  });
+
+  it("OBS-P1-01: preserves WikiRecallPill after reloading legacy SQLite history where output lives in tool.summary", () => {
+    const store = createStore();
+    const uiMessages = legacySessionMessagesToHermesUIMessages([
+      {
+        id: 1,
+        session_id: "s-reloaded",
+        role: "user",
+        content: "我上次定好的视觉原则是什么？",
+        timestamp: 1798678800,
+      },
+      {
+        id: 2,
+        session_id: "s-reloaded",
+        role: "assistant",
+        content: "",
+        timestamp: 1798678801,
+        tool_calls: [
+          {
+            id: "call_hist_1",
+            type: "function",
+            function: { name: "wiki_search", arguments: '{"query":"视觉原则"}' },
+          },
+        ],
+      },
+      {
+        id: 3,
+        session_id: "s-reloaded",
+        role: "tool",
+        tool_call_id: "call_hist_1",
+        tool_name: "wiki_search",
+        content: JSON.stringify({
+          hits: [
+            { pageUid: "pg_hist_reload", pageTitle: "视觉准则", blockUid: "b_hist_1" },
+            { pageUid: "pg_hist_2", pageTitle: "排版规范", blockUid: "b_hist_2" },
+          ],
+        }),
+        timestamp: 1798678802,
+      },
+      {
+        id: 4,
+        session_id: "s-reloaded",
+        role: "assistant",
+        content: "你定下的原则是静默态单色高对比。",
+        timestamp: 1798678803,
+      },
+    ]);
+
+    const chatMessages = hermesUIMessagesToChatMessages(uiMessages);
+    const assistantMsg = chatMessages.find((m) => m.role === "assistant");
+    expect(assistantMsg).toBeDefined();
+    expect(assistantMsg?.tools?.[0]?.preview).toBeUndefined();
+    expect(assistantMsg?.tools?.[0]?.summary).toContain("pg_hist_reload");
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={["/tasks/s-reloaded"]}>
+          <WikiRecallPill sessionId="s-reloaded" profile="default" message={assistantMsg!} />
+          <Routes>
+            <Route path="*" element={<LocationEcho />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    const pill = screen.getByTestId("chat-wiki-recall-pill");
+    expect(pill.textContent).toContain("用到了 2 条记忆");
+    fireEvent.click(pill);
+    expect(screen.getByTestId("loc").textContent).toBe("/knowledge?focus=pg_hist_reload&profile=default");
   });
 });
