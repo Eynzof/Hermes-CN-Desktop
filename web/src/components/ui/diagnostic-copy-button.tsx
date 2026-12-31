@@ -18,7 +18,7 @@ export function DiagnosticCopyButton({
       size="md"
       data-diagnostic-copy="true"
     >
-      <ChatCopyIcon size={12} aria-hidden="true" />
+      <ChatCopyIcon size={16} aria-hidden="true" />
       {label}
     </CopyButton>
   );

@@ -106,6 +106,7 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
           {categories.map((cat) => (
             <button
               key={cat}
+              type="button"
               className={s.configTab}
               data-active={cat === activeCategory}
               role="tab"
@@ -463,29 +464,29 @@ export function LogsSection() {
       <div className={s.filterBar}>
         <FilterGroup label="文件">
           {LOG_FILES.map((f) => (
-            <button key={f} className={s.segmentBtn} data-active={f === file} onClick={() => setFile(f)}>{f}</button>
+            <button key={f} type="button" className={s.segmentBtn} data-active={f === file} onClick={() => setFile(f)}>{f}</button>
           ))}
         </FilterGroup>
         <FilterGroup label="级别">
           {LOG_LEVELS.map((l) => (
-            <button key={l} className={s.segmentBtn} data-active={l === level} onClick={() => setLevel(l)}>{l}</button>
+            <button key={l} type="button" className={s.segmentBtn} data-active={l === level} onClick={() => setLevel(l)}>{l}</button>
           ))}
         </FilterGroup>
         <FilterGroup label="组件">
           {LOG_COMPONENTS.map((c) => (
-            <button key={c} className={s.segmentBtn} data-active={c === component} onClick={() => setComponent(c)}>{c}</button>
+            <button key={c} type="button" className={s.segmentBtn} data-active={c === component} onClick={() => setComponent(c)}>{c}</button>
           ))}
         </FilterGroup>
         <FilterGroup label="行数">
           {LOG_LINE_COUNTS.map((n) => (
-            <button key={n} className={s.segmentBtn} data-active={n === lineCount} onClick={() => setLineCount(n)}>{n}</button>
+            <button key={n} type="button" className={s.segmentBtn} data-active={n === lineCount} onClick={() => setLineCount(n)}>{n}</button>
           ))}
         </FilterGroup>
       </div>
 
       <div className={s.logToolbar}>
         <label className={s.autoRefreshLabel}>
-          <button className={s.toggle} data-on={autoRefresh} onClick={() => setAutoRefresh(!autoRefresh)}>
+          <button type="button" className={s.toggle} data-on={autoRefresh} onClick={() => setAutoRefresh(!autoRefresh)}>
             <span className={s.toggleThumb} />
           </button>
           <span>自动刷新</span>

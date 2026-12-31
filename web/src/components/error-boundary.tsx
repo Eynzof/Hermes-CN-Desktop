@@ -56,15 +56,15 @@ export class ErrorBoundary extends Component<Props, State> {
             <h2 className={styles.title}>页面出错了</h2>
             <p className={styles.message}>{this.state.error.message}</p>
             <div className={styles.actions}>
-              <button className={styles.button} onClick={this.handleRetry}>
+              <button type="button" className={styles.button} onClick={this.handleRetry}>
                 重试
               </button>
               {canGiveFeedback() && (
-                <button className={styles.buttonSecondary} onClick={() => openFeedback(crashSeed(
+                <button type="button" className={styles.buttonSecondary} onClick={() => openFeedback(crashSeed(
                   this.state.error?.name ?? "Error", this.props.resetKey ?? (location.hash || location.pathname),
                 ))}>上报此崩溃</button>
               )}
-              <button className={styles.buttonSecondary} onClick={this.handleReload}>
+              <button type="button" className={styles.buttonSecondary} onClick={this.handleReload}>
                 刷新页面
               </button>
             </div>

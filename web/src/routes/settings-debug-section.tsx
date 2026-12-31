@@ -118,6 +118,7 @@ export function DebugSection({ showHeading = true, fillHeight = false }: DebugSe
               {TYPE_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
+                  type="button"
                   className={s.segmentBtn}
                   data-active={opt.id === typeFilter}
                   onClick={() => setTypeFilter(opt.id)}
@@ -133,6 +134,7 @@ export function DebugSection({ showHeading = true, fillHeight = false }: DebugSe
               {LEVEL_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
+                  type="button"
                   className={s.segmentBtn}
                   data-active={opt.id === levelFilter}
                   onClick={() => setLevelFilter(opt.id)}
@@ -153,6 +155,7 @@ export function DebugSection({ showHeading = true, fillHeight = false }: DebugSe
           />
           <label className={s.autoRefreshLabel}>
             <button
+              type="button"
               className={s.toggle}
               data-on={paused}
               onClick={() => setPaused(!paused)}

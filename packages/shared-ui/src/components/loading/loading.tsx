@@ -16,6 +16,7 @@ export function LoadingIndicator({ size = "sm", className }: LoadingIndicatorPro
     <CtrlSpinnerIcon
       className={cn(s.indicator, className)}
       data-size={size}
+      data-loading-indicator="true"
       focusable="false"
     />
   );

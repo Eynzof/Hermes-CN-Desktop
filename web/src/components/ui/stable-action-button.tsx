@@ -1,6 +1,5 @@
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { CtrlSpinnerIcon } from "@hermes/icons";
-import s from "./stable-action-button.module.css";
+import { forwardRef, type ReactNode } from "react";
+import { Button, type ButtonProps, type ButtonTone, type ButtonVariant } from "@hermes/shared-ui";
 
 export type StableActionButtonVariant =
   | "unstyled"
@@ -10,7 +9,7 @@ export type StableActionButtonVariant =
   | "danger";
 
 export interface StableActionButtonProps
-  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
+  extends Omit<ButtonProps, "children" | "variant" | "tone" | "loading" | "loadingLabel"> {
   /** Idle label displayed when `busy` is false. */
   label: string;
   /** Label displayed alongside the inline spinner when `busy` is true. Defaults to `label`. */
@@ -25,21 +24,20 @@ export interface StableActionButtonProps
   variant?: StableActionButtonVariant;
 }
 
-const VARIANT_CLASS: Record<StableActionButtonVariant, string> = {
-  unstyled: "",
-  primary: s.variantPrimary,
-  secondary: s.variantSecondary,
-  ghost: s.variantGhost,
-  danger: s.variantDanger,
+const VARIANT_MAP: Record<StableActionButtonVariant, { variant: ButtonVariant; tone: ButtonTone }> = {
+  unstyled: { variant: "plain", tone: "neutral" },
+  primary: { variant: "solid", tone: "accent" },
+  secondary: { variant: "outline", tone: "neutral" },
+  ghost: { variant: "ghost", tone: "neutral" },
+  danger: { variant: "soft", tone: "danger" },
 };
 
 /**
- * Width-locked action button (`H247` / Monoid `in_turn` pattern).
+ * Compatibility wrapper around `@hermes/shared-ui` `Button` (`H247`).
  *
- * Uses a CSS Grid single-cell stack of invisible ghost labels for every state
- * (`label`, `busyLabel`, `reserveLabels`) so toggling between idle, busy, and
- * settled text NEVER causes sibling buttons to jump horizontally, and always
- * shows an inline spinner while `busy` is true.
+ * Delegates width-locked loading state (`loadingLabel` / `reserveLabels`) and
+ * spinner rendering directly to the shared `Button` primitive so there is only
+ * one button implementation across the app.
  */
 export const StableActionButton = forwardRef<HTMLButtonElement, StableActionButtonProps>(
   function StableActionButton(
@@ -50,73 +48,30 @@ export const StableActionButton = forwardRef<HTMLButtonElement, StableActionButt
       busy = false,
       leadingIcon,
       variant = "unstyled",
-      className,
-      disabled,
+      size = "md",
       type = "button",
       ...rest
     },
     ref,
   ) {
-    const activeBusyLabel = busyLabel ?? label;
-    const extraGhosts = (reserveLabels ?? []).filter(
-      (candidate, index, list) =>
-        Boolean(candidate) &&
-        candidate !== label &&
-        candidate !== activeBusyLabel &&
-        list.indexOf(candidate) === index,
-    );
-
-    const classes = [s.button, VARIANT_CLASS[variant], className].filter(Boolean).join(" ");
-
+    const mapped = VARIANT_MAP[variant];
     return (
-      <button
+      <Button
+        {...rest}
         ref={ref}
         type={type}
-        className={classes}
-        disabled={Boolean(disabled || busy)}
-        aria-busy={busy ? "true" : undefined}
+        variant={mapped.variant}
+        tone={mapped.tone}
+        size={size}
+        loading={busy}
+        loadingLabel={busyLabel ?? label}
+        reserveLabels={reserveLabels}
+        leadingIcon={leadingIcon}
         data-stable-action-button="true"
         data-busy={busy ? "true" : undefined}
-        {...rest}
       >
-        <span className={s.grid}>
-          {/* Ghost sizing layers occupy grid cell 1/1 with visibility:hidden so max width is locked. */}
-          <span className={s.ghost} aria-hidden="true" data-ghost-layer="idle">
-            {leadingIcon ? leadingIcon : null}
-            <span>{label}</span>
-          </span>
-          <span className={s.ghost} aria-hidden="true" data-ghost-layer="busy">
-            <CtrlSpinnerIcon size={12} aria-hidden="true" />
-            <span>{activeBusyLabel}</span>
-          </span>
-          {extraGhosts.map((ghostLabel) => (
-            <span key={ghostLabel} className={s.ghost} aria-hidden="true" data-ghost-layer="reserve">
-              {leadingIcon ? leadingIcon : null}
-              <span>{ghostLabel}</span>
-            </span>
-          ))}
-
-          {/* Active visible layer */}
-          <span className={s.layer} data-active-layer={busy ? "busy" : "idle"}>
-            {busy ? (
-              <>
-                <CtrlSpinnerIcon
-                  size={12}
-                  className={s.spinner}
-                  aria-hidden="true"
-                  data-testid="stable-action-spinner"
-                />
-                <span>{activeBusyLabel}</span>
-              </>
-            ) : (
-              <>
-                {leadingIcon ? leadingIcon : null}
-                <span>{label}</span>
-              </>
-            )}
-          </span>
-        </span>
-      </button>
+        {label}
+      </Button>
     );
   },
 );

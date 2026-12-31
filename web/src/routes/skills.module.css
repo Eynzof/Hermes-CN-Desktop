@@ -152,6 +152,7 @@
 }
 
 .skillRow {
+  position: relative;
   padding: 8px 12px;
   margin-bottom: 4px;
   cursor: pointer;
@@ -163,7 +164,7 @@
   background: transparent;
   font-family: inherit;
   display: block;
-  transition: background-color 0.12s;
+  transition: background-color var(--h-duration-fast) var(--h-ease-standard);
 }
 .skillRow:hover {
   background: var(--h-fill-subtle);
@@ -180,23 +181,10 @@
   font-size: 13px;
   line-height: 20px;
 }
-.skillRowName {
-  font-size: inherit;
-  font-weight: 600;
-  line-height: inherit;
-  color: var(--h-text);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.skillToggleSlot {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  margin-left: auto;
-}
+.skillRowTrigger { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; padding: 0; border: 0; border-radius: var(--h-radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.skillRowTrigger::after { content: ""; position: absolute; inset: 0; border-radius: var(--h-radius-sm); }
+.skillRowName { font-size: inherit; font-weight: 600; line-height: inherit; color: var(--h-text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skillToggleSlot { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; margin-left: auto; }
 .skillRowNameEn {
   font-family: var(--h-font-mono);
   font-size: 10.5px;

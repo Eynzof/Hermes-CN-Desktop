@@ -20,7 +20,7 @@ describe("StableActionButton", () => {
     const btn = screen.getByRole("button", { name: "允许执行" });
     expect(btn.hasAttribute("disabled")).toBe(false);
     expect(btn.getAttribute("aria-busy")).toBeNull();
-    expect(screen.queryByTestId("stable-action-spinner")).toBeNull();
+    expect(btn.querySelector('[data-active-layer] [data-loading-indicator="true"]')).toBeNull();
 
     // Ghost layers reserve width for every state in grid cell 1/1 without polluting aria name.
     const ghosts = btn.querySelectorAll('[aria-hidden="true"][data-ghost-layer]');
@@ -48,7 +48,7 @@ describe("StableActionButton", () => {
     const busyBtn = screen.getByRole("button", { name: "发送中…" });
     expect(busyBtn.hasAttribute("disabled")).toBe(true);
     expect(busyBtn.getAttribute("aria-busy")).toBe("true");
-    expect(screen.getByTestId("stable-action-spinner")).toBeTruthy();
+    expect(busyBtn.querySelector('[data-active-layer="busy"] [data-loading-indicator="true"]')).toBeTruthy();
 
     // Exact same ghost layers remain mounted so CSS Grid column track width never shifts.
     const busyGhosts = busyBtn.querySelectorAll('[aria-hidden="true"][data-ghost-layer]');

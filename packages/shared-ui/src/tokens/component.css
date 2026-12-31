@@ -12,11 +12,17 @@
   --h-button-padding-x-md: 12px;
   --h-button-padding-x-lg: 16px;
   --h-button-font-size-xs: 11px;
-  --h-button-font-size-sm: 11.5px;
+  --h-button-font-size-sm: 12px;
   --h-button-font-size-md: 12px;
   --h-button-font-size-lg: 13px;
-  --h-button-radius: var(--h-radius-sm);
+  --h-radius-button-xs: var(--h-radius-xs);
+  --h-radius-button-sm: var(--h-radius-sm);
+  --h-radius-button-md: var(--h-radius-sm);
+  --h-radius-button-lg: var(--h-radius-md);
+  --h-button-radius: var(--h-radius-button-md);
   --h-button-gap: 8px;
+  /* H189-safe keyboard focus ring (box-shadow only, never CSS outline). */
+  --h-focus-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 26%, transparent);
   /* Shortest width of a text button inside a ButtonGroup, so rows of
      actions (登录 / 复制命令 / 断开 / 文档) line up column by column. */
   --h-button-min-width: 80px;
@@ -34,6 +40,16 @@
 
   /* Button-shaped controls with distinct semantics. */
   --h-segment-height: 24px;
+  --h-segment-height-sm: 24px;
+  --h-segment-height-md: 28px;
+  --h-segment-font-size: 12px;
+  --h-segment-radius: var(--h-radius-md);
+  --h-segment-thumb-radius: var(--h-radius-sm);
+  --h-segment-track-bg: var(--h-bg-soft);
+  --h-segment-track-border: var(--h-line);
+  --h-segment-thumb-bg: var(--h-bg-thumb);
+  --h-segment-thumb-border: var(--h-line-strong);
+  --h-segment-thumb-shadow: var(--h-shadow-thumb);
   --h-tab-height: 40px;
   --h-switch-width: 32px;
   --h-switch-height: 20px;

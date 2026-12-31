@@ -121,6 +121,7 @@ export function RecentTable({ sessions, onOpen }: RecentTableProps) {
               ) : (
                 <button
                   key={item}
+                  type="button"
                   className={s.pageBtn}
                   data-active={item === safePage ? "true" : undefined}
                   onClick={() => setPage(item)}

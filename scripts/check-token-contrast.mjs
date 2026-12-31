@@ -94,6 +94,9 @@ export const CHECKED_PAIRS = [
   ),
   // High-emphasis solid fills.
   { kind: "words", ink: "--h-accent-contrast", ground: "--h-accent" },
+  { kind: "words", ink: "--h-color-fg-on-accent", ground: "--h-color-danger-fg" },
+  { kind: "words", ink: "--h-color-fg-on-accent", ground: "--h-color-success-fg" },
+  { kind: "words", ink: "--h-color-fg-on-accent", ground: "--h-color-warning-fg" },
   { kind: "words", ink: "--h-user-bubble-fg", ground: "--h-user-bubble-bg" },
   // Structural dividers & borders (seen, not read).
   ...["--h-line", "--h-line-strong"].flatMap((ink) =>

@@ -725,6 +725,7 @@
 }
 
 .reviewRow {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -800,14 +801,19 @@
 
 .reviewRowActions {
   flex: 0 0 auto;
-  display: none;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
   margin-left: auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--h-duration-fast) var(--h-ease-standard);
 }
 
-.reviewRow:hover .reviewRowActions {
-  display: inline-flex;
+.reviewRow:hover .reviewRowActions,
+.reviewRow:focus-within .reviewRowActions {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .reviewRowBtn {
@@ -1054,13 +1060,13 @@
 .reviewModalBtn[data-variant="danger"] {
   border-color: var(--h-danger);
   background: var(--h-danger);
-  color: #fff;
+  color: var(--h-color-fg-on-accent);
 }
 
 .reviewModalBtn[data-variant="danger"]:hover {
   opacity: 0.9;
   background: var(--h-danger);
-  color: #fff;
+  color: var(--h-color-fg-on-accent);
 }
 
 /* ── Logs ────────────────────────────────────────────────────────────────── */

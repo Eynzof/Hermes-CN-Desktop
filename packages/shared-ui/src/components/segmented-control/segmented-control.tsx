@@ -5,11 +5,14 @@ import s from "./segmented-control.module.css";
 export interface SegmentedOption<T extends string = string> {
   value: T;
   label: ReactNode;
+  icon?: ReactNode;
+  count?: number;
   disabled?: boolean;
   title?: string;
 }
 
 export type SegmentedControlSize = "sm" | "md";
+export type SegmentedControlSurface = "subtle" | "bordered";
 
 export interface SegmentedControlProps<T extends string = string> {
   value: T;
@@ -17,6 +20,7 @@ export interface SegmentedControlProps<T extends string = string> {
   onValueChange: (value: T) => void;
   ariaLabel?: string;
   size?: SegmentedControlSize;
+  surface?: SegmentedControlSurface;
   fullWidth?: boolean;
   className?: string;
 }
@@ -27,6 +31,7 @@ export function SegmentedControl<T extends string = string>({
   onValueChange,
   ariaLabel,
   size = "sm",
+  surface = "bordered",
   fullWidth = false,
   className,
 }: SegmentedControlProps<T>) {
@@ -66,6 +71,7 @@ export function SegmentedControl<T extends string = string>({
       role="radiogroup"
       aria-label={ariaLabel}
       data-size={size}
+      data-surface={surface}
       data-full-width={fullWidth ? "true" : undefined}
       className={cn(s.root, className)}
     >
@@ -92,7 +98,13 @@ export function SegmentedControl<T extends string = string>({
             }}
             onKeyDown={(event) => handleKeyDown(event, index)}
           >
-            {option.label}
+            {option.icon ? (
+              <span className={s.icon} aria-hidden="true">
+                {option.icon}
+              </span>
+            ) : null}
+            <span>{option.label}</span>
+            {option.count !== undefined ? <span className={s.count}>{option.count}</span> : null}
           </button>
         );
       })}

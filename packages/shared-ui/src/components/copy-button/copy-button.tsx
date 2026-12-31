@@ -30,7 +30,7 @@ export function CopyButton({
   errorLabel = "复制失败",
   resetMs = 1600,
   showStatusIcon = true,
-  statusIconSize = 13,
+  statusIconSize,
   onCopied,
   onCopyError,
   disabled,
@@ -76,6 +76,7 @@ export function CopyButton({
 
   const isDisabled = disabled || (typeof text === "string" && text.length === 0);
   const isInteractionLocked = state === "copied";
+  const resolvedStatusIconSize = statusIconSize ?? (size === "xs" || size === "sm" ? 12 : 16);
 
   return (
     <Button
@@ -91,7 +92,7 @@ export function CopyButton({
     >
       {state === "copied" ? (
         <>
-          {showStatusIcon ? <CtrlCheckIcon size={statusIconSize} /> : null}
+          {showStatusIcon ? <CtrlCheckIcon size={resolvedStatusIconSize} /> : null}
           {copiedLabel}
         </>
       ) : state === "error" ? (

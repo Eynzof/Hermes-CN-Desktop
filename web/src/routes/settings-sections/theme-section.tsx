@@ -154,6 +154,7 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
                   type="button"
                   className={s.iconPlainButton}
                   onClick={() => handleAssistantNameChange("")}
+                  aria-label="恢复默认名称"
                   title="恢复默认名称"
                 >
                   <CtrlCloseIcon size={12} />

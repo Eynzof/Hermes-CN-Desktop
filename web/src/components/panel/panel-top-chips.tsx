@@ -74,7 +74,7 @@ export function PanelTopChips() {
           {modelChip.text}
         </span>
       )}
-      <button className={s.refreshBtn} onClick={onRefresh} title="刷新" aria-label="刷新">
+      <button type="button" className={s.refreshBtn} onClick={onRefresh} title="刷新" aria-label="刷新">
         ⟳
       </button>
     </>

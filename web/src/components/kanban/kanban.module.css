@@ -125,7 +125,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: var(--h-control-height-sm);
+  height: var(--h-button-height-sm);
   max-width: 280px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
@@ -142,7 +142,7 @@
 .pinnedTabs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; }
 .pinnedTab {
   max-width: 144px;
-  height: var(--h-control-height-xs);
+  height: var(--h-button-height-xs);
   padding: 0 8px;
   border: 1px solid transparent;
   border-radius: var(--h-radius-xs);
@@ -463,7 +463,7 @@
   gap: 8px;
   flex: 1;
   min-width: 0;
-  height: var(--h-control-height-md);
+  height: var(--h-button-height-md);
   padding: 0 var(--h-input-padding-x);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);

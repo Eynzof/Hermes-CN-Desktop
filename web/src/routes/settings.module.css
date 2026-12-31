@@ -467,7 +467,7 @@
 
 .btn, .btnPrimary, .btnDanger {
   box-sizing: border-box;
-  height: var(--h-control-height-md);
+  height: var(--h-button-height-md);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -477,12 +477,22 @@
   font-size: 12px;
   cursor: pointer;
   font-family: var(--h-font-cn);
+  transition:
+    color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    opacity var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .btn {
   border: 1px solid var(--h-line);
   background: transparent;
   color: var(--h-text);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
+  border-color: var(--h-line-strong);
 }
 
 .btn[data-copy-state="copied"] {
@@ -503,17 +513,23 @@
   color: var(--h-accent-contrast);
 }
 
+.btnPrimary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
+  border-color: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
+}
+
 .btnDanger {
   border: 1px solid var(--h-err);
   background: transparent;
   color: var(--h-err);
 }
 
-.btnPrimary:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
+.btnDanger:hover:not(:disabled) {
+  background: var(--h-err-soft);
 }
 
+.btnPrimary:disabled,
+.btnDanger:disabled,
 .btn:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -3963,8 +3979,8 @@ button.providerWebsiteButton:hover {
 }
 
 .iconPlainButton {
-  width: var(--h-control-height-md);
-  height: var(--h-control-height-md);
+  width: var(--h-button-height-md);
+  height: var(--h-button-height-md);
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;

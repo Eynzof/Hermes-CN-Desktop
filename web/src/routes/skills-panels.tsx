@@ -152,22 +152,18 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential, pending
 
   return (
     <div
-      role="button"
-      tabIndex={0}
       className={s.skillRow}
       data-active={active}
       data-disabled={!effectiveEnabled}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
     >
       <div className={s.skillRowHead}>
-        <span className={s.skillRowName}>{tr.displayName}</span>
+        <button
+          type="button"
+          className={s.skillRowTrigger}
+          onClick={onSelect}
+        >
+          <span className={s.skillRowName}>{tr.displayName}</span>
+        </button>
         <span className={s.skillToggleSlot} onClick={(e) => e.stopPropagation()}>
           {skill.locked ? (
             <span

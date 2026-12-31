@@ -235,7 +235,12 @@ export function FeedbackModal({ seed = {}, onClose }: { seed?: FeedbackSeed; onC
             </Dialog.Body>
             <Dialog.Footer className={s.footer}>
               <Button variant="ghost" disabled={!!busy} onClick={onClose}>{receipt ? "完成" : "取消"}</Button>
-              <Button variant={config?.enabled ? "outline" : "solid"} disabled={!valid || !!busy} onClick={() => void perform("export")}>
+              <Button
+                variant={config?.enabled ? "outline" : "solid"}
+                tone={config?.enabled ? "neutral" : "accent"}
+                disabled={!valid || !!busy}
+                onClick={() => void perform("export")}
+              >
                 {busy === "export" ? "正在导出…" : "导出本地反馈包"}
               </Button>
               {!receipt && config?.enabled && (

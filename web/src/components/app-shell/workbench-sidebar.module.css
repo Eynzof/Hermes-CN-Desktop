@@ -266,17 +266,7 @@
   transition: color 0.12s ease;
 }
 
-.folderHeaderRow {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  min-width: 0;
-  padding-right: 4px;
-  border-radius: var(--h-radius-sm);
-  box-sizing: border-box;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
+.folderHeaderRow { position: relative; display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; padding-right: 4px; border-radius: var(--h-radius-sm); box-sizing: border-box; transition: background-color 0.12s ease, color 0.12s ease; }
 
 .folderHeaderRow:hover,
 .folderHeaderRow[data-menu-open="true"] {
@@ -302,42 +292,16 @@
   display: block;
 }
 
-.folderRestMeta {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding-right: 4px;
-}
-
-.folderCwdTag {
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--h-font-mono);
-  font-size: 10px;
-  color: var(--h-text-4);
-}
-
+.folderRestMeta { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; padding-right: 4px; transition: opacity var(--h-duration-fast) var(--h-ease-standard); }
+.folderCwdTag { max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--h-font-mono); font-size: 10px; color: var(--h-text-4); }
 .folderHoverActions {
-  flex: 0 0 auto;
-  display: none;
-  align-items: center;
-  gap: 4px;
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%); flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 4px; padding-left: 4px;
+  border-radius: var(--h-radius-xs); background: color-mix(in srgb, var(--h-text) 4%, var(--h-bg-rail-pane));
+  opacity: 0; pointer-events: none; transition: opacity var(--h-duration-fast) var(--h-ease-standard);
 }
-
-.folderHeaderRow:hover .folderRestMeta,
-.folderHeaderRow:focus-within .folderRestMeta,
-.folderHeaderRow[data-menu-open="true"] .folderRestMeta {
-  display: none;
-}
-
-.folderHeaderRow:hover .folderHoverActions,
-.folderHeaderRow:focus-within .folderHoverActions,
-.folderHeaderRow[data-menu-open="true"] .folderHoverActions {
-  display: inline-flex;
-}
+.folderHeaderRow:hover .folderRestMeta, .folderHeaderRow:focus-within .folderRestMeta, .folderHeaderRow[data-menu-open="true"] .folderRestMeta { opacity: 0; pointer-events: none; }
+.folderHeaderRow:hover .folderHoverActions, .folderHeaderRow:focus-within .folderHoverActions, .folderHeaderRow[data-menu-open="true"] .folderHoverActions { opacity: 1; pointer-events: auto; }
 
 .folderActionBtn {
   width: 20px;

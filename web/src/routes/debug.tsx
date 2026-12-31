@@ -123,7 +123,12 @@ export function DebugRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {
               {canGiveFeedback() && (
                 <Button variant="solid" tone="accent" onClick={() => openFeedback()}>应用内反馈与诊断上报</Button>
               )}
-              <Button variant={canGiveFeedback() ? "outline" : "solid"} onClick={handleExport} disabled={!canExport || exporting}>
+              <Button
+                variant={canGiveFeedback() ? "outline" : "solid"}
+                tone={canGiveFeedback() ? "neutral" : "accent"}
+                onClick={handleExport}
+                disabled={!canExport || exporting}
+              >
                 {exporting ? <LoadingIndicator size="xs" /> : <DocBundleIcon size={12} />}
                 导出诊断包
               </Button>

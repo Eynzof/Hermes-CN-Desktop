@@ -306,7 +306,7 @@
 .confirmDanger {
   border: 1px solid var(--h-err);
   background: var(--h-err);
-  color: white;
+  color: var(--h-color-fg-on-accent);
 }
 
 .confirmCancel:hover:not(:disabled) {
@@ -320,6 +320,6 @@
 
 .confirmCancel:disabled,
 .confirmDanger:disabled {
-  cursor: default;
+  cursor: not-allowed;
   opacity: 0.55;
 }
