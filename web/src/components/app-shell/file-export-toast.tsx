@@ -33,12 +33,17 @@ export function FileExportToast() {
     setNotice(getActiveFileExportNotice());
     return subscribeFileExportNotice((next) => {
       setRevealError(null);
+      setHovered(false);
       setNotice(next);
     });
   }, []);
 
   useEffect(() => {
-    if (!notice || hovered) return;
+    if (!notice) {
+      setHovered(false);
+      return;
+    }
+    if (hovered) return;
     const timer = window.setTimeout(() => {
       dismissFileExportNotice(notice.id);
     }, AUTO_DISMISS_MS);
@@ -113,7 +118,10 @@ export function FileExportToast() {
           className={s.closeBtn}
           aria-label="关闭导出提示"
           title="关闭"
-          onClick={() => dismissFileExportNotice(notice.id)}
+          onClick={() => {
+            setHovered(false);
+            dismissFileExportNotice(notice.id);
+          }}
         >
           <CtrlCloseIcon size={12} aria-hidden="true" />
         </button>

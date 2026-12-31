@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { fetchJSON } from "@/lib/transport";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { wireProfile } from "@/lib/session-profile";
@@ -19,6 +19,7 @@ export function useAnalytics(days = 30, profileOverride?: string | null) {
     queryFn: ({ signal }) =>
       fetchJSON(analyticsPath(days, profile), { signal }, AnalyticsResponse),
     staleTime: 60_000,
-    placeholderData: keepPreviousData,
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey?.[1] === profile ? prev : undefined,
   });
 }

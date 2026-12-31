@@ -1,9 +1,12 @@
-import { AiDatabaseIcon, ChatSearchIcon, ImRefreshIcon } from "@hermes/icons";
+import { AiDatabaseIcon, ChatSearchIcon, CtrlCloseIcon, ImRefreshIcon } from "@hermes/icons";
 import type { ArtifactSource } from "@hermes/protocol";
 import {
   ALL_PROFILES_FILTER,
+  profileBadgeLabel,
   profileDisplayLabel,
+  type OwnedArtifactSummary,
 } from "@/hooks/use-artifacts-multi-profile";
+import type { ImageLightboxItem } from "./image-renderer";
 import {
   ARTIFACT_CATEGORY_TABS,
   countForCategory,
@@ -234,6 +237,131 @@ export function ArtifactsLibraryPagination({
               : `加载更多（剩余 ${Math.max(0, totalCount - loadedCount)} 项）`}
         </button>
       ) : null}
+    </div>
+  );
+}
+
+export interface ArtifactsLibraryStatusBannersProps {
+  statusNotice: string | null;
+  onDismissStatusNotice: () => void;
+  partialFailedProfiles: readonly string[];
+  partialError: unknown;
+  isFetching: boolean;
+  onRetryPartial: () => void;
+}
+
+export function ArtifactsLibraryStatusBanners({
+  statusNotice,
+  onDismissStatusNotice,
+  partialFailedProfiles,
+  partialError,
+  isFetching,
+  onRetryPartial,
+}: ArtifactsLibraryStatusBannersProps) {
+  const failedLabels = partialFailedProfiles.map(profileDisplayLabel).join("、");
+  const partialReason =
+    partialError instanceof Error && partialError.message ? `：${partialError.message}` : "";
+
+  return (
+    <>
+      {statusNotice ? (
+        <div className={s.statusBar} role="status">
+          <span>{statusNotice}</span>
+          <button
+            type="button"
+            className={s.closeBtn}
+            aria-label="关闭提示"
+            onClick={onDismissStatusNotice}
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+
+      {partialFailedProfiles.length > 0 ? (
+        <div
+          className={s.statusBar}
+          data-tone="warn"
+          data-testid="artifacts-partial-error-banner"
+          role="status"
+        >
+          <span>{`部分档案加载失败（${failedLabels}）${partialReason}，其余档案产物已正常展示。`}</span>
+          <button
+            type="button"
+            className={s.toolbarBtn}
+            disabled={isFetching}
+            onClick={onRetryPartial}
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export interface ArtifactsImageGridProps {
+  imageItems: ReadonlyArray<{ entry: OwnedArtifactSummary; lightbox: ImageLightboxItem }>;
+  isSplit: boolean;
+  isAllProfilesMode: boolean;
+  selectedKey: string | null;
+  onOpenLightbox: (index: number) => void;
+  onSelectArtifact: (target: { slug: string; profile: string }) => void;
+}
+
+export function ArtifactsImageGrid({
+  imageItems,
+  isSplit,
+  isAllProfilesMode,
+  selectedKey,
+  onOpenLightbox,
+  onSelectArtifact,
+}: ArtifactsImageGridProps) {
+  return (
+    <div
+      className={s.imageGrid}
+      data-split={isSplit ? "true" : undefined}
+      data-testid="artifacts-image-grid"
+    >
+      {imageItems.map(({ entry, lightbox }, idx) => (
+        <div
+          key={entry.key}
+          className={s.imageTile}
+          data-active={selectedKey === entry.key ? "true" : undefined}
+        >
+          <button
+            type="button"
+            className={s.imageTileThumbBtn}
+            onClick={() => onOpenLightbox(idx)}
+            aria-label={`全屏查看图片：${entry.item.title}`}
+          >
+            <img
+              className={s.imageTileThumb}
+              src={lightbox.src}
+              alt={entry.item.title}
+              loading="lazy"
+            />
+          </button>
+          <div className={s.imageTileFooter}>
+            <button
+              type="button"
+              className={s.imageTileTitleBtn}
+              onClick={() =>
+                onSelectArtifact({ slug: entry.item.slug, profile: entry.ownerProfile })
+              }
+              title={entry.item.title}
+            >
+              {entry.item.title}
+            </button>
+            {isAllProfilesMode ? (
+              <span className={s.profileBadge} data-testid="artifact-card-profile-badge">
+                {profileBadgeLabel(entry.ownerProfile)}
+              </span>
+            ) : null}
+            <span className={s.kindBadge}>v{entry.item.current_version}</span>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

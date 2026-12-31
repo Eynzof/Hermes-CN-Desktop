@@ -1196,4 +1196,97 @@ describe("SubagentDrilldown (Layer 3)", () => {
     expect(screen.getByRole("button", { name: /^读取文件/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^运行命令/ })).toBeTruthy();
   });
+
+  it("H307-R2 P2-3: anchors tool-group React key to stable tool_id so expanded state does not shift across loadMore prepends", async () => {
+    const store = makeOpenStore();
+    rpcMocks.requestSubagentTranscript
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-key",
+        available: true,
+        running: false,
+        next_cursor: "cur-1",
+        reset: false,
+        rows: [
+          {
+            row_id: 20,
+            role: "tool",
+            row_kind: "message",
+            name: "read_file",
+            tool_call_id: "tc-recent-1",
+            args: { path: "web/src/recent.ts" },
+            content: JSON.stringify({ content: "recent" }),
+          },
+          {
+            row_id: 21,
+            role: "tool",
+            row_kind: "message",
+            name: "read_file",
+            tool_call_id: "tc-recent-2",
+            args: { path: "web/src/recent2.ts" },
+            content: JSON.stringify({ content: "recent2" }),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-key",
+        available: true,
+        running: false,
+        next_cursor: null,
+        reset: false,
+        rows: [
+          {
+            row_id: 10,
+            role: "tool",
+            row_kind: "message",
+            name: "terminal",
+            tool_call_id: "tc-old-1",
+            args: { command: "echo old-1" },
+            content: JSON.stringify({ output: "old-1", exit_code: 0 }),
+          },
+          {
+            row_id: 11,
+            role: "tool",
+            row_kind: "message",
+            name: "terminal",
+            tool_call_id: "tc-old-2",
+            args: { command: "echo old-2" },
+            content: JSON.stringify({ output: "old-2", exit_code: 0 }),
+          },
+          {
+            row_id: 12,
+            role: "assistant",
+            row_kind: "message",
+            text: "早期分析说明",
+          },
+        ],
+      });
+
+    render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-key"
+          subagents={[makeSubagent({ id: "sa-key", status: "completed" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    // Expand the recent tool group (2 reads) before loading earlier history.
+    const recentSummary = await screen.findByRole("button", { name: /2 次读取文件/ });
+    fireEvent.click(recentSummary);
+    expect(screen.getByText(/web\/src\/recent\.ts/)).toBeTruthy();
+
+    // Prepend earlier history (an earlier terminal group + assistant message).
+    fireEvent.click(screen.getByTestId("drilldown-load-more"));
+    await screen.findByText("早期分析说明");
+
+    // Recent read_file group MUST stay expanded, while newly prepended older terminal group starts collapsed.
+    expect(screen.getByText(/web\/src\/recent\.ts/)).toBeTruthy();
+    expect(screen.queryByText(/echo old-1/)).toBeNull();
+  });
 });

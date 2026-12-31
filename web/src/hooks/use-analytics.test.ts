@@ -96,4 +96,69 @@ describe("useAnalytics (H307-2)", () => {
       );
     });
   });
+
+  it("H307-R2 P2-2: keeps placeholderData when changing days within the same profile, but clears stale data when switching profiles", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "chief-of-staff");
+
+    const cosAnalytics = {
+      ...EMPTY_ANALYTICS,
+      totals: { ...EMPTY_ANALYTICS.totals, total_tokens: 9_999, total_api_calls: 12 },
+    };
+    const defaultAnalytics = {
+      ...EMPTY_ANALYTICS,
+      totals: { ...EMPTY_ANALYTICS.totals, total_tokens: 42, total_api_calls: 1 },
+    };
+
+    const sameProfileGate: { resolve: (() => void) | null } = { resolve: null };
+    const otherProfileGate: { resolve: (() => void) | null } = { resolve: null };
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path === "/api/analytics/usage?days=30&profile=chief-of-staff") {
+        return cosAnalytics;
+      }
+      if (path === "/api/analytics/usage?days=7&profile=chief-of-staff") {
+        await new Promise<void>((resolve) => {
+          sameProfileGate.resolve = resolve;
+        });
+        return { ...cosAnalytics, period_days: 7 };
+      }
+      if (path === "/api/analytics/usage?days=7&profile=default") {
+        await new Promise<void>((resolve) => {
+          otherProfileGate.resolve = resolve;
+        });
+        return { ...defaultAnalytics, period_days: 7 };
+      }
+      return EMPTY_ANALYTICS;
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: qc }, children);
+
+    const { result, rerender } = renderHook(
+      ({ days, profile }: { days: number; profile: string }) => useAnalytics(days, profile),
+      { initialProps: { days: 30, profile: "chief-of-staff" }, wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.data?.totals.total_tokens).toBe(9_999);
+    });
+
+    // Same profile, different days -> placeholder keeps previous data while pending.
+    rerender({ days: 7, profile: "chief-of-staff" });
+    await waitFor(() => expect(sameProfileGate.resolve).not.toBeNull());
+    expect(result.current.data?.totals.total_tokens).toBe(9_999);
+    sameProfileGate.resolve?.();
+    await waitFor(() => expect(result.current.data?.period_days).toBe(7));
+
+    // Switch profile -> MUST NOT leak previous profile's 9_999 tokens while pending.
+    rerender({ days: 7, profile: "default" });
+    await waitFor(() => expect(otherProfileGate.resolve).not.toBeNull());
+    expect(result.current.data).toBeUndefined();
+    otherProfileGate.resolve?.();
+    await waitFor(() => {
+      expect(result.current.data?.totals.total_tokens).toBe(42);
+    });
+  });
 });

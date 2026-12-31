@@ -332,7 +332,7 @@ export function SubagentTranscriptView({
           if (segment.kind === "tool_group") {
             return (
               <div
-                key={`tools-${segIdx}`}
+                key={`tools-${segment.tools[0]?.tool_id ?? segIdx}`}
                 className={s.toolTraceWrap}
                 data-testid="drilldown-tool-rail"
               >

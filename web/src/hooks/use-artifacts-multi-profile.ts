@@ -13,6 +13,7 @@ import {
 import { runtime } from "@/lib/runtime";
 
 export const ALL_PROFILES_FILTER = "__all__";
+const MULTI_PROFILE_PAGE_SIZE = Math.min(ARTIFACTS_LIBRARY_PAGE_SIZE, 200);
 
 export interface OwnedArtifactSummary {
   item: ArtifactSummary;
@@ -62,18 +63,28 @@ export interface ArtifactsLibraryDataResult {
   isSuccess: boolean;
   isError: boolean;
   error: unknown;
+  partialFailedProfiles: string[];
+  partialError: unknown;
   hasNextPage: boolean;
   loadMore: () => void;
   refetch: () => Promise<void>;
+}
+
+interface PageSlot {
+  profile: string;
+  pageIndex: number;
+  offset: number;
 }
 
 /**
  * Unified data loader for `/artifacts`:
  * - Single-profile mode delegates directly to `useInfiniteArtifactsList` with full
  *   `limit + offset` cursor pagination.
- * - Multi-profile `"__all__"` mode aggregates across every profile via parallel
- *   `useQueries`, binds immutable `ownerProfile` per response, and merges results
- *   sorted by `updated_at` descending.
+ * - Multi-profile `"__all__"` mode paginates each profile independently via fixed-size
+ *   `offset` cursors (`limit <= 200`, matching Core's clamp), preserves already-loaded
+ *   pages across Load More and next-page errors without unmounting the grid, binds
+ *   immutable `ownerProfile` per response, and surfaces non-blocking partial-profile
+ *   failures when other profiles succeed.
  */
 export function useArtifactsLibraryData({
   profileFilter,
@@ -89,18 +100,21 @@ export function useArtifactsLibraryData({
   const singleProfile = isAllProfilesMode ? activeProfile : profileFilter;
 
   const filterResetKey = `${profileFilter}|${profileNames.join(",")}|${q ?? ""}|${kind ?? ""}|${source ?? "all"}|${project ?? ""}`;
-  const [limitState, setLimitState] = useState<{ key: string; limit: number }>({
+  const [pagesState, setPagesState] = useState<{
+    key: string;
+    counts: Record<string, number>;
+  }>({
     key: filterResetKey,
-    limit: ARTIFACTS_LIBRARY_PAGE_SIZE,
+    counts: {},
   });
-  const perProfileLimit =
-    limitState.key === filterResetKey ? limitState.limit : ARTIFACTS_LIBRARY_PAGE_SIZE;
+  const pagesByProfile = useMemo(
+    () => (pagesState.key === filterResetKey ? pagesState.counts : {}),
+    [filterResetKey, pagesState],
+  );
 
   useEffect(() => {
-    setLimitState((prev) =>
-      prev.key === filterResetKey
-        ? prev
-        : { key: filterResetKey, limit: ARTIFACTS_LIBRARY_PAGE_SIZE },
+    setPagesState((prev) =>
+      prev.key === filterResetKey ? prev : { key: filterResetKey, counts: {} },
     );
   }, [filterResetKey]);
 
@@ -116,29 +130,48 @@ export function useArtifactsLibraryData({
     { enabled: enabled && !isAllProfilesMode },
   );
 
+  const pageSlots = useMemo<PageSlot[]>(() => {
+    if (!isAllProfilesMode) return [];
+    const slots: PageSlot[] = [];
+    for (const profileName of profileNames) {
+      const count = Math.max(1, pagesByProfile[profileName] ?? 1);
+      for (let pageIndex = 0; pageIndex < count; pageIndex += 1) {
+        slots.push({
+          profile: profileName,
+          pageIndex,
+          offset: pageIndex * MULTI_PROFILE_PAGE_SIZE,
+        });
+      }
+    }
+    return slots;
+  }, [isAllProfilesMode, pagesByProfile, profileNames]);
+
   useArtifactWsSync();
   const multiEnabled = enabled && isAllProfilesMode && runtime.isBackendReady();
+  const baseFilter = useMemo(
+    () => ({
+      q: q?.trim() || undefined,
+      kind: kind || undefined,
+      source: source && source !== "all" ? source : undefined,
+      project: project || undefined,
+      limit: MULTI_PROFILE_PAGE_SIZE,
+    }),
+    [kind, project, q, source],
+  );
+
   const multiQueries = useQueries({
-    queries: isAllProfilesMode
-      ? profileNames.map((profileName) => {
-          const queryFilter = {
-            q: q?.trim() || undefined,
-            kind: kind || undefined,
-            source: source && source !== "all" ? source : undefined,
-            project: project || undefined,
-            limit: perProfileLimit,
-          };
-          return {
-            queryKey: artifactKeys.list(profileName, queryFilter),
-            queryFn: ({ signal }: { signal: AbortSignal }) =>
-              listArtifacts({ ...queryFilter, offset: 0, profile: profileName }, signal),
-            enabled: multiEnabled,
-            staleTime: 15_000,
-            refetchOnMount: "always" as const,
-            retry: (count: number, error: unknown) => !isHttpNotFoundError(error) && count < 1,
-          };
-        })
-      : [],
+    queries: pageSlots.map((slot) => {
+      const queryFilter = { ...baseFilter, offset: slot.offset };
+      return {
+        queryKey: artifactKeys.list(slot.profile, queryFilter),
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          listArtifacts({ ...queryFilter, profile: slot.profile }, signal),
+        enabled: multiEnabled,
+        staleTime: 15_000,
+        refetchOnMount: "always" as const,
+        retry: (count: number, error: unknown) => !isHttpNotFoundError(error) && count < 1,
+      };
+    }),
   });
 
   const singleResult = useMemo<ArtifactsLibraryDataResult>(() => {
@@ -175,6 +208,8 @@ export function useArtifactsLibraryData({
       isSuccess: singleQuery.isSuccess,
       isError: singleQuery.isError,
       error: singleQuery.error,
+      partialFailedProfiles: [],
+      partialError: null,
       hasNextPage: singleQuery.hasNextPage,
       loadMore: () => {
         if (singleQuery.isFetching) return;
@@ -186,59 +221,102 @@ export function useArtifactsLibraryData({
     };
   }, [singleProfile, singleQuery]);
 
-  const loadMoreMulti = useCallback(() => {
-    if (multiQueries.some((q) => q.isFetching)) return;
-    setLimitState((prev) => ({
-      key: filterResetKey,
-      limit:
-        (prev.key === filterResetKey ? prev.limit : ARTIFACTS_LIBRARY_PAGE_SIZE) +
-        ARTIFACTS_LIBRARY_PAGE_SIZE,
-    }));
-  }, [filterResetKey, multiQueries]);
+  const multiAnalysis = useMemo(() => {
+    const byProfile = new Map<
+      string,
+      Array<{ slot: PageSlot; query: (typeof multiQueries)[number] }>
+    >();
+    pageSlots.forEach((slot, idx) => {
+      const query = multiQueries[idx];
+      if (!query) return;
+      const list = byProfile.get(slot.profile);
+      if (list) list.push({ slot, query });
+      else byProfile.set(slot.profile, [{ slot, query }]);
+    });
 
-  const refetchMulti = useCallback(async () => {
-    await Promise.allSettled(multiQueries.map((q) => q.refetch()));
-  }, [multiQueries]);
-
-  const multiResult = useMemo<ArtifactsLibraryDataResult>(() => {
     const merged: OwnedArtifactSummary[] = [];
     const projectSet = new Set<string>();
     const countsByKind: Record<string, number> = {};
     let hasCounts = false;
     let totalCount = 0;
-    let hasNextPage = false;
+    const profilesWithMore: string[] = [];
+    let hasInFlightNextPage = false;
+    const failedPage0: Array<{ profile: string; error: unknown }> = [];
+    const failedExtraQueries: Array<(typeof multiQueries)[number]> = [];
+    let succeededPage0Count = 0;
+    let pendingPage0Count = 0;
+    let loadingPage0Count = 0;
+    let maxPages = 0;
 
-    multiQueries.forEach((query, idx) => {
-      const ownerProfile = profileNames[idx];
-      const data = query.data as ArtifactListResponse | undefined;
-      if (!ownerProfile || !data) return;
+    for (const profileName of profileNames) {
+      const entries = byProfile.get(profileName) ?? [];
+      if (entries.length === 0) continue;
+      if (entries.length > maxPages) maxPages = entries.length;
+
+      const page0 = entries[0]!;
+      if (page0.query.isLoading) loadingPage0Count += 1;
+      if (page0.query.isPending) pendingPage0Count += 1;
+      if (page0.query.isSuccess) succeededPage0Count += 1;
+      if (page0.query.isError) {
+        failedPage0.push({ profile: profileName, error: page0.query.error });
+      }
 
       const seenInProfile = new Set<string>();
-      for (const item of data.items) {
-        if (seenInProfile.has(item.slug)) continue;
-        seenInProfile.add(item.slug);
-        merged.push({
-          item,
-          ownerProfile,
-          key: `${ownerProfile}:${item.slug}`,
-        });
+      let latestPageData: ArtifactListResponse | undefined;
+      let latestPageOffset = 0;
+      for (const entry of entries) {
+        if (entry.slot.pageIndex > 0 && entry.query.isError) {
+          failedExtraQueries.push(entry.query);
+        }
+        const data = entry.query.data as ArtifactListResponse | undefined;
+        if (!data) continue;
+        latestPageData = data;
+        latestPageOffset = entry.slot.offset;
+        for (const item of data.items) {
+          if (seenInProfile.has(item.slug)) continue;
+          seenInProfile.add(item.slug);
+          merged.push({
+            item,
+            ownerProfile: profileName,
+            key: `${profileName}:${item.slug}`,
+          });
+        }
       }
-      totalCount += Math.max(data.total, seenInProfile.size);
-      if (data.items.length < data.total && data.items.length >= perProfileLimit) {
-        hasNextPage = true;
-      }
-      for (const proj of data.projects ?? []) {
-        if (proj) projectSet.add(proj);
-      }
-      if (data.counts_by_kind) {
-        hasCounts = true;
-        for (const [k, v] of Object.entries(data.counts_by_kind)) {
-          if (Number.isFinite(v)) {
-            countsByKind[k] = (countsByKind[k] ?? 0) + v;
+
+      if (latestPageData) {
+        totalCount += Math.max(latestPageData.total, seenInProfile.size);
+        for (const proj of latestPageData.projects ?? []) {
+          if (proj) projectSet.add(proj);
+        }
+        if (latestPageData.counts_by_kind) {
+          hasCounts = true;
+          for (const [k, v] of Object.entries(latestPageData.counts_by_kind)) {
+            if (Number.isFinite(v)) {
+              countsByKind[k] = (countsByKind[k] ?? 0) + v;
+            }
           }
         }
       }
-    });
+
+      const lastEntry = entries[entries.length - 1]!;
+      const lastData = lastEntry.query.data as ArtifactListResponse | undefined;
+      if (
+        lastData &&
+        lastData.items.length > 0 &&
+        lastEntry.slot.offset + lastData.items.length < lastData.total
+      ) {
+        profilesWithMore.push(profileName);
+      } else if (
+        !lastData &&
+        lastEntry.slot.pageIndex > 0 &&
+        lastEntry.query.isFetching &&
+        latestPageData &&
+        latestPageData.items.length > 0 &&
+        latestPageOffset + latestPageData.items.length < latestPageData.total
+      ) {
+        hasInFlightNextPage = true;
+      }
+    }
 
     merged.sort((a, b) => {
       const diff = parseTimestampMs(b.item) - parseTimestampMs(a.item);
@@ -248,34 +326,87 @@ export function useArtifactsLibraryData({
       return a.key.localeCompare(b.key);
     });
 
-    const isLoading = multiQueries.length > 0 && multiQueries.every((q) => q.isLoading);
+    const page0Total = profileNames.length;
+    const isLoading = page0Total > 0 && succeededPage0Count === 0 && loadingPage0Count > 0;
     const isFetching = multiQueries.some((q) => q.isFetching);
-    const isError = multiQueries.length > 0 && multiQueries.every((q) => q.isError);
-    const isSuccess =
-      multiQueries.length > 0 &&
-      multiQueries.some((q) => q.isSuccess) &&
-      !multiQueries.some((q) => q.isPending);
-    const firstError = multiQueries.find((q) => q.error)?.error ?? null;
+    const isFetchingNextPage = pageSlots.some(
+      (slot, idx) => slot.pageIndex > 0 && Boolean(multiQueries[idx]?.isFetching),
+    );
+    const isFetchNextPageError = failedExtraQueries.length > 0;
+    const isError = page0Total > 0 && failedPage0.length === page0Total;
+    const partialFailedProfiles = !isError ? failedPage0.map((entry) => entry.profile) : [];
+    const partialError = partialFailedProfiles.length > 0 ? (failedPage0[0]?.error ?? null) : null;
+    const isSuccess = page0Total > 0 && succeededPage0Count > 0 && pendingPage0Count === 0;
+    const error = isFetchNextPageError
+      ? (failedExtraQueries[0]?.error ?? null)
+      : (failedPage0[0]?.error ?? null);
 
     return {
-      isAllProfilesMode: true,
-      items: merged,
+      merged,
       totalCount: Math.max(totalCount, merged.length),
       projects: projectSet.size > 0 ? [...projectSet].sort((a, b) => a.localeCompare(b)) : undefined,
       countsByKind: hasCounts ? countsByKind : undefined,
-      pageCount: Math.max(1, Math.round(perProfileLimit / ARTIFACTS_LIBRARY_PAGE_SIZE)),
+      pageCount: maxPages,
       isLoading,
       isFetching,
-      isFetchingNextPage: isFetching && perProfileLimit > ARTIFACTS_LIBRARY_PAGE_SIZE,
-      isFetchNextPageError: false,
+      isFetchingNextPage,
+      isFetchNextPageError,
       isSuccess,
       isError,
-      error: firstError,
-      hasNextPage,
+      error,
+      partialFailedProfiles,
+      partialError,
+      hasNextPage: profilesWithMore.length > 0 || hasInFlightNextPage,
+      profilesWithMore,
+      failedExtraQueries,
+    };
+  }, [multiQueries, pageSlots, profileNames]);
+
+  const loadMoreMulti = useCallback(() => {
+    if (multiAnalysis.isFetching) return;
+    if (multiAnalysis.failedExtraQueries.length > 0) {
+      void Promise.allSettled(multiAnalysis.failedExtraQueries.map((q) => q.refetch()));
+      return;
+    }
+    if (multiAnalysis.profilesWithMore.length === 0) return;
+    const targets = multiAnalysis.profilesWithMore;
+    setPagesState((prev) => {
+      const baseCounts = prev.key === filterResetKey ? prev.counts : {};
+      const nextCounts: Record<string, number> = { ...baseCounts };
+      for (const profileName of targets) {
+        nextCounts[profileName] = Math.max(1, nextCounts[profileName] ?? 1) + 1;
+      }
+      return { key: filterResetKey, counts: nextCounts };
+    });
+  }, [filterResetKey, multiAnalysis.failedExtraQueries, multiAnalysis.isFetching, multiAnalysis.profilesWithMore]);
+
+  const refetchMulti = useCallback(async () => {
+    await Promise.allSettled(multiQueries.map((q) => q.refetch()));
+  }, [multiQueries]);
+
+  const multiResult = useMemo<ArtifactsLibraryDataResult>(
+    () => ({
+      isAllProfilesMode: true,
+      items: multiAnalysis.merged,
+      totalCount: multiAnalysis.totalCount,
+      projects: multiAnalysis.projects,
+      countsByKind: multiAnalysis.countsByKind,
+      pageCount: multiAnalysis.pageCount,
+      isLoading: multiAnalysis.isLoading,
+      isFetching: multiAnalysis.isFetching,
+      isFetchingNextPage: multiAnalysis.isFetchingNextPage,
+      isFetchNextPageError: multiAnalysis.isFetchNextPageError,
+      isSuccess: multiAnalysis.isSuccess,
+      isError: multiAnalysis.isError,
+      error: multiAnalysis.error,
+      partialFailedProfiles: multiAnalysis.partialFailedProfiles,
+      partialError: multiAnalysis.partialError,
+      hasNextPage: multiAnalysis.hasNextPage,
       loadMore: loadMoreMulti,
       refetch: refetchMulti,
-    };
-  }, [loadMoreMulti, multiQueries, perProfileLimit, profileNames, refetchMulti]);
+    }),
+    [loadMoreMulti, multiAnalysis, refetchMulti],
+  );
 
   return isAllProfilesMode ? multiResult : singleResult;
 }

@@ -3,7 +3,11 @@ import { createElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileExportToast } from "@/components/app-shell/file-export-toast";
-import { dismissFileExportNotice, emitFileExportError } from "./file-export";
+import {
+  dismissFileExportNotice,
+  emitFileExportError,
+  emitFileExportSaved,
+} from "./file-export";
 import { downloadTraceJson } from "./trace-export";
 import type { TraceSessionView } from "./trace-model";
 import { exportSessionJson } from "./session-export";
@@ -169,5 +173,41 @@ describe("H307-6 desktop native file export via saveArtifactExport with browser 
 
     saveArtifactExport.mockResolvedValueOnce(null);
     await expect(saveGroupAttachment("demo.txt", "YWJj")).resolves.toBe(false);
+  });
+
+  it("H307-R2 P2-1: resets hovered state when dismissing while hovered so subsequent export toasts still auto-dismiss", () => {
+    vi.useFakeTimers();
+    try {
+      render(createElement(FileExportToast));
+
+      act(() => {
+        emitFileExportSaved({
+          mode: "desktop",
+          fileName: "first.json",
+          savedPath: "/tmp/first.json",
+        });
+      });
+      const firstToast = screen.getByTestId("file-export-toast");
+      fireEvent.mouseEnter(firstToast);
+      fireEvent.click(screen.getByRole("button", { name: "关闭导出提示" }));
+      expect(screen.queryByTestId("file-export-toast")).toBeNull();
+
+      // Emit a second export toast (without firing mouseLeave on the unmounted first toast).
+      act(() => {
+        emitFileExportSaved({
+          mode: "desktop",
+          fileName: "second.json",
+          savedPath: "/tmp/second.json",
+        });
+      });
+      expect(screen.getByTestId("file-export-toast").textContent).toContain("/tmp/second.json");
+
+      act(() => {
+        vi.advanceTimersByTime(8_000);
+      });
+      expect(screen.queryByTestId("file-export-toast")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

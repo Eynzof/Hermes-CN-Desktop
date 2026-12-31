@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { CtrlCloseIcon, NavArtifactsIcon } from "@hermes/icons";
+import { NavArtifactsIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
 import type { ArtifactDetail, ArtifactSource } from "@hermes/protocol";
 import { TopBar } from "@/components/top-bar/top-bar";
@@ -32,7 +32,9 @@ import {
 import { ArtifactRenderer } from "./artifact-renderer";
 import { ArtifactsDrawerHeader, ArtifactsDrawerShell } from "./artifacts-drawer-shell";
 import {
+  ArtifactsImageGrid,
   ArtifactsLibraryPagination,
+  ArtifactsLibraryStatusBanners,
   ArtifactsLibraryToolbar,
 } from "./artifacts-library-toolbar";
 import { ArtifactThumbnail } from "./artifact-thumbnail";
@@ -65,6 +67,8 @@ export function ArtifactsLibrary() {
   const isMultiProfile = profileNames.length > 1;
 
   // `null` = follow default (multi-profile -> "全部档案"; single-profile -> activeProfile).
+  // Deep links with `?profile=` (e.g. PreviewRail `?profile=work&slug=...` or refreshed
+  // cross-profile selection URLs) honor the requested profile directly.
   const [profileOverride, setProfileOverride] = useState<string | null>(urlProfile);
   const profileFilter = profileOverride ?? (isMultiProfile ? ALL_PROFILES_FILTER : activeProfile);
   const isAllProfilesMode = isMultiProfile && profileFilter === ALL_PROFILES_FILTER;
@@ -294,24 +298,40 @@ export function ArtifactsLibrary() {
   const selectArtifact = useCallback(
     (target: SelectedArtifactTarget | null) => {
       if (target) recordFeatureUsed("artifacts_hub");
+      const currentFilter = profileFilterRef.current;
+      const inAllMode = currentFilter === ALL_PROFILES_FILTER;
       const nextIdentity = target
         ? `${target.profile}:${target.slug}`
-        : `${profileFilterRef.current}:`;
-      lastUrlTargetRef.current = `${urlProfile ?? ""}:${target?.slug ?? ""}`;
+        : `${currentFilter}:`;
+      const nextUrlProfile = target
+        ? inAllMode || target.profile !== activeProfile
+          ? target.profile
+          : (urlProfile ?? "")
+        : inAllMode
+          ? ""
+          : (urlProfile ?? "");
+      lastUrlTargetRef.current = `${nextUrlProfile}:${target?.slug ?? ""}`;
       setSelectedTarget(target);
       setVersionState({ identity: nextIdentity, version: null });
       setViewState({ identity: nextIdentity, view: "preview" });
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
-          if (target) next.set("slug", target.slug);
-          else next.delete("slug");
+          if (target) {
+            next.set("slug", target.slug);
+            if (inAllMode || target.profile !== activeProfile) {
+              next.set("profile", target.profile);
+            }
+          } else {
+            next.delete("slug");
+            if (inAllMode) next.delete("profile");
+          }
           return next;
         },
         { replace: true },
       );
     },
-    [setSearchParams, urlProfile],
+    [activeProfile, setSearchParams, urlProfile],
   );
 
   const handleProfileFilterChange = useCallback(
@@ -535,19 +555,14 @@ export function ArtifactsLibrary() {
             onReindex={() => void handleReindex()}
           />
 
-          {statusNotice ? (
-            <div className={s.statusBar} role="status">
-              <span>{statusNotice}</span>
-              <button
-                type="button"
-                className={s.closeBtn}
-                aria-label="关闭提示"
-                onClick={() => setStatusNotice(null)}
-              >
-                <CtrlCloseIcon size={12} aria-hidden="true" />
-              </button>
-            </div>
-          ) : null}
+          <ArtifactsLibraryStatusBanners
+            statusNotice={statusNotice}
+            onDismissStatusNotice={() => setStatusNotice(null)}
+            partialFailedProfiles={listData.partialFailedProfiles}
+            partialError={listData.partialError}
+            isFetching={listData.isFetching}
+            onRetryPartial={() => void listData.refetch()}
+          />
 
           <div ref={workspaceRef} className={s.workspace}>
             <main
@@ -580,51 +595,14 @@ export function ArtifactsLibrary() {
                   </div>
                 </div>
               ) : category === "image" ? (
-                <div
-                  className={s.imageGrid}
-                  data-split={isSplit ? "true" : undefined}
-                  data-testid="artifacts-image-grid"
-                >
-                  {imageItems.map(({ entry, lightbox }, idx) => (
-                    <div
-                      key={entry.key}
-                      className={s.imageTile}
-                      data-active={selectedKey === entry.key ? "true" : undefined}
-                    >
-                      <button
-                        type="button"
-                        className={s.imageTileThumbBtn}
-                        onClick={() => setLightboxIndex(idx)}
-                        aria-label={`全屏查看图片：${entry.item.title}`}
-                      >
-                        <img
-                          className={s.imageTileThumb}
-                          src={lightbox.src}
-                          alt={entry.item.title}
-                          loading="lazy"
-                        />
-                      </button>
-                      <div className={s.imageTileFooter}>
-                        <button
-                          type="button"
-                          className={s.imageTileTitleBtn}
-                          onClick={() =>
-                            selectArtifact({ slug: entry.item.slug, profile: entry.ownerProfile })
-                          }
-                          title={entry.item.title}
-                        >
-                          {entry.item.title}
-                        </button>
-                        {isAllProfilesMode ? (
-                          <span className={s.profileBadge} data-testid="artifact-card-profile-badge">
-                            {profileBadgeLabel(entry.ownerProfile)}
-                          </span>
-                        ) : null}
-                        <span className={s.kindBadge}>v{entry.item.current_version}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                <ArtifactsImageGrid
+                  imageItems={imageItems}
+                  isSplit={isSplit}
+                  isAllProfilesMode={isAllProfilesMode}
+                  selectedKey={selectedKey}
+                  onOpenLightbox={setLightboxIndex}
+                  onSelectArtifact={selectArtifact}
+                />
               ) : (
                 <div
                   className={s.cardGrid}

@@ -199,6 +199,12 @@
   color: var(--h-text-2);
 }
 
+.statusBar[data-tone="warn"] {
+  background: var(--h-warn-soft);
+  border-bottom-color: var(--h-warn-border);
+  color: var(--h-warn);
+}
+
 .workspace {
   flex: 1;
   min-height: 0;

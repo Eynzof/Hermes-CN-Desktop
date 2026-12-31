@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
 import {
@@ -26,11 +26,17 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
 import { ArtifactsLibrary } from "./artifacts-library";
 
+function LocationProbe() {
+  const loc = useLocation();
+  return <div data-testid="router-search-probe" hidden>{loc.search}</div>;
+}
+
 function renderLibrary(initialUrl = "/artifacts") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialUrl]}>
+        <LocationProbe />
         <ConfirmProvider>
           <ArtifactsLibrary />
         </ConfirmProvider>
@@ -1573,5 +1579,311 @@ describe("ArtifactsLibrary (/artifacts)", () => {
       expect(filteredCards).toHaveLength(1);
       expect(filteredCards[0]!.textContent).toContain("默认档案旧报告");
     });
+  });
+
+  it("H307-R2 P1-1: paginates all-profiles mode via per-profile offset cursors (limit<=200), preserves page 1 while loading/on next-page error, and reaches items 201-250", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const makeProfile = (name: string, is_default: boolean) => ({
+      name,
+      path: `/tmp/.hermes/profiles/${name}`,
+      is_default,
+      model: null,
+      provider: null,
+      has_env: true,
+      skill_count: 0,
+    });
+
+    const makeItem = (profile: string, idx: number, total: number) => {
+      const ts = new Date(Date.UTC(2026, 11, 31, 0, 0, total - idx)).toISOString();
+      return {
+        slug: `${profile}-art-${idx}`,
+        title: `${profile} 产物 #${idx}`,
+        kind: "markdown" as const,
+        source: "published" as const,
+        icon: "doc",
+        summary: `summary ${idx}`,
+        project: null,
+        session_id: null,
+        session_title: null,
+        profile,
+        entry_file: "doc.md",
+        file_path: null,
+        url: null,
+        language: null,
+        current_version: 1,
+        version_count: 1,
+        size_bytes: 128,
+        file_count: 1,
+        created_at: ts,
+        updated_at: ts,
+      };
+    };
+
+    const defaultItems = Array.from({ length: 250 }, (_, i) => makeItem("default", i + 1, 250));
+    const cosItems = Array.from({ length: 2 }, (_, i) => makeItem("chief-of-staff", i + 1, 2));
+    const observedLimits: number[] = [];
+    let failOffset50 = true;
+    const offset50Gate: { resolve: (() => void) | null } = { resolve: null };
+    let holdFirstOffset50 = true;
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/profiles")) {
+        return {
+          profiles: [makeProfile("default", true), makeProfile("chief-of-staff", false)],
+        };
+      }
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.9",
+          release_date: "2026-12-31",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const url = new URL(`http://local${path}`);
+        const prof = url.searchParams.get("profile") ?? "default";
+        const rawLimit = Number(url.searchParams.get("limit") ?? "50");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        observedLimits.push(rawLimit);
+        // Simulate Core index.py:477 clamp: max(1, min(limit, 200))
+        const clampedLimit = Math.max(1, Math.min(rawLimit, 200));
+
+        if (prof === "default" && offset === 50) {
+          if (holdFirstOffset50) {
+            holdFirstOffset50 = false;
+            await new Promise<void>((resolve) => {
+              offset50Gate.resolve = resolve;
+            });
+          }
+          if (failOffset50) {
+            throw new Error("HTTP 502: offset 50 boom");
+          }
+        }
+
+        const pool = prof === "chief-of-staff" ? cosItems : defaultItems;
+        return {
+          items: pool.slice(offset, offset + clampedLimit),
+          total: pool.length,
+          projects: [],
+          counts_by_kind: { markdown: pool.length },
+          indexed_at: "2026-12-31T02:00:00Z",
+        };
+      }
+      return {};
+    });
+
+    renderLibrary("/artifacts");
+
+    // Page 1 loads 50 default + 2 chief-of-staff = 52 items (total 252).
+    expect(await screen.findByTestId("artifact-gallery-card-default-art-1")).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-chief-of-staff-art-1")).toBeTruthy();
+    const loadMoreBtn = screen.getByTestId("artifacts-load-more-btn");
+    expect(loadMoreBtn.textContent).toContain("剩余 200 项");
+
+    // Click Load More -> while offset=50 is pending, page 1 MUST remain mounted (no white flash).
+    fireEvent.click(loadMoreBtn);
+    await waitFor(() => expect(offset50Gate.resolve).not.toBeNull());
+    expect(screen.getByTestId("artifact-gallery-card-default-art-1")).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-chief-of-staff-art-1")).toBeTruthy();
+    expect(screen.getByTestId("artifacts-load-more-btn").textContent).toContain("正在加载更多");
+
+    // Let offset=50 fail -> page 1 MUST remain mounted and next-page retry error must be surfaced.
+    offset50Gate.resolve?.();
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("加载更多失败");
+    });
+    expect(screen.getByTestId("artifact-gallery-card-default-art-1")).toBeTruthy();
+    expect(screen.getByTestId("artifacts-load-more-btn").textContent).toContain("重试加载更多");
+
+    // Retry offset=50 and page all the way through offsets 50, 100, 150, 200 -> reaches item #250.
+    failOffset50 = false;
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-default-art-100")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-default-art-150")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-default-art-200")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-default-art-250")).toBeTruthy();
+
+    expect(screen.queryByTestId("artifacts-load-more-btn")).toBeNull();
+    expect(screen.getByTestId("artifacts-pagination-footer").textContent).toContain("已加载全部 252 / 共 252 项");
+    expect(observedLimits.every((lim) => lim <= 200)).toBe(true);
+  });
+
+  it("H307-R2 P2-4: preserves owner profile in URL on cross-profile selection and surfaces non-blocking partial-failure warning", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const makeProfile = (name: string, is_default: boolean) => ({
+      name,
+      path: `/tmp/.hermes/profiles/${name}`,
+      is_default,
+      model: null,
+      provider: null,
+      has_env: true,
+      skill_count: 0,
+    });
+
+    const cosItem = {
+      slug: "shared-slug",
+      title: "幕僚长专属简报",
+      kind: "markdown" as const,
+      source: "published" as const,
+      icon: "doc",
+      summary: "chief-of-staff 简报",
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "brief.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 200,
+      file_count: 1,
+      created_at: "2026-12-31T01:00:00Z",
+      updated_at: "2026-12-31T02:00:00Z",
+    };
+    const defaultItem = {
+      ...cosItem,
+      title: "默认档案简报",
+      summary: "default 简报",
+      updated_at: "2026-12-30T02:00:00Z",
+    };
+
+    const requestedPaths: string[] = [];
+    let failWorkProfile = true;
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/profiles")) {
+        return {
+          profiles: [
+            makeProfile("default", true),
+            makeProfile("chief-of-staff", false),
+            makeProfile("work", false),
+          ],
+        };
+      }
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.9",
+          release_date: "2026-12-31",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const url = new URL(`http://local${path}`);
+        const prof = url.searchParams.get("profile") ?? "default";
+        if (prof === "work" && failWorkProfile) {
+          throw new Error("HTTP 500: work index locked");
+        }
+        if (prof === "chief-of-staff") {
+          return {
+            items: [cosItem],
+            total: 1,
+            projects: [],
+            counts_by_kind: { markdown: 1 },
+            indexed_at: "2026-12-31T02:00:00Z",
+          };
+        }
+        if (prof === "work") {
+          return {
+            items: [],
+            total: 0,
+            projects: [],
+            counts_by_kind: {},
+            indexed_at: "2026-12-31T02:00:00Z",
+          };
+        }
+        return {
+          items: [defaultItem],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: "2026-12-30T02:00:00Z",
+        };
+      }
+      if (path === "/api/artifacts/shared-slug?profile=chief-of-staff") {
+        return {
+          ...cosItem,
+          versions: [
+            {
+              version: 1,
+              label: null,
+              entry_file: "brief.md",
+              file_count: 1,
+              size_bytes: 200,
+              sha256: "c1",
+              created_at: "2026-12-31T02:00:00Z",
+            },
+          ],
+          current_files: [
+            { path: "brief.md", mime_type: "text/markdown", size_bytes: 200, sha256: "c1" },
+          ],
+        };
+      }
+      if (path.startsWith("/api/artifacts/shared-slug/versions/1/content?path=brief.md&profile=chief-of-staff")) {
+        return {
+          slug: "shared-slug",
+          version: 1,
+          path: "brief.md",
+          mime_type: "text/markdown",
+          size_bytes: 200,
+          encoding: "utf-8",
+          content: "# 幕僚长正文",
+          sha256: "c1",
+        };
+      }
+      return {};
+    });
+
+    const first = renderLibrary("/artifacts");
+
+    // Healthy profiles render normally while failed "work" profile surfaces a non-blocking warning.
+    const cards = await screen.findAllByTestId("artifact-gallery-card-shared-slug");
+    expect(cards).toHaveLength(2);
+    const partialWarn = await screen.findByTestId("artifacts-partial-error-banner");
+    expect(partialWarn.textContent).toContain("work");
+
+    // Selecting chief-of-staff artifact writes both slug & profile into URL while keeping "__all__" filter.
+    fireEvent.click(cards[0]!);
+    await waitFor(() => {
+      const search = screen.getByTestId("router-search-probe").textContent ?? "";
+      const params = new URLSearchParams(search);
+      expect(params.get("slug")).toBe("shared-slug");
+      expect(params.get("profile")).toBe("chief-of-staff");
+    });
+    expect((screen.getByLabelText("按档案筛选") as HTMLSelectElement).value).toBe("__all__");
+
+    // Re-mounting / refreshing with `?slug=shared-slug&profile=chief-of-staff` restores the exact owner profile.
+    first.unmount();
+    requestedPaths.length = 0;
+    failWorkProfile = false;
+    renderLibrary("/artifacts?slug=shared-slug&profile=chief-of-staff");
+
+    await waitFor(() => {
+      expect(requestedPaths).toContain("/api/artifacts/shared-slug?profile=chief-of-staff");
+    });
+    expect(await screen.findByTestId("artifacts-preview-drawer")).toBeTruthy();
+    expect((screen.getByLabelText("按档案筛选") as HTMLSelectElement).value).toBe("chief-of-staff");
   });
 });
