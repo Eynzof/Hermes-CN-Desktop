@@ -174,7 +174,7 @@ describe("network-proxy-model validation & parsing", () => {
 
     expect(describeProbeRoute("proxy")).toBe("经代理");
     expect(describeProbeRoute("direct")).toBe("直连");
-    expect(describeProbeRoute("none")).toBe("未发起出站");
+    expect(describeProbeRoute("none")).toBe("未发送请求");
   });
 
   it("recognizes corrupt config IPC errors and maps fixed codes safely", () => {

@@ -230,7 +230,7 @@ export function NetworkProxySection() {
   };
 
   const statusBadgeText = !desktopSupported
-    ? "仅只读"
+    ? "只读"
     : desktopLoading && !desktopStatus
       ? "读取中"
       : configCorrupt
@@ -261,7 +261,7 @@ export function NetworkProxySection() {
               </Badge>
             </div>
             <p className={s.cardSub}>
-              统一管理桌面端对外请求与受管内核的模型、联网检索代理，本机控制与本地模型始终直连。
+              统一管理桌面端与内置内核的网络代理，本机连接与本地模型始终直连。
             </p>
           </div>
           {desktopSupported ? (
@@ -283,7 +283,7 @@ export function NetworkProxySection() {
         {!desktopSupported ? (
           <Alert tone="info" size="sm" data-testid="proxy-web-degraded-note">
             <p>
-              当前处于浏览器模式，全局网络代理只能在桌面端应用中修改。如已连接新版内核，可在下方查看只读按栈状态。
+              当前处于浏览器模式，全局网络代理只能在桌面端应用中修改。如已连接新版内核，可在下方查看各功能代理支持情况。
             </p>
           </Alert>
         ) : null}
@@ -395,7 +395,7 @@ export function NetworkProxySection() {
                         }))}
                       />
                       <p className={s.fieldHint}>
-                        首版仅支持无鉴权代理；本地混合端口（如 Clash 7890 / 7897）通常选择 HTTP。
+                        暂不支持需要账号密码的代理；本地混合端口（如 Clash 7890 / 7897）通常选择 HTTP。
                       </p>
                     </div>
 
@@ -453,7 +453,7 @@ export function NetworkProxySection() {
                           mono
                           rows={3}
                           aria-label="自定义绕过规则"
-                          placeholder={".corp.local\n192.168.1.23"}
+                          placeholder={"例如 .corp.local\n192.168.1.23"}
                           value={bypassText}
                           invalid={!built.ok && built.field === "bypass"}
                           disabled={busy}
@@ -483,7 +483,7 @@ export function NetworkProxySection() {
                 {desktopStatus && desktopStatus.conflicts.length > 0 && mode !== "system" ? (
                   <Alert tone="warning" size="sm" title="检测到环境中的代理变量">
                     <p>
-                      以下外部代理变量可能影响受管内核对托管代理的接管，仅展示键名与来源：
+                      以下环境变量可能覆盖本页代理设置（仅展示名称与来源）：
                     </p>
                     <div className={s.conflictList}>
                       {desktopStatus.conflicts.map((item) => (

@@ -94,7 +94,7 @@ export function StepWelcome({
               </div>
             </div>
             <p className={s.valueDesc}>
-              内置「长期记忆」与可插拔「技能库」，自动沉淀你的表达偏好、项目背景与常用工作流，用得越久配合越默契。
+              内置「长期记忆」与可扩展「技能库」，自动沉淀你的表达偏好、项目背景与常用工作流，用得越久配合越默契。
             </p>
             <div className={s.tagRow}>
               <span className={s.tag}>长期记忆</span>
@@ -197,7 +197,7 @@ export function StepWelcome({
               onChange={(event) => setTelemetryEnabled(event.target.checked)}
             />
             <span className={s.telemetryText}>
-              允许匿名使用统计（仅记录版本、系统类型、语言与聚合用量，包含按月轮换的随机匿名设备标识，不收集聊天内容、文件与密钥；可随时在「高级 → 偏好设置 → 安全与隐私」修改）。
+              允许匿名使用统计（仅含版本、系统、聚合用量及按月轮换的随机匿名设备标识，不收集聊天内容、文件与密钥；可在「安全与隐私」关闭）。
             </span>
           </label>
           <button

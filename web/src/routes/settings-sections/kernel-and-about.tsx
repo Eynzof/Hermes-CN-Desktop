@@ -133,7 +133,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
         ok={isAttachedConnection || isolationOk}
         icon={isRemote ? <ImNetworkIcon size={24} /> : isLocalConnection ? <ImConnectIcon size={24} /> : isolationOk ? <SysShieldOkIcon size={24} /> : <SysDebugIcon size={24} />}
         eyebrow="Hermes Agent 中文社区桌面版内核"
-        title={isAttachedConnection ? `已连接${attachedConnectionLabel}` : isolationOk ? (process?.ownsProcess ? "内置内核正在运行" : "已连接到本机内核") : "正在读取内核状态…"}
+        title={isAttachedConnection ? `已连接${attachedConnectionLabel}` : isolationOk ? (process?.ownsProcess ? "内置内核正在运行" : "已连接到内置内核") : "正在读取内核状态…"}
         description={
           isAttachedConnection
             ? `桌面端正连接着${isRemote ? "远程 Hermes" : "本机上另一个 Hermes"}（${rendererRuntime?.dashboardApiBaseUrl ?? rendererRuntime?.apiBaseUrl ?? "目标地址"}），对话和配置都来自那里，内置内核暂未使用。可以在“连接与访问”中切回内置内核。`
@@ -216,10 +216,10 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           <div className={s.runtimeGrid}>
             <RuntimeField label="托管方式" value={process ? (process.ownershipState?.startsWith("managed-") ? "后台常驻" : process.ownsProcess ? "由桌面端启动" : info?.mode === "managed" ? "连接到已在运行的内置内核" : "复用外部进程") : "—"} />
             <RuntimeField label="PID" value={process?.pid ? String(process.pid) : "—"} mono />
-            <RuntimeField label="API Origin" value={process?.apiBaseUrl ?? rendererRuntime?.apiBaseUrl ?? "Vite proxy / relative"} mono wide />
-            <RuntimeField label="Gateway URL" value={process?.gatewayUrl ?? rendererRuntime?.gatewayUrl ?? "relative / dev proxy"} mono wide />
+            <RuntimeField label="接口地址" value={process?.apiBaseUrl ?? rendererRuntime?.apiBaseUrl ?? "开发代理 / 相对路径"} mono wide />
+            <RuntimeField label="网关地址" value={process?.gatewayUrl ?? rendererRuntime?.gatewayUrl ?? "相对路径 / 开发代理"} mono wide />
             <RuntimeField label="档案" value={process?.currentProfile ?? rendererRuntime?.currentProfile ?? "—"} />
-            <RuntimeField label="Session Token" value={process?.sessionTokenPresent ? "已注入" : "未注入 / dev proxy"} />
+            <RuntimeField label="会话令牌" value={process?.sessionTokenPresent ? "已注入" : "未注入（开发代理）"} />
             <RuntimeField
               label="桌面网关"
               value={process?.gatewayWsRelayActive ? "已连接" : "未连接"}
@@ -229,9 +229,9 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
                   : "当前没有活动的桌面网关连接"
               }
             />
-            <RuntimeField label="Ownership" value={process?.ownershipState ?? "—"} mono />
-            <RuntimeField label="Ownership Marker" value={process?.ownershipMarkerPath ?? "—"} mono wide />
-            <RuntimeField label="HERMES_HOME" value={process?.hermesHome || hermesHomePath || "—"} mono wide />
+            <RuntimeField label="归属状态" value={process?.ownershipState ?? "—"} mono />
+            <RuntimeField label="归属标记" value={process?.ownershipMarkerPath ?? "—"} mono wide />
+            <RuntimeField label="数据目录（HERMES_HOME）" value={process?.hermesHome || hermesHomePath || "—"} mono wide />
           </div>
           {process?.commandLine && (
             <div className={s.commandBlock}>
@@ -258,7 +258,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
                 <RuntimeField label="已安装提交" value={shortCommit(info?.current?.sourceCommit)} mono />
                 <RuntimeField label="源码 HEAD" value={shortCommit(source?.headCommit)} mono />
                 <RuntimeField label="源码工作区" value={source?.dirty == null ? "未知" : source.dirty ? "有未提交改动" : "干净"} />
-                <RuntimeField label="本地 dirty hash" value={info?.current?.localDirtyHash ?? "—"} mono />
+                <RuntimeField label="本地改动哈希" value={info?.current?.localDirtyHash ?? "—"} mono />
                 <RuntimeField label="可执行 SHA-256" value={shortHash(info?.executableSha256, 16)} mono />
               </div>
               {info?.lastError && <div className={s.runtimeMessage} data-tone="error">{info.lastError}</div>}
@@ -290,8 +290,8 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
               label="网关状态"
               value={status?.gateway_state ? platformStateLabel(status.gateway_state) : (status?.gateway_running ? "运行中" : "未知")}
             />
-            <RuntimeField label="Gateway PID" value={status?.gateway_pid ? String(status.gateway_pid) : "—"} mono />
-            <RuntimeField label="Gateway Health" value={status?.gateway_health_url ?? "—"} mono wide />
+            <RuntimeField label="网关进程号" value={status?.gateway_pid ? String(status.gateway_pid) : "—"} mono />
+            <RuntimeField label="网关健康检查地址" value={status?.gateway_health_url ?? "—"} mono wide />
             <RuntimeField label="网关状态更新于" value={formatDateTime(status?.gateway_updated_at ?? undefined)} />
             <RuntimeField label="config.yaml" value={status?.config_path ?? "—"} mono wide />
             <RuntimeField label=".env" value={status?.env_path ?? "—"} mono wide />
@@ -331,14 +331,14 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
 
         <DebugCard icon={<AiTerminalIcon size={16} />} title="路径与隔离" sub="确认内置内核没有用到系统里装的 hermes-agent" wide>
           <div className={s.runtimeGrid}>
-            <RuntimeField label="runtimeRoot" value={info?.runtimeRoot ?? "—"} mono wide />
-            <RuntimeField label="current.json" value={info?.currentRecordPath ?? "—"} mono wide />
-            <RuntimeField label="versions" value={info?.versionsDir ?? "—"} mono wide />
-            <RuntimeField label="downloads" value={info?.downloadsDir ?? "—"} mono wide />
-            <RuntimeField label="gatewayRuntime" value={process?.gatewayRuntimeDir ?? info?.gatewayRuntimeDir ?? "—"} mono wide />
-            <RuntimeField label="gatewayLockDir" value={process?.gatewayLockDir ?? "—"} mono wide />
-            <RuntimeField label="executablePath" value={info?.current?.executablePath ?? "—"} mono wide />
-            <RuntimeField label="previousRuntimeVersion" value={info?.current?.previousRuntimeVersion ?? "—"} wide />
+            <RuntimeField label="内核安装目录" value={info?.runtimeRoot ?? "—"} mono wide />
+            <RuntimeField label="当前版本记录（current.json）" value={info?.currentRecordPath ?? "—"} mono wide />
+            <RuntimeField label="版本目录" value={info?.versionsDir ?? "—"} mono wide />
+            <RuntimeField label="下载缓存目录" value={info?.downloadsDir ?? "—"} mono wide />
+            <RuntimeField label="网关运行目录" value={process?.gatewayRuntimeDir ?? info?.gatewayRuntimeDir ?? "—"} mono wide />
+            <RuntimeField label="网关锁目录" value={process?.gatewayLockDir ?? "—"} mono wide />
+            <RuntimeField label="内核可执行文件" value={info?.current?.executablePath ?? "—"} mono wide />
+            <RuntimeField label="上一版本内核" value={info?.current?.previousRuntimeVersion ?? "—"} wide />
           </div>
         </DebugCard>
       </div>
@@ -512,6 +512,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
             <p>
               界面内置并使用华为 HarmonyOS Sans（SC，© 2021 Huawei Device Co., Ltd.），依据
               <ExternalTextLink href="https://github.com/ajacocks/harmonyos-sans-font/blob/main/LICENSE">
+                {/* // copy-allow: official font license title */}
                 《HarmonyOS Sans Fonts License Agreement》
               </ExternalTextLink>
               免费用于商业用途，以未修改的原始文件随应用分发。

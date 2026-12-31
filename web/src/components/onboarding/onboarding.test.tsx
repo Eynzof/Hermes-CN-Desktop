@@ -805,7 +805,7 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     );
 
     expect(screen.getByTestId("local-discovery-card")).toBeTruthy();
-    expect(screen.getByText(/复制桌面端 hermes-home 路径/)).toBeTruthy();
+    expect(screen.getByText(/复制配置目录路径/)).toBeTruthy();
     expect(screen.getByText(/不直连 Claude 订阅账号/)).toBeTruthy();
 
     // Passive discovery must NEVER call importAllowlistedEnvKey on mount.

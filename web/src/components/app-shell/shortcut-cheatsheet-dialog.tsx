@@ -137,7 +137,7 @@ export function ShortcutCheatsheetDialog() {
             <div className={s.headerText}>
               <Dialog.Title className={s.title}>快捷键速查表</Dialog.Title>
               <Dialog.Description className={s.subtitle}>
-                按当前系统自动适配按键符号，文本输入与中文输入法组合期间自动避让。
+                按当前系统自动适配按键符号，打字时不会误触。
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>

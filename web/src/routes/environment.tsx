@@ -19,7 +19,7 @@ import s from "./settings.module.css";
 
 const CATEGORY_LABELS: Record<EnvironmentCheckCategory, string> = {
   core: "核心环境",
-  runtime: "本机内核",
+  runtime: "内置内核",
   tools: "本机工具",
   browser: "浏览器能力",
   paths: "路径",
@@ -129,7 +129,7 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
           disabled={!data?.hermesHome || !window.hermesDesktop?.openWorkspacePath}
           leadingIcon={<DocFolderOpenIcon size={12} />}
         >
-          打开 HERMES_HOME
+          打开数据目录
         </Button>
       </div>
 
@@ -146,8 +146,8 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
               <RuntimeField label="核心错误" value={summary.requiredErrors} />
               <RuntimeField label="全部问题" value={summary.errors} />
               <RuntimeField label="需留意" value={summary.warnings} />
-              <RuntimeField label="runtimeRoot" value={data.runtimeRoot} mono wide />
-              <RuntimeField label="HERMES_HOME" value={data.hermesHome} mono wide />
+              <RuntimeField label="内核安装目录" value={data.runtimeRoot} mono wide />
+              <RuntimeField label="数据目录（HERMES_HOME）" value={data.hermesHome} mono wide />
             </div>
           </DebugCard>
 

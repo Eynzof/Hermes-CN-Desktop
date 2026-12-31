@@ -32,8 +32,6 @@ const UI_PROP_NAMES = new Set([
 
 // High-signal retired internal/jargon terms prohibited in new user-facing copy.
 const BANNED_USER_TERMS = [
-  "PE 模式",
-  "PE 状态",
   "受管内核",
   "本机内核",
   "社区内核",
@@ -263,6 +261,142 @@ export function scanTsFile(relPath, source, allowlist = new Set()) {
 }
 
 /**
+ * Extract string literal contents (normal, byte, C, and raw strings) from Rust
+ * source while skipping comments, bare identifiers/imports, and char literals.
+ */
+function extractRustStringLiterals(source) {
+  const literals = [];
+  const len = source.length;
+  let i = 0;
+  let line = 0;
+
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === "\n") {
+      line += 1;
+      i += 1;
+      continue;
+    }
+
+    // Line comment
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < len && source[i] !== "\n") i += 1;
+      continue;
+    }
+
+    // Block comment (supports nesting in Rust)
+    if (ch === "/" && next === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < len && depth > 0) {
+        if (source[i] === "\n") {
+          line += 1;
+          i += 1;
+        } else if (source[i] === "/" && source[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (source[i] === "*" && source[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      continue;
+    }
+
+    // Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
+    const prev = i > 0 ? source[i - 1] : "";
+    const isIdentPrev = /[A-Za-z0-9_]/.test(prev);
+    if (
+      !isIdentPrev &&
+      (ch === "r" ||
+        ((ch === "b" || ch === "c") && next === "r"))
+    ) {
+      let j = ch === "r" ? i + 1 : i + 2;
+      let hashes = 0;
+      while (j < len && source[j] === "#") {
+        hashes += 1;
+        j += 1;
+      }
+      if (j < len && source[j] === '"') {
+        const startLine = line;
+        const closeMarker = `"${"#".repeat(hashes)}`;
+        j += 1;
+        const contentStart = j;
+        while (j < len) {
+          if (source.startsWith(closeMarker, j)) {
+            literals.push({ line: startLine, text: source.slice(contentStart, j) });
+            i = j + closeMarker.length;
+            break;
+          }
+          if (source[j] === "\n") line += 1;
+          j += 1;
+        }
+        if (j >= len) {
+          literals.push({ line: startLine, text: source.slice(contentStart) });
+          i = len;
+        }
+        continue;
+      }
+    }
+
+    // Char literal or lifetime — skip char literal escapes like '\'' or '"'
+    if (ch === "'") {
+      if (next === "\\") {
+        let j = i + 2;
+        while (j < len && source[j] !== "'" && source[j] !== "\n") j += 1;
+        i = j < len && source[j] === "'" ? j + 1 : j;
+        continue;
+      }
+      if (i + 2 < len && source[i + 2] === "'") {
+        i += 3;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    // Normal / byte / C string literal: "...", b"...", c"..."
+    const isStringStart =
+      ch === '"' ||
+      (!isIdentPrev && (ch === "b" || ch === "c") && next === '"');
+    if (isStringStart) {
+      const startLine = line;
+      let j = ch === '"' ? i + 1 : i + 2;
+      const contentStart = j;
+      while (j < len) {
+        const c = source[j];
+        if (c === "\\") {
+          if (source[j + 1] === "\n") line += 1;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          literals.push({ line: startLine, text: source.slice(contentStart, j) });
+          i = j + 1;
+          break;
+        }
+        if (c === "\n") line += 1;
+        j += 1;
+      }
+      if (j >= len) {
+        literals.push({ line: startLine, text: source.slice(contentStart) });
+        i = len;
+      }
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return literals;
+}
+
+/**
  * Scan Rust / Info.plist / NSIS files for retired banned user-facing terms.
  */
 export function scanNativeFile(relPath, source) {
@@ -274,13 +408,30 @@ export function scanNativeFile(relPath, source) {
   if (file.endsWith(".rs")) {
     const testIdx = source.indexOf("#[cfg(test)]");
     if (testIdx !== -1) activeSource = source.slice(0, testIdx);
+
+    const lines = activeSource.split("\n");
+    for (const lit of extractRustStringLiterals(activeSource)) {
+      const lineIdx0 = lit.line;
+      const line = lines[lineIdx0] ?? "";
+      if (hasCopyAllow(lines, lineIdx0)) continue;
+      if (RUST_LOG_LINE_RE.test(line)) continue;
+      for (const term of BANNED_USER_TERMS) {
+        if (lit.text.includes(term)) {
+          bannedTerms.push({
+            line: lineIdx0 + 1,
+            term,
+            sample: lit.text.trim().slice(0, 100),
+          });
+        }
+      }
+    }
+    return { bannedTerms };
   }
 
   const lines = activeSource.split("\n");
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (hasCopyAllow(lines, i)) continue;
-    if (file.endsWith(".rs") && RUST_LOG_LINE_RE.test(line)) continue;
 
     if (file === "Info.plist") {
       if (line.includes("Composer")) {

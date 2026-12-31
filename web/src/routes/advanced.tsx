@@ -71,7 +71,7 @@ const SECURITY_MIGRATED_HASHES = new Set(["#approval-mode", "#artifact-sandbox"]
 const SECTION_META: Record<AdvancedSection, { title: string; sub: string; tabs: ReactNode }> = {
   general: {
     title: "常规",
-    sub: "默认工作目录、对话偏好与常规选项。",
+    sub: "对话偏好、交互模式与常用选项。",
     tabs: <PreferencesTabs active="common" />,
   },
   notifications: {

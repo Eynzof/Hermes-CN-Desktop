@@ -30,7 +30,7 @@ export function FeedbackHost() {
 }
 
 function size(bytes: number) {
-  return bytes < 1024 ? bytes + " B" : Math.ceil(bytes / 1024) + " KiB";
+  return bytes < 1024 ? bytes + " B" : Math.ceil(bytes / 1024) + " KB";
 }
 
 export function FeedbackModal({ seed = {}, onClose }: { seed?: FeedbackSeed; onClose: () => void }) {

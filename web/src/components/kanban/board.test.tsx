@@ -176,7 +176,7 @@ describe("看板页", () => {
     renderPage();
     const ready = await screen.findByRole("region", { name: "就绪（1）" });
     expect(within(ready).getByRole("button", { name: "整理周报" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "展开 分诊" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "展开 待整理" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "看板：默认看板" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "上线公告" }));
     const drawer = await screen.findByTestId("kanban-task-drawer");
@@ -273,7 +273,7 @@ describe("看板页", () => {
     const card = within(ready).getByRole("button", { name: "整理周报" });
     // Windows 上 Tauri 的拖放处理会吞掉页面内的 HTML5 拖动，卡片不能再靠 draggable。
     expect(card.getAttribute("draggable")).toBeNull();
-    const triage = screen.getByRole("button", { name: "展开 分诊" });
+    const triage = screen.getByRole("button", { name: "展开 待整理" });
     const original = document.elementFromPoint;
     document.elementFromPoint = () => triage;
     try {
@@ -300,7 +300,7 @@ describe("看板页", () => {
     renderPage();
     const ready = await screen.findByRole("region", { name: "就绪（1）" });
     const card = within(ready).getByRole("button", { name: "整理周报" });
-    const triage = screen.getByRole("button", { name: "展开 分诊" });
+    const triage = screen.getByRole("button", { name: "展开 待整理" });
     const original = document.elementFromPoint;
     document.elementFromPoint = () => triage;
     try {
@@ -833,7 +833,7 @@ describe("看板页", () => {
 
     // 卡片右键移到分诊：显式携带 ?board=default
     fireEvent.contextMenu(card);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 待整理" }));
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]).toEqual({ method: "PATCH", path: "/tasks/t_ready1?board=default", body: { status: "triage" } });
 
@@ -918,7 +918,7 @@ describe("看板页", () => {
     // 1. 在 Copy B 上发起 Move（挂起 404 失败）与一笔确认后的 DELETE（挂起 200 成功）。
     const cardB = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "Copy B" });
     fireEvent.contextMenu(cardB);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 待整理" }));
     await waitFor(() => expect(rejectOldMove).toBeTypeOf("function"));
 
     const movedCardB = await screen.findByRole("button", { name: "Copy B" });
@@ -1254,7 +1254,7 @@ describe("看板页", () => {
     holdFollowupBoard = true;
 
     fireEvent.contextMenu(card);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 待整理" }));
 
     await waitFor(() => expect($kanbanToasts.get().at(-1)?.kind).toBe("error"));
     const restoredReady = screen.getByRole("region", { name: "就绪（1）" });
@@ -1351,7 +1351,7 @@ describe("看板页", () => {
     serverTitle = "Replacement C";
     // 兄弟 Move 触发正常 board 刷新，缓存与界面立即显示 Replacement C。
     fireEvent.contextMenu(screen.getByRole("button", { name: "Sibling" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 待整理" }));
     expect(await screen.findByRole("button", { name: "Replacement C" })).toBeTruthy();
 
     // 放行旧校验 GET（返回 Copy B）：绝不发出 DELETE，且绝不用旧 B 覆盖缓存中的 Replacement C！

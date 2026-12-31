@@ -422,7 +422,7 @@ export function CliShimCard({ status, nativeAvailable, onRefresh }: CliShimCardP
 
         {broken ? (
           <Alert tone="danger" size="sm">
-            当前包装命令指向已失效，请重新安装。
+            当前命令行快捷方式指向已失效，请重新安装。
           </Alert>
         ) : null}
 

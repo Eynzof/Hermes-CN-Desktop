@@ -46,9 +46,9 @@ export function NetworkProxyStackMatrix({
     <div className={s.stackCard} data-testid="network-proxy-core-matrix">
       <div className={s.cardHeader}>
         <div className={s.cardHeading}>
-          <h4 className={s.cardTitle}>内核侧代理状态与按栈支持</h4>
+          <h4 className={s.cardTitle}>各功能代理支持情况</h4>
           <p className={s.cardSub}>
-            实时读取运行中内核上报的各网络栈代理能力；仅显示安全摘要，不回传代理地址或凭据。
+            查看运行中内核各功能的代理支持情况，不显示代理地址或密码。
           </p>
         </div>
         {coreState.kind === "ready" || coreState.kind === "error" ? (
@@ -66,26 +66,26 @@ export function NetworkProxyStackMatrix({
 
       {coreState.kind === "offline" ? (
         <p className={s.mutedNote}>
-          当前内核未运行，暂不展示内核侧按栈状态。桌面端代理配置与草稿连通性测试仍可正常操作。
+          当前内核未运行，暂不显示各功能代理状态。桌面端代理配置与测试当前配置仍可正常使用。
         </p>
       ) : null}
 
       {coreState.kind === "unsupported" ? (
         <p className={s.mutedNote} data-testid="core-proxy-unsupported">
-          当前内核版本暂未上报按栈代理状态，不影响桌面端代理保存与草稿连通性测试。
+          当前内核版本暂未提供各功能代理状态，不影响桌面端代理保存与测试当前配置。
         </p>
       ) : null}
 
       {coreState.kind === "loading" || coreState.kind === "idle" ? (
         <div className={s.infoValue}>
           <LoadingIndicator size="xs" />
-          <span className={s.mutedNote}>正在读取内核按栈代理状态…</span>
+          <span className={s.mutedNote}>正在读取各功能代理支持情况…</span>
         </div>
       ) : null}
 
       {coreState.kind === "error" ? (
         <p className={s.mutedNote}>
-          暂时无法获取内核侧代理状态，可稍后点击右上角刷新重试。
+          暂时无法获取内核代理状态，可稍后点击右上角刷新重试。
         </p>
       ) : null}
 
@@ -99,12 +99,12 @@ export function NetworkProxyStackMatrix({
               当前协议：{coreState.data.effectiveScheme ? coreState.data.effectiveScheme.toUpperCase() : "未指定"}
             </Badge>
             <Badge tone="neutral" variant="outline" size="sm">
-              托管版本：{coreState.data.managedVersion ? `v${coreState.data.managedVersion}` : "非托管"}
+              配置版本：{coreState.data.managedVersion ? `v${coreState.data.managedVersion}` : "非托管"}
             </Badge>
             {coreState.data.loopbackEnforced ? (
               <Badge tone="success" variant="soft" size="sm">
                 <SysShieldOkIcon size={12} aria-hidden="true" />
-                本机回环已强制直连
+                本机地址始终直连
               </Badge>
             ) : null}
           </div>
@@ -112,7 +112,7 @@ export function NetworkProxyStackMatrix({
           {coreState.data.conflicts.length > 0 ? (
             <Alert tone="warning" size="sm" title="检测到手动环境变量覆盖" data-testid="core-proxy-conflicts">
               <p>
-                内核已暂停接管并禁止代测，请按需清理 <code>.env</code> 或系统环境后重启内核。
+                内核已暂停应用本页代理并停用联网自检，请清理 <code>.env</code> 或系统环境变量后重启内核。
               </p>
               <div className={s.conflictList}>
                 {coreState.data.conflicts.map((item) => (
@@ -125,7 +125,7 @@ export function NetworkProxyStackMatrix({
             </Alert>
           ) : null}
 
-          <div className={s.stackList} role="list" aria-label="内核按栈代理支持矩阵">
+          <div className={s.stackList} role="list" aria-label="各功能代理支持情况">
             {CORE_STACK_DESCRIPTORS.map((descriptor) => {
               const protocols = coreState.data.stackCapabilities[descriptor.key] ?? [];
               const supported = protocols.length > 0;

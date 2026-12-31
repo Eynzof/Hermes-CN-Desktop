@@ -69,7 +69,7 @@ export function DebugRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {
 
   const exportSubText = useMemo(() => {
     if (canExport) {
-      return "会打包前端调试快照、桌面端内核诊断、已脱敏的配置摘要，以及 HERMES_HOME 和网关的日志文件；导出前已深度脱敏密钥凭据、邮箱、用户主目录用户名与外部 URL 查询参数。导出后会自动打开 zip 所在的文件夹。";
+      return "会打包运行日志与基础配置、桌面端内核诊断、已脱敏的配置摘要，以及 HERMES_HOME 和网关的日志文件；导出前已自动隐藏隐私信息（密钥凭据、邮箱、用户主目录用户名与外部 URL 查询参数）。导出后会自动打开 zip 所在的文件夹。";
     }
     return "当前不在 Hermes 桌面端中，无法生成本地诊断包。";
   }, [canExport]);

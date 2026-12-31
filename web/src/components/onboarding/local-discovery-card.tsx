@@ -221,7 +221,7 @@ function LocalDiscoveryContent({
             <h3 className={s.title}>本机已发现</h3>
           </div>
           <p className={s.subtitle}>
-            自动探测本机 AI 网关、环境变量名称与 CLI 存在性，点击操作前不读取任何密钥内容。
+            已扫描本机可用的 AI 服务与环境变量，点击「导入」前不会读取密钥。
           </p>
         </div>
 
@@ -349,7 +349,7 @@ function LocalDiscoveryContent({
 
       {installedClis.length > 0 && (
         <div className={s.section}>
-          <div className={s.sectionLabel}>本机已安装 CLI（仅存在性检测）</div>
+          <div className={s.sectionLabel}>本机已安装的编程工具</div>
           <div className={s.cliRow}>
             {installedClis.map((tool) => (
               <span key={tool.id} className={s.cliChip} data-testid={`local-cli-${tool.id}`}>
@@ -387,7 +387,7 @@ function LocalDiscoveryContent({
             text={data.desktopHermesHome}
             copiedLabel="已复制目录"
           >
-            <ChatCopyIcon size={12} /> 复制桌面端 hermes-home 路径
+            <ChatCopyIcon size={12} /> 复制配置目录路径
           </CopyButton>
         </div>
       ) : null}

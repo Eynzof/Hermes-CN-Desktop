@@ -452,7 +452,7 @@ describe("useCommunityDoctor", () => {
     expect(result.current.busyProxyAction).toBeNull();
     expect(feedback).not.toBeNull();
     expect(feedback!.ok).toBe(false);
-    expect(feedback!.message).toContain("受管内核未能按新代理配置启动");
+    expect(feedback!.message).toContain("内置内核未能按新代理配置启动");
   });
 
   it("redacts credentials and user paths in config preview and folder-open error messages (P0-1)", async () => {

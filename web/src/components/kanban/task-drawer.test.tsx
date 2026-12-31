@@ -76,7 +76,7 @@ function mount(running = false, onClose?: () => void) {
 it("switching from a log to a cached related task returns to comments and resets the description editor", () => {
   mount();
   fireEvent.click(screen.getByRole("button", { name: "编辑描述" }));
-  fireEvent.click(screen.getByRole("tab", { name: "执行进程日志" }));
+  fireEvent.click(screen.getByRole("tab", { name: "工作日志" }));
   expect(screen.getByText("log-1")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "关联任务" }));
   expect(screen.getByRole("textbox", { name: "添加评论…" })).toBeTruthy();
@@ -85,7 +85,7 @@ it("switching from a log to a cached related task returns to comments and resets
 
 it("falls back to comments if the current task loses its log", async () => {
   const client = mount();
-  fireEvent.click(screen.getByRole("tab", { name: "执行进程日志" }));
+  fireEvent.click(screen.getByRole("tab", { name: "工作日志" }));
   act(() => { client.setQueryData(logKey("local", "default", "one"), { exists: false, content: "" }); });
   await waitFor(() => expect(screen.queryByRole("tablist", { name: "讨论区" })).toBeNull());
   expect(screen.getByRole("textbox", { name: "添加评论…" })).toBeTruthy();
@@ -93,7 +93,7 @@ it("falls back to comments if the current task loses its log", async () => {
 
 it.each([false, true])("keeps a failed comment for retry (requeue=%s)", async (requeue) => {
   mount(requeue);
-  const label = requeue ? "给运行中的执行进程发消息…" : "添加评论…";
+  const label = requeue ? "给运行中的工作智能体发消息…" : "添加评论…";
   const field = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: label });
   const submit = () => screen.getByRole("button", { name: requeue ? "附带备注重新入队" : "评论" });
   write.mockRejectedValueOnce(new Error("写入失败"));
@@ -111,7 +111,7 @@ it("retries a failed reclaim without posting the same note twice", async () => {
   mount(true);
   write.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("重新入队失败"));
   const requeue = () => screen.getByRole<HTMLButtonElement>("button", { name: "附带备注重新入队" });
-  fireEvent.change(screen.getByRole("textbox", { name: "给运行中的执行进程发消息…" }), { target: { value: "请重跑" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "给运行中的工作智能体发消息…" }), { target: { value: "请重跑" } });
   fireEvent.click(requeue());
   await waitFor(() => expect($kanbanToasts.get().at(-1)?.kind).toBe("error"));
   expect(screen.getByDisplayValue("请重跑")).toBeTruthy();
@@ -461,7 +461,7 @@ it("R4 P1-1: aborts delayed requeue reclaim if board changes while comment reque
   );
 
   expect(await screen.findByRole("heading", { name: "Original A" })).toBeTruthy();
-  const field = screen.getByRole("textbox", { name: "给运行中的执行进程发消息…" });
+  const field = screen.getByRole("textbox", { name: "给运行中的工作智能体发消息…" });
   fireEvent.change(field, { target: { value: "切板前备注" } });
   fireEvent.click(screen.getByRole("button", { name: "附带备注重新入队" }));
   await waitFor(() => expect(resolveComment).toBeTypeOf("function"));
@@ -541,7 +541,7 @@ it("R5 P0: delayed failed Move in TaskDrawer never rolls Copy B back over Replac
 
   // 1. 发起状态 Move（挂起 404 失败）。
   fireEvent.click(screen.getByRole("button", { name: /状态：/ }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "分诊" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "待整理" }));
   await waitFor(() => expect(rejectOldMove).toBeTypeOf("function"));
 
   // 2. 移除 copy -> 同 slug 重导入为 Replacement C -> 等待抽屉加载出 Replacement C。
@@ -651,7 +651,7 @@ it("R6 P0 / P2: drawer pre-delete authoritative read aborts on silent replacemen
   rejectMove = true;
   holdFollowupDetail = true;
   fireEvent.click(screen.getByRole("button", { name: "状态：就绪" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "分诊" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "待整理" }));
   await waitFor(() => expect($kanbanToasts.get().at(-1)?.kind).toBe("error"));
   expect(screen.getByRole("button", { name: "状态：就绪" })).toBeTruthy();
   rejectMove = false;

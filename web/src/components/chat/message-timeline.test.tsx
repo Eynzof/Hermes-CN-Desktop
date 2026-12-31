@@ -72,7 +72,7 @@ describe("MessageTimeline", () => {
     );
 
     expect(html).toContain("正在唤醒Hermes...");
-    expect(html).toContain("15.4k 词元");
+    expect(html).toContain("15.4k Token");
     expect(html).not.toContain("qwen3.6-plus");
     expect(html).not.toContain("deepseek-v4-flash");
   });
@@ -102,8 +102,8 @@ describe("MessageTimeline", () => {
       />,
     );
 
-    expect(html).toContain("87.4k 词元");
-    expect(html).not.toContain("1.0M 词元");
+    expect(html).toContain("87.4k Token");
+    expect(html).not.toContain("1.0M Token");
   });
 
   it("folds transient runtime statusMessage into streaming ProgressBlock without rendering a duplicate floating status line", () => {
@@ -130,7 +130,7 @@ describe("MessageTimeline", () => {
     const statusPhrase = "正在准备调用 delegate_task...";
     expect(html.split(statusPhrase).length - 1).toBe(1);
     expect(html).toContain(`role="status"`);
-    expect(html).toContain("32.9k 词元");
+    expect(html).toContain("32.9k Token");
     expect(html).not.toContain("回复中");
     expect(html).not.toContain("huihui-qwen4");
   });
@@ -157,7 +157,7 @@ describe("MessageTimeline", () => {
 
     const statusPhrase = "正在准备调用 terminal...";
     expect(html.split(statusPhrase).length - 1).toBe(1);
-    expect(html).toContain("12.3k 词元");
+    expect(html).toContain("12.3k Token");
     expect(html).not.toContain("回复中");
     expect(html).not.toContain("claude-opus-5-6");
   });

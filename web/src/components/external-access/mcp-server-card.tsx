@@ -78,7 +78,7 @@ export function McpServerCard({ status, nativeAvailable }: McpServerCardProps) {
     } catch (error) {
       setProbe({
         ok: false,
-        error: getExternalAccessErrorMessage(error, "MCP 握手测试失败"),
+        error: getExternalAccessErrorMessage(error, "MCP 连接测试失败"),
       });
     } finally {
       setTesting(false);
@@ -92,7 +92,7 @@ export function McpServerCard({ status, nativeAvailable }: McpServerCardProps) {
     <section className={s.card} data-testid="external-access-mcp-card">
       <div className={s.cardHeader}>
         <div className={s.cardTitleRow}>
-          <h2 className={s.cardTitle}>MCP Server</h2>
+          <h2 className={s.cardTitle}>MCP 服务</h2>
           <Badge
             size="sm"
             tone={allowAsk ? "warning" : "success"}
@@ -165,7 +165,7 @@ export function McpServerCard({ status, nativeAvailable }: McpServerCardProps) {
                 loading={testing}
                 onClick={() => void handleHandshakeTest()}
               >
-                握手测试
+                测试连接
               </Button>
               <CopyButton
                 text={snippet.code}
@@ -200,10 +200,10 @@ export function McpServerCard({ status, nativeAvailable }: McpServerCardProps) {
               )}
               <span className={s.feedbackText}>
                 {probe.ok
-                  ? `握手通过${
+                  ? `连接正常${
                       probe.tools?.length ? ` · 返回 ${probe.tools.length} 项工具` : ""
                     }${probe.detail ? ` · ${probe.detail}` : ""}`
-                  : probe.error || probe.detail || "MCP 握手测试失败"}
+                  : probe.error || probe.detail || "MCP 连接测试失败"}
               </span>
               {typeof probe.latencyMs === "number" ? (
                 <span className={s.feedbackMeta}>{probe.latencyMs} ms</span>

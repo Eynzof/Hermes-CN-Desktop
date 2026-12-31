@@ -225,7 +225,7 @@ describe("ExternalAccessSection (H287-web)", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
     expect(screen.getByTestId("mcp-code-box").textContent).toContain("[mcp_servers.hermes]");
 
-    fireEvent.click(screen.getByRole("button", { name: "握手测试" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith(
         "external_access_test_mcp",
@@ -373,7 +373,7 @@ describe("ExternalAccessSection (H287-web)", () => {
     const banner = await screen.findByTestId("external-access-readonly-banner");
     expect(banner.textContent).toContain("仅在桌面端本机模式下可安装与写入，以下配置仍可复制");
     expect(screen.getByRole("button", { name: "安装" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "握手测试" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "测试连接" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "备份并写入配置" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByTestId("mcp-code-box").textContent).toContain("mcpServers");
     expect(screen.getByTestId("mcp-code-box").textContent).toContain("HERMES_HOME");

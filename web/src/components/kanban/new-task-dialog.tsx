@@ -15,7 +15,7 @@ import {
   useKanbanScope,
 } from "@/lib/kanban/api";
 import { compactNumber, errText } from "@/lib/kanban/format";
-import { columnLabel, K } from "@/lib/kanban/text";
+import { columnLabel, K, workspaceKindLabel } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import type { TaskEstimate } from "@/lib/kanban/types";
 import type { BoardOwnershipSnapshot, KanbanBoardOwnership } from "./board-ownership";
@@ -240,7 +240,7 @@ export function NewTaskDialog({
             <Select value={workspaceKind} onChange={(event) => setWorkspaceKind(event.target.value)}>
               {WORKSPACE_KINDS.map((kind) => (
                 <option key={kind} value={kind}>
-                  {kind}
+                  {workspaceKindLabel(kind)}
                   {kind === boardDefaultKind ? K.boardDefaultSuffix : ""}
                 </option>
               ))}

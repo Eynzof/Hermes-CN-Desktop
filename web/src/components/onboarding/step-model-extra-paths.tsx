@@ -186,7 +186,7 @@ export function CustomEndpointForm({
       </div>
 
       <div className={s.fieldBlock}>
-        <label className={s.fieldLabel} htmlFor="onboarding-custom-key">2. API Key</label>
+        <label className={s.fieldLabel} htmlFor="onboarding-custom-key">2. 填写 API Key</label>
         <div className={s.secretField}>
           <input
             id="onboarding-custom-key"

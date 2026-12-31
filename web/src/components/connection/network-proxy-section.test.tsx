@@ -278,7 +278,7 @@ describe("NetworkProxySection UI flows", () => {
       </MemoryRouter>,
     );
 
-    await screen.findByText(/当前内核版本暂未上报按栈代理状态/);
+    await screen.findByText(/当前内核版本暂未提供各功能代理状态/);
     expect(screen.getByText(/当前处于浏览器模式/)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });

@@ -37,7 +37,7 @@ describe("KernelSection diagnostics", () => {
     const { container } = render(<KernelSection />);
     expect.soft(container.innerHTML.includes("private")).toBe(false);
     expect(container.textContent).toContain(source === "process" ? "ws://local/api/ws" : "wss://remote/api/ws");
-    expect(container.textContent).toContain("未注入 / dev proxy");
+    expect(container.textContent).toContain("未注入（开发代理）");
 
     fireEvent.click(screen.getByRole("button", { name: "复制诊断信息" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledOnce());

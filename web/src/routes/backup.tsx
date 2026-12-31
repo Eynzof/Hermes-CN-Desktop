@@ -268,7 +268,7 @@ export function BackupRoute() {
         if (!winLoad.ok || !isUiStoreReady()) {
           setNeedsReconcile(true);
           setError(
-            `备份已恢复为新档案 ${target}，但期间已切换至档案 ${winProfile} 且读取本地界面配置（ui_store）失败，已锁定写入，请点击“重新同步档案状态”或刷新页面。`,
+            `备份已恢复为新档案 ${target}，但期间已切换至档案 ${winProfile} 且读取本地界面设置失败，已锁定写入，请点击“重新同步档案状态”或刷新页面。`,
           );
           return;
         }
@@ -356,11 +356,11 @@ export function BackupRoute() {
           if (!storeLoad.ok || !isUiStoreReady()) {
             setNeedsReconcile(true);
             setError(
-              `备份已恢复为新档案 ${target}，但读取本地界面配置（ui_store）失败，已中止写入偏好状态，请刷新后重试。`,
+              `备份已恢复为新档案 ${target}，但读取本地界面设置失败，已中止写入偏好状态，请刷新后重试。`,
             );
             return;
           }
-          setMessage(`已恢复到新档案 ${target}，并已完成软切换（不中断其他档案会话）。`);
+          setMessage(`已恢复到新档案 ${target}，并已完成无感切换（不中断其他档案对话）。`);
           resetRememberedChatPaths();
           setWebappActiveProfile(target);
           setActiveProfile(target);
@@ -417,7 +417,7 @@ export function BackupRoute() {
           if (!storeLoad.ok || !isUiStoreReady()) {
             setNeedsReconcile(true);
             setError(
-              `备份已恢复为新档案 ${target}，但读取本地界面配置（ui_store）失败，已中止写入偏好状态，请刷新后重试。`,
+              `备份已恢复为新档案 ${target}，但读取本地界面设置失败，已中止写入偏好状态，请刷新后重试。`,
             );
             return;
           }
@@ -503,7 +503,7 @@ export function BackupRoute() {
         return;
       }
       if (!storeLoad.ok || !isUiStoreReady()) {
-        setError("重新同步本地界面配置（ui_store）仍失败，请稍后重试或重启应用。");
+        setError("重新同步本地界面设置仍失败，请稍后重试或重启应用。");
         return;
       }
       setNeedsReconcile(false);
@@ -570,9 +570,9 @@ export function BackupRoute() {
           onChange={(event) => setPreserveCronEnabled(event.target.checked)}
         />
         <span className={b.optionText}>
-          <strong>容灾迁移：保留定时任务启用状态</strong>
+          <strong>恢复后保持定时任务开启（换机迁移时勾选）</strong>
           <span>
-            默认不勾选。同机恢复为新档案时会自动暂停副本中已启用的定时任务，避免与原档案重复执行；仅在原机已停用或跨机容灾迁移时勾选。
+            默认不勾选。同机恢复为新档案时会自动暂停副本中已启用的定时任务，避免与原档案重复执行；仅在原机已停用或换机迁移时勾选。
           </span>
         </span>
       </label>
@@ -689,7 +689,7 @@ export function BackupRoute() {
             <div className={s.entryItem}>
               <span>切换方式</span>
               <span className={s.entryMeta}>
-                {lastImport.softSwitched ? "统一网关软切换（未重启内核）" : "重启内核切换"}
+                {lastImport.softSwitched ? "无感切换（未重启内核）" : "重启内核切换"}
               </span>
             </div>
             <div className={s.entryItem}>
