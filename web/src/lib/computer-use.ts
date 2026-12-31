@@ -70,6 +70,36 @@ export interface ComputerUseDriverInfo {
   managedBinaryPath: string;
   installedByDesktop: boolean;
   activeGatewayHasManagedEnv: boolean;
+  appBundlePath?: string | null;
+  inApplicationsDir?: boolean;
+  needsApplicationsInstall?: boolean;
+}
+
+export type ComputerUsePermissionSettingsTarget = "accessibility" | "screen_recording";
+
+export interface ComputerUsePrepareMacosAppResult {
+  ok: boolean;
+  appBundlePath: string;
+  binaryPath: string;
+  inApplicationsDir: boolean;
+  needsGatewayRestart: boolean;
+  migratedFromLegacy: boolean;
+  staleDuplicatesCleaned: boolean;
+}
+
+export interface ComputerUseOpenPermissionSettingsResult {
+  ok: boolean;
+  target: ComputerUsePermissionSettingsTarget;
+}
+
+export interface ComputerUseRevealDriverAppResult {
+  ok: boolean;
+  appBundlePath: string;
+}
+
+export interface ComputerUseResetMacosPermissionsResult {
+  ok: boolean;
+  cleanedDuplicates: boolean;
 }
 
 export interface ComputerUseInstallDriverInput {
@@ -107,12 +137,21 @@ export interface ComputerUseBridge {
   onComputerUseInstallProgress(
     handler: (payload: ComputerUseInstallProgressPayload) => void,
   ): () => void;
+  computerUsePrepareMacosApp?: () => Promise<ComputerUsePrepareMacosAppResult>;
+  computerUseOpenPermissionSettings?: (input: {
+    target: ComputerUsePermissionSettingsTarget;
+  }) => Promise<ComputerUseOpenPermissionSettingsResult>;
+  computerUseRevealDriverApp?: () => Promise<ComputerUseRevealDriverAppResult>;
+  computerUseResetMacosPermissions?: () => Promise<ComputerUseResetMacosPermissionsResult>;
 }
 
 export const CUA_DRIVER_BUNDLE_ID = "com.trycua.driver";
 export const CUA_POST_SETUP_KEY = "cua_driver";
 export const TCC_RESET_COMMAND =
   `tccutil reset Accessibility ${CUA_DRIVER_BUNDLE_ID} && tccutil reset ScreenCapture ${CUA_DRIVER_BUNDLE_ID}`;
+export const PERMISSION_FOCUS_THROTTLE_MS = 1_200;
+export const PERMISSION_POLL_INTERVAL_MS = 2_500;
+export const PERMISSION_POLL_MAX_MS = 120_000;
 
 export interface HardBlockedGuardrailItem {
   label: string;
@@ -316,6 +355,68 @@ export function subscribeComputerUseInstallProgress(
   const sub = window.hermesDesktop?.onComputerUseInstallProgress;
   if (typeof sub !== "function") return () => {};
   return sub(handler);
+}
+
+export function canPrepareMacosAppNative(): boolean {
+  return isManagedDesktopMode() && typeof window.hermesDesktop?.computerUsePrepareMacosApp === "function";
+}
+
+export function canRevealDriverAppNative(): boolean {
+  return isManagedDesktopMode() && typeof window.hermesDesktop?.computerUseRevealDriverApp === "function";
+}
+
+export function canResetMacosPermissionsNative(): boolean {
+  return isManagedDesktopMode() && typeof window.hermesDesktop?.computerUseResetMacosPermissions === "function";
+}
+
+export async function prepareMacosAppNative(): Promise<ComputerUsePrepareMacosAppResult | null> {
+  if (!isManagedDesktopMode()) return null;
+  const fn = window.hermesDesktop?.computerUsePrepareMacosApp;
+  if (typeof fn !== "function") return null;
+  try {
+    return await fn();
+  } catch (error) {
+    if (isUnsupportedDesktopIpcError(error)) return null;
+    throw error;
+  }
+}
+
+export async function openPermissionSettingsNative(
+  target: ComputerUsePermissionSettingsTarget,
+): Promise<ComputerUseOpenPermissionSettingsResult | null> {
+  if (!isManagedDesktopMode()) return null;
+  const fn = window.hermesDesktop?.computerUseOpenPermissionSettings;
+  if (typeof fn !== "function") return null;
+  try {
+    return await fn({ target });
+  } catch (error) {
+    if (isUnsupportedDesktopIpcError(error)) return null;
+    throw error;
+  }
+}
+
+export async function revealDriverAppNative(): Promise<ComputerUseRevealDriverAppResult | null> {
+  if (!isManagedDesktopMode()) return null;
+  const fn = window.hermesDesktop?.computerUseRevealDriverApp;
+  if (typeof fn !== "function") return null;
+  try {
+    return await fn();
+  } catch (error) {
+    if (isUnsupportedDesktopIpcError(error)) return null;
+    throw error;
+  }
+}
+
+export async function resetMacosPermissionsNative(): Promise<ComputerUseResetMacosPermissionsResult | null> {
+  if (!isManagedDesktopMode()) return null;
+  const fn = window.hermesDesktop?.computerUseResetMacosPermissions;
+  if (typeof fn !== "function") return null;
+  try {
+    return await fn();
+  } catch (error) {
+    if (isUnsupportedDesktopIpcError(error)) return null;
+    throw error;
+  }
 }
 
 export function normalizePlatformKey(raw?: string | null): ComputerUsePlatform | null {
@@ -598,4 +699,92 @@ export function resolveComputerUseError(error: unknown, fallback: string): strin
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === "string" && error.trim()) return error;
   return fallback;
+}
+
+export function isApplicationsPermissionError(error: unknown): boolean {
+  const message = resolveComputerUseError(error, "");
+  return /permission denied|eacces|eperm|os error 13|read-only|无写入权限|没有写入权限|缺少权限|只读/i.test(
+    message,
+  );
+}
+
+export function resolvePrepareMacosAppNotice(result: ComputerUsePrepareMacosAppResult): string {
+  if (result.needsGatewayRestart) {
+    return result.migratedFromLegacy
+      ? "已将 CuaDriver.app 迁移至「应用程序」目录，请重启内置内核生效"
+      : "已清理旧版驱动登记，请重启内置内核生效";
+  }
+  if (result.migratedFromLegacy) {
+    return "已将 CuaDriver.app 迁移至「应用程序」目录，现在可继续开启系统权限";
+  }
+  if (result.staleDuplicatesCleaned) {
+    return "已清理旧版重复驱动登记";
+  }
+  return "已确认 CuaDriver.app 位于「应用程序」目录";
+}
+
+export interface ComputerUseDoctorSummary {
+  total: number;
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  worstStatus: "pass" | "warn" | "fail";
+  hasDuplicateCopiesWarning: boolean;
+  summaryText: string;
+}
+
+export function summarizeDoctorChecks(
+  checks: readonly ComputerUseDoctorCheck[],
+): ComputerUseDoctorSummary {
+  let passCount = 0;
+  let warnCount = 0;
+  let failCount = 0;
+  let hasDuplicateCopiesWarning = false;
+  for (const check of checks) {
+    const state = normalizeDoctorCheckStatus(check.status);
+    if (state === "pass") passCount += 1;
+    else if (state === "warn") warnCount += 1;
+    else failCount += 1;
+    if (
+      state !== "pass" &&
+      /duplicate\s+cop(?:y|ies)|multiple\s+cop(?:y|ies)|重复副本|重复登记/i.test(
+        `${check.label} ${check.message}`,
+      )
+    ) {
+      hasDuplicateCopiesWarning = true;
+    }
+  }
+  const parts: string[] = [];
+  if (passCount > 0) parts.push(`${passCount} 项通过`);
+  if (warnCount > 0) parts.push(`${warnCount} 项提醒`);
+  if (failCount > 0) parts.push(`${failCount} 项异常`);
+  return {
+    total: checks.length,
+    passCount,
+    warnCount,
+    failCount,
+    worstStatus: failCount > 0 ? "fail" : warnCount > 0 ? "warn" : "pass",
+    hasDuplicateCopiesWarning,
+    summaryText: parts.length > 0 ? `驱动体检：${parts.join(" · ")}` : "驱动体检",
+  };
+}
+
+export function resolveMacPermissionBadge(
+  kind: ComputerUsePermissionSettingsTarget,
+  opts: {
+    driverInstalled: boolean;
+    coreDetectedInstalled: boolean;
+    accessibilityGranted: boolean;
+    screenRecordingGranted: boolean;
+    screenCapturable: boolean | null | undefined;
+  },
+): ComputerUseBadgeMeta {
+  if (!opts.driverInstalled) return { text: "待安装驱动", tone: "neutral" };
+  if (!opts.coreDetectedInstalled) return { text: "待重启内核", tone: "neutral" };
+  if (kind === "accessibility") {
+    return opts.accessibilityGranted ? { text: "已授予", tone: "ok" } : { text: "未授权", tone: "err" };
+  }
+  if (!opts.screenRecordingGranted) return { text: "未授权", tone: "err" };
+  if (opts.screenCapturable === false) return { text: "屏幕不可捕获", tone: "warn" };
+  return { text: "已授予", tone: "ok" };
 }

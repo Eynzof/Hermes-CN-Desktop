@@ -908,4 +908,23 @@ describe("isTauriDevMode", () => {
     unlisten?.();
     expect(mockComputerUseUnlisten).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes H308 macOS computer-use permission/migration/reveal/reset commands with exact IPC payloads", async () => {
+    await installTauriBridge();
+    mockInvoke.mockClear();
+
+    await window.hermesDesktop?.computerUsePrepareMacosApp?.();
+    await window.hermesDesktop?.computerUseOpenPermissionSettings?.({ target: "accessibility" });
+    await window.hermesDesktop?.computerUseOpenPermissionSettings?.({ target: "screen_recording" });
+    await window.hermesDesktop?.computerUseRevealDriverApp?.();
+    await window.hermesDesktop?.computerUseResetMacosPermissions?.();
+
+    expect(mockInvoke.mock.calls).toEqual([
+      ["computer_use_prepare_macos_app", undefined],
+      ["computer_use_open_permission_settings", { target: "accessibility" }],
+      ["computer_use_open_permission_settings", { target: "screen_recording" }],
+      ["computer_use_reveal_driver_app", undefined],
+      ["computer_use_reset_macos_permissions", undefined],
+    ]);
+  });
 });
