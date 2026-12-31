@@ -28,7 +28,7 @@ export interface SkillReviewSourceViewerProps {
   findings: SkillScanFinding[];
   findingsByFile: Map<string, SkillScanFinding[]>;
   activeFindingId: string | null;
-  hardBlocked: boolean;
+  isDangerousVerdict: boolean;
   onSelectFile: (filePath: string) => void;
   onRetryFile: (filePath: string) => void;
 }
@@ -61,7 +61,7 @@ export function SkillReviewSourceViewer({
   findings,
   findingsByFile,
   activeFindingId,
-  hardBlocked,
+  isDangerousVerdict,
   onSelectFile,
   onRetryFile,
 }: SkillReviewSourceViewerProps) {
@@ -119,11 +119,14 @@ export function SkillReviewSourceViewer({
     return activeLang;
   }, [activeFileState, activeLang]);
 
+  const isDangerFinding = (finding: SkillScanFinding) =>
+    finding.severity === "critical" ||
+    (finding.severity === "high" && isDangerousVerdict);
+
   const renderTreeFileButton = (filePath: string, nested: boolean) => {
     const displayName = nested ? filePath.split("/").slice(1).join("/") : filePath;
     const fileHits = findingsByFile.get(filePath) ?? [];
-    const hasDanger =
-      fileHits.some((h) => h.severity === "critical") || (hardBlocked && fileHits.length > 0);
+    const hasDanger = fileHits.some(isDangerFinding);
     return (
       <button
         key={filePath}
@@ -157,7 +160,7 @@ export function SkillReviewSourceViewer({
     return (
       <div className={s.noticePaneFindings}>
         {items.map((hit) => {
-          const isDanger = hit.severity === "critical" || hardBlocked;
+          const isDanger = isDangerFinding(hit);
           return (
             <div key={hit.id} className={s.codeCallout}>
               <div className={s.codeCalloutHead}>
@@ -278,9 +281,7 @@ export function SkillReviewSourceViewer({
               {(activeFileState.result.content || "").split("\n").map((line, index) => {
                 const ln = index + 1;
                 const lineHits = activeFindingsByLine.get(ln) ?? [];
-                const hasDangerLine = lineHits.some(
-                  (h) => h.severity === "critical" || hardBlocked,
-                );
+                const hasDangerLine = lineHits.some(isDangerFinding);
                 const riskAttr =
                   lineHits.length > 0 ? (hasDangerLine ? "critical" : "medium") : undefined;
                 const tokens = tokenizeCodeLine(line, activeLang);
@@ -303,7 +304,7 @@ export function SkillReviewSourceViewer({
                       </span>
                     </div>
                     {lineHits.map((hit) => {
-                      const isDanger = hit.severity === "critical" || hardBlocked;
+                      const isDanger = isDangerFinding(hit);
                       return (
                         <div
                           key={hit.id}

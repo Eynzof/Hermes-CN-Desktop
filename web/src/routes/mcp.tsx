@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useStore } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
@@ -114,6 +115,7 @@ function McpRouteInner({ profile }: { profile: string }) {
     [store],
   );
 
+  const queryClient = useContext(QueryClientContext);
   const serversQuery = useMcpServersFull();
   const invalidateMcpServers = useInvalidateMcpServers();
   const isToolsSchemaMismatch =
@@ -122,6 +124,40 @@ function McpRouteInner({ profile }: { profile: string }) {
   const discovery = useLocalMcpDiscovery();
   const setEnabled = useSetMcpEnabled();
   const testMut = useTestMcpServer();
+
+  const syncRichQueuedRef = useRef(false);
+  const refreshRichServers = useCallback(() => {
+    if (!queryClient || syncRichQueuedRef.current) return;
+    syncRichQueuedRef.current = true;
+    queueMicrotask(() => {
+      syncRichQueuedRef.current = false;
+      if (!mountedRef.current) return;
+      void queryClient.invalidateQueries({ queryKey: ["mcp-servers-rich", profile] });
+    });
+  }, [profile, queryClient]);
+
+  useEffect(() => {
+    if (!queryClient) return;
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (!mountedRef.current) return;
+      const key = event.query.queryKey;
+      if (!Array.isArray(key) || key[0] !== "mcp-servers-full") return;
+      if (key.length > 1 && key[1] !== profile) return;
+      // Note: TanStack Query v5 keeps `state.isInvalidated === true` across failed
+      // refetches (ZodError), so subsequent `invalidateQueries(["mcp-servers-full"])`
+      // calls skip `"invalidate"` and go straight to `"fetch"`. Listening to both
+      // (coalesced via microtask) guarantees `["mcp-servers-rich", profile]` always refreshes.
+      if (
+        event.type === "removed" ||
+        (event.type === "updated" &&
+          (event.action.type === "invalidate" ||
+            event.action.type === "fetch" ||
+            event.action.type === "success"))
+      ) {
+        refreshRichServers();
+      }
+    });
+  }, [profile, queryClient, refreshRichServers]);
 
   const [editor, setEditor] = useState<Editor | null>(null);
   const [drawerServerName, setDrawerServerName] = useState<string | null>(null);
@@ -161,6 +197,7 @@ function McpRouteInner({ profile }: { profile: string }) {
   const isLoading =
     serversQuery.isLoading ||
     (isToolsSchemaMismatch &&
+      !richServersQuery.data &&
       (richServersQuery.isLoading || (!richServersQuery.isFetched && !richServersQuery.isError)));
   const loadError = isToolsSchemaMismatch ? richServersQuery.error : serversQuery.error;
   const enabledCount = servers.filter((srv) => srv.enabled).length;
@@ -288,6 +325,7 @@ function McpRouteInner({ profile }: { profile: string }) {
       {
         onSuccess: () => {
           if (!isScopeActive(startGen)) return;
+          refreshRichServers();
           void runReload(`已${next ? "启用" : "停用"} ${server.name}`);
         },
         onError: (err) => {
@@ -504,11 +542,25 @@ function McpRouteInner({ profile }: { profile: string }) {
           setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
         }}
         onSaved={(name, nextFilter, loadedTools, stats) => {
+          const nextToolsField =
+            nextFilter.mode === "include"
+              ? { include: nextFilter.include, exclude: null }
+              : nextFilter.mode === "exclude"
+                ? { include: null, exclude: nextFilter.exclude }
+                : null;
+          if (queryClient && servers.length > 0) {
+            queryClient.setQueryData<McpRichServer[]>(
+              ["mcp-servers-rich", profile],
+              servers.map((srv) =>
+                srv.name === name ? { ...srv, tools: nextToolsField } : srv,
+              ),
+            );
+          }
           setToolFilterOverrides((prev) => ({ ...prev, [name]: nextFilter }));
           setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
           setDrawerServerName(null);
           void invalidateMcpServers();
-          if (isToolsSchemaMismatch) void richServersQuery.refetch();
+          refreshRichServers();
           const msg =
             stats.savedTokens > 0
               ? `已保存 ${name} 工具配置（启用 ${stats.enabledCount}/${stats.total}），每次新对话预计节省约 ${formatTokenCount(stats.savedTokens)} Token`
@@ -523,7 +575,10 @@ function McpRouteInner({ profile }: { profile: string }) {
           existingNames={existingNames}
           initialValues={editor.initialValues}
           onClose={() => setEditor(null)}
-          onSaved={() => runReload("服务已添加")}
+          onSaved={() => {
+            refreshRichServers();
+            void runReload("服务已添加");
+          }}
         />
       )}
       {editor?.kind === "import" && (
@@ -535,6 +590,7 @@ function McpRouteInner({ profile }: { profile: string }) {
           onClose={() => setEditor(null)}
           onImported={(summary) => {
             setDiscoveryDismissed(true);
+            refreshRichServers();
             const { tone, text } = formatImportNotice(summary);
             void runReload(text, tone, { showImmediate: true });
           }}
@@ -545,12 +601,27 @@ function McpRouteInner({ profile }: { profile: string }) {
           name={editor.name}
           onClose={() => setEditor(null)}
           onDeleted={() => {
+            const deletedName = editor.name;
             setTestResults((prev) => {
               const next = { ...prev };
-              delete next[editor.name];
+              delete next[deletedName];
               return next;
             });
-            void runReload(`已删除 ${editor.name}`);
+            setToolsByServer((prev) => {
+              if (!(deletedName in prev)) return prev;
+              const next = { ...prev };
+              delete next[deletedName];
+              return next;
+            });
+            setToolFilterOverrides((prev) => {
+              if (!(deletedName in prev)) return prev;
+              const next = { ...prev };
+              delete next[deletedName];
+              return next;
+            });
+            setDrawerServerName((current) => (current === deletedName ? null : current));
+            refreshRichServers();
+            void runReload(`已删除 ${deletedName}`);
           }}
         />
       )}

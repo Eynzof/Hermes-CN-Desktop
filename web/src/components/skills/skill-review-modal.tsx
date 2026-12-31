@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CtrlCloseIcon, SysShieldAlertIcon } from "@hermes/icons";
+import { CtrlCloseIcon } from "@hermes/icons";
 import { Alert, Badge, Button, Dialog } from "@hermes/shared-ui";
 import {
   canInstallWithScanState,
@@ -16,6 +16,7 @@ import {
   type SkillScanLoadState,
   type SkillScanReport,
 } from "@/lib/skill-review";
+import { SkillReviewFooter } from "./skill-review-footer";
 import { SkillReviewScanBanner } from "./skill-review-scan-banner";
 import {
   SkillReviewSourceViewer,
@@ -86,8 +87,10 @@ export function SkillReviewModal({
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const loadSeqRef = useRef(0);
-  const fileReqSeqRef = useRef(0);
+  const modalSessionSeqRef = useRef(0);
+  const scanSeqRef = useRef(0);
+  const modalAbortRef = useRef<AbortController | null>(null);
+  const userSelectedFileRef = useRef(false);
   const targetId = target?.identifier ?? null;
   const busy = installing || updating || uninstalling;
 
@@ -111,18 +114,29 @@ export function SkillReviewModal({
         return;
       }
 
-      const seq = ++fileReqSeqRef.current;
+      const sessionSeq = modalSessionSeqRef.current;
+      const signal = modalAbortRef.current?.signal;
       setFileCache((prev) => ({ ...prev, [filePath]: { status: "loading" } }));
       try {
-        const result = await fetchSkillHubFilePreview(identifier, filePath, profile);
-        if (fileReqSeqRef.current !== seq) return;
+        const result = await fetchSkillHubFilePreview(identifier, filePath, profile, signal);
+        if (modalSessionSeqRef.current !== sessionSeq || signal?.aborted) return;
         setFileCache((prev) => ({
           ...prev,
           [filePath]: { status: "ready", result },
         }));
       } catch (error) {
-        if (fileReqSeqRef.current !== seq) return;
-        if (isUnsupportedSkillReviewEndpointError(error)) {
+        if (modalSessionSeqRef.current !== sessionSeq || signal?.aborted) return;
+        if (error instanceof Error && /^HTTP 404:/.test(error.message)) {
+          setFileCache((prev) => ({
+            ...prev,
+            [filePath]: {
+              status: "error",
+              message: "技能包内未找到该文件，可能已被移除或路径无效。",
+            },
+          }));
+          return;
+        }
+        if (error instanceof Error && /^HTTP (405|501):/.test(error.message)) {
           setFileCache((prev) => ({
             ...prev,
             [filePath]: {
@@ -146,17 +160,32 @@ export function SkillReviewModal({
 
   const runScanOnly = useCallback(
     async (identifier: string) => {
-      const seq = ++loadSeqRef.current;
+      const sessionSeq = modalSessionSeqRef.current;
+      const scanSeq = ++scanSeqRef.current;
+      const signal = modalAbortRef.current?.signal;
+      setRiskChecked(false);
       setScanState("loading");
       setScanError(null);
       try {
-        const report = await fetchSkillHubScan(identifier, profile);
-        if (loadSeqRef.current !== seq) return;
+        const report = await fetchSkillHubScan(identifier, profile, signal);
+        if (
+          modalSessionSeqRef.current !== sessionSeq ||
+          scanSeqRef.current !== scanSeq ||
+          signal?.aborted
+        ) {
+          return;
+        }
         setScan(report);
         setScanState("ready");
         setFindingsExpanded(report.findings.length > 0);
       } catch (error) {
-        if (loadSeqRef.current !== seq) return;
+        if (
+          modalSessionSeqRef.current !== sessionSeq ||
+          scanSeqRef.current !== scanSeq ||
+          signal?.aborted
+        ) {
+          return;
+        }
         if (isUnsupportedSkillReviewEndpointError(error)) {
           setScan(null);
           setScanState("unsupported");
@@ -172,9 +201,11 @@ export function SkillReviewModal({
 
   useEffect(() => {
     if (!open || !targetId) return;
-    const seq = ++loadSeqRef.current;
-    fileReqSeqRef.current += 1;
+    const sessionSeq = ++modalSessionSeqRef.current;
+    const scanSeq = ++scanSeqRef.current;
     const controller = new AbortController();
+    modalAbortRef.current = controller;
+    userSelectedFileRef.current = false;
 
     setPreview(null);
     setPreviewLoading(true);
@@ -190,17 +221,13 @@ export function SkillReviewModal({
     setConfirmUninstall(false);
     setActionError(null);
 
-    void Promise.allSettled([
-      fetchSkillHubPreview(targetId, profile, controller.signal),
-      fetchSkillHubScan(targetId, profile, controller.signal),
-    ]).then(([previewRes, scanRes]) => {
-      if (loadSeqRef.current !== seq || controller.signal.aborted) return;
-
-      if (previewRes.status === "fulfilled") {
-        const loadedPreview = previewRes.value;
+    void fetchSkillHubPreview(targetId, profile, controller.signal)
+      .then((loadedPreview) => {
+        if (modalSessionSeqRef.current !== sessionSeq || controller.signal.aborted) return;
         setPreview(loadedPreview);
         const skillMd = loadedPreview.skill_md ?? "";
-        setFileCache({
+        setFileCache((prev) => ({
+          ...prev,
           "SKILL.md": {
             status: "ready",
             result: {
@@ -211,33 +238,41 @@ export function SkillReviewModal({
               truncated: false,
             },
           },
-        });
-      } else {
+        }));
+        setPreviewLoading(false);
+      })
+      .catch((reason) => {
+        if (modalSessionSeqRef.current !== sessionSeq || controller.signal.aborted) return;
         setPreviewError(
-          previewRes.reason instanceof Error
-            ? previewRes.reason.message
-            : "无法读取技能源码预览",
+          reason instanceof Error ? reason.message : "无法读取技能源码预览",
         );
-      }
-      setPreviewLoading(false);
+        setPreviewLoading(false);
+      });
 
-      if (scanRes.status === "fulfilled") {
-        const report = scanRes.value;
+    void fetchSkillHubScan(targetId, profile, controller.signal)
+      .then((report) => {
+        if (
+          modalSessionSeqRef.current !== sessionSeq ||
+          scanSeqRef.current !== scanSeq ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
         setScan(report);
         setScanState("ready");
         setFindingsExpanded(report.findings.length > 0);
         if (report.findings.length > 0) {
           const first = report.findings[0]!;
           setActiveFindingId(first.id);
-          if (first.file && first.file !== "SKILL.md") {
+          if (first.file && first.file !== "SKILL.md" && !userSelectedFileRef.current) {
             void fetchSkillHubFilePreview(targetId, first.file, profile, controller.signal)
               .then((fileResult) => {
-                if (loadSeqRef.current !== seq || controller.signal.aborted) return;
+                if (modalSessionSeqRef.current !== sessionSeq || controller.signal.aborted) return;
                 setFileCache((prev) => ({
                   ...prev,
                   [first.file]: { status: "ready", result: fileResult },
                 }));
-                if (fileResult.kind !== "legacy-unsupported") {
+                if (fileResult.kind !== "legacy-unsupported" && !userSelectedFileRef.current) {
                   setActiveFile(first.file);
                 }
               })
@@ -246,21 +281,34 @@ export function SkillReviewModal({
               });
           }
         }
-      } else if (isUnsupportedSkillReviewEndpointError(scanRes.reason)) {
-        setScan(null);
-        setScanState("unsupported");
-      } else {
-        setScan(null);
-        setScanState("error");
-        setScanError(
-          scanRes.reason instanceof Error ? scanRes.reason.message : "静态安全扫描失败",
-        );
-      }
-    });
+      })
+      .catch((reason) => {
+        if (
+          modalSessionSeqRef.current !== sessionSeq ||
+          scanSeqRef.current !== scanSeq ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        if (isUnsupportedSkillReviewEndpointError(reason)) {
+          setScan(null);
+          setScanState("unsupported");
+        } else {
+          setScan(null);
+          setScanState("error");
+          setScanError(
+            reason instanceof Error ? reason.message : "静态安全扫描失败",
+          );
+        }
+      });
 
     return () => {
       controller.abort();
-      loadSeqRef.current += 1;
+      if (modalAbortRef.current === controller) {
+        modalAbortRef.current = null;
+      }
+      modalSessionSeqRef.current += 1;
+      scanSeqRef.current += 1;
     };
   }, [open, profile, targetId]);
 
@@ -304,6 +352,7 @@ export function SkillReviewModal({
 
   const handleSelectFile = (filePath: string, findingId?: string | null) => {
     if (!target) return;
+    userSelectedFileRef.current = true;
     setActiveFile(filePath);
     if (findingId !== undefined) {
       setActiveFindingId(findingId);
@@ -318,15 +367,20 @@ export function SkillReviewModal({
   };
 
   const hardBlocked = isHardBlockedScan(scan);
+  const isDangerousVerdict = scan?.verdict === "dangerous";
   const needsRiskCheck =
-    requiresRiskAcknowledgement(scan) || scanState === "unsupported";
+    !hardBlocked && (requiresRiskAcknowledgement(scan) || scanState === "unsupported");
+  const scanAllowsMutation = canInstallWithScanState(scan, scanState, riskChecked);
   const canInstall =
     Boolean(target) &&
     !target?.installed &&
     !target?.bundled &&
     !target?.hasNameConflict &&
     !target?.staleExpired &&
-    canInstallWithScanState(scan, scanState, riskChecked);
+    scanAllowsMutation;
+  const canUpdate =
+    Boolean(target?.installed && target?.hasUpdate && !target?.bundled) &&
+    scanAllowsMutation;
 
   const runAction = async (fn: () => Promise<void> | void, fallbackMsg: string) => {
     if (busy) return;
@@ -450,7 +504,7 @@ export function SkillReviewModal({
                 findings={findings}
                 findingsByFile={findingsByFile}
                 activeFindingId={activeFindingId}
-                hardBlocked={hardBlocked}
+                isDangerousVerdict={isDangerousVerdict}
                 onSelectFile={(filePath) => handleSelectFile(filePath)}
                 onRetryFile={(filePath) =>
                   void loadSingleFile(target.identifier, filePath, preview)
@@ -465,239 +519,46 @@ export function SkillReviewModal({
                 </div>
               ) : null}
 
-              <footer className={s.foot}>
-                {target.bundled ? (
-                  <>
-                    <div className={s.footLeft}>
-                      <span>该技能已随应用内置，可在「内置技能」中随时启停。</span>
-                    </div>
-                    <div className={s.footActions}>
-                      <Button type="button" variant="outline" size="sm" onClick={onClose}>
-                        关闭
-                      </Button>
-                    </div>
-                  </>
-                ) : target.installed ? (
-                  confirmUninstall ? (
-                    <>
-                      <div className={s.footLeft}>
-                        <span className={s.footDangerText}>
-                          确认从档案「{profile}」卸载「{target.title}」？本地技能文件将被移除。
-                        </span>
-                      </div>
-                      <div className={s.footActions}>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={uninstalling}
-                          onClick={() => setConfirmUninstall(false)}
-                        >
-                          取消
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="solid"
-                          tone="danger"
-                          size="sm"
-                          loading={uninstalling}
-                          disabled={uninstalling}
-                          onClick={() =>
-                            onUninstall &&
-                            void runAction(() => onUninstall(target), "技能卸载失败")
-                          }
-                        >
-                          确认卸载
-                        </Button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className={s.footLeft}>
-                        {onUninstall ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            tone="danger"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => setConfirmUninstall(true)}
-                          >
-                            卸载技能
-                          </Button>
-                        ) : null}
-                        <span>
-                          当前已安装
-                          {target.installedVersion ? ` v${target.installedVersion}` : ""} · 目标档案：
-                          <strong>{profile}</strong>
-                        </span>
-                      </div>
-                      <div className={s.footActions}>
-                        {onCheckUpdates ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            loading={checkingUpdates}
-                            disabled={busy || checkingUpdates}
-                            onClick={() => void onCheckUpdates()}
-                          >
-                            检查更新
-                          </Button>
-                        ) : null}
-                        {target.hasUpdate && onApplyUpdate ? (
-                          <Button
-                            type="button"
-                            variant="solid"
-                            tone="accent"
-                            size="sm"
-                            loading={updating}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(() => onApplyUpdate(target), "技能更新失败")
-                            }
-                          >
-                            {target.latestVersion
-                              ? `一键更新至 v${target.latestVersion}`
-                              : "一键更新"}
-                          </Button>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={busy}
-                            onClick={onClose}
-                          >
-                            关闭
-                          </Button>
-                        )}
-                      </div>
-                    </>
-                  )
-                ) : target.hasNameConflict ? (
-                  <>
-                    <div className={s.footLeft}>
-                      <span className={s.footWarnText}>
-                        当前档案已从其他来源安装同名技能，请先在「我的技能」中处理后再安装。
-                      </span>
-                    </div>
-                    <div className={s.footActions}>
-                      <Button type="button" variant="outline" size="sm" onClick={onClose}>
-                        关闭
-                      </Button>
-                    </div>
-                  </>
-                ) : target.staleExpired ? (
-                  <>
-                    <div className={s.footLeft}>
-                      <span className={s.footWarnText}>
-                        本地目录缓存已过期，暂不可安装新技能，请联网刷新目录后再试。
-                      </span>
-                    </div>
-                    <div className={s.footActions}>
-                      <Button type="button" variant="outline" size="sm" onClick={onClose}>
-                        关闭
-                      </Button>
-                    </div>
-                  </>
-                ) : hardBlocked ? (
-                  <>
-                    <div className={s.footLeft}>
-                      <span className={s.footDangerText} data-testid="skill-hard-block-notice">
-                        <SysShieldAlertIcon size={16} aria-hidden="true" />
-                        安全扫描判定为高风险，已被社区安全策略拦阻，无法安装此技能。
-                      </span>
-                    </div>
-                    <div className={s.footActions}>
-                      <Button
-                        type="button"
-                        variant="solid"
-                        tone="accent"
-                        size="sm"
-                        onClick={onClose}
-                      >
-                        放弃安装
-                      </Button>
-                    </div>
-                  </>
-                ) : needsRiskCheck ? (
-                  <>
-                    <div className={s.footLeft}>
-                      <label className={s.riskConfirmLabel}>
-                        <input
-                          type="checkbox"
-                          className={s.riskConfirmInput}
-                          checked={riskChecked}
-                          disabled={installing}
-                          onChange={(event) => setRiskChecked(event.target.checked)}
-                        />
-                        <span>我已查看源码与上述提醒，确认来源可信后再安装</span>
-                      </label>
-                    </div>
-                    <div className={s.footActions}>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={installing}
-                        onClick={onClose}
-                      >
-                        取消
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="solid"
-                        tone="accent"
-                        size="sm"
-                        loading={installing}
-                        disabled={!canInstall || installing}
-                        onClick={() =>
-                          onInstall &&
-                          canInstall &&
-                          void runAction(() => onInstall(target), "技能安装失败")
-                        }
-                      >
-                        确认安装
-                      </Button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className={s.footLeft}>
-                      <span>
-                        目标档案：<strong>{profile}</strong> · 安装后可在「我的技能」随时停用或卸载
-                      </span>
-                    </div>
-                    <div className={s.footActions}>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={installing}
-                        onClick={onClose}
-                      >
-                        取消
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="solid"
-                        tone="accent"
-                        size="sm"
-                        loading={installing}
-                        disabled={!canInstall || installing}
-                        onClick={() =>
-                          onInstall &&
-                          canInstall &&
-                          void runAction(() => onInstall(target), "技能安装失败")
-                        }
-                      >
-                        确认安装
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </footer>
+              <SkillReviewFooter
+                target={target}
+                profile={profile}
+                scan={scan}
+                scanState={scanState}
+                hardBlocked={hardBlocked}
+                needsRiskCheck={needsRiskCheck}
+                canInstall={canInstall}
+                canUpdate={canUpdate}
+                riskChecked={riskChecked}
+                confirmUninstall={confirmUninstall}
+                installing={installing}
+                checkingUpdates={checkingUpdates}
+                updating={updating}
+                uninstalling={uninstalling}
+                busy={busy}
+                onRiskCheckedChange={setRiskChecked}
+                onConfirmUninstallChange={setConfirmUninstall}
+                onClose={onClose}
+                onInstall={
+                  onInstall
+                    ? () => {
+                        if (canInstall) void runAction(() => onInstall(target), "技能安装失败");
+                      }
+                    : undefined
+                }
+                onCheckUpdates={onCheckUpdates ? () => void onCheckUpdates() : undefined}
+                onApplyUpdate={
+                  onApplyUpdate
+                    ? () => {
+                        if (canUpdate) void runAction(() => onApplyUpdate(target), "技能更新失败");
+                      }
+                    : undefined
+                }
+                onUninstall={
+                  onUninstall
+                    ? () => void runAction(() => onUninstall(target), "技能卸载失败")
+                    : undefined
+                }
+              />
             </>
           ) : null}
         </Dialog.Content>

@@ -67,6 +67,9 @@ export function McpToolsDrawer({
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const reqSeqRef = useRef(0);
+  const sessionSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const baselineMapRef = useRef<Record<string, boolean>>({});
   const serverName = server?.name ?? null;
   const activeFilter = useMemo<NormalizedMcpToolFilter>(
     () =>
@@ -75,36 +78,78 @@ export function McpToolsDrawer({
     [initialFilter, server],
   );
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+      sessionSeqRef.current += 1;
+    };
+  }, []);
+
   const applyDiscoveredTools = useCallback(
-    (nextTools: McpRichToolInfo[], filter: NormalizedMcpToolFilter) => {
-      const initMap = buildInitialToolDraftMap(nextTools, filter);
+    (
+      nextTools: McpRichToolInfo[],
+      filter: NormalizedMcpToolFilter,
+      preserveDirty = false,
+    ) => {
+      const nextBaseline = buildInitialToolDraftMap(nextTools, filter);
+      const prevBaseline = baselineMapRef.current;
+      baselineMapRef.current = nextBaseline;
       setTools(nextTools);
-      setBaselineMap(initMap);
-      setDraftMap(initMap);
+      setBaselineMap(nextBaseline);
+      if (!preserveDirty) {
+        setDraftMap(nextBaseline);
+        return;
+      }
+      setDraftMap((prevDraft) => {
+        const merged: Record<string, boolean> = {};
+        for (const tool of nextTools) {
+          const hasPrevDraft = Object.prototype.hasOwnProperty.call(prevDraft, tool.name);
+          const hasPrevBase = Object.prototype.hasOwnProperty.call(prevBaseline, tool.name);
+          const wasDirty =
+            hasPrevDraft &&
+            (!hasPrevBase || Boolean(prevDraft[tool.name]) !== Boolean(prevBaseline[tool.name]));
+          merged[tool.name] = wasDirty
+            ? Boolean(prevDraft[tool.name])
+            : Boolean(nextBaseline[tool.name]);
+        }
+        return merged;
+      });
     },
     [],
   );
 
   const loadTools = useCallback(
-    async (targetName: string, filter: NormalizedMcpToolFilter, refresh: boolean) => {
+    async (
+      targetName: string,
+      filter: NormalizedMcpToolFilter,
+      refresh: boolean,
+      preserveDirty = false,
+    ) => {
       const seq = ++reqSeqRef.current;
+      const sessionSeq = sessionSeqRef.current;
       setLoading(true);
       setLoadError(null);
       setSaveError(null);
       try {
         const res = await probeMcpServerTools(targetName, profile, { refresh });
-        if (reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || reqSeqRef.current !== seq || sessionSeqRef.current !== sessionSeq) {
+          return;
+        }
         if (!res.ok) {
           setLoadError(res.error || "无法读取该 MCP 服务的工具列表");
           return;
         }
-        applyDiscoveredTools(res.tools, filter);
+        applyDiscoveredTools(res.tools, filter, preserveDirty);
         onToolsLoaded?.(targetName, res.tools);
       } catch (err) {
-        if (reqSeqRef.current !== seq) return;
+        if (!mountedRef.current || reqSeqRef.current !== seq || sessionSeqRef.current !== sessionSeq) {
+          return;
+        }
         setLoadError(errText(err));
       } finally {
-        if (reqSeqRef.current === seq) {
+        if (mountedRef.current && reqSeqRef.current === seq && sessionSeqRef.current === sessionSeq) {
           setLoading(false);
         }
       }
@@ -113,6 +158,8 @@ export function McpToolsDrawer({
   );
 
   useEffect(() => {
+    sessionSeqRef.current += 1;
+    setSaving(false);
     if (!open || !serverName) return;
     setSearch("");
     setFilterTab("all");
@@ -120,19 +167,22 @@ export function McpToolsDrawer({
     setLoadError(null);
 
     if (initialTools && initialTools.length > 0) {
-      applyDiscoveredTools(initialTools, activeFilter);
-      // If cached list came from an older probe without schema_chars/annotations, silently enrich.
+      applyDiscoveredTools(initialTools, activeFilter, false);
+      // If cached list came from an older probe without schema_chars/annotations,
+      // silently enrich while preserving any user edits made before enrichment settles.
       if (!hasRichToolMetadata(initialTools)) {
-        void loadTools(serverName, activeFilter, false);
+        void loadTools(serverName, activeFilter, false, true);
       }
     } else {
+      baselineMapRef.current = {};
       setTools([]);
       setBaselineMap({});
       setDraftMap({});
-      void loadTools(serverName, activeFilter, false);
+      void loadTools(serverName, activeFilter, false, false);
     }
     return () => {
       reqSeqRef.current += 1;
+      sessionSeqRef.current += 1;
     };
     // Intentionally scoped to drawer open + target server identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -192,22 +242,42 @@ export function McpToolsDrawer({
   const handleSave = async () => {
     if (!server || saving) return;
     const targetName = server.name;
-    const payload = buildMcpToolsUpdatePayload(tools, draftMap, profile);
+    const targetProfile = profile;
+    const saveSeq = sessionSeqRef.current;
+    const snapshotTools = tools;
+    const snapshotDraft = { ...draftMap };
+    const snapshotStats = computeMcpToolsStats(snapshotTools, snapshotDraft);
+    const payload = buildMcpToolsUpdatePayload(snapshotTools, snapshotDraft, targetProfile);
     setSaving(true);
     setSaveError(null);
     try {
-      const res = await saveMcpServerToolsFilter(targetName, payload, profile);
+      const res = await saveMcpServerToolsFilter(targetName, payload, targetProfile);
+      if (!mountedRef.current || sessionSeqRef.current !== saveSeq) return;
+      if (!res.ok) {
+        const rawErr = (res as { error?: unknown }).error;
+        const message =
+          typeof rawErr === "string" && rawErr.trim()
+            ? rawErr.trim()
+            : "保存工具配置失败，内核未确认生效";
+        throw new Error(message);
+      }
       const nextFilter = normalizeMcpToolFilter({ tools: res.tools ?? payload });
-      setBaselineMap({ ...draftMap });
-      onSaved(targetName, nextFilter, tools, stats);
+      const nextBaseline = buildInitialToolDraftMap(snapshotTools, nextFilter);
+      baselineMapRef.current = nextBaseline;
+      setBaselineMap(nextBaseline);
+      setDraftMap(nextBaseline);
+      onSaved(targetName, nextFilter, snapshotTools, snapshotStats);
     } catch (err) {
+      if (!mountedRef.current || sessionSeqRef.current !== saveSeq) return;
       if (isUnsupportedMcpToolsEndpointError(err)) {
         setSaveError("当前内核版本暂不支持按工具粒度保存过滤规则，请升级内核后再试。");
       } else {
         setSaveError(errText(err));
       }
     } finally {
-      setSaving(false);
+      if (mountedRef.current && sessionSeqRef.current === saveSeq) {
+        setSaving(false);
+      }
     }
   };
 
@@ -260,7 +330,7 @@ export function McpToolsDrawer({
                     title="刷新工具列表"
                     loading={loading}
                     disabled={saving}
-                    onClick={() => void loadTools(server.name, activeFilter, true)}
+                    onClick={() => void loadTools(server.name, activeFilter, true, tools.length > 0)}
                   >
                     {loading ? null : <ImRefreshIcon size={16} />}
                   </Button>
@@ -402,6 +472,30 @@ export function McpToolsDrawer({
                 </div>
               </div>
 
+              {loadError && tools.length > 0 ? (
+                <div className={s.saveErrorBar}>
+                  <Alert
+                    tone="danger"
+                    size="sm"
+                    layout="inline"
+                    role="alert"
+                    actions={(
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={loading || saving}
+                        onClick={() => void loadTools(server.name, activeFilter, true, true)}
+                      >
+                        重试
+                      </Button>
+                    )}
+                  >
+                    刷新工具列表失败：{loadError}
+                  </Alert>
+                </div>
+              ) : null}
+
               <div className={s.list} role="list" aria-label={`${server.name} 工具列表`}>
                 {loading && tools.length === 0 ? (
                   <LoadingState variant="block" label="正在读取该 MCP 服务的工具列表…" />
@@ -415,7 +509,7 @@ export function McpToolsDrawer({
                         type="button"
                         variant="outline"
                         size="xs"
-                        onClick={() => void loadTools(server.name, activeFilter, true)}
+                        onClick={() => void loadTools(server.name, activeFilter, true, tools.length > 0)}
                       >
                         重试
                       </Button>

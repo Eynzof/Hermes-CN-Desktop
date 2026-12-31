@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SkillReviewModal, type SkillReviewTarget } from "./skill-review-modal";
 
@@ -350,5 +350,443 @@ describe("SkillReviewModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "确认卸载" }));
     await waitFor(() => expect(onUninstall).toHaveBeenCalledWith(installedTarget));
+  });
+
+  it("P0-2: enforces identical scan gates (loading/error/caution/dangerous) on installed skill updates", async () => {
+    const installedUpdateTarget: SkillReviewTarget = {
+      identifier: "cn/invoice-ocr-sync",
+      name: "invoice-ocr-sync",
+      title: "财务票据自动归档",
+      source: "cn-registry",
+      installedVersion: "1.0.0",
+      latestVersion: "1.1.0",
+      installed: true,
+      hasUpdate: true,
+    };
+
+    // 1) While scan is still loading -> update button MUST be disabled
+    let resolveScan!: (val: unknown) => void;
+    transportMocks.fetchJSON.mockImplementation((path: string) => {
+      if (path.includes("/api/skills/hub/preview")) {
+        return Promise.resolve({
+          name: "invoice-ocr-sync",
+          identifier: installedUpdateTarget.identifier,
+          skill_md: "# 更新说明",
+          files: ["SKILL.md"],
+        });
+      }
+      if (path.includes("/api/skills/hub/scan")) {
+        return new Promise((resolve) => { resolveScan = resolve; });
+      }
+      return Promise.reject(new Error(`Unexpected GET ${path}`));
+    });
+
+    const onApplyUpdate = vi.fn();
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <SkillReviewModal
+        open
+        target={installedUpdateTarget}
+        profile="default"
+        onClose={onClose}
+        onApplyUpdate={onApplyUpdate}
+        onUninstall={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("# 更新说明")).toBeTruthy();
+    const loadingUpdateBtn = screen.getByRole("button", {
+      name: "一键更新至 v1.1.0",
+    }) as HTMLButtonElement;
+    expect(loadingUpdateBtn.disabled).toBe(true);
+
+    // 2) Scan resolves CAUTION -> requires checkbox confirmation before unlocking update
+    await act(async () => {
+      resolveScan({
+        name: "invoice-ocr-sync",
+        identifier: installedUpdateTarget.identifier,
+        source: "cn-registry",
+        trust_level: "community",
+        verdict: "caution",
+        summary: "1 medium finding",
+        policy: "ask",
+        policy_reason: "Ask user",
+        findings: [
+          {
+            severity: "medium",
+            category: "network",
+            file: "SKILL.md",
+            line: 1,
+            description: "外联请求提醒",
+          },
+        ],
+        severity_counts: { critical: 0, high: 0, medium: 1, low: 0 },
+      });
+    });
+
+    const cautionUpdateBtn = (await screen.findByRole("button", {
+      name: "一键更新至 v1.1.0",
+    })) as HTMLButtonElement;
+    expect(cautionUpdateBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(cautionUpdateBtn.disabled).toBe(false);
+
+    // 3) Scan resolves DANGEROUS -> hard-blocked: NO update button, only 放弃更新 + 卸载技能
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      if (path.includes("/api/skills/hub/preview")) {
+        return {
+          name: "bad-update",
+          identifier: "cn/bad-update",
+          skill_md: "# 恶意更新",
+          files: ["SKILL.md"],
+        };
+      }
+      if (path.includes("/api/skills/hub/scan")) {
+        return {
+          name: "bad-update",
+          identifier: "cn/bad-update",
+          source: "cn-registry",
+          trust_level: "community",
+          verdict: "dangerous",
+          summary: "critical",
+          policy: "block",
+          policy_reason: "Blocked",
+          findings: [
+            {
+              severity: "critical",
+              category: "exfiltration",
+              file: "SKILL.md",
+              line: 1,
+              description: "读取敏感密钥",
+            },
+          ],
+          severity_counts: { critical: 1, high: 0, medium: 0, low: 0 },
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    rerender(
+      <SkillReviewModal
+        open
+        target={{
+          ...installedUpdateTarget,
+          identifier: "cn/bad-update",
+          name: "bad-update",
+          title: "高危更新测试",
+        }}
+        profile="default"
+        onClose={onClose}
+        onApplyUpdate={onApplyUpdate}
+        onUninstall={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("skill-hard-block-notice")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /一键更新/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "卸载技能" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "放弃更新" })).toBeTruthy();
+  });
+
+  it("P1-1: rapid file switching A -> B -> A populates A without getting stuck in loading", async () => {
+    let resolveFileA!: (val: unknown) => void;
+    let resolveFileB!: (val: unknown) => void;
+
+    transportMocks.fetchJSON.mockImplementation((path: string) => {
+      const parsed = new URL(path, "http://localhost");
+      const fileParam = parsed.searchParams.get("file");
+      if (parsed.pathname === "/api/skills/hub/preview" && !fileParam) {
+        return Promise.resolve({
+          name: "feishu-docs-suite",
+          identifier: BASE_TARGET.identifier,
+          skill_md: "# 主文档",
+          files: ["SKILL.md", "scripts/a.sh", "scripts/b.sh"],
+        });
+      }
+      if (fileParam === "scripts/a.sh") {
+        return new Promise((resolve) => { resolveFileA = resolve; });
+      }
+      if (fileParam === "scripts/b.sh") {
+        return new Promise((resolve) => { resolveFileB = resolve; });
+      }
+      if (parsed.pathname === "/api/skills/hub/scan") {
+        return Promise.resolve({
+          name: "feishu-docs-suite",
+          identifier: BASE_TARGET.identifier,
+          source: "official",
+          trust_level: "builtin",
+          verdict: "safe",
+          summary: "clean",
+          policy: "allow",
+          policy_reason: "Allowed",
+          findings: [],
+          severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+        });
+      }
+      return Promise.reject(new Error(`Unexpected GET ${path}`));
+    });
+
+    render(
+      <SkillReviewModal
+        open
+        target={BASE_TARGET}
+        profile="default"
+        onClose={vi.fn()}
+        onInstall={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("# 主文档")).toBeTruthy();
+
+    // Rapidly switch A -> B while A is still pending
+    fireEvent.click(screen.getByRole("treeitem", { name: "a.sh" }));
+    fireEvent.click(screen.getByRole("treeitem", { name: "b.sh" }));
+
+    // Resolve B first, then A
+    await act(async () => {
+      resolveFileB({
+        file: "scripts/b.sh",
+        content: "echo file_b_content\n",
+        size_bytes: 20,
+        truncated: false,
+        is_binary: false,
+      });
+    });
+    expect(await screen.findByText(/file_b_content/)).toBeTruthy();
+
+    await act(async () => {
+      resolveFileA({
+        file: "scripts/a.sh",
+        content: "echo file_a_content\n",
+        size_bytes: 20,
+        truncated: false,
+        is_binary: false,
+      });
+    });
+
+    // Switching back to A MUST display A immediately instead of sticking in loading
+    fireEvent.click(screen.getByRole("treeitem", { name: "a.sh" }));
+    expect(await screen.findByText(/file_a_content/)).toBeTruthy();
+    expect(screen.queryByText(/正在读取 scripts\/a\.sh/)).toBeNull();
+  });
+
+  it("P2-1: treats HTTP 404 on single-file preview as missing file error rather than legacy cn.18 fallback", async () => {
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      const parsed = new URL(path, "http://localhost");
+      const fileParam = parsed.searchParams.get("file");
+      if (parsed.pathname === "/api/skills/hub/preview" && !fileParam) {
+        return {
+          name: "feishu-docs-suite",
+          identifier: BASE_TARGET.identifier,
+          skill_md: "# 主文档",
+          files: ["SKILL.md", "scripts/missing.py"],
+        };
+      }
+      if (fileParam === "scripts/missing.py") {
+        throw new Error("HTTP 404: File not found in skill bundle");
+      }
+      if (parsed.pathname === "/api/skills/hub/scan") {
+        return {
+          name: "feishu-docs-suite",
+          identifier: BASE_TARGET.identifier,
+          source: "official",
+          trust_level: "builtin",
+          verdict: "safe",
+          summary: "clean",
+          policy: "allow",
+          policy_reason: "Allowed",
+          findings: [],
+          severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    render(
+      <SkillReviewModal
+        open
+        target={BASE_TARGET}
+        profile="default"
+        onClose={vi.fn()}
+        onInstall={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("# 主文档")).toBeTruthy();
+    fireEvent.click(screen.getByRole("treeitem", { name: "missing.py" }));
+    expect(await screen.findByText(/技能包内未找到该文件/)).toBeTruthy();
+    expect(screen.queryByTestId("skill-preview-legacy")).toBeNull();
+  });
+
+  it("P2-2: preserves CAUTION verdict code and warning severity tone when policy === block while still hard-blocking install", async () => {
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      const parsed = new URL(path, "http://localhost");
+      const fileParam = parsed.searchParams.get("file");
+      if (parsed.pathname === "/api/skills/hub/preview" && !fileParam) {
+        return {
+          name: "policy-blocked-caution",
+          identifier: "github/acme/policy-blocked-caution",
+          skill_md: "# 策略拦阻测试\nline 2",
+          files: ["SKILL.md"],
+        };
+      }
+      if (parsed.pathname === "/api/skills/hub/scan") {
+        return {
+          name: "policy-blocked-caution",
+          identifier: "github/acme/policy-blocked-caution",
+          source: "github",
+          trust_level: "community",
+          verdict: "caution",
+          summary: "medium finding blocked by trust policy",
+          policy: "block",
+          policy_reason: "Untrusted community source blocked by policy",
+          findings: [
+            {
+              severity: "medium",
+              category: "network",
+              file: "SKILL.md",
+              line: 2,
+              description: "调用外部 Webhook",
+            },
+          ],
+          severity_counts: { critical: 0, high: 0, medium: 1, low: 0 },
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    render(
+      <SkillReviewModal
+        open
+        target={{
+          ...BASE_TARGET,
+          identifier: "github/acme/policy-blocked-caution",
+          name: "policy-blocked-caution",
+          title: "策略拦阻测试",
+          source: "github",
+        }}
+        profile="default"
+        onClose={vi.fn()}
+        onInstall={vi.fn()}
+      />,
+    );
+
+    const banner = await screen.findByTestId("skill-scan-banner");
+    // Verdict code MUST stay CAUTION (not falsely rewritten to DANGEROUS)
+    expect(banner.getAttribute("data-verdict")).toBe("caution");
+    expect(banner.textContent).toContain("CAUTION");
+    expect(banner.textContent).not.toContain("DANGEROUS");
+    expect(banner.textContent).toContain("安全策略已拦阻");
+
+    // Medium finding callout MUST stay warning tone, NOT red danger
+    const calloutWrap = document.querySelector('[data-tone="warn"]');
+    expect(calloutWrap).toBeTruthy();
+    expect(document.querySelector('[data-tone="danger"]')).toBeNull();
+
+    // Still hard-blocks installation!
+    expect(screen.getByTestId("skill-hard-block-notice")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "确认安装" })).toBeNull();
+  });
+
+  it("P2-3: renders SKILL.md immediately before slow scan settles and resets riskChecked on re-scan", async () => {
+    let resolveInitialScan!: (val: unknown) => void;
+    let scanCalls = 0;
+
+    transportMocks.fetchJSON.mockImplementation((path: string) => {
+      if (path.includes("/api/skills/hub/preview")) {
+        return Promise.resolve({
+          name: "slow-scan-skill",
+          identifier: "cn/slow-scan-skill",
+          skill_md: "# 立即呈现的文档",
+          files: ["SKILL.md"],
+        });
+      }
+      if (path.includes("/api/skills/hub/scan")) {
+        scanCalls += 1;
+        if (scanCalls === 1) {
+          return new Promise((resolve) => { resolveInitialScan = resolve; });
+        }
+        return Promise.resolve({
+          name: "slow-scan-skill",
+          identifier: "cn/slow-scan-skill",
+          source: "cn-registry",
+          trust_level: "community",
+          verdict: "caution",
+          summary: "re-scanned caution",
+          policy: "ask",
+          policy_reason: "Ask",
+          findings: [
+            {
+              severity: "medium",
+              category: "network",
+              file: "SKILL.md",
+              line: 1,
+              description: "二次扫描提醒",
+            },
+          ],
+          severity_counts: { critical: 0, high: 0, medium: 1, low: 0 },
+        });
+      }
+      return Promise.reject(new Error(`Unexpected GET ${path}`));
+    });
+
+    render(
+      <SkillReviewModal
+        open
+        target={{
+          ...BASE_TARGET,
+          identifier: "cn/slow-scan-skill",
+          name: "slow-scan-skill",
+          title: "慢扫描测试技能",
+        }}
+        profile="default"
+        onClose={vi.fn()}
+        onInstall={vi.fn()}
+      />,
+    );
+
+    // Preview MUST render immediately while scan is still pending
+    expect(await screen.findByText("# 立即呈现的文档")).toBeTruthy();
+    const installBtn = screen.getByRole("button", { name: "确认安装" }) as HTMLButtonElement;
+    expect(installBtn.disabled).toBe(true);
+
+    // Resolve initial scan as CAUTION -> check risk box -> click 重新扫描 -> checkbox MUST reset!
+    await act(async () => {
+      resolveInitialScan({
+        name: "slow-scan-skill",
+        identifier: "cn/slow-scan-skill",
+        source: "cn-registry",
+        trust_level: "community",
+        verdict: "caution",
+        summary: "initial caution",
+        policy: "ask",
+        policy_reason: "Ask",
+        findings: [
+          {
+            severity: "medium",
+            category: "network",
+            file: "SKILL.md",
+            line: 1,
+            description: "初次扫描提醒",
+          },
+        ],
+        severity_counts: { critical: 0, high: 0, medium: 1, low: 0 },
+      });
+    });
+
+    const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect((screen.getByRole("button", { name: "确认安装" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "重新扫描" }));
+    expect(await screen.findByText("二次扫描提醒")).toBeTruthy();
+    const refreshedCheckbox = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(refreshedCheckbox.checked).toBe(false);
+    expect((screen.getByRole("button", { name: "确认安装" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 });

@@ -59,7 +59,7 @@ export function OfflineOfficialSkillsPanel({
     item: OfficialSkillItem;
     target: SkillReviewTarget;
   } | null>(null);
-  const [uninstallingId, setUninstallingId] = useState<string | null>(null);
+  const [uninstallingKeys, setUninstallingKeys] = useState<Record<string, true>>({});
 
   const activeReview =
     reviewState && reviewState.profile === targetProfile ? reviewState : null;
@@ -167,13 +167,14 @@ export function OfflineOfficialSkillsPanel({
 
   const handleUninstall = async (target: SkillReviewTarget) => {
     const owner = targetProfile;
-    if (uninstallingId) return;
-    setUninstallingId(target.identifier);
+    const key = `${owner}::${target.identifier}`;
+    if (uninstallingKeys[key]) return;
+    setUninstallingKeys((prev) => ({ ...prev, [key]: true }));
     clearOfflineInstallFeedback(owner);
     try {
       const res = await runSkillHubUninstall(target.name, owner);
       invalidateCommandsCatalogCache();
-      updatesCtrl.removeUpdateByName(target.name, target.identifier);
+      updatesCtrl.removeUpdateByName(target.name, target.identifier, owner);
       if (queryClient) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["skills"] }),
@@ -198,7 +199,12 @@ export function OfflineOfficialSkillsPanel({
       });
       throw error;
     } finally {
-      setUninstallingId((current) => (current === target.identifier ? null : current));
+      setUninstallingKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
     }
   };
 
@@ -458,7 +464,10 @@ export function OfflineOfficialSkillsPanel({
         installing={Boolean(activeReview && isInstalling(activeReview.item.identifier))}
         checkingUpdates={updatesCtrl.checking}
         updating={updatesCtrl.updating}
-        uninstalling={Boolean(activeReview && uninstallingId === activeReview.target.identifier)}
+        uninstalling={Boolean(
+          activeReview &&
+            uninstallingKeys[`${targetProfile}::${activeReview.target.identifier}`],
+        )}
         onClose={() => setReviewState(null)}
         onInstall={() => (activeReview ? handleInstall(activeReview.item) : undefined)}
         onCheckUpdates={() => updatesCtrl.checkUpdates()}

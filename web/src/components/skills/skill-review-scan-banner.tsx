@@ -44,6 +44,7 @@ export function SkillReviewScanBanner({
   onSelectFinding,
 }: SkillReviewScanBannerProps) {
   const findings = scan?.findings ?? [];
+  const isDangerousVerdict = scanState === "ready" && scan?.verdict === "dangerous";
 
   const bannerVerdictAttr =
     scanState === "loading"
@@ -52,9 +53,11 @@ export function SkillReviewScanBanner({
         ? "error"
         : scanState === "unsupported"
           ? "unsupported"
-          : hardBlocked
+          : isDangerousVerdict
             ? "dangerous"
-            : scan?.verdict ?? "caution";
+            : scan?.verdict === "caution" || hardBlocked
+              ? "caution"
+              : scan?.verdict ?? "caution";
 
   const verdictLabel =
     scanState === "loading"
@@ -63,18 +66,18 @@ export function SkillReviewScanBanner({
         ? "静态安全扫描失败"
         : scanState === "unsupported"
           ? "当前内核暂不支持安装前扫描"
-          : hardBlocked
+          : isDangerousVerdict
             ? "高风险拦阻"
-            : scan?.verdict === "safe"
-              ? "静态安全扫描通过"
-              : "扫描结果：需留意";
+            : scan?.verdict === "caution" && hardBlocked
+              ? "扫描结果：需留意（安全策略已拦阻）"
+              : scan?.verdict === "caution"
+                ? "扫描结果：需留意"
+                : scan?.verdict === "safe" && hardBlocked
+                  ? "静态安全扫描通过（安全策略已拦阻）"
+                  : "静态安全扫描通过";
 
   const verdictCode =
-    scanState === "ready" && scan
-      ? hardBlocked
-        ? "DANGEROUS"
-        : scan.verdict.toUpperCase()
-      : null;
+    scanState === "ready" && scan ? scan.verdict.toUpperCase() : null;
 
   let verdictSummary = "";
   if (scanState === "loading") {
@@ -85,7 +88,9 @@ export function SkillReviewScanBanner({
     verdictSummary = "所连内核暂未开启安装前扫描接口，请先核对右侧源码后再确认安装。";
   } else if (scan) {
     if (scan.findings.length === 0) {
-      verdictSummary = `已检查 ${totalFiles} 个文件，未命中敏感读取、外部回传或系统配置改写规则。`;
+      verdictSummary = hardBlocked
+        ? `已检查 ${totalFiles} 个文件，当前安全策略已拦阻操作${scan.policy_reason ? `（${scan.policy_reason}）` : ""}。`
+        : `已检查 ${totalFiles} 个文件，未命中敏感读取、外部回传或系统配置改写规则。`;
     } else {
       const parts: string[] = [];
       if (scan.severity_counts.critical > 0) parts.push(`${scan.severity_counts.critical} 项严重风险`);
@@ -93,9 +98,13 @@ export function SkillReviewScanBanner({
       if (scan.severity_counts.medium > 0) parts.push(`${scan.severity_counts.medium} 项中风险`);
       if (scan.severity_counts.low > 0) parts.push(`${scan.severity_counts.low} 项低风险`);
       const prefix = parts.length > 0 ? `命中 ${parts.join("、")}` : `命中 ${scan.findings.length} 项提醒`;
-      verdictSummary = hardBlocked
-        ? `${prefix}，存在高危安全特征，已由安全策略拦阻安装。`
-        : `${prefix}，请先点击明细定位核对对应源码后再决定是否安装。`;
+      if (isDangerousVerdict) {
+        verdictSummary = `${prefix}，存在高危安全特征，已由安全策略拦阻安装。`;
+      } else if (hardBlocked) {
+        verdictSummary = `${prefix}，当前安全策略已拦阻操作${scan.policy_reason ? `（${scan.policy_reason}）` : ""}。`;
+      } else {
+        verdictSummary = `${prefix}，请先点击明细定位核对对应源码后再决定是否安装。`;
+      }
     }
   }
 
@@ -153,7 +162,9 @@ export function SkillReviewScanBanner({
       {findings.length > 0 && findingsExpanded ? (
         <div className={s.findingsList} role="list" aria-label="安全扫描命中明细">
           {findings.map((finding) => {
-            const isDanger = finding.severity === "critical" || hardBlocked;
+            const isDanger =
+              finding.severity === "critical" ||
+              (finding.severity === "high" && isDangerousVerdict);
             return (
               <button
                 key={finding.id}

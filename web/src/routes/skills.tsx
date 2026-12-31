@@ -500,10 +500,7 @@ export function SkillsRoute() {
       <SkillsUpdatesBanner
         profile={managedProfileName}
         onUpdated={() => void refetch()}
-        onUninstalled={(msg) => {
-          setUserActionMessage(msg);
-          void refetch();
-        }}
+        onUninstalled={() => void refetch()}
       />
 
       <SkillsStatusBanners

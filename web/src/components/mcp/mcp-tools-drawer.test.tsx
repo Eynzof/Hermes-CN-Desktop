@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpRichServer } from "@/lib/mcp-tools";
 import { McpToolsDrawer } from "./mcp-tools-drawer";
@@ -164,5 +164,113 @@ describe("McpToolsDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("当前内核版本暂不支持按工具粒度保存过滤规则");
+  });
+
+  it("P1-2: preserves user dirty toggles during background metadata enrichment and surfaces refresh errors inline when tools exist", async () => {
+    let resolveEnrich!: (val: unknown) => void;
+    transportMocks.postJSON.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveEnrich = resolve; }),
+    );
+
+    // Initial tools lack schema_chars/annotations -> triggers silent background enrichment
+    const minimalInitialTools = [
+      { name: "get_file_contents", description: "Read repository file contents" },
+      { name: "create_issue", description: "Create a new GitHub issue" },
+      { name: "delete_file", description: "Permanently delete a file" },
+    ];
+
+    render(
+      <McpToolsDrawer
+        open
+        server={GITHUB_SERVER}
+        profile="work"
+        initialTools={minimalInitialTools}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    // Before background probe resolves, user disables create_issue
+    const createIssueSwitch = screen.getByRole("switch", { name: "切换工具 create_issue" });
+    expect(createIssueSwitch.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(createIssueSwitch);
+    expect(createIssueSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("mcp-drawer-enabled-ratio").textContent).toBe("1 / 3");
+
+    // Background probe resolves with rich schema_chars & annotations
+    await act(async () => {
+      resolveEnrich({ ok: true, tools: SAMPLE_TOOLS });
+      await Promise.resolve();
+    });
+
+    // User's toggle MUST survive enrichment AND token savings must update using real schema_chars (1000+640)/4 = 410
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-drawer-saved-tokens").textContent).toContain("410 Token");
+    });
+    expect(
+      screen.getByRole("switch", { name: "切换工具 create_issue" }).getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(screen.getByTestId("mcp-drawer-enabled-ratio").textContent).toBe("1 / 3");
+
+    // Manual refresh failure when tools already exist MUST surface an inline alert without hiding rows
+    transportMocks.postJSON.mockRejectedValueOnce(new Error("HTTP 502: Upstream unreachable"));
+    fireEvent.click(screen.getByRole("button", { name: "刷新工具列表" }));
+    const errAlert = await screen.findByRole("alert");
+    expect(errAlert.textContent).toContain("Upstream unreachable");
+    expect(screen.getByTestId("mcp-tool-row-get_file_contents")).toBeTruthy();
+  });
+
+  it("P1-3: rejects ok:false save responses and ignores stale save completions after server switch or unmount", async () => {
+    const onSaved = vi.fn();
+    transportMocks.putJSON.mockResolvedValueOnce({
+      ok: false,
+      name: "github",
+      tools: null,
+    });
+
+    const { rerender } = render(
+      <McpToolsDrawer
+        open
+        server={GITHUB_SERVER}
+        profile="default"
+        initialTools={SAMPLE_TOOLS}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("保存工具配置失败");
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Now test stale save response when target server switches mid-save
+    let resolveSlowSave!: (val: unknown) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSlowSave = resolve; }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+
+    const OTHER_SERVER: McpRichServer = {
+      ...GITHUB_SERVER,
+      name: "linear",
+      tools: null,
+    };
+    rerender(
+      <McpToolsDrawer
+        open
+        server={OTHER_SERVER}
+        profile="default"
+        initialTools={SAMPLE_TOOLS}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    await act(async () => {
+      resolveSlowSave({ ok: true, name: "github", tools: null });
+      await Promise.resolve();
+    });
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });

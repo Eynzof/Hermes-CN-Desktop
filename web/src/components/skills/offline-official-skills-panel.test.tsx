@@ -321,4 +321,47 @@ describe("OfflineOfficialSkillsPanel", () => {
     expect(screen.getByText(/已在档案「work」启用「skill-a」/)).toBeTruthy();
     expect(screen.queryByText(/已启用「skill-a」/)).toBeNull();
   });
+
+  it("P1-4: scopes uninstalling state by profile so uninstalling in profile A never blocks profile B", async () => {
+    setupSafeReviewTransport();
+    hookState.skills = [
+      officialSkill({ name: "skill-a", identifier: "official/devops/skill-a", installed: true }),
+    ];
+
+    let resolveDefaultUninstall!: (v: unknown) => void;
+    let resolveWorkUninstall!: (v: unknown) => void;
+    hookState.postJSON.mockImplementation((path: string) => {
+      if (path.includes("profile=work")) {
+        return new Promise((resolve) => { resolveWorkUninstall = resolve; });
+      }
+      return new Promise((resolve) => { resolveDefaultUninstall = resolve; });
+    });
+
+    const { rerender } = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
+
+    // Open review modal for installed skill-a in default and start uninstall
+    fireEvent.click(screen.getByRole("listitem"));
+    fireEvent.click(await screen.findByRole("button", { name: "卸载技能" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认卸载" }));
+    await waitFor(() => expect(hookState.postJSON).toHaveBeenCalledTimes(1));
+
+    // Switch to profile "work" and open review modal for same skill-a: must NOT be stuck uninstalling!
+    rerender(<OfflineOfficialSkillsPanel profileOverride="work" />);
+    fireEvent.click(screen.getByRole("listitem"));
+    const workUninstallBtn = (await screen.findByRole("button", {
+      name: "卸载技能",
+    })) as HTMLButtonElement;
+    expect(workUninstallBtn.disabled).toBe(false);
+
+    // Triggering uninstall in work MUST fire a second POST (not blocked by default's uninstallingId!)
+    fireEvent.click(workUninstallBtn);
+    fireEvent.click(screen.getByRole("button", { name: "确认卸载" }));
+    await waitFor(() => expect(hookState.postJSON).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolveDefaultUninstall({ ok: true, name: "uninstall-default" });
+      resolveWorkUninstall({ ok: true, name: "uninstall-work" });
+      await Promise.resolve();
+    });
+  });
 });

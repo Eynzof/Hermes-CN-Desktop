@@ -225,7 +225,7 @@ function CnSkillsMarketPanelScoped({
     try {
       const res = await runSkillHubUninstall(target.name, targetProfile);
       invalidateCommandsCatalogCache();
-      updatesCtrl.removeUpdateByName(target.name, target.identifier);
+      updatesCtrl.removeUpdateByName(target.name, target.identifier, targetProfile);
       if (queryClient) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["skills"] }),

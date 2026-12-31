@@ -23,6 +23,7 @@ interface ProfileUpdatesSlice {
   updates: SkillHubUpdateItem[];
   checking: boolean;
   updating: boolean;
+  uninstallingId: string | null;
   feedback: SkillUpdatesFeedback | null;
 }
 
@@ -30,6 +31,7 @@ const EMPTY_SLICE: ProfileUpdatesSlice = {
   updates: [],
   checking: false,
   updating: false,
+  uninstallingId: null,
   feedback: null,
 };
 
@@ -155,13 +157,65 @@ export function useSkillHubUpdatesController(profile: string) {
     }
   }, [queryClient, targetProfile]);
 
+  const uninstallSkill = useCallback(
+    async (target: Pick<SkillReviewTarget, "identifier" | "name" | "title">) => {
+      const owner = targetProfile;
+      if (readProfileSlice(owner).uninstallingId) return;
+      updateProfileSlice(owner, (prev) => ({
+        ...prev,
+        uninstallingId: target.identifier,
+        feedback: null,
+      }));
+      try {
+        const res = await runSkillHubUninstall(target.name, owner);
+        invalidateCommandsCatalogCache();
+        if (queryClient) {
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["skills"] }),
+            queryClient.invalidateQueries({ queryKey: ["skills-hub"] }),
+          ]);
+        }
+        updateProfileSlice(owner, (prev) => ({
+          ...prev,
+          uninstallingId:
+            prev.uninstallingId === target.identifier ? null : prev.uninstallingId,
+          updates: prev.updates.filter(
+            (item) => item.name !== target.name && item.identifier !== target.identifier,
+          ),
+          feedback: res.confirmed
+            ? {
+                tone: "success",
+                text: `已从档案「${owner}」卸载「${target.title}」。`,
+              }
+            : {
+                tone: "warning",
+                text: `「${target.title}」的卸载结果尚未确认，请稍后刷新查看。`,
+              },
+        }));
+      } catch (error) {
+        updateProfileSlice(owner, (prev) => ({
+          ...prev,
+          uninstallingId:
+            prev.uninstallingId === target.identifier ? null : prev.uninstallingId,
+          feedback: {
+            tone: "danger",
+            text: `卸载「${target.title}」失败：${error instanceof Error ? error.message : "请稍后重试。"}`,
+          },
+        }));
+        throw error;
+      }
+    },
+    [queryClient, targetProfile],
+  );
+
   const clearFeedback = useCallback(() => {
     updateProfileSlice(targetProfile, (prev) => ({ ...prev, feedback: null }));
   }, [targetProfile]);
 
   const removeUpdateByName = useCallback(
-    (name: string, identifier?: string) => {
-      updateProfileSlice(targetProfile, (prev) => ({
+    (name: string, identifier?: string, ownerProfile?: string) => {
+      const owner = explicitProfile(ownerProfile || targetProfile);
+      updateProfileSlice(owner, (prev) => ({
         ...prev,
         updates: prev.updates.filter(
           (item) => item.name !== name && (!identifier || item.identifier !== identifier),
@@ -176,9 +230,12 @@ export function useSkillHubUpdatesController(profile: string) {
     updatesByIdentifier,
     checking: slice.checking,
     updating: slice.updating,
+    uninstalling: Boolean(slice.uninstallingId),
+    uninstallingId: slice.uninstallingId,
     feedback: slice.feedback,
     checkUpdates,
     applyUpdates,
+    uninstallSkill,
     clearFeedback,
     removeUpdateByName,
   };
@@ -214,24 +271,24 @@ export function SkillsUpdatesBanner({
 }: {
   profile: string;
   onUpdated?: () => void;
-  onUninstalled?: (feedback: { tone: "ok" | "error"; text: string }) => void;
+  onUninstalled?: () => void;
 }) {
   const targetProfile = explicitProfile(profile);
   const {
     updates,
     checking,
     updating,
+    uninstallingId,
     feedback,
     checkUpdates,
     applyUpdates,
+    uninstallSkill,
     clearFeedback,
-    removeUpdateByName,
   } = useSkillHubUpdatesController(targetProfile);
   const [reviewState, setReviewState] = useState<{
     profile: string;
     target: SkillReviewTarget;
   } | null>(null);
-  const [uninstalling, setUninstalling] = useState(false);
 
   const activeTarget =
     reviewState && reviewState.profile === targetProfile ? reviewState.target : null;
@@ -325,29 +382,24 @@ export function SkillsUpdatesBanner({
         profile={targetProfile}
         checkingUpdates={checking}
         updating={updating}
-        uninstalling={uninstalling}
+        uninstalling={Boolean(activeTarget && uninstallingId === activeTarget.identifier)}
         onClose={() => setReviewState(null)}
         onCheckUpdates={() => checkUpdates()}
         onApplyUpdate={async () => {
+          const owner = targetProfile;
           await applyUpdates();
-          setReviewState(null);
+          setReviewState((prev) => (prev && prev.profile === owner ? null : prev));
           onUpdated?.();
         }}
         onUninstall={async (target) => {
-          setUninstalling(true);
-          try {
-            const res = await runSkillHubUninstall(target.name, targetProfile);
-            removeUpdateByName(target.name, target.identifier);
-            setReviewState(null);
-            onUninstalled?.({
-              tone: res.confirmed ? "ok" : "error",
-              text: res.confirmed
-                ? `已从档案「${targetProfile}」卸载「${target.title}」。`
-                : `「${target.title}」的卸载结果尚未确认，请刷新查看。`,
-            });
-          } finally {
-            setUninstalling(false);
-          }
+          const owner = targetProfile;
+          await uninstallSkill(target);
+          setReviewState((prev) =>
+            prev && prev.profile === owner && prev.target.identifier === target.identifier
+              ? null
+              : prev,
+          );
+          onUninstalled?.();
         }}
       />
     </>
