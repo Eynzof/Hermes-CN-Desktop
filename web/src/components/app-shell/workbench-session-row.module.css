@@ -106,140 +106,54 @@
 }
 
 .undoContent {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  height: 100%;
-  padding: 0 8px 0 12px;
-  box-sizing: border-box;
-  min-width: 0;
+  position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 4px; width: 100%; height: 100%; padding: 8px 8px 8px 8px; box-sizing: border-box; min-width: 0;
 }
-
-.undoTray[data-display-mode="compact"] .undoContent {
-  padding: 0 4px 0 8px;
-}
-
-.undoLeft {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.undoIcon {
-  flex: 0 0 auto;
-  display: block;
-  color: var(--h-text-3);
-}
-
-.undoTextStack {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.undoStatusLine {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  height: 16px;
-}
-
+.undoTray[data-display-mode="compact"] .undoContent { align-items: center; padding: 0 4px 0 8px; }
+.undoLeft { flex: 1 1 auto; align-self: center; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.undoIcon { flex: 0 0 auto; display: block; color: var(--h-text-3); }
+.undoTextStack { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.undoStatusLine { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; min-width: 0; height: 16px; white-space: nowrap; }
 .undoLabel {
-  font-family: var(--h-font-ui);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  color: var(--h-text-2);
-  white-space: nowrap;
-  text-box-trim: trim-both;
-  text-box-edge: cap alphabetic;
-  text-box: trim-both cap alphabetic;
+  font-family: var(--h-font-ui); font-size: 12px; font-weight: 500; line-height: 16px;
+  color: var(--h-text-2); white-space: nowrap;
+  text-box-trim: trim-both; text-box-edge: cap alphabetic; text-box: trim-both cap alphabetic;
 }
-
-.undoSep {
-  font-family: var(--h-font-ui);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--h-text-4);
-  user-select: none;
-}
-
+.undoSep { font-family: var(--h-font-ui); font-size: 11px; line-height: 16px; color: var(--h-text-4); user-select: none; }
 .undoCountdown {
-  font-family: var(--h-font-ui);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-  color: var(--h-text-3);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  text-box-trim: trim-both;
-  text-box-edge: cap alphabetic;
-  text-box: trim-both cap alphabetic;
+  font-family: var(--h-font-ui); font-size: 11px; font-weight: 500; line-height: 16px;
+  color: var(--h-text-3); font-variant-numeric: tabular-nums; white-space: nowrap;
+  text-box-trim: trim-both; text-box-edge: cap alphabetic; text-box: trim-both cap alphabetic;
 }
-
 .undoTitle {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--h-font-ui);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--h-text-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--h-font-ui); font-size: 11px; line-height: 16px; color: var(--h-text-3);
 }
-
-.undoBtn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--h-line-strong);
-  border-radius: var(--h-radius-xs);
-  background: var(--h-bg-thumb);
-  box-shadow: var(--h-shadow-thumb);
-  color: var(--h-text);
-  font-family: var(--h-font-ui);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+.undoActions { flex: 0 0 auto; align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.undoTray[data-display-mode="compact"] .undoActions { align-self: center; }
+.undoTray .undoActions .undoBtn,
+.undoTray .undoActions .commitNowBtn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  height: 24px; min-height: 24px; padding: 0 8px; border-radius: var(--h-radius-xs);
+  box-shadow: none; font-family: var(--h-font-ui); font-size: 11px; font-weight: 500; line-height: 1;
+  white-space: nowrap; cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
 }
-
-.undoTray[data-display-mode="compact"] .undoBtn {
-  height: 20px;
-  padding: 0 8px;
-  font-size: 11px;
+.undoTray .undoActions .undoBtn { border: 1px solid var(--h-line-strong); background: var(--h-bg-pane); color: var(--h-text-2); }
+.undoTray .undoActions .undoBtn:hover:not(:disabled) { background: var(--h-bg-elevated); border-color: var(--h-text-3); color: var(--h-text); }
+.undoTray .undoActions .commitNowBtn { border: 1px solid var(--h-accent); background: var(--h-accent); color: var(--h-accent-contrast); }
+.undoTray .undoActions .commitNowBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
+  border-color: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
 }
-
-.undoBtn:hover:not(:disabled) {
-  background: var(--h-bg-elevated);
-  border-color: var(--h-text-3);
-}
-
-.undoBtn:disabled {
-  cursor: default;
-  opacity: 0.5;
-  pointer-events: none;
-}
-
-.undoBtnText {
-  display: inline-block;
-  text-box-trim: trim-both;
-  text-box-edge: cap alphabetic;
-  text-box: trim-both cap alphabetic;
-}
+.undoTray[data-display-mode="compact"] .undoActions .undoBtn,
+.undoTray[data-display-mode="compact"] .undoActions .commitNowBtn { height: 20px; min-height: 20px; padding: 0 8px; font-size: 11px; }
+.undoTray .undoActions .undoBtn:disabled,
+.undoTray .undoActions .commitNowBtn:disabled { cursor: default; opacity: 0.5; pointer-events: none; }
+.undoBtnText { display: inline-block; text-box-trim: trim-both; text-box-edge: cap alphabetic; text-box: trim-both cap alphabetic; }
 
 /* ── Recent Time-Bucket Sub-heading (Monoid-aligned, zero borders) ────────── */
 

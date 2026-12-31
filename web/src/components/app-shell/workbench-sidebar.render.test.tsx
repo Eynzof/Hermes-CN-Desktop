@@ -1074,4 +1074,45 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     const { container } = renderSidebar();
     expect(container.querySelector('[data-profile-badge="true"]')).toBeNull();
   });
+
+  it("H331: 点击快捷归档后右侧出现「立即归档」且左侧为「撤销」，点击立即归档直接收起并只提交一次", () => {
+    vi.useFakeTimers();
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      state.sessions = [
+        row("s-fast-1", "双击立即归档目标", "default", { last_active: nowSec - 10 }),
+        row("s-fast-2", "另一条正常会话", "default", { last_active: nowSec - 20 }),
+      ];
+
+      const { container } = renderSidebar({ initialPath: "/tasks/s-fast-1" });
+      const targetRow = container.querySelector('[data-session-id="s-fast-1"]') as HTMLElement;
+      fireEvent.click(targetRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement);
+
+      const tray = container.querySelector(
+        '[data-archive-undo-tray="true"][data-archive-session-id="s-fast-1"]',
+      ) as HTMLElement;
+      expect(tray).not.toBeNull();
+      const undoBtn = tray.querySelector('button[data-archive-undo-btn="true"]') as HTMLButtonElement;
+      const commitNowBtn = tray.querySelector('button[data-archive-commit-now-btn="true"]') as HTMLButtonElement;
+      expect(undoBtn.textContent?.trim()).toBe("撤销");
+      expect(commitNowBtn.textContent?.trim()).toBe("立即归档");
+      expect(undoBtn.compareDocumentPosition(commitNowBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      fireEvent.click(commitNowBtn);
+      expect(tray.getAttribute("data-archive-phase")).toBe("collapsing");
+      expect(undoBtn.disabled).toBe(true);
+      expect(commitNowBtn.disabled).toBe(true);
+      expect(state.archiveMutate).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(ARCHIVE_COLLAPSE_MS);
+      });
+      expect(state.archiveMutate).toHaveBeenCalledTimes(1);
+      expect(state.archiveMutate).toHaveBeenCalledWith({ id: "s-fast-1", profile: "default" });
+      expect(screen.getByTestId("location").textContent).toBe("/");
+      expect(container.querySelector('[data-session-id="s-fast-2"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

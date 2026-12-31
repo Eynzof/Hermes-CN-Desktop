@@ -10,6 +10,7 @@ import {
   SysSuccessIcon,
   resolveModelBrand,
 } from "@hermes/icons";
+import { Button } from "@hermes/shared-ui";
 import type { SessionSummary } from "@hermes/protocol";
 import { AgentAvatar, type AvatarAgent } from "@/components/bots/agent-avatar";
 import type { BlobMotionState } from "@/components/bots/blob-avatar";
@@ -73,6 +74,7 @@ export interface WorkbenchSessionRowProps {
   onOpenMenu?: (session: SessionSummary, x: number, y: number, anchorTop?: number) => void;
   onQuickArchive?: (session: SessionSummary) => void;
   onCancelArchive?: (session: SessionSummary) => void;
+  onCommitArchiveNow?: (session: SessionSummary) => void;
   onUnarchive?: (session: SessionSummary) => void;
 }
 
@@ -104,6 +106,7 @@ function WorkbenchSessionRowInner({
   onOpenMenu,
   onQuickArchive,
   onCancelArchive,
+  onCommitArchiveNow,
   onUnarchive,
 }: WorkbenchSessionRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -392,14 +395,21 @@ function WorkbenchSessionRowInner({
   const renderUndoTray = () => {
     if (!pendingArchive) return null;
     const isCollapsing = pendingArchive.phase === "collapsing";
-    const trayStyle = {
-      "--archive-countdown-ms": `${pendingArchive.durationMs}ms`,
-    } as CSSProperties;
-
+    const statusLine = (
+      <div className={r.undoStatusLine}>
+        <span className={r.undoLabel}>即将归档</span>
+        {!isCollapsing ? (
+          <>
+            <span className={r.undoSep} aria-hidden="true">·</span>
+            <span className={r.undoCountdown} data-archive-countdown="true">{pendingArchive.remainingSec}s</span>
+          </>
+        ) : null}
+      </div>
+    );
     return (
       <div
         className={r.undoTray}
-        style={trayStyle}
+        style={{ "--archive-countdown-ms": `${pendingArchive.durationMs}ms` } as CSSProperties}
         data-archive-undo-tray="true"
         data-archive-session-id={session.id}
         data-archive-phase={pendingArchive.phase}
@@ -409,67 +419,36 @@ function WorkbenchSessionRowInner({
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
       >
-        <span
-          className={r.undoProgressFill}
-          data-paused={isCollapsing ? "true" : undefined}
-          aria-hidden="true"
-        />
-        <span
-          className={r.undoProgressBar}
-          data-paused={isCollapsing ? "true" : undefined}
-          aria-hidden="true"
-        />
+        <span className={r.undoProgressFill} data-paused={isCollapsing ? "true" : undefined} aria-hidden="true" />
+        <span className={r.undoProgressBar} data-paused={isCollapsing ? "true" : undefined} aria-hidden="true" />
         <div className={r.undoContent}>
           <div className={r.undoLeft}>
             <SysSuccessIcon size={12} className={r.undoIcon} aria-hidden="true" />
-            {displayMode === "compact" ? (
-              <div className={r.undoStatusLine}>
-                <span className={r.undoLabel}>即将归档</span>
-                {!isCollapsing ? (
-                  <>
-                    <span className={r.undoSep} aria-hidden="true">
-                      ·
-                    </span>
-                    <span className={r.undoCountdown} data-archive-countdown="true">
-                      {pendingArchive.remainingSec}s
-                    </span>
-                  </>
-                ) : null}
-              </div>
-            ) : (
+            {displayMode === "compact" ? statusLine : (
               <div className={r.undoTextStack}>
-                <div className={r.undoStatusLine}>
-                  <span className={r.undoLabel}>即将归档</span>
-                  {!isCollapsing ? (
-                    <>
-                      <span className={r.undoSep} aria-hidden="true">
-                        ·
-                      </span>
-                      <span className={r.undoCountdown} data-archive-countdown="true">
-                        {pendingArchive.remainingSec}s
-                      </span>
-                    </>
-                  ) : null}
-                </div>
-                <span className={r.undoTitle} title={title}>
-                  {title}
-                </span>
+                {statusLine}
+                <span className={r.undoTitle} title={title}>{title}</span>
               </div>
             )}
           </div>
-          <button
-            type="button"
-            className={r.undoBtn}
-            data-archive-undo-btn="true"
-            aria-label={`撤销归档「${title}」`}
-            disabled={isCollapsing}
-            onClick={(event) => {
-              event.stopPropagation();
-              onCancelArchive?.(session);
-            }}
-          >
-            <span className={r.undoBtnText}>撤销</span>
-          </button>
+          <div className={r.undoActions}>
+            <Button
+              type="button" variant="outline" tone="neutral" size="xs"
+              className={r.undoBtn} data-archive-undo-btn="true"
+              aria-label={`撤销归档「${title}」`} disabled={isCollapsing}
+              onClick={(event) => { event.stopPropagation(); onCancelArchive?.(session); }}
+            >
+              <span className={r.undoBtnText}>撤销</span>
+            </Button>
+            <Button
+              type="button" variant="solid" tone="accent" size="xs"
+              className={r.commitNowBtn} data-archive-commit-now-btn="true"
+              aria-label={`立即归档「${title}」`} disabled={isCollapsing}
+              onClick={(event) => { event.stopPropagation(); onCommitArchiveNow?.(session); }}
+            >
+              <span className={r.undoBtnText}>立即归档</span>
+            </Button>
+          </div>
         </div>
       </div>
     );
@@ -778,6 +757,7 @@ function areWorkbenchSessionRowPropsEqual(
     prev.onOpenMenu === next.onOpenMenu &&
     prev.onQuickArchive === next.onQuickArchive &&
     prev.onCancelArchive === next.onCancelArchive &&
+    prev.onCommitArchiveNow === next.onCommitArchiveNow &&
     prev.onUnarchive === next.onUnarchive
   );
 }

@@ -436,7 +436,7 @@ export function WorkbenchSidebar({
   );
 
   const liveSessionIds = useMemo(() => new Set(archiveTargets.keys()), [archiveTargets]);
-  const { pendingById: pendingArchiveById, pendingIds: pendingArchiveIds, scheduleArchive, cancelArchive, cancelLatestArchive } =
+  const { pendingById: pendingArchiveById, pendingIds: pendingArchiveIds, scheduleArchive, commitArchiveNow, cancelArchive, cancelLatestArchive } =
     usePendingArchiveQueue({ onCommit: handleCommitPendingArchive, liveSessionIds });
 
   const pendingTimes = Array.from(pendingArchiveById.values())
@@ -456,6 +456,7 @@ export function WorkbenchSidebar({
     pendingArchiveFencesRef.current.delete(key);
     cancelArchive(key);
   }, [cancelArchive]);
+  const handleCommitPendingArchiveNow = useCallback((row: SessionSummary) => { commitArchiveNow(sessionRowKey(row)); }, [commitArchiveNow]);
 
   const onSessionsDeletedTargets = useCallback(
     (succeededTargets: ReadonlyArray<{ id: string; profile?: string }>) => {
@@ -634,6 +635,7 @@ export function WorkbenchSidebar({
         onOpenMenu={handleOpenSessionMenu}
         onQuickArchive={rowActions.handleArchive}
         onCancelArchive={handleCancelPendingArchive}
+        onCommitArchiveNow={handleCommitPendingArchiveNow}
         onUnarchive={sess.archived ? handleUnarchiveSession : undefined}
       />
     );

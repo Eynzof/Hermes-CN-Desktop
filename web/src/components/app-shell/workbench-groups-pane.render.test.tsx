@@ -201,18 +201,32 @@ describe("WorkbenchGroupsPane", () => {
     expect(store.get(groupCollabRailTabAtom)).toBe("settings");
     expect(screen.getByTestId("loc").textContent).toBe("/groups/r2");
 
-    // 软归档 r3，4s 内可撤销；再次归档等 4.5s 后落盘到已归档并可恢复
+    // 软归档 r3，4s 内可撤销（左）或立即归档（右）；点击立即归档跳过倒计时并在收起后落盘
     fireEvent.contextMenu(screen.getByText("周报与运营复盘小组").closest('[data-testid="workbench-group-row"]')!);
     fireEvent.click(screen.getByRole("menuitem", { name: "归档群聊" }));
-    expect(screen.getByTestId("group-pending-archive-r3")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    const pendingTray = screen.getByTestId("group-pending-archive-r3");
+    expect(pendingTray.textContent).toContain("即将归档");
+    const undoBtn = screen.getByRole("button", { name: "撤销归档「周报与运营复盘小组」" }) as HTMLButtonElement;
+    const commitNowBtn = screen.getByRole("button", { name: "立即归档「周报与运营复盘小组」" }) as HTMLButtonElement;
+    expect(undoBtn.textContent?.trim()).toBe("撤销");
+    expect(commitNowBtn.textContent?.trim()).toBe("立即归档");
+    expect(commitNowBtn.getAttribute("data-archive-commit-now-btn")).toBe("true");
+    expect(undoBtn.compareDocumentPosition(commitNowBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(undoBtn);
     expect(screen.queryByTestId("group-pending-archive-r3")).toBeNull();
     expect(screen.getByText("周报与运营复盘小组")).toBeTruthy();
 
     fireEvent.contextMenu(screen.getByText("周报与运营复盘小组").closest('[data-testid="workbench-group-row"]')!);
     fireEvent.click(screen.getByRole("menuitem", { name: "归档群聊" }));
+    const fastCommitBtn = screen.getByRole("button", { name: "立即归档「周报与运营复盘小组」" }) as HTMLButtonElement;
+    const fastUndoBtn = screen.getByRole("button", { name: "撤销归档「周报与运营复盘小组」" }) as HTMLButtonElement;
+    fireEvent.click(fastCommitBtn);
+    expect(screen.getByTestId("group-pending-archive-r3").getAttribute("data-archive-phase")).toBe("collapsing");
+    expect(fastCommitBtn.disabled).toBe(true);
+    expect(fastUndoBtn.disabled).toBe(true);
     act(() => {
-      vi.advanceTimersByTime(4_300);
+      vi.advanceTimersByTime(300);
     });
     expect(screen.queryByText("周报与运营复盘小组")).toBeNull();
     expect(screen.getByTestId("groups-pane-footer").textContent).toContain("已归档 1");

@@ -98,10 +98,11 @@ describe("WorkbenchSessionRow", () => {
     expect(container.querySelector('[data-model-badge="true"]')?.getAttribute("data-brand-kind")).toBe("badge");
   });
 
-  it("renders in-place archive countdown tray in standard and compact modes and invokes onCancelArchive", () => {
+  it("renders in-place archive countdown tray with [撤销] left of [立即归档] in standard and compact modes", () => {
     const sess = makeSession();
     const onClick = vi.fn();
     const onCancelArchive = vi.fn();
+    const onCommitArchiveNow = vi.fn();
 
     const { container, rerender } = render(
       <WorkbenchSessionRow
@@ -121,6 +122,7 @@ describe("WorkbenchSessionRow", () => {
         }}
         onClick={onClick}
         onCancelArchive={onCancelArchive}
+        onCommitArchiveNow={onCommitArchiveNow}
       />,
     );
 
@@ -135,11 +137,25 @@ describe("WorkbenchSessionRow", () => {
     expect(slide).not.toBeNull();
 
     const undoBtn = screen.getByRole("button", { name: "撤销归档「排查会话归档交互」" });
+    const commitNowBtn = screen.getByRole("button", { name: "立即归档「排查会话归档交互」" });
+    expect(undoBtn.textContent?.trim()).toBe("撤销");
+    expect(commitNowBtn.textContent?.trim()).toBe("立即归档");
+    expect(commitNowBtn.getAttribute("data-archive-commit-now-btn")).toBe("true");
+    // [撤销] MUST appear before [立即归档] (left to right)
+    expect(undoBtn.compareDocumentPosition(commitNowBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(commitNowBtn);
+    expect(onCommitArchiveNow).toHaveBeenCalledTimes(1);
+    expect(onCommitArchiveNow).toHaveBeenCalledWith(sess);
+    expect(onCancelArchive).not.toHaveBeenCalled();
+    expect(onClick).not.toHaveBeenCalled();
+
     fireEvent.click(undoBtn);
+    expect(onCancelArchive).toHaveBeenCalledTimes(1);
     expect(onCancelArchive).toHaveBeenCalledWith(sess);
     expect(onClick).not.toHaveBeenCalled();
 
-    // Compact mode renders compact tray and collapsing phase disables undo button
+    // Compact mode renders compact tray and collapsing phase disables both buttons
     rerender(
       <WorkbenchSessionRow
         session={sess}
@@ -158,6 +174,7 @@ describe("WorkbenchSessionRow", () => {
         }}
         onClick={onClick}
         onCancelArchive={onCancelArchive}
+        onCommitArchiveNow={onCommitArchiveNow}
       />,
     );
 
@@ -167,7 +184,11 @@ describe("WorkbenchSessionRow", () => {
     const disabledUndoBtn = container.querySelector(
       'button[data-archive-undo-btn="true"]',
     ) as HTMLButtonElement;
+    const disabledCommitBtn = container.querySelector(
+      'button[data-archive-commit-now-btn="true"]',
+    ) as HTMLButtonElement;
     expect(disabledUndoBtn.disabled).toBe(true);
+    expect(disabledCommitBtn.disabled).toBe(true);
   });
 
   it("renders MoA · <preset> badge instead of bare default for MoA sessions in standard and compact modes", () => {

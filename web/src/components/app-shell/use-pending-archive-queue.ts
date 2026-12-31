@@ -47,6 +47,7 @@ export interface PendingArchiveQueue {
   pendingById: ReadonlyMap<string, PendingArchiveEntry>;
   pendingIds: ReadonlySet<string>;
   scheduleArchive: (sessionId: string) => void;
+  commitArchiveNow: (sessionId: string) => boolean;
   cancelArchive: (sessionId: string) => boolean;
   cancelLatestArchive: () => boolean;
   flushAllPending: () => void;
@@ -172,6 +173,42 @@ export function usePendingArchiveQueue({
     [collapseMs, commitNow, durationMs, publish],
   );
 
+  const commitArchiveNow = useCallback(
+    (sessionId: string): boolean => {
+      const existing = pendingRef.current.get(sessionId);
+      if (!existing) return false;
+      if (!isConnectionFenceValid(existing.fence, { checkAttachmentGen: true })) {
+        clearSessionTimers(timersRef.current.get(sessionId));
+        timersRef.current.delete(sessionId);
+        pendingRef.current.delete(sessionId);
+        publish();
+        return false;
+      }
+      if (committedRef.current.has(sessionId)) return false;
+      if (existing.phase === "collapsing") return true;
+
+      clearSessionTimers(timersRef.current.get(sessionId));
+      const timers: SessionTimers = {};
+      pendingRef.current.set(sessionId, {
+        ...existing,
+        phase: "collapsing",
+        remainingSec: 0,
+      });
+      publish();
+
+      if (collapseMs <= 0) {
+        commitNow(sessionId, false);
+        return true;
+      }
+      timers.collapse = window.setTimeout(() => {
+        commitNow(sessionId, false);
+      }, collapseMs);
+      timersRef.current.set(sessionId, timers);
+      return true;
+    },
+    [collapseMs, commitNow, publish],
+  );
+
   const cancelArchive = useCallback(
     (sessionId: string): boolean => {
       const existing = pendingRef.current.get(sessionId);
@@ -260,6 +297,7 @@ export function usePendingArchiveQueue({
     pendingById,
     pendingIds,
     scheduleArchive,
+    commitArchiveNow,
     cancelArchive,
     cancelLatestArchive,
     flushAllPending,

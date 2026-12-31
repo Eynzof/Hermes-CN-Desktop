@@ -319,6 +319,7 @@ export function WorkbenchGroupsPane() {
       }}
       onCancelRename={() => setRenamingRoomId(null)}
       onCancelArchive={() => archiveQueue.cancelArchive(room.room_id)}
+      onCommitArchiveNow={() => archiveQueue.commitArchiveNow(room.room_id)}
       onUnarchive={() => unarchiveGroupRoomLocal(room.room_id)}
     />
   );
