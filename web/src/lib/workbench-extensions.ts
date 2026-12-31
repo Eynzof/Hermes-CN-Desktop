@@ -86,6 +86,7 @@ export const RESERVED_COMMUNITY_ROUTE_PREFIXES: ReadonlySet<string> = new Set([
   "memconfig",
   "openviking",
   "hindsight",
+  "wiki",
   "wander-memory",
   "soul",
   "cron",

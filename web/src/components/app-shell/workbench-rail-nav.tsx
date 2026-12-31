@@ -96,6 +96,7 @@ import {
   useRememberGroupRoute,
 } from "./use-active-top-tab";
 import { RailBrandHeader } from "./shell-brand-header";
+import { CommunityWikiRailFallback } from "./community-wiki-rail-fallback";
 import {
   WorkbenchAccountSlots,
   WorkbenchKnowledgeRailSlot,
@@ -515,6 +516,8 @@ export function WorkbenchRailNav({
         activeRailView === "chats" &&
         !extensionRouteActive &&
         !isAgentRail &&
+        p !== "/knowledge" &&
+        !p.startsWith("/knowledge/") &&
         !p.startsWith("/kanban") &&
         !p.startsWith("/artifacts") &&
         !p.startsWith("/agents") &&
@@ -710,7 +713,7 @@ export function WorkbenchRailNav({
               return (
                 <Fragment key={item.id}>
                   {showKnowledgeSlotHere ? (
-                    <WorkbenchKnowledgeRailSlot fallback={null} />
+                    <WorkbenchKnowledgeRailSlot fallback={<CommunityWikiRailFallback />} />
                   ) : null}
                   <div className={s.railSlot}>
                     {showGroupDivider ? (
@@ -740,7 +743,7 @@ export function WorkbenchRailNav({
               );
             })}
             {firstDividerIndex < 0 ? (
-              <WorkbenchKnowledgeRailSlot fallback={null} />
+              <WorkbenchKnowledgeRailSlot fallback={<CommunityWikiRailFallback />} />
             ) : null}
           </nav>
         </SortableContext>

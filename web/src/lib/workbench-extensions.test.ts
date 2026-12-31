@@ -172,13 +172,21 @@ describe("workbench-extensions registry", () => {
   });
 
   it("rejects built-in Community route collisions and keeps RESERVED_COMMUNITY_ROUTE_PREFIXES synced with app.tsx", () => {
-    // Verify every built-in Route path in web/src/app.tsx (+ /guide) is reserved.
+    // Verify every built-in Route path in web/src/app.tsx (+ /guide) is reserved,
+    // except explicit conditional U2 extension-overridable fallback routes (/knowledge).
+    const extensionOverridableFallbacks = new Set(["knowledge"]);
     const appSource = fs.readFileSync(path.resolve(__dirname, "../app.tsx"), "utf8");
     const routeMatches = Array.from(appSource.matchAll(/<Route\s+path="([^"]+)"/g), (m) => m[1]);
     expect(routeMatches.length).toBeGreaterThan(20);
     for (const routePath of routeMatches) {
       if (routePath === "/" || routePath === "*") continue;
       const firstSeg = routePath.replace(/^\/+/, "").split("/")[0].toLowerCase();
+      if (extensionOverridableFallbacks.has(firstSeg)) {
+        // Must remain guarded by `!hasExtensionKnowledgeOverride` so overlays take over cleanly.
+        expect(appSource).toContain("!hasExtensionKnowledgeOverride");
+        expect(RESERVED_COMMUNITY_ROUTE_PREFIXES.has(firstSeg)).toBe(false);
+        continue;
+      }
       expect(RESERVED_COMMUNITY_ROUTE_PREFIXES.has(firstSeg)).toBe(true);
     }
     expect(RESERVED_COMMUNITY_ROUTE_PREFIXES.has("guide")).toBe(true);
@@ -197,6 +205,8 @@ describe("workbench-extensions registry", () => {
       "/wander-memory/custom",
       "/models/custom",
       "/skills/custom",
+      "/wiki",
+      "/wiki/page-1",
       "/mobile-access",
     ];
     for (const badPath of reservedCases) {

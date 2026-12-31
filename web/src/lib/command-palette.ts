@@ -68,7 +68,8 @@ export type CommandPaletteIconKey =
   | "soul"
   | "subscriptions"
   | "updates"
-  | "voice";
+  | "voice"
+  | "wiki";
 
 export type CommandPaletteAction =
   | { type: "navigate"; to: string }

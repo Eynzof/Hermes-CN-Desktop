@@ -156,7 +156,8 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/coding-agents") ||
       isImRoute(path) ||
       isRoute(path, "/mobile-access") ||
-      isMemorySystemRoute(path),
+      isMemorySystemRoute(path) ||
+      isRoute(path, "/wiki"),
   },
   {
     id: "advanced",

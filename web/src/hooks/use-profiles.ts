@@ -27,6 +27,7 @@ import {
   activeProfileAtom,
   managementProfileAtom,
 } from "@/stores/ui";
+import { resetWikiRecallStateAtom } from "@/stores/wiki-recall";
 import { agentRosterKey, updateAgentMeta } from "@/hooks/use-agents";
 import { botMetaOf, fetchRoster, type RosterProfile } from "@/lib/bots/roster";
 import {
@@ -219,6 +220,7 @@ export function useSetActiveProfile() {
   const qc = useQueryClient();
   const setActive = useSetAtom(activeProfileAtom);
   const setManagement = useSetAtom(managementProfileAtom);
+  const resetWikiRecallState = useSetAtom(resetWikiRecallStateAtom);
   const syncProfileCaches = async (
     name: string,
     expectedGeneration?: number,
@@ -249,6 +251,8 @@ export function useSetActiveProfile() {
       return false;
     }
     resetRememberedChatPaths();
+    // Clear live wiki recall telemetry across profile switches to prevent cross-profile leakage.
+    resetWikiRecallState();
     // 1) 同步 atom：所有 queryKey 含 profileId 的 hook 会自动以新 key 抓数据
     setWebappActiveProfile(name);
     setActive(name);

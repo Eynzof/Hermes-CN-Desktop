@@ -3,20 +3,20 @@ import { NavExternalIcon } from "@hermes/icons";
 import { Button, Dialog, Input } from "@hermes/shared-ui";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
 import { normalizeExternalUrl, openExternalUrl } from "@/lib/external-links";
-import { MEMORY_BACKEND_META } from "./memory-backend-utils";
+import { getMemoryBackendMeta } from "./memory-backend-utils";
 import s from "./memory-backends.module.css";
 
-const DEFAULT_CONSOLE_URLS: Record<VisibleMemoryProvider, string> = {
+const DEFAULT_CONSOLE_URLS: Record<string, string> = {
   openviking: "http://127.0.0.1:1933/studio",
   hindsight: "http://localhost:9999/dashboard",
 };
 
-export function resolveMemoryConsoleUrl(provider: VisibleMemoryProvider, consoleUrl?: string): string {
-  return consoleUrl?.trim() || DEFAULT_CONSOLE_URLS[provider];
+export function resolveMemoryConsoleUrl(provider: string, consoleUrl?: string): string {
+  return consoleUrl?.trim() || DEFAULT_CONSOLE_URLS[provider] || "";
 }
 
 interface Props {
-  provider: VisibleMemoryProvider;
+  provider: string;
   consoleUrl?: string;
 }
 
@@ -27,7 +27,7 @@ function normalizeConsoleUrl(value: string): string | null {
 }
 
 export function MemoryConsoleDialog({ provider, consoleUrl }: Props) {
-  const meta = MEMORY_BACKEND_META[provider];
+  const meta = getMemoryBackendMeta(provider);
   const defaultUrl = resolveMemoryConsoleUrl(provider, consoleUrl);
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(defaultUrl);

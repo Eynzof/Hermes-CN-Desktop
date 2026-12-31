@@ -25,11 +25,12 @@ import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/se
 import { formatOperationError } from "@/lib/error-normalizer";
 import { activeProfileAtom } from "@/stores/ui";
 import { ModelCombobox } from "@/components/settings/model-combobox";
-import type { AuxiliaryTaskForm, AuxiliaryTaskId } from "@/routes/settings-models-constants";
+import type { AuxiliaryTaskDefinition, AuxiliaryTaskForm, AuxiliaryTaskId } from "@/routes/settings-models-constants";
 import s from "./capability-hub.module.css";
 
 export interface AuxiliarySlotEditorProps {
   taskId: AuxiliaryTaskId;
+  taskDef?: AuxiliaryTaskDefinition;
   saveLabel?: string;
   showResetButton?: boolean;
   onSaved?: () => void;
@@ -43,6 +44,7 @@ export function AuxiliarySlotEditor(props: AuxiliarySlotEditorProps) {
 function AuxiliarySlotEditorInner({
   profile,
   taskId,
+  taskDef,
   saveLabel = "保存设置",
   showResetButton = true,
   onSaved,
@@ -81,7 +83,15 @@ function AuxiliarySlotEditorInner({
     return [...catalog.providers, ...custom];
   }, [catalog.providers, config]);
 
-  const savedForm = useMemo(() => auxiliaryFormFromConfig(config, taskId), [config, taskId]);
+  const def = taskDef ?? AUXILIARY_TASK_BY_ID[taskId] ?? {
+    id: taskId,
+    name: taskId,
+    shortName: taskId,
+    description: "",
+    defaultTimeout: 60,
+    group: "advanced" as const,
+  };
+  const savedForm = useMemo(() => auxiliaryFormFromConfig(config, taskId, def), [config, def, taskId]);
   const savedFormKey = useMemo(() => JSON.stringify(savedForm), [savedForm]);
   const prevSavedFormKeyRef = useRef(savedFormKey);
   const [form, setForm] = useState<AuxiliaryTaskForm>(savedForm);
@@ -98,10 +108,13 @@ function AuxiliarySlotEditorInner({
     setForm(savedForm);
   }, [dirty, savedForm, savedFormKey]);
 
-  const def = AUXILIARY_TASK_BY_ID[taskId];
   const supportsTimeout = def.supportsTimeout !== false;
   const supportsExtraBody = def.supportsExtraBody !== false;
   const existingSlot = getAuxiliarySlot(config, taskId);
+  const showFallbackGuard =
+    Boolean(def?.supportsAllowMainFallback) ||
+    "allow_main_fallback" in existingSlot ||
+    form.allowMainFallback === false;
   const hasInlineKey = Boolean(existingSlot.api_key);
   const hasExtraBody = supportsExtraBody && hasNonEmptyExtraBody(existingSlot.extra_body);
   const isAuto = form.provider === "auto";
@@ -120,7 +133,7 @@ function AuxiliarySlotEditorInner({
   const handleSave = async () => {
     setError("");
     setSaved(false);
-    const { patch, error: validationError } = buildAuxiliarySlotPatch(config, taskId, form);
+    const { patch, error: validationError } = buildAuxiliarySlotPatch(config, taskId, form, def);
     if (validationError || !patch) {
       setError(validationError ?? "参数校验失败");
       return;
@@ -129,14 +142,14 @@ function AuxiliarySlotEditorInner({
     const boundProfile = profile;
     const nextProvider = form.provider.trim() || "auto";
     const nextBaseUrl = nextProvider === "auto" ? "" : form.baseUrl.trim();
-    const desiredApiMode = def.supportsApiMode ? (form.apiMode ?? "").trim() : "";
+    const desiredApiMode = def?.supportsApiMode ? (form.apiMode ?? "").trim() : "";
     let settledBaseUrl = nextBaseUrl;
 
     try {
       await runSerializedAuxiliaryMutation(boundProfile, [taskId], async (ctx) => {
         const latestConfig = await fetchProfileConfigDirect(boundProfile);
         const currentExistingSlot = getAuxiliarySlot(latestConfig, taskId);
-        const freshBuilt = buildAuxiliarySlotPatch(latestConfig, taskId, form);
+        const freshBuilt = buildAuxiliarySlotPatch(latestConfig, taskId, form, def);
         if (freshBuilt.error || !freshBuilt.patch) {
           throw new Error(freshBuilt.error ?? "参数校验失败");
         }
@@ -261,7 +274,7 @@ function AuxiliarySlotEditorInner({
         const currentHasExtraBody =
           supportsExtraBody && hasNonEmptyExtraBody(currentExistingSlot.extra_body);
         const existingApiMode =
-          def.supportsApiMode && typeof currentExistingSlot.api_mode === "string"
+          def?.supportsApiMode && typeof currentExistingSlot.api_mode === "string"
             ? currentExistingSlot.api_mode.trim()
             : "";
         const needsApiModeReapply = Boolean(
@@ -340,7 +353,7 @@ function AuxiliarySlotEditorInner({
 
   return (
     <div className={s.stack}>
-      {def.supportsEnabledToggle ? (
+      {def?.supportsEnabledToggle ? (
         <div className={s.row}>
           <div className={s.rowText}>
             <div className={s.rowLabel}>
@@ -358,6 +371,29 @@ function AuxiliarySlotEditorInner({
             className={s.toggle}
             data-on={form.enabled !== false ? "true" : undefined}
             onClick={() => update({ enabled: !(form.enabled !== false) })}
+          />
+        </div>
+      ) : null}
+
+      {showFallbackGuard ? (
+        <div className={s.row}>
+          <div className={s.rowText}>
+            <div className={s.rowLabel}>
+              <span>失败时禁止静默回退主模型</span>
+            </div>
+            <div className={s.rowSub}>
+              开启后，辅助模型超时或限流时直接报错，不将后台请求静默发给主对话模型。
+            </div>
+          </div>
+          <Button
+            variant="plain"
+            role="switch"
+            aria-label="失败时禁止静默回退主模型"
+            data-testid={`aux-fallback-guard-${taskId}`}
+            aria-checked={form.allowMainFallback === false}
+            className={s.toggle}
+            data-on={form.allowMainFallback === false ? "true" : undefined}
+            onClick={() => update({ allowMainFallback: form.allowMainFallback === false })}
           />
         </div>
       ) : null}
@@ -402,7 +438,7 @@ function AuxiliarySlotEditorInner({
           )}
         </Field>
 
-        {def.supportsApiMode ? (
+        {def?.supportsApiMode ? (
           <Field label="接口协议">
             <Select
               aria-label={`${def.name}接口协议`}
@@ -494,7 +530,7 @@ function AuxiliarySlotEditorInner({
         >
           {saveLabel}
         </Button>
-        {showResetButton && canReset ? (
+      {showResetButton && canReset ? (
           <Button
             type="button"
             variant="outline"

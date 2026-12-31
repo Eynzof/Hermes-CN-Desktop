@@ -1,20 +1,27 @@
-import { Navigate } from "react-router-dom";
-import { AiDatabaseIcon, AiMemoryExtIcon, UiSlidersIcon } from "@hermes/icons";
+import { Navigate, useParams } from "react-router-dom";
+import { AiDatabaseIcon, AiMemoryExtIcon, NavDocsIcon, UiSlidersIcon } from "@hermes/icons";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { MemoryBackendsPanel } from "@/components/memory/memory-backends-panel";
 import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
-import { MEMORY_BACKEND_META } from "@/components/memory/memory-backend-utils";
+import { getMemoryBackendMeta, MEMORY_BACKEND_META } from "@/components/memory/memory-backend-utils";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
-import type { VisibleMemoryProvider } from "@/hooks/use-memory";
+import { WIKI_MEMORY_PROVIDER_ID } from "@/hooks/use-wiki-memory";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import s from "./external-memory.module.css";
 
 export interface ExternalMemoryRouteProps {
-  page: "config" | VisibleMemoryProvider;
+  page?: "config" | string;
 }
 
-const PAGE_COPY = {
+const STATIC_PAGE_COPY: Record<string, {
+  title: string;
+  sub: string;
+  eyebrow: string;
+  heading: string;
+  description: string;
+  icon: typeof UiSlidersIcon;
+}> = {
   config: {
     title: "外置记忆",
     sub: "外置记忆配置",
@@ -39,16 +46,27 @@ const PAGE_COPY = {
     description: MEMORY_BACKEND_META.hindsight.description,
     icon: AiMemoryExtIcon,
   },
-} as const;
+};
 
-export function ExternalMemoryRoute({ page }: ExternalMemoryRouteProps) {
+export function ExternalMemoryRoute({ page: pageProp }: ExternalMemoryRouteProps) {
+  const params = useParams<{ provider?: string }>();
+  const page = pageProp ?? (params.provider ? decodeURIComponent(params.provider) : "config");
   const supported = useSupportedMemoryProviders();
-  // D-0061: a backend this kernel cannot run (Hindsight from 0.23 on) has no page of its own.
-  if (page !== "config" && !supported.includes(page)) return <Navigate to="/memconfig" replace />;
-  const copy = PAGE_COPY[page];
+  // D-0061: only Hindsight is kernel-gated; all other dynamic providers remain accessible.
+  if (page === "hindsight" && !supported.includes("hindsight")) return <Navigate to="/memconfig" replace />;
+  const meta = getMemoryBackendMeta(page);
+  const copy = STATIC_PAGE_COPY[page] ?? {
+    title: meta.label,
+    sub: `外置记忆 / ${meta.label}`,
+    eyebrow: "Hermes Agent 外置记忆",
+    heading: `${meta.label} 配置与状态`,
+    description: meta.description,
+    icon: page === WIKI_MEMORY_PROVIDER_ID ? NavDocsIcon : AiDatabaseIcon,
+  };
   const Icon = copy.icon;
+  const activeTab = page === "openviking" || page === "hindsight" ? page : "config";
   return (
-    <SectionShell title={copy.title} sub={copy.sub} tabs={<MemorySystemTabs active={page} />}>
+    <SectionShell title={copy.title} sub={copy.sub} tabs={<MemorySystemTabs active={activeTab} />}>
       <SettingsHero
         icon={<Icon size={24} />}
         eyebrow={copy.eyebrow}

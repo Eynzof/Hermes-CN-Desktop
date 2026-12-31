@@ -8,6 +8,7 @@ import { isAgentTaskLocation, usePassiveAgents } from "./agent-route-memory";
 import { useActiveTopTab } from "./use-active-top-tab";
 import {
   WorkbenchExtensionSidebarPane,
+  isStandaloneKnowledgeRailOnly,
   resolveMatchingSidebarPane,
 } from "./workbench-extension-slots";
 import { WorkbenchRailNav } from "./workbench-rail-nav";
@@ -56,6 +57,7 @@ function AppSidebarInner() {
   }, [activeProfile, location, passiveAgents]);
 
   const activeRailView = manualRailView ?? routeRailView;
+  const railOnly = isStandaloneKnowledgeRailOnly(location.pathname, activeTab, extensions);
 
   const renderPaneBody = () => {
     if (activeTab === "skills") return <CapabilitySidebar />;
@@ -88,6 +90,7 @@ function AppSidebarInner() {
         <div
           className={s.sidebarTopStrip}
           data-testid="shell-sidebar-top-strip"
+          data-rail-only={railOnly ? "true" : undefined}
           data-window-drag
         >
           <div
@@ -95,7 +98,7 @@ function AppSidebarInner() {
             data-testid="shell-traffic-light-zone"
             aria-hidden="true"
           />
-          <ShellBrandHeader />
+          {!railOnly ? <ShellBrandHeader /> : null}
         </div>
       ) : null}
 
@@ -103,6 +106,7 @@ function AppSidebarInner() {
         className={s.sidebarBody}
         data-testid="shell-sidebar-body"
         data-brand-layout={compactRailBrand ? "compact-rail" : "top-strip"}
+        data-rail-only={railOnly ? "true" : undefined}
       >
         <WorkbenchRailNav
           activeRailView={activeRailView}
@@ -110,20 +114,22 @@ function AppSidebarInner() {
           onSelectRailView={setManualRailView}
         />
 
-        <div
-          className={s.dockedPane}
-          data-testid="shell-docked-pane"
-          data-sidebar-mode="docked"
-          data-top-aligned={compactRailBrand ? "true" : undefined}
-        >
-          <div className={s.paneContent}>{renderPaneBody()}</div>
-          <PlacementSlot
-            slot="sidebar.footer"
-            variant="compact"
-            requireVerified
-            className={s.sidebarFooterSlot}
-          />
-        </div>
+        {!railOnly ? (
+          <div
+            className={s.dockedPane}
+            data-testid="shell-docked-pane"
+            data-sidebar-mode="docked"
+            data-top-aligned={compactRailBrand ? "true" : undefined}
+          >
+            <div className={s.paneContent}>{renderPaneBody()}</div>
+            <PlacementSlot
+              slot="sidebar.footer"
+              variant="compact"
+              requireVerified
+              className={s.sidebarFooterSlot}
+            />
+          </div>
+        ) : null}
       </div>
     </>
   );

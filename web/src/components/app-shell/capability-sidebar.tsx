@@ -27,6 +27,7 @@ import {
   ImNetworkIcon,
   ImPlatformIcon,
   NavArtifactsIcon,
+  NavDocsIcon,
   NavMarketplaceIcon,
   NavUserIcon,
   NavWorkbenchIcon,
@@ -114,7 +115,7 @@ export const MODEL_SUB_ITEMS: readonly CapabilitySubItem[] = [
 
 export const MEMORY_SUB_ITEMS: readonly CapabilitySubItem[] = [
   { label: "内置记忆", path: "/memory", icon: AiMemoryIcon, title: "管理 MEMORY.md 与 USER.md 长期记忆", matches: (p) => p === "/memory" },
-  { label: "外置记忆", path: "/memconfig", icon: UiSlidersIcon, title: "配置外置记忆后端与连接状态", matches: (p) => isRoute(p, "/memconfig") },
+  { label: "外置记忆", path: "/memconfig", icon: UiSlidersIcon, title: "配置外置记忆后端与连接状态", matches: (p) => isRoute(p, "/memconfig") || isRoute(p, "/memory/providers") },
   { label: "跨工具记忆", path: "/memory/bridge", icon: ImConnectIcon, desktopOnly: true, title: "桥接本机 Claude Code / Codex / Gemini 等工具记忆", matches: (p) => isRoute(p, "/memory/bridge") },
   { label: "OpenViking", path: "/openviking", icon: AiDatabaseIcon, provider: "openviking", title: "OpenViking 外置记忆连接与监控", matches: (p) => isRoute(p, "/openviking") },
   { label: "Hindsight", path: "/hindsight", icon: AiMemoryExtIcon, provider: "hindsight", title: "Hindsight 外置记忆连接与监控", matches: (p) => isRoute(p, "/hindsight") },
@@ -156,6 +157,7 @@ export const CORE_MODEL_ITEMS: readonly CapabilityItem[] = [
   { label: "能力总览", path: "/capabilities", icon: DocTreeIcon, shortcutId: "capabilities", title: "查看当前档案的核心能力就绪状态，点击直达对应配置页" },
   { label: "模型", path: "/models", icon: AiModelIcon, shortcutId: "models", title: "管理主模型、账号订阅、辅助模型、上下文压缩与多模型协作", matches: isModelsHubRoute, children: MODEL_SUB_ITEMS },
   { label: "记忆系统", path: "/memory", icon: AiMemoryIcon, shortcutId: "memory", title: "管理内置记忆、跨工具记忆与外置记忆后端", matches: isMemorySystemRoute, children: MEMORY_SUB_ITEMS },
+  { label: "记忆星图", path: "/wiki", icon: NavDocsIcon, shortcutId: "wiki", title: "个人记忆星图：星盘观测、文档阅读与待决定事项" },
 ];
 
 export const WEB_MULTIMODAL_ITEMS: readonly CapabilityItem[] = [

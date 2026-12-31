@@ -1,4 +1,4 @@
-import { ConfigResponse } from "@hermes/protocol";
+import { ConfigResponse, type AuxiliaryModelTaskRow } from "@hermes/protocol";
 import type { ProviderPreset } from "@/lib/provider-catalog";
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
@@ -41,11 +41,60 @@ export const AUXILIARY_OWNED_TASKS: readonly AuxiliaryTaskDefinition[] = AUXILIA
   (task) => !MIGRATED_SET.has(task.id),
 );
 
-export const AUXILIARY_TASK_BY_ID: Record<AuxiliaryTaskId, AuxiliaryTaskDefinition> =
-  Object.fromEntries(AUXILIARY_TASKS.map((t) => [t.id, t])) as Record<
-    AuxiliaryTaskId,
-    AuxiliaryTaskDefinition
-  >;
+export const AUXILIARY_TASK_BY_ID: Record<string, AuxiliaryTaskDefinition> =
+  Object.fromEntries(AUXILIARY_TASKS.map((t) => [t.id, t]));
+
+const BUILTIN_AUX_IDS = new Set<string>(AUXILIARY_TASKS.map((t) => t.id));
+
+/**
+ * Convert plugin-registered auxiliary rows from `GET /api/model/auxiliary`
+ * into dynamic task definitions (preserving server-supplied `label`, `hint`,
+ * `plugin`, `inherit_from`, and `effective` metadata).
+ */
+export function mergePluginAuxiliaryTasks(
+  rows: readonly AuxiliaryModelTaskRow[] | undefined,
+): readonly AuxiliaryTaskDefinition[] {
+  if (!rows || rows.length === 0) return [];
+  const seen = new Set<string>();
+  const out: AuxiliaryTaskDefinition[] = [];
+  for (const row of rows) {
+    const key = row.task?.trim();
+    if (!key || BUILTIN_AUX_IDS.has(key) || MIGRATED_SET.has(key) || seen.has(key)) continue;
+    // Treat rows carrying `plugin` (or any unknown key returned by server) as plugin tasks.
+    seen.add(key);
+    out.push({
+      id: key,
+      name: row.label?.trim() || key,
+      shortName: row.label?.trim() || key,
+      description: row.hint?.trim() || "由已启用插件注册的后台辅助模型槽位。",
+      defaultTimeout: 60,
+      group: "advanced",
+      category: "plugin",
+      supportsTimeout: true,
+      supportsExtraBody: true,
+      supportsAllowMainFallback: true,
+      defaultAllowMainFallback:
+        typeof row.allow_main_fallback === "boolean" ? row.allow_main_fallback : undefined,
+      plugin: row.plugin?.trim() || undefined,
+      inheritFrom: row.inherit_from ?? null,
+      effective: row.effective
+        ? {
+            provider: row.effective.provider ?? "",
+            model: row.effective.model ?? "",
+            base_url: row.effective.base_url ?? "",
+          }
+        : undefined,
+    });
+  }
+  return out;
+}
+
+export function resolveAuxiliaryTaskDefinition(
+  taskId: AuxiliaryTaskId,
+  pluginTasks: readonly AuxiliaryTaskDefinition[] = [],
+): AuxiliaryTaskDefinition | undefined {
+  return AUXILIARY_TASK_BY_ID[taskId] ?? pluginTasks.find((task) => task.id === taskId);
+}
 
 function asRecord(value: unknown): Record<string, any> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -353,13 +402,19 @@ export function hasRemovedExtraBodyKeys(existing: unknown, next: unknown): boole
 export function auxiliaryFormFromConfig(
   config: Record<string, any> | undefined,
   task: AuxiliaryTaskId,
+  taskDef?: AuxiliaryTaskDefinition,
 ): AuxiliaryTaskForm {
+  const def = taskDef ?? AUXILIARY_TASK_BY_ID[task];
   const slot = getAuxiliarySlot(config, task);
   const rawExtraBody = slot.extra_body;
   const extraBody =
     rawExtraBody && typeof rawExtraBody === "object" && Object.keys(rawExtraBody).length > 0
       ? JSON.stringify(rawExtraBody, null, 2)
       : "";
+  const allowMainFallback =
+    typeof slot.allow_main_fallback === "boolean"
+      ? slot.allow_main_fallback
+      : (def?.defaultAllowMainFallback ?? true);
   return {
     provider: typeof slot.provider === "string" && slot.provider.trim() ? slot.provider.trim() : "auto",
     model: typeof slot.model === "string" ? slot.model : "",
@@ -370,6 +425,7 @@ export function auxiliaryFormFromConfig(
     extraBody,
     apiMode: typeof slot.api_mode === "string" ? slot.api_mode.trim() : "",
     enabled: slot.enabled !== false,
+    allowMainFallback,
   };
 }
 
@@ -380,8 +436,9 @@ export function buildAuxiliarySlotPatch(
   config: Record<string, any> | undefined,
   task: AuxiliaryTaskId,
   form: AuxiliaryTaskForm,
+  taskDef?: AuxiliaryTaskDefinition,
 ): { patch?: Record<string, any>; error?: string } {
-  const def = AUXILIARY_TASK_BY_ID[task];
+  const def = taskDef ?? AUXILIARY_TASK_BY_ID[task];
   const supportsTimeout = def?.supportsTimeout !== false;
   const supportsExtraBody = def?.supportsExtraBody !== false;
   const existing = getAuxiliarySlot(config, task);
@@ -428,6 +485,15 @@ export function buildAuxiliarySlotPatch(
 
   if (def?.supportsEnabledToggle && typeof form.enabled === "boolean") {
     nextSlot.enabled = form.enabled;
+  }
+
+  if (
+    typeof form.allowMainFallback === "boolean" &&
+    (def?.supportsAllowMainFallback ||
+      "allow_main_fallback" in existing ||
+      form.allowMainFallback === false)
+  ) {
+    nextSlot.allow_main_fallback = form.allowMainFallback;
   }
 
   if (form.apiKey.trim()) {

@@ -280,6 +280,40 @@ export function resolveMatchingSidebarPane(
   return null;
 }
 
+/**
+ * Returns true ONLY when an extension registers a route that directly claims
+ * `/knowledge` itself (not a sub-route like `/knowledge/team`).
+ */
+export function hasExtensionKnowledgeRoute(
+  extensions: readonly WorkbenchExtension[],
+): boolean {
+  return extensions.some((ext) =>
+    (ext.routes ?? []).some(
+      (r) => matchPath({ path: r.path, end: true }, "/knowledge") !== null,
+    ),
+  );
+}
+
+export function hasExtensionKnowledgeOverride(
+  extensions: readonly WorkbenchExtension[],
+): boolean {
+  return (
+    resolveKnowledgeRailSlot(extensions) !== null ||
+    hasExtensionKnowledgeRoute(extensions)
+  );
+}
+
+export function isStandaloneKnowledgeRailOnly(
+  pathname: string,
+  activeTab: string | null,
+  extensions: readonly WorkbenchExtension[],
+): boolean {
+  const isKnowledgePath = pathname === "/knowledge" || pathname.startsWith("/knowledge/");
+  if (!isKnowledgePath || activeTab !== null) return false;
+  if (hasExtensionKnowledgeRoute(extensions)) return false;
+  return resolveMatchingSidebarPane(extensions, pathname) === null;
+}
+
 export function WorkbenchExtensionSidebarPane({
   paneKey,
   pane,

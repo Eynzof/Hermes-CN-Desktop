@@ -2,13 +2,15 @@ import type {
   MemoryProviderRuntimeStatusResponse,
   MemoryProviderConfigField,
 } from "@hermes/protocol";
-import type { VisibleMemoryProvider } from "@/hooks/use-memory";
+import { GRAPH_MEMORY_PROTOCOL } from "@/lib/wiki-protocol-ids";
 
-export const MEMORY_BACKEND_META: Record<VisibleMemoryProvider, {
-  label: string;
-  description: string;
-  offlineHint: string;
-}> = {
+export interface MemoryBackendMeta {
+  readonly label: string;
+  readonly description: string;
+  readonly offlineHint: string;
+}
+
+export const MEMORY_BACKEND_META: Record<string, MemoryBackendMeta> = {
   openviking: {
     label: "OpenViking",
     description: "本地或远程的上下文数据库，支持分层检索、记忆提取和运行监控。",
@@ -19,9 +21,34 @@ export const MEMORY_BACKEND_META: Record<VisibleMemoryProvider, {
     description: "基于事实、文档、观察和知识图谱的长期记忆后端。",
     offlineHint: "请确认 Hindsight API 已启动，并且这台电脑能访问到。Hermes 不会替你启动或停止它。",
   },
+  [GRAPH_MEMORY_PROTOCOL.providerId]: {
+    label: "Wander Memory（个人记忆星图）",
+    description: "基于本地块图与双链的个人长期记忆系统，自动沉淀星图与演进脉络，原内置记忆文件完整保留。",
+    offlineHint: "请确认已安装并启用个人记忆星图插件。",
+  },
 };
 
-const ADVANCED_FIELDS: Record<VisibleMemoryProvider, Set<string>> = {
+export function getMemoryBackendMeta(
+  provider: string,
+  fallbackDescription?: string,
+  fallbackLabel?: string,
+): MemoryBackendMeta {
+  const known = MEMORY_BACKEND_META[provider];
+  if (known) return known;
+  return {
+    label: fallbackLabel?.trim() || provider,
+    description: fallbackDescription?.trim() || "已安装的第三方外置记忆后端插件。",
+    offlineHint: `请确认「${fallbackLabel?.trim() || provider}」插件及其依赖服务已正常运行。`,
+  };
+}
+
+export function memoryProviderRoutePath(provider: string): string {
+  if (provider === "openviking") return "/openviking";
+  if (provider === "hindsight") return "/hindsight";
+  return `/memory/providers/${encodeURIComponent(provider)}`;
+}
+
+const ADVANCED_FIELDS: Record<string, Set<string>> = {
   openviking: new Set([
     "recall_limit",
     "recall_score_threshold",
@@ -67,8 +94,8 @@ const ADVANCED_FIELDS: Record<VisibleMemoryProvider, Set<string>> = {
   ]),
 };
 
-export function isAdvancedMemoryField(provider: VisibleMemoryProvider, key: string): boolean {
-  return ADVANCED_FIELDS[provider].has(key);
+export function isAdvancedMemoryField(provider: string, key: string): boolean {
+  return ADVANCED_FIELDS[provider]?.has(key) ?? false;
 }
 
 export function isMemoryFieldVisible(
@@ -79,10 +106,37 @@ export function isMemoryFieldVisible(
   return Object.entries(field.when).every(([key, expected]) => String(values[key] ?? "") === String(expected));
 }
 
+const PENDING_SESSION_BIND_REASONS = new Set([
+  "uninitialized",
+  "host_restarted_unbound",
+]);
+
+export function isLocalSqliteMemoryStatus(status?: MemoryProviderRuntimeStatusResponse): boolean {
+  if (!status) return false;
+  if (status.provider === GRAPH_MEMORY_PROTOCOL.providerId) return true;
+  return asRecord(status.details).mode === "local_sqlite";
+}
+
+export function isPendingSessionBind(status?: MemoryProviderRuntimeStatusResponse): boolean {
+  if (!status?.active || status.healthy || !isLocalSqliteMemoryStatus(status)) return false;
+  if (status.configured && !status.reachable) return false;
+  const reason = asRecord(status.details).degraded_reason;
+  return typeof reason === "string" && PENDING_SESSION_BIND_REASONS.has(reason);
+}
+
+export function isReadyLocalSqliteInactive(status?: MemoryProviderRuntimeStatusResponse): boolean {
+  if (!status || status.active || status.healthy || !isLocalSqliteMemoryStatus(status)) return false;
+  if (!status.configured || !status.reachable) return false;
+  const details = asRecord(status.details);
+  return details.ready_for_session === true || details.degraded_reason === "uninitialized";
+}
+
 export function memoryBackendState(status?: MemoryProviderRuntimeStatusResponse): {
-  label: "未配置" | "已保存但离线" | "在线可用" | "当前启用" | "运行异常";
-  tone: "muted" | "warn" | "ok" | "active" | "error";
+  label: "未配置" | "已保存但离线" | "在线可用" | "当前启用" | "运行异常" | "已启用 · 待会话挂载";
+  tone: "muted" | "warn" | "ok" | "active" | "error" | "info";
 } {
+  if (isPendingSessionBind(status)) return { label: "已启用 · 待会话挂载", tone: "info" };
+  if (isReadyLocalSqliteInactive(status)) return { label: "在线可用", tone: "ok" };
   if (!status?.configured) return { label: "未配置", tone: "muted" };
   if (!status.reachable) return { label: "已保存但离线", tone: "warn" };
   if (!status.healthy) return { label: "运行异常", tone: "error" };
@@ -122,9 +176,52 @@ export function humanizeKey(key: string): string {
     recall_budget: "检索预算",
     bank_mission: "记忆库使命",
     bank_retain_mission: "留存策略",
+    initialized: "会话已挂载",
+    primary: "主会话写权限",
+    ready_for_session: "会话就绪",
+    degraded_reason: "运行状态说明",
+    autonomy_mode: "自动维护策略",
+    maintenance_enabled: "启用自动整理",
+    read_only: "只读模式",
   };
   return labels[key] ?? key.replaceAll("_", " ");
 }
+
+export function humanizeMemoryDetailKey(
+  key: string,
+  status?: MemoryProviderRuntimeStatusResponse,
+): string {
+  if (key === "mode" && isLocalSqliteMemoryStatus(status)) return "存储模式";
+  return humanizeKey(key);
+}
+
+const LOCALIZED_DETAIL_VALUES: Record<string, string> = {
+  uninitialized: "等待主会话初始化",
+  host_restarted_unbound: "宿主重启后只读降级（下次会话自动恢复）",
+  local_sqlite: "本地 SQLite",
+};
+
+export function formatMemoryDetailValue(
+  key: string,
+  value: unknown,
+  status?: MemoryProviderRuntimeStatusResponse,
+): unknown {
+  if (typeof value === "string" && value in LOCALIZED_DETAIL_VALUES) {
+    return LOCALIZED_DETAIL_VALUES[value];
+  }
+  if (typeof value === "boolean" && isLocalSqliteMemoryStatus(status)) {
+    if (key === "initialized" || key === "primary" || key === "ready_for_session") {
+      return value ? "是" : "否";
+    }
+  }
+  return value;
+}
+
+export const LOCAL_GRAPH_MEMORY_FIELD_DESCRIPTIONS: Record<string, string> = {
+  autonomy_mode: "控制后台自动整理与提炼个人记忆的积极程度。",
+  maintenance_enabled: "开启后在后台按策略自动整理待处理记录并更新记忆星图。",
+  read_only: "开启后仅允许检索与阅读记忆，禁止写入新记录。",
+};
 
 export function compactHealthDetail(value: unknown, healthy: boolean): string {
   if (typeof value !== "string" || !value.trim()) return healthy ? "正常" : "异常";

@@ -12,7 +12,12 @@ import {
   asRecord,
   compactHealthDetail,
   formatCheckedAt,
+  formatMemoryDetailValue,
   humanizeKey,
+  humanizeMemoryDetailKey,
+  isLocalSqliteMemoryStatus,
+  isPendingSessionBind,
+  isReadyLocalSqliteInactive,
   memoryBackendState,
   numericValue,
 } from "./memory-backend-utils";
@@ -198,9 +203,75 @@ function HindsightStatus({ status }: { status: MemoryProviderRuntimeStatusRespon
   );
 }
 
+function GenericPluginStatus({ status }: { status: MemoryProviderRuntimeStatusResponse }) {
+  if (status.details?.kind !== "custom") {
+    return null;
+  }
+  const entries = Object.entries(status.details as Record<string, unknown>).filter(
+    ([key, val]) => key !== "kind" && key !== "providerKind" && val !== undefined && typeof val !== "object",
+  );
+  if (entries.length === 0) return null;
+  return (
+    <div className={s.monitorStack}>
+      <div className={s.metricGrid}>
+        {entries.map(([key, val]) => (
+          <Metric
+            key={key}
+            label={humanizeMemoryDetailKey(key, status)}
+            value={formatMemoryDetailValue(key, val, status)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const LOCAL_GRAPH_SAFE_STATUS_ERRORS: Readonly<Record<string, string>> = {
+  uninitialized: "本机记忆库尚未初始化，将在下次对话启动时自动建立。",
+  host_restarted_unbound: "宿主重启后暂为只读，将在下次会话自动恢复写入权限。",
+  read_only: "当前记忆库处于只读模式，暂停写入新记录。",
+  permission_denied: "本地记忆存储目录无读写权限，请检查系统目录权限后重试。",
+  sqlite_corrupt: "本机记忆库校验异常，请先备份数据后重试或恢复内置记忆。",
+  busy: "本机记忆库正在后台整理，请稍后刷新状态。",
+  locked: "本机记忆库正在被其他任务占用，请稍后重试。",
+};
+
+// Detect POSIX absolute paths (/var/lib/..., /Volumes/..., /etc/...), home-relative (~/...),
+// file:// URIs, Windows drive paths (C:\..., C:/...), UNC shares (\\host\share), and traversal (../).
+const RAW_ERROR_PATH_RE =
+  /(?:file:\/\/|(?:^|[^A-Za-z0-9/.])(?:~\/|\/(?:[A-Za-z0-9._-]+\/|[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8}\b|(?:etc|var|usr|opt|tmp|home|Users|Volumes|Library|System|private|root|mnt|srv|proc|dev|bin|sbin)(?:\/|$|\s|[^A-Za-z0-9._-])))|(?:^|[^A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[A-Za-z0-9._-]+\\|\.\.[\\/])/i;
+
+function formatProviderStatusNotice(
+  raw: string | undefined,
+  fallback: string,
+  isLocalSqlite: boolean,
+): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return fallback;
+  // For local graph-memory provider, NEVER expose arbitrary raw status.error strings (P1-6).
+  if (isLocalSqlite) {
+    return LOCAL_GRAPH_SAFE_STATUS_ERRORS[trimmed.toLowerCase()] ?? fallback;
+  }
+  const hasCjk = /[\u4e00-\u9fff]/.test(trimmed);
+  const looksRaw =
+    !hasCjk ||
+    trimmed.length > 120 ||
+    /[{}[\]]|traceback|exception|error:|errno|sqlite:|local:|\.db\b/i.test(trimmed) ||
+    RAW_ERROR_PATH_RE.test(trimmed);
+  return looksRaw ? fallback : trimmed;
+}
+
 export function MemoryProviderStatus({ provider, status, loading, refreshing, onRefresh }: Props) {
   const state = memoryBackendState(status);
+  const pendingBind = isPendingSessionBind(status);
+  const readyInactive = isReadyLocalSqliteInactive(status);
+  const isLocalSqlite = isLocalSqliteMemoryStatus(status);
   if (loading && !status) return <LoadingState variant="block" label="正在检测运行状态…" />;
+  const showConsole =
+    provider === "openviking" || provider === "hindsight" || Boolean(status?.console_url);
+  const rawEndpoint = status?.endpoint?.trim() ?? "";
+  const isLocalPathEndpoint = isLocalSqlite || /^(?:sqlite|local):/i.test(rawEndpoint);
+  const endpointLabel = isLocalPathEndpoint ? "本机隔离存储" : (rawEndpoint || "未配置");
 
   return (
     <section className={s.statusSection}>
@@ -211,7 +282,7 @@ export function MemoryProviderStatus({ provider, status, loading, refreshing, on
           <small>最后检查 {formatCheckedAt(status?.checked_at)}</small>
         </div>
         <div>
-          <MemoryConsoleDialog provider={provider} consoleUrl={status?.console_url} />
+          {showConsole ? <MemoryConsoleDialog provider={provider} consoleUrl={status?.console_url} /> : null}
           <Button type="button" variant="outline" size="sm" loading={refreshing} onClick={onRefresh}>
             刷新状态
           </Button>
@@ -220,19 +291,49 @@ export function MemoryProviderStatus({ provider, status, loading, refreshing, on
 
       {status && (
         <div className={s.connectionStrip}>
-          <span><strong>服务地址</strong>{status.endpoint || "未配置"}</span>
+          <span><strong>服务地址</strong>{endpointLabel}</span>
           <span><strong>版本</strong>{status.version || "未返回"}</span>
           {status.details?.kind === "openviking" && <span><strong>认证方式</strong>{status.details.auth_mode || "未返回"}</span>}
           {status.details?.kind === "hindsight" && <span><strong>运行模式</strong>{status.details.mode || "未返回"}</span>}
         </div>
       )}
 
-      {status?.configured && !status.reachable && <div className={s.offlineNotice}>{status.error || "暂时连不上这个服务。"}</div>}
-      {status?.reachable && !status.healthy && <div className={s.inlineError}>{status.error || "服务报告了异常状态。"}</div>}
-      {status?.reachable && status.error && status.healthy && <div className={s.compatNotice}>{status.error}</div>}
+      {pendingBind && (
+        <div className={s.infoNotice} role="status" data-testid="memory-pending-bind-notice">
+          个人记忆星图已启用。当前状态探针尚未绑定主会话实例，将在下次对话启动时自动挂载并恢复写入权限。
+        </div>
+      )}
+      {!pendingBind && status?.configured && !status.reachable && (
+        <div className={s.offlineNotice}>
+          {formatProviderStatusNotice(
+            status.error,
+            "暂时连不上这个服务，请检查服务状态或本地目录权限。",
+            isLocalSqlite,
+          )}
+        </div>
+      )}
+      {!pendingBind && !readyInactive && status?.reachable && !status.healthy && (
+        <div className={s.inlineError}>
+          {formatProviderStatusNotice(
+            status.error,
+            "服务报告了异常状态，请稍后刷新或查看运行日志。",
+            isLocalSqlite,
+          )}
+        </div>
+      )}
+      {!pendingBind && status?.reachable && status.error && status.healthy && (
+        <div className={s.compatNotice}>
+          {formatProviderStatusNotice(
+            status.error,
+            "部分运行指标暂不可用，核心记忆功能正常。",
+            isLocalSqlite,
+          )}
+        </div>
+      )}
 
       {status && <OpenVikingStatus status={status} />}
       {status && <HindsightStatus status={status} />}
+      {status && <GenericPluginStatus status={status} />}
     </section>
   );
 }

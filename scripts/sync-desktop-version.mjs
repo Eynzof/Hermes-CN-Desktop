@@ -110,6 +110,7 @@ export async function syncDesktopVersion({ version, write = true } = {}) {
     "packages/icons/package.json",
     "packages/protocol/package.json",
     "packages/shared-ui/package.json",
+    "packages/wiki-ui/package.json",
   ]) {
     updateJson(relativePath, (pkg) => {
       pkg.version = desktopVersion;

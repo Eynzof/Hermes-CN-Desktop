@@ -208,6 +208,16 @@ export const CAPABILITY_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     priority: 6,
   },
   {
+    id: "command-wiki",
+    group: "commands",
+    label: "记忆星图",
+    subtitle: "配置 · 个人记忆星图观测台、文档阅读与待决定事项",
+    keywords: ["/wiki", "/knowledge", "wiki", "wander memory", "memory observatory", "knowledge", "记忆星图", "星图", "知识库", "双链", "图谱", "待决定"],
+    icon: "wiki",
+    action: { type: "navigate", to: "/wiki" },
+    priority: 6,
+  },
+  {
     id: "command-memory-bridge",
     group: "commands",
     label: "跨工具记忆",

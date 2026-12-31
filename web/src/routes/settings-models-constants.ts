@@ -32,7 +32,7 @@ export type CustomProviderApiMode =
   | "anthropic_messages"
   | "codex_responses";
 
-export type AuxiliaryTaskId =
+export type BuiltinAuxiliaryTaskId =
   | "vision"
   | "compression"
   | "web_extract"
@@ -53,7 +53,9 @@ export type AuxiliaryTaskId =
   | "monitor"
   | "background_review";
 
-export type AuxiliaryTaskCategory = "common" | "collaboration" | "automation";
+export type AuxiliaryTaskId = BuiltinAuxiliaryTaskId | (string & {});
+
+export type AuxiliaryTaskCategory = "common" | "collaboration" | "automation" | "plugin";
 
 export interface AuxiliaryTaskDefinition {
   id: AuxiliaryTaskId;
@@ -67,6 +69,15 @@ export interface AuxiliaryTaskDefinition {
   supportsExtraBody?: boolean;
   supportsApiMode?: boolean;
   supportsEnabledToggle?: boolean;
+  supportsAllowMainFallback?: boolean;
+  defaultAllowMainFallback?: boolean;
+  plugin?: string;
+  inheritFrom?: string | null;
+  effective?: {
+    provider: string;
+    model: string;
+    base_url: string;
+  };
 }
 
 export interface AuxiliaryTaskForm {
@@ -79,6 +90,7 @@ export interface AuxiliaryTaskForm {
   extraBody: string;
   apiMode?: string;
   enabled?: boolean;
+  allowMainFallback?: boolean;
 }
 
 export interface LocalProviderPreset {

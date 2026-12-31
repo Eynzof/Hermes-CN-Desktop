@@ -3,6 +3,7 @@ import { httpErrorDetailOf, isRouteUnsupportedError } from "@/lib/http-error";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
+import { runtime } from "@/lib/runtime";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { withProfileQuery } from "@/lib/session-profile";
 import {
@@ -69,7 +70,7 @@ export function detectScanBlockFromHttpError(error: unknown): DetectedHttpScanBl
   return { verdict, detail };
 }
 
-export function usePluginsHub() {
+export function usePluginsHub(enabled = true) {
   const profile = useActiveProfileName();
   return useQuery<PluginsHubResponse>({
     queryKey: [PLUGINS_HUB_QUERY_KEY, profile],
@@ -79,6 +80,7 @@ export function usePluginsHub() {
         { signal },
         PluginsHubResponse,
       ),
+    enabled: enabled && runtime.isBackendReady(),
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,
     retry: false,

@@ -7,6 +7,10 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SoftwareUpdateState } from "@hermes/protocol";
 import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
+import {
+  __resetWorkbenchExtensionsForTests,
+  registerWorkbenchExtension,
+} from "@/lib/workbench-extensions";
 import { AppSidebar, usesCompactRailBrand } from "./app-sidebar";
 
 const mocks = vi.hoisted(() => ({
@@ -127,6 +131,7 @@ describe("AppSidebar platform top-left layout (macOS Overlay vs Windows Proposal
 
   afterEach(() => {
     cleanup();
+    __resetWorkbenchExtensionsForTests();
     delete window.__HERMES_RUNTIME__;
     delete document.documentElement.dataset.hermesWindowType;
     delete document.body.dataset.hermesWindowType;
@@ -315,6 +320,61 @@ describe("AppSidebar platform top-left layout (macOS Overlay vs Windows Proposal
     expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
     expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBeNull();
     expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+  });
+
+  it("mounts CapabilitySidebar and highlights 配置 when visiting /wiki", () => {
+    renderSidebar("idle", {}, "/wiki");
+    expect(screen.getByTestId("mock-capability-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("mock-advanced-sidebar")).toBeNull();
+    expect(screen.queryByTestId("mock-workbench-sidebar")).toBeNull();
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+  });
+
+  it("hides dockedPane in rail-only mode on /knowledge without enterprise sidebarPanes, and preserves it when an extension registers a pane", () => {
+    setPlatformEnv({
+      platform: "tauri",
+      navigatorPlatform: "MacIntel",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    });
+
+    renderSidebar("idle", {}, "/knowledge");
+    expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
+    expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBe("true");
+    expect(screen.getByTestId("shell-sidebar-top-strip").getAttribute("data-rail-only")).toBe("true");
+    expect(screen.queryByTestId("shell-brand-header")).toBeNull();
+    expect(screen.queryByTestId("shell-docked-pane")).toBeNull();
+    expect(screen.queryByTestId("mock-workbench-sidebar")).toBeNull();
+
+    cleanup();
+    registerWorkbenchExtension({
+      id: "enterprise-kb-pane",
+      sidebarPanes: [
+        {
+          id: "kb-nav",
+          matchPath: (p) => p === "/knowledge" || p.startsWith("/knowledge/"),
+          render: () => <div data-testid="enterprise-kb-sidebar">KB Sidebar</div>,
+        },
+      ],
+    });
+    renderSidebar("idle", {}, "/knowledge");
+    expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBeNull();
+    expect(screen.getByTestId("shell-docked-pane")).toBeTruthy();
+    expect(screen.getByTestId("enterprise-kb-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("shell-brand-header")).toBeTruthy();
+
+    // Extension overriding /knowledge route WITHOUT sidebarPanes must NOT collapse to rail-only
+    cleanup();
+    __resetWorkbenchExtensionsForTests();
+    registerWorkbenchExtension({
+      id: "enterprise-kb-route-only",
+      routes: [{ path: "/knowledge", element: <div>enterprise kb route</div> }],
+    });
+    renderSidebar("idle", {}, "/knowledge");
+    expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBeNull();
+    expect(screen.getByTestId("shell-docked-pane")).toBeTruthy();
+    expect(screen.getByTestId("shell-brand-header")).toBeTruthy();
   });
 
   it("keeps 智能体 active when navigating to /tasks/:id with railView=agents state", () => {

@@ -28,6 +28,7 @@ import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { routeSubagentGatewayEventAtom } from "@/stores/subagents";
 import { trackChatPromptSubmission, trackCompletedTurnProvider, trackSwarmModeChange, trackToolExecutionStart, trackTurnStabilityError } from "@/lib/telemetry-hooks";
 import { clearSettledDecisionsForSessionAtom, shouldClearSettledOnTurnTransition } from "./settled-decisions";
+import { resetWikiRecallStateAtom } from "./wiki-recall";
 import {
   createEmptyChatRuntime,
   EMPTY_CHAT_RUNTIME,
@@ -166,12 +167,9 @@ export function getSessionStreamStatusAtom(sessionId: string | null | undefined)
   return touchLru(sessionStreamStatusAtomCache, sessionId, created);
 }
 
-// Profile switches and backup restores replace the Core process. Its gateway
-// IDs no longer exist, even when we later return to a previously opened profile.
-// Keep the durable ID map so old deep links can resume their stored sessions.
+// Profile switches and backup restores replace Core; drop live runtime and recall state while keeping durable IDs.
 export const resetGatewaySessionsAtom = atom(null, (_get, set) => {
-  set(gwSessionIdAtom, null);
-  set(chatRuntimeBySessionAtom, {});
+  set(gwSessionIdAtom, null); set(chatRuntimeBySessionAtom, {}); set(resetWikiRecallStateAtom);
 });
 
 function updateSessionRuntime(

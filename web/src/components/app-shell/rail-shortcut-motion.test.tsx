@@ -107,7 +107,7 @@ function parseKeyframes(css: string): Map<string, string> {
   return map;
 }
 
-describe("rail-shortcut-motion (all 37 pinnable rail shortcuts)", () => {
+describe("rail-shortcut-motion (all 38 pinnable rail shortcuts)", () => {
   const configCss = fs.readFileSync(
     path.resolve(process.cwd(), "src/components/app-shell/rail-shortcut-motion-config.module.css"),
     "utf8",
@@ -126,8 +126,8 @@ describe("rail-shortcut-motion (all 37 pinnable rail shortcuts)", () => {
     __resetRailNavOrderForTests();
   });
 
-  it("binds all 37 RailShortcutIds to unique non-generic keyframes, valid GPU-only properties, and real SVG child nodes", () => {
-    expect(PINNABLE_RAIL_SHORTCUT_IDS).toHaveLength(37);
+  it("binds all 38 RailShortcutIds to unique non-generic keyframes, valid GPU-only properties, and real SVG child nodes", () => {
+    expect(PINNABLE_RAIL_SHORTCUT_IDS).toHaveLength(38);
     expect(Object.keys(RAIL_SHORTCUT_DEFS).sort()).toEqual([...PINNABLE_RAIL_SHORTCUT_IDS].sort());
 
     const bySection = {
@@ -246,7 +246,7 @@ describe("rail-shortcut-motion (all 37 pinnable rail shortcuts)", () => {
     }
   });
 
-  it("triggers and cleanly resets data-icon-animating for every one of the 37 shortcuts on hover", () => {
+  it("triggers and cleanly resets data-icon-animating for every one of the 38 shortcuts on hover", () => {
     const allShortcutIds: readonly RailShortcutId[] = PINNABLE_RAIL_SHORTCUT_IDS;
     writeRailNavConfig({
       order: [

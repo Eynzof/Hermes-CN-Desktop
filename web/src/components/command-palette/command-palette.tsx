@@ -9,7 +9,7 @@ import {
   AiMigrationIcon, AiModelIcon, AiProfilesIcon, AiSkillsIcon, AiSoulIcon, AiTerminalIcon,
   AiVoiceIcon, ChatPlayIcon, ChatSearchIcon, CtrlCloseIcon, DocFileConfigIcon, DocFolderIcon,
   DocMarkdownIcon, ImConnectIcon, ImDriveIcon, ImGatewayIcon, ImMobileIcon, ImResetIcon,
-  NavAgentIcon, NavArtifactsIcon, NavGroupsIcon, NavGuideIcon, NavHistoryIcon, NavKanbanIcon,
+  NavAgentIcon, NavArtifactsIcon, NavDocsIcon, NavGroupsIcon, NavGuideIcon, NavHistoryIcon, NavKanbanIcon,
   NavMarketplaceIcon, NavNewChatIcon, NavProjectIcon, NavUserIcon, SysAnalyticsIcon, SysDebugIcon,
   SysEnvIcon, SysHealthIcon, SysInfoIcon, SysLogsIcon, SysShieldOkIcon, UiBellIcon,
   UiPaletteIcon, UiSettingsIcon, UiUpdateIcon, type HermesIconComponent,
@@ -118,6 +118,7 @@ const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
   subscriptions: NavUserIcon,
   updates: UiUpdateIcon,
   voice: AiVoiceIcon,
+  wiki: NavDocsIcon,
 };
 
 function sortProjectsForFileSearch(projects: readonly WorkspaceProject[]): WorkspaceProject[] {

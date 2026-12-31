@@ -31,6 +31,7 @@ import hub from "@/components/settings/capability-hub.module.css";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { MemoryBridgeHint } from "@/components/memory/memory-bridge-hint";
+import { ExternalMemoryTakeoverBanner, MemoryRollbackWarningBanner } from "@/components/memory/external-memory-takeover-banner";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
 import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
@@ -185,6 +186,9 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
   const memoryWriteEnabled = config?.memory?.memory_enabled !== false;
   const userProfileWriteEnabled = config?.memory?.user_profile_enabled !== false;
   const writeApprovalEnabled = config?.memory?.write_approval === true;
+  const configuredExternalProvider =
+    typeof config?.memory?.provider === "string" ? config.memory.provider.trim() : "";
+  const takenOverByExternal = !memoryWriteEnabled && Boolean(configuredExternalProvider);
   const pendingSummary = useMemoryPendingSummary();
   const openPendingDialog = useSetAtom(openPendingMemoryDialogAtom);
   const pendingCount = pendingSummary.data?.pendingCount ?? 0;
@@ -397,6 +401,14 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
           <Alert tone="danger" size="sm">
             档案状态尚未同步完成或本地界面存储未就绪，已暂时锁定记忆配置写入以避免误改档案，请刷新后重试。
           </Alert>
+        )}
+        <MemoryRollbackWarningBanner profile={profile} />
+        {takenOverByExternal && (
+          <ExternalMemoryTakeoverBanner
+            profile={profile}
+            activeProvider={configuredExternalProvider}
+            disabled={!configReady}
+          />
         )}
         <section className={hub.card} aria-label="内置记忆写入开关">
           <div className={hub.cardHead}>

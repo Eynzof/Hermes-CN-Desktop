@@ -56,6 +56,7 @@ import {
   terminateSessionStreamAtom,
 } from "@/stores/chat";
 import { stoppingTurnsAtom } from "@/stores/stopping-turn";
+import { dispatchWikiToolCompleteEvent } from "@/stores/wiki-recall";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 
@@ -141,6 +142,9 @@ function applyGatewayEventAndSync(
   }
   if (owner && syncRouteFromGatewayEvent(event, store, owner, staleRoute) === "duplicate") return;
   store.set(applyGatewayEventAtom, event, staleRoute, owner);
+  if (event.type === "tool.complete" && sid && owner && !staleRoute) {
+    dispatchWikiToolCompleteEvent(store, owner, sid, store.get(chatRuntimeBySessionAtom)[sid]?.activeAssistantId, event.payload, eventSeq(event));
+  }
   if (event.type === "session.replay_gap" && sid && owner) {
     // Capture the verified owner and alias before clearing the old binding.
     // The socket stays open when Core drops a slow consumer's subscription.
