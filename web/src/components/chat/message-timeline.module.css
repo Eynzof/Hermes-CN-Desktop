@@ -559,7 +559,6 @@
 
 .messageText p {
   margin: 0 0 12px;
-  text-wrap: pretty;
 }
 
 .messageText p:last-child {

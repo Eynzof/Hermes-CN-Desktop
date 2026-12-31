@@ -1,11 +1,8 @@
 import {
-  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
-  type TransitionEvent as ReactTransitionEvent,
   type WheelEvent,
 } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
@@ -42,14 +39,7 @@ import { TerminalTab } from "./terminal-tab";
 import { FindTab, type FindTabProps } from "./find-tab";
 import { SubagentPanelContent } from "../subagent-panel";
 import type { SessionSwarmModeController } from "../use-session-swarm-mode";
-import {
-  createInitialRailMotionState,
-  prefersReducedMotion,
-  RAIL_MOVE_FALLBACK_BUFFER_MS,
-  railMoveDurationMs,
-  reduceRailMotionState,
-  settleRailMotionState,
-} from "./preview-rail-motion";
+import { previewRailWidth, useRailMotion } from "./preview-rail-motion";
 import {
   PanelResizeHandle,
   PREVIEW_RAIL_WIDTH_STORAGE_KEY,
@@ -188,13 +178,20 @@ export function PreviewRail({
   const [isWide, setIsWide] = useState(false);
   const {
     preferredWidth,
-    resizing,
+    cancelResize,
     onResizeStart,
   } = usePanelWidth(
     DEFAULT_RAIL_WIDTH,
     MIN_CLAMPED_RAIL_WIDTH,
     WIDE_RAIL_TARGET,
-    { storageKey: PREVIEW_RAIL_WIDTH_STORAGE_KEY, storedMax: WIDE_RAIL_TARGET },
+    {
+      storageKey: PREVIEW_RAIL_WIDTH_STORAGE_KEY,
+      storedMax: WIDE_RAIL_TARGET,
+      onPreviewWidth: (width, phase) => {
+        previewRailWidth(shellRef.current, panelRef.current, width, phase);
+        if (phase === "commit" && isWide) setIsWide(false);
+      },
+    },
   );
 
   // Measure host and resolve Split vs Overlay (721px Monoid threshold) with lossless preference.
@@ -213,7 +210,7 @@ export function PreviewRail({
   });
   const targetWidth = layout.renderedWidth;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onOverlayStateChange?.({
       open: isOpen,
       isOverlay: isOpen && layout.isOverlay,
@@ -242,6 +239,7 @@ export function PreviewRail({
   });
   useEffect(() => {
     const prev = prevOpenStateRef.current;
+    if (prev.sessionId !== sessionId && !isOpen) setIsWide(false);
     if (prev.sessionId === sessionId && prev.open && !isOpen) {
       const persistentId = resolvePersistentSessionId(sessionId);
       setDismissedSessions((map) => {
@@ -253,30 +251,17 @@ export function PreviewRail({
     prevOpenStateRef.current = { sessionId, open: isOpen };
   }, [isOpen, sessionId, setDismissedSessions]);
 
-  const [motionState, setMotionState] = useState(() =>
-    createInitialRailMotionState({
-      sessionId,
-      open: isOpen,
-      active: normalizedActive,
-      targetWidth,
-    }),
-  );
-
-  const nextMotionState = reduceRailMotionState(motionState, {
+  const { motion: activeMotion, innerWidth, shellStyle, snap } = useRailMotion({
     sessionId,
     open: isOpen,
     active: normalizedActive,
     targetWidth,
-    reducedMotion: prefersReducedMotion(),
     instantClose,
+    panelRef,
+    cancelResize,
+    isOverlay: layout.isOverlay,
+    snap: layout.snap,
   });
-  if (nextMotionState !== motionState) {
-    setMotionState(nextMotionState);
-    if (motionState.sessionId !== sessionId && !isOpen && isWide) {
-      setIsWide(false);
-    }
-  }
-  const activeMotion = nextMotionState;
   const displayPanel = activeMotion.displayedPanel
     ? normalizePreviewPanel(activeMotion.displayedPanel)
     : null;
@@ -308,13 +293,25 @@ export function PreviewRail({
     }));
   };
 
-  useEffect(() => {
-    if (!isMounted) return;
-    const activeTab = tabsRef.current?.querySelector<HTMLElement>('[data-active="true"]');
-    if (activeTab && typeof activeTab.scrollIntoView === "function") {
-      activeTab.scrollIntoView({ inline: "nearest", block: "nearest" });
-    }
-  }, [displayPanel, isMounted]);
+  useLayoutEffect(() => {
+    if (!isOpen || displayPanel !== "find") return;
+    // Focus before FindTab selects the text on the next frame. Otherwise
+    // WebKit can scroll a clipped ancestor to reveal the translated input.
+    panelRef.current?.querySelector<HTMLInputElement>('[role="search"] input')
+      ?.focus({ preventScroll: true });
+  }, [displayPanel, isOpen, findTab?.focusNonce]);
+
+  useLayoutEffect(() => {
+    const tabs = tabsRef.current;
+    if (!isOpen || !tabs || tabs.scrollWidth <= tabs.clientWidth) return;
+    const activeTab = tabs.querySelector<HTMLElement>('[data-active="true"]');
+    if (!activeTab) return;
+    // Scroll this strip only. scrollIntoView would also move the host.
+    const strip = tabs.getBoundingClientRect();
+    const tab = activeTab.getBoundingClientRect();
+    if (tab.left < strip.left) tabs.scrollLeft += tab.left - strip.left;
+    else if (tab.right > strip.right) tabs.scrollLeft += tab.right - strip.right;
+  }, [displayPanel, isOpen, innerWidth]);
 
   const handleTabsWheel = (event: WheelEvent<HTMLDivElement>) => {
     const el = tabsRef.current;
@@ -343,80 +340,6 @@ export function PreviewRail({
     });
   }, [isOpen, layout.isOverlay, onClose]);
 
-  // Safety fallback when transitionend is suppressed (background tab, jsdom, or zero-delta).
-  useEffect(() => {
-    if (activeMotion.phase !== "opening" && activeMotion.phase !== "closing") return;
-    const timer = window.setTimeout(() => {
-      setMotionState((current) => settleRailMotionState(current));
-    }, activeMotion.durationMs + RAIL_MOVE_FALLBACK_BUFFER_MS);
-    return () => window.clearTimeout(timer);
-  }, [activeMotion.phase, activeMotion.durationMs, activeMotion.sessionId]);
-
-  // Re-enable transitions after a cross-session snap has committed and painted.
-  useEffect(() => {
-    if (!activeMotion.snap) return;
-    if (typeof window.requestAnimationFrame !== "function") {
-      setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
-      return;
-    }
-    let innerRaf = 0;
-    const outerRaf = window.requestAnimationFrame(() => {
-      innerRaf = window.requestAnimationFrame(() => {
-        setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
-      });
-    });
-    return () => {
-      window.cancelAnimationFrame(outerRaf);
-      if (innerRaf) window.cancelAnimationFrame(innerRaf);
-    };
-  }, [activeMotion.snap]);
-
-  const handleShellTransitionEnd = useCallback(
-    (event: ReactTransitionEvent<HTMLDivElement>) => {
-      if (event.target !== shellRef.current || event.propertyName !== "width") return;
-      setMotionState((current) => settleRailMotionState(current));
-    },
-    [],
-  );
-
-  const handleWideToggle = useCallback(() => {
-    if (!layout.canToggleWide) return;
-    const nextWide = !isWide;
-    const nextLayout = resolveRightPanelLayout({
-      hostWidth: layout.hostWidth,
-      preferredWidth,
-      isWide: nextWide,
-      variant: layout.effectiveVariant,
-      fallbackWidth: DEFAULT_RAIL_WIDTH,
-      minPanelWidth: MIN_CLAMPED_RAIL_WIDTH,
-      maxPanelWidth: WIDE_RAIL_TARGET,
-      wideTargetWidth: WIDE_RAIL_TARGET,
-    });
-    const durationMs = railMoveDurationMs(Math.abs(nextLayout.renderedWidth - targetWidth));
-    setIsWide(nextWide);
-    setMotionState((current) => ({ ...current, durationMs }));
-  }, [isWide, layout.canToggleWide, layout.effectiveVariant, layout.hostWidth, preferredWidth, targetWidth]);
-
-  const handleResizePointerDown = useCallback(
-    (event: ReactPointerEvent) => {
-      if (!layout.resizable) return;
-      if (isWide) setIsWide(false);
-      setMotionState((current) =>
-        current.phase === "opening" ? settleRailMotionState(current) : current,
-      );
-      onResizeStart(event, targetWidth, layout.maxSplitWidth);
-    },
-    [isWide, layout.maxSplitWidth, layout.resizable, onResizeStart, targetWidth],
-  );
-
-  const innerWidth = activeMotion.lockedWidth ?? targetWidth;
-  const shellWidth = activeMotion.open ? targetWidth : 0;
-  const shellSnap = activeMotion.snap || layout.snap;
-  const shellStyle = {
-    width: shellWidth,
-    flexBasis: layout.isOverlay ? 0 : shellWidth,
-    "--h-rail-move-duration": `${activeMotion.durationMs}ms`,
-  } as CSSProperties;
   const subagentActive = subagentTab?.activeCount ?? 0;
 
   return (
@@ -426,12 +349,10 @@ export function PreviewRail({
       data-testid="preview-rail-shell"
       data-state={activeMotion.phase}
       data-overlay={layout.isOverlay ? "true" : undefined}
-      data-resizing={resizing ? "true" : undefined}
-      data-snap={shellSnap ? "true" : undefined}
+      data-snap={snap ? "true" : undefined}
       aria-hidden={!activeMotion.open ? "true" : undefined}
       inert={!activeMotion.open || undefined}
       style={shellStyle}
-      onTransitionEnd={handleShellTransitionEnd}
     >
       {isMounted && displayPanel ? (
         <aside
@@ -441,14 +362,12 @@ export function PreviewRail({
           data-wide={!layout.isOverlay && innerWidth >= 700 ? "true" : undefined}
           data-compact={innerWidth < 420 ? "true" : undefined}
           data-overlay={layout.isOverlay ? "true" : undefined}
-          data-resizing={resizing ? "true" : undefined}
           style={{ width: innerWidth }}
         >
-          {activeMotion.open && layout.resizable ? (
+          {activeMotion.phase === "open" && layout.resizable ? (
             <PanelResizeHandle
               ariaLabel="调整预览面板宽度"
-              resizing={resizing}
-              onPointerDown={handleResizePointerDown}
+              onPointerDown={(event) => onResizeStart(event, targetWidth, layout.maxSplitWidth)}
             />
           ) : null}
           <header className={s.header}>
@@ -521,7 +440,7 @@ export function PreviewRail({
                     aria-pressed={isWide}
                     title={isWide ? "收起宽屏" : "宽屏展开"}
                     data-testid="preview-rail-wide-toggle"
-                    onClick={handleWideToggle}
+                    onClick={() => setIsWide((wide) => !wide)}
                   >
                     {isWide ? (
                       <>

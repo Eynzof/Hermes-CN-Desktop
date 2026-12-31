@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
-  type TransitionEvent as ReactTransitionEvent,
-} from "react";
+import { useEffect, useRef } from "react";
 import { ChatPreviewRailIcon } from "@hermes/icons";
 import type {
   GroupDriverStatus,
@@ -20,13 +12,7 @@ import {
   isEditableTarget,
   registerGlobalShortcut,
 } from "@/lib/shortcut-registry";
-import {
-  createInitialRailMotionState,
-  prefersReducedMotion,
-  RAIL_MOVE_FALLBACK_BUFFER_MS,
-  reduceRailMotionState,
-  settleRailMotionState,
-} from "@/components/chat/preview-rail/preview-rail-motion";
+import { previewRailWidth, useRailMotion } from "@/components/chat/preview-rail/preview-rail-motion";
 import shellStyles from "@/components/chat/preview-rail/preview-rail-shell.module.css";
 import type {
   GroupAggregatedAttachment,
@@ -79,11 +65,16 @@ export function GroupCollabRail({
   onDisbanded,
 }: GroupCollabRailProps) {
   const shellRef = useRef<HTMLDivElement>(null);
-  const { preferredWidth, resizing, onResizeStart } = usePanelWidth(
+  const panelRef = useRef<HTMLElement>(null);
+  const { preferredWidth, cancelResize, onResizeStart } = usePanelWidth(
     DEFAULT_WIDTH,
     MIN_WIDTH,
     MAX_WIDTH,
-    { storedMax: MAX_WIDTH },
+    {
+      storageKey: "hermes:group-collab-rail:width",
+      storedMax: MAX_WIDTH,
+      onPreviewWidth: (width, phase) => previewRailWidth(shellRef.current, panelRef.current, width, phase),
+    },
   );
   const layout = useRightPanelLayout({
     containerRef: shellRef,
@@ -96,55 +87,17 @@ export function GroupCollabRail({
   });
   const targetWidth = layout.renderedWidth;
 
-  // Reuse PreviewRail's exact smooth open/close state machine.
-  const panelKey = open ? "files" : null;
-  const [motionState, setMotionState] = useState(() =>
-    createInitialRailMotionState({
-      sessionId: room.room_id,
-      open,
-      active: panelKey,
-      targetWidth,
-    }),
-  );
-
-  const nextMotionState = reduceRailMotionState(motionState, {
+  const { motion: activeMotion, innerWidth, shellStyle, snap } = useRailMotion({
     sessionId: room.room_id,
     open,
-    active: panelKey,
+    active: open ? "files" : null,
     targetWidth,
-    reducedMotion: prefersReducedMotion(),
+    panelRef,
+    cancelResize,
+    isOverlay: layout.isOverlay,
+    snap: layout.snap,
   });
-  if (nextMotionState !== motionState) {
-    setMotionState(nextMotionState);
-  }
-  const activeMotion = nextMotionState;
   const isMounted = activeMotion.phase !== "closed";
-
-  useEffect(() => {
-    if (activeMotion.phase !== "opening" && activeMotion.phase !== "closing") return;
-    const timer = window.setTimeout(() => {
-      setMotionState((current) => settleRailMotionState(current));
-    }, activeMotion.durationMs + RAIL_MOVE_FALLBACK_BUFFER_MS);
-    return () => window.clearTimeout(timer);
-  }, [activeMotion.phase, activeMotion.durationMs, activeMotion.sessionId]);
-
-  useEffect(() => {
-    if (!activeMotion.snap) return;
-    if (typeof window.requestAnimationFrame !== "function") {
-      setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
-      return;
-    }
-    let innerRaf = 0;
-    const outerRaf = window.requestAnimationFrame(() => {
-      innerRaf = window.requestAnimationFrame(() => {
-        setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
-      });
-    });
-    return () => {
-      window.cancelAnimationFrame(outerRaf);
-      if (innerRaf) window.cancelAnimationFrame(innerRaf);
-    };
-  }, [activeMotion.snap]);
 
   useEffect(() => {
     if (!open || !onClose) return;
@@ -165,34 +118,6 @@ export function GroupCollabRail({
     });
   }, [layout.isOverlay, open, onClose]);
 
-  const handleShellTransitionEnd = useCallback(
-    (event: ReactTransitionEvent<HTMLDivElement>) => {
-      if (event.target !== shellRef.current || event.propertyName !== "width") return;
-      setMotionState((current) => settleRailMotionState(current));
-    },
-    [],
-  );
-
-  const handleResizePointerDown = useCallback(
-    (event: ReactPointerEvent) => {
-      if (!layout.resizable) return;
-      setMotionState((current) =>
-        current.phase === "opening" ? settleRailMotionState(current) : current,
-      );
-      onResizeStart(event, targetWidth, layout.maxSplitWidth);
-    },
-    [layout.maxSplitWidth, layout.resizable, onResizeStart, targetWidth],
-  );
-
-  const innerWidth = activeMotion.lockedWidth ?? targetWidth;
-  const shellWidth = activeMotion.open ? targetWidth : 0;
-  const shellSnap = activeMotion.snap || layout.snap;
-  const shellStyle = {
-    width: shellWidth,
-    flexBasis: layout.isOverlay ? 0 : shellWidth,
-    "--h-rail-move-duration": `${activeMotion.durationMs}ms`,
-  } as CSSProperties;
-
   const fileCount = attachments.length + deliverables.length;
 
   return (
@@ -202,26 +127,25 @@ export function GroupCollabRail({
       data-testid="group-collab-rail-shell"
       data-state={activeMotion.phase}
       data-overlay={layout.isOverlay ? "true" : undefined}
-      data-resizing={resizing ? "true" : undefined}
-      data-snap={shellSnap ? "true" : undefined}
+      data-snap={snap ? "true" : undefined}
       aria-hidden={!activeMotion.open ? "true" : undefined}
       inert={!activeMotion.open || undefined}
       style={shellStyle}
-      onTransitionEnd={handleShellTransitionEnd}
     >
       {isMounted ? (
         <aside
+          ref={panelRef}
+          data-compact={innerWidth < 420 ? "true" : undefined}
           className={`${s.panel} ${shellStyles.inner}`}
           aria-label="群协作面板"
           data-testid="group-collab-rail"
           data-overlay={layout.isOverlay ? "true" : undefined}
           style={{ width: innerWidth }}
         >
-          {activeMotion.open && layout.resizable ? (
+          {activeMotion.phase === "open" && layout.resizable ? (
             <PanelResizeHandle
               ariaLabel="调整群协作面板宽度"
-              resizing={resizing}
-              onPointerDown={handleResizePointerDown}
+              onPointerDown={(event) => onResizeStart(event, targetWidth, layout.maxSplitWidth)}
             />
           ) : null}
 

@@ -397,6 +397,82 @@ describe("startFloatingScrollbars", () => {
     for (const spy of writes) expect(spy).toHaveBeenCalledTimes(60);
   });
 
+  it("ignores unrelated ancestor attributes without invalidating pane or origin", async () => {
+    mockMatchMedia(true);
+    cleanup = startFloatingScrollbars();
+    const { host, pane } = createScrollablePane();
+    pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    const [thumb] = activeThumbs(host);
+    const styles = vi.spyOn(window, "getComputedStyle");
+    const rect = vi.spyOn(pane, "getBoundingClientRect");
+    const origin = vi.spyOn(thumb.parentElement!, "getBoundingClientRect");
+    host.dataset.orderFrozen = "true";
+    document.body.dataset.disclosureAnimating = "true";
+    await Promise.resolve();
+    expect(rafQueue).toHaveLength(0);
+    pane.scrollTop = 120;
+    pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    expect(thumb.style.transform).toBe("translate3d(395px, 92px, 0)");
+    for (const spy of [styles, rect, origin]) expect(spy).not.toHaveBeenCalled();
+    delete document.body.dataset.disclosureAnimating;
+    host.dataset.sidebarVisible = "true";
+    await Promise.resolve();
+    flushRaf();
+    for (const spy of [styles, rect, origin]) expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["native", "wheel"])("defers pointer walks until 120ms after the last %s scroll", (source) => {
+    mockMatchMedia(true);
+    cleanup = startFloatingScrollbars();
+    const { pane } = createScrollablePane();
+    const other = createScrollablePane({ left: 500 });
+    const reads = vi.spyOn(other.child, "scrollHeight", "get");
+    const rect = vi.spyOn(other.pane, "getBoundingClientRect");
+    const scroll = () => {
+      if (source === "native") pane.dispatchEvent(new Event("scroll"));
+      else requestWheelFrame(() => ({ el: pane, top: 20, apply: () => { pane.scrollTop = 20; } }));
+    };
+    const point = (type: string) => other.child.dispatchEvent(
+      makePointerEvent(type, { clientX: 798, clientY: 150 }),
+    );
+    point("pointerover"); // queued before the scroll is committed
+    scroll();
+    flushRaf();
+    vi.advanceTimersByTime(80);
+    scroll();
+    flushRaf();
+    for (let i = 0; i < 10; i++) {
+      point("pointerover");
+      point("pointermove");
+      flushRaf();
+    }
+    vi.advanceTimersByTime(119);
+    flushRaf();
+    expect(reads).not.toHaveBeenCalled();
+    expect(rect).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    flushRaf();
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(activeThumbs(other.host)).toHaveLength(1);
+  });
+
+  it("tracks streaming content height even without a scroll or pane resize", () => {
+    mockMatchMedia(true);
+    const observed = mockResizeObservers();
+    cleanup = startFloatingScrollbars();
+    const { host, pane, child } = createScrollablePane();
+    pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    const [thumb] = activeThumbs(host);
+    const height = parseFloat(thumb.style.height);
+    Object.defineProperty(pane, "scrollHeight", { value: 2400 });
+    observed.get(child)!();
+    flushRaf();
+    expect(parseFloat(thumb.style.height)).toBeLessThan(height);
+  });
+
   it("mounts before measuring a transformed origin and refreshes geometry only on invalidation", async () => {
     mockMatchMedia(true);
     const observed = mockResizeObservers();
@@ -567,6 +643,7 @@ describe("startFloatingScrollbars", () => {
       (hoverInner ? outer : inner).pane.dispatchEvent(new Event("scroll"));
       flushRaf();
       hover.child.dispatchEvent(makePointerEvent("pointerover", { clientX: hoverInner ? 295 : 395, clientY: 150 }));
+      vi.advanceTimersByTime(120); // establish both thumbs after the scroll cooldown
       flushRaf();
       const outerThumb = activeThumbs(outer.host).find((node) => !inner.host.contains(node))!;
       expect(activeThumbs(inner.host)).toHaveLength(1);

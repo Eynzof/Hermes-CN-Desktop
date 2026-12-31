@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,8 @@ import type { SessionSummary } from "@hermes/protocol";
 import type { SessionVisualState } from "@/lib/session-activity";
 import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { ARCHIVE_COUNTDOWN_MS } from "./use-pending-archive-queue";
-import { WorkbenchSessionRow } from "./workbench-session-row";
+import { TITLE_EXPAND_DWELL_MS, WorkbenchSessionRow } from "./workbench-session-row";
+import { STATUS_TOOLTIP_DWELL_MS } from "./workbench-session-status-icon";
 
 function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -217,67 +219,99 @@ describe("WorkbenchSessionRow", () => {
     expect(customBadge.getAttribute("title")).toBe("MoA · Neon x Astra");
   });
 
-  it("renders status icon without native title attributes and portals custom tooltip to document.body", () => {
-    const sess = makeSession();
+  it("renders status icon without native title attributes and portals custom tooltip to document.body after 180ms hover dwell (immediate on focus)", () => {
+    vi.useFakeTimers();
+    try {
+      const sess = makeSession();
 
-    const { container } = render(
-      <WorkbenchSessionRow
-        session={sess}
-        visualState={completedVisual}
-        active={false}
-        summary="报告已生成并同步登记"
-        displayMode="standard"
-        pinned={false}
-        allowQuickArchive
-        onClick={vi.fn()}
-        onQuickArchive={vi.fn()}
-      />,
-    );
+      const { container } = render(
+        <WorkbenchSessionRow
+          session={sess}
+          visualState={completedVisual}
+          active={false}
+          summary="报告已生成并同步登记"
+          displayMode="standard"
+          pinned={false}
+          allowQuickArchive
+          onClick={vi.fn()}
+          onQuickArchive={vi.fn()}
+        />,
+      );
 
-    const statusIcon = container.querySelector(
-      '[data-session-status="recommended_archive"]',
-    ) as HTMLElement;
-    expect(statusIcon).not.toBeNull();
-    expect(statusIcon.getAttribute("role")).toBe("img");
-    expect(statusIcon.getAttribute("aria-label")).toBe("推荐归档");
-    // No native HTML title attribute on the icon or any of its ancestors (prevents macOS WebKit tooltip conflict)
-    expect(statusIcon.hasAttribute("title")).toBe(false);
-    let ancestor: HTMLElement | null = statusIcon.parentElement;
-    while (ancestor) {
-      expect(ancestor.hasAttribute("title")).toBe(false);
-      ancestor = ancestor.parentElement;
+      const statusIcon = container.querySelector(
+        '[data-session-status="recommended_archive"]',
+      ) as HTMLElement;
+      expect(statusIcon).not.toBeNull();
+      expect(statusIcon.getAttribute("role")).toBe("img");
+      expect(statusIcon.getAttribute("aria-label")).toBe("推荐归档");
+      // No native HTML title attribute on the icon or any of its ancestors (prevents macOS WebKit tooltip conflict)
+      expect(statusIcon.hasAttribute("title")).toBe(false);
+      let ancestor: HTMLElement | null = statusIcon.parentElement;
+      while (ancestor) {
+        expect(ancestor.hasAttribute("title")).toBe(false);
+        ancestor = ancestor.parentElement;
+      }
+
+      // Closed by default
+      expect(document.body.querySelector('[data-status-tooltip="true"]')).toBeNull();
+
+      // Brief hover <180ms + leave never opens tooltip
+      fireEvent.mouseEnter(statusIcon);
+      act(() => {
+        vi.advanceTimersByTime(STATUS_TOOLTIP_DWELL_MS - 40);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.mouseLeave(statusIcon);
+      act(() => {
+        vi.advanceTimersByTime(STATUS_TOOLTIP_DWELL_MS);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+
+      // Scroll during dwell cancels pending tooltip
+      fireEvent.mouseEnter(statusIcon);
+      act(() => {
+        vi.advanceTimersByTime(STATUS_TOOLTIP_DWELL_MS - 40);
+      });
+      fireEvent.scroll(container);
+      act(() => {
+        vi.advanceTimersByTime(STATUS_TOOLTIP_DWELL_MS);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+
+      // Hover for full 180ms opens tooltip portaled directly under document.body (outside .rowSlot)
+      fireEvent.mouseEnter(statusIcon);
+      act(() => {
+        vi.advanceTimersByTime(STATUS_TOOLTIP_DWELL_MS);
+      });
+      const hoveredTooltip = screen.getByRole("tooltip");
+      expect(hoveredTooltip.parentElement).toBe(document.body);
+      expect(container.contains(hoveredTooltip)).toBe(false);
+      expect(hoveredTooltip.textContent).toBe("推荐归档");
+      expect(statusIcon.getAttribute("aria-describedby")).toBe(hoveredTooltip.id);
+
+      // Mouse leave dismisses tooltip immediately
+      fireEvent.mouseLeave(statusIcon);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(statusIcon.getAttribute("aria-describedby")).toBeNull();
+
+      // Focus opens tooltip immediately (0ms) and scroll dismisses it immediately (capture phase)
+      fireEvent.focus(statusIcon);
+      expect(screen.getByRole("tooltip").textContent).toBe("推荐归档");
+      fireEvent.scroll(container);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+
+      // Focus + blur dismisses tooltip
+      fireEvent.focus(statusIcon);
+      expect(screen.getByRole("tooltip").textContent).toBe("推荐归档");
+      fireEvent.blur(statusIcon);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    } finally {
+      vi.useRealTimers();
     }
-
-    // Closed by default
-    expect(document.body.querySelector('[data-status-tooltip="true"]')).toBeNull();
-
-    // Hover opens tooltip portaled directly under document.body (outside .rowSlot)
-    fireEvent.mouseEnter(statusIcon);
-    const hoveredTooltip = screen.getByRole("tooltip");
-    expect(hoveredTooltip.parentElement).toBe(document.body);
-    expect(container.contains(hoveredTooltip)).toBe(false);
-    expect(hoveredTooltip.textContent).toBe("推荐归档");
-    expect(statusIcon.getAttribute("aria-describedby")).toBe(hoveredTooltip.id);
-
-    // Mouse leave dismisses tooltip immediately
-    fireEvent.mouseLeave(statusIcon);
-    expect(screen.queryByRole("tooltip")).toBeNull();
-    expect(statusIcon.getAttribute("aria-describedby")).toBeNull();
-
-    // Focus opens tooltip and scroll dismisses it immediately (capture phase)
-    fireEvent.focus(statusIcon);
-    expect(screen.getByRole("tooltip").textContent).toBe("推荐归档");
-    fireEvent.scroll(container);
-    expect(screen.queryByRole("tooltip")).toBeNull();
-
-    // Focus + blur dismisses tooltip
-    fireEvent.focus(statusIcon);
-    expect(screen.getByRole("tooltip").textContent).toBe("推荐归档");
-    fireEvent.blur(statusIcon);
-    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("flips portaled status tooltip above the trigger when near the bottom viewport edge", () => {
+    vi.useFakeTimers();
     const sess = makeSession();
     const origInnerHeight = window.innerHeight;
     const origInnerWidth = window.innerWidth;
@@ -313,17 +347,22 @@ describe("WorkbenchSessionRow", () => {
       });
 
       fireEvent.mouseEnter(statusIcon);
+      act(() => {
+        vi.advanceTimersByTime(STATUS_TOOLTIP_DWELL_MS);
+      });
       const tooltipEl = screen.getByRole("tooltip");
       expect(tooltipEl.getAttribute("data-placement")).toBe("top");
       expect(Number.parseInt(tooltipEl.style.top, 10)).toBeLessThan(372);
       expect(Number.parseInt(tooltipEl.style.left, 10)).toBeGreaterThanOrEqual(8);
     } finally {
+      vi.useRealTimers();
       Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
       Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
     }
   });
 
-  it("P0-3: reveals portaled title chip only on truncated title hover, anchors clear of quick-archive actions, clamps to viewport, and hides on sidebar collapse", () => {
+  it("P0-3: reveals portaled title chip only after 180ms truncated title hover, anchors clear of quick-archive actions, clamps to viewport, and hides on sidebar collapse", () => {
+    vi.useFakeTimers();
     const longTitle = "超长会话标题用于验证侧边栏截断后悬停原位向右展开芯片功能";
     const sess = makeSession({ title: longTitle });
     const store = createStore();
@@ -361,13 +400,16 @@ describe("WorkbenchSessionRow", () => {
       Object.defineProperty(titleEl, "clientWidth", { configurable: true, value: 240 });
       Object.defineProperty(titleEl, "scrollWidth", { configurable: true, value: 200 });
       fireEvent.mouseEnter(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
       expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
       fireEvent.mouseLeave(titleEl);
 
-      // 2. Truncated -> hovering row outside titleEl or archiveBtn does NOT open chip
+      // 2. Truncated -> brief hover <180ms mounts 0 title chips
       Object.defineProperty(titleEl, "clientWidth", { configurable: true, value: 140 });
       Object.defineProperty(titleEl, "scrollWidth", { configurable: true, value: 360 });
-      vi.spyOn(titleEl, "getBoundingClientRect").mockReturnValue({
+      const rectSpy = vi.spyOn(titleEl, "getBoundingClientRect").mockReturnValue({
         x: 96,
         y: 120,
         left: 96,
@@ -379,11 +421,42 @@ describe("WorkbenchSessionRow", () => {
         toJSON: () => ({}),
       });
 
+      fireEvent.mouseEnter(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS - 40);
+      });
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+      fireEvent.mouseLeave(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+      expect(rectSpy).toHaveBeenCalledTimes(0);
+
+      // Scroll during dwell cancels timer with 0 layout measurements
+      fireEvent.mouseEnter(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS - 40);
+      });
+      fireEvent.scroll(container);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+      expect(rectSpy).toHaveBeenCalledTimes(0);
+
+      // Hovering row outside titleEl or archiveBtn does NOT open chip
       fireEvent.mouseEnter(row);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
       expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
 
-      // Hovering titleEl opens portaled chip strictly above the row (never covering archiveBtn) & clamped to viewport
+      // Hovering titleEl for 180ms opens portaled chip strictly above the row (never covering archiveBtn) & clamped to viewport
       fireEvent.mouseEnter(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
       const chip = document.body.querySelector('[data-testid="session-title-expand-chip"]') as HTMLElement;
       expect(chip).not.toBeNull();
       expect(chip.parentElement).toBe(document.body);
@@ -403,12 +476,18 @@ describe("WorkbenchSessionRow", () => {
 
       // Dismisses immediately on capture-phase scroll
       fireEvent.mouseEnter(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
       expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
       fireEvent.scroll(container);
       expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
 
       // Dismisses immediately when sidebar collapses out of view
       fireEvent.mouseEnter(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
       expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
       act(() => {
         store.set(sidebarPeekingAtom, false);
@@ -421,6 +500,9 @@ describe("WorkbenchSessionRow", () => {
         store.set(sidebarCollapsedAtom, false);
       });
       fireEvent.mouseEnter(titleEl);
+      act(() => {
+        vi.advanceTimersByTime(TITLE_EXPAND_DWELL_MS);
+      });
       expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
       rerender(
         <JotaiProvider store={store}>
@@ -440,9 +522,41 @@ describe("WorkbenchSessionRow", () => {
       );
       expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
     } finally {
+      vi.useRealTimers();
       Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
       Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
     }
+  });
+
+  it("causes 0 re-renders of resting rows when sidebarCollapsedAtom or sidebarPeekingAtom toggles", () => {
+    const store = createStore();
+    const sess = makeSession();
+    const onRowRender = vi.fn();
+
+    render(
+      <JotaiProvider store={store}>
+        <Profiler id="session-row" onRender={onRowRender}>
+          <WorkbenchSessionRow
+            session={sess}
+            visualState={completedVisual}
+            active={false}
+            summary="静息行不订阅侧栏折叠状态"
+            displayMode="standard"
+            pinned={false}
+            onClick={vi.fn()}
+          />
+        </Profiler>
+      </JotaiProvider>,
+    );
+
+    onRowRender.mockClear();
+    act(() => {
+      store.set(sidebarCollapsedAtom, true);
+      store.set(sidebarPeekingAtom, true);
+      store.set(sidebarPeekingAtom, false);
+      store.set(sidebarCollapsedAtom, false);
+    });
+    expect(onRowRender).toHaveBeenCalledTimes(0);
   });
 
   it("H270d RC3-BLK-01: clicking the more-actions button passes anchorTop (rect.top) to onOpenMenu", () => {

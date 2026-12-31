@@ -61,6 +61,8 @@ function AppShellLayout({ children }: AppShellProps) {
   const collapsed = useAtomValue(sidebarCollapsedAtom);
   const [peeking, setPeeking] = useAtom(sidebarPeekingAtom);
   const edgePeekEnabled = useFeatureEnabled("sidebarEdgePeek");
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const resizeHandleRef = useRef<HTMLDivElement | null>(null);
   const sidebarSlotRef = useRef<HTMLDivElement | null>(null);
   const edgePeekZoneRef = useRef<HTMLDivElement | null>(null);
   const peekLeaveTimerRef = useRef<number | null>(null);
@@ -72,7 +74,7 @@ function AppShellLayout({ children }: AppShellProps) {
     resizing,
     onResizeStart,
     onResizeReset,
-  } = useSidebarWidth();
+  } = useSidebarWidth({ shellRef, handleRef: resizeHandleRef });
 
   useRememberTopTabPath(activeProfile);
 
@@ -233,6 +235,7 @@ function AppShellLayout({ children }: AppShellProps) {
 
   return (
     <div
+      ref={shellRef}
       className={s.shell}
       style={shellStyle}
       data-testid="app-shell"
@@ -268,6 +271,7 @@ function AppShellLayout({ children }: AppShellProps) {
         <AppSidebar />
         {!collapsed ? (
           <div
+            ref={resizeHandleRef}
             className={s.sidebarResizeHandle}
             role="separator"
             aria-orientation="vertical"

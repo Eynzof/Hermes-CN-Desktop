@@ -281,6 +281,58 @@ describe("H124/H160 Keep-Alive TimelinePool and server upward loading", () => {
     expect(container.querySelector('[data-pool-key="work:shared-id"]')).toBeNull();
   });
 
+  it("locks inactive pooled slot width to last active pixel width and unlocks on reactivation", () => {
+    const msgsA = makeChatMessages("lock-a", 4);
+    const msgsB = makeChatMessages("lock-b", 4);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-part") === "timeline-pool-slot") {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          right: 760,
+          bottom: 600,
+          width: 760,
+          height: 600,
+          toJSON: () => ({}),
+        };
+      }
+      return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) };
+    });
+
+    try {
+      const { container, rerender } = render(
+        <MemoryRouter>
+          <TimelinePool activeKey="default:lock-a" layoutKey="standard" activeProps={{ messages: msgsA }} />
+        </MemoryRouter>,
+      );
+
+      const slotA = container.querySelector('[data-pool-key="default:lock-a"]') as HTMLElement;
+      expect(slotA.style.width).toBe("");
+
+      // Switch to B: A becomes inactive and locks to 760px
+      rerender(
+        <MemoryRouter>
+          <TimelinePool activeKey="default:lock-b" layoutKey="standard" activeProps={{ messages: msgsB }} />
+        </MemoryRouter>,
+      );
+      expect(slotA.getAttribute("data-pool-active")).toBe("false");
+      expect(slotA.style.width).toBe("760px");
+
+      // Switch back to A: A unlocks width to resume fluid resizing
+      rerender(
+        <MemoryRouter>
+          <TimelinePool activeKey="default:lock-a" layoutKey="standard" activeProps={{ messages: msgsA }} />
+        </MemoryRouter>,
+      );
+      expect(slotA.getAttribute("data-pool-active")).toBe("true");
+      expect(slotA.style.width).toBe("");
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
   it("anchors to trailing window when cold session transitions from empty loading state to 120 messages", () => {
     const { container, rerender } = render(
       <MemoryRouter>

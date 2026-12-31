@@ -65,8 +65,8 @@
 }
 
 .completed {
-  color: var(--h-session-status-completed);
-  --status-tint: var(--h-session-status-completed-tint);
+  color: var(--h-status-success);
+  --status-tint: var(--h-color-success-bg);
 }
 
 .pinnedCompleted {
@@ -100,7 +100,7 @@
   opacity: 0.52;
 }
 
-/* Error row hover-to-archive glyph swap: crisp red circle-x at rest, archive tray on button hover/focus. */
+/* Hover-to-archive glyph swap for completed/error rows: status glyph at rest, archive tray on button hover/focus. */
 .glyphLayer {
   position: absolute;
   inset: 0;
@@ -114,13 +114,13 @@
   opacity: 0;
 }
 
-.errorSwappable:hover:not(:disabled) .primaryGlyphLayer,
-.errorSwappable:focus-visible:not(:disabled) .primaryGlyphLayer {
+.swappable:hover:not(:disabled) .primaryGlyphLayer,
+.swappable:focus-visible:not(:disabled) .primaryGlyphLayer {
   opacity: 0;
 }
 
-.errorSwappable:hover:not(:disabled) .hoverArchiveLayer,
-.errorSwappable:focus-visible:not(:disabled) .hoverArchiveLayer {
+.swappable:hover:not(:disabled) .hoverArchiveLayer,
+.swappable:focus-visible:not(:disabled) .hoverArchiveLayer {
   opacity: 1;
 }
 

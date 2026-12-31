@@ -77,10 +77,14 @@
   transform-origin: right center;
   transform: scaleX(var(--tick-wave-scale, var(--tick-base-scale, 0.3333)))
     scaleY(calc(0.85 + var(--tick-wave, 0) * 0.3));
-  will-change: transform;
   transition:
     transform var(--h-duration-instant) var(--h-ease-standard),
     border-color var(--h-duration-instant) var(--h-ease-standard);
+}
+
+.tickTrack:hover .tickLine,
+.tickTrack:focus-within .tickLine {
+  will-change: transform;
 }
 
 .tickButton[data-active="true"] .tickLine {

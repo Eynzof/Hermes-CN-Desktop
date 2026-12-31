@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -69,9 +70,55 @@ function dispatchPointerDown(target: HTMLElement, clientX: number, button = 0) {
   );
 }
 
-function dispatchPointerEvent(type: "pointermove" | "pointerup", clientX = 0) {
+function dispatchPointerEvent(
+  type: "pointermove" | "pointerup" | "pointercancel",
+  clientX = 0,
+) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX });
   window.dispatchEvent(event);
+}
+
+function RefDrivenSidebarWidthHarness({ onRender }: { onRender?: () => void }) {
+  onRender?.();
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const handleRef = useRef<HTMLDivElement | null>(null);
+  const {
+    paneWidth,
+    sidebarWidth,
+    maxSidebarWidth,
+    resizing,
+    onResizeStart,
+    onResizeReset,
+  } = useSidebarWidth({ shellRef, handleRef });
+
+  return (
+    <div
+      ref={shellRef}
+      data-testid="ref-harness-shell"
+      data-pane-width={paneWidth}
+      data-sidebar-width={sidebarWidth}
+      data-resizing={resizing ? "true" : "false"}
+      style={
+        {
+          "--h-workbench-pane-w": `${paneWidth}px`,
+          "--h-workbench-sidebar-w": `${sidebarWidth}px`,
+        } as React.CSSProperties
+      }
+    >
+      <div
+        ref={handleRef}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整侧边栏宽度"
+        aria-valuemin={MIN_WORKBENCH_PANE_WIDTH + WORKBENCH_RAIL_WIDTH}
+        aria-valuemax={maxSidebarWidth}
+        aria-valuenow={sidebarWidth}
+        data-testid="ref-sidebar-resize-handle"
+        onPointerDown={onResizeStart}
+        onDoubleClick={onResizeReset}
+      />
+    </div>
+  );
 }
 
 describe("useSidebarWidth", () => {
@@ -206,5 +253,89 @@ describe("useSidebarWidth", () => {
   it("ignores corrupted localStorage values and falls back to 320px", () => {
     window.localStorage.setItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY, "not-a-number");
     expect(readStoredWorkbenchPaneWidth()).toBe(320);
+  });
+
+  it("updates shellRef style and aria-valuenow directly with 0 mid-drag React renders and 0 :root writes/removals", () => {
+    const onRender = vi.fn();
+    const { unmount } = render(<RefDrivenSidebarWidthHarness onRender={onRender} />);
+    const shell = screen.getByTestId("ref-harness-shell");
+    const handle = screen.getByTestId("ref-sidebar-resize-handle");
+
+    const rootSetSpy = vi.spyOn(document.documentElement.style, "setProperty");
+    const rootRemoveSpy = vi.spyOn(document.documentElement.style, "removeProperty");
+
+    dispatchPointerDown(handle, 392);
+    expect(shell.getAttribute("data-resizing")).toBe("true");
+    // Reset counters after initial resizing=true render
+    onRender.mockClear();
+    rootSetSpy.mockClear();
+    rootRemoveSpy.mockClear();
+
+    act(() => {
+      dispatchPointerEvent("pointermove", 432);
+      dispatchPointerEvent("pointermove", 472);
+      dispatchPointerEvent("pointermove", 512);
+    });
+
+    expect(onRender).toHaveBeenCalledTimes(0);
+    expect(rootSetSpy).toHaveBeenCalledTimes(0);
+    expect(rootRemoveSpy).toHaveBeenCalledTimes(0);
+    expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe("440px");
+    expect(shell.style.getPropertyValue("--h-workbench-sidebar-w")).toBe("512px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("512");
+    expect(shell.getAttribute("data-pane-width")).toBe("320");
+
+    // Commits once on pointerup without removing :root vars
+    act(() => {
+      dispatchPointerEvent("pointerup", 512);
+    });
+    expect(shell.getAttribute("data-resizing")).toBe("false");
+    expect(shell.getAttribute("data-pane-width")).toBe("440");
+    expect(shell.getAttribute("data-sidebar-width")).toBe("512");
+    expect(window.localStorage.getItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY)).toBe("440");
+    expect(rootRemoveSpy).toHaveBeenCalledTimes(0);
+    expect(document.documentElement.style.getPropertyValue("--h-workbench-pane-w")).toBe("440px");
+    expect(document.documentElement.style.getPropertyValue("--h-workbench-sidebar-w")).toBe("512px");
+
+    // Only unmount removes :root CSS variables
+    unmount();
+    expect(rootRemoveSpy).toHaveBeenCalledWith("--h-workbench-pane-w");
+    expect(rootRemoveSpy).toHaveBeenCalledWith("--h-workbench-sidebar-w");
+  });
+
+  it("restores shellRef style and aria-valuenow without persisting on pointercancel or window blur", () => {
+    render(<RefDrivenSidebarWidthHarness />);
+    const shell = screen.getByTestId("ref-harness-shell");
+    const handle = screen.getByTestId("ref-sidebar-resize-handle");
+
+    dispatchPointerDown(handle, 392);
+    act(() => {
+      dispatchPointerEvent("pointermove", 472);
+    });
+    expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe("400px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("472");
+
+    act(() => {
+      dispatchPointerEvent("pointercancel", 472);
+    });
+    expect(shell.getAttribute("data-resizing")).toBe("false");
+    expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe("320px");
+    expect(shell.style.getPropertyValue("--h-workbench-sidebar-w")).toBe("392px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("392");
+    expect(window.localStorage.getItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY)).toBeNull();
+
+    // Window blur cancels drag similarly
+    dispatchPointerDown(handle, 392);
+    act(() => {
+      dispatchPointerEvent("pointermove", 452);
+    });
+    expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe("380px");
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(shell.getAttribute("data-resizing")).toBe("false");
+    expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe("320px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("392");
+    expect(window.localStorage.getItem(WORKBENCH_SIDEBAR_PANE_WIDTH_KEY)).toBeNull();
   });
 });

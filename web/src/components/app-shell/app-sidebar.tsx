@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { usePlatform } from "@hermes/shared-ui";
 import { detectHostOS, runtime, type HostOS, type RuntimePlatform } from "@/lib/runtime";
@@ -31,7 +31,7 @@ export function usesCompactRailBrand(
   return (platform === "tauri" || platform === "electron") && hostOs !== "macos";
 }
 
-export function AppSidebar() {
+function AppSidebarInner() {
   const location = useLocation();
   const activeTab = useActiveTopTab();
   const extensions = useWorkbenchExtensions();
@@ -128,3 +128,6 @@ export function AppSidebar() {
     </>
   );
 }
+
+export const AppSidebar = memo(AppSidebarInner);
+AppSidebar.displayName = "AppSidebar";

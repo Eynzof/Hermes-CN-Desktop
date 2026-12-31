@@ -212,20 +212,29 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
   });
 
   it("别的档案的对话标上档案名，点开时带上 ?profile=，不切换当前档案", () => {
-    state.sessions = [row("d1", "当前档案的对话", "default"), row("w1", "工作档案的对话", "work")];
-    renderSidebar();
+    vi.useFakeTimers();
+    try {
+      state.sessions = [row("d1", "当前档案的对话", "default"), row("w1", "工作档案的对话", "work")];
+      renderSidebar();
 
-    expect(screen.getByTitle("档案 work")).toBeTruthy();
-    expect(screen.queryByTitle("档案 default")).toBeNull();
+      expect(screen.getByTitle("档案 work")).toBeTruthy();
+      expect(screen.queryByTitle("档案 default")).toBeNull();
 
-    fireEvent.mouseEnter(screen.getByTitle("工作档案的对话"));
-    expect(state.prefetch).toHaveBeenLastCalledWith(expect.anything(), "work", "w1");
+      fireEvent.mouseEnter(screen.getByTitle("工作档案的对话"));
+      expect(state.prefetch).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(state.prefetch).toHaveBeenLastCalledWith(expect.anything(), "work", "w1");
 
-    fireEvent.click(screen.getByTitle("工作档案的对话"));
-    expect(screen.getByTestId("location").textContent).toBe("/tasks/w1?profile=work");
+      fireEvent.click(screen.getByTitle("工作档案的对话"));
+      expect(screen.getByTestId("location").textContent).toBe("/tasks/w1?profile=work");
 
-    fireEvent.click(screen.getByTitle("当前档案的对话"));
-    expect(screen.getByTestId("location").textContent).toBe("/tasks/d1");
+      fireEvent.click(screen.getByTitle("当前档案的对话"));
+      expect(screen.getByTestId("location").textContent).toBe("/tasks/d1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("别的档案存在中文档案名时，行尾展示中文档案名", () => {
@@ -615,12 +624,32 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
 
     onSidebarRender.mockClear();
 
-    // Sweep mouse across all rows so prefetchSessionMessages populates TanStack Query cache.
-    for (const sess of state.sessions) {
-      const rowEl = container.querySelector(`[data-session-id="${sess.id}"]`) as HTMLElement;
+    // Rapid hover + leave <150ms triggers 0 prefetch calls.
+    vi.useFakeTimers();
+    try {
+      for (const sess of state.sessions) {
+        const rowEl = container.querySelector(`[data-session-id="${sess.id}"]`) as HTMLElement;
+        act(() => {
+          fireEvent.mouseEnter(rowEl);
+          vi.advanceTimersByTime(100);
+          fireEvent.mouseLeave(rowEl);
+        });
+      }
       act(() => {
-        fireEvent.mouseEnter(rowEl);
+        vi.advanceTimersByTime(200);
       });
+      expect(state.prefetch).toHaveBeenCalledTimes(0);
+
+      // Dwelling 150ms on each row triggers prefetchSessionMessages to populate TanStack Query cache.
+      for (const sess of state.sessions) {
+        const rowEl = container.querySelector(`[data-session-id="${sess.id}"]`) as HTMLElement;
+        act(() => {
+          fireEvent.mouseEnter(rowEl);
+          vi.advanceTimersByTime(150);
+        });
+      }
+    } finally {
+      vi.useRealTimers();
     }
 
     // Prefetch did populate queryClient cache for fast click-to-open.

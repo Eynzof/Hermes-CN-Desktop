@@ -31,6 +31,19 @@ const INSET = FLOATING_SCROLLBAR_INSET_PX;
 const SIZE = FLOATING_SCROLLBAR_SIZE_PX;
 const NEAR = FLOATING_SCROLLBAR_NEAR_PX;
 
+const HOVER_COOLDOWN_MS = 120;
+const LAYOUT_ATTRIBUTES = [
+  "style", "class", "data-no-floating-scrollbar", "data-state", "data-overlay",
+  "data-sidebar-visible", "data-sidebar-collapsed", "data-preview-open",
+  "data-right-pane-open", "data-wide",
+];
+// Root density and scale can move a fixed pane without changing its size.
+const ROOT_LAYOUT_ATTRIBUTES = [...LAYOUT_ATTRIBUTES, "data-density", "data-scale"];
+
+function layoutAttributes(node: Element) {
+  return node === document.documentElement ? ROOT_LAYOUT_ATTRIBUTES : LAYOUT_ATTRIBUTES;
+}
+
 const SCROLLABLE_OVERFLOW_RE = /auto|scroll/;
 const GEOMETRY_TRANSITION_RE =
   /^(?:width|height|flex-basis|transform|left|right|top|bottom|(?:margin|padding|inset|grid-template)(?:-[a-z-]+)?)$/;
@@ -189,6 +202,8 @@ export function startFloatingScrollbars(): () => void {
   let dragging: { bar: Bar; cleanup: () => void } | null = null;
   let over: Element | null = null;
   let pointerMoved = false;
+  let scrollingUntil = 0;
+  let hoverTimer: number | undefined;
   // Swap the two sets at frame start so events during a read go to the next frame.
   let queued = new Set<Element>();
   let scrolled = new Set<Element>();
@@ -227,7 +242,17 @@ export function startFloatingScrollbars(): () => void {
     if (!el) return;
     const parent = el.parentElement;
     if (typeof ResizeObserver === "function") {
-      b.resize ??= new ResizeObserver(() => invalidate(b));
+      b.resize ??= new ResizeObserver((entries) => {
+        // Streaming changes content extents without moving the pane.
+        if (entries?.length && entries.every((entry) => entry.target === b.el?.firstElementChild)) {
+          requestBarFrame();
+        } else {
+          invalidate(b);
+        }
+      });
+      if (el !== document.scrollingElement && el.firstElementChild) {
+        b.resize.observe(el.firstElementChild);
+      }
     }
     if (typeof MutationObserver === "function") {
       b.changes ??= new MutationObserver((records) => {
@@ -241,7 +266,9 @@ export function startFloatingScrollbars(): () => void {
       if (node === el || (node !== document.body && node !== document.documentElement)) {
         b.resize?.observe(node);
       }
-      b.changes?.observe(node, { attributes: true, childList: node === parent });
+      b.changes?.observe(node, {
+        attributeFilter: layoutAttributes(node), childList: node === parent,
+      });
     }
   }
 
@@ -304,7 +331,9 @@ export function startFloatingScrollbars(): () => void {
       excluded.add(el);
       excludedChanges ??= new MutationObserver(clearExcluded);
       for (let node: Element | null = el; node; node = node.parentElement) {
-        excludedChanges.observe(node, { attributes: true, childList: node === el.parentElement });
+        excludedChanges.observe(node, {
+          attributeFilter: layoutAttributes(node), childList: node === el.parentElement,
+        });
       }
     }
     clearTimeout(excludedTimer);
@@ -344,6 +373,19 @@ export function startFloatingScrollbars(): () => void {
     const near = (pane.y.enabled && x >= pane.right - NEAR && el.scrollHeight > pane.y.size + 1) ||
       (pane.x.enabled && y >= pane.bottom - NEAR && el.scrollWidth > pane.x.size + 1);
     return near ? pane : null;
+  }
+
+  // Pointer events also fire as content moves under a stationary mouse. Keep
+  // only the latest hit and recheck once after scrolling stops, even if the
+  // pointer never moves again. A new scroll can extend the same timer.
+  function deferHover() {
+    const delay = scrollingUntil - performance.now();
+    if (delay <= 0) return false;
+    hoverTimer ??= window.setTimeout(() => {
+      hoverTimer = undefined;
+      if ((over || pointerMoved) && !deferHover()) requestBarFrame();
+    }, Math.ceil(delay));
+    return true;
   }
 
   function follow() {
@@ -415,19 +457,24 @@ export function startFloatingScrollbars(): () => void {
   const { request: requestBarFrame, disconnect } = observeScrollFrames((move) => {
     [scrolled, queued] = [queued, scrolled];
     queued.clear();
-    if (move) scrolled.add(move.el);
+    if (move) {
+      scrollingUntil = performance.now() + HOVER_COOLDOWN_MS;
+      scrolled.add(move.el);
+    }
     if (dragging?.bar.el) scrolled.add(dragging.bar.el);
     if (hover && !hover.isConnected) {
       hover = null;
       under = null;
-      if (pointer) over = document.elementFromPoint?.(pointer.x, pointer.y) ?? null;
+      if (pointer) pointerMoved = true;
     }
-    if (!dragging && (over || pointerMoved)) {
+    if (!dragging && (over || pointerMoved) && !deferHover()) {
+      if (over && !over.isConnected) over = null;
+      if (!over && !hover && pointer) over = document.elementFromPoint?.(pointer.x, pointer.y) ?? null;
       if (over) hover = scrollerOf(over);
       follow();
+      over = null;
+      pointerMoved = false;
     }
-    over = null;
-    pointerMoved = false;
     for (const el of scrolled) trackScroll(el);
     scrolled.clear();
     const writes = bars.map((b) => measureBar(b, move));
@@ -477,25 +524,27 @@ export function startFloatingScrollbars(): () => void {
     if (e.target.classList.contains(FLOATING_SCROLLBAR_THUMB_CLASS)) return;
     pointer = { x: e.clientX, y: e.clientY };
     over = e.target;
-    requestBarFrame();
+    if (!deferHover()) requestBarFrame();
   };
 
   const onPointerMove = (e: PointerEvent) => {
     if (dragging || e.pointerType !== "mouse") return;
     pointer = { x: e.clientX, y: e.clientY };
-    if (!hover) return;
+    if (!hover && !over) return;
     pointerMoved = true;
-    requestBarFrame();
+    if (!deferHover()) requestBarFrame();
   };
 
   const onPointerLeave = () => {
     hover = over = null;
+    pointerMoved = false;
     pointer = null;
     if (under) linger(under);
     under = null;
   };
 
   const onScroll = (e: Event) => {
+    scrollingUntil = performance.now() + HOVER_COOLDOWN_MS;
     const el = e.target === document ? document.scrollingElement : e.target instanceof Element ? e.target : null;
     if (!el || optedOut(el)) return;
     queued.add(el);
@@ -522,6 +571,7 @@ export function startFloatingScrollbars(): () => void {
 
   return () => {
     disconnect();
+    window.clearTimeout(hoverTimer);
     clearExcluded();
     dragging?.cleanup();
     for (const b of bars) {

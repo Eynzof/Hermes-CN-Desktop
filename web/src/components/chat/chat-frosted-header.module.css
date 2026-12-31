@@ -35,7 +35,6 @@
   gap: 12px;
   pointer-events: auto;
   -webkit-app-region: drag;
-  transition: padding-right var(--h-rail-move-duration, 350ms) var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1));
 }
 
 .header[data-preview-open="true"] .inner,
@@ -45,16 +44,6 @@
 
 .header[data-preview-overlay="true"] .inner {
   padding-right: var(--h-header-overlay-right-inset, 16px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .inner {
-    transition: none;
-  }
-}
-
-:global([data-reduced-motion]) .inner {
-  transition: none;
 }
 
 .titleGroup {

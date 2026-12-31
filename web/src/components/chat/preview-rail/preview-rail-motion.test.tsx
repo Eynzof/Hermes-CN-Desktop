@@ -20,16 +20,34 @@ import {
   settleRailMotionState,
 } from "./preview-rail-motion";
 
+const originalAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  if (originalAnimate) Object.defineProperty(HTMLElement.prototype, "animate", originalAnimate);
+  else Reflect.deleteProperty(HTMLElement.prototype, "animate");
   document.documentElement.removeAttribute("data-reduced-motion");
 });
 
-function createTransitionEndEvent(propertyName: string): Event {
-  const event = new Event("transitionend", { bubbles: true, cancelable: false });
-  Object.defineProperty(event, "propertyName", { value: propertyName });
-  return event;
+function mockSlides() {
+  const runs: Array<{
+    panel: HTMLElement;
+    frames: Keyframe[];
+    options: KeyframeAnimationOptions;
+    onfinish: (() => void) | null;
+    cancel: ReturnType<typeof vi.fn>;
+  }> = [];
+  Object.defineProperty(HTMLElement.prototype, "animate", {
+    configurable: true,
+    value(this: HTMLElement, frames: Keyframe[], options: KeyframeAnimationOptions) {
+      const run = { panel: this, frames, options, onfinish: null, cancel: vi.fn() };
+      runs.push(run);
+      return run;
+    },
+  });
+  return runs;
 }
 
 function StatefulRailHarness({
@@ -181,90 +199,99 @@ describe("PreviewRail Monoid Move spring math", () => {
 });
 
 describe("PreviewRail symmetric open/close lifecycle", () => {
-  it("opens and closes symmetrically without unmounting inner content at 0ms during close", () => {
+  it("commits layout once, slides only the opaque panel and keeps content mounted to the last frame", () => {
     vi.useFakeTimers();
+    const runs = mockSlides();
     render(<StatefulRailHarness />);
-
     const shell = screen.getByTestId("preview-rail-shell");
-    expect(shell.getAttribute("data-state")).toBe("closed");
+    const toggle = screen.getByTestId("toggle-rail");
     expect(shell.style.width).toBe("0px");
-    expect(screen.queryByRole("complementary", { name: "预览面板" })).toBeNull();
-
-    // Open: shell expands 0 -> 480px over 350ms, inner panel locked at 480px.
-    fireEvent.click(screen.getByTestId("toggle-rail"));
-    expect(shell.getAttribute("data-state")).toBe("opening");
+    fireEvent.click(toggle);
+    const panel = screen.getByRole("complementary", { name: "预览面板" });
+    const opening = runs[0];
+    expect(shell.dataset.state).toBe("opening");
     expect(shell.style.width).toBe("480px");
     expect(shell.style.flexBasis).toBe("480px");
-    const openDuration = shell.style.getPropertyValue("--h-rail-move-duration");
-    expect(openDuration).toBe("350ms");
-
-    const panel = screen.getByRole("complementary", { name: "预览面板" });
     expect(panel.style.width).toBe("480px");
-    expect(screen.getByText("验证动画收起期间内容不被提前卸载")).toBeTruthy();
+    expect(opening.panel).toBe(panel);
+    expect(opening.options).toMatchObject({ duration: 350, easing: "linear", fill: "both" });
+    expect(opening.frames).toHaveLength(29);
+    act(() => opening.onfinish?.());
+    expect(shell.dataset.state).toBe("open");
 
-    // Settle open on width transitionend.
-    fireEvent(shell, createTransitionEndEvent("width"));
-    expect(shell.getAttribute("data-state")).toBe("open");
-
-    // Close: shell shrinks 480 -> 0px with IDENTICAL duration; inner content stays mounted at 480px!
-    fireEvent.click(screen.getByTestId("toggle-rail"));
-    expect(shell.getAttribute("data-state")).toBe("closing");
-    expect(shell.style.width).toBe("0px");
+    fireEvent.click(toggle);
+    const closing = runs[1];
+    expect(shell.dataset.state).toBe("closing");
+    expect(shell.style.width).toBe("480px");
     expect(shell.style.flexBasis).toBe("0px");
-    const closeDuration = shell.style.getPropertyValue("--h-rail-move-duration");
-    expect(closeDuration).toBe(openDuration);
-
-    // At 0ms and halfway through (175ms), inner panel and content are STILL mounted at fixed 480px width.
+    expect(closing.panel).toBe(panel);
+    expect(closing.options).toEqual(opening.options);
+    expect(closing.frames).toHaveLength(opening.frames.length);
+    for (let i = 0; i < opening.frames.length; i++) {
+      const distance = 480 * railMoveEase(i / 28);
+      expect(opening.frames[i]).toEqual({ transform: `translate3d(${480 - distance}px, 0, 0)` });
+      expect(closing.frames[i]).toEqual({ transform: `translate3d(${distance}px, 0, 0)` });
+    }
     expect(screen.getByText("验证动画收起期间内容不被提前卸载")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(175));
+    expect(shell.dataset.state).toBe("closing");
+    expect(panel.isConnected).toBe(true);
     expect(panel.style.width).toBe("480px");
     expect(screen.queryByRole("separator", { name: "调整预览面板宽度" })).toBeNull();
-
-    act(() => {
-      vi.advanceTimersByTime(175);
-    });
-    expect(shell.getAttribute("data-state")).toBe("closing");
-    expect(screen.getByText("验证动画收起期间内容不被提前卸载")).toBeTruthy();
-
-    // Only after width transitionend completes does it unmount the inner panel.
-    fireEvent(shell, createTransitionEndEvent("width"));
-    expect(shell.getAttribute("data-state")).toBe("closed");
-    expect(screen.queryByRole("complementary", { name: "预览面板" })).toBeNull();
+    act(() => closing.onfinish?.());
+    expect(shell.dataset.state).toBe("closed");
+    expect(shell.style.width).toBe("0px");
+    expect(panel.isConnected).toBe(false);
   });
 
-  it("unmounts via safety fallback timer if transitionend never fires, and cancels unmount on mid-close reopen", () => {
+  it("samples a live reversal, ignores stale completion and falls back if WAAPI never finishes", () => {
     vi.useFakeTimers();
-    render(<StatefulRailHarness initialOpen initialPanel="subagents" />);
+    const runs = mockSlides();
+    vi.stubGlobal("DOMMatrix", class {
+      m41: number;
+      constructor(transform: string) {
+        expect(transform).toBe("matrix(1, 0, 0, 1, 120, 0)");
+        this.m41 = 120;
+      }
+    });
+    render(<StatefulRailHarness initialOpen />);
+    const toggle = screen.getByTestId("toggle-rail");
     const shell = screen.getByTestId("preview-rail-shell");
-    expect(shell.getAttribute("data-state")).toBe("open");
+    fireEvent.click(toggle);
+    const panel = runs[0].panel;
+    const staleFinish = runs[0].onfinish!;
+    panel.style.transform = "matrix(1, 0, 0, 1, 120, 0)";
+    fireEvent.click(toggle);
+    expect(runs[0].cancel).toHaveBeenCalledOnce();
+    expect(runs[1].frames[0].transform).toBe("translate3d(120px, 0, 0)");
+    expect(runs[1].options.duration).toBe(350 / 4);
+    expect(runs[1].panel).toBe(panel);
+    act(staleFinish);
+    expect(shell.dataset.state).toBe("opening");
+    fireEvent.click(toggle);
+    expect(runs[2].frames[0].transform).toBe("translate3d(120px, 0, 0)");
+    expect(runs[2].options.duration).toBe(350 * 3 / 4);
+    act(staleFinish);
+    expect(shell.dataset.state).toBe("closing");
+    act(() => vi.advanceTimersByTime(350 * 3 / 4 + RAIL_MOVE_FALLBACK_BUFFER_MS + 1));
+    expect(shell.dataset.state).toBe("closed");
+    expect(panel.isConnected).toBe(false);
+    expect(runs[2].cancel).toHaveBeenCalledOnce();
+  });
 
-    // Start closing, then reopen halfway through: must preserve DOM and cancel unmount.
+  it("settles immediately when Web Animations are unavailable", () => {
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: undefined });
+    render(<StatefulRailHarness />);
+    const shell = screen.getByTestId("preview-rail-shell");
     fireEvent.click(screen.getByTestId("toggle-rail"));
-    expect(shell.getAttribute("data-state")).toBe("closing");
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
+    expect(shell.dataset.state).toBe("open");
     fireEvent.click(screen.getByTestId("toggle-rail"));
-    expect(shell.getAttribute("data-state")).toBe("opening");
-    expect(screen.getByText("验证动画收起期间内容不被提前卸载")).toBeTruthy();
-
-    // Advance well past original close timer: panel must settle open, NOT unmount.
-    act(() => {
-      vi.advanceTimersByTime(350 + RAIL_MOVE_FALLBACK_BUFFER_MS + 50);
-    });
-    expect(shell.getAttribute("data-state")).toBe("open");
-    expect(screen.getByText("验证动画收起期间内容不被提前卸载")).toBeTruthy();
-
-    // Close again and rely solely on fallback timer.
-    fireEvent.click(screen.getByTestId("toggle-rail"));
-    expect(shell.getAttribute("data-state")).toBe("closing");
-    act(() => {
-      vi.advanceTimersByTime(350 + RAIL_MOVE_FALLBACK_BUFFER_MS);
-    });
-    expect(shell.getAttribute("data-state")).toBe("closed");
-    expect(screen.queryByText("验证动画收起期间内容不被提前卸载")).toBeNull();
+    expect(shell.dataset.state).toBe("closed");
+    expect(shell.querySelector("aside")).toBeNull();
   });
 
   it("snaps without cross-session close animation on session switch and respects reduced motion", () => {
+    const runs = mockSlides();
     render(<StatefulRailHarness initialOpen initialPanel="subagents" />);
     const shell = screen.getByTestId("preview-rail-shell");
     expect(shell.getAttribute("data-state")).toBe("open");
@@ -282,9 +309,12 @@ describe("PreviewRail symmetric open/close lifecycle", () => {
     fireEvent.click(screen.getByTestId("toggle-rail"));
     expect(shell.getAttribute("data-state")).toBe("closed");
     expect(screen.queryByText("验证动画收起期间内容不被提前卸载")).toBeNull();
+    expect(runs).toHaveLength(0);
   });
 
-  it("updates Move duration on wide mode toggle and disables transition on drag resize", () => {
+  it("commits wide mode once and restores it when a preview drag is cancelled", () => {
+    vi.useFakeTimers();
+    const runs = mockSlides();
     render(<StatefulRailHarness initialOpen initialPanel="subagents" />);
     const shell = screen.getByTestId("preview-rail-shell");
     const wideToggle = screen.getByTestId("preview-rail-wide-toggle");
@@ -297,12 +327,45 @@ describe("PreviewRail symmetric open/close lifecycle", () => {
 
     // Dragging the resize handle immediately sets data-resizing="true" on shell and inner panel.
     const handle = screen.getByRole("separator", { name: "调整预览面板宽度" });
-    fireEvent.pointerDown(handle, { clientX: 600 });
+    fireEvent(handle, new MouseEvent("pointerdown", { bubbles: true, clientX: 600 }));
     expect(shell.getAttribute("data-resizing")).toBe("true");
     expect(panel.getAttribute("data-resizing")).toBe("true");
-    fireEvent.pointerUp(window);
+    fireEvent(window, new MouseEvent("pointermove", { clientX: 1120 }));
+    act(() => vi.advanceTimersByTime(20));
+    expect(shell.style.width).toBe("400px");
+    expect(shell.style.flexBasis).toBe("400px");
+    expect(panel.style.width).toBe("400px");
+    expect(panel.dataset.wide).toBeUndefined();
+    expect(panel.dataset.compact).toBe("true");
+    fireEvent(window, new Event("blur"));
+    expect(shell.style.width).toBe(`${wideWidth}px`);
+    expect(panel.dataset.wide).toBe("true");
+    expect(panel.dataset.compact).toBeUndefined();
+    expect(wideToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(runs).toHaveLength(0);
     expect(shell.getAttribute("data-resizing")).toBeNull();
     expect(panel.getAttribute("data-resizing")).toBeNull();
+  });
+
+  it("cancels an unfinished drag before locking the closing panel", () => {
+    vi.useFakeTimers();
+    const runs = mockSlides();
+    render(<StatefulRailHarness initialOpen />);
+    const shell = screen.getByTestId("preview-rail-shell");
+    const handle = screen.getByRole("separator", { name: "调整预览面板宽度" });
+    fireEvent(handle, new MouseEvent("pointerdown", { bubbles: true, clientX: 600 }));
+    fireEvent(window, new MouseEvent("pointermove", { clientX: 300 }));
+    act(() => vi.advanceTimersByTime(20));
+    expect(shell.style.width).toBe("780px");
+    fireEvent.click(screen.getByTestId("toggle-rail"));
+    fireEvent(window, new MouseEvent("pointerup", { clientX: 300 }));
+    expect(shell.dataset.state).toBe("closing");
+    expect(shell.dataset.resizing).toBeUndefined();
+    expect(shell.style.flexBasis).toBe("0px");
+    expect(shell.style.width).toBe("480px");
+    expect(runs[0].panel.style.width).toBe("480px");
+    expect(runs[0].panel.dataset.wide).toBeUndefined();
+    expect(window.localStorage.getItem("hermes:preview-rail:width")).toBeNull();
   });
 
   it("P1-2: snaps immediately to closed (0px width/flexBasis) when instantClose is true so mutually exclusive CheckpointDrawer never squeezes chat", () => {

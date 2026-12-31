@@ -19,7 +19,7 @@
   flex: 1;
   min-height: 0;
   display: flex;
-  overflow: hidden;
+  overflow: clip;
 }
 
 .chatColumn {
@@ -28,7 +28,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: clip;
   container: chat-column / inline-size;
 }
 

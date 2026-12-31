@@ -1,12 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// 实机浏览器动画对称性验证：
-// 1. 打开与收起 PreviewRail 时，外层 shell 的 computed transitionDuration 与 transitionTimingFunction 完全一致
-//    （对齐 AFK-surf/monoid Move 临界阻尼弹簧 k=7.4，360–480px 动态分栏宽度下 move_ms=350ms）。
-// 2. 打开与收起中途帧几何位移对称，无过冲、无首帧跳变，且内层面板始终锁定当前分栏目标宽度不挤压重排。
-// 3. 收起过程不会在 0ms 提前卸载内层内容，仅在过渡完成后卸载。
-// 4. 拖拽调宽期间禁用过渡（transitionDuration === "0s"），宽屏切换顺滑，prefers-reduced-motion 立即降级。
-
 const NOW_SEC = Math.floor(Date.now() / 1000);
 const SESSION_ID = "rail-anim-symmetry-1";
 
@@ -144,194 +137,181 @@ async function installSessionFixtures(page: Page) {
 
 interface FrameSample {
   t: number;
-  shellWidth: number;
-  state: string | null;
-  overflow: string;
-  innerPresent: boolean;
+  state: string | undefined;
+  chatWidth: number;
   innerWidth: number | null;
+  shellWidth: number;
+  visible: number;
+  progress: number | null;
 }
 
-interface CaptureResult {
-  duration: string;
-  timingFunction: string;
-  property: string;
-  samples: FrameSample[];
-}
-
-function interpolateWidth(samples: FrameSample[], targetMs: number): number {
-  if (samples.length === 0) return 0;
-  if (targetMs <= samples[0]!.t) return samples[0]!.shellWidth;
-  for (let i = 1; i < samples.length; i += 1) {
-    const prev = samples[i - 1]!;
-    const curr = samples[i]!;
-    if (targetMs <= curr.t) {
-      const span = curr.t - prev.t;
-      if (span <= 0) return curr.shellWidth;
-      const ratio = (targetMs - prev.t) / span;
-      return prev.shellWidth + (curr.shellWidth - prev.shellWidth) * ratio;
-    }
-  }
-  return samples[samples.length - 1]!.shellWidth;
-}
-
-async function captureRailTransition(
-  page: Page,
-  expectedTransitionState: "opening" | "closing",
-): Promise<CaptureResult> {
-  return await page.evaluate(async (expectedState) => {
-    const btn = document.querySelector<HTMLButtonElement>('[data-testid="topbar-preview-rail-btn"]');
+// Measure real layout and the moving left edge independently. Anchor t=0 to
+// React's commit, then sample until the animation has settled and painted.
+async function captureSlide(page: Page, phase: "opening" | "closing") {
+  return page.evaluate(async (phase) => {
+    const button = document.querySelector<HTMLButtonElement>('[data-testid="topbar-preview-rail-btn"]');
     const shell = document.querySelector<HTMLElement>('[data-testid="preview-rail-shell"]');
-    if (!btn || !shell) throw new Error("Missing preview rail toggle button or shell");
-
+    const chat = document.querySelector<HTMLElement>('[data-part="chat-column"]');
+    if (!button || !shell || !chat) throw new Error("Missing preview rail or chat column");
+    const host = shell.parentElement!;
+    const before = chat.getBoundingClientRect().width;
     const samples: FrameSample[] = [];
-    const readSample = (t: number): FrameSample => {
-      const cs = getComputedStyle(shell);
-      const inner = shell.querySelector<HTMLElement>('aside[aria-label="预览面板"]');
-      return {
+    let start = performance.now();
+    let duration = 0;
+    let easing = "";
+    let position = "";
+    let frames: number[] = [];
+    let animation: Animation | undefined;
+    const sample = (t: number) => {
+      const rail = shell.querySelector("aside")?.getBoundingClientRect();
+      samples.push({
         t,
+        state: shell.dataset.state,
+        chatWidth: chat.getBoundingClientRect().width,
         shellWidth: shell.getBoundingClientRect().width,
-        state: shell.getAttribute("data-state"),
-        overflow: cs.overflowX,
-        innerPresent: Boolean(inner),
-        innerWidth: inner ? inner.getBoundingClientRect().width : null,
-      };
+        innerWidth: rail?.width ?? null,
+        visible: rail ? host.getBoundingClientRect().right - rail.left : 0,
+        progress: animation?.effect?.getComputedTiming().progress ?? null,
+      });
     };
-
-    const clickAt = performance.now();
-    let start = clickAt;
-    let enteredState = false;
-    let duration = "";
-    let timingFunction = "";
-    let property = "";
-
-    // Capture the exact instant React commits the transition state via MutationObserver
-    // so open and close timelines share the exact same t = 0 anchor.
     const observer = new MutationObserver(() => {
-      if (!enteredState && shell.getAttribute("data-state") === expectedState) {
-        enteredState = true;
-        start = performance.now();
-        const cs = getComputedStyle(shell);
-        duration = cs.transitionDuration;
-        timingFunction = cs.transitionTimingFunction;
-        property = cs.transitionProperty;
-        samples.push(readSample(0));
-      }
+      if (shell.dataset.state !== phase || samples.length) return;
+      start = performance.now();
+      position = getComputedStyle(shell).position;
+      animation = shell.querySelector("aside")?.getAnimations()[0];
+      const effect = animation?.effect as KeyframeEffect | undefined;
+      duration = Number(effect?.getTiming().duration);
+      easing = effect?.getTiming().easing ?? "";
+      frames = effect?.getKeyframes().map((key) => new DOMMatrix(String(key.transform)).m41) ?? [];
+      sample(0);
     });
     observer.observe(shell, { attributes: true, attributeFilter: ["data-state"] });
-
-    btn.click();
-
-    await new Promise<void>((resolve) => {
-      const tick = () => {
-        const now = performance.now();
-        if (enteredState) {
-          const elapsed = now - start;
-          samples.push(readSample(elapsed));
-          if (elapsed >= 480) {
-            observer.disconnect();
-            resolve();
-            return;
-          }
-        } else if (now - clickAt >= 1000) {
-          observer.disconnect();
-          const cs = getComputedStyle(shell);
-          duration = cs.transitionDuration;
-          timingFunction = cs.transitionTimingFunction;
-          property = cs.transitionProperty;
-          samples.push(readSample(now - clickAt));
-          resolve();
-          return;
-        }
-        requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    });
-
-    return { duration, timingFunction, property, samples };
-  }, expectedTransitionState);
+    button.click();
+    const endState = phase === "opening" ? "open" : "closed";
+    while (performance.now() - start < 1500) {
+      await new Promise(requestAnimationFrame);
+      if (samples.length) sample(performance.now() - start);
+      if (shell.dataset.state === endState) {
+        await new Promise(requestAnimationFrame);
+        sample(performance.now() - start);
+        break;
+      }
+    }
+    observer.disconnect();
+    return { before, duration, easing, position, frames, samples };
+  }, phase);
 }
 
-test.describe("PreviewRail 展开/收起动画对称性（Monoid Move 对齐）", () => {
+// Opt in locally for the WKWebView engine. CI only installs Chromium.
+if (process.env.E2E_RAIL_WEBKIT === "1") test.use({ browserName: "webkit", permissions: [] });
+
+test.describe("PreviewRail 展开与收起", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("open 与 close 的 computed 过渡参数、内宽锁定、非 0ms 卸载与中途帧位移完全对称", async ({
-    page,
-  }) => {
+  for (const overlay of [false, true]) {
+    test(overlay ? "浮层滑动时聊天列宽度不变" : "分栏开合只改变一次布局，面板可见边缘对称滑动", async ({
+      page, browserName,
+    }) => {
+      if (overlay) await page.setViewportSize({ width: 700, height: 800 });
+      await installSessionFixtures(page);
+      await page.goto(`/tasks/${SESSION_ID}`);
+      const shell = page.getByTestId("preview-rail-shell");
+      await expect(shell).toHaveAttribute("data-state", "closed");
+      if (overlay) await expect(shell).toHaveAttribute("data-overlay", "true");
+      const open = await captureSlide(page, "opening");
+      await expect(shell).toHaveAttribute("data-state", "open");
+      const close = await captureSlide(page, "closing");
+      await expect(shell).toHaveAttribute("data-state", "closed");
+
+      const width = open.samples.at(-1)!.shellWidth;
+      expect(width).toBeGreaterThanOrEqual(320);
+      expect(open.position).toBe(overlay ? "absolute" : "relative");
+      expect(close.position).toBe("absolute");
+      expect(open.duration).toBe(350);
+      expect(close.duration).toBe(open.duration);
+      expect(open.frames).toHaveLength(29);
+      expect(close.frames).toHaveLength(open.frames.length);
+      for (let i = 0; i < open.frames.length; i++) {
+        expect(open.frames[i] + close.frames[i]).toBeCloseTo(width, 2);
+      }
+      const splitWidth = open.before - (overlay ? 0 : width);
+      expect(close.before).toBeCloseTo(splitWidth, 1);
+      for (const [phase, capture] of [["opening", open], ["closing", close]] as const) {
+        const opening = phase === "opening";
+        const { samples } = capture;
+        expect(capture.easing).toBe("linear");
+        expect(samples[0].state).toBe(phase);
+        expect(samples[0].innerWidth).toBeCloseTo(width, 2);
+        expect(samples.at(-1)!.state).toBe(opening ? "open" : "closed");
+        expect(samples.at(-1)!.innerWidth).toBe(opening ? width : null);
+        expect(samples.at(-1)!.shellWidth).toBe(opening ? width : 0);
+        const widths = [...new Set(samples.map((f) => f.chatWidth))];
+        const gaps = samples.slice(1).map((f, i) => f.t - samples[i].t).sort((a, b) => a - b);
+        console.log(browserName, phase, { overlay, before: capture.before, widths,
+          frames: samples.length, p95: gaps[Math.ceil(gaps.length * 0.95) - 1],
+          over20ms: gaps.filter((d) => d > 20).length });
+        // From the first commit through unmount there is only the final chat width.
+        expect(widths).toHaveLength(1);
+        expect(widths[0]).toBeCloseTo(opening ? splitWidth : open.before, 1);
+        const mid = samples.filter((f) => f.visible > 2 && f.visible < width - 2);
+        expect(mid.length).toBeGreaterThanOrEqual(2);
+        for (const frame of samples) {
+          if (frame.state !== phase) continue;
+          // WebKit returns sub-millipixel roundoff for translated DOMRects.
+          expect(frame.innerWidth).toBeCloseTo(width, 2);
+          expect(frame.shellWidth).toBe(width);
+          expect(frame.visible).toBeGreaterThanOrEqual(-0.5);
+          expect(frame.visible).toBeLessThanOrEqual(width + 0.5);
+        }
+        // Match geometry against the animation clock, independent of rAF jitter.
+        for (const frame of mid) {
+          expect(frame.progress).not.toBeNull();
+          const x = 7.4 * frame.progress!;
+          const expected = (1 - (1 + x) * Math.exp(-x)) / (1 - 8.4 * Math.exp(-7.4));
+          const progress = opening ? frame.visible / width : 1 - frame.visible / width;
+          expect(Math.abs(progress - expected)).toBeLessThan(0.08);
+        }
+      }
+      await expect(shell.locator("aside")).toHaveCount(0);
+    });
+  }
+
+  test("中途反向从当前可见边缘继续，剩余距离决定时长", async ({ page }) => {
     await installSessionFixtures(page);
     await page.goto(`/tasks/${SESSION_ID}`);
-
     const shell = page.getByTestId("preview-rail-shell");
     await expect(shell).toHaveAttribute("data-state", "closed");
-    await expect(page.getByRole("complementary", { name: "预览面板" })).toHaveCount(0);
-
-    // 1. Capture OPEN (0 -> dynamic split default width)
-    const openCapture = await captureRailTransition(page, "opening");
-    await expect(shell).toHaveAttribute("data-state", "open");
-    await expect(page.getByRole("complementary", { name: "预览面板" })).toBeVisible();
-
-    // 2. Capture CLOSE (settled width -> 0px)
-    const closeCapture = await captureRailTransition(page, "closing");
+    const result = await shell.evaluate(async (el) => {
+      const button = document.querySelector<HTMLButtonElement>('[data-testid="topbar-preview-rail-btn"]')!;
+      button.click();
+      await new Promise(requestAnimationFrame);
+      const panel = el.querySelector("aside")!;
+      const width = panel.offsetWidth;
+      const opening = panel.getAnimations()[0];
+      const duration = Number(opening.effect!.getTiming().duration);
+      // Seek to a known mid-flight position even on a busy CI worker.
+      opening.pause();
+      opening.currentTime = duration * 0.2;
+      const liveX = new DOMMatrix(getComputedStyle(panel).transform).m41;
+      button.click();
+      await new Promise(requestAnimationFrame);
+      const closing = panel.getAnimations()[0].effect as KeyframeEffect;
+      return {
+        samePanel: panel === el.querySelector("aside"),
+        liveX,
+        width,
+        startX: new DOMMatrix(String(closing.getKeyframes()[0].transform)).m41,
+        duration: Number(closing.getTiming().duration),
+        expectedDuration: duration * (width - liveX) / width,
+      };
+    });
+    expect(result.samePanel).toBe(true);
+    expect(result.liveX).toBeGreaterThan(0);
+    expect(result.liveX).toBeLessThan(result.width);
+    expect(result.startX).toBeCloseTo(result.liveX, 1);
+    expect(result.duration).toBeCloseTo(result.expectedDuration, 1);
     await expect(shell).toHaveAttribute("data-state", "closed");
-    await expect(page.getByRole("complementary", { name: "预览面板" })).toHaveCount(0);
-
-    // Settled open state establishes the responsive split target width (360–480px at 1280px viewport).
-    const openEnd = openCapture.samples[openCapture.samples.length - 1]!;
-    const targetWidth = openEnd.shellWidth;
-    expect(targetWidth).toBeGreaterThanOrEqual(320);
-    expect(targetWidth).toBeLessThanOrEqual(600);
-    expect(openEnd.overflow).toBe("visible");
-
-    // Computed transitionDuration & transitionTimingFunction must match 100% symmetrically.
-    const openWidthDur = openCapture.duration.split(",")[0]?.trim();
-    const closeWidthDur = closeCapture.duration.split(",")[0]?.trim();
-    expect(openWidthDur).toBe("0.35s");
-    expect(closeWidthDur).toBe(openWidthDur);
-
-    const openTiming = openCapture.timingFunction;
-    const closeTiming = closeCapture.timingFunction;
-    expect(openTiming).toContain("linear(");
-    expect(closeTiming).toBe(openTiming);
-
-    // Open must produce genuine mid-flight width frames (0 < w < targetWidth) with inner width locked at targetWidth.
-    const openMid = openCapture.samples.filter(
-      (f) => f.shellWidth > 20 && f.shellWidth < targetWidth - 20,
-    );
-    expect(openMid.length).toBeGreaterThanOrEqual(3);
-    for (const frame of openMid) {
-      expect(frame.innerPresent).toBe(true);
-      expect(frame.innerWidth).not.toBeNull();
-      expect(Math.abs((frame.innerWidth ?? 0) - targetWidth)).toBeLessThan(1.5);
-      expect(frame.overflow).toBe("hidden");
-    }
-
-    // Close must NOT unmount inner content at 0ms or mid-flight, and must keep inner width locked at targetWidth.
-    const closeFirst = closeCapture.samples[0]!;
-    expect(closeFirst.innerPresent).toBe(true);
-    expect(closeFirst.state).toBe("closing");
-
-    const closeMid = closeCapture.samples.filter(
-      (f) => f.shellWidth > 20 && f.shellWidth < targetWidth - 20,
-    );
-    expect(closeMid.length).toBeGreaterThanOrEqual(3);
-    for (const frame of closeMid) {
-      expect(frame.innerPresent).toBe(true);
-      expect(frame.innerWidth).not.toBeNull();
-      expect(Math.abs((frame.innerWidth ?? 0) - targetWidth)).toBeLessThan(1.5);
-      expect(frame.overflow).toBe("hidden");
-    }
-
-    // Geometric trajectory symmetry: normalized open progress ~= normalized close progress at matched elapsed times.
-    for (const probeMs of [80, 140, 200, 260]) {
-      const openProgress = interpolateWidth(openCapture.samples, probeMs) / targetWidth;
-      const closeProgress =
-        (targetWidth - interpolateWidth(closeCapture.samples, probeMs)) / targetWidth;
-      expect(Math.abs(openProgress - closeProgress)).toBeLessThan(0.15);
-    }
-
-    // Settled closed state unmounts inner panel.
-    const closeEnd = closeCapture.samples[closeCapture.samples.length - 1]!;
-    expect(closeEnd.shellWidth).toBeLessThan(1);
-    expect(closeEnd.innerPresent).toBe(false);
+    await expect(shell.locator("aside")).toHaveCount(0);
   });
 
   test("拖拽调宽禁用过渡防滞后，宽屏切换与 prefers-reduced-motion 正常降级", async ({ page }) => {
@@ -342,7 +322,6 @@ test.describe("PreviewRail 展开/收起动画对称性（Monoid Move 对齐）"
     const shell = page.getByTestId("preview-rail-shell");
     await toggleBtn.click();
     await expect(shell).toHaveAttribute("data-state", "open");
-    await page.waitForTimeout(420);
     const widthBeforeDrag = await shell.evaluate((el) => el.getBoundingClientRect().width);
     expect(widthBeforeDrag).toBeGreaterThanOrEqual(320);
 
@@ -357,16 +336,19 @@ test.describe("PreviewRail 展开/收起动画对称性（Monoid Move 对齐）"
     expect(dragDuration).toBe("0s");
 
     await page.mouse.move(box!.x - 80, box!.y + box!.height / 2);
+    await expect.poll(() => shell.evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(widthBeforeDrag + 50);
+    const savedWidth = () => page.evaluate(() => localStorage.getItem("hermes:preview-rail:width"));
+    expect(await savedWidth()).toBeNull();
     await page.mouse.up();
     await expect(shell).not.toHaveAttribute("data-resizing", "true");
     const widthAfterDrag = await shell.evaluate((el) => el.getBoundingClientRect().width);
     expect(widthAfterDrag).toBeGreaterThan(widthBeforeDrag + 50);
+    expect(await savedWidth()).toBe(String(widthAfterDrag));
 
-    // Wide mode toggle smoothly expands and collapses without conflict with resize state.
+    // Wide mode applies the final width in the click commit.
     const wideToggle = page.getByTestId("preview-rail-wide-toggle");
     await wideToggle.click();
     await expect(wideToggle).toHaveAttribute("aria-pressed", "true");
-    await page.waitForTimeout(450);
     const wideW = await shell.evaluate((el) => el.getBoundingClientRect().width);
     expect(wideW).toBeGreaterThan(widthAfterDrag);
 
