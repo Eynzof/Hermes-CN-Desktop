@@ -168,17 +168,16 @@ impl Paths {
             }
             let raw = dir.to_string_lossy();
             if raw.contains('\\') {
-                text = text
-                    .replace(&raw.replace('\\', "\\\\"), label)
-                    .replace(&raw.replace('\\', "/"), label);
+                text = replace_dir_prefix_bounded(&text, &raw.replace('\\', "\\\\"), label);
+                text = replace_dir_prefix_bounded(&text, &raw.replace('\\', "/"), label);
             }
-            text = text.replace(raw.as_ref(), label);
+            text = replace_dir_prefix_bounded(&text, raw.as_ref(), label);
         }
         let text = debug_bundle::redact_feedback_text(&text);
         // Feedback keeps the platform root. Shared prompts have a single
         // logical home even for paths copied from another machine.
         static HOME: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?:[a-z]:[\\/]+users[\\/]+|/(?:users|home)/)<USER>").unwrap()
+            Regex::new(r"(?i)(?:(?-u:\b)[a-z]:[\\/]+users[\\/]+|/(?:users|home)/)<USER>").unwrap()
         });
         static HOST: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r#"(?i)(\b[a-z][a-z0-9+.-]*://(?:\*{3}@)?)(\[[0-9a-f:]+\]|[a-z0-9._-]+)"#)
@@ -195,13 +194,14 @@ impl Paths {
             // consume the following error text, or treat HTTP routes as files.
             Regex::new(concat!(
                 r#"(?im)(\b(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)[ \t]+|endpoint[ \t]*[:=][ \t]*["']?))"#,
-                r#"(/[^\s"'<>|;,)\]}]*)|"#,
-                r#"(^|[\s"'=(（:])(?:[a-z]:[\\/]+|\\\\|/[^/\s"'<>|;,)\]}])"#,
-                r#"(?:[^\s"'<>|;,)\]}\\/]*(?: [^\s"'<>|;,)\]}\\/]+)?[\\/]+)*"#,
-                r#"[^\s"'<>|;,)\]}]*"#
+                r#"(/[^\s"'<>|;,)\]}?]*(?:\?(?:<(?:HOME|USER|path|email|query|RUNTIME_ROOT)>|[^\s"'<>|;,)\]}])*)?)|"#,
+                r#"(^|[\s"'=(（:])(?:[a-z]:[\\/]+|\\\\|/[^/\s"'<>|;,)\]}，；。：！？])"#,
+                r#"(?:[^\s"'<>|;,)\]}，；。：！？\\/]*(?: [^\s"'<>|;,)\]}，；。：！？\\/]+)?[\\/]+)*"#,
+                r#"[^\s"'<>|;,)\]}，；。：！？]*"#
             )).unwrap()
         });
         let text = HOME.replace_all(&text, "<HOME>");
+        let text = scrub_placeholder_subpaths(&text);
         let text = OTHER_PATH.replace_all(&text, |caps: &regex::Captures<'_>| {
             if let Some(route) = caps.get(2) {
                 return match route.as_str().split_once('?') {
@@ -230,6 +230,551 @@ impl Paths {
         }
         text
     }
+}
+
+const MAX_QUOTED_SUBPATH_BYTES: usize = 4096;
+
+#[derive(Clone, Copy, Default)]
+struct BracketDepth {
+    ascii_paren: usize,
+    ascii_bracket: usize,
+    fullwidth_paren: usize,
+}
+
+#[derive(Clone, Copy)]
+enum QuoteStyle {
+    Unescaped(char),
+    EscapedDouble,
+}
+
+fn replace_dir_prefix_bounded(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() || !text.contains(needle) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(needle) {
+        let start = cursor + rel;
+        let end = start + needle.len();
+        let before_ok = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let after_ok = match text[end..].chars().next() {
+            None => true,
+            Some(' ') => {
+                lookahead_dir_with_spaces(&text[end..], 0, BracketDepth::default()).is_none()
+            }
+            Some('(') => !paren_continues_path(&text[end..], 0, '(', ')'),
+            Some('[') => !paren_continues_path(&text[end..], 0, '[', ']'),
+            Some('（') => !paren_continues_path(&text[end..], 0, '（', '）'),
+            Some(',') => !comma_continues_path(&text[end..], "dir.ext", 0),
+            Some(c) => !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'),
+        };
+        if before_ok && after_ok {
+            out.push_str(&text[cursor..start]);
+            out.push_str(replacement);
+        } else {
+            out.push_str(&text[cursor..end]);
+        }
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn is_path_sep(ch: char) -> bool {
+    ch == '/' || ch == '\\'
+}
+
+fn is_hard_path_delim(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '"' | '\''
+                | '`'
+                | '<'
+                | '>'
+                | '|'
+                | ';'
+                | '}'
+                | ':'
+                | '，'
+                | '；'
+                | '。'
+                | '：'
+                | '！'
+                | '？'
+        )
+}
+
+fn has_file_extension(token: &str) -> bool {
+    let trimmed = token.strip_suffix('.').unwrap_or(token);
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() || ext.is_empty() || ext.len() > 12 {
+        return false;
+    }
+    let mut chars = ext.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric())
+}
+
+fn is_dir_prose_stop_word(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "failed"
+            | "error"
+            | "denied"
+            | "exited"
+            | "returned"
+            | "cannot"
+            | "could"
+            | "unable"
+            | "to"
+            | "from"
+            | "into"
+            | "onto"
+            | "while"
+            | "when"
+            | "because"
+            | "since"
+            | "reading"
+            | "writing"
+            | "opening"
+            | "loading"
+            | "checking"
+            | "copying"
+            | "moving"
+            | "失败"
+            | "错误"
+            | "无法"
+            | "找不到"
+            | "不存在"
+            | "拒绝"
+    )
+}
+
+fn is_prose_stop_word(token: &str) -> bool {
+    is_dir_prose_stop_word(token)
+        || matches!(
+            token.to_ascii_lowercase().as_str(),
+            "not"
+                | "found"
+                | "in"
+                | "at"
+                | "on"
+                | "by"
+                | "with"
+                | "for"
+                | "of"
+                | "and"
+                | "or"
+                | "is"
+                | "was"
+                | "are"
+                | "ok"
+                | "missing"
+                | "contains"
+                | "requires"
+                | "after"
+                | "before"
+                | "during"
+                | "permission"
+                | "no"
+                | "such"
+                | "读取"
+                | "打开"
+                | "写入"
+                | "加载"
+                | "检查"
+        )
+}
+
+fn paren_continues_path(rest: &str, open_idx: usize, open: char, close: char) -> bool {
+    let mut nested = 0usize;
+    for (rel, ch) in rest[open_idx..].char_indices().take(64) {
+        if ch == open {
+            nested += 1;
+        } else if ch == close {
+            nested = nested.saturating_sub(1);
+            if nested == 0 {
+                let after = open_idx + rel + ch.len_utf8();
+                return rest[after..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '.' || is_path_sep(c));
+            }
+        } else if is_hard_path_delim(ch) && ch != ' ' {
+            return false;
+        }
+    }
+    false
+}
+
+fn comma_continues_path(rest: &str, token_before_comma: &str, comma_idx: usize) -> bool {
+    let after = &rest[comma_idx + 1..];
+    let Some(first) = after.chars().next() else {
+        return false;
+    };
+    if is_path_sep(first) || is_hard_path_delim(first) || matches!(first, ')' | ']' | '）' | '=') {
+        return false;
+    }
+    let mut saw_sep = false;
+    for ch in after.chars().take(128) {
+        if ch == '=' {
+            return false;
+        }
+        if is_path_sep(ch) {
+            saw_sep = true;
+            break;
+        }
+        if is_hard_path_delim(ch) || matches!(ch, ')' | ']' | '）') {
+            break;
+        }
+    }
+    saw_sep || !has_file_extension(token_before_comma)
+}
+
+fn read_path_token(rest: &str, start: usize, depth: &mut BracketDepth) -> usize {
+    let mut end = start;
+    for (rel, ch) in rest[start..].char_indices() {
+        let abs = start + rel;
+        if is_path_sep(ch) || is_hard_path_delim(ch) {
+            break;
+        }
+        match ch {
+            ',' => {
+                if !comma_continues_path(rest, &rest[start..abs], abs) {
+                    break;
+                }
+            }
+            '(' => {
+                if has_file_extension(&rest[start..abs])
+                    && !paren_continues_path(rest, abs, '(', ')')
+                {
+                    break;
+                }
+                depth.ascii_paren += 1;
+            }
+            ')' => {
+                if depth.ascii_paren == 0 {
+                    break;
+                }
+                depth.ascii_paren -= 1;
+            }
+            '[' => {
+                if has_file_extension(&rest[start..abs])
+                    && !paren_continues_path(rest, abs, '[', ']')
+                {
+                    break;
+                }
+                depth.ascii_bracket += 1;
+            }
+            ']' => {
+                if depth.ascii_bracket == 0 {
+                    break;
+                }
+                depth.ascii_bracket -= 1;
+            }
+            '（' => {
+                if has_file_extension(&rest[start..abs])
+                    && !paren_continues_path(rest, abs, '（', '）')
+                {
+                    break;
+                }
+                depth.fullwidth_paren += 1;
+            }
+            '）' => {
+                if depth.fullwidth_paren == 0 {
+                    break;
+                }
+                depth.fullwidth_paren -= 1;
+            }
+            _ => {}
+        }
+        end = abs + ch.len_utf8();
+    }
+    end
+}
+
+fn lookahead_dir_with_spaces(
+    rest: &str,
+    start: usize,
+    mut depth: BracketDepth,
+) -> Option<(usize, BracketDepth)> {
+    let mut cursor = start;
+    for _ in 0..6 {
+        if !rest[cursor..].starts_with(' ') {
+            return None;
+        }
+        let word_start = cursor + 1;
+        let word_end = read_path_token(rest, word_start, &mut depth);
+        if word_end == word_start {
+            return None;
+        }
+        let word = &rest[word_start..word_end];
+        if is_dir_prose_stop_word(word) {
+            return None;
+        }
+        if rest[word_end..].chars().next().is_some_and(is_path_sep) {
+            return Some((word_end, depth));
+        }
+        if has_file_extension(word) {
+            return None;
+        }
+        cursor = word_end;
+    }
+    None
+}
+
+fn lookahead_filename_with_spaces(
+    rest: &str,
+    start: usize,
+    mut depth: BracketDepth,
+) -> Option<usize> {
+    let mut cursor = start;
+    for _ in 0..5 {
+        if !rest[cursor..].starts_with(' ') {
+            return None;
+        }
+        let word_start = cursor + 1;
+        let word_end = read_path_token(rest, word_start, &mut depth);
+        if word_end == word_start {
+            return None;
+        }
+        let word = &rest[word_start..word_end];
+        if is_prose_stop_word(word) {
+            return None;
+        }
+        if has_file_extension(word) {
+            return Some(word_end);
+        }
+        cursor = word_end;
+    }
+    None
+}
+
+fn trim_trailing_sentence_dot(rest: &str, pos: usize) -> usize {
+    let slice = &rest[..pos];
+    if let Some(without_dot) = slice.strip_suffix('.') {
+        let prev_alnum = without_dot
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric());
+        let after_boundary = rest[pos..].chars().next().is_none_or(|c| {
+            c.is_whitespace() || is_hard_path_delim(c) || matches!(c, ',' | ')' | ']' | '）')
+        });
+        if prev_alnum && after_boundary {
+            return without_dot.len();
+        }
+    }
+    pos
+}
+
+fn detect_opening_quote(prefix: &str) -> Option<QuoteStyle> {
+    let quote = prefix
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    if quote == '"' {
+        let before_q = &prefix[..prefix.len() - 1];
+        let backslashes = before_q.bytes().rev().take_while(|&b| b == b'\\').count();
+        if backslashes % 2 == 1 {
+            return Some(QuoteStyle::EscapedDouble);
+        }
+    }
+    Some(QuoteStyle::Unescaped(quote))
+}
+
+fn scan_quoted_subpath(rest: &str, style: QuoteStyle) -> Option<usize> {
+    let mut closing = None;
+    let mut backslashes = 0usize;
+    for (idx, ch) in rest.char_indices() {
+        if idx >= MAX_QUOTED_SUBPATH_BYTES
+            || matches!(
+                ch,
+                '\r' | '\n' | '<' | '：' | '，' | '；' | '。' | '！' | '？'
+            )
+        {
+            return None;
+        }
+        match style {
+            QuoteStyle::Unescaped(quote) => {
+                if ch == quote && !(quote == '"' && backslashes % 2 == 1) {
+                    closing = Some(idx);
+                    break;
+                }
+            }
+            QuoteStyle::EscapedDouble => {
+                if ch == '"' {
+                    if backslashes % 2 == 1 {
+                        closing = Some(idx - 1);
+                        break;
+                    }
+                    return None;
+                }
+            }
+        }
+        if ch == '\\' {
+            backslashes += 1;
+        } else {
+            backslashes = 0;
+        }
+    }
+    let close_idx = closing?;
+    let inside = &rest[..close_idx];
+    if inside.contains("://") || inside.contains(": ") {
+        return None;
+    }
+    let mut words = inside.split(' ');
+    if let Some(mut prev) = words.next() {
+        for next in words {
+            let last_seg = prev.rsplit(['/', '\\']).next().unwrap_or(prev);
+            if has_file_extension(last_seg) && is_prose_stop_word(next) {
+                return None;
+            }
+            prev = next;
+        }
+    }
+    Some(close_idx)
+}
+
+fn scan_unquoted_subpath(rest: &str) -> usize {
+    let mut pos = 0;
+    let mut depth = BracketDepth::default();
+    while pos < rest.len() {
+        let sep_start = pos;
+        while let Some(ch) = rest[pos..].chars().next() {
+            if is_path_sep(ch) {
+                pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if pos == sep_start {
+            break;
+        }
+        let tok_start = pos;
+        let tok_end = read_path_token(rest, tok_start, &mut depth);
+        if tok_end == tok_start {
+            // Do not swallow the escape backslash of a closing JSON `\"`.
+            if rest[pos..].starts_with('"') && rest[sep_start..pos].ends_with('\\') {
+                pos -= 1;
+            }
+            break;
+        }
+        let tok = &rest[tok_start..tok_end];
+        pos = tok_end;
+
+        if rest[pos..].chars().next().is_some_and(is_path_sep) {
+            continue;
+        }
+        if !rest[pos..].starts_with(' ') || has_file_extension(tok) {
+            break;
+        }
+
+        if let Some((dir_end, next_depth)) = lookahead_dir_with_spaces(rest, pos, depth) {
+            pos = dir_end;
+            depth = next_depth;
+            continue;
+        }
+        if !matches!(tok, ".hermes" | "." | "..") {
+            if let Some(file_end) = lookahead_filename_with_spaces(rest, pos, depth) {
+                pos = file_end;
+            }
+        }
+        break;
+    }
+
+    trim_trailing_sentence_dot(rest, pos)
+}
+
+/// Redacts any `<HOME>` subpath outside `.hermes` as well as any `<HOME>` or
+/// `<RUNTIME_ROOT>` path containing `..` traversal components.
+fn scrub_placeholder_subpaths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut next_home = text.find("<HOME>");
+    let mut next_root = text.find("<RUNTIME_ROOT>");
+    while cursor < text.len() {
+        if let Some(pos) = next_home {
+            if pos < cursor {
+                next_home = text[cursor..].find("<HOME>").map(|rel| cursor + rel);
+            }
+        }
+        if let Some(pos) = next_root {
+            if pos < cursor {
+                next_root = text[cursor..]
+                    .find("<RUNTIME_ROOT>")
+                    .map(|rel| cursor + rel);
+            }
+        }
+        let Some((start, tag)) = (match (next_home, next_root) {
+            (Some(a), Some(b)) => Some(if a <= b {
+                (a, "<HOME>")
+            } else {
+                (b, "<RUNTIME_ROOT>")
+            }),
+            (Some(a), None) => Some((a, "<HOME>")),
+            (None, Some(b)) => Some((b, "<RUNTIME_ROOT>")),
+            (None, None) => None,
+        }) else {
+            out.push_str(&text[cursor..]);
+            break;
+        };
+
+        out.push_str(&text[cursor..start]);
+        let after_tag = start + tag.len();
+        let rest = &text[after_tag..];
+        if !rest.chars().next().is_some_and(is_path_sep) {
+            out.push_str(tag);
+            cursor = after_tag;
+            continue;
+        }
+
+        let subpath_len = detect_opening_quote(&text[..start])
+            .and_then(|style| scan_quoted_subpath(rest, style))
+            .unwrap_or_else(|| scan_unquoted_subpath(rest));
+        let subpath = &rest[..subpath_len];
+        let segments: Vec<&str> = subpath
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if segments.is_empty() {
+            out.push_str(&text[start..after_tag + subpath_len]);
+            cursor = after_tag + subpath_len;
+            continue;
+        }
+
+        let has_traversal = segments.iter().any(|seg| {
+            if *seg == ".." {
+                return true;
+            }
+            let lower = seg.to_ascii_lowercase();
+            lower == "%2e%2e"
+                || lower == ".%2e"
+                || lower == "%2e."
+                || lower.contains("%2f")
+                || lower.contains("%5c")
+        });
+        let keep = if tag == "<HOME>" {
+            let first_non_dot = segments.iter().copied().find(|s| *s != ".");
+            first_non_dot == Some(".hermes") && !has_traversal
+        } else {
+            !has_traversal
+        };
+
+        if keep {
+            out.push_str(&text[start..after_tag + subpath_len]);
+        } else {
+            out.push_str("<path>");
+        }
+        cursor = after_tag + subpath_len;
+    }
+    out
 }
 
 fn hostname_pattern(host: &str) -> Option<Regex> {
@@ -1345,6 +1890,391 @@ mod tests {
         ] {
             assert_eq!(paths.scrub(input, PathFormat::Cloud), expected);
         }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn share_redacts_non_hermes_home_subpaths_and_traversal_while_keeping_diagnostics() {
+        let f = Fixture::new();
+        let paths = Paths::new(f.home.clone());
+
+        // 1. Personal subpaths under $HOME (macOS, Linux, Windows, mixed, spaces, quoted, traversal)
+        // must be redacted to <path> with zero leakage while preserving trailing error prose.
+        for (input, expected, leaks) in [
+            (
+                "ERROR open /Users/alice/SecretDir/top-secret-plan.txt failed: Permission denied",
+                "ERROR open <path> failed: Permission denied",
+                &["alice", "SecretDir", "top-secret-plan.txt"][..],
+            ),
+            (
+                "ERROR reading /home/bob/Private Docs/note.md failed",
+                "ERROR reading <path> failed",
+                &["bob", "Private Docs", "note.md"][..],
+            ),
+            (
+                r"ERROR C:\Users\enzo\Desktop\salary.xlsx exited with code 1",
+                "ERROR <path> exited with code 1",
+                &["enzo", "Desktop", "salary.xlsx"][..],
+            ),
+            (
+                r#"{"file":"C:\\Users\\enzo\\Desktop\\salary.xlsx"}"#,
+                r#"{"file":"<path>"}"#,
+                &["enzo", "Desktop", "salary.xlsx"][..],
+            ),
+            (
+                r"ERROR C:\Users\enzo/My Secret Folder\tax 2026.pdf denied",
+                "ERROR <path> denied",
+                &["enzo", "My Secret Folder", "tax", "2026.pdf"][..],
+            ),
+            (
+                r#"open "/Users/alice/SecretDir/top secret plan.txt" failed"#,
+                r#"open "<path>" failed"#,
+                &["alice", "SecretDir", "top", "secret", "plan.txt"][..],
+            ),
+            (
+                "打开 /Users/alice/SecretDir/秘密 计划.docx 失败",
+                "打开 <path> 失败",
+                &["alice", "SecretDir", "秘密", "计划.docx"][..],
+            ),
+            (
+                "读取 /Users/alice/SecretDir/top-secret-plan.txt：权限不足",
+                "读取 <path>：权限不足",
+                &["alice", "SecretDir", "top-secret-plan.txt"][..],
+            ),
+            (
+                "ERROR open <HOME>/.hermes/../SecretDir/a.txt failed",
+                "ERROR open <path> failed",
+                &["SecretDir", "a.txt"][..],
+            ),
+            (
+                "ERROR open /Users/alice/.hermes/../SecretDir/secret.txt failed",
+                "ERROR open <path> failed",
+                &["alice", "SecretDir", "secret.txt"][..],
+            ),
+            (
+                r"ERROR open C:\Users\enzo\.hermes\..\SecretDir\salary.xlsx failed",
+                "ERROR open <path> failed",
+                &["enzo", "SecretDir", "salary.xlsx"][..],
+            ),
+            (
+                "ERROR open <HOME>/.hermes/logs/../../SecretDir/secret.txt failed",
+                "ERROR open <path> failed",
+                &["SecretDir", "secret.txt"][..],
+            ),
+            (
+                "ERROR stat <HOME>/.hermes/.. failed",
+                "ERROR stat <path> failed",
+                &[".hermes/.."][..],
+            ),
+            (
+                "ERROR open <HOME>/.hermes-backup/secret.txt failed",
+                "ERROR open <path> failed",
+                &[".hermes-backup", "secret.txt"][..],
+            ),
+            (
+                "file:///Users/alice/.hermes/%2e%2e/SecretDir/secret.txt",
+                "file://<path>",
+                &["alice", "SecretDir", "secret.txt"][..],
+            ),
+            (
+                "ERROR open <RUNTIME_ROOT>/../SecretDir/secret.txt failed",
+                "ERROR open <path> failed",
+                &["SecretDir", "secret.txt"][..],
+            ),
+            (
+                "copy /Users/alice/SecretDir/a.txt to /Users/alice/.hermes/config.yaml",
+                "copy <path> to <HOME>/.hermes/config.yaml",
+                &["alice", "SecretDir", "a.txt"][..],
+            ),
+            (
+                "GET /api/config?path=/Users/alice/SecretDir/top-secret-plan.txt",
+                "GET /api/config?<query>",
+                &["alice", "SecretDir", "top-secret-plan.txt"][..],
+            ),
+        ] {
+            let actual = paths.scrub(input, PathFormat::Cloud);
+            assert_eq!(actual, expected, "input: {input}");
+            for leak in leaks {
+                assert!(
+                    !actual.contains(leak),
+                    "leaked {leak:?} in {actual:?} for input {input:?}"
+                );
+            }
+        }
+
+        // 2. Diagnostic invariants: .hermes, <RUNTIME_ROOT>, HTTP routes, and prose stay intact.
+        for (input, expected) in [
+            ("check <HOME>/.hermes ok", "check <HOME>/.hermes ok"),
+            (
+                "ERROR parse /Users/alice/.hermes/config.yaml failed: bad yaml",
+                "ERROR parse <HOME>/.hermes/config.yaml failed: bad yaml",
+            ),
+            (
+                "load <HOME>/.hermes/profiles/work/config.yaml",
+                "load <HOME>/.hermes/profiles/work/config.yaml",
+            ),
+            (
+                r"tail C:\Users\enzo\.hermes\logs\gateway.log",
+                r"tail <HOME>\.hermes\logs\gateway.log",
+            ),
+            (
+                "spawn <RUNTIME_ROOT>/python.exe exited with code 1",
+                "spawn <RUNTIME_ROOT>/python.exe exited with code 1",
+            ),
+            (
+                "GET /api/config?token=abc returned 500",
+                "GET /api/config?<query> returned 500",
+            ),
+        ] {
+            assert_eq!(
+                paths.scrub(input, PathFormat::Cloud),
+                expected,
+                "input: {input}"
+            );
+        }
+
+        // 3. End-to-end redacted_share prompt verification.
+        fs::write(
+            f.home.join("logs/errors.log"),
+            concat!(
+                "open /Users/alice/SecretDir/top-secret-plan.txt failed\n",
+                "open /home/bob/Private Docs/note.md failed\n",
+                "open C:\\Users\\enzo\\Desktop\\salary.xlsx failed\n",
+                "open <HOME>/.hermes/../SecretDir/a.txt failed\n",
+                "reading <HOME>/.hermes/config.yaml ok\n",
+                "spawn <RUNTIME_ROOT>/python.exe ok\n",
+            ),
+        )
+        .unwrap();
+        let shared = f
+            .prompt(
+                "redacted_share",
+                "GET /api/config?secret=1 reading /Users/alice/SecretDir/top-secret-plan.txt",
+            )
+            .await;
+        for leak in [
+            "SecretDir",
+            "top-secret-plan.txt",
+            "Private Docs",
+            "note.md",
+            "Desktop",
+            "salary.xlsx",
+            "a.txt",
+        ] {
+            assert!(!shared.prompt.contains(leak), "prompt leaked {leak}");
+        }
+        assert!(shared.prompt.contains("<HOME>/.hermes/config.yaml"));
+        assert!(shared.prompt.contains("<RUNTIME_ROOT>/python.exe"));
+        assert!(shared.prompt.contains("GET /api/config?<query>"));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn share_scrub_r2_audit_regressions_chinese_prefix_brackets_commas_and_escaped_quotes() {
+        let f = Fixture::new();
+        let paths = Paths::new(f.home.clone());
+
+        for (input, expected, leaks) in [
+            // P1-1: Chinese text tightly preceding Windows home paths and traversal paths.
+            (
+                r"打开C:\Users\enzo\Desktop\salary.xlsx",
+                "打开<path>",
+                &["enzo", "Desktop", "salary.xlsx"][..],
+            ),
+            (
+                r"打开C:\Users\enzo\.hermes\..\SecretDir\a.txt",
+                "打开<path>",
+                &["enzo", "SecretDir", "a.txt"][..],
+            ),
+            (
+                r"打开C:\Users\enzo\.hermes\config.yaml",
+                r"打开<HOME>\.hermes\config.yaml",
+                &["enzo"][..],
+            ),
+            // P1-2: ASCII parens, square brackets, commas inside path components, and `.hermes (copy)/`.
+            (
+                "ERROR open /Users/alice/.hermes/foo(1)/../../SecretDir/salary.xlsx failed",
+                "ERROR open <path> failed",
+                &["alice", "SecretDir", "salary.xlsx"][..],
+            ),
+            (
+                "ERROR open /Users/alice/.hermes/a[1]/../../SecretDir/salary.xlsx failed",
+                "ERROR open <path> failed",
+                &["alice", "SecretDir", "salary.xlsx"][..],
+            ),
+            (
+                "ERROR open /Users/alice/.hermes/a,b/../../SecretDir/salary.xlsx failed",
+                "ERROR open <path> failed",
+                &["alice", "SecretDir", "salary.xlsx"][..],
+            ),
+            (
+                "ERROR open /Users/alice/Desktop/Report (1).pdf failed",
+                "ERROR open <path> failed",
+                &["alice", "Desktop", "Report", "(1).pdf"][..],
+            ),
+            (
+                "ERROR open /Users/alice/Desktop/copy (1)/salary.xlsx failed",
+                "ERROR open <path> failed",
+                &["alice", "Desktop", "copy", "salary.xlsx"][..],
+            ),
+            (
+                "ERROR open /Users/alice/MyFolder(work)/salary.xlsx failed",
+                "ERROR open <path> failed",
+                &["alice", "MyFolder", "work", "salary.xlsx"][..],
+            ),
+            (
+                "ERROR open /Users/alice/.hermes (copy)/secret.txt failed",
+                "ERROR open <path> failed",
+                &["alice", "copy", "secret.txt"][..],
+            ),
+            // Outer delimiters and legitimate `.hermes` paths with parens/brackets must remain intact.
+            (
+                "open (/Users/alice/SecretDir/a.txt)",
+                "open (<path>)",
+                &["alice", "SecretDir", "a.txt"][..],
+            ),
+            (
+                "open [/Users/alice/SecretDir/a.txt]",
+                "open [<path>]",
+                &["alice", "SecretDir", "a.txt"][..],
+            ),
+            (
+                "open /Users/alice/SecretDir/a.txt, errno=13",
+                "open <path>, errno=13",
+                &["alice", "SecretDir", "a.txt"][..],
+            ),
+            (
+                "check /Users/alice/.hermes (default)",
+                "check <HOME>/.hermes (default)",
+                &["alice"][..],
+            ),
+            // P2-1: JSON-escaped quotes `\"...\"` must preserve closing `\"` and trailing text.
+            (
+                r#"{"msg":"open \"/Users/alice/SecretDir/a.txt\" failed"}"#,
+                r#"{"msg":"open \"<path>\" failed"}"#,
+                &["alice", "SecretDir", "a.txt"][..],
+            ),
+            (
+                r#"{"msg":"open \"/Users/alice/SecretDir/top secret plan.txt\" failed"}"#,
+                r#"{"msg":"open \"<path>\" failed"}"#,
+                &["alice", "SecretDir", "top", "secret", "plan.txt"][..],
+            ),
+            (
+                r#"{"msg":"open \"/Users/alice/.hermes/config.yaml\" ok"}"#,
+                r#"{"msg":"open \"<HOME>/.hermes/config.yaml\" ok"}"#,
+                &["alice"][..],
+            ),
+            (
+                r#"{"msg":"open \"/Users/alice/.hermes/../SecretDir/a.txt\" failed"}"#,
+                r#"{"msg":"open \"<path>\" failed"}"#,
+                &["alice", "SecretDir", "a.txt"][..],
+            ),
+        ] {
+            let actual = paths.scrub(input, PathFormat::Cloud);
+            assert_eq!(actual, expected, "input: {input}");
+            for leak in leaks {
+                assert!(
+                    !actual.contains(leak),
+                    "leaked {leak:?} in {actual:?} for input {input:?}"
+                );
+            }
+        }
+
+        // Also test `replace_dir_prefix_bounded` with Chinese prefix and `.hermes (copy)/`
+        // when `self.home` itself is `/Users/alice/.hermes` (and `self.root` is separate).
+        let active_paths = Paths {
+            home: PathBuf::from("/Users/alice/.hermes"),
+            root: PathBuf::from("/Users/alice/runtime"),
+        };
+        assert_eq!(
+            active_paths.scrub("打开/Users/alice/.hermes/config.yaml", PathFormat::Cloud),
+            "打开<HOME>/.hermes/config.yaml"
+        );
+        assert_eq!(
+            active_paths.scrub(
+                "open /Users/alice/.hermes (copy)/secret.txt failed",
+                PathFormat::Cloud
+            ),
+            "open <path> failed"
+        );
+        assert_eq!(
+            active_paths.scrub(
+                "open /Users/alice/runtime (backup)/secret.txt failed",
+                PathFormat::Cloud
+            ),
+            "open <path> failed"
+        );
+        assert_eq!(
+            active_paths.scrub("open /Users/alice/.hermes (default)", PathFormat::Cloud),
+            "open <HOME>/.hermes (default)"
+        );
+        assert_eq!(
+            active_paths.scrub(
+                "open /Users/alice/runtime(backup)/secret.txt failed",
+                PathFormat::Cloud
+            ),
+            "open <path> failed"
+        );
+        assert_eq!(
+            active_paths.scrub("open /Users/alice/runtime(ok)", PathFormat::Cloud),
+            "open <RUNTIME_ROOT>(ok)"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn share_scrub_placeholder_subpaths_is_linear_on_large_minified_inputs() {
+        use std::time::{Duration, Instant};
+
+        let f = Fixture::new();
+        let paths = Paths::new(f.home.clone());
+
+        // P1-3: 88 KB single-line minified JSON array (n=8000) must finish in O(N) time.
+        let n = 8_000;
+        let mut json = String::with_capacity(n * 11 + 2);
+        json.push('[');
+        for i in 0..n {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str("\"<HOME>/a\"");
+        }
+        json.push(']');
+
+        let t0 = Instant::now();
+        let out_json = scrub_placeholder_subpaths(&json);
+        let json_elapsed = t0.elapsed();
+        assert!(out_json.starts_with("[\"<path>\",\"<path>\""));
+        assert!(!out_json.contains("<HOME>"));
+        assert!(
+            json_elapsed < Duration::from_secs(2),
+            "minified JSON (n={n}) took {json_elapsed:?}, expected linear O(N) (< 2s)"
+        );
+
+        let t_full = Instant::now();
+        let out_full = paths.scrub(&json, PathFormat::Cloud);
+        let full_elapsed = t_full.elapsed();
+        assert!(out_full.starts_with("[\"<path>\",\"<path>\""));
+        assert!(!out_full.contains("<HOME>"));
+        assert!(
+            full_elapsed < Duration::from_secs(2),
+            "full scrub on minified JSON (n={n}) took {full_elapsed:?}, expected linear O(N) (< 2s)"
+        );
+
+        // Unquoted repeated `<HOME>/.hermes/a ` (n=8000) with no `<RUNTIME_ROOT>` must also be O(N).
+        let unquoted = "<HOME>/.hermes/a ".repeat(n);
+        let t1 = Instant::now();
+        let out_unquoted = scrub_placeholder_subpaths(&unquoted);
+        let unquoted_elapsed = t1.elapsed();
+        assert_eq!(out_unquoted, unquoted);
+        assert!(
+            unquoted_elapsed < Duration::from_secs(1),
+            "unquoted .hermes repeat (n={n}) took {unquoted_elapsed:?}, expected linear O(N) (< 1s)"
+        );
+        eprintln!(
+            "R2 perf (n={n}, {} bytes): scrub_placeholder_subpaths(json)={json_elapsed:?}, full_scrub(json)={full_elapsed:?}, unquoted={unquoted_elapsed:?}",
+            json.len()
+        );
     }
 
     #[tokio::test]
