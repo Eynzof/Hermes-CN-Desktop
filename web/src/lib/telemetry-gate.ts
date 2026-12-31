@@ -4,6 +4,7 @@
 // toggleEpoch and one fail-closed guard without circular imports. Defensive against
 // partial test mocks of `@/demo/flag`, `@/lib/runtime`, and `@/lib/ui-store`.
 import * as demoFlag from "@/demo/flag";
+import { DESKTOP_VERSION } from "./build-info";
 import { runtime } from "./runtime";
 import * as uiStore from "./ui-store";
 
@@ -359,11 +360,16 @@ export function clearTelemetryRouteContext(): void {
  * between persisting completion and navigating away from `#/guide`).
  */
 export function isTelemetryGuideBlocked(): boolean {
-  const guidePending =
-    runtime && typeof runtime.getGuideState === "function"
-      ? runtime.getGuideState() === "pending"
-      : typeof window !== "undefined" && window.__HERMES_RUNTIME__?.guideState === "pending";
-  if (guidePending) return true;
+  try {
+    const guidePending =
+      runtime && typeof runtime.getGuideState === "function"
+        ? runtime.getGuideState() === "pending"
+        : typeof window !== "undefined" && window.__HERMES_RUNTIME__?.guideState === "pending";
+    if (guidePending) return true;
+  } catch {
+    // Recording and consent transitions consult this before the environment gate.
+    return true;
+  }
   if (routeContext) {
     return isNonReplayGuidePath(routeContext.pathname, routeContext.search);
   }
@@ -372,7 +378,9 @@ export function isTelemetryGuideBlocked(): boolean {
 
 export interface TelemetryEnvironmentContext {
   disableEnv?: unknown;
+  runtimeDisabled?: boolean;
   webdriver?: boolean;
+  appVersion?: unknown;
   isDev?: boolean;
   isVitest?: boolean;
   telemetryUrlOverride?: unknown;
@@ -380,82 +388,55 @@ export interface TelemetryEnvironmentContext {
 
 const TELEMETRY_DISABLE_ENV_VALUES = new Set(["1", "true", "yes", "on"]);
 
-/**
- * Fail-closed environment gate suppressing telemetry in CI/E2E, automated browsers,
- * and unconfigured Vite dev servers without touching the UI toggle (`isTelemetryEnabled()`).
- */
+export function isPrereleaseTelemetryVersion(raw: unknown): boolean {
+  const version = typeof raw === "string" ? raw.trim().replace(/^[vV]/, "") : "";
+  return /^\d+\.\d+\.\d+-[0-9A-Za-z][0-9A-Za-z.-]*(?:\+[0-9A-Za-z.-]+)?$/.test(version);
+}
+
+function hasExplicitOverride(ctx: TelemetryEnvironmentContext): boolean {
+  const url = "telemetryUrlOverride" in ctx
+    ? ctx.telemetryUrlOverride
+    : import.meta.env.VITE_HERMES_TELEMETRY_URL;
+  return typeof url === "string" && url.trim().length > 0;
+}
+
+/** An explicit endpoint can opt dev and prerelease builds in, never override a hard opt-out. */
 export function isTelemetryEnvironmentSuppressed(
   ctx: TelemetryEnvironmentContext = {},
 ): boolean {
-  let disableEnv: unknown;
-  if ("disableEnv" in ctx) {
-    disableEnv = ctx.disableEnv;
-  } else {
-    try {
-      disableEnv = import.meta.env.VITE_HERMES_DISABLE_TELEMETRY;
-    } catch {
+  try {
+    const disableEnv = "disableEnv" in ctx
+      ? ctx.disableEnv
+      : import.meta.env.VITE_HERMES_DISABLE_TELEMETRY;
+    if (disableEnv === true) return true;
+    if (
+      typeof disableEnv === "string" &&
+      TELEMETRY_DISABLE_ENV_VALUES.has(disableEnv.trim().toLowerCase())
+    ) {
       return true;
     }
-  }
-  if (disableEnv === true) return true;
-  if (
-    typeof disableEnv === "string" &&
-    TELEMETRY_DISABLE_ENV_VALUES.has(disableEnv.trim().toLowerCase())
-  ) {
+
+    const runtimeDisabled = "runtimeDisabled" in ctx
+      ? ctx.runtimeDisabled
+      : typeof window !== "undefined" && window.__HERMES_RUNTIME__?.telemetryDisabled === true;
+    if (runtimeDisabled === true) return true;
+
+    const webdriver = "webdriver" in ctx
+      ? ctx.webdriver
+      : typeof navigator !== "undefined" && navigator.webdriver === true;
+    if (webdriver === true) return true;
+
+    if (hasExplicitOverride(ctx)) return false;
+    const appVersion = "appVersion" in ctx ? ctx.appVersion : DESKTOP_VERSION;
+    if (isPrereleaseTelemetryVersion(appVersion)) return true;
+
+    const isDev = "isDev" in ctx ? ctx.isDev : import.meta.env.DEV;
+    const isVitest = "isVitest" in ctx ? ctx.isVitest : import.meta.env.VITEST;
+    return Boolean(isDev && !isVitest);
+  } catch {
+    // Restricted WebViews can throw while reading runtime, navigator, or env getters.
     return true;
   }
-
-  let webdriver: boolean;
-  if ("webdriver" in ctx) {
-    webdriver = ctx.webdriver === true;
-  } else {
-    try {
-      webdriver = typeof navigator !== "undefined" && navigator.webdriver === true;
-    } catch {
-      return true;
-    }
-  }
-  if (webdriver) return true;
-
-  let isDev: boolean;
-  if ("isDev" in ctx) {
-    isDev = Boolean(ctx.isDev);
-  } else {
-    try {
-      isDev = Boolean(import.meta.env.DEV);
-    } catch {
-      return true;
-    }
-  }
-
-  let isVitest: boolean;
-  if ("isVitest" in ctx) {
-    isVitest = Boolean(ctx.isVitest);
-  } else {
-    try {
-      isVitest = Boolean(import.meta.env.VITEST);
-    } catch {
-      return true;
-    }
-  }
-
-  if (isDev && !isVitest) {
-    let telemetryUrlOverride: unknown;
-    if ("telemetryUrlOverride" in ctx) {
-      telemetryUrlOverride = ctx.telemetryUrlOverride;
-    } else {
-      try {
-        telemetryUrlOverride = import.meta.env.VITE_HERMES_TELEMETRY_URL;
-      } catch {
-        return true;
-      }
-    }
-    const hasExplicitOverride =
-      typeof telemetryUrlOverride === "string" && telemetryUrlOverride.trim().length > 0;
-    if (!hasExplicitOverride) return true;
-  }
-
-  return false;
 }
 
 export function isTelemetryEnabled(): boolean {

@@ -42,6 +42,11 @@ on:
         type: boolean
         default: false
         required: true
+      enable_telemetry:
+        description: "Enable production telemetry in this QA candidate (default off to avoid polluting telemetry DB)"
+        required: false
+        type: boolean
+        default: false
       release_environment:
         description: "Build environment (for baked update endpoint vars)"
         type: choice
@@ -312,6 +317,7 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          VITE_HERMES_DISABLE_TELEMETRY: ${{ inputs.enable_telemetry == true && '0' || '1' }}
           HERMES_BAKED_UPDATE_CHANNEL: prototype
           HERMES_BAKED_SHELL_UPDATE_ENDPOINT: ${{ vars.HOT_UPDATE_CONTROL_ENDPOINT }}
         run: |
@@ -327,6 +333,7 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_HERMES_DISABLE_TELEMETRY: ${{ inputs.enable_telemetry == true && '0' || '1' }}
           HERMES_BAKED_UPDATE_CHANNEL: prototype
           HERMES_BAKED_SHELL_UPDATE_ENDPOINT: ${{ vars.HOT_UPDATE_CONTROL_ENDPOINT }}
         run: |

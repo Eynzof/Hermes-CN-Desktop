@@ -43,6 +43,21 @@ pub struct RuntimeConfig {
     pub host_arch: String,
     /// Combined platform+arch identifier (`darwin-arm64`, `darwin-x64`, `win32-x64`, `linux-x64`).
     pub platform_arch: String,
+    /// Process-level opt-out, including native QA runs of release binaries.
+    pub telemetry_disabled: bool,
+}
+
+fn telemetry_disabled_from_env() -> bool {
+    ["HERMES_DISABLE_TELEMETRY", "HERMES_NO_ANALYTICS"]
+        .iter()
+        .any(|key| {
+            std::env::var(key).is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+        })
 }
 
 fn current_host_platform_arch() -> (String, String, String) {
@@ -204,6 +219,7 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         host_platform,
         host_arch,
         platform_arch,
+        telemetry_disabled: telemetry_disabled_from_env(),
     })
 }
 
@@ -313,6 +329,46 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use crate::state::test_native_client as native_client;
+
+    #[test]
+    #[serial_test::serial]
+    fn either_process_opt_out_disables_telemetry() {
+        use std::env;
+
+        struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match &self.1 {
+                    Some(value) => env::set_var(self.0, value),
+                    None => env::remove_var(self.0),
+                }
+            }
+        }
+
+        let keys = ["HERMES_DISABLE_TELEMETRY", "HERMES_NO_ANALYTICS"];
+        let _restore = keys.map(|key| RestoreEnv(key, env::var_os(key)));
+        for key in keys {
+            env::remove_var(key);
+        }
+        assert!(!super::telemetry_disabled_from_env());
+
+        for key in keys {
+            for value in ["1", "true", "YES", "on", "  TrUe  "] {
+                env::set_var(key, value);
+                assert!(super::telemetry_disabled_from_env(), "{key}={value:?}");
+            }
+            for value in ["0", "false", "", "   "] {
+                env::set_var(key, value);
+                assert!(!super::telemetry_disabled_from_env(), "{key}={value:?}");
+            }
+            env::remove_var(key);
+        }
+        for (left, right) in [("0", "1"), ("yes", "false")] {
+            env::set_var(keys[0], left);
+            env::set_var(keys[1], right);
+            assert!(super::telemetry_disabled_from_env());
+        }
+    }
 
     #[test]
     fn late_dashboard_refresh_cannot_return_tokens_after_a_native_switch() {
