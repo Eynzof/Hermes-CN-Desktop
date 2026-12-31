@@ -1,47 +1,10 @@
 {
-  "bannedTerms": {
-    "web/src/components/chat/timeline/message-blocks.tsx": 1,
-    "web/src/components/connection/network-proxy-model.ts": 14,
-    "web/src/components/connection/network-proxy-restart-banner.tsx": 3,
-    "web/src/components/connection/network-proxy-section.tsx": 3,
-    "web/src/components/kanban/board-switcher.tsx": 1,
-    "web/src/components/mobile-access/mobile-access-diagnostics.ts": 3,
-    "web/src/routes/backup.tsx": 4,
-    "web/src/routes/environment.tsx": 1,
-    "web/src/routes/mobile-access.tsx": 1,
-    "web/src/routes/offline-shell.tsx": 8,
-    "web/src/routes/settings-sections/kernel-and-about.tsx": 1,
-    "web/src/routes/updates.tsx": 1,
-    "src/background.rs": 6,
-    "src/commands/artifacts.rs": 3,
-    "src/commands/config_migration.rs": 1,
-    "src/commands/mod.rs": 1,
-    "src/commands/notify.rs": 5,
-    "src/commands/profiles.rs": 1,
-    "src/commands/restart.rs": 1,
-    "src/commands/ui_store.rs": 24,
-    "src/lib.rs": 1,
-    "src/process/managed_policy.rs": 1,
-    "src/session_archive.rs": 1,
-    "src/state.rs": 1
-  },
-  "rawCommandGlyph": {
-    "web/src/components/app-shell/global-nav-shortcuts.tsx": 2
-  },
+  "bannedTerms": {},
+  "rawCommandGlyph": {},
   "rawErrMessage": {},
   "httpStatusRegex": {},
   "pureAsciiUi": {
-    "web/src/components/chat/preview-rail/trace-inspector-views.tsx": 2,
-    "web/src/components/chat/preview-rail/trace-inspector.tsx": 1,
-    "web/src/components/connection/network-proxy-section.tsx": 1,
     "web/src/components/mcp/mcp-add-dialog.tsx": 1,
-    "web/src/components/onboarding/step-model-extra-paths.tsx": 1,
-    "web/src/components/settings/moa-slot-picker.tsx": 2,
-    "web/src/components/skills/skill-usage-stats.tsx": 1,
-    "web/src/routes/analytics.tsx": 2,
-    "web/src/routes/config-migration.tsx": 1,
-    "web/src/routes/image-gen.tsx": 1,
-    "web/src/routes/settings-models-section.tsx": 1,
-    "web/src/routes/settings-sections/kernel-and-about.tsx": 7
+    "web/src/routes/settings-models-section.tsx": 1
   }
 }
