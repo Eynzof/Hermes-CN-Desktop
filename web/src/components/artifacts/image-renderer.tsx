@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type RefObject } from "react";
 import {
   ChatCopyIcon,
   ChatExpandIcon,
@@ -138,9 +138,10 @@ export interface ImageLightboxProps {
   index: number;
   onIndexChange?: (index: number) => void;
   onClose: () => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
-export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLightboxProps) {
+export function ImageLightbox({ items, index, onIndexChange, onClose, returnFocusRef }: ImageLightboxProps) {
   const [zoomIdx, setZoomIdx] = useState(2);
   const lastShortcutCopyRef = useRef<{ src: string; at: number }>({ src: "", at: 0 });
   const clamped = Math.max(0, Math.min(index, items.length - 1));
@@ -211,6 +212,13 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
           onEscapeKeyDown={(event) => {
             if (event.isComposing || event.keyCode === 229) event.preventDefault();
           }}
+          onCloseAutoFocus={(event) => {
+            const target = returnFocusRef?.current;
+            if (target?.isConnected) {
+              event.preventDefault();
+              target.focus({ preventScroll: true });
+            }
+          }}
         >
           <div className={s.lightboxBar}>
             <Dialog.Title className={s.lightboxTitle}>
@@ -260,7 +268,13 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
         </div>
       </div>
 
-      <div className={s.lightboxStage}>
+      <div
+        className={s.lightboxStage}
+        data-testid="lightbox-stage-backdrop"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
         {hasMultiple ? (
           <button
             type="button"
@@ -276,6 +290,8 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
           ref={imageCopy.imgRef}
           src={current.src}
           alt={current.title}
+          draggable={false}
+          onDragStart={(event) => event.preventDefault()}
           style={{ transform: `scale(${zoom})`, maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
         />
 
