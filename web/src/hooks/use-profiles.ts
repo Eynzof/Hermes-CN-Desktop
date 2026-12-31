@@ -9,6 +9,7 @@ import {
   putJSON,
 } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
+import { reconcileManagedCoreLanguage } from "@/lib/core-language-reconcile";
 import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
@@ -321,9 +322,13 @@ export function useCreateProfile() {
   return useMutation<ProfileCreateResponse, Error, ProfileCreateRequest>({
     mutationFn: (body: ProfileCreateRequest) =>
       postJSON("/api/profiles", body, ProfileCreateResponse),
-    onSuccess: () => {
+    onSuccess: (created) => {
       recordFeatureUsed("profiles_multi");
       qc.invalidateQueries({ queryKey: ["profiles"] });
+      const createdName = created?.name?.trim();
+      if (createdName && runtime.isManaged()) {
+        void reconcileManagedCoreLanguage(createdName, { force: true });
+      }
     },
   });
 }

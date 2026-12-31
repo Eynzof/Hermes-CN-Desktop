@@ -1,4 +1,5 @@
 import type { ConfigSetResult } from "@hermes/protocol";
+import { formatModelConfirmDialog } from "./model-confirm-copy";
 import type { ConfirmApi } from "./use-confirm";
 
 export class ModelSelectionCancelled extends Error {
@@ -51,10 +52,11 @@ export async function confirmSessionModel(
   // A previously accepted model can ask for confirmation again when its
   // canonical confirm token expires or was consumed — never paint it unapplied.
   accepted.delete(key);
+  const dialogCopy = formatModelConfirmDialog(first, model);
   const ok = await confirm({
     focusMessage: true,
-    title: "确认使用所选模型",
-    body: first.confirm_message || first.warning || model,
+    title: dialogCopy.title,
+    body: dialogCopy.body,
     confirmLabel: "使用此模型",
     cancelLabel: "取消",
   });
@@ -64,7 +66,10 @@ export async function confirmSessionModel(
     throw new ModelSelectionCancelled();
   }
   const result = await setModel(sessionId, model, provider, true);
-  if (result.confirm_required) throw new Error(result.confirm_message || result.warning || "内核尚未确认模型切换");
+  if (result.confirm_required) {
+    const retryCopy = formatModelConfirmDialog(result, model);
+    throw new Error(retryCopy.body || "内核尚未确认模型切换");
+  }
   accepted.add(key);
   return result;
 }

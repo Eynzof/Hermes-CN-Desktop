@@ -13,6 +13,7 @@ import {
 import type { BackupExportResult, BackupImportResult } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
+import { reconcileManagedCoreLanguage } from "@/lib/core-language-reconcile";
 import {
   applyRuntimeConfigUpdate,
   claimProfileReconciliationLockToken,
@@ -363,6 +364,9 @@ export function BackupRoute() {
           setWebappActiveProfile(target);
           setActiveProfile(target);
           setManagementProfile(null);
+          if (runtime.isManaged()) {
+            void reconcileManagedCoreLanguage(target, { force: true });
+          }
           await queryClient.invalidateQueries();
         } catch (err) {
           if (failProfileReconciliationLock(reconcileToken, result.profileGeneration)) {
@@ -438,6 +442,9 @@ export function BackupRoute() {
         }
         forceExistingGatewayReconnect(result.ok ? "backup-import" : "backup-import-recovery");
         if (result.ok) {
+          if (result.targetProfileName && runtime.isManaged()) {
+            void reconcileManagedCoreLanguage(result.targetProfileName, { force: true });
+          }
           await queryClient.invalidateQueries();
         }
       } catch (err) {

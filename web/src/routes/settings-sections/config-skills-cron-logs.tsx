@@ -28,6 +28,7 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
   const saveConfig = useSaveConfig();
+  const saveLanguageConfig = useSaveConfig(undefined, { preserveLanguage: true });
   const [activeCategory, setActiveCategory] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -129,7 +130,13 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
             fieldKey={key}
             field={field}
             value={getNestedValue(config, key)}
-            onSave={(val) => saveConfig.mutate(mergeConfigUpdate(config, buildNestedConfigUpdate(key, val)))}
+            onSave={(val) => {
+              if (key === "display.language") {
+                saveLanguageConfig.mutate(buildNestedConfigUpdate(key, val));
+                return;
+              }
+              saveConfig.mutate(mergeConfigUpdate(config, buildNestedConfigUpdate(key, val)));
+            }}
             showCategory={isSearching}
           />
         ))}

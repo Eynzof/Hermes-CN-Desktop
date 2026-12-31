@@ -11,6 +11,7 @@ import {
   externalConnectionFailureSummary,
   summarizeExternalConnectionHealth,
 } from "@/lib/external-connection-health";
+import { ExternalCoreLanguageBanner } from "@/components/core-language-reconciler";
 import { runtime } from "@/lib/runtime";
 import s from "./connection-target-notice.module.css";
 
@@ -55,39 +56,42 @@ export function ConnectionTargetNotice() {
   const failed = summary?.ok === false;
 
   return (
-    <div className={s.notice} data-tone={failed ? "error" : "normal"} role={failed ? "alert" : "status"}>
-      {failed
-        ? <SysWarnIcon size={16} aria-hidden="true" />
-        : remote
-          ? <ImNetworkIcon size={12} aria-hidden="true" />
-          : <ImConnectIcon size={12} aria-hidden="true" />}
-      <div className={s.copy}>
-        <div className={s.heading}>
-          <strong>
-            {summary?.title ?? (health.isFetching ? "正在检查外部 Hermes Agent…" : remote ? "远程服务器上的 Hermes" : "本机其他 Hermes")}
-          </strong>
-          <span>{target}</span>
+    <>
+      <div className={s.notice} data-tone={failed ? "error" : "normal"} role={failed ? "alert" : "status"}>
+        {failed
+          ? <SysWarnIcon size={16} aria-hidden="true" />
+          : remote
+            ? <ImNetworkIcon size={12} aria-hidden="true" />
+            : <ImConnectIcon size={12} aria-hidden="true" />}
+        <div className={s.copy}>
+          <div className={s.heading}>
+            <strong>
+              {summary?.title ?? (health.isFetching ? "正在检查外部 Hermes Agent…" : remote ? "远程服务器上的 Hermes" : "本机其他 Hermes")}
+            </strong>
+            <span>{target}</span>
+          </div>
+          {failed && <div className={s.detail}>{summary.detail}</div>}
         </div>
-        {failed && <div className={s.detail}>{summary.detail}</div>}
+        <div className={s.actions}>
+          {!failed && !health.isFetching && <em>此页的修改会作用于所连接的 Hermes</em>}
+          {failed && <button type="button" onClick={() => navigate("/connection")}>检查连接设置</button>}
+          {canCheck && (
+            <button
+              type="button"
+              className={s.iconButton}
+              onClick={() => void health.refetch()}
+              disabled={health.isFetching}
+              aria-label="重新检测外部 Hermes Agent"
+              title="重新检测"
+            >
+              {health.isFetching
+                ? <LoadingIndicator size="xs" />
+                : <ImRefreshIcon size={12} aria-hidden="true" />}
+            </button>
+          )}
+        </div>
       </div>
-      <div className={s.actions}>
-        {!failed && !health.isFetching && <em>此页的修改会作用于所连接的 Hermes</em>}
-        {failed && <button type="button" onClick={() => navigate("/connection")}>检查连接设置</button>}
-        {canCheck && (
-          <button
-            type="button"
-            className={s.iconButton}
-            onClick={() => void health.refetch()}
-            disabled={health.isFetching}
-            aria-label="重新检测外部 Hermes Agent"
-            title="重新检测"
-          >
-            {health.isFetching
-              ? <LoadingIndicator size="xs" />
-              : <ImRefreshIcon size={12} aria-hidden="true" />}
-          </button>
-        )}
-      </div>
-    </div>
+      <ExternalCoreLanguageBanner />
+    </>
   );
 }
