@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { MessagesResponse, type GatewayEvent, type HermesUIMessage } from "@hermes/protocol";
 import {
   bindPromptReceiptAtom, chatRuntimeBySessionAtom, createEmptyChatRuntime, reduceGatewayEvent, startPromptAtom,
+  type ChatSessionRuntime,
 } from "@/stores/chat";
 import { mergeHermesUIMessages, messagesResponseToHermesUIMessages } from "./message-adapter";
 
@@ -14,7 +15,7 @@ const calls = Array.from({ length: 7 }, (_, i) => `call_${i + 1}`);
 const tools = (message: HermesUIMessage) => message.parts.filter(part => part.type === "tool");
 
 // Six steps, the first with two calls. Only the prompt has an identity before message.complete.
-function history() {
+function history(finalReason: string | null = "stop") {
   const rows: Record<string, unknown>[] = Array.from({ length: 130 }, (_, index) => ({
     role: index % 2 ? "assistant" : "user", content: "earlier", timestamp: index,
   }));
@@ -30,7 +31,7 @@ function history() {
     });
     for (const id of batch) rows.push({ role: "tool", tool_call_id: id, tool_name: "computer_use", content: "ok" });
   }
-  rows.push({ role: "assistant", finish_reason: "stop", content: "finished" });
+  rows.push({ role: "assistant", finish_reason: finalReason, content: "finished" });
   return rows.map((row, index) => ({ session_id, id: index + 1, timestamp: index, content: "", ...row }));
 }
 
@@ -39,7 +40,7 @@ function storedThrough(count: number) {
   return messagesResponseToHermesUIMessages(MessagesResponse.parse({ session_id, messages }));
 }
 
-const resume: GatewayEvent = {
+const resume = {
   type: "session.info", session_id,
   payload: {
     running: true, execution_generation: 6,
@@ -49,7 +50,7 @@ const resume: GatewayEvent = {
       tools: [{ tool_id: calls[6], name: "computer_use" }],
     },
   },
-};
+} satisfies GatewayEvent;
 const completedTool: GatewayEvent = {
   type: "tool.complete", session_id, admission_id,
   payload: { tool_id: calls[6], name: "computer_use", args: { action: "click" }, duration_s: 1.97, result: "ok" },
@@ -117,7 +118,7 @@ describe("canonical mid-turn history refresh", () => {
     }
   });
 
-  it("keeps completed tools but drops the initial placeholder on a tool-only warm resume", () => {
+  function runningSeventhTool() {
     const store = createStore();
     store.set(startPromptAtom, { sessionId: session_id, text: "click", clientMessageId: submission_id });
     store.set(bindPromptReceiptAtom, {
@@ -133,11 +134,86 @@ describe("canonical mid-turn history refresh", () => {
         runtime = reduceGatewayEvent(runtime, { type: "tool.complete", session_id, admission_id, payload });
       }
     }
+    return runtime;
+  }
+
+  it("keeps completed tools but drops the initial placeholder on a tool-only warm resume", () => {
+    const runtime = runningSeventhTool();
     const resumed = reduceGatewayEvent(runtime, resume);
     expect(tools(resumed.messages.at(-1)!)).toEqual(tools(runtime.messages.at(-1)!));
     expect(resumed.messages.at(-1)!.parts.some(p => p.type === "progress")).toBe(false);
     const merged = mergeHermesUIMessages(storedThrough(143), resumed.messages);
     expect(merged.slice(-2).map(m => m.role)).toEqual(["user", "assistant"]);
     expect(tools(merged.at(-1)!).map(t => t.toolCallId)).toEqual(calls);
+  });
+
+  function settleWithSteer(runtime: ChatSessionRuntime, images: { url: string }[] = []) {
+    const messages = [
+      ...history().slice(130, 144),
+      { session_id, id: 145, timestamp: 144, role: "user", display_kind: "steer", content: "show the result" },
+      { session_id, id: 146, timestamp: 145, role: "assistant", finish_reason: "stop", content: "finished", images },
+    ];
+    const stored = messagesResponseToHermesUIMessages(MessagesResponse.parse({ session_id, messages }));
+    const complete = reduceGatewayEvent(reduceGatewayEvent(runtime, completedTool), {
+      type: "message.complete", session_id, admission_id,
+      payload: {
+        status: "complete", text: "finished", images,
+        persisted_turn: { submission_id, row_ids: messages.map(row => row.id),
+          user_row_id: 131, final_assistant_row_id: 146, complete: true },
+      },
+    });
+    const merged = mergeHermesUIMessages(stored, complete.messages);
+    expect(merged.map(m => m.role)).toEqual(["user", "assistant"]);
+    return merged[1]!;
+  }
+
+  it("keeps a persisted steer when the receipt folds tool steps with a final stop", () => {
+    const reply = settleWithSteer(runningSeventhTool());
+    expect.soft(reply.parts.slice(-2)).toEqual([
+      { type: "steer", text: "show the result" }, { type: "text", text: "finished" },
+    ]);
+    expect(reply.metadata?.finishReason).toBe("stop");
+    expect(reply.metadata?.turnOpen).not.toBe(true);
+  });
+
+  it("renders the final image once when a joinedMidway reply settles after a steer", () => {
+    const resumed = reduceGatewayEvent(createEmptyChatRuntime(), resume);
+    const reply = settleWithSteer(resumed, [{ url: "https://example.test/result.png" }]);
+    expect(reply.metadata?.joinedMidway).toBe(true);
+    expect(reply.parts.filter(part => part.type === "image")).toHaveLength(1);
+    expect(reply.metadata?.turnOpen).not.toBe(true);
+  });
+
+  it.each(["row IDs", "submission alone"])("settles on final text with a null finish reason via %s", binding => {
+    const messages = history(null).slice(130);
+    const stored = messagesResponseToHermesUIMessages(MessagesResponse.parse({ session_id, messages }));
+    expect(stored.at(-1)!.metadata?.finishReason).toBe("tool_calls");
+    const runtime = reduceGatewayEvent(createEmptyChatRuntime(), resume);
+    // Without message.complete the prompt submission is the only link to the stored rows.
+    const live = runtime.messages.map(message => binding === "row IDs" && message.role === "assistant"
+      ? { ...message, metadata: { ...message.metadata, persistedRowIds: messages.map(row => row.id) } }
+      : message);
+    const merged = mergeHermesUIMessages(stored, live);
+    expect(merged.map(m => m.status)).toEqual(["complete", "complete"]);
+    expect(merged.at(-1)!.parts.at(-1)).toEqual({ type: "text", text: "finished" });
+    expect(merged.at(-1)!.metadata?.turnOpen).not.toBe(true);
+  });
+
+  it("keeps the wrapper name if the running call resumes with an empty name", () => {
+    const active_turn = { ...resume.payload.active_turn, tools: [{ tool_id: calls[6], name: "" }] };
+    const runtime = reduceGatewayEvent(createEmptyChatRuntime(), { ...resume, payload: { ...resume.payload, active_turn } });
+    const merged = mergeHermesUIMessages(storedThrough(143), runtime.messages);
+    expect(tools(merged.at(-1)!).at(-1)).toMatchObject({ name: "tool_call", state: "running" });
+  });
+
+  it("preserves the cached reply when the gateway already identified the tool turn", () => {
+    const runtime = reduceGatewayEvent(createEmptyChatRuntime(), resume);
+    const stored = storedThrough(144).slice(-2).map(message => ({
+      ...message, metadata: { ...message.metadata, gatewayTurnId: turn_id },
+    }));
+    const reply = mergeHermesUIMessages(stored, runtime.messages).at(-1)!;
+    expect(reply.status).toBe("complete");
+    expect(reply.metadata?.turnOpen).not.toBe(true);
+    expect(mergeHermesUIMessages(stored, runtime.messages).at(-1)).toBe(reply);
   });
 });

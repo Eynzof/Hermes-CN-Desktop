@@ -278,7 +278,7 @@ function reconcileTools(parts: HermesMessagePart[], other: HermesMessagePart[]):
     if (match.state !== "running") {
       return { ...match, input: match.input ?? part.input, startedAt: match.startedAt ?? part.startedAt };
     }
-    return part.name === "tool_call" && match.name !== part.name
+    return part.name === "tool_call" && Boolean(match.name) && match.name !== part.name
       ? { ...part, name: match.name, input: match.input ?? part.input }
       : part;
   });
@@ -563,6 +563,7 @@ export function mergeByTurn(rawStored: HermesUIMessage[], rawLive: HermesUIMessa
     }
     return undefined;
   };
+  const adoptedReplyTurns = new Set<string>();
   const normalizedStored =
     turnByPersistedId.size > 0 || turnByClientId.size > 0 || streamingTurns.size > 0
       ? rawStored.map((message, index) => {
@@ -577,16 +578,22 @@ export function mergeByTurn(rawStored: HermesUIMessage[], rawLive: HermesUIMessa
             if (turn && streamingTurns.has(turn)) adopted = turn;
           }
           if (!adopted) return message;
-          // 即使回执先到，缓存也可能只更新到工具调用。保留实时续写，直至历史出现终态。
-          const reason = message.metadata?.finishReason;
-          const toolStage = message.role === "assistant" && (reason === "tool_calls" || reason === "function_call");
-          return {
-            ...message,
-            metadata: { ...message.metadata, gatewayTurnId: adopted, ...(toolStage ? { turnOpen: true } : {}) },
-          };
+          if (message.role === "assistant") adoptedReplyTurns.add(adopted);
+          return { ...message, metadata: { ...message.metadata, gatewayTurnId: adopted } };
         })
       : rawStored;
-  const stored = blocksOf(foldTurns(normalizedStored, deps), turnIdOf);
+  let folded = foldTurns(normalizedStored, deps);
+  if (adoptedReplyTurns.size > 0) {
+    // 先折叠同回合的所有行。末行没有结束原因时，正文可能仍带着上一步的工具标记。
+    folded = folded.map(message => {
+      const turn = turnIdOf(message);
+      if (message.role !== "assistant" || !turn || !adoptedReplyTurns.has(turn)) return message;
+      const reason = message.metadata?.finishReason;
+      const toolStage = (reason === "tool_calls" || reason === "function_call") && !endsWithText(message);
+      return toolStage ? { ...message, metadata: { ...message.metadata, turnOpen: true } } : message;
+    });
+  }
+  const stored = blocksOf(folded, turnIdOf);
   const liveBlocks = blocksOf(live, (_message, index) => turns[index]);
   const storedAt = new Map(stored.flatMap((block, index) => (block.turn ? [[block.turn, index] as const] : [])));
 
