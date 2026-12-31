@@ -5,6 +5,7 @@ import {
   DocDownloadIcon,
   ImRefreshIcon,
   NavExternalIcon,
+  SysFailIcon,
   SysShieldOkIcon,
   UiSlidersIcon,
   UiUpdateIcon,
@@ -13,12 +14,17 @@ import { Button } from "@hermes/shared-ui";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { UpdatesAboutTabs } from "@/components/app-shell/advanced-hub-tabs";
+import { AdvancedUpdateOptions } from "@/components/updates/advanced-update-options";
 import { SectionShell } from "./section-shell";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
 import { useChangelogFeed } from "@/hooks/use-changelog-feed";
-import { applyUpdateLabel, updateImpact } from "@/lib/software-update";
+import {
+  applyUpdateLabel,
+  formatUpdateChannelLabel,
+  updateImpact,
+} from "@/lib/software-update";
 import {
   CHANGELOG_CATEGORY_LABELS,
   CHANGELOG_RELEASES_URLS,
@@ -32,35 +38,9 @@ import {
 } from "@/lib/changelog-feed";
 import { openExternalUrl } from "@/lib/external-links";
 import { versionLabel } from "@/lib/build-info";
-import { useConfirm } from "@/lib/use-confirm";
-import { runtime } from "@/lib/runtime";
-import { ManagedRuntimePanel } from "./managed-runtime-panel";
 import s from "./updates.module.css";
 
 const CHANGELOG_TRACKS: readonly ChangelogTrack[] = ["desktop", "core"];
-
-const CHANNEL_LABELS: Record<string, string> = {
-  stable: "稳定版",
-  beta: "测试版",
-  canary: "预览版",
-  prototype: "内测版",
-};
-
-const PHASE_LABELS: Record<string, string> = {
-  idle: "空闲",
-  checking: "检查更新中",
-  available: "有可用更新",
-  downloading: "下载中",
-  ready: "已准备就绪",
-  waiting: "等待任务结束",
-  applying: "安装中",
-  completed: "已完成",
-  error: "未完成",
-};
-
-function formatChannelLabel(channel: string): string {
-  return CHANNEL_LABELS[channel] ?? channel;
-}
 
 interface DisplayRelease extends ChangelogRelease {
   isCurrent: boolean;
@@ -119,14 +99,15 @@ function ReleaseVersionDetails({
 
 export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {}) {
   const updates = useSoftwareUpdate();
-  const { state, busy } = updates;
+  const { state, busy, uiVersion, uiHotfixActive } = updates;
   const { data: runtimeInfo } = useRuntimeInfo();
   const changelog = useChangelogFeed();
-  const { confirm } = useConfirm();
   const [advanced, setAdvanced] = useState(false);
+  const [diagDetailOpen, setDiagDetailOpen] = useState(false);
   const [activeTrack, setActiveTrack] = useState<ChangelogTrack>("desktop");
   const trackTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const advancedRef = useRef<HTMLElement>(null);
+  const diagPartitionRef = useRef<HTMLElement>(null);
   const location = useLocation();
 
   useEffect(() => {
@@ -139,14 +120,31 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
     window.setTimeout(() => advancedRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   };
 
-  const ready = state.phase === "ready";
-  const available = state.targets.length > 0;
+  const showDiagnosticDetails = () => {
+    setAdvanced(true);
+    setDiagDetailOpen(true);
+    window.setTimeout(() => {
+      (diagPartitionRef.current ?? advancedRef.current)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 0);
+  };
+
+  // Standalone runtime updates are disabled under H318; defensively exclude any legacy runtime target.
+  const activeTargets = useMemo(
+    () => state.targets.filter((target) => target.kind !== "runtime"),
+    [state.targets],
+  );
+  const activeUpdateState = useMemo(
+    () => (activeTargets.length === state.targets.length ? state : { ...state, targets: activeTargets }),
+    [activeTargets, state],
+  );
+  const ready = state.phase === "ready" && activeTargets.length > 0;
+  const available = activeTargets.length > 0;
   const title = state.phase === "checking" ? "正在检查更新" : state.phase === "downloading" ? "正在下载更新"
     : state.phase === "waiting" ? "等待进行中的任务结束" : ready ? "更新已准备好" : state.phase === "applying" ? "正在安装更新"
     : state.phase === "completed" ? "更新已完成" : state.phase === "error" ? "更新未完成"
     : available ? "有更新可用" : state.checkedAt ? "已是最新版本" : "让 Hermes 保持最新";
-  const total = state.targets.every((target) => target.size != null)
-    ? state.targets.reduce((sum, target) => sum + (target.size ?? 0), 0)
+  const total = activeTargets.every((target) => target.size != null)
+    ? activeTargets.reduce((sum, target) => sum + (target.size ?? 0), 0)
     : null;
 
   const currentNorm = normalizeVer(state.currentVersion);
@@ -160,8 +158,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
   const desktopReleases = useMemo<DisplayRelease[]>(() => {
     const baseReleases = getChangelogReleases(changelog, "desktop");
     const availableVersions = new Set(
-      state.targets
-        .filter((target) => target.kind === "app" || target.kind === "ui")
+      activeTargets
         .map((target) => normalizeVer(target.version))
         .filter(Boolean),
     );
@@ -170,8 +167,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
 
     // Surface any live available app/ui update at the very top even before
     // changelog.json has been published for that version.
-    for (const target of state.targets) {
-      if (target.kind !== "app" && target.kind !== "ui") continue;
+    for (const target of activeTargets) {
       const ver = normalizeVer(target.version);
       if (!ver || seen.has(ver)) continue;
       const existing = baseReleases.find((entry) => normalizeVer(entry.version) === ver);
@@ -215,51 +211,12 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
     }
 
     return merged;
-  }, [changelog, currentNorm, state.targets]);
+  }, [activeTargets, changelog, currentNorm]);
 
   const coreReleases = useMemo<DisplayRelease[]>(() => {
     const baseReleases = getChangelogReleases(changelog, "core");
-    const availableVersions = new Set(
-      state.targets
-        .filter((target) => target.kind === "runtime")
-        .map((target) => normalizeVer(target.version))
-        .filter(Boolean),
-    );
     const merged: DisplayRelease[] = [];
     const seen = new Set<string>();
-
-    for (const target of state.targets) {
-      if (target.kind !== "runtime") continue;
-      const ver = normalizeVer(target.version);
-      if (!ver || seen.has(ver)) continue;
-      const existing = baseReleases.find((entry) => normalizeVer(entry.version) === ver);
-      if (existing) {
-        seen.add(ver);
-        merged.push({
-          ...existing,
-          isCurrent: Boolean(currentCoreNorm) && ver === currentCoreNorm,
-          isAvailable: true,
-        });
-      } else {
-        seen.add(ver);
-        const publishedDate = target.publishedAt
-          ? new Date(target.publishedAt).toISOString().slice(0, 10)
-          : new Date().toISOString().slice(0, 10);
-        merged.push({
-          version: ver,
-          date: publishedDate,
-          items: [
-            {
-              category: "improvement",
-              title: `内置内核 ${ver} 更新`,
-              description: target.notes || "更新内置内核，获取最新社区适配和问题修复。",
-            },
-          ],
-          isCurrent: false,
-          isAvailable: true,
-        });
-      }
-    }
 
     for (const entry of baseReleases) {
       const ver = normalizeVer(entry.version);
@@ -268,12 +225,12 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
       merged.push({
         ...entry,
         isCurrent: Boolean(currentCoreNorm) && ver === currentCoreNorm,
-        isAvailable: availableVersions.has(ver),
+        isAvailable: false,
       });
     }
 
     return merged;
-  }, [changelog, currentCoreNorm, state.targets]);
+  }, [changelog, currentCoreNorm]);
 
   const activeReleases = activeTrack === "desktop" ? desktopReleases : coreReleases;
   const allReleasesUrl = CHANGELOG_RELEASES_URLS[activeTrack];
@@ -298,9 +255,11 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
     trackTabRefs.current[targetIndex]?.focus();
   };
 
+  const isError = state.phase === "error";
   const isUpToDate = state.phase === "completed" || (Boolean(state.checkedAt) && !available && !state.error);
-  const channelLabel = formatChannelLabel(state.channel);
+  const channelLabel = formatUpdateChannelLabel(state.channel);
   const shellSub = `${versionLabel(state.currentVersion)} · ${channelLabel}`;
+  const iconState = isError ? "error" : available ? "available" : isUpToDate ? "ok" : "idle";
 
   return (
     <SectionShell
@@ -310,7 +269,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
     >
       <section className={s.page}>
         <ContentActionStrip
-          lead="获取最新的功能和修复，什么时候安装由你决定。"
+          lead="获取最新的功能和修复，完整桌面更新会自动同步配套内置内核。"
           actions={(
             <Button
               variant="outline"
@@ -328,8 +287,14 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
       <article className={s.card} aria-live="polite">
         <div className={s.statusRow}>
           <div className={s.summary}>
-            <span className={s.icon} data-state={available ? "available" : isUpToDate ? "ok" : "idle"}>
-              {isUpToDate ? <CtrlCheckIcon size={20} /> : <UiUpdateIcon size={20} />}
+            <span className={s.icon} data-state={iconState}>
+              {isError ? (
+                <SysFailIcon size={20} />
+              ) : isUpToDate ? (
+                <CtrlCheckIcon size={20} />
+              ) : (
+                <UiUpdateIcon size={20} />
+              )}
             </span>
             <div className={s.summaryCopy}>
               <div className={s.titleLine}>
@@ -341,13 +306,22 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
                     {channelLabel}
                   </button>
                 )}
+                {uiHotfixActive && (
+                  <span className={s.hotfixPill}>含界面热修</span>
+                )}
               </div>
               <p className={s.versionSub}>
                 <span>Hermes Desktop v{state.currentVersion}</span>
                 {statusKernelLabel ? (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>内置内核 {statusKernelLabel}</span>
+                    <span>配套内置内核 {statusKernelLabel}</span>
+                  </>
+                ) : null}
+                {uiHotfixActive ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>当前界面 {versionLabel(uiVersion)}</span>
                   </>
                 ) : null}
               </p>
@@ -357,7 +331,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
           <div className={s.meta}>
             <span>{state.checkedAt ? `上次检查：${new Date(state.checkedAt).toLocaleString("zh-CN")}` : "还没有检查过更新"}</span>
             {state.customSource && (
-              <button type="button" onClick={showAdvanced}>使用自定义更新源</button>
+              <button type="button" onClick={showAdvanced}>使用自定义镜像</button>
             )}
           </div>
         </div>
@@ -369,12 +343,12 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
           <p className={s.notice}>请重新启动桌面端后再使用软件更新。</p>
         )}
 
-        {state.targets.map((target) => (
+        {activeTargets.map((target) => (
           <section key={target.kind} className={s.release}>
             <div className={s.releaseHeading}>
               <div className={s.releaseHeadingLeft}>
                 <span className={s.availableBadge}>新版本可用</span>
-                <h3>{target.kind === "app" ? `Hermes ${target.version}` : target.kind === "runtime" ? "内核改进" : "界面改进"}</h3>
+                <h3>{target.kind === "app" ? `Hermes ${target.version}` : "界面改进"}</h3>
               </div>
               {target.publishedAt && <span>{new Date(target.publishedAt).toLocaleDateString("zh-CN")}</span>}
             </div>
@@ -384,9 +358,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
                   target.notes || (
                     target.kind === "app"
                       ? "安装新版 Hermes，获取最新功能和修复。"
-                      : target.kind === "runtime"
-                        ? "更新内置内核，获取社区适配的新功能和修复。"
-                        : "更新桌面端界面，改进功能和体验。"
+                      : "更新桌面端界面，改进功能和体验。"
                   )
                 }
               />
@@ -430,21 +402,21 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
         {state.error && (
           <div className={s.error} role="alert">
             <strong>{state.error.message}</strong>
-            <button type="button" onClick={showAdvanced}>查看详细原因</button>
+            <button type="button" onClick={showDiagnosticDetails}>查看诊断详情</button>
           </div>
         )}
 
         {state.warnings.length > 0 && state.phase !== "error" && (
           <p className={s.notice}>
-            有些组件暂时无法检查更新。
-            <button type="button" onClick={showAdvanced}>查看详情</button>
+            有些更新检查项暂时未完成。
+            <button type="button" onClick={showDiagnosticDetails}>查看诊断详情</button>
           </p>
         )}
 
         {available && state.phase !== "completed" && (
           <p className={s.impact}>
             <SysShieldOkIcon size={16} />
-            {updateImpact(state)}
+            {updateImpact(activeUpdateState)}
           </p>
         )}
 
@@ -456,11 +428,11 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
               <Button
                 variant="solid"
                 tone="accent"
-                disabled={busy || (state.development && state.targets.some((t) => t.kind === "app" || t.kind === "ui"))}
+                disabled={busy || (state.development && activeTargets.some((t) => t.kind === "app" || t.kind === "ui"))}
                 onClick={() => void updates.apply()}
               >
                 <ImRefreshIcon size={16} />
-                {applyUpdateLabel(state)}
+                {applyUpdateLabel(activeUpdateState)}
               </Button>
             ) : available && !["waiting", "applying", "completed"].includes(state.phase) ? (
               <Button variant="solid" tone="accent" disabled={busy || !updates.supported} onClick={() => void updates.download()}>
@@ -625,57 +597,16 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
         >
           <UiSlidersIcon size={16} />
           <span>高级更新选项</span>
-          <small>更新渠道、下载源和组件管理</small>
+          <small>更新渠道、版本绑定与本机恢复、更新诊断</small>
           <CollapsibleChevron open={advanced} size={12} className={s.advancedChevron} />
         </button>
         <Collapsible open={advanced}>
-          <div className={s.advancedBody}>
-            <p className={s.meta}>选择更新渠道、更换下载源，或单独管理各个组件。</p>
-            <ManagedRuntimePanel advancedUpdates />
-            <section className={s.componentControls}>
-              <h3>内核</h3>
-              <div className={s.actions}>
-                <Button variant="outline" disabled={busy || !runtime.isManaged()} onClick={() => void updates.check("runtime")}>
-                  检查内核更新
-                </Button>
-                <Button variant="outline" disabled={busy || !state.targets.some((t) => t.kind === "runtime")} onClick={() => void updates.download()}>
-                  下载内核更新
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={busy || !runtime.isManaged() || !runtimeInfo?.current?.previousRuntimeVersion}
-                  onClick={() => {
-                    void (async () => {
-                      if (await confirm({
-                        title: "恢复上一版内核",
-                        body: "恢复后内核会重启，你的配置和对话都会保留。",
-                        confirmLabel: "恢复上一版",
-                      })) {
-                        await updates.rollback("runtime");
-                        await updates.refresh();
-                      }
-                    })();
-                  }}
-                >
-                  恢复上一版内核
-                </Button>
-              </div>
-            </section>
-            <section className={s.diagnostics}>
-              <h3>更新诊断</h3>
-              <dl>
-                <dt>更新渠道</dt>
-                <dd>{formatChannelLabel(state.channel)}</dd>
-                <dt>下载源</dt>
-                <dd>{state.downloadSource || "还未下载"}</dd>
-                <dt>当前步骤</dt>
-                <dd>{PHASE_LABELS[state.phase] ?? state.phase}</dd>
-              </dl>
-              {state.error && <pre>{state.error.code}: {state.error.detail}</pre>}
-              {state.warnings.map((warning, index) => <pre key={index}>{warning.detail}</pre>)}
-              <Link to={showHubTabs ? "/logs" : "/debug"}>查看日志</Link>
-            </section>
-          </div>
+          <AdvancedUpdateOptions
+            offlineMode={!showHubTabs}
+            diagDetailOpen={diagDetailOpen}
+            onDiagDetailOpenChange={setDiagDetailOpen}
+            diagPartitionRef={diagPartitionRef}
+          />
         </Collapsible>
       </section>
       </section>

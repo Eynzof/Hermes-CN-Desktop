@@ -3,35 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import ReactDOMServer from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The panel wires TanStack mutations internally; for SSR render tests we mock
-// the hooks to plain objects and only assert what the mocks drive.
-vi.mock("@/hooks/use-app-update", () => ({
-  useAppUpdateCheck: () => ({
-    isPending: false,
-    mutateAsync: vi.fn(async () => ({
-      ok: true,
-      currentVersion: "0.7.0",
-      latestVersion: "0.8.0",
-      updateAvailable: true,
-      compatible: true,
-    })),
-  }),
-  useAppUpdateDownload: () => ({
-    isPending: false,
-    mutateAsync: vi.fn(async () => ({
-      ok: true,
-      ready: true,
-      version: "0.8.0",
-      manifestSource: "cloudflare-control",
-      downloadSource: "cloudflare-cache",
-      fallbackUsed: false,
-    })),
-  }),
-  useAppUpdateInstall: () => ({
-    isPending: false,
-    mutateAsync: vi.fn(async () => ({ ok: true, installStarted: true })),
-  }),
-}));
+let mockRuntimeSource: string | undefined;
 
 vi.mock("@/hooks/use-hot-update-backend", () => ({
   useHotUpdateBackend: () => ({
@@ -41,26 +13,11 @@ vi.mock("@/hooks/use-hot-update-backend", () => ({
 }));
 
 vi.mock("@/hooks/use-runtime-update", () => ({
-  useRuntimeInfo: () => ({ data: undefined }),
-}));
-
-vi.mock("@/hooks/use-ui-update", () => ({
-  useUiUpdateCheck: () => ({
-    isPending: false,
-    mutateAsync: vi.fn(async () => ({
-      ok: true,
-      updateAvailable: true,
-      currentUiVersion: "0.7.0",
-      manifest: { uiVersion: "0.8.0" },
-    })),
-  }),
-  useUiUpdateInstall: () => ({
-    isPending: false,
-    mutateAsync: vi.fn(async () => ({ ok: true, installed: { uiVersion: "0.8.0" } })),
-  }),
-  useUiUpdateRollback: () => ({
-    isPending: false,
-    mutateAsync: vi.fn(async () => ({ ok: true, installed: { uiVersion: "0.7.0" } })),
+  useRuntimeInfo: () => ({
+    data: mockRuntimeSource
+      ? { packaged: false, current: { source: mockRuntimeSource } }
+      : { packaged: true, current: { source: "bundled" } },
+    refetch: vi.fn(),
   }),
 }));
 
@@ -80,7 +37,6 @@ vi.mock("@/lib/runtime", () => ({
 }));
 
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
-import { defaultUpdateConfig } from "@/lib/update-config";
 
 function stubWindow(overrides: Record<string, unknown> = {}) {
   vi.stubGlobal("window", {
@@ -100,6 +56,7 @@ function stubWindow(overrides: Record<string, unknown> = {}) {
       uiInstallUpdate: vi.fn(),
       uiRollback: vi.fn(),
       getDesktopControlState: vi.fn(),
+      hotUpdateBackend: vi.fn(),
     },
     location: { href: "http://localhost:9545/", protocol: "http:" },
     setTimeout,
@@ -107,8 +64,9 @@ function stubWindow(overrides: Record<string, unknown> = {}) {
   });
 }
 
-describe("ManagedRuntimePanel — signed shell update buttons", () => {
+describe("ManagedRuntimePanel — decoupled kernel lifecycle panel (H318)", () => {
   beforeEach(() => {
+    mockRuntimeSource = undefined;
     stubWindow();
   });
 
@@ -117,49 +75,23 @@ describe("ManagedRuntimePanel — signed shell update buttons", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps update controls out of the ordinary kernel panel", () => {
+  it("focuses purely on managed kernel lifecycle and removes all legacy software/UI/source update controls", () => {
     const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel /></MemoryRouter>);
+    expect(html).toContain("内置内核管理");
     expect(html).toContain("软件更新");
     expect(html).not.toContain("更新源设置");
-    expect(html).not.toContain("下载界面更新");
-  });
-
-  it("shows 检查更新 / 下载桌面应用更新 / 更新源设置 for a managed runtime with the update bridge", () => {
-    const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel advancedUpdates /></MemoryRouter>);
-    expect(html).toContain("检查桌面应用更新");
-    expect(html).toContain("下载桌面应用更新");
-    expect(html).toContain("更新源设置");
-  });
-
-  it("shows the UI hot-update buttons (检查界面更新 / 下载界面更新 / 回退界面) when the ui bridge is present", () => {
-    const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel advancedUpdates /></MemoryRouter>);
-    expect(html).toContain("下载界面更新");
-    expect(html).toContain("检查界面更新");
-    expect(html).toContain("回退界面");
-  });
-
-  it("hides the UI hot-update buttons when the ui bridge is missing", () => {
-    stubWindow({ hermesDesktop: { appUpdateCheck: vi.fn(), appUpdateDownload: vi.fn(), appUpdateInstall: vi.fn(), getDesktopControlState: vi.fn() } });
-    const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel advancedUpdates /></MemoryRouter>);
-    expect(html).not.toContain("下载界面更新");
-    expect(html).not.toContain("检查界面更新");
-    expect(html).not.toContain("回退界面");
-  });
-
-  it("hides the update section when the bridge is missing", () => {
-    stubWindow({ hermesDesktop: { getDesktopControlState: vi.fn() } });
-    const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel advancedUpdates /></MemoryRouter>);
-    expect(html).not.toContain("检查更新");
+    expect(html).not.toContain("检查桌面应用更新");
     expect(html).not.toContain("下载桌面应用更新");
+    expect(html).not.toContain("检查界面更新");
+    expect(html).not.toContain("下载界面更新");
+    expect(html).not.toContain("回退界面");
+    expect(html).not.toContain("热更新内核（开发用）");
   });
 
-  it("renders the update-source settings form with the CN defaults", () => {
-    // The form only appears once the user opens the section (closed by
-    // default); verify the defaults helper backing the form are consistent.
-    expect(defaultUpdateConfig().releaseManifestUrl).toContain("desktop.hermesagent.org.cn");
-    expect(defaultUpdateConfig().shellUpdaterEndpoint).toBe("");
-    const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel advancedUpdates /></MemoryRouter>);
-    expect(html).not.toContain("releaseManifestUrl（统一更新清单）");
+  it("shows dev local-source backend hot update button only when runtime source is local-source", () => {
+    mockRuntimeSource = "local-source";
+    const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel /></MemoryRouter>);
+    expect(html).toContain("热更新内核（开发用）");
   });
 
   it("exposes 重启网关 when rendered standalone in offline mode with a running managed runtime, without duplicating KernelSection's button online", () => {

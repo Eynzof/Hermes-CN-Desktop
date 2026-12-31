@@ -111,57 +111,9 @@
   gap: 8px;
 }
 
-.updateSource {
-  display: grid;
-  gap: var(--h-button-gap);
-  padding: var(--h-card-padding-sm);
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-md);
-  background: var(--h-bg-pane);
+.updatePageLink {
+  display: inline-flex;
+  color: var(--h-accent);
+  font-size: 12px;
+  padding: 8px 0;
 }
-
-.updateSourceTitle {
-  margin: 0;
-  color: var(--h-text);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.updateSourceHint {
-  margin: 0;
-  color: var(--h-text-2);
-  font-size: 11.5px;
-  line-height: 1.6;
-}
-
-.fieldLabel {
-  display: grid;
-  gap: 4px;
-  color: var(--h-text-2);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.fieldInput {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px var(--h-input-padding-x);
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-soft);
-  color: var(--h-text);
-  font: 12px/1.4 var(--h-font-mono);
-  outline: none;
-}
-
-/* 下拉框用共享 Select：上下内边距跟同面板的输入框一致，两者等高。 */
-select.fieldInput[data-size] {
-  padding-block: 8px;
-  font: 12px/1.4 var(--h-font-mono);
-}
-
-.fieldInput:focus {
-  border-color: var(--h-accent-border);
-}
-
-.updatePageLink { display: inline-flex; color: var(--h-accent); font-size: 12px; padding: 8px 0; }

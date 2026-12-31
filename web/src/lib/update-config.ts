@@ -13,9 +13,21 @@ import type {
 
 export const DEFAULT_RELEASE_MANIFEST_URL = __DESKTOP_IDENTITY__.releaseManifestUrl;
 export const DEFAULT_RUNTIME_BASE_URL = __DESKTOP_IDENTITY__.runtimeBaseUrl;
+export const DEFAULT_OFFICIAL_SHELL_UPDATER_ENDPOINT =
+  "https://hot-update.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}";
 export const DEFAULT_UPDATE_CHANNEL = "stable";
 export const DEFAULT_UPDATE_TIMEOUT_SECONDS = 10;
 export const UPDATE_CHANNELS = ["stable", "beta", "canary", "prototype"] as const;
+
+export function isDefaultShellUpdaterEndpoint(
+  endpoint: string,
+  stateCustomSource?: boolean,
+): boolean {
+  const trimmed = endpoint.trim();
+  if (!trimmed) return true;
+  if (trimmed === DEFAULT_OFFICIAL_SHELL_UPDATER_ENDPOINT) return true;
+  return stateCustomSource === false;
+}
 
 export function defaultUpdateConfig(): UpdateConfig {
   return {
@@ -72,13 +84,16 @@ export function normalizeUpdateConfig(input: unknown): UpdateConfig {
   };
 }
 
-/** Validate before persisting — mirrors the Rust-side validation rules. */
+/** Validate before persisting — mirrors the Rust-side localized validation rules. */
 export function validateUpdateConfig(config: UpdateConfig): string | null {
   if (!UPDATE_CHANNELS.includes(config.channel as (typeof UPDATE_CHANNELS)[number])) {
-    return `channel 必须是 ${UPDATE_CHANNELS.join(" / ")} 之一，当前是 ${config.channel}`;
+    return "不支持的更新渠道，请选择稳定版、测试版或内测版";
   }
-  if (config.deviceId.length > 128 || !/^[0-9A-Za-z._-]*$/.test(config.deviceId)) {
-    return "deviceId 只能包含最多 128 个字母、数字、点、下划线和连字符";
+  if (config.deviceId.length > 128) {
+    return "设备标识不能超过 128 个字符";
+  }
+  if (!/^[0-9A-Za-z._-]*$/.test(config.deviceId)) {
+    return "设备标识只能包含字母、数字、点、下划线和连字符";
   }
   if (config.shellUpdaterEndpoint.trim()) {
     try {
@@ -96,25 +111,28 @@ export function validateUpdateConfig(config: UpdateConfig): string | null {
         segments[0] !== "v1" ||
         segments[1] !== "check"
       ) {
-        return "shellUpdaterEndpoint 必须是 Hermes Cloudflare 控制域名的完整 /v1/check https 模板";
+        return "桌面更新检查地址必须是受信任的 HTTPS 更新服务地址";
       }
     } catch {
-      return "shellUpdaterEndpoint 不是有效 URL";
+      return "桌面更新检查地址格式无效，请填写完整的 HTTPS 地址";
     }
   }
-  for (const [label, value] of [
-    ["releaseManifestUrl", config.releaseManifestUrl],
-    ["runtimeBaseUrl", config.runtimeBaseUrl],
-    ["runtimeManifestUrl", config.runtimeManifestUrl],
-  ] as const) {
-    const trimmed = value.trim();
-    if (!trimmed) continue;
-    if (!/^https:\/\//i.test(trimmed)) {
-      return `${label} 必须是 https 地址`;
+  const manifestTrimmed = config.releaseManifestUrl.trim();
+  if (manifestTrimmed) {
+    try {
+      const parsed = new URL(manifestTrimmed);
+      if (parsed.protocol !== "https:") {
+        return "备用发布清单地址必须使用 HTTPS 地址";
+      }
+    } catch {
+      return "备用发布清单地址格式无效，请填写完整的 HTTPS 地址";
     }
+  }
+  if (!Number.isInteger(config.timeoutSeconds)) {
+    return "超时时间必须是 1 到 300 秒之间的整数";
   }
   if (config.timeoutSeconds < 1 || config.timeoutSeconds > 300) {
-    return `timeoutSeconds 必须在 1–300 秒之间，当前是 ${config.timeoutSeconds}`;
+    return "超时时间必须在 1 到 300 秒之间";
   }
   return null;
 }
@@ -147,25 +165,33 @@ export function parseUpdateInvitation(text: string): ImportUpdateInvitationInput
   try {
     value = JSON.parse(text);
   } catch {
-    throw new Error("邀请配置不是有效 JSON");
+    throw new Error("邀请配置格式无效，请确认粘贴了完整的邀请配置");
   }
-  if (!value || typeof value !== "object") throw new Error("邀请配置必须是 JSON 对象");
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("邀请配置格式无效，请确认粘贴了完整的邀请配置");
+  }
   const raw = value as Record<string, unknown>;
-  if (raw.schemaVersion !== 1) throw new Error("邀请配置 schemaVersion 必须为 1");
-  if (!(["prototype", "canary", "beta"] as readonly unknown[]).includes(raw.channel)) {
-    throw new Error("邀请配置 channel 必须是 prototype / canary / beta");
+  if (raw.schemaVersion !== 1) {
+    throw new Error("邀请配置格式版本不受支持，请获取最新的内测邀请配置");
   }
-  for (const field of ["endpoint", "deviceId", "token"] as const) {
-    if (typeof raw[field] !== "string" || !raw[field].trim()) {
-      throw new Error(`邀请配置缺少 ${field}`);
-    }
+  if (!(["prototype", "canary", "beta"] as readonly unknown[]).includes(raw.channel)) {
+    throw new Error("内测邀请配置仅适用于测试版或内测版通道");
+  }
+  if (typeof raw.endpoint !== "string" || !raw.endpoint.trim()) {
+    throw new Error("邀请配置缺少更新服务地址，请核对后重新粘贴");
+  }
+  if (
+    typeof raw.deviceId !== "string" || !raw.deviceId.trim() ||
+    typeof raw.token !== "string" || !raw.token.trim()
+  ) {
+    throw new Error("邀请配置缺少设备标识或访问令牌，请核对后重新粘贴");
   }
   return {
     schemaVersion: 1,
-    endpoint: String(raw.endpoint).trim(),
+    endpoint: raw.endpoint.trim(),
     channel: raw.channel as ImportUpdateInvitationInput["channel"],
-    deviceId: String(raw.deviceId).trim(),
-    token: String(raw.token).trim(),
+    deviceId: raw.deviceId.trim(),
+    token: raw.token.trim(),
   };
 }
 

@@ -12,12 +12,51 @@ export const UPDATE_ROUTE_KEY = "software-update.return-route";
 export const UPDATE_INTERVAL_MS = 12 * 60 * 60 * 1000;
 export const UPDATE_REMIND_MS = 24 * 60 * 60 * 1000;
 
-export const INITIAL_UPDATE_STATE: SoftwareUpdateState = {
-  phase: "idle", currentVersion: DESKTOP_VERSION, channel: "stable", customSource: false,
-  development: false, checkedAt: null, targets: [], progress: null, downloadedBytes: 0,
-  totalBytes: null, currentComponent: null, error: null, warnings: [], activities: [],
-  activityError: null, downloadSource: null, reloadRequired: false, completedAt: null,
+export type UpdateChannelSegment = "stable" | "beta" | "prototype";
+
+const CHANNEL_LABELS: Record<string, string> = {
+  stable: "稳定版",
+  beta: "测试版",
+  canary: "内测版（预览通道）",
+  prototype: "内测版",
 };
+
+const PHASE_LABELS: Record<SoftwareUpdateState["phase"], string> = {
+  idle: "空闲",
+  checking: "检查中",
+  available: "有可用更新",
+  downloading: "下载中",
+  ready: "已就绪",
+  waiting: "等待任务结束",
+  applying: "安装中",
+  completed: "已完成",
+  error: "未完成",
+};
+
+export const INITIAL_UPDATE_STATE: SoftwareUpdateState = {
+  phase: "idle",
+  currentVersion: DESKTOP_VERSION,
+  uiVersion: DESKTOP_VERSION,
+  uiHotfixActive: false,
+  uiHotfixInstalledAt: null,
+  channel: "stable",
+  customSource: false,
+  development: false,
+  checkedAt: null,
+  targets: [],
+  progress: null,
+  downloadedBytes: 0,
+  totalBytes: null,
+  currentComponent: null,
+  error: null,
+  warnings: [],
+  activities: [],
+  activityError: null,
+  downloadSource: null,
+  reloadRequired: false,
+  completedAt: null,
+};
+
 let snapshot = INITIAL_UPDATE_STATE;
 const subscribers = new Set<() => void>();
 export const getSoftwareUpdateState = () => snapshot;
@@ -80,13 +119,74 @@ export async function applySoftwareUpdate() {
 export async function rollbackSoftwareUpdate(component: "runtime" | "ui") {
   if (!await saveUpdateContext()) return snapshot;
   const result = await invoke(window.hermesDesktop?.softwareUpdateRollback ? () => window.hermesDesktop!.softwareUpdateRollback!(component) : undefined);
-  if (result.reloadRequired) window.location.reload();
-  else {
+  if (result.reloadRequired) {
+    window.location.reload();
+  } else if (component === "runtime") {
     await runtime.refreshGatewayUrl().catch(() => undefined);
     forceExistingGatewayReconnect("software-update-rollback");
     await queryClient.invalidateQueries({ queryKey: ["desktop-runtime-info"] });
   }
   return result;
+}
+
+/** One-step restore to the bundled embedded UI (clears disk hotfix overlay). */
+export const restoreBundledUi = () => rollbackSoftwareUpdate("ui");
+
+export function formatUpdateChannelLabel(channel: string): string {
+  const normalized = channel.trim().toLowerCase();
+  return CHANNEL_LABELS[normalized] ?? "自定义渠道";
+}
+
+export function resolveChannelSegmentValue(channel: string): UpdateChannelSegment {
+  const normalized = channel.trim().toLowerCase();
+  if (normalized === "beta") return "beta";
+  if (normalized === "prototype" || normalized === "canary") return "prototype";
+  return "stable";
+}
+
+export function formatUpdatePhaseLabel(phase: SoftwareUpdateState["phase"]): string {
+  return PHASE_LABELS[phase] ?? "空闲";
+}
+
+export function formatDownloadSourceLabel(
+  downloadSource: string | null | undefined,
+  customSource: boolean,
+): string {
+  const trimmed = (downloadSource ?? "").trim();
+  if (!trimmed) return "尚未下载";
+  if (trimmed === "github-release" || trimmed === "备用下载站") return "备用下载站";
+  // copy-allow: normalize legacy backend source ID into Chinese channel display name
+  if ((trimmed === "cloudflare-cache" || trimmed === "主下载站") && !customSource) {
+    return "主下载站";
+  }
+  return "自定义镜像";
+}
+
+export function maskDeviceId(deviceId: string): string {
+  const trimmed = deviceId.trim();
+  if (!trimmed) return "";
+  if (trimmed.length <= 6) {
+    return `${trimmed.slice(0, 2)}••••${trimmed.slice(-2)}`;
+  }
+  if (trimmed.length <= 12) {
+    return `${trimmed.slice(0, 3)}••••${trimmed.slice(-3)}`;
+  }
+  const prefixLen = Math.min(8, Math.max(4, trimmed.length - 8));
+  return `${trimmed.slice(0, prefixLen)}••••${trimmed.slice(-4)}`;
+}
+
+export function formatUiHotfixInstalledAt(installedAt: string | null | undefined): string | null {
+  const trimmed = (installedAt ?? "").trim();
+  if (!trimmed) return null;
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 export function updateIdentity(state: SoftwareUpdateState): string {
