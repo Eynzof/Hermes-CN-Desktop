@@ -341,6 +341,48 @@ describe("session title helpers", () => {
 
     expect(titleFromPrompt("[Hermes UI Workspace]\nworkspace=/foo")).toBe("");
     expect(titleFromPrompt("[Hermes UI Workspace] #2")).toBe("");
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-trunc-prefix",
+        title: "[Hermes UI Workspace] work...",
+        preview: "截断前缀回退预览",
+      }),
+    ).toBe("截断前缀回退预览");
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-trunc-instr",
+        title: "[Hermes UI Workspace] instr...",
+        preview: "指令截断回退预览",
+      }),
+    ).toBe("指令截断回退预览");
+
+    // Unclosed `[Hermes UI Workspace]` followed by real user prose must NOT be misclassified as dirty.
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-prose",
+        title: "[Hermes UI Workspace] 实现细节讨论",
+        preview: "正文预览",
+      }),
+    ).toBe("[Hermes UI Workspace] 实现细节讨论");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-prose-empty-preview",
+        title: "[Hermes UI Workspace] 实现细节讨论",
+        preview: "",
+      }),
+    ).toBe("[Hermes UI Workspace] 实现细节讨论");
+
+    expect(titleFromPrompt("[Hermes UI Workspace] 实现细节讨论")).toBe("[Hermes UI Workspace] 实现细节");
+
+    // Leading whitespace exceeding PREVIEW_MARKDOWN_WINDOW (2048) must not drop the real body.
+    expect(
+      sessionDisplayTitle({
+        id: "s-leading-ws",
+        title: `${" ".repeat(5_000)}前导超长空格后的真实标题`,
+        preview: "fallback",
+      }),
+    ).toBe("前导超长空格后的真实标题");
 
     expect(
       sessionDisplayTitle({
@@ -397,6 +439,8 @@ describe("session title helpers", () => {
       `${"[The user attached an image".repeat(20_000)} [Hermes UI Image] name=a.png [/Hermes UI Image]`,
       `[Hermes UI Image] name=a${" ".repeat(50_000)}x`,
       "[Hermes UI Image]".repeat(20_000),
+      `${"[Hermes UI Image]".repeat(20_000)}${" ".repeat(50_000)}`,
+      `${"[Hermes UI Workspace]".repeat(20_000)}${" ".repeat(50_000)}`,
       `[Hermes UI Image] name=a.png [/Hermes UI Image] ${".".repeat(50_000)}a`,
       `[Hermes UI Workspace]${" ".repeat(50_000)}#2`,
       `[Hermes UI Image]${" ".repeat(50_000)}#3`,

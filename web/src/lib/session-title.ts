@@ -36,10 +36,16 @@ function isWhitespaceChar(ch: string | undefined): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
 }
 
-function skipWhitespace(text: string, start: number): number {
+function skipWhitespace(text: string, start: number, end: number = text.length): number {
   let i = start;
-  while (i < text.length && isWhitespaceChar(text[i])) i += 1;
+  while (i < end && isWhitespaceChar(text[i])) i += 1;
   return i;
+}
+
+function findTrimmedEnd(text: string): number {
+  let end = text.length;
+  while (end > 0 && isWhitespaceChar(text[end - 1])) end -= 1;
+  return end;
 }
 
 function hasNonWhitespace(text: string): boolean {
@@ -68,15 +74,15 @@ function stripTrailingEllipsis(value: string): string {
   return value.slice(0, end);
 }
 
-function isEllipsisOnly(value: string): boolean {
-  if (!value) return false;
+function isEllipsisOnlyRange(value: string, start: number, end: number): boolean {
+  if (start >= end) return false;
   let hasEllipsis = false;
-  for (let i = 0; i < value.length; i += 1) {
+  for (let i = start; i < end; i += 1) {
     const ch = value[i]!;
     if (ch === "…") {
       hasEllipsis = true;
     } else if (ch === ".") {
-      if (value[i + 1] === ".") hasEllipsis = true;
+      if (i + 1 < end && value[i + 1] === ".") hasEllipsis = true;
     } else if (!isWhitespaceChar(ch)) {
       return false;
     }
@@ -84,40 +90,45 @@ function isEllipsisOnly(value: string): boolean {
   return hasEllipsis;
 }
 
-/** O(N) 线性守卫：判定标签后是否仅为可选的重复序号（如 `#2`）、省略号或空白。 */
-function isNumberedSuffixOrEmpty(text: string, start: number): boolean {
-  if (start >= text.length) return true;
-  if (text[start] === "#") {
-    let i = start + 1;
-    while (i < text.length && text[i]! >= "0" && text[i]! <= "9") i += 1;
-    if (i > start + 1) {
-      const rest = text.slice(i);
-      return !hasNonWhitespace(rest) || isEllipsisOnly(rest);
-    }
-  }
-  return isEllipsisOnly(text.slice(start));
+function isEllipsisOnly(value: string): boolean {
+  return isEllipsisOnlyRange(value, 0, value.length);
 }
 
-function isTruncatedWorkspaceMissingOpenTail(
+/** 严格线性（非匹配 O(1) 短路）守卫：判定 `[start, trimmedEnd)` 是否仅为可选 `#<digits>`、省略号或空白。 */
+function isNumberedSuffixOrEmpty(text: string, start: number, trimmedEnd: number): boolean {
+  if (start >= trimmedEnd) return true;
+  if (text[start] === "#") {
+    let i = start + 1;
+    while (i < trimmedEnd && text[i]! >= "0" && text[i]! <= "9") i += 1;
+    if (i > start + 1) {
+      const afterDigits = skipWhitespace(text, i, trimmedEnd);
+      return afterDigits >= trimmedEnd || isEllipsisOnlyRange(text, afterDigits, trimmedEnd);
+    }
+  }
+  return isEllipsisOnlyRange(text, start, trimmedEnd);
+}
+
+/** 统一未闭合工作区标签尾段守卫：仅匹配空白、`#<digits>`、省略号或 `workspace*`/`instruction*` 截断前缀。 */
+function isTruncatedWorkspaceTail(
   text: string,
   lower: string,
   bodyStart: number,
+  trimmedEnd: number,
 ): boolean {
-  const start = skipWhitespace(text, bodyStart);
-  if (isNumberedSuffixOrEmpty(text, start)) return true;
+  if (bodyStart >= trimmedEnd) return true;
+  const start = skipWhitespace(text, bodyStart, trimmedEnd);
+  if (isNumberedSuffixOrEmpty(text, start, trimmedEnd)) return true;
   if (lower.startsWith("workspace", start) || lower.startsWith("instruction", start)) {
     return true;
   }
-  let end = text.length;
-  while (end > start && isWhitespaceChar(text[end - 1])) end -= 1;
-  if (end - start > 16) return false;
-  const core = stripTrailingEllipsis(lower.slice(start, end));
+  if (trimmedEnd - start > 16) return false;
+  const core = stripTrailingEllipsis(lower.slice(start, trimmedEnd));
   return core.length > 0 && ("workspace=".startsWith(core) || "instruction=".startsWith(core));
 }
 
 /**
  * 线性跳过任意长度前置 `[Hermes UI Workspace]` 块、历史裸标签（含 `#2` 序号）
- * 及无闭合标签的截断残段，避免 `compactText` 兜底回显脏协议标题。
+ * 及无闭合标签的截断残段，避免 `compactText` 兜底回显脏协议标题，同时不误杀真实标题。
  */
 function stripLeadingHermesUiWorkspaceBlocks(value: string): {
   hadWorkspaceBlock: boolean;
@@ -125,30 +136,37 @@ function stripLeadingHermesUiWorkspaceBlocks(value: string): {
 } {
   const normalized = value.replace(/\r\n?/g, "\n");
   const lower = normalized.toLowerCase();
-  const firstNonWs = skipWhitespace(normalized, 0);
+  const trimmedEnd = findTrimmedEnd(normalized);
+  const firstNonWs = skipWhitespace(normalized, 0, trimmedEnd);
+  if (firstNonWs >= trimmedEnd) {
+    return { hadWorkspaceBlock: false, text: "" };
+  }
   let start = firstNonWs;
   let hadWorkspaceBlock = false;
 
-  while (start < normalized.length) {
+  while (start < trimmedEnd) {
     if (lower.startsWith(WORKSPACE_OPEN_TAG, start)) {
-      hadWorkspaceBlock = true;
       const bodyStart = start + WORKSPACE_OPEN_TAG.length;
       const closeIdx = lower.indexOf(WORKSPACE_CLOSE_TAG, bodyStart);
-      if (closeIdx === -1) {
+      if (closeIdx !== -1) {
+        hadWorkspaceBlock = true;
+        start = skipWhitespace(normalized, closeIdx + WORKSPACE_CLOSE_TAG.length, trimmedEnd);
+        continue;
+      }
+      if (isTruncatedWorkspaceTail(normalized, lower, bodyStart, trimmedEnd)) {
         return { hadWorkspaceBlock: true, text: "" };
       }
-      start = skipWhitespace(normalized, closeIdx + WORKSPACE_CLOSE_TAG.length);
-      continue;
+      break;
     }
     if (start === firstNonWs && lower.startsWith(WORKSPACE_MISSING_OPEN_TAG, start)) {
       const bodyStart = start + WORKSPACE_MISSING_OPEN_TAG.length;
       const closeIdx = lower.indexOf(WORKSPACE_CLOSE_TAG, bodyStart);
       if (closeIdx !== -1) {
         hadWorkspaceBlock = true;
-        start = skipWhitespace(normalized, closeIdx + WORKSPACE_CLOSE_TAG.length);
+        start = skipWhitespace(normalized, closeIdx + WORKSPACE_CLOSE_TAG.length, trimmedEnd);
         continue;
       }
-      if (isTruncatedWorkspaceMissingOpenTail(normalized, lower, bodyStart)) {
+      if (isTruncatedWorkspaceTail(normalized, lower, bodyStart, trimmedEnd)) {
         return { hadWorkspaceBlock: true, text: "" };
       }
     }
@@ -156,36 +174,34 @@ function stripLeadingHermesUiWorkspaceBlocks(value: string): {
   }
 
   if (!hadWorkspaceBlock) {
-    return { hadWorkspaceBlock: false, text: normalized };
+    return { hadWorkspaceBlock: false, text: normalized.slice(firstNonWs, trimmedEnd) };
   }
-  const rest = normalized.slice(start);
-  if (!rest || isEllipsisOnly(rest)) {
+  if (start >= trimmedEnd || isEllipsisOnlyRange(normalized, start, trimmedEnd)) {
     return { hadWorkspaceBlock: true, text: "" };
   }
-  return { hadWorkspaceBlock: true, text: rest };
+  return { hadWorkspaceBlock: true, text: normalized.slice(start, trimmedEnd) };
 }
 
-/** O(1) 守卫：仅当未闭合标签后为协议字段/序号/省略号/截断前缀时才按截断图片块剥离，不误删正常提问。 */
+/** O(1) 守卫（复用预计算 `trimmedEnd`）：仅当未闭合标签后为协议字段/序号/省略号/截断前缀时才剥离。 */
 function isTruncatedImageBlockTail(
   text: string,
   lower: string,
   bodyStart: number,
+  trimmedEnd: number,
   hasPrecedingContent: boolean,
 ): boolean {
-  const start = skipWhitespace(text, bodyStart);
-  if (start >= text.length) return !hasPrecedingContent;
+  if (bodyStart >= trimmedEnd) return !hasPrecedingContent;
+  const start = skipWhitespace(text, bodyStart, trimmedEnd);
+  if (start >= trimmedEnd) return !hasPrecedingContent;
   if (lower.startsWith("name=", start) || lower.startsWith("description:", start)) {
     return true;
   }
-  if (!hasPrecedingContent && isNumberedSuffixOrEmpty(text, start)) {
+  if (!hasPrecedingContent && isNumberedSuffixOrEmpty(text, start, trimmedEnd)) {
     return true;
   }
-  let end = text.length;
-  while (end > start && isWhitespaceChar(text[end - 1])) end -= 1;
-  if (end - start > 16) return false;
-  const trimmed = lower.slice(start, end);
-  if (!trimmed) return !hasPrecedingContent;
-  if (isEllipsisOnly(trimmed)) return true;
+  if (trimmedEnd - start > 16) return false;
+  const trimmed = lower.slice(start, trimmedEnd);
+  if (isEllipsisOnlyRange(trimmed, 0, trimmed.length)) return true;
   const core = stripTrailingEllipsis(trimmed);
   return core.length > 0 && "name=".startsWith(core);
 }
@@ -261,6 +277,7 @@ function sanitizeHermesUiImageText(value: string | null | undefined): {
   }
   const normalized = value.replace(/\r\n?/g, "\n");
   const lower = normalized.toLowerCase();
+  const trimmedEnd = findTrimmedEnd(normalized);
 
   let hadImageBlock = false;
   let firstImageName = "";
@@ -275,7 +292,7 @@ function sanitizeHermesUiImageText(value: string | null | undefined): {
   let pos = 0;
 
   // 处理偶发缺失首 `[` 的行首残留前缀（`Hermes UI Image]...`）。
-  const firstNonWs = skipWhitespace(normalized, 0);
+  const firstNonWs = skipWhitespace(normalized, 0, trimmedEnd);
   if (lower.startsWith(IMAGE_MISSING_OPEN_TAG, firstNonWs)) {
     const bodyStart = firstNonWs + IMAGE_MISSING_OPEN_TAG.length;
     const closeIdx = lower.indexOf(IMAGE_CLOSE_TAG, bodyStart);
@@ -284,7 +301,7 @@ function sanitizeHermesUiImageText(value: string | null | undefined): {
       recordName(normalized.slice(bodyStart, closeIdx), false);
       parts.push("\n");
       pos = closeIdx + IMAGE_CLOSE_TAG.length;
-    } else if (isTruncatedImageBlockTail(normalized, lower, bodyStart, false)) {
+    } else if (isTruncatedImageBlockTail(normalized, lower, bodyStart, trimmedEnd, false)) {
       hadImageBlock = true;
       recordName(normalized.slice(bodyStart), true);
       pos = normalized.length;
@@ -332,7 +349,7 @@ function sanitizeHermesUiImageText(value: string | null | undefined): {
     }
 
     // 无后续闭合标签：仅满足截断协议块守卫时才剥离到串尾，否则保留原字面。
-    if (isTruncatedImageBlockTail(normalized, lower, bodyStart, hasVisiblePrefix)) {
+    if (isTruncatedImageBlockTail(normalized, lower, bodyStart, trimmedEnd, hasVisiblePrefix)) {
       hadImageBlock = true;
       recordName(normalized.slice(bodyStart), true);
       pos = normalized.length;
@@ -399,8 +416,7 @@ function analyzePreviewText(value: string | null | undefined): AnalyzedPreviewTe
 
   const bounded = workspaceSanitized.text.slice(0, PREVIEW_MARKDOWN_WINDOW);
   const cleaned = stripMarkdownPreview(bounded);
-  const text =
-    cleaned || (workspaceSanitized.hadWorkspaceBlock ? "" : compactText(bounded));
+  const text = cleaned || compactText(bounded);
   return { text, hadImageBlock: false, firstImageName: "" };
 }
 

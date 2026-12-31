@@ -80,11 +80,31 @@ export function SwarmModeBar({
 }) {
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const guideId = useId();
-  const [guideOpen, setGuideOpen] = useState(!hasItems);
+  const [guideState, setGuideState] = useState<{
+    open: boolean;
+    hasItems: boolean;
+    sessionId: string | undefined;
+    epoch: number;
+  }>(() => ({
+    open: !hasItems,
+    hasItems,
+    sessionId,
+    epoch: 0,
+  }));
 
-  useEffect(() => {
-    setGuideOpen(!hasItems);
-  }, [hasItems, sessionId]);
+  const isColdDraftBind = guideState.sessionId === undefined && sessionId !== undefined;
+  const hasItemsChanged = guideState.hasItems !== hasItems;
+  const sessionSwitched = guideState.sessionId !== sessionId && !isColdDraftBind;
+
+  let guideOpen = guideState.open;
+  let guideEpoch = guideState.epoch;
+  if (hasItemsChanged || sessionSwitched) {
+    guideOpen = !hasItems;
+    guideEpoch = sessionSwitched ? guideState.epoch + 1 : guideState.epoch;
+    setGuideState({ open: guideOpen, hasItems, sessionId, epoch: guideEpoch });
+  } else if (isColdDraftBind) {
+    setGuideState({ open: guideState.open, hasItems, sessionId, epoch: guideState.epoch });
+  }
 
   const caption = swarmMode.notice
     ? { text: swarmMode.notice, tone: "neutral" as const, isNotice: true }
@@ -126,7 +146,7 @@ export function SwarmModeBar({
             aria-expanded={guideOpen}
             aria-controls={guideId}
             data-open={guideOpen ? "true" : undefined}
-            onClick={() => setGuideOpen((open) => !open)}
+            onClick={() => setGuideState((prev) => ({ ...prev, open: !prev.open }))}
           >
             <span>模式说明</span>
             <CollapsibleChevron open={guideOpen} size={12} speed="fast" />
@@ -172,7 +192,7 @@ export function SwarmModeBar({
           {caption.text}
         </p>
       ) : null}
-      <Collapsible id={guideId} open={guideOpen} speed="fast">
+      <Collapsible key={guideEpoch} id={guideId} open={guideOpen} speed="fast">
         <section
           className={s.guideCard}
           data-testid="swarm-mode-guide-card"

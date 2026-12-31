@@ -188,11 +188,14 @@
   font-weight: 400;
   text-align: left;
   white-space: normal;
-  cursor: pointer;
   transition:
     background-color var(--h-duration-fast) var(--h-ease-standard),
     border-color var(--h-duration-fast) var(--h-ease-standard),
     color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.guideModes .guideMode:disabled {
+  cursor: not-allowed;
 }
 
 .guideModes .guideMode:hover:not(:disabled) {

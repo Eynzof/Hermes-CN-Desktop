@@ -128,7 +128,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   display: grid;
-  place-content: center;
+  place-content: safe center;
   justify-items: center;
   gap: 12px;
   padding: 24px 20px;

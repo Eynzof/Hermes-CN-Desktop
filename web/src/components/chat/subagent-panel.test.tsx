@@ -741,13 +741,101 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
   });
 
-  it("H322: enforces zero box-shadow, zero hardcoded colors, and zero :focus-visible outlines in subagent-swarm-bar.module.css", () => {
+  it("H322 R2: preserves manual guide collapse across cold-draft sessionId bind, handles active->empty->active cycles, and resets cleanly on cross-session switch", () => {
+    const setMode = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId={undefined}
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+
+    // Cold draft starts expanded; user manually collapses it.
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "模式说明" }));
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // First sessionId bind on the same cold draft must NOT reopen the user-collapsed card.
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // Active -> Empty -> Active transitions follow `!hasItems`.
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[subagent({ id: "sub-1", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-mode-guide-card")).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[subagent({ id: "sub-2", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // Manually expand while active, then switch to another active session -> immediately collapsed with no stale state.
+    fireEvent.click(screen.getByRole("button", { name: "模式说明" }));
+    expect(screen.getByTestId("swarm-mode-guide-card")).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-2"
+        subagents={[subagent({ id: "sub-other", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // Switch to an empty session -> immediately expanded.
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-3"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-mode-guide-card")).toBeTruthy();
+  });
+
+  it("H322: enforces zero box-shadow, zero hardcoded colors, zero :focus-visible outlines, safe empty centering, and disabled cursor", () => {
     const css = fs.readFileSync(path.resolve(__dirname, "./subagent-swarm-bar.module.css"), "utf8");
     const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(clean).not.toMatch(/\bbox-shadow\s*:/i);
     expect(clean).not.toMatch(/#[0-9a-f]{3,8}\b/i);
     expect(clean).not.toMatch(/\brgba?\s*\(/i);
     expect(clean).not.toMatch(/:focus-visible[^{]*\{[^}]*\boutline\s*:/i);
+    expect(clean).toMatch(/\.guideModes\s+\.guideMode:disabled\s*\{[^}]*cursor:\s*not-allowed\s*;/);
+
+    const panelCss = fs.readFileSync(path.resolve(__dirname, "./subagent-panel.module.css"), "utf8");
+    const cleanPanelCss = panelCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(cleanPanelCss).toMatch(/\.empty\s*\{[^}]*(?:place-content|align-content):\s*safe\s+center\s*;/);
   });
 
   it("shows honest summary counts and triggers stopAll only for controllable running subagents", async () => {
