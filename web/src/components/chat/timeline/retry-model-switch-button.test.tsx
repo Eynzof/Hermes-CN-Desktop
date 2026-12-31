@@ -130,6 +130,22 @@ describe("Retry model switch UI controls (H319)", () => {
       </MemoryRouter>,
     );
     expect(screen.queryByTestId("notice-interrupt-switch-model-btn")).toBeNull();
+
+    // P2-1: Superseded notice for another model stays hidden even while switching is in flight.
+    rerender(
+      <MemoryRouter>
+        <MessageBubble
+          message={noticeMessage}
+          messageIndex={0}
+          retryModelSwitch={{
+            pendingModel: "anthropic/claude-opus",
+            switching: true,
+            onInterruptAndSwitch,
+          }}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("notice-interrupt-switch-model-btn")).toBeNull();
   });
 
   it("offers inline interrupt trigger on Composer pending route pill during retryWait", () => {

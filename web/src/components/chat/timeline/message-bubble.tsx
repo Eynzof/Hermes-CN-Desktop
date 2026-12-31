@@ -409,8 +409,7 @@ export const MessageBubble = memo(function MessageBubble({
                     {noticeAction?.kind === "interrupt_and_switch_model" &&
                     retryModelSwitch &&
                     (!noticeAction.model ||
-                      noticeAction.model === retryModelSwitch.pendingModel ||
-                      retryModelSwitch.switching) ? (
+                      noticeAction.model === retryModelSwitch.pendingModel) ? (
                       <RetryModelSwitchButton
                         action={retryModelSwitch}
                         label={noticeAction.label}

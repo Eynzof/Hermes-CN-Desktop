@@ -69,9 +69,9 @@ import { chatAgentOf, isFreshStartCommand } from "@/lib/bots/bot-chat";
 import { isChiefOfStaffAgent } from "@/lib/bots/default-chief-of-staff";
 import { BotChatNote } from "@/components/bots/bot-chat-note";
 import { ChiefOfStaffWelcome } from "@/components/bots/chief-of-staff-welcome";
-import { agentBlobOf, useAgentAvatarUrl } from "@/components/bots/agent-avatar";
+import { useDetailAssistantIdentity } from "@/hooks/use-detail-assistant-identity";
 import { useChatBlobMotionState } from "@/components/bots/use-blob-motion-state";
-import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
+import { AssistantIdentityContext } from "@/components/chat/assistant-identity";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { formatSlashCommandOutput } from "@/lib/slash-feedback";
@@ -317,20 +317,11 @@ export function DetailRoute() {
     title: sessionData?.title ?? sessionSummary?.title,
     sessionIds: [restSessionId, taskId, sessionData?.id, sessionSummary?.id],
   });
-  const chatAgentAvatarUrl = useAgentAvatarUrl(chatAgent);
-  const assistantIdentity = useMemo<AssistantIdentity | null>(
-    () => (chatAgent
-      ? {
-          name: chatAgent.label,
-          avatarUrl: chatAgentAvatarUrl,
-          blobId: !chatAgent.hasAvatar ? agentBlobOf(chatAgent) : undefined,
-          agent: chatAgent,
-          profile: chatAgent.name,
-          handle: chatAgent.handle,
-        }
-      : null),
-    [chatAgent, chatAgentAvatarUrl],
-  );
+  const assistantIdentity = useDetailAssistantIdentity({
+    agents,
+    chatAgent,
+    ownerProfile,
+  });
   const mentionAgents = useMemo(
     () => (chatAgent
       ? agents
@@ -942,16 +933,20 @@ export function DetailRoute() {
     undoSessionTurns,
   ]);
 
-  // 错误卡上的「重试」：保留这一轮提问的原文与原有附件（含图片/文件）重新发送。
-  const retryLastPrompt = useCallback((): boolean => {
+  // 错误卡上的「重试」与报错切模型自动重发：保留这一轮提问的原文与原有附件（含图片/文件）重新发送。
+  const resendLastPrompt = useCallback(async (): Promise<boolean> => {
     const lastUser = [...chatMessages]
       .reverse()
       .find((message) => message.role === "user" && (message.text?.trim() || message.images?.length));
     const recorded = getRecordedPromptForSession([taskId, restSessionId, runtimeSessionId], ownerProfile);
     const retryPayload = buildRetryPromptPayload(lastUser, recorded);
     if (!retryPayload) return false;
-    void onSend(retryPayload, { updateAttachment: () => {} }); return true;
+    await onSend(retryPayload, { updateAttachment: () => {} });
+    return true;
   }, [chatMessages, onSend, ownerProfile, restSessionId, runtimeSessionId, taskId]);
+  const retryLastPrompt = useCallback(() => {
+    void resendLastPrompt().catch(() => {});
+  }, [resendLastPrompt]);
 
   // 上下文超限错误卡一键执行 `/compress`：走现有压缩链路且按会话防连点重入，不留脏草稿。
   const compressInFlightRef = useRef<Set<string>>(new Set());
@@ -1084,7 +1079,7 @@ export function DetailRoute() {
     const id = runtimeSessionId ?? taskId;
     return id && runtimeIsBusy ? retryNowSession(id, ownerProfile) : Promise.resolve({ ok: false, woke: false });
   }, [ownerProfile, retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
-  const retryModelSwitch = useRetryModelSwitch({ sessionId: taskId, restSessionId, runtimeSessionId, ownerProfile, runtime, runtimeIsBusy, pendingRoute, chatMessages, queuedPrompts: sendQueue.queuedPrompts, interruptSession, onDrainQueuedPrompt: sendQueue.drainQueuedEntryIdle, onResendLastPrompt: retryLastPrompt, appendNotice });
+  const retryModelSwitch = useRetryModelSwitch({ sessionId: taskId, restSessionId, runtimeSessionId, ownerProfile, runtime, runtimeIsBusy, pendingRoute, activeRouteModel: authoritativeRoute?.model, chatMessages, queuedPrompts: sendQueue.queuedPrompts, interruptSession, onDrainQueuedPrompt: sendQueue.drainQueuedEntryIdle, onResendLastPrompt: resendLastPrompt, appendNotice });
 
   const homeSendEnter = useHomeSendChromeEnter(taskId);
   const liveTitle = runtime.sessionTitle && runtime.sessionTitle.id === restSessionId &&

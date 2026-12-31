@@ -108,7 +108,7 @@ describe("useRetryModelSwitch (H319)", () => {
     ];
 
     const { result, rerender } = renderHook(
-      (props: { busy: boolean; runtime: ChatSessionRuntime }) =>
+      (props: { busy: boolean; runtime: ChatSessionRuntime; pending?: PendingRouteView | null; activeModel?: string }) =>
         useRetryModelSwitch({
           sessionId: "sess-1",
           restSessionId: "sess-1",
@@ -116,7 +116,8 @@ describe("useRetryModelSwitch (H319)", () => {
           ownerProfile: "work",
           runtime: props.runtime,
           runtimeIsBusy: props.busy,
-          pendingRoute: pendingQueued,
+          pendingRoute: props.pending !== undefined ? props.pending : pendingQueued,
+          activeRouteModel: props.activeModel ?? "old-bad-model",
           chatMessages: baseChatMessages,
           queuedPrompts: queued,
           interruptSession,
@@ -124,7 +125,14 @@ describe("useRetryModelSwitch (H319)", () => {
           onResendLastPrompt,
           appendNotice,
         }),
-      { initialProps: { busy: true, runtime: retryRuntime() } },
+      {
+        initialProps: {
+          busy: true,
+          runtime: retryRuntime(),
+          pending: pendingQueued as PendingRouteView | null,
+          activeModel: "old-bad-model",
+        },
+      },
     );
 
     await act(async () => {
@@ -140,8 +148,13 @@ describe("useRetryModelSwitch (H319)", () => {
     expect(interruptSession).toHaveBeenCalledTimes(1);
     expect(onDrainQueuedPrompt).not.toHaveBeenCalled();
 
-    // Turn finishes cleanly -> drains head queued entry.
-    rerender({ busy: false, runtime: retryRuntime({ streamStatus: "complete", retryWait: undefined }) });
+    // Turn finishes cleanly (activeAssistantId cleared, route promoted) -> drains head queued entry.
+    rerender({
+      busy: false,
+      runtime: retryRuntime({ streamStatus: "complete", retryWait: undefined, activeAssistantId: undefined }),
+      pending: null,
+      activeModel: "openai/gpt-5.4",
+    });
     expect(onDrainQueuedPrompt).toHaveBeenCalledTimes(1);
     expect(onDrainQueuedPrompt).toHaveBeenCalledWith("q-1");
     expect(onResendLastPrompt).not.toHaveBeenCalled();
@@ -164,6 +177,7 @@ describe("useRetryModelSwitch (H319)", () => {
           runtime: props.runtime,
           runtimeIsBusy: props.busy,
           pendingRoute: pendingQueued,
+          activeRouteModel: "old-bad-model",
           chatMessages: baseChatMessages,
           queuedPrompts: [],
           interruptSession,
@@ -178,7 +192,10 @@ describe("useRetryModelSwitch (H319)", () => {
       await result.current.action!.onInterruptAndSwitch();
     });
 
-    rerender({ busy: false, runtime: retryRuntime({ streamStatus: "idle", retryWait: undefined }) });
+    rerender({
+      busy: false,
+      runtime: retryRuntime({ streamStatus: "idle", retryWait: undefined, activeAssistantId: undefined }),
+    });
     expect(onResendLastPrompt).toHaveBeenCalledTimes(1);
     expect(onDrainQueuedPrompt).not.toHaveBeenCalled();
     expect(appendNotice).not.toHaveBeenCalled();
@@ -243,7 +260,10 @@ describe("useRetryModelSwitch (H319)", () => {
     await act(async () => {
       await result.current.action!.onInterruptAndSwitch();
     });
-    rerender({ busy: false, runtime: { ...toolRuntime, streamStatus: "complete", retryWait: undefined } });
+    rerender({
+      busy: false,
+      runtime: { ...toolRuntime, streamStatus: "complete", retryWait: undefined, activeAssistantId: undefined },
+    });
 
     expect(onResendLastPrompt).not.toHaveBeenCalled();
     expect(appendNotice).toHaveBeenCalledWith({
@@ -368,15 +388,16 @@ describe("useRetryModelSwitch (H319)", () => {
     const onResend2 = vi.fn(() => true);
     const appendNotice2 = vi.fn();
     const { result: result2, rerender: rerender2 } = renderHook(
-      (props: { busy: boolean; messages: ChatMessage[] }) =>
+      (props: { busy: boolean; runtime: ChatSessionRuntime; messages: ChatMessage[] }) =>
         useRetryModelSwitch({
           sessionId: "sess-1",
           restSessionId: "sess-1",
           runtimeSessionId: "gw-1",
           ownerProfile: "default",
-          runtime: retryRuntime(),
+          runtime: props.runtime,
           runtimeIsBusy: props.busy,
           pendingRoute: pendingQueued,
+          activeRouteModel: "old-bad-model",
           chatMessages: props.messages,
           queuedPrompts: [],
           interruptSession: interruptSession2,
@@ -384,7 +405,7 @@ describe("useRetryModelSwitch (H319)", () => {
           onResendLastPrompt: onResend2,
           appendNotice: appendNotice2,
         }),
-      { initialProps: { busy: true, messages: baseChatMessages } },
+      { initialProps: { busy: true, runtime: retryRuntime(), messages: baseChatMessages } },
     );
 
     await act(async () => {
@@ -392,6 +413,7 @@ describe("useRetryModelSwitch (H319)", () => {
     });
     rerender2({
       busy: false,
+      runtime: retryRuntime({ streamStatus: "complete", retryWait: undefined, activeAssistantId: undefined }),
       messages: [
         ...baseChatMessages,
         { id: "live-a1-text", role: "assistant", createdAt: 1002, status: "complete", text: "已经吐出半段内容" },
@@ -403,5 +425,284 @@ describe("useRetryModelSwitch (H319)", () => {
       text: "已中断重试并切换为 openai/gpt-5.4，可直接继续发送。",
       level: "info",
     });
+  });
+
+  it("P1-1: treats STOP_WAIT_MS dirty interrupted idle state as timeout error instead of clean settle", async () => {
+    const interruptSession = vi.fn(async () => {});
+    const onDrainQueuedPrompt = vi.fn();
+    const onResendLastPrompt = vi.fn(() => true);
+    const appendNotice = vi.fn();
+
+    const { result, rerender } = renderHook(
+      (props: { busy: boolean; runtime: ChatSessionRuntime }) =>
+        useRetryModelSwitch({
+          sessionId: "sess-1",
+          restSessionId: "sess-1",
+          runtimeSessionId: "gw-1",
+          ownerProfile: "default",
+          runtime: props.runtime,
+          runtimeIsBusy: props.busy,
+          pendingRoute: pendingQueued,
+          activeRouteModel: "old-bad-model",
+          chatMessages: baseChatMessages,
+          queuedPrompts: [{ id: "q-1", text: "排队消息", attachments: [], queuedAt: 2000 }],
+          interruptSession,
+          onDrainQueuedPrompt,
+          onResendLastPrompt,
+          appendNotice,
+        }),
+      { initialProps: { busy: true, runtime: retryRuntime() } },
+    );
+
+    await act(async () => {
+      await result.current.action!.onInterruptAndSwitch();
+    });
+
+    // Simulate 10s STOP_WAIT_MS timeout: markSessionInterruptedAtom flips streamStatus -> idle
+    // while keeping interrupted: true and activeAssistantId non-empty.
+    rerender({
+      busy: false,
+      runtime: retryRuntime({
+        streamStatus: "idle",
+        retryWait: undefined,
+        interrupted: true,
+        activeAssistantId: "live-a1",
+      }),
+    });
+
+    expect(onDrainQueuedPrompt).not.toHaveBeenCalled();
+    expect(onResendLastPrompt).not.toHaveBeenCalled();
+    expect(result.current.isSwitching).toBe(false);
+    expect(appendNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "gw-1",
+        level: "error",
+        text: expect.stringContaining("超时"),
+      }),
+    );
+  });
+
+  it("P1-2: aborts silently after settle if Core refused deferred model switch or requires confirmation", async () => {
+    const interruptSession = vi.fn(async () => {});
+    const onDrainQueuedPrompt = vi.fn();
+    const onResendLastPrompt = vi.fn(() => true);
+    const appendNotice = vi.fn();
+
+    // Case 1: deferred pick refused -> pendingRoute cleared and activeRouteModel remains old bad model.
+    const { result, rerender, unmount } = renderHook(
+      (props: { busy: boolean; runtime: ChatSessionRuntime; pending: PendingRouteView | null; activeModel: string }) =>
+        useRetryModelSwitch({
+          sessionId: "sess-1",
+          restSessionId: "sess-1",
+          runtimeSessionId: "gw-1",
+          ownerProfile: "default",
+          runtime: props.runtime,
+          runtimeIsBusy: props.busy,
+          pendingRoute: props.pending,
+          activeRouteModel: props.activeModel,
+          chatMessages: baseChatMessages,
+          queuedPrompts: [],
+          interruptSession,
+          onDrainQueuedPrompt,
+          onResendLastPrompt,
+          appendNotice,
+        }),
+      {
+        initialProps: {
+          busy: true,
+          runtime: retryRuntime(),
+          pending: pendingQueued as PendingRouteView | null,
+          activeModel: "old-bad-model",
+        },
+      },
+    );
+
+    await act(async () => {
+      await result.current.action!.onInterruptAndSwitch();
+    });
+    rerender({
+      busy: false,
+      runtime: retryRuntime({ streamStatus: "complete", retryWait: undefined, activeAssistantId: undefined }),
+      pending: null,
+      activeModel: "old-bad-model",
+    });
+
+    expect(onResendLastPrompt).not.toHaveBeenCalled();
+    expect(onDrainQueuedPrompt).not.toHaveBeenCalled();
+    expect(appendNotice).not.toHaveBeenCalled();
+    expect(result.current.isSwitching).toBe(false);
+    unmount();
+
+    // Case 2: deferred pick turned awaiting_confirm -> must NOT auto-resend or drain.
+    const { result: res2, rerender: rerender2 } = renderHook(
+      (props: { busy: boolean; runtime: ChatSessionRuntime; pending: PendingRouteView | null }) =>
+        useRetryModelSwitch({
+          sessionId: "sess-1",
+          restSessionId: "sess-1",
+          runtimeSessionId: "gw-1",
+          ownerProfile: "default",
+          runtime: props.runtime,
+          runtimeIsBusy: props.busy,
+          pendingRoute: props.pending,
+          activeRouteModel: "old-bad-model",
+          chatMessages: baseChatMessages,
+          queuedPrompts: [{ id: "q-1", text: "排队", attachments: [], queuedAt: 2000 }],
+          interruptSession,
+          onDrainQueuedPrompt,
+          onResendLastPrompt,
+          appendNotice,
+        }),
+      { initialProps: { busy: true, runtime: retryRuntime(), pending: pendingQueued } },
+    );
+
+    await act(async () => {
+      await res2.current.action!.onInterruptAndSwitch();
+    });
+    rerender2({
+      busy: false,
+      runtime: retryRuntime({ streamStatus: "complete", retryWait: undefined, activeAssistantId: undefined }),
+      pending: { ...pendingQueued, state: "awaiting_confirm" },
+    });
+    expect(onDrainQueuedPrompt).not.toHaveBeenCalled();
+    expect(onResendLastPrompt).not.toHaveBeenCalled();
+    expect(res2.current.isSwitching).toBe(false);
+  });
+
+  it("P1-3: surfaces localized error notice and resets state when async onResendLastPrompt rejects", async () => {
+    const interruptSession = vi.fn(async () => {});
+    const onResendLastPrompt = vi.fn(async () => {
+      throw new Error("gateway busy");
+    });
+    const appendNotice = vi.fn();
+
+    const { result, rerender } = renderHook(
+      (props: { busy: boolean; runtime: ChatSessionRuntime }) =>
+        useRetryModelSwitch({
+          sessionId: "sess-1",
+          restSessionId: "sess-1",
+          runtimeSessionId: "gw-1",
+          ownerProfile: "default",
+          runtime: props.runtime,
+          runtimeIsBusy: props.busy,
+          pendingRoute: pendingQueued,
+          activeRouteModel: "old-bad-model",
+          chatMessages: baseChatMessages,
+          queuedPrompts: [],
+          interruptSession,
+          onDrainQueuedPrompt: vi.fn(),
+          onResendLastPrompt,
+          appendNotice,
+        }),
+      { initialProps: { busy: true, runtime: retryRuntime() } },
+    );
+
+    await act(async () => {
+      await result.current.action!.onInterruptAndSwitch();
+    });
+    await act(async () => {
+      rerender({
+        busy: false,
+        runtime: retryRuntime({ streamStatus: "complete", retryWait: undefined, activeAssistantId: undefined }),
+      });
+      await Promise.resolve();
+    });
+
+    expect(onResendLastPrompt).toHaveBeenCalledTimes(1);
+    expect(result.current.isSwitching).toBe(false);
+    expect(appendNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "gw-1",
+        level: "error",
+        text: expect.stringContaining("自动使用新模型重发失败"),
+      }),
+    );
+  });
+
+  it("P1-4: cancels pending switch immediately if interrupted turn finishes normally or a new turn begins", async () => {
+    const interruptSession = vi.fn(async () => {});
+    const onDrainQueuedPrompt = vi.fn();
+    const onResendLastPrompt = vi.fn(() => true);
+    const appendNotice = vi.fn();
+
+    // Case 1: turn completes normally (normalCompletionCount increments) before settle triggers.
+    const { result, rerender, unmount } = renderHook(
+      (props: { busy: boolean; runtime: ChatSessionRuntime }) =>
+        useRetryModelSwitch({
+          sessionId: "sess-1",
+          restSessionId: "sess-1",
+          runtimeSessionId: "gw-1",
+          ownerProfile: "default",
+          runtime: props.runtime,
+          runtimeIsBusy: props.busy,
+          pendingRoute: pendingQueued,
+          activeRouteModel: "old-bad-model",
+          chatMessages: baseChatMessages,
+          queuedPrompts: [],
+          interruptSession,
+          onDrainQueuedPrompt,
+          onResendLastPrompt,
+          appendNotice,
+        }),
+      { initialProps: { busy: true, runtime: retryRuntime({ normalCompletionCount: 1 }) } },
+    );
+
+    await act(async () => {
+      await result.current.action!.onInterruptAndSwitch();
+    });
+    expect(result.current.isSwitching).toBe(true);
+
+    rerender({
+      busy: false,
+      runtime: retryRuntime({
+        streamStatus: "complete",
+        retryWait: undefined,
+        activeAssistantId: undefined,
+        normalCompletionCount: 2,
+      }),
+    });
+    expect(result.current.isSwitching).toBe(false);
+    expect(onResendLastPrompt).not.toHaveBeenCalled();
+    expect(onDrainQueuedPrompt).not.toHaveBeenCalled();
+    unmount();
+
+    // Case 2: a brand-new turn starts (activeAssistantId switches live-a1 -> live-a2) -> cancels immediately.
+    const { result: res2, rerender: rerender2 } = renderHook(
+      (props: { busy: boolean; runtime: ChatSessionRuntime }) =>
+        useRetryModelSwitch({
+          sessionId: "sess-1",
+          restSessionId: "sess-1",
+          runtimeSessionId: "gw-1",
+          ownerProfile: "default",
+          runtime: props.runtime,
+          runtimeIsBusy: props.busy,
+          pendingRoute: pendingQueued,
+          activeRouteModel: "old-bad-model",
+          chatMessages: baseChatMessages,
+          queuedPrompts: [{ id: "q-2", text: "后续消息", attachments: [], queuedAt: 3000 }],
+          interruptSession,
+          onDrainQueuedPrompt,
+          onResendLastPrompt,
+          appendNotice,
+        }),
+      { initialProps: { busy: true, runtime: retryRuntime({ activeAssistantId: "live-a1" }) } },
+    );
+
+    await act(async () => {
+      await res2.current.action!.onInterruptAndSwitch();
+    });
+    expect(res2.current.isSwitching).toBe(true);
+
+    rerender2({
+      busy: true,
+      runtime: retryRuntime({ activeAssistantId: "live-a2", retryWait: undefined }),
+    });
+    expect(res2.current.isSwitching).toBe(false);
+
+    rerender2({
+      busy: false,
+      runtime: retryRuntime({ streamStatus: "complete", activeAssistantId: undefined, retryWait: undefined }),
+    });
+    expect(onDrainQueuedPrompt).not.toHaveBeenCalled();
+    expect(onResendLastPrompt).not.toHaveBeenCalled();
   });
 });

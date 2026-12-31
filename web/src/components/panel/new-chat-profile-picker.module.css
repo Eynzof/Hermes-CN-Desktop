@@ -43,6 +43,17 @@
   line-height: 1;
 }
 
+.triggerAvatar {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--h-radius-xs);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .name {
   max-width: 160px;
   overflow: hidden;

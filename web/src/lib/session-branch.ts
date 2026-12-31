@@ -7,9 +7,14 @@ import type {
 import type { ChatMessage } from "@/components/chat/chat-types";
 import {
   hermesUIMessageToChatMessage,
+  hermesUIMessagesToChatMessages,
   messagesResponseToHermesUIMessages,
   sessionRowsToHermesUIMessages,
 } from "@/components/chat/message-adapter";
+import {
+  findCompactionBoundaryIndex,
+  isEditableUserMessage,
+} from "@/lib/message-actions";
 
 export interface SessionBranchMessage {
   role: "user" | "assistant";
@@ -82,51 +87,56 @@ function parsePositiveRowId(raw: unknown): number | undefined {
   return undefined;
 }
 
-/** 0-based ordinal of `targetIndex` among non-compacted messages with the same role. */
+/** 0-based active ordinal of `targetIndex` among post-compaction messages with the same role. */
 export function computeSameRoleOrdinal(
   messages: readonly ChatMessage[],
   targetIndex: number,
   role: "user" | "assistant",
 ): number {
+  const compactionBoundary = findCompactionBoundaryIndex(messages);
   let ordinal = 0;
-  for (let i = 0; i < targetIndex && i < messages.length; i += 1) {
+  for (let i = compactionBoundary + 1; i < targetIndex && i < messages.length; i += 1) {
     const item = messages[i];
-    if (item && !item.compacted && item.role === role) ordinal += 1;
+    if (!item || item.compacted) continue;
+    if (role === "user" ? isEditableUserMessage(item) : item.role === role) {
+      ordinal += 1;
+    }
   }
   return ordinal;
 }
 
-/** Resolve a message's real SQLite `rowId` from persisted history when runtime messages lack `rowId`. */
+/** Resolve a message's real SQLite `rowId` from persisted history using the same UI projection as timeline actions. */
 export function resolveForkThroughRowId(
   response: MessagesResponse | undefined,
   target: {
-    id: string;
+    id?: string;
     role: "user" | "assistant";
     text?: string;
     sameRoleOrdinal?: number;
   },
 ): number | undefined {
   if (!response) return undefined;
-  const sameRole = messagesResponseToHermesUIMessages(response).filter(
-    (msg) => msg.role === target.role && !msg.metadata?.compacted,
+  const projected = hermesUIMessagesToChatMessages(messagesResponseToHermesUIMessages(response));
+  const compactionBoundary = findCompactionBoundaryIndex(projected);
+  const sameRole = projected.filter(
+    (msg, index) =>
+      index > compactionBoundary &&
+      !msg.compacted &&
+      (target.role === "user" ? isEditableUserMessage(msg) : msg.role === target.role),
   );
   if (sameRole.length === 0) return undefined;
 
-  const byId = sameRole.find((msg) => msg.id === target.id);
-  const idRow = parsePositiveRowId(byId?.metadata?.persistedId);
-  if (idRow !== undefined) return idRow;
+  if (target.id) {
+    const byId = sameRole.find((msg) => msg.id === target.id);
+    const idRow = parsePositiveRowId(byId?.rowId);
+    if (idRow !== undefined) return idRow;
+  }
 
   const wantText = target.text?.trim();
   if (wantText) {
-    const extractText = (msg: HermesUIMessage) =>
-      msg.parts
-        .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
-        .map((part) => part.text)
-        .join("")
-        .trim();
     const matches = sameRole
-      .map((msg, ordinal) => ({ ordinal, rowId: parsePositiveRowId(msg.metadata?.persistedId) }))
-      .filter((entry, idx) => entry.rowId !== undefined && extractText(sameRole[idx]!) === wantText);
+      .map((msg, ordinal) => ({ ordinal, rowId: parsePositiveRowId(msg.rowId), text: msg.text?.trim() ?? "" }))
+      .filter((entry) => entry.rowId !== undefined && entry.text === wantText);
     if (matches.length === 1) return matches[0]!.rowId;
     if (matches.length > 1 && target.sameRoleOrdinal !== undefined) {
       matches.sort(
@@ -137,7 +147,7 @@ export function resolveForkThroughRowId(
   }
 
   if (target.sameRoleOrdinal !== undefined && sameRole[target.sameRoleOrdinal]) {
-    return parsePositiveRowId(sameRole[target.sameRoleOrdinal]!.metadata?.persistedId);
+    return parsePositiveRowId(sameRole[target.sameRoleOrdinal]!.rowId);
   }
   return undefined;
 }

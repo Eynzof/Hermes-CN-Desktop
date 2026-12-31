@@ -5,8 +5,9 @@ import type { RetryModelSwitchAction } from "@/components/chat/timeline/retry-mo
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import type { ChatSessionRuntime } from "@/stores/chat";
 import type { QueuedPromptEntry } from "@/stores/composer-queue";
+import { STOP_WAIT_MS } from "@/stores/stopping-turn";
 
-const DEFAULT_SETTLE_TIMEOUT_MS = 15_000;
+const DEFAULT_SETTLE_TIMEOUT_MS = STOP_WAIT_MS;
 
 export interface UseRetryModelSwitchArgs {
   sessionId: string | undefined;
@@ -16,6 +17,7 @@ export interface UseRetryModelSwitchArgs {
   runtime: ChatSessionRuntime;
   runtimeIsBusy: boolean;
   pendingRoute: PendingRouteView | null | undefined;
+  activeRouteModel?: string;
   chatMessages: readonly ChatMessage[];
   queuedPrompts: readonly QueuedPromptEntry[];
   settleTimeoutMs?: number;
@@ -41,6 +43,8 @@ interface ActiveRetrySwitch {
   scopeKey: string;
   targetSessionId: string;
   targetModel: string;
+  interruptedAssistantId: string | undefined;
+  normalCompletionCountAtClick: number;
   hadSideEffectsAtClick: boolean;
   interruptSettled: boolean;
   timeoutId: ReturnType<typeof setTimeout> | null;
@@ -48,6 +52,36 @@ interface ActiveRetrySwitch {
 
 function buildScopeKey(ownerProfile: string, sessionId: string | undefined): string {
   return `${ownerProfile}\0${sessionId ?? ""}`;
+}
+
+function isTargetRouteConfirmed(
+  targetModel: string,
+  pendingRoute: PendingRouteView | null | undefined,
+  activeRouteModel: string | undefined,
+): boolean {
+  const want = targetModel.trim();
+  if (!want) return false;
+  if (pendingRoute) {
+    return pendingRoute.state === "queued" && pendingRoute.model.trim() === want;
+  }
+  return activeRouteModel?.trim() === want;
+}
+
+function didTurnAdvancePastInterrupt(
+  active: ActiveRetrySwitch,
+  runtime: ChatSessionRuntime,
+): boolean {
+  if ((runtime.normalCompletionCount ?? 0) > active.normalCompletionCountAtClick) {
+    return true;
+  }
+  if (
+    active.interruptedAssistantId &&
+    runtime.activeAssistantId &&
+    runtime.activeAssistantId !== active.interruptedAssistantId
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -116,6 +150,7 @@ export function useRetryModelSwitch({
   runtime,
   runtimeIsBusy,
   pendingRoute,
+  activeRouteModel,
   chatMessages,
   queuedPrompts,
   settleTimeoutMs = DEFAULT_SETTLE_TIMEOUT_MS,
@@ -135,6 +170,8 @@ export function useRetryModelSwitch({
     scopeKey,
     runtime,
     runtimeIsBusy,
+    pendingRoute,
+    activeRouteModel,
     chatMessages,
     queuedPrompts,
     onDrainQueuedPrompt,
@@ -145,6 +182,8 @@ export function useRetryModelSwitch({
     scopeKey,
     runtime,
     runtimeIsBusy,
+    pendingRoute,
+    activeRouteModel,
     chatMessages,
     queuedPrompts,
     onDrainQueuedPrompt,
@@ -164,6 +203,19 @@ export function useRetryModelSwitch({
     }
   }, []);
 
+  const failSettleTimeout = useCallback(
+    (active: ActiveRetrySwitch) => {
+      if (!mountedRef.current || pendingSwitchRef.current?.attemptId !== active.attemptId) return;
+      clearPendingSwitch(true);
+      latestRef.current.appendNotice({
+        sessionId: active.targetSessionId,
+        text: "中断当前重试超时，请稍候确认会话状态后再试。",
+        level: "error",
+      });
+    },
+    [clearPendingSwitch],
+  );
+
   const completeAfterSettle = useCallback(
     (active: ActiveRetrySwitch) => {
       if (!mountedRef.current) return;
@@ -174,6 +226,13 @@ export function useRetryModelSwitch({
         return;
       }
       clearPendingSwitch(true);
+
+      // Re-verify the authoritative/pending route after settle: if Core refused the
+      // deferred pick (falling back to the old model) or downgraded it to awaiting_confirm,
+      // exit silently and let the route-refusal / confirmation UI take over.
+      if (!isTargetRouteConfirmed(active.targetModel, latest.pendingRoute, latest.activeRouteModel)) {
+        return;
+      }
 
       const headQueued = latest.queuedPrompts[0];
       if (headQueued) {
@@ -216,6 +275,32 @@ export function useRetryModelSwitch({
     [clearPendingSwitch],
   );
 
+  const evaluateActiveSwitch = useCallback(
+    (active: ActiveRetrySwitch) => {
+      if (!mountedRef.current || pendingSwitchRef.current?.attemptId !== active.attemptId) return;
+      const latest = latestRef.current;
+      if (latest.scopeKey !== active.scopeKey) {
+        clearPendingSwitch(true);
+        return;
+      }
+      if (didTurnAdvancePastInterrupt(active, latest.runtime)) {
+        clearPendingSwitch(true);
+        return;
+      }
+      if (!active.interruptSettled || latest.runtimeIsBusy) return;
+      // STOP_WAIT_MS fallback sets streamStatus="idle" while leaving interrupted=true
+      // (and activeAssistantId set): treat it as an interrupt timeout rather than clean settle.
+      if (latest.runtime.interrupted) {
+        failSettleTimeout(active);
+        return;
+      }
+      if (!latest.runtime.activeAssistantId) {
+        completeAfterSettle(active);
+      }
+    },
+    [clearPendingSwitch, completeAfterSettle, failSettleTimeout],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -233,10 +318,16 @@ export function useRetryModelSwitch({
 
   useEffect(() => {
     const active = pendingSwitchRef.current;
-    if (!active || active.scopeKey !== scopeKey) return;
-    if (!active.interruptSettled || runtimeIsBusy) return;
-    completeAfterSettle(active);
-  }, [completeAfterSettle, runtimeIsBusy, scopeKey]);
+    if (!active) return;
+    evaluateActiveSwitch(active);
+  }, [
+    evaluateActiveSwitch,
+    runtime.activeAssistantId,
+    runtime.interrupted,
+    runtime.normalCompletionCount,
+    runtimeIsBusy,
+    scopeKey,
+  ]);
 
   const confirmedPendingModel =
     pendingRoute && pendingRoute.state !== "awaiting_confirm"
@@ -253,25 +344,20 @@ export function useRetryModelSwitch({
 
     const attemptId = (attemptSeqRef.current += 1);
     const hadSideEffectsAtClick = hasInterruptedTurnSideEffects(runtime, chatMessages);
-    const timeoutId = setTimeout(() => {
-      if (!mountedRef.current || pendingSwitchRef.current?.attemptId !== attemptId) return;
-      clearPendingSwitch(true);
-      latestRef.current.appendNotice({
-        sessionId: targetSessionId,
-        text: "中断当前重试超时，请稍候确认会话状态后再试。",
-        level: "error",
-      });
-    }, settleTimeoutMs);
-
     const active: ActiveRetrySwitch = {
       attemptId,
       scopeKey,
       targetSessionId,
       targetModel: confirmedPendingModel,
+      interruptedAssistantId: runtime.activeAssistantId,
+      normalCompletionCountAtClick: runtime.normalCompletionCount ?? 0,
       hadSideEffectsAtClick,
       interruptSettled: false,
-      timeoutId,
+      timeoutId: null,
     };
+    active.timeoutId = setTimeout(() => {
+      failSettleTimeout(active);
+    }, settleTimeoutMs);
     pendingSwitchRef.current = active;
     setIsSwitching(true);
     setActiveTargetModel(confirmedPendingModel);
@@ -294,15 +380,14 @@ export function useRetryModelSwitch({
 
     if (!mountedRef.current || pendingSwitchRef.current?.attemptId !== attemptId) return;
     active.interruptSettled = true;
-    if (!latestRef.current.runtimeIsBusy) {
-      completeAfterSettle(active);
-    }
+    evaluateActiveSwitch(active);
   }, [
     canStart,
     chatMessages,
     clearPendingSwitch,
-    completeAfterSettle,
     confirmedPendingModel,
+    evaluateActiveSwitch,
+    failSettleTimeout,
     interruptSession,
     ownerProfile,
     runtime,

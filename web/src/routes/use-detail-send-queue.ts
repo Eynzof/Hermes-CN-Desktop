@@ -528,12 +528,13 @@ export function useDetailSendQueue({
 
   /** Drain a queued entry directly via idle submission (never invokes session.redirect). */
   const drainQueuedEntryIdle = useCallback((id: string) => {
+    if (hasExternalRouteDrift) return;
     const entry = queuedPrompts.find((item) => item.id === id);
     if (!entry || !taskId) return;
     setSteerNotice(undefined);
     setDrainError(undefined);
     void drainEntry(entry, timelineRef.current ?? undefined);
-  }, [drainEntry, queuedPrompts, taskId, timelineRef]);
+  }, [drainEntry, hasExternalRouteDrift, queuedPrompts, taskId, timelineRef]);
 
   useEffect(() => {
     setSteerNotice(undefined);

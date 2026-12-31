@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
 import path from "node:path";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { agentRosterKey } from "@/hooks/use-agents";
+import type { RosterProfile } from "@/lib/bots/roster";
 import { NewChatProfilePicker } from "./new-chat-profile-picker";
 
 afterEach(() => {
@@ -41,5 +44,47 @@ describe("NewChatProfilePicker baseline alignment", () => {
     expect(nameBlock).not.toMatch(/font-family:\s*var\(--h-font-mono\)/);
     expect(triggerSvgBlock).toMatch(/display:\s*block\s*;/);
     expect(triggerSvgBlock).toMatch(/flex-shrink:\s*0\s*;/);
+  });
+
+  it("renders avatars in both the trigger pill and every dropdown row including default profile fallback", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const roster: RosterProfile[] = [
+      {
+        name: "master",
+        isDefault: false,
+        displayName: "",
+        description: "",
+        model: "",
+        provider: "",
+        hasAvatar: false,
+        uiMeta: { "hermes-bots": { title: "马库斯", blob: "blob-03" } },
+        revisions: {},
+        canonical: null,
+      },
+    ];
+    qc.setQueryData(agentRosterKey, roster);
+
+    render(
+      <QueryClientProvider client={qc}>
+        <NewChatProfilePicker
+          profiles={["default", "master", "work"]}
+          launchProfile="default"
+          value="master"
+          onChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const trigger = screen.getByRole("button", { name: /新对话发给档案 master/ });
+    expect(trigger.querySelector('[data-testid="new-chat-profile-trigger-avatar"]')).not.toBeNull();
+    expect(trigger.textContent).toContain("马库斯");
+
+    fireEvent.click(trigger);
+
+    const avatarSlots = document.querySelectorAll('[data-testid="new-chat-profile-option-avatar"]');
+    expect(avatarSlots.length).toBe(3);
+    for (const slot of avatarSlots) {
+      expect(slot.querySelector("svg, img")).not.toBeNull();
+    }
   });
 });

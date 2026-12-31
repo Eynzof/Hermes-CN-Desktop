@@ -521,7 +521,7 @@ export function useMessageActions({
           if (historyLoaded) return fetchedHistory;
           historyLoaded = true;
           try {
-            fetchedHistory = await fetchSessionMessages(parentId, undefined, ownerProfile ?? null);
+            fetchedHistory = await fetchSessionMessages(parentId, undefined, owner);
           } catch {
             fetchedHistory = undefined;
           }
@@ -546,7 +546,7 @@ export function useMessageActions({
               matchText: message.text,
               sameRoleOrdinal,
               persistentSessionId: restSessionId,
-              profile: ownerProfile,
+              profile: owner,
             });
             storedBranchId = branched.stored_session_id;
             branchTitle = branched.title?.trim() || branchTitle;

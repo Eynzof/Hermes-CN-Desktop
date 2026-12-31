@@ -356,4 +356,55 @@ describe("useMessageActions", () => {
     );
     expect(createBranchSession).not.toHaveBeenCalled();
   });
+
+  it("H319 P2-2: passes derived owner profile consistently when ownerProfile prop is omitted", async () => {
+    const unhydrated: ChatMessage[] = [
+      { id: "branch-1", role: "user", createdAt: 1000, text: "问" },
+    ];
+    fetchSessionMessagesMock.mockResolvedValueOnce({
+      session_id: "sess-b",
+      messages: [{ id: 401, session_id: "sess-b", role: "user", content: "问", timestamp: 1 }],
+    });
+    const branchLiveSession = vi.fn().mockResolvedValueOnce({
+      session_id: "gw-c",
+      stored_session_id: "sess-c",
+      title: "分支 C",
+      message_count: 1,
+    });
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-b",
+          restSessionId: "sess-b",
+          sessionSummary: {
+            id: "sess-b",
+            parent_session_id: null,
+            model: "gpt-5.4",
+            title: "分叉测试",
+            started_at: 1,
+            ended_at: null,
+            message_count: 1,
+            input_tokens: 0,
+            output_tokens: 0,
+            estimated_cost_usd: null,
+            profile: "work",
+          },
+          messages: unhydrated,
+          gateway: { branchLiveSession, createBranchSession: vi.fn() } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-b"),
+        }),
+      { wrapper },
+    );
+
+    await act(async () => {
+      await result.current.forkFromMessage(unhydrated[0]!, 0);
+    });
+
+    expect(fetchSessionMessagesMock).toHaveBeenCalledWith("sess-b", undefined, "work");
+    expect(branchLiveSession).toHaveBeenCalledWith(
+      "gw-b",
+      expect.objectContaining({ throughRowId: 401, profile: "work" }),
+    );
+  });
 });

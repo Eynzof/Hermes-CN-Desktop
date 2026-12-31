@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { MessagesResponse } from "@hermes/protocol";
 import {
   branchRuntimeMessages,
+  computeSameRoleOrdinal,
+  resolveForkThroughRowId,
   sessionBranchCreateParams,
   sessionBranchMessages,
   withOptimisticBranch,
 } from "./session-branch";
+import type { ChatMessage } from "@/components/chat/chat-types";
 
 function response(): MessagesResponse {
   return {
@@ -85,5 +88,73 @@ describe("session branch messages", () => {
     expect(added.sessions.map((session) => session.id)).toEqual(["child", "parent"]);
     expect(repeated.sessions.map((session) => session.id)).toEqual(["child", "parent"]);
     expect(repeated.total).toBe(2);
+  });
+
+  it("H319 P1-6: aligns computeSameRoleOrdinal and resolveForkThroughRowId across compaction boundary, hidden/skill rows, workspace prefix, duplicates, and image-only turns", () => {
+    const uiMessages: ChatMessage[] = [
+      { id: "old-u", role: "user", createdAt: 1, text: "旧提问", compacted: true },
+      { id: "summary", role: "system", createdAt: 2, text: "压缩摘要", compressedSummary: true },
+      { id: "skill-sys", role: "system", createdAt: 3, text: "已加载技能" },
+      { id: "branch-1", role: "user", createdAt: 4, text: "继续" },
+      { id: "branch-2", role: "assistant", createdAt: 5, text: "第一答" },
+      { id: "branch-3", role: "user", createdAt: 6, text: "继续" },
+      { id: "branch-4", role: "assistant", createdAt: 7, text: "第二答" },
+      { id: "branch-5", role: "user", createdAt: 8, images: [{ url: "/tmp/shot.png" }] },
+    ];
+
+    expect(computeSameRoleOrdinal(uiMessages, 3, "user")).toBe(0);
+    expect(computeSameRoleOrdinal(uiMessages, 5, "user")).toBe(1);
+    expect(computeSameRoleOrdinal(uiMessages, 7, "user")).toBe(2);
+
+    const serverHistory: MessagesResponse = {
+      session_id: "sess-b",
+      messages: [
+        { id: 101, session_id: "sess-b", role: "user", content: "旧提问", timestamp: 1 },
+        { id: 102, session_id: "sess-b", role: "system", content: "压缩摘要", timestamp: 2, display_kind: "compression_summary" } as never,
+        { id: 103, session_id: "sess-b", role: "user", content: "隐藏行", timestamp: 3, display_kind: "hidden" } as never,
+        {
+          id: 104,
+          session_id: "sess-b",
+          role: "user",
+          content: '[IMPORTANT: The user has invoked the "demo" skill]\nbody',
+          timestamp: 4,
+        },
+        {
+          id: 201,
+          session_id: "sess-b",
+          role: "user",
+          content: "[Hermes UI Workspace]\nworkspace=/repo\ninstruction=use cwd\n[/Hermes UI Workspace]\n继续",
+          timestamp: 5,
+        },
+        { id: 202, session_id: "sess-b", role: "assistant", content: "第一答", timestamp: 6 },
+        {
+          id: 203,
+          session_id: "sess-b",
+          role: "user",
+          content: "[Hermes UI Workspace]\nworkspace=/repo\ninstruction=use cwd\n[/Hermes UI Workspace]\n继续",
+          timestamp: 7,
+        },
+        { id: 204, session_id: "sess-b", role: "assistant", content: "第二答", timestamp: 8 },
+        { id: 205, session_id: "sess-b", role: "user", content: "MEDIA:/tmp/shot.png", timestamp: 9 },
+      ],
+    };
+
+    expect(
+      resolveForkThroughRowId(serverHistory, {
+        id: "branch-3",
+        role: "user",
+        text: "继续",
+        sameRoleOrdinal: computeSameRoleOrdinal(uiMessages, 5, "user"),
+      }),
+    ).toBe(203);
+
+    expect(
+      resolveForkThroughRowId(serverHistory, {
+        id: "branch-5",
+        role: "user",
+        text: undefined,
+        sameRoleOrdinal: computeSameRoleOrdinal(uiMessages, 7, "user"),
+      }),
+    ).toBe(205);
   });
 });
