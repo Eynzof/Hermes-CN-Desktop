@@ -282,6 +282,10 @@ pub(crate) fn adopt_backend(
     inner.hermes_home = hermes_home.to_string();
     apply_profile_runtime_flags(inner, sandbox_offline);
     inner.last_runtime_error = None;
+    *inner
+        .last_runtime_exit_code
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     inner.dashboard_handle = Some(handle);
     (api_base_url, gateway_url)
 }

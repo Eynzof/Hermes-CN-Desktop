@@ -98,6 +98,10 @@ impl DashboardHandle {
     }
 }
 
+// Admission runs under the process-wide lifecycle lock before a DashboardHandle
+// exists. Share only the exit code with the launcher, never the whole AppState.
+pub(crate) static LAST_RUNTIME_EXIT_CODE: Mutex<Option<i32>> = Mutex::new(None);
+
 pub struct AppStateInner {
     pub api_base_url: String,
     pub gateway_url: String,
@@ -118,6 +122,7 @@ pub struct AppStateInner {
     /// Serializes profile changes and lifecycle operations.
     pub dashboard_restart_in_flight: bool,
     pub last_runtime_error: Option<String>,
+    pub(crate) last_runtime_exit_code: &'static Mutex<Option<i32>>,
     /// Multiplexed gateways never enable process-wide YOLO.
     pub yolo_mode: bool,
     /// Whether the desktop is running its own managed runtime, attached to a
@@ -256,6 +261,7 @@ impl AppState {
                 preview_sandbox: None,
                 dashboard_restart_in_flight: false,
                 last_runtime_error: None,
+                last_runtime_exit_code: &crate::state::LAST_RUNTIME_EXIT_CODE,
                 yolo_mode: false,
                 connection_mode: crate::connection::ConnectionMode::Managed,
                 oauth_session: None,

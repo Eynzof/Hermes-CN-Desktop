@@ -69,6 +69,7 @@ pub(super) async fn spawn_for_admission(
         }
     };
     crate::path_resolver::mark_applied_to_runtime(effective_path);
+    set_launch_exit_code(None);
     let start = Instant::now();
     on_spawn();
     let mut exited_since = None;
@@ -106,6 +107,7 @@ pub(super) async fn spawn_for_admission(
         }
         if let Some(status) = pending.child.as_mut().unwrap().try_wait()? {
             if exited_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
+                set_launch_exit_code(status.code());
                 let code = status.code().unwrap_or(-1);
                 return Err(AppError::DashboardStartup(format!(
                     "托管网关提前退出（{code}），请检查日志"
@@ -119,6 +121,12 @@ pub(super) async fn spawn_for_admission(
         }
         tokio::time::sleep(lifecycle::readiness_delay(start.elapsed())).await;
     }
+}
+
+fn set_launch_exit_code(code: Option<i32>) {
+    *crate::state::LAST_RUNTIME_EXIT_CODE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = code;
 }
 
 pub(crate) struct PendingChild {
@@ -169,6 +177,17 @@ mod tests {
     use crate::process::managed_env::{replace_managed_policy_dir, TestReset};
     use crate::win_console::HideConsoleWindow;
     use serial_test::serial;
+
+    #[test]
+    #[serial]
+    fn admission_preserves_zero_and_signed_exit_codes_until_ready() {
+        let state = crate::state::AppState::new();
+        let slot = state.inner.lock().unwrap().last_runtime_exit_code;
+        for code in [Some(0), Some(-1073741515), None] {
+            set_launch_exit_code(code);
+            assert_eq!(*slot.lock().unwrap(), code);
+        }
+    }
 
     #[test]
     #[serial]

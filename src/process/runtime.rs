@@ -36,11 +36,11 @@ const PORTABLE_MARKER_FILE: &str = "portable.marker";
 const CURRENT_FILE: &str = "current.json";
 const BAD_VERSIONS_FILE: &str = "runtime-bad-versions.json";
 const LAST_GOOD_FILE: &str = "runtime-last-good.json";
-const LKG_STATE_SCHEMA_VERSION: u32 = 1;
+pub(crate) const LKG_STATE_SCHEMA_VERSION: u32 = 1;
 const MAX_BAD_VERSIONS: usize = 32;
 const MANIFEST_FILE: &str = "manifest.json";
 const DEFAULT_CHANNEL: &str = "stable";
-const MANIFEST_SCHEMA_VERSION: u32 = 2;
+pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 2;
 const DASHBOARD_RESOURCE_DIR: &str = "dashboard";
 const DASHBOARD_WEB_DIST_DIR: &str = "web_dist";
 const BUNDLED_SKILLS_RESOURCE_DIR: &str = "bundled-skills";
@@ -187,6 +187,16 @@ pub struct RuntimeInfo {
     pub process: Option<RuntimeProcessInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_good: Option<LastGoodRuntimeRecord>,
+    #[serde(default)]
+    pub bad_versions: Vec<BadRuntimeVersionEntry>,
+    #[serde(default)]
+    pub supervisor_paused: bool,
+    #[serde(default)]
+    pub auto_restart_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_exit_code: Option<i32>,
     pub guide_state: String,
     pub managed_runtime_desired_state: String,
     pub managed_runtime_lifecycle_state: String,
@@ -645,7 +655,7 @@ impl Drop for StagingDir {
     }
 }
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -784,7 +794,7 @@ fn resolve_gateway_lock_dir(
         .join("hermes/gateway-locks")
 }
 
-fn current_record_path() -> PathBuf {
+pub(crate) fn current_record_path() -> PathBuf {
     runtime_root().join(CURRENT_FILE)
 }
 
@@ -1444,6 +1454,11 @@ pub fn get_runtime_info(last_error: Option<String>) -> RuntimeInfo {
         source,
         process: None,
         last_error,
+        last_good: read_last_good_record(),
+        bad_versions: read_bad_versions().versions,
+        supervisor_paused: false,
+        auto_restart_count: 0,
+        last_exit_code: None,
         guide_state: control.guide_state.as_str().to_string(),
         managed_runtime_desired_state: control.managed_runtime_desired_state.as_str().to_string(),
         managed_runtime_lifecycle_state: lifecycle.to_string(),
@@ -3254,12 +3269,24 @@ async fn validate_rollback_record(
     Ok(record)
 }
 
-pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
+fn manual_rollback_target(offline: bool) -> Result<RuntimeInstallRecord, String> {
+    if offline {
+        if let Ok((_, target)) = verified_lkg_rollback_candidate() {
+            return Ok(target);
+        }
+    }
     let result = rollback_candidate();
-    let record = result
+    result
         .installed
-        .ok_or_else(|| result.error.unwrap_or_default())?;
-    validate_rollback_record(record).await
+        .ok_or_else(|| result.error.unwrap_or_default())
+}
+
+pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
+    stage_manual_rollback(false).await
+}
+
+pub(crate) async fn stage_manual_rollback(offline: bool) -> Result<RuntimeInstallRecord, String> {
+    validate_rollback_record(manual_rollback_target(offline)?).await
 }
 
 pub(crate) async fn stage_lkg_rollback(
@@ -3736,7 +3763,7 @@ fn chrono_now() -> String {
 /// string like `2026-05-23T12:34:56Z`, without pulling in chrono/time. The old
 /// `format!("{}Z", secs)` produced `1715731200Z`, which no standard parser
 /// accepts; this value is what gets written to a runtime record's `installed_at`.
-fn format_rfc3339_utc(secs: u64) -> String {
+pub(crate) fn format_rfc3339_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hh = rem / 3_600;
@@ -6633,6 +6660,61 @@ esac
         };
         write_json_file(&root.join(CURRENT_FILE), &record).unwrap();
         record
+    }
+
+    #[test]
+    #[serial]
+    fn rescue_offline_rollback_prefers_verified_cache_and_falls_back_to_previous() {
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.15", None);
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        promote_current_runtime_to_lkg().unwrap().unwrap();
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some("1.0.3-cn.15"));
+        assert_eq!(
+            manual_rollback_target(true).unwrap().runtime_version,
+            "1.0.3-cn.16"
+        );
+        assert_eq!(
+            manual_rollback_target(false).unwrap().runtime_version,
+            "1.0.3-cn.15"
+        );
+        quarantine_runtime_version("1.0.3-cn.16", "crash").unwrap();
+        assert_eq!(
+            manual_rollback_target(true).unwrap().runtime_version,
+            "1.0.3-cn.15"
+        );
+        fs::remove_file(last_good_record_path()).unwrap();
+        assert_eq!(
+            manual_rollback_target(true).unwrap().runtime_version,
+            "1.0.3-cn.15"
+        );
+        match previous {
+            Some(path) => std::env::set_var(RUNTIME_ROOT_ENV, path),
+            None => std::env::remove_var(RUNTIME_ROOT_ENV),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn rescue_runtime_info_reports_history_and_quarantine() {
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        promote_current_runtime_to_lkg().unwrap().unwrap();
+        quarantine_runtime_version("1.0.3-cn.17", "crash").unwrap();
+        let info = serde_json::to_value(get_runtime_info(None)).unwrap();
+        match previous {
+            Some(path) => std::env::set_var(RUNTIME_ROOT_ENV, path),
+            None => std::env::remove_var(RUNTIME_ROOT_ENV),
+        }
+        assert_eq!(info["lastGood"]["runtimeVersion"], "1.0.3-cn.16");
+        assert_eq!(info["badVersions"][0]["runtimeVersion"], "1.0.3-cn.17");
+        assert_eq!(info["autoRestartCount"], 0);
+        assert_eq!(info["supervisorPaused"], false);
+        assert!(info.get("lastExitCode").is_none());
     }
 
     #[test]

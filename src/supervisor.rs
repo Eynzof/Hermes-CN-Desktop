@@ -37,8 +37,14 @@ pub fn note_system_resume() {
 /// connection switch into Managed mode succeeds, and wake the parked
 /// supervisor so it resumes monitoring with a fresh retry budget.
 pub fn resume_after_manual_restart() {
+    reset_pause_state();
+}
+
+/// Unpark the supervisor. Its wait loop resets the consecutive failure
+/// budget, while the session's cumulative restart count remains observable.
+pub fn reset_pause_state() {
     if SUPERVISOR_PAUSED.swap(false, Ordering::SeqCst) {
-        log::info!("Clearing gateway supervisor pause state after manual restart");
+        log::info!("Clearing gateway supervisor pause state");
         trigger_wake();
     }
 }
@@ -65,7 +71,7 @@ pub fn auto_restart_count() -> u32 {
     AUTO_RESTART_COUNT.load(Ordering::Relaxed)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn pause_for_test() {
     SUPERVISOR_PAUSED.store(true, Ordering::SeqCst);
 }

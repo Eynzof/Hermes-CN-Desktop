@@ -41,7 +41,7 @@ pub struct SetGuideStateInput {
 
 #[tauri::command]
 pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::RuntimeInfo, AppError> {
-    let (last_error, process, managed_running) = {
+    let (last_error, last_exit_code, process, managed_running) = {
         let inner = state.inner.lock()?;
         let dashboard = inner.dashboard_handle.as_ref();
         let process = dashboard.map(|handle| {
@@ -76,19 +76,50 @@ pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::Runtime
                 .dashboard_handle
                 .as_ref()
                 .is_some_and(|handle| handle.is_managed());
-        (inner.last_runtime_error.clone(), process, managed_running)
+        let exit_code = *inner.last_runtime_exit_code.lock()?;
+        (
+            inner.last_runtime_error.clone(),
+            exit_code,
+            process,
+            managed_running,
+        )
     };
 
     let mut info = task::spawn_blocking(move || runtime::get_runtime_info(last_error))
         .await
         .map_err(|err| AppError::Internal("无法获取内核信息，请重试".into()).with_raw(err))?;
     info.process = process;
+    info.supervisor_paused = crate::supervisor::is_paused();
+    info.auto_restart_count = crate::supervisor::auto_restart_count();
+    info.last_exit_code = last_exit_code;
     let view = desktop_control::observe_runtime(info.current.is_some(), managed_running);
     info.managed_runtime_lifecycle_state = view.lifecycle.into();
     info.guide_state = view.control.guide_state.as_str().into();
     info.managed_runtime_desired_state = view.control.managed_runtime_desired_state.as_str().into();
     info.last_error = view.error.or(info.last_error);
     Ok(info)
+}
+
+#[tauri::command]
+pub async fn runtime_clear_quarantined_version(
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<(), AppError> {
+    crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "解除内核隔离")?;
+    if version.trim().is_empty() {
+        return Err(AppError::InvalidRequest(
+            "请指定要解除隔离的内核版本".into(),
+        ));
+    }
+    let _lock = LifecycleLock::acquire().await?;
+    task::spawn_blocking(move || {
+        runtime::clear_quarantined_version(&version)
+            .map_err(|_| AppError::Internal("无法清除内核隔离记录".into()))?;
+        crate::supervisor::reset_pause_state();
+        Ok(())
+    })
+    .await
+    .map_err(|_| AppError::Internal("解除内核隔离失败".into()))?
 }
 
 fn runtime_control_snapshot(
@@ -588,6 +619,37 @@ mod tests {
     use serial_test::serial;
     use tempfile::TempDir;
 
+    #[tokio::test]
+    #[serial]
+    async fn runtime_clear_quarantined_version_only_resumes_after_valid_request() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os(runtime::RUNTIME_ROOT_ENV);
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root.path());
+        let app = mock_builder()
+            .manage(AppState::new())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        for version in ["1.2.3", "1.2.4"] {
+            runtime::quarantine_runtime_version(version, "crash").unwrap();
+        }
+        crate::supervisor::pause_for_test();
+        assert!(runtime_clear_quarantined_version(app.state(), " ".into())
+            .await
+            .is_err());
+        assert!(crate::supervisor::is_paused());
+        runtime_clear_quarantined_version(app.state(), "1.2.3".into())
+            .await
+            .unwrap();
+        assert!(!crate::supervisor::is_paused());
+        assert!(!runtime::is_version_quarantined("1.2.3"));
+        assert!(runtime::is_version_quarantined("1.2.4"));
+        match previous {
+            Some(path) => std::env::set_var(runtime::RUNTIME_ROOT_ENV, path),
+            None => std::env::remove_var(runtime::RUNTIME_ROOT_ENV),
+        }
+    }
+
     #[test]
     fn restart_error_only_uses_a_separator_after_an_existing_error() {
         let error = AppError::Internal("服务未响应".into());
@@ -675,7 +737,11 @@ pub async fn runtime_rollback(
     };
     let lock = LifecycleLock::acquire().await?;
     let preflight = LaunchEnv::acquire()?;
-    let target = match preflight.stage(runtime::stage_rollback()).await {
+    let offline = state.inner.lock()?.dashboard_handle.is_none();
+    let target = match preflight
+        .stage(runtime::stage_manual_rollback(offline))
+        .await
+    {
         Ok(target) => target,
         Err(error) => return Ok(runtime::RuntimeInstallUpdateResult::failed(error)),
     };
