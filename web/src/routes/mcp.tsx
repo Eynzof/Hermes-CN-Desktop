@@ -13,6 +13,7 @@ import {
   SysWarnIcon,
 } from "@hermes/icons";
 import type { McpTestResult } from "@hermes/protocol";
+import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import {
   reloadMcp,
   useInvalidateMcpServers,
@@ -50,6 +51,14 @@ import {
   type McpServerToolSummary,
   type NormalizedMcpToolFilter,
 } from "@/lib/mcp-tools";
+import {
+  applyPinningPatchToConfig,
+  buildServerDirectPinPatch,
+  countServerPinnedTools,
+  isServerPinnedDirect,
+  readToolSearchPinningConfig,
+  type McpServerPinSummary,
+} from "@/lib/mcp-pinning";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
@@ -116,6 +125,8 @@ function McpRouteInner({ profile }: { profile: string }) {
   );
 
   const queryClient = useContext(QueryClientContext);
+  const configQuery = useConfig(true, profile);
+  const patchConfig = usePatchConfig(profile);
   const serversQuery = useMcpServersFull();
   const invalidateMcpServers = useInvalidateMcpServers();
   const isToolsSchemaMismatch =
@@ -170,6 +181,8 @@ function McpRouteInner({ profile }: { profile: string }) {
   >({});
   const [testingName, setTestingName] = useState<string | null>(null);
   const [togglingName, setTogglingName] = useState<string | null>(null);
+  const [pinningName, setPinningName] = useState<string | null>(null);
+  const pinningInFlightRef = useRef<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const reloadSeqRef = useRef(0);
 
@@ -224,6 +237,24 @@ function McpRouteInner({ profile }: { profile: string }) {
     }
     return map;
   }, [servers, toolFilterOverrides, toolsByServer]);
+
+  const pinningConfig = useMemo(
+    () => readToolSearchPinningConfig(configQuery.data),
+    [configQuery.data],
+  );
+  const pinningReady = Boolean(configQuery.data) && !configQuery.isError;
+
+  const pinSummaryByServer = useMemo(() => {
+    const map: Record<string, McpServerPinSummary> = {};
+    for (const srv of servers) {
+      map[srv.name] = countServerPinnedTools(srv.name, pinningConfig, {
+        tools: toolsByServer[srv.name],
+        filter: toolSummaryByServer[srv.name]?.filter,
+        allServerNames: existingNames,
+      });
+    }
+    return map;
+  }, [existingNames, pinningConfig, servers, toolSummaryByServer, toolsByServer]);
 
   const totalSavedTokens = useMemo(() => {
     let saved = 0;
@@ -315,6 +346,43 @@ function McpRouteInner({ profile }: { profile: string }) {
       setNotice({ tone: "err", text: `扫描本机 MCP 失败：${errText(err)}` });
     }
   };
+
+  const handleToggleServerDirect = useCallback(
+    async (server: McpRichServer) => {
+      if (!pinningReady || pinningInFlightRef.current) return;
+      const startGen = getProfileSwitchGeneration();
+      const nextDirect = !isServerPinnedDirect(server.name, pinningConfig);
+      const patch = buildServerDirectPinPatch(server.name, nextDirect, pinningConfig);
+      if (!patch) return;
+
+      pinningInFlightRef.current = server.name;
+      setPinningName(server.name);
+      try {
+        await patchConfig.mutateAsync(patch);
+        if (!isScopeActive(startGen)) return;
+        queryClient?.setQueryData<Record<string, unknown>>(["config", profile], (prev) =>
+          applyPinningPatchToConfig(prev, patch),
+        );
+        setNotice({
+          tone: "ok",
+          text: nextDirect
+            ? `已开启 ${server.name} 整服务常驻直调，新对话中该服务的已启用工具将每轮直接可见。`
+            : `已取消 ${server.name} 整服务常驻直调，新对话中将恢复按需发现。`,
+        });
+      } catch (err) {
+        if (!isScopeActive(startGen)) return;
+        setNotice({ tone: "err", text: `更新 ${server.name} 常驻状态失败：${errText(err)}` });
+      } finally {
+        if (pinningInFlightRef.current === server.name) {
+          pinningInFlightRef.current = null;
+        }
+        if (isScopeActive(startGen)) {
+          setPinningName((cur) => (cur === server.name ? null : cur));
+        }
+      }
+    },
+    [isScopeActive, patchConfig, pinningConfig, pinningReady, profile, queryClient],
+  );
 
   const handleToggle = (server: McpRichServer) => {
     const startGen = getProfileSwitchGeneration();
@@ -514,10 +582,14 @@ function McpRouteInner({ profile }: { profile: string }) {
               focused={server.name === focused}
               selected={drawerServerName === server.name}
               toolSummary={toolSummaryByServer[server.name]}
+              pinSummary={pinSummaryByServer[server.name]}
+              pinning={pinningName === server.name}
+              pinningReady={pinningReady}
               result={testResults[server.name]}
               testing={testingName === server.name}
               toggling={togglingName === server.name}
               onManageTools={() => setDrawerServerName(server.name)}
+              onToggleServerDirect={() => void handleToggleServerDirect(server)}
               onTest={() => handleTest(server)}
               reloading={reloading}
               onToggle={() => handleToggle(server)}
@@ -537,11 +609,10 @@ function McpRouteInner({ profile }: { profile: string }) {
         profile={profile}
         initialTools={drawerServer ? toolsByServer[drawerServer.name] : undefined}
         initialFilter={drawerServer ? toolSummaryByServer[drawerServer.name]?.filter : undefined}
-        onClose={() => setDrawerServerName(null)}
-        onToolsLoaded={(name, loadedTools) => {
-          setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
-        }}
-        onSaved={(name, nextFilter, loadedTools, stats) => {
+        pinningConfig={pinningConfig}
+        pinningReady={pinningReady}
+        onSavePinning={(patch) => patchConfig.mutateAsync(patch)}
+        onFilterCommitted={(name, nextFilter, loadedTools) => {
           const nextToolsField =
             nextFilter.mode === "include"
               ? { include: nextFilter.include, exclude: null }
@@ -558,13 +629,56 @@ function McpRouteInner({ profile }: { profile: string }) {
           }
           setToolFilterOverrides((prev) => ({ ...prev, [name]: nextFilter }));
           setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
-          setDrawerServerName(null);
           void invalidateMcpServers();
           refreshRichServers();
-          const msg =
+        }}
+        onClose={() => setDrawerServerName(null)}
+        onToolsLoaded={(name, loadedTools) => {
+          setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
+        }}
+        onSaved={(name, nextFilter, loadedTools, stats, meta) => {
+          if (meta?.pinningPatch) {
+            queryClient?.setQueryData<Record<string, unknown>>(["config", profile], (prev) =>
+              applyPinningPatchToConfig(prev, meta.pinningPatch!),
+            );
+          }
+          setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
+          setDrawerServerName(null);
+
+          if (meta && !meta.filterChanged && meta.pinningChanged) {
+            const pinSummaryText = meta.serverDirect
+              ? `已为 ${name} 开启整服务常驻直调（共 ${meta.pinnedCount} 项工具），将在新对话中生效。`
+              : meta.pinnedCount > 0
+                ? `已保存 ${name} 常驻直调配置（常驻 ${meta.pinnedCount} 项，约 ${formatTokenCount(meta.pinnedTokens)} Token 固定上下文），将在新对话中生效。`
+                : `已清除 ${name} 的常驻直调工具，新对话中将恢复按需发现。`;
+            setNotice({ tone: "ok", text: pinSummaryText });
+            return;
+          }
+
+          const nextToolsField =
+            nextFilter.mode === "include"
+              ? { include: nextFilter.include, exclude: null }
+              : nextFilter.mode === "exclude"
+                ? { include: null, exclude: nextFilter.exclude }
+                : null;
+          if (queryClient && servers.length > 0) {
+            queryClient.setQueryData<McpRichServer[]>(
+              ["mcp-servers-rich", profile],
+              servers.map((srv) =>
+                srv.name === name ? { ...srv, tools: nextToolsField } : srv,
+              ),
+            );
+          }
+          setToolFilterOverrides((prev) => ({ ...prev, [name]: nextFilter }));
+          void invalidateMcpServers();
+          refreshRichServers();
+          const baseMsg =
             stats.savedTokens > 0
               ? `已保存 ${name} 工具配置（启用 ${stats.enabledCount}/${stats.total}），每次新对话预计节省约 ${formatTokenCount(stats.savedTokens)} Token`
               : `已保存 ${name} 工具配置，当前全部 ${stats.total} 个工具均已启用`;
+          const msg = meta?.pinningChanged
+            ? `${baseMsg}，常驻直调配置已同步更新`
+            : baseMsg;
           void runReload(msg);
         }}
       />
