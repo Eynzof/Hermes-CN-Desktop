@@ -1,5 +1,7 @@
 import { createHermesPyramidSvgElement } from "@/components/brand/hermes-pyramid-vector";
+import type { RescuePromptResult } from "@hermes/protocol";
 import type { ExportDebugBundleResult } from "../runtime";
+import { FORCE_PE_SESSION_KEY } from "../pe-rescue-bridge";
 import { buildBootstrapVersionLine, ensureInvoke, normalizeTauriInvokeError } from "./ipc-helpers";
 import { stageProgress, startupStage, type StartupPhase, type StartupStatus } from "./startup-progress";
 import s from "./bootstrap-overlay.module.css";
@@ -20,10 +22,30 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
   return el;
 }
 
-function button(text: string) {
-  const el = element("button", s.button, text);
+function button(text: string, className = s.button) {
+  const el = element("button", className, text);
   el.type = "button";
   return el;
+}
+
+async function copyPlainText(value: string, fallbackNode?: HTMLElement): Promise<"copied" | "selected" | "failed"> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return "copied";
+    } catch {
+      // Fall through to selection fallback.
+    }
+  }
+  if (fallbackNode) {
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(fallbackNode);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    return "selected";
+  }
+  return "failed";
 }
 
 export function showBrowserBootstrapError(message: string) {
@@ -32,9 +54,31 @@ export function showBrowserBootstrapError(message: string) {
   const wrapper = element("div", s.overlay);
   const card = element("section", s.browserError);
   card.setAttribute("role", "alert");
-  const retry = button("重新加载");
+
+  const retry = button("重新打开", `${s.button} ${s.buttonSolid}`);
   retry.onclick = () => window.location.reload();
-  card.append(element("h2", s.label, "界面启动失败"), element("p", s.message, message), retry);
+
+  const fold = element("div", s.fold);
+  const foldToggle = button("查看错误详情 ▾", s.foldToggle);
+  foldToggle.setAttribute("aria-expanded", "false");
+  const foldBody = element("div", s.foldBody);
+  foldBody.hidden = true;
+  const pre = element("pre", s.error, message || "未知启动错误");
+  foldBody.append(pre);
+  foldToggle.onclick = () => {
+    const open = foldBody.hidden;
+    foldBody.hidden = !open;
+    foldToggle.setAttribute("aria-expanded", String(open));
+    foldToggle.textContent = open ? "收起错误详情 ▴" : "查看错误详情 ▾";
+  };
+  fold.append(foldToggle, foldBody);
+
+  card.append(
+    element("h2", s.fallbackTitle, "界面暂时没能加载出来"),
+    element("p", s.fallbackMessage, "你的聊天记录、记忆和设置都没有丢失。可以点击下方按钮重新打开。"),
+    retry,
+    fold,
+  );
   wrapper.append(card);
   root.replaceChildren(wrapper);
 }
@@ -43,59 +87,127 @@ function errorDetail() {
   const detail = element("div", s.detail);
   detail.id = "hermes-bootstrap-error-detail";
   detail.hidden = true;
-  const header = element("div", s.header);
-  const actions = element("div", s.actions);
-  const copyButton = button("复制错误信息");
-  const exportButton = button("导出诊断信息");
-  const reloadButton = button("重新加载");
-  reloadButton.onclick = () => window.location.reload();
-  actions.append(copyButton, exportButton, reloadButton);
-  header.append("完整错误信息", actions);
+
+  let rawErrorText = "";
+
+  const primaryActions = element("div", s.primaryActions);
+  const enterPeButton = button("进入修复工具", `${s.button} ${s.buttonSolid}`);
+  const copyAiButton = button("复制排查说明给 AI", s.button);
+  const reloadButton = button("重新打开", s.button);
+  primaryActions.append(enterPeButton, copyAiButton, reloadButton);
+
+  const secondaryRow = element("div", s.secondaryRow);
+  const secondaryActions = element("div", s.secondaryActions);
+  const exportButton = button("导出诊断文件", s.quietButton);
+  secondaryActions.append(exportButton);
+  secondaryRow.append(secondaryActions);
+
   const status = element("div", s.exportStatus);
   status.setAttribute("role", "status");
   status.hidden = true;
+
+  const fold = element("div", s.fold);
+  const foldToggle = button("查看错误详情 ▾", s.foldToggle);
+  foldToggle.setAttribute("aria-expanded", "false");
+  const foldBody = element("div", s.foldBody);
+  foldBody.id = "hermes-bootstrap-error-fold-body";
+  foldBody.hidden = true;
+
   const text = element("pre", s.error);
   text.id = "hermes-bootstrap-error-text";
   text.tabIndex = 0;
-  detail.append(header, status, text);
+
+  const copyRawButton = button("复制错误详情", s.buttonSmall);
+  foldBody.append(text, copyRawButton);
+  fold.append(foldToggle, foldBody);
+
+  detail.append(primaryActions, secondaryRow, status, fold);
+
+  enterPeButton.onclick = () => {
+    try {
+      window.sessionStorage?.setItem(FORCE_PE_SESSION_KEY, "1");
+    } catch {
+      // Reload even if storage is unavailable.
+    }
+    window.location.reload();
+  };
+
+  reloadButton.onclick = () => window.location.reload();
+
+  copyAiButton.onclick = async () => {
+    copyAiButton.disabled = true;
+    status.hidden = false;
+    status.textContent = "正在生成排查说明…";
+    try {
+      const invoke = await ensureInvoke();
+      const result = await invoke<RescuePromptResult>("build_external_ai_rescue_prompt", {
+        input: {
+          mode: "local_agent",
+          frontendError: rawErrorText || "主界面未能加载",
+        },
+      });
+      const copied = await copyPlainText(result.prompt);
+      if (copied === "copied") {
+        status.textContent = "已复制排查说明，可直接粘贴给 AI 工具（已自动隐藏密钥与聊天内容）。";
+        copyAiButton.textContent = "已复制排查说明";
+        window.setTimeout(() => { copyAiButton.textContent = "复制排查说明给 AI"; }, 2200);
+      } else {
+        status.textContent = "未能写入剪贴板，请展开下方错误详情手动复制。";
+      }
+    } catch {
+      // Fallback without leaking raw IPC error text.
+      const fallbackText =
+        `Hermes Agent 中文社区桌面版主界面加载失败，请协助排查。\n故障摘要：${rawErrorText || "未知启动异常"}`;
+      const copied = await copyPlainText(fallbackText);
+      status.textContent =
+        copied === "copied"
+          ? "已复制基础排查信息，可直接发给 AI 工具或先点击「导出诊断文件」。"
+          : "暂时无法生成完整排查说明，请点击「导出诊断文件」或展开下方错误详情。";
+    } finally {
+      copyAiButton.disabled = false;
+    }
+  };
 
   exportButton.onclick = async () => {
     exportButton.disabled = true;
     status.hidden = false;
-    status.textContent = "正在导出诊断信息…";
+    status.textContent = "正在导出脱敏诊断文件…";
     try {
       const invoke = await ensureInvoke();
       const result = await invoke<ExportDebugBundleResult>("export_debug_bundle", { input: null });
-      status.textContent = "诊断包已保存到 " + result.zipPath;
+      status.textContent = "诊断文件已保存到 " + result.zipPath;
     } catch (error) {
-      status.textContent = "导出失败，可以重试。" + normalizeTauriInvokeError(error).message;
+      status.textContent = "导出未完成，可以重试。" + normalizeTauriInvokeError(error).message;
     } finally {
       exportButton.disabled = false;
     }
   };
 
-  copyButton.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(text.textContent ?? "");
-      copyButton.textContent = "已复制";
-    } catch {
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      copyButton.textContent = "已选中，可手动复制";
-    }
-    window.setTimeout(() => { copyButton.textContent = "复制错误信息"; }, 1600);
+  foldToggle.onclick = () => {
+    const open = foldBody.hidden;
+    foldBody.hidden = !open;
+    foldToggle.setAttribute("aria-expanded", String(open));
+    foldToggle.textContent = open ? "收起错误详情 ▴" : "查看错误详情 ▾";
+  };
+
+  copyRawButton.onclick = async () => {
+    const outcome = await copyPlainText(text.textContent ?? "", text);
+    copyRawButton.textContent =
+      outcome === "copied" ? "已复制" : outcome === "selected" ? "已选中，可手动复制" : "复制失败";
+    window.setTimeout(() => { copyRawButton.textContent = "复制错误详情"; }, 1600);
   };
 
   return {
     detail,
     show(error: string) {
+      rawErrorText = error || "未知启动错误";
       detail.hidden = false;
-      text.textContent = error || "未知启动错误";
+      foldBody.hidden = true;
+      foldToggle.setAttribute("aria-expanded", "false");
+      foldToggle.textContent = "查看错误详情 ▾";
+      text.textContent = rawErrorText;
       void import("./bootstrap-feedback")
-        .then(({ installBootstrapFeedback }) => installBootstrapFeedback(actions, detail, s.button))
+        .then(({ installBootstrapFeedback }) => installBootstrapFeedback(secondaryActions, detail, s.quietButton))
         .catch(() => {}); // Optional online feedback must never block local export.
     },
   };
@@ -181,8 +293,8 @@ export function showBootstrapOverlay(
       failed = true;
       window.clearInterval(timer);
       root.setAttribute("role", "alert");
-      label.textContent = "启动失败";
-      message.textContent = "可以重新加载界面，或导出诊断信息排查原因。";
+      label.textContent = "界面暂时没能加载出来";
+      message.textContent = "你的聊天记录、记忆和设置都没有丢失。可以先进入修复工具，或复制排查说明交给其他 AI 帮忙看看。";
       step.hidden = track.hidden = percentage.hidden = hint.hidden = true;
       error.show(detail);
       return;

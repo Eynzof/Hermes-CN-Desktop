@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onFirstScreen } from "./first-paint";
+import {
+  clearPeColdStartContext,
+  FORCE_PE_SESSION_KEY,
+  getPeColdStartContext,
+} from "./pe-rescue-bridge";
 import { stageProgress } from "./tauri-bridge-parts/startup-progress";
 import { EXPECTED_BACKEND_VERSION } from "./build-info";
 import {
@@ -26,6 +31,8 @@ afterEach(() => {
   vi.useRealTimers();
   runtimeStatusHandler = null;
   invoke.mockReset();
+  clearPeColdStartContext();
+  window.sessionStorage.clear();
   document.documentElement.removeAttribute("data-theme");
   document.documentElement.removeAttribute("data-classic-no-motion");
   vi.unstubAllGlobals();
@@ -259,10 +266,17 @@ describe("cold-start progress", () => {
     overlay.update("ready", "late");
     overlay.complete();
     const alert = document.querySelector('[role="alert"]')!;
-    expect(alert.textContent).toContain("内核安装失败");
+    expect(alert.textContent).toContain("界面暂时没能加载出来");
+    expect(alert.textContent).toContain("你的聊天记录、记忆和设置都没有丢失");
     expect(alert.textContent).not.toContain("late");
     expect(alert.querySelector("[role=progressbar]")?.hasAttribute("hidden")).toBe(true);
-    for (const action of ["复制错误信息", "导出诊断信息", "重新加载"]) expect(alert.textContent).toContain(action);
+    // Technical stack stays collapsed by default until the user expands it.
+    const foldBody = document.getElementById("hermes-bootstrap-error-fold-body");
+    expect(foldBody?.hidden).toBe(true);
+    expect(document.getElementById("hermes-bootstrap-error-text")?.textContent).toBe("内核安装失败");
+    for (const action of ["进入修复工具", "复制排查说明给 AI", "重新打开", "导出诊断文件", "查看错误详情"]) {
+      expect(alert.textContent).toContain(action);
+    }
     overlay.dismiss();
     const retry = showBootstrapOverlay();
     expect(document.querySelector('[role="alert"]')).toBeNull();
@@ -270,12 +284,76 @@ describe("cold-start progress", () => {
     retry.dismiss();
   });
 
-  it("surfaces an error emitted before WebView registration without polling", async () => {
+  it("hands off a cold-start failure straight to PE mode with structured context instead of trapping the overlay", async () => {
     const overlay = showBootstrapOverlay();
-    invoke.mockResolvedValue({ apiBaseUrl: "", startup: { phase: "error", message: "数据目录不可写" } });
-    await expect(installTauriBridge(overlay)).rejects.toThrow("数据目录不可写");
-    expect(document.getElementById("hermes-bootstrap-error-text")?.textContent).toBe("数据目录不可写");
+    invoke.mockResolvedValue({
+      apiBaseUrl: "",
+      currentProfile: "default",
+      connectionMode: "managed",
+      backendReady: false,
+      startup: { phase: "error", message: "数据目录不可写" },
+    });
+    await expect(installTauriBridge(overlay)).resolves.toBeUndefined();
+    expect(window.__HERMES_RUNTIME__).toMatchObject({
+      backendReady: false,
+      backendRecoveryReason: "managed-backend-unreachable",
+      backendRecoveryDetail: "数据目录不可写",
+    });
+    expect(getPeColdStartContext()).toMatchObject({
+      summary: "数据目录不可写",
+      frontendError: "数据目录不可写",
+    });
+    // Overlay stays ready for React first-screen dismissal, not locked in error alert.
+    expect(document.querySelector('[role="alert"]')).toBeNull();
     expect(runtimeStatusHandler).toBeNull();
+    overlay.dismiss();
+  });
+
+  it("enters PE mode directly when hermes-force-pe flag is set in sessionStorage", async () => {
+    window.sessionStorage.setItem(FORCE_PE_SESSION_KEY, "1");
+    invoke.mockRejectedValueOnce(new Error("ipc unavailable"));
+    const overlay = showBootstrapOverlay();
+    await expect(installTauriBridge(overlay)).resolves.toBeUndefined();
+    expect(window.__HERMES_RUNTIME__).toMatchObject({
+      backendReady: false,
+      backendRecoveryReason: "managed-backend-unreachable",
+    });
+    expect(getPeColdStartContext()?.forced).toBe(true);
+    expect(window.sessionStorage.getItem(FORCE_PE_SESSION_KEY)).toBeNull();
+    overlay.dismiss();
+  });
+
+  it("allows copying external AI rescue prompt directly from the bare-DOM fallback overlay", async () => {
+    const { screen, fireEvent } = await import("@testing-library/dom");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "build_external_ai_rescue_prompt") {
+        return {
+          mode: "local_agent",
+          prompt: "# 兜底排查说明",
+          charCount: 8,
+          pathsPreserved: true,
+          logLinesIncluded: 3,
+          configHasError: false,
+        };
+      }
+      if (command === "feedback_get_config") return { enabled: false, baseUrl: "" };
+      throw new Error(command);
+    });
+
+    const overlay = showBootstrapOverlay("starting");
+    overlay.update("error", "ChunkLoadError: main bundle missing");
+    fireEvent.click(screen.getByRole("button", { name: "复制排查说明给 AI" }));
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("build_external_ai_rescue_prompt", {
+        input: { mode: "local_agent", frontendError: "ChunkLoadError: main bundle missing" },
+      });
+    });
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("# 兜底排查说明"));
     overlay.dismiss();
   });
 

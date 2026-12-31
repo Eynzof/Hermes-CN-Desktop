@@ -52,14 +52,14 @@ it("explains how to repair external backend authentication", () => {
   expect(html).toContain("重新登录");
 });
 
-it("renders managed startup recovery detail when the managed kernel fails to start", () => {
+it("renders calm V2 consumer recovery home without leaking raw error detail on managed startup failure", () => {
   vi.stubGlobal("window", {
     __HERMES_RUNTIME__: {
       platform: "tauri",
       connectionMode: "managed",
       backendReady: false,
       backendRecoveryReason: "managed-backend-unreachable",
-      backendRecoveryDetail: "切换失败：目标档案配置无效",
+      backendRecoveryDetail: "切换失败：目标档案配置无效 TypeError 退出码 0",
     },
     location: { hash: "#/" },
   });
@@ -70,12 +70,14 @@ it("renders managed startup recovery detail when the managed kernel fails to sta
     </MemoryRouter>,
   );
 
-  expect(html).toContain("无法连接内置内核");
-  expect(html).toContain("切换失败：目标档案配置无效");
-  expect(html).toContain("重新启动内核");
+  expect(html).toContain("Hermes 暂时没能打开");
+  expect(html).toContain("自动修复并重新打开");
+  expect(html).toContain("复制排查说明给 AI");
+  expect(html).not.toContain("TypeError");
+  expect(html).not.toContain("退出码");
 });
 
-it("renders intentional offline shell when managed kernel is stopped", () => {
+it("renders calm offline PE home when managed kernel is intentionally stopped", () => {
   vi.stubGlobal("window", {
     __HERMES_RUNTIME__: {
       platform: "tauri",
@@ -92,7 +94,7 @@ it("renders intentional offline shell when managed kernel is stopped", () => {
     </MemoryRouter>,
   );
 
-  expect(html).toContain("还没有可用的 Hermes");
+  expect(html).toContain("Hermes 当前未运行");
   expect(html).toContain("打开新手引导");
 });
 
@@ -101,7 +103,10 @@ const rescue = vi.hoisted(() => ({
   rollback: vi.fn(),
   refresh: vi.fn(),
 }));
-vi.mock("@/lib/use-confirm", () => ({ useConfirm: () => ({ confirm: rescue.confirm }) }));
+vi.mock("@/lib/use-confirm", () => ({
+  useConfirm: () => ({ confirm: rescue.confirm }),
+  useOptionalConfirm: () => ({ confirm: rescue.confirm }),
+}));
 vi.mock("@/hooks/use-software-update", () => ({
   useSoftwareUpdate: () => ({ state: INITIAL_UPDATE_STATE, supported: true, busy: false, refresh: rescue.refresh, rollback: rescue.rollback }),
 }));
@@ -126,20 +131,37 @@ function mountPage(path: string, info: object = {}, runtime: object = {}) {
   return bridge;
 }
 
-it("names PE mode and replays onboarding without changing the first-run state", () => {
+it("renders V2 streamlined PE sidebar and replays onboarding without changing first-run state", () => {
   mountPage("/");
-  expect(screen.getByText("PE 模式 · 离线维护")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "PE 状态" })).toBeTruthy();
-  expect(screen.getByText("Hermes 桌面端 · PE 模式（内核未运行）")).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "当前处于 PE 模式" })).toBeTruthy();
-  expect(screen.getByText(/你可以在此启停或重装内核/)).toBeTruthy();
+  expect(screen.getByText("PE 修复模式")).toBeTruthy();
+  for (const label of ["快速修复", "版本与更新", "数据备份", "连接方式", "高级排障", "外观与关于"]) {
+    expect(screen.getByRole("link", { name: label })).toBeTruthy();
+  }
+  expect(screen.getByRole("heading", { name: "Hermes 当前未运行" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "打开新手引导" }));
   expect(window.location.hash).toBe("#/guide?replay=1");
 });
 
+it("mounts the offline export-only backup view at /backup", async () => {
+  const bridge = mountPage("/backup");
+  const exportBackup = vi.fn(async () => ({
+    ok: true,
+    canceled: false,
+    profileName: "default",
+    backupPath: "/Users/demo/Downloads/backup.zip",
+    fileCount: 12,
+    totalBytes: 4096,
+    warnings: [],
+  }));
+  (bridge as Record<string, unknown>).exportProfileBackup = exportBackup;
+  expect(screen.getByRole("heading", { name: "数据备份" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "导出当前档案备份" }));
+  await waitFor(() => expect(exportBackup).toHaveBeenCalledOnce());
+});
+
 it("links diagnostics from both the rail and the PE feedback card", async () => {
   mountPage("/about");
-  expect(screen.getByRole("link", { name: "调试与排障" }).getAttribute("href")).toBe("#/debug");
+  expect(screen.getByRole("link", { name: "高级排障" }).getAttribute("href")).toBe("#/debug");
   fireEvent.click(screen.getByRole("button", { name: "前往调试与排障" }));
   expect(await screen.findByTestId("debug-route")).toBeTruthy();
 });

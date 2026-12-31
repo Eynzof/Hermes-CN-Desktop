@@ -64,6 +64,11 @@ import {
   verifyBackendVersion,
   type BackendRecoveryReason,
 } from "./version-check";
+import {
+  clearPeColdStartContext,
+  consumeForcePeFlag,
+  setPeColdStartContext,
+} from "./pe-rescue-bridge";
 
 import {
   arrayBufferToBase64,
@@ -643,17 +648,27 @@ interface BootConfig {
   managedRuntimeError?: string;
 }
 
+interface BootstrapWaitResult {
+  config: BootConfig;
+  failed?: {
+    message: string;
+    stage?: string;
+  };
+}
+
 // Subscribe, then re-read to close the snapshot/listener gap. Never let
 // polling overlap itself or resurrect an overlay after completion.
-async function waitForBootstrap(initial: BootConfig, overlay: BootstrapOverlay): Promise<BootConfig> {
+async function waitForBootstrap(initial: BootConfig, overlay: BootstrapOverlay): Promise<BootstrapWaitResult> {
   const { listen } = await import("@tauri-apps/api/event");
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     let unlisten: (() => void) | null = null;
     let timer: number | undefined;
     let settled = false;
     let reading = false;
     let refresh = false;
     let checkedLegacyError = false;
+    let latestConfig = initial;
+    let lastStage = initial.startup?.phase ?? "checking-env";
 
     const stop = () => {
       settled = true;
@@ -661,19 +676,26 @@ async function waitForBootstrap(initial: BootConfig, overlay: BootstrapOverlay):
       safeUnlisten(unlisten);
     };
     const fail = (detail: string) => {
+      if (settled) return;
       stop();
-      overlay.update("error", detail);
-      reject(new Error("内置内核启动失败：" + detail));
+      // Hand off cold-start failures straight into React OfflineShell (PE mode)
+      // instead of locking the user inside the bare DOM bootstrap overlay.
+      resolve({
+        config: latestConfig,
+        failed: { message: detail, stage: lastStage },
+      });
     };
     const accept = (config: BootConfig) => {
       if (settled) return;
+      latestConfig = config;
       if (!shouldWaitForManagedRuntimeConfig(config)) {
         stop();
-        resolve(config);
+        resolve({ config });
       } else if (config.startup?.phase === "error" || config.managedRuntimeError) {
         fail(config.managedRuntimeError || config.startup?.message || "内核启动失败");
       } else if (config.startup) {
         const { phase, message } = config.startup;
+        lastStage = phase;
         overlay.update(phase, message, config.startup);
       }
     };
@@ -717,6 +739,7 @@ async function waitForBootstrap(initial: BootConfig, overlay: BootstrapOverlay):
     listen<StartupStatus>("runtime-status", ({ payload }) => {
       if (settled) return;
       if (payload.phase === "error") return fail(payload.message);
+      lastStage = payload.phase;
       overlay.update(payload.phase, payload.message, payload);
       if (payload.phase === "ready" || payload.phase === "ready-offline") void check();
     }).then((fn) => {
@@ -821,7 +844,25 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
   installTauriRejectionGuard();
   registerEarlyTrayNavigateListener();
 
-  let config = await invokeCommand<BootConfig>("get_runtime_config");
+  clearPeColdStartContext();
+  const forcedPe = consumeForcePeFlag();
+  let config: BootConfig;
+  let coldStartFailure: { message: string; stage?: string; forced?: boolean } | undefined;
+
+  if (forcedPe) {
+    config = await invokeCommand<BootConfig>("get_runtime_config").catch(
+      (): BootConfig => ({
+        apiBaseUrl: "",
+        gatewayUrl: "",
+        currentProfile: "default",
+        connectionMode: "managed",
+        backendReady: false,
+      }),
+    );
+    coldStartFailure = { message: "已手动进入 PE 修复模式", stage: "forced-pe", forced: true };
+  } else {
+    config = await invokeCommand<BootConfig>("get_runtime_config");
+  }
 
   // Dev mode: WebView loads from Vite dev server (http://localhost:9545).
   // Don't set apiBaseUrl/gatewayUrl — let the browser use relative URLs that
@@ -836,10 +877,17 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
   // reliable dev/prod signal. Use Vite's explicit build mode instead.
   const isDevMode = isTauriDevMode();
 
-  const waitingForBoot = shouldWaitForManagedRuntimeConfig(config);
+  const waitingForBoot = !forcedPe && shouldWaitForManagedRuntimeConfig(config);
   if (waitingForBoot) {
     const splash = overlay ?? showBootstrapOverlay();
-    config = await waitForBootstrap(config, splash);
+    const waitResult = await waitForBootstrap(config, splash);
+    config = waitResult.config;
+    if (waitResult.failed) {
+      coldStartFailure = waitResult.failed;
+      // Refresh latest runtime config snapshot (profile / hermesHome / flags)
+      // when available, without blocking PE handoff if IPC fails.
+      config = await invokeCommand<BootConfig>("get_runtime_config").catch(() => config);
+    }
     if (!overlay) splash.dismiss();
   }
 
@@ -850,9 +898,10 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
   (window as any).hermesDesktop = tauriBridge;
 
   // Reset any stale version check state, then verify before we let the React
-  // app run against this backend. Managed runtime failures remain fatal;
-  // external connection failures mount the recovery UI. Pass apiBaseUrl
-  // explicitly because window.__HERMES_RUNTIME__ is not populated yet.
+  // app run against this backend. Managed runtime cold-start failures hand off
+  // directly into PE mode (OfflineShell); external connection failures also
+  // mount the recovery UI. Pass apiBaseUrl explicitly because
+  // window.__HERMES_RUNTIME__ is not populated yet.
   resetVersionCheck();
   recordRuntimeKernelVersion(config.kernelVersion);
   const connectionMode = config.connectionMode ?? "managed";
@@ -863,7 +912,17 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
     (config.managedRuntimeDesiredState ?? "running") !== "running";
   let backendRecoveryReason: BackendRecoveryReason | undefined;
   let backendRecoveryDetail: string | undefined;
-  if (managedRuntimeIntentionallyOffline) {
+  if (coldStartFailure) {
+    deferBackendVersionCheckForOfflineRuntime();
+    backendRecoveryReason = "managed-backend-unreachable";
+    backendRecoveryDetail = coldStartFailure.message;
+    setPeColdStartContext({
+      summary: coldStartFailure.message,
+      frontendError: coldStartFailure.message,
+      stage: coldStartFailure.stage,
+      forced: coldStartFailure.forced,
+    });
+  } else if (managedRuntimeIntentionallyOffline) {
     deferBackendVersionCheckForOfflineRuntime();
     backendRecoveryReason = "managed-runtime-offline";
   } else {
