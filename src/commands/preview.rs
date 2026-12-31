@@ -1121,6 +1121,18 @@ mod h310_regressions {
                 "fake_mp42.heic",
                 b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
             ),
+            (
+                "fake_iso5.heic",
+                b"\x00\x00\x00\x18ftypiso5\x00\x00\x00\x00iso5hevc".as_slice(),
+            ),
+            (
+                "fake_box_size_zero.heic",
+                b"\x00\x00\x00\x00ftypheic\x00\x00\x00\x00mif1heic".as_slice(),
+            ),
+            (
+                "fake_box_size_oversized.heic",
+                b"\x00\x00\x10\x00ftypheic\x00\x00\x00\x00mif1heic".as_slice(),
+            ),
             ("garbage.heif", b"not-a-valid-heic-payload".as_slice()),
             ("empty.heic", b"".as_slice()),
         ] {

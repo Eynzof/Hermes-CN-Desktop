@@ -50,44 +50,48 @@ pub(crate) fn is_heic_extension(ext: &str) -> bool {
     trimmed.eq_ignore_ascii_case("heic") || trimmed.eq_ignore_ascii_case("heif")
 }
 
-/// Sniff an ISO-BMFF `ftyp` header for HEIC / HEIF brands.
-///
-/// Scans the full `ftyp` brand list and explicitly rejects:
-/// - AVIF (`avif` / `avis` in either major or compatible brands, including `miaf` major brand)
-/// - Common ISO-BMFF video/audio containers (`mp41`, `mp42`, `isom`, `iso2`, `qt  `, `M4V `, `M4A `)
-pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
-        return false;
-    }
-    let major = &bytes[8..12];
-    if matches!(
-        major,
-        b"avif" | b"avis" | b"mp41" | b"mp42" | b"isom" | b"iso2" | b"qt  " | b"M4V " | b"M4A "
-    ) {
+const MAX_FTYP_HEADER_SCAN_BYTES: usize = 256;
+const MAX_FTYP_HEADER_SAMPLE_BOX_SIZE: usize = 1024;
+const CLIPBOARD_HEADER_SAMPLE_BYTES: usize = 64;
+
+fn is_heic_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"hevx"
+            | b"mif1"
+            | b"msf1"
+            | b"heim"
+            | b"heis"
+            | b"hevm"
+            | b"hevs"
+    )
+}
+
+fn parse_heic_ftyp(bytes: &[u8], require_complete_box: bool) -> bool {
+    if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return false;
     }
     let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    let scan_end = if box_size >= 12 {
-        box_size.min(bytes.len()).min(64)
-    } else {
-        bytes.len().min(64)
-    };
-    let is_heic_brand = |brand: &[u8]| {
-        matches!(
-            brand,
-            b"heic"
-                | b"heix"
-                | b"hevc"
-                | b"hevx"
-                | b"mif1"
-                | b"msf1"
-                | b"heim"
-                | b"heis"
-                | b"hevm"
-                | b"hevs"
-        )
-    };
-    let mut has_heic_brand = is_heic_brand(major);
+    if box_size < 16 || box_size % 4 != 0 {
+        return false;
+    }
+    if require_complete_box || bytes.len() != CLIPBOARD_HEADER_SAMPLE_BYTES {
+        if box_size > bytes.len() {
+            return false;
+        }
+    } else if box_size > MAX_FTYP_HEADER_SAMPLE_BOX_SIZE {
+        return false;
+    }
+    let major = &bytes[8..12];
+    let major_is_heic = is_heic_brand(major);
+    if !major_is_heic && major != b"miaf" {
+        return false;
+    }
+    let scan_end = box_size.min(bytes.len()).min(MAX_FTYP_HEADER_SCAN_BYTES);
+    let mut has_heic_brand = major_is_heic;
     let mut offset = 16;
     while offset + 4 <= scan_end {
         let brand = &bytes[offset..offset + 4];
@@ -100,6 +104,20 @@ pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
         offset += 4;
     }
     has_heic_brand
+}
+
+/// Sniff an ISO-BMFF `ftyp` header for HEIC / HEIF brands.
+///
+/// Validates the `ftyp` box size (>= 16, 4-byte aligned, bounded by input length
+/// except for 64-byte header samples), whitelists HEIC/HEIF/MIAF major brands,
+/// requires a HEIC/HEIF brand when major is `miaf`, and explicitly rejects AVIF
+/// (`avif` / `avis`).
+pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
+    parse_heic_ftyp(bytes, false)
+}
+
+fn is_valid_complete_heic_isobmff(bytes: &[u8]) -> bool {
+    parse_heic_ftyp(bytes, true)
 }
 
 fn is_image_or_empty_extension(ext: &str) -> bool {
@@ -231,7 +249,7 @@ where
     // Reject spoofed/non-HEIC payloads before invoking platform codecs (Windows WIC
     // returns COMPONENTNOTFOUND / UNKNOWNIMAGEFORMAT for MP4 or random bytes, which
     // would otherwise be misclassified as missing HEIF system codec support).
-    if !is_heic_isobmff(bytes) {
+    if !is_valid_complete_heic_isobmff(bytes) {
         return Err(AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()));
     }
 
@@ -1234,6 +1252,128 @@ mod tests {
                 "valid HEIC header must preserve HEIC_UNSUPPORTED_ERROR, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_malformed_ftyp_box_sizes_and_non_heic_major_brands() {
+        // P1-4: malformed ftyp box_size (0, 1, 4, 8, 12, 15, non-4B-aligned 17,
+        // truncated 12B, or box_size > bytes.len() including 0x1000 and u32::MAX)
+        // must fail fast as HEIC_DECODE_FAILED_ERROR without invoking platform decoder.
+        let mut oversized_64 = vec![0u8; 64];
+        oversized_64[..24].copy_from_slice(b"\x00\x00\x10\x00ftypheic\x00\x00\x00\x00mif1heic");
+        let mut u32max_64 = vec![0u8; 64];
+        u32max_64[..24].copy_from_slice(b"\xff\xff\xff\xffftypheic\x00\x00\x00\x00mif1heic");
+
+        let invalid_cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "box_size=0",
+                b"\x00\x00\x00\x00ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=1",
+                b"\x00\x00\x00\x01ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=4",
+                b"\x00\x00\x00\x04ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=8",
+                b"\x00\x00\x00\x08ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=12",
+                b"\x00\x00\x00\x0cftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=15",
+                b"\x00\x00\x00\x0fftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=17-unaligned",
+                b"\x00\x00\x00\x11ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            ("truncated-12B", b"\x00\x00\x00\x18ftypheic".to_vec()),
+            (
+                "box_size-exceeds-len-24B",
+                b"\x00\x00\x10\x00ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            ("box_size=0x1000-on-64B", oversized_64),
+            ("box_size=u32::MAX-on-64B", u32max_64),
+            // P2-2: non-HEIC major brands with hevc/heic compatible brands must be rejected.
+            (
+                "major=iso5-compat=hevc",
+                b"\x00\x00\x00\x18ftypiso5\x00\x00\x00\x00iso5hevc".to_vec(),
+            ),
+            (
+                "major=dash-compat=hevc",
+                b"\x00\x00\x00\x18ftypdash\x00\x00\x00\x00dashhevc".to_vec(),
+            ),
+            (
+                "major=FAKE-compat=heic",
+                b"\x00\x00\x00\x18ftypFAKE\x00\x00\x00\x00FAKEheic".to_vec(),
+            ),
+            (
+                "major=miaf-without-heic-compat",
+                b"\x00\x00\x00\x10ftypmiaf\x00\x00\x00\x00".to_vec(),
+            ),
+        ];
+
+        for (label, bytes) in &invalid_cases {
+            let mut decoder_called = false;
+            let err = transcode_heic_with_preference_and_decoder(
+                bytes,
+                TranscodeOutputPreference::AutoJpegOrPng,
+                1024 * 1024,
+                |_, _, _| {
+                    decoder_called = true;
+                    Err(AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into()))
+                },
+            )
+            .expect_err(&format!("{label} must fail"));
+            assert!(
+                !decoder_called,
+                "{label} must short-circuit before calling platform decoder"
+            );
+            assert!(
+                err.to_string().contains(HEIC_DECODE_FAILED_ERROR),
+                "{label}: expected HEIC_DECODE_FAILED_ERROR, got: {err}"
+            );
+            assert!(!err.to_string().contains(HEIC_UNSUPPORTED_ERROR));
+        }
+
+        // Valid 16-byte minimal ftyp + whitelisted major brands + 64-byte truncated sample of valid 72-byte ftyp.
+        for valid in [
+            b"\x00\x00\x00\x10ftypheic\x00\x00\x00\x00".as_slice(),
+            b"\x00\x00\x00\x18ftypheim\x00\x00\x00\x00mif1heim".as_slice(),
+            b"\x00\x00\x00\x18ftypheis\x00\x00\x00\x00mif1heis".as_slice(),
+            b"\x00\x00\x00\x18ftyphevm\x00\x00\x00\x00msf1hevm".as_slice(),
+            b"\x00\x00\x00\x18ftyphevs\x00\x00\x00\x00msf1hevs".as_slice(),
+            b"\x00\x00\x00\x18ftypmiaf\x00\x00\x00\x00mif1heic".as_slice(),
+        ] {
+            assert!(is_heic_isobmff(valid), "expected valid HEIC for {valid:?}");
+        }
+        // Header sample of 64 bytes for a real HEIC file whose ftyp box is 72 bytes (0x48):
+        // `is_heic_isobmff` (header sniff) accepts it, while full-buffer transcode rejects truncated 64B file.
+        let mut header_sample_72 = vec![0u8; 64];
+        header_sample_72[..24].copy_from_slice(b"\x00\x00\x00\x48ftypheic\x00\x00\x00\x00mif1heic");
+        assert!(is_heic_isobmff(&header_sample_72));
+        let mut full_72 = vec![0u8; 72];
+        full_72[..24].copy_from_slice(b"\x00\x00\x00\x48ftypheic\x00\x00\x00\x00mif1heic");
+        let mut called = false;
+        let _ = transcode_heic_with_preference_and_decoder(
+            &full_72,
+            TranscodeOutputPreference::AutoJpegOrPng,
+            1024 * 1024,
+            |_, _, _| {
+                called = true;
+                Err(AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into()))
+            },
+        );
+        assert!(
+            called,
+            "complete 72-byte ftyp box must reach platform decoder"
+        );
     }
 
     #[cfg(target_os = "windows")]
