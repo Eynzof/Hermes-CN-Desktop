@@ -8,6 +8,8 @@ import {
   withProfileQuery,
 } from "@/lib/session-profile";
 import { fetchJSON, postJSON, raceAbort } from "@/lib/transport";
+import { formatOperationError } from "@/lib/error-normalizer";
+import { localizeMessagingTestResult } from "@/lib/messaging-test-copy";
 import type { ImOnboardingPlatform } from "@/lib/im-onboarding-diagnostics";
 import type {
   ImOnboardingApplyInput,
@@ -155,10 +157,6 @@ export function useApplyImOnboarding(
       qc.invalidateQueries({ queryKey: ["status"] });
     },
   });
-}
-
-function messageFromError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error || "未知错误");
 }
 
 export function messagingPlatformsQueryKey(profile: string) {
@@ -354,16 +352,17 @@ export function useTestMessagingPlatform(platform: ImOnboardingPlatform) {
   return useMutation<MessagingPlatformTestResponseType, Error, void>({
     mutationFn: async () => {
       try {
-        return await postJSON(
+        const raw = await postJSON(
           withProfileQuery(`/api/messaging/platforms/${encodeURIComponent(platform)}/test`, profile),
           {},
           MessagingPlatformTestResponse,
         );
+        return localizeMessagingTestResult(platform, raw);
       } catch (error) {
         return MessagingPlatformTestResponse.parse({
           ok: false,
           state: null,
-          message: `当前内核暂不支持连接检测：${messageFromError(error)}`,
+          message: formatOperationError(error, "测试连接"),
         });
       }
     },

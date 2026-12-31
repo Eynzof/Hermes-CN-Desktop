@@ -190,6 +190,10 @@ export const MessagingPlatformTestResponse = z
     ok: z.boolean(),
     message: z.string(),
     state: z.string().nullable().optional(),
+    auth_posture: z.string().nullable().optional(),
+    reason_code: z.string().nullable().optional(),
+    missing_env_vars: z.array(z.string()).optional(),
+    auth_posture_detail: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .passthrough();
 export type MessagingPlatformTestResponse = z.infer<typeof MessagingPlatformTestResponse>;
@@ -1875,6 +1879,16 @@ export const ProviderModelsListResult = z.object({
 }).passthrough();
 export type ProviderModelsListResult = z.infer<typeof ProviderModelsListResult>;
 
+export const ModelSelectionWarning = z.object({
+  kind: z.string(),
+  title: z.string().optional(),
+  model: z.string().optional(),
+  provider: z.string().optional(),
+  message: z.string().optional(),
+  details: z.record(z.string(), z.unknown()).optional(),
+}).passthrough();
+export type ModelSelectionWarning = z.infer<typeof ModelSelectionWarning>;
+
 export const ConfigSetResult = z.object({
   key: z.string().optional(),
   value: z.string().optional(),
@@ -1888,6 +1902,8 @@ export const ConfigSetResult = z.object({
   confirm_required: z.boolean().optional(),
   confirm_message: z.string().optional(),
   confirm: z.string().optional(),
+  warnings: z.array(ModelSelectionWarning).optional(),
+  confirm_warnings: z.array(ModelSelectionWarning).optional(),
   /** Session was busy: Core stashed the pick and applies it at the next turn start. */
   deferred: z.boolean().optional(),
   scope: z.string().optional(),

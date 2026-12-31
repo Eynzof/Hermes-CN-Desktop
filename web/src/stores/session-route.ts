@@ -4,6 +4,7 @@ import type { ConfigSetResult, RouteView } from "@hermes/protocol";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
+import { formatModelConfirmDialog } from "@/lib/model-confirm-copy";
 import { requestConfigSet } from "@/lib/gateway-rpc";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import { launchProfile, sessionProfileOf } from "@/lib/session-profile";
@@ -693,7 +694,11 @@ export function useMidTurnRouteControls({
       const result = await setSessionModel(sid, committedModel, committedProvider, false, ownerProfile);
       const blocked = result.confirm_required === true || result.status === "confirmation_required" || result.status === "refused";
       if (blocked) {
-        appendNotice({ sessionId: sid, text: result.confirm_message || result.warning || "取消下轮模型切换需要确认或已被拒绝，已保留原预约。", level: "warning" });
+        const noticeText =
+          result.confirm_message || result.warning || result.warnings?.length || result.confirm_warnings?.length
+            ? formatModelConfirmDialog(result, committedModel).body
+            : "取消下轮模型切换需要确认或已被拒绝，已保留原预约。";
+        appendNotice({ sessionId: sid, text: noticeText, level: "warning" });
         return;
       }
       const nextWireRoute = parseRouteView(result.route);
