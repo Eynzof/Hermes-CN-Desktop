@@ -1,38 +1,38 @@
-/* Two-layer smooth open/close shell & left-edge drag resize handle for /artifacts preview drawer.
- * Outer .shell clips width/flex-basis smoothly (0 <-> targetWidth) while inner .drawer stays at
- * fixed width so preview content slides cleanly without squishing or reflowing. */
+/* Single-layout GPU-slide shell & left-edge drag resize handle for /artifacts preview drawer.
+ * Split reserves destination width once on open and releases flex flow immediately on close
+ * while the opaque .drawer (with its shadow) slides via compositor WAAPI translate3d.
+ * Zero frame-by-frame width/flex-basis transitions so the 6-column container-query grid never twitches. */
 
 .shell {
   flex: 0 0 0px;
   width: 0;
+  min-width: 0;
   min-height: 0;
   height: 100%;
   position: relative;
   display: flex;
   align-items: stretch;
-  overflow: hidden;
   box-sizing: border-box;
-  box-shadow: none;
-  transition-property: width, flex-basis, box-shadow;
-  transition-duration: 260ms;
-  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.shell[data-state="open"] {
-  overflow: visible;
-  box-shadow: var(--h-shadow-raised);
-}
-
-.shell[data-state="opening"] {
-  overflow: hidden;
-  box-shadow: var(--h-shadow-raised);
 }
 
 .shell[data-state="closing"],
 .shell[data-state="closed"] {
-  overflow: hidden;
-  box-shadow: none;
   pointer-events: none;
+}
+
+.shell[data-state="closing"],
+.shell[data-overlay="true"] {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  flex: 0 0 0px;
+  height: auto;
+}
+
+/* Split-mode closing stays below TopBar/Toolbar (via inline workspace offsetTop) and below
+ * ShellFloatingToolbar (z=30), sliding smoothly over the expanded 6-column grid. */
+.shell[data-state="closing"] {
+  z-index: 25;
 }
 
 /* Narrow-workspace Overlay mode (workspaceWidth < 640px): full-height opaque cover from top: 0
@@ -47,31 +47,16 @@
   overflow: hidden;
 }
 
-.shell[data-overlay="true"][data-state="open"],
-.shell[data-overlay="true"][data-state="opening"] {
-  overflow: hidden;
-  box-shadow: var(--h-shadow-float);
-}
-
 .shell[data-overlay="true"] > .drawer {
   border-left: 1px solid var(--h-line-strong);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-float);
 }
 
 .shell[data-overlay="true"] .drawerHeader {
   min-height: 48px;
   padding: 8px 12px 8px 16px;
   box-sizing: border-box;
-}
-
-.shell[data-resizing="true"],
-.shell[data-snap="true"] {
-  transition: none;
-}
-
-.shell[data-snap="true"] > .drawer {
-  animation: none;
-  transition: none;
 }
 
 /* Prevent sandboxed preview iframes or nested editors from swallowing pointer events during drag. */
@@ -89,37 +74,13 @@
   flex-direction: column;
   border-left: 1px solid var(--h-line);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-raised);
   overflow: hidden;
-  opacity: 1;
-  transform: translateX(0);
-  transition:
-    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.shell[data-state="opening"] > .drawer {
-  animation: artifactsDrawerEnter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
+.shell[data-state="opening"] > .drawer,
 .shell[data-state="closing"] > .drawer {
-  opacity: 0;
-  transform: translateX(16px);
-}
-
-.shell[data-resizing="true"] > .drawer {
-  animation: none;
-  transition: none;
-}
-
-@keyframes artifactsDrawerEnter {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
+  will-change: transform;
 }
 
 /* Left-edge drag resize handle (matches chat preview-rail PanelResizeHandle). */
