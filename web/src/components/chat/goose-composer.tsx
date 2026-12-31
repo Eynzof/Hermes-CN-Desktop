@@ -73,6 +73,7 @@ import {
   type ComposerModelPickerProps,
   type ComposerModelSelection,
   type ComposerReasoningPickerProps,
+  type ComposerSessionYoloProps,
   type ComposerSkillPickerProps,
   type ComposerSlashCatalogProps,
   type ComposerSubagentsProps,
@@ -81,6 +82,7 @@ import {
   type ComposerTelemetryProps,
 } from "./composer-types";
 import { ComposerPeerCapsules } from "./composer-peer-capsules";
+import { ComposerYoloPill } from "./approval/composer-yolo-pill";
 import {
   assemblePromptWithPastedTexts,
   AttachmentTray,
@@ -220,6 +222,8 @@ interface GooseComposerProps {
   pendingReasoningEffort?: ReasoningEffort | null;
   /** Cancel a deferred next-turn reasoning effort switch (0.1). */
   onCancelPendingReasoning?: () => void | Promise<void>;
+  /** Per-session restart-free approval / YOLO toggle rendered beside the model picker (H311). */
+  sessionYolo?: ComposerSessionYoloProps | null;
 }
 
 function messageFromError(error: unknown): string {
@@ -272,6 +276,7 @@ export function GooseComposer({
   onCancelPendingRoute,
   pendingReasoningEffort,
   onCancelPendingReasoning,
+  sessionYolo,
 }: GooseComposerProps) {
   const composerBoxRef = useRef<HTMLDivElement>(null);
   useComposerSendLanding(composerBoxRef, transitionSessionId);
@@ -1852,6 +1857,7 @@ export function GooseComposer({
                 reasoningPicker={integratedReasoningPicker}
               />
             ) : null}
+            {sessionYolo ? <ComposerYoloPill sessionYolo={sessionYolo} /> : null}
             <PendingRoutePills
               pendingRoute={modelPicker?.pendingRoute}
               onCancelPendingRoute={onCancelPendingRoute}

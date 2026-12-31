@@ -1218,6 +1218,12 @@ export function DetailRoute() {
   const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
   const h232 = useDetailH232Controls({ sessionId: restSessionId ?? taskId, runtimeSessionId, ownerProfile, title, sessionData, sessionSummary, pendingAdmissions: runtime.pendingAdmissions, runtimeSurfaceMode: runtime.sessionSurfaceMode, runtimeIsBusy, stopping: Boolean(stop?.waiting), isBotChat: Boolean(chatAgent), onStop });
   const previewToggleTitle = formatPreviewToggleTitle(detectHostOS() === "macos", subagentActive);
+  const sessionYoloControl = {
+    sessionYolo: sessionYolo.sessionYolo, globalYolo: sessionYolo.globalYolo,
+    busy: sessionYolo.busy, unsupported: sessionYolo.unsupported, disabled: h232.composerLocked,
+    onToggle: (next: boolean) => { if (!h232.composerLocked) void sessionYolo.toggle(next); },
+    onOpenGlobalSettings: () => navigate("/common#approval-mode"),
+  };
 
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
@@ -1244,15 +1250,7 @@ export function DetailRoute() {
             previewToggleTitle={previewToggleTitle}
             subagentActive={subagentActive}
             onTogglePreview={preview.toggle}
-            sessionYolo={{
-              sessionYolo: sessionYolo.sessionYolo,
-              globalYolo: sessionYolo.globalYolo,
-              busy: sessionYolo.busy,
-              unsupported: sessionYolo.unsupported,
-              disabled: h232.composerLocked,
-              onToggle: (next) => { if (!h232.composerLocked) void sessionYolo.toggle(next); },
-              onOpenGlobalSettings: () => navigate("/common#approval-mode"),
-            }}
+            sessionYolo={sessionYoloControl}
             conversationWidthMode={conversationWidthMode}
             onConversationWidthChange={setConversationWidthMode}
             checkpointsOpen={checkpoints.isOpen}
@@ -1403,6 +1401,7 @@ export function DetailRoute() {
               contextInspector={contextInspector}
               telemetry={composerTelemetry}
               subagents={composerSubagents}
+              sessionYolo={sessionYoloControl}
             />}
             </div>
           </div>
