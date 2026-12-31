@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "jotai";
 import { hydratePersistedUiAtoms, telemetryEnabledAtom } from "@/stores/ui";
+import * as buildInfo from "./build-info";
 import { fetchExternalJSON } from "./transport";
 import {
   buildTokenUsageTelemetryPayload,
@@ -30,6 +31,7 @@ import {
   __resetTelemetryGateForTests,
   __setDesktopIdentityForTests,
   canRecordTelemetry,
+  isPrereleaseTelemetryVersion,
   isTelemetryEnvironmentSuppressed,
   resolveTelemetryUrl,
   resolveTelemetryUrlForIdentity,
@@ -969,11 +971,63 @@ describe("R1 P1 blockers (cross-profile scope, guide route gap, isolated builds,
   });
 });
 
-describe("D8 environment telemetry suppression", () => {
+describe("isPrereleaseTelemetryVersion", () => {
+  it.each([
+    "1.0.5-qa.2", "v1.0.4-qa.4", "1.1.0-rc.1", "1.1.0-beta.1", "1.1.0-alpha.0",
+    "1.1.0-canary.1", "1.1.0-dev.1", " V1.0.0-qa.3+build.5 ",
+  ])("recognizes %s", (version) => {
+    expect(isPrereleaseTelemetryVersion(version)).toBe(true);
+  });
+
+  it.each([
+    "1.1.0", "v1.0.8", "1.1.0+build.5", "—", "", "vv1.0.0-qa.1", "1.0.0-", undefined, null, 1,
+  ])("does not suppress stable or unknown versions (%s)", (version) => {
+    expect(isPrereleaseTelemetryVersion(version)).toBe(false);
+  });
+});
+
+describe("environment telemetry suppression", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     __resetTelemetryGateForTests();
+  });
+
+  it("requires an explicit endpoint for prereleases and still honors hard opt-outs", () => {
+    const prod = {
+      appVersion: "1.1.0",
+      disableEnv: undefined,
+      runtimeDisabled: false,
+      webdriver: false,
+      isDev: false,
+      isVitest: false,
+      telemetryUrlOverride: undefined,
+    };
+    const qa = { ...prod, appVersion: "1.1.0-qa.1" };
+    const loopback = { ...qa, telemetryUrlOverride: "http://127.0.0.1:8787/api/v1/telemetry" };
+    expect(isTelemetryEnvironmentSuppressed(prod)).toBe(false);
+    expect(isTelemetryEnvironmentSuppressed(qa)).toBe(true);
+    expect(isTelemetryEnvironmentSuppressed({ ...qa, telemetryUrlOverride: "  " })).toBe(true);
+    expect(isTelemetryEnvironmentSuppressed({ ...qa, isVitest: true })).toBe(true);
+    expect(isTelemetryEnvironmentSuppressed(loopback)).toBe(false);
+    expect(isTelemetryEnvironmentSuppressed({ ...loopback, disableEnv: "1" })).toBe(true);
+    expect(isTelemetryEnvironmentSuppressed({ ...loopback, runtimeDisabled: true })).toBe(true);
+    expect(isTelemetryEnvironmentSuppressed({ ...loopback, webdriver: true })).toBe(true);
+    expect(isTelemetryEnvironmentSuppressed({ ...prod, runtimeDisabled: true })).toBe(true);
+  });
+
+  it("fails closed when the runtime or endpoint getter throws", async () => {
+    expect(isTelemetryEnvironmentSuppressed({
+      get telemetryUrlOverride() { throw new Error("blocked"); },
+    })).toBe(true);
+    vi.stubGlobal("window", {
+      get __HERMES_RUNTIME__() { throw new Error("blocked"); },
+    });
+    expect(isTelemetryEnvironmentSuppressed()).toBe(true);
+    expect(canRecordTelemetry()).toBe(false);
+    expect(await sendTelemetryPingIfDue()).toBe(false);
+    expect(mockedFetch).not.toHaveBeenCalled();
   });
 
   it("suppresses telemetry for explicit disable env values regardless of override or test mode", () => {
@@ -1116,7 +1170,7 @@ describe("D8 environment telemetry suppression", () => {
     ]);
   });
 
-  it("keeps isTelemetryEnabled() true while blocking all telemetry calls when VITE_HERMES_DISABLE_TELEMETRY=1", async () => {
+  it.each(["env", "runtime"])("blocks all six paths without changing consent (%s)", async (mode) => {
     const start = Date.UTC(2026, 11, 26, 10, 0, 0);
     const end = start + PING_INTERVAL_MS;
     writeUiValue("hermes.telemetry-usage-min-allowed-at", start);
@@ -1125,7 +1179,13 @@ describe("D8 environment telemetry suppression", () => {
     flushFeatureTelemetryBucket(start);
     flushStabilityTelemetryBucket(start);
 
-    vi.stubEnv("VITE_HERMES_DISABLE_TELEMETRY", "1");
+    const runtimeConfig = { telemetryDisabled: true, guideState: "completed" };
+    if (mode === "runtime") {
+      vi.stubGlobal("window", { __HERMES_RUNTIME__: runtimeConfig });
+      vi.stubEnv("VITE_HERMES_TELEMETRY_URL", "http://127.0.0.1:8787/api/v1/telemetry");
+    } else {
+      vi.stubEnv("VITE_HERMES_DISABLE_TELEMETRY", "1");
+    }
     expect(isTelemetryEnabled()).toBe(true);
     expect(canRecordTelemetry()).toBe(false);
 
@@ -1145,6 +1205,7 @@ describe("D8 environment telemetry suppression", () => {
     expect(await sendStabilityTelemetryIfDue(end)).toBe(false);
     expect(mockedFetch).not.toHaveBeenCalled();
 
+    runtimeConfig.telemetryDisabled = false;
     vi.unstubAllEnvs();
     expect(snapshotFeatureTelemetryForReport().items).toEqual([
       expect.objectContaining({ feature_id: "skills", used_count: 1 }),
@@ -1159,12 +1220,17 @@ describe("D8 environment telemetry suppression", () => {
     ["webdriver", "native"],
     ["env", "browser"],
     ["env", "native"],
+    ["runtime", "browser"],
+    ["runtime", "native"],
+    ["prerelease", "browser"],
+    ["prerelease", "native"],
   ] as const)(
     "P1: skips telemetry state initialization on OFF->ON re-enable under %s suppression (%s storage)",
     async (mode, storage) => {
       const t0 = Date.UTC(2026, 11, 27, 10, 0, 0);
+      const toggleOffFirst = mode === "runtime" || mode === "prerelease";
       const seedState: Record<string, unknown> = {
-        [TELEMETRY_ENABLED_KEY]: false,
+        [TELEMETRY_ENABLED_KEY]: toggleOffFirst,
         [USAGE_MIN_ALLOWED_KEY]: t0 - 10_000,
         [TOKEN_USAGE_LAST_REPORTED_KEY]: t0 - 10_000,
         [TELEMETRY_LAST_PING_KEY]: t0 - 10_000,
@@ -1185,7 +1251,9 @@ describe("D8 environment telemetry suppression", () => {
 
       if (storage === "native") {
         vi.stubGlobal("window", {
-          __HERMES_RUNTIME__: { guideState: "completed", backendReady: true },
+          __HERMES_RUNTIME__: {
+            guideState: "completed", backendReady: true, telemetryDisabled: mode === "runtime",
+          },
           hermesDesktop: {
             uiStoreSnapshot: vi.fn(async () => ({ kv: { ...nativeKv } })),
             uiStoreSetKv,
@@ -1194,19 +1262,37 @@ describe("D8 environment telemetry suppression", () => {
         });
         await reloadUiStore();
       } else {
+        if (mode === "runtime") {
+          vi.stubGlobal("window", { __HERMES_RUNTIME__: { telemetryDisabled: true } });
+        }
         __resetUiStoreForTests(seedState);
       }
 
       const originalNavDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
       if (mode === "webdriver") {
         vi.stubGlobal("navigator", { webdriver: true });
-      } else {
+      } else if (mode === "env") {
         vi.stubEnv("VITE_HERMES_DISABLE_TELEMETRY", "1");
+      } else if (mode === "prerelease") {
+        vi.spyOn(buildInfo, "DESKTOP_VERSION", "get").mockReturnValue("1.1.0-qa.1");
+      }
+
+      if (toggleOffFirst) {
+        expect(isTelemetryEnabled()).toBe(true);
+        expect(canRecordTelemetry()).toBe(false);
+        setTelemetryEnabledPreference(false, t0);
+        if (storage === "native") {
+          await vi.waitFor(() => expect(nativeKv[TELEMETRY_MONTHLY_ID_KEY]).toBeUndefined());
+          expect(uiStoreSetKv.mock.calls).toEqual([[{ key: TELEMETRY_ENABLED_KEY, value: false }]]);
+          uiStoreSetKv.mockClear();
+        } else {
+          await flushUiStore();
+        }
+        expect(isTelemetryEnabled()).toBe(false);
       }
 
       try {
-        // Re-enable from disabled state with stale telemetry keys still present:
-        // verifies the `wasDisabled` branch cleans old state and skips re-initialization.
+        // Cover both an actual off/on transition and re-enable with stale keys.
         setTelemetryEnabledPreference(true, t0 + 1_000);
         if (storage === "native") {
           await vi.waitFor(() => expect(nativeKv[TELEMETRY_ENABLED_KEY]).toBe(true));
