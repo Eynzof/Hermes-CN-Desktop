@@ -498,6 +498,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 fn should_skip_profile_root_entry(profile: &str, name: &str) -> bool {
     name == ".backup-import-staging"
         || name == ".migration-staging"
+        || name == crate::process::runtime::PLUGIN_WORK_DIR
         || name == crate::bundled_skills_ledger::TXN_ROOT_DIR
         || (profile == "default" && matches!(name, "profiles" | "active_profile"))
 }
@@ -1576,6 +1577,11 @@ async fn soft_switch_restored_profile(
             ..Default::default()
         });
     }
+    // The serving peer must first have admitted the restored profile. Its
+    // discovery pass may already have happened during rescan-profiles.
+    if let Some(meta) = &meta {
+        crate::process::runtime::prepare_live_profile(meta, target_home).await;
+    }
     commit_restored_soft_switch(state, &ctx.base, target_profile, target_home, &owner)
 }
 
@@ -2128,6 +2134,19 @@ where
             None,
         )),
     }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) async fn restore_for_plugin_test(state: &AppState) -> BackupImportResult {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let source = tmp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("config.yaml"), "model: example\n").unwrap();
+    let zip = tmp.path().join("archive.zip");
+    export_profile_backup_to_path(&source, "work", &zip).unwrap();
+    run_backup_import_profile(state, None, || async { Ok(Some(zip)) })
+        .await
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -3338,7 +3357,9 @@ mod tests {
         let zip_clone = zip_path.clone();
         let aborted = run_backup_import_profile(state_ref, None, move || async move {
             // Simulate user soft-switching to `beta` while import is pending (same backend_generation!).
-            crate::commands::profiles::switch_active_profile(state_ref, "beta").unwrap();
+            crate::commands::profiles::switch_active_profile(state_ref, "beta")
+                .await
+                .unwrap();
             Ok(Some(zip_clone))
         })
         .await

@@ -130,7 +130,9 @@ async fn shared_to_a_to_b_to_shared_never_adopts_or_overlaps_another_scope() {
     assert!(first.exited());
     let second = check_state(&f, &b, "default", (2, 4));
     check_env(&b, &f.second, "unset", 1);
-    assert!(profiles::switch_active_profile(&f.state, "work").is_err());
+    assert!(profiles::switch_active_profile(&f.state, "work")
+        .await
+        .is_err());
     assert!(profiles::require_named_profiles(&f.state.inner.lock().unwrap()).is_err());
     assert!(
         relaunch_managed_gateway_with_policy(&f.state, None, "work", None)

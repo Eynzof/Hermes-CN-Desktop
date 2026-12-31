@@ -718,8 +718,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn managed_profile_switch_keeps_link_reader_queue_and_sender_but_fences_http() {
+    #[tokio::test]
+    async fn managed_profile_switch_keeps_link_reader_queue_and_sender_but_fences_http() {
+        use crate::commands::profiles::switch_active_profile;
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("profiles/work")).unwrap();
         let state = AppState::new();
@@ -744,7 +745,7 @@ mod tests {
             (opening, BackendSnapshot::capture(&inner))
         };
         for profile in ["work", "default"] {
-            let result = crate::commands::profiles::switch_active_profile(&state, profile).unwrap();
+            let result = switch_active_profile(&state, profile).await.unwrap();
             assert!(result.ok && result.soft_switched == Some(true));
             let mut inner = state.inner.lock().unwrap();
             assert!(!http.matches(&inner));

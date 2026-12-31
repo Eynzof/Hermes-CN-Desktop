@@ -130,10 +130,10 @@ pub async fn switch_profile(
     input: SwitchProfileInput,
     state: State<'_, AppState>,
 ) -> Result<SwitchProfileResult, AppError> {
-    switch_active_profile(&state, input.name.trim())
+    switch_active_profile(&state, input.name.trim()).await
 }
 
-pub(crate) fn switch_active_profile(
+pub(crate) async fn switch_active_profile(
     state: &AppState,
     name: &str,
 ) -> Result<SwitchProfileResult, AppError> {
@@ -151,7 +151,7 @@ pub(crate) fn switch_active_profile(
             ..Default::default()
         });
     };
-    let base = {
+    let (base, generation, meta) = {
         let inner = state.inner.lock()?;
         if inner.connection_mode != crate::connection::ConnectionMode::Managed
             || !inner
@@ -179,7 +179,14 @@ pub(crate) fn switch_active_profile(
         if name == inner.current_profile {
             return Ok(SwitchProfileResult::selected(&inner));
         }
-        inner.hermes_home_base.clone()
+        (
+            inner.hermes_home_base.clone(),
+            inner.backend_generation,
+            inner
+                .dashboard_handle
+                .as_ref()
+                .and_then(|h| h.managed_gateway.clone()),
+        )
     };
     let new_home = profile_hermes_home(&base, name);
     if name != "default" && !new_home.is_dir() {
@@ -190,11 +197,15 @@ pub(crate) fn switch_active_profile(
         });
     }
 
+    if let Some(meta) = &meta {
+        crate::process::runtime::prepare_live_profile(meta, &new_home).await;
+        meta.policy.check()?;
+    }
     let new_home_str = new_home.to_string_lossy().to_string();
     let sandbox_offline = crate::ui_store::artifact_sandbox_offline(&new_home_str);
     let selected = {
         let mut inner = state.inner.lock()?;
-        if inner.native_gateway.is_none() {
+        if inner.native_gateway.is_none() || inner.backend_generation != generation {
             return Err(AppError::NotReady);
         }
         write_active_profile_sticky(&base, name)?;
@@ -332,8 +343,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn soft_switch_updates_state_and_sticky_without_restarting_gateway() {
+    #[tokio::test]
+    async fn soft_switch_updates_state_and_sticky_without_restarting_gateway() {
         let dir = TempDir::new().unwrap();
         let base = dir.path().to_str().unwrap();
         let work_home = dir.path().join("profiles").join("work");
@@ -350,7 +361,7 @@ mod tests {
             mock_managed_gateway(&mut inner);
         }
 
-        let res = switch_active_profile(&state, "work").unwrap();
+        let res = switch_active_profile(&state, "work").await.unwrap();
         assert!(res.ok);
         assert_eq!(res.soft_switched, Some(true));
         assert_eq!(res.profile_name.as_deref(), Some("work"));
@@ -367,8 +378,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn soft_switch_rejects_when_managed_restart_is_in_flight() {
+    #[tokio::test]
+    async fn soft_switch_rejects_when_managed_restart_is_in_flight() {
         let dir = TempDir::new().unwrap();
         let base = dir.path().to_str().unwrap();
         let work_home = dir.path().join("profiles").join("work");
@@ -386,7 +397,7 @@ mod tests {
         let _active_restart = restart::RestartGuard::try_begin(&state)
             .unwrap()
             .expect("should claim restart guard");
-        let res = switch_active_profile(&state, "work").unwrap();
+        let res = switch_active_profile(&state, "work").await.unwrap();
         assert!(!res.ok);
         assert!(res.error.unwrap_or_default().contains("切换中"));
         assert_eq!(read_active_profile_sticky(base), "default");
@@ -395,9 +406,9 @@ mod tests {
         assert_eq!(inner.hermes_home, base);
     }
 
-    #[test]
+    #[tokio::test]
     #[serial_test::serial]
-    fn soft_switch_syncs_preview_sandbox_and_clears_yolo_mode() {
+    async fn soft_switch_syncs_preview_sandbox_and_clears_yolo_mode() {
         let dir = TempDir::new().unwrap();
         let base = dir.path().to_str().unwrap();
         let work_home = dir.path().join("profiles").join("work");
@@ -421,7 +432,7 @@ mod tests {
             mock_managed_gateway(&mut inner);
         }
 
-        let res = switch_active_profile(&state, "work").unwrap();
+        let res = switch_active_profile(&state, "work").await.unwrap();
         assert!(res.ok);
         let inner = state.inner.lock().unwrap();
         assert!(

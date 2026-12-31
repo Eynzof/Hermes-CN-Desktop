@@ -123,6 +123,51 @@ impl Output {
     }
 }
 
+/// Share the bounded line buffer and redaction rules with runtime probes.
+/// Plugin failures stay out of the installer-wide last failure record.
+pub(super) async fn wait_for_plugin(mut child: Child, limit: Duration) -> std::io::Result<()> {
+    let mut stderr = child.stderr.take().expect("bootstrap stderr is piped");
+    let mut output = Output::default();
+    let status = {
+        let drain = async {
+            let mut buffer = [0; 2048];
+            while let Ok(n @ 1..) = stderr.read(&mut buffer).await {
+                output.append(0, &buffer[..n]);
+            }
+        };
+        let wait = tokio::time::timeout(limit, child.wait());
+        tokio::pin!(wait, drain);
+        tokio::select! {
+            result = &mut wait => {
+                // A descendant might have inherited the write end.
+                if matches!(&result, Ok(Ok(s)) if !s.success()) {
+                    let _ = tokio::time::timeout(Duration::from_millis(100), drain).await;
+                }
+                result
+            }
+            () = &mut drain => wait.await,
+        }
+    };
+    let error = match status {
+        Ok(Ok(status)) if status.success() => return Ok(()),
+        Ok(Ok(status)) => std::io::Error::other(format!("bootstrap exited with {status}")),
+        Ok(Err(e)) => e,
+        Err(_) => {
+            let _ = child.kill().await;
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "bootstrap timed out")
+        }
+    };
+    output.end_line(0);
+    let mut tail = output.lines.into_iter().collect::<Vec<_>>().join("\n");
+    if tail.len() > 4096 {
+        tail.drain(..tail.ceil_char_boundary(tail.len() - 4096));
+    }
+    Err(std::io::Error::new(
+        error.kind(),
+        format!("{error}: {tail}"),
+    ))
+}
+
 pub(super) async fn wait(mut child: Child, limit: Duration) -> Result<(), String> {
     let stderr = child.stderr.take().expect("smoke stderr is piped");
     let stdout = child.stdout.take().expect("smoke stdout is piped");
@@ -158,6 +203,35 @@ pub(super) async fn wait(mut child: Child, limit: Duration) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_drain_stderr_and_bound_redacted_diagnostics() {
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let child = tokio::process::Command::new(python)
+            .args([
+                "-I",
+                "-c",
+                r#"import sys
+for _ in range(10000):
+    print('diagnostic data for bootstrap', file=sys.stderr)
+print('password=private-value', file=sys.stderr)
+print('installer failed', file=sys.stderr)
+sys.exit(9)"#,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let err = wait_for_plugin(child, Duration::from_secs(10))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("installer failed"), "{err}");
+        assert!(!err.contains("private-value"));
+        assert!(err.len() <= 4096 + 128);
+    }
 
     #[test]
     fn keeps_a_bounded_tail_and_the_first_error() {
