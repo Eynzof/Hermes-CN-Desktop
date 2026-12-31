@@ -23,6 +23,7 @@ import {
   countDirtyDrawerChanges,
   EMPTY_TOOL_SEARCH_PINNING_CONFIG,
   isServerPinnedDirect,
+  mergePreservingDirtyDraft,
   patchMcpPinningConfig,
   type ToolSearchPinningConfig,
 } from "@/lib/mcp-pinning";
@@ -155,35 +156,18 @@ export function McpToolsDrawer({
         setPinnedDraftMap(nextPinnedBaseline);
         return;
       }
-      setDraftMap((prevDraft) => {
-        const merged: Record<string, boolean> = {};
-        for (const tool of nextTools) {
-          const hasPrevDraft = Object.prototype.hasOwnProperty.call(prevDraft, tool.name);
-          const hasPrevBase = Object.prototype.hasOwnProperty.call(prevBaseline, tool.name);
-          const wasDirty =
-            hasPrevDraft &&
-            (!hasPrevBase || Boolean(prevDraft[tool.name]) !== Boolean(prevBaseline[tool.name]));
-          merged[tool.name] = wasDirty
-            ? Boolean(prevDraft[tool.name])
-            : Boolean(nextBaseline[tool.name]);
-        }
-        return merged;
-      });
-      setPinnedDraftMap((prevDraft) => {
-        const merged: Record<string, boolean> = {};
-        for (const tool of nextTools) {
-          const hasPrevDraft = Object.prototype.hasOwnProperty.call(prevDraft, tool.name);
-          const hasPrevBase = Object.prototype.hasOwnProperty.call(prevPinnedBaseline, tool.name);
-          const wasDirty =
-            hasPrevDraft &&
-            (!hasPrevBase ||
-              Boolean(prevDraft[tool.name]) !== Boolean(prevPinnedBaseline[tool.name]));
-          merged[tool.name] = wasDirty
-            ? Boolean(prevDraft[tool.name])
-            : Boolean(nextPinnedBaseline[tool.name]);
-        }
-        return merged;
-      });
+      setDraftMap((prevDraft) =>
+        mergePreservingDirtyDraft(nextTools, prevDraft, prevBaseline, nextBaseline, true),
+      );
+      setPinnedDraftMap((prevDraft) =>
+        mergePreservingDirtyDraft(
+          nextTools,
+          prevDraft,
+          prevPinnedBaseline,
+          nextPinnedBaseline,
+          true,
+        ),
+      );
     },
     [],
   );
@@ -287,21 +271,9 @@ export function McpToolsDrawer({
     const prevPinnedBase = pinnedBaselineMapRef.current;
     pinnedBaselineMapRef.current = nextPinnedBaseline;
     setPinnedBaselineMap(nextPinnedBaseline);
-    setPinnedDraftMap((prevDraft) => {
-      const merged: Record<string, boolean> = {};
-      for (const tool of tools) {
-        const hasPrevDraft = Object.prototype.hasOwnProperty.call(prevDraft, tool.name);
-        const hasPrevBase = Object.prototype.hasOwnProperty.call(prevPinnedBase, tool.name);
-        const wasDirty =
-          hasPrevDraft &&
-          hasPrevBase &&
-          Boolean(prevDraft[tool.name]) !== Boolean(prevPinnedBase[tool.name]);
-        merged[tool.name] = wasDirty
-          ? Boolean(prevDraft[tool.name])
-          : Boolean(nextPinnedBaseline[tool.name]);
-      }
-      return merged;
-    });
+    setPinnedDraftMap((prevDraft) =>
+      mergePreservingDirtyDraft(tools, prevDraft, prevPinnedBase, nextPinnedBaseline, false),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, serverName, pinningSyncKey]);
 
@@ -440,6 +412,23 @@ export function McpToolsDrawer({
         setDraftMap(nextBaseline);
         filterSavedNow = true;
         if (shouldSavePinning) {
+          // Explicitly mark newly disabled pinned tools as unpinned in draft BEFORE Step 2
+          // so a pinning failure keeps dirtyCount >= 1 and retries always_load cleanup cleanly.
+          const nextPinnedDraft = { ...snapshotPinnedDraft };
+          let clearedAny = false;
+          for (const tool of snapshotTools) {
+            if (
+              snapshotBaseline[tool.name] &&
+              !nextBaseline[tool.name] &&
+              nextPinnedDraft[tool.name]
+            ) {
+              nextPinnedDraft[tool.name] = false;
+              clearedAny = true;
+            }
+          }
+          if (clearedAny) {
+            setPinnedDraftMap(nextPinnedDraft);
+          }
           onFilterCommitted?.(targetName, committedFilter, snapshotTools);
         }
       }
@@ -649,6 +638,7 @@ export function McpToolsDrawer({
                         key={value}
                         type="button"
                         className={s.filterBtn}
+                        aria-pressed={filterTab === value}
                         data-active={filterTab === value}
                         onClick={() => setFilterTab(value)}
                       >

@@ -172,6 +172,10 @@
   cursor: pointer;
 }
 
+.pinMasterToggle[data-disabled="true"] {
+  cursor: not-allowed;
+}
+
 .pinMasterLabel {
   font-size: 12px;
   font-weight: 500;

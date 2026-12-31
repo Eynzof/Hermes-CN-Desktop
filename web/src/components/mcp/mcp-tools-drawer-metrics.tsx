@@ -23,6 +23,8 @@ export function McpToolsDrawerMetrics({
   saving,
   onToggleServerDirect,
 }: McpToolsDrawerMetricsProps) {
+  const masterDisabled = saving || !pinningReady || (!serverEnabled && !serverDirectDraft);
+
   return (
     <div className={s.metrics}>
       <div className={s.metricsRow}>
@@ -63,12 +65,15 @@ export function McpToolsDrawerMetrics({
               <strong>{formatTokenCount(pinnedStats.pinnedTokens)} Token</strong> 固定上下文）
             </span>
           </div>
-          <label className={s.pinMasterToggle}>
+          <label
+            className={s.pinMasterToggle}
+            data-disabled={masterDisabled ? "true" : undefined}
+          >
             <span className={s.pinMasterLabel}>整服务常驻</span>
             <Switch
               size="sm"
               checked={serverDirectDraft}
-              disabled={saving || !pinningReady || (!serverEnabled && !serverDirectDraft)}
+              disabled={masterDisabled}
               aria-label="整服务常驻直调"
               onCheckedChange={onToggleServerDirect}
             />

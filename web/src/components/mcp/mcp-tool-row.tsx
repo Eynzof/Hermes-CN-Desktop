@@ -99,7 +99,7 @@ export function McpToolRow({
             tone={pinned ? "accent" : "neutral"}
             disabled={saving || !pinningReady}
             aria-pressed={pinned}
-            aria-label={pinned ? `取消常驻工具 ${tool.name}` : `常驻工具 ${tool.name}`}
+            aria-label={`常驻直调工具 ${tool.name}`}
             title={
               !pinningReady
                 ? "暂未读取到配置，请稍后重试"

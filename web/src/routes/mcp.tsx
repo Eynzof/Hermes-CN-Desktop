@@ -56,6 +56,7 @@ import {
   buildServerDirectPinPatch,
   countServerPinnedTools,
   isServerPinnedDirect,
+  mcpPrefixedToolName,
   readToolSearchPinningConfig,
   type McpServerPinSummary,
 } from "@/lib/mcp-pinning";
@@ -246,15 +247,37 @@ function McpRouteInner({ profile }: { profile: string }) {
 
   const pinSummaryByServer = useMemo(() => {
     const map: Record<string, McpServerPinSummary> = {};
+    const claimedWireNames = new Set<string>();
+    const unprobedServerNames: string[] = [];
+
     for (const srv of servers) {
-      map[srv.name] = countServerPinnedTools(srv.name, pinningConfig, {
-        tools: toolsByServer[srv.name],
-        filter: toolSummaryByServer[srv.name]?.filter,
-        allServerNames: existingNames,
-      });
+      const probedTools = toolsByServer[srv.name];
+      if (probedTools && probedTools.length > 0) {
+        for (const tool of probedTools) {
+          claimedWireNames.add(mcpPrefixedToolName(srv.name, tool.name));
+        }
+      } else {
+        unprobedServerNames.push(srv.name);
+      }
+    }
+
+    for (const srv of servers) {
+      const probedTools = toolsByServer[srv.name];
+      if (probedTools && probedTools.length > 0) {
+        map[srv.name] = countServerPinnedTools(srv.name, pinningConfig, {
+          tools: probedTools,
+          filter: toolSummaryByServer[srv.name]?.filter,
+        });
+      } else {
+        map[srv.name] = countServerPinnedTools(srv.name, pinningConfig, {
+          filter: toolSummaryByServer[srv.name]?.filter,
+          allServerNames: unprobedServerNames,
+          claimedWireNames,
+        });
+      }
     }
     return map;
-  }, [existingNames, pinningConfig, servers, toolSummaryByServer, toolsByServer]);
+  }, [pinningConfig, servers, toolSummaryByServer, toolsByServer]);
 
   const totalSavedTokens = useMemo(() => {
     let saved = 0;
@@ -358,8 +381,16 @@ function McpRouteInner({ profile }: { profile: string }) {
       pinningInFlightRef.current = server.name;
       setPinningName(server.name);
       try {
-        await patchConfig.mutateAsync(patch);
+        const res = await patchConfig.mutateAsync(patch);
         if (!isScopeActive(startGen)) return;
+        if (
+          res &&
+          typeof res === "object" &&
+          "ok" in res &&
+          (res as { ok?: unknown }).ok === false
+        ) {
+          throw new Error("内核未确认保存常驻直调配置");
+        }
         queryClient?.setQueryData<Record<string, unknown>>(["config", profile], (prev) =>
           applyPinningPatchToConfig(prev, patch),
         );
@@ -584,6 +615,7 @@ function McpRouteInner({ profile }: { profile: string }) {
               toolSummary={toolSummaryByServer[server.name]}
               pinSummary={pinSummaryByServer[server.name]}
               pinning={pinningName === server.name}
+              pinningBusy={Boolean(pinningName)}
               pinningReady={pinningReady}
               result={testResults[server.name]}
               testing={testingName === server.name}

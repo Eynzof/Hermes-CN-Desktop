@@ -273,5 +273,27 @@ describe("McpServerCard pinning badges and quick toggle (H324)", () => {
     expect((screen.getByTestId("mcp-card-pin-toggle-github") as HTMLButtonElement).disabled).toBe(
       false,
     );
+
+    // P2-1: pinningBusy disables quick-toggle button while another card is saving
+    rerender(
+      <ConfirmProvider>
+        <McpServerCard
+          server={baseServer}
+          pinSummary={{ serverDirect: false, pinnedCount: 0, exposureMode: null }}
+          pinningBusy
+          pinningReady
+          testing={false}
+          reloading={false}
+          toggling={false}
+          onToggleServerDirect={onToggleServerDirect}
+          onTest={vi.fn()}
+          onToggle={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ConfirmProvider>,
+    );
+    expect((screen.getByTestId("mcp-card-pin-toggle-github") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 });

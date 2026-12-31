@@ -254,19 +254,41 @@ export function isServerPinnedDirect(
 
 function unprobedPrefixMatchLength(serverName: string, entry: string): number {
   const prefix = mcpServerToolPrefix(serverName);
-  const clampedLimit = MCP_TOOL_NAME_MAX_LENGTH - (MCP_TOOL_NAME_HASH_LENGTH + 1);
-  if (prefix.length <= clampedLimit) {
-    return entry.startsWith(prefix) && entry.length > prefix.length ? prefix.length : 0;
+  if (entry.startsWith(prefix) && entry.length > prefix.length) {
+    return prefix.length;
   }
-  const truncated = prefix.slice(0, clampedLimit);
-  if (
-    entry.length === MCP_TOOL_NAME_MAX_LENGTH &&
-    entry.startsWith(truncated) &&
-    /^_[0-9a-f]{8}$/.test(entry.slice(clampedLimit))
-  ) {
-    return truncated.length;
+  const clampedLimit = MCP_TOOL_NAME_MAX_LENGTH - (MCP_TOOL_NAME_HASH_LENGTH + 1);
+  if (prefix.length > clampedLimit) {
+    const truncated = prefix.slice(0, clampedLimit);
+    if (
+      entry.length === MCP_TOOL_NAME_MAX_LENGTH &&
+      entry.startsWith(truncated) &&
+      /^_[0-9a-f]{8}$/.test(entry.slice(clampedLimit))
+    ) {
+      return truncated.length;
+    }
   }
   return 0;
+}
+
+function isShadowedBySibling(
+  serverName: string,
+  matchLen: number,
+  entry: string,
+  siblings: readonly string[],
+): boolean {
+  const selfExact = sanitizeMcpNameComponent(serverName) === serverName;
+  return siblings.some((other) => {
+    if (other === serverName) return false;
+    const otherLen = unprobedPrefixMatchLength(other, entry);
+    if (otherLen > matchLen) return true;
+    if (otherLen === matchLen) {
+      const otherExact = sanitizeMcpNameComponent(other) === other;
+      if (otherExact !== selfExact) return otherExact;
+      return other < serverName;
+    }
+    return false;
+  });
 }
 
 export function countServerPinnedTools(
@@ -276,6 +298,7 @@ export function countServerPinnedTools(
     tools?: readonly McpRichToolInfo[];
     filter?: NormalizedMcpToolFilter;
     allServerNames?: readonly string[];
+    claimedWireNames?: ReadonlySet<string>;
   },
 ): McpServerPinSummary {
   const exposureMode = getServerExposureMode(serverName, pinning);
@@ -302,15 +325,35 @@ export function countServerPinnedTools(
     return { serverDirect, pinnedCount, pinnedTokens, exposureMode };
   }
 
+  const claimed = options?.claimedWireNames;
+  const filter = options?.filter;
+  if (filter?.mode === "include") {
+    const includeWireSet = new Set(
+      filter.include.map((toolName) => mcpPrefixedToolName(serverName, toolName)),
+    );
+    let pinnedCount = 0;
+    for (const entry of pinning.alwaysLoad) {
+      if (claimed?.has(entry)) continue;
+      if (includeWireSet.has(entry)) {
+        pinnedCount += 1;
+      }
+    }
+    return { serverDirect, pinnedCount, exposureMode };
+  }
+
+  const excludedWireSet =
+    filter?.mode === "exclude" && filter.exclude.length > 0
+      ? new Set(filter.exclude.map((toolName) => mcpPrefixedToolName(serverName, toolName)))
+      : null;
+
   let pinnedCount = 0;
   const siblings = options?.allServerNames ?? [];
   for (const entry of pinning.alwaysLoad) {
+    if (claimed?.has(entry)) continue;
+    if (excludedWireSet?.has(entry)) continue;
     const matchLen = unprobedPrefixMatchLength(serverName, entry);
     if (matchLen === 0) continue;
-    const shadowedByLongerSibling = siblings.some(
-      (other) => other !== serverName && unprobedPrefixMatchLength(other, entry) > matchLen,
-    );
-    if (!shadowedByLongerSibling) {
+    if (!isShadowedBySibling(serverName, matchLen, entry, siblings)) {
       pinnedCount += 1;
     }
   }
@@ -388,6 +431,20 @@ export function buildServerDirectPinPatch(
     if (currentPinning.exposure[toolsetKey] === "direct") {
       exposurePatch[toolsetKey] = null;
     }
+    // Also clear any shadowed deferred/codemode on the paired key so turning off
+    // `mcp-<server>: direct` does not uncover `<server>: deferred` and break `always_load`.
+    if (
+      currentPinning.exposure[serverName] === "deferred" ||
+      currentPinning.exposure[serverName] === "codemode"
+    ) {
+      exposurePatch[serverName] = null;
+    }
+    if (
+      currentPinning.exposure[toolsetKey] === "deferred" ||
+      currentPinning.exposure[toolsetKey] === "codemode"
+    ) {
+      exposurePatch[toolsetKey] = null;
+    }
     if (Object.keys(exposurePatch).length === 0) {
       exposurePatch[serverName] = null;
     }
@@ -421,10 +478,14 @@ export function countDirtyDrawerChanges(
 ): number {
   let diff = baselineServerDirect !== draftServerDirect ? 1 : 0;
   for (const tool of tools) {
-    const enabledChanged = Boolean(baselineEnabledMap[tool.name]) !== Boolean(draftEnabledMap[tool.name]);
-    const effectivePinBefore = Boolean(baselineEnabledMap[tool.name] && baselinePinnedMap[tool.name]);
-    const effectivePinAfter = Boolean(draftEnabledMap[tool.name] && draftPinnedMap[tool.name]);
-    if (enabledChanged || effectivePinBefore !== effectivePinAfter) {
+    const enabledBefore = Boolean(baselineEnabledMap[tool.name]);
+    const enabledAfter = Boolean(draftEnabledMap[tool.name]);
+    const pinBefore = Boolean(baselinePinnedMap[tool.name]);
+    const pinAfter = Boolean(draftPinnedMap[tool.name]);
+    const enabledChanged = enabledBefore !== enabledAfter;
+    const effectivePinChanged = (enabledBefore && pinBefore) !== (enabledAfter && pinAfter);
+    const pendingDisabledUnpin = !enabledBefore && !enabledAfter && pinBefore && !pinAfter;
+    if (enabledChanged || effectivePinChanged || pendingDisabledUnpin) {
       diff += 1;
     }
   }
@@ -510,16 +571,17 @@ export function buildDrawerPinningPatch({
     if (rawExp) {
       Object.assign(exposurePatch, rawExp);
     }
-  } else if (!serverDirectDraft && desiredWireNames.size > 0) {
-    // Clear stale server-level `deferred`/`codemode` so Core does not shadow `always_load`.
-    const mode = getServerExposureMode(serverName, currentPinning);
-    if (mode === "deferred" || mode === "codemode") {
-      if (currentPinning.exposure[toolsetKey] === mode) {
-        exposurePatch[toolsetKey] = null;
-      }
-      if (currentPinning.exposure[serverName] === mode) {
-        exposurePatch[serverName] = null;
-      }
+  }
+  if (!serverDirectDraft && desiredWireNames.size > 0) {
+    // Independently clear stale server-level `deferred`/`codemode` on both `mcp-<server>`
+    // and `<server>` so Core does not shadow `always_load`.
+    const toolsetMode = currentPinning.exposure[toolsetKey];
+    if (toolsetMode === "deferred" || toolsetMode === "codemode") {
+      exposurePatch[toolsetKey] = null;
+    }
+    const serverMode = currentPinning.exposure[serverName];
+    if (serverMode === "deferred" || serverMode === "codemode") {
+      exposurePatch[serverName] = null;
     }
   }
 
@@ -574,6 +636,26 @@ export function applyPinningPatchToConfig(
   prevTools.tool_search = prevToolSearch;
   base.tools = prevTools;
   return base;
+}
+
+export function mergePreservingDirtyDraft(
+  tools: readonly McpRichToolInfo[],
+  prevDraft: Record<string, boolean>,
+  prevBaseline: Record<string, boolean>,
+  nextBaseline: Record<string, boolean>,
+  treatMissingBaselineAsDirty: boolean,
+): Record<string, boolean> {
+  const merged: Record<string, boolean> = {};
+  for (const tool of tools) {
+    const hasPrevDraft = Object.prototype.hasOwnProperty.call(prevDraft, tool.name);
+    const hasPrevBase = Object.prototype.hasOwnProperty.call(prevBaseline, tool.name);
+    const wasDirty =
+      hasPrevDraft &&
+      ((treatMissingBaselineAsDirty && !hasPrevBase) ||
+        (hasPrevBase && Boolean(prevDraft[tool.name]) !== Boolean(prevBaseline[tool.name])));
+    merged[tool.name] = wasDirty ? Boolean(prevDraft[tool.name]) : Boolean(nextBaseline[tool.name]);
+  }
+  return merged;
 }
 
 export function patchMcpPinningConfig(

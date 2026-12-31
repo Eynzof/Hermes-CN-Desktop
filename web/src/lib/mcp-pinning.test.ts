@@ -7,6 +7,7 @@ import {
   buildInitialPinnedDraftMap,
   buildServerDirectPinPatch,
   computePinnedToolsStats,
+  countDirtyDrawerChanges,
   countServerPinnedTools,
   EMPTY_TOOL_SEARCH_PINNING_CONFIG,
   isServerPinnedDirect,
@@ -361,6 +362,203 @@ describe("ToolSearchPinningConfig reading, server summaries, and sparse config p
       exposure: {},
       rawExposure: {},
       alwaysLoad: [],
+    });
+  });
+
+  it("P1-1: keeps dirty count >= 1 and builds cleanup patch when a disabled tool still awaits always_load removal after partial failure", () => {
+    // Already disabled on open with untouched stale always_load -> 0 dirty
+    expect(
+      countDirtyDrawerChanges(
+        githubTools,
+        { get_file_contents: true, create_issue: true, delete_file: false },
+        { get_file_contents: true, create_issue: true, delete_file: false },
+        { get_file_contents: false, create_issue: false, delete_file: true },
+        { get_file_contents: false, create_issue: false, delete_file: true },
+        false,
+        false,
+      ),
+    ).toBe(0);
+
+    // Filter already committed disabled, pinnedDraftMap explicitly cleared to false while pinnedBaselineMap is still true
+    expect(
+      countDirtyDrawerChanges(
+        githubTools,
+        { get_file_contents: false, create_issue: true, delete_file: false },
+        { get_file_contents: false, create_issue: true, delete_file: false },
+        { get_file_contents: true, create_issue: false, delete_file: false },
+        { get_file_contents: false, create_issue: false, delete_file: false },
+        false,
+        false,
+      ),
+    ).toBe(1);
+
+    const retryPatch = buildDrawerPinningPatch({
+      serverName: "github",
+      tools: githubTools,
+      baselineEnabledMap: { get_file_contents: false, create_issue: true, delete_file: false },
+      enabledDraftMap: { get_file_contents: false, create_issue: true, delete_file: false },
+      pinnedDraftMap: { get_file_contents: false, create_issue: false, delete_file: false },
+      serverDirectDraft: false,
+      currentPinning: readToolSearchPinningConfig({
+        tools: {
+          tool_search: {
+            always_load: ["todo_list", "mcp__github__get_file_contents"],
+          },
+        },
+      }),
+    });
+    expect(retryPatch).toEqual({
+      tools: {
+        tool_search: {
+          always_load: ["todo_list"],
+        },
+      },
+    });
+  });
+
+  it("P1-2: counts unprobed 49-56 char server names, prevents my-app/my_app double-counting, respects claimedWireNames and known filters", () => {
+    // 50-char server name -> prefix length is 57 (> 55), short tool stays <= 64 (unclamped), long tool clamps to 64
+    const srv50 = "s".repeat(50);
+    const shortWire = mcpPrefixedToolName(srv50, "ping");
+    const longWire = mcpPrefixedToolName(srv50, "execute_long_operation_name");
+    expect(shortWire.length).toBe(61);
+    expect(longWire.length).toBe(64);
+
+    const cfg50 = readToolSearchPinningConfig({
+      tools: {
+        tool_search: {
+          always_load: ["todo_list", shortWire, longWire],
+        },
+      },
+    });
+    expect(countServerPinnedTools(srv50, cfg50).pinnedCount).toBe(2);
+
+    // Same-sanitized siblings (`my-app` vs `my_app`, and `my-app` vs `my.app`) must never double-count
+    const siblingCfg = readToolSearchPinningConfig({
+      tools: {
+        tool_search: {
+          always_load: ["mcp__my_app__ping"],
+        },
+      },
+    });
+    const hyphenCount = countServerPinnedTools("my-app", siblingCfg, {
+      allServerNames: ["my-app", "my_app"],
+    }).pinnedCount;
+    const underscoreCount = countServerPinnedTools("my_app", siblingCfg, {
+      allServerNames: ["my-app", "my_app"],
+    }).pinnedCount;
+    expect(hyphenCount + underscoreCount).toBe(1);
+    expect(underscoreCount).toBe(1);
+
+    const hyphenVsDot =
+      countServerPinnedTools("my-app", siblingCfg, {
+        allServerNames: ["my-app", "my.app"],
+      }).pinnedCount +
+      countServerPinnedTools("my.app", siblingCfg, {
+        allServerNames: ["my-app", "my.app"],
+      }).pinnedCount;
+    expect(hyphenVsDot).toBe(1);
+
+    // Wire name claimed by a probed sibling is excluded from unprobed server count
+    expect(
+      countServerPinnedTools("my_app", siblingCfg, {
+        allServerNames: ["my_app"],
+        claimedWireNames: new Set(["mcp__my_app__ping"]),
+      }).pinnedCount,
+    ).toBe(0);
+
+    // Unprobed filter awareness: include intersects exact wire names, exclude drops excluded wire names
+    const filterCfg = readToolSearchPinningConfig({
+      tools: {
+        tool_search: {
+          always_load: [
+            "mcp__github__get_file_contents",
+            "mcp__github__create_issue",
+            "mcp__github__delete_file",
+          ],
+        },
+      },
+    });
+    expect(
+      countServerPinnedTools("github", filterCfg, {
+        filter: { mode: "include", include: ["get_file_contents"], exclude: [] },
+      }).pinnedCount,
+    ).toBe(1);
+    expect(
+      countServerPinnedTools("github", filterCfg, {
+        filter: { mode: "include", include: [], exclude: [] },
+      }).pinnedCount,
+    ).toBe(0);
+    expect(
+      countServerPinnedTools("github", filterCfg, {
+        filter: { mode: "exclude", include: [], exclude: ["delete_file", "create_issue"] },
+      }).pinnedCount,
+    ).toBe(1);
+  });
+
+  it("P1-3: clears shadowed deferred/codemode exposure on both mcp-<server> and <server> when mixed hand-written exposure keys coexist", () => {
+    // Turning off whole-server direct when `mcp-github: direct` AND `github: deferred` coexist + single tool pinned
+    const mixedDirectAndDeferred = readToolSearchPinningConfig({
+      tools: {
+        tool_search: {
+          exposure: {
+            "mcp-github": "direct",
+            github: "deferred",
+            other: "direct",
+          },
+          always_load: ["mcp__github__get_file_contents"],
+        },
+      },
+    });
+    const turnOffPatch = buildDrawerPinningPatch({
+      serverName: "github",
+      tools: githubTools,
+      enabledDraftMap: { get_file_contents: true, create_issue: true, delete_file: false },
+      pinnedDraftMap: { get_file_contents: true, create_issue: false, delete_file: false },
+      serverDirectDraft: false,
+      currentPinning: mixedDirectAndDeferred,
+    });
+    expect(turnOffPatch).toEqual({
+      tools: {
+        tool_search: {
+          exposure: {
+            "mcp-github": null,
+            github: null,
+          },
+        },
+      },
+    });
+
+    // Pinning single tool when `mcp-github: deferred` AND `github: codemode` both exist
+    const mixedDeferredAndCodemode = readToolSearchPinningConfig({
+      tools: {
+        tool_search: {
+          exposure: {
+            "mcp-github": "deferred",
+            github: "codemode",
+          },
+          always_load: [],
+        },
+      },
+    });
+    const pinSinglePatch = buildDrawerPinningPatch({
+      serverName: "github",
+      tools: githubTools,
+      enabledDraftMap: { get_file_contents: true, create_issue: true, delete_file: false },
+      pinnedDraftMap: { get_file_contents: true, create_issue: false, delete_file: false },
+      serverDirectDraft: false,
+      currentPinning: mixedDeferredAndCodemode,
+    });
+    expect(pinSinglePatch).toEqual({
+      tools: {
+        tool_search: {
+          exposure: {
+            "mcp-github": null,
+            github: null,
+          },
+          always_load: ["mcp__github__get_file_contents"],
+        },
+      },
     });
   });
 });

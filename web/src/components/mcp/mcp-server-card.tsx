@@ -19,6 +19,7 @@ export function McpServerCard({
   toolSummary,
   pinSummary,
   pinning = false,
+  pinningBusy = false,
   pinningReady = true,
   result,
   testing,
@@ -36,6 +37,7 @@ export function McpServerCard({
   toolSummary?: McpServerToolSummary;
   pinSummary?: McpServerPinSummary;
   pinning?: boolean;
+  pinningBusy?: boolean;
   pinningReady?: boolean;
   result?: McpTestResult;
   testing: boolean;
@@ -190,7 +192,8 @@ export function McpServerCard({
               !pinningReady ||
               reloading ||
               toggling ||
-              pinning
+              pinning ||
+              pinningBusy
             }
             leadingIcon={pinning ? undefined : <ChatPinIcon size={12} />}
             aria-pressed={isServerDirect}
@@ -199,9 +202,11 @@ export function McpServerCard({
                 ? "停用状态无法开启整服务常驻直调"
                 : !pinningReady
                   ? "暂未读取到配置，请稍后重试"
-                  : isServerDirect
-                    ? "取消整服务常驻直调，恢复按需发现"
-                    : "设为整服务常驻直调：所有已启用工具每轮直接可见"
+                  : pinningBusy && !pinning
+                    ? "正在保存其他服务的常驻配置，请稍候"
+                    : isServerDirect
+                      ? "取消整服务常驻直调，恢复按需发现"
+                      : "设为整服务常驻直调：所有已启用工具每轮直接可见"
             }
             data-testid={`mcp-card-pin-toggle-${server.name}`}
             onClick={onToggleServerDirect}
