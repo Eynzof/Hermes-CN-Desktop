@@ -369,7 +369,7 @@ export function buildMobileAccessReport(
       badge: coreVersion ? `版本 ${coreVersion}` : "未识别",
       summary: coreVersion
         ? `当前内核返回版本为 ${coreVersion}，未能解析为标准版本号。`
-        : "暂时无法读取本机内核版本号。",
+        : "暂时无法读取内置内核版本号。",
       detail:
         "官方手机 App 会按版本识别网关能力；缺少有效版本时，App 可能误提示需要更新 Hermes。请确认内置内核已正常启动。",
     };
@@ -379,8 +379,8 @@ export function buildMobileAccessReport(
       title: "内核版本",
       level: "pass",
       badge: `v${coreVersion}`,
-      summary: `本机内核版本 ${coreVersion} 满足 ≥ ${MIN_MOBILE_CORE_VERSION} 要求。`,
-      detail: "此项仅确认电脑本机内核版本满足条件，不代表手机已建立连接。",
+      summary: `内置内核版本 ${coreVersion} 满足 ≥ ${MIN_MOBILE_CORE_VERSION} 要求。`,
+      detail: "已满足连接官方手机 App 的版本要求。",
     };
   } else {
     versionItem = {

@@ -127,7 +127,7 @@ it("defaults preserveCronEnabled=false, allows disaster-recovery opt-in, and rep
   const store = mountBackup({ importProfileBackup: restore });
   store.set(activeProfileAtom, "default");
 
-  const checkbox = screen.getByRole("checkbox", { name: /容灾迁移：保留定时任务启用状态/ }) as HTMLInputElement;
+  const checkbox = screen.getByRole("checkbox", { name: /恢复后保持定时任务开启（换机迁移时勾选）/ }) as HTMLInputElement;
   expect(checkbox.checked).toBe(false);
 
   // Default restore sends preserveCronEnabled: false.
@@ -197,7 +197,7 @@ it("soft-switches on unified gateway without restarting or reconnecting WS, whil
   expect(verifyBackendVersion).not.toHaveBeenCalled();
   expect(reconnectSpy).not.toHaveBeenCalled();
   expect(reloadSpy).toHaveBeenCalled();
-  expect(screen.getByText("统一网关软切换（未重启内核）")).toBeTruthy();
+  expect(screen.getByText("无感切换（未重启内核）")).toBeTruthy();
 
   // Must invalidate profiles + profile-aware queries (sessions/cron/memory/env/config).
   const invalidatedKeys = invalidateSpy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey ?? "ALL"));

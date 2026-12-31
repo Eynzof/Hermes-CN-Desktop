@@ -335,7 +335,7 @@ export function ProgressBlock({
       ) : null}
       {tokenValue ? (
         <span className={s.thinkingMeta}>
-          <span>{formatTokens(tokenValue)} 词元</span>
+          <span>{formatTokens(tokenValue)} Token</span>
         </span>
       ) : null}
       {clockEval.isDualClock || clockEval.isOffline ? (

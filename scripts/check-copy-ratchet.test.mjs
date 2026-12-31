@@ -17,7 +17,7 @@ test("scanTsFile flags retired banned terms in user-facing UI literals", () => {
   `;
   const res = scanTsFile("web/src/routes/demo-view.tsx", code, allowlist);
   const terms = res.bannedTerms.map((x) => x.term);
-  assert.ok(terms.includes("PE 模式"));
+  assert.ok(!terms.includes("PE 模式"));
   assert.ok(terms.includes("受管内核"));
   assert.ok(terms.includes("首版"));
 });
@@ -28,7 +28,7 @@ test("scanTsFile respects copy-allow escape hatch on same or previous line", () 
       return (
         <div>
           {/* // copy-allow: intentional historical migration note */}
-          <span>历史版本支持 PE 模式迁移</span>
+          <span>历史版本使用受管内核迁移</span>
           <span>Token Speed</span> // copy-allow: metric alias
         </div>
       );
@@ -87,13 +87,30 @@ test("scanNativeFile catches Info.plist Composer, NSIS WebView2 bootstrapper, an
   assert.equal(scanNativeFile("installer/nsis/SimpChinese.nsh", nsh).bannedTerms.length, 1);
 
   const rust = `
-    fn prod() -> &'static str { "正常中文提示" }
+    use crate::ui_store;
+    pub mod ui_store;
+    fn prod() -> &'static str {
+      let _ = ui_store::kv_value("ok");
+      let _ = '"';
+      // 受管内核 comment should be ignored
+      log::info!("受管内核 log should be ignored");
+      "正常中文提示"
+    }
     #[cfg(test)]
     mod tests {
-      fn t() { let _ = "PE 模式"; }
+      fn t() { let _ = "受管内核"; }
     }
   `;
   assert.equal(scanNativeFile("src/demo.rs", rust).bannedTerms.length, 0);
+
+  const rustWithLiteral = `
+    fn prod() -> &'static str {
+      let _msg = r#"读取 ui_store 失败"#;
+      "受管内核启动失败"
+    }
+  `;
+  const terms = scanNativeFile("src/demo.rs", rustWithLiteral).bannedTerms.map((x) => x.term);
+  assert.deepEqual(terms, ["ui_store", "受管内核"]);
 });
 
 test("compareAgainstBaseline blocks increases and allows decreases", () => {

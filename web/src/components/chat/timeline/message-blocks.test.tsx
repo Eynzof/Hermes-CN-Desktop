@@ -98,7 +98,7 @@ describe("ProgressBlock slow wait feedback", () => {
       />,
     );
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("词元");
+    expect(status.textContent).toContain("Token");
     expect(status.textContent).not.toContain("tokens");
     expect(status.textContent).not.toMatch(/\b0:12\b|\b12s\b/);
     expect(status.querySelector('[class*="thinkingTimer"]')).toBeNull();

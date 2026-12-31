@@ -33,7 +33,7 @@ interface PreviewScenario {
 const PREVIEW_SCENARIOS: readonly PreviewScenario[] = [
   {
     id: "approval",
-    label: "待审批阻塞",
+    label: "待确认",
     kind: "approval",
     urgent: true,
     title: "需要你确认 · 部署脚本排查",
@@ -212,13 +212,13 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
 
           <div className={s.controlRow}>
             <div className={s.controlCopy}>
-              <span className={s.controlLabel}>投屏隐私脱敏模式</span>
+              <span className={s.controlLabel}>投屏隐私保护</span>
               <span className={s.controlSub}>
                 开启后，系统通知弹窗、收件箱列表与顶部横幅仅显示「收到一条新消息 / 有待处理操作」，避免共享屏幕或录屏时泄露会话内容。
               </span>
             </div>
             <div className={s.controlRight}>
-              <div className={s.presetGroup} role="radiogroup" aria-label="投屏隐私脱敏模式">
+              <div className={s.presetGroup} role="radiogroup" aria-label="投屏隐私保护">
                 <button
                   type="button"
                   role="radio"

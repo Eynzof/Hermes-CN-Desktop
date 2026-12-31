@@ -41,7 +41,7 @@ import { ago, duration, errText, isAdminSummary, isLockedTarget, shortId } from 
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
 import { useAtomValue } from "@/lib/kanban/store";
-import { columnLabel, K, lockedReason } from "@/lib/kanban/text";
+import { blockKindLabel, columnLabel, K, lockedReason, runOutcomeLabel } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import {
   SEVERITY_TONE,
@@ -375,7 +375,7 @@ function FeedTabs({
               <li key={run.id} className={s.runRow}>
                 <div className={s.row}>
                   <span className={s.chip} data-tone={failed ? "danger" : undefined}>
-                    {outcome}
+                    {runOutcomeLabel(outcome)}
                   </span>
                   {run.profile ? <span className={s.muted}>{run.profile}</span> : null}
                   {duration(run.started_at, run.ended_at) ? <span className={s.muted}>{duration(run.started_at, run.ended_at)}</span> : null}
@@ -887,7 +887,7 @@ export function TaskDrawer({
               {task.status === "blocked" && task.block_kind ? (
                 <MetaRow label={K.blockReason}>
                   <span className={s.dangerText} title={K.blockKindTip(task.block_kind)}>
-                    {task.block_kind}
+                    {blockKindLabel(task.block_kind)}
                   </span>
                 </MetaRow>
               ) : null}

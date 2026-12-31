@@ -123,7 +123,11 @@ function ProjectPicker({ onChange, value }: { onChange: (choice: BoardProjectCho
       </Select>
       <span className={s.hint}>
         {K.projectHintPre}
-        <code>{K.projectHintCmd}</code>。
+        {K.projectHintCmd ? (
+          <>
+            <code>{K.projectHintCmd}</code>。
+          </>
+        ) : null}
       </span>
     </label>
   );
@@ -574,7 +578,7 @@ export function BoardSwitcher() {
           {K.newBoardDots}
         </MenuItem>
         <MenuSeparator />
-        {!canTransfer && <MenuLabel>远程连接不支持导入或导出，请切回本机内核。</MenuLabel>}
+        {!canTransfer && <MenuLabel>远程连接不支持导入或导出，请切回内置内核。</MenuLabel>}
         {current ? (
           <MenuItem disabled={!canTransfer} onSelect={() => void runExport(current.slug)}>
             <NavArtifactsIcon size={12} aria-hidden="true" />

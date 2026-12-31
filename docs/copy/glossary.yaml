@@ -30,12 +30,9 @@ terms:
     why: "避免与 Hermes 自身内核混淆。"
 
   maintenance_mode:
-    preferred: "维护模式"
-    banned:
-      - "PE 模式"
-      - "PE 状态"
-    context: "内置内核未运行或启动失败时的离线恢复界面。"
-    why: "PE 是 Windows 装机极客黑话，普通用户与 macOS 用户无法理解。"
+    preferred: "PE 模式"
+    context: "内置内核未运行或启动失败时的离线恢复界面（H315 拍板保留「PE 模式 / PE 状态」）。"
+    why: "与 H315 产品决策及离线恢复界面保持一致。"
 
   profile:
     preferred: "档案"

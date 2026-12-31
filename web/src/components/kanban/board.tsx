@@ -52,7 +52,7 @@ import {
 import { ago, arcState, errText, isLockedTarget, shortId, type ArcState } from "@/lib/kanban/format";
 import { createPortal } from "react-dom";
 import { atom, useAtomValue } from "@/lib/kanban/store";
-import { columnHelp, columnLabel, K, lockedReason } from "@/lib/kanban/text";
+import { blockKindLabel, columnHelp, columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
@@ -216,7 +216,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
       {task.status === "blocked" && task.block_kind ? (
         <span className={cx(s.meta, s.dangerText)} title={K.blockKindTip(task.block_kind)}>
           <SysDebugIcon size={12} aria-hidden="true" />
-          {task.block_kind}
+          {blockKindLabel(task.block_kind)}
         </span>
       ) : null}
       {unassignedReady && !fallback ? (

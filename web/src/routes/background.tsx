@@ -53,6 +53,13 @@ import s from "./background.module.css";
 
 const DEFAULT_BOARD = "default";
 
+function connectionModeLabel(mode: string | undefined): string {
+  if (mode === "local") return "本地服务";
+  if (mode === "remote") return "远程服务";
+  if (mode === "managed") return "内置内核";
+  return "外部 Hermes";
+}
+
 function ToggleChoice({
   value,
   disabled,
@@ -187,7 +194,7 @@ export function BackgroundRoute() {
     : gateway?.watchdogPhase === "paused"
       ? "网关重连已暂停"
       : gatewayRunning
-        ? "后台常驻守护中"
+        ? "后台运行中"
         : dashboardRunning
           ? "内核在线 · 待命"
           : "正在连接后台服务";
@@ -335,7 +342,7 @@ export function BackgroundRoute() {
               <dl className={s.kvList}>
                 <div>
                   <dt>运行模式</dt>
-                  <dd>{isManaged ? "内置内核" : dashboard?.connectionMode || "外部 Hermes"}</dd>
+                  <dd>{isManaged ? "内置内核" : connectionModeLabel(dashboard?.connectionMode)}</dd>
                 </div>
                 <div>
                   <dt>内核版本</dt>
@@ -460,7 +467,7 @@ export function BackgroundRoute() {
               <div>
                 <h2 className={s.cardTitle}>后台运行中任务清单</h2>
                 <p className={s.cardSub}>
-                  关闭主窗口后以下计划任务、活跃对话与看板任务会继续在后台自动执行。
+                  关闭主窗口后以下定时任务、活跃对话与看板任务会继续在后台自动执行。
                 </p>
               </div>
             </div>
@@ -473,22 +480,22 @@ export function BackgroundRoute() {
               <div className={s.taskPanelHead}>
                 <div className={s.taskPanelTitle}>
                   <SysClockIcon size={16} />
-                  <span>计划任务（Cron）</span>
+                  <span>定时任务</span>
                   <span className={s.miniBadge}>{enabledCronJobs.length} 启用</span>
                   {pausedCronCount > 0 ? (
                     <span className={s.miniBadgeMuted}>{pausedCronCount} 已暂停</span>
                   ) : null}
                 </div>
                 <Link to="/cron" className={s.textLink}>
-                  管理计划任务 <NavExternalIcon size={12} />
+                  管理定时任务 <NavExternalIcon size={12} />
                 </Link>
               </div>
 
               {enabledCronJobs.length === 0 ? (
                 <div className={s.emptyBlock}>
-                  <p>当前没有启用中的计划任务。</p>
+                  <p>当前没有启用中的定时任务。</p>
                   <Button variant="outline" size="sm" onClick={() => navigate("/cron")}>
-                    前往创建计划任务
+                    前往创建定时任务
                   </Button>
                 </div>
               ) : (
@@ -573,7 +580,7 @@ export function BackgroundRoute() {
                       <li key={`act-${activity.id}`} className={s.taskRow}>
                         <div className={s.taskRowMain}>
                           <span className={s.taskName}>
-                            {activity.kind === "cron" ? "后台计划任务执行" : "后台 Agent 回合"}
+                            {activity.kind === "cron" ? "后台定时任务执行" : "后台 Agent 回合"}
                             {activity.sessionId ? ` · ${activity.sessionId.slice(0, 12)}` : ""}
                           </span>
                           <div className={s.taskMeta}>PID {activity.pid}</div>

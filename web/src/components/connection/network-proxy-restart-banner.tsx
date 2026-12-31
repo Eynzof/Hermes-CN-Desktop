@@ -84,7 +84,7 @@ export function NetworkProxyRestartBanner({
         <Alert
           tone="warning"
           size="sm"
-          title="受管内核待重启生效"
+          title="内置内核待重启生效"
           data-testid="proxy-restart-banner"
           actions={
             <div className={s.bannerActions}>
@@ -123,7 +123,7 @@ export function NetworkProxyRestartBanner({
           }
         >
           <p>
-            桌面端请求已按最新配置（v{savedVersion ?? "-"}）运行；当前运行中的受管内核仍在使用旧配置
+            桌面端已按最新配置（v{savedVersion ?? "-"}）运行；当前运行中的内置内核仍在使用旧配置
             {typeof gatewayVersion === "number" ? `（v${gatewayVersion}）` : ""}
             。重启会短暂中断进行中的任务与共享档案。
           </p>
@@ -132,7 +132,7 @@ export function NetworkProxyRestartBanner({
 
       {restartRequired && restartDismissed ? (
         <div className={s.compactReminder} data-testid="proxy-restart-reminder" role="status">
-          <span>受管内核仍沿用旧版代理配置，桌面端已按新配置运行。</span>
+          <span>内置内核仍在使用旧版代理配置，桌面端已按新配置运行。</span>
           <div className={s.bannerActions}>
             <Button
               type="button"

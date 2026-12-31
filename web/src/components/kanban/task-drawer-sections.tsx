@@ -5,7 +5,7 @@ import { Button, CopyButton } from "@hermes/shared-ui";
 import { isRemoteConnection } from "@/lib/transport";
 import { estimateTask, KANBAN_ATTACHMENT_MAX_BYTES } from "@/lib/kanban/api";
 import { compactNumber, errText } from "@/lib/kanban/format";
-import { K } from "@/lib/kanban/text";
+import { K, workspaceKindLabel } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import {
   SEVERITY_TONE,
@@ -29,7 +29,7 @@ export function WorkspaceValue({ kind, path }: { kind: null | string | undefined
   return (
     <div className={s.workspaceValue}>
       <div className={s.workspaceText}>
-        {kind && kind !== "dir" ? <span className={s.chip}>{kind}</span> : null}
+        {kind && kind !== "dir" ? <span className={s.chip}>{workspaceKindLabel(kind)}</span> : null}
         <span className={s.mono}>{path}</span>
       </div>
       <CopyButton text={path} variant="ghost" size="xs" aria-label="复制路径" copiedLabel="已复制">

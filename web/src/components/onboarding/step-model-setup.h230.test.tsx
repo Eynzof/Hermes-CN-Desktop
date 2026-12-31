@@ -515,7 +515,7 @@ describe("StepModelSetup custom provider codex_responses (#573)", () => {
       target: { value: "https://relay.example.com/v1" },
     });
     fireEvent.click(screen.getByRole("radio", { name: "OpenAI Responses" }));
-    fireEvent.change(screen.getByLabelText("2. API Key"), {
+    fireEvent.change(screen.getByLabelText("2. 填写 API Key"), {
       target: { value: "sk-relay-secret-573" },
     });
     fireEvent.change(screen.getByLabelText("3. 模型名称"), {

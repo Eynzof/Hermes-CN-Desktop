@@ -8,23 +8,23 @@ export const K = {
   newTaskCommand: '看板：新建任务',
   countTip: (running: number, ready: number) => `看板 — 运行中 ${running}、就绪 ${ready}`,
   col: {
-    triage: { label: '分诊', help: '原始想法 — 由整理智能体整理出规格。' },
+    triage: { label: '待整理', help: '原始想法 — 由整理智能体整理出规格。' },
     todo: { label: '待办', help: '等待依赖，或未分配。' },
     scheduled: { label: '已排期', help: '等待预定时间到来。' },
     ready: { label: '就绪', help: '依赖已满足 — 分配一个档案，调度器即会运行它。' },
-    running: { label: '运行中', help: '已被执行进程领取 — 有智能体在处理。由调度器设置。' },
-    blocked: { label: '受阻', help: '执行进程需要人工输入。' },
+    running: { label: '运行中', help: '已被工作智能体领取 — 正在处理中。由调度器设置。' },
+    blocked: { label: '受阻', help: '工作智能体需要人工输入。' },
     review: { label: '审查', help: '审查智能体正在检查工作。由调度器设置。' },
     done: { label: '完成', help: '已完成；依赖它的子任务变为就绪。' },
     archived: { label: '已归档', help: '从默认看板视图中隐藏。' }
   },
   locked: {
     review: '审查状态由调度器在审查智能体领取卡片时设置。',
-    running: '运行中由调度器在执行进程领取卡片时设置。',
+    running: '运行中由调度器在工作智能体领取卡片时设置。',
     scheduled: '排期需要唤醒时间 — 由智能体设置；无法拖入。'
   },
   arcRunning: '有智能体正在处理它。',
-  arcStale: '已领取，但超过 2 分钟没有执行进程心跳 — 调度器将重新领取。',
+  arcStale: '已领取，但超过 2 分钟未收到响应 — 调度器将重新领取。',
   title: '看板',
   orchestrationSettings: '编排设置',
   newTask: '新建任务',
@@ -39,10 +39,10 @@ export const K = {
   reviewChecking: '审查智能体正在检查已完成的工作。',
   attachedTip: (name: string) => `${name} 已接手 — 调度器将在下一个周期（≤1 分钟）移交。`,
   orchestratorTip: (name: string) => `${name}（编排者）将在下一个周期领取并撰写规格。`,
-  autoAssignTip: (name: string) => `将在下一个调度周期自动分配给“${name}”（kanban.default_assignee）。`,
+  autoAssignTip: (name: string) => `将在下一个调度周期自动分配给“${name}”。`,
   wontRun: '不会运行',
   wontRunTip: '就绪卡片只有在分配了档案后才会运行。打开卡片设置负责人，或在编排设置中配置默认负责人。',
-  noHeartbeat: '无心跳',
+  noHeartbeat: '响应超时',
   expand: (label: string) => `展开 ${label}`,
   collapse: (label: string) => `折叠 ${label}`,
   newTaskIn: (label: string) => `在 ${label} 新建任务`,
@@ -50,7 +50,7 @@ export const K = {
   unassigned: '未分配',
   filters: '筛选',
   allProfiles: '所有档案',
-  allTenants: '所有租户',
+  allTenants: '所有来源空间',
   showArchived: '显示已归档',
   groupRunning: '按档案分组运行中',
   nSelected: (n: number) => `已选择 ${n} 个`,
@@ -69,9 +69,9 @@ export const K = {
   boardDefaultSuffix: '・看板默认',
   workspaceOverride: '工作区路径（可选覆盖）',
   model: '模型',
-  modelInherit: '配置文件默认',
+  modelInherit: '档案默认',
   modelClear: '清除模型覆盖',
-  modelHint: '让该任务使用指定的模型与思考深度。未设置时使用所指派配置文件自身的设置。',
+  modelHint: '让该任务使用指定的模型与思考深度。未设置时使用所指派档案自身的设置。',
   workspaceInherit: '继承看板的项目目录',
   workspaceInheritDir: (dir: string) => `留空则继承 ${dir}`,
   workspaceInheritGeneric: '留空则继承看板的项目目录。',
@@ -82,7 +82,7 @@ export const K = {
   skillsPlaceholder: 'translation, github',
   parent: '父任务（完成前会阻塞）',
   noParent: '— 无父任务 —',
-  goalMode: '目标模式（执行进程循环直到评判智能体认可完成）',
+  goalMode: '目标模式（工作智能体循环直到评判智能体认可完成）',
   creating: '创建中…',
   createTask: '创建任务',
   cancel: '取消',
@@ -92,14 +92,14 @@ export const K = {
   estimating: '估算中…',
   reEstimate: '重新估算',
   makesModelCall: '会调用模型',
-  estimateTip: '由辅助模型对token数和复杂度的粗略估算 — 会调用模型。',
-  estimateTipLong: '快速调用辅助模型来估算token数和复杂度。仅供参考，并非账单。',
+  estimateTip: '由辅助模型对 Token 数和复杂度的粗略估算 — 会调用模型。',
+  estimateTipLong: '快速调用辅助模型来估算 Token 数和复杂度。仅供参考，并非账单。',
   roughEstimate: '粗略估算',
   tokUnit: 'tok',
   couldNotEstimate: '无法估算',
   complexity: { S: '小', M: '中', L: '大' },
   introBody:
-    '卡片不由你运行，而是由智能体运行。把带有负责人的卡片放入“就绪”，智能体会在一分钟内领取。没有负责人就不会运行。分诊：智能体先把想法改写成合适的任务。待办：等待其他卡片。已排期：等待计时器。运行中与审查：这是智能体的通道，请勿插手。受阻：正在等你。结果会回到卡片上。',
+    '卡片不由你运行，而是由智能体运行。把带有负责人的卡片放入“就绪”，智能体会在一分钟内领取。没有负责人就不会运行。待整理：智能体先把想法改写成合适的任务。待办：等待其他卡片。已排期：等待计时器。运行中与审查：这是智能体的通道，请勿插手。受阻：正在等你。结果会回到卡片上。',
   introGotIt: '知道了',
   evtCreated: (where: string, assignee: string) => `已创建${where ? `（${where}）` : ''}${assignee ? `・分配给 ${assignee}` : ''}`,
   evtMovedTo: (col: string) => `移动到 ${col}`,
@@ -108,31 +108,31 @@ export const K = {
   evtUnassigned: '取消分配',
   evtCommentBy: (author: string) => `${author} 的评论`,
   evtClaimedReview: '被审查智能体领取',
-  evtClaimedWorker: '被执行进程领取',
-  evtWorkerStarted: '执行进程已启动',
+  evtClaimedWorker: '被工作智能体领取',
+  evtWorkerStarted: '工作智能体已启动',
   evtCompleted: '已完成',
   evtBlocked: '受阻 — 需要人工输入',
   evtUnblocked: (col: string) => `已解除阻塞${col ? ` → ${col}` : ' → 就绪'}`,
   evtReclaimed: '已重新领取 — 已放回队列',
-  evtSpecified: '分诊智能体已撰写规格',
+  evtSpecified: '整理智能体已撰写规格',
   evtPromoted: '依赖已完成 — 提升为就绪',
   evtScheduled: '已排期稍后运行',
   evtArchived: '已归档',
   evtReprioritized: (priority: string) => `优先级设为 ${priority}`,
   someone: '某人',
   metaPriority: '优先级',
-  metaTenant: '租户',
+  metaTenant: '来源空间',
   metaCreatedBy: '创建者',
   metaCreated: '创建于',
-  metaWorkerPid: '执行进程 PID',
+  metaWorkerPid: '进程编号',
   blockKindTip: (kind: string) =>
     kind === 'needs_input'
-      ? '执行进程正在等待人工输入。'
+      ? '工作智能体正在等待人工输入。'
       : kind === 'capability'
-        ? '执行进程遇到了无法逾越的能力限制。'
+        ? '工作智能体遇到了无法逾越的能力限制。'
         : kind === 'transient'
-          ? '执行进程因临时性错误失败。'
-          : '执行进程报告了需要等待的依赖。',
+          ? '工作智能体因临时性错误失败。'
+          : '工作智能体报告了需要等待的依赖。',
   blockReason: '阻塞类型',
   blockRecurrences: '阻塞次数',
   blockRecurrencesTip: '人工解除阻塞后，该任务因同一原因再次阻塞的次数。',
@@ -155,13 +155,13 @@ export const K = {
   blocks: '阻塞',
   comments: (n: number) => `评论・${n}`,
   commentsHelpRunning:
-    '此任务正在运行。你的备注会在几秒内融入执行进程当前的回合 — 无需阻塞/解除操作。选择“附带备注重新入队”则会带着你的备注从头重跑任务。',
-  commentsHelp: '评论会添加到任务讨论串。执行进程领取任务时会将其作为上下文的一部分读取。',
+    '此任务正在运行。你的备注会在几秒内融入工作智能体当前的回合 — 无需阻塞/解除操作。选择“附带备注重新入队”则会带着你的备注从头重跑任务。',
+  commentsHelp: '评论会添加到任务讨论串。工作智能体领取任务时会将其作为上下文的一部分读取。',
   send: '发送',
   comment: '评论',
-  messageWorker: '给运行中的执行进程发消息…',
+  messageWorker: '给运行中的工作智能体发消息…',
   addComment: '添加评论…',
-  deliveredLive: '几秒内送达运行中的执行进程。',
+  deliveredLive: '几秒内送达运行中的工作智能体。',
   requeueWithNote: '附带备注重新入队',
   // 手动标完成（内核 cn.4 起拒绝没有结果的完成）
   completionTitle: '标记完成',
@@ -170,11 +170,11 @@ export const K = {
   completionHint: '手动标完成要留一句说明，会写进任务结果，依赖它的任务能看到。',
   completionPlaceholder: '做了什么、结果在哪',
   markDone: '标记完成',
-  notePosted: '备注已发布 — 执行进程已重新入队',
+  notePosted: '备注已发布 — 工作智能体已重新入队',
   activity: (n: number) => `活动・${n}`,
   runs: (n: number) => `运行・${n}`,
-  workerLog: '执行进程日志',
-  workerLogTail: '执行进程日志・末尾',
+  workerLog: '工作日志',
+  workerLogTail: '工作日志・末尾',
   attachments: (n: number) => `附件・${n}`,
   noAttachments: '暂无附件。',
   uploadAttachment: '上传附件',
@@ -216,12 +216,12 @@ export const K = {
   projectOwnerMissing: (agent: string) => `此看板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
   name: '名称',
   boardNamePlaceholder: '看板名称',
-  slug: (slug: string) => `slug: ${slug}`,
+  slug: (slug: string) => `标识：${slug}`,
   project: '项目',
-  noProject: '无项目（临时沙箱）',
+  noProject: '无项目（临时目录）',
   projectHintPre:
-    '新任务将在项目的仓库中运行（每个任务一个 worktree）；每个任务在创建时仍可覆盖其工作区。管理项目请使用 ',
-  projectHintCmd: 'hermes project',
+    '新任务将在项目仓库的独立工作区中运行，创建任务时也可单独覆盖。',
+  projectHintCmd: '',
   createBoard: '创建看板',
   orchestratorProfile: '编排者档案',
   defaultAssignee: '默认负责人',
@@ -230,7 +230,7 @@ export const K = {
   defaultAssigneeRestartBody: '网关里的调度器只在启动时读取默认负责人。重启网关后，没有负责人的就绪任务才会派给新的默认负责人。',
   defaultAssigneeRestartAttached: '默认负责人已保存。这个 Hermes 的网关由它自己管理，请在那边重启网关后生效。',
   defaultParen: '（默认）',
-  autoDecompose: '自动分解分诊任务',
+  autoDecompose: '自动分解待整理任务',
   profileDescriptions: '档案说明',
   profileDescriptionsHint: '说明用于引导分解器的路由。可用辅助模型自动生成，或自行填写。',
   profileGoodAt: '这个档案擅长什么？',
@@ -257,3 +257,39 @@ export const columnHelp = (name: string): string =>
   (K.col as Record<string, { label: string; help: string }>)[name]?.help ?? "";
 export const lockedReason = (name: string): string =>
   (K.locked as Record<string, string>)[name] ?? "";
+
+const WORKSPACE_KIND_LABELS: Record<string, string> = {
+  scratch: "临时目录",
+  worktree: "独立工作树",
+  dir: "指定目录",
+};
+
+const BLOCK_KIND_LABELS: Record<string, string> = {
+  needs_input: "等待输入",
+  capability: "能力受限",
+  transient: "临时故障",
+  dependency: "等待依赖",
+};
+
+const RUN_OUTCOME_LABELS: Record<string, string> = {
+  running: "运行中",
+  completed: "已完成",
+  done: "已完成",
+  succeeded: "已完成",
+  ok: "已完成",
+  failed: "失败",
+  crashed: "异常中断",
+  timed_out: "执行超时",
+  gave_up: "已放弃重试",
+  cancelled: "已取消",
+  canceled: "已取消",
+};
+
+export const workspaceKindLabel = (kind: string): string =>
+  WORKSPACE_KIND_LABELS[kind] ?? kind;
+
+export const blockKindLabel = (kind: string): string =>
+  BLOCK_KIND_LABELS[kind] ?? kind;
+
+export const runOutcomeLabel = (outcome: string): string =>
+  RUN_OUTCOME_LABELS[outcome] ?? outcome;

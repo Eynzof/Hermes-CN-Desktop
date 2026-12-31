@@ -39,6 +39,29 @@ import s from "./updates.module.css";
 
 const CHANGELOG_TRACKS: readonly ChangelogTrack[] = ["desktop", "core"];
 
+const CHANNEL_LABELS: Record<string, string> = {
+  stable: "稳定版",
+  beta: "测试版",
+  canary: "预览版",
+  prototype: "内测版",
+};
+
+const PHASE_LABELS: Record<string, string> = {
+  idle: "空闲",
+  checking: "检查更新中",
+  available: "有可用更新",
+  downloading: "下载中",
+  ready: "已准备就绪",
+  waiting: "等待任务结束",
+  applying: "安装中",
+  completed: "已完成",
+  error: "未完成",
+};
+
+function formatChannelLabel(channel: string): string {
+  return CHANNEL_LABELS[channel] ?? channel;
+}
+
 interface DisplayRelease extends ChangelogRelease {
   isCurrent: boolean;
   isAvailable: boolean;
@@ -228,7 +251,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
           items: [
             {
               category: "improvement",
-              title: `社区内核 ${ver} 更新`,
+              title: `内置内核 ${ver} 更新`,
               description: target.notes || "更新内置内核，获取最新社区适配和问题修复。",
             },
           ],
@@ -276,7 +299,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
   };
 
   const isUpToDate = state.phase === "completed" || (Boolean(state.checkedAt) && !available && !state.error);
-  const channelLabel = state.channel === "stable" ? "正式版" : `${state.channel} 测试版`;
+  const channelLabel = formatChannelLabel(state.channel);
   const shellSub = `${versionLabel(state.currentVersion)} · ${channelLabel}`;
 
   return (
@@ -312,10 +335,10 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
               <div className={s.titleLine}>
                 <h2>{title}</h2>
                 {state.channel === "stable" ? (
-                  <span className={s.channelPill}>正式版</span>
+                  <span className={s.channelPill}>{channelLabel}</span>
                 ) : (
                   <button type="button" className={s.channelPillButton} onClick={showAdvanced}>
-                    {state.channel} 测试版
+                    {channelLabel}
                   </button>
                 )}
               </div>
@@ -642,11 +665,11 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
               <h3>更新诊断</h3>
               <dl>
                 <dt>更新渠道</dt>
-                <dd>{state.channel}</dd>
+                <dd>{formatChannelLabel(state.channel)}</dd>
                 <dt>下载源</dt>
                 <dd>{state.downloadSource || "还未下载"}</dd>
                 <dt>当前步骤</dt>
-                <dd>{state.phase}</dd>
+                <dd>{PHASE_LABELS[state.phase] ?? state.phase}</dd>
               </dl>
               {state.error && <pre>{state.error.code}: {state.error.detail}</pre>}
               {state.warnings.map((warning, index) => <pre key={index}>{warning.detail}</pre>)}

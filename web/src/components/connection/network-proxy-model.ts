@@ -43,12 +43,12 @@ export const PROXY_MODE_OPTIONS: ReadonlyArray<{
   {
     value: "manual",
     label: "手动配置",
-    summary: "为桌面端受控请求与受管内核指定无鉴权代理地址。",
+    summary: "为桌面端请求与内置内核指定无鉴权代理地址。",
   },
   {
     value: "direct",
     label: "直连",
-    summary: "桌面端与受管内核跳过显式代理，直接访问外部网络。",
+    summary: "桌面端与内置内核跳过代理，直接访问外部网络。",
   },
 ];
 
@@ -245,7 +245,7 @@ export function parseSmartProxyAddress(raw: string): SmartAddressParseResult {
     return {
       ok: false,
       code: "proxy_auth_unsupported",
-      message: "首版暂不支持带账号密码认证的代理，请填写无鉴权代理地址。",
+      message: "暂不支持需要账号密码的代理，请填写无鉴权代理地址。",
     };
   }
   if (hasWhitespaceOrControl(raw)) {
@@ -359,7 +359,7 @@ export function validateManualProxyDraft(draft: ManualProxyDraft): ManualDraftVa
       ok: false,
       field: "host",
       code: "proxy_auth_unsupported",
-      message: "首版暂不支持带账号密码认证的代理，请填写无鉴权代理地址。",
+      message: "暂不支持需要账号密码的代理，请填写无鉴权代理地址。",
     };
   }
   if (hasWhitespaceOrControl(draft.host)) {
@@ -551,7 +551,7 @@ export function describeProbeStatus(
       return {
         tone: "danger",
         label: "代理需要认证",
-        detail: `代理服务器要求身份验证${codeText}，首版仅支持无鉴权代理，请切换至免密端口。`,
+        detail: `代理服务器要求身份验证${codeText}，暂不支持需要账号密码的代理，请切换至免密端口。`,
       };
     case "tls_error":
       return {
@@ -574,8 +574,8 @@ export function describeProbeStatus(
     case "conflict_blocked":
       return {
         tone: "warning",
-        label: "配置冲突已阻止探测",
-        detail: "检测到手动环境变量、全量绕过规则或含凭据系统代理冲突，已暂停本次探测。",
+        label: "配置冲突，已暂停测试",
+        detail: "检测到手动环境变量、全量绕过规则或含凭据系统代理冲突，已暂停本次测试。",
       };
   }
 }
@@ -587,7 +587,7 @@ export function describeProbeRoute(route: NetworkProxyProbeRoute): string {
     case "direct":
       return "直连";
     case "none":
-      return "未发起出站";
+      return "未发送请求";
   }
 }
 
@@ -630,7 +630,7 @@ export function describeExcludedTransport(
 ): string {
   switch (transport) {
     case "tauriUpdater":
-      return "壳程序自更新";
+      return "应用更新";
     case "webView":
       return "内置 WebView 视图";
     case "remoteGateway":
@@ -697,7 +697,7 @@ const CORRUPT_CONFIG_CODES = new Set([
 ]);
 
 const IPC_ERROR_MESSAGES: Record<string, string> = {
-  proxy_auth_unsupported: "首版暂不支持带账号密码认证的代理，请改用无鉴权代理地址。",
+  proxy_auth_unsupported: "暂不支持需要账号密码的代理，请改用无鉴权代理地址。",
   proxy_invalid_config: "本地代理配置文件格式无效或已损坏，可点击「恢复默认（跟随系统）」修复。",
   proxy_invalid_host: "代理主机格式无效，请填写域名、标准 IPv4 或 [IPv6] 地址。",
   proxy_invalid_port: "代理端口无效，请填写 1 到 65535 之间的整数。",
@@ -709,13 +709,13 @@ const IPC_ERROR_MESSAGES: Record<string, string> = {
   proxy_scope_unavailable: "当前运行目录不支持托管代理配置。",
   proxy_busy: "另一项代理操作正在执行，请稍后重试。",
   proxy_version_overflow: "代理配置版本达到上限，无法继续保存。",
-  proxy_gateway_busy: "受管内核正忙于其他启停或更新任务，请稍后重试。",
-  proxy_gateway_unverified: "无法核验受管内核运行状态或新实例健康检查未通过，可在「内核管理」页检查。",
-  proxy_gateway_preflight_failed: "受管内核启动预检未通过，未执行重启。",
-  proxy_gateway_drain_failed: "排空并停止旧受管内核失败，请稍后重试。",
-  proxy_gateway_restart_failed: "受管内核未能按新代理配置启动。",
-  proxy_gateway_rolled_back: "新配置下受管内核未通过健康校验，已自动回退到上一份可用配置并恢复运行。",
-  proxy_gateway_recovery_failed: "新配置下受管内核启动失败，且自动回退恢复未成功，请尝试「恢复默认（跟随系统）」或在「内核管理」页手动启动。",
+  proxy_gateway_busy: "内置内核正忙于其他启停或更新任务，请稍后重试。",
+  proxy_gateway_unverified: "无法确认内置内核运行状态或启动检查未通过，可在「内核管理」页检查。",
+  proxy_gateway_preflight_failed: "内置内核启动前检查未通过，未执行重启。",
+  proxy_gateway_drain_failed: "停止旧服务失败，请稍后重试。",
+  proxy_gateway_restart_failed: "内置内核未能按新代理配置启动。",
+  proxy_gateway_rolled_back: "新配置下内置内核未通过检查，已自动回退到上一份可用配置并恢复运行。",
+  proxy_gateway_recovery_failed: "新配置下内置内核启动失败，且自动回退恢复未成功，请尝试「恢复默认（跟随系统）」或在「内核管理」页手动启动。",
 };
 
 export function extractProxyIpcCode(error: unknown): string | null {

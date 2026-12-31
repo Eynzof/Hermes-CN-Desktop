@@ -29,7 +29,23 @@ const LAN_HTTP_CAVEAT =
   "局域网纯 HTTP 地址下，浏览器会限制麦克风录音、剪贴板读取与系统通知权限；手机开启代理或 VPN 时也可能中断局域网连接，建议改用自定义 HTTPS 反向代理或 Tailscale 地址。";
 
 const SIGN_OUT_HONESTY_NOTE =
-  "退出登录（强制全部设备下线）会立即结束网页端及 Password 密码直连的手机 App 会话，不会清除手机本地缓存的历史标题；浏览器授权登录需在对应设备单独退出。手机端 Choose Agents 关闭档案仅本地隐藏，不等于撤权。";
+  "退出登录（强制全部设备下线）会立即结束网页端及 Password 密码直连的手机 App 会话，不会清除手机本地缓存的历史标题；浏览器授权登录需在对应设备单独退出。手机端 Choose Agents 关闭档案仅本地隐藏，不会撤销访问权限。";
+
+const GATEWAY_STATE_LABELS: Record<string, string> = {
+  unknown: "未知", stopped: "已停止", off: "未启用", running: "运行中",
+  serving: "运行中", starting: "启动中", unavailable: "不可用",
+};
+
+const formatGatewayStateLabel = (state?: string) => (state ? GATEWAY_STATE_LABELS[state] ?? state : "未知");
+
+function formatGatewayReason(reason?: string | null): string {
+  if (!reason) return "网关未能在预期端口启用密码访问";
+  const r = reason.toLowerCase();
+  if (r.includes("auth") || r.includes("password")) return "网关密码验证未能正常生效，请检查配置后重试";
+  if (r.includes("port") || r.includes("bind") || r.includes("address")) return "目标端口可能被占用或无法绑定，请更换端口后重试";
+  if (r.includes("timeout")) return "等待网关响应超时，请稍后刷新或重试";
+  return /[\u4e00-\u9fff]/.test(reason) ? reason : "网关未能在预期端口启用密码访问";
+}
 
 function MobileAccessButton({ onClick }: { onClick: () => void }) {
   return (
@@ -348,7 +364,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       if (verifyWebappServing(verified, "basic")) {
         showNotice("success", "远程网页访问已启动，且已核验密码鉴权与监听地址生效。", "top");
       } else {
-        const reason = verified?.gateway.reason || "网关未能在预期端口启用密码访问";
+        const reason = formatGatewayReason(verified?.gateway.reason);
         showNotice("error", `启用后核验未通过：${reason}`, "form");
       }
     } catch (error) {
@@ -524,37 +540,12 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
               <div className={s.hint}>
                 {fetchFailed
                   ? "当前无法核验远程网页访问运行状态，已隐藏访问地址与二维码；你仍可强制下线、停用或重置密码，或点击下方「刷新状态」重试。"
-                  : `当前监听或鉴权状态尚未通过运行态核验（状态：${status?.gateway.state ?? "unknown"}），已隐藏访问地址与二维码；你仍可强制下线、停用或重置密码。`}
+                  : `当前监听或鉴权状态尚未通过运行态核验（状态：${formatGatewayStateLabel(status?.gateway.state)}），已隐藏访问地址与二维码；你仍可强制下线、停用或重置密码。`}
               </div>
               <div className={s.actions}>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleSignOutAll()}
-                >
-                  强制全部设备下线
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleStop()}
-                >
-                  停用远程访问
-                </Button>
-                <Button
-                  variant="outline"
-                  tone="danger"
-                  size="sm"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleReset()}
-                >
-                  重置密码并停用
-                </Button>
-              </div>
-              <div className={s.hint} data-testid="webapp-access-signout-honesty">
-                {SIGN_OUT_HONESTY_NOTE}
+                <Button variant="outline" size="sm" disabled={busyAction !== null} onClick={() => void handleSignOutAll()}>强制全部设备下线</Button>
+                <Button variant="outline" size="sm" disabled={busyAction !== null} onClick={() => void handleStop()}>停用远程访问</Button>
+                <Button variant="outline" tone="danger" size="sm" disabled={busyAction !== null} onClick={() => void handleReset()}>重置密码并停用</Button>
               </div>
             </div>
           </div>
@@ -578,39 +569,10 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
                 登录账号：{status?.basic_auth_username || username} · 监听端口：{status?.port}
               </div>
               <div className={s.actions}>
-                {liveUrl && (
-                  <Button variant="solid" tone="accent" size="sm" onClick={() => void handleCopyUrl()}>
-                    复制地址
-                  </Button>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleSignOutAll()}
-                >
-                  强制全部设备下线
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleStop()}
-                >
-                  停用远程访问
-                </Button>
-                <Button
-                  variant="outline"
-                  tone="danger"
-                  size="sm"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleReset()}
-                >
-                  重置密码并停用
-                </Button>
-              </div>
-              <div className={s.hint} data-testid="webapp-access-signout-honesty">
-                {SIGN_OUT_HONESTY_NOTE}
+                {liveUrl && <Button variant="solid" tone="accent" size="sm" onClick={() => void handleCopyUrl()}>复制地址</Button>}
+                <Button variant="outline" size="sm" disabled={busyAction !== null} onClick={() => void handleSignOutAll()}>强制全部设备下线</Button>
+                <Button variant="outline" size="sm" disabled={busyAction !== null} onClick={() => void handleStop()}>停用远程访问</Button>
+                <Button variant="outline" tone="danger" size="sm" disabled={busyAction !== null} onClick={() => void handleReset()}>重置密码并停用</Button>
               </div>
             </div>
             {liveUrl && qrDataUrl && (
@@ -624,6 +586,12 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
                 <span className={s.qrCaption}>仅用于手机浏览器打开中文网页版（非 App 自动配对码）</span>
               </div>
             )}
+          </div>
+        )}
+
+        {(hasUnverifiedOrActiveListener || isLive) && (
+          <div className={s.hint} data-testid="webapp-access-signout-honesty">
+            {SIGN_OUT_HONESTY_NOTE}
           </div>
         )}
       </section>
@@ -680,7 +648,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
               自定义 HTTPS 地址
             </span>
             <span className={s.modeOptionDesc}>
-              通过自有反向代理或 Tailscale HTTPS 转发至本机回环端口，保留完整浏览器安全上下文能力。
+              通过自有反向代理或 Tailscale HTTPS 转发至本机端口，保留完整浏览器安全上下文能力。
             </span>
           </button>
         </div>
