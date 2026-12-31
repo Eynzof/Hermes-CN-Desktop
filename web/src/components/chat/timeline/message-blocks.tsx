@@ -653,7 +653,7 @@ export function getReadableText(message: ChatMessage): string | undefined {
   return message.text?.trim() || undefined;
 }
 
-export function RichCopyButton({ message }: { message: ChatMessage }) {
+export function RichCopyButton({ message, collapsible = false }: { message: ChatMessage; collapsible?: boolean }) {
   const mediaProfile = useContext(MediaProfileContext);
   const [state, setState] = useState<"idle" | "copying" | "copied" | "error">("idle");
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -721,7 +721,7 @@ export function RichCopyButton({ message }: { message: ChatMessage }) {
   };
 
   const label = state === "copying" ? "复制中…" : state === "copied" ? "已复制富文本" : state === "error" ? "富文本不可用" : "复制富文本";
-  return (
+  const content = (
     <>
       <button
         type="button" data-testid="message-rich-copy-btn" data-copy-state={state}
@@ -732,6 +732,12 @@ export function RichCopyButton({ message }: { message: ChatMessage }) {
         <span className={state === "error" ? b.richCopyError : b.richCopyWarn} role="status" aria-live="polite">{statusNote}</span>
       ) : null}
     </>
+  );
+  if (!collapsible) return content;
+  return (
+    <span className={b.richCopyReveal} data-testid="message-rich-copy-reveal" data-active={state !== "idle" || statusNote ? "true" : undefined}>
+      {content}
+    </span>
   );
 }
 

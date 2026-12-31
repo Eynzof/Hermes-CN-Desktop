@@ -256,10 +256,22 @@ export function normalizeAssistantDisplayName(value: unknown): string {
   return Array.from(trimmed).slice(0, MAX_ASSISTANT_DISPLAY_NAME_LENGTH).join("");
 }
 
-export function normalizeAssistantAvatarDataUrl(value: unknown): string {
+const SAFE_RASTER_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=\s]+$/i;
+const ASCII_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Validate an inline raster image Data URL (PNG/JPEG/GIF/WebP/AVIF base64 only).
+ * Rejects control characters, SVG (`svg+xml`), and arbitrary URL/script schemes.
+ */
+export function normalizeRasterImageDataUrl(value: unknown): string {
   const text = typeof value === "string" ? value.trim() : "";
-  if (!text) return "";
-  return /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);base64,/i.test(text) ? text : "";
+  if (!text || ASCII_CONTROL_CHARS_RE.test(text)) return "";
+  return SAFE_RASTER_IMAGE_DATA_URL_RE.test(text) ? text : "";
+}
+
+export function normalizeAssistantAvatarDataUrl(value: unknown): string {
+  return normalizeRasterImageDataUrl(value);
 }
 
 const conversationWidthModeBaseAtom = persistedUiBaseAtom<ConversationWidthMode>(

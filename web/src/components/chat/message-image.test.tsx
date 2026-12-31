@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaProfileContext, MessageImage } from "./message-image";
@@ -112,5 +114,22 @@ describe("MessageImage original image copy", () => {
     await waitFor(() => {
       expect(copyBtn.textContent).toContain("已复制原图");
     });
+  });
+
+  it("disables native dragging on both the image frame link and img element to prevent accidental composer drop errors", () => {
+    const { container } = render(<MessageImage image={{ url: PNG_DATA_URL, alt: "防误拖图片" }} />);
+
+    const link = container.querySelector("a");
+    const img = screen.getByRole("img", { name: "防误拖图片" });
+
+    expect(link?.getAttribute("draggable")).toBe("false");
+    expect(img.getAttribute("draggable")).toBe("false");
+
+    const dragEvent = new Event("dragstart", { bubbles: true, cancelable: true });
+    img.dispatchEvent(dragEvent);
+    expect(dragEvent.defaultPrevented).toBe(true);
+
+    const css = fs.readFileSync(path.resolve(import.meta.dirname, "message-image.module.css"), "utf8");
+    expect(css).toContain("-webkit-user-drag: none;");
   });
 });

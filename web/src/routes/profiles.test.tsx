@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import fs from "node:fs";
+import path from "node:path";
 import type { ProfileSummary } from "@hermes/protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,7 +16,8 @@ import {
   resetSoulStoresForTests,
   setSoulStoreBackendForTests,
 } from "@/lib/soul-store";
-import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
+import { ASSISTANT_AVATAR_KEY, ASSISTANT_DISPLAY_NAME_KEY } from "@/stores/ui";
 import { fetchJSON, putJSON } from "@/lib/transport";
 
 const mocks = vi.hoisted(() => ({
@@ -473,5 +476,60 @@ describe("ProfilesRoute Master-Detail workbench", () => {
     renderRoute("/profiles?profile=archivist");
     await screen.findByLabelText("人格（SOUL.md）");
     expect((screen.getByRole("button", { name: "修改目录标识" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("displays custom assistant name and Data URL avatar for default across master list, header, and basic form without clobbering", async () => {
+    const avatar = "data:image/png;base64,iVBORw0KGgo=";
+    writeUiValue(ASSISTANT_DISPLAY_NAME_KEY, "Claudia");
+    writeUiValue(ASSISTANT_AVATAR_KEY, avatar);
+
+    renderRoute();
+    await screen.findByLabelText("人格（SOUL.md）");
+
+    // 左侧列表项展示 Claudia 与自定义头像
+    const listbox = screen.getByRole("listbox", { name: "所有档案" });
+    const defaultOption = within(listbox).getByRole("option", { name: /Claudia/ });
+    expect(defaultOption.textContent).toContain("Claudia");
+    expect(defaultOption.textContent).toContain("default");
+    expect(defaultOption.querySelector("img")?.getAttribute("src")).toBe(avatar);
+
+    // 右侧身份头展示 Claudia 与自定义头像
+    const detailPane = screen.getByLabelText("Claudia 档案详情");
+    expect(within(detailPane).getByRole("heading", { level: 2, name: "Claudia" })).toBeTruthy();
+    expect(detailPane.querySelector("header img")?.getAttribute("src")).toBe(avatar);
+
+    // 仅编辑职责描述不覆盖 customLabels.default
+    const nameInput = screen.getByLabelText("显示名称") as HTMLInputElement;
+    expect(nameInput.value).toBe("Claudia");
+    const descTextarea = screen.getByLabelText("职责描述") as HTMLTextAreaElement;
+    fireEvent.change(descTextarea, { target: { value: "只改简介不改名字" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存更改/ }));
+    await waitFor(() => {
+      expect(mocks.updateDescMutateAsync).toHaveBeenCalledWith({
+        name: "default",
+        description: "只改简介不改名字",
+      });
+    });
+    expect(readProfileCustomLabels().default).toBeUndefined();
+
+    // 手动在基本信息中将默认档案改为「默认档案」后不会回弹成 Claudia，且头像仍保留
+    fireEvent.change(nameInput, { target: { value: "默认档案" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存更改/ }));
+    await waitFor(() => {
+      expect(readProfileCustomLabels().default).toBe("默认档案");
+      expect(screen.getByRole("heading", { level: 2, name: "默认档案" })).toBeTruthy();
+    });
+    expect(nameInput.value).toBe("默认档案");
+    expect(screen.getByLabelText("默认档案 档案详情").querySelector("header img")?.getAttribute("src")).toBe(avatar);
+
+    // 左侧列表行弹性压缩优先级：主标题优先完整显示，次级 slug 以 flex-basis: 0 先收缩省略
+    const listCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../components/profiles/profile-list-pane.module.css"),
+      "utf8",
+    );
+    const titleBlock = listCss.match(/\.listItemTitle\s*\{[^}]*\}/)?.[0] ?? "";
+    const slugBlock = listCss.match(/\.listItemSlug\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(titleBlock).toContain("flex: 0 1 auto;");
+    expect(slugBlock).toContain("flex: 1 1 0;");
   });
 });

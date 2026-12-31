@@ -11,10 +11,36 @@ import {
   type ProfileDisplayInfo,
   type ProfileLabelMap,
 } from "@/lib/profile-display";
+import { readUiValue, subscribeUiKey } from "@/lib/ui-store";
+import {
+  ASSISTANT_AVATAR_KEY,
+  ASSISTANT_DISPLAY_NAME_KEY,
+  DEFAULT_ASSISTANT_DISPLAY_NAME,
+  normalizeAssistantDisplayName,
+  normalizeRasterImageDataUrl,
+} from "@/stores/ui";
 
 const FALLBACK_QUERY_CLIENT = new QueryClient({
   defaultOptions: { queries: { retry: false } },
 });
+
+function subscribeAssistantDisplayName(listener: () => void): () => void {
+  return subscribeUiKey(ASSISTANT_DISPLAY_NAME_KEY, listener);
+}
+
+function readAssistantDisplayName(): string {
+  return normalizeAssistantDisplayName(
+    readUiValue(ASSISTANT_DISPLAY_NAME_KEY, DEFAULT_ASSISTANT_DISPLAY_NAME),
+  );
+}
+
+function subscribeAssistantAvatarDataUrl(listener: () => void): () => void {
+  return subscribeUiKey(ASSISTANT_AVATAR_KEY, listener);
+}
+
+function readAssistantAvatarDataUrl(): string {
+  return normalizeRasterImageDataUrl(readUiValue(ASSISTANT_AVATAR_KEY, ""));
+}
 
 /** Subscribe reactively to user-defined Chinese profile display names. */
 export function useProfileCustomLabels(): ProfileLabelMap {
@@ -40,6 +66,16 @@ export interface ProfileDisplayResolver {
  */
 export function useProfileDisplayResolver(): ProfileDisplayResolver {
   const labels = useProfileCustomLabels();
+  const assistantDisplayName = useSyncExternalStore(
+    subscribeAssistantDisplayName,
+    readAssistantDisplayName,
+    readAssistantDisplayName,
+  );
+  const assistantAvatarDataUrl = useSyncExternalStore(
+    subscribeAssistantAvatarDataUrl,
+    readAssistantAvatarDataUrl,
+    readAssistantAvatarDataUrl,
+  );
   const qc = useContext(QueryClientContext);
   const roster = useQuery<RosterProfile[]>(
     {
@@ -63,14 +99,24 @@ export function useProfileDisplayResolver(): ProfileDisplayResolver {
 
   const resolve = useCallback(
     (profileName: string | null | undefined) =>
-      resolveProfileDisplay(profileName, { bots, customLabels: labels }),
-    [bots, labels],
+      resolveProfileDisplay(profileName, {
+        bots,
+        customLabels: labels,
+        assistantDisplayName,
+        assistantAvatarDataUrl,
+      }),
+    [assistantAvatarDataUrl, assistantDisplayName, bots, labels],
   );
 
   const format = useCallback(
     (profileName: string | null | undefined) =>
-      formatProfileDisplay(profileName, { bots, customLabels: labels }),
-    [bots, labels],
+      formatProfileDisplay(profileName, {
+        bots,
+        customLabels: labels,
+        assistantDisplayName,
+        assistantAvatarDataUrl,
+      }),
+    [assistantAvatarDataUrl, assistantDisplayName, bots, labels],
   );
 
   return useMemo(

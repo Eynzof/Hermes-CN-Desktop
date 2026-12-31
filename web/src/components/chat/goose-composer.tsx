@@ -56,6 +56,7 @@ import {
 } from "@/lib/voice";
 import { runWithComposerFocusRestore, smartJoinTranscript, useComposerVoice } from "./use-composer-voice";
 import { useComposerRecall } from "./use-composer-recall";
+import { hasAttachableDomDrag, useInternalDragGuard } from "./use-internal-drag-guard";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import {
   normalizeWorkspacePath,
@@ -336,6 +337,7 @@ export function GooseComposer({
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const selectedModelRef = useRef<ComposerModelSelection | null>(modelPicker?.selected ?? null);
   const dragDepthRef = useRef(0);
+  const { isInternalDrag, resetInternalDrag } = useInternalDragGuard();
   const draftScopeKeyRef = useRef(draftScopeKey);
   const draftScopeEpochRef = useRef(0);
   const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
@@ -856,9 +858,16 @@ export function GooseComposer({
         return;
       }
 
-      if (!canModifyAttachments) {
+      if (payload.paths.length > 0) {
+        resetInternalDrag();
+      }
+
+      if (!canModifyAttachments || isInternalDrag()) {
         dragDepthRef.current = 0;
         setDragActive(false);
+        if (payload.phase === "drop" && canModifyAttachments && payload.paths.length) {
+          addPathAttachments(payload.paths);
+        }
         return;
       }
 
@@ -877,7 +886,7 @@ export function GooseComposer({
         }
       }
     });
-  }, [addPathAttachments, canModifyAttachments]);
+  }, [addPathAttachments, canModifyAttachments, isInternalDrag, resetInternalDrag]);
 
   const pickFiles = async () => {
     if (!canModifyAttachments) return;
@@ -1390,10 +1399,8 @@ export function GooseComposer({
     focusTextareaAt(cursor);
   };
 
-  const hasDroppableData = (event: DragEvent<HTMLDivElement>): boolean => {
-    const types = Array.from(event.dataTransfer.types);
-    return types.includes("Files") || types.includes("text/plain") || types.includes("text/uri-list");
-  };
+  const hasDroppableData = (event: DragEvent<HTMLDivElement>): boolean =>
+    hasAttachableDomDrag(event.dataTransfer, isInternalDrag());
 
   const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
     if (!canModifyAttachments || !hasDroppableData(event)) return;
@@ -1418,11 +1425,11 @@ export function GooseComposer({
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
     dragDepthRef.current = 0;
     setDragActive(false);
-    if (!canModifyAttachments) return;
+    if (!canModifyAttachments || isInternalDrag()) return;
 
+    const types = Array.from(event.dataTransfer.types);
     const paths: string[] = [];
     const text = event.dataTransfer.getData("text/uri-list") || event.dataTransfer.getData("text/plain");
     if (text) paths.push(...text.split(/\r?\n/));
@@ -1431,9 +1438,12 @@ export function GooseComposer({
       if (path) paths.push(path);
     }
 
-    if (paths.length) {
-      addPathAttachments(paths);
-    } else {
+    const resolvedPaths = uniquePaths(paths);
+    if (resolvedPaths.length) {
+      event.preventDefault();
+      addPathAttachments(resolvedPaths);
+    } else if (types.includes("Files") && event.dataTransfer.files.length > 0) {
+      event.preventDefault();
       addBrowserFiles(event.dataTransfer.files);
     }
   };

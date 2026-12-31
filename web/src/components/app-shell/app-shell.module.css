@@ -278,7 +278,7 @@
   display: grid;
   grid-template-columns: 2.4em 8.7ch 2.2ch 5ch 2.2ch max-content;
   column-gap: 0;
-  align-items: baseline;
+  align-items: center;
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;

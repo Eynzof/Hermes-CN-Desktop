@@ -170,7 +170,7 @@ button.groupRow:hover {
 
 .itemName {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   min-width: 0;
   padding: 0;
   border: 0;

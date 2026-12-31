@@ -7,7 +7,8 @@ import type { ProfileSummary } from "@hermes/protocol";
 import { agentRosterKey } from "@/hooks/use-agents";
 import type { RosterProfile } from "@/lib/bots/roster";
 import { __resetProfileCustomLabelsForTests, setProfileCustomLabel } from "@/lib/profile-display";
-import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
+import { ASSISTANT_AVATAR_KEY, ASSISTANT_DISPLAY_NAME_KEY } from "@/stores/ui";
 import { ProfileSelector } from "./profile-selector";
 
 const mocks = vi.hoisted(() => ({
@@ -135,5 +136,33 @@ describe("ProfileSelector localized Chinese display", () => {
 
     fireEvent.click(menu.querySelector('[data-profile-slug="cfo"]') as HTMLButtonElement);
     expect(mocks.mutate).toHaveBeenCalledWith("cfo", expect.any(Object));
+  });
+
+  it("displays custom assistant name and Data URL avatar for default profile in trigger and menu", () => {
+    const avatar = "data:image/png;base64,iVBORw0KGgo=";
+    writeUiValue(ASSISTANT_DISPLAY_NAME_KEY, "Claudia");
+    writeUiValue(ASSISTANT_AVATAR_KEY, avatar);
+    const qc = makeRoster([]);
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ProfileSelector variant="topbar" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const trigger = screen.getByTestId("profile-selector-trigger");
+    expect(trigger.textContent).toContain("Claudia");
+    expect(trigger.getAttribute("aria-label")).toContain("Claudia (default)");
+    expect(trigger.querySelector("img")?.getAttribute("src")).toBe(avatar);
+
+    fireEvent.click(trigger);
+
+    const menu = screen.getByTestId("profile-selector-menu");
+    const defaultRow = menu.querySelector('[data-profile-slug="default"]') as HTMLButtonElement;
+    expect(defaultRow.textContent).toContain("Claudia");
+    expect(defaultRow.textContent).toContain("default");
+    expect(defaultRow.querySelector("img")?.getAttribute("src")).toBe(avatar);
   });
 });
