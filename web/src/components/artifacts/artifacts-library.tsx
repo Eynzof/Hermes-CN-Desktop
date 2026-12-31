@@ -1,6 +1,7 @@
 import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useArtifactGrants } from "@/hooks/use-artifact-grants";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSetAtom } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import { NavArtifactsIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
@@ -44,7 +45,7 @@ import {
   formatCardMetaParts,
   resolveCardSummaryFallback,
 } from "./artifact-thumbnail-utils";
-import { ImageLightbox, type ImageLightboxItem } from "./image-renderer";
+import { closePreviewModalAtom, openPreviewModalAtom, type PreviewItem } from "@/features/preview";
 import s from "./artifacts-library.module.css";
 
 interface SelectedArtifactTarget {
@@ -101,7 +102,8 @@ export function ArtifactsLibrary() {
     identity: selectedIdentity,
     view: "preview",
   });
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const openPreviewModal = useSetAtom(openPreviewModalAtom);
+  const closePreviewModal = useSetAtom(closePreviewModalAtom);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState<number | undefined>(undefined);
   const [drawerResizing, setDrawerResizing] = useState(false);
@@ -165,7 +167,7 @@ export function ArtifactsLibrary() {
       setSelectedTarget(null);
       setVersionState({ identity: `${activeProfile}:`, version: null });
       setViewState({ identity: `${activeProfile}:`, view: "preview" });
-      setLightboxIndex(null);
+      closePreviewModal("artifacts-library");
       setProjectFilterState({ scope: activeProfile, value: "" });
       setKnownProjectsState({ scope: activeProfile, list: [] });
       setKnownCountsState({ scope: activeProfile, counts: undefined });
@@ -273,7 +275,7 @@ export function ArtifactsLibrary() {
   const pageCount = listData.pageCount;
 
   const imageItems = useMemo<
-    Array<{ entry: OwnedArtifactSummary; lightbox: ImageLightboxItem }>
+    Array<{ entry: OwnedArtifactSummary; preview: PreviewItem }>
   >(() => {
     return items
       .filter((entry) => entry.item.kind === "image")
@@ -292,10 +294,42 @@ export function ArtifactsLibrary() {
         }
         return {
           entry,
-          lightbox: { title: entry.item.title, src },
+          preview: {
+            id: `artifact:${entry.ownerProfile}:${entry.item.slug}:v${entry.item.current_version}:${entry.item.entry_file}`,
+            title: entry.item.title,
+            fileName: entry.item.entry_file,
+            ownerProfile: entry.ownerProfile,
+            category: "image",
+            source: {
+              kind: "artifact",
+              slug: entry.item.slug,
+              version: entry.item.current_version,
+              path: entry.item.entry_file,
+              src,
+              filePath: entry.item.file_path ?? undefined,
+            },
+            onRevealPath: entry.item.file_path ?? undefined,
+          },
         };
       });
   }, [grants, items]);
+
+  const handleOpenImagePreview = useCallback(
+    (index: number, triggerEl?: HTMLElement | null) => {
+      if (imageItems.length === 0) return;
+      openPreviewModal({
+        items: imageItems.map((entry) => entry.preview),
+        activeIndex: index,
+        originKey: "artifacts-library",
+        returnFocusEl: triggerEl ?? null,
+      });
+    },
+    [imageItems, openPreviewModal],
+  );
+
+  useEffect(() => () => {
+    closePreviewModal("artifacts-library");
+  }, [closePreviewModal]);
 
   const selectArtifact = useCallback(
     (target: SelectedArtifactTarget | null) => {
@@ -342,7 +376,7 @@ export function ArtifactsLibrary() {
       setSelectedTarget(null);
       setVersionState({ identity: `${nextProfile}:`, version: null });
       setViewState({ identity: `${nextProfile}:`, view: "preview" });
-      setLightboxIndex(null);
+      closePreviewModal("artifacts-library");
       setProjectFilterState({ scope: nextProfile, value: "" });
       setKnownProjectsState({ scope: nextProfile, list: [] });
       setKnownCountsState({ scope: nextProfile, counts: undefined });
@@ -396,12 +430,11 @@ export function ArtifactsLibrary() {
     return registerEscapeHandler({
       id: "artifacts.dismiss", priority: 28,
       handler: () => {
-        if (lightboxIndex !== null) return false;
         selectArtifact(null);
         return true;
       },
     });
-  }, [lightboxIndex, selectArtifact, selectedTarget]);
+  }, [selectArtifact, selectedTarget]);
 
   const handleReindex = async () => {
     const scopeAtStart = profileFilter;
@@ -580,7 +613,7 @@ export function ArtifactsLibrary() {
                   isSplit={isSplit}
                   isAllProfilesMode={isAllProfilesMode}
                   selectedKey={selectedKey}
-                  onOpenLightbox={setLightboxIndex}
+                  onOpenPreview={handleOpenImagePreview}
                   onSelectArtifact={selectArtifact}
                 />
               ) : (
@@ -736,15 +769,6 @@ export function ArtifactsLibrary() {
               }}
             />
           </div>
-
-          {lightboxIndex !== null && imageItems.length > 0 ? (
-            <ImageLightbox
-              items={imageItems.map((entry) => entry.lightbox)}
-              index={lightboxIndex}
-              onIndexChange={setLightboxIndex}
-              onClose={() => setLightboxIndex(null)}
-            />
-          ) : null}
         </>
       )}
     </div>

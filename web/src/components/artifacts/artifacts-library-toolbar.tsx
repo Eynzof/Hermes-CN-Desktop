@@ -7,7 +7,7 @@ import {
   type OwnedArtifactSummary,
 } from "@/hooks/use-artifacts-multi-profile";
 import { formatOperationError } from "@/lib/error-normalizer";
-import type { ImageLightboxItem } from "./image-renderer";
+import { resolvePreviewImageSrc, type PreviewItem } from "@/features/preview";
 import {
   ARTIFACT_CATEGORY_TABS,
   countForCategory,
@@ -302,11 +302,11 @@ export function ArtifactsLibraryStatusBanners({
 }
 
 export interface ArtifactsImageGridProps {
-  imageItems: ReadonlyArray<{ entry: OwnedArtifactSummary; lightbox: ImageLightboxItem }>;
+  imageItems: ReadonlyArray<{ entry: OwnedArtifactSummary; preview: PreviewItem }>;
   isSplit: boolean;
   isAllProfilesMode: boolean;
   selectedKey: string | null;
-  onOpenLightbox: (index: number) => void;
+  onOpenPreview: (index: number, triggerEl?: HTMLElement | null) => void;
   onSelectArtifact: (target: { slug: string; profile: string }) => void;
 }
 
@@ -315,7 +315,7 @@ export function ArtifactsImageGrid({
   isSplit,
   isAllProfilesMode,
   selectedKey,
-  onOpenLightbox,
+  onOpenPreview,
   onSelectArtifact,
 }: ArtifactsImageGridProps) {
   return (
@@ -324,7 +324,7 @@ export function ArtifactsImageGrid({
       data-split={isSplit ? "true" : undefined}
       data-testid="artifacts-image-grid"
     >
-      {imageItems.map(({ entry, lightbox }, idx) => (
+      {imageItems.map(({ entry, preview }, idx) => (
         <div
           key={entry.key}
           className={s.imageTile}
@@ -333,12 +333,12 @@ export function ArtifactsImageGrid({
           <button
             type="button"
             className={s.imageTileThumbBtn}
-            onClick={() => onOpenLightbox(idx)}
+            onClick={(event) => onOpenPreview(idx, event.currentTarget)}
             aria-label={`全屏查看图片：${entry.item.title}`}
           >
             <img
               className={s.imageTileThumb}
-              src={lightbox.src}
+              src={resolvePreviewImageSrc(preview) ?? ""}
               alt={entry.item.title}
               loading="lazy"
             />

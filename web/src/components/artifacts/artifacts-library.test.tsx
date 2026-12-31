@@ -24,6 +24,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 });
 
 import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
+import { UnifiedPreviewModal, resetPreviewSlotsForTests } from "@/features/preview";
 import { ArtifactsLibrary } from "./artifacts-library";
 
 function LocationProbe() {
@@ -39,6 +40,7 @@ function renderLibrary(initialUrl = "/artifacts") {
         <LocationProbe />
         <ConfirmProvider>
           <ArtifactsLibrary />
+          <UnifiedPreviewModal />
         </ConfirmProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -47,6 +49,7 @@ function renderLibrary(initialUrl = "/artifacts") {
 
 afterEach(() => {
   cleanup();
+  resetPreviewSlotsForTests();
   getDefaultStore().set(activeProfileAtom, "default");
   getDefaultStore().set(activeArtifactSelectionAtom, null);
   __resetSessionProfilesForTests();
@@ -221,19 +224,21 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     fireEvent.click(screen.getByRole("button", { name: /重建索引/ }));
     expect(await screen.findByText(/索引重建完成：扫描 12 个会话/)).toBeTruthy();
 
-    // Switch to Image grid & open Lightbox with next/prev navigation
+    // Switch to Image grid & open unified preview modal with next/prev navigation
     fireEvent.click(screen.getByRole("tab", { name: /图片/ }));
     const thumb1 = await screen.findByRole("button", { name: /全屏查看图片：架构图 1/ });
     fireEvent.click(thumb1);
 
-    const lightbox = await screen.findByTestId("artifact-image-lightbox");
-    expect(lightbox.textContent).toContain("架构图 1 (1 / 2)");
+    const modal = await screen.findByTestId("unified-preview-modal");
+    expect(modal.textContent).toContain("架构图 1");
+    expect(modal.textContent).toContain("1 / 2");
 
     fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
-    expect(lightbox.textContent).toContain("架构图 2 (2 / 2)");
+    expect(modal.textContent).toContain("架构图 2");
+    expect(modal.textContent).toContain("2 / 2");
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull();
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
   });
 
   it("always resets drawer to 预览 tab when switching between gallery cards and toggles split layout", async () => {

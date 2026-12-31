@@ -1,15 +1,16 @@
 import {
-  Suspense,
   createContext,
-  lazy,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { useSetAtom } from "jotai";
 import { ChatCopyIcon, DocImageBrokenIcon } from "@hermes/icons";
+import { openPreviewModalAtom, type PreviewItem } from "@/features/preview";
 import { isLikelyLocalFilePath, mediaImagePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
 import { copyOriginalImageToClipboard } from "@/lib/rich-copy.image";
 import { fetchMediaDataUrl } from "@/lib/transport";
@@ -20,11 +21,11 @@ import m from "./message-image.module.css";
 export const MediaProfileContext = createContext<string | null | undefined>(undefined);
 export const MessageImageLinkContext = createContext(false);
 
-const LazyImageLightbox = lazy(() =>
-  import("@/components/artifacts/image-renderer").then((mod) => ({
-    default: mod.ImageLightbox,
-  })),
-);
+const MESSAGE_GALLERY_SCOPE_SELECTOR =
+  '[data-part="message-row"], [data-part="message-bubble"], [data-message-image-gallery="true"]';
+const MESSAGE_IMAGE_TRIGGER_SELECTOR = '[data-preview-message-image="true"]';
+
+const messageImageRegistry = new WeakMap<HTMLElement, () => PreviewItem | null>();
 
 interface MessageImageProps {
   image: ChatImageItem;
@@ -41,6 +42,52 @@ function visibleSource(value: string): string {
 
 function isExternalOpenableImageUrl(value: string | undefined): value is string {
   return Boolean(value && /^https?:\/\//i.test(value));
+}
+
+function collectMessageImageGallery(
+  triggerEl: HTMLElement | null,
+  fallbackItem: PreviewItem,
+): { items: PreviewItem[]; activeIndex: number; originKey: string } {
+  const scope = triggerEl?.closest(MESSAGE_GALLERY_SCOPE_SELECTOR) ?? null;
+  if (!triggerEl || !scope) {
+    return {
+      items: [fallbackItem],
+      activeIndex: 0,
+      originKey: `message-image:${fallbackItem.id}`,
+    };
+  }
+
+  const messageId =
+    scope.getAttribute("data-message-id") ||
+    scope.closest("[data-message-id]")?.getAttribute("data-message-id") ||
+    "inline";
+  const nodes = Array.from(scope.querySelectorAll<HTMLElement>(MESSAGE_IMAGE_TRIGGER_SELECTOR));
+  const items: PreviewItem[] = [];
+  let activeIndex = 0;
+
+  for (const node of nodes) {
+    const getter = messageImageRegistry.get(node);
+    const entry = getter?.();
+    if (!entry) continue;
+    if (node === triggerEl) {
+      activeIndex = items.length;
+    }
+    items.push(entry);
+  }
+
+  if (items.length === 0) {
+    return {
+      items: [fallbackItem],
+      activeIndex: 0,
+      originKey: `message-image:${messageId}`,
+    };
+  }
+
+  return {
+    items,
+    activeIndex,
+    originKey: `message-image:${messageId}`,
+  };
 }
 
 function ImagePlaceholder({
@@ -91,15 +138,15 @@ function ImagePlaceholder({
 }
 
 export function MessageImage({ image }: MessageImageProps) {
+  const instanceId = useId();
   const profile = useContext(MediaProfileContext);
   const insideLink = useContext(MessageImageLinkContext);
+  const openModal = useSetAtom(openPreviewModalAtom);
   const [failedSrc, setFailedSrc] = useState<string>();
-  const [lightboxOpen, setLightboxOpen] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "error">("idle");
   const [copyError, setCopyError] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const wasLightboxOpenRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
@@ -139,19 +186,47 @@ export function MessageImage({ image }: MessageImageProps) {
 
   const resolvedLocal = localImage?.key === key ? localImage : undefined;
   const src = directSrc || resolvedLocal?.src;
-  const lightboxItems = useMemo(
-    () => (src ? [{ title: image.title || label, src }] : []),
-    [image.title, label, src],
-  );
 
-  const handleCloseLightbox = useCallback(() => {
-    setLightboxOpen(false);
+  const previewItem = useMemo<PreviewItem | null>(() => {
+    if (!src) return null;
+    return {
+      id: `msg-img:${instanceId}`,
+      title: image.title || label,
+      fileName: image.name || undefined,
+      ownerProfile: profile?.trim() || "default",
+      category: "image",
+      source: {
+        kind: "media",
+        src,
+        localPath: gatewayPath ? undefined : localPath,
+        gatewayOnly: Boolean(gatewayPath),
+        alt: label,
+      },
+      onRevealPath: !gatewayPath && localPath ? localPath : undefined,
+    };
+  }, [gatewayPath, image.name, image.title, instanceId, label, localPath, profile, src]);
+
+  const previewItemRef = useRef<PreviewItem | null>(previewItem);
+  previewItemRef.current = previewItem;
+
+  const bindTriggerRef = useCallback((node: HTMLButtonElement | null) => {
+    const prev = triggerRef.current;
+    if (prev && prev !== node) {
+      messageImageRegistry.delete(prev);
+    }
+    triggerRef.current = node;
+    if (node) {
+      messageImageRegistry.set(node, () => previewItemRef.current);
+    }
   }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (triggerRef.current) {
+        messageImageRegistry.delete(triggerRef.current);
+      }
       copySeqRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
@@ -167,24 +242,9 @@ export function MessageImage({ image }: MessageImageProps) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-    wasLightboxOpenRef.current = false;
-    setLightboxOpen(false);
     setCopyState("idle");
     setCopyError(null);
   }, [key, localPath, src]);
-
-  useEffect(() => {
-    if (lightboxOpen) {
-      wasLightboxOpenRef.current = true;
-      return;
-    }
-    if (!wasLightboxOpenRef.current) return;
-    wasLightboxOpenRef.current = false;
-    const trigger = triggerRef.current;
-    if (trigger?.isConnected) {
-      trigger.focus({ preventScroll: true });
-    }
-  }, [lightboxOpen]);
 
   if (localPath && !resolvedLocal?.failed && !src) {
     return <ImagePlaceholder image={image} reason="loading" insideLink={insideLink} />;
@@ -221,10 +281,18 @@ export function MessageImage({ image }: MessageImageProps) {
     );
   }
 
-  const handleOpenLightbox = () => {
-    triggerRef.current?.focus({ preventScroll: true });
-    wasLightboxOpenRef.current = true;
-    setLightboxOpen(true);
+  const handleOpenPreview = () => {
+    const item = previewItemRef.current;
+    if (!item) return;
+    const trigger = triggerRef.current;
+    trigger?.focus({ preventScroll: true });
+    const gallery = collectMessageImageGallery(trigger, item);
+    openModal({
+      items: gallery.items,
+      activeIndex: gallery.activeIndex,
+      originKey: gallery.originKey,
+      returnFocusEl: trigger,
+    });
   };
 
   const handleCopyOriginal = async () => {
@@ -278,10 +346,11 @@ export function MessageImage({ image }: MessageImageProps) {
   return (
     <span className={m.imageWrap}>
       <button
-        ref={triggerRef}
+        ref={bindTriggerRef}
         type="button"
         className={`${s.imageFrame} ${m.imageTrigger}`}
         data-testid="message-image-trigger"
+        data-preview-message-image="true"
         aria-label={`预览图片：${label}`}
         title={image.title || `点击查看大图：${label}`}
         draggable={false}
@@ -289,7 +358,7 @@ export function MessageImage({ image }: MessageImageProps) {
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          handleOpenLightbox();
+          handleOpenPreview();
         }}
         onKeyDown={(event) => {
           if (
@@ -303,7 +372,7 @@ export function MessageImage({ image }: MessageImageProps) {
           ) {
             event.preventDefault();
             event.stopPropagation();
-            handleOpenLightbox();
+            handleOpenPreview();
           }
         }}
       >
@@ -336,16 +405,6 @@ export function MessageImage({ image }: MessageImageProps) {
         <ChatCopyIcon size={12} aria-hidden="true" />
         <span>{copyLabel}</span>
       </button>
-      {lightboxOpen ? (
-        <Suspense fallback={null}>
-          <LazyImageLightbox
-            items={lightboxItems}
-            index={0}
-            onClose={handleCloseLightbox}
-            returnFocusRef={triggerRef}
-          />
-        </Suspense>
-      ) : null}
     </span>
   );
 }

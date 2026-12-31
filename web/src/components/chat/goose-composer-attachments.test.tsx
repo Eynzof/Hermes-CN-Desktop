@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { UnifiedPreviewModal, resetPreviewSlotsForTests } from "@/features/preview";
 import type { ComposerAttachment, ComposerDraftController } from "./composer-types";
 import { GooseComposer } from "./goose-composer";
 import { MessageImage } from "./message-image";
@@ -15,7 +16,11 @@ import {
   shouldFoldPastedText,
 } from "./goose-composer-attachments";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetPreviewSlotsForTests();
+  delete window.hermesDesktop;
+});
 
 describe("long-text paste folding helpers", () => {
   it("detects long pastes exceeding char or line threshold", () => {
@@ -379,7 +384,7 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
     expect(container.querySelector('[data-indeterminate="true"]')).toBeTruthy();
   });
 
-  it("opens and closes image lightbox preview on click and Escape", () => {
+  it("opens and closes unified preview modal on click and Escape without hand-written attachment-lightbox", () => {
     const imageAtt: ComposerAttachment = {
       id: "att-img",
       source: "browser",
@@ -389,15 +394,51 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
       previewUrl: "blob:diagram",
     };
 
-    render(<AttachmentTray attachments={[imageAtt]} onRemove={vi.fn()} />);
+    render(
+      <>
+        <AttachmentTray attachments={[imageAtt]} onRemove={vi.fn()} />
+        <UnifiedPreviewModal />
+      </>,
+    );
     fireEvent.click(screen.getByRole("button", { name: "预览图片 diagram.png" }));
-    expect(screen.getByTestId("attachment-lightbox")).toBeTruthy();
+    expect(screen.queryByTestId("attachment-lightbox")).toBeNull();
+    expect(screen.getByTestId("unified-preview-modal")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByTestId("attachment-lightbox")).toBeNull();
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
   });
 
-  it("P1-4: closes lightbox immediately when its image attachment is removed and never ghost-reopens", () => {
+  it("previews desktop source=path image attachments via PR #1136 readAttachmentDataUrl capability grant", async () => {
+    const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+    const readAttachmentDataUrl = vi.fn(async () => dataUrl);
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readAttachmentDataUrl };
+
+    const pathAtt: ComposerAttachment = {
+      id: "att-path-1",
+      source: "path",
+      path: "/Users/test/Desktop/design-shot.png",
+      name: "design-shot.png",
+      kind: "image",
+      status: "ready",
+    };
+
+    render(
+      <>
+        <AttachmentTray attachments={[pathAtt]} onRemove={vi.fn()} />
+        <UnifiedPreviewModal />
+      </>,
+    );
+
+    const previewBtn = await screen.findByRole("button", { name: "预览图片 design-shot.png" });
+    await waitFor(() => expect(readAttachmentDataUrl).toHaveBeenCalledWith("/Users/test/Desktop/design-shot.png"));
+
+    fireEvent.click(previewBtn);
+    const modal = await screen.findByTestId("unified-preview-modal");
+    const img = await within(modal).findByRole("img", { name: "design-shot.png" });
+    expect(img.getAttribute("src")).toBe(dataUrl);
+  });
+
+  it("P1-4: closes unified preview modal immediately when its image attachment is removed and never ghost-reopens", () => {
     const imageAtt: ComposerAttachment = {
       id: "att-img-1",
       source: "browser",
@@ -407,16 +448,31 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
       previewUrl: "blob:diagram-1",
     };
 
-    const { rerender } = render(<AttachmentTray attachments={[imageAtt]} onRemove={vi.fn()} />);
+    const { rerender } = render(
+      <>
+        <AttachmentTray attachments={[imageAtt]} onRemove={vi.fn()} />
+        <UnifiedPreviewModal />
+      </>,
+    );
     fireEvent.click(screen.getByRole("button", { name: "预览图片 diagram.png" }));
-    expect(screen.getByTestId("attachment-lightbox")).toBeTruthy();
+    expect(screen.getByTestId("unified-preview-modal")).toBeTruthy();
 
-    // Remove attachment while lightbox is open -> closes immediately
-    rerender(<AttachmentTray attachments={[]} onRemove={vi.fn()} />);
-    expect(screen.queryByTestId("attachment-lightbox")).toBeNull();
+    // Remove attachment while modal is open -> closes immediately
+    rerender(
+      <>
+        <AttachmentTray attachments={[]} onRemove={vi.fn()} />
+        <UnifiedPreviewModal />
+      </>,
+    );
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
 
-    // Re-adding an attachment with the same id must NOT ghost-reopen lightbox
-    rerender(<AttachmentTray attachments={[{ ...imageAtt, previewUrl: "blob:diagram-2" }]} onRemove={vi.fn()} />);
-    expect(screen.queryByTestId("attachment-lightbox")).toBeNull();
+    // Re-adding an attachment with the same id must NOT ghost-reopen modal
+    rerender(
+      <>
+        <AttachmentTray attachments={[{ ...imageAtt, previewUrl: "blob:diagram-2" }]} onRemove={vi.fn()} />
+        <UnifiedPreviewModal />
+      </>,
+    );
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
   });
 });
