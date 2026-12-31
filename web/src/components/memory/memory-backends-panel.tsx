@@ -24,6 +24,7 @@ import {
   setMemoryRollbackWarningAtom,
 } from "@/hooks/use-wiki-memory";
 import { isMemoryProviderSupported } from "@/lib/memory-provider-support";
+import { isRouteUnsupportedError } from "@/lib/http-error";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { classifyOperationError } from "@/lib/error-normalizer";
 import { useConfirm } from "@/lib/use-confirm";
@@ -32,7 +33,9 @@ import { clearWikiRecallForProfileAtom } from "@/stores/wiki-recall";
 import { DynamicMemoryBackendCard } from "./dynamic-memory-backend-card";
 import { MemoryProviderConfig } from "./memory-provider-config";
 import { MemoryProviderStatus } from "./memory-provider-status";
+import { WanderMemoryIntroCard } from "./wander-memory-intro-card";
 import {
+  WANDER_MEMORY_NOT_INSTALLED_HINT,
   formatCheckedAt,
   getMemoryBackendMeta,
   isPendingSessionBind,
@@ -42,7 +45,10 @@ import {
 } from "./memory-backend-utils";
 import s from "./memory-backends.module.css";
 
-function message(error: unknown): string {
+function message(error: unknown, provider?: string): string {
+  if (provider === WIKI_MEMORY_PROVIDER_ID && isRouteUnsupportedError(error)) {
+    return WANDER_MEMORY_NOT_INSTALLED_HINT;
+  }
   return classifyOperationError(error, {
     domain: "operation",
     fallbackTitle: "操作失败，请稍后重试",
@@ -159,7 +165,7 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
       await saveConfig.mutateAsync({ provider: selected, values });
       await Promise.all([configQuery.refetch(), selectedStatusQuery.refetch(), providersQuery.refetch()]);
     } catch (error) {
-      setActionError(message(error));
+      setActionError(message(error, selected));
       throw error;
     }
   };
@@ -177,15 +183,25 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
       }
       await Promise.all([configQuery.refetch(), selectedStatusQuery.refetch(), providersQuery.refetch()]);
     } catch (error) {
-      setActionError(message(error));
+      setActionError(message(error, selected));
     }
   };
 
+  const selectedOption = (providersQuery.data?.options ?? []).find(
+    (item) => item.name === selected,
+  );
+  const isWikiPluginNotInstalled =
+    selected === WIKI_MEMORY_PROVIDER_ID &&
+    !selectedStatus &&
+    (isRouteUnsupportedError(selectedStatusQuery.error) ||
+      isRouteUnsupportedError(configQuery.error) ||
+      isRouteUnsupportedError(providersQuery.error) ||
+      Boolean(selectedOption?.missing) ||
+      (providersQuery.isSuccess && !selectedOption && !selectedStatusQuery.isLoading));
+
   const isSelectedWikiReady =
     selected === WIKI_MEMORY_PROVIDER_ID &&
-    (providersQuery.data?.options ?? []).some(
-      (item) => item.name === WIKI_MEMORY_PROVIDER_ID && item.available,
-    ) &&
+    Boolean(selectedOption?.available) &&
     Boolean(
       selectedStatus &&
         (selectedStatus.healthy ||
@@ -202,8 +218,8 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
     setActionError("");
     if (selected === WIKI_MEMORY_PROVIDER_ID) {
       const confirmed = await confirm({
-        title: "切换为个人记忆星图",
-        body: "启用个人记忆星图将暂停内置 MEMORY.md 与 USER.md 的自动写入，并完整保留原有文件。后续可随时一键切回内置记忆。",
+        title: "切换为个人记忆星图（Wander Memory）",
+        body: "启用个人记忆星图（Wander Memory）将暂停内置 MEMORY.md 与 USER.md 的自动写入，并完整保留原有文件。后续可随时一键切回内置记忆。",
         confirmLabel: "确认切换",
         cancelLabel: "取消",
       });
@@ -217,7 +233,7 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
         await Promise.all([providersQuery.refetch(), selectedStatusQuery.refetch()]);
       } catch (error) {
         if (!isScopeActive(startGen, capturedStoreProfile)) return;
-        setActionError(message(error));
+        setActionError(message(error, selected));
       } finally {
         if (mountedRef.current) setActivatingWiki(false);
       }
@@ -442,9 +458,14 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
     );
   }
 
+  const suppressWikiProvidersError =
+    selected === WIKI_MEMORY_PROVIDER_ID && isRouteUnsupportedError(providersQuery.error);
+
   return (
     <section className={s.backendPanel} data-view="provider">
-      {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
+      {providersQuery.isError && !suppressWikiProvidersError && (
+        <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error, selected)}</div>
+      )}
       <div className={s.backendDetail} data-standalone="true">
         <div className={s.detailHeader}>
           <div>
@@ -495,6 +516,10 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
           </div>
         </div>
 
+        {selected === WIKI_MEMORY_PROVIDER_ID ? (
+          <WanderMemoryIntroCard className={s.wanderIntroCard} />
+        ) : null}
+
         {actionError && <div className={s.inlineError} role="alert">{actionError}</div>}
 
         {!selectedStatus?.reachable && selectedStatus?.configured && (
@@ -504,6 +529,8 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
         <MemoryProviderStatus
           provider={selected}
           status={selectedStatus}
+          statusError={selectedStatusQuery.error}
+          notInstalled={isWikiPluginNotInstalled}
           loading={selectedStatusQuery.isLoading}
           refreshing={selectedStatusQuery.isFetching}
           onRefresh={() => void selectedStatusQuery.refetch()}
@@ -516,10 +543,16 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
         <MemoryProviderConfig
           provider={selected}
           config={configQuery.data}
+          notInstalled={isWikiPluginNotInstalled}
+          hideNotInstalledNotice={isWikiPluginNotInstalled}
           loading={configQuery.isLoading}
           saving={saveConfig.isPending}
           setupPending={setupProvider.isPending}
-          error={configQuery.error ? message(configQuery.error) : undefined}
+          error={
+            configQuery.error && !isWikiPluginNotInstalled
+              ? message(configQuery.error, selected)
+              : undefined
+          }
           onSave={handleSave}
           onSetup={handleSetup}
         />

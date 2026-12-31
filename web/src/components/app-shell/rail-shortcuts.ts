@@ -23,7 +23,6 @@ import {
   ImGatewayIcon,
   ImMobileIcon,
   ImNetworkIcon,
-  NavDocsIcon,
   NavWorkbenchIcon,
   SysAnalyticsIcon,
   SysDebugIcon,
@@ -102,15 +101,6 @@ export const RAIL_SHORTCUT_DEFS: Record<RailShortcutId, RailShortcutDef> = {
       isRoute(p, "/memconfig") ||
       isRoute(p, "/openviking") ||
       isRoute(p, "/hindsight"),
-  },
-  wiki: {
-    id: "wiki",
-    label: "星图",
-    fullLabel: "记忆星图",
-    path: "/wiki",
-    icon: NavDocsIcon,
-    section: "config",
-    matches: (p) => isRoute(p, "/wiki"),
   },
   web: {
     id: "web",

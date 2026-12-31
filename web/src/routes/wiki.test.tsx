@@ -2,12 +2,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   wikiEnabled: false,
+  openExternalUrl: vi.fn().mockResolvedValue(true),
+}));
+
+vi.mock("@/lib/external-links", () => ({
+  openExternalUrl: (...args: unknown[]) => mocks.openExternalUrl(...args),
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
@@ -66,11 +71,12 @@ const WIKI_GRAPH_CSS_PATH = path.resolve(
 describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
   beforeEach(() => {
     mocks.wikiEnabled = false;
+    mocks.openExternalUrl.mockClear();
   });
 
   afterEach(cleanup);
 
-  it("renders compact SettingsHero without MemorySystemTabs and links setup alert to wander_memory_core config", () => {
+  it("renders compact SettingsHero, WanderMemoryIntroCard with official URL CTA, and links setup alert to wander_memory_core config", () => {
     render(
       <MemoryRouter initialEntries={["/wiki"]}>
         <WikiRoute />
@@ -85,14 +91,19 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
         "仅保存在本机的个人长期记忆观测台。对话中的关键事实与规则会自动沉淀为星图与演进脉络，规则冲突由你亲自拍板。",
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 3, name: "记忆星图" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 3, name: "记忆星图（Wander Memory）" })).toBeTruthy();
+    expect(screen.getByTestId("wander-memory-intro-card")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "查看功能与性能评测" }));
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
     const setupLink = screen.getByRole("link", { name: "前往记忆插件配置" });
     expect(setupLink.getAttribute("href")).toBe("/memory/providers/wander_memory_core");
     expect(setupLink.className).toBeTruthy();
-    expect(screen.getByTestId("mock-wiki-workspace-panel").getAttribute("data-initial-view")).toBe("graph");
+    const panel = screen.getByTestId("mock-wiki-workspace-panel");
+    expect(panel.getAttribute("data-initial-view")).toBe("graph");
+    expect(panel.textContent).toBe("个人记忆星图（Wander Memory）");
   });
 
-  it("hides setup notice when graph memory is enabled, sets standalone marker, and forwards ?focus= deep-link", () => {
+  it("hides setup notice when graph memory is enabled, keeps intro card in standalone mode, and forwards ?focus= deep-link", () => {
     mocks.wikiEnabled = true;
     render(
       <MemoryRouter initialEntries={["/knowledge?focus=pg_star_1"]}>
@@ -102,6 +113,7 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
 
     expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.getByTestId("wiki-route").getAttribute("data-standalone")).toBe("true");
+    expect(screen.getByTestId("wander-memory-intro-card")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "前往记忆插件配置" })).toBeNull();
     const panel = screen.getByTestId("mock-wiki-workspace-panel");
     expect(panel).toBeTruthy();

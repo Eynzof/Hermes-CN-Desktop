@@ -246,15 +246,13 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 21-item IA + auto-
     expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
   });
 
-  it("supports pinning/unpinning secondary config items (including 插件, 记忆星图 and 手机访问) to Level-1 rail", () => {
+  it("supports pinning/unpinning secondary config items (including 插件 and 手机访问) while keeping permanent Level-1 记忆星图 unpinnable", () => {
     renderSidebar("/wiki");
     const wikiLink = screen.getByRole("link", { name: "记忆星图" });
     expect(wikiLink.querySelector('svg[data-hermes-icon="nav-docs"]')).not.toBeNull();
     expect(wikiLink.getAttribute("data-active")).toBe("true");
-    fireEvent.click(screen.getByTestId("sidebar-pin-wiki"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "wiki"]);
-    fireEvent.click(screen.getByTestId("sidebar-pin-wiki"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
+    // 记忆星图 is already a permanent Level-1 entry; omit its pin button so users cannot duplicate it.
+    expect(screen.queryByTestId("sidebar-pin-wiki")).toBeNull();
 
     cleanup();
     renderSidebar("/mobile-access");

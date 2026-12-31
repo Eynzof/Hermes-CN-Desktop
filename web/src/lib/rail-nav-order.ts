@@ -10,7 +10,6 @@ export const PINNABLE_RAIL_SHORTCUT_IDS = [
   "capabilities",
   "models",
   "memory",
-  "wiki",
   "web",
   "browser",
   "computer-use",
@@ -162,70 +161,67 @@ function insertBeforeFirstSystem(
 }
 
 /**
- * Normalize a persisted rail order so unknown/stale IDs (such as retired `projects`)
- * are dropped, duplicates are removed, and all core items (plus any explicitly allowed
- * pinned shortcuts) are present in deterministic order.
+ * Normalize a persisted rail order into the strict 3-zone layout:
+ *   Zone 0 (locked workbench) -> Zone 1 (user pinned shortcuts) -> Zone 2 (locked system).
+ * Drops unknown/stale IDs (such as retired `projects` or promoted `shortcut:wiki`),
+ * removes duplicates, preserves the user's relative shortcut order, and auto-heals
+ * any legacy cross-zone mixing.
  */
 export function normalizeRailNavOrder(
   raw: unknown,
   allowedShortcuts?: readonly RailShortcutId[],
 ): RailNavItemId[] {
-  if (!Array.isArray(raw)) return [...RAIL_NAV_DEFAULT_ORDER];
-  const allowedShortcutSet = allowedShortcuts ? new Set<RailShortcutId>(allowedShortcuts) : null;
-  const seen = new Set<RailNavItemId>();
-  const out: RailNavItemId[] = [];
-
-  for (const item of raw) {
-    if (!isRailNavItemId(item) || seen.has(item)) continue;
-    const shortcutId = parseRailShortcutItemId(item);
-    if (shortcutId && allowedShortcutSet && !allowedShortcutSet.has(shortcutId)) {
-      continue;
+  if (!Array.isArray(raw)) {
+    if (!allowedShortcuts) return [...RAIL_NAV_DEFAULT_ORDER];
+    const seenFallback = new Set<RailShortcutId>();
+    const fallbackShortcuts: RailShortcutItemId[] = [];
+    for (const shortcutId of allowedShortcuts) {
+      if (isRailShortcutId(shortcutId) && !seenFallback.has(shortcutId)) {
+        seenFallback.add(shortcutId);
+        fallbackShortcuts.push(toRailShortcutItemId(shortcutId));
+      }
     }
-    seen.add(item);
-    out.push(item);
+    return [
+      ...RAIL_NAV_WORKBENCH_IDS,
+      ...fallbackShortcuts,
+      ...RAIL_NAV_SYSTEM_IDS,
+    ];
   }
 
-  for (const fallback of RAIL_NAV_CORE_DEFAULT_ORDER) {
-    if (!seen.has(fallback)) {
-      seen.add(fallback);
-      out.push(fallback);
-    }
+  const allowedShortcutSet = allowedShortcuts ? new Set<RailShortcutId>(allowedShortcuts) : null;
+  const seenShortcuts = new Set<RailShortcutId>();
+  const shortcuts: RailShortcutItemId[] = [];
+
+  for (const item of raw) {
+    const shortcutId = parseRailShortcutItemId(item);
+    if (!shortcutId || seenShortcuts.has(shortcutId)) continue;
+    if (allowedShortcutSet && !allowedShortcutSet.has(shortcutId)) continue;
+    seenShortcuts.add(shortcutId);
+    shortcuts.push(toRailShortcutItemId(shortcutId));
   }
 
   if (allowedShortcuts) {
-    const missingShortcuts: RailShortcutItemId[] = [];
     for (const shortcutId of allowedShortcuts) {
-      const itemId = toRailShortcutItemId(shortcutId);
-      if (!seen.has(itemId)) {
-        seen.add(itemId);
-        missingShortcuts.push(itemId);
-      }
-    }
-    if (missingShortcuts.length > 0) {
-      const lastShortcutIdx = out.reduce(
-        (last, item, index) => (isRailShortcutItemId(item) ? index : last),
-        -1,
-      );
-      if (lastShortcutIdx >= 0) {
-        out.splice(lastShortcutIdx + 1, 0, ...missingShortcuts);
-      } else {
-        return insertBeforeFirstSystem(out, missingShortcuts);
-      }
+      if (!isRailShortcutId(shortcutId) || seenShortcuts.has(shortcutId)) continue;
+      seenShortcuts.add(shortcutId);
+      shortcuts.push(toRailShortcutItemId(shortcutId));
     }
   }
 
-  return out;
+  return [
+    ...RAIL_NAV_WORKBENCH_IDS,
+    ...shortcuts,
+    ...RAIL_NAV_SYSTEM_IDS,
+  ];
 }
 
 /**
- * Migrate a legacy v1 core-only order array to v2 by preserving the user's custom
- * drag order and inserting default pinned shortcuts (`models`, `skills`, `im`,
- * `profiles`, `mcp`) right before the first system entry (`config` / `advanced`).
+ * Migrate a legacy v1 core-only order array to strict 3-zone v2 config with
+ * default pinned shortcuts (`models`, `skills`, `im`, `profiles`, `mcp`) in Zone 1.
  */
 export function migrateV1RailNavOrder(rawV1: unknown): RailNavConfigV2 {
-  const coreOnly = normalizeRailNavOrder(rawV1, []);
   const defaultPinned = [...RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS];
-  const order = insertBeforeFirstSystem(coreOnly, defaultPinned.map(toRailShortcutItemId));
+  const order = normalizeRailNavOrder(rawV1, defaultPinned);
   return {
     version: 2,
     order,
@@ -384,10 +380,12 @@ export function reorderRailNavIds(
   overId: RailNavItemId,
 ): RailNavItemId[] | null {
   if (activeId === overId) return null;
-  const from = current.indexOf(activeId);
-  const to = current.indexOf(overId);
+  if (!isRailShortcutItemId(activeId) || !isRailShortcutItemId(overId)) return null;
+  const normalized = normalizeRailNavOrder(current);
+  const from = normalized.indexOf(activeId);
+  const to = normalized.indexOf(overId);
   if (from < 0 || to < 0 || from === to) return null;
-  const next = [...current];
+  const next = [...normalized];
   const [moved] = next.splice(from, 1);
   next.splice(to, 0, moved);
   return next;

@@ -7,6 +7,7 @@ import { openExternalUrl } from "@/lib/external-links";
 import { GRAPH_MEMORY_PROTOCOL } from "@/lib/wiki-protocol-ids";
 import {
   LOCAL_GRAPH_MEMORY_FIELD_DESCRIPTIONS,
+  WANDER_MEMORY_NOT_INSTALLED_HINT,
   humanizeKey,
   isAdvancedMemoryField,
   isMemoryFieldVisible,
@@ -16,6 +17,8 @@ import s from "./memory-backends.module.css";
 interface Props {
   provider: VisibleMemoryProvider;
   config?: MemoryProviderConfigResponse;
+  notInstalled?: boolean;
+  hideNotInstalledNotice?: boolean;
   loading: boolean;
   saving: boolean;
   setupPending: boolean;
@@ -40,6 +43,8 @@ function initialValues(config?: MemoryProviderConfigResponse): Record<string, un
 export function MemoryProviderConfig({
   provider,
   config,
+  notInstalled = false,
+  hideNotInstalledNotice = false,
   loading,
   saving,
   setupPending,
@@ -136,7 +141,20 @@ export function MemoryProviderConfig({
   };
 
   if (loading) return <LoadingState variant="block" label="正在读取配置…" />;
-  if (!config) return <div className={s.inlineError}>配置读取失败。</div>;
+  if (!config) {
+    if (notInstalled) {
+      return hideNotInstalledNotice ? null : (
+        <div
+          className={s.infoNotice}
+          role="status"
+          data-testid="wander-memory-config-not-installed-notice"
+        >
+          {WANDER_MEMORY_NOT_INSTALLED_HINT}
+        </div>
+      );
+    }
+    return <div className={s.inlineError}>配置读取失败。</div>;
+  }
 
   return (
     <section className={s.configSection}>

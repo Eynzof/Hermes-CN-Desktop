@@ -5,6 +5,7 @@ import { NavDocsIcon } from "@hermes/icons";
 import { WikiWorkspacePanel } from "@hermes/wiki-ui";
 import "@hermes/wiki-ui/styles.css";
 import { Alert } from "@hermes/shared-ui";
+import { WanderMemoryIntroCard } from "@/components/memory/wander-memory-intro-card";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useWikiMemoryAvailability } from "@/hooks/use-wiki-memory";
 import { openExternalUrl } from "@/lib/external-links";
@@ -71,8 +72,8 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
 
   return (
     <SectionShell
-      title="记忆星图"
-      sub="个人记忆星图 · 星盘观测、演进脉络与待决定事项"
+      title="记忆星图（Wander Memory）"
+      sub="个人记忆星图（Wander Memory） · 星盘观测、演进脉络与待决定事项"
       fitViewport
     >
       <div
@@ -85,16 +86,18 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
             className={s.wikiHero}
             icon={<NavDocsIcon size={24} />}
             eyebrow="本地个人记忆星图"
-            title="记忆星图"
+            title="记忆星图（Wander Memory）"
             description="仅保存在本机的个人长期记忆观测台。对话中的关键事实与规则会自动沉淀为星图与演进脉络，规则冲突由你亲自拍板。"
           />
         ) : null}
+
+        <WanderMemoryIntroCard />
 
         {!wikiMemory.enabled ? (
           <Alert tone="info" size="sm">
             <div className={s.setupNotice}>
               <span>
-                当前档案尚未启用个人记忆星图插件，内置记忆照常可用。
+                当前档案尚未启用个人记忆星图（Wander Memory）插件，内置记忆照常可用。
               </span>
               <Link to={providerConfigPath} className={s.setupLink}>
                 前往记忆插件配置
@@ -108,7 +111,7 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
             key={profile}
             adapter={adapter}
             profileKey={profile}
-            title="个人记忆星图"
+            title="个人记忆星图（Wander Memory）"
             initialView="graph"
             initialPageUid={focusPageUid}
             privacyShortcutLabel={privacyShortcutLabel}

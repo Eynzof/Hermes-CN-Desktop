@@ -8,7 +8,10 @@ import {
 import { Button, LoadingState } from "@hermes/shared-ui";
 import type { MemoryProviderRuntimeStatusResponse } from "@hermes/protocol";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
+import { isRouteUnsupportedError } from "@/lib/http-error";
+import { GRAPH_MEMORY_PROTOCOL } from "@/lib/wiki-protocol-ids";
 import {
+  WANDER_MEMORY_NOT_INSTALLED_HINT,
   asRecord,
   compactHealthDetail,
   formatCheckedAt,
@@ -27,6 +30,8 @@ import s from "./memory-backends.module.css";
 interface Props {
   provider: VisibleMemoryProvider;
   status?: MemoryProviderRuntimeStatusResponse;
+  statusError?: unknown;
+  notInstalled?: boolean;
   loading: boolean;
   refreshing: boolean;
   onRefresh(): void;
@@ -261,8 +266,23 @@ function formatProviderStatusNotice(
   return looksRaw ? fallback : trimmed;
 }
 
-export function MemoryProviderStatus({ provider, status, loading, refreshing, onRefresh }: Props) {
-  const state = memoryBackendState(status);
+export function MemoryProviderStatus({
+  provider,
+  status,
+  statusError,
+  notInstalled = false,
+  loading,
+  refreshing,
+  onRefresh,
+}: Props) {
+  const isWikiNotInstalled =
+    notInstalled ||
+    (!status &&
+      provider === GRAPH_MEMORY_PROTOCOL.providerId &&
+      isRouteUnsupportedError(statusError));
+  const state = isWikiNotInstalled
+    ? { label: "未安装" as const, tone: "muted" as const }
+    : memoryBackendState(status);
   const pendingBind = isPendingSessionBind(status);
   const readyInactive = isReadyLocalSqliteInactive(status);
   const isLocalSqlite = isLocalSqliteMemoryStatus(status);
@@ -288,6 +308,16 @@ export function MemoryProviderStatus({ provider, status, loading, refreshing, on
           </Button>
         </div>
       </div>
+
+      {isWikiNotInstalled ? (
+        <div
+          className={s.infoNotice}
+          role="status"
+          data-testid="wander-memory-not-installed-notice"
+        >
+          {WANDER_MEMORY_NOT_INSTALLED_HINT}
+        </div>
+      ) : null}
 
       {status && (
         <div className={s.connectionStrip}>

@@ -96,7 +96,8 @@ export interface CapabilityItem {
   label: string;
   path: string;
   icon: HermesIconComponent;
-  shortcutId: RailShortcutId;
+  /** Optional rail shortcut ID; omitted when the page already owns a permanent Level-1 rail slot. */
+  shortcutId?: RailShortcutId;
   shortcut?: string;
   title?: string;
   /** Optional custom route matcher for expandable groups or channel families. */
@@ -157,7 +158,7 @@ export const CORE_MODEL_ITEMS: readonly CapabilityItem[] = [
   { label: "能力总览", path: "/capabilities", icon: DocTreeIcon, shortcutId: "capabilities", title: "查看当前档案的核心能力就绪状态，点击直达对应配置页" },
   { label: "模型", path: "/models", icon: AiModelIcon, shortcutId: "models", title: "管理主模型、账号订阅、辅助模型、上下文压缩与多模型协作", matches: isModelsHubRoute, children: MODEL_SUB_ITEMS },
   { label: "记忆系统", path: "/memory", icon: AiMemoryIcon, shortcutId: "memory", title: "管理内置记忆、跨工具记忆与外置记忆后端", matches: isMemorySystemRoute, children: MEMORY_SUB_ITEMS },
-  { label: "记忆星图", path: "/wiki", icon: NavDocsIcon, shortcutId: "wiki", title: "个人记忆星图：星盘观测、文档阅读与待决定事项" },
+  { label: "记忆星图", path: "/wiki", icon: NavDocsIcon, title: "个人记忆星图（Wander Memory）：星盘观测、文档阅读与待决定事项" },
 ];
 
 export const WEB_MULTIMODAL_ITEMS: readonly CapabilityItem[] = [
@@ -469,7 +470,7 @@ function CapabilityNavItemRow({
   hasQueryClient: boolean;
   getPrefetchHandlers: ReturnType<typeof useRoutePrefetchHandlers>;
   onToggleSubtree: (item: CapabilityItem, currentlyExpanded: boolean) => void;
-  onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void;
+  onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void;
 }) {
   const groupRef = useRef<HTMLDivElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -507,7 +508,7 @@ function CapabilityNavItemRow({
           <button
             type="button"
             className={s.expandBtn}
-            data-testid={`sidebar-expand-${item.shortcutId}`}
+            data-testid={item.shortcutId ? `sidebar-expand-${item.shortcutId}` : undefined}
             aria-label={expanded ? `收起${item.label}子菜单` : `展开${item.label}子菜单`}
             aria-expanded={expanded}
             onClick={() => onToggleSubtree(item, expanded)}
@@ -516,7 +517,9 @@ function CapabilityNavItemRow({
           </button>
         ) : null}
 
-        <SidebarPinButton shortcutId={item.shortcutId} label={item.label} pinned={pinned} />
+        {item.shortcutId ? (
+          <SidebarPinButton shortcutId={item.shortcutId} label={item.label} pinned={pinned} />
+        ) : null}
       </div>
 
       {hasChildren && item.children ? (
@@ -625,19 +628,24 @@ export function CapabilitySidebar() {
             </div>
             {section.items.map((item) => {
               const active = isActive(item);
+              const shortcutId = item.shortcutId;
               return (
                 <CapabilityNavItemRow
                   key={item.path}
                   item={item}
                   active={active}
                   expanded={isSubtreeExpanded(item, active)}
-                  pinned={pinnedSet.has(item.shortcutId)}
+                  pinned={shortcutId ? pinnedSet.has(shortcutId) : false}
                   pathname={location.pathname}
                   search={location.search}
                   hasQueryClient={Boolean(queryClient)}
                   getPrefetchHandlers={getPrefetchHandlers}
                   onToggleSubtree={toggleSubtree}
-                  onContextMenu={(event) => pinMenu.openMenu(item.shortcutId, item.label, event)}
+                  onContextMenu={
+                    shortcutId
+                      ? (event) => pinMenu.openMenu(shortcutId, item.label, event)
+                      : undefined
+                  }
                 />
               );
             })}

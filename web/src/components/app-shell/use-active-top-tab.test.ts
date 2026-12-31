@@ -127,8 +127,8 @@ describe("TOP_TABS", () => {
     expect(CORE_MODEL_ITEMS[memIdx + 1]).toMatchObject({
       label: "记忆星图",
       path: "/wiki",
-      shortcutId: "wiki",
     });
+    expect(CORE_MODEL_ITEMS[memIdx + 1]?.shortcutId).toBeUndefined();
   });
 
   it("keeps the hidden Wander feature out of visible navigation and exposes 3 primary top tabs", () => {
