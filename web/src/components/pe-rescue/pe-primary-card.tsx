@@ -12,9 +12,12 @@ import {
   clearQuarantinedRuntimeVersion,
   probeManualProxyReachable,
   resetConfigYamlWithBackup,
+  resolveQuarantinedVersionToClear,
+  resolveRollbackCandidate,
+  rollbackAndSyncManagedRuntime,
+  startAndSyncManagedRuntime,
   switchProxyToDirectOffline,
 } from "@/lib/pe-rescue-bridge";
-import { runtime } from "@/lib/runtime";
 import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./pe-rescue.module.css";
 
@@ -49,21 +52,20 @@ export function PePrimaryCard({
   const [rawOpen, setRawOpen] = useState(false);
 
   const hasBrokenConfig = !skipTargeted && configInspect !== null && configInspect.configValid === false;
+  const rollbackCandidate = resolveRollbackCandidate(runtimeInfo);
   const hasTargetedRollback =
     !skipTargeted &&
     !hasBrokenConfig &&
     runtimeInfo?.supervisorPaused === true &&
-    Boolean(runtimeInfo.lastGood);
+    rollbackCandidate !== null;
 
   async function startRuntimeAfterFix(fallbackHint: string): Promise<boolean> {
-    const start = window.hermesDesktop?.startManagedRuntime;
-    if (!start) {
+    if (!window.hermesDesktop?.startManagedRuntime) {
       setNotice({ tone: "warn", text: "当前不在桌面环境中，请重新打开应用后重试。" });
       return false;
     }
-    const result = await start();
-    runtime.applyRuntimeControlResult(result);
-    if (result.ok && result.backendReady) {
+    const { recovered } = await startAndSyncManagedRuntime();
+    if (recovered) {
       setNotice({ tone: "ok", text: "已恢复正常，正在为你打开工作台…" });
       return true;
     }
@@ -92,21 +94,17 @@ export function PePrimaryCard({
     setBusyAction("rollback");
     setNotice(null);
     try {
-      if (window.hermesDesktop?.rollbackRuntime) {
-        const res = await window.hermesDesktop.rollbackRuntime();
-        if (!res.ok) {
-          setNotice({ tone: "warn", text: "退回上一稳定版本未完成，可以改试其他方式或查看高级工具。" });
-          return;
-        }
-      } else if (window.hermesDesktop?.softwareUpdateRollback) {
-        const state = await window.hermesDesktop.softwareUpdateRollback("runtime");
-        if (state.phase === "error") {
-          setNotice({ tone: "warn", text: "退回上一稳定版本未完成，可以改试其他方式或查看高级工具。" });
-          return;
-        }
+      const outcome = await rollbackAndSyncManagedRuntime();
+      if (!outcome.ok) {
+        setNotice({ tone: "warn", text: "退回上一稳定版本未完成，可以改试其他方式或查看高级工具。" });
+        return;
+      }
+      if (outcome.recovered) {
+        setNotice({ tone: "ok", text: "已切换到上一稳定版本，正在为你打开工作台…" });
+      } else {
+        setNotice({ tone: "warn", text: "已切换到上一稳定版本，如未自动打开请点「直接重试」。" });
       }
       await onRefreshState();
-      await startRuntimeAfterFix("已切换到上一稳定版本，如未自动打开请点「直接重试」。");
     } catch (error) {
       setNotice({ tone: "warn", text: formatOperationError(error, "退回上一稳定版本") });
     } finally {
@@ -130,7 +128,7 @@ export function PePrimaryCard({
           stepsApplied.push("检测到手动代理不可达，已切回直连");
         }
       }
-      const quarantined = runtimeInfo?.badVersions?.[0]?.runtimeVersion;
+      const quarantined = resolveQuarantinedVersionToClear(runtimeInfo);
       if (runtimeInfo?.supervisorPaused && quarantined) {
         await clearQuarantinedRuntimeVersion(quarantined);
         stepsApplied.push("已重置启动保护状态");
@@ -255,7 +253,7 @@ export function PePrimaryCard({
     );
   }
 
-  if (hasTargetedRollback && runtimeInfo?.lastGood) {
+  if (hasTargetedRollback && rollbackCandidate) {
     return (
       <section className={`${s.card} ${s.cardTargeted}`} aria-label="可退回上一稳定版本">
         <span className={`${s.cardKicker} ${s.cardKickerWarn}`}>已自动找到原因</span>

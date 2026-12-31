@@ -5,6 +5,7 @@ import {
   hasPeRescueIpc,
   inspectConfigYaml,
   readOfflineProxyStatus,
+  resolveRollbackCandidate,
 } from "@/lib/pe-rescue-bridge";
 import type { NetworkProxyStatus } from "@/lib/tauri-bridge";
 import { PeAdvancedDrawer } from "./pe-advanced-drawer";
@@ -38,10 +39,11 @@ export function PeRescueHome({ mode = "failure" }: PeRescueHomeProps) {
     void loadOfflineState();
   }, [loadOfflineState]);
 
+  const rollbackCandidate = resolveRollbackCandidate(runtimeInfo);
   const hasTargetedIssue =
     !skipTargeted &&
     (configInspect?.configValid === false ||
-      (runtimeInfo?.supervisorPaused === true && Boolean(runtimeInfo.lastGood)));
+      (runtimeInfo?.supervisorPaused === true && rollbackCandidate !== null));
 
   const heroTitle = mode === "offline" ? "Hermes 当前未运行" : "Hermes 暂时没能打开";
   const heroSubtitle =

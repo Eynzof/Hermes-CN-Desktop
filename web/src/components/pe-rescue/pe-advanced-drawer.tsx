@@ -10,9 +10,12 @@ import {
   clearQuarantinedRuntimeVersion,
   copyTextToClipboard,
   readOfflineLogTail,
+  reinstallAndSyncManagedRuntime,
+  resolveRollbackCandidate,
+  rollbackAndSyncManagedRuntime,
+  startAndSyncManagedRuntime,
   switchProxyToDirectOffline,
 } from "@/lib/pe-rescue-bridge";
-import { runtime } from "@/lib/runtime";
 import type { NetworkProxyStatus } from "@/lib/tauri-bridge";
 import { trackDemoModeEntryClick } from "@/lib/telemetry-hooks";
 import { useOptionalConfirm } from "@/lib/use-confirm";
@@ -142,34 +145,30 @@ export function PeAdvancedDrawer({
     }
   }
 
+  const rollbackCandidate = resolveRollbackCandidate(runtimeInfo);
+
   async function handleRollback() {
-    const targetLabel =
-      runtimeInfo?.lastGood?.runtimeVersion ??
-      runtimeInfo?.current?.previousRuntimeVersion;
+    if (!rollbackCandidate) return;
     const confirmed = await askConfirm(
       "回退到上一稳定版本",
-      `将退回到 ${targetLabel ?? "上一稳定版本"}，聊天记录、记忆与设置不受影响。确定继续吗？`,
+      `将退回到 ${rollbackCandidate.version}，聊天记录、记忆与设置不受影响。确定继续吗？`,
       "确认回退",
     );
     if (!confirmed) return;
     setBusyTool("rollback");
     setToolNotice(null);
     try {
-      if (window.hermesDesktop?.rollbackRuntime) {
-        const res = await window.hermesDesktop.rollbackRuntime();
-        if (!res.ok) {
-          setToolNotice({ tone: "warn", text: "回退未能完成，请重试或尝试重新安装运行组件。" });
-          return;
-        }
-      } else if (window.hermesDesktop?.softwareUpdateRollback) {
-        const state = await window.hermesDesktop.softwareUpdateRollback("runtime");
-        if (state.phase === "error") {
-          setToolNotice({ tone: "warn", text: "回退未能完成，请重试或尝试重新安装运行组件。" });
-          return;
-        }
+      const outcome = await rollbackAndSyncManagedRuntime();
+      if (!outcome.ok) {
+        setToolNotice({ tone: "warn", text: "回退未能完成，请重试或尝试重新安装运行组件。" });
+        return;
       }
       await onRefreshState();
-      setToolNotice({ tone: "ok", text: "已回退到上一稳定版本，可以点上方「直接重试」重新打开。" });
+      setToolNotice(
+        outcome.recovered
+          ? { tone: "ok", text: "已回退到上一稳定版本，正在为你打开工作台…" }
+          : { tone: "ok", text: "已回退到上一稳定版本，可以点上方「直接重试」重新打开。" },
+      );
     } catch (error) {
       setToolNotice({ tone: "warn", text: formatOperationError(error, "回退版本") });
     } finally {
@@ -196,12 +195,10 @@ export function PeAdvancedDrawer({
     setToolNotice(null);
     try {
       await switchProxyToDirectOffline(proxyStatus);
-      const start = window.hermesDesktop?.startManagedRuntime;
-      if (start) {
-        const res = await start();
-        runtime.applyRuntimeControlResult(res);
+      if (window.hermesDesktop?.startManagedRuntime) {
+        const { recovered } = await startAndSyncManagedRuntime();
         setToolNotice(
-          res.ok && res.backendReady
+          recovered
             ? { tone: "ok", text: "已切回直连并成功启动，正在打开工作台…" }
             : { tone: "warn", text: "已切回直连网络，但内核暂时还没启动成功。" },
         );
@@ -223,17 +220,15 @@ export function PeAdvancedDrawer({
       "重新安装",
     );
     if (!confirmed) return;
-    const reinstall = window.hermesDesktop?.reinstallManagedRuntime;
-    if (!reinstall) return;
+    if (!window.hermesDesktop?.reinstallManagedRuntime) return;
     setBusyTool("reinstall");
     setToolNotice(null);
     try {
-      const res = await reinstall();
-      runtime.applyRuntimeControlResult(res);
+      const outcome = await reinstallAndSyncManagedRuntime();
       await onRefreshState();
       setToolNotice(
-        res.ok && res.backendReady
-          ? { tone: "ok", text: "运行组件已重新安装并启动成功。" }
+        outcome.recovered
+          ? { tone: "ok", text: "运行组件已重新安装并启动成功，正在打开工作台…" }
           : { tone: "warn", text: "重新安装未能自动恢复，请查看日志或使用 AI 排查说明。" },
       );
     } catch (error) {
@@ -243,13 +238,9 @@ export function PeAdvancedDrawer({
     }
   }
 
-  const canRollback = Boolean(
-    runtimeInfo?.lastGood || runtimeInfo?.current?.previousRuntimeVersion,
-  );
   const badVersions = runtimeInfo?.badVersions ?? [];
   const currentVersion = runtimeInfo?.current?.runtimeVersion ?? "未安装";
-  const lastGoodVersion =
-    runtimeInfo?.lastGood?.runtimeVersion ?? runtimeInfo?.current?.previousRuntimeVersion;
+  const lastGoodVersion = rollbackCandidate?.version;
   const exitCodeDisplay =
     runtimeInfo?.lastExitCode !== undefined ? String(runtimeInfo.lastExitCode) : "未捕获";
 
@@ -423,17 +414,15 @@ export function PeAdvancedDrawer({
             >
               打开数据文件夹
             </Button>
-            {canRollback && (
-              <Button
-                variant="outline"
-                size="sm"
-                loading={busyTool === "rollback"}
-                disabled={busyTool !== null}
-                onClick={() => void handleRollback()}
-              >
-                回退到上一稳定版本
-              </Button>
-            )}
+            <Button
+              variant="outline"
+              size="sm"
+              loading={busyTool === "rollback"}
+              disabled={busyTool !== null || !rollbackCandidate}
+              onClick={() => void handleRollback()}
+            >
+              回退到上一稳定版本
+            </Button>
             <Button
               variant="outline"
               size="sm"

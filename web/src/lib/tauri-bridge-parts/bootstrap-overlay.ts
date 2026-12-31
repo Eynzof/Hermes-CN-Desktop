@@ -1,7 +1,7 @@
 import { createHermesPyramidSvgElement } from "@/components/brand/hermes-pyramid-vector";
 import type { RescuePromptResult } from "@hermes/protocol";
 import type { ExportDebugBundleResult } from "../runtime";
-import { FORCE_PE_SESSION_KEY } from "../pe-rescue-bridge";
+import { FORCE_PE_SESSION_KEY } from "./pe-handoff";
 import { buildBootstrapVersionLine, ensureInvoke, normalizeTauriInvokeError } from "./ipc-helpers";
 import { stageProgress, startupStage, type StartupPhase, type StartupStatus } from "./startup-progress";
 import s from "./bootstrap-overlay.module.css";
@@ -34,8 +34,27 @@ async function copyPlainText(value: string, fallbackNode?: HTMLElement): Promise
       await navigator.clipboard.writeText(value);
       return "copied";
     } catch {
-      // Fall through to selection fallback.
+      // Fall through to execCommand fallback below.
     }
+  }
+  if (typeof document !== "undefined" && document.body && typeof document.execCommand === "function") {
+    const textarea = document.createElement("textarea");
+    textarea.value = value;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    } finally {
+      textarea.remove();
+    }
+    if (ok) return "copied";
   }
   if (fallbackNode) {
     const selection = window.getSelection();
@@ -142,27 +161,21 @@ function errorDetail() {
       const invoke = await ensureInvoke();
       const result = await invoke<RescuePromptResult>("build_external_ai_rescue_prompt", {
         input: {
-          mode: "local_agent",
+          mode: "redacted_share",
           frontendError: rawErrorText || "主界面未能加载",
         },
       });
       const copied = await copyPlainText(result.prompt);
       if (copied === "copied") {
-        status.textContent = "已复制排查说明，可直接粘贴给 AI 工具（已自动隐藏密钥与聊天内容）。";
+        status.textContent = "已复制排查说明，可直接粘贴给 AI 工具（已自动隐藏路径、密钥与聊天内容）。";
         copyAiButton.textContent = "已复制排查说明";
         window.setTimeout(() => { copyAiButton.textContent = "复制排查说明给 AI"; }, 2200);
       } else {
-        status.textContent = "未能写入剪贴板，请展开下方错误详情手动复制。";
+        status.textContent = "未能写入剪贴板，请导出脱敏诊断文件或展开下方技术详情查看。";
       }
     } catch {
-      // Fallback without leaking raw IPC error text.
-      const fallbackText =
-        `Hermes Agent 中文社区桌面版主界面加载失败，请协助排查。\n故障摘要：${rawErrorText || "未知启动异常"}`;
-      const copied = await copyPlainText(fallbackText);
-      status.textContent =
-        copied === "copied"
-          ? "已复制基础排查信息，可直接发给 AI 工具或先点击「导出诊断文件」。"
-          : "暂时无法生成完整排查说明，请点击「导出诊断文件」或展开下方错误详情。";
+      // Never write unredacted rawErrorText to clipboard when Rust redaction is unavailable.
+      status.textContent = "未能生成排查说明，请导出脱敏诊断文件或展开下方技术详情查看。";
     } finally {
       copyAiButton.disabled = false;
     }

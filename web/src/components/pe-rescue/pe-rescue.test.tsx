@@ -106,9 +106,14 @@ function setupDesktop(overrides?: {
   config?: ConfigInspectResult;
   runtimeInfo?: typeof baseRuntimeInfo;
   proxyMode?: "manual" | "direct" | "system";
+  recoveryReason?: "managed-backend-unreachable" | "managed-runtime-offline";
+  useOfflineSoftwareRollback?: boolean;
+  rollbackMarksReady?: boolean;
 }) {
   const config = overrides?.config ?? validConfigResult;
   const runtimeInfo = overrides?.runtimeInfo ?? baseRuntimeInfo;
+  const recoveryReason = overrides?.recoveryReason ?? "managed-backend-unreachable";
+  const rollbackMarksReady = overrides?.rollbackMarksReady ?? true;
   const proxyStatus = {
     config: {
       schemaVersion: 1 as const,
@@ -135,20 +140,37 @@ function setupDesktop(overrides?: {
   });
 
   vi.stubGlobal("__TAURI_INTERNALS__", {});
-  vi.stubGlobal("__HERMES_RUNTIME__", {
-    platform: "tauri",
-    connectionMode: "managed",
+  const runtimeState = {
+    platform: "tauri" as const,
+    connectionMode: "managed" as const,
     backendReady: false,
-    backendRecoveryReason: "managed-backend-unreachable",
+    backendRecoveryReason: recoveryReason,
     backendRecoveryDetail: "TypeError: 托管网关提前退出 退出码 0 config.yaml 127.0.0.1:7890",
+  };
+  vi.stubGlobal("__HERMES_RUNTIME__", runtimeState);
+
+  const refreshGatewayUrl = vi.fn(async () => {
+    if (rollbackMarksReady) {
+      runtimeState.backendReady = true;
+      (runtimeState as Record<string, unknown>).apiBaseUrl = "http://127.0.0.1:9120";
+      (runtimeState as Record<string, unknown>).gatewayUrl = "ws://127.0.0.1:9120/api/ws";
+      (runtimeState as Record<string, unknown>).sessionToken = "fresh-token";
+      (runtimeState as Record<string, unknown>).backendRecoveryReason = undefined;
+    }
+    return { gatewayUrl: "ws://127.0.0.1:9120/api/ws", sessionToken: "fresh-token" };
   });
+
+  const rollbackRuntime = vi.fn(async () => ({ ok: true }));
+  const softwareUpdateRollback = vi.fn(async () => ({ phase: "completed" as const }));
 
   const desktop = {
     windowType: "tauri" as const,
     getRuntimeInfo: vi.fn(async () => runtimeInfo),
     startManagedRuntime: vi.fn(async () => ({ ok: true, backendReady: true })),
-    rollbackRuntime: vi.fn(async () => ({ ok: true })),
+    rollbackRuntime: overrides?.useOfflineSoftwareRollback ? undefined : rollbackRuntime,
+    softwareUpdateRollback: overrides?.useOfflineSoftwareRollback ? softwareUpdateRollback : undefined,
     reinstallManagedRuntime: vi.fn(async () => ({ ok: true, backendReady: true })),
+    refreshGatewayUrl,
     openWorkspacePath: vi.fn(async () => ({ ok: true })),
     exportDebugBundle: vi.fn(async () => ({
       ok: true,
@@ -218,7 +240,6 @@ function setupDesktop(overrides?: {
 beforeEach(() => {
   setPeColdStartContext({
     summary: "托管网关退出",
-    frontendError: "gateway exited early",
     stage: "waiting-gateway",
   });
 });
@@ -270,11 +291,11 @@ describe("V2 PE rescue home", () => {
 
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("inspect_config_yaml", {}));
 
-    // Unchecked -> local_agent
+    // Unchecked -> local_agent (backend cold-start must NOT pass frontendError, P1-1)
     fireEvent.click(screen.getByRole("button", { name: "复制排查说明给 AI" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("build_external_ai_rescue_prompt", {
-        input: { mode: "local_agent", frontendError: "gateway exited early" },
+        input: { mode: "local_agent" },
       });
     });
     expect(writeText).toHaveBeenCalledWith("# 本机排查说明 /Users/demo/.hermes");
@@ -285,7 +306,7 @@ describe("V2 PE rescue home", () => {
     fireEvent.click(screen.getByRole("button", { name: /复制排查说明给 AI|已复制/ }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("build_external_ai_rescue_prompt", {
-        input: { mode: "redacted_share", frontendError: "gateway exited early" },
+        input: { mode: "redacted_share" },
       });
     });
     expect(writeText).toHaveBeenLastCalledWith("# 全脱敏排查说明 <HOME>");
@@ -403,7 +424,7 @@ describe("V2 PE rescue home", () => {
     await waitFor(() => expect(desktop.startManagedRuntime).toHaveBeenCalledOnce());
   });
 
-  it("shows targeted rollback card when supervisor is paused and lastGood exists", async () => {
+  it("shows targeted rollback card when supervisor is paused and refreshes gateway without restarting stable runtime (P1-2)", async () => {
     const { desktop } = setupDesktop({
       runtimeInfo: { ...baseRuntimeInfo, supervisorPaused: true },
     });
@@ -417,6 +438,113 @@ describe("V2 PE rescue home", () => {
     expect(await screen.findByRole("heading", { name: /退回上一稳定版本/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "退回上一稳定版本并打开" }));
     await waitFor(() => expect(desktop.rollbackRuntime).toHaveBeenCalledOnce());
+    await waitFor(() => expect(desktop.refreshGatewayUrl).toHaveBeenCalledOnce());
+    // Rust runtime_rollback already starts the stable kernel; do not double-kill/restart it.
+    expect(desktop.startManagedRuntime).not.toHaveBeenCalled();
+  });
+
+  it("starts runtime after offline softwareUpdateRollback when kernel is not yet running (P1-2)", async () => {
+    const { desktop } = setupDesktop({
+      runtimeInfo: { ...baseRuntimeInfo, supervisorPaused: true },
+      useOfflineSoftwareRollback: true,
+      rollbackMarksReady: false,
+    });
+
+    render(
+      <MemoryRouter>
+        <PeRescueHome />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole("heading", { name: /退回上一稳定版本/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "退回上一稳定版本并打开" }));
+    await waitFor(() => expect(desktop.softwareUpdateRollback).toHaveBeenCalledWith("runtime"));
     await waitFor(() => expect(desktop.startManagedRuntime).toHaveBeenCalledOnce());
+    await waitFor(() => expect(desktop.refreshGatewayUrl).toHaveBeenCalled());
+  });
+
+  it("syncs gateway URL and credentials via refreshGatewayUrl on offline start and reinstall (P1-2)", async () => {
+    const { desktop } = setupDesktop({
+      recoveryReason: "managed-runtime-offline",
+    });
+
+    render(
+      <MemoryRouter>
+        <PeRescueHome mode="offline" />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("inspect_config_yaml", {}));
+    fireEvent.click(screen.getByRole("button", { name: "重新打开 Hermes" }));
+    await waitFor(() => expect(desktop.startManagedRuntime).toHaveBeenCalledOnce());
+    await waitFor(() => expect(desktop.refreshGatewayUrl).toHaveBeenCalledOnce());
+
+    cleanup();
+    const { desktop: desktop2 } = setupDesktop({
+      recoveryReason: "managed-backend-unreachable",
+    });
+    render(
+      <MemoryRouter>
+        <PeRescueHome mode="failure" />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("inspect_config_yaml", {}));
+    fireEvent.click(screen.getByRole("button", { name: "查看技术详情与高级工具" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重新安装运行组件" }));
+    await waitFor(() => expect(desktop2.reinstallManagedRuntime).toHaveBeenCalledOnce());
+    await waitFor(() => expect(desktop2.refreshGatewayUrl).toHaveBeenCalledOnce());
+  });
+
+  it("hides targeted rollback card and disables advanced rollback button when no valid rollback candidate exists (P2-1)", async () => {
+    setupDesktop({
+      runtimeInfo: {
+        ...baseRuntimeInfo,
+        supervisorPaused: true,
+        current: { ...baseRuntimeInfo.current, runtimeVersion: "1.2.4", previousRuntimeVersion: "1.2.4" },
+        lastGood: { ...baseRuntimeInfo.lastGood, runtimeVersion: "1.2.4" },
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <PeRescueHome />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("inspect_config_yaml", {}));
+    expect(screen.queryByRole("heading", { name: /退回上一稳定版本/ })).toBeNull();
+    expect(screen.getByText("聊天记录与记忆安全保留")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看技术详情与高级工具" }));
+    const rollbackBtn = await screen.findByRole<HTMLButtonElement>("button", { name: "回退到上一稳定版本" });
+    expect(rollbackBtn.disabled).toBe(true);
+  });
+
+  it("clears current or latest quarantined version instead of badVersions[0] during auto-repair (P2-2)", async () => {
+    setupDesktop({
+      proxyMode: "direct",
+      runtimeInfo: {
+        ...baseRuntimeInfo,
+        supervisorPaused: true,
+        current: { ...baseRuntimeInfo.current, runtimeVersion: "1.2.4", previousRuntimeVersion: "1.2.4" },
+        lastGood: { ...baseRuntimeInfo.lastGood, runtimeVersion: "1.2.4" },
+        badVersions: [
+          { runtimeVersion: "1.2.0", quarantinedAt: "2026-12-28T00:00:00Z", reason: "old" },
+          { runtimeVersion: "1.2.4", quarantinedAt: "2026-12-31T00:00:00Z", reason: "current" },
+        ],
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <PeRescueHome />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("inspect_config_yaml", {}));
+    fireEvent.click(screen.getByRole("button", { name: "自动修复并重新打开" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("runtime_clear_quarantined_version", { version: "1.2.4" });
+    });
   });
 });

@@ -68,7 +68,7 @@ import {
   clearPeColdStartContext,
   consumeForcePeFlag,
   setPeColdStartContext,
-} from "./pe-rescue-bridge";
+} from "./tauri-bridge-parts/pe-handoff";
 
 import {
   arrayBufferToBase64,
@@ -916,9 +916,11 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
     deferBackendVersionCheckForOfflineRuntime();
     backendRecoveryReason = "managed-backend-unreachable";
     backendRecoveryDetail = coldStartFailure.message;
+    // Backend cold-start failures and forced PE entries must not populate
+    // frontendError, otherwise Rust failure_stage() misclassifies them as
+    // "主界面加载失败" and duplicates snapshot.last_error.
     setPeColdStartContext({
       summary: coldStartFailure.message,
-      frontendError: coldStartFailure.message,
       stage: coldStartFailure.stage,
       forced: coldStartFailure.forced,
     });
@@ -960,7 +962,10 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
     backendRestarting: config.backendRestarting === true,
     backendRecoveryReason,
     backendRecoveryDetail,
-    guideState: config.guideState ?? "completed",
+    guideState:
+      coldStartFailure && config.guideState === "pending"
+        ? "deferred"
+        : (config.guideState ?? "completed"),
     managedRuntimeDesiredState: config.managedRuntimeDesiredState ?? "running",
     managedRuntimeLifecycleState: config.managedRuntimeLifecycleState ?? "running",
     hostPlatform: config.hostPlatform,

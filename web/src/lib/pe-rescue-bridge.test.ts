@@ -12,6 +12,8 @@ import {
   parseRuntimeRecoveryInfo,
   readOfflineLogTail,
   resetConfigYamlWithBackup,
+  resolveQuarantinedVersionToClear,
+  resolveRollbackCandidate,
   setPeColdStartContext,
 } from "./pe-rescue-bridge";
 
@@ -169,5 +171,96 @@ describe("pe-rescue-bridge cold-start context & recovery defaults", () => {
       autoRestartCount: 0,
       lastExitCode: 0,
     });
+  });
+
+  it("validates rollback candidates against current and quarantined versions (P2-1)", () => {
+    const base = {
+      mode: "managed",
+      packaged: true,
+      platform: "darwin",
+      arch: "arm64",
+      runtimeRoot: "/tmp/rt",
+      currentRecordPath: "/tmp/rt/current.json",
+      versionsDir: "/tmp/rt/versions",
+      downloadsDir: "/tmp/rt/downloads",
+      gatewayRuntimeDir: "/tmp/rt/gw",
+      updatesConfigured: true,
+      current: {
+        schemaVersion: 1,
+        runtimeVersion: "1.2.4",
+        kernelVersion: "1.2.4",
+        runtimeFlavor: "cn",
+        runtimeRevision: 1,
+        platform: "darwin",
+        arch: "arm64",
+        path: "/tmp/rt/versions/1.2.4",
+        executablePath: "/tmp/rt/versions/1.2.4/hermes",
+        source: "online",
+        installedAt: "2026-12-30T00:00:00Z",
+        previousRuntimeVersion: "1.2.2",
+      },
+      lastGood: {
+        schemaVersion: 1,
+        runtimeVersion: "1.2.3",
+        kernelVersion: "1.2.3",
+        runtimeFlavor: "cn",
+        runtimeRevision: 1,
+        platform: "darwin",
+        arch: "arm64",
+        promotedAt: "2026-12-29T00:00:00Z",
+      },
+      badVersions: [],
+      supervisorPaused: true,
+      autoRestartCount: 3,
+    };
+
+    // Prefers valid lastGood
+    expect(resolveRollbackCandidate(base)).toEqual({ version: "1.2.3", source: "lastGood" });
+
+    // Falls back to previousRuntimeVersion when lastGood === current
+    expect(
+      resolveRollbackCandidate({
+        ...base,
+        lastGood: { ...base.lastGood, runtimeVersion: "1.2.4" },
+      }),
+    ).toEqual({ version: "1.2.2", source: "previous" });
+
+    // Falls back to previousRuntimeVersion when lastGood is quarantined
+    expect(
+      resolveRollbackCandidate({
+        ...base,
+        badVersions: [{ runtimeVersion: "1.2.3", quarantinedAt: "2026-12-31T00:00:00Z", reason: "crash" }],
+      }),
+    ).toEqual({ version: "1.2.2", source: "previous" });
+
+    // Returns null when both lastGood and previousRuntimeVersion are unusable
+    expect(
+      resolveRollbackCandidate({
+        ...base,
+        lastGood: { ...base.lastGood, runtimeVersion: "1.2.4" },
+        badVersions: [{ runtimeVersion: "1.2.2", quarantinedAt: "2026-12-31T00:00:00Z", reason: "crash" }],
+      }),
+    ).toBeNull();
+  });
+
+  it("selects current version or latest quarantined entry instead of badVersions[0] (P2-2)", () => {
+    const info = {
+      current: { runtimeVersion: "1.2.4" },
+      badVersions: [
+        { runtimeVersion: "1.2.1", quarantinedAt: "2026-12-28T00:00:00Z", reason: "old" },
+        { runtimeVersion: "1.2.4", quarantinedAt: "2026-12-30T00:00:00Z", reason: "curr" },
+        { runtimeVersion: "1.2.5", quarantinedAt: "2026-12-31T00:00:00Z", reason: "latest" },
+      ],
+    } as never;
+    expect(resolveQuarantinedVersionToClear(info)).toBe("1.2.4");
+
+    const nonMatching = {
+      current: { runtimeVersion: "1.2.6" },
+      badVersions: [
+        { runtimeVersion: "1.2.1", quarantinedAt: "2026-12-28T00:00:00Z", reason: "old" },
+        { runtimeVersion: "1.2.5", quarantinedAt: "2026-12-31T00:00:00Z", reason: "latest" },
+      ],
+    } as never;
+    expect(resolveQuarantinedVersionToClear(nonMatching)).toBe("1.2.5");
   });
 });

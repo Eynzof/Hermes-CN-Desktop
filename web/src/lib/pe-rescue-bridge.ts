@@ -10,53 +10,19 @@ import {
   type RuntimeInfo,
   type RuntimeRecoveryInfo,
 } from "@hermes/protocol";
+import { runtime } from "./runtime";
 import type { NetworkProxyBridge, NetworkProxyStatus } from "./tauri-bridge";
 import { invokeCommand } from "./tauri-bridge-parts/ipc-helpers";
 
-export const FORCE_PE_SESSION_KEY = "hermes-force-pe";
-
-export interface PeColdStartContext {
-  summary: string;
-  frontendError?: string;
-  stage?: string;
-  exitCode?: number;
-  forced?: boolean;
-}
-
-let coldStartContext: PeColdStartContext | null = null;
-
-export function setPeColdStartContext(context: PeColdStartContext | null): void {
-  coldStartContext = context;
-}
-
-export function getPeColdStartContext(): PeColdStartContext | null {
-  return coldStartContext;
-}
-
-export function clearPeColdStartContext(): void {
-  coldStartContext = null;
-}
-
-export function markForcePeNextReload(): void {
-  try {
-    window.sessionStorage?.setItem(FORCE_PE_SESSION_KEY, "1");
-  } catch {
-    // Storage may be blocked in restricted webviews; reload still proceeds.
-  }
-}
-
-export function consumeForcePeFlag(): boolean {
-  try {
-    const flag = window.sessionStorage?.getItem(FORCE_PE_SESSION_KEY);
-    if (flag === "1") {
-      window.sessionStorage.removeItem(FORCE_PE_SESSION_KEY);
-      return true;
-    }
-  } catch {
-    // Ignore storage access failures during bootstrap.
-  }
-  return false;
-}
+export {
+  clearPeColdStartContext,
+  consumeForcePeFlag,
+  FORCE_PE_SESSION_KEY,
+  getPeColdStartContext,
+  markForcePeNextReload,
+  setPeColdStartContext,
+  type PeColdStartContext,
+} from "./tauri-bridge-parts/pe-handoff";
 
 export function hasPeRescueIpc(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
@@ -104,6 +70,57 @@ export function parseRuntimeRecoveryInfo(raw: unknown): Required<
   return RuntimeRecoverySchema.parse(candidate);
 }
 
+export interface RollbackCandidate {
+  version: string;
+  source: "lastGood" | "previous";
+}
+
+/**
+ * Resolve a valid rollback target matching Rust's offline rollback priority:
+ * prefer `lastGood`, falling back to `previousRuntimeVersion`, rejecting any
+ * version equal to the active runtime or currently quarantined in `badVersions`.
+ */
+export function resolveRollbackCandidate(info: RuntimeInfo | null): RollbackCandidate | null {
+  if (!info) return null;
+  const currentVersion = info.current?.runtimeVersion?.trim() || "";
+  const quarantined = new Set(
+    (info.badVersions ?? [])
+      .map((entry) => entry.runtimeVersion.trim())
+      .filter(Boolean),
+  );
+  const isUsable = (candidate: string | undefined): candidate is string => {
+    const version = candidate?.trim();
+    if (!version) return false;
+    if (currentVersion && version === currentVersion) return false;
+    if (quarantined.has(version)) return false;
+    return true;
+  };
+  if (isUsable(info.lastGood?.runtimeVersion)) {
+    return { version: info.lastGood!.runtimeVersion.trim(), source: "lastGood" };
+  }
+  if (isUsable(info.current?.previousRuntimeVersion)) {
+    return { version: info.current!.previousRuntimeVersion!.trim(), source: "previous" };
+  }
+  return null;
+}
+
+/**
+ * Pick the quarantined version to clear during auto-repair: prefer the active
+ * `current.runtimeVersion` if quarantined, otherwise the most recently added
+ * tail entry (`badVersions.at(-1)`), matching Rust `quarantine_runtime_version`.
+ */
+export function resolveQuarantinedVersionToClear(info: RuntimeInfo | null): string | null {
+  const bad = info?.badVersions ?? [];
+  if (bad.length === 0) return null;
+  const currentVersion = info?.current?.runtimeVersion?.trim();
+  if (currentVersion) {
+    const matched = bad.find((entry) => entry.runtimeVersion.trim() === currentVersion);
+    if (matched) return matched.runtimeVersion.trim();
+  }
+  const latest = bad[bad.length - 1]?.runtimeVersion?.trim();
+  return latest || null;
+}
+
 export async function fetchPeRuntimeInfo(): Promise<RuntimeInfo | null> {
   let raw: RuntimeInfo | undefined;
   if (typeof window !== "undefined" && typeof window.hermesDesktop?.getRuntimeInfo === "function") {
@@ -114,6 +131,88 @@ export async function fetchPeRuntimeInfo(): Promise<RuntimeInfo | null> {
   if (!raw || typeof raw !== "object") return null;
   const recovery = parseRuntimeRecoveryInfo(raw);
   return { ...raw, ...recovery };
+}
+
+export async function startAndSyncManagedRuntime(): Promise<{ ok: boolean; recovered: boolean }> {
+  const desktop = typeof window === "undefined" ? undefined : window.hermesDesktop;
+  if (!desktop?.startManagedRuntime) return { ok: false, recovered: false };
+  const result = await desktop.startManagedRuntime();
+  if (!result.ok || !result.backendReady) {
+    runtime.applyRuntimeControlResult(result);
+    return { ok: false, recovered: false };
+  }
+  if (typeof desktop.refreshGatewayUrl === "function") {
+    await desktop.refreshGatewayUrl();
+    return { ok: true, recovered: true };
+  }
+  runtime.applyRuntimeControlResult(result);
+  return { ok: true, recovered: true };
+}
+
+export async function rollbackAndSyncManagedRuntime(): Promise<{ ok: boolean; recovered: boolean }> {
+  const desktop = typeof window === "undefined" ? undefined : window.hermesDesktop;
+  if (!desktop) return { ok: false, recovered: false };
+
+  if (typeof desktop.rollbackRuntime === "function") {
+    const res = await desktop.rollbackRuntime();
+    if (!res.ok) return { ok: false, recovered: false };
+    // Rust runtime_rollback launches the restored runtime (`start = true`).
+    // Refresh gateway config first and only start explicitly if still offline.
+    if (typeof desktop.refreshGatewayUrl === "function") {
+      try {
+        await desktop.refreshGatewayUrl();
+      } catch {
+        // Fall through to check readiness and start if the runtime is still stopped.
+      }
+      if (runtime.isBackendReady()) {
+        return { ok: true, recovered: true };
+      }
+    }
+    const started = await startAndSyncManagedRuntime();
+    return { ok: true, recovered: started.recovered };
+  }
+
+  if (typeof desktop.softwareUpdateRollback === "function") {
+    const state = await desktop.softwareUpdateRollback("runtime");
+    if (state.phase === "error") return { ok: false, recovered: false };
+    if (typeof desktop.refreshGatewayUrl === "function") {
+      try {
+        await desktop.refreshGatewayUrl();
+      } catch {
+        // Offline software_update_rollback does not auto-start the runtime.
+      }
+      if (runtime.isBackendReady()) {
+        return { ok: true, recovered: true };
+      }
+    }
+    const started = await startAndSyncManagedRuntime();
+    return { ok: true, recovered: started.recovered };
+  }
+
+  return { ok: false, recovered: false };
+}
+
+export async function reinstallAndSyncManagedRuntime(): Promise<{ ok: boolean; recovered: boolean }> {
+  const desktop = typeof window === "undefined" ? undefined : window.hermesDesktop;
+  if (!desktop?.reinstallManagedRuntime) return { ok: false, recovered: false };
+  const res = await desktop.reinstallManagedRuntime();
+  if (!res.ok) {
+    runtime.applyRuntimeControlResult(res);
+    return { ok: false, recovered: false };
+  }
+  if (res.backendReady) {
+    if (typeof desktop.refreshGatewayUrl === "function") {
+      await desktop.refreshGatewayUrl();
+      if (runtime.isBackendReady()) {
+        return { ok: true, recovered: true };
+      }
+    } else {
+      runtime.applyRuntimeControlResult(res);
+      return { ok: true, recovered: true };
+    }
+  }
+  const started = await startAndSyncManagedRuntime();
+  return { ok: true, recovered: started.recovered };
 }
 
 function getProxyBridge(): Partial<NetworkProxyBridge> | null {
