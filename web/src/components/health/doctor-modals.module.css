@@ -1,0 +1,121 @@
+.modalContent {
+  width: min(640px, calc(100vw - 32px));
+  max-width: min(640px, calc(100vw - 32px));
+  box-shadow: none;
+}
+
+.modalTitleWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-1);
+  min-width: 0;
+}
+
+.modalTitle {
+  margin: 0;
+  font-size: var(--h-font-size-lg);
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.modalSub {
+  margin: 0;
+  font-family: var(--h-font-mono);
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagPre {
+  margin: 0;
+  padding: var(--h-space-3);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-code);
+  font-family: var(--h-font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--h-text);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.yamlBox {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-code);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.yamlHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-2);
+  padding: var(--h-space-1) var(--h-space-3);
+  border-bottom: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+}
+
+.yamlPath {
+  font-family: var(--h-font-mono);
+  color: var(--h-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.yamlLines {
+  max-height: 360px;
+  overflow: auto;
+  padding: var(--h-space-1) 0;
+  font-family: var(--h-font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.yamlLine {
+  display: flex;
+  align-items: baseline;
+  padding: 0 var(--h-space-3);
+  white-space: pre;
+}
+
+.yamlLine[data-highlight="err"] {
+  background: var(--h-err-soft);
+}
+
+.yamlLn {
+  width: 36px;
+  flex-shrink: 0;
+  color: var(--h-text-4);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.yamlCode {
+  flex: 1;
+  color: var(--h-text);
+}
+
+.yamlErrTag {
+  margin-left: var(--h-space-3);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-xs);
+  color: var(--h-err);
+  font-weight: 550;
+}
+
+.modalNote {
+  margin: var(--h-space-3) 0 0;
+  font-size: var(--h-font-size-sm);
+  color: var(--h-text-2);
+  line-height: 1.55;
+}
