@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
@@ -385,5 +385,126 @@ describe("HistoryRoute 5-state semantic icons", () => {
     fireEvent.click(screen.getByRole("button", { name: "批量操作" }));
     expect(screen.getByRole("button", { name: "全选筛选结果" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "退出批量操作" })).toBeTruthy();
+  });
+
+  it("H323: 消费 /history?profile=<非默认档案> 与 __all__，非法档案安全回退，切 Tab 同步 URL 且不干扰 workspace", () => {
+    vi.spyOn(desktopRuntime, "isManaged").mockReturnValue(true);
+    setProfileCustomLabel("researcher", "研究员");
+    setProfileCustomLabel("reviewer", "审稿人");
+    state.profiles = [
+      { name: "default" },
+      { name: "researcher" },
+      { name: "reviewer" },
+    ];
+    state.sessionsByProfile = {
+      default: [session("def-1", "默认档案任务", { profile: "default" })],
+      researcher: [session("res-1", "研究员专题调研", { profile: "researcher" })],
+      reviewer: [session("rev-1", "审稿人终审记录", { profile: "reviewer" })],
+    };
+
+    // 1. 直接打开 /history?profile=researcher：展示研究员会话并高亮对应 Tab
+    renderHistory("/history?profile=researcher");
+    expect(screen.getByText("研究员专题调研")).toBeTruthy();
+    expect(screen.queryByText("默认档案任务")).toBeNull();
+    expect(screen.getByRole("tab", { name: "研究员" }).getAttribute("aria-selected")).toBe("true");
+
+    // 2. 切到全部档案与默认档案时同步更新/清理 URL 中的 profile 参数
+    fireEvent.click(screen.getByRole("tab", { name: "全部档案" }));
+    expect(screen.getByTestId("search").textContent).toBe("?profile=__all__");
+    expect(screen.getByText("默认档案任务")).toBeTruthy();
+    expect(screen.getByText("研究员专题调研")).toBeTruthy();
+    expect(screen.getByText("审稿人终审记录")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "默认档案" }));
+    expect(screen.getByTestId("search").textContent).toBe("");
+    expect(screen.getByText("默认档案任务")).toBeTruthy();
+    expect(screen.queryByText("研究员专题调研")).toBeNull();
+
+    cleanup();
+
+    // 3. ?profile=__all__ 初始直达全部档案
+    renderHistory("/history?profile=__all__");
+    expect(screen.getByRole("tab", { name: "全部档案" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("默认档案任务")).toBeTruthy();
+    expect(screen.getByText("研究员专题调研")).toBeTruthy();
+
+    cleanup();
+
+    // 4. 非法 profile 参数不落空，安全回退到当前活跃档案（default）
+    renderHistory("/history?profile=deleted-ghost");
+    expect(screen.getByText("默认档案任务")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "默认档案" }).getAttribute("aria-selected")).toBe("true");
+
+    cleanup();
+
+    // 5. 同时带 ?workspace= 与 ?profile= 时，切换档案 Tab 不干扰 workspace 参数
+    const wsPath = "/proj/demo";
+    rememberSessionWorkspace("res-1", wsPath, "researcher");
+    rememberSessionWorkspace("rev-1", wsPath, "reviewer");
+    renderHistory(`/history?workspace=${encodeURIComponent(wsPath)}&profile=researcher`);
+    expect(screen.getByText("研究员专题调研")).toBeTruthy();
+    expect(screen.queryByText("审稿人终审记录")).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "审稿人" }));
+    expect(screen.getByText("审稿人终审记录")).toBeTruthy();
+    const afterSwitchParams = new URLSearchParams(screen.getByTestId("search").textContent || "");
+    expect(afterSwitchParams.get("workspace")).toBe(wsPath);
+    expect(afterSwitchParams.get("profile")).toBe("reviewer");
+
+    fireEvent.click(screen.getByRole("tab", { name: "默认档案" }));
+    const afterResetParams = new URLSearchParams(screen.getByTestId("search").textContent || "");
+    expect(afterResetParams.get("workspace")).toBe(wsPath);
+    expect(afterResetParams.get("profile")).toBeNull();
+  });
+
+  it("H323: profiles 延迟加载就绪及路由 URL 变更时均正确同步 ?profile=", () => {
+    vi.spyOn(desktopRuntime, "isManaged").mockReturnValue(true);
+    setProfileCustomLabel("researcher", "研究员");
+    setProfileCustomLabel("reviewer", "审稿人");
+    state.sessionsByProfile = {
+      default: [session("def-1", "默认档案任务", { profile: "default" })],
+      researcher: [session("res-1", "研究员专题调研", { profile: "researcher" })],
+      reviewer: [session("rev-1", "审稿人终审记录", { profile: "reviewer" })],
+    };
+    state.profiles = [];
+
+    function NavControls() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => navigate("/history?profile=reviewer")}>
+          跳去审稿人历史
+        </button>
+      );
+    }
+
+    const qc = new QueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/history?profile=researcher"]}>
+          <CurrentSearch />
+          <NavControls />
+          <HistoryRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // profiles 加载完成后自动生效到 URL 指定的 researcher
+    state.profiles = [{ name: "default" }, { name: "researcher" }, { name: "reviewer" }];
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/history?profile=researcher"]}>
+          <CurrentSearch />
+          <NavControls />
+          <HistoryRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("研究员专题调研")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "研究员" }).getAttribute("aria-selected")).toBe("true");
+
+    // 已挂载状态下 URL ?profile= 变更时同步切换
+    fireEvent.click(screen.getByRole("button", { name: "跳去审稿人历史" }));
+    expect(screen.getByText("审稿人终审记录")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "审稿人" }).getAttribute("aria-selected")).toBe("true");
   });
 });

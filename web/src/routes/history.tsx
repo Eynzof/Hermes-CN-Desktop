@@ -167,7 +167,19 @@ export function HistoryRoute() {
     () => (profilesQuery.data ?? []).map((profile) => profile.name).filter(Boolean),
     [profilesQuery.data],
   );
-  const [pickedListProfile, setPickedListProfile] = useState<string | null>(null);
+  const urlProfile = searchParams.get("profile")?.trim() || null;
+  const [pickedListProfile, setPickedListProfile] = useState<string | null>(urlProfile);
+  useEffect(() => setPickedListProfile(urlProfile), [urlProfile]);
+  const selectListProfile = useCallback((nextProfile: string | null) => {
+    setPickedListProfile(nextProfile);
+    setOpenMenuKey(null);
+    setSelectedSessionKeys(new Set());
+    if (urlProfile === nextProfile) return;
+    const next = new URLSearchParams(searchParams);
+    if (nextProfile) next.set("profile", nextProfile);
+    else next.delete("profile");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, urlProfile]);
   const canPickProfile = runtime.isManaged() && profileNames.length > 1;
   const isAllProfiles = canPickProfile && pickedListProfile === ALL_PROFILES_SCOPE;
   const listProfile = isAllProfiles
@@ -831,11 +843,7 @@ export function HistoryRoute() {
                 className={s.segItem}
                 data-active={isAllProfiles ? "true" : undefined}
                 title="查看全部档案的对话历史"
-                onClick={() => {
-                  setPickedListProfile(ALL_PROFILES_SCOPE);
-                  setOpenMenuKey(null);
-                  setSelectedSessionKeys(new Set());
-                }}
+                onClick={() => selectListProfile(ALL_PROFILES_SCOPE)}
               >
                 全部档案
               </button>
@@ -852,11 +860,7 @@ export function HistoryRoute() {
                     data-active={!isAllProfiles && listProfile === name ? "true" : undefined}
                     data-profile-slug={name}
                     title={name === activeProfile ? `当前档案 ${formatted}` : `档案 ${formatted} 的对话`}
-                    onClick={() => {
-                      setPickedListProfile(name === activeProfile ? null : name);
-                      setOpenMenuKey(null);
-                      setSelectedSessionKeys(new Set());
-                    }}
+                    onClick={() => selectListProfile(name === activeProfile ? null : name)}
                   >
                     {display.label}
                   </button>
@@ -931,7 +935,7 @@ export function HistoryRoute() {
               actions={
                 <>
                   {canPickProfile && !isAllProfiles && listProfile !== activeProfile ? (
-                    <Button variant="outline" onClick={() => setPickedListProfile(null)}>
+                    <Button variant="outline" onClick={() => selectListProfile(null)}>
                       返回「{profileDisplay.resolve(activeProfile).label}」
                     </Button>
                   ) : null}

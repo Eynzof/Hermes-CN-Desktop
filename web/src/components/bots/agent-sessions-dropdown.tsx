@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
@@ -11,6 +11,7 @@ import {
   NavAgentIcon,
   NavNewChatIcon,
 } from "@hermes/icons";
+import { isClosedHomeDraft } from "@/components/app-shell/workbench-chat-helpers";
 import { SessionStatusIcon } from "@/components/session-status-icon";
 import { fetchSessionsList, sessionRecency } from "@/hooks/use-sessions";
 import {
@@ -44,7 +45,7 @@ import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { subagentsBySessionAtom } from "@/stores/subagents";
-import { activeProfileAtom } from "@/stores/ui";
+import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 import { resolveAgentLiveStatus } from "./agent-roster-section";
 import s from "./agent-sessions-dropdown.module.css";
 
@@ -70,24 +71,20 @@ export function isAgentCanonicalSessionRow(
   session: SessionSummary,
   profileName: string,
   canonical: CanonicalChat | null,
-  isAgent: boolean,
 ): boolean {
-  if (canonical) {
-    if (
-      sessionIdMatches(canonical.id, session.id) ||
-      sessionIdMatches(canonical.resolvedId, session.id)
-    ) {
-      return true;
-    }
+  // 仅当顶部已置顶展示常驻对话时才从普通列表中去重，避免新常驻在名册 15s 轮询回填前短暂隐身。
+  if (!canonical) return false;
+  if (
+    sessionIdMatches(canonical.id, session.id) ||
+    sessionIdMatches(canonical.resolvedId, session.id)
+  ) {
+    return true;
   }
   const remembered = rememberedAgentCanonicalSession(profileName);
   if (remembered && sessionIdMatches(remembered, session.id)) {
     return true;
   }
-  if ((isAgent || canonical) && session.title === BOT_CHAT_TITLE) {
-    return true;
-  }
-  return false;
+  return session.title === BOT_CHAT_TITLE;
 }
 
 function statusCaptionOf(visualState: SessionVisualState): string | null {
@@ -109,15 +106,16 @@ export function AgentSessionsDropdown({
   profileName,
   label,
   canonical,
-  isAgent,
   agent,
 }: AgentSessionsDropdownProps) {
   const navigate = useNavigate();
   const panelId = useId();
   const [expanded, setExpanded] = useState(false);
   const [visibleCount, setVisibleCount] = useState(AGENT_SESSIONS_DEFAULT_VISIBLE);
+  const [retryingError, setRetryingError] = useState<unknown>(null);
 
   const activeProfile = useAtomValue(activeProfileAtom);
+  const setActiveSessionId = useSetAtom(activeSessionIdAtom);
   const setNewChatProfile = useSetAtom(newChatProfileAtom);
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
@@ -147,6 +145,12 @@ export function AgentSessionsDropdown({
     enabled: expanded,
   });
 
+  useEffect(() => {
+    if (sessionsQuery.data || (!sessionsQuery.isFetching && !sessionsQuery.isError)) {
+      setRetryingError(null);
+    }
+  }, [sessionsQuery.data, sessionsQuery.isError, sessionsQuery.isFetching]);
+
   const { regularSessions, regularTotal, totalCount } = useMemo(() => {
     const data = sessionsQuery.data;
     if (!data) {
@@ -161,7 +165,8 @@ export function AgentSessionsDropdown({
       .filter(
         (session) =>
           !session.archived &&
-          !isAgentCanonicalSessionRow(session, profileName, canonical, isAgent),
+          !isClosedHomeDraft(session) &&
+          !isAgentCanonicalSessionRow(session, profileName, canonical),
       )
       .sort((a, b) => sessionRecency(b) - sessionRecency(a));
     const excludedInPage = raw.length - filtered.length;
@@ -171,7 +176,7 @@ export function AgentSessionsDropdown({
       regularTotal: computedRegularTotal,
       totalCount: computedRegularTotal + (canonical ? 1 : 0),
     };
-  }, [canonical, isAgent, profileName, sessionsQuery.data]);
+  }, [canonical, profileName, sessionsQuery.data]);
 
   const titleOverrides = useMemo(
     () => (expanded ? readSessionTitleOverrides() : {}),
@@ -211,11 +216,24 @@ export function AgentSessionsDropdown({
     Boolean(canonical) &&
     regularSessions.length === 0;
 
+  const activeError =
+    !sessionsQuery.data
+      ? (sessionsQuery.error ?? (sessionsQuery.isFetching ? retryingError : null))
+      : null;
+
   const handleToggle = () => {
     setExpanded((prev) => {
-      if (prev) setVisibleCount(AGENT_SESSIONS_DEFAULT_VISIBLE);
+      if (prev) {
+        setVisibleCount(AGENT_SESSIONS_DEFAULT_VISIBLE);
+        setRetryingError(null);
+      }
       return !prev;
     });
+  };
+
+  const handleRetry = () => {
+    setRetryingError(sessionsQuery.error ?? retryingError);
+    void sessionsQuery.refetch();
   };
 
   const handleOpenCanonical = () => {
@@ -225,11 +243,13 @@ export function AgentSessionsDropdown({
       [canonical.id, profileName],
       [canonical.resolvedId, profileName],
     ]);
+    setActiveSessionId(canonical.resolvedId);
     navigate(sessionRoute(canonical.resolvedId, profileName));
   };
 
   const handleOpenSession = (session: SessionSummary) => {
     rememberSessionProfile(session.id, profileName);
+    setActiveSessionId(session.id);
     navigate(sessionRoute(session.id, profileName));
   };
 
@@ -359,23 +379,24 @@ export function AgentSessionsDropdown({
             </div>
           ) : null}
 
-          {sessionsQuery.isLoading && !sessionsQuery.data ? (
-            <div className={s.stateRow} role="status">
-              <LoadingIndicator size="xs" />
-              <span>正在读取对话列表…</span>
-            </div>
-          ) : sessionsQuery.isError && !sessionsQuery.data ? (
+          {activeError ? (
             <div className={s.errorRow} role="alert">
               <span className={s.errorText}>
-                {formatOperationError(sessionsQuery.error, "读取对话列表")}
+                {formatOperationError(activeError, "读取对话列表")}
               </span>
               <Button
                 size="xs"
                 variant="outline"
-                onClick={() => void sessionsQuery.refetch()}
+                loading={sessionsQuery.isFetching}
+                onClick={handleRetry}
               >
                 重试
               </Button>
+            </div>
+          ) : sessionsQuery.isLoading && !sessionsQuery.data ? (
+            <div className={s.stateRow} role="status">
+              <LoadingIndicator size="xs" />
+              <span>正在读取对话列表…</span>
             </div>
           ) : isCompletelyEmpty ? (
             <div className={s.emptyBox}>

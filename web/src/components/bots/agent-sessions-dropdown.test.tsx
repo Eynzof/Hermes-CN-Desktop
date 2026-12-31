@@ -11,7 +11,7 @@ import {
   newChatProfileAtom,
   setExplicitProfileRouting,
 } from "@/lib/session-profile";
-import { activeProfileAtom } from "@/stores/ui";
+import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 
 const h = vi.hoisted(() => ({
   fetchSessionsList: vi.fn(),
@@ -108,6 +108,7 @@ beforeEach(() => {
   setExplicitProfileRouting(true);
   const store = getDefaultStore();
   store.set(activeProfileAtom, "default");
+  store.set(activeSessionIdAtom, null);
   store.set(newChatProfileAtom, null);
 });
 
@@ -258,14 +259,16 @@ describe("AgentSessionsDropdown", () => {
     expect(regularRows[0]!.textContent).toContain("最新 行业分析草稿");
     expect(regularRows[1]!.textContent).toContain("较早的资料整理");
 
-    // 点击普通会话：携带 ?profile=researcher 导航，不切换右上角全局档案
+    // 点击普通会话：携带 ?profile=researcher 导航，同步写入 activeSessionIdAtom 且不切换右上角全局档案
     fireEvent.click(regularRows[0]!);
     expect(screen.getByTestId("location").textContent).toBe("/tasks/newest-chat?profile=researcher");
+    expect(getDefaultStore().get(activeSessionIdAtom)).toBe("newest-chat");
     expect(getDefaultStore().get(activeProfileAtom)).toBe("default");
 
-    // 点击常驻会话：携带 ?profile=researcher 跳转到 resolvedId
+    // 点击常驻会话：携带 ?profile=researcher 跳转到 resolvedId 并同步写入 activeSessionIdAtom
     fireEvent.click(canonicalRow);
     expect(screen.getByTestId("location").textContent).toBe("/tasks/canon-tip?profile=researcher");
+    expect(getDefaultStore().get(activeSessionIdAtom)).toBe("canon-tip");
     expect(getDefaultStore().get(activeProfileAtom)).toBe("default");
   });
 
@@ -372,15 +375,16 @@ describe("AgentSessionsDropdown", () => {
     expect(screen.getByTestId("location").textContent).toBe("/");
   });
 
-  it("请求失败时展示中文化失败提示（不直出英文原错）并支持点击重试恢复", async () => {
+  it("请求失败时展示中文化失败提示（不直出英文原错），重试期间显示加载态防连点并恢复", async () => {
+    let resolveRetry!: (val: SessionsResponse) => void;
     h.fetchSessionsList
       .mockRejectedValueOnce(new Error("HTTP 502: Bad Gateway"))
-      .mockResolvedValueOnce({
-        sessions: [makeSession({ id: "recovered-1", title: "重试后加载的对话" })],
-        total: 1,
-        limit: AGENT_SESSIONS_FETCH_LIMIT,
-        offset: 0,
-      });
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionsResponse>((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
 
     renderDropdown({ profileName: "reviewer", label: "审稿人" });
     fireEvent.click(screen.getByTestId("agent-sessions-toggle-reviewer"));
@@ -389,12 +393,82 @@ describe("AgentSessionsDropdown", () => {
     expect(alert.textContent).not.toContain("Bad Gateway");
     expect(alert.textContent).toContain("读取对话列表");
 
-    const retryBtn = within(alert).getByRole("button", { name: "重试" });
+    const retryBtn = within(alert).getByRole("button", { name: "重试" }) as HTMLButtonElement;
     fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(retryBtn.disabled).toBe(true);
+      expect(retryBtn.getAttribute("aria-busy")).toBe("true");
+    });
+
+    await act(async () => {
+      resolveRetry({
+        sessions: [makeSession({ id: "recovered-1", title: "重试后加载的对话" })],
+        total: 1,
+        limit: AGENT_SESSIONS_FETCH_LIMIT,
+        offset: 0,
+      });
+    });
 
     await waitFor(() => {
       expect(screen.getByText("重试后加载的对话")).toBeTruthy();
     });
     expect(h.fetchSessionsList).toHaveBeenCalledTimes(2);
+  });
+
+  it("过滤 isClosedHomeDraft 废弃空草稿且不计入总数；canonical 为空时不盲目隐藏 Bot Chat", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    h.fetchSessionsList.mockResolvedValue({
+      sessions: [
+        makeSession({
+          id: "local-draft-1",
+          source: "gui",
+          title: null,
+          preview: "",
+          started_at: nowSec - 600,
+          ended_at: nowSec - 590,
+          last_active: nowSec - 590,
+          end_reason: "client_close",
+          is_active: false,
+          message_count: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          archived: false,
+        }),
+        makeSession({
+          id: "fresh-bot-chat",
+          title: BOT_CHAT_TITLE,
+          preview: "新建常驻首条消息",
+          last_active: nowSec - 120,
+        }),
+        makeSession({
+          id: "normal-1",
+          title: "常规任务对话",
+          last_active: nowSec - 240,
+        }),
+      ],
+      total: 3,
+      limit: AGENT_SESSIONS_FETCH_LIMIT,
+      offset: 0,
+    });
+
+    renderDropdown({
+      profileName: "researcher",
+      label: "资料研究员",
+      canonical: null,
+      isAgent: true,
+    });
+    fireEvent.click(screen.getByTestId("agent-sessions-toggle-researcher"));
+
+    await waitFor(() => {
+      expect(screen.getByText("常规任务对话")).toBeTruthy();
+    });
+
+    // 废弃空草稿被过滤且从总数中扣除（3 - 1 = 2）
+    expect(screen.queryByTestId("agent-regular-session-researcher-local-draft-1")).toBeNull();
+    expect(screen.getByTestId("agent-sessions-toggle-researcher").textContent).toContain("对话 · 2 条");
+
+    // canonical 为 null 时，名册尚未回填的 Bot Chat 不应隐身
+    expect(screen.getByTestId("agent-regular-session-researcher-fresh-bot-chat")).toBeTruthy();
   });
 });
