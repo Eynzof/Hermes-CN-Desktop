@@ -551,4 +551,18 @@ describe("McpRoute local MCP auto-discovery & checkbox import (H240)", () => {
       expect(settled.textContent).not.toContain("正在后台重新载入");
     });
   });
+
+  it("opens per-server tool selector drawer from card button and unmounts cleanly on profile switch", async () => {
+    const { store } = renderMcpRoute("profile-a");
+
+    fireEvent.click(screen.getByRole("button", { name: /管理已启用工具/ }));
+    expect(await screen.findByTestId("mcp-tools-drawer")).toBeTruthy();
+
+    await act(async () => {
+      store.set(activeProfileAtom, "profile-b");
+    });
+
+    expect(screen.queryByTestId("mcp-tools-drawer")).toBeNull();
+    expect(screen.getByText("srv-b")).toBeTruthy();
+  });
 });

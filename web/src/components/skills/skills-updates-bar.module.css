@@ -1,0 +1,29 @@
+.updatesCountBadge {
+  height: 16px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-info-soft);
+  color: var(--h-info);
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.bannerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scopeRail {
+  padding: 12px 24px 0;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

@@ -12,6 +12,17 @@ const hookState = vi.hoisted(() => ({
   error: null as Error | null,
   refetch: vi.fn(),
   installMutateAsync: vi.fn(),
+  fetchJSON: vi.fn(),
+  postJSON: vi.fn(),
+}));
+
+vi.mock("@/lib/transport", () => ({
+  fetchJSON: (...args: unknown[]) => hookState.fetchJSON(...args),
+  postJSON: (...args: unknown[]) => hookState.postJSON(...args),
+}));
+
+vi.mock("@/hooks/use-commands-catalog", () => ({
+  invalidateCommandsCatalogCache: vi.fn(),
 }));
 
 vi.mock("@/hooks/use-skills", () => ({
@@ -53,6 +64,41 @@ function officialSkill(overrides: Partial<OfficialSkillItem>): OfficialSkillItem
   };
 }
 
+function setupSafeReviewTransport() {
+  hookState.fetchJSON.mockImplementation(async (path: string) => {
+    if (path.includes("/api/skills/hub/preview")) {
+      return {
+        name: "skill-a",
+        identifier: "official/devops/skill-a",
+        source: "official",
+        skill_md: "# Official skill",
+        files: ["SKILL.md"],
+      };
+    }
+    if (path.includes("/api/skills/hub/scan")) {
+      return {
+        name: "skill-a",
+        identifier: "official/devops/skill-a",
+        source: "official",
+        trust_level: "builtin",
+        verdict: "safe",
+        summary: "clean scan",
+        policy: "allow",
+        policy_reason: "Allowed",
+        findings: [],
+        severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+}
+
+async function openReviewAndConfirmInstall(skillName: string) {
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`审查并安装 ${skillName}`) }));
+  await screen.findByText("静态安全扫描通过");
+  fireEvent.click(screen.getByRole("button", { name: "确认安装" }));
+}
+
 afterEach(() => {
   cleanup();
   __resetOfflineOfficialInstallStoreForTests();
@@ -64,6 +110,8 @@ afterEach(() => {
   hookState.error = null;
   hookState.refetch.mockReset();
   hookState.installMutateAsync.mockReset();
+  hookState.fetchJSON.mockReset();
+  hookState.postJSON.mockReset();
 });
 
 describe("OfflineOfficialSkillsPanel", () => {
@@ -90,8 +138,8 @@ describe("OfflineOfficialSkillsPanel", () => {
     expect(screen.queryByText(/离线|Offline Official Skills|Core cn\.17/)).toBeNull();
     expect(screen.getByText("k8s-debug")).toBeTruthy();
     expect(screen.getByText("sql-tuning")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /启用 k8s-debug/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /启用 sql-tuning/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /审查并安装 k8s-debug/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /审查并安装 sql-tuning/ })).toBeNull();
     expect(screen.getAllByText("已启用").length).toBeGreaterThanOrEqual(1);
 
     // Filter by category
@@ -109,6 +157,7 @@ describe("OfflineOfficialSkillsPanel", () => {
   });
 
   it("tracks per-skill installing state scoped by profile and surfaces success / error feedback", async () => {
+    setupSafeReviewTransport();
     hookState.skills = [
       officialSkill({ name: "skill-a", identifier: "official/devops/skill-a", installed: false }),
       officialSkill({ name: "skill-b", identifier: "official/devops/skill-b", installed: false }),
@@ -121,10 +170,10 @@ describe("OfflineOfficialSkillsPanel", () => {
 
     const { rerender } = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
 
-    const btnA = screen.getByRole("button", { name: /启用 skill-a/ }) as HTMLButtonElement;
-    const btnB = screen.getByRole("button", { name: /启用 skill-b/ }) as HTMLButtonElement;
+    const btnA = screen.getByRole("button", { name: /审查并安装 skill-a/ }) as HTMLButtonElement;
+    const btnB = screen.getByRole("button", { name: /审查并安装 skill-b/ }) as HTMLButtonElement;
 
-    fireEvent.click(btnA);
+    await openReviewAndConfirmInstall("skill-a");
 
     await waitFor(() => expect(btnA.disabled).toBe(true));
     expect(btnB.disabled).toBe(false);
@@ -133,9 +182,10 @@ describe("OfflineOfficialSkillsPanel", () => {
       profile: "default",
     });
 
-    // Switching profile mid-install must NOT lock skill-a under "work"
+    // Switching profile mid-install must NOT lock skill-a under "work" and closes default's modal
     rerender(<OfflineOfficialSkillsPanel profileOverride="work" />);
-    const workBtnA = screen.getByRole("button", { name: /启用 skill-a/ }) as HTMLButtonElement;
+    expect(screen.queryByTestId("skill-review-modal")).toBeNull();
+    const workBtnA = screen.getByRole("button", { name: /审查并安装 skill-a/ }) as HTMLButtonElement;
     expect(workBtnA.disabled).toBe(false);
 
     // Switch back to default and resolve
@@ -166,6 +216,7 @@ describe("OfflineOfficialSkillsPanel", () => {
   });
 
   it("shows readable error feedback when install fails (409 conflict / 404 older Core)", async () => {
+    setupSafeReviewTransport();
     hookState.skills = [
       officialSkill({ name: "skill-a", identifier: "official/devops/skill-a", installed: false }),
     ];
@@ -174,14 +225,21 @@ describe("OfflineOfficialSkillsPanel", () => {
     );
 
     render(<OfflineOfficialSkillsPanel profileOverride="work" />);
-    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
+    await openReviewAndConfirmInstall("skill-a");
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("skill-a");
-    expect(alert.textContent).toContain("Target directory already exists");
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      const matched = alerts.find(
+        (el) =>
+          el.textContent?.includes("skill-a") &&
+          el.textContent?.includes("Target directory already exists"),
+      );
+      expect(matched).toBeTruthy();
+    });
   });
 
   it("keeps in-flight install disabled across tab unmount/remount so duplicate POST never fires (P1-2)", async () => {
+    setupSafeReviewTransport();
     hookState.skills = [
       officialSkill({ name: "skill-a", identifier: "official/devops/skill-a", installed: false }),
     ];
@@ -191,14 +249,14 @@ describe("OfflineOfficialSkillsPanel", () => {
     );
 
     const view = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
-    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
+    await openReviewAndConfirmInstall("skill-a");
     expect(hookState.installMutateAsync).toHaveBeenCalledTimes(1);
 
     // Simulate switching away to "我的技能" (unmount) and back (remount) while POST is still pending
     view.unmount();
     render(<OfflineOfficialSkillsPanel profileOverride="default" />);
 
-    const remountedBtn = screen.getByRole("button", { name: /启用 skill-a/ }) as HTMLButtonElement;
+    const remountedBtn = screen.getByRole("button", { name: /审查并安装 skill-a/ }) as HTMLButtonElement;
     expect(remountedBtn.disabled).toBe(true);
     fireEvent.click(remountedBtn);
     expect(hookState.installMutateAsync).toHaveBeenCalledTimes(1);
@@ -215,6 +273,7 @@ describe("OfflineOfficialSkillsPanel", () => {
   });
 
   it("isolates install feedback per profile so late profile A resolution never erases profile B notice (P1-2)", async () => {
+    setupSafeReviewTransport();
     hookState.skills = [
       officialSkill({ name: "skill-a", identifier: "official/devops/skill-a", installed: false }),
     ];
@@ -228,11 +287,11 @@ describe("OfflineOfficialSkillsPanel", () => {
     });
 
     const { rerender } = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
-    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
+    await openReviewAndConfirmInstall("skill-a");
 
     // Switch to work and install same skill; work resolves first
     rerender(<OfflineOfficialSkillsPanel profileOverride="work" />);
-    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
+    await openReviewAndConfirmInstall("skill-a");
 
     resolveWork({
       ok: true,

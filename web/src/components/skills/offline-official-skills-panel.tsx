@@ -1,16 +1,19 @@
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   ChatSearchIcon,
   CtrlCheckIcon,
-  CtrlPlusIcon,
   ImRefreshIcon,
   SysInfoIcon,
+  SysShieldIcon,
 } from "@hermes/icons";
 import type { OfficialSkillItem } from "@hermes/protocol";
 import { Alert, Badge, Button, LoadingState } from "@hermes/shared-ui";
+import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useInstallOfficialSkill, useOfficialOfflineSkills } from "@/hooks/use-skills";
 import { explicitProfile } from "@/lib/session-profile";
+import { runSkillHubUninstall } from "@/lib/skill-review";
 import {
   categoryTranslations,
   translateCategory,
@@ -24,6 +27,8 @@ import {
   useOfflineInstallSnapshot,
 } from "./offline-official-install-store";
 import { formatOfficialSkillInstallError } from "./skill-errors";
+import { SkillReviewModal, type SkillReviewTarget } from "./skill-review-modal";
+import { useSkillHubUpdatesController } from "./skills-updates-bar";
 import s from "./offline-official-skills-panel.module.css";
 
 type InstallFilter = "all" | "available" | "installed";
@@ -37,16 +42,27 @@ export function OfflineOfficialSkillsPanel({
   profileOverride,
   onOpenInstalledSkill,
 }: OfflineOfficialSkillsPanelProps) {
+  const queryClient = useContext(QueryClientContext);
   const activeProfile = useActiveProfileName();
   const targetProfile = explicitProfile(profileOverride || activeProfile);
 
   const catalogQuery = useOfficialOfflineSkills(profileOverride);
   const installMutation = useInstallOfficialSkill(profileOverride);
   const { inFlightKeys, feedbackByProfile } = useOfflineInstallSnapshot();
+  const updatesCtrl = useSkillHubUpdatesController(targetProfile);
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<InstallFilter>("all");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const [reviewState, setReviewState] = useState<{
+    profile: string;
+    item: OfficialSkillItem;
+    target: SkillReviewTarget;
+  } | null>(null);
+  const [uninstallingId, setUninstallingId] = useState<string | null>(null);
+
+  const activeReview =
+    reviewState && reviewState.profile === targetProfile ? reviewState : null;
 
   const skills = useMemo<OfficialSkillItem[]>(
     () => (catalogQuery.data?.supported ? catalogQuery.data.skills : []),
@@ -125,6 +141,9 @@ export function OfflineOfficialSkillsPanel({
     const otherProfile = owner !== explicitProfile(activeProfile);
     try {
       const result = await work;
+      setReviewState((prev) =>
+        prev && prev.profile === owner && prev.item.identifier === item.identifier ? null : prev,
+      );
       setOfflineInstallFeedback(owner, {
         tone: result.already_installed ? "info" : "success",
         text: result.already_installed
@@ -137,10 +156,49 @@ export function OfflineOfficialSkillsPanel({
         installedSkillName: result.name || item.name,
       });
     } catch (error) {
+      const formatted = formatOfficialSkillInstallError(displayName, error);
       setOfflineInstallFeedback(owner, {
         tone: "danger",
-        text: formatOfficialSkillInstallError(displayName, error),
+        text: formatted,
       });
+      throw new Error(formatted);
+    }
+  };
+
+  const handleUninstall = async (target: SkillReviewTarget) => {
+    const owner = targetProfile;
+    if (uninstallingId) return;
+    setUninstallingId(target.identifier);
+    clearOfflineInstallFeedback(owner);
+    try {
+      const res = await runSkillHubUninstall(target.name, owner);
+      invalidateCommandsCatalogCache();
+      updatesCtrl.removeUpdateByName(target.name, target.identifier);
+      if (queryClient) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["skills"] }),
+          queryClient.invalidateQueries({ queryKey: ["skills-hub"] }),
+        ]);
+      } else {
+        void catalogQuery.refetch();
+      }
+      setReviewState((prev) =>
+        prev && prev.profile === owner && prev.target.identifier === target.identifier ? null : prev,
+      );
+      setOfflineInstallFeedback(owner, {
+        tone: res.confirmed ? "success" : "info",
+        text: res.confirmed
+          ? `已从档案「${owner}」卸载「${target.title}」。`
+          : `「${target.title}」的卸载请求已提交，请稍后刷新查看。`,
+      });
+    } catch (error) {
+      setOfflineInstallFeedback(owner, {
+        tone: "danger",
+        text: `卸载「${target.title}」失败：${error instanceof Error ? error.message : "请稍后重试。"}`,
+      });
+      throw error;
+    } finally {
+      setUninstallingId((current) => (current === target.identifier ? null : current));
     }
   };
 
@@ -152,7 +210,7 @@ export function OfflineOfficialSkillsPanel({
         <div className={s.heroText}>
           <h1 className={s.heroTitle}>官方技能库</h1>
           <p className={s.heroDesc}>
-            随应用附带的官方扩展技能，启用后可在「我的技能」中管理。
+            随应用附带的官方扩展技能，点击任意技能即可先审查源码与静态安全扫描报告，再启用到当前档案。
           </p>
         </div>
         <div className={s.heroActions}>
@@ -304,8 +362,35 @@ export function OfflineOfficialSkillsPanel({
                 const tr = translateSkill(item.name, item.description);
                 const installing = isInstalling(item.identifier);
                 const cat = item.category || "general";
+                const updateEntry =
+                  updatesCtrl.updatesByIdentifier.get(item.identifier) ??
+                  updatesCtrl.updatesByIdentifier.get(item.name);
+                const hasUpdate = Boolean(item.installed && updateEntry);
+                const openReview = () => {
+                  setReviewState({
+                    profile: targetProfile,
+                    item,
+                    target: {
+                      identifier: item.identifier,
+                      name: item.name,
+                      title: tr.displayName,
+                      description: tr.description || item.description,
+                      source: item.source || "official",
+                      installedVersion: updateEntry?.installed_version,
+                      latestVersion: updateEntry?.latest_version,
+                      installed: Boolean(item.installed),
+                      hasUpdate,
+                    },
+                  });
+                };
+
                 return (
-                  <article key={item.identifier} className={s.card} role="listitem">
+                  <article
+                    key={item.identifier}
+                    className={`${s.card} ${s.cardInteractive}`}
+                    role="listitem"
+                    onClick={openReview}
+                  >
                     <div className={s.cardHead}>
                       <div className={s.cardTitleGroup}>
                         <h2 className={s.cardTitle}>{tr.displayName}</h2>
@@ -315,24 +400,33 @@ export function OfflineOfficialSkillsPanel({
                           </span>
                         ) : null}
                       </div>
-                      <div className={s.cardAction}>
-                        {item.installed ? (
+                      <div className={s.cardAction} onClick={(e) => e.stopPropagation()}>
+                        {hasUpdate ? (
+                          <Button
+                            variant="solid"
+                            tone="accent"
+                            size="sm"
+                            aria-label={`审查更新 ${item.name}`}
+                            onClick={openReview}
+                          >
+                            审查更新
+                          </Button>
+                        ) : item.installed ? (
                           <Badge tone="success" variant="soft" size="md">
                             <CtrlCheckIcon size={12} aria-hidden="true" />
                             已启用
                           </Badge>
                         ) : (
                           <Button
-                            variant="solid"
-                            tone="accent"
+                            variant="outline"
                             size="sm"
                             loading={installing}
                             disabled={installing}
-                            leadingIcon={installing ? undefined : <CtrlPlusIcon size={12} />}
-                            aria-label={`启用 ${item.name}`}
-                            onClick={() => void handleInstall(item)}
+                            leadingIcon={installing ? undefined : <SysShieldIcon size={12} />}
+                            aria-label={`审查并安装 ${item.name}`}
+                            onClick={openReview}
                           >
-                            {installing ? "启用中…" : "启用"}
+                            {installing ? "启用中…" : "审查并安装"}
                           </Button>
                         )}
                       </div>
@@ -355,6 +449,25 @@ export function OfflineOfficialSkillsPanel({
           )}
         </>
       )}
+
+      <SkillReviewModal
+        key={targetProfile}
+        open={Boolean(activeReview)}
+        target={activeReview?.target ?? null}
+        profile={targetProfile}
+        installing={Boolean(activeReview && isInstalling(activeReview.item.identifier))}
+        checkingUpdates={updatesCtrl.checking}
+        updating={updatesCtrl.updating}
+        uninstalling={Boolean(activeReview && uninstallingId === activeReview.target.identifier)}
+        onClose={() => setReviewState(null)}
+        onInstall={() => (activeReview ? handleInstall(activeReview.item) : undefined)}
+        onCheckUpdates={() => updatesCtrl.checkUpdates()}
+        onApplyUpdate={async () => {
+          await updatesCtrl.applyUpdates();
+          setReviewState(null);
+        }}
+        onUninstall={(target) => handleUninstall(target)}
+      />
     </section>
   );
 }

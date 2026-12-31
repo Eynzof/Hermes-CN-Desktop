@@ -13,7 +13,6 @@ import {
 } from "@hermes/icons";
 import type { SkillInfo } from "@hermes/protocol";
 import {
-  Alert,
   Button,
   LoadingState,
   PageTabs,
@@ -50,6 +49,12 @@ import {
   useSkillCopyDialog,
 } from "@/components/skills/use-skill-copy-dialog";
 import { OfflineOfficialSkillsPanel } from "@/components/skills/offline-official-skills-panel";
+import {
+  openSkillsDirectoryPath,
+  SkillsStatusBanners,
+  SkillsUpdatesBanner,
+  SkillsUpdatesTrigger,
+} from "@/components/skills/skills-updates-bar";
 import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
 import { isSkillDeletable, isUserSkill, skillDeleteBlockReason } from "@/lib/skill-origin";
 import {
@@ -297,28 +302,8 @@ export function SkillsRoute() {
 
   const openUserSkillsDirectory = async () => {
     setUserActionMessage(null);
-    if (!userSkillsPath) {
-      setUserActionMessage({ tone: "error", text: "还没读到当前档案的目录，请刷新后重试。" });
-      return;
-    }
-    if (!window.hermesDesktop?.openWorkspacePath) {
-      setUserActionMessage({ tone: "error", text: "网页版无法打开本机目录，请在桌面端操作。" });
-      return;
-    }
-    try {
-      const result = await window.hermesDesktop.openWorkspacePath({ path: userSkillsPath });
-      if (!result.ok) {
-        setUserActionMessage({
-          tone: "error",
-          text: result.body || result.statusText || "没能打开技能目录。",
-        });
-      }
-    } catch (error) {
-      setUserActionMessage({
-        tone: "error",
-        text: error instanceof Error ? error.message : "没能打开技能目录。",
-      });
-    }
+    const errMsg = await openSkillsDirectoryPath(userSkillsPath);
+    if (errMsg) setUserActionMessage(errMsg);
   };
 
   useEffect(() => {
@@ -448,6 +433,7 @@ export function SkillsRoute() {
           复制内置技能
         </Button>
       )}
+      <SkillsUpdatesTrigger profile={managedProfileName} />
       <Button
         type="button"
         variant="outline"
@@ -511,85 +497,32 @@ export function SkillsRoute() {
         </div>
       )}
 
-      {(visibleToggleErrors.length > 0 || visibleLockErrors.length > 0) &&
-        (tab === "builtin" || tab === "user") && (
-        <div className={s.scopeRail}>
-          <Alert
-            tone="error"
-            size="sm"
-            layout="inline"
-            actions={(
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  dismissToggleErrors();
-                  dismissLockErrors();
-                }}
-              >
-                关闭
-              </Button>
-            )}
-          >
-            {visibleToggleErrors.map((entry) => (
-              <div key={entry.key}>{entry.message}</div>
-            ))}
-            {visibleLockErrors.map((entry) => (
-              <div key={entry.key}>{entry.message}</div>
-            ))}
-          </Alert>
-        </div>
-      )}
+      <SkillsUpdatesBanner
+        profile={managedProfileName}
+        onUpdated={() => void refetch()}
+        onUninstalled={(msg) => {
+          setUserActionMessage(msg);
+          void refetch();
+        }}
+      />
 
-      {tab === "user" && userActionMessage && (
-        <div className={s.scopeRail}>
-          <Alert
-            tone={userActionMessage.tone}
-            size="sm"
-            layout="inline"
-            actions={(
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                {userActionMessage.tone === "ok" && Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath) && (
-                  <Button type="button" variant="outline" size="xs" onClick={() => void openUserSkillsDirectory()}>
-                    打开技能目录
-                  </Button>
-                )}
-                <Button type="button" variant="ghost" size="xs" onClick={() => setUserActionMessage(null)}>
-                  关闭
-                </Button>
-              </div>
-            )}
-          >
-            {userActionMessage.text}
-          </Alert>
-        </div>
-      )}
-
-      {isError && (Boolean(skills?.length) || Boolean(activeEditingTarget)) && (tab === "builtin" || tab === "user") && (
-        <div className={s.scopeRail}>
-          <Alert
-            tone="error"
-            size="sm"
-            layout="inline"
-            role="alert"
-            actions={(
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={isFetching}
-                loading={isFetching}
-                onClick={() => void refetch()}
-              >
-                重试
-              </Button>
-            )}
-          >
-            技能列表刷新失败：{error instanceof Error ? error.message : "未知错误"}
-          </Alert>
-        </div>
-      )}
+      <SkillsStatusBanners
+        tab={tab}
+        visibleToggleErrors={visibleToggleErrors}
+        visibleLockErrors={visibleLockErrors}
+        onDismissToggleAndLockErrors={() => {
+          dismissToggleErrors();
+          dismissLockErrors();
+        }}
+        userActionMessage={userActionMessage}
+        canOpenSkillsDir={Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath)}
+        onOpenUserSkillsDir={() => void openUserSkillsDirectory()}
+        onDismissUserActionMessage={() => setUserActionMessage(null)}
+        showStaleListError={isError && (Boolean(skills?.length) || Boolean(activeEditingTarget))}
+        listError={error}
+        isFetching={isFetching}
+        onRetryList={() => void refetch()}
+      />
 
       {/* 主体 */}
       {tab === "official" ? (
