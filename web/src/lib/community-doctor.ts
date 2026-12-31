@@ -176,6 +176,25 @@ function buildConfigIssuesCheck(inputs: CommunityDoctorInputs, canOpenLocal: boo
     };
   }
 
+  if (state.kind === "cancelled") {
+    return {
+      id: "config-issues",
+      group: "config",
+      name: "config.yaml 结构与字段校验",
+      status: "warn",
+      summary: "检测已取消，尚未完成配置扫描",
+      detail: "本次体检在配置文件扫描完成前被取消，可点击「重新体检」再次扫描。",
+      kv: [{ key: "配置文件", value: configPath, mono: true }],
+      actions: [
+        { id: "view-config", label: "查看配置文件", kind: "outline", icon: "file" },
+        { id: "navigate", label: "打开高级参数", kind: "outline", icon: "arrow", route: "/config" },
+        ...(canOpenLocal
+          ? [{ id: "open-config-dir" as const, label: "打开配置文件目录", kind: "outline" as const, icon: "folder" as const }]
+          : []),
+      ],
+    };
+  }
+
   if (state.kind === "unsupported") {
     return {
       id: "config-issues",
@@ -214,9 +233,16 @@ function buildConfigIssuesCheck(inputs: CommunityDoctorInputs, canOpenLocal: boo
     };
   }
 
-  const issues = state.issues;
+  const rawIssues = state.issues;
+  const issues = rawIssues.map((issue) => ({
+    ...issue,
+    message: redactDiagnosticText(issue.message),
+    hint: issue.hint ? redactDiagnosticText(issue.hint) : undefined,
+    fieldPath: issue.fieldPath ? redactLocalPath(issue.fieldPath) : undefined,
+  }));
   const errCount = issues.filter((i) => i.severity === "error").length;
   const warnCount = issues.filter((i) => i.severity === "warning").length;
+  const infoCount = issues.filter((i) => i.severity === "info").length;
 
   if (issues.length === 0) {
     return {
@@ -240,26 +266,31 @@ function buildConfigIssuesCheck(inputs: CommunityDoctorInputs, canOpenLocal: boo
     };
   }
 
+  const primaryRaw = rawIssues.find((i) => i.severity === "error") ?? rawIssues[0]!;
   const primary = issues.find((i) => i.severity === "error") ?? issues[0]!;
-  const target = resolveConfigIssueTarget(primary);
+  const target = resolveConfigIssueTarget(primaryRaw);
   const status: DoctorCheckStatus = errCount > 0 ? "err" : warnCount > 0 ? "warn" : "ok";
 
   const summary =
     issues.length === 1
-      ? `${redactDiagnosticText(primary.message)}${primary.line ? `（第 ${primary.line} 行）` : ""}`
+      ? `${primary.message}${primary.line ? `（第 ${primary.line} 行）` : ""}`
       : errCount > 0 && warnCount > 0
         ? `发现 ${errCount} 项配置错误、${warnCount} 项警告`
         : errCount > 0
           ? `发现 ${errCount} 项配置错误`
-          : `发现 ${warnCount} 项配置提醒`;
+          : warnCount > 0
+            ? `发现 ${warnCount} 项配置提醒`
+            : `发现 ${infoCount} 项配置提示`;
 
+  const statParts = [`${errCount} 项错误`, `${warnCount} 项警告`];
+  if (infoCount > 0) statParts.push(`${infoCount} 项提示`);
   const kv: DoctorKvEntry[] = [
     {
       key: "配置文件",
       value: primary.line ? `${configPath}（第 ${primary.line} 行）` : configPath,
       mono: true,
     },
-    { key: "统计", value: `${errCount} 项错误 · ${warnCount} 项警告` },
+    { key: "统计", value: statParts.join(" · ") },
   ];
   if (primary.fieldPath) {
     kv.push({ key: "首个定位字段", value: primary.fieldPath, mono: true });

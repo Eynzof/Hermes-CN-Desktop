@@ -35,6 +35,7 @@ export interface ConfigIssueItem {
 
 export type ConfigIssuesState =
   | { kind: "loading" }
+  | { kind: "cancelled" }
   | { kind: "unsupported" }
   | { kind: "error"; message: string }
   | { kind: "ready"; issues: ConfigIssueItem[] };
@@ -156,6 +157,8 @@ export interface CommunityDoctorInputs {
   skillsHubError: boolean;
   environmentCheck: EnvironmentCheckResult | undefined;
   environmentError: boolean;
+  /** True only while desktop environmentCheck is actively fetching and not cancelled. */
+  environmentFetching?: boolean;
   runtimeInfo: RuntimeInfo | undefined;
   storageEstimate?: StorageEstimateInfo | null;
   versionCheckState: VersionCheckState;

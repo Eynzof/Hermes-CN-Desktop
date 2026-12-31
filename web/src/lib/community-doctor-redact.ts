@@ -1,46 +1,77 @@
+import { redactCredentials, redactUserPaths } from "@/lib/debug-redact";
 import type { CommunityDoctorModel, DoctorCheckStatus } from "./community-doctor";
 
 const REDACTED = "[已脱敏]";
 
+// Windows drive-letter paths (handles C:\Users\..., C:\\Users\\..., c:\users\..., C:/Users/..., and spaced usernames)
+// Must run BEFORE Unix `/Users/` replacement so `C:/Users/Name/...` never degrades into `C:~/...`.
+const WIN_USER_HOME_RE =
+  /(^|[^A-Za-z0-9_])[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'`<>|;,)\]}]+(?: [^\\/\s"'`<>|;,)\]}]+(?=[\\/]))?/gi;
+const UNIX_USER_HOME_RE =
+  /(^|[^A-Za-z0-9_.-])\/(?:Users|home)\/[^\\/\s"'`<>|;,)\]}]+(?: [^\\/\s"'`<>|;,)\]}]+(?=\/))?/g;
+
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+const PEM_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
+
+// Pre-scrubbers for patterns that `debug-redact.ts` does not match or splits before quotes:
+// 1. Quoted Bearer / Basic tokens (e.g. `Authorization: Bearer "dG9rZW4="`, `Bearer "tok=="`)
+const QUOTED_AUTH_TOKEN_RE = /\b((?:Bearer|Basic)[ \t]+)(["'])([^"'\r\n]+)\2/gi;
+// 2. Unquoted `Authorization: Basic <base64>` even when decoded payload has no colon
+const AUTH_BASIC_HEADER_RE = /\b(Authorization[ \t]*[:=][ \t]*Basic[ \t]+)[^\s"',;}\]]+/gi;
+// 3. Shorter provider / VCS prefixes below debug-redact's LONG_TOKEN_RE length threshold
+const SHORT_PROVIDER_SECRET_RE =
+  /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16})/g;
+// 4. Extra key names (`passwd`, `credential`) and JSON-escaped secret strings (`\"api_key\": \"...\"`)
+const EXTRA_SENSITIVE_KV_RE =
+  /(?:\\?["'])?([A-Za-z0-9_.-]*(?:passwd|credential)[A-Za-z0-9_.-]*)(?:\\?["'])?([ \t]*[:=][ \t]*)(?:(\\?["'])((?:\\.|(?!\3)[^\\\r\n])*)\3|([^\s,"'`;\r\n}\]]+))/gi;
+const ESCAPED_JSON_SECRET_RE =
+  /(\\"[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|authorization|ticket|cookie)[A-Za-z0-9_.-]*\\"[ \t]*:[ \t]*\\")((?:\\\\.|[^"\\\r\n])*)(\\")/gi;
+
+const SAFE_TOKEN_COUNTER_KEY_RE =
+  /^(?:tokenizer|token[_-]?(?:count|usage|limit)|(?:input|output|max|total|completion|prompt)[_-]?tokens)$/i;
+
+const SENSITIVE_YAML_KEY_LINE_RE =
+  /^(\s*(?:-\s*)?["']?([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth_token|client_secret|refresh_token|authorization|basic[_-]?auth|ticket|cookie|credential)[A-Za-z0-9_.-]*)["']?\s*:\s*)(.*)$/i;
+
+const YAML_BLOCK_SCALAR_RE = /^[|>][+-]?\d*(?:\s+#.*)?$/;
+const YAML_MAPPING_LINE_RE = /^[A-Za-z0-9_.-]+\s*:/;
+
 /**
  * Masks macOS (`/Users/<name>`), Linux (`/home/<name>`), and Windows
- * (`C:\Users\<name>`) home directories into `~` so personal usernames never
- * leak into UI details or copied diagnostic reports.
+ * (`C:\Users\<name>`, `C:\\Users\\<name>`, `c:\users\<name>`, `C:/Users/<name>`)
+ * home directories—including spaced usernames—into `~`, then runs the shared
+ * `redactUserPaths` helper as defense-in-depth.
  */
 export function redactLocalPath(input: string): string {
   if (!input) return input;
-  return input
-    .replace(/\/Users\/[^/\s"'`]+/g, "~")
-    .replace(/\/home\/[^/\s"'`]+/g, "~")
-    .replace(/[A-Za-z]:\\Users\\[^\\\s"'`]+/g, "~");
+  const normalized = input
+    .replace(WIN_USER_HOME_RE, "$1~")
+    .replace(UNIX_USER_HOME_RE, "$1~");
+  return redactUserPaths(normalized);
 }
 
 /**
- * Strips API keys, bearer tokens, JWTs, URL credentials, key/value secret
- * assignments, and personal OS home paths from any diagnostic string.
+ * Strips API keys, bearer/basic auth tokens (including base64 `=`/`==` tails
+ * and quoted tokens), JWTs, all-scheme URL credentials (`http`, `https`,
+ * `socks5`, `socks5h`, etc.), JSON/YAML/env/query secret assignments, bot
+ * webhooks, WS tickets, PEM private keys, and personal OS home paths.
  */
 export function redactDiagnosticText(input: string): string {
   if (!input) return "";
   let out = redactLocalPath(input);
 
-  // URL basic-auth credentials: https://user:pass@host -> https://[已脱敏]@host
-  out = out.replace(/(https?:\/\/)([^\s/@:]+:[^\s/@]+)(@)/gi, `$1${REDACTED}$3`);
-
-  // Authorization / Bearer headers & JWTs
-  out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}\b/gi, `$1${REDACTED}`);
-  out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, REDACTED);
-
-  // Common provider / VCS / platform secret prefixes
+  out = out.replace(PEM_PRIVATE_KEY_RE, REDACTED);
+  out = out.replace(QUOTED_AUTH_TOKEN_RE, `$1$2${REDACTED}$2`);
+  out = out.replace(AUTH_BASIC_HEADER_RE, `$1${REDACTED}`);
+  out = out.replace(SHORT_PROVIDER_SECRET_RE, REDACTED);
   out = out.replace(
-    /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
-    REDACTED,
-  );
-
-  // Key-value assignments for sensitive fields (env or yaml or query string)
-  out = out.replace(
-    /\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|credential)[A-Za-z0-9_.-]*)(\s*[:=]\s*)(["']?)([^\s,"'`;\n]+)\3/gi,
-    (_m, key: string, sep: string, quote: string, val: string) => {
+    EXTRA_SENSITIVE_KV_RE,
+    (match, key: string, sep: string, quote: string | undefined, quotedVal: string | undefined, bareVal: string | undefined) => {
+      const val = quote ? quotedVal ?? "" : bareVal ?? "";
       if (
+        !val ||
         val === REDACTED ||
         val === "***" ||
         val === "true" ||
@@ -49,44 +80,109 @@ export function redactDiagnosticText(input: string): string {
         val.startsWith("${") ||
         val.startsWith("$")
       ) {
-        return `${key}${sep}${quote}${val}${quote}`;
+        return match;
       }
-      return `${key}${sep}${quote}${REDACTED}${quote}`;
+      return quote ? `${key}${sep}${quote}${REDACTED}${quote}` : `${key}${sep}${REDACTED}`;
     },
   );
+  out = out.replace(ESCAPED_JSON_SECRET_RE, `$1${REDACTED}$3`);
 
+  // Authoritative defense-in-depth via shared repository redactor (covers all URL userinfo
+  // schemes including socks5/socks5h, Bearer without trailing \b, Basic auth, JSON quoted keys,
+  // WS tickets, Feishu/DingTalk/WeCom bot webhooks, CLI flags, query params, and user paths).
+  out = redactUserPaths(redactCredentials(out));
   return out;
 }
 
-const SENSITIVE_YAML_KEY_RE =
-  /^(\s*(?:-\s*)?["']?[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth_token|client_secret|refresh_token)[A-Za-z0-9_.-]*["']?\s*:\s*)(.+)$/i;
-
 /**
- * Redacts sensitive scalar values in raw `config.yaml` text before rendering
- * inside the read-only file locator modal.
+ * Redacts sensitive scalar values, indented YAML block scalars (`|` / `>`),
+ * PEM blocks, URL credentials, WS tickets, and bot webhooks in raw `config.yaml`
+ * text while strictly preserving 1-based line numbers for the locator modal.
  */
 export function redactYamlForPreview(yaml: string): string {
   if (!yaml) return "";
-  return yaml
-    .split(/\r?\n/)
+  const lines = yaml.split(/\r?\n/);
+  let redactingBlockIndent: number | null = null;
+  let redactingBareKeyIndent: number | null = null;
+  let inPemBlock = false;
+
+  return lines
     .map((line) => {
-      const match = SENSITIVE_YAML_KEY_RE.exec(line);
-      if (!match) return redactDiagnosticText(line);
-      const prefix = match[1]!;
-      const rawValue = match[2]!.trim();
-      if (
-        !rawValue ||
-        rawValue === "null" ||
-        rawValue === "~" ||
-        rawValue === '""' ||
-        rawValue === "''" ||
-        rawValue.startsWith("#") ||
-        rawValue.startsWith("${") ||
-        rawValue.startsWith("$")
-      ) {
-        return redactLocalPath(line);
+      const indentMatch = /^(\s*)/.exec(line);
+      const indentStr = indentMatch ? indentMatch[1]! : "";
+      const indent = indentStr.length;
+      const trimmed = line.trim();
+
+      if (inPemBlock) {
+        if (PEM_END_RE.test(trimmed)) inPemBlock = false;
+        return `${indentStr}${REDACTED}`;
       }
-      return `${prefix}${REDACTED}`;
+
+      if (redactingBlockIndent !== null) {
+        if (trimmed === "") return "";
+        if (indent > redactingBlockIndent) {
+          return `${indentStr}${REDACTED}`;
+        }
+        redactingBlockIndent = null;
+      }
+
+      if (redactingBareKeyIndent !== null) {
+        if (trimmed === "") return "";
+        if (indent > redactingBareKeyIndent) {
+          if (!YAML_MAPPING_LINE_RE.test(trimmed)) {
+            return `${indentStr}${REDACTED}`;
+          }
+          // Nested mapping under a sensitive key: let normal line rules handle each child key
+        } else {
+          redactingBareKeyIndent = null;
+        }
+      }
+
+      if (PEM_BEGIN_RE.test(line)) {
+        if (!PEM_END_RE.test(line)) {
+          inPemBlock = true;
+        }
+        return `${indentStr}${REDACTED}`;
+      }
+
+      const match = SENSITIVE_YAML_KEY_LINE_RE.exec(line);
+      if (match) {
+        const prefix = match[1]!;
+        const keyName = match[2]!;
+        const rawValue = match[3]!.trim();
+
+        if (SAFE_TOKEN_COUNTER_KEY_RE.test(keyName)) {
+          return redactDiagnosticText(line);
+        }
+
+        if (YAML_BLOCK_SCALAR_RE.test(rawValue)) {
+          redactingBlockIndent = indent;
+          return `${prefix}${REDACTED}`;
+        }
+
+        if (!rawValue) {
+          redactingBareKeyIndent = indent;
+          return redactLocalPath(line);
+        }
+
+        if (
+          rawValue === "null" ||
+          rawValue === "~" ||
+          rawValue === '""' ||
+          rawValue === "''" ||
+          rawValue === "true" ||
+          rawValue === "false" ||
+          rawValue.startsWith("#") ||
+          rawValue.startsWith("${") ||
+          rawValue.startsWith("$")
+        ) {
+          return redactLocalPath(line);
+        }
+
+        return `${prefix}${REDACTED}`;
+      }
+
+      return redactDiagnosticText(line);
     })
     .join("\n");
 }

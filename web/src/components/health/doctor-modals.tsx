@@ -1,5 +1,7 @@
+import { useEffect, useRef } from "react";
 import { ChatCopyIcon, CtrlCloseIcon, DocFolderOpenIcon } from "@hermes/icons";
 import { Button, Dialog, LoadingState } from "@hermes/shared-ui";
+import { redactDiagnosticText } from "@/lib/community-doctor";
 import s from "./doctor-modals.module.css";
 
 interface DiagnosticsPreviewModalProps {
@@ -90,7 +92,20 @@ export function ConfigPreviewModal({
   onOpenDir,
   onOpenAdvancedConfig,
 }: ConfigPreviewModalProps) {
+  const targetLineRef = useRef<HTMLDivElement | null>(null);
   const lines = yaml ? yaml.split("\n") : [];
+
+  useEffect(() => {
+    if (!open || loading || error || typeof highlightLine !== "number") return;
+    if (targetLineRef.current) {
+      targetLineRef.current.scrollIntoView?.({ block: "center" });
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      targetLineRef.current?.scrollIntoView?.({ block: "center" });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [error, highlightLine, loading, open, yaml]);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -119,7 +134,7 @@ export function ConfigPreviewModal({
             {loading ? (
               <LoadingState variant="block" label="正在读取配置文件只读预览…" />
             ) : error ? (
-              <p className={s.modalNote}>读取只读配置预览失败：{error}</p>
+              <p className={s.modalNote}>读取只读配置预览失败：{redactDiagnosticText(error)}</p>
             ) : (
               <>
                 <div className={s.yamlBox}>
@@ -135,6 +150,7 @@ export function ConfigPreviewModal({
                         return (
                           <div
                             key={ln}
+                            ref={isTarget ? targetLineRef : undefined}
                             className={s.yamlLine}
                             data-highlight={isTarget ? "err" : undefined}
                           >

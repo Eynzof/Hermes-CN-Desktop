@@ -9,10 +9,11 @@ import {
 import { Button, SegmentedControl } from "@hermes/shared-ui";
 import { useCommunityDoctor } from "@/hooks/use-community-doctor";
 import { runtime } from "@/lib/runtime";
-import type {
-  DoctorAction,
-  DoctorCheckItem,
-  DoctorGroupId,
+import {
+  redactDiagnosticText,
+  type DoctorAction,
+  type DoctorCheckItem,
+  type DoctorGroupId,
 } from "@/lib/community-doctor";
 import { DoctorCheckRow } from "./doctor-check-row";
 import { DoctorHero } from "./doctor-hero";
@@ -88,6 +89,7 @@ export function CommunityDoctor() {
 
   const copiedTimerRef = useRef<number | null>(null);
   const configAbortRef = useRef<AbortController | null>(null);
+  const prevProfileRef = useRef(doctor.activeProfile);
 
   useEffect(() => {
     return () => {
@@ -95,6 +97,30 @@ export function CommunityDoctor() {
       configAbortRef.current?.abort();
     };
   }, []);
+
+  // Reset transient modals, feedback, filters, and expanded overrides whenever profile changes.
+  useEffect(() => {
+    if (prevProfileRef.current === doctor.activeProfile) return;
+    prevProfileRef.current = doctor.activeProfile;
+    configAbortRef.current?.abort();
+    configAbortRef.current = null;
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    setConfigModal({
+      open: false,
+      loading: false,
+      pathLabel: doctor.configPathDisplay,
+      yaml: "",
+    });
+    setDiagModalOpen(false);
+    setDiagPreviewText("");
+    setFeedback(null);
+    setUserExpanded({});
+    setFilterMode("all");
+    setCopied(false);
+  }, [doctor.activeProfile, doctor.configPathDisplay]);
 
   // Reset filter automatically when all issues clear so user is never stuck on an empty filtered view.
   useEffect(() => {
@@ -106,10 +132,11 @@ export function CommunityDoctor() {
   // Surface real gateway restart status transitions inside feedback banner.
   useEffect(() => {
     if (!doctor.gatewayRestart.message) return;
+    const safeMsg = redactDiagnosticText(doctor.gatewayRestart.message);
     if (doctor.gatewayRestart.phase === "success") {
-      setFeedback({ tone: "ok", message: doctor.gatewayRestart.message });
+      setFeedback({ tone: "ok", message: safeMsg });
     } else if (doctor.gatewayRestart.phase === "error") {
-      setFeedback({ tone: "err", message: doctor.gatewayRestart.message });
+      setFeedback({ tone: "err", message: safeMsg });
     }
   }, [doctor.gatewayRestart.message, doctor.gatewayRestart.phase]);
 
@@ -196,6 +223,7 @@ export function CommunityDoctor() {
       configAbortRef.current?.abort();
       const controller = new AbortController();
       configAbortRef.current = controller;
+      const targetProfile = doctor.activeProfile;
       setConfigModal({
         open: true,
         loading: true,
@@ -205,7 +233,7 @@ export function CommunityDoctor() {
         highlightFieldPath,
       });
       const result = await doctor.loadConfigYamlPreview(controller.signal);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || prevProfileRef.current !== targetProfile) return;
       setConfigModal({
         open: true,
         loading: false,
@@ -221,6 +249,7 @@ export function CommunityDoctor() {
 
   const handleAction = useCallback(
     async (action: DoctorAction) => {
+      const actionProfile = doctor.activeProfile;
       if (action.id === "navigate" && action.route) {
         navigate(action.route);
         return;
@@ -231,22 +260,30 @@ export function CommunityDoctor() {
       }
       if (action.id === "open-config-dir") {
         const res = await doctor.openConfigDir();
-        setFeedback({ tone: res.ok ? "ok" : "err", message: res.message });
+        if (prevProfileRef.current === actionProfile) {
+          setFeedback({ tone: res.ok ? "ok" : "err", message: redactDiagnosticText(res.message) });
+        }
         return;
       }
       if (action.id === "open-home-dir") {
         const res = await doctor.openHomeDir();
-        setFeedback({ tone: res.ok ? "ok" : "err", message: res.message });
+        if (prevProfileRef.current === actionProfile) {
+          setFeedback({ tone: res.ok ? "ok" : "err", message: redactDiagnosticText(res.message) });
+        }
         return;
       }
       if (action.id === "reset-proxy-system") {
         const res = await doctor.resetProxyToSystem();
-        setFeedback({ tone: res.ok ? "ok" : "err", message: res.message });
+        if (prevProfileRef.current === actionProfile) {
+          setFeedback({ tone: res.ok ? "ok" : "err", message: redactDiagnosticText(res.message) });
+        }
         return;
       }
       if (action.id === "restart-proxy-gateway") {
         const res = await doctor.restartProxyGateway();
-        setFeedback({ tone: res.ok ? "ok" : "err", message: res.message });
+        if (prevProfileRef.current === actionProfile) {
+          setFeedback({ tone: res.ok ? "ok" : "err", message: redactDiagnosticText(res.message) });
+        }
         return;
       }
       if (action.id === "restart-gateway") {
@@ -258,9 +295,7 @@ export function CommunityDoctor() {
 
   const busyActionId = doctor.gatewayRestart.busy
     ? "restart-gateway"
-    : doctor.proxyBusy
-      ? "reset-proxy-system"
-      : null;
+    : doctor.busyProxyAction ?? null;
 
   const canOpenLocalDir = runtime.platform !== "web" && !runtime.isRemote();
 
@@ -482,8 +517,11 @@ export function CommunityDoctor() {
           setConfigModal((prev) => ({ ...prev, open }));
         }}
         onOpenDir={() => {
+          const actionProfile = doctor.activeProfile;
           void doctor.openConfigDir().then((res) => {
-            setFeedback({ tone: res.ok ? "ok" : "err", message: res.message });
+            if (prevProfileRef.current === actionProfile) {
+              setFeedback({ tone: res.ok ? "ok" : "err", message: redactDiagnosticText(res.message) });
+            }
           });
         }}
         onOpenAdvancedConfig={() => {

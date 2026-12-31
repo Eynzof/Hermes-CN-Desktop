@@ -12,6 +12,7 @@ import {
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import {
+  redactDiagnosticText,
   resolveConfigIssueTarget,
   type ConfigIssueItem,
   type DoctorAction,
@@ -175,8 +176,10 @@ export function DoctorCheckRow({
                         </Button>
                       </div>
                     </div>
-                    <p className={rowStyles.issueMessage}>{issue.message}</p>
-                    {issue.hint && <p className={rowStyles.issueHint}>建议：{issue.hint}</p>}
+                    <p className={rowStyles.issueMessage}>{redactDiagnosticText(issue.message)}</p>
+                    {issue.hint && (
+                      <p className={rowStyles.issueHint}>建议：{redactDiagnosticText(issue.hint)}</p>
+                    )}
                   </div>
                 );
               })}

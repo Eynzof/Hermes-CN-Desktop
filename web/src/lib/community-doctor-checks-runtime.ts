@@ -67,15 +67,29 @@ export function buildRuntimeToolsCheck(inputs: CommunityDoctorInputs): DoctorChe
 
   const envCheck = inputs.environmentCheck;
   if (!envCheck) {
+    if (inputs.environmentFetching) {
+      return {
+        id: "runtime-tools",
+        group: "local",
+        name: "本机运行时、工具链与驱动",
+        status: "scanning",
+        summary: "正在扫描本机运行时与常用工具链…",
+        detail: "正在探测内置运行时可执行文件与 Git、Node、ripgrep 等常用工具。",
+        kv: [],
+        actions: [],
+      };
+    }
     return {
       id: "runtime-tools",
       group: "local",
       name: "本机运行时、工具链与驱动",
-      status: "scanning",
-      summary: "正在扫描本机运行时与常用工具链…",
-      detail: "正在探测内置运行时可执行文件与 Git、Node、ripgrep 等常用工具。",
+      status: "warn",
+      summary: "尚未完成本机环境检测",
+      detail: "本机运行时与工具链检测尚未完成或已取消，可点击「重新体检」再次探测，或前往本机环境页查看。",
       kv: [],
-      actions: [],
+      actions: [
+        { id: "navigate", label: "查看本机环境", kind: "outline", icon: "arrow", route: "/env" },
+      ],
     };
   }
 
@@ -115,8 +129,10 @@ export function buildRuntimeToolsCheck(inputs: CommunityDoctorInputs): DoctorChe
       group: "local",
       name: "本机运行时、工具链与驱动",
       status: "err",
-      summary: requiredErrors[0]!.summary,
-      detail: requiredErrors[0]!.recommendation || "托管内核核心运行文件缺失，请前往内核管理页重新安装或修复。",
+      summary: redactDiagnosticText(requiredErrors[0]!.summary),
+      detail: redactDiagnosticText(
+        requiredErrors[0]!.recommendation || "托管内核核心运行文件缺失，请前往内核管理页重新安装或修复。",
+      ),
       kv,
       actions: [
         { id: "navigate", label: "前往内核管理", kind: "solid", icon: "arrow", route: "/kernel" },
@@ -213,8 +229,10 @@ export function buildDataDirStorageCheck(
       group: "local",
       name: "数据目录、权限与存储日志",
       status: "err",
-      summary: unwritableDirs[0]!.summary,
-      detail: unwritableDirs[0]!.recommendation || "核心数据目录无写入权限，配置、会话与日志可能无法保存。",
+      summary: redactDiagnosticText(unwritableDirs[0]!.summary),
+      detail: redactDiagnosticText(
+        unwritableDirs[0]!.recommendation || "核心数据目录无写入权限，配置、会话与日志可能无法保存。",
+      ),
       kv,
       actions: [
         ...(canOpenLocal && hermesHomeRaw
@@ -306,6 +324,7 @@ export function buildExtensionsCheck(inputs: CommunityDoctorInputs): DoctorCheck
 }
 
 export function buildGatewayStatusCheck(inputs: CommunityDoctorInputs): DoctorCheckItem {
+  const isWeb = inputs.platform === "web";
   const status = inputs.status;
   const rawState = (status?.gateway_state ?? "").trim().toLowerCase();
   const runtimeErr = inputs.runtimeInfo?.lastError?.trim() || "";
@@ -339,12 +358,16 @@ export function buildGatewayStatusCheck(inputs: CommunityDoctorInputs): DoctorCh
         ? "网关未响应 /api/status"
         : runtimeErr
           ? redactDiagnosticText(runtimeErr)
-          : `网关状态异常（${status?.gateway_exit_reason || rawState}）`,
-      detail: "核心网关当前无法正常响应，请尝试一键重启网关或前往内核管理页检查进程状态。",
+          : `网关状态异常（${redactDiagnosticText(status?.gateway_exit_reason || rawState)}）`,
+      detail: isWeb
+        ? "核心网关当前无法正常响应，请尝试一键重启网关或查看运行日志排查。"
+        : "核心网关当前无法正常响应，请尝试一键重启网关或前往内核管理页检查进程状态。",
       kv,
       actions: [
         { id: "restart-gateway", label: "一键重启网关", kind: "solid", icon: "refresh" },
-        { id: "navigate", label: "内核管理", kind: "outline", icon: "arrow", route: "/kernel" },
+        ...(isWeb
+          ? []
+          : [{ id: "navigate" as const, label: "内核管理", kind: "outline" as const, icon: "arrow" as const, route: "/kernel" }]),
       ],
     };
   }
@@ -376,12 +399,15 @@ export function buildGatewayStatusCheck(inputs: CommunityDoctorInputs): DoctorCh
     kv,
     actions: [
       { id: "restart-gateway", label: "一键重启网关", kind: "outline", icon: "refresh" },
-      { id: "navigate", label: "内核管理", kind: "outline", icon: "arrow", route: "/kernel" },
+      ...(isWeb
+        ? []
+        : [{ id: "navigate" as const, label: "内核管理", kind: "outline" as const, icon: "arrow" as const, route: "/kernel" }]),
     ],
   };
 }
 
 export function buildKernelCompatCheck(inputs: CommunityDoctorInputs): DoctorCheckItem {
+  const isWeb = inputs.platform === "web";
   const desktopVer = inputs.desktopVersion;
   const coreVer = inputs.status?.version?.trim() || "";
   const installedKernel = inputs.runtimeInfo?.current?.kernelVersion?.trim() || "";
@@ -411,12 +437,16 @@ export function buildKernelCompatCheck(inputs: CommunityDoctorInputs): DoctorChe
       name: "冻结社区内核版本兼容",
       status: "err",
       summary: `桌面 ${desktopTag} 与内核 ${coreTag} 不兼容（需 ${expectedSeries}）`,
-      detail: "当前运行的内核版本超出桌面端兼容矩阵，部分接口可能异常。请升级桌面端或在内核管理页重装兼容版本。",
+      detail: isWeb
+        ? "当前运行的内核版本超出界面兼容矩阵，部分接口可能异常，请升级服务端内核至兼容版本。"
+        : "当前运行的内核版本超出桌面端兼容矩阵，部分接口可能异常。请升级桌面端或在内核管理页重装兼容版本。",
       kv,
-      actions: [
-        { id: "navigate", label: "前往内核管理", kind: "solid", icon: "arrow", route: "/kernel" },
-        { id: "navigate", label: "检查软件更新", kind: "outline", icon: "arrow", route: "/updates" },
-      ],
+      actions: isWeb
+        ? []
+        : [
+            { id: "navigate", label: "前往内核管理", kind: "solid", icon: "arrow", route: "/kernel" },
+            { id: "navigate", label: "检查软件更新", kind: "outline", icon: "arrow", route: "/updates" },
+          ],
     };
   }
 
@@ -429,11 +459,13 @@ export function buildKernelCompatCheck(inputs: CommunityDoctorInputs): DoctorChe
       summary: !coreVer
         ? "尚未读取到内核版本号"
         : `运行内核 ${coreTag} 与安装记录 v${installedKernel} 不一致`,
-      detail: "建议在内核管理页核对内置运行时版本，或重启托管网关使版本同步。",
+      detail: isWeb
+        ? "尚未读取到内核版本信息，可重新体检或确认服务端网关运行状态。"
+        : "建议在内核管理页核对内置运行时版本，或重启托管网关使版本同步。",
       kv,
-      actions: [
-        { id: "navigate", label: "前往内核管理", kind: "outline", icon: "arrow", route: "/kernel" },
-      ],
+      actions: isWeb
+        ? []
+        : [{ id: "navigate", label: "前往内核管理", kind: "outline", icon: "arrow", route: "/kernel" }],
     };
   }
 
@@ -445,9 +477,9 @@ export function buildKernelCompatCheck(inputs: CommunityDoctorInputs): DoctorChe
     summary: `桌面 ${desktopTag} ↔ 内核 ${coreTag}（兼容）`,
     detail: "桌面端与内置冻结社区内核版本已通过兼容矩阵校验。",
     kv,
-    actions: [
-      { id: "navigate", label: "内核管理", kind: "outline", icon: "arrow", route: "/kernel" },
-    ],
+    actions: isWeb
+      ? []
+      : [{ id: "navigate", label: "内核管理", kind: "outline", icon: "arrow", route: "/kernel" }],
   };
 }
 
@@ -475,7 +507,9 @@ export function buildPortChannelCheck(inputs: CommunityDoctorInputs): DoctorChec
               ? "WebSocket 连接错误"
               : wsState === "closed"
                 ? "WebSocket 已断开"
-                : wsItem?.summary || "等待连接",
+                : wsItem?.summary
+                  ? redactDiagnosticText(wsItem.summary)
+                  : "等待连接",
     },
   ];
 

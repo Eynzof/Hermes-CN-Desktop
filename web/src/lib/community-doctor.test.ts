@@ -452,54 +452,192 @@ describe("community-doctor 4-group synthesis & redlines", () => {
     const storageCheck = model.checks.find((c) => c.id === "data-dir-storage");
     expect(storageCheck?.actions.some((a) => a.route === "/backup")).toBe(false);
     expect(storageCheck?.actions.some((a) => a.route === "/logs")).toBe(true);
+
+    // P2-1: pure web mode must also hide desktop-only /kernel and /updates actions in gateway-status & kernel-compat
+    const webErrorModel = buildCommunityDoctorModel(
+      makeHealthyInputs({
+        platform: "web",
+        statusError: true,
+        status: undefined,
+        environmentCheck: undefined,
+        runtimeInfo: undefined,
+        versionCheckState: { kind: "mismatch", backendVersion: "0.9.0", expectedVersion: "1.0.3", seriesMismatch: true },
+        networkProxy: {
+          ...makeHealthyInputs().networkProxy,
+          desktopSupported: false,
+          desktopStatus: null,
+        },
+      }),
+    );
+    const webRoutes = [
+      ...model.checks.flatMap((c) => c.actions.map((a) => a.route)),
+      ...webErrorModel.checks.flatMap((c) => c.actions.map((a) => a.route)),
+    ];
+    expect(webRoutes).not.toContain("/kernel");
+    expect(webRoutes).not.toContain("/updates");
+  });
+
+  it("formats info-only config issues without saying '发现 0 项配置提醒' (P2-2)", () => {
+    const model = buildCommunityDoctorModel(
+      makeHealthyInputs({
+        configIssuesState: {
+          kind: "ready",
+          issues: [
+            { id: "info-1", severity: "info", message: "建议配置回退模型" },
+            { id: "info-2", severity: "info", message: "建议开启会话摘要压缩" },
+          ],
+        },
+      }),
+    );
+
+    const configCheck = model.checks.find((c) => c.id === "config-issues");
+    expect(configCheck?.status).toBe("ok");
+    expect(configCheck?.summary).not.toContain("0 项");
+    expect(configCheck?.summary).toContain("2 项配置提示");
+  });
+
+  it("redacts secrets and user paths inside configIssues exposed to UI (P0-1)", () => {
+    const model = buildCommunityDoctorModel(
+      makeHealthyInputs({
+        configIssuesState: {
+          kind: "ready",
+          issues: [
+            {
+              id: "leak-1",
+              severity: "error",
+              message: "无效代理 socks5://admin:s3cr3t@127.0.0.1:1080 于 /Users/Enzo Li/.hermes/config.yaml",
+              hint: '请移除 {"api_key": "raw_secret_val_999"} 并检查 C:\\Users\\John Doe\\.hermes\\config.yaml',
+              fieldPath: "proxy.url",
+              line: 5,
+            },
+          ],
+        },
+      }),
+    );
+
+    const configCheck = model.checks.find((c) => c.id === "config-issues");
+    const exposed = JSON.stringify(configCheck);
+    expect(exposed).not.toContain("s3cr3t");
+    expect(exposed).not.toContain("Enzo Li");
+    expect(exposed).not.toContain("raw_secret_val_999");
+    expect(exposed).not.toContain("John Doe");
   });
 });
 
 describe("strict diagnostic redaction", () => {
-  it("redacts macOS, Linux, and Windows user home paths", () => {
+  it("redacts macOS, Linux, and Windows user home paths including JSON escaped, lowercase, forward-slash, and spaced usernames (P0-1)", () => {
     expect(redactLocalPath("/Users/enzo/.hermes/config.yaml")).toBe("~/.hermes/config.yaml");
     expect(redactLocalPath("/home/alice/.hermes/state.db")).toBe("~/.hermes/state.db");
     expect(redactLocalPath("C:\\Users\\Bob\\AppData\\Roaming\\Hermes\\config.yaml")).toBe(
       "~\\AppData\\Roaming\\Hermes\\config.yaml",
     );
+    expect(redactLocalPath("C:\\\\Users\\\\Administrator\\\\.hermes\\\\config.yaml")).toBe(
+      "~\\\\.hermes\\\\config.yaml",
+    );
+    expect(redactLocalPath("c:\\users\\Administrator\\config.yaml")).toBe("~\\config.yaml");
+    expect(redactLocalPath("C:/Users/Administrator/.hermes/config.yaml")).toBe("~/.hermes/config.yaml");
+    expect(redactLocalPath("C:/Users/Administrator/.hermes/config.yaml")).not.toContain("C:~");
+    expect(redactLocalPath("/Users/Enzo Li/.hermes/config.yaml")).toBe("~/.hermes/config.yaml");
+    expect(redactLocalPath("C:\\Users\\John Doe\\.hermes\\config.yaml")).toBe("~\\.hermes\\config.yaml");
   });
 
-  it("strips API keys, bearer tokens, basic-auth URLs, and private paths from diagnostic text", () => {
+  it("strips socks5/socks5h userinfo, Bearer/Basic/quoted auth, JSON secrets, tickets, webhooks, and private paths (P0-1)", () => {
     const raw = [
       "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def",
+      "Authorization: Bearer dG9rZW4=",
+      "Bearer YWJjZGVmZ2hpamtsbW5vcA==",
+      'Authorization: Bearer "quoted_token_val=="',
+      'Bearer "standalone_quoted_tok="',
+      "Authorization: Basic YWRtaW46czNjcjN0",
+      "Authorization: Basic dG9rZW4=",
       "OPENAI_API_KEY=sk-proj-abc1234567890SECRETVALUE",
       "ANTHROPIC_API_KEY: sk-ant-api03-verysecretkeyvalue12345",
       "proxy: https://admin:supersecret@proxy.example.com:8080",
+      "socks: socks5://admin:s3cr3t@127.0.0.1:1080",
+      "socksh: socks5h://ops:p4ssw0rd@127.0.0.1:1080",
+      'body: {"api_key": "raw_secret_val_999", "password": "hunter2"}',
+      "ticket: hermes-gateway-ticket.eyJhbGciOiJIUzI1NiJ9.sig999",
+      "feishu: https://open.feishu.cn/open-apis/bot/v2/hook/hook-secret-12345",
+      "dingtalk: https://oapi.dingtalk.com/robot/send?access_token=ding-secret-67890",
+      "wecom: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wx-secret-abcde",
       "path: /Users/enzo/private/project/config.yaml",
+      "winjson: C:\\\\Users\\\\Administrator\\\\.hermes\\\\config.yaml",
+      "winfwd: C:/Users/Administrator/.hermes/config.yaml",
+      "spaced: /Users/Enzo Li/.hermes/config.yaml",
+      "winspaced: C:\\Users\\John Doe\\.hermes\\config.yaml",
       "token=ghp_1234567890abcdefghijklmnopqrstuvwxyz",
     ].join("\n");
 
     const clean = redactDiagnosticText(raw);
-    expect(clean).not.toContain("eyJhbGci");
-    expect(clean).not.toContain("sk-proj-");
-    expect(clean).not.toContain("sk-ant-");
-    expect(clean).not.toContain("supersecret");
-    expect(clean).not.toContain("/Users/enzo");
-    expect(clean).not.toContain("ghp_1234567890");
+    for (const forbidden of [
+      "eyJhbGci",
+      "dG9rZW4=",
+      "YWJjZGVmZ2hpamtsbW5vcA==",
+      "quoted_token_val==",
+      "standalone_quoted_tok=",
+      "YWRtaW46czNjcjN0",
+      "sk-proj-",
+      "sk-ant-",
+      "supersecret",
+      "s3cr3t",
+      "p4ssw0rd",
+      "raw_secret_val_999",
+      "hunter2",
+      "sig999",
+      "hook-secret-12345",
+      "ding-secret-67890",
+      "wx-secret-abcde",
+      "/Users/enzo",
+      "Administrator",
+      "C:~",
+      "Enzo Li",
+      "John Doe",
+      "ghp_1234567890",
+    ]) {
+      expect(clean).not.toContain(forbidden);
+    }
     expect(clean).toContain("~/private/project/config.yaml");
-    expect(clean).toContain("[已脱敏]");
+    expect(clean).toContain("~/.hermes/config.yaml");
   });
 
-  it("masks secret fields in read-only YAML preview", () => {
+  it("masks secret fields, YAML indented block scalars, tickets, and bot webhooks in read-only YAML preview (P0-1)", () => {
     const yaml = [
       "model:",
       "  default: deepseek-chat",
       "  api_key: sk-secret-1234567890abcdef",
+      "  max_tokens: 4096",
+      "tls:",
+      "  private_key: |",
+      "    -----BEGIN PRIVATE KEY-----",
+      "    MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC",
+      "    -----END PRIVATE KEY-----",
+      "  cert_name: local-dev",
       "providers:",
       "  custom:",
       "    token: my-private-token",
       "    base_url: https://api.deepseek.com/v1",
+      "    proxy: socks5h://admin:s3cr3t@127.0.0.1:1080",
+      "gateway:",
+      "  ws: hermes-gateway-ticket.secret-token-xyz",
+      "  hook: https://open.feishu.cn/open-apis/bot/v2/hook/feishu-secret-999",
     ].join("\n");
 
     const preview = redactYamlForPreview(yaml);
-    expect(preview).not.toContain("sk-secret-1234567890abcdef");
-    expect(preview).not.toContain("my-private-token");
+    expect(preview.split("\n")).toHaveLength(yaml.split("\n").length);
+    for (const forbidden of [
+      "sk-secret-1234567890abcdef",
+      "my-private-token",
+      "BEGIN PRIVATE KEY",
+      "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC",
+      "s3cr3t",
+      "secret-token-xyz",
+      "feishu-secret-999",
+    ]) {
+      expect(preview).not.toContain(forbidden);
+    }
     expect(preview).toContain("base_url: https://api.deepseek.com/v1");
+    expect(preview).toContain("max_tokens: 4096");
+    expect(preview).toContain("cert_name: local-dev");
     expect(preview).toContain("[已脱敏]");
   });
 

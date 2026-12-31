@@ -176,6 +176,7 @@ function makeDoctorMock(inputs: CommunityDoctorInputs, overrides: Record<string,
       reset: vi.fn(),
     },
     proxyBusy: false,
+    busyProxyAction: null,
     runScan: vi.fn(async () => {}),
     cancelScan: vi.fn(),
     buildDiagnosticsText: vi.fn(
@@ -328,5 +329,157 @@ describe("CommunityDoctor UI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "一键重启网关" }));
     expect(doctorMock.gatewayRestart.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("redacts sensitive credentials and user paths in rendered config issues and ConfigPreviewModal errors (P0-1)", async () => {
+    const doctorMock = makeDoctorMock(
+      makeBaseInputs({
+        configIssuesState: {
+          kind: "ready",
+          issues: [
+            {
+              id: "raw-leak",
+              severity: "error",
+              message: "鉴权失败 Authorization: Bearer dG9rZW4= at /Users/Enzo Li/.hermes/config.yaml",
+              hint: "代理 socks5://admin:s3cr3t@127.0.0.1:1080 无法连通",
+              fieldPath: "providers.openai.api_key",
+              line: 3,
+            },
+          ],
+        },
+      }),
+      {
+        loadConfigYamlPreview: vi.fn(async () => ({
+          ok: false,
+          pathLabel: "~/.hermes/config.yaml",
+          yaml: "",
+          error: '读取 C:\\Users\\John Doe\\.hermes\\config.yaml 失败 {"password": "hunter2"}',
+        })),
+      },
+    );
+    mockState.doctor = doctorMock;
+    const { container } = renderDoctor();
+
+    expect(container.textContent).not.toContain("dG9rZW4=");
+    expect(container.textContent).not.toContain("Enzo Li");
+    expect(container.textContent).not.toContain("s3cr3t");
+
+    fireEvent.click(screen.getByRole("button", { name: "查看原文件定位" }));
+    await waitFor(() => expect(screen.getByTestId("doctor-config-modal")).toBeTruthy());
+    const modalText = screen.getByTestId("doctor-config-modal").textContent ?? "";
+    expect(modalText).not.toContain("John Doe");
+    expect(modalText).not.toContain("hunter2");
+  });
+
+  it("resets modals, feedback, filterMode, and userExpanded when activeProfile switches (P0-2)", async () => {
+    const profileAInputs = makeBaseInputs({
+      activeProfile: "profile-a",
+      configIssuesState: {
+        kind: "ready",
+        issues: [
+          {
+            id: "a-err",
+            severity: "error",
+            message: "A 档案报错",
+            fieldPath: "agent.max_turns",
+            line: 2,
+          },
+        ],
+      },
+    });
+    const profileBInputs = makeBaseInputs({
+      activeProfile: "profile-b",
+      configIssuesState: {
+        kind: "ready",
+        issues: [
+          {
+            id: "b-err",
+            severity: "error",
+            message: "B 档案报错",
+            fieldPath: "agent.max_turns",
+            line: 4,
+          },
+        ],
+      },
+    });
+
+    mockState.doctor = makeDoctorMock(profileAInputs);
+    const { rerender } = renderDoctor();
+
+    // Mutate UI states on profile A: filterMode="issues", open config modal, feedback bar, open diagnostics modal
+    fireEvent.click(screen.getByRole("radio", { name: /仅看异常与需关注/ }));
+    expect(screen.queryByTestId("doctor-group-runtime")).toBeNull();
+    fireEvent.click(screen.getByTestId("doctor-copy-summary"));
+    await waitFor(() => expect(screen.getByTestId("doctor-feedback-bar")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "查看原文件定位" }));
+    await waitFor(() => expect(screen.getByTestId("doctor-config-modal")).toBeTruthy());
+
+    // Switch to profile B
+    mockState.doctor = makeDoctorMock(profileBInputs);
+    rerender(
+      <MemoryRouter initialEntries={["/health"]}>
+        <LocationEcho />
+        <Routes>
+          <Route path="/health" element={<CommunityDoctor />} />
+          <Route path="*" element={<div data-testid="dest-page">目标页</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("doctor-config-modal")).toBeNull();
+      expect(screen.queryByTestId("doctor-diagnostics-modal")).toBeNull();
+      expect(screen.queryByTestId("doctor-feedback-bar")).toBeNull();
+      expect(screen.getByTestId("doctor-group-runtime")).toBeTruthy();
+    });
+  });
+
+  it("sets busy disabled state on '重启托管网关生效' button when restart-proxy-gateway is running (P1-1)", () => {
+    mockState.doctor = makeDoctorMock(
+      makeBaseInputs({
+        networkProxy: {
+          ...makeBaseInputs().networkProxy,
+          restartRequired: true,
+        },
+      }),
+      {
+        proxyBusy: true,
+        busyProxyAction: "restart-proxy-gateway",
+      },
+    );
+    renderDoctor();
+
+    const restartBtn = screen.getByRole("button", { name: "重启托管网关生效" }) as HTMLButtonElement;
+    expect(restartBtn.disabled).toBe(true);
+    expect(restartBtn.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("scrolls the highlighted line into view when ConfigPreviewModal opens with highlightLine (P2-3)", async () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    mockState.doctor = makeDoctorMock(
+      makeBaseInputs({
+        configIssuesState: {
+          kind: "ready",
+          issues: [
+            {
+              id: "scroll-err",
+              severity: "error",
+              message: "第 6 行错误",
+              fieldPath: "custom_providers[0].base_url",
+              line: 6,
+            },
+          ],
+        },
+      }),
+    );
+    renderDoctor();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看原文件定位" }));
+    await waitFor(() => expect(screen.getByTestId("doctor-config-modal")).toBeTruthy());
+    await waitFor(() => {
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: "center" });
+    });
   });
 });

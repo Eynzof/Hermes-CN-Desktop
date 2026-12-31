@@ -25,11 +25,13 @@ import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
 import { getVersionCheckState } from "@/lib/version-check";
 import { gwConnectionAtom } from "@/stores/chat";
+import { describeProxyIpcError } from "@/components/connection/network-proxy-model";
 import {
   buildCommunityDoctorModel,
   buildRedactedDiagnosticsSummary,
   isConfigIssuesUnsupportedError,
   normalizeConfigIssuesResponse,
+  redactDiagnosticText,
   redactLocalPath,
   redactYamlForPreview,
   type ConfigIssuesState,
@@ -100,6 +102,22 @@ const ALL_SCAN_IDS = [
   "port-channel",
 ] as const;
 
+const DOCTOR_QUERY_KEYS = [
+  ["config-issues"],
+  ["config"],
+  ["model-info"],
+  ["env"],
+  ["oauth-providers"],
+  ["skills"],
+  ["mcp-servers"],
+  ["skills-hub"],
+  ["desktop-environment-check"],
+  ["status"],
+  ["desktop-runtime-info"],
+] as const;
+
+export type DoctorBusyProxyAction = "reset-proxy-system" | "restart-proxy-gateway" | null;
+
 export function useCommunityDoctor() {
   const queryClient = useQueryClient();
   const activeProfile = useActiveProfileName();
@@ -149,9 +167,13 @@ export function useCommunityDoctor() {
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [lastElapsedMs, setLastElapsedMs] = useState<number | null>(null);
   const [wasCancelled, setWasCancelled] = useState(false);
+  const [activeProxyAction, setActiveProxyAction] = useState<DoctorBusyProxyAction>(null);
 
   const scanRunIdRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
+  const prevProfileRef = useRef(activeProfile);
+  const activeProfileRef = useRef(activeProfile);
+  activeProfileRef.current = activeProfile;
 
   useEffect(() => {
     let active = true;
@@ -164,9 +186,35 @@ export function useCommunityDoctor() {
     };
   }, []);
 
+  // Reset scan generation & transient state on profile switch so in-flight profile A requests
+  // can never contaminate profile B.
+  useEffect(() => {
+    if (prevProfileRef.current === activeProfile) return;
+    const prevProfile = prevProfileRef.current;
+    prevProfileRef.current = activeProfile;
+    scanRunIdRef.current += 1;
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setProbeStates({});
+    setLastCheckedAt(null);
+    setLastElapsedMs(null);
+    setWasCancelled(false);
+    setActiveProxyAction(null);
+    void Promise.allSettled([
+      queryClient.cancelQueries({ queryKey: ["config-issues", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["config", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["model-info", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["env", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["oauth-providers", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["skills", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["mcp-servers", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["skills-hub", "sources", prevProfile] }),
+      queryClient.cancelQueries({ queryKey: ["status", prevProfile] }),
+    ]);
+  }, [activeProfile, queryClient]);
+
   const configIssuesState: ConfigIssuesState = useMemo(() => {
     if (configIssuesQuery.data) return configIssuesQuery.data;
-    if (configIssuesQuery.isPending && runtime.isBackendReady()) return { kind: "loading" };
     if (configIssuesQuery.isError) {
       if (isConfigIssuesUnsupportedError(configIssuesQuery.error)) {
         return { kind: "unsupported" };
@@ -175,10 +223,20 @@ export function useCommunityDoctor() {
         configIssuesQuery.error instanceof Error
           ? configIssuesQuery.error.message
           : "暂时无法读取配置体检接口";
-      return { kind: "error", message };
+      return { kind: "error", message: redactDiagnosticText(message) };
     }
+    if (wasCancelled) return { kind: "cancelled" };
+    if (configIssuesQuery.isFetching && runtime.isBackendReady()) return { kind: "loading" };
+    if (configIssuesQuery.isPending && runtime.isBackendReady()) return { kind: "cancelled" };
     return { kind: "ready", issues: [] };
-  }, [configIssuesQuery.data, configIssuesQuery.error, configIssuesQuery.isError, configIssuesQuery.isPending]);
+  }, [
+    configIssuesQuery.data,
+    configIssuesQuery.error,
+    configIssuesQuery.isError,
+    configIssuesQuery.isFetching,
+    configIssuesQuery.isPending,
+    wasCancelled,
+  ]);
 
   const model = useMemo(
     () =>
@@ -227,6 +285,7 @@ export function useCommunityDoctor() {
         skillsHubError: skillsHubQuery.isError,
         environmentCheck: environmentQuery.data,
         environmentError: environmentQuery.isError,
+        environmentFetching: !wasCancelled && environmentQuery.isFetching,
         runtimeInfo: runtimeInfoQuery.data,
         storageEstimate,
         versionCheckState: getVersionCheckState(),
@@ -240,6 +299,7 @@ export function useCommunityDoctor() {
       envQuery.isError,
       environmentQuery.data,
       environmentQuery.isError,
+      environmentQuery.isFetching,
       gwConnection,
       lastUsedModel,
       mcpQuery.data?.summary,
@@ -271,6 +331,7 @@ export function useCommunityDoctor() {
       statusQuery.data,
       statusQuery.isError,
       storageEstimate,
+      wasCancelled,
     ],
   );
 
@@ -294,6 +355,7 @@ export function useCommunityDoctor() {
     const controller = new AbortController();
     scanAbortRef.current = controller;
     const runId = ++scanRunIdRef.current;
+    const scanProfile = activeProfile;
     const startedAt = Date.now();
     setWasCancelled(false);
 
@@ -303,9 +365,14 @@ export function useCommunityDoctor() {
     }
     setProbeStates(initial);
 
+    const isCurrentRun = () =>
+      !controller.signal.aborted &&
+      scanRunIdRef.current === runId &&
+      activeProfileRef.current === scanProfile;
+
     const settle = (ids: readonly string[], task: Promise<unknown>) =>
       task.finally(() => {
-        if (!controller.signal.aborted) {
+        if (isCurrentRun()) {
           clearProbeIds(runId, ids);
         }
       });
@@ -337,7 +404,7 @@ export function useCommunityDoctor() {
         Promise.allSettled([
           !isWeb && window.hermesDesktop?.environmentCheck ? environmentQuery.refetch() : Promise.resolve(),
           readStorageEstimate().then((est) => {
-            if (!controller.signal.aborted && scanRunIdRef.current === runId) {
+            if (isCurrentRun()) {
               setStorageEstimate(est);
             }
           }),
@@ -358,12 +425,13 @@ export function useCommunityDoctor() {
 
     await Promise.allSettled(tasks);
 
-    if (!controller.signal.aborted && scanRunIdRef.current === runId) {
+    if (isCurrentRun()) {
       setProbeStates({});
       setLastElapsedMs(Math.max(100, Date.now() - startedAt));
       setLastCheckedAt(Date.now());
     }
   }, [
+    activeProfile,
     clearProbeIds,
     configIssuesQuery,
     configQuery,
@@ -385,11 +453,9 @@ export function useCommunityDoctor() {
     scanAbortRef.current = null;
     setProbeStates({});
     setWasCancelled(true);
-    void Promise.allSettled([
-      queryClient.cancelQueries({ queryKey: ["config-issues"] }),
-      queryClient.cancelQueries({ queryKey: ["desktop-environment-check"] }),
-      queryClient.cancelQueries({ queryKey: ["skills-hub"] }),
-    ]);
+    void Promise.allSettled(
+      DOCTOR_QUERY_KEYS.map((queryKey) => queryClient.cancelQueries({ queryKey })),
+    );
   }, [queryClient]);
 
   const buildDiagnosticsText = useCallback(
@@ -424,7 +490,7 @@ export function useCommunityDoctor() {
           ok: false,
           pathLabel,
           yaml: "",
-          error: message,
+          error: redactDiagnosticText(message),
         };
       }
     },
@@ -447,11 +513,17 @@ export function useCommunityDoctor() {
         if (res.ok) {
           return { ok: true, message: `已打开配置所在目录 ${redactLocalPath(fallbackDir)}` };
         }
-        return { ok: false, message: res.body || res.statusText || "打开配置目录失败" };
+        return {
+          ok: false,
+          message: redactDiagnosticText(res.body || res.statusText || "打开配置目录失败"),
+        };
       }
       return { ok: false, message: "当前环境暂未提供文件管理器入口。" };
     } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : "打开配置目录失败" };
+      return {
+        ok: false,
+        message: redactDiagnosticText(error instanceof Error ? error.message : "打开配置目录失败"),
+      };
     }
   }, [environmentQuery.data?.hermesHome, statusQuery.data?.config_path, statusQuery.data?.hermes_home]);
 
@@ -468,27 +540,80 @@ export function useCommunityDoctor() {
       if (res.ok) {
         return { ok: true, message: `已打开数据目录 ${redactLocalPath(target)}` };
       }
-      return { ok: false, message: res.body || res.statusText || "打开数据目录失败" };
+      return {
+        ok: false,
+        message: redactDiagnosticText(res.body || res.statusText || "打开数据目录失败"),
+      };
     } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : "打开数据目录失败" };
+      return {
+        ok: false,
+        message: redactDiagnosticText(error instanceof Error ? error.message : "打开数据目录失败"),
+      };
     }
   }, [environmentQuery.data?.hermesHome, statusQuery.data?.hermes_home]);
 
   const resetProxyToSystem = useCallback(async (): Promise<DoctorActionFeedback> => {
-    const res = await networkProxy.resetToSystem({ restartGateway: false });
-    if (!res) {
-      return { ok: false, message: networkProxy.actionError || "切换为跟随系统代理失败。" };
+    setActiveProxyAction("reset-proxy-system");
+    try {
+      const res = await networkProxy.resetToSystem({ restartGateway: false });
+      if (!res) {
+        return { ok: false, message: "切换为跟随系统代理失败，请前往网络代理页核对或重试。" };
+      }
+      if (res.gatewayError?.trim()) {
+        return {
+          ok: false,
+          message: redactDiagnosticText(describeProxyIpcError(res.gatewayError, res.gatewayError)),
+        };
+      }
+      return { ok: true, message: "已切换为「跟随系统」代理模式。" };
+    } catch (error) {
+      return {
+        ok: false,
+        message: redactDiagnosticText(
+          describeProxyIpcError(error, error instanceof Error ? error.message : "切换为跟随系统代理失败。"),
+        ),
+      };
+    } finally {
+      setActiveProxyAction((curr) => (curr === "reset-proxy-system" ? null : curr));
     }
-    return { ok: true, message: "已切换为「跟随系统」代理模式。" };
   }, [networkProxy]);
 
   const restartProxyGateway = useCallback(async (): Promise<DoctorActionFeedback> => {
-    const res = await networkProxy.restartManagedGateway();
-    if (!res) {
-      return { ok: false, message: networkProxy.actionError || "重启托管网关失败。" };
+    setActiveProxyAction("restart-proxy-gateway");
+    try {
+      if (!networkProxy.desktopStatus) {
+        return { ok: false, message: "尚未读取到桌面代理配置，请刷新后重试。" };
+      }
+      const res = await networkProxy.restartManagedGateway();
+      if (!res) {
+        return { ok: false, message: "重启托管网关失败，请前往网络代理页核对或重试。" };
+      }
+      if (res.gatewayError?.trim()) {
+        return {
+          ok: false,
+          message: redactDiagnosticText(describeProxyIpcError(res.gatewayError, res.gatewayError)),
+        };
+      }
+      return { ok: true, message: "托管网关已按最新代理配置完成重启。" };
+    } catch (error) {
+      return {
+        ok: false,
+        message: redactDiagnosticText(
+          describeProxyIpcError(error, error instanceof Error ? error.message : "重启托管网关失败。"),
+        ),
+      };
+    } finally {
+      setActiveProxyAction((curr) => (curr === "restart-proxy-gateway" ? null : curr));
     }
-    return { ok: true, message: "托管网关已按最新代理配置完成重启。" };
   }, [networkProxy]);
+
+  const busyProxyAction: DoctorBusyProxyAction =
+    activeProxyAction ??
+    (networkProxy.restarting
+      ? "restart-proxy-gateway"
+      : networkProxy.resetting
+        ? "reset-proxy-system"
+        : null);
 
   return {
     model,
@@ -500,7 +625,8 @@ export function useCommunityDoctor() {
     lastElapsedMs,
     wasCancelled,
     gatewayRestart,
-    proxyBusy: networkProxy.resetting || networkProxy.restarting,
+    proxyBusy: busyProxyAction !== null,
+    busyProxyAction,
     runScan,
     cancelScan,
     buildDiagnosticsText,
