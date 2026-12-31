@@ -646,7 +646,8 @@ impl TicketsProbeResult {
 }
 
 /// Probe what ticket protocol and purposes the local runtime supports.
-/// Touches no running gateway and starts nothing.
+/// No live gateway is touched. Nonzero exits (even with empty stderr) are
+/// execution failures. Only interpret stdout as a protocol reply on success.
 pub async fn probe_gateway_tickets(
     program: &Path,
     base_args: &[String],
@@ -1110,13 +1111,9 @@ async fn run_bounded_cli(
             let mut err = Vec::new();
             let mut limited = (&mut stderr).take((MAX_STDERR_BYTES * 4) as u64);
             let _ = limited.read_to_end(&mut err).await;
-            let text = String::from_utf8_lossy(&err);
-            let tail = if text.len() > MAX_STDERR_BYTES {
-                &text[text.len() - MAX_STDERR_BYTES..]
-            } else {
-                &text
-            };
-            tail.to_string()
+            // A localized Windows error can straddle the byte limit.
+            let start = err.len().saturating_sub(MAX_STDERR_BYTES);
+            String::from_utf8_lossy(&err[start..]).into_owned()
         };
         let (out_res, err_text) = tokio::join!(stdout_task, stderr_task);
         let status = child

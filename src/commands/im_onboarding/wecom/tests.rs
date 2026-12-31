@@ -516,6 +516,8 @@ async fn unchanged_credentials_with_connected_gateway_skips_ws_verify_to_avoid_m
         .unwrap();
     assert!(backup.unwrap().exists());
     assert_eq!(patch["WECOM_GROUP_POLICY"], "open");
+    assert_eq!(patch["WECOM_DM_POLICY"], "pairing");
+    assert!(!patch.contains_key("WECOM_ALLOW_ALL_USERS"));
     assert_eq!(
         ws.connection_count(),
         0,

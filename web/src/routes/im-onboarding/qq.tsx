@@ -16,13 +16,14 @@ import {
   buildImDiagnosticBundle,
   buildImDiagnosticPrompt,
   explainMessagingFailure,
+  imPlatformProblem,
   explainQqFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
-import { AccessControlCard } from "./access-control-card";
+import { AccessControlCard, groupMentionHint } from "./access-control-card";
 import { ConnectionDetailsDrawer } from "./connection-details-drawer";
 import { QqConsoleGuide } from "./console-guides";
 import { GatewayKeepaliveCard, GatewayReadyStrip } from "./gateway-keepalive-card";
@@ -149,11 +150,6 @@ export function QqRoute() {
   }, [qrFailedSignal]);
 
   const testResult = localizeQqTest(testPlatform.data, messagingPlatformQuery.data);
-  const raw = messagingPlatformQuery.data;
-  const problem =
-    raw && raw.state !== "connected" && (raw.error_code || raw.error_message)
-      ? explainQqFailure(raw.error_code, raw.error_message)
-      : null;
   const showQr = !status || status === "pending";
   const progressMessage = onboarding.pollError
     ? `${textFromError(onboarding.pollError)}网络恢复后会自动继续，不用重新扫码。`
@@ -199,14 +195,15 @@ export function QqRoute() {
     if (saveState === "saved") setAppSecret("");
   }, [saveState]);
 
-  const diagnosticBundle = buildImDiagnosticBundle({
-    platform: "qqbot",
-    currentProfile: stateQuery.data?.currentProfile,
-    hermesHome: stateQuery.data?.hermesHome,
-    envPath: stateQuery.data?.envPath,
-    configured,
+  const diagnosticInput = {
+    ...stateQuery.data,
+    platform: "qqbot" as const,
     statusData: statusQuery.data,
     platformInfo: messagingPlatformQuery.data,
+  };
+  const problem = imPlatformProblem(diagnosticInput);
+  const diagnosticBundle = buildImDiagnosticBundle({
+    ...diagnosticInput,
     testResult: testPlatform.data,
     testError: testPlatform.error,
     applyResult: result,
@@ -332,6 +329,7 @@ export function QqRoute() {
                 <b>
                   允许在 QQ 群聊中 <code>@机器人</code>
                 </b>{" "}
+                {groupMentionHint(openToAll)}
                 （请确认已在 QQ 开放平台开通群聊 <code>@</code> 事件权限并将测试群加入沙箱）
               </span>
             </label>
@@ -486,7 +484,7 @@ export function QqRoute() {
                     disabled: busy || !stateQuery.data,
                     onToggle: toggleGroupChat,
                     ariaLabel: "允许在 QQ 群聊中 @机器人",
-                    description: "需确认已在 QQ 开放平台开通群聊 @ 事件权限并将测试群加入沙箱。",
+                    description: groupMentionHint(openToAll) + "需确认已在 QQ 开放平台开通群聊 @ 事件权限并将测试群加入沙箱。",
                     feedback: (
                       <QrSaveFeedback
                         save={current(onboarding.settingsSave)}

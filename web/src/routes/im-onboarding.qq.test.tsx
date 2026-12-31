@@ -302,11 +302,31 @@ describe("QQ 扫码与手填兜底", () => {
 });
 
 describe("QQ 群聊开关、配对审批与会话隔离", () => {
+  it("网关离线时直接指出私聊权限冲突，并提示恢复配对", async () => {
+    desktop.imOnboardingState.mockResolvedValue({
+      platform: "qqbot",
+      currentProfile: "default",
+      hermesHome: "/tmp/hh",
+      configured: {
+        QQ_APP_ID: { isSet: true },
+        QQ_CLIENT_SECRET: { isSet: true },
+        QQ_DM_POLICY: { isSet: true, value: "open" },
+      },
+      openPolicyRequiresAllowAll: true,
+      openToAll: false,
+    });
+    open();
+    expect(await screen.findByText("QQ 私聊权限设置冲突")).toBeTruthy();
+    expect(screen.getByText(/改回.*配对.*重启网关/)).toBeTruthy();
+    expect(desktop.imOnboardingApply).not.toHaveBeenCalled();
+  });
+
   it("未配置凭据前勾选群聊开关会随后续手填保存一并提交 QQ_GROUP_POLICY=open", async () => {
     open();
     const toggle = (await screen.findByRole("checkbox", { name: /允许在 QQ 群聊中/ })) as HTMLInputElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
+    expect(screen.getByText(/私聊配对.*名单放行.*陌生人.*拦截/)).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(toggle.checked).toBe(true);
@@ -346,6 +366,7 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
     const toggle = (await screen.findByRole("switch", { name: /允许在 QQ 群聊中/ })) as HTMLButtonElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/私聊配对.*名单放行.*陌生人.*拦截/)).toBeTruthy();
     fireEvent.click(toggle);
 
     await waitFor(() =>
@@ -415,6 +436,8 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
     });
     open();
     await screen.findByText("已开放所有人");
+    expect(screen.getByText(/任何群成员都能 @机器人/)).toBeTruthy();
+    expect(screen.queryByText(/陌生人默认仍会被拦截/)).toBeNull();
     expect(screen.getByText(/QQ允许所有人/)).toBeTruthy();
     expect(screen.getAllByText(/免公网 IP 纯出站长连接/).length).toBeGreaterThan(0);
     expect(screen.getByText(/自动兼容纯文本，免 Markdown 模板权限/)).toBeTruthy();
