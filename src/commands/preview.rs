@@ -161,7 +161,7 @@ fn resolve_within_root(root: &str, path: &str) -> AppResult<PathBuf> {
 fn resolve_within_boundary(root: &str, path: &str, home: Option<PathBuf>) -> AppResult<PathBuf> {
     let raw = path.trim();
     if raw.is_empty() {
-        return Err(AppError::InvalidRequest("Empty path".to_string()));
+        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
     }
     let root = root.trim();
 
@@ -173,14 +173,14 @@ fn resolve_within_boundary(root: &str, path: &str, home: Option<PathBuf>) -> App
             PathBuf::from(root).join(pb)
         } else {
             return Err(AppError::InvalidRequest(
-                "Relative path requires a workspace root".to_string(),
+                "请先打开工作区再使用相对路径".to_string(),
             ));
         }
     };
 
     let real = candidate
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("Path not accessible: {e}")))?;
+        .map_err(|e| AppError::FileError("无法访问指定路径".into()).with_raw(e))?;
 
     let root_boundary = if root.is_empty() {
         None
@@ -219,7 +219,7 @@ fn resolve_within_root_strict(root: &str, path: &str) -> AppResult<PathBuf> {
     }
     let root_real = PathBuf::from(root)
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("工作区根目录不可访问：{e}")))?;
+        .map_err(|e| AppError::FileError("工作区根目录不可访问".into()).with_raw(e))?;
 
     let candidate = {
         let pb = PathBuf::from(raw);
@@ -231,7 +231,7 @@ fn resolve_within_root_strict(root: &str, path: &str) -> AppResult<PathBuf> {
     };
     let real = candidate
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("路径不可访问：{e}")))?;
+        .map_err(|e| AppError::FileError("路径不可访问".into()).with_raw(e))?;
     if !real.starts_with(&root_real) {
         return Err(AppError::OriginViolation(format!(
             "路径超出当前工作区范围：{}",
@@ -288,7 +288,7 @@ fn decode_file_url_path(raw: &str) -> AppResult<PathBuf> {
     let parsed = url::Url::parse(raw)?;
     parsed
         .to_file_path()
-        .map_err(|_| AppError::InvalidRequest("Invalid file URL".to_string()))
+        .map_err(|_| AppError::InvalidRequest("文件链接无效".to_string()))
 }
 
 fn read_file_data_url_impl(path: &str) -> AppResult<String> {
@@ -339,7 +339,7 @@ fn read_file_preview(root: &str, path: &str) -> AppResult<FilePreview> {
     let resolved = resolve_within_root(root, path)?;
     let meta = fs::metadata(&resolved)?;
     if !meta.is_file() {
-        return Err(AppError::FileError("Not a regular file".to_string()));
+        return Err(AppError::FileError("目标不是普通文件".to_string()));
     }
     let byte_size = meta.len();
 
@@ -444,14 +444,14 @@ fn write_file_text(root: &str, path: &str, content: &str) -> AppResult<WriteWork
         .parent()
         .ok_or_else(|| AppError::FileError("找不到目标文件的父目录".to_string()))?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|e| AppError::FileError(format!("创建临时文件失败：{e}")))?;
+        .map_err(|e| AppError::FileError("创建临时文件失败".into()).with_raw(e))?;
     io::Write::write_all(&mut tmp, content.as_bytes())?;
     tmp.as_file().sync_all()?;
     // NamedTempFile creates 0600 on Unix; carry the original mode over so the
     // rename doesn't silently tighten (or loosen) the file's permissions.
     tmp.as_file().set_permissions(meta.permissions())?;
     tmp.persist(&resolved)
-        .map_err(|e| AppError::FileError(format!("替换目标文件失败：{e}")))?;
+        .map_err(|e| AppError::FileError("替换目标文件失败".into()).with_raw(e))?;
     Ok(WriteWorkspaceFileResult {
         path: resolved.to_string_lossy().to_string(),
     })
@@ -493,11 +493,11 @@ fn spawn_file_watcher(
             }
         }
     })
-    .map_err(|e| AppError::FileError(format!("Failed to create watcher: {e}")))?;
+    .map_err(|e| AppError::FileError("无法启动文件监控".into()).with_raw(e))?;
 
     watcher
         .watch(path, RecursiveMode::NonRecursive)
-        .map_err(|e| AppError::FileError(format!("Failed to watch path: {e}")))?;
+        .map_err(|e| AppError::FileError("无法监控指定路径".into()).with_raw(e))?;
 
     Ok(watcher)
 }
@@ -512,7 +512,7 @@ pub fn watch_preview_file(
     let path = PathBuf::from(input.path.trim());
     if !path.exists() {
         return Err(AppError::FileError(format!(
-            "Cannot watch missing path: {}",
+            "无法监控不存在的路径：{}",
             path.display()
         )));
     }
@@ -731,7 +731,7 @@ mod tests {
         let err = resolve_within_boundary("/no/such/root-xyz-404", &file.to_string_lossy(), None)
             .unwrap_err();
         assert!(
-            matches!(err, AppError::FileError(_)),
+            err.code() == "file_error",
             "expected FileError, got {err:?}"
         );
     }
@@ -816,7 +816,7 @@ mod tests {
         let err =
             write_file_text("/no/such/root-xyz-404", &file.to_string_lossy(), "pwned").unwrap_err();
         assert!(
-            matches!(err, AppError::FileError(_)),
+            err.code() == "file_error",
             "expected FileError, got {err:?}"
         );
         assert_eq!(
@@ -871,7 +871,7 @@ mod tests {
         let root = dir.path().to_string_lossy().to_string();
 
         let err = write_file_text(&root, "does-not-exist.txt", "data").unwrap_err();
-        assert!(matches!(err, AppError::FileError(_)));
+        assert!(err.code() == "file_error");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Hermes 需要访问麦克风，用于在 Composer 中录音并转写为文本。</string>
+  <string>Hermes 需要访问麦克风，用于语音输入并将录音转为文字。</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Hermes 需要访问本地网络，用于连接你在局域网内部署的模型服务（如 Ollama）和其他设备上的 Hermes。</string>
 </dict>

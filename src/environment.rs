@@ -211,10 +211,12 @@ pub fn ensure_fresh_home_defaults(hermes_home: &Path) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    fs::create_dir_all(hermes_home).map_err(|e| format!("无法创建目录: {e}"))?;
+    fs::create_dir_all(hermes_home)
+        .map_err(|e| crate::error::logged_error("无法创建数据目录", e))?;
     let target = hermes_home.join("config.yaml");
     let tmp = hermes_home.join(format!(".config.yaml.seed-{}.tmp", std::process::id()));
-    fs::write(&tmp, FRESH_HOME_DEFAULT_CONFIG).map_err(|e| format!("无法写入默认配置: {e}"))?;
+    fs::write(&tmp, FRESH_HOME_DEFAULT_CONFIG)
+        .map_err(|e| crate::error::logged_error("无法写入默认设置", e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -222,7 +224,7 @@ pub fn ensure_fresh_home_defaults(hermes_home: &Path) -> Result<bool, String> {
     }
     fs::rename(&tmp, &target).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("无法保存默认配置: {e}")
+        crate::error::logged_error("无法保存默认设置", e)
     })?;
     Ok(true)
 }
@@ -362,20 +364,19 @@ pub(crate) fn seed_managed_souls(base: &Path) {
 pub fn check_bootstrap_environment(hermes_home: &str) -> Result<(), String> {
     let runtime_root = runtime::runtime_root();
     check_writable_dir(&runtime_root).map_err(|e| {
+        log::warn!("内核目录不可写：{e}");
         format!(
-            "runtime 目录不可写: {}。请检查磁盘权限，或设置 {} 指向可写目录。错误: {}",
-            runtime_root.display(),
-            runtime::RUNTIME_ROOT_ENV,
-            e
+            "内核目录不可写：{}。请检查目录权限后重试。",
+            runtime_root.display()
         )
     })?;
 
     let hermes_home = PathBuf::from(hermes_home);
     check_writable_dir(&hermes_home).map_err(|e| {
+        log::warn!("数据目录不可写：{e}");
         format!(
-            "HERMES_HOME 不可写: {}。请检查磁盘权限后重试。错误: {}",
-            hermes_home.display(),
-            e
+            "数据目录不可写：{}。请检查目录权限后重试。",
+            hermes_home.display()
         )
     })?;
 
@@ -396,10 +397,10 @@ pub fn check_bootstrap_environment(hermes_home: &str) -> Result<(), String> {
 
     let gateway_dir = runtime::gateway_runtime_dir();
     check_writable_dir(&gateway_dir).map_err(|e| {
+        log::warn!("本地服务目录不可写：{e}");
         format!(
-            "gateway runtime 目录不可写: {}。请检查磁盘权限后重试。错误: {}",
-            gateway_dir.display(),
-            e
+            "本地服务目录不可写：{}。请检查目录权限后重试。",
+            gateway_dir.display()
         )
     })?;
 
@@ -426,21 +427,21 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
                 EnvironmentCheckItem::new(
                     "dashboard-api",
                     EnvironmentCheckCategory::Runtime,
-                    "Dashboard API",
+                    "内核服务",
                     EnvironmentCheckStatus::Unknown,
                     true,
-                    "Dashboard 尚未写入 API 地址",
+                    "暂未获取内核服务地址",
                 )
                 .recommendation(Some(
-                    "等待启动完成；如长时间不变，请复制诊断信息排查 runtime 启动失败原因",
+                    "请等待内核启动。如果长时间没有响应，请复制诊断信息以便排查。",
                 )),
                 EnvironmentCheckItem::new(
                     "dashboard-ws",
                     EnvironmentCheckCategory::Runtime,
-                    "网关 WebSocket",
+                    "实时连接",
                     EnvironmentCheckStatus::Unknown,
                     true,
-                    "Dashboard 尚未启动，无法检查 /api/ws",
+                    "内核尚未启动，无法检查实时连接",
                 ),
             ]
         } else if let DashboardAuth::NativeGateway(native) = auth {
@@ -455,7 +456,7 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
                 EnvironmentCheckItem::new(
                     "dashboard-api",
                     EnvironmentCheckCategory::Runtime,
-                    "网关 API",
+                    "内核服务",
                     if available {
                         EnvironmentCheckStatus::Ok
                     } else {
@@ -463,16 +464,16 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
                     },
                     true,
                     if available {
-                        "已用当前档案票据获取网关状态"
+                        "已获取当前档案的服务状态"
                     } else {
-                        "暂时无法获取当前档案的网关状态"
+                        "暂时无法获取当前档案的服务状态"
                     },
                 )
                 .path(Some(api_base_url)),
                 EnvironmentCheckItem::new(
                     "dashboard-ws",
                     EnvironmentCheckCategory::Runtime,
-                    "网关 WebSocket",
+                    "实时连接",
                     if link_live {
                         EnvironmentCheckStatus::Ok
                     } else {
@@ -480,9 +481,9 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
                     },
                     true,
                     if link_live {
-                        "桌面端已连接 /api/ws"
+                        "实时连接已建立"
                     } else {
-                        "桌面端尚未建立 /api/ws 连接"
+                        "桌面端尚未建立实时连接"
                     },
                 ),
             ]
@@ -498,7 +499,7 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
             let ws_item = EnvironmentCheckItem::new(
                 "dashboard-ws",
                 EnvironmentCheckCategory::Runtime,
-                "网关 WebSocket",
+                "实时连接",
                 if supports_ws {
                     EnvironmentCheckStatus::Ok
                 } else {
@@ -506,9 +507,9 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
                 },
                 true,
                 if supports_ws {
-                    "/api/ws 握手成功，桌面端聊天链路可用"
+                    "实时连接成功，桌面端聊天链路可用"
                 } else {
-                    "/api/ws 握手失败，聊天链路不可用"
+                    "实时连接失败，聊天链路不可用"
                 },
             )
             .path(Some(format!(
@@ -590,7 +591,7 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
             core_and_runtime_items: vec![EnvironmentCheckItem::new(
                 "hermes-home",
                 EnvironmentCheckCategory::Core,
-                "HERMES_HOME",
+                "数据目录",
                 EnvironmentCheckStatus::Error,
                 true,
                 "无法验证隔离档案目录",
@@ -612,11 +613,11 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
             items.push(check_writable_item(WritableCheck {
                 id: "runtime-root",
                 category: EnvironmentCheckCategory::Core,
-                label: "Runtime 根目录",
+                label: "内核目录",
                 required: true,
                 path: runtime_root_ref,
-                ok_summary: "runtime 根目录可写",
-                fail_summary: "runtime 根目录不可写，桌面端无法安装或更新 managed runtime",
+                ok_summary: "内核目录可写",
+                fail_summary: "内核目录不可写，桌面端无法安装或更新内置内核",
                 recommendation: Some(&format!(
                     "检查目录权限，或设置 {} 指向可写目录",
                     runtime::RUNTIME_ROOT_ENV
@@ -625,22 +626,22 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
             items.push(check_writable_item(WritableCheck {
                 id: "hermes-home",
                 category: EnvironmentCheckCategory::Core,
-                label: "HERMES_HOME",
+                label: "数据目录",
                 required: true,
                 path: Path::new(hermes_home_ref),
-                ok_summary: "HERMES_HOME 可写",
-                fail_summary: "HERMES_HOME 不可写，配置、会话与日志无法保存",
+                ok_summary: "数据目录可写",
+                fail_summary: "数据目录不可写，配置、会话与日志无法保存",
                 recommendation: Some("检查目录权限，或重新安装桌面端"),
             }));
             items.push(check_writable_item(WritableCheck {
                 id: "gateway-runtime-dir",
                 category: EnvironmentCheckCategory::Core,
-                label: "Gateway runtime 目录",
+                label: "本地服务目录",
                 required: true,
                 path: &runtime::gateway_runtime_dir(),
-                ok_summary: "Gateway runtime 目录可写",
-                fail_summary: "Gateway runtime 目录不可写，消息网关锁文件和运行态无法写入",
-                recommendation: Some("检查 runtime 目录权限后重启桌面端"),
+                ok_summary: "本地服务目录可写",
+                fail_summary: "本地服务目录不可写，无法保存服务运行状态",
+                recommendation: Some("检查内核目录权限后重启桌面端"),
             }));
 
             match &current {
@@ -649,10 +650,10 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
                         EnvironmentCheckItem::new(
                             "current-runtime-record",
                             EnvironmentCheckCategory::Runtime,
-                            "current.json",
+                            "内核版本记录",
                             EnvironmentCheckStatus::Ok,
                             true,
-                            format!("已指向 runtime {}", record.runtime_version),
+                            format!("当前内核版本为 {}", record.runtime_version),
                         )
                         .path(Some(runtime::current_record_path_display())),
                     );
@@ -663,10 +664,10 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
                             EnvironmentCheckItem::new(
                                 "runtime-executable",
                                 EnvironmentCheckCategory::Runtime,
-                                "Runtime 可执行文件",
+                                "内核程序",
                                 EnvironmentCheckStatus::Ok,
                                 true,
-                                "runtime 可执行文件存在；版本信息来自 current.json",
+                                "已找到内核程序",
                             )
                             .path(Some(&executable))
                             .version(Some(format!(
@@ -676,7 +677,7 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
                                 record.runtime_revision
                             )))
                             .recommendation(Some(
-                                "如果 dashboard 启动异常，请在高级/内核页重装或回滚 runtime",
+                                "如果内核启动异常，请在「高级 → 引擎与连接 → 内核管理」重新安装或回退内核",
                             )),
                         );
                     } else {
@@ -684,14 +685,14 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
                             EnvironmentCheckItem::new(
                                 "runtime-executable",
                                 EnvironmentCheckCategory::Runtime,
-                                "Runtime 可执行文件",
+                                "内核程序",
                                 EnvironmentCheckStatus::Error,
                                 true,
-                                "current.json 指向的 runtime 可执行文件不存在",
+                                "找不到已安装的内核程序",
                             )
                             .path(Some(&executable))
                             .recommendation(Some(
-                                "在高级/内核页安装 runtime 更新，或重新安装桌面端",
+                                "在「高级 → 引擎与连接 → 内核管理」更新内核，或重新安装桌面端",
                             )),
                         );
                     }
@@ -701,22 +702,22 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
                         EnvironmentCheckItem::new(
                             "current-runtime-record",
                             EnvironmentCheckCategory::Runtime,
-                            "current.json",
+                            "内核版本记录",
                             EnvironmentCheckStatus::Error,
                             true,
-                            "未找到 managed runtime 记录",
+                            "未找到内置内核记录",
                         )
                         .path(Some(runtime::current_record_path_display()))
-                        .recommendation(Some("重新启动桌面端，让内置 runtime 安装流程重新执行")),
+                        .recommendation(Some("重新启动桌面端，让内置内核安装流程重新执行")),
                     );
                     items.push(
                         EnvironmentCheckItem::new(
                             "runtime-executable",
                             EnvironmentCheckCategory::Runtime,
-                            "Runtime 可执行文件",
+                            "内核程序",
                             EnvironmentCheckStatus::Unknown,
                             true,
-                            "runtime 尚未安装，无法检查可执行文件",
+                            "内核尚未安装，无法检查可执行文件",
                         )
                         .recommendation(Some("等待首次启动安装完成，或重新安装桌面端")),
                     );
@@ -884,33 +885,33 @@ pub(crate) async fn check_dashboard_status(
         Ok(res) if res.status().is_success() => EnvironmentCheckItem::new(
             "dashboard-api",
             EnvironmentCheckCategory::Runtime,
-            "Dashboard API",
+            "内核服务",
             EnvironmentCheckStatus::Ok,
             true,
-            format!("Dashboard API 可访问 ({})", res.status()),
+            format!("内核服务可访问（{}）", res.status().as_u16()),
         )
         .path(Some(api_base_url.to_string())),
         Ok(res) => EnvironmentCheckItem::new(
             "dashboard-api",
             EnvironmentCheckCategory::Runtime,
-            "Dashboard API",
+            "内核服务",
             EnvironmentCheckStatus::Warning,
             true,
-            format!("Dashboard API 返回 {}", res.status()),
+            format!("内核服务返回状态码 {}", res.status().as_u16()),
         )
         .path(Some(api_base_url.to_string()))
-        .recommendation(Some("检查 dashboard 日志或重启桌面端")),
+        .recommendation(Some("检查内核日志或重启桌面端")),
         Err(err) => EnvironmentCheckItem::new(
             "dashboard-api",
             EnvironmentCheckCategory::Runtime,
-            "Dashboard API",
+            "内核服务",
             EnvironmentCheckStatus::Error,
             true,
-            "Dashboard API 无法访问",
+            "内核服务无法访问",
         )
         .path(Some(api_base_url.to_string()))
         .details(Some(err.to_string()))
-        .recommendation(Some("检查 runtime 是否仍在运行，或重启桌面端")),
+        .recommendation(Some("检查内核是否仍在运行，或重启桌面端")),
     }
 }
 
@@ -1099,7 +1100,7 @@ fn managed_env_file_item(hermes_home: &Path) -> EnvironmentCheckItem {
         },
         false,
         if exists {
-            "桌面端使用独立的 HERMES_HOME，API Key 等环境变量保存在此 .env（不是 ~/.hermes/.env）"
+            "桌面端使用独立的数据目录，API Key 等环境变量保存在此 .env（不是 ~/.hermes/.env）"
         } else {
             "尚未生成 .env；在设置页保存任意环境变量后会自动创建（桌面端不读取 ~/.hermes/.env）"
         },

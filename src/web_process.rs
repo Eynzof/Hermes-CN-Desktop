@@ -169,8 +169,9 @@ async fn on_webview<T: Send + 'static>(
         .with_webview(move |view| {
             let _ = tx.send(f(view));
         })
-        .map_err(|e| e.to_string())?;
-    rx.await.map_err(|e| e.to_string())
+        .map_err(|e| crate::error::logged_error("无法访问应用窗口", e))?;
+    rx.await
+        .map_err(|e| crate::error::logged_error("应用窗口未响应", e))
 }
 
 #[cfg(target_os = "macos")]
@@ -228,7 +229,7 @@ pub async fn web_memory_status(window: tauri::WebviewWindow) -> Result<Option<We
         process_memory(&ids)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| crate::error::logged_error("读取窗口内存用量的任务异常结束", e))
 }
 
 /// Only invoke after the host has flushed the current page. The existing
@@ -245,7 +246,7 @@ pub async fn swap_web_process(window: tauri::WebviewWindow) -> Result<bool, Stri
     };
     let memory = tauri::async_runtime::spawn_blocking(move || process_memory(&[pid]))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::error::logged_error("读取窗口内存用量的任务异常结束", e))?;
     if !memory.is_some_and(WebMemory::over_budget) {
         return Ok(false);
     }

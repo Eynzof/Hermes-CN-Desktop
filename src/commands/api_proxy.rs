@@ -290,14 +290,14 @@ fn is_audio_api_path(path: &str) -> bool {
 
 fn upload_limit_error() -> AppError {
     AppError::InvalidRequest(format!(
-        "上传文件大小超过 {} MiB 上限",
+        "上传文件大小超过 {} MB 上限",
         MAX_UPLOAD_BYTES / 1024 / 1024
     ))
 }
 
 fn external_image_limit_error() -> AppError {
     AppError::InvalidRequest(format!(
-        "外部图片大小超过 {} MiB 上限",
+        "外部图片大小超过 {} MB 上限",
         MAX_EXTERNAL_IMAGE_BYTES / 1024 / 1024
     ))
 }
@@ -373,20 +373,20 @@ fn validate_external_url_shape(raw: &str) -> Result<url::Url, AppError> {
     let is_local_url = is_allowed_local_external_url(&url);
     if url.scheme() != "https" && !(url.scheme() == "http" && is_local_url) {
         return Err(AppError::InvalidRequest(
-            "external_request only allows https URLs; http is only allowed for local URLs"
-                .to_string(),
+            "外部地址仅支持 HTTPS，只有本地地址可使用 HTTP".to_string(),
         ));
     }
 
-    match url.host().ok_or_else(|| {
-        AppError::InvalidRequest("external_request URL must include a host".to_string())
-    })? {
+    match url
+        .host()
+        .ok_or_else(|| AppError::InvalidRequest("请填写完整的服务器地址".to_string()))?
+    {
         url::Host::Domain(_) => {}
         url::Host::Ipv4(ip) => {
             let ip = IpAddr::V4(ip);
             if !is_allowed_local_external_ip(ip) && is_blocked_external_ip(ip) {
                 return Err(AppError::InvalidRequest(
-                    "external_request refuses private or local IP targets".to_string(),
+                    "不允许访问此内网或本地地址".to_string(),
                 ));
             }
         }
@@ -394,7 +394,7 @@ fn validate_external_url_shape(raw: &str) -> Result<url::Url, AppError> {
             let ip = IpAddr::V6(ip);
             if !is_allowed_local_external_ip(ip) && is_blocked_external_ip(ip) {
                 return Err(AppError::InvalidRequest(
-                    "external_request refuses private or local IP targets".to_string(),
+                    "不允许访问此内网或本地地址".to_string(),
                 ));
             }
         }
@@ -410,16 +410,16 @@ async fn validate_external_url(raw: &str) -> Result<url::Url, AppError> {
         if is_allowed_local_external_domain(host) {
             return Ok(url);
         }
-        let port = url.port_or_known_default().ok_or_else(|| {
-            AppError::InvalidRequest("external_request URL must include a port".to_string())
-        })?;
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| AppError::InvalidRequest("请填写服务器端口".to_string()))?;
         let resolved = tokio::net::lookup_host((host, port)).await.map_err(|e| {
-            AppError::InvalidRequest(format!("external_request DNS lookup failed: {}", e))
+            AppError::InvalidRequest("无法解析服务器地址，请检查地址和网络连接".into()).with_raw(e)
         })?;
         for addr in resolved {
             if is_blocked_external_ip(addr.ip()) {
                 return Err(AppError::InvalidRequest(
-                    "external_request refuses hosts resolving to private or local IPs".to_string(),
+                    "域名指向受限的内网或本地地址，无法访问".to_string(),
                 ));
             }
         }
@@ -498,20 +498,20 @@ mod tests {
     fn upload_base64_limit_is_checked_before_decode() {
         assert!(ensure_upload_base64_size(MAX_UPLOAD_BASE64_LEN).is_ok());
         let err = ensure_upload_base64_size(MAX_UPLOAD_BASE64_LEN + 1).unwrap_err();
-        assert!(matches!(err, AppError::InvalidRequest(msg) if msg.contains("100 MiB")));
+        assert!(matches!(err, AppError::InvalidRequest(msg) if msg.contains("100 MB")));
     }
 
     #[test]
     fn upload_decoded_limit_is_checked_after_decode() {
         assert!(ensure_upload_decoded_size(MAX_UPLOAD_BYTES).is_ok());
         let err = ensure_upload_decoded_size(MAX_UPLOAD_BYTES + 1).unwrap_err();
-        assert!(matches!(err, AppError::InvalidRequest(msg) if msg.contains("100 MiB")));
+        assert!(matches!(err, AppError::InvalidRequest(msg) if msg.contains("100 MB")));
     }
 
     #[test]
     fn external_url_shape_requires_https() {
         let err = validate_external_url_shape("http://api.example.com/models").unwrap_err();
-        assert!(err.to_string().contains("only allows https"));
+        assert!(err.to_string().contains("仅支持 HTTPS"));
     }
 
     #[test]
@@ -548,8 +548,7 @@ mod tests {
         ] {
             let err = validate_external_url_shape(raw).unwrap_err();
             assert!(
-                err.to_string().contains("private or local")
-                    || err.to_string().contains("localhost"),
+                err.to_string().contains("内网或本地地址") || err.to_string().contains("localhost"),
                 "unexpected error for {raw}: {err}"
             );
         }
@@ -851,7 +850,7 @@ async fn api_request_impl_inner(
                 "Conflict",
                 serde_json::json!({
                     "ok": false,
-                    "error": "当前连接的不是本机内核，无法更新桌面端 managed runtime"
+                    "error": "当前未连接到内置内核，无法更新内核"
                 }),
             ));
         }
@@ -1011,7 +1010,7 @@ async fn native_request(
             ) if retry => None,
             Err(err) => {
                 return Err(AppError::Internal(format!(
-                    "本地 Gateway 票据签发失败: {err}"
+                    "获取本地服务连接凭据失败：{err}"
                 )))
             }
         };
@@ -1021,9 +1020,8 @@ async fn native_request(
         rediscovered = Some(match next {
             Ok(next) => next,
             Err(error) => {
-                return response.ok_or_else(|| {
-                    AppError::Internal(format!("本地 Gateway 重新发现失败: {error}"))
-                })
+                return response
+                    .ok_or_else(|| AppError::Internal(format!("无法重新连接本地服务：{error}")))
             }
         });
     }
@@ -1054,7 +1052,7 @@ pub async fn api_request_from_state_for_caller(
             serde_json::json!({
                 "ok": false,
                 "error": "owner_only_route",
-                "message": "该接口仅允许桌面主壳访问，浏览器伴生模式已禁止调用"
+                "message": "此操作仅支持在桌面应用中执行"
             }),
         ));
     }
@@ -1085,7 +1083,7 @@ pub async fn api_request_from_state_for_caller(
             "Conflict",
             serde_json::json!({
                 "ok": false,
-                "error": "当前连接的不是本机内核，无法更新桌面端 managed runtime"
+                "error": "当前未连接到内置内核，无法更新内核"
             }),
         ));
     }
@@ -1103,7 +1101,7 @@ pub async fn api_request_from_state_for_caller(
         let (code, status) = if result.ok {
             (200, "OK")
         } else {
-            (503, "Runtime Update Failed")
+            (503, "内核更新失败")
         };
         return Ok(json_result(
             code,
@@ -1422,7 +1420,7 @@ async fn read_response_limited(
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| {
-            AppError::InvalidRequest(format!("download_external_image failed: {}", e))
+            AppError::InvalidRequest("图片下载中断，请重试".into()).with_raw(e.without_url())
         })?;
         if bytes.len() + chunk.len() > limit {
             return Err(external_image_limit_error());
@@ -1440,23 +1438,19 @@ async fn next_redirect_url(
         .headers()
         .get(reqwest::header::LOCATION)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| {
-            AppError::InvalidRequest(
-                "download_external_image redirect missing Location".to_string(),
-            )
-        })?;
+        .ok_or_else(|| AppError::InvalidRequest("图片链接跳转失败，未返回目标地址".to_string()))?;
     let next = current.join(location)?;
     validate_external_url(next.as_str()).await
 }
 
 pub async fn download_external_image_impl(
-    input: DownloadExternalImageInput,
+    _input: DownloadExternalImageInput,
     mut target_url: url::Url,
 ) -> Result<DownloadExternalImageResult, AppError> {
     use base64::Engine;
 
-    let snapshot =
-        crate::network_proxy::current().map_err(|code| AppError::Internal(code.into()))?;
+    let snapshot = crate::network_proxy::current()
+        .map_err(|code| AppError::Internal(crate::network_proxy::describe_error(code).into()))?;
     for redirect_count in 0..=MAX_EXTERNAL_IMAGE_REDIRECTS {
         let response = snapshot
             .clients
@@ -1469,16 +1463,14 @@ pub async fn download_external_image_impl(
             .send()
             .await
             .map_err(|e| {
-                AppError::InvalidRequest(format!(
-                    "download_external_image failed for {}: {}",
-                    input.url, e
-                ))
+                AppError::InvalidRequest("图片下载失败，请检查链接和网络连接".into())
+                    .with_raw(e.without_url())
             })?;
 
         if response.status().is_redirection() {
             if redirect_count >= MAX_EXTERNAL_IMAGE_REDIRECTS {
                 return Err(AppError::InvalidRequest(
-                    "download_external_image followed too many redirects".to_string(),
+                    "图片链接跳转次数过多，请更换链接".to_string(),
                 ));
             }
             target_url = next_redirect_url(&target_url, &response).await?;
@@ -1487,7 +1479,7 @@ pub async fn download_external_image_impl(
 
         if !response.status().is_success() {
             return Err(AppError::InvalidRequest(format!(
-                "download_external_image returned HTTP {}",
+                "下载图片失败（HTTP {}）",
                 response.status().as_u16()
             )));
         }
@@ -1501,14 +1493,12 @@ pub async fn download_external_image_impl(
             (Some(header), _) if header.starts_with("image/") => header,
             (_, Some(magic)) => magic,
             _ => {
-                return Err(AppError::InvalidRequest(
-                    "download_external_image URL did not return image content".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("此链接未返回图片内容".to_string()));
             }
         };
         if bytes.is_empty() {
             return Err(AppError::InvalidRequest(
-                "download_external_image returned an empty image".to_string(),
+                "下载的图片为空，请更换链接".to_string(),
             ));
         }
         let filename = filename_from_url(&target_url, &mime_type);
@@ -1522,7 +1512,7 @@ pub async fn download_external_image_impl(
     }
 
     Err(AppError::InvalidRequest(
-        "download_external_image followed too many redirects".to_string(),
+        "图片链接跳转次数过多，请更换链接".to_string(),
     ))
 }
 
@@ -1543,8 +1533,8 @@ pub async fn external_request_impl(
     input: ApiRequestInput,
     target_url: url::Url,
 ) -> Result<ApiRequestResult, AppError> {
-    let snapshot =
-        crate::network_proxy::current().map_err(|code| AppError::Internal(code.into()))?;
+    let snapshot = crate::network_proxy::current()
+        .map_err(|code| AppError::Internal(crate::network_proxy::describe_error(code).into()))?;
     external_request_impl_with_client(input, target_url, &snapshot.clients.external).await
 }
 
@@ -1554,7 +1544,6 @@ async fn external_request_impl_with_client(
     client: &reqwest::Client,
 ) -> Result<ApiRequestResult, AppError> {
     let method = input.method.as_deref().unwrap_or("GET");
-    let display_url = target_url.as_str().to_string();
 
     fn build_request(
         client: &reqwest::Client,
@@ -1627,16 +1616,19 @@ async fn external_request_impl_with_client(
                 ok: false,
                 status: if is_timeout { 408 } else { 0 },
                 status_text: if is_timeout {
-                    "Request Timeout".to_string()
+                    "请求超时".to_string()
                 } else {
-                    "Network Error".to_string()
+                    "网络异常".to_string()
                 },
                 headers: HashMap::new(),
-                body: if is_timeout {
-                    format!("Request to {} timed out after 15s", display_url)
-                } else {
-                    e.to_string()
-                },
+                body: crate::error::logged_error(
+                    if is_timeout {
+                        "请求超时，请检查网络或代理设置"
+                    } else {
+                        "网络请求失败，请检查地址和网络连接"
+                    },
+                    e.without_url(),
+                ),
                 raw_bytes_len: None,
                 raw_sha256: None,
                 raw_body_base64: None,
@@ -1685,7 +1677,9 @@ async fn upload_with_client(
     ensure_upload_base64_size(input.data.len())?;
     let file_bytes = base64::engine::general_purpose::STANDARD
         .decode(&input.data)
-        .map_err(|e| AppError::InvalidRequest(format!("Invalid base64: {}", e)))?;
+        .map_err(|e| {
+            AppError::InvalidRequest("上传文件编码无效，请重新选择文件".into()).with_raw(e)
+        })?;
     ensure_upload_decoded_size(file_bytes.len())?;
 
     let mime_type = input
@@ -1779,9 +1773,7 @@ pub async fn upload_file(
                     Duration::from_secs(5),
                 )
                 .await
-                .map_err(|err| {
-                    AppError::Internal(format!("本地 Gateway 上传票据签发失败: {err}"))
-                })?;
+                .map_err(|err| AppError::Internal(format!("获取上传凭据失败：{err}")))?;
             owner.check(&state)?;
             upload_with_client(input, &owner.base_url, None, Some(&ticket), client).await
         }
@@ -1841,7 +1833,7 @@ pub fn upload_target_path(input: &UploadFileInput) -> Result<String, AppError> {
         {
             if !crate::process::gateway_control::is_valid_profile_name(profile) {
                 return Err(AppError::InvalidRequest(format!(
-                    "invalid upload profile name: {profile}"
+                    "上传目标档案名称无效：{profile}"
                 )));
             }
             return Ok(format!(
@@ -1853,7 +1845,7 @@ pub fn upload_target_path(input: &UploadFileInput) -> Result<String, AppError> {
     };
     if !valid_kanban_task_id(task) {
         return Err(AppError::InvalidRequest(format!(
-            "invalid kanban task id: {task}"
+            "看板任务编号无效：{task}"
         )));
     }
     let mut path = format!("/api/plugins/kanban/tasks/{task}/attachments");
@@ -1864,9 +1856,7 @@ pub fn upload_target_path(input: &UploadFileInput) -> Result<String, AppError> {
         .filter(|b| !b.is_empty())
     {
         if !crate::commands::kanban_events::valid_board_slug(board) {
-            return Err(AppError::InvalidRequest(format!(
-                "invalid kanban board: {board}"
-            )));
+            return Err(AppError::InvalidRequest(format!("看板名称无效：{board}")));
         }
         path.push_str("?board=");
         path.push_str(board);

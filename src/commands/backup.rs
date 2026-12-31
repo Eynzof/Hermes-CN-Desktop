@@ -303,10 +303,7 @@ fn parse_cron_jobs_tolerant(raw: &str) -> Result<serde_json::Value, serde_json::
 /// (`0400`) files in the backup are still cleanly rewritten and never bypassed.
 fn atomic_replace_cron_jobs_file(jobs_path: &Path, serialized: &str) -> AppResult<()> {
     let cron_dir = jobs_path.parent().ok_or_else(|| {
-        AppError::FileError(format!(
-            "无效的 cron/jobs.json 路径：{}",
-            jobs_path.display()
-        ))
+        AppError::FileError(format!("定时任务设置路径无效：{}", jobs_path.display()))
     })?;
     let existing_perms = fs::metadata(jobs_path).ok().map(|meta| meta.permissions());
 
@@ -341,7 +338,7 @@ fn atomic_replace_cron_jobs_file(jobs_path: &Path, serialized: &str) -> AppResul
             }
         }
         tmp.persist(jobs_path).map_err(|err| {
-            AppError::FileError(format!("原子写入 cron/jobs.json 失败：{}", err.error))
+            AppError::FileError("无法保存定时任务的暂停状态，已停止恢复".into()).with_raw(err.error)
         })?;
         #[cfg(windows)]
         if let Some(perms) = existing_perms {
@@ -372,33 +369,30 @@ fn prepare_staging_cron_jobs(staging: &Path, preserve_cron_enabled: bool) -> App
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_file() {
                 return Err(AppError::FileError(
-                    "备份中的 cron/jobs.json 不是普通文件，无法安全暂停定时任务，已中止恢复。"
-                        .to_string(),
+                    "备份中的定时任务设置文件异常，无法安全暂停任务，已中止恢复。".to_string(),
                 ));
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(err) => {
-            return Err(AppError::FileError(format!(
-                "无法检查备份中的 cron/jobs.json（{err}），已中止恢复以避免未暂停任务执行。"
-            )));
+            return Err(AppError::FileError(
+                "无法检查定时任务设置，已中止恢复，防止任务意外执行。".into(),
+            )
+            .with_raw(err));
         }
     }
 
     let bytes = fs::read(&jobs_path).map_err(|err| {
-        AppError::FileError(format!(
-            "无法读取备份中的 cron/jobs.json（{err}），已中止恢复以避免未暂停任务执行。"
-        ))
+        AppError::FileError("无法读取定时任务设置，已中止恢复，防止任务意外执行。".into())
+            .with_raw(err)
     })?;
     let raw = String::from_utf8(bytes).map_err(|err| {
-        AppError::FileError(format!(
-            "备份中的 cron/jobs.json 不是有效 UTF-8（{err}），已中止恢复以避免未暂停任务执行。"
-        ))
+        AppError::FileError("定时任务设置的文本编码无效，已中止恢复，防止任务意外执行。".into())
+            .with_raw(err)
     })?;
     let mut doc = parse_cron_jobs_tolerant(&raw).map_err(|err| {
-        AppError::FileError(format!(
-            "备份中的 cron/jobs.json 无法解析（{err}），已中止恢复以避免未暂停任务执行。"
-        ))
+        AppError::FileError("无法解析备份中的定时任务设置，已中止恢复，防止任务意外执行。".into())
+            .with_raw(err)
     })?;
 
     let paused_at = utc_iso8601_now();
@@ -426,8 +420,7 @@ fn prepare_staging_cron_jobs(staging: &Path, preserve_cron_enabled: bool) -> App
             None => return Ok(0),
             _ => {
                 return Err(AppError::FileError(
-                    "备份中的 cron/jobs.json 格式不受支持，已中止恢复以避免未暂停任务执行。"
-                        .to_string(),
+                    "备份中的定时任务设置格式不受支持，已中止恢复，防止任务意外执行。".to_string(),
                 ));
             }
         },
@@ -442,8 +435,7 @@ fn prepare_staging_cron_jobs(staging: &Path, preserve_cron_enabled: bool) -> App
         }
         _ => {
             return Err(AppError::FileError(
-                "备份中的 cron/jobs.json 格式不受支持，已中止恢复以避免未暂停任务执行。"
-                    .to_string(),
+                "备份中的定时任务设置格式不受支持，已中止恢复，防止任务意外执行。".to_string(),
             ));
         }
     }
@@ -453,9 +445,8 @@ fn prepare_staging_cron_jobs(staging: &Path, preserve_cron_enabled: bool) -> App
     }
 
     let serialized = serde_json::to_string_pretty(&doc).map_err(|err| {
-        AppError::FileError(format!(
-            "序列化暂停后的 cron/jobs.json 失败（{err}），已中止恢复。"
-        ))
+        AppError::FileError("无法保存暂停后的定时任务设置，已中止恢复，防止任务意外执行。".into())
+            .with_raw(err)
     })?;
     atomic_replace_cron_jobs_file(&jobs_path, &serialized)?;
     Ok(paused_count)
@@ -470,7 +461,7 @@ fn suggested_backup_file_name(profile: &str) -> String {
 }
 
 fn zip_error(err: zip::result::ZipError) -> AppError {
-    AppError::FileError(err.to_string())
+    AppError::FileError("无法读写备份压缩包，请检查文件是否完整".into()).with_raw(err)
 }
 
 fn ensure_zip_extension(mut path: PathBuf) -> PathBuf {
@@ -611,7 +602,7 @@ fn collect_backup_entries(
         let path = entry.path();
         let rel = path
             .strip_prefix(root)
-            .map_err(|e| AppError::FileError(e.to_string()))?;
+            .map_err(|e| AppError::FileError("无法读取备份文件路径".into()).with_raw(e))?;
         let rel = path_to_zip_rel(rel);
         if current == root && should_skip_profile_root_entry(profile, &name_str) {
             notices.skipped("已跳过其他档案或暂存目录", &rel);
@@ -747,8 +738,9 @@ fn prepare_database_snapshots(
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(err) => {
-                    notices.warnings.push(format!(
-                        "无法识别文件类型，将尝试备份原文件：{rel}（{err}）"
+                    notices.warnings.push(crate::error::logged_error(
+                        &format!("无法识别文件类型，将尝试备份原文件：{rel}"),
+                        err,
                     ));
                     continue;
                 }
@@ -764,11 +756,11 @@ fn prepare_database_snapshots(
                 absorbed.insert(format!("{rel}-shm"));
             }
             Err(err) if history => {
-                return Err(AppError::FileError(format!("无法备份会话数据库 state.db：{err}")));
+                return Err(AppError::FileError("无法备份会话数据库 state.db，请关闭占用文件的程序后重试".into()).with_raw(err));
             }
-            Err(err) => notices.warnings.push(format!(
-                "无法创建数据库快照：{rel}（{err}）。将复制可读取的原文件及其 WAL、SHM，恢复时请检查数据一致性。"
-            )),
+            Err(err) => notices.warnings.push(crate::error::logged_error(&format!(
+                "无法创建数据库快照：{rel}。将复制可读取的原文件和辅助文件，恢复时请检查数据是否完整。"
+            ), err)),
         }
     }
     planned.retain(|entry| {
@@ -790,7 +782,7 @@ fn export_profile_backup_to_path(
 ) -> AppResult<BackupArchiveStats> {
     if !home.is_dir() {
         return Err(AppError::FileError(format!(
-            "HERMES_HOME 不存在或不是目录：{}",
+            "数据目录不存在或路径无效：{}",
             home.display()
         )));
     }
@@ -830,7 +822,7 @@ fn replace_backup_file<T>(
 fn check_archive_count(entries: usize) -> AppResult<()> {
     if entries > MAX_BACKUP_ZIP_FILES {
         return Err(AppError::InvalidRequest(format!(
-            "备份包条目数过多（{} / {}，含 manifest）",
+            "备份包共有 {} 个条目，超过上限 {}（含备份清单）",
             entries, MAX_BACKUP_ZIP_FILES
         )));
     }
@@ -840,7 +832,7 @@ fn check_archive_count(entries: usize) -> AppResult<()> {
 fn check_payload_size(total_bytes: u64) -> AppResult<()> {
     if total_bytes > MAX_BACKUP_TOTAL_BYTES {
         return Err(AppError::InvalidRequest(format!(
-            "备份包未压缩文件总大小超过限制（{} MiB）",
+            "备份包未压缩文件总大小超过限制（{} MB）",
             MAX_BACKUP_TOTAL_BYTES / 1024 / 1024
         )));
     }
@@ -850,7 +842,7 @@ fn check_payload_size(total_bytes: u64) -> AppResult<()> {
 fn check_manifest_size(size: u64) -> AppResult<()> {
     if size > MAX_BACKUP_MANIFEST_BYTES {
         return Err(AppError::InvalidRequest(format!(
-            "备份包 manifest 过大（上限 {} MiB）",
+            "备份清单过大（上限 {} MB）",
             MAX_BACKUP_MANIFEST_BYTES / 1024 / 1024
         )));
     }
@@ -896,9 +888,12 @@ fn write_backup_archive(
                 if let Err(err) = fs::File::open(&entry.source_path)
                     .and_then(|source| source.take(limit).read_to_end(&mut bytes))
                 {
-                    warnings.push(format!(
-                        "已跳过无法读取的文件（可能被运行中的程序锁定）：{}（{}）",
-                        entry.manifest_entry.path, err
+                    warnings.push(crate::error::logged_error(
+                        &format!(
+                            "已跳过无法读取的文件，可能被其他程序占用：{}",
+                            entry.manifest_entry.path
+                        ),
+                        err,
                     ));
                     continue;
                 }
@@ -930,8 +925,8 @@ fn write_backup_archive(
     };
     let manifest_options =
         SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let manifest_json =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::Internal(e.to_string()))?;
+    let manifest_json = serde_json::to_vec_pretty(&manifest)
+        .map_err(|e| AppError::Internal("无法生成备份清单".into()).with_raw(e))?;
     check_manifest_size(manifest_json.len() as u64)?;
     zip.start_file("manifest.json", manifest_options)
         .map_err(zip_error)?;
@@ -952,15 +947,15 @@ fn read_manifest_from_archive<R: Read + std::io::Seek>(
 ) -> AppResult<BackupManifest> {
     let mut manifest_file = archive
         .by_name("manifest.json")
-        .map_err(|_| AppError::InvalidRequest("备份包缺少 manifest.json".to_string()))?;
+        .map_err(|_| AppError::InvalidRequest("备份包缺少备份清单".to_string()))?;
     check_manifest_size(manifest_file.size())?;
     let mut manifest_json = String::new();
     manifest_file.read_to_string(&mut manifest_json)?;
     let manifest: BackupManifest = serde_json::from_str(&manifest_json)
-        .map_err(|e| AppError::InvalidRequest(format!("备份包 manifest 无效：{}", e)))?;
+        .map_err(|e| AppError::InvalidRequest("备份清单格式无效".into()).with_raw(e))?;
     if manifest.schema_version != BACKUP_SCHEMA_VERSION || manifest.kind != BACKUP_KIND {
         return Err(AppError::InvalidRequest(
-            "这不是受支持的 Hermes profile 备份包".to_string(),
+            "不支持此 Hermes 档案备份格式".to_string(),
         ));
     }
     Ok(manifest)
@@ -978,7 +973,7 @@ fn profile_relative_path(enclosed: &Path) -> AppResult<Option<PathBuf>> {
         Some(Component::Normal(prefix)) if prefix == "profile" => {}
         _ => {
             return Err(AppError::InvalidRequest(format!(
-                "备份包包含 profile 目录外的条目：{}",
+                "备份包包含档案目录外的条目：{}",
                 enclosed.display()
             )))
         }
@@ -1058,7 +1053,7 @@ fn extract_profile_backup_to_staging(
         let out_path = staging_root.join(&rel);
         if !out_path.starts_with(&staging_root) {
             return Err(AppError::InvalidRequest(format!(
-                "备份包条目逃逸目标目录：{}",
+                "备份包中的路径超出目标目录范围：{}",
                 entry.name()
             )));
         }
@@ -1098,7 +1093,7 @@ fn extract_profile_backup_to_staging(
     stats.top_level_entries = top_level.into_iter().collect();
     if stats.file_count == 0 && stats.entries.is_empty() {
         return Err(AppError::InvalidRequest(
-            "备份包中没有可恢复的 profile 文件".to_string(),
+            "备份包中没有可恢复的档案文件".to_string(),
         ));
     }
     Ok((manifest, stats))
@@ -1192,7 +1187,7 @@ fn write_active_profile_sticky(base: &Path, profile: &str) -> AppResult<()> {
 /// directory while staging is in progress (P1-5).
 fn backup_staging_dir_for_target(target: &Path) -> AppResult<PathBuf> {
     let parent = target.parent().ok_or_else(|| {
-        AppError::FileError(format!("目标 profile 路径缺少父目录：{}", target.display()))
+        AppError::FileError(format!("找不到目标档案的上级目录：{}", target.display()))
     })?;
     let name = target
         .file_name()
@@ -1213,7 +1208,7 @@ fn backup_staging_dir_for_target(target: &Path) -> AppResult<PathBuf> {
 fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<Option<String>> {
     if target.exists() || fs::symlink_metadata(target).is_ok() {
         return Err(AppError::FileError(format!(
-            "目标 profile 已存在：{}",
+            "目标档案已存在：{}",
             target.display()
         )));
     }
@@ -1221,12 +1216,7 @@ fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<Option<St
         fs::create_dir_all(parent)?;
     }
     fs::rename(staging, target).map_err(|err| {
-        AppError::FileError(format!(
-            "原子发布恢复档案失败（{} -> {}）：{}",
-            staging.display(),
-            target.display(),
-            err
-        ))
+        AppError::FileError(format!("无法将档案恢复到目标目录：{}", target.display())).with_raw(err)
     })?;
     crate::bundled_skills_ledger::invalidate_seeded_root(&target.join("skills"));
     if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
@@ -1235,11 +1225,12 @@ fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<Option<St
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Ok(Some(format!(
-                    "档案已发布至 {}，但清理旧删除标记 {} 失败：{}",
-                    target.display(),
-                    marker.display(),
-                    error
+                return Ok(Some(crate::error::logged_error(
+                    &format!(
+                        "档案已恢复至 {}，但清理旧删除标记失败，请检查目录权限",
+                        target.display()
+                    ),
+                    error,
                 )));
             }
         }
@@ -1274,7 +1265,8 @@ async fn choose_save_path(app: tauri::AppHandle, file_name: String) -> AppResult
             let result = path.and_then(|p| p.as_path().map(|path| path.to_path_buf()));
             let _ = tx.send(result);
         });
-    rx.await.map_err(|e| AppError::Internal(e.to_string()))
+    rx.await
+        .map_err(|e| AppError::Internal("无法获取备份文件位置，请重试".into()).with_raw(e))
 }
 
 async fn choose_backup_zip(app: tauri::AppHandle) -> AppResult<Option<PathBuf>> {
@@ -1293,7 +1285,8 @@ async fn choose_backup_zip(app: tauri::AppHandle) -> AppResult<Option<PathBuf>> 
             });
             let _ = tx.send(result);
         });
-    rx.await.map_err(|e| AppError::Internal(e.to_string()))
+    rx.await
+        .map_err(|e| AppError::Internal("无法获取备份文件位置，请重试".into()).with_raw(e))
 }
 
 #[tauri::command]
@@ -1303,7 +1296,7 @@ pub async fn backup_export_profile(
 ) -> Result<BackupExportResult, AppError> {
     let (profile_name, hermes_home) = {
         let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份")?;
+        crate::connection::require_managed_mode(inner.connection_mode, "本机档案备份")?;
         if inner.hermes_home.trim().is_empty() {
             return Err(AppError::NotReady);
         }
@@ -1330,7 +1323,7 @@ pub async fn backup_export_profile(
         export_profile_backup_to_path(&export_home, &export_profile, &export_path)
     })
     .await
-    .map_err(|e| AppError::Internal(e.to_string()))?;
+    .map_err(|e| AppError::Internal("备份任务异常结束，请重试".into()).with_raw(e))?;
 
     match result {
         Ok(stats) => Ok(BackupExportResult {
@@ -1371,48 +1364,31 @@ fn check_unified_managed_gateway_locked(
     base: &Path,
 ) -> Result<(), String> {
     if inner.connection_mode != crate::connection::ConnectionMode::Managed {
-        return Err(
-            "备份已恢复为新 profile，但当前已不在内置托管模式，已跳过自动切换。".to_string(),
-        );
+        return Err("备份已恢复为新档案，但当前未连接到内置内核，已跳过自动切换。".to_string());
     }
     let Some(handle) = inner.dashboard_handle.as_ref() else {
-        return Err(
-            "备份已恢复为新 profile，但内置网关当前未运行，请启动内核后手动切换。".to_string(),
-        );
+        return Err("备份已恢复为新档案，但内置内核尚未运行，请启动后手动切换。".to_string());
     };
     if !handle.is_managed() {
-        return Err(
-            "备份已恢复为新 profile，但当前桌面端并非该本机网关的托管者，已跳过自动切换。"
-                .to_string(),
-        );
+        return Err("备份已恢复为新档案，但当前服务由其他应用启动，已跳过自动切换。".to_string());
     }
     let Some(native) = inner.native_gateway.as_ref() else {
-        return Err(
-            "备份已恢复为新 profile，但统一托管网关原生客户端未就绪，无法执行原地软切换。"
-                .to_string(),
-        );
+        return Err("备份已恢复为新档案，但本地服务尚未就绪，请稍后手动切换。".to_string());
     };
     if let Some(meta) = handle.managed_gateway.as_ref() {
         if !std::sync::Arc::ptr_eq(&meta.native_client, native) {
-            return Err(
-                "备份已恢复为新 profile，但托管网关句柄与活跃原生客户端实例不一致，已跳过自动切换。"
-                    .to_string(),
-            );
+            return Err("备份已恢复为新档案，但本地服务连接已变更，已跳过自动切换。".to_string());
         }
         if !same_path(&meta.gateway_home, base) {
             return Err(
-                "备份已恢复为新 profile，但当前托管网关的 HERMES_HOME 根目录已变更，已跳过自动切换。"
-                    .to_string(),
+                "备份已恢复为新档案，但内置内核的数据目录已变更，已跳过自动切换。".to_string(),
             );
         }
     }
     if inner.hermes_home_base.trim().is_empty()
         || !same_path(Path::new(&inner.hermes_home_base), base)
     {
-        return Err(
-            "备份已恢复为新 profile，但当前托管网关的 HERMES_HOME 根目录已变更，已跳过自动切换。"
-                .to_string(),
-        );
+        return Err("备份已恢复为新档案，但内置内核的数据目录已变更，已跳过自动切换。".to_string());
     }
     Ok(())
 }
@@ -1430,14 +1406,14 @@ fn plan_restore_switch_locked(
 ) -> RestoreSwitchPlan {
     if inner.connection_mode != crate::connection::ConnectionMode::Managed {
         return RestoreSwitchPlan::Refuse(
-            "备份已恢复为新 profile，但当前已不在内置托管模式，已跳过自动切换。".to_string(),
+            "备份已恢复为新档案，但当前未连接到内置内核，已跳过自动切换。".to_string(),
         );
     }
     if inner.hermes_home_base.trim().is_empty()
         || !same_path(Path::new(&inner.hermes_home_base), base)
     {
         return RestoreSwitchPlan::Refuse(
-            "备份已恢复为新 profile，但当前 HERMES_HOME 根目录已变更，已跳过自动切换。".to_string(),
+            "备份已恢复为新档案，但当前数据目录已变更，已跳过自动切换。".to_string(),
         );
     }
     let Some(handle) = inner.dashboard_handle.as_ref() else {
@@ -1445,8 +1421,7 @@ fn plan_restore_switch_locked(
     };
     if !handle.is_managed() {
         return RestoreSwitchPlan::Refuse(
-            "备份已恢复为新 profile，但当前桌面端并非该本机内核的托管者，已跳过自动切换。"
-                .to_string(),
+            "备份已恢复为新档案，但当前内核由其他应用启动，已跳过自动切换。".to_string(),
         );
     }
     if inner.native_gateway.is_some() {
@@ -1473,19 +1448,17 @@ fn validate_restored_profile_servable(
 ) -> Result<(), String> {
     let expected_home = profile_hermes_home(base, target_profile);
     if !same_path(target_home, &expected_home) {
-        return Err(
-            "备份已恢复，但目标目录与当前 HERMES_HOME 档案路径不一致，已跳过自动切换。".to_string(),
-        );
+        return Err("备份已恢复，但恢复位置与当前档案目录不一致，已跳过自动切换。".to_string());
     }
     if profile_is_tombstoned(target_home) {
         return Err(
-            "备份已恢复到磁盘，但旧删除标记仍存在（Core 将视其为已删除档案），已跳过自动切换并保留当前档案。"
+            "备份已恢复到磁盘，但内核仍将该档案标记为已删除，已跳过自动切换并保留当前档案。"
                 .to_string(),
         );
     }
     if !profile_has_core_identity(target_home) {
         return Err(
-            "备份已恢复到磁盘，但缺少 Core 档案识别文件（config.yaml / .env / SOUL.md / profile.yaml / auth.json / state.db），已跳过自动切换并保留当前档案。"
+            "备份已恢复到磁盘，但缺少内核识别档案所需的文件，已跳过自动切换并保留当前档案。"
                 .to_string(),
         );
     }
@@ -1599,7 +1572,7 @@ async fn soft_switch_restored_profile(
         Ok(Ok(()))
     ) {
         return Ok(SoftSwitchRestoreOutcome {
-            error: Some(format!("备份已恢复到新档案 {target_profile}，但网关尚未确认该档案可用。已保留当前档案，请稍后手动切换。")),
+            error: Some(format!("备份已恢复到新档案 {target_profile}，但内核尚未确认该档案可用。已保留当前档案，请稍后手动切换。")),
             ..Default::default()
         });
     }
@@ -1659,7 +1632,7 @@ fn commit_restored_soft_switch(
     // RestartGuard still serializes profile switches while persisting the selection.
     outcome.warning = write_active_profile_sticky(base, target_profile)
         .err()
-        .map(|err| format!("已恢复并切换，但写入 active_profile 失败：{err}"));
+        .map(|err| format!("已恢复并切换，但无法保存当前档案选择：{err}"));
     crate::gateway_telemetry::trigger_wake("profile");
     Ok(outcome)
 }
@@ -1710,9 +1683,7 @@ fn sanitize_staging_ui_store(staging: &Path, target_profile: &str) -> Option<Str
         profile: None,
     };
     if let Err(err) = crate::ui_store::set_kv(&staging_str, input) {
-        return Some(format!(
-            "备份已恢复，但清洗克隆界面存储中的 active-profile 失败：{err}"
-        ));
+        return Some(format!("备份已恢复，但未能更新界面中的档案选择：{err}"));
     }
     crate::ui_store::checkpoint_wal(&staging_str);
     None
@@ -1733,7 +1704,7 @@ struct ManagedImportContext {
 /// or extraction can publish/override the user's newer selection (R3 P0, R6 P0-2).
 fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportContext> {
     let inner = state.inner.lock()?;
-    crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份恢复")?;
+    crate::connection::require_managed_mode(inner.connection_mode, "本机档案备份恢复")?;
     super::profiles::require_named_profiles(&inner)?;
     if inner.hermes_home_base.trim().is_empty() || inner.hermes_home.trim().is_empty() {
         return Err(AppError::NotReady);
@@ -1744,7 +1715,7 @@ fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportCo
         .is_some_and(|h| !h.is_managed())
     {
         return Err(AppError::FileError(
-            "当前连接的是外部附着网关，不支持本机托管 Profile 备份恢复。".to_string(),
+            "当前已连接外部内核，请切回内置内核后再恢复档案。".to_string(),
         ));
     }
     let base = PathBuf::from(&inner.hermes_home_base);
@@ -1755,8 +1726,7 @@ fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportCo
     {
         if !same_path(&meta.gateway_home, &base) {
             return Err(AppError::FileError(
-                "当前托管网关的 HERMES_HOME 根目录不一致，无法执行本机 Profile 备份恢复。"
-                    .to_string(),
+                "当前内核的数据目录与恢复目标不一致，无法恢复档案。".to_string(),
             ));
         }
     }
@@ -1779,8 +1749,7 @@ fn verify_managed_import_context_locked(
     super::profiles::require_named_profiles(inner).map_err(|err| err.to_string())?;
     if inner.connection_mode != crate::connection::ConnectionMode::Managed {
         return Err(
-            "恢复期间连接模式已离开内置托管模式，已中止导入且未向当前连接目录写入任何文件。"
-                .to_string(),
+            "恢复期间已断开内置内核连接，已中止导入且未向当前连接目录写入任何文件。".to_string(),
         );
     }
     if inner
@@ -1788,17 +1757,15 @@ fn verify_managed_import_context_locked(
         .as_ref()
         .is_some_and(|h| !h.is_managed())
     {
-        return Err("恢复期间当前连接已变为外部附着网关，已中止导入且未写入任何文件。".to_string());
+        return Err("恢复期间已切换到外部内核，已中止导入且未写入任何文件。".to_string());
     }
     if inner.hermes_home_base.trim().is_empty()
         || !same_path(Path::new(&inner.hermes_home_base), &ctx.base)
     {
-        return Err(
-            "恢复期间托管根目录（HERMES_HOME）已变更，已中止导入且未写入任何文件。".to_string(),
-        );
+        return Err("恢复期间数据目录已变更，已中止导入且未写入任何文件。".to_string());
     }
     if inner.backend_generation != ctx.backend_generation {
-        return Err("恢复期间后端连接已切换或重建，已中止导入以避免写入错误目录。".to_string());
+        return Err("恢复期间内核连接已变更，已中止导入以避免写入错误目录。".to_string());
     }
     if inner.profile_generation != ctx.profile_generation {
         return Err("恢复期间已切换档案，已取消恢复并清理暂存目录，保留当前所选档案。".to_string());
@@ -1809,9 +1776,7 @@ fn verify_managed_import_context_locked(
         .and_then(|h| h.managed_gateway.as_ref())
     {
         if !same_path(&meta.gateway_home, &ctx.base) {
-            return Err(
-                "当前托管网关的 HERMES_HOME 根目录与捕获的托管目录不一致，已中止导入。".to_string(),
-            );
+            return Err("当前数据目录与开始恢复时不一致，已中止导入。".to_string());
         }
     }
     Ok(())
@@ -1926,7 +1891,7 @@ where
         Ok::<_, AppError>((manifest, stats, paused_cron_jobs))
     })
     .await
-    .map_err(|e| AppError::Internal(e.to_string()))?;
+    .map_err(|e| AppError::Internal("备份任务异常结束，请重试".into()).with_raw(e))?;
 
     let (_manifest, mut stats, paused_cron_jobs) = match extract_result {
         Ok(result) => result,
@@ -2100,7 +2065,7 @@ where
             RespawnOutcome::Spawned => {
                 let sticky_warning =
                     write_active_profile_sticky(&base, &target_profile).err().map(|err| {
-                        format!("已恢复并切换，但写入 active_profile 失败：{}", err)
+                        format!("已恢复并切换，但无法保存当前档案选择：{}", err)
                     });
                 let committed_gen =
                     commit_restored_profile_state(state, &target_profile, &target_home_string)?;
@@ -2127,7 +2092,7 @@ where
                     respawn.gateway_url,
                     respawn.session_token,
                     Some(format!(
-                        "备份已恢复为 profile {}，但启动失败：{}。已恢复到原 profile {}。",
+                        "备份已恢复为档案 {}，但启动失败：{}。已恢复到原档案 {}。",
                         target_profile, error, previous_profile
                     )),
                     Some(true),
@@ -2144,7 +2109,7 @@ where
                 None,
                 None,
                 Some(format!(
-                    "备份已恢复为 profile {}，但启动失败（{}），恢复原 profile {} 也失败（{}）。请重启桌面端。",
+                    "备份已恢复为档案 {}，但启动失败（{}），恢复原档案 {} 也失败（{}）。请重启桌面端。",
                     target_profile, error, previous_profile, recovery_error
                 )),
                 Some(false),
@@ -2157,7 +2122,7 @@ where
             None,
             None,
             None,
-            Some(format!("备份已恢复，但托管网关重启失败：{}", err)),
+            Some(format!("备份已恢复，但内置内核重启失败：{}", err)),
             Some(false),
             None,
             None,
@@ -2503,7 +2468,7 @@ mod tests {
         // JSON escaping alone pushes the serialized manifest over the byte limit.
         let profile = "\"".repeat(MAX_BACKUP_MANIFEST_BYTES as usize / 2);
         let err = export_profile_backup_to_path(&home, &profile, &path).unwrap_err();
-        assert!(err.to_string().contains("manifest"));
+        assert!(err.to_string().contains("备份清单"));
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
     }
@@ -2529,7 +2494,9 @@ mod tests {
             file.write_all(b"partial replacement")?;
             Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "模拟写入失败").into())
         });
-        assert!(result.unwrap_err().to_string().contains("模拟写入失败"));
+        let error = serde_json::to_value(result.unwrap_err()).unwrap();
+        assert_eq!(error["message"], "文件操作失败：文件读写失败");
+        assert_eq!(error["details"]["raw"], "模拟写入失败");
         assert_eq!(fs::read(&path).unwrap(), original);
         only_archive();
 
@@ -2656,7 +2623,7 @@ mod tests {
         let err =
             extract_profile_backup_to_staging(&zip_path, &tmp.path().join("staging")).unwrap_err();
 
-        assert!(err.to_string().contains("不安全路径") || err.to_string().contains("profile"));
+        assert!(err.to_string().contains("不安全路径") || err.to_string().contains("档案目录"));
     }
 
     #[test]

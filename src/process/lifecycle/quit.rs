@@ -35,7 +35,9 @@ pub(crate) async fn drain_for_quit(
                 let guard = lock.clone();
                 tokio::task::spawn_blocking(move || wait_for_exit(&guard, &meta, deadline))
                     .await
-                    .map_err(|err| AppError::Internal(err.to_string()))??;
+                    .map_err(|err| {
+                        AppError::Internal("停止内核的任务异常结束，请重试".into()).with_raw(err)
+                    })??;
             }
         }
     }
@@ -51,7 +53,7 @@ pub(crate) async fn drain_for_quit(
         );
     })
     .await
-    .map_err(|err| AppError::Internal(err.to_string()))
+    .map_err(|err| AppError::Internal("停止内核的任务异常结束，请重试".into()).with_raw(err))
 }
 
 // Losing the listener can precede SessionDB close. Wait for the process

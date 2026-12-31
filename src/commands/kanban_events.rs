@@ -175,7 +175,7 @@ impl Relays {
                     _ = stopped => break,
                     item = tokio::time::timeout(read_timeout, stream.next()) => match item {
                         Err(_) => {
-                            reason = "timed out waiting for the kanban event stream".to_string();
+                            reason = "等待看板更新超时".to_string();
                             break;
                         }
                         Ok(Some(Ok(Message::Text(text)))) => {
@@ -183,7 +183,7 @@ impl Relays {
                         }
                         Ok(Some(Ok(Message::Ping(_)))) => {
                             if !matches!(tokio::time::timeout(read_timeout, stream.flush()).await, Ok(Ok(()))) {
-                                reason = "kanban pong flush failed".into();
+                                reason = "无法维持看板的实时连接".into();
                                 break;
                             }
                         }
@@ -197,11 +197,11 @@ impl Relays {
                         }
                         Ok(Some(Ok(_))) => {}
                         Ok(Some(Err(err))) => {
-                            reason = err.to_string();
+                            reason = crate::error::logged_error("看板实时连接异常中断", err);
                             break;
                         }
                         Ok(None) => {
-                            reason = "stream ended".to_string();
+                            reason = "看板实时连接已结束".to_string();
                             break;
                         }
                     }
@@ -279,9 +279,7 @@ pub fn events_query(
     let mut query = Vec::new();
     if let Some(board) = board.map(str::trim).filter(|b| !b.is_empty()) {
         if !valid_board_slug(board) {
-            return Err(AppError::InvalidRequest(format!(
-                "invalid kanban board: {board}"
-            )));
+            return Err(AppError::InvalidRequest(format!("看板名称无效：{board}")));
         }
         query.push(("board".to_string(), board.to_string()));
     }
@@ -408,9 +406,7 @@ pub async fn kanban_events_open(
         events,
         READ_TIMEOUT,
     ) {
-        return Err(AppError::GatewayWs(
-            "kanban event stream superseded by a newer request".to_string(),
-        ));
+        return Err(AppError::GatewayWs("已切换到新的看板连接".to_string()));
     }
     Ok(KanbanEventsOpened::default())
 }
@@ -746,7 +742,7 @@ mod tests {
             rec.clone(),
             Duration::from_millis(300)
         ));
-        rec.wait_for("closed a timed out").await;
+        rec.wait_for("closed a 等待看板更新超时").await;
         assert_eq!(relays.active_connection(), None);
     }
 }

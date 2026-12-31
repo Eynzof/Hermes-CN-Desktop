@@ -58,9 +58,9 @@ pub async fn set_yolo_mode(
     let _ = input;
     let message =
         if state.inner.lock()?.connection_mode == crate::connection::ConnectionMode::Managed {
-            "托管网关不支持全局免审批，请在单个对话内切换会话级免审批。"
+            "内置内核不支持全局免审批，请在需要的对话中单独开启。"
         } else {
-            "当前连接的不是本机内核，YOLO 模式由当前后端自行配置"
+            "当前使用外部内核，请在外部内核中设置免审批。"
         };
     Ok(SetYoloModeResult {
         error: Some(message.into()),

@@ -449,7 +449,8 @@ async fn external_request_returns_zero_status_on_unreachable() {
 
     assert!(!result.ok, "expected non-ok, got status={}", result.status);
     assert_eq!(result.status, 0);
-    assert_eq!(result.status_text, "Network Error");
+    assert_eq!(result.status_text, "网络异常");
+    assert_eq!(result.body, "网络请求失败，请检查地址和网络连接");
 
     // Silence unused-import lint for Duration when this is the only consumer.
     let _ = Duration::from_secs(0);
@@ -565,7 +566,7 @@ async fn download_external_image_rejects_non_image_content() {
     .expect_err("non-image should be rejected");
 
     assert!(
-        matches!(err, AppError::InvalidRequest(ref msg) if msg.contains("image content")),
+        matches!(err, AppError::InvalidRequest(ref msg) if msg.contains("图片内容")),
         "got {:?}",
         err
     );
@@ -596,7 +597,7 @@ async fn download_external_image_rejects_declared_oversize_content() {
     .expect_err("oversize should be rejected");
 
     assert!(
-        matches!(err, AppError::InvalidRequest(ref msg) if msg.contains("20 MiB")),
+        matches!(err, AppError::InvalidRequest(ref msg) if msg.contains("20 MB")),
         "got {:?}",
         err
     );
@@ -653,7 +654,7 @@ async fn download_external_image_reports_network_errors_readably() {
     .expect_err("unreachable target should fail");
 
     assert!(
-        matches!(err, AppError::InvalidRequest(ref msg) if msg.contains("download_external_image failed")),
+        err.code() == "invalid_request" && err.to_string().contains("图片下载"),
         "got {:?}",
         err
     );
@@ -691,7 +692,7 @@ async fn upload_file_rejects_invalid_base64() {
     .expect_err("base64 decode must fail");
 
     assert!(
-        matches!(err, AppError::InvalidRequest(ref msg) if msg.contains("base64")),
+        err.code() == "invalid_request" && err.to_string().contains("文件编码无效"),
         "got {:?}",
         err
     );
@@ -829,7 +830,10 @@ async fn upload_file_rejects_unsafe_kanban_targets() {
         )
         .await
         .expect_err("unsafe target must be refused before any request");
-        assert!(err.to_string().contains("invalid kanban"), "{err}");
+        assert!(
+            err.to_string().contains("看板") && err.to_string().contains("无效"),
+            "{err}"
+        );
     }
 }
 

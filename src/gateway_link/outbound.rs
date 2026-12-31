@@ -1,6 +1,15 @@
 //! Keep link ownership, frame validation and queue admission under one state lock.
 
-use super::{current, stale, AppError, AppResult, AppStateInner, LinkClose};
+use super::{current, stale, AppError, AppResult, AppStateInner, LinkClose, MAX_FRAME_BYTES};
+
+pub(super) fn check_frame_size(bytes: usize) -> AppResult<()> {
+    if bytes > MAX_FRAME_BYTES {
+        return Err(AppError::InvalidRequest(
+            "单条消息不能超过 16 MB，请缩短内容后重试".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(super) fn enqueue(
     inner: &mut AppStateInner,
@@ -20,7 +29,7 @@ pub(super) fn enqueue(
         .as_ref()
         .ok_or_else(stale)?
         .try_send(data)
-        .map_err(|_| AppError::GatewayWs("gateway send queue unavailable".into()))?;
+        .map_err(|_| AppError::GatewayWs("消息发送队列暂不可用，请重新连接".into()))?;
     Ok(None)
 }
 
@@ -33,8 +42,20 @@ mod tests {
         replace_managed_gateway_scope, ManagedGatewayScope, TestReset,
     };
     use crate::state::AppState;
+    use pretty_assertions::assert_eq;
     use serde_json::json;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn message_size_limit_is_inclusive_and_uses_mb_in_the_error() {
+        check_frame_size(MAX_FRAME_BYTES).unwrap();
+        let error = check_frame_size(MAX_FRAME_BYTES + 1).unwrap_err();
+        assert_eq!(error.code(), "invalid_request");
+        assert_eq!(
+            error.to_string(),
+            "请求参数无效：单条消息不能超过 16 MB，请缩短内容后重试"
+        );
+    }
 
     fn restricted_frames() -> Vec<String> {
         let mut frames = [

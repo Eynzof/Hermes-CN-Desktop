@@ -39,7 +39,7 @@ fn validate_profile(value: &str) -> Result<(), &'static str> {
     if is_valid_profile_name(value) {
         Ok(())
     } else {
-        Err("invalid profile")
+        Err("档案名称无效")
     }
 }
 
@@ -47,7 +47,7 @@ fn validate_job_id(value: &str) -> Result<(), &'static str> {
     if JOB_ID_RE.is_match(value) {
         Ok(())
     } else {
-        Err("invalid job id")
+        Err("定时任务编号无效")
     }
 }
 
@@ -55,7 +55,7 @@ fn validate_filename(value: &str) -> Result<(), &'static str> {
     if OUTPUT_FILE_RE.is_match(value) {
         Ok(())
     } else {
-        Err("invalid run filename")
+        Err("运行记录文件名无效")
     }
 }
 
@@ -99,14 +99,14 @@ fn canonical_starts_with(path: &Path, root: &Path) -> bool {
 
 fn ensure_profile_home(base: &Path, profile: &str) -> Result<PathBuf, (u16, Value)> {
     if profile != "default" && crate::process::managed_env::is_isolated_base(base) {
-        return Err((403, error_body("only the default profile is available")));
+        return Err((403, error_body("当前只能使用默认档案")));
     }
     let home = profile_home(base, profile);
     if !home.exists() || !home.is_dir() {
-        return Err((404, error_body("profile not found")));
+        return Err((404, error_body("未找到指定档案")));
     }
     if !canonical_starts_with(&home, base) {
-        return Err((403, error_body("profile is outside hermes home")));
+        return Err((403, error_body("档案位于数据目录之外")));
     }
     Ok(home)
 }
@@ -308,10 +308,7 @@ fn list_runs(base: &Path, profile: &str, job_id: &str, limit: usize) -> (u16, Va
         );
     }
     if !dir.is_dir() || !canonical_starts_with(&dir, base) {
-        return (
-            403,
-            error_body("cron output directory is outside hermes home"),
-        );
+        return (403, error_body("定时任务输出目录超出数据目录范围"));
     }
 
     let mut entries = match fs::read_dir(&dir) {
@@ -325,7 +322,7 @@ fn list_runs(base: &Path, profile: &str, job_id: &str, limit: usize) -> (u16, Va
                 Some((name, entry.path()))
             })
             .collect::<Vec<_>>(),
-        Err(_) => return (500, error_body("failed to read cron output directory")),
+        Err(_) => return (500, error_body("无法读取定时任务输出目录")),
     };
     entries.sort_by(|a, b| b.0.cmp(&a.0));
 
@@ -367,19 +364,19 @@ fn get_run_detail(base: &Path, profile: &str, job_id: &str, filename: &str) -> (
 
     let file_path = output_dir(base, profile, job_id).join(filename);
     if !file_path.exists() {
-        return (404, error_body("cron run not found"));
+        return (404, error_body("找不到定时任务运行记录"));
     }
     if !file_path.is_file() || !canonical_starts_with(&file_path, base) {
-        return (403, error_body("cron run is outside hermes home"));
+        return (403, error_body("运行记录位于数据目录之外"));
     }
 
     let metadata = match fs::metadata(&file_path) {
         Ok(metadata) => metadata,
-        Err(_) => return (500, error_body("failed to stat cron run")),
+        Err(_) => return (500, error_body("无法获取运行记录的文件信息")),
     };
     let (content, truncated) = match read_detail(&file_path) {
         Ok(detail) => detail,
-        Err(_) => return (500, error_body("failed to read cron run")),
+        Err(_) => return (500, error_body("无法读取运行记录")),
     };
 
     let mut body = run_json(profile, job_id, filename, metadata.len(), &content);
@@ -403,21 +400,21 @@ pub fn handle_cron_runs_request(
     let rest = path_only.strip_prefix(ROUTE_PREFIX)?;
 
     if method.to_uppercase() != "GET" {
-        return Some((405, error_body("method not allowed")));
+        return Some((405, error_body("不支持此请求方式")));
     }
 
     let parts = rest.split('/').collect::<Vec<_>>();
     if parts.len() != 2 && parts.len() != 3 {
-        return Some((404, error_body("cron run route not found")));
+        return Some((404, error_body("找不到定时任务运行记录的访问路径")));
     }
 
     let profile = match decode_path_segment(parts[0]) {
         Some(value) => value,
-        None => return Some((400, error_body("invalid profile"))),
+        None => return Some((400, error_body("档案名称无效"))),
     };
     let job_id = match decode_path_segment(parts[1]) {
         Some(value) => value,
-        None => return Some((400, error_body("invalid job id"))),
+        None => return Some((400, error_body("定时任务编号无效"))),
     };
 
     let base = Path::new(hermes_home_base);
@@ -426,7 +423,7 @@ pub fn handle_cron_runs_request(
     } else {
         let filename = match decode_path_segment(parts[2]) {
             Some(value) => value,
-            None => return Some((400, error_body("invalid run filename"))),
+            None => return Some((400, error_body("运行记录文件名无效"))),
         };
         Some(get_run_detail(base, &profile, &job_id, &filename))
     }
@@ -552,7 +549,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status, 405);
-        assert_eq!(body["message"], "method not allowed");
+        assert_eq!(body["message"], "不支持此请求方式");
     }
 
     #[test]

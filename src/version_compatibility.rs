@@ -59,7 +59,7 @@ pub fn version_series(version: &str) -> Option<String> {
 impl CompatibilityMatrix {
     pub fn parse_embedded() -> Result<Self, String> {
         let matrix: Self = serde_json::from_str(EMBEDDED_COMPATIBILITY_MATRIX_JSON)
-            .map_err(|error| format!("兼容矩阵 JSON 无效：{error}"))?;
+            .map_err(|error| crate::error::logged_error("无法读取版本兼容信息", error))?;
         matrix.validate()?;
         Ok(matrix)
     }
@@ -67,35 +67,29 @@ impl CompatibilityMatrix {
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != COMPATIBILITY_MATRIX_SCHEMA_VERSION {
             return Err(format!(
-                "兼容矩阵 schemaVersion={}，期望 {}",
+                "版本兼容信息格式不匹配，当前为 {}，需要 {}",
                 self.schema_version, COMPATIBILITY_MATRIX_SCHEMA_VERSION
             ));
         }
         if self.rules.is_empty() {
-            return Err("兼容矩阵至少需要一条规则".to_string());
+            return Err("缺少版本兼容规则".to_string());
         }
 
         let mut desktop_series_seen = BTreeSet::new();
         for rule in &self.rules {
-            validate_series(&rule.desktop_series, "desktopSeries")?;
+            validate_series(&rule.desktop_series, "桌面端版本系列")?;
             if !desktop_series_seen.insert(rule.desktop_series.as_str()) {
-                return Err(format!(
-                    "兼容矩阵存在重复 desktopSeries：{}",
-                    rule.desktop_series
-                ));
+                return Err(format!("桌面端版本系列重复：{}", rule.desktop_series));
             }
             if rule.core_series.is_empty() {
-                return Err(format!(
-                    "desktopSeries={} 至少需要一个 coreSeries",
-                    rule.desktop_series
-                ));
+                return Err(format!("桌面端 {} 缺少兼容的内核版本", rule.desktop_series));
             }
             let mut core_series_seen = BTreeSet::new();
             for series in &rule.core_series {
-                validate_series(series, "coreSeries")?;
+                validate_series(series, "内核版本系列")?;
                 if !core_series_seen.insert(series.as_str()) {
                     return Err(format!(
-                        "desktopSeries={} 存在重复 coreSeries：{}",
+                        "桌面端 {} 的兼容内核版本重复：{}",
                         rule.desktop_series, series
                     ));
                 }
@@ -127,14 +121,14 @@ impl CompatibilityMatrix {
         core_version: &str,
     ) -> Result<CompatibilityMatch, String> {
         let desktop_series = version_series(desktop_version)
-            .ok_or_else(|| format!("Desktop 版本格式无效：{desktop_version}"))?;
+            .ok_or_else(|| format!("桌面端版本格式无效：{desktop_version}"))?;
         let core_series = version_series(core_version)
-            .ok_or_else(|| format!("Core 版本格式无效：{core_version}"))?;
+            .ok_or_else(|| format!("内核版本格式无效：{core_version}"))?;
         let rule = self
             .rules
             .iter()
             .find(|rule| rule.desktop_series == desktop_series)
-            .ok_or_else(|| format!("兼容矩阵未声明 Desktop {desktop_series}.x"))?;
+            .ok_or_else(|| format!("缺少兼容信息，桌面端版本为 {desktop_series}.x"))?;
         if !rule.core_series.iter().any(|series| series == &core_series) {
             let expected = rule
                 .core_series
@@ -143,7 +137,7 @@ impl CompatibilityMatrix {
                 .collect::<Vec<_>>()
                 .join(" / ");
             return Err(format!(
-                "Desktop {desktop_series}.x 仅兼容 Core {expected}，目标为 Core {core_series}.x"
+                "桌面端 {desktop_series}.x 仅兼容内核 {expected}，目标为内核 {core_series}.x"
             ));
         }
         Ok(CompatibilityMatch {
@@ -161,7 +155,7 @@ fn validate_series(series: &str, label: &str) -> Result<(), String> {
     if valid {
         Ok(())
     } else {
-        Err(format!("{label} 必须是 major.minor，当前是 {series}"))
+        Err(format!("{label} 应使用主版本号和次版本号，当前是 {series}"))
     }
 }
 
@@ -213,13 +207,13 @@ mod tests {
     fn incompatible_series_is_rejected() {
         let matrix = CompatibilityMatrix::parse_embedded().unwrap();
         let error = matrix.check("0.8.0", "0.19.9").unwrap_err();
-        assert!(error.contains("仅兼容 Core 0.20.x"));
+        assert!(error.contains("仅兼容内核 0.20.x"));
     }
 
     #[test]
     fn unknown_desktop_series_is_rejected() {
         let matrix = CompatibilityMatrix::parse_embedded().unwrap();
         let error = matrix.check("99.0.0", "0.21.0").unwrap_err();
-        assert!(error.contains("未声明 Desktop 99.0.x"));
+        assert!(error.contains("缺少兼容信息，桌面端版本为 99.0.x"));
     }
 }

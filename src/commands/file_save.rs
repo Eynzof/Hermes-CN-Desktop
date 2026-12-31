@@ -37,12 +37,11 @@ pub async fn save_download_file(
 ) -> AppResult<SaveDownloadResult> {
     let data = base64::engine::general_purpose::STANDARD
         .decode(input.content_base64.trim())
-        .map_err(|e| AppError::InvalidRequest(format!("invalid base64 content: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest("文件内容编码无效".into()).with_raw(e))?;
     if data.len() > MAX_SAVE_BYTES {
         return Err(AppError::InvalidRequest(format!(
-            "file is too large ({} bytes; limit {} bytes)",
-            data.len(),
-            MAX_SAVE_BYTES
+            "文件过大，最多可保存 {} MB",
+            MAX_SAVE_BYTES / 1024 / 1024
         )));
     }
 
@@ -60,7 +59,7 @@ pub async fn save_download_file(
     let write_path = path.clone();
     let write_result = tauri::async_runtime::spawn_blocking(move || fs::write(&write_path, data))
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+        .map_err(|e| AppError::Internal("保存文件的任务异常结束，请重试".into()).with_raw(e))?;
 
     match write_result {
         Ok(()) => Ok(SaveDownloadResult {
@@ -75,7 +74,7 @@ pub async fn save_download_file(
             canceled: false,
             path: Some(path.to_string_lossy().to_string()),
             bytes: 0,
-            error: Some(err.to_string()),
+            error: Some(AppError::from(err).to_string()),
         }),
     }
 }
@@ -92,7 +91,8 @@ async fn choose_save_path(app: tauri::AppHandle, file_name: String) -> AppResult
             let result = path.and_then(|p| p.as_path().map(|path| path.to_path_buf()));
             let _ = tx.send(result);
         });
-    rx.await.map_err(|e| AppError::Internal(e.to_string()))
+    rx.await
+        .map_err(|e| AppError::Internal("无法获取保存位置，请重试".into()).with_raw(e))
 }
 
 /// 保存对话框里默认的文件名：去掉路径分隔符和系统不允许的字符。

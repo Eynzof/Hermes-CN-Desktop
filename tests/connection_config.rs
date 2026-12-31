@@ -193,7 +193,7 @@ async fn test_connection_rejects_oauth_gateway() {
     assert!(result.auth_required);
     assert!(!result.ok);
     let err = result.error.expect("expected an OAuth rejection message");
-    assert!(err.contains("OAuth") || err.contains("session token"));
+    assert!(err.contains("授权登录") || err.contains("会话令牌"));
 }
 
 #[tokio::test]

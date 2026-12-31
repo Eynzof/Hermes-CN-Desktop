@@ -49,7 +49,9 @@ pub async fn response_bytes(mut response: reqwest::Response) -> Result<Vec<u8>, 
     let total = response.content_length();
     let mut bytes = Vec::new();
     let mut reported = std::time::Instant::now();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        crate::error::logged_error("更新包下载中断，请检查网络后重试", e.without_url())
+    })? {
         bytes.extend_from_slice(&chunk);
         if reported.elapsed() >= std::time::Duration::from_millis(150) {
             crate::commands::software_update::download_progress(bytes.len() as u64, total);

@@ -399,7 +399,7 @@ fn build_candidate(hint: SourceHint) -> Option<ConfigMigrationCandidate> {
     let mut warnings = Vec::new();
     if hint.source_kind == "wsl" {
         warnings.push(
-            "这是 WSL 内的配置。API Key 和模型配置可以迁移，但 Linux 专属命令、MCP 路径或 shell 脚本可能需要手动调整。".to_string(),
+            "这是 WSL 内的配置。可以迁移密钥和模型设置，Linux 专用命令、MCP 路径或脚本可能需要手动调整。".to_string(),
         );
     }
 
@@ -514,7 +514,7 @@ fn collect_wsl_hints() -> (Vec<SourceHint>, Vec<String>) {
         Err(_) => return (hints, warnings),
     };
     if !output.status.success() {
-        warnings.push("WSL distro 列表读取失败，已跳过 WSL 配置扫描。".to_string());
+        warnings.push("无法读取 WSL 发行版列表，已跳过 WSL 配置扫描。".to_string());
         return (hints, warnings);
     }
     let stdout = decode_command_output(&output.stdout);
@@ -528,17 +528,17 @@ fn collect_wsl_hints() -> (Vec<SourceHint>, Vec<String>) {
             crate::probe_cache::WSL_PROBE_TIMEOUT,
         );
         let Ok(home_output) = home_output else {
-            warnings.push(format!("WSL {} 的 HOME 读取失败，已跳过。", distro));
+            warnings.push(format!("WSL {} 的主目录读取失败，已跳过。", distro));
             continue;
         };
         if !home_output.status.success() {
-            warnings.push(format!("WSL {} 的 HOME 读取失败，已跳过。", distro));
+            warnings.push(format!("WSL {} 的主目录读取失败，已跳过。", distro));
             continue;
         }
         let home = decode_command_output(&home_output.stdout);
         let Some(path) = wsl_linux_path_to_unc(&distro, home.trim()) else {
             warnings.push(format!(
-                "WSL {} 的 HOME 路径无法映射到 Windows：{}",
+                "WSL {} 的主目录路径无法映射到 Windows：{}",
                 distro,
                 home.trim()
             ));
@@ -641,7 +641,9 @@ pub async fn config_migration_scan(
                 )
             })
             .await
-            .map_err(|err| format!("config migration scan join error: {err}"))
+            .map_err(|err| {
+                crate::error::logged_error("扫描可迁移配置时后台任务异常结束，请重试", err)
+            })
         })
         .await
         .map_err(AppError::Internal)
@@ -1105,7 +1107,7 @@ async fn do_config_migration_import(
     if same_path(&source, &base) || same_path(&source, &current_home) {
         return Ok(ConfigMigrationImportResult {
             ok: false,
-            error: Some("不能从桌面端当前正在使用的 hermes-home 迁移到自身。".to_string()),
+            error: Some("请选择其他来源，当前数据目录不能迁移到自身。".to_string()),
             ..Default::default()
         });
     }
@@ -1142,7 +1144,7 @@ async fn do_config_migration_import(
     if staged_entries.is_empty() {
         return Ok(ConfigMigrationImportResult {
             ok: false,
-            error: Some("没有发现可迁移的配置文件。".to_string()),
+            error: Some("没有找到可迁移的设置。".to_string()),
             ..Default::default()
         });
     }
@@ -1152,7 +1154,7 @@ async fn do_config_migration_import(
     let Some(_restart_guard) = restart::RestartGuard::try_begin(state)? else {
         return Ok(ConfigMigrationImportResult {
             ok: false,
-            error: Some("运行时正在切换中，请稍后再试。".to_string()),
+            error: Some("内核正在切换中，请稍后再试。".to_string()),
             ..Default::default()
         });
     };
@@ -1173,7 +1175,7 @@ async fn do_config_migration_import(
             super::runtime_manager::resume_current(state, &lock).await?;
             return Ok(ConfigMigrationImportResult {
                 ok: false,
-                error: Some(format!("安装迁移配置失败（已回滚）：{}", err)),
+                error: Some(format!("应用迁移设置失败，已回退：{}", err)),
                 warnings,
                 ..Default::default()
             });
@@ -1195,7 +1197,7 @@ async fn do_config_migration_import(
             hermes_home: Some(target_home.to_string_lossy().to_string()),
             imported_entries,
             warnings,
-            error: Some("目标位置已存在同名配置，未导入任何配置文件。".to_string()),
+            error: Some("目标位置已存在同名配置，未导入任何设置。".to_string()),
             ..Default::default()
         });
     }
@@ -1222,10 +1224,7 @@ async fn do_config_migration_import(
                 )?;
                 rollback.commit();
                 if let Err(err) = write_active_profile_sticky(&base, &target_profile) {
-                    warnings.push(format!(
-                        "配置已迁移并切换，但写入 active_profile 失败：{}",
-                        err
-                    ));
+                    warnings.push(format!("配置已迁移并切换，但无法保存当前档案选择：{}", err));
                 }
                 crate::app::seed_managed_profile(state, target_home, target_profile != "default");
                 Ok(ConfigMigrationImportResult {
@@ -1275,7 +1274,7 @@ async fn do_config_migration_import(
                     warnings,
                     error: Some(if in_place_target {
                         format!(
-                            "配置迁移后启动失败（{}），恢复原档案 {} 也失败（{}）；已回滚默认档案中的原地变更，请重启桌面端。",
+                            "配置迁移后启动失败（{}），恢复原档案 {} 也失败（{}）；已将默认档案中的设置回退到迁移前的状态，请重启桌面端。",
                             error, current_profile, recovery_error
                         )
                     } else {
@@ -1302,9 +1301,9 @@ async fn do_config_migration_import(
                 imported_entries,
                 warnings,
                 error: Some(if in_place_target {
-                    format!("未能重启 dashboard（{}），已回滚原地变更。", err)
+                    format!("内核重启失败（{}），设置已回退到迁移前的状态。", err)
                 } else {
-                    format!("配置已迁移，但 dashboard 重启失败：{}", err)
+                    format!("配置已迁移，但内核重启失败：{}", err)
                 }),
                 ..Default::default()
             })

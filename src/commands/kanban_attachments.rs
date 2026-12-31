@@ -52,10 +52,10 @@ pub fn is_attachment_location(relative: &Path) -> bool {
 pub fn resolve_attachment(raw: &str, roots: &[PathBuf]) -> AppResult<PathBuf> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err(AppError::InvalidRequest("Empty path".to_string()));
+        return Err(AppError::InvalidRequest("附件路径不能为空".to_string()));
     }
     let target = std::fs::canonicalize(raw)
-        .map_err(|e| AppError::InvalidRequest(format!("附件不存在或无法访问: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest("附件不存在或无法访问".into()).with_raw(e))?;
     if !target.is_file() {
         return Err(AppError::InvalidRequest("附件不是文件".to_string()));
     }
@@ -100,7 +100,7 @@ pub(crate) fn reveal_in_os_file_manager(path: &Path) -> std::io::Result<()> {
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "Path contains characters unsafe for explorer.exe /select",
+                "附件路径包含文件管理器不支持的字符",
             ));
         }
         // explorer 自己解析 /select,"路径"；整体加引号它反而不认，所以用 raw_arg。
@@ -136,7 +136,7 @@ pub async fn kanban_reveal_attachment(
     };
     let target = resolve_attachment(&input.path, &roots)?;
     reveal_in_os_file_manager(&target)
-        .map_err(|e| AppError::FileError(format!("无法在文件夹中显示: {e}")))
+        .map_err(|e| AppError::FileError("无法在文件夹中显示附件".into()).with_raw(e))
 }
 
 #[cfg(test)]

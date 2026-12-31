@@ -85,7 +85,7 @@ async fn install_bundled_runtime_for_bootstrap(
         return Ok(());
     }
 
-    emit_runtime_status(app, "installing", "正在安装内置 hermes-agent-cn runtime...");
+    emit_runtime_status(app, "installing", "正在安装内置内核…");
     log::info!("Bootstrap: install bundled runtime");
     let install = runtime::install_bundled_runtime_if_needed(resource_dir).await;
     if !install.ok {
@@ -162,7 +162,7 @@ async fn acquire_backend(
     resource_dir: Option<PathBuf>,
     install_bundled: bool,
 ) -> Result<ManagedBackend, String> {
-    emit_runtime_status(app, "checking-env", "正在检查本机环境...");
+    emit_runtime_status(app, "checking-env", "正在检查本机环境…");
     // Resolve the user's real PATH (login shell / registry) before anything
     // spawns, so the backend and its MCP descendants inherit it.
     log::info!("Bootstrap: resolve PATH");
@@ -192,7 +192,7 @@ async fn acquire_backend(
 
         let info = runtime::get_runtime_info(None);
         if info.current.is_none() && info.updates_configured {
-            emit_runtime_status(app, "installing", "正在下载 hermes-agent-cn runtime...");
+            emit_runtime_status(app, "installing", "正在下载内置内核…");
             log::info!("Bootstrap: install_runtime_update");
             let install = runtime::install_runtime_update(None).await;
             if !install.ok {
@@ -217,7 +217,7 @@ async fn acquire_backend(
             log::warn!("Failed to sync CN Webapp dist: {}", err);
         }
 
-        emit_runtime_status(app, "starting-dashboard", "正在启动内核服务...");
+        emit_runtime_status(app, "starting-dashboard", "正在启动内核服务…");
         Ok(())
     })
     .await
@@ -418,7 +418,7 @@ pub async fn connect_remote_backend(
     app: &tauri::AppHandle,
     remote: &RemoteBackend,
 ) -> DashboardHandle {
-    emit_runtime_status(app, "starting-dashboard", "正在连接远程 Hermes Agent...");
+    emit_runtime_status(app, "starting-dashboard", "正在连接远程内核…");
     log::info!(
         "Remote mode ({}): attaching to {}",
         remote.source.as_str(),
@@ -478,11 +478,7 @@ pub async fn connect_local_backend(
     DashboardHandle,
     Option<std::sync::Arc<crate::process::gateway_control::NativeGatewayClient>>,
 ) {
-    emit_runtime_status(
-        app,
-        "starting-dashboard",
-        "正在连接本地 Hermes Agent CLI...",
-    );
+    emit_runtime_status(app, "starting-dashboard", "正在连接本地服务…");
     log::info!("Local connection mode: attaching to {}", local.base_url);
 
     let legacy_reachable = dashboard::probe_attached_dashboard(&local.base_url).await;
@@ -562,7 +558,7 @@ pub async fn finalize_bootstrap_with_native_gateway(
 
     if mode == ConnectionMode::Managed {
         let Some(native_gateway) = native_gateway else {
-            record_bootstrap_error(app, "托管网关缺少原生连接，请更新内核后重试。".into());
+            record_bootstrap_error(app, "无法连接到本地服务，请更新内置内核后重试。".into());
             return;
         };
         let state = app.state::<AppState>();

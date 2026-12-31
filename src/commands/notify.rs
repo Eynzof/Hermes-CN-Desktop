@@ -297,12 +297,10 @@ pub async fn desktop_notify(
     input: DesktopNotifyInput,
 ) -> Result<DesktopNotifyResult, AppError> {
     let kind = parse_kind(&input.kind)
-        .ok_or_else(|| AppError::InvalidRequest(format!("unknown notify kind: {}", input.kind)))?;
+        .ok_or_else(|| AppError::InvalidRequest(format!("不支持此通知类型：{}", input.kind)))?;
     let title = sanitize_text(&input.title, MAX_TITLE_CHARS);
     if title.is_empty() {
-        return Err(AppError::InvalidRequest(
-            "notify title must not be empty".to_string(),
-        ));
+        return Err(AppError::InvalidRequest("通知标题不能为空".to_string()));
     }
     let body = sanitize_text(&input.body, MAX_BODY_CHARS);
 
@@ -346,7 +344,7 @@ pub async fn desktop_notify(
 
     tauri::async_runtime::spawn_blocking(move || notify_blocking(&app, kind, &title, &body, &input))
         .await
-        .map_err(|e| AppError::Internal(format!("desktop_notify task failed: {e}")))
+        .map_err(|e| AppError::Internal("发送桌面通知的任务异常结束，请重试".into()).with_raw(e))
 }
 
 fn notify_blocking(
@@ -391,7 +389,7 @@ fn notify_blocking(
             Ok(()) => delivered = true,
             Err(err) => {
                 log::warn!("System notification failed: {}", err);
-                error = Some(err);
+                error = Some("无法发送系统通知，请检查通知权限".into());
             }
         }
     }
@@ -1094,7 +1092,7 @@ mod tests {
         assert_eq!(
             prepare_background_system_notification(
                 Some(&home),
-                "内置内核已自动回滚恢复",
+                "内置内核已自动回退恢复",
                 "details",
                 true,
                 now_ms
@@ -1177,7 +1175,7 @@ mod tests {
 
             let bg_out = prepare_background_system_notification(
                 Some(&home),
-                "内置内核已自动回滚恢复",
+                "内置内核已自动回退恢复",
                 "内核版本 1.0.9 异常退出",
                 false,
                 now_ms,
