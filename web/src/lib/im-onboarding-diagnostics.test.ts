@@ -83,9 +83,19 @@ describe.each([
       const { issues } = buildImDiagnosticBundle({ platform, testResult });
       expect(issues.filter((issue) => issue.level === "error").map((issue) => issue.title)).toEqual([title]);
     }
-    const online = { platform, currentProfile: "default", platformInfo, statusData: status(platform, "connected") };
-    expect(imPlatformProblem(online)).toBeNull();
-    expect(buildImDiagnosticBundle(online).issues.some((issue) => issue.level === "error")).toBe(false);
+    const staleConnected = status(platform, "connected");
+    const staleError = { platform, currentProfile: "default", platformInfo, statusData: staleConnected };
+    expect(imPlatformProblem(staleError)?.title).toBe(title);
+    expect(buildImDiagnosticBundle(staleError).issues.some((issue) => issue.level === "error" && issue.title === title)).toBe(true);
+    const fatalCode = platform === "wecom" ? "wecom_kicked" : "qq_bot_banned";
+    const fatalTitle = platform === "wecom" ? "企业微信连接被另一端顶掉了" : "QQ 机器人已被封禁（4915）";
+    const fatalPlatformInfo = MessagingPlatformInfo.parse({ id: platform, name: label, state: "fatal", error_code: fatalCode });
+    const staleFatal = { platform, currentProfile: "default", platformInfo: fatalPlatformInfo, statusData: staleConnected };
+    expect(imPlatformProblem(staleFatal)?.title).toBe(fatalTitle);
+    expect(buildImDiagnosticBundle(staleFatal).issues.some((issue) => issue.level === "error" && issue.title === fatalTitle)).toBe(true);
+    const statusOnlyOnline = { platform, currentProfile: "default", statusData: staleConnected };
+    expect(imPlatformProblem(statusOnlyOnline)).toBeNull();
+    expect(buildImDiagnosticBundle(statusOnlyOnline).issues.some((issue) => issue.level === "error")).toBe(false);
   });
 
   it("只使用当前档案的平台状态，已连接时忽略过期隔离信息", () => {

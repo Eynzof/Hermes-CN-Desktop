@@ -572,7 +572,7 @@ function platformStatus({ platform, currentProfile, statusData }: BuildImDiagnos
 }
 
 const liveConnection = ({ platform, platformInfo, statusData }: BuildImDiagnosticInput, status: ReturnType<typeof platformStatus>) =>
-  platformInfo?.state === "connected" || ((platform === "wecom" || platform === "qqbot") &&
+  platformInfo?.state === "connected" || (!platformInfo?.state && (platform === "wecom" || platform === "qqbot") &&
     statusData?.gateway_running !== false && status?.state === "connected");
 
 export function imPlatformProblem(input: BuildImDiagnosticInput): ImDiagnosticIssue | null {
