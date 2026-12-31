@@ -9,7 +9,7 @@ import {
   type SessionSurfaceMode as SessionSurfaceModeType,
 } from "@hermes/protocol";
 import type { ActiveStreamCursor, ChatSessionRuntime, HermesToolPart } from "./types";
-import { appendToolPart, textFromParts, withoutProgressParts } from "./parts";
+import { appendToolPart, OPTIMISTIC_ASSISTANT_PROGRESS, textFromParts, withoutProgressParts } from "./parts";
 import { envelopeString } from "./turn-routing";
 
 export const TRUNCATED_PREFIX_OMISSION_MARKER =
@@ -100,17 +100,25 @@ export function applyActiveTurnSnapshot(
       : undefined);
 
   const prevCursor = runtime.activeStreamCursor;
-  const warmAhead =
-    Boolean(target && prevCursor) &&
-    prevCursor!.turnId === snap.turn_id &&
-    prevCursor!.attempt === attempt &&
-    prevCursor!.segment === snap.segment &&
-    prevCursor!.offset >= snap.offset &&
-    !prevCursor!.truncated &&
-    textFromParts(withoutProgressParts(target!.parts)).length > 0;
+  const sameSegment = prevCursor?.turnId === snap.turn_id &&
+    prevCursor.attempt === attempt && prevCursor.segment === snap.segment;
+  const warmAhead = target && sameSegment && prevCursor.offset >= snap.offset &&
+    !prevCursor.truncated && textFromParts(withoutProgressParts(target.parts)).length > 0;
 
-  if (warmAhead && target) {
-    let nextParts = target.parts;
+  // A tool-only turn may never have emitted a text delta (and thus has no
+  // cursor). The snapshot lists only running calls, not the completed prefix.
+  const warmTools = existingByTurn?.status === "streaming" &&
+    (!prevCursor || (sameSegment && prevCursor.offset === 0)) &&
+    snap.tools.length > 0 && !snap.text && !snap.truncated && snap.offset === 0 &&
+    !textFromParts(existingByTurn.parts) &&
+    existingByTurn.parts.some(part => part.type === "tool") &&
+    existingByTurn.parts.every(part => part.type !== "tool" || part.state !== "running" ||
+      snap.tools.some(tool => tool.tool_id === part.toolCallId));
+
+  if ((warmAhead || warmTools) && target) {
+    let nextParts = warmTools
+      ? target.parts.filter(part => part.type !== "progress" || part.text !== OPTIMISTIC_ASSISTANT_PROGRESS)
+      : target.parts;
     for (const tool of snap.tools.slice(0, 16)) {
       nextParts = upsertToolPartByCallId(nextParts, {
         type: "tool",
@@ -124,6 +132,7 @@ export function applyActiveTurnSnapshot(
       ...runtime,
       streamStatus: "streaming",
       activeAssistantId: target.id,
+      activeStreamCursor: warmAhead ? prevCursor : cursor,
       messages: runtime.messages.map((m) => (m.id === target.id ? { ...m, parts: nextParts } : m)),
       updatedAt: now,
     };
