@@ -44,9 +44,9 @@ interface HealthItem {
 
 function formatContextLength(n: number | undefined | null): string {
   if (!n || n <= 0) return "—";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(0)}M ctx`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(0)}k ctx`;
-  return `${n} ctx`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(0)}M 上下文`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(0)}k 上下文`;
+  return `${n} 上下文`;
 }
 
 function originFromUrl(url: string | null | undefined): string | null {
@@ -63,7 +63,7 @@ function currentDashboardOrigin(statusHealthUrl: string | null | undefined): str
   return originFromUrl(runtimeConfig?.dashboardApiBaseUrl)
     ?? originFromUrl(runtimeConfig?.apiBaseUrl)
     ?? originFromUrl(statusHealthUrl)
-    ?? "Dashboard";
+    ?? "控制台";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

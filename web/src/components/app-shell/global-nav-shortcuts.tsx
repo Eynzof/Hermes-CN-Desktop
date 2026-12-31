@@ -197,6 +197,7 @@ export function GlobalNavigationShortcuts() {
         id: "nav.history-back",
         label: "返回上一页",
         group: "navigation",
+        // copy-allow: macOS keycap paired with Windows Alt+←
         keys: { mac: "⌘[", other: "Alt+←" },
         priority: 60,
         allowInEditable: false,
@@ -225,6 +226,7 @@ export function GlobalNavigationShortcuts() {
         id: "nav.history-forward",
         label: "前进到下一页",
         group: "navigation",
+        // copy-allow: macOS keycap paired with Windows Alt+→
         keys: { mac: "⌘]", other: "Alt+→" },
         priority: 60,
         allowInEditable: false,

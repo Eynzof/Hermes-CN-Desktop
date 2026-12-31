@@ -635,7 +635,7 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.getByRole("radio", { name: "关闭" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText("主动拆分独立子任务并行委派")).toBeNull();
 
-    fireEvent.click(screen.getByRole("radio", { name: "Swarm" }));
+    fireEvent.click(screen.getByRole("radio", { name: "蜂群" }));
     expect(setMode).toHaveBeenCalledWith("swarm");
 
     rerender(
@@ -645,7 +645,7 @@ describe("SubagentPanelContent modern redesign", () => {
         swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
       />,
     );
-    expect(screen.getByRole("radio", { name: "Swarm" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "蜂群" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("主动拆分独立子任务并行委派")).toBeTruthy();
 
     rerender(
@@ -655,7 +655,7 @@ describe("SubagentPanelContent modern redesign", () => {
         swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
       />,
     );
-    expect(screen.getByRole("radio", { name: "Zerg" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "狂暴" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("高并发多波次编队 · Token 消耗较高")).toBeTruthy();
 
     rerender(
@@ -671,7 +671,7 @@ describe("SubagentPanelContent modern redesign", () => {
       />,
     );
     expect(screen.getByRole("status").textContent).toBe("当前内核暂不支持蜂群模式，升级内核后可用。");
-    expect((screen.getByRole("radio", { name: "Swarm" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: "蜂群" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows honest summary counts and triggers stopAll only for controllable running subagents", async () => {
@@ -827,8 +827,8 @@ describe("SubagentPanelContent modern redesign", () => {
     );
 
     const offBtn = screen.getByRole("radio", { name: "关闭" }) as HTMLButtonElement;
-    const swarmBtn = screen.getByRole("radio", { name: "Swarm" }) as HTMLButtonElement;
-    const zergBtn = screen.getByRole("radio", { name: "Zerg" }) as HTMLButtonElement;
+    const swarmBtn = screen.getByRole("radio", { name: "蜂群" }) as HTMLButtonElement;
+    const zergBtn = screen.getByRole("radio", { name: "狂暴" }) as HTMLButtonElement;
 
     expect(offBtn.tabIndex).toBe(0);
     expect(swarmBtn.tabIndex).toBe(-1);

@@ -12,6 +12,7 @@ import {
   type SubagentProgress,
 } from "@/stores/subagents";
 import { SubagentStatusIcon } from "./subagent-status-icon";
+import { toolDisplayLabel } from "./tool-catalog";
 import {
   formatSubagentDuration,
   formatSubagentModelName,
@@ -35,7 +36,7 @@ function resolveActivityLine(item: SubagentProgress): { text: string; isError: b
   const trace = prepareSubagentTrace(item.stream, item.status, item.currentTool);
   if (item.status === "running" || item.status === "queued") {
     if (trace.live?.text) return { text: trace.live.text, isError: false };
-    if (item.lastTool) return { text: `正在调用 ${item.lastTool}`, isError: false };
+    if (item.lastTool) return { text: `正在调用 ${toolDisplayLabel(item.lastTool)}`, isError: false };
     return { text: item.status === "queued" ? "排队等待执行…" : "运行中…", isError: false };
   }
   const summary = trace.summaries.at(-1)?.text || item.summary;

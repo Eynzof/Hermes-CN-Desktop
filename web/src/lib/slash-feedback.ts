@@ -9,9 +9,14 @@
 
 const LINE_LABEL_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Session Token Usage\b/i, "当前会话 Token 用量"],
+  [/^Prompt tokens:\s*/i, "输入 Token："],
   [/^Input tokens:\s*/i, "输入 Token："],
+  [/^Completion tokens:\s*/i, "输出 Token："],
   [/^Output tokens:\s*/i, "输出 Token："],
+  [/^Reasoning tokens:\s*/i, "推理 Token："],
   [/^Total tokens:\s*/i, "总计 Token："],
+  [/^Context window:\s*/i, "上下文窗口："],
+  [/^Context usage:\s*/i, "上下文占用："],
   [/^Cache read(?:\s+tokens)?:\s*/i, "缓存读取："],
   [/^Cache write(?:\s+tokens)?:\s*/i, "缓存写入："],
   [/^API calls:\s*/i, "API 调用次数："],
@@ -29,11 +34,28 @@ const LINE_LABEL_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Status:\s*/i, "状态："],
   [/^Reasoning(?:\s+effort)?:\s*/i, "思考深度："],
   [/^Approval mode:\s*/i, "审批模式："],
+  [/^Compression:\s*/i, "压缩统计："],
+  [/^Throughput:\s*/i, "输出速度："],
+  [/^No active agent\s*[—–-]+\s*send a message first\.?$/i, "当前对话尚未启动，请先发送一条消息。"],
 ];
 
 function formatSlashLine(line: string): string {
   const trimmed = line.trim();
   if (!trimmed) return line;
+
+  if (/^(?:\(\._\.\)\s*)?No active agent\s*(?:[—–-]+\s*send a message first)?\.?$/i.test(trimmed)) {
+    return "当前对话尚未启动，请先发送一条消息。";
+  }
+
+  const youMsg = /^\[You #(\d+)\]\s*(.*)$/i.exec(trimmed);
+  if (youMsg) {
+    return `[你 #${youMsg[1]}] ${youMsg[2]}`;
+  }
+
+  const assistantMsg = /^\[(?:Assistant|Hermes) #(\d+)\]\s*(.*)$/i.exec(trimmed);
+  if (assistantMsg) {
+    return `[助手 #${assistantMsg[1]}] ${assistantMsg[2]}`;
+  }
 
   if (/^No conversation history yet\.?$/i.test(trimmed)) {
     return "暂无对话历史。";

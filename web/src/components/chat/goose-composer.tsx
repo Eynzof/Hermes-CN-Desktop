@@ -1697,7 +1697,7 @@ export function GooseComposer({
               title={`${selectedSkill.displayName} · ${selectedSkill.command}`}
             >
               <AiSkillsIcon aria-hidden="true" />
-              <span className={s.selectedSkillKicker}>Skill</span>
+              <span className={s.selectedSkillKicker}>技能</span>
               <span className={s.selectedSkillName}>{selectedSkill.displayName}</span>
               <span className={s.selectedSkillCommand}>{selectedSkill.command}</span>
               <button

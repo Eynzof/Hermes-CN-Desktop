@@ -34,13 +34,13 @@ export function formatSubagentSummaryText(
     failed > 0 ? `失败 ${failed}` : "",
     tokens > 0 ? `${formatTokens(tokens)} tok` : "",
   ].filter(Boolean);
-  return parts.length > 0 ? parts.join(" · ") : `${flat.length + cliDelegations.length} 个子 Agent`;
+  return parts.length > 0 ? parts.join(" · ") : `${flat.length + cliDelegations.length} 个子任务`;
 }
 
 const SWARM_MODE_OPTIONS: ReadonlyArray<{ value: SessionSwarmMode; label: string }> = [
   { value: "off", label: "关闭" },
-  { value: "swarm", label: "Swarm" },
-  { value: "zerg", label: "Zerg" },
+  { value: "swarm", label: "蜂群" },
+  { value: "zerg", label: "狂暴" },
 ];
 
 export function SwarmModeBar({ swarmMode }: { swarmMode: SessionSwarmModeController }) {

@@ -2,7 +2,9 @@ import { useState } from "react";
 import { CtrlChevronDownIcon, CtrlChevronRightIcon, CtrlChevronUpIcon } from "@hermes/icons";
 import { Button, Dialog } from "@hermes/shared-ui";
 import { formatLocalResetTime } from "@/lib/local-clock";
+import { localizeApprovalReason } from "@/lib/approval-reasons";
 import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
+import { describeRunsOn } from "./approval/approval-runs-on";
 import type { SettledDecision } from "@/stores/settled-decisions";
 import s from "./decision-outcome-row.module.css";
 
@@ -24,6 +26,7 @@ function DecisionReviewDialog({
 }) {
   const { detail } = decision;
   const settledTime = formatLocalResetTime(decision.settledAt) ?? "";
+  const runsOnInfo = describeRunsOn(detail.runsOn);
   const chosenSet = new Set(detail.chosenOptions ?? []);
 
   return (
@@ -41,7 +44,7 @@ function DecisionReviewDialog({
                 {decision.outcomeLabel}
               </span>
               {settledTime ? <span>处理时间：{settledTime}</span> : null}
-              {detail.runsOn ? <span>执行环境：{detail.runsOn}</span> : null}
+              {runsOnInfo ? <span>{runsOnInfo.label}</span> : null}
             </div>
 
             {detail.question ? (
@@ -111,7 +114,9 @@ function DecisionReviewDialog({
             {detail.reason ? (
               <div className={s.detailSection}>
                 <span className={s.detailLabel}>说明</span>
-                <p className={s.detailText}>{detail.reason}</p>
+                <p className={s.detailText} title={detail.reason}>
+                  {localizeApprovalReason(detail.reason)}
+                </p>
               </div>
             ) : null}
 

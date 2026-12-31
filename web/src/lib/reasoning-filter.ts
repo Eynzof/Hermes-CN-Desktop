@@ -59,10 +59,10 @@ const ANSI_SGR_PATTERN = new RegExp("\\x1b\\[[0-9;]*m", "g");
 // Core `agent/chat_completion_wait_notice.py::wait_notice_text`、流式监控与重试逻辑
 // 发出的等待/重连提示。旧版 Core 通过 `thinking_callback` 发送，不可视作模型推理首字节。
 const CORE_PROVIDER_WAIT_RE =
-  /^(?:(?:⏳|⚠|⚠️|↻|⚙|⚙️|🗜|🗜️)\s*(?:(?:still\s+)?waiting on\b|loading\b|processing prompt\b|no (?:output|response)\b|model (?:returned|stuck)\b|rate limited\b|provider (?:overloaded|temporarily unavailable)\b|switching to fallback\b|falling back\b|auto-reconnect watchdog\b|compacting context\b|retrying\b)|(?:仍在|正在)等待\s*\S+.*响应|still starting the agent\b|resuming interrupted turn\b)/i;
+  /^(?:(?:⏳|⚠|⚠️|↻|⚙|⚙️|🗜|🗜️)\s*(?:(?:still\s+)?waiting on\b|loading\b|processing prompt\b|no (?:output|response)\b|model (?:returned|stuck)\b|rate limited\b|provider (?:overloaded|temporarily unavailable)\b|(?:switching|switched) to fallback\b|falling back\b|auto-reconnect watchdog\b|compacting context\b|retrying\b|connection dropped mid tool-call\b|stream stalled mid tool-call\b)|(?:仍在|正在)等待\s*\S+.*响应|still starting the agent\b|resuming interrupted turn\b|(?:switching|switched) to fallback\b)/i;
 
 const CORE_PROVIDER_RETRY_RE =
-  /^(?:⚠|⚠️|↻)|reconnecting|retrying|switching to fallback|falling back|model returned empty|auto-reconnect watchdog|rate limited|provider (?:overloaded|temporarily unavailable)/i;
+  /^(?:⚠|⚠️|↻)|reconnecting|retrying|(?:switching|switched) to fallback|falling back|model returned empty|auto-reconnect watchdog|rate limited|provider (?:overloaded|temporarily unavailable)|connection dropped mid tool-call|stream stalled mid tool-call/i;
 
 function normalize(value: string): string {
   return value.replace(ANSI_SGR_PATTERN, "").replace(/\s+/g, " ").trim();
@@ -135,15 +135,25 @@ export function localizeProviderWaitNotice(value: string): string {
     return "检测到响应停滞，正在自动重连…";
   }
 
+  if (/connection dropped mid tool-call/i.test(text)) {
+    return "工具调用期间连接中断，正在自动重连…";
+  }
+
+  if (/stream stalled mid tool-call/i.test(text)) {
+    return "工具调用期间响应停滞，正在自动重试…";
+  }
+
   const fallbackModel =
-    /(?:switching to fallback|falling back(?:\s+to)?)\s*(?:model\s*)?(?:[:—–-]\s*)?([A-Za-z0-9._:/-]+)?/i.exec(
+    /(?:(?:switching|switched) to fallback|falling back(?:\s+to)?)\s*(?:model\s*)?(?:[:—–-]\s*)?([A-Za-z0-9._:/-]+)?/i.exec(
       text,
     );
-  if (fallbackModel && /switching to fallback|falling back/i.test(text)) {
+  if (fallbackModel && /(?:switching|switched) to fallback|falling back/i.test(text)) {
     const target = fallbackModel[1]?.trim();
-    return target && !/^(?:in|after|due|because|for)$/i.test(target)
-      ? `正在切换至备用模型 ${target}…`
-      : "正在切换至备用模型…";
+    const isPast = /\bswitched to fallback\b/i.test(text);
+    const verb = isPast ? "已切换至备用模型" : "正在切换至备用模型";
+    return target && !/^(?:in|after|due|because|for|from|after)$/i.test(target)
+      ? `${verb} ${target}${isPast ? "" : "…"}`
+      : `${verb}${isPast ? "" : "…"}`;
   }
 
   if (/model returned empty/i.test(text)) {

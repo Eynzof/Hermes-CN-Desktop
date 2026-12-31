@@ -121,7 +121,7 @@ describe("DetailHomeChannelAction (H200 Batch 3 detail topbar Home channel entry
     );
 
     const badge = await screen.findByTestId("detail-home-channel-badge");
-    expect(badge.textContent).toContain("Home 频道");
+    expect(badge.textContent).toContain("默认推送频道");
     expect(screen.queryByTestId("detail-set-home-channel-btn")).toBeNull();
   });
 

@@ -119,7 +119,9 @@ function MigrationPreview({
         {candidate.copyEntries.map((entry) => (
           <div key={entry.path} className={s.entryItem}>
             <span>{entry.path}{entry.containsSecrets ? " · 密钥" : ""}</span>
-            <span className={s.entryMeta}>{entry.kind} · {formatBytes(entry.sizeBytes)}</span>
+            <span className={s.entryMeta}>
+              {entry.kind === "directory" ? "目录" : entry.kind === "file" ? "文件" : entry.kind} · {formatBytes(entry.sizeBytes)}
+            </span>
           </div>
         ))}
       </div>
@@ -386,7 +388,7 @@ function ConfigMigrationAssistantRoute() {
             </div>
             <div className={s.entryItem}>
               <span>工具和扩展</span>
-              <span className={s.entryMeta}>MCP / skills / plugins / scripts</span>
+              <span className={s.entryMeta}>MCP / 技能 / 插件 / 脚本</span>
             </div>
             <div className={s.entryItem}>
               <span>个性化数据</span>

@@ -627,9 +627,6 @@ export function CheckpointDrawer({
                       </div>
                       <div className={s.checkpointReason} title={cp.reason || cp.reasonLabel}>
                         <span>{cp.reasonLabel}</span>
-                        {cp.reason && cp.reason !== cp.reasonLabel ? (
-                          <span className={s.checkpointRawReason}>{cp.reason}</span>
-                        ) : null}
                       </div>
                       {cp.linkedTurn ? (
                         <div className={s.checkpointTurnTag}>

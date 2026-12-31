@@ -178,7 +178,7 @@ export function McpDirectoryPanel({ onPrefillRemote }: McpDirectoryPanelProps) {
         <span className={s.sectionCount}>{entries.length}</span>
       </div>
       <p className={s.sectionDesc}>
-        精选国内与常用 MCP 服务。远程服务仅预填表单供你确认后保存；本地命令配方仅提供复制，不会自动执行。
+        精选国内与常用 MCP 服务。远程服务仅预填表单供你确认后保存；本地命令仅支持复制，不会自动运行。
       </p>
 
       <div className={s.toolbar}>
@@ -296,7 +296,7 @@ export function McpDirectoryPanel({ onPrefillRemote }: McpDirectoryPanelProps) {
                             ? entry.transport === "sse"
                               ? "远程 SSE"
                               : "远程 HTTP"
-                            : "本地配方 · 仅复制"}
+                            : "本地命令 · 仅复制"}
                         </Badge>
                       </div>
                     </div>
@@ -333,7 +333,7 @@ export function McpDirectoryPanel({ onPrefillRemote }: McpDirectoryPanelProps) {
                           <span key={key}>
                             {idx > 0 ? " · " : " "}
                             <code>
-                              {key}={val || "<your-value>"}
+                              {key}={val || "<请填写>"}
                             </code>
                           </span>
                         ))}

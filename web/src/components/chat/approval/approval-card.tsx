@@ -15,6 +15,7 @@ import {
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import type { CanonicalApprovalChoice } from "@hermes/gateway-client";
+import { localizeApprovalReason } from "@/lib/approval-reasons";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { useGateway } from "@/hooks/use-gateway";
 import { StableActionButton } from "@/components/ui/stable-action-button";
@@ -265,7 +266,11 @@ export function ApprovalCard({
 
       {showCommandBox ? <ApprovalCommandView command={approval.command} /> : null}
 
-      {showReason ? <p className={s.reason}>{approval.reason}</p> : null}
+      {showReason ? (
+        <p className={s.reason} title={approval.reason ?? undefined}>
+          {localizeApprovalReason(approval.reason)}
+        </p>
+      ) : null}
 
       {approval.why ? <WhyExplanationLine why={approval.why} /> : null}
 

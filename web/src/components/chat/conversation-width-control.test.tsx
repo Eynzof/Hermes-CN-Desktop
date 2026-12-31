@@ -14,7 +14,7 @@ describe("ConversationWidthControl", () => {
     expect(html).toContain("data-width-value=\"medium\"");
     expect(html).toContain("data-width-value=\"large\"");
     expect(html).toContain("data-width-value=\"full\"");
-    expect(html).toContain("data-width-value=\"medium\" title=\"对话宽度：中等宽度（medium）\"");
+    expect(html).toContain("data-width-value=\"medium\" title=\"对话宽度：中等宽度\"");
     expect(html).toContain("aria-checked=\"true\"");
   });
 });
