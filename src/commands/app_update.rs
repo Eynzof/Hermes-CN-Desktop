@@ -35,12 +35,9 @@ const PRIMARY_DOWNLOAD_SOURCE: &str = "cloudflare-cache";
 const FALLBACK_DOWNLOAD_SOURCE: &str = "github-release";
 
 // The updater, event reporting and Windows smoke test use the stable source IDs.
+#[cfg(test)]
 pub(super) fn download_source_label(source: &str) -> &'static str {
-    match source.trim() {
-        PRIMARY_DOWNLOAD_SOURCE | "主下载站" => "主下载站",
-        FALLBACK_DOWNLOAD_SOURCE | "备用下载站" => "备用下载站",
-        _ => "自定义镜像",
-    }
+    download_source_label_for(source, false)
 }
 
 pub(super) fn download_source_label_for(source: &str, custom_source: bool) -> &'static str {

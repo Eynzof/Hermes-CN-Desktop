@@ -342,10 +342,39 @@ async fn prepare_bundled_reinstall(
     if !runtime::bundled_runtime_available(resources) {
         return Err(MISSING_BUNDLED_RUNTIME_ERROR.to_string());
     }
-    if let Some(version) = runtime::bundled_runtime_version(resources) {
-        runtime::clear_quarantined_version(&version)?;
-    }
     preflight.stage(runtime::stage_bundled(resources)).await
+}
+
+async fn reinstall_bundled_runtime_with(
+    state: &AppState,
+    lock: &LifecycleLock,
+    resources: Option<&Path>,
+    start: bool,
+    preflight: &std::sync::Arc<LaunchEnv>,
+) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
+    let staged = match prepare_bundled_reinstall(resources, preflight).await {
+        Ok(staged) => staged,
+        Err(error) => return Ok(runtime::RuntimeInstallUpdateResult::failed(error)),
+    };
+    let result =
+        replace_runtime_with(state, lock, Replacement::Install(staged), start, preflight).await?;
+    if result.ok {
+        let bundled_version = runtime::bundled_runtime_version(resources);
+        if let Some(version) = result
+            .installed
+            .as_ref()
+            .map(|record| record.runtime_version.as_str())
+            .or(bundled_version.as_deref())
+        {
+            if let Err(err) = runtime::clear_quarantined_version(version) {
+                log::warn!(
+                    "Failed to clear quarantined bundled runtime {version} after reinstall: {err}"
+                );
+            }
+        }
+        crate::supervisor::reset_pause_state();
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -584,20 +613,15 @@ pub async fn managed_runtime_reinstall(
     let lock = LifecycleLock::acquire().await?;
     let preflight = LaunchEnv::acquire()?;
     let resources = app.path().resource_dir().ok();
-    let staged = match prepare_bundled_reinstall(resources.as_deref(), &preflight).await {
-        Ok(staged) => staged,
-        Err(e) => return runtime_control_snapshot(&state, Some(e)),
-    };
-    let result = replace_runtime_with(
+    let result = reinstall_bundled_runtime_with(
         &state,
         &lock,
-        Replacement::Install(staged),
+        resources.as_deref(),
         was_managed,
         &preflight,
     )
     .await?;
     if result.ok {
-        crate::supervisor::reset_pause_state();
         desktop_control::set_managed_runtime_desired_state(if was_managed {
             ManagedRuntimeDesiredState::Running
         } else {
@@ -788,8 +812,8 @@ mod tests {
             "failed missing-bundle reinstall must not mutate quarantine"
         );
 
-        // When bundled runtime is present, reinstall clears ONLY the bundled
-        // version's quarantine marker before staging locally.
+        // When bundled runtime is present, staging succeeds locally and does NOT
+        // clear quarantine prematurely before replace_runtime_with succeeds.
         #[cfg(unix)]
         {
             let resources = TempDir::new().unwrap();
@@ -807,14 +831,125 @@ mod tests {
                 .expect("bundled reinstall should stage locally");
             assert!(staged.executable().is_file());
             assert!(
-                !runtime::is_version_quarantined("1.0.3-cn.15"),
-                "bundled version quarantine must be cleared on explicit reinstall"
+                runtime::is_version_quarantined("1.0.3-cn.15"),
+                "staging alone must not clear quarantine before publish succeeds"
             );
             assert!(
                 runtime::is_version_quarantined("1.0.3-cn.14"),
                 "unrelated quarantined versions must remain untouched"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial]
+    async fn h318_p1_failed_reinstall_keeps_quarantine_until_replace_succeeds() {
+        use crate::process::gateway_control::{
+            REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TICKET_PURPOSES,
+        };
+
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, root.path());
+        let state = AppState::new();
+        let lock = LifecycleLock::acquire().await.unwrap();
+        let preflight = LaunchEnv::acquire().unwrap();
+        runtime::quarantine_runtime_version("1.0.3-cn.15", "crash-loop").unwrap();
+        runtime::quarantine_runtime_version("1.0.3-cn.14", "other-crash").unwrap();
+        crate::supervisor::pause_for_test();
+
+        // 1. Failing smoke check during stage_bundled must preserve quarantine.
+        let bad_smoke_resources = TempDir::new().unwrap();
+        let (_manifest, pem) =
+            runtime::write_test_bundle(bad_smoke_resources.path(), b"#!/bin/sh\nexit 1\n");
+        {
+            let _key = crate::update_config::UpdateTestEnv::set(
+                "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM",
+                pem,
+            );
+            let res = reinstall_bundled_runtime_with(
+                &state,
+                &lock,
+                Some(bad_smoke_resources.path()),
+                false,
+                &preflight,
+            )
+            .await
+            .unwrap();
+            assert!(!res.ok, "broken bundled payload must fail staging");
+            assert!(
+                runtime::is_version_quarantined("1.0.3-cn.15"),
+                "failed bundled reinstall must preserve quarantine marker"
+            );
+            assert!(crate::supervisor::is_paused());
+        }
+
+        // 2. Passing smoke check (stage_bundled succeeds) but failing gateway
+        // capability probe inside replace_runtime_with must STILL preserve quarantine.
+        let bad_probe_resources = TempDir::new().unwrap();
+        let (_manifest, pem) = runtime::write_test_bundle(
+            bad_probe_resources.path(),
+            b"#!/bin/sh\necho '{}'\nexit 0\n",
+        );
+        {
+            let _key = crate::update_config::UpdateTestEnv::set(
+                "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM",
+                pem,
+            );
+            let err = reinstall_bundled_runtime_with(
+                &state,
+                &lock,
+                Some(bad_probe_resources.path()),
+                false,
+                &preflight,
+            )
+            .await;
+            assert!(err.is_err(), "failing gateway probe must abort reinstall");
+            assert!(
+                runtime::is_version_quarantined("1.0.3-cn.15"),
+                "failed gateway validation must preserve quarantine marker"
+            );
+            assert!(crate::supervisor::is_paused());
+        }
+
+        // 3. Only after replace_runtime_with succeeds is the bundled version's
+        // quarantine cleared (and unrelated quarantined versions remain intact).
+        let probe = serde_json::json!({
+            "protocol": 1,
+            "purposes": REQUIRED_TICKET_PURPOSES,
+            "managed_lifecycle_revision": 1,
+            "managed_capabilities": REQUIRED_MANAGED_CAPABILITIES,
+        });
+        let good_resources = TempDir::new().unwrap();
+        let (_manifest, pem) = runtime::write_test_bundle(
+            good_resources.path(),
+            format!("#!/bin/sh\necho '{probe}'\n").as_bytes(),
+        );
+        let _key =
+            crate::update_config::UpdateTestEnv::set("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
+        let ok = reinstall_bundled_runtime_with(
+            &state,
+            &lock,
+            Some(good_resources.path()),
+            false,
+            &preflight,
+        )
+        .await
+        .unwrap();
+        assert!(
+            ok.ok,
+            "valid bundled reinstall should succeed: {:?}",
+            ok.error
+        );
+        assert!(
+            !runtime::is_version_quarantined("1.0.3-cn.15"),
+            "successful reinstall must clear bundled version quarantine"
+        );
+        assert!(
+            runtime::is_version_quarantined("1.0.3-cn.14"),
+            "unrelated quarantined versions must remain untouched"
+        );
+        assert!(!crate::supervisor::is_paused());
     }
 }
 

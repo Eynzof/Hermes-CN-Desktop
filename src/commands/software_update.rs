@@ -178,8 +178,18 @@ fn load_record() -> UpdateRecord {
         record.state.phase = "idle".into();
     }
     // Older releases persisted the updater's diagnostic IDs in this display field.
-    if let Some(source) = &record.state.download_source {
-        record.state.download_source = Some(app_update::download_source_label(source).to_string());
+    if let Some(source) = record
+        .state
+        .download_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|source| !source.is_empty())
+    {
+        record.state.download_source = Some(
+            app_update::download_source_label_for(source, record.state.custom_source).to_string(),
+        );
+    } else {
+        record.state.download_source = None;
     }
     if matches!(record.state.phase.as_str(), "checking" | "downloading") {
         record.state.phase = if record.state.targets.is_empty() {
@@ -863,18 +873,26 @@ pub fn software_update_acknowledge(source_commit: String) -> SoftwareUpdateState
     })
 }
 
+fn reset_record_after_rollback(reload_required: bool) -> SoftwareUpdateState {
+    let config = crate::update_config::load().config;
+    let custom_source = is_custom_source(&config);
+    change(true, |r| {
+        *r = UpdateRecord::default();
+        r.state.channel = config.channel;
+        r.state.custom_source = custom_source;
+        r.state.phase = "completed".into();
+        r.state.completed_at = Some(now());
+        r.state.reload_required = reload_required;
+    })
+}
+
 fn rollback_ui_with_resources(resource_dir: Option<&std::path::Path>) -> SoftwareUpdateState {
     let result = ui_update::restore_bundled_ui();
     if !result.ok {
         return fail(result.error.unwrap_or_default());
     }
     sync_webapp_dist_from_resources(resource_dir);
-    change(true, |r| {
-        *r = UpdateRecord::default();
-        r.state.phase = "completed".into();
-        r.state.completed_at = Some(now());
-        r.state.reload_required = true;
-    })
+    reset_record_after_rollback(true)
 }
 
 #[tauri::command]
@@ -911,12 +929,7 @@ pub async fn software_update_rollback(
             return Ok(fail(error));
         }
         let _ = APP.set(app);
-        return Ok(change(true, |r| {
-            *r = UpdateRecord::default();
-            r.state.phase = "completed".into();
-            r.state.completed_at = Some(now());
-            r.state.reload_required = false;
-        }));
+        return Ok(reset_record_after_rollback(false));
     }
     let resource_dir = app.path().resource_dir().ok();
     let _ = APP.set(app);
@@ -1447,5 +1460,87 @@ mod tests {
         // Clearing quarantine re-enables bundled convergence (proves manifest was genuinely read).
         runtime::clear_quarantined_version("1.0.3-cn.17").unwrap();
         assert!(runtime::bundled_replacement_needed(Some(resources.path())));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn h318_p2_load_record_uses_custom_source_for_download_source_and_drops_blank() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+
+        let custom_legacy = serde_json::json!({
+            "state": {
+                "phase": "ready",
+                "currentVersion": env!("CARGO_PKG_VERSION"),
+                "channel": "beta",
+                "customSource": true,
+                "development": true,
+                "checkedAt": 123456,
+                "targets": [{
+                    "kind": "app",
+                    "version": "9.9.9",
+                    "currentVersion": env!("CARGO_PKG_VERSION"),
+                    "notes": null,
+                    "publishedAt": null,
+                    "size": 1024
+                }],
+                "progress": 100.0,
+                "downloadedBytes": 1024,
+                "totalBytes": 1024,
+                "currentComponent": "app",
+                "error": null,
+                "warnings": [],
+                "activities": [],
+                "activityError": null,
+                "downloadSource": "cloudflare-cache",
+                "reloadRequired": false,
+                "completedAt": null
+            },
+            "fingerprint": "fp",
+            "shell": null,
+            "runtime": null,
+            "ui": null,
+            "prepared": ["app"],
+            "awaitingUi": false,
+            "previousUi": null
+        });
+        fs::write(record_path(), serde_json::to_vec(&custom_legacy).unwrap()).unwrap();
+        let loaded = load_record();
+        assert_eq!(loaded.state.download_source.as_deref(), Some("自定义镜像"));
+
+        let mut blank_source = custom_legacy;
+        blank_source["state"]["downloadSource"] = serde_json::json!("   ");
+        fs::write(record_path(), serde_json::to_vec(&blank_source).unwrap()).unwrap();
+        let loaded_blank = load_record();
+        assert_eq!(loaded_blank.state.download_source, None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn h318_p2_rollback_preserves_configured_channel_and_custom_source() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+        let _override =
+            crate::update_config::UpdateTestEnv::unset("HERMES_DESKTOP_WEBAPP_DIST_DIR");
+        let _guard = ResetRecordGuard::new();
+
+        let cfg = crate::update_config::UpdateConfig {
+            channel: "beta".into(),
+            release_manifest_url: "https://mirror.example/latest.json".into(),
+            ..Default::default()
+        };
+        crate::update_config::save(&cfg).unwrap();
+
+        let after_ui = rollback_ui_with_resources(None);
+        assert_eq!(after_ui.phase, "completed");
+        assert!(after_ui.reload_required);
+        assert_eq!(after_ui.channel, "beta");
+        assert!(after_ui.custom_source);
+
+        let after_runtime = reset_record_after_rollback(false);
+        assert_eq!(after_runtime.phase, "completed");
+        assert!(!after_runtime.reload_required);
+        assert_eq!(after_runtime.channel, "beta");
+        assert!(after_runtime.custom_source);
     }
 }

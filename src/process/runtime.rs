@@ -1995,8 +1995,8 @@ fn bundled_runtime_would_downgrade(
     current: &RuntimeInstallRecord,
     bundled: &RuntimeUpdateManifest,
 ) -> bool {
-    if current.source == "local-source" && preserve_local_source_runtime() {
-        return true;
+    if current.source == "local-source" {
+        return preserve_local_source_runtime();
     }
     Path::new(&current.executable_path).is_file()
         && !is_version_quarantined(&current.runtime_version)
@@ -4167,6 +4167,29 @@ mod tests {
         assert!(validate_manifest_for_shell("1.0.0", &bundled).is_ok());
         assert!(validate_manifest_for_shell("1.0.0", &fixture_manifest()).is_err());
         assert!(validate_manifest_for_shell(SHELL_09, &bundled).is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn h318_p2_release_local_source_is_not_preserved_even_when_bundle_is_quarantined() {
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let _no_preserve =
+            crate::update_config::UpdateTestEnv::set("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME", "0");
+
+        let mut bundled = fixture_manifest();
+        bundled.kernel_version = "1.0.3".to_string();
+        bundled.runtime_version = "1.0.3-cn.15".to_string();
+        bundled.runtime_revision = 15;
+        quarantine_runtime_version("1.0.3-cn.15", "manual-rollback").unwrap();
+
+        let mut local = seed_test_version_on_disk(root.path(), "dev-local-1.0.3", None);
+        local.source = "local-source".to_string();
+
+        assert!(
+            !bundled_runtime_would_downgrade(&local, &bundled),
+            "release build must not preserve stale local-source even if bundled version is quarantined"
+        );
     }
 
     #[test]
