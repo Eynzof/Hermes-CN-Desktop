@@ -302,6 +302,22 @@
   white-space: nowrap;
 }
 
+.pendingPill[data-retry-action="true"] {
+  gap: 8px;
+  max-width: 320px;
+  padding-right: 4px;
+}
+
+.pendingPill .pendingPillAction[data-size="xs"] {
+  flex: 0 0 auto;
+  height: 20px;
+  min-height: 20px;
+  padding: 0 8px;
+  font-family: var(--h-font-cn);
+  font-size: var(--h-font-size-2xs);
+  box-shadow: none;
+}
+
 .pendingPillText {
   overflow: hidden;
   text-overflow: ellipsis;

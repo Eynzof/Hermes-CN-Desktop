@@ -15,10 +15,19 @@ import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { messageActionCapabilitiesAtom, useMessageActions } from "./use-message-actions";
 
 const confirmMock = vi.fn();
+const fetchSessionMessagesMock = vi.fn();
 
 vi.mock("@/lib/use-confirm", () => ({
   useOptionalConfirm: () => ({ confirm: confirmMock }),
 }));
+
+vi.mock("@/hooks/use-sessions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/use-sessions")>();
+  return {
+    ...actual,
+    fetchSessionMessages: (...args: unknown[]) => fetchSessionMessagesMock(...args),
+  };
+});
 
 function wrapper({ children }: { children: ReactNode }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -45,6 +54,7 @@ const sampleMessages: ChatMessage[] = [
 
 afterEach(() => {
   confirmMock.mockReset();
+  fetchSessionMessagesMock.mockReset();
   const store = getDefaultStore();
   store.set(messageActionCapabilitiesAtom, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
   store.set(chatRuntimeBySessionAtom, {});
@@ -287,5 +297,63 @@ describe("useMessageActions", () => {
       "gw-1",
       expect.objectContaining({ throughRowId: 102 }),
     );
+  });
+
+  it("H319: resolves missing rowId from fetchSessionMessages before calling branchLiveSession for consecutive forks", async () => {
+    const unhydratedBranchMessages: ChatMessage[] = [
+      { id: "branch-1-u1", role: "user", createdAt: 1000, text: "第一轮" },
+      { id: "branch-2-a1", role: "assistant", createdAt: 2000, status: "complete", text: "第一答" },
+      { id: "branch-3-u2", role: "user", createdAt: 3000, text: "第二轮" },
+      { id: "branch-4-a2", role: "assistant", createdAt: 4000, status: "complete", text: "第二答" },
+    ];
+    fetchSessionMessagesMock.mockResolvedValueOnce({
+      session_id: "sess-b",
+      messages: [
+        { id: 301, session_id: "sess-b", role: "user", content: "第一轮", timestamp: 1 },
+        { id: 302, session_id: "sess-b", role: "assistant", content: "第一答", timestamp: 2 },
+        { id: 303, session_id: "sess-b", role: "user", content: "第二轮", timestamp: 3 },
+        { id: 304, session_id: "sess-b", role: "assistant", content: "第二答", timestamp: 4 },
+      ],
+    });
+    const branchLiveSession = vi.fn().mockResolvedValueOnce({
+      session_id: "gw-c",
+      stored_session_id: "sess-c",
+      title: "分支 C",
+      message_count: 2,
+    });
+    const createBranchSession = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-b",
+          restSessionId: "sess-b",
+          ownerProfile: "work",
+          messages: unhydratedBranchMessages,
+          gateway: { branchLiveSession, createBranchSession } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-b"),
+        }),
+      { wrapper },
+    );
+
+    let childId: string | null = null;
+    await act(async () => {
+      childId = await result.current.forkFromMessage(unhydratedBranchMessages[1]!, 1);
+    });
+
+    expect(childId).toBe("sess-c");
+    expect(fetchSessionMessagesMock).toHaveBeenCalledWith("sess-b", undefined, "work");
+    expect(branchLiveSession).toHaveBeenCalledWith(
+      "gw-b",
+      expect.objectContaining({
+        throughRowId: 302,
+        matchRole: "assistant",
+        matchText: "第一答",
+        sameRoleOrdinal: 0,
+        persistentSessionId: "sess-b",
+        profile: "work",
+      }),
+    );
+    expect(createBranchSession).not.toHaveBeenCalled();
   });
 });

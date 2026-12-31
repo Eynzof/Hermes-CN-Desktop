@@ -4,8 +4,10 @@ import type {
   SessionSummary,
   SessionsResponse,
 } from "@hermes/protocol";
+import type { ChatMessage } from "@/components/chat/chat-types";
 import {
   hermesUIMessageToChatMessage,
+  messagesResponseToHermesUIMessages,
   sessionRowsToHermesUIMessages,
 } from "@/components/chat/message-adapter";
 
@@ -61,12 +63,121 @@ export function branchRuntimeMessages(
 ): HermesUIMessage[] {
   return messages.map(({ source }, index) => ({
     ...source,
-    // 复制出来的是新对话，不能带着原对话的回合编号。
-    metadata: Object.fromEntries(Object.entries(source.metadata ?? {})
-      .filter(([key]) => !["gatewayTurnId", "messageId", "clientMessageId", "turnOpen"].includes(key))),
+    // 复制出来的是新对话，不能带着原对话的回合编号与持久化行号。
+    metadata: Object.fromEntries(
+      Object.entries(source.metadata ?? {}).filter(
+        ([key]) =>
+          !["gatewayTurnId", "messageId", "clientMessageId", "turnOpen", "persistedId"].includes(key),
+      ),
+    ),
     id: `branch-${index + 1}-${source.id}`,
     sessionId,
     status: "complete",
+  }));
+}
+
+function parsePositiveRowId(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) return raw;
+  if (typeof raw === "string" && /^\d+$/.test(raw)) return Number(raw);
+  return undefined;
+}
+
+/** 0-based ordinal of `targetIndex` among non-compacted messages with the same role. */
+export function computeSameRoleOrdinal(
+  messages: readonly ChatMessage[],
+  targetIndex: number,
+  role: "user" | "assistant",
+): number {
+  let ordinal = 0;
+  for (let i = 0; i < targetIndex && i < messages.length; i += 1) {
+    const item = messages[i];
+    if (item && !item.compacted && item.role === role) ordinal += 1;
+  }
+  return ordinal;
+}
+
+/** Resolve a message's real SQLite `rowId` from persisted history when runtime messages lack `rowId`. */
+export function resolveForkThroughRowId(
+  response: MessagesResponse | undefined,
+  target: {
+    id: string;
+    role: "user" | "assistant";
+    text?: string;
+    sameRoleOrdinal?: number;
+  },
+): number | undefined {
+  if (!response) return undefined;
+  const sameRole = messagesResponseToHermesUIMessages(response).filter(
+    (msg) => msg.role === target.role && !msg.metadata?.compacted,
+  );
+  if (sameRole.length === 0) return undefined;
+
+  const byId = sameRole.find((msg) => msg.id === target.id);
+  const idRow = parsePositiveRowId(byId?.metadata?.persistedId);
+  if (idRow !== undefined) return idRow;
+
+  const wantText = target.text?.trim();
+  if (wantText) {
+    const extractText = (msg: HermesUIMessage) =>
+      msg.parts
+        .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+        .map((part) => part.text)
+        .join("")
+        .trim();
+    const matches = sameRole
+      .map((msg, ordinal) => ({ ordinal, rowId: parsePositiveRowId(msg.metadata?.persistedId) }))
+      .filter((entry, idx) => entry.rowId !== undefined && extractText(sameRole[idx]!) === wantText);
+    if (matches.length === 1) return matches[0]!.rowId;
+    if (matches.length > 1 && target.sameRoleOrdinal !== undefined) {
+      matches.sort(
+        (a, b) => Math.abs(a.ordinal - target.sameRoleOrdinal!) - Math.abs(b.ordinal - target.sameRoleOrdinal!),
+      );
+      return matches[0]!.rowId;
+    }
+  }
+
+  if (target.sameRoleOrdinal !== undefined && sameRole[target.sameRoleOrdinal]) {
+    return parsePositiveRowId(sameRole[target.sameRoleOrdinal]!.metadata?.persistedId);
+  }
+  return undefined;
+}
+
+/** Build fallback branch messages when native `through_row_id` branching is unavailable. */
+export function buildForkFallbackSpine(
+  response: MessagesResponse | undefined,
+  messages: readonly ChatMessage[],
+  message: ChatMessage,
+  messageIndex: number,
+  parentId: string,
+): SessionBranchMessage[] {
+  const fullSpine = response ? sessionBranchMessages(response) : [];
+  let sliced = fullSpine;
+  if (fullSpine.length > 0) {
+    const cutIndex = fullSpine.findIndex(
+      (entry) =>
+        (message.rowId !== undefined && entry.source.metadata?.persistedId === message.rowId) ||
+        entry.source.id === message.id,
+    );
+    if (cutIndex >= 0) sliced = fullSpine.slice(0, cutIndex + 1);
+  }
+  if (sliced.length > 0) return sliced;
+  const visiblePrefix = messages
+    .slice(0, messageIndex + 1)
+    .filter((item) => (item.role === "user" || item.role === "assistant") && item.text?.trim());
+  if (visiblePrefix.length === 0) {
+    throw new Error("当前消息之前没有可分叉的对话内容");
+  }
+  return visiblePrefix.map((item) => ({
+    role: item.role as "user" | "assistant",
+    content: item.text!.trim(),
+    source: {
+      id: item.id,
+      sessionId: parentId,
+      role: item.role as "user" | "assistant",
+      createdAt: item.createdAt,
+      status: "complete",
+      parts: [{ type: "text", text: item.text!.trim() }],
+    },
   }));
 }
 

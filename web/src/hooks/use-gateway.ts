@@ -189,6 +189,7 @@ export interface CreateBranchSessionOptions {
   parentSessionId: string;
   cwd?: string | null;
   messages: SessionBranchMessage[];
+  profile?: string | null;
 }
 
 export interface CreatedBranchSession {
@@ -314,11 +315,13 @@ export function useGateway() {
       if (options.messages.length === 0) throw new Error("当前对话还没有内容，无法分叉");
 
       ensureSubscribed();
-      const parentProfile = sessionProfileOf(parentSessionId);
+      const parentProfile = options.profile?.trim() || sessionProfileOf(parentSessionId);
+      const owner = parentProfile || store.get(activeProfileAtom);
       const profile = wireProfile(parentProfile);
+      const isCanonical = Boolean(getGatewayClient().isCanonicalGateway);
       let runtimeSessionId: string;
       let storedSessionId: string;
-      if (getGatewayClient().isCanonicalGateway) {
+      if (isCanonical) {
         const branched = await requestResilientBranch(parentSessionId, {
           profile: parentProfile,
         });
@@ -343,20 +346,27 @@ export function useGateway() {
 
       rememberSessionMapping(runtimeSessionId, storedSessionId);
       setGwSessionId(runtimeSessionId);
-      setRuntimeBySession((state) => ({
-        ...state,
-        [runtimeSessionId]: {
-          ...createEmptyChatRuntime(),
-          messages: branchRuntimeMessages(options.messages, runtimeSessionId),
-        },
-      }));
+      if (isCanonical) {
+        resetChatSession(runtimeSessionId);
+        void queryClient.invalidateQueries({ queryKey: ["session-messages", owner, storedSessionId] });
+        void queryClient.invalidateQueries({ queryKey: ["session-messages", storedSessionId] });
+        void invalidateSessionListQueries(queryClient);
+      } else {
+        setRuntimeBySession((state) => ({
+          ...state,
+          [runtimeSessionId]: {
+            ...createEmptyChatRuntime(),
+            messages: branchRuntimeMessages(options.messages, runtimeSessionId),
+          },
+        }));
+      }
 
       return {
         runtimeSessionId,
         storedSessionId,
       };
     },
-    [ensureSubscribed, setGwSessionId, setRuntimeBySession],
+    [ensureSubscribed, queryClient, resetChatSession, setGwSessionId, setRuntimeBySession, store],
   );
 
   const closeSession = useCallback(
@@ -512,7 +522,7 @@ export function useGateway() {
     ): Promise<SessionBranchResult> => {
       ensureSubscribed();
       const result = await requestResilientBranch(sessionId, opts);
-      const owner = sessionProfileOf(sessionId);
+      const owner = opts?.profile?.trim() || sessionProfileOf(sessionId);
       rememberSessionProfiles([
         [result.session_id, owner],
         [result.stored_session_id, owner],
@@ -520,10 +530,13 @@ export function useGateway() {
       rememberSessionMapping(result.session_id, result.stored_session_id);
       setGwSessionId(result.session_id);
       resetChatSession(result.session_id);
+      const cacheOwner = owner || store.get(activeProfileAtom);
+      void queryClient.invalidateQueries({ queryKey: ["session-messages", cacheOwner, result.stored_session_id] });
+      void queryClient.invalidateQueries({ queryKey: ["session-messages", result.stored_session_id] });
       void invalidateSessionListQueries(queryClient);
       return result;
     },
-    [ensureSubscribed, queryClient, resetChatSession, setGwSessionId],
+    [ensureSubscribed, queryClient, resetChatSession, setGwSessionId, store],
   );
 
   const finishRewrite = useCallback(

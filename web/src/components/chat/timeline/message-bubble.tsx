@@ -59,6 +59,7 @@ import {
   type RetryNowResult,
 } from "./message-blocks";
 import { MessageStatsFooter, sessionUsageFallbackStats } from "./message-stats";
+import { RetryModelSwitchButton, type RetryModelSwitchAction } from "./retry-model-switch-button";
 import { CompressedSummaryNotice, ErrorNotice } from "./message-system-notices";
 
 export interface TimelineMessageActionsProps {
@@ -100,6 +101,7 @@ export interface MessageBubbleProps {
   liveStatusMessage?: string;
   retryWait?: RetryWaitState;
   onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
+  retryModelSwitch?: RetryModelSwitchAction;
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
   onCompress?: () => void;
@@ -124,6 +126,7 @@ export const MessageBubble = memo(function MessageBubble({
   liveStatusMessage,
   retryWait,
   onRetryNow,
+  retryModelSwitch,
   speech,
   onRetry,
   onCompress,
@@ -383,24 +386,41 @@ export const MessageBubble = memo(function MessageBubble({
                 repeatCount={errorRepeatCount}
               />
             ) : (
-              <>
-                <SystemNoticeText text={text} />
-                {message.noticeAction?.kind === "open_checkpoints" && actions?.onOpenCheckpoints ? (
-                  <button
-                    type="button"
-                    className={checkpointStyles.systemNoticeAction}
-                    data-testid="notice-open-checkpoints-btn"
-                    onClick={() =>
-                      actions.onOpenCheckpoints!({
-                        focusHash: message.noticeAction!.focusHash,
-                        highlightFiles: message.noticeAction!.files,
-                      })
-                    }
-                  >
-                    {message.noticeAction.label}
-                  </button>
-                ) : null}
-              </>
+              (() => {
+                const noticeAction = message.noticeAction;
+                return (
+                  <>
+                    <SystemNoticeText text={text} />
+                    {noticeAction?.kind === "open_checkpoints" && actions?.onOpenCheckpoints ? (
+                      <button
+                        type="button"
+                        className={checkpointStyles.systemNoticeAction}
+                        data-testid="notice-open-checkpoints-btn"
+                        onClick={() =>
+                          actions.onOpenCheckpoints!({
+                            focusHash: noticeAction.focusHash,
+                            highlightFiles: noticeAction.files,
+                          })
+                        }
+                      >
+                        {noticeAction.label}
+                      </button>
+                    ) : null}
+                    {noticeAction?.kind === "interrupt_and_switch_model" &&
+                    retryModelSwitch &&
+                    (!noticeAction.model ||
+                      noticeAction.model === retryModelSwitch.pendingModel ||
+                      retryModelSwitch.switching) ? (
+                      <RetryModelSwitchButton
+                        action={retryModelSwitch}
+                        label={noticeAction.label}
+                        className={b.noticeSwitchAction}
+                        testId="notice-interrupt-switch-model-btn"
+                      />
+                    ) : null}
+                  </>
+                );
+              })()
             )}
           </div>
         </div>
@@ -515,6 +535,7 @@ export const MessageBubble = memo(function MessageBubble({
                 liveStatusMessage={liveStatusMessage}
                 retryWait={retryWait}
                 onRetryNow={onRetryNow}
+                retryModelSwitch={retryModelSwitch}
               />
               {hasPublishedArtifacts ? (
                 <PublishedArtifactList
@@ -595,6 +616,7 @@ export const MessageBubble = memo(function MessageBubble({
                   statusText={liveStatusMessage}
                   retryWait={retryWait}
                   onRetryNow={onRetryNow}
+                  retryModelSwitch={retryModelSwitch}
                   replying={Boolean(message.text?.trim())}
                 />
               ) : null}

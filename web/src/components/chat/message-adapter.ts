@@ -19,7 +19,7 @@ import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import { normalizeProcessNotificationText } from "./system-notifications";
 import type { AssistantTurnBlock } from "@/stores/chat";
 import { foldTurns, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
-import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatToolItem } from "./chat-types";
+import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatNoticeAction, ChatToolItem } from "./chat-types";
 import {
   assistantTextFromParts,
   imagePartToEntry,
@@ -817,10 +817,19 @@ export function hermesUIMessageToChatMessage(
         : undefined;
 
   const checkpoint = msg.metadata?.checkpoint ?? msg.metadata?.displayMetadata?.checkpoint ?? undefined;
-  const noticeAction = msg.parts.find(
-    (part): part is Extract<HermesMessagePart, { type: "notice" }> =>
-      part.type === "notice" && Boolean(part.action),
-  )?.action;
+  const rawClientAction = msg.metadata?.clientNoticeAction;
+  const clientNoticeAction: ChatNoticeAction | undefined =
+    rawClientAction &&
+    typeof rawClientAction === "object" &&
+    (rawClientAction as { kind?: unknown }).kind === "interrupt_and_switch_model" &&
+    typeof (rawClientAction as { label?: unknown }).label === "string"
+      ? (rawClientAction as Extract<ChatNoticeAction, { kind: "interrupt_and_switch_model" }>)
+      : undefined;
+  const noticeAction: ChatNoticeAction | undefined =
+    msg.parts.find(
+      (part): part is Extract<HermesMessagePart, { type: "notice" }> =>
+        part.type === "notice" && Boolean(part.action),
+    )?.action ?? clientNoticeAction;
 
   const result: ChatMessage = {
     id: msg.id,

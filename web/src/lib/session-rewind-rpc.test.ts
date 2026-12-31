@@ -507,4 +507,93 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       ],
     ]);
   });
+
+  it("H319: retries canonical session.mutate(branch) once with fresh rowId on invalid_params and never loops", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new GatewayRpcError(4001, "invalid_params: through_message_id 102 not found"))
+      .mockResolvedValueOnce({
+        session_id: "gw-b",
+        operation: "branch",
+        revision: 3,
+        branched_session_id: "sess-c",
+        title: "分支 C",
+      });
+    const fetchSnapshot = vi.fn().mockResolvedValue({
+      session_id: "sess-b",
+      exists: true,
+      runtime_revision: 2,
+      runtime_generation: 1,
+    });
+    const loadMessages = vi.fn().mockResolvedValue({
+      session_id: "sess-b",
+      messages: [
+        { id: 201, session_id: "sess-b", role: "user", content: "第一问", timestamp: 1 },
+        { id: 202, session_id: "sess-b", role: "assistant", content: "第一答", timestamp: 2 },
+      ],
+    });
+
+    const result = await requestResilientBranch(
+      "gw-b",
+      {
+        throughRowId: 102,
+        matchRole: "assistant",
+        matchText: "第一答",
+        sameRoleOrdinal: 0,
+        persistentSessionId: "sess-b",
+        profile: "work",
+      },
+      {
+        request,
+        fetchSnapshot,
+        loadMessages,
+        isCanonicalGateway: true,
+        newRequestId: () => "req-branch-retry",
+      },
+    );
+
+    expect(result).toMatchObject({ session_id: "sess-c", stored_session_id: "sess-c" });
+    expect(loadMessages).toHaveBeenCalledTimes(1);
+    expect(loadMessages).toHaveBeenCalledWith("sess-b", "work");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenNthCalledWith(
+      1,
+      "session.mutate",
+      expect.objectContaining({
+        operation: "branch",
+        payload: { through_message_id: 102 },
+        profile: "work",
+      }),
+      { timeoutMs: 60_000 },
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      "session.mutate",
+      expect.objectContaining({
+        operation: "branch",
+        payload: { through_message_id: 202 },
+        profile: "work",
+      }),
+      { timeoutMs: 60_000 },
+    );
+
+    // If the retry with fresh rowId also fails, it must reject without looping.
+    const alwaysFail = vi
+      .fn()
+      .mockRejectedValue(new GatewayRpcError(4001, "invalid_params: through_message_id rejected"));
+    await expect(
+      requestResilientBranch(
+        "gw-b",
+        {
+          throughRowId: 102,
+          matchRole: "assistant",
+          matchText: "第一答",
+          sameRoleOrdinal: 0,
+          persistentSessionId: "sess-b",
+        },
+        { request: alwaysFail, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+      ),
+    ).rejects.toMatchObject({ code: 4001 });
+    expect(alwaysFail).toHaveBeenCalledTimes(2);
+  });
 });

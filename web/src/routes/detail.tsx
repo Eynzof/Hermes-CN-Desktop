@@ -50,6 +50,7 @@ import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estim
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
+import { useRetryModelSwitch } from "@/hooks/use-retry-model-switch";
 import { DetailComposerBanners } from "./detail-composer-banners";
 import { currentRouteObservationSeq, useMidTurnRouteControls } from "@/stores/session-route";
 import { useBtwSession } from "@/components/chat/btw-session";
@@ -942,14 +943,14 @@ export function DetailRoute() {
   ]);
 
   // 错误卡上的「重试」：保留这一轮提问的原文与原有附件（含图片/文件）重新发送。
-  const retryLastPrompt = useCallback(() => {
+  const retryLastPrompt = useCallback((): boolean => {
     const lastUser = [...chatMessages]
       .reverse()
       .find((message) => message.role === "user" && (message.text?.trim() || message.images?.length));
     const recorded = getRecordedPromptForSession([taskId, restSessionId, runtimeSessionId], ownerProfile);
     const retryPayload = buildRetryPromptPayload(lastUser, recorded);
-    if (!retryPayload) return;
-    void onSend(retryPayload, { updateAttachment: () => {} });
+    if (!retryPayload) return false;
+    void onSend(retryPayload, { updateAttachment: () => {} }); return true;
   }, [chatMessages, onSend, ownerProfile, restSessionId, runtimeSessionId, taskId]);
 
   // 上下文超限错误卡一键执行 `/compress`：走现有压缩链路且按会话防连点重入，不留脏草稿。
@@ -1044,7 +1045,7 @@ export function DetailRoute() {
     ensureGatewaySession, setSessionModel, confirmModel, submitPayload,
     editSessionMessage: gateway.editSessionMessage, regenerateSessionMessage,
     getSessionUsage, setSessionUsage, onRestoreDraft: restoreComposerDraft,
-    onClearDraft: clearComposerDraft, readLiveDraft, onSwitchingChange: setSwitchingModel,
+    onClearDraft: clearComposerDraft, readLiveDraft, onSwitchingChange: setSwitchingModel, runtimeIsBusy, retryWaitActive: Boolean(runtimeIsBusy && runtime.retryWait),
   });
   runSlashRetryRef.current = routeMismatchRecovery.runSlashRetry;
   const onModelSelect = routeMismatchRecovery.onModelSelect;
@@ -1083,6 +1084,7 @@ export function DetailRoute() {
     const id = runtimeSessionId ?? taskId;
     return id && runtimeIsBusy ? retryNowSession(id, ownerProfile) : Promise.resolve({ ok: false, woke: false });
   }, [ownerProfile, retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
+  const retryModelSwitch = useRetryModelSwitch({ sessionId: taskId, restSessionId, runtimeSessionId, ownerProfile, runtime, runtimeIsBusy, pendingRoute, chatMessages, queuedPrompts: sendQueue.queuedPrompts, interruptSession, onDrainQueuedPrompt: sendQueue.drainQueuedEntryIdle, onResendLastPrompt: retryLastPrompt, appendNotice });
 
   const homeSendEnter = useHomeSendChromeEnter(taskId);
   const liveTitle = runtime.sessionTitle && runtime.sessionTitle.id === restSessionId &&
@@ -1281,7 +1283,7 @@ export function DetailRoute() {
                       loading: isLoading && chatMessages.length === 0 && runtime.messages.length === 0,
                       statusMessage: timelineStatus,
                       retryWait: runtimeIsBusy ? runtime.retryWait : undefined,
-                      onRetryNow: runtimeIsBusy ? onRetryNow : undefined,
+                      onRetryNow: runtimeIsBusy ? onRetryNow : undefined, retryModelSwitch: retryModelSwitch.action,
                       pendingApproval: (
                         <DetailPendingOverlays
                           pendingApproval={pendingApproval}
@@ -1340,7 +1342,7 @@ export function DetailRoute() {
               />
               {!h232.composerLocked && <GooseComposer
                 draftScopeKey={routeDraftKey ?? taskId ?? ""} draftControllerRef={draftControllerRef}
-                recallHistory={recallHistory} onCancelPendingRoute={canCancelPendingRoute ? onCancelPendingRoute : undefined}
+                recallHistory={recallHistory} onCancelPendingRoute={canCancelPendingRoute ? onCancelPendingRoute : undefined} retryModelSwitch={retryModelSwitch.action}
                 pendingReasoningEffort={pendingReasoningEffort} onCancelPendingReasoning={onCancelPendingReasoning}
                 transitionSessionId={taskId} flushBottom sessionWorkspacePath={sessionWorkspace}
                 sessionWorkspaceMissing={sessionWorkspaceMissing}

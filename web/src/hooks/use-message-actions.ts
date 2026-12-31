@@ -32,7 +32,12 @@ import {
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import type { useGateway } from "@/hooks/use-gateway";
-import { sessionBranchMessages, withOptimisticBranch } from "@/lib/session-branch";
+import {
+  buildForkFallbackSpine,
+  computeSameRoleOrdinal,
+  resolveForkThroughRowId,
+  withOptimisticBranch,
+} from "@/lib/session-branch";
 import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { launchProfile, sessionRoute } from "@/lib/session-profile";
 import { formatChangedFilesSummary, formatRollbackRestoreSummary } from "@/lib/rollback-slash";
@@ -507,13 +512,39 @@ export function useMessageActions({
         let storedBranchId: string | null = null;
         let branchTitle = "草稿：分叉";
         let branchMessageCount = messageIndex + 1;
+        const owner = ownerProfile ?? sessionSummary?.profile ?? launchProfile();
+        const matchRole: "user" | "assistant" = message.role === "user" ? "user" : "assistant";
+        const sameRoleOrdinal = computeSameRoleOrdinal(messagesRef.current, messageIndex, matchRole);
+        let fetchedHistory: MessagesResponse | undefined;
+        let historyLoaded = false;
+        const loadHistoryOnce = async () => {
+          if (historyLoaded) return fetchedHistory;
+          historyLoaded = true;
+          try {
+            fetchedHistory = await fetchSessionMessages(parentId, undefined, ownerProfile ?? null);
+          } catch {
+            fetchedHistory = undefined;
+          }
+          return fetchedHistory;
+        };
 
-        if (message.rowId !== undefined) {
+        let throughRowId = message.rowId;
+        if (throughRowId === undefined) {
+          throughRowId = resolveForkThroughRowId(await loadHistoryOnce(), {
+            id: message.id,
+            role: matchRole,
+            text: message.text,
+            sameRoleOrdinal,
+          });
+        }
+
+        if (throughRowId !== undefined) {
           try {
             const branched = await gateway.branchLiveSession(liveSessionId, {
-              throughRowId: message.rowId,
-              matchRole: message.role === "user" ? "user" : "assistant",
+              throughRowId,
+              matchRole,
               matchText: message.text,
+              sameRoleOrdinal,
               persistentSessionId: restSessionId,
               profile: ownerProfile,
             });
@@ -528,54 +559,22 @@ export function useMessageActions({
         }
 
         if (!storedBranchId) {
-          let response: MessagesResponse | undefined;
-          try {
-            response = await fetchSessionMessages(parentId, undefined, ownerProfile ?? null);
-          } catch {
-            response = undefined;
-          }
-          const fullSpine = response ? sessionBranchMessages(response) : [];
-          let sliced = fullSpine;
-          if (fullSpine.length > 0) {
-            const cutIndex = fullSpine.findIndex(
-              (entry) =>
-                (message.rowId !== undefined && entry.source.metadata?.persistedId === message.rowId) ||
-                entry.source.id === message.id,
-            );
-            if (cutIndex >= 0) {
-              sliced = fullSpine.slice(0, cutIndex + 1);
-            }
-          }
-          if (sliced.length === 0) {
-            const visiblePrefix = messagesRef.current
-              .slice(0, messageIndex + 1)
-              .filter((item) => (item.role === "user" || item.role === "assistant") && item.text?.trim());
-            if (visiblePrefix.length === 0) {
-              throw new Error("当前消息之前没有可分叉的对话内容");
-            }
-            sliced = visiblePrefix.map((item) => ({
-              role: item.role as "user" | "assistant",
-              content: item.text!.trim(),
-              source: {
-                id: item.id,
-                sessionId: parentId,
-                role: item.role as "user" | "assistant",
-                createdAt: item.createdAt,
-                status: "complete",
-                parts: [{ type: "text", text: item.text!.trim() }],
-              },
-            }));
-          }
+          const sliced = buildForkFallbackSpine(
+            await loadHistoryOnce(),
+            messagesRef.current,
+            message,
+            messageIndex,
+            parentId,
+          );
           const created = await gateway.createBranchSession({
             parentSessionId: parentId,
             cwd: workspacePath || sessionSummary?.cwd,
             messages: sliced,
+            profile: owner,
           });
           storedBranchId = created.storedSessionId;
           branchMessageCount = sliced.length;
         }
-
-        const owner = ownerProfile ?? sessionSummary?.profile ?? launchProfile();
         const preview = messagesRef.current.find((item) => item.role === "user" && item.text?.trim())?.text?.trim();
         const summary: SessionSummary = {
           id: storedBranchId,
@@ -600,9 +599,9 @@ export function useMessageActions({
           withOptimisticBranch(data, summary),
         );
         const branchCwd = workspacePath || sessionSummary?.cwd;
-        if (branchCwd) rememberSessionWorkspace(storedBranchId, branchCwd);
+        if (branchCwd) rememberSessionWorkspace(storedBranchId, branchCwd, owner);
         setActiveSessionId(storedBranchId);
-        navigate(sessionRoute(storedBranchId, ownerProfile));
+        navigate(sessionRoute(storedBranchId, owner));
         return storedBranchId;
       } catch (error) {
         if (isMethodUnsupportedError(error)) {

@@ -37,6 +37,7 @@ import {
   type ActiveRouteMismatch,
 } from "@/stores/session-route";
 import type { ConfirmApi } from "@/lib/use-confirm";
+import { formatInterruptSwitchButtonLabel } from "@/components/chat/timeline/retry-model-switch-button";
 import { makeActionSubmissionId } from "./message-action-route-guard";
 
 interface UseRouteMismatchRecoveryArgs {
@@ -103,6 +104,10 @@ interface UseRouteMismatchRecoveryArgs {
   /** Read current live Composer text/attachments/version so user edits after restore are respected (P1-7). */
   readLiveDraft?: () => ComposerLiveDraftSnapshot | null;
   onSwitchingChange?: (switching: boolean) => void;
+  /** True only when the session actually has a turn running (prevents idle compute-host deferred mis-copy). */
+  runtimeIsBusy?: boolean;
+  /** True when the active turn is currently waiting in API error retry backoff (`runtime.retryWait`). */
+  retryWaitActive?: boolean;
 }
 
 export function useRouteMismatchRecovery({
@@ -124,8 +129,14 @@ export function useRouteMismatchRecovery({
   onClearDraft,
   readLiveDraft,
   onSwitchingChange,
+  runtimeIsBusy = false,
+  retryWaitActive = false,
 }: UseRouteMismatchRecoveryArgs) {
   const store = useStore();
+  const runtimeIsBusyRef = useRef(runtimeIsBusy);
+  runtimeIsBusyRef.current = runtimeIsBusy;
+  const retryWaitActiveRef = useRef(retryWaitActive);
+  retryWaitActiveRef.current = retryWaitActive;
   const mismatchMap = useAtomValue(routeMismatchByKeyAtom);
   const clearRouteMismatch = useSetAtom(clearRouteMismatchAtom);
   const recordSessionRoute = useSetAtom(recordSessionRouteAtom);
@@ -573,7 +584,24 @@ export function useRouteMismatchRecovery({
       }
       clearRouteMismatch({ profile: ownerProfile, sessionIds: [restSessionId, taskId, gatewaySessionId] });
       if (result.deferred || result.status === "deferred") {
-        appendNotice({ sessionId: gatewaySessionId, text: `这次回复结束后，将改用 ${selection.model}。`, level: "info" });
+        const isBusyNow = runtimeIsBusyRef.current;
+        const isRetryWaitNow = isBusyNow && retryWaitActiveRef.current;
+        appendNotice({
+          sessionId: gatewaySessionId,
+          text: isBusyNow
+            ? `这次回复结束后，将改用 ${selection.model}。`
+            : `已切换为 ${selection.model}，下一条消息生效。`,
+          level: "info",
+          ...(isRetryWaitNow
+            ? {
+                action: {
+                  kind: "interrupt_and_switch_model" as const,
+                  label: formatInterruptSwitchButtonLabel(selection.model),
+                  model: selection.model,
+                },
+              }
+            : {}),
+        });
       } else if (result.warning?.trim()) {
         appendNotice({ sessionId: gatewaySessionId, text: result.warning.trim(), level: "warning" });
       }

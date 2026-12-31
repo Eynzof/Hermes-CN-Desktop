@@ -53,6 +53,17 @@ export function isStaleRowIdError(error: unknown): boolean {
   );
 }
 
+function isCanonicalBranchStaleRowError(error: unknown): boolean {
+  if (isStaleRowIdError(error)) return true;
+  if (isCompactedRewindRefusal(error)) return false;
+  const raw = errorText(error);
+  if (/unknown (?:field|param)|extra_forbidden|unexpected keyword/i.test(raw)) return false;
+  if (error instanceof GatewayRpcError && (error.code === 4001 || error.code === -32602)) {
+    return true;
+  }
+  return /\binvalid[_\s-]?params\b|through_message_id/i.test(raw);
+}
+
 export interface CanonicalMutateDeps {
   request?: <T = unknown>(method: string, params?: Record<string, unknown>, opts?: { timeoutMs?: number }) => Promise<T>;
   fetchSnapshot?: (persistentId: string, profile?: string | null) => Promise<SessionMutationSnapshot>;
@@ -567,6 +578,7 @@ export async function requestResilientBranch(
   params?: ResilientBranchParams,
   deps?: CanonicalMutateDeps & {
     loadMessages?: (id: string, profile: string | null) => Promise<MessagesResponse>;
+    isCanonicalGateway?: boolean;
   },
 ): Promise<SessionBranchResult> {
   ensureGatewayRuntime();
@@ -591,13 +603,13 @@ export async function requestResilientBranch(
     return parseGatewayResult(SessionBranchResult, raw, "session.branch");
   };
 
-  const branch = async () => {
+  const branch = async (throughRowId?: number) => {
     const receipt = await callCanonicalSessionMutate(
       sessionId,
       "branch",
       {
         ...(params?.name ? { title: params.name } : {}),
-        ...(params?.throughRowId !== undefined ? { through_message_id: params.throughRowId } : {}),
+        ...(throughRowId !== undefined ? { through_message_id: throughRowId } : {}),
       },
       { persistentSessionId: params?.persistentSessionId, profile: params?.profile, deps },
     );
@@ -612,7 +624,41 @@ export async function requestResilientBranch(
       parent: sessionId,
     });
   };
-  if (!deps?.request && getGatewayClient().isCanonicalGateway) return branch();
+
+  const runCanonicalBranch = async (): Promise<SessionBranchResult> => {
+    try {
+      return await branch(params?.throughRowId);
+    } catch (error) {
+      if (
+        isCanonicalBranchStaleRowError(error) &&
+        params?.throughRowId !== undefined &&
+        params.matchRole
+      ) {
+        const freshRowId = await reloadFreshRowId(
+          sessionId,
+          {
+            role: params.matchRole,
+            previousRowId: params.throughRowId,
+            matchText: params.matchText,
+            sameRoleOrdinal: params.sameRoleOrdinal,
+          },
+          {
+            persistentSessionId: params.persistentSessionId,
+            profile: params.profile,
+            loadMessages: deps?.loadMessages,
+          },
+        );
+        if (freshRowId !== null && freshRowId !== params.throughRowId) {
+          return await branch(freshRowId);
+        }
+      }
+      throw error;
+    }
+  };
+
+  const isCanonical =
+    deps?.isCanonicalGateway ?? (!deps?.request && Boolean(getGatewayClient().isCanonicalGateway));
+  if (isCanonical) return runCanonicalBranch();
 
   try {
     return await callBranch(params?.throughRowId);
@@ -642,6 +688,6 @@ export async function requestResilientBranch(
       throw error;
     }
 
-    return branch();
+    return runCanonicalBranch();
   }
 }

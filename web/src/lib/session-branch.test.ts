@@ -30,7 +30,7 @@ describe("session branch messages", () => {
     ]);
   });
 
-  it("re-keys optimistic messages into the branch runtime", () => {
+  it("re-keys optimistic messages into the branch runtime and strips parent persistedId", () => {
     const runtimeMessages = branchRuntimeMessages(sessionBranchMessages(response()), "runtime-child");
 
     expect(runtimeMessages.map((message) => message.sessionId)).toEqual([
@@ -40,6 +40,7 @@ describe("session branch messages", () => {
     ]);
     expect(runtimeMessages.every((message) => message.status === "complete")).toBe(true);
     expect(new Set(runtimeMessages.map((message) => message.id)).size).toBe(3);
+    expect(runtimeMessages.every((message) => message.metadata?.persistedId === undefined)).toBe(true);
   });
 
   it("matches the official Core session.create branch contract", () => {
