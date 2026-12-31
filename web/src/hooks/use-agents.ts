@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useContext, useMemo } from "react";
+import { QueryClient, QueryClientContext, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
 import { ProfileCreateResponse } from "@hermes/protocol";
@@ -281,15 +281,23 @@ export function useEditAgent() {
   });
 }
 
-/** 上传过头像的智能体，取它的头像图片。 */
+const FALLBACK_AVATAR_QUERY_CLIENT = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+});
+
+/** 上传过头像的智能体，取它的头像图片。无 QueryClientProvider 时安全降级。 */
 export function useAgentAvatar(agent: Pick<Agent, "name" | "hasAvatar"> | null | undefined) {
-  return useQuery<string | null>({
-    queryKey: agentAvatarKey(agent?.name ?? ""),
-    queryFn: () => fetchAgentAvatar(agent!.name),
-    enabled: !!agent?.hasAvatar,
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
+  const qc = useContext(QueryClientContext);
+  return useQuery<string | null>(
+    {
+      queryKey: agentAvatarKey(agent?.name ?? ""),
+      queryFn: () => fetchAgentAvatar(agent!.name),
+      enabled: Boolean(qc && agent?.hasAvatar),
+      staleTime: 5 * 60_000,
+      retry: false,
+    },
+    qc ?? FALLBACK_AVATAR_QUERY_CLIENT,
+  );
 }
 
 /** 一键启用内置「幕僚长」长期助理，并直接进入其常驻对话。 */

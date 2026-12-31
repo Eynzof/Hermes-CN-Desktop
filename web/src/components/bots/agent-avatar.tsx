@@ -2,10 +2,14 @@ import { useState, type RefObject } from "react";
 import { useAgentAvatar } from "@/hooks/use-agents";
 import { blobAvatarImageUrl, blobIdOf } from "@/lib/bots/blob-avatars";
 import type { Agent } from "@/lib/bots/roster";
+import { normalizeRasterImageDataUrl } from "@/stores/ui";
 import { BlobAvatar, type BlobMotionState, type BlobMotionTier } from "./blob-avatar";
 import s from "./bots.module.css";
 
-export type AvatarAgent = Pick<Agent, "name" | "label" | "hasAvatar"> & { blob?: string };
+export type AvatarAgent = Pick<Agent, "name" | "label" | "hasAvatar"> & {
+  blob?: string;
+  avatarDataUrl?: string | null;
+};
 
 export interface AvatarMotionOptions {
   state?: BlobMotionState;
@@ -54,11 +58,14 @@ export function AgentAvatar({
   trackRef,
   enterDelayMs,
 }: { agent: AvatarAgent; size?: number } & AvatarMotionOptions) {
-  const avatar = useAgentAvatar(agent);
+  const hasInlineAvatarProp = typeof agent.avatarDataUrl === "string" && agent.avatarDataUrl.trim().length > 0;
+  const inlineAvatarUrl = normalizeRasterImageDataUrl(agent.avatarDataUrl);
+  const avatar = useAgentAvatar(hasInlineAvatarProp ? null : agent);
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
-  // 名册说没有头像就不用缓存里的图（刚去掉头像时缓存里可能还有旧的）。
-  if (agent.hasAvatar && avatar.data && avatar.data !== brokenSrc) {
-    const src = avatar.data;
+  // 优先渲染经安全白名单校验的内联光栅 Data URL（如默认助手自定义头像），不触发多余网络请求；
+  // 非法 avatarDataUrl 直接回退团子且不发起网络查询；否则仅在名册说有头像时使用上传缓存图。
+  const src = inlineAvatarUrl || (!hasInlineAvatarProp && agent.hasAvatar ? avatar.data : null);
+  if (src && src !== brokenSrc) {
     return (
       <img
         className={s.avatarImage}
@@ -85,7 +92,12 @@ export function AgentAvatar({
 
 /** 对话里显示的智能体头像地址。 */
 export function useAgentAvatarUrl(agent: AvatarAgent | null | undefined): string | undefined {
-  const avatar = useAgentAvatar(agent);
+  const hasInlineAvatarProp = typeof agent?.avatarDataUrl === "string" && agent.avatarDataUrl.trim().length > 0;
+  const inlineAvatarUrl = normalizeRasterImageDataUrl(agent?.avatarDataUrl);
+  const avatar = useAgentAvatar(hasInlineAvatarProp ? null : agent);
   if (!agent) return undefined;
-  return (agent.hasAvatar ? avatar.data : null) ?? agentBlobAvatarUrl(agent);
+  return (
+    (inlineAvatarUrl || (!hasInlineAvatarProp && agent.hasAvatar ? avatar.data : null)) ??
+    agentBlobAvatarUrl(agent)
+  );
 }

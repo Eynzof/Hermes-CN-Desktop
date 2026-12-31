@@ -378,17 +378,42 @@ describe("assistant display profile atoms (persisted)", () => {
     expect(uiStore.readUiValue("hermes.assistant-display-name", "fallback")).toBe("");
   });
 
-  it("accepts image data URLs and rejects non-image avatar values", async () => {
-    const { assistantAvatarDataUrlAtom, uiStore } = await loadUi();
+  it("accepts raster base64 image data URLs and rejects svg+xml, arbitrary URLs, and control characters", async () => {
+    const { assistantAvatarDataUrlAtom, normalizeAssistantAvatarDataUrl, uiStore } = await loadUi();
     const store = createStore();
+
+    for (const valid of [
+      "data:image/png;base64,AAAA",
+      "data:image/jpeg;base64,/9j/4AAQ",
+      "data:image/jpg;base64,/9j/4AAQ",
+      "data:image/gif;base64,R0lGODlh",
+      "data:image/webp;base64,UklGRg==",
+      "data:image/avif;base64,AAAAIGZ0eXA=",
+    ]) {
+      expect(normalizeAssistantAvatarDataUrl(valid)).toBe(valid);
+    }
+
     const avatar = "data:image/png;base64,AAAA";
     store.set(assistantAvatarDataUrlAtom, avatar);
     expect(store.get(assistantAvatarDataUrlAtom)).toBe(avatar);
     expect(uiStore.readUiValue("hermes.assistant-avatar-data-url", "")).toBe(avatar);
 
-    store.set(assistantAvatarDataUrlAtom, "https://example.test/avatar.png");
-    expect(store.get(assistantAvatarDataUrlAtom)).toBe("");
-    expect(uiStore.readUiValue("hermes.assistant-avatar-data-url", "fallback")).toBe("");
+    for (const unsafe of [
+      "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+",
+      "https://example.test/avatar.png",
+      "http://example.test/avatar.png",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+      "data:image/png;base64,AA\nBB",
+      "data:image/png;base64,AA\rBB",
+      "data:image/png;base64,AA\u0000BB",
+    ]) {
+      expect(normalizeAssistantAvatarDataUrl(unsafe)).toBe("");
+      store.set(assistantAvatarDataUrlAtom, unsafe);
+      expect(store.get(assistantAvatarDataUrlAtom)).toBe("");
+      expect(uiStore.readUiValue("hermes.assistant-avatar-data-url", "fallback")).toBe("");
+    }
   });
 
   it("falls back to the default blob avatar with theme-aware background when unset", async () => {

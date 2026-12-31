@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerAttachment, ComposerDraftController } from "./composer-types";
 import { GooseComposer } from "./goose-composer";
+import { MessageImage } from "./message-image";
 import {
   AttachmentTray,
   LONG_PASTE_CHAR_THRESHOLD,
@@ -161,6 +162,183 @@ describe("GooseComposer long-text paste card", () => {
     expect(onSend.mock.calls[1]?.[0]).toMatchObject({ text: "/btw 侧边问题" });
 
     resolveFirst();
+  });
+
+  it("ignores in-page drag-and-drop without real external files so accidental drags never trigger a false drop error", () => {
+    let dropHandler: ((payload: { phase: "enter" | "over" | "drop" | "leave"; paths: string[] }) => void) | null = null;
+    window.hermesDesktop = {
+      windowType: "tauri",
+      onFileDrop: (handler) => {
+        dropHandler = handler;
+        return () => {
+          dropHandler = null;
+        };
+      },
+    } as typeof window.hermesDesktop;
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <GooseComposer />
+        </MemoryRouter>,
+      );
+
+      // Simulate an in-page dragstart (e.g. dragging an image/link/text inside the chat)
+      fireEvent(window, new Event("dragstart"));
+      act(() => {
+        dropHandler?.({ phase: "enter", paths: [] });
+        dropHandler?.({ phase: "drop", paths: [] });
+      });
+      fireEvent(window, new Event("dragend"));
+
+      expect(screen.queryByText(/没能读取拖入的文件/)).toBeNull();
+
+      // Also verify DOM drop carrying only an internal web URL (no Files) does not activate or fail
+      const box = container.querySelector('[data-part="composer-box"]') as HTMLElement;
+      fireEvent.drop(box, {
+        dataTransfer: {
+          types: ["text/uri-list", "text/html"],
+          files: [],
+          getData: (type: string) => (type === "text/uri-list" ? "https://example.test/image.png" : ""),
+        },
+      });
+      expect(screen.queryByText(/没能读取拖入的文件/)).toBeNull();
+    } finally {
+      delete window.hermesDesktop;
+    }
+  });
+
+  it("P1-3: never locks external file drop after a prevented MessageImage dragstart (no dragend fired) and self-heals stale internal drags", () => {
+    let dropHandler: ((payload: { phase: "enter" | "over" | "drop" | "leave"; paths: string[] }) => void) | null = null;
+    window.hermesDesktop = {
+      windowType: "tauri",
+      onFileDrop: (handler) => {
+        dropHandler = handler;
+        return () => {
+          dropHandler = null;
+        };
+      },
+    } as typeof window.hermesDesktop;
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <MessageImage
+            image={{
+              url: "data:image/png;base64,iVBORw0KGgo=",
+              alt: "聊天防拖拽图",
+            }}
+          />
+          <GooseComposer />
+        </MemoryRouter>,
+      );
+
+      const img = screen.getByRole("img", { name: "聊天防拖拽图" });
+      const box = container.querySelector('[data-part="composer-box"]') as HTMLElement;
+
+      // 1. Trigger a cancelable dragstart on MessageImage: its onDragStart calls preventDefault(),
+      //    so per HTML DnD spec NO dragend will ever fire.
+      const preventedDrag = new Event("dragstart", { bubbles: true, cancelable: true });
+      img.dispatchEvent(preventedDrag);
+      expect(preventedDrag.defaultPrevented).toBe(true);
+
+      // 2. Immediately drag an external file from OS (even if enter initially arrives with empty paths or paths).
+      act(() => {
+        dropHandler?.({ phase: "enter", paths: [] });
+      });
+      expect(box.getAttribute("data-drag-active")).toBe("true");
+
+      act(() => {
+        dropHandler?.({ phase: "drop", paths: ["/tmp/spec-v1.pdf"] });
+      });
+      expect(box.getAttribute("data-drag-active")).toBe("false");
+      expect(screen.getByText("spec-v1.pdf")).toBeTruthy();
+
+      // 3. Even if an un-prevented in-page dragstart never emits dragend, pointerdown / blur /
+      //    window drop / Tauri enter with paths.length > 0 must each self-heal external drops.
+      fireEvent(window, new Event("dragstart", { bubbles: true, cancelable: true }));
+      act(() => {
+        dropHandler?.({ phase: "enter", paths: ["/tmp/recovered.pdf"] });
+      });
+      expect(box.getAttribute("data-drag-active")).toBe("true");
+      act(() => {
+        dropHandler?.({ phase: "drop", paths: ["/tmp/recovered.pdf"] });
+      });
+      expect(screen.getByText("recovered.pdf")).toBeTruthy();
+
+      // Self-heal on blur
+      fireEvent(window, new Event("dragstart", { bubbles: true, cancelable: true }));
+      fireEvent(window, new Event("blur"));
+      act(() => {
+        dropHandler?.({ phase: "enter", paths: [] });
+      });
+      expect(box.getAttribute("data-drag-active")).toBe("true");
+      act(() => {
+        dropHandler?.({ phase: "leave", paths: [] });
+      });
+
+      // Self-heal on pointerdown
+      fireEvent(window, new Event("dragstart", { bubbles: true, cancelable: true }));
+      fireEvent(window, new Event("pointerdown", { bubbles: true }));
+      act(() => {
+        dropHandler?.({ phase: "enter", paths: [] });
+      });
+      expect(box.getAttribute("data-drag-active")).toBe("true");
+      act(() => {
+        dropHandler?.({ phase: "leave", paths: [] });
+      });
+
+      // Self-heal on window bubble drop
+      fireEvent(window, new Event("dragstart", { bubbles: true, cancelable: true }));
+      fireEvent(window, new Event("drop", { bubbles: true }));
+      act(() => {
+        dropHandler?.({ phase: "enter", paths: [] });
+      });
+      expect(box.getAttribute("data-drag-active")).toBe("true");
+      act(() => {
+        dropHandler?.({ phase: "leave", paths: [] });
+      });
+    } finally {
+      delete window.hermesDesktop;
+    }
+  });
+
+  it("P2-3: does not highlight drop overlay when dragging an external https web link (no Files), while still accepting Files", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <GooseComposer />
+      </MemoryRouter>,
+    );
+    const box = container.querySelector('[data-part="composer-box"]') as HTMLElement;
+
+    fireEvent.dragEnter(box, {
+      dataTransfer: {
+        types: ["text/uri-list", "text/plain"],
+        files: [],
+        getData: (type: string) => (type === "text/uri-list" ? "https://example.test/article" : ""),
+      },
+    });
+    expect(box.getAttribute("data-drag-active")).toBe("false");
+
+    // Protected-mode dragenter (getData returns "") for a web link must also stay inactive
+    fireEvent.dragEnter(box, {
+      dataTransfer: {
+        types: ["text/uri-list", "text/plain"],
+        files: [],
+        getData: () => "",
+      },
+    });
+    expect(box.getAttribute("data-drag-active")).toBe("false");
+
+    // Real external OS file drag carries "Files" and activates drop overlay
+    fireEvent.dragEnter(box, {
+      dataTransfer: {
+        types: ["Files"],
+        files: [],
+        getData: () => "",
+      },
+    });
+    expect(box.getAttribute("data-drag-active")).toBe("true");
   });
 });
 

@@ -1,4 +1,11 @@
 import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
+import {
+  ASSISTANT_AVATAR_KEY,
+  ASSISTANT_DISPLAY_NAME_KEY,
+  DEFAULT_ASSISTANT_DISPLAY_NAME,
+  normalizeAssistantDisplayName,
+  normalizeRasterImageDataUrl,
+} from "@/stores/ui";
 import type { Agent, RosterProfile } from "@/lib/bots/roster";
 
 export const DEFAULT_PROFILE_SLUG = "default";
@@ -27,7 +34,13 @@ export interface ProfileDisplayOptions {
   bots?: ReadonlyArray<ProfileBotMeta | Agent | RosterProfile>;
   /** User-defined custom display names keyed by profile slug. */
   customLabels?: Readonly<ProfileLabelMap>;
+  /** User-configured default assistant display name (from `assistantDisplayNameAtom`). */
+  assistantDisplayName?: string | null;
+  /** User-configured default assistant avatar Data URL (from `assistantAvatarDataUrlAtom`). */
+  assistantAvatarDataUrl?: string | null;
 }
+
+export type ResolveProfileDisplayOptions = ProfileDisplayOptions;
 
 export interface ProfileDisplayInfo {
   /** Underlying Core profile directory slug (never mutated). */
@@ -37,13 +50,14 @@ export interface ProfileDisplayInfo {
   /** Original ASCII slug shown in light muted mono when different from `label`. */
   secondarySlug: string | null;
   /** Where `label` came from. */
-  source: "custom" | "agent" | "default" | "slug";
-  /** Linked agent avatar metadata when available. */
+  source: "custom" | "agent" | "assistant" | "default" | "slug";
+  /** Linked agent or custom default assistant avatar metadata when available. */
   avatarAgent?: {
     name: string;
     label: string;
     hasAvatar: boolean;
     blob?: string;
+    avatarDataUrl?: string | null;
   };
 }
 
@@ -125,12 +139,35 @@ function persistLabels(next: ProfileLabelMap): void {
   listeners.forEach((listener) => listener());
 }
 
+function resolveCustomAssistantName(explicit: string | null | undefined): string {
+  const raw =
+    explicit !== undefined
+      ? explicit
+      : readUiValue<string>(ASSISTANT_DISPLAY_NAME_KEY, "");
+  const normalized = normalizeAssistantDisplayName(raw);
+  return normalized && normalized !== DEFAULT_ASSISTANT_DISPLAY_NAME ? normalized : "";
+}
+
+function resolveCustomAssistantAvatar(explicit: string | null | undefined): string {
+  const raw =
+    explicit !== undefined
+      ? explicit
+      : readUiValue<string>(ASSISTANT_AVATAR_KEY, "");
+  return normalizeRasterImageDataUrl(raw);
+}
+
 export function setProfileCustomLabel(slug: string, label: string): void {
   const cleanSlug = slug.trim();
   const cleanLabel = normalizeText(label);
   if (!cleanSlug) return;
   const current = { ...readProfileCustomLabels() };
-  if (!cleanLabel || (cleanSlug === DEFAULT_PROFILE_SLUG && cleanLabel === DEFAULT_PROFILE_LABEL) || cleanLabel === cleanSlug) {
+  const hasCustomAssistantName =
+    cleanSlug === DEFAULT_PROFILE_SLUG && Boolean(resolveCustomAssistantName(undefined));
+  if (
+    !cleanLabel ||
+    (cleanSlug === DEFAULT_PROFILE_SLUG && cleanLabel === DEFAULT_PROFILE_LABEL && !hasCustomAssistantName) ||
+    cleanLabel === cleanSlug
+  ) {
     delete current[cleanSlug];
   } else {
     current[cleanSlug] = cleanLabel;
@@ -194,16 +231,21 @@ function botDisplayLabelOf(bot: ProfileBotMeta | Agent | RosterProfile, slug: st
   if ("label" in bot && typeof bot.label === "string" && bot.label.trim()) {
     const label = bot.label.trim();
     // Ignore default fallback "Hermes" for `default` profile unless explicitly titled in meta/displayName.
-    if (slug === DEFAULT_PROFILE_SLUG && label === "Hermes") {
+    if (slug === DEFAULT_PROFILE_SLUG && label === DEFAULT_ASSISTANT_DISPLAY_NAME) {
       if ("displayName" in bot && typeof bot.displayName === "string" && bot.displayName.trim()) {
-        return bot.displayName.trim();
+        const displayName = bot.displayName.trim();
+        return displayName === DEFAULT_ASSISTANT_DISPLAY_NAME ? "" : displayName;
       }
       return "";
     }
     return label;
   }
   if ("displayName" in bot && typeof bot.displayName === "string" && bot.displayName.trim()) {
-    return bot.displayName.trim();
+    const displayName = bot.displayName.trim();
+    if (slug === DEFAULT_PROFILE_SLUG && displayName === DEFAULT_ASSISTANT_DISPLAY_NAME) {
+      return "";
+    }
+    return displayName;
   }
   return "";
 }
@@ -212,16 +254,29 @@ function toAvatarAgent(
   bot: ProfileBotMeta | Agent | RosterProfile | undefined,
   slug: string,
   resolvedLabel: string,
+  assistantAvatarDataUrl: string,
 ): ProfileDisplayInfo["avatarAgent"] {
-  if (!bot) return undefined;
-  const isAgent = "meta" in bot || "blob" in bot || "title" in bot || "label" in bot;
-  if (!isAgent) return undefined;
-  return {
-    name: slug,
-    label: resolvedLabel,
-    hasAvatar: "hasAvatar" in bot && bot.hasAvatar === true,
-    blob: "blob" in bot && typeof bot.blob === "string" ? bot.blob : undefined,
-  };
+  const hasBotAvatar = Boolean(bot && "hasAvatar" in bot && bot.hasAvatar === true);
+  const isAgent = Boolean(
+    bot && ("meta" in bot || "blob" in bot || "title" in bot || "label" in bot),
+  );
+  if (bot && (isAgent || hasBotAvatar)) {
+    return {
+      name: slug,
+      label: resolvedLabel,
+      hasAvatar: hasBotAvatar,
+      blob: "blob" in bot && typeof bot.blob === "string" ? bot.blob : undefined,
+    };
+  }
+  if (slug === DEFAULT_PROFILE_SLUG && assistantAvatarDataUrl) {
+    return {
+      name: slug,
+      label: resolvedLabel,
+      hasAvatar: true,
+      avatarDataUrl: assistantAvatarDataUrl,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -230,7 +285,7 @@ function toAvatarAgent(
  * Priority:
  * 1. User-defined custom display label (`customLabels[slug]`)
  * 2. Linked agent / bot Chinese title (matched via `bot.profile` or `bot.name`)
- * 3. `default` -> `默认档案`
+ * 3. `default` -> user custom assistant display name (when non-default) -> `默认档案`
  * 4. Raw profile slug fallback
  */
 export function resolveProfileDisplay(
@@ -240,6 +295,10 @@ export function resolveProfileDisplay(
   const slug = (profileName ?? "").trim() || DEFAULT_PROFILE_SLUG;
   const customLabels = options.customLabels ?? readProfileCustomLabels();
   const matchedBot = options.bots?.find((bot) => botSlugOf(bot) === slug);
+  const assistantAvatar =
+    slug === DEFAULT_PROFILE_SLUG
+      ? resolveCustomAssistantAvatar(options.assistantAvatarDataUrl)
+      : "";
 
   const custom = normalizeText(customLabels[slug]);
   if (custom) {
@@ -248,7 +307,7 @@ export function resolveProfileDisplay(
       label: custom,
       secondarySlug: custom === slug ? null : slug,
       source: "custom",
-      avatarAgent: toAvatarAgent(matchedBot, slug, custom),
+      avatarAgent: toAvatarAgent(matchedBot, slug, custom, assistantAvatar),
     };
   }
 
@@ -260,18 +319,28 @@ export function resolveProfileDisplay(
         label: botLabel,
         secondarySlug: slug,
         source: "agent",
-        avatarAgent: toAvatarAgent(matchedBot, slug, botLabel),
+        avatarAgent: toAvatarAgent(matchedBot, slug, botLabel, assistantAvatar),
       };
     }
   }
 
   if (slug === DEFAULT_PROFILE_SLUG) {
+    const assistantName = resolveCustomAssistantName(options.assistantDisplayName);
+    if (assistantName && assistantName !== slug) {
+      return {
+        slug,
+        label: assistantName,
+        secondarySlug: DEFAULT_PROFILE_SLUG,
+        source: "assistant",
+        avatarAgent: toAvatarAgent(matchedBot, slug, assistantName, assistantAvatar),
+      };
+    }
     return {
       slug,
       label: DEFAULT_PROFILE_LABEL,
       secondarySlug: DEFAULT_PROFILE_SLUG,
       source: "default",
-      avatarAgent: toAvatarAgent(matchedBot, slug, DEFAULT_PROFILE_LABEL),
+      avatarAgent: toAvatarAgent(matchedBot, slug, DEFAULT_PROFILE_LABEL, assistantAvatar),
     };
   }
 
@@ -280,7 +349,7 @@ export function resolveProfileDisplay(
     label: slug,
     secondarySlug: null,
     source: "slug",
-    avatarAgent: toAvatarAgent(matchedBot, slug, slug),
+    avatarAgent: toAvatarAgent(matchedBot, slug, slug, assistantAvatar),
   };
 }
 

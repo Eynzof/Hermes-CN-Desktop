@@ -179,11 +179,12 @@
 .listItemHead {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
 }
 
 .listItemTitle {
+  flex: 0 1 auto;
   font-size: 13px;
   font-weight: 600;
   color: var(--h-text);
@@ -200,14 +201,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 1;
+  flex: 1 1 0;
   min-width: 0;
 }
 
 .listItemBadges {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   margin-left: auto;
   padding-right: 4px;
   flex-shrink: 0;
