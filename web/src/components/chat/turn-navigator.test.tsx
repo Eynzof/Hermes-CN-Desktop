@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "./chat-types";
 import {
   HOVER_CLOSE_DELAY_MS,
@@ -20,6 +20,11 @@ import {
   stepTurnId,
   type TurnNavigatorItem,
 } from "./turn-navigator";
+
+beforeEach(() => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  return () => platform.mockRestore();
+});
 
 afterEach(() => {
   cleanup();
@@ -388,6 +393,9 @@ describe("TurnNavigator", () => {
     // ⌥⇧↓ jumps directly to next turn without opening popover
     fireEvent.keyDown(document, { key: "ArrowDown", altKey: true, shiftKey: true });
     expect(onSelectTurn).toHaveBeenCalledWith("turn-3");
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+
+    expect(fireEvent.keyDown(document, { key: "g", ctrlKey: true })).toBe(true);
     expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
 
     // ⌘G opens directory dialog and focuses search input

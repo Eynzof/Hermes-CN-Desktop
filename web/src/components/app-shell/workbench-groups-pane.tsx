@@ -1,3 +1,5 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAtomValue, useSetAtom } from "jotai";
@@ -170,28 +172,30 @@ export function WorkbenchGroupsPane() {
       if (filterWrapRef.current?.contains(event.target as Node)) return;
       setFilterOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFilterOpen(false);
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "groups-filter-popover", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="groups-filter-popover"]',
+      handler: () => { setFilterOpen(false); return true; },
+    });
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      unbindEscape();
     };
   }, [filterOpen]);
 
   useEffect(() => {
     if (!menuState) return;
     const onPointerDown = () => setMenuState(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuState(null);
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "group-row-context-menu", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="group-row-context-menu"]',
+      handler: () => { setMenuState(null); return true; },
+    });
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      unbindEscape();
     };
   }, [menuState]);
 
@@ -430,6 +434,7 @@ export function WorkbenchGroupsPane() {
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposingKeyboardEvent(event)) return;
                 if (event.key === "Escape") {
                   event.preventDefault();
                   if (searchQuery) setSearchQuery("");

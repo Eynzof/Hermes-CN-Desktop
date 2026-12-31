@@ -1,3 +1,6 @@
+import { useImeComposition } from "@/hooks/use-ime-composition";
+import { useComposerShortcuts } from "@/components/chat/use-composer-shortcuts";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import {
   forwardRef,
   useCallback,
@@ -185,6 +188,8 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
     }
   };
 
+  useComposerShortcuts(textarea, canAttach ? pickFiles : undefined, working && !stopping ? onStop : undefined);
+
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!canAttach) return;
     const el = textarea.current;
@@ -272,7 +277,9 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
     focus: () => textarea.current?.focus(),
   }));
 
+  const { imeComposingRef, handleCompositionStart, handleCompositionEnd } = useImeComposition();
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (imeComposingRef.current || isImeComposingKeyboardEvent(event)) return;
     if (popoverOpen) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -280,7 +287,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
         setHighlight((current) => (current + delta + options.length) % options.length);
         return;
       }
-      if ((event.key === "Enter" || event.key === "Tab") && !event.nativeEvent.isComposing) {
+      if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
         pick(options[Math.min(highlight, options.length - 1)]!);
         return;
@@ -291,19 +298,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
         return;
       }
     }
-    if (
-      shouldSubmitComposerKey(
-        {
-          key: event.key,
-          shiftKey: event.shiftKey,
-          ctrlKey: event.ctrlKey,
-          metaKey: event.metaKey,
-          altKey: event.altKey,
-          isComposing: event.nativeEvent.isComposing,
-        },
-        shortcut,
-      )
-    ) {
+    if (shouldSubmitComposerKey(event, shortcut)) {
       event.preventDefault();
       if (canSend) onSend();
     }
@@ -389,6 +384,8 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
           setHighlight(0);
           setDismissedAt(null);
         }}
+        onCompositionStart={handleCompositionStart}
+        onCompositionEnd={handleCompositionEnd}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onKeyUp={syncCaret}

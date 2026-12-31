@@ -8,9 +8,8 @@ import type {
 import { PanelResizeHandle, usePanelWidth } from "@/components/chat/panel-resize";
 import { useRightPanelLayout } from "@/components/chat/use-right-panel-layout";
 import {
-  hasBlockingOverlay,
   isEditableTarget,
-  registerGlobalShortcut,
+  registerEscapeHandler,
 } from "@/lib/shortcut-registry";
 import { previewRailWidth, useRailMotion } from "@/components/chat/preview-rail/preview-rail-motion";
 import shellStyles from "@/components/chat/preview-rail/preview-rail-shell.module.css";
@@ -101,16 +100,12 @@ export function GroupCollabRail({
 
   useEffect(() => {
     if (!open || !onClose) return;
-    return registerGlobalShortcut({
+    return registerEscapeHandler({
       id: "group-collab-rail.escape",
       priority: layout.isOverlay ? 28 : 10,
       allowInEditable: false,
       handler: (event) => {
-        if (event.key !== "Escape") return;
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-        if (event.defaultPrevented) return;
         if (isEditableTarget(document.activeElement)) return;
-        if (hasBlockingOverlay()) return;
         event.preventDefault();
         onClose();
         return true;

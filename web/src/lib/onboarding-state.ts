@@ -1,3 +1,4 @@
+import { formatShortcut, modKey } from "./shortcut-keys";
 import { useSyncExternalStore } from "react";
 import type { ProviderProbeResult, StatusResponse } from "@hermes/protocol";
 import type { HostOS } from "@/lib/runtime";
@@ -285,25 +286,14 @@ export interface PlatformShortcuts {
   pasteKeys: readonly [string, string];
   search: string;
   searchKeys: readonly [string, string];
-  otherOsSearchHint: string;
 }
 
 export function getPlatformShortcuts(os: HostOS): PlatformShortcuts {
-  if (os === "macos") {
-    return {
-      paste: "⌘V",
-      pasteKeys: ["⌘", "V"],
-      search: "⌘K",
-      searchKeys: ["⌘", "K"],
-      otherOsSearchHint: "Windows 按 Ctrl+K",
-    };
-  }
   return {
-    paste: "Ctrl+V",
-    pasteKeys: ["Ctrl", "V"],
-    search: "Ctrl+K",
-    searchKeys: ["Ctrl", "K"],
-    otherOsSearchHint: "macOS 按 ⌘K",
+    paste: formatShortcut("V", { os }),
+    pasteKeys: [modKey(os), "V"],
+    search: formatShortcut("K", { os }),
+    searchKeys: [modKey(os), "K"],
   };
 }
 

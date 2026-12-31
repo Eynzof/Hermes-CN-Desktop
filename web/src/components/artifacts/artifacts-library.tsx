@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { NavArtifactsIcon } from "@hermes/icons";
@@ -392,32 +393,14 @@ export function ArtifactsLibrary() {
   // editable input, or inner overlay handles Escape first.
   useEffect(() => {
     if (!selectedTarget) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (event.isComposing || event.keyCode === 229) return;
-      if (event.defaultPrevented) return;
-      if (lightboxIndex !== null) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (
-        document.querySelector(
-          '[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper], [data-testid="artifact-slides-renderer"][data-fullscreen="true"]',
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      selectArtifact(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return registerEscapeHandler({
+      id: "artifacts.dismiss", priority: 28,
+      handler: () => {
+        if (lightboxIndex !== null) return false;
+        selectArtifact(null);
+        return true;
+      },
+    });
   }, [lightboxIndex, selectArtifact, selectedTarget]);
 
   const handleReindex = async () => {

@@ -1,3 +1,4 @@
+import { formatShortcut } from "@/lib/shortcut-keys";
 import {
   forwardRef,
   useCallback,
@@ -246,7 +247,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       const ok = await writeTerminalClipboardText(text);
       engineRef.current?.terminal.clearSelection();
       setSelectedText("");
-      const copyShortcut = hostOS === "macos" ? "⌘C" : "Ctrl+C";
+      const copyShortcut = formatShortcut("C", { os: hostOS });
       callbacksRef.current.onNotify?.(
         ok ? "已复制选中内容，可粘贴到对话提问" : `复制失败，请按 ${copyShortcut} 重试`,
       );

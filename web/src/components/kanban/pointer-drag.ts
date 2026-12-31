@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 // 看板里的拖动（卡片换列、固定看板标签排序）用指针事件，不用 HTML5 拖放。
 //
 // Windows 上 Tauri 用自己的拖放处理替换了 WebView2 的（主窗口没有关掉它，聊天和群聊
@@ -153,7 +154,7 @@ export function usePointerDrag(handlers: PointerDragHandlers) {
       if (dragging) latest.current.onCancel();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !dragging) return;
+      if (e.key !== "Escape" || !dragging || isImeComposingKeyboardEvent(e)) return;
       e.preventDefault();
       e.stopPropagation();
       finish();

@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Dialog } from "@hermes/shared-ui";
 import s from "./confirm-dialog.module.css";
@@ -69,6 +70,7 @@ export function ConfirmDialog({ spec, onResolve }: ConfirmDialogProps) {
         <Dialog.Overlay className={s.overlay} />
         <Dialog.Content
             className={s.dialog}
+            onEscapeKeyDown={(event) => { if (isImeComposingKeyboardEvent(event)) event.preventDefault(); }}
             onOpenAutoFocus={event => {
               if (spec?.focusMessage) {
                 event.preventDefault();
@@ -97,6 +99,7 @@ export function ConfirmDialog({ spec, onResolve }: ConfirmDialogProps) {
                   placeholder={spec.input.placeholder}
                   onChange={(event) => setInputValue(event.target.value)}
                   onKeyDown={(event) => {
+                    if (isImeComposingKeyboardEvent(event)) return;
                     if (event.key === "Enter") onResolve(inputValue);
                   }}
                   autoFocus

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { $boardSlug, __setKanbanRestForTests, boardKey, boardsKey, logKey, taskKey } from "@/lib/kanban/api";
+import { $pinnedBoards, $boardSlug, __setKanbanRestForTests, boardKey, boardsKey, logKey, taskKey } from "@/lib/kanban/api";
 import { runtime } from "@/lib/runtime";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { BoardSwitcher } from "./board-switcher";
@@ -85,5 +85,25 @@ it("R4 P0: importing a board evicts stale board/task/log caches for the imported
     expect(client.getQueryData(logKey("local", "copy", "t_1"))).toBeUndefined();
   } finally {
     restore();
+  }
+});
+
+it("consumes Alt+Arrow on pinned board boundaries without navigating history", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(boardsKey("local"), { boards: [{ slug: "default" }], current: "default" });
+  const navigate = vi.fn();
+  const previous = $pinnedBoards.get();
+  $pinnedBoards.set(["default"]);
+  window.addEventListener("keydown", navigate);
+  try {
+    const { container } = render(<QueryClientProvider client={client}><ConfirmProvider><BoardSwitcher /></ConfirmProvider></QueryClientProvider>);
+    const tab = container.querySelector('[data-pinned-slug="default"]')!;
+    expect(tab).toBeTruthy();
+    for (const key of ["ArrowLeft", "ArrowRight"]) expect(fireEvent.keyDown(tab, { key, altKey: true })).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(tab, { key: "ArrowLeft", altKey: true, isComposing: true })).toBe(true);
+  } finally {
+    window.removeEventListener("keydown", navigate);
+    $pinnedBoards.set(previous);
   }
 });

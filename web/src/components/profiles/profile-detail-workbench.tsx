@@ -1,3 +1,5 @@
+import { useEditorSaveShortcut } from "@/hooks/use-editor-save-shortcut";
+import { getShortcutHint } from "@/lib/shortcut-registry";
 import {
   forwardRef,
   useCallback,
@@ -39,7 +41,6 @@ import {
   type ProfileDisplayInfo,
 } from "@/lib/profile-display";
 import { writeSoulWithHistory } from "@/lib/soul-commit";
-import { isMacLike } from "@/lib/soul-format";
 import { ProfileIdentityHeader } from "./profile-identity-header";
 import { ProfileModelSection } from "./profile-model-section";
 import s from "./profile-detail-workbench.module.css";
@@ -277,23 +278,7 @@ export const ProfileDetailWorkbench = forwardRef<
     [discardAll, saveAll],
   );
 
-  // ⌘S / Ctrl+S 快捷保存
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        !(event.metaKey || event.ctrlKey) ||
-        event.altKey ||
-        event.key.toLowerCase() !== "s"
-      ) {
-        return;
-      }
-      if (!isDirty) return;
-      event.preventDefault();
-      void saveAll();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDirty, saveAll]);
+  useEditorSaveShortcut(saveAll, isDirty);
 
   const runAutoDescribe = (overwrite: boolean) => {
     setAutoDescHint(null);
@@ -338,7 +323,7 @@ export const ProfileDetailWorkbench = forwardRef<
       ? `${profile.distribution_name}@${profile.distribution_version}`
       : profile.distribution_name
     : null;
-  const shortcut = isMacLike() ? "⌘S" : "Ctrl+S";
+  const shortcut = getShortcutHint("editor.save");
   const soulOverLimit = soulDraft.length > SOUL_CHAR_LIMIT;
 
   return (

@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent, isPrimaryPlatformMod, formatShortcut } from "@/lib/shortcut-keys";
 import { useCallback, useContext, useEffect, useRef, useState, type RefObject } from "react";
 import {
   ChatCopyIcon,
@@ -168,19 +169,19 @@ export function ImageLightbox({ items, index, onIndexChange, onClose, returnFocu
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (event.isComposing || event.keyCode === 229) return;
-        if (event.defaultPrevented) return;
+      if (event.defaultPrevented || isImeComposingKeyboardEvent(event)) return;
+      const bare = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+      if (bare && event.key === "Escape") {
         event.preventDefault();
         onClose();
-      } else if (hasMultiple && event.key === "ArrowLeft") {
+      } else if (bare && hasMultiple && event.key === "ArrowLeft") {
         event.preventDefault();
         onIndexChange?.((clamped - 1 + items.length) % items.length);
-      } else if (hasMultiple && event.key === "ArrowRight") {
+      } else if (bare && hasMultiple && event.key === "ArrowRight") {
         event.preventDefault();
         onIndexChange?.((clamped + 1) % items.length);
       } else if (
-        (event.metaKey || event.ctrlKey) &&
+        isPrimaryPlatformMod(event) &&
         !event.altKey &&
         !event.shiftKey &&
         event.key.toLowerCase() === "c"
@@ -210,7 +211,7 @@ export function ImageLightbox({ items, index, onIndexChange, onClose, returnFocu
           aria-describedby={undefined}
           data-testid="artifact-image-lightbox"
           onEscapeKeyDown={(event) => {
-            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+            if (isImeComposingKeyboardEvent(event)) event.preventDefault();
           }}
           onCloseAutoFocus={(event) => {
             const target = returnFocusRef?.current;
@@ -255,7 +256,7 @@ export function ImageLightbox({ items, index, onIndexChange, onClose, returnFocu
             data-testid="lightbox-image-copy-btn"
             data-copy-state={imageCopy.state}
             disabled={imageCopy.state === "copying"}
-            title={imageCopy.errorText ?? "复制原图（⌘/Ctrl+C）"}
+            title={imageCopy.errorText ?? ("复制原图（" + formatShortcut("C") + "）")}
             onClick={() => void imageCopy.copy()}
           >
             <ChatCopyIcon size={12} aria-hidden="true" />

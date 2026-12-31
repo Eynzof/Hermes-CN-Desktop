@@ -1,3 +1,4 @@
+import { registerGlobalShortcut, registerEscapeHandler } from "@/lib/shortcut-registry";
 import {
   useCallback,
   useEffect,
@@ -287,12 +288,12 @@ export function FileEntryContextMenu({
       if (menuRef.current?.contains(event.target as Node)) return;
       onClose();
     };
+    const unbindEscape = registerEscapeHandler({
+      id: "file-entry.dismiss", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="file-entry-context-menu"]',
+      handler: () => { onClose(); return true; },
+    });
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-        return;
-      }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         const items = Array.from(
           menuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:enabled') ?? [],
@@ -308,10 +309,11 @@ export function FileEntryContextMenu({
       }
     };
     window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("keydown", handleKeyDown, true);
+    const unbindArrows = registerGlobalShortcut({ id: "file-entry.navigate", capture: true, handler: handleKeyDown });
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown, true);
+      unbindEscape();
+      unbindArrows();
     };
   }, [menu, onClose]);
 

@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DocTreeIcon, SysInfoIcon } from "@hermes/icons";
@@ -203,12 +204,11 @@ export function MessageStatsFooter({
       setOpen(false);
     };
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setOpen(false);
-      buttonRef.current?.focus();
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "message-stats-popover", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="message-stats-popover"]',
+      handler: () => { setOpen(false); buttonRef.current?.focus(); return true; },
+    });
 
     // Capture also sees sibling panes and scrollable content in the portal.
     // Only the viewport or an ancestor of the button can move the anchor.
@@ -222,13 +222,12 @@ export function MessageStatsFooter({
     };
 
     document.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScrollOrResize, { passive: true, capture: true });
     window.addEventListener("resize", onScrollOrResize, { passive: true });
     return () => {
       frames.disconnect();
       document.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
+      unbindEscape();
       window.removeEventListener("scroll", onScrollOrResize, { capture: true });
       window.removeEventListener("resize", onScrollOrResize);
     };
@@ -262,6 +261,7 @@ export function MessageStatsFooter({
             ref={popoverRef}
             className={s.messageStatsPopover}
             role="dialog"
+            data-testid="message-stats-popover"
             aria-label="回复详细统计"
             style={{ top: 0, left: 0 }}
           >

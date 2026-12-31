@@ -1,3 +1,4 @@
+import { useArchiveChatShortcut } from "@/hooks/use-archive-chat-shortcut";
 import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
 import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 import { useOptionalConfirm } from "@/lib/use-confirm";
@@ -409,6 +410,7 @@ export function DetailRoute() {
 
   // Only Core can establish the directory used by this conversation's tools.
   const storedSession = sessionData ?? sessionSummary;
+  useArchiveChatShortcut(restSessionId, ownerProfile, storedSession?.archived);
   const backendWorkspace = storedSession?.cwd?.trim() || "";
   const storedSessionId = storedSession?.id;
   // 文件夹被挪走后，内核续聊时会把对话的 cwd 换成上级目录写回库里（见 healedWorkspaceOrigin）。

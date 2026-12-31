@@ -1,3 +1,8 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
+import { useImeComposition } from "@/hooks/use-ime-composition";
+import { matchesAction } from "@/lib/keymap";
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { useComposerShortcuts } from "./use-composer-shortcuts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
@@ -290,7 +295,6 @@ export function GooseComposer({
   const configuredSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
   const effectiveSubmitShortcut = submitShortcut ?? configuredSubmitShortcut;
   const submitHint = composerSubmitShortcutHint(effectiveSubmitShortcut);
-  const altLabel = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "⌥" : "Alt";
   const isBig = variant === "big";
   const [activeDraftScope, setActiveDraftScope] = useState(draftScopeKey);
   const [value, setDraftValue] = useState(initial);
@@ -341,8 +345,7 @@ export function GooseComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const slashListRef = useRef<HTMLDivElement>(null);
   const mentionListRef = useRef<HTMLDivElement>(null);
-  const imeComposingRef = useRef(false);
-  const imeEndTimerRef = useRef<number | undefined>(undefined);
+  const { imeComposingRef, handleCompositionStart, handleCompositionEnd } = useImeComposition();
   const valueRef = useRef(initial);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
@@ -669,7 +672,6 @@ export function GooseComposer({
     valueRef.current = value; if (!value.trim()) voiceInputOriginRef.current = false; if (!isRecallingRef.current) onDraftChange?.(value);
   }, [onDraftChange, value]);
 
-  useEffect(() => () => window.clearTimeout(imeEndTimerRef.current), []);
 
   useEffect(() => {
     attachmentsRef.current = attachments;
@@ -910,7 +912,7 @@ export function GooseComposer({
       setSubmitError(messageFromError(error));
     }
   };
-
+  useComposerShortcuts(textareaRef, canModifyAttachments ? pickFiles : undefined, loading ? onStop : undefined);
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     if (canModifyAttachments && event.target.files) {
       addBrowserFiles(event.target.files);
@@ -1268,26 +1270,12 @@ export function GooseComposer({
   const sendRef = useRef(send);
   sendRef.current = send;
 
-  const handleCompositionStart = () => {
-    window.clearTimeout(imeEndTimerRef.current);
-    imeComposingRef.current = true;
-  };
-
-  // WebKit 先发 compositionend，再发确认候选词的那次回车，所以等这一轮事件处理完才算结束。
-  const handleCompositionEnd = () => {
-    window.clearTimeout(imeEndTimerRef.current);
-    imeEndTimerRef.current = window.setTimeout(() => {
-      imeComposingRef.current = false;
-    }, 0);
-  };
-
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const isComposing = isComposerComposing({
       tracked: imeComposingRef.current,
-      native: event.nativeEvent.isComposing,
+      native: isImeComposingKeyboardEvent(event),
     });
-    // WebKit can report IME confirmation after compositionend with isComposing already false.
-    if (isComposing || event.nativeEvent.keyCode === 229 || event.key === "Process") return;
+    if (isComposing) return;
 
     if (
       selectedSkill &&
@@ -1382,22 +1370,13 @@ export function GooseComposer({
     }
 
     // 回复进行中：Alt/Option+Enter 排到这次回复之后（Enter 是立即发送）。
-    if (queueing && event.key === "Enter" && event.altKey && !event.shiftKey && !isComposing) {
+    if (queueing && matchesAction("composer.queue", event) && !isComposing) {
       event.preventDefault();
       void send("queue");
       return;
     }
 
-    const shouldSubmit = shouldSubmitComposerKey({
-      key: event.key,
-      shiftKey: event.shiftKey,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      altKey: event.altKey,
-      isComposing,
-    }, effectiveSubmitShortcut);
-
-    if (shouldSubmit) {
+    if (shouldSubmitComposerKey(event, effectiveSubmitShortcut)) {
       event.preventDefault();
       void send();
     }
@@ -1967,7 +1946,7 @@ export function GooseComposer({
                 disabled={!canSend}
                 aria-label={submitLabel}
                 title={queueHint || (queueing
-                  ? `${submitLabel}（${steerable ? `Enter 立即发送，${altLabel}+Enter 排队` : "回复结束后自动发送"}）`
+                  ? `${submitLabel}（${steerable ? `Enter 立即发送，${getShortcutHint("composer.queue")} 排队` : "回复结束后自动发送"}）`
                   : `${submitLabel}（${submitHint}）`)}
               >
                 <SendIcon />
@@ -1984,7 +1963,7 @@ export function GooseComposer({
           onClose={closeModelPicker}
           returnFocusRef={textareaRef}
           onKeyDownCapture={(event) => {
-            if (!modelSwitchPending.current || event.nativeEvent.keyCode === 229 || event.nativeEvent.isComposing) return;
+            if (!modelSwitchPending.current || isImeComposingKeyboardEvent(event)) return;
             if (!shouldSubmitComposerKey(event, effectiveSubmitShortcut)) return;
             event.preventDefault();
             event.stopPropagation();

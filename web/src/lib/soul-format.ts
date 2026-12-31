@@ -21,8 +21,3 @@ export function formatSoulTime(ts: number, now = Date.now()): string {
 export function formatChars(n: number): string {
   return `${n.toLocaleString("zh-CN")} 字`;
 }
-
-export function isMacLike(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-}

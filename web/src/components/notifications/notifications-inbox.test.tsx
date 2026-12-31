@@ -115,6 +115,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   __resetRemoteConfigClientForTests();
   clearRemoteConfigLkgCache();
@@ -122,13 +123,16 @@ afterEach(() => {
 });
 
 describe("Unified Notification Center & Monoid 1.13 UX", () => {
-  it("opens Drawer with Cmd/Ctrl+Shift+I and closes with Escape", () => {
+  it.each(["MacIntel", "Win32", "Linux"] as const)("opens with platform Shift+A only on %s and closes with Escape", (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     const store = createStore();
     renderHost(store);
 
     expect(screen.queryByTestId("notification-inbox-drawer")).toBeNull();
 
-    fireEvent.keyDown(window, { key: "I", metaKey: true, shiftKey: true });
+    const mod = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+    expect(fireEvent.keyDown(window, { key: "I", ...mod, shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "A", ...mod, shiftKey: true })).toBe(false);
     expect(screen.getByTestId("notification-inbox-drawer")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -391,7 +395,7 @@ describe("Unified Notification Center & Monoid 1.13 UX", () => {
     expect(banner.textContent).not.toContain("具体漏洞触发路径说明");
   });
 
-  it("isolates Cmd/Ctrl+Shift+I from editable inputs, isolates Esc from higher-layer dialogs (P1-4), and restores focus on close (P2-6)", () => {
+  it("isolates Cmd/Ctrl+Shift+A from editable inputs, isolates Esc from higher-layer dialogs (P1-4), and restores focus on close (P2-6)", () => {
     const store = createStore();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const renderTree = (showForeignModal: boolean) => (
@@ -409,16 +413,16 @@ describe("Unified Notification Center & Monoid 1.13 UX", () => {
 
     const { rerender } = render(renderTree(true));
 
-    // 1. Cmd+Shift+I inside an <input> must NOT open drawer
+    // 1. Cmd+Shift+A inside an <input> must NOT open drawer
     const input = screen.getByTestId("editor-input");
     input.focus();
-    fireEvent.keyDown(input, { key: "I", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(input, { key: "A", ctrlKey: true, shiftKey: true });
     expect(screen.queryByTestId("notification-inbox-drawer")).toBeNull();
 
-    // 2. Cmd+Shift+I while another modal dialog is open must NOT open drawer
+    // 2. Cmd+Shift+A while another modal dialog is open must NOT open drawer
     const openerBtn = screen.getByTestId("opener-btn");
     openerBtn.focus();
-    fireEvent.keyDown(window, { key: "I", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
     expect(screen.queryByTestId("notification-inbox-drawer")).toBeNull();
 
     // 3. When drawer IS open AND a higher-layer dialog is open, Esc must NOT close drawer

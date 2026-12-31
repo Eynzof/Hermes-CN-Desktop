@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { getDefaultStore } from "jotai";
+import { shortcutCheatsheetOpenAtom } from "@/stores/sidebar-collapse";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUNDLED_ABOUT_CONFIG, type AboutConfig } from "@/lib/about-config";
@@ -74,6 +76,22 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it.each([["Win32", "Ctrl+/"], ["MacIntel", "⌘/"]])("opens keyboard help from the menu on %s", (platform, hint) => {
+    const spy = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    try {
+      render(<MemoryRouter><HelpMenu /></MemoryRouter>);
+      openMenu();
+      const entry = screen.getByRole("menuitem", { name: /快捷键速查表/ });
+      expect(entry.textContent).toContain(hint);
+      if (platform === "Win32") expect(document.body.textContent).not.toMatch(/[⌘⌥⌃⇧]/);
+      fireEvent.click(entry);
+      expect(getDefaultStore().get(shortcutCheatsheetOpenAtom)).toBe(true);
+    } finally {
+      getDefaultStore().set(shortcutCheatsheetOpenAtom, false);
+      spy.mockRestore();
+    }
   });
 
   it("removes 老用户零打扰 pill and renders 问题反馈 falling back cleanly to feedbackLinks[0]", () => {

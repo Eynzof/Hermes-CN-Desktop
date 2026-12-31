@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
@@ -255,7 +256,7 @@ export function CronRoute() {
   useEffect(() => {
     if (!drawerOpen || drawerMode !== "detail" || filteredJobs.length <= 1) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || isImeComposingKeyboardEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
       if (document.querySelectorAll('[role="dialog"]').length > 1) return;
       const target = event.target as HTMLElement | null;

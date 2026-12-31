@@ -73,7 +73,7 @@ export function createDemoGroups(nowSec: number): DemoGroupRoomState[] {
       payload: {
         thread_id: "evt-launch-1",
         member_id: "default",
-        text: "收到，我先拉齐本次上线的 4 项硬门槛：\n1. 离线演示模式零网络、零落盘且冷启动包增量 0 KB；\n2. ⌘⇧E 对话脱敏导出单测全绿；\n3. 公众号 / 朋友圈 / 社群 FAQ 三版本文案定稿，并说明「图片理解与生图成熟，视频生成暂不虚构」；\n4. 16:9 宣传封面配图验收通过。\n\n@desktop-dev 请先同步代码与构建检查结果。",
+        text: "收到，我先拉齐本次上线的 4 项硬门槛：\n1. 离线演示模式零网络、零落盘且冷启动包增量 0 KB；\n2. 对话脱敏导出单测全绿；\n3. 公众号 / 朋友圈 / 社群 FAQ 三版本文案定稿，并说明「图片理解与生图成熟，视频生成暂不虚构」；\n4. 16:9 宣传封面配图验收通过。\n\n@desktop-dev 请先同步代码与构建检查结果。",
       },
       created_at: t(48),
     },

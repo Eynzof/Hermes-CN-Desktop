@@ -7,13 +7,10 @@ import { AppTopBar } from "./app-top-bar";
 
 const hostOs = vi.hoisted(() => ({ current: "macos" as HostOS }));
 
-vi.mock("@/lib/runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/runtime")>();
-  return {
-    ...actual,
-    detectHostOS: () => hostOs.current,
-  };
-});
+vi.mock("@/lib/host-os", async (original) => ({
+  ...await original<typeof import("@/lib/host-os")>(),
+  detectHostOS: () => hostOs.current,
+}));
 
 vi.mock("@hermes/shared-ui", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hermes/shared-ui")>();
@@ -66,9 +63,9 @@ describe("AppTopBar", () => {
   });
 
   it.each<[HostOS, string]>([
-    ["macos", "⌘ K"],
-    ["windows", "Ctrl K"],
-    ["linux", "Ctrl K"],
+    ["macos", "⌘K"],
+    ["windows", "Ctrl+K"],
+    ["linux", "Ctrl+K"],
   ])("在 %s 平台下搜索快捷键提示显示为 %s", (os, expectedLabel) => {
     hostOs.current = os;
     render(

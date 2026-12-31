@@ -1,3 +1,4 @@
+import { hasBlockingOverlay, isEditableTarget, registerEscapeHandler, registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChatCollapseIcon,
@@ -73,31 +74,26 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
   }, []);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
-        return;
-      }
-      if (event.key === "Escape" && fullscreen) {
-        if (event.isComposing || event.keyCode === 229) return;
+    const overlay = '[data-testid="artifact-slides-renderer"][data-fullscreen="true"]';
+    const dismiss = fullscreen && registerEscapeHandler({
+      id: "slides.fullscreen", priority: 85, overlay,
+      handler: () => { exitFullscreen(); return true; },
+    });
+    const navigate = registerGlobalShortcut({
+      id: "slides.navigate", allowInEditable: false,
+      handler: (event) => {
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || isEditableTarget(event.target)) return;
+        if (hasBlockingOverlay(fullscreen ? overlay : undefined)) return;
+        if (event.key === "ArrowLeft") goPrev();
+        else if (event.key === "ArrowRight" || (event.key === " " &&
+          (fullscreen || rootRef.current?.contains(document.activeElement)) &&
+          !document.activeElement?.closest("button, [role=button]"))) goNext();
+        else return;
         event.preventDefault();
-        exitFullscreen();
-        return;
-      }
-      if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        goPrev();
-      } else if (event.key === "ArrowRight" || event.key === " ") {
-        // Space advances slide when the slides stage or fullscreen presentation has focus.
-        const focusedInside = fullscreen || rootRef.current?.contains(document.activeElement);
-        if (event.key === "ArrowRight" || focusedInside) {
-          event.preventDefault();
-          goNext();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+        return true;
+      },
+    });
+    return () => { if (dismiss) dismiss(); navigate(); };
   }, [exitFullscreen, fullscreen, goNext, goPrev]);
 
   const handleExportHtmlDeck = async () => {

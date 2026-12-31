@@ -1,3 +1,7 @@
+import { useImeComposition } from "@/hooks/use-ime-composition";
+import { formatChord } from "@/lib/shortcut-keys";
+import { hasBlockingOverlay } from "@/lib/shortcut-registry";
+import { useFindShortcuts } from "../use-find-shortcuts";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import {
   ChatSearchIcon,
@@ -47,10 +51,8 @@ export function FindTab({
 }: FindTabProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const activeItemRef = useRef<HTMLButtonElement>(null);
-  const imeComposingRef = useRef(false);
-  const imeEndTimerRef = useRef<number | undefined>(undefined);
+  const { imeComposingRef, handleCompositionStart, handleCompositionEnd } = useImeComposition();
 
-  useEffect(() => () => window.clearTimeout(imeEndTimerRef.current), []);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -69,39 +71,7 @@ export function FindTab({
     }
   }, [activeIndex, matches.length]);
 
-  // Global ⌘G / ⌘⇧G / Esc while the Find tab is open, even when focus moves to timeline.
-  useEffect(() => {
-    const isEditableElement = (node: EventTarget | null): boolean => {
-      if (!(node instanceof Element)) return false;
-      const tag = node.tagName;
-      return (
-        tag === "TEXTAREA" ||
-        tag === "INPUT" ||
-        tag === "SELECT" ||
-        (node as HTMLElement).isContentEditable ||
-        Boolean(node.closest('[data-inline-editor="true"]'))
-      );
-    };
-    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.target === inputRef.current) return;
-      const action = findBarKeyAction(event, { inInput: false });
-      if (!action) return;
-      // 内联编辑器（如消息编辑框）或输入框聚焦时避让 Escape，交给编辑框自身的二次 Esc 防误丢逻辑处理。
-      if (
-        action === "close" &&
-        (isEditableElement(event.target) || isEditableElement(document.activeElement))
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      if (action === "close") onEscape?.();
-      else if (action === "next") onNext();
-      else onPrevious();
-    };
-    window.addEventListener("keydown", onWindowKeyDown, true);
-    return () => window.removeEventListener("keydown", onWindowKeyDown, true);
-  }, [onEscape, onNext, onPrevious]);
+  useFindShortcuts(true, inputRef, onEscape, onNext, onPrevious);
 
   const totalMatches = matches.length;
   const hasQuery = query.trim().length > 0;
@@ -109,6 +79,7 @@ export function FindTab({
   const counterText = formatFindCounter(query, activeIndex, totalMatches);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (hasBlockingOverlay()) return;
     const action = findBarKeyAction(event, {
       inInput: true,
       trackedComposing: imeComposingRef.current,
@@ -133,16 +104,8 @@ export function FindTab({
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
             onKeyDown={handleKeyDown}
-            onCompositionStart={() => {
-              window.clearTimeout(imeEndTimerRef.current);
-              imeComposingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              window.clearTimeout(imeEndTimerRef.current);
-              imeEndTimerRef.current = window.setTimeout(() => {
-                imeComposingRef.current = false;
-              }, 0);
-            }}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
             placeholder="查找当前对话内容…"
             aria-label="查找当前对话内容"
             spellCheck={false}
@@ -179,7 +142,7 @@ export function FindTab({
               onClick={onPrevious}
               disabled={totalMatches === 0}
               aria-label="上一处匹配"
-              title="上一处（Shift+Enter）"
+              title={"上一处（" + formatChord("Shift+Enter") + "）"}
             >
               <CtrlChevronUpIcon size={16} aria-hidden="true" />
             </button>
@@ -202,7 +165,7 @@ export function FindTab({
           <ChatSearchIcon size={28} className={s.emptyIcon} aria-hidden="true" />
           <p className={s.emptyTitle}>查找当前会话内容</p>
           <p className={s.emptyDesc}>
-            支持实时高亮并定位消息流中的匹配处；按 Enter 跳到下一处，Shift+Enter 跳到上一处。
+            支持实时高亮并定位消息流中的匹配处；按 Enter 跳到下一处，{formatChord("Shift+Enter")} 跳到上一处。
           </p>
         </div>
       ) : noMatches ? (

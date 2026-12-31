@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImageLightbox, ImageRenderer } from "./image-renderer";
 
 const PNG_BYTES = new Uint8Array([
@@ -31,6 +31,11 @@ function stubWebImageClipboard() {
   });
   return { write, writtenItems };
 }
+
+beforeEach(() => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  return () => platform.mockRestore();
+});
 
 afterEach(() => {
   cleanup();

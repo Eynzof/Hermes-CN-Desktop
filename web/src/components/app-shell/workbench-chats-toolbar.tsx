@@ -1,3 +1,7 @@
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { ariaShortcut } from "@/lib/keymap";
+import { SidebarToggle } from "./sidebar-toggle";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -99,6 +103,8 @@ export function WorkbenchChatsToolbar({
           type="button"
           className={t.newChatBtn}
           aria-label="新建对话"
+          title={"新建对话（" + getShortcutHint("nav.new-chat") + "）"}
+          aria-keyshortcuts={ariaShortcut("nav.new-chat")}
           onClick={() => navigate("/")}
         >
           <NavNewChatIcon size={16} aria-hidden="true" />
@@ -130,6 +136,7 @@ export function WorkbenchChatsToolbar({
             <ChatSearchIcon size={16} aria-hidden="true" />
           </button>
 
+          <SidebarToggle className={t.toolbarIconBtn} />
           <WorkbenchFilterPopover
             displayMode={displayMode}
             onDisplayModeChange={onDisplayModeChange}
@@ -186,6 +193,7 @@ export function WorkbenchChatsToolbar({
               value={searchQuery}
               onChange={(event) => onSearchQueryChange(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposingKeyboardEvent(event)) return;
                 if (event.key === "Escape") {
                   event.preventDefault();
                   if (searchQuery) {

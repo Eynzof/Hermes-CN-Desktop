@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -62,17 +63,15 @@ export function FolderRowMenu({
       if (menuRef.current?.contains(event.target as Node)) return;
       onClose();
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "workbench-folder-row-menu", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="workbench-folder-row-menu"]',
+      handler: () => { onClose(); return true; },
+    });
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
+      unbindEscape();
     };
   }, [anchor, onClose]);
 

@@ -228,3 +228,34 @@ describe("群聊输入框在成员回答时", () => {
     expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();
   });
 });
+
+it("ignores IME confirmation, including the WebKit compositionend tick", async () => {
+  const onSend = vi.fn();
+  render(<Harness onSend={onSend} />);
+  const box = screen.getByRole("textbox", { name: "群聊消息" });
+  fireEvent.change(box, { target: { value: "中文" } });
+  fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+  fireEvent.compositionStart(box);
+  fireEvent.compositionEnd(box);
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(onSend).not.toHaveBeenCalled();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(onSend).toHaveBeenCalledTimes(1);
+});
+
+it("stops active group generation even while typing, yielding to the top dialog", () => {
+  const onStop = vi.fn();
+  render(<GroupComposer value="草稿" onChange={vi.fn()} targets={targets} sending={false}
+    working stopping={false} onSend={vi.fn()} onStop={onStop} />);
+  const box = screen.getByRole("textbox", { name: "群聊消息" });
+  const modal = document.createElement("dialog");
+  modal.open = true;
+  document.body.append(modal);
+  fireEvent.keyDown(box, { key: ".", ctrlKey: true });
+  expect(onStop).not.toHaveBeenCalled();
+  modal.remove();
+  expect(fireEvent.keyDown(box, { key: ".", ctrlKey: true })).toBe(false);
+  expect(onStop).toHaveBeenCalledTimes(1);
+});

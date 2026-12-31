@@ -35,6 +35,11 @@ beforeEach(() => {
   resetArchiveUndoHistory();
 });
 
+beforeEach(() => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  return () => platform.mockRestore();
+});
+
 afterEach(() => {
   cleanup();
   resetArchiveUndoHistory();

@@ -1,3 +1,6 @@
+import { useEditorSaveShortcut } from "@/hooks/use-editor-save-shortcut";
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -16,7 +19,7 @@ import {
 } from "@/components/persona/soul-dialogs";
 import type { SoulEditor } from "@/hooks/use-soul-editor";
 import { SOUL_CHAR_LIMIT } from "@/hooks/use-soul";
-import { formatChars, formatSoulTime, isMacLike } from "@/lib/soul-format";
+import { formatChars, formatSoulTime } from "@/lib/soul-format";
 import { resolveSoulStatusBadge, sanitizeSoulCopy } from "@/lib/soul-persona-identity";
 import { SOUL_SOURCE_LABELS, type SoulPresetMeta, type SoulVersionMeta } from "@/lib/soul-store";
 import { SoulDiffDialog, SoulEditorSide, type SoulEditorSideTab } from "./soul-editor-side";
@@ -75,7 +78,7 @@ export function SoulEditorPanel({
   const displayedText = pendingDraft ? savedContent : text;
   const over = text.length > SOUL_CHAR_LIMIT;
   const canSave = dirty && !conflict && !pendingDraft && busy === null;
-  const shortcut = isMacLike() ? "⌘S" : "Ctrl+S";
+  const shortcut = getShortcutHint("editor.save");
   const statusBadge = resolveSoulStatusBadge(editor, false);
 
   const handleSave = async () => {
@@ -83,15 +86,7 @@ export function SoulEditorPanel({
     if (result === "saved") setNote("");
   };
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "s") return;
-      event.preventDefault();
-      void handleSave();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+  useEditorSaveShortcut(handleSave);
 
   const guardDirty = (title: string, confirmLabel: string, action: () => Promise<unknown>) => {
     if (!dirty && !pendingDraft) {
@@ -500,6 +495,7 @@ export function SoulEditorPanel({
               disabled={!dirty}
               onChange={(event) => setNote(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposingKeyboardEvent(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   void handleSave();

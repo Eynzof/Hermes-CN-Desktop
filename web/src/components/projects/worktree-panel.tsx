@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useState } from "react";
 import {
   AiGitBranchIcon,
@@ -168,6 +169,7 @@ export function WorktreePanel({ repoPath, onNewChat }: WorktreePanelProps) {
           value={newName}
           onChange={(event) => setNewName(event.target.value)}
           onKeyDown={(event) => {
+            if (isImeComposingKeyboardEvent(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               submitCreate();

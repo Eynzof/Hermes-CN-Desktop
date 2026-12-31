@@ -103,7 +103,7 @@ export function StepQuickTour({
             <h2>全局快搜一切</h2>
           </div>
           <p className={s.tourCardDesc}>
-            任何页面按 {shortcuts.search}（{shortcuts.otherOsSearchHint}），一秒直达历史记录、本地文件、产物与全部设置。
+            任何页面按 {shortcuts.search}，一秒直达历史记录、本地文件、产物与全部设置。
           </p>
         </article>
 

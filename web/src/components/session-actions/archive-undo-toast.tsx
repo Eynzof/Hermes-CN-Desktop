@@ -1,3 +1,5 @@
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { useArchiveUndoShortcut } from "@/hooks/use-archive-undo-shortcut";
 import { useCallback, useEffect, useState } from "react";
 import { useAtomValue } from "jotai";
 import { CtrlCloseIcon, ImResetIcon } from "@hermes/icons";
@@ -11,15 +13,10 @@ import {
   archiveUndoErrorAtom,
   archiveUndoInFlightAtom,
   dismissArchiveUndo,
-  shouldTriggerArchiveUndoShortcut,
   undoArchiveEntry,
   type ArchiveUndoEntry,
 } from "@/stores/archive-undo";
 import s from "./archive-undo-toast.module.css";
-
-function undoShortcutLabel(): string {
-  return typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "⌘Z" : "Ctrl+Z";
-}
 
 export function ArchiveUndoToast() {
   const entry = useAtomValue(activeArchiveUndoAtom);
@@ -59,22 +56,11 @@ export function ArchiveUndoToast() {
     return () => window.clearTimeout(timer);
   }, [entry, hovered, isRestoring]);
 
-  // Global ⌘Z / Ctrl+Z shortcut while an archive undo entry is active (guarded against inputs).
-  useEffect(() => {
-    if (!entry) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!shouldTriggerArchiveUndoShortcut(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void undoArchiveEntry(entry.handle, restore);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [entry, restore]);
+  useArchiveUndoShortcut(entry?.archivedAt, handleUndo);
 
   if (!entry) return null;
 
-  const shortcut = undoShortcutLabel();
+  const shortcut = getShortcutHint("chat.undo-archive");
 
   return (
     <div

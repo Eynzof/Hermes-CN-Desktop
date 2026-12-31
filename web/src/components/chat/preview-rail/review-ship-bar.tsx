@@ -1,3 +1,6 @@
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { matchesAction } from "@/lib/keymap";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useState } from "react";
 import {
   AiGitBranchIcon,
@@ -9,7 +12,7 @@ import {
   SysShieldAlertIcon,
 } from "@hermes/icons";
 import { LoadingIndicator, Select } from "@hermes/shared-ui";
-import { detectHostOS, type ReviewFile, type ReviewShipInfo } from "@/lib/runtime";
+import { type ReviewFile, type ReviewShipInfo } from "@/lib/runtime";
 import type { CommitAction } from "@/hooks/use-review";
 import s from "./review-ship-bar.module.css";
 
@@ -135,7 +138,6 @@ export function ReviewShipBar({
   onAskAgentFix,
 }: ReviewShipBarProps) {
   const [ciExpanded, setCiExpanded] = useState(true);
-  const isMac = detectHostOS() === "macos";
   const aheadCount = shipInfo.aheadCount ?? 0;
   const hasPr = Boolean(shipInfo.pr?.url);
   const prNumber = shipInfo.pr?.number;
@@ -251,12 +253,13 @@ export function ReviewShipBar({
                 value={message}
                 onChange={(event) => onMessageChange(event.target.value)}
                 onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  if (isImeComposingKeyboardEvent(event)) return;
+                  if (matchesAction("editor.submit", event)) {
                     event.preventDefault();
                     if (canCommit) onCommit(commitDefault);
                   }
                 }}
-                placeholder={isMac ? "输入提交说明（⌘Enter 提交）" : "输入提交说明（Ctrl+Enter 提交）"}
+                placeholder={"输入提交说明（" + getShortcutHint("editor.submit") + " 提交）"}
                 aria-label="提交说明"
                 data-testid="review-commit-input"
                 spellCheck={false}

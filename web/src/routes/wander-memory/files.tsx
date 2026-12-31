@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 // ─────────────────────────────────────────────────────────────────────────────
 // routes/wander-memory/files.tsx — #/wander-memory/files: file-system explorer
 // + custom ingest editor. Ported from WanderMemory
@@ -216,6 +217,7 @@ function FilesPage() {
             value={directory}
             onChange={(e) => setDirectory(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposingKeyboardEvent(e)) return;
               if (e.key === "Enter") void doScan();
             }}
             placeholder="directory path…"

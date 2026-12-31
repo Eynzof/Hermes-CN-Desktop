@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useState, type ReactNode } from "react";
 import { NavExternalIcon } from "@hermes/icons";
 import { Button, Field, Input, Select } from "@hermes/shared-ui";
@@ -259,7 +260,7 @@ export function ConfigFieldRow({ fieldKey, field, value, onSave, showCategory }:
       sub={showCategory ? `[${CATEGORY_CN[field.category] ?? field.category}] ${fieldKey}` : fieldKey}
       right={editing ? (
         <div style={{ display: "flex", gap: 8 }}>
-          <Input mono value={localVal} onChange={(e) => setLocalVal(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSave()} autoFocus style={{ width: 200 }} fullWidth={false} />
+          <Input mono value={localVal} onChange={(e) => setLocalVal(e.target.value)} onKeyDown={(e) => !isImeComposingKeyboardEvent(e) && e.key === "Enter" && handleSave()} autoFocus style={{ width: 200 }} fullWidth={false} />
           <Button variant="solid" tone="accent" onClick={handleSave}>保存</Button>
           <Button variant="outline" onClick={() => setEditing(false)}>取消</Button>
         </div>

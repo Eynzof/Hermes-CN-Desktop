@@ -9,13 +9,11 @@ import {
   normalizePreviewPanel,
   type PreviewPanel,
 } from "@/lib/preview-rail";
-import { detectHostOS, type HostOS } from "@/lib/runtime";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { sessionRoute } from "@/lib/session-profile";
 import {
   hasBlockingOverlay,
-  isEditableTarget,
-  isTerminalTarget,
+  registerEscapeHandler,
   registerGlobalShortcut,
 } from "@/lib/shortcut-registry";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
@@ -29,34 +27,6 @@ import {
   type VisibleSidebarSession,
 } from "@/stores/sidebar-collapse";
 import { activeSessionIdAtom, commandPaletteOpenAtom } from "@/stores/ui";
-
-const MODAL_DIALOG_SELECTOR = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]';
-const MODAL_OR_MENU_SELECTOR = `${MODAL_DIALOG_SELECTOR}, [role="menu"]`;
-
-export function isPrimaryPlatformMod(event: KeyboardEvent, hostOS: HostOS): boolean {
-  if (hostOS === "macos") return event.metaKey && !event.ctrlKey;
-  return event.ctrlKey && !event.metaKey;
-}
-
-function isCodeEditorOrTerminalTarget(target: EventTarget | null): boolean {
-  if (!target || typeof HTMLElement === "undefined") return false;
-  if (!(target instanceof HTMLElement)) return false;
-  return Boolean(target.closest(".cm-content, .xterm-helper-textarea"));
-}
-
-function hasOpenDomOverlay(includeMenu: boolean): boolean {
-  if (typeof document === "undefined") return false;
-  return document.querySelector(includeMenu ? MODAL_OR_MENU_SELECTOR : MODAL_DIALOG_SELECTOR) !== null;
-}
-
-function hasNonCheatsheetModal(): boolean {
-  if (typeof document === "undefined") return false;
-  const overlays = document.querySelectorAll(MODAL_DIALOG_SELECTOR);
-  for (const el of Array.from(overlays)) {
-    if (el.getAttribute("data-testid") !== "shortcut-cheatsheet-dialog") return true;
-  }
-  return false;
-}
 
 export function extractTaskIdFromPathname(pathname: string): string | null {
   if (!pathname.startsWith("/tasks/")) return null;
@@ -145,122 +115,40 @@ export function GlobalNavigationShortcuts() {
   latestRef.current = { navigate, location, activeProfile, confirmApi };
 
   useEffect(() => {
-    const hostOS = detectHostOS();
-    const isMac = hostOS === "macos";
-
-    const isBlockedByModal = () =>
-      store.get(commandPaletteOpenAtom) ||
-      store.get(shortcutCheatsheetOpenAtom) ||
-      hasOpenDomOverlay(false) ||
-      hasBlockingOverlay();
-
+    const isBlockedByModal = () => store.get(commandPaletteOpenAtom) || store.get(shortcutCheatsheetOpenAtom);
     const unsubs = [
-      // ⌘\ (Ctrl+\): toggle Arc-style sidebar collapse
       registerGlobalShortcut({
-        id: "panel.sidebar-toggle",
-        label: "折叠 / 展开侧边栏",
-        group: "panels",
-        keys: { mac: "⌘\\", other: "Ctrl+\\" },
+        actionId: "panel.sidebar-toggle",
         priority: 70,
-        allowInEditable: true,
-        handler: (event) => {
-          if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
-          if (event.key !== "\\" && event.code !== "Backslash") return;
+        handler: () => {
           if (isBlockedByModal()) return false;
-          event.preventDefault();
           store.set(toggleSidebarCollapsedAtom);
           return true;
         },
       }),
-
-      // ⌘N (Ctrl+N): start a new chat
       registerGlobalShortcut({
-        id: "nav.new-chat",
-        label: "新建对话",
-        group: "navigation",
-        keys: { mac: "⌘N", other: "Ctrl+N" },
+        actionId: "nav.new-chat",
         priority: 65,
-        allowInEditable: false,
-        handler: (event) => {
-          if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
-          if (event.key.toLowerCase() !== "n") return;
+        handler: () => {
           if (isBlockedByModal()) return false;
-          event.preventDefault();
           store.set(activeSessionIdAtom, null);
           latestRef.current.navigate("/");
           return true;
         },
       }),
-
-      // ⌘[ (Alt+← on Win/Linux): router history back
-      registerGlobalShortcut({
-        id: "nav.history-back",
-        label: "返回上一页",
-        group: "navigation",
-        // copy-allow: macOS keycap paired with Windows Alt+←
-        keys: { mac: "⌘[", other: "Alt+←" },
+      ...(["nav.history-back", "nav.history-forward"] as const).map((actionId) => registerGlobalShortcut({
+        actionId,
         priority: 60,
-        allowInEditable: false,
-        handler: (event) => {
-          const matched = isMac
-            ? event.metaKey &&
-              !event.ctrlKey &&
-              !event.altKey &&
-              !event.shiftKey &&
-              (event.key === "[" || event.code === "BracketLeft")
-            : event.altKey &&
-              !event.metaKey &&
-              !event.ctrlKey &&
-              !event.shiftKey &&
-              event.key === "ArrowLeft";
-          if (!matched) return;
+        handler: () => {
           if (isBlockedByModal()) return false;
-          event.preventDefault();
-          latestRef.current.navigate(-1);
+          latestRef.current.navigate(actionId === "nav.history-back" ? -1 : 1);
           return true;
         },
-      }),
-
-      // ⌘] (Alt+→ on Win/Linux): router history forward
-      registerGlobalShortcut({
-        id: "nav.history-forward",
-        label: "前进到下一页",
-        group: "navigation",
-        // copy-allow: macOS keycap paired with Windows Alt+→
-        keys: { mac: "⌘]", other: "Alt+→" },
-        priority: 60,
-        allowInEditable: false,
-        handler: (event) => {
-          const matched = isMac
-            ? event.metaKey &&
-              !event.ctrlKey &&
-              !event.altKey &&
-              !event.shiftKey &&
-              (event.key === "]" || event.code === "BracketRight")
-            : event.altKey &&
-              !event.metaKey &&
-              !event.ctrlKey &&
-              !event.shiftKey &&
-              event.key === "ArrowRight";
-          if (!matched) return;
-          if (isBlockedByModal()) return false;
-          event.preventDefault();
-          latestRef.current.navigate(1);
-          return true;
-        },
-      }),
-
-      // ⌥↑ / ⌥↓ (Alt+↑ / Alt+↓): jump to previous / next visible session in sidebar order
-      registerGlobalShortcut({
-        id: "nav.session-prev",
-        label: "上一条对话",
-        group: "navigation",
-        keys: { mac: "⌥↑", other: "Alt+↑" },
+      })),
+      ...(["nav.session-prev", "nav.session-next"] as const).map((actionId) => registerGlobalShortcut({
+        actionId,
         priority: 55,
-        allowInEditable: false,
         handler: (event) => {
-          if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-          if (event.key !== "ArrowUp") return;
           if (isBlockedByModal()) return false;
           const visible = store.get(visibleSidebarSessionsAtom);
           if (visible.length === 0) return;
@@ -272,7 +160,7 @@ export function GlobalNavigationShortcuts() {
           const target = findAdjacentVisibleSession(
             visible,
             { id: currentId, profile: routeProfile },
-            -1,
+            actionId === "nav.session-prev" ? -1 : 1,
           );
           if (target) {
             store.set(activeSessionIdAtom, target.id);
@@ -280,69 +168,20 @@ export function GlobalNavigationShortcuts() {
           }
           return true;
         },
-      }),
-
+      })),
       registerGlobalShortcut({
-        id: "nav.session-next",
-        label: "下一条对话",
-        group: "navigation",
-        keys: { mac: "⌥↓", other: "Alt+↓" },
-        priority: 55,
-        allowInEditable: false,
-        handler: (event) => {
-          if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-          if (event.key !== "ArrowDown") return;
-          if (isBlockedByModal()) return false;
-          const visible = store.get(visibleSidebarSessionsAtom);
-          if (visible.length === 0) return;
-          event.preventDefault();
-          const { location: loc, activeProfile: profile, navigate: nav } = latestRef.current;
-          const routeId = extractTaskIdFromPathname(loc.pathname);
-          const currentId = routeId ?? store.get(activeSessionIdAtom);
-          const routeProfile = new URLSearchParams(loc.search).get("profile")?.trim() || profile;
-          const target = findAdjacentVisibleSession(
-            visible,
-            { id: currentId, profile: routeProfile },
-            1,
-          );
-          if (target) {
-            store.set(activeSessionIdAtom, target.id);
-            nav(sessionRoute(target.id, target.profile));
-          }
-          return true;
-        },
-      }),
-
-      // ⌘, (Ctrl+,): open Settings (/common)
-      registerGlobalShortcut({
-        id: "nav.settings",
-        label: "打开设置",
-        group: "navigation",
-        keys: { mac: "⌘,", other: "Ctrl+," },
+        actionId: "nav.settings",
         priority: 65,
-        allowInEditable: true,
-        handler: (event) => {
-          if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
-          if (event.key !== "," && event.code !== "Comma") return;
+        handler: () => {
           if (isBlockedByModal()) return false;
-          event.preventDefault();
           latestRef.current.navigate("/common");
           return true;
         },
       }),
-
-      // ⌘W (Ctrl+W): close right Preview Rail first; leave default close intact when closed
       registerGlobalShortcut({
-        id: "panel.close-preview-rail",
-        label: "关闭右侧预览分栏",
-        group: "panels",
-        keys: { mac: "⌘W", other: "Ctrl+W" },
+        actionId: "panel.close-preview-rail",
         priority: 90,
-        allowInEditable: true,
         handler: (event) => {
-          if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
-          if (event.key.toLowerCase() !== "w") return;
-          if (isTerminalTarget(event.target)) return false;
           if (isBlockedByModal()) return false;
           const { location: loc, activeProfile: profile, confirmApi: confirm } = latestRef.current;
           const openTarget = resolveOpenPreviewRailTarget(loc.pathname, loc.search, profile);
@@ -391,54 +230,24 @@ export function GlobalNavigationShortcuts() {
         },
       }),
 
-      // ⌘/ (Ctrl+/): toggle auto-generated shortcut cheatsheet dialog
-      registerGlobalShortcut({
-        id: "nav.shortcuts-cheatsheet",
-        label: "快捷键速查表",
-        group: "navigation",
-        keys: { mac: "⌘/", other: "Ctrl+/" },
+      ...(["nav.shortcuts-cheatsheet", "nav.shortcuts-question"] as const).map((actionId) => registerGlobalShortcut({
+        actionId,
         priority: 80,
-        allowInEditable: true,
+        allowInOverlay: actionId === "nav.shortcuts-cheatsheet",
         handler: (event) => {
-          if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
-          if (event.key !== "/" && event.code !== "Slash") return;
-          if (isCodeEditorOrTerminalTarget(event.target)) return;
-          const currentlyOpen = store.get(shortcutCheatsheetOpenAtom);
-          if (!currentlyOpen && (store.get(commandPaletteOpenAtom) || hasNonCheatsheetModal())) {
-            return false;
-          }
-          event.preventDefault();
-          store.set(shortcutCheatsheetOpenAtom, !currentlyOpen);
+          if (event.target instanceof Element && event.target.closest(".cm-content")) return false;
+          const open = store.get(shortcutCheatsheetOpenAtom);
+          if (store.get(commandPaletteOpenAtom) || hasBlockingOverlay('[data-testid="shortcut-cheatsheet-dialog"]')) return false;
+          if (actionId === "nav.shortcuts-question" && open) return false;
+          store.set(shortcutCheatsheetOpenAtom, !open);
           return true;
         },
-      }),
-
-      // Layered Escape: dismiss peeking sidebar (z=45) before lower drilldown (25) / right overlay (10),
-      // while still respecting modals, command palette, popovers, menus, and editable inputs.
-      registerGlobalShortcut({
+      })),
+      registerEscapeHandler({
         id: "panel.dismiss-sidebar-peek",
         priority: 30,
-        allowInEditable: false,
         handler: (event) => {
-          if (
-            event.defaultPrevented ||
-            event.key !== "Escape" ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.altKey ||
-            event.shiftKey
-          ) {
-            return;
-          }
-          if (isEditableTarget(event.target)) return;
-          if (
-            store.get(commandPaletteOpenAtom) ||
-            store.get(shortcutCheatsheetOpenAtom) ||
-            hasBlockingOverlay() ||
-            hasOpenDomOverlay(true)
-          ) {
-            return;
-          }
+          if (isBlockedByModal()) return false;
           if (!store.get(sidebarPeekingAtom)) return;
           event.preventDefault();
           store.set(sidebarPeekingAtom, false);

@@ -1,8 +1,12 @@
+import { useOptionalConfirm } from "@/lib/use-confirm";
+import { runtime } from "@/lib/runtime";
+import { previewEditorDirtyAtom } from "@/stores/preview-rail";
+import { useStore } from "jotai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { isOpenFindShortcut, stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
+import { stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
-import type { PreviewPanel } from "@/lib/preview-rail";
+import { UNSAVED_DISCARD_CONFIRM, type PreviewPanel } from "@/lib/preview-rail";
 
 interface UseDetailFindControllerArgs {
   taskId: string | undefined;
@@ -19,6 +23,8 @@ export function useDetailFindController({
   togglePreviewPanel,
   onSessionReset,
 }: UseDetailFindControllerArgs) {
+  const store = useStore();
+  const confirm = useOptionalConfirm();
   const [searchParams, setSearchParams] = useSearchParams();
   const findParam = searchParams.get("find")?.trim() || "";
   const [query, setQuery] = useState(() => findParam);
@@ -81,23 +87,40 @@ export function useDetailFindController({
   }, [findParam, openFindTab, setSearchParams, taskId]);
 
   useEffect(() => {
-    return registerGlobalShortcut({
-      id: "detail.preview-and-find",
-      priority: 50,
-      handler: (event) => {
-        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
-          event.preventDefault();
-          togglePreviewPanel();
-          return true;
-        }
-        if (isOpenFindShortcut(event)) {
-          event.preventDefault();
-          openFindTab();
-          return true;
-        }
-      },
-    });
-  }, [openFindTab, togglePreviewPanel]);
+    let active = true;
+    const switchPanel = (callback: () => void) => {
+      if (previewPanelRef.current !== "files" || !store.get(previewEditorDirtyAtom)) {
+        callback();
+      } else {
+        void confirm?.confirm({
+          title: "放弃未保存的修改？", body: UNSAVED_DISCARD_CONFIRM, confirmLabel: "放弃修改", danger: true,
+        }).then((accepted) => {
+          if (!active || !accepted) return;
+          store.set(previewEditorDirtyAtom, false);
+          callback();
+        });
+      }
+      return true;
+    };
+    const unbind = [
+      registerGlobalShortcut({
+        actionId: "chat.toggle-preview", priority: 50,
+        handler: () => switchPanel(togglePreviewPanel),
+      }),
+      registerGlobalShortcut({
+        actionId: "chat.find", priority: 50,
+        handler: () => switchPanel(openFindTab),
+      }),
+      registerGlobalShortcut({
+        actionId: "panel.terminal", priority: 50,
+        handler: () => {
+          if (runtime.isRemote()) return false;
+          return switchPanel(() => selectPreviewPanel(previewPanelRef.current === "terminal" ? null : "terminal"));
+        },
+      }),
+    ];
+    return () => { active = false; unbind.forEach((unregister) => unregister()); };
+  }, [confirm, openFindTab, selectPreviewPanel, store, taskId, togglePreviewPanel]);
 
   const handleQueryChange = useCallback((next: string) => {
     setQuery(next);

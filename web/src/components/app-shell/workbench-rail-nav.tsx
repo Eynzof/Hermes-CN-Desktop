@@ -1,3 +1,5 @@
+import { useRailShortcuts } from "./use-rail-shortcuts";
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import {
   Fragment,
   useCallback,
@@ -463,14 +465,15 @@ export function WorkbenchRailNav({
   useEffect(() => {
     if (!contextMenu) return;
     const onPointerDown = () => setContextMenu(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setContextMenu(null);
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "rail-nav-context-menu", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="rail-nav-context-menu"]',
+      handler: () => { setContextMenu(null); return true; },
+    });
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      unbindEscape();
     };
   }, [contextMenu]);
 
@@ -622,6 +625,8 @@ export function WorkbenchRailNav({
       navigate(destinationFor(item));
     }
   };
+
+  useRailShortcuts((id) => handlePrimaryClick(RAIL_CORE_DEFS[id]));
 
   const handleDragStart = (event: DragStartEvent) => {
     setDraggingId(event.active.id as RailNavItemId);

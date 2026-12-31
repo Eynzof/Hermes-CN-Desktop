@@ -1,6 +1,8 @@
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { shortcutCheatsheetOpenAtom } from "@/stores/sidebar-collapse";
 import { useEffect, useRef, useState } from "react";
 import { formatOperationError } from "@/lib/error-normalizer";
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import {
   SysShieldOkIcon,
@@ -215,6 +217,7 @@ function ClassicModeSection() {
 }
 
 export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
+  const showShortcuts = useSetAtom(shortcutCheatsheetOpenAtom);
   const [showReasoning, setShowReasoning] = useAtom(showReasoningAtom);
   const [discreteWheelSmooth, setDiscreteWheelSmooth] = useAtom(discreteWheelSmoothAtom);
   const isMac = detectHostOS() === "macos";
@@ -234,6 +237,9 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.rowGroup}>
           <Row label="显示推理过程" sub="在对话中展示模型的思考过程" right={
             <RadioGroup value={showReasoning ? "on" : "off"} options={[{ value: "off", label: "隐藏" }, { value: "on", label: "显示" }]} onChange={(v) => setShowReasoning(v === "on")} />
+          } />
+          <Row label="快捷键" sub={"按 " + getShortcutHint("nav.shortcuts-cheatsheet") + " 查看常用操作。"} right={
+            <Button type="button" variant="outline" onClick={() => showShortcuts(true)}>快捷键速查表</Button>
           } />
           <Row label="发送快捷键" sub="控制对话输入框的提交方式；未触发发送的 Enter 会保留为换行。" right={
             <RadioGroup value={composerSubmitShortcut} options={[{ value: "enter", label: "Enter 发送" }, { value: "ctrl-enter", label: `${composerModifiedEnterLabel()} 发送` }]} onChange={(v) => setComposerSubmitShortcut(v as ComposerSubmitShortcut)} />

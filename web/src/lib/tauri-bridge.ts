@@ -1,3 +1,4 @@
+import { matchesAction } from "./keymap";
 // Tauri v2 IPC bridge.
 //
 // Wraps @tauri-apps/api/core::invoke() calls to match the hermesDesktop API
@@ -733,12 +734,8 @@ async function waitForBootstrap(initial: BootConfig, overlay: BootstrapOverlay):
 //   - Cmd + Option + I  on macOS
 //   - Ctrl + Shift + I  on Windows / Linux
 // The matching hint lives on the About page (web/src/routes/settings.tsx).
-function isDevtoolsShortcut(event: KeyboardEvent): boolean {
-  if (event.key === "F12") return true;
-  if (event.key.toLowerCase() !== "i") return false;
-  const macCombo = event.metaKey && event.altKey;
-  const winCombo = event.ctrlKey && event.shiftKey;
-  return macCombo || winCombo;
+export function isDevtoolsShortcut(event: KeyboardEvent): boolean {
+  return !event.defaultPrevented && matchesAction("app.devtools", event);
 }
 
 let devtoolsShortcutBound = false;

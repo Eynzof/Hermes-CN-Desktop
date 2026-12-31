@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useEffect, useRef, useState } from "react";
 import {
   ChatCopyIcon,
@@ -69,18 +70,15 @@ export function KernelPathPill({
       }
       setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-      }
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "kernel-path-popover", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="kernel-path-popover"]',
+      handler: () => { setOpen(false); return true; },
+    });
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
+      unbindEscape();
     };
   }, [open]);
 

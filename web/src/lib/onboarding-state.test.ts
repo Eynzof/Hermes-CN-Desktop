@@ -155,12 +155,10 @@ describe("onboarding-state persistence", () => {
     expect(getPlatformShortcuts("macos")).toMatchObject({
       paste: "⌘V",
       search: "⌘K",
-      otherOsSearchHint: "Windows 按 Ctrl+K",
     });
     expect(getPlatformShortcuts("windows")).toMatchObject({
       paste: "Ctrl+V",
       search: "Ctrl+K",
-      otherOsSearchHint: "macOS 按 ⌘K",
     });
     expect(getPlatformShortcuts("linux")).toMatchObject({
       paste: "Ctrl+V",

@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import {
   useCallback,
   useEffect,
@@ -199,6 +200,8 @@ export function WorkspacePickerModal({
   useEffect(() => {
     if (!open) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposingKeyboardEvent(event)) return;
+      if (event.key === "Enter" && document.activeElement?.closest("button, [role=button]")) return;
       const focusInsideManualInput = document.activeElement === manualInputRef.current;
       if (event.key === "ArrowDown" && !focusInsideManualInput) {
         event.preventDefault();

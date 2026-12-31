@@ -71,8 +71,8 @@ export function createDemoKanban(nowSec: number): DemoKanbanState {
     ),
     makeDetail({
       id: "demo-k-ready-1",
-      title: "补齐 Windows 下 Ctrl+Shift+E 快捷键冲突单测",
-      body: "核查 Windows WebView2 环境下 Ctrl+Shift+E 是否与输入法热键冲突并补充 Vitest 用例。",
+      title: "补齐 Windows 导出快捷键冲突测试",
+      body: "在 Windows WebView2 中验证导出快捷键是否与输入法冲突，并补充 Vitest 用例。",
       status: "ready",
       assignee: "desktop-dev",
       priority: 1,
@@ -172,7 +172,7 @@ export function createDemoKanban(nowSec: number): DemoKanbanState {
     makeDetail(
       {
         id: "demo-k-review-1",
-        title: "桌面端新增 ⌘⇧E 对话导出快捷键与路径脱敏开关",
+        title: "桌面端新增对话导出快捷键与路径脱敏开关",
         body: "关联对话 demo-dev-feature：已完成快捷键注册、绝对路径脱敏及交互式 HTML 预览。",
         status: "review",
         assignee: "desktop-dev",

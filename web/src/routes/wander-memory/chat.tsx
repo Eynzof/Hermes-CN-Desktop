@@ -1,3 +1,5 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 // ─────────────────────────────────────────────────────────────────────────────
 // routes/wander-memory/chat.tsx — #/wander-memory/chat: streaming chat over
 // /v1/ws with REST fallback (§6.4). Ported from WanderMemory
@@ -53,6 +55,14 @@ function ChatPage() {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
+  useEffect(() => {
+    if (!isStreaming) return;
+    return registerEscapeHandler({
+      id: "memory.cancel", priority: 5, allowInEditable: true,
+      handler: () => { cancel(); return true; },
+    });
+  }, [cancel, isStreaming]);
+
   const submit = () => {
     const q = input.trim();
     if (!q || isStreaming) return;
@@ -64,15 +74,15 @@ function ChatPage() {
   const streamBadge =
     mode === "demo" ? (
       <Badge tone="warning" variant="outline" size="sm">
-        simulated stream
+        模拟回复
       </Badge>
     ) : wsState === "open" ? (
       <Badge tone="success" variant="outline" size="sm">
-        ws streaming
+        实时回复
       </Badge>
     ) : (
       <Badge tone="warning" variant="outline" size="sm">
-        stream unavailable — using REST
+        回复完成后显示
       </Badge>
     );
 
@@ -80,9 +90,9 @@ function ChatPage() {
     <div className={s.page}>
       <div className={s.inner}>
         <div className={s.header}>
-        <span className={s.title}>chat</span>
+        <span className={s.title}>对话</span>
         {streamBadge}
-        <span className={s.hint}>Esc cancels client-side · LLM · ~seconds</span>
+        <span className={s.hint}>按 Esc 停止接收回复</span>
         <span className={s.spacer} />
         <Button
           type="button"
@@ -98,7 +108,7 @@ function ChatPage() {
       <div ref={scrollRef} className={s.feed}>
         {messages.length === 0 ? (
           <p className={s.empty}>
-            ask something — the reply is grounded on LLM-generated keywords + lexical recall
+            输入问题，助手会参考相关记忆回答。
           </p>
         ) : (
           messages.map((msg, i) => (
@@ -126,9 +136,9 @@ function ChatPage() {
                   msg.dreamed && msg.dreamed.length > 0 ? (
                     <div className={s.grounding}>
                       <div className={s.keywords}>
-                        keywords: {msg.dreamed.join(" · ")}
+                        关键词：{msg.dreamed.join(" · ")}
                         {msg.groundedCount !== undefined
-                          ? ` → grounded on ${msg.groundedCount} memories`
+                          ? ` · 参考了 ${msg.groundedCount} 条记忆`
                           : ""}
                       </div>
                       {msg.groundedSnippets && msg.groundedSnippets.length > 0 ? (
@@ -141,7 +151,7 @@ function ChatPage() {
                     </div>
                   ) : (
                     <div className={s.groundingPlain}>
-                      grounded on plain lexical recall (keyword parse failed)
+                      未能提取关键词，已按原文查找相关记忆。
                     </div>
                   )
                 ) : null}
@@ -156,12 +166,12 @@ function ChatPage() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposingKeyboardEvent(e)) return;
             if (e.key === "Enter") submit();
-            if (e.key === "Escape" && isStreaming) cancel();
           }}
           disabled={isStreaming}
           placeholder={
-            isStreaming ? "waiting for reply… (Esc to cancel client-side)" : "type a message…"
+            isStreaming ? "等待回复中，按 Esc 停止接收" : "输入消息…"
           }
           mono
         />
@@ -183,7 +193,7 @@ function ChatPage() {
 
 export function WanderMemoryChatRoute() {
   return (
-    <WanderMemoryLayout title="对话" sub="MemOS · Chat">
+    <WanderMemoryLayout title="对话" sub="记忆对话">
       <ChatPage />
     </WanderMemoryLayout>
   );

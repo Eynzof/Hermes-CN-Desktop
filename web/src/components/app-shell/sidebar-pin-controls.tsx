@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useEffect, useState, type MouseEvent } from "react";
 import { ChatPinIcon, ChatPinOffIcon } from "@hermes/icons";
 import {
@@ -70,14 +71,15 @@ export function useSidebarPinContextMenu() {
   useEffect(() => {
     if (!menu) return;
     const onPointerDown = () => setMenu(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenu(null);
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "sidebar-pin-context-menu", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="sidebar-pin-context-menu"]',
+      handler: () => { setMenu(null); return true; },
+    });
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      unbindEscape();
     };
   }, [menu]);
 

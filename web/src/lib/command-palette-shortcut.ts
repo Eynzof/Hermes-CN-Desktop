@@ -1,3 +1,4 @@
+import { matchesAction } from "./keymap";
 import { detectHostOS, type HostOS } from "./runtime";
 import { isTerminalTarget } from "./shortcut-registry";
 
@@ -28,29 +29,6 @@ export function isCommandPaletteShortcut(
   event: CommandPaletteShortcutEvent,
   hostOS: HostOS = detectHostOS(),
 ): boolean {
-  if (event.isComposing || event.key === "Process" || event.keyCode === 229) {
-    return false;
-  }
-  if (event.altKey) return false;
-
-  const key = event.key.toLowerCase();
-  const isMac = hostOS === "macos";
-
-  // ⌘⇧P (macOS) / Ctrl+Shift+P (Win/Linux) works everywhere, including inside terminal.
-  if (key === "p" && event.shiftKey) {
-    return isMac
-      ? Boolean(event.metaKey && !event.ctrlKey)
-      : Boolean(event.ctrlKey && !event.metaKey);
-  }
-
-  if (key !== "k" || event.shiftKey) return false;
-
-  // Inside terminal, both ⌘K (clear) and Ctrl+K (Readline kill-line) belong to terminal/shell.
-  if (isTerminalTarget(event.target ?? null)) {
-    return false;
-  }
-
-  return isMac
-    ? Boolean(event.metaKey && !event.ctrlKey)
-    : Boolean(event.ctrlKey && !event.metaKey);
+  return matchesAction("command-palette.alternate", event, hostOS) ||
+    (!isTerminalTarget(event.target ?? null) && matchesAction("command-palette.toggle", event, hostOS));
 }

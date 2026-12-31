@@ -40,7 +40,7 @@ export const FEATURES = {
     defaultOn: true,
     title: "侧栏折叠边缘窥视",
     description: "折叠侧边栏后，将鼠标移至窗口左边缘可临时浮出侧边栏，移出后自动收回。",
-    revertNote: "关闭后立即恢复原有行为，仅通过 ⌘\\ / Ctrl+\\ 展开或折叠。",
+    revertNote: "关闭后仍可用侧边栏按钮或快捷键展开和折叠。",
   },
 } as const satisfies Record<string, FeatureSpec>;
 
