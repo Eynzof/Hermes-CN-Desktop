@@ -5,8 +5,21 @@
 }
 
 .imageWrap a,
+.imageWrap button,
 .imageWrap img {
   -webkit-user-drag: none;
+}
+
+.imageTrigger {
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  cursor: zoom-in;
+  transition: border-color 0.14s ease;
+}
+
+.imageTrigger:focus-visible {
+  border-color: var(--h-accent-border);
 }
 
 .copyImageBtn {

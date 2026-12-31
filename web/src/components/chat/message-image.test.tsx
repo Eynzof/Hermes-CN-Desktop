@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
 import path from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaProfileContext, MessageImage } from "./message-image";
+import { MarkdownText } from "./markdown-renderer";
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { resetVersionCheck } from "@/lib/version-check";
 import { EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
 
@@ -37,9 +39,15 @@ it("loads a relative media URL through Tauri IPC without honoring an embedded fo
   }));
   const readFileDataUrl = vi.fn();
   window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
-  render(<MessageImage image={{ url: "/api/media/file?path=%2Froot%2Fuploads%2Fa%2520b.png&profile=other" }} />);
+  const { container } = render(
+    <MessageImage image={{ url: "/api/media/file?path=%2Froot%2Fuploads%2Fa%2520b.png&profile=other", alt: "网关图片" }} />,
+  );
   expect(screen.queryByRole("img")).toBeNull();
   expect((await screen.findByRole("img")).getAttribute("src")).toBe(data);
+  expect(container.querySelector("a")).toBeNull();
+  fireEvent.click(screen.getByTestId("message-image-trigger"));
+  const lightbox = await screen.findByTestId("artifact-image-lightbox");
+  expect(within(lightbox).getByRole("img", { name: "网关图片" }).getAttribute("src")).toBe(data);
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/media?path=%2Froot%2Fuploads%2Fa%2520b.png" }));
   expect(readFileDataUrl).not.toHaveBeenCalled();
 });
@@ -94,13 +102,18 @@ describe("MessageImage original image copy", () => {
     render(<MessageImage image={{ url: PNG_DATA_URL, alt: "架构图" }} />);
 
     const copyBtn = screen.getByTestId("message-image-copy-btn");
+    const triggerBtn = screen.getByTestId("message-image-trigger");
     expect(copyBtn.textContent).toContain("复制原图");
+    expect(triggerBtn.contains(copyBtn)).toBe(false);
+    expect(copyBtn.contains(triggerBtn)).toBe(false);
+    expect(triggerBtn.parentElement).toBe(copyBtn.parentElement);
 
     fireEvent.click(copyBtn);
 
     await waitFor(() => {
       expect(write).toHaveBeenCalledTimes(1);
     });
+    expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull();
     const item = writtenItems[0] as FakeClipboardItem;
     const blob = await Promise.resolve(item.data["image/png"]!);
     expect(blob).toBeInstanceOf(Blob);
@@ -116,20 +129,151 @@ describe("MessageImage original image copy", () => {
     });
   });
 
-  it("disables native dragging on both the image frame link and img element to prevent accidental composer drop errors", () => {
+  it("disables native dragging on both the image trigger button and img element to prevent accidental composer drop errors", () => {
     const { container } = render(<MessageImage image={{ url: PNG_DATA_URL, alt: "防误拖图片" }} />);
 
-    const link = container.querySelector("a");
+    expect(container.querySelector("a")).toBeNull();
+    const trigger = screen.getByTestId("message-image-trigger");
     const img = screen.getByRole("img", { name: "防误拖图片" });
 
-    expect(link?.getAttribute("draggable")).toBe("false");
+    expect(trigger.getAttribute("draggable")).toBe("false");
     expect(img.getAttribute("draggable")).toBe("false");
 
-    const dragEvent = new Event("dragstart", { bubbles: true, cancelable: true });
-    img.dispatchEvent(dragEvent);
-    expect(dragEvent.defaultPrevented).toBe(true);
+    const triggerDrag = new Event("dragstart", { bubbles: true, cancelable: true });
+    trigger.dispatchEvent(triggerDrag);
+    expect(triggerDrag.defaultPrevented).toBe(true);
+
+    const imgDrag = new Event("dragstart", { bubbles: true, cancelable: true });
+    img.dispatchEvent(imgDrag);
+    expect(imgDrag.defaultPrevented).toBe(true);
 
     const css = fs.readFileSync(path.resolve(import.meta.dirname, "message-image.module.css"), "utf8");
     expect(css).toContain("-webkit-user-drag: none;");
+    expect(css).not.toContain("box-shadow");
+  });
+});
+
+describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
+  it("opens ImageLightbox on click, Enter, and Space without bare <a target=_blank>, closes via close/backdrop/Esc, and restores focus without triggering lower Escape handlers", async () => {
+    const outerClick = vi.fn();
+    const lowerEsc = vi.fn(() => true);
+    const unsubEsc = registerEscapeHandler({
+      id: "test.message-image-esc-guard",
+      priority: -100,
+      allowInEditable: true,
+      handler: lowerEsc,
+    });
+
+    try {
+      const { container } = render(
+        <div onClick={outerClick}>
+          <MessageImage image={{ url: PNG_DATA_URL, alt: "架构示意图" }} />
+        </div>,
+      );
+
+      expect(container.querySelector('a[target="_blank"]')).toBeNull();
+      const trigger = screen.getByTestId("message-image-trigger");
+      expect(trigger.tagName).toBe("BUTTON");
+
+      // 1. Click opens ImageLightbox with identical src, does not bubble click
+      fireEvent.click(trigger);
+      expect(outerClick).not.toHaveBeenCalled();
+      const dialog = await screen.findByTestId("artifact-image-lightbox");
+      const previewImg = within(dialog).getByRole("img", { name: "架构示意图" });
+      expect(previewImg.getAttribute("src")).toBe(PNG_DATA_URL);
+
+      // Zoom in / reset controls work inside Lightbox
+      fireEvent.click(within(dialog).getByRole("button", { name: "放大图片" }));
+      expect(within(dialog).getByText("125%")).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "重置" }));
+      expect(within(dialog).getByText("100%")).toBeTruthy();
+
+      // Clicking the image itself inside Lightbox stage does NOT close it
+      fireEvent.click(previewImg);
+      expect(screen.getByTestId("artifact-image-lightbox")).toBeTruthy();
+
+      // Closing via close button restores focus to trigger (even after Radix setTimeout(0))
+      fireEvent.click(within(dialog).getByRole("button", { name: "关闭全屏预览" }));
+      await waitFor(() => expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull());
+      await new Promise((r) => setTimeout(r, 10));
+      expect(document.activeElement).toBe(trigger);
+
+      // 2. Keyboard Enter opens Lightbox; clicking backdrop closes it and restores focus
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      const dialogAfterEnter = await screen.findByTestId("artifact-image-lightbox");
+      const stageBackdrop = within(dialogAfterEnter).getByTestId("lightbox-stage-backdrop");
+      fireEvent.click(stageBackdrop);
+      await waitFor(() => expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull());
+      await new Promise((r) => setTimeout(r, 10));
+      expect(document.activeElement).toBe(trigger);
+
+      // 3. Keyboard Space opens Lightbox; Escape closes Lightbox without firing lower Escape handler and restores focus
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: " " });
+      const dialogAfterSpace = await screen.findByTestId("artifact-image-lightbox");
+      fireEvent.keyDown(dialogAfterSpace, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull());
+      await new Promise((r) => setTimeout(r, 10));
+      expect(lowerEsc).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      unsubEsc();
+    }
+  });
+
+  it("does not render a dead <a target=_blank> for failed data: images, while keeping external http(s) fallback links", () => {
+    const { container, rerender } = render(
+      <MessageImage image={{ url: PNG_DATA_URL, alt: "损坏内联图" }} />,
+    );
+
+    fireEvent.error(screen.getByRole("img", { name: "损坏内联图" }));
+    expect(screen.getByRole("alert").textContent).toContain("图片加载失败");
+    expect(container.querySelector("a")).toBeNull();
+
+    rerender(<MessageImage image={{ url: "blob:https://example.test/expired-id", alt: "失效临时图" }} />);
+    fireEvent.error(screen.getByRole("img", { name: "失效临时图" }));
+    expect(screen.getByRole("alert").textContent).toContain("图片加载失败");
+    expect(container.querySelector("a")).toBeNull();
+
+    rerender(<MessageImage image={{ url: "https://example.test/broken.png", alt: "坏外链图" }} />);
+    fireEvent.error(screen.getByRole("img", { name: "坏外链图" }));
+    const fallbackLink = container.querySelector('a[href="https://example.test/broken.png"]');
+    expect(fallbackLink).not.toBeNull();
+    expect(fallbackLink?.getAttribute("target")).toBe("_blank");
+    expect(fallbackLink?.textContent).toBe("打开原图");
+  });
+
+  it("avoids nested interactive elements and dual zoom+navigation for Markdown linked images while keeping standalone Markdown images zoomable", async () => {
+    const { container, rerender } = render(
+      <MarkdownText text="[![文档截图](https://example.test/doc.png)](https://example.test/docs)" />,
+    );
+
+    const outerLink = container.querySelector('a[href="https://example.test/docs"]');
+    expect(outerLink).not.toBeNull();
+    expect(outerLink?.querySelector("button")).toBeNull();
+    expect(outerLink?.querySelector("a")).toBeNull();
+
+    const linkedImg = screen.getByRole("img", { name: "文档截图" });
+    expect(linkedImg.getAttribute("draggable")).toBe("false");
+    const linkedDrag = new Event("dragstart", { bubbles: true, cancelable: true });
+    linkedImg.dispatchEvent(linkedDrag);
+    expect(linkedDrag.defaultPrevented).toBe(true);
+    fireEvent.click(linkedImg);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull();
+
+    // Even if a linked remote image fails to load, fallback must not nest <a> inside <a>.
+    fireEvent.error(linkedImg);
+    expect(container.querySelector("a a")).toBeNull();
+
+    // Standalone Markdown image has no <a> wrapper and opens ImageLightbox on click.
+    rerender(<MarkdownText text="![独立截图](https://example.test/standalone.png)" />);
+    expect(container.querySelector("a")).toBeNull();
+    fireEvent.click(screen.getByTestId("message-image-trigger"));
+    const dialog = await screen.findByTestId("artifact-image-lightbox");
+    expect(within(dialog).getByRole("img", { name: "独立截图" }).getAttribute("src")).toBe(
+      "https://example.test/standalone.png",
+    );
   });
 });
