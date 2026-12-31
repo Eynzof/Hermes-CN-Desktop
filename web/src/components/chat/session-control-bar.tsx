@@ -10,6 +10,7 @@ import s from "./session-control-bar.module.css";
 
 export interface SessionControlBarProps {
   controller: SessionControlController | null | undefined;
+  scopeKey?: string;
   disabled?: boolean;
   defaultExpanded?: boolean;
 }
@@ -29,12 +30,24 @@ function useLiveNowSec(active: boolean): number {
 
 export function SessionControlBar({
   controller,
+  scopeKey,
   disabled = false,
   defaultExpanded = false,
 }: SessionControlBarProps) {
+  const effectiveScopeKey = scopeKey ?? controller?.scopeKey ?? "";
+  const [trackedScopeKey, setTrackedScopeKey] = useState(effectiveScopeKey);
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [confirmStop, setConfirmStop] = useState(false);
   const [newSubgoal, setNewSubgoal] = useState("");
+
+  // Synchronously reset local UI state (armed stop confirmation, subgoal draft, drawer)
+  // when switching directly from one non-empty session to another.
+  if (effectiveScopeKey !== trackedScopeKey) {
+    setTrackedScopeKey(effectiveScopeKey);
+    setExpanded(defaultExpanded);
+    setConfirmStop(false);
+    setNewSubgoal("");
+  }
 
   const snapshot = controller?.snapshot ?? null;
   const goal = snapshot?.goal ?? null;

@@ -193,7 +193,8 @@ export function resolveComposerSlashCandidates(params: {
     const base = params.filterCatalog(params.catalogCommands, params.query);
     if (!btwMatches || base.some((c) => c.token === "btw")) return base;
     const insertAt = base.findIndex((c) => c.token !== "goal" && c.token !== "loop");
-    if (insertAt <= 0) return [btwEntry, ...base];
+    if (insertAt === -1) return [...base, btwEntry];
+    if (insertAt === 0) return [btwEntry, ...base];
     return [...base.slice(0, insertAt), btwEntry, ...base.slice(insertAt)];
   }
   return filterComposerCommands(params.query, {

@@ -515,5 +515,14 @@ describe("parseSlashExecution", () => {
       name: "loop",
       arg: "5m 巡检构建日志 --until 全部绿灯",
     });
+
+    // P2: /goal and /loop require an existing session and stay hidden in new-chat composers.
+    const newChatCatalog = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: false,
+    });
+    const newChatTokens = newChatCatalog.map((item) => item.token);
+    expect(newChatTokens).not.toContain("goal");
+    expect(newChatTokens).not.toContain("loop");
   });
 });

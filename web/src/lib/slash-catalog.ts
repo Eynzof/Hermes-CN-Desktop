@@ -96,6 +96,7 @@ export const CORE_SLASH_COMMANDS_ZH: Readonly<Record<string, CoreCommandMetaZh>>
     argsHint: "<目标说明>",
     group: "目标与循环",
     templates: GOAL_SLASH_TEMPLATES,
+    requiresSession: true,
     priority: 0.1,
   },
   loop: {
@@ -106,6 +107,7 @@ export const CORE_SLASH_COMMANDS_ZH: Readonly<Record<string, CoreCommandMetaZh>>
     argsHint: "[间隔] <任务>",
     group: "目标与循环",
     templates: LOOP_SLASH_TEMPLATES,
+    requiresSession: true,
     priority: 0.2,
   },
   [SKILL_NAMESPACE]: {

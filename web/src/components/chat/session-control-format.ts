@@ -51,20 +51,21 @@ export function formatIntervalLabel(seconds: number, mode?: string): string {
 export function resolveCadenceKey(
   loop: LoopSnapshot | null,
   heartbeat: HeartbeatSnapshot | null,
-): CadenceOptionKey {
+): CadenceOptionKey | null {
   if (loop && loop.status !== "done") {
     if (loop.mode === "self_paced") return "self_paced";
     if (loop.interval_seconds === 60) return "60";
     if (loop.interval_seconds === 300) return "300";
     if (loop.interval_seconds === 900) return "900";
     if (loop.interval_seconds === 1800) return "1800";
-    return "300";
+    return null;
   }
   if (heartbeat) {
     if (heartbeat.interval_seconds === 60) return "60";
     if (heartbeat.interval_seconds === 300) return "300";
     if (heartbeat.interval_seconds === 900) return "900";
     if (heartbeat.interval_seconds === 1800) return "1800";
+    return null;
   }
   return "off";
 }

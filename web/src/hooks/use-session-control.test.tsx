@@ -294,4 +294,91 @@ describe("useSessionControl", () => {
     expect(result.current.error).toBeNull();
     expect(result.current.hasControl).toBe(false);
   });
+
+  it("P0: invokes onDispatchSend with exact sessionId and message when goal.resume returns dispatch type=send", async () => {
+    const paused = makeGoalSnapshot("继续推进网关改造");
+    paused.goal!.status = "paused";
+    const resumed = makeGoalSnapshot("继续推进网关改造");
+    const onDispatchSend = vi.fn().mockResolvedValue(undefined);
+
+    mockRequest
+      .mockResolvedValueOnce({ control: paused })
+      .mockResolvedValueOnce({
+        control: resumed,
+        dispatch: {
+          type: "send",
+          output: null,
+          notice: null,
+          message: "[Continuing toward your standing goal]\nGoal: 继续推进网关改造",
+          display: "▶ Resuming goal",
+        },
+      });
+
+    const { result } = renderHook(
+      () =>
+        useSessionControl({
+          sessionId: "sess-resume-1",
+          ownerProfile: "default",
+          onDispatchSend,
+        }),
+      { wrapper: makeWrapper() },
+    );
+
+    await waitFor(() => expect(result.current.snapshot?.goal?.status).toBe("paused"));
+
+    await act(async () => {
+      await result.current.resumeGoal();
+    });
+
+    expect(onDispatchSend).toHaveBeenCalledTimes(1);
+    expect(onDispatchSend).toHaveBeenCalledWith({
+      sessionId: "sess-resume-1",
+      message: "[Continuing toward your standing goal]\nGoal: 继续推进网关改造",
+      display: "▶ Resuming goal",
+    });
+  });
+
+  it("P2: synchronously blocks same-frame double clicks so subgoal.remove only fires once", async () => {
+    const initial = makeGoalSnapshot("防连点删除");
+    initial.goal!.subgoals = ["第一项", "第二项"];
+
+    let resolveRemove!: (v: unknown) => void;
+    const removePromise = new Promise((resolve) => {
+      resolveRemove = resolve;
+    });
+
+    mockRequest
+      .mockResolvedValueOnce({ control: initial })
+      .mockReturnValueOnce(removePromise);
+
+    const { result } = renderHook(
+      () => useSessionControl({ sessionId: "sess-dbl", ownerProfile: "default" }),
+      { wrapper: makeWrapper() },
+    );
+
+    await waitFor(() => expect(result.current.snapshot?.goal?.subgoals).toHaveLength(2));
+
+    // Fire two removeSubgoal calls synchronously in the exact same tick before any re-render!
+    let p1!: Promise<boolean>;
+    let p2!: Promise<boolean>;
+    act(() => {
+      p1 = result.current.removeSubgoal(1);
+      p2 = result.current.removeSubgoal(1);
+    });
+
+    expect(mockRequest).toHaveBeenCalledTimes(2); // 1 read + strictly 1 remove
+    expect(await p2).toBe(false);
+
+    await act(async () => {
+      resolveRemove({
+        control: {
+          ...initial,
+          goal: { ...initial.goal!, subgoals: ["第二项"] },
+          revision: "rev-after-1-rm",
+        },
+        dispatch: { type: "exec", output: "Removed", notice: null, message: null, display: null },
+      });
+      expect(await p1).toBe(true);
+    });
+  });
 });

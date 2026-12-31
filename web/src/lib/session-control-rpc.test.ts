@@ -265,4 +265,113 @@ describe("session-control-rpc", () => {
     expect(isControlMethodUnsupportedError(new Error("unknown method: session.control.read"))).toBe(true);
     expect(isControlMethodUnsupportedError(new GatewayRpcError(4004, "bad args"))).toBe(false);
   });
+
+  it("P1-3: preserves --later --forever when updating a goal quiet heartbeat interval a second time", async () => {
+    const goalWithQuietLoop: SessionControlSnapshot = {
+      ...SAMPLE_SNAPSHOT,
+      loop: {
+        ...SAMPLE_SNAPSHOT.loop!,
+        interval_seconds: 300,
+        current_delay: 300,
+        times: 0,
+        max_ticks: 0,
+      },
+    };
+    mockRequest
+      .mockResolvedValueOnce({ type: "exec", output: "Loop updated to 15m" })
+      .mockResolvedValueOnce({
+        control: {
+          ...goalWithQuietLoop,
+          loop: { ...goalWithQuietLoop.loop!, interval_seconds: 900, current_delay: 900 },
+          revision: "rev-15m-quiet",
+        },
+      });
+
+    const res = await requestSetLoopCadence("sess-1", "900", goalWithQuietLoop);
+    expect(mockRequest).toHaveBeenNthCalledWith(1, "command.dispatch", {
+      session_id: "sess-1",
+      name: "loop",
+      arg: "15m 检查后台测试状态 --later --forever --until 测试全部通过",
+    });
+    expect(res.control.loop?.interval_seconds).toBe(900);
+  });
+
+  it("P1-3: rejects when /loop dispatch fails or control.loop does not update, without clearing legacy heartbeat", async () => {
+    const withLegacyHeartbeat: SessionControlSnapshot = {
+      goal: SAMPLE_SNAPSHOT.goal,
+      loop: null,
+      heartbeat: {
+        prompt: "旧心跳巡检",
+        status: "active",
+        interval_seconds: 300,
+        created_at: 1735600000,
+        last_fired_at: 1735600300,
+        fire_count: 2,
+      },
+      revision: "rev-hb-1",
+      updated_at: 1735600300,
+    };
+
+    mockRequest.mockResolvedValueOnce({
+      type: "exec",
+      output: "/loop: interval too small (min 60s)",
+    });
+
+    await expect(
+      requestSetLoopCadence("sess-1", "60", withLegacyHeartbeat),
+    ).rejects.toThrow(/\/loop:/);
+    // Must NOT call heartbeat.clear or report success!
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+
+    // Also reject when command.dispatch returns empty output but session.control.read shows unchanged interval
+    mockRequest.mockReset();
+    mockRequest
+      .mockResolvedValueOnce({ type: "exec", output: "" })
+      .mockResolvedValueOnce({ control: withLegacyHeartbeat });
+
+    await expect(
+      requestSetLoopCadence("sess-1", "900", withLegacyHeartbeat),
+    ).rejects.toThrow(/未生效|未能更新/);
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it("P1-3: mode=off stops BOTH loop and legacy heartbeat when both coexist", async () => {
+    const bothPresent: SessionControlSnapshot = {
+      ...SAMPLE_SNAPSHOT,
+      heartbeat: {
+        prompt: "旧心跳",
+        status: "active",
+        interval_seconds: 300,
+        created_at: 1735600000,
+        last_fired_at: 1735600300,
+        fire_count: 1,
+      },
+    };
+
+    mockRequest
+      .mockResolvedValueOnce({
+        control: { ...bothPresent, loop: null, revision: "rev-no-loop" },
+        dispatch: { type: "exec", output: "Stopped loop", notice: null, message: null, display: null },
+      })
+      .mockResolvedValueOnce({
+        control: { ...bothPresent, loop: null, heartbeat: null, revision: "rev-no-both" },
+        dispatch: { type: "exec", output: "Cleared heartbeat", notice: null, message: null, display: null },
+      });
+
+    const result = await requestSetLoopCadence("sess-1", "off", bothPresent);
+    expect(mockRequest).toHaveBeenNthCalledWith(
+      1,
+      "session.control",
+      { session_id: "sess-1", action: "loop.stop" },
+      { timeoutMs: 15_000 },
+    );
+    expect(mockRequest).toHaveBeenNthCalledWith(
+      2,
+      "session.control",
+      { session_id: "sess-1", action: "heartbeat.clear" },
+      { timeoutMs: 15_000 },
+    );
+    expect(result.control.loop).toBeNull();
+    expect(result.control.heartbeat).toBeNull();
+  });
 });

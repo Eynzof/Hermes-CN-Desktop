@@ -1086,12 +1086,45 @@ export function GooseComposer({
     !isBig && sessionControl === undefined
       ? (subagents?.sessionId || transitionSessionId)
       : undefined;
+  const liveControlSessionIdRef = useRef(liveControlSessionId);
+  liveControlSessionIdRef.current = liveControlSessionId;
+  const dispatchSessionControlSend = useCallback(
+    async (dispatch: { sessionId: string; message: string; display?: string | null }) => {
+      if (dispatch.sessionId !== (liveControlSessionIdRef.current?.trim() || "")) return;
+      if (!onSend || disabled) {
+        throw new Error("当前会话暂无法发送续跑指令");
+      }
+      if (onBeforeSend && onBeforeSend() === false) {
+        throw new Error("当前会话暂不支持立即发送续跑指令");
+      }
+      if (loading && !busySubmitMode) {
+        throw new Error("当前回复正在进行中，目标状态已恢复，请待本轮结束后继续");
+      }
+      const payload: ComposerSubmitPayload = {
+        text: dispatch.message,
+        attachments: [],
+        workspacePath: workspacePath.trim() || undefined,
+        modelSelection: selectedModelRef.current ?? undefined,
+        reasoningEffort: reasoningPicker?.value ?? undefined,
+        ...(loading && busySubmitMode ? { deliveryMode: "queue" } : {}),
+      };
+      await onSend(payload, { updateAttachment: () => {} });
+      return loading && busySubmitMode
+        ? { feedback: "已恢复目标，已加入队列待本轮结束后自动续跑" }
+        : undefined;
+    },
+    [busySubmitMode, disabled, loading, onBeforeSend, onSend, reasoningPicker?.value, workspacePath],
+  );
   const internalSessionControl = useSessionControl({
     sessionId: liveControlSessionId,
     ownerProfile: subagents?.ownerProfile ?? voiceProfile,
     enabled: Boolean(liveControlSessionId),
+    onDispatchSend: dispatchSessionControlSend,
   });
   const activeSessionControl = sessionControl !== undefined ? sessionControl : internalSessionControl;
+  const controlBarScopeKey =
+    activeSessionControl?.scopeKey ||
+    `${subagents?.ownerProfile ?? voiceProfile ?? ""}\0${liveControlSessionId || draftScopeKey || ""}`;
 
   const commitCommandSelection = (candidate: SlashCommandEntry) => {
     if (!slashToken) return;
@@ -1577,7 +1610,12 @@ export function GooseComposer({
         <ComposerPeerCapsules telemetry={telemetry} subagents={subagents} />
       ) : null}
       {!isBig ? (
-        <SessionControlBar controller={activeSessionControl} disabled={disabled} />
+        <SessionControlBar
+          key={controlBarScopeKey}
+          scopeKey={controlBarScopeKey}
+          controller={activeSessionControl}
+          disabled={disabled}
+        />
       ) : null}
       <div
         ref={composerBoxRef}

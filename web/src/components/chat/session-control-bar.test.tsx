@@ -12,6 +12,7 @@ function makeController(
   overrides: Partial<SessionControlController> = {},
 ): SessionControlController {
   return {
+    scopeKey: "default\0sess-default",
     snapshot,
     hasControl: Boolean(snapshot && (snapshot.goal || snapshot.loop || snapshot.heartbeat)),
     loading: false,
@@ -215,5 +216,82 @@ describe("SessionControlBar", () => {
     expect(doneCard.textContent).toContain("4 项回归全部通过");
     fireEvent.click(screen.getByRole("button", { name: "重新激活" }));
     expect(doneCtrl.resumeGoal).toHaveBeenCalledTimes(1);
+  });
+
+  it("P1-1: resets armed confirmStop, subgoal draft, and expanded state when switching non-empty session A to non-empty session B", () => {
+    const ctrlA = makeController(RUNNING_GOAL_SNAPSHOT, { scopeKey: "default\0sess-a" } as Partial<SessionControlController>);
+    const ctrlB = makeController(
+      {
+        ...RUNNING_GOAL_SNAPSHOT,
+        goal: { ...RUNNING_GOAL_SNAPSHOT.goal!, title: "会话 B 的目标" },
+        revision: "rev-b",
+      },
+      { scopeKey: "default\0sess-b" } as Partial<SessionControlController>,
+    );
+
+    const { rerender } = render(<SessionControlBar controller={ctrlA} />);
+    fireEvent.click(screen.getByRole("button", { name: "展开" }));
+    const inputA = screen.getByPlaceholderText("新增子目标，按回车添加…") as HTMLInputElement;
+    fireEvent.change(inputA, { target: { value: "只属于 A 的草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    expect(screen.getByRole("button", { name: "确认停止目标" })).toBeTruthy();
+
+    // Switch directly to non-empty session B
+    rerender(<SessionControlBar controller={ctrlB} />);
+    expect(screen.getByTestId("goal-collapsed-bar").textContent).toContain("会话 B 的目标");
+    expect(screen.queryByRole("button", { name: "确认停止目标" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "确认停止" })).toBeNull();
+
+    // Expanding B must have an empty subgoal draft input
+    fireEvent.click(screen.getByRole("button", { name: "展开" }));
+    const inputB = screen.getByPlaceholderText("新增子目标，按回车添加…") as HTMLInputElement;
+    expect(inputB.value).toBe("");
+  });
+
+  it("P1-3 & P2: leaves all preset cadence pills unpressed for custom intervals and uses two-step stop confirmation in expanded HeartbeatOnlyControlUnit", () => {
+    const customLoopCtrl = makeController({
+      goal: null,
+      loop: {
+        ...RUNNING_GOAL_SNAPSHOT.loop!,
+        interval_seconds: 600,
+        current_delay: 600,
+      },
+      heartbeat: null,
+      revision: "rev-10m",
+      updated_at: Math.floor(Date.now() / 1000),
+    });
+
+    const { rerender } = render(<SessionControlBar controller={customLoopCtrl} defaultExpanded />);
+    const pressedBtns = screen
+      .getAllByRole("button")
+      .filter((btn) => btn.getAttribute("aria-pressed") === "true");
+    expect(pressedBtns).toHaveLength(0);
+
+    const hbCtrl = makeController({
+      goal: null,
+      loop: null,
+      heartbeat: {
+        prompt: "每 10 分钟检查一次任务健康",
+        status: "active",
+        interval_seconds: 600,
+        created_at: Math.floor(Date.now() / 1000) - 120,
+        last_fired_at: Math.floor(Date.now() / 1000) - 60,
+        fire_count: 3,
+      },
+      revision: "rev-hb-10m",
+      updated_at: Math.floor(Date.now() / 1000),
+    });
+    rerender(<SessionControlBar controller={hbCtrl} defaultExpanded />);
+    expect(screen.getByTestId("heartbeat-expanded-drawer")).toBeTruthy();
+    const hbPressed = screen
+      .getAllByRole("button")
+      .filter((btn) => btn.getAttribute("aria-pressed") === "true");
+    expect(hbPressed).toHaveLength(0);
+
+    // Two-step stop confirmation in expanded Heartbeat drawer
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    expect(hbCtrl.clearHeartbeat).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认停止心跳" }));
+    expect(hbCtrl.clearHeartbeat).toHaveBeenCalledTimes(1);
   });
 });

@@ -241,6 +241,7 @@
   right: 0;
   bottom: 0;
   height: 0;
+  box-sizing: content-box;
   border-top: 2px solid var(--h-line-soft);
   pointer-events: none;
 }
@@ -248,10 +249,12 @@
 .barProgressFill {
   position: absolute;
   left: 0;
-  top: 0;
+  bottom: 0;
   height: 0;
+  box-sizing: content-box;
   border-top: 2px solid var(--h-ok-dot);
   transition: width 0.2s ease;
+  pointer-events: none;
 }
 
 .barProgressFill[data-state="paused"],

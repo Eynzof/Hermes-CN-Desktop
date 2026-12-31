@@ -19,13 +19,27 @@ import {
 } from "@/lib/session-control-rpc";
 import { gwConnectionAtom } from "@/stores/chat";
 
+export interface SessionControlDispatchSend {
+  sessionId: string;
+  message: string;
+  display?: string | null;
+}
+
 export interface UseSessionControlOptions {
   sessionId?: string | null;
   ownerProfile?: string | null;
   enabled?: boolean;
+  /**
+   * Called when Core returns `dispatch: { type: "send", message }` (e.g. `goal.resume`)
+   * so the host composer submits or queues the continuation prompt into the live session.
+   */
+  onDispatchSend?: (
+    dispatch: SessionControlDispatchSend,
+  ) => void | { feedback?: string } | Promise<void | { feedback?: string }>;
 }
 
 export interface SessionControlController {
+  scopeKey: string;
   snapshot: SessionControlSnapshot | null;
   hasControl: boolean;
   loading: boolean;
@@ -152,6 +166,7 @@ export function useSessionControl({
   sessionId,
   ownerProfile,
   enabled = true,
+  onDispatchSend,
 }: UseSessionControlOptions): SessionControlController {
   const connectionState = useAtomValue(gwConnectionAtom);
   const cleanSessionId = enabled ? (sessionId?.trim() || "") : "";
@@ -172,11 +187,12 @@ export function useSessionControl({
   const mutationSeqRef = useRef(0);
   const activeScopeKeyRef = useRef(scopeKey);
   const snapshotRef = useRef(snapshot);
-  const busyActionRef = useRef(busyAction);
+  const busyActionRef = useRef<string | null>(busyAction);
+  const onDispatchSendRef = useRef(onDispatchSend);
   const mountedRef = useRef(true);
 
   snapshotRef.current = snapshot;
-  busyActionRef.current = busyAction;
+  onDispatchSendRef.current = onDispatchSend;
 
   // Synchronous scope reset on session/profile switch so a previous session's
   // goal/loop bar never lingers for even one frame and late RPC responses drop cleanly.
@@ -185,6 +201,7 @@ export function useSessionControl({
     activeScopeKeyRef.current = scopeKey;
     scopeEpochRef.current += 1;
     mutationSeqRef.current += 1;
+    busyActionRef.current = null;
     const cached = scopeKey ? (snapshotCache.get(scopeKey) ?? null) : null;
     snapshotRef.current = cached;
     setSnapshot(cached);
@@ -282,6 +299,8 @@ export function useSessionControl({
       if (!cleanSessionId || !scopeKey || busyActionRef.current) return false;
       const epoch = scopeEpochRef.current;
       const targetScopeKey = scopeKey;
+      // Lock synchronously so same-frame double clicks cannot fire duplicate RPCs.
+      busyActionRef.current = action;
       setBusyAction(action);
       setError(null);
       try {
@@ -294,7 +313,21 @@ export function useSessionControl({
         if (!mountedRef.current || scopeEpochRef.current !== epoch) return false;
         mutationSeqRef.current += 1;
         applySnapshot(targetScopeKey, result.control);
-        setFeedback(customFeedback ?? ACTION_FEEDBACK[action]);
+
+        let resolvedFeedback = customFeedback ?? ACTION_FEEDBACK[action];
+        const dispatchMsg = result.dispatch.message?.trim();
+        if (result.dispatch.type === "send" && dispatchMsg && onDispatchSendRef.current) {
+          const sendOutcome = await onDispatchSendRef.current({
+            sessionId: cleanSessionId,
+            message: dispatchMsg,
+            display: result.dispatch.display,
+          });
+          if (!mountedRef.current || scopeEpochRef.current !== epoch) return false;
+          if (sendOutcome && typeof sendOutcome.feedback === "string" && sendOutcome.feedback.trim()) {
+            resolvedFeedback = sendOutcome.feedback.trim();
+          }
+        }
+        setFeedback(resolvedFeedback);
         return true;
       } catch (err) {
         if (!mountedRef.current || scopeEpochRef.current !== epoch) return false;
@@ -306,8 +339,11 @@ export function useSessionControl({
         }
         return false;
       } finally {
-        if (mountedRef.current && scopeEpochRef.current === epoch) {
-          setBusyAction(null);
+        if (scopeEpochRef.current === epoch) {
+          busyActionRef.current = null;
+          if (mountedRef.current) {
+            setBusyAction(null);
+          }
         }
       }
     },
@@ -319,7 +355,9 @@ export function useSessionControl({
       if (!cleanSessionId || !scopeKey || busyActionRef.current) return false;
       const epoch = scopeEpochRef.current;
       const targetScopeKey = scopeKey;
-      setBusyAction(`cadence.${mode}`);
+      const lockKey = `cadence.${mode}`;
+      busyActionRef.current = lockKey;
+      setBusyAction(lockKey);
       setError(null);
       try {
         const result = await requestSetLoopCadence(
@@ -342,8 +380,11 @@ export function useSessionControl({
         setError(humanizeGatewayError(err));
         return false;
       } finally {
-        if (mountedRef.current && scopeEpochRef.current === epoch) {
-          setBusyAction(null);
+        if (scopeEpochRef.current === epoch) {
+          busyActionRef.current = null;
+          if (mountedRef.current) {
+            setBusyAction(null);
+          }
         }
       }
     },
@@ -378,6 +419,7 @@ export function useSessionControl({
   const hasControl = !unsupported && !isSessionControlEmpty(snapshot);
 
   return {
+    scopeKey,
     snapshot,
     hasControl,
     loading,

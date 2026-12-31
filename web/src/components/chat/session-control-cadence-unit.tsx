@@ -172,13 +172,14 @@ export function LoopOnlyControlUnit({
           )}
         </div>
 
-        <div className={s.barProgressTrack} aria-hidden="true">
-          <div
-            className={s.barProgressFill}
-            data-state={stateKey}
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
+        <div className={s.barProgressTrack} aria-hidden="true" />
+        <div
+          className={s.barProgressFill}
+          data-testid="control-progress-fill"
+          data-state={stateKey}
+          style={{ width: `${progressPct}%` }}
+          aria-hidden="true"
+        />
       </div>
     );
   }
@@ -480,48 +481,76 @@ export function HeartbeatOnlyControlUnit({
           <h3 className={d.drawerTitle}>{heartbeat.prompt}</h3>
         </div>
         <div className={d.drawerHeadActions}>
-          {isPaused ? (
-            <button
-              type="button"
-              className={s.ctrlBtn}
-              data-variant="primary"
-              disabled={busy}
-              onClick={() => void controller.resumeHeartbeat()}
-            >
-              <ChatPlayIcon aria-hidden="true" />
-              <span>恢复</span>
-            </button>
+          {confirmStop ? (
+            <>
+              <button
+                type="button"
+                className={s.ctrlBtn}
+                data-variant="danger-solid"
+                disabled={busy}
+                onClick={() => {
+                  onConfirmStopChange(false);
+                  void controller.clearHeartbeat();
+                }}
+              >
+                确认停止心跳
+              </button>
+              <button
+                type="button"
+                className={s.ctrlBtn}
+                data-variant="ghost"
+                disabled={busy}
+                onClick={() => onConfirmStopChange(false)}
+              >
+                取消
+              </button>
+            </>
           ) : (
-            <button
-              type="button"
-              className={s.ctrlBtn}
-              disabled={busy}
-              onClick={() => void controller.pauseHeartbeat()}
-            >
-              <ChatPauseIcon aria-hidden="true" />
-              <span>暂停</span>
-            </button>
+            <>
+              {isPaused ? (
+                <button
+                  type="button"
+                  className={s.ctrlBtn}
+                  data-variant="primary"
+                  disabled={busy}
+                  onClick={() => void controller.resumeHeartbeat()}
+                >
+                  <ChatPlayIcon aria-hidden="true" />
+                  <span>恢复</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={s.ctrlBtn}
+                  disabled={busy}
+                  onClick={() => void controller.pauseHeartbeat()}
+                >
+                  <ChatPauseIcon aria-hidden="true" />
+                  <span>暂停</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={s.ctrlBtn}
+                data-variant="danger"
+                disabled={busy}
+                onClick={() => onConfirmStopChange(true)}
+              >
+                <ChatStopIcon aria-hidden="true" />
+                <span>停止</span>
+              </button>
+              <button
+                type="button"
+                className={s.ctrlBtn}
+                disabled={busy}
+                onClick={onToggleExpand}
+                aria-expanded
+              >
+                <span>收起</span>
+                <CtrlChevronDownIcon aria-hidden="true" />
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className={s.ctrlBtn}
-            data-variant="danger"
-            disabled={busy}
-            onClick={() => void controller.clearHeartbeat()}
-          >
-            <ChatStopIcon aria-hidden="true" />
-            <span>停止</span>
-          </button>
-          <button
-            type="button"
-            className={s.ctrlBtn}
-            disabled={busy}
-            onClick={onToggleExpand}
-            aria-expanded
-          >
-            <span>收起</span>
-            <CtrlChevronDownIcon aria-hidden="true" />
-          </button>
         </div>
       </div>
 

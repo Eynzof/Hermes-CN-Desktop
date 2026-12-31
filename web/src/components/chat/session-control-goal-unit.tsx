@@ -267,13 +267,14 @@ export function GoalControlUnit({
           )}
         </div>
 
-        <div className={s.barProgressTrack} aria-hidden="true">
-          <div
-            className={s.barProgressFill}
-            data-state={state}
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
+        <div className={s.barProgressTrack} aria-hidden="true" />
+        <div
+          className={s.barProgressFill}
+          data-testid="control-progress-fill"
+          data-state={state}
+          style={{ width: `${progressPct}%` }}
+          aria-hidden="true"
+        />
       </div>
     );
   }

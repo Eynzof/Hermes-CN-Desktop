@@ -435,11 +435,45 @@ export function buildLoopCadenceArg(
   return parts.join(" ");
 }
 
+function extractLoopDispatchError(raw: unknown): string | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  if (typeof rec.error === "string" && rec.error.trim()) return rec.error.trim();
+  const type = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
+  const candidates = [rec.output, rec.notice, rec.warning, rec.message, rec.display]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .map((v) => v.trim());
+  if (type === "error") {
+    return candidates[0] || "循环节拍更新失败";
+  }
+  for (const text of candidates) {
+    if (
+      /^\/loop\s*:/i.test(text) ||
+      /^[✗✘×]/.test(text) ||
+      /^error\s*:/i.test(text)
+    ) {
+      return text;
+    }
+  }
+  return null;
+}
+
+function loopMatchesRequestedCadence(
+  loop: LoopSnapshot | null,
+  mode: Exclude<CadenceOptionKey, "off">,
+): boolean {
+  if (!loop || loop.status === "done") return false;
+  if (mode === "self_paced") return loop.mode === "self_paced";
+  const expectedSec = Number(mode);
+  return loop.mode !== "self_paced" && loop.interval_seconds === expectedSec;
+}
+
 /**
  * Switch loop/heartbeat cadence using only real Core RPCs:
- * - `"off"` calls `session.control` (`loop.stop` / `heartbeat.clear`).
- * - Interval or `"self_paced"` dispatches real `/loop` via `command.dispatch` and re-reads
- *   the persisted snapshot via `session.control.read`.
+ * - `"off"` calls `session.control` (`loop.stop` and/or `heartbeat.clear` when present).
+ * - Interval or `"self_paced"` dispatches real `/loop` via `command.dispatch`, checks for
+ *   dispatch errors, re-reads and verifies `control.loop` via `session.control.read`, and
+ *   only clears a superseded legacy `heartbeat` after the new loop is confirmed persisted.
  */
 export async function requestSetLoopCadence(
   sessionId: string,
@@ -451,15 +485,21 @@ export async function requestSetLoopCadence(
   if (!sid) throw new Error("缺少有效会话 ID");
 
   if (mode === "off") {
-    if (currentSnapshot?.loop) {
-      return requestSessionControlAction(sid, "loop.stop", undefined, ownerProfile);
+    let latestControl = currentSnapshot ?? EMPTY_SESSION_CONTROL_SNAPSHOT;
+    let latestDispatch = normalizeDispatch(null);
+    if (latestControl.loop) {
+      const stopped = await requestSessionControlAction(sid, "loop.stop", undefined, ownerProfile);
+      latestControl = stopped.control;
+      latestDispatch = stopped.dispatch;
     }
-    if (currentSnapshot?.heartbeat) {
-      return requestSessionControlAction(sid, "heartbeat.clear", undefined, ownerProfile);
+    if (latestControl.heartbeat) {
+      const cleared = await requestSessionControlAction(sid, "heartbeat.clear", undefined, ownerProfile);
+      latestControl = cleared.control;
+      latestDispatch = cleared.dispatch;
     }
     return {
-      control: currentSnapshot ?? EMPTY_SESSION_CONTROL_SNAPSHOT,
-      dispatch: normalizeDispatch(null),
+      control: latestControl,
+      dispatch: latestDispatch,
     };
   }
 
@@ -472,7 +512,13 @@ export async function requestSetLoopCadence(
     (existingGoal?.title.trim() ? `巡检当前目标推进进度：${existingGoal.title.trim()}` : "");
   const until = existingLoop?.until.trim() || existingGoal?.contract.stop_when?.trim() || "";
   const times = existingLoop?.times ?? 0;
-  const quietHeartbeat = !existingLoop && Boolean(existingHeartbeat || existingGoal);
+  // Preserve `--later --forever` both on initial Goal/Heartbeat activation AND when modifying
+  // an existing unlimited quiet heartbeat loop (`max_ticks <= 0 && times <= 0`).
+  const isUnlimitedExistingLoop = Boolean(
+    existingLoop && existingLoop.max_ticks <= 0 && existingLoop.times <= 0,
+  );
+  const quietHeartbeat =
+    (!existingLoop && Boolean(existingHeartbeat || existingGoal)) || isUnlimitedExistingLoop;
   const arg = buildLoopCadenceArg(mode, { prompt, until, times, quietHeartbeat });
 
   ensureGatewayRuntime();
@@ -484,12 +530,29 @@ export async function requestSetLoopCadence(
     ...(profile ? { profile } : {}),
   });
 
-  // If migrating a legacy heartbeat to `/loop --later --forever`, clear the superseded legacy heartbeat.
-  if (existingHeartbeat && !existingLoop) {
-    await requestSessionControlAction(sid, "heartbeat.clear", undefined, ownerProfile).catch(() => undefined);
+  const dispatchError = extractLoopDispatchError(dispatchRaw);
+  if (dispatchError) {
+    throw new Error(dispatchError);
   }
 
-  const control = await requestSessionControlRead(sid, ownerProfile);
+  let control = await requestSessionControlRead(sid, ownerProfile);
+  if (!loopMatchesRequestedCadence(control.loop, mode)) {
+    throw new Error("循环节拍未能更新生效，请检查当前会话状态后重试");
+  }
+
+  // Only clear a superseded legacy heartbeat AFTER the new `/loop` snapshot is verified persisted.
+  if (existingHeartbeat && !existingLoop && control.heartbeat) {
+    const cleared = await requestSessionControlAction(
+      sid,
+      "heartbeat.clear",
+      undefined,
+      ownerProfile,
+    ).catch(() => null);
+    if (cleared?.control) {
+      control = cleared.control;
+    }
+  }
+
   return {
     control,
     dispatch: normalizeDispatch(dispatchRaw),
