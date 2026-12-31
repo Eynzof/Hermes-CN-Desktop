@@ -15,6 +15,7 @@ import type { MentionCandidate, MentionKind } from "@/lib/composer-mentions";
 import type { SlashCommandEntry } from "@/lib/slash-catalog";
 import type { ComposerSkillPickerProps } from "./composer-types";
 import s from "./goose-composer.module.css";
+import t from "./goose-composer-slash-templates.module.css";
 
 function MentionIcon({ kind }: { kind: MentionKind }) {
   switch (kind) {
@@ -38,6 +39,7 @@ export interface ComposerPopupPanelsProps {
   slashListRef: RefObject<HTMLDivElement | null>;
   onSkillHover: (index: number) => void;
   onSelectCommand: (candidate: SlashCommandEntry) => void;
+  onSelectTemplate?: (fill: string) => void;
   onSelectSkill: (candidate: ComposerSkillCandidate) => void;
   mentionPanelOpen: boolean;
   mentionLoading: boolean;
@@ -58,6 +60,7 @@ export function ComposerPopupPanels({
   slashListRef,
   onSkillHover,
   onSelectCommand,
+  onSelectTemplate,
   onSelectSkill,
   mentionPanelOpen,
   mentionLoading,
@@ -68,6 +71,14 @@ export function ComposerPopupPanels({
   onSelectMention,
 }: ComposerPopupPanelsProps) {
   const totalCandidates = commandCandidates.length + skillCandidates.length;
+  const activeCommand =
+    !isSkillMode && skillActiveIndex >= 0 && skillActiveIndex < commandCandidates.length
+      ? commandCandidates[skillActiveIndex]
+      : undefined;
+  const activeTemplates = activeCommand?.templates ?? [];
+  const hasGroupedCommands =
+    !isSkillMode && commandCandidates.some((candidate) => Boolean(candidate.group));
+
   return (
     <>
       {skillPanelOpen ? (
@@ -89,33 +100,45 @@ export function ComposerPopupPanels({
             <div className={s.skillPanelState}>没有匹配的技能</div>
           ) : totalCandidates > 0 ? (
             <div ref={slashListRef} className={s.skillList}>
-              {commandCandidates.length > 0 && skillCandidates.length > 0 && !isSkillMode ? (
+              {commandCandidates.length > 0 && skillCandidates.length > 0 && !isSkillMode && !hasGroupedCommands ? (
                 <div className={s.skillGroupHead} role="presentation">命令</div>
               ) : null}
-              {commandCandidates.map((candidate, index) => (
-                <button
-                  key={`cmd-${candidate.token}`}
-                  type="button"
-                  className={s.skillOption}
-                  data-active={index === skillActiveIndex}
-                  data-kind="command"
-                  role="option"
-                  aria-selected={index === skillActiveIndex}
-                  onMouseEnter={() => onSkillHover(index)}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => onSelectCommand(candidate)}
-                >
-                  <span className={s.skillCommand}>
-                    {candidate.command}
-                    {candidate.argsHint ? ` ${candidate.argsHint}` : ""}
-                  </span>
-                  <span className={s.skillMain}>
-                    <span className={s.skillName}>{candidate.displayName}</span>
-                    <span className={s.skillDesc}>{candidate.description}</span>
-                  </span>
-                  <span className={s.skillMeta}>{candidate.category}</span>
-                </button>
-              ))}
+              {commandCandidates.map((candidate, index) => {
+                const groupLabel = hasGroupedCommands ? (candidate.group ?? "常用命令") : null;
+                const prevGroupLabel =
+                  hasGroupedCommands && index > 0
+                    ? (commandCandidates[index - 1]?.group ?? "常用命令")
+                    : null;
+                const showGroupHead = Boolean(groupLabel && groupLabel !== prevGroupLabel);
+                return (
+                  <div key={`cmd-${candidate.token}`}>
+                    {showGroupHead ? (
+                      <div className={s.skillGroupHead} role="presentation">{groupLabel}</div>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={s.skillOption}
+                      data-active={index === skillActiveIndex}
+                      data-kind="command"
+                      role="option"
+                      aria-selected={index === skillActiveIndex}
+                      onMouseEnter={() => onSkillHover(index)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => onSelectCommand(candidate)}
+                    >
+                      <span className={s.skillCommand}>
+                        {candidate.command}
+                        {candidate.argsHint ? ` ${candidate.argsHint}` : ""}
+                      </span>
+                      <span className={s.skillMain}>
+                        <span className={s.skillName}>{candidate.displayName}</span>
+                        <span className={s.skillDesc}>{candidate.description}</span>
+                      </span>
+                      <span className={s.skillMeta}>{candidate.category}</span>
+                    </button>
+                  </div>
+                );
+              })}
               {skillCandidates.length > 0 && !isSkillMode ? (
                 <div className={s.skillGroupHead} role="presentation">技能</div>
               ) : null}
@@ -145,6 +168,23 @@ export function ComposerPopupPanels({
                   </button>
                 );
               })}
+            </div>
+          ) : null}
+          {activeTemplates.length > 0 && onSelectTemplate ? (
+            <div className={t.slashTemplates} data-testid="slash-templates-bar">
+              <span className={t.slashTemplatesLabel}>快捷模板</span>
+              {activeTemplates.map((tpl) => (
+                <button
+                  key={tpl.label}
+                  type="button"
+                  className={t.templateChip}
+                  title={tpl.fill}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onSelectTemplate(tpl.fill)}
+                >
+                  <span>{tpl.label}</span>
+                </button>
+              ))}
             </div>
           ) : null}
         </div>

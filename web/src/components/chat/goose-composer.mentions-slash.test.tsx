@@ -238,4 +238,106 @@ describe("GooseComposer Slash Catalog & @ Mention completion", () => {
     expect(onSend.mock.calls[0]?.[0]?.skillCommandNames).not.toContain("queue");
     expect(onSend.mock.calls[0]?.[0]?.skillCommandNames).not.toContain("dup/one");
   });
+
+  it("H302-web: prioritizes /goal and /loop in slash palette with clickable quick-fill templates and keyboard switching", () => {
+    const commands = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    render(
+      <MemoryRouter>
+        <GooseComposer
+          slashCatalog={{ commands }}
+          skillPicker={{ skills: [] }}
+          onSend={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+    fireEvent.change(textarea, { target: { value: "/", selectionStart: 1, selectionEnd: 1 } });
+
+    const listbox = screen.getByRole("listbox", { name: "斜杠命令" });
+    expect(listbox.textContent).toContain("/goal");
+    expect(listbox.textContent).toContain("/loop");
+    expect(listbox.textContent).toContain("快捷模板");
+
+    // Highlighted first option is /goal; clicking a template fills the composer and closes popup.
+    const goalTemplates = screen.getByTestId("slash-templates-bar");
+    expect(goalTemplates.textContent).toContain("草拟目标与验收标准");
+
+    // ArrowDown moves selection to /loop and switches quick templates immediately.
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(screen.getByTestId("slash-templates-bar").textContent).toContain("每 5 分钟检查构建");
+
+    fireEvent.click(screen.getByRole("button", { name: "每 5 分钟检查构建" }));
+    expect(textarea.value).toMatch(/^\/loop 5m /);
+    expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
+  });
+
+  it("H302-web: docks SessionControlBar above GooseComposer when control state exists and stays hidden when empty", () => {
+    const emptyControl = {
+      snapshot: { goal: null, loop: null, heartbeat: null, revision: "", updated_at: 0 },
+      hasControl: false,
+      loading: false,
+      busyAction: null,
+      error: null,
+      feedback: null,
+      unsupported: false,
+      pauseGoal: vi.fn().mockResolvedValue(true),
+      resumeGoal: vi.fn().mockResolvedValue(true),
+      clearGoal: vi.fn().mockResolvedValue(true),
+      unwaitGoal: vi.fn().mockResolvedValue(true),
+      addSubgoal: vi.fn().mockResolvedValue(true),
+      removeSubgoal: vi.fn().mockResolvedValue(true),
+      clearSubgoals: vi.fn().mockResolvedValue(true),
+      pauseLoop: vi.fn().mockResolvedValue(true),
+      resumeLoop: vi.fn().mockResolvedValue(true),
+      stopLoop: vi.fn().mockResolvedValue(true),
+      pauseHeartbeat: vi.fn().mockResolvedValue(true),
+      resumeHeartbeat: vi.fn().mockResolvedValue(true),
+      clearHeartbeat: vi.fn().mockResolvedValue(true),
+      setCadence: vi.fn().mockResolvedValue(true),
+      refresh: vi.fn().mockResolvedValue(undefined),
+      dismissFeedback: vi.fn(),
+      clearError: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <GooseComposer sessionControl={emptyControl} onSend={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("session-control-bar")).toBeNull();
+
+    rerender(
+      <MemoryRouter>
+        <GooseComposer
+          sessionControl={{
+            ...emptyControl,
+            hasControl: true,
+            snapshot: {
+              goal: {
+                title: "收口会话循环控制条",
+                status: "active",
+                turns_used: 2,
+                max_turns: 15,
+                contract: {},
+                subgoals: ["补齐单测"],
+                gates: [],
+                wait_barrier: null,
+              },
+              loop: null,
+              heartbeat: null,
+              revision: "rev-bar-1",
+              updated_at: 1735600100,
+            },
+          }}
+          onSend={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("session-control-bar")).toBeTruthy();
+    expect(screen.getByTestId("goal-collapsed-bar").textContent).toContain("收口会话循环控制条");
+  });
 });

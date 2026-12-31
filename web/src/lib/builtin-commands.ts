@@ -191,7 +191,10 @@ export function resolveComposerSlashCandidates(params: {
   if (params.loading) return btwMatches ? [btwEntry] : [];
   if (params.catalogCommands && params.filterCatalog) {
     const base = params.filterCatalog(params.catalogCommands, params.query);
-    return btwMatches && !base.some((c) => c.token === "btw") ? [btwEntry, ...base] : base;
+    if (!btwMatches || base.some((c) => c.token === "btw")) return base;
+    const insertAt = base.findIndex((c) => c.token !== "goal" && c.token !== "loop");
+    if (insertAt <= 0) return [btwEntry, ...base];
+    return [...base.slice(0, insertAt), btwEntry, ...base.slice(insertAt)];
   }
   return filterComposerCommands(params.query, {
     skillsAvailable: params.skillsAvailable,

@@ -474,4 +474,46 @@ describe("parseSlashExecution", () => {
       parseSlashExecution("/swagger ui", staticFallbackCatalog, { remoteCatalogLoaded: false }),
     ).toBeNull();
   });
+
+  it("H302-web: surfaces /goal and /loop at the top of slash catalog with quick templates and backend execution", () => {
+    const catalog = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    const tokens = catalog.map((item) => item.token);
+    expect(tokens.slice(0, 2)).toEqual(["goal", "loop"]);
+
+    const goal = catalog.find((item) => item.token === "goal");
+    const loop = catalog.find((item) => item.token === "loop");
+    expect(goal).toMatchObject({
+      command: "/goal",
+      displayName: "长期目标",
+      category: "自动化",
+      group: "目标与循环",
+    });
+    expect(goal?.templates?.length).toBeGreaterThanOrEqual(2);
+    expect(loop).toMatchObject({
+      command: "/loop",
+      displayName: "会话循环",
+      category: "自动化",
+      group: "目标与循环",
+    });
+    expect(loop?.templates?.length).toBeGreaterThanOrEqual(2);
+
+    expect(filterSlashCatalog(catalog, "长期目标")[0]?.token).toBe("goal");
+    expect(filterSlashCatalog(catalog, "循环")[0]?.token).toBe("loop");
+
+    expect(parseSlashExecution("/goal 完成网关单测改造", catalog)).toEqual({
+      mode: "backend",
+      command: "/goal 完成网关单测改造",
+      name: "goal",
+      arg: "完成网关单测改造",
+    });
+    expect(parseSlashExecution("/loop 5m 巡检构建日志 --until 全部绿灯", catalog)).toEqual({
+      mode: "backend",
+      command: "/loop 5m 巡检构建日志 --until 全部绿灯",
+      name: "loop",
+      arg: "5m 巡检构建日志 --until 全部绿灯",
+    });
+  });
 });

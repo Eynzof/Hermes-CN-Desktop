@@ -123,7 +123,9 @@ import { RouteMismatchError } from "@/lib/session-route";
 import { ComposerModelButton } from "./goose-composer-reasoning";
 import { ComposerWorkspacePill } from "./composer-workspace-pill";
 import { ComposerPopupPanels } from "./goose-composer-popups";
+import { SessionControlBar } from "./session-control-bar";
 import { useComposerModelOptions } from "./use-composer-model-options";
+import { useSessionControl, type SessionControlController } from "@/hooks/use-session-control";
 import { recordDetailComposerDeparture, useComposerSendLanding } from "./send-transition";
 import s from "./goose-composer.module.css";
 
@@ -185,6 +187,8 @@ interface GooseComposerProps {
   contextInspector?: ContextInspector;
   telemetry?: ComposerTelemetryProps | null;
   subagents?: ComposerSubagentsProps | null;
+  /** Optional injected goal/loop/heartbeat control state (auto-bound from live session when omitted). */
+  sessionControl?: SessionControlController | null;
   onDraftChange?: (text: string) => void;
   /** Hide `/compress` affordances when the composer is not bound to an existing session. */
   showCompressCommand?: boolean;
@@ -256,6 +260,7 @@ export function GooseComposer({
   contextInspector,
   telemetry,
   subagents,
+  sessionControl,
   onDraftChange,
   showCompressCommand = true,
   initialWorkspacePath = "",
@@ -1077,6 +1082,17 @@ export function GooseComposer({
     focusTextareaAt(next.cursor);
   };
 
+  const liveControlSessionId =
+    !isBig && sessionControl === undefined
+      ? (subagents?.sessionId || transitionSessionId)
+      : undefined;
+  const internalSessionControl = useSessionControl({
+    sessionId: liveControlSessionId,
+    ownerProfile: subagents?.ownerProfile ?? voiceProfile,
+    enabled: Boolean(liveControlSessionId),
+  });
+  const activeSessionControl = sessionControl !== undefined ? sessionControl : internalSessionControl;
+
   const commitCommandSelection = (candidate: SlashCommandEntry) => {
     if (!slashToken) return;
     // Fill "/skill " (then the skill sub-picker opens) or "/<cmd> " (then the
@@ -1085,6 +1101,14 @@ export function GooseComposer({
     setValue(next.text);
     setDismissedSlashToken("");
     focusTextareaAt(next.cursor);
+  };
+
+  const commitTemplateSelection = (fill: string) => {
+    setValue(fill);
+    setSelectionStart(fill.length);
+    setSelectionEnd(fill.length);
+    setDismissedSlashToken("");
+    focusTextareaAt(fill.length);
   };
 
   const clearSelectedSkill = () => {
@@ -1552,6 +1576,9 @@ export function GooseComposer({
       {!isBig ? (
         <ComposerPeerCapsules telemetry={telemetry} subagents={subagents} />
       ) : null}
+      {!isBig ? (
+        <SessionControlBar controller={activeSessionControl} disabled={disabled} />
+      ) : null}
       <div
         ref={composerBoxRef}
         className={s.box}
@@ -1681,6 +1708,7 @@ export function GooseComposer({
           slashListRef={slashListRef}
           onSkillHover={setSkillActiveIndex}
           onSelectCommand={commitCommandSelection}
+          onSelectTemplate={commitTemplateSelection}
           onSelectSkill={commitSkillSelection}
           mentionPanelOpen={mentionPanelOpen}
           mentionLoading={mentionLoading}

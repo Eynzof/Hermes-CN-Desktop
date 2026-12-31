@@ -6,7 +6,13 @@ import {
   type RegisteredSlashSkillEntry,
   type SlashSkillRegistry,
 } from "./composer-skills";
+import {
+  GOAL_SLASH_TEMPLATES,
+  LOOP_SLASH_TEMPLATES,
+  type SlashCommandTemplate,
+} from "./slash-control-templates";
 
+export type { SlashCommandTemplate };
 export type SlashCommandKind = "namespace" | "builtin" | "backend" | "quick" | "plugin";
 
 export interface SlashCommandEntry {
@@ -23,6 +29,10 @@ export interface SlashCommandEntry {
   kind: SlashCommandKind;
   aliases: readonly string[];
   argsHint?: string;
+  /** Optional palette group heading (e.g. "目标与循环"). */
+  group?: string;
+  /** Optional one-click quick-fill templates shown when this command is highlighted. */
+  templates?: readonly SlashCommandTemplate[];
   /** True when the command only applies inside an existing conversation. */
   requiresSession?: boolean;
 }
@@ -66,6 +76,8 @@ interface CoreCommandMetaZh {
   kind?: SlashCommandKind;
   aliases?: readonly string[];
   argsHint?: string;
+  group?: string;
+  templates?: readonly SlashCommandTemplate[];
   requiresSession?: boolean;
   priority?: number;
 }
@@ -76,6 +88,26 @@ interface CoreCommandMetaZh {
  * fallback catalog when `commands.catalog` is unavailable (older Core / offline).
  */
 export const CORE_SLASH_COMMANDS_ZH: Readonly<Record<string, CoreCommandMetaZh>> = {
+  goal: {
+    displayName: "长期目标",
+    description: "设定跨轮次目标并自主推进，直到验证通过或主动暂停",
+    category: "自动化",
+    kind: "backend",
+    argsHint: "<目标说明>",
+    group: "目标与循环",
+    templates: GOAL_SLASH_TEMPLATES,
+    priority: 0.1,
+  },
+  loop: {
+    displayName: "会话循环",
+    description: "按固定间隔或自适应节奏在当前会话中循环检查与执行",
+    category: "自动化",
+    kind: "backend",
+    argsHint: "[间隔] <任务>",
+    group: "目标与循环",
+    templates: LOOP_SLASH_TEMPLATES,
+    priority: 0.2,
+  },
   [SKILL_NAMESPACE]: {
     displayName: "调用技能",
     description: "选择并运行已启用的技能（如 /skill deep-research）",
@@ -384,6 +416,8 @@ function toEntry(
     kind: kindOverride ?? zh?.kind ?? "backend",
     aliases: mergedAliases,
     ...(zh?.argsHint ? { argsHint: zh.argsHint } : {}),
+    ...(zh?.group ? { group: zh.group } : {}),
+    ...(zh?.templates?.length ? { templates: zh.templates } : {}),
     ...(zh?.requiresSession ? { requiresSession: true } : {}),
   };
 }
