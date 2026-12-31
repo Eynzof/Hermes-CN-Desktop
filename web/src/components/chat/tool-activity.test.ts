@@ -153,4 +153,108 @@ describe("summarizeToolActivity", () => {
     ]);
     expect(opaqueAgent.meta).toBe("委派子任务");
   });
+
+  it("suppresses collapsed error badges when a later call to the same normalized tool succeeds", () => {
+    const healed = summarizeToolActivity([
+      tool({
+        tool_id: "w-1",
+        name: "wiki_write",
+        status: "error",
+        error: "HTTP 400: invalid entries payload",
+        startedAt: 1_000,
+        completedAt: 1_200,
+      }),
+      tool({
+        tool_id: "w-2",
+        name: "wiki-write",
+        status: "done",
+        startedAt: 3_200,
+        completedAt: 3_400,
+      }),
+      tool({
+        tool_id: "r-1",
+        name: "wiki_read",
+        status: "done",
+        startedAt: 3_500,
+        completedAt: 3_600,
+      }),
+    ]);
+
+    expect(healed.status).toBe("done");
+    expect(healed.label).toBe("运行了 3 个工具");
+    expect(healed.meta).toBe("3 次记忆操作");
+    expect(healed.error).toBeUndefined();
+    expect(healed.errors).toEqual([]);
+  });
+
+  it("keeps errors visible when no later same-tool call finishes with done", () => {
+    const differentTool = summarizeToolActivity([
+      tool({ tool_id: "w-1", name: "wiki_write", status: "error", error: "bad payload" }),
+      tool({ tool_id: "r-1", name: "wiki_read", status: "done" }),
+    ]);
+    expect(differentTool.status).toBe("error");
+    expect(differentTool.label).toBe("运行了 2 个工具，1 个失败");
+    expect(differentTool.errors).toEqual([{ name: "更新记忆星图", error: "bad payload" }]);
+
+    const stillRunning = summarizeToolActivity([
+      tool({ tool_id: "w-1", name: "wiki_write", status: "error", error: "bad payload" }),
+      tool({ tool_id: "w-2", name: "wiki_write", status: "running", completedAt: undefined }),
+    ]);
+    expect(stillRunning.status).toBe("error");
+    expect(stillRunning.error).toBe("bad payload");
+    expect(stillRunning.errors).toHaveLength(1);
+
+    const laterError = summarizeToolActivity([
+      tool({ tool_id: "w-1", name: "wiki_write", status: "error", error: "first err" }),
+      tool({ tool_id: "w-2", name: "wiki_write", status: "error", error: "second err" }),
+    ]);
+    expect(laterError.status).toBe("error");
+    expect(laterError.label).toBe("运行了 2 个工具，2 个失败");
+    expect(laterError.errors).toHaveLength(2);
+
+    const errorAfterDone = summarizeToolActivity([
+      tool({ tool_id: "w-1", name: "wiki_write", status: "done" }),
+      tool({ tool_id: "w-2", name: "wiki_write", status: "error", error: "late err" }),
+    ]);
+    expect(errorAfterDone.status).toBe("error");
+    expect(errorAfterDone.error).toBe("late err");
+    expect(errorAfterDone.errors).toHaveLength(1);
+  });
+
+  it("summarizes wiki_search alone as memory star map recall instead of generic search", () => {
+    const searchSummary = summarizeToolActivity([
+      tool({ tool_id: "ws-1", name: "wiki_search", status: "done" }),
+    ]);
+    expect(searchSummary.status).toBe("done");
+    expect(searchSummary.label).toBe("检索了记忆星图");
+  });
+
+  it("handles error-done-error, terminalOnly self-healing, and never self-heals empty tool names", () => {
+    const errorDoneError = summarizeToolActivity([
+      tool({ tool_id: "w-1", name: "wiki_write", status: "error", error: "first fail" }),
+      tool({ tool_id: "w-2", name: "wiki_write", status: "done" }),
+      tool({ tool_id: "w-3", name: "wiki_write", status: "error", error: "final fail" }),
+    ]);
+    expect(errorDoneError.status).toBe("error");
+    expect(errorDoneError.label).toBe("运行了 3 个工具，1 个失败");
+    expect(errorDoneError.error).toBe("final fail");
+    expect(errorDoneError.errors).toEqual([{ name: "更新记忆星图", error: "final fail" }]);
+
+    const terminalHealed = summarizeToolActivity([
+      tool({ tool_id: "t-1", name: "terminal", status: "error", error: "exit 1" }),
+      tool({ tool_id: "t-2", name: "terminal", status: "done" }),
+    ]);
+    expect(terminalHealed.status).toBe("done");
+    expect(terminalHealed.label).toBe("运行了 2 条终端命令");
+    expect(terminalHealed.error).toBeUndefined();
+    expect(terminalHealed.errors).toEqual([]);
+
+    const emptyName = summarizeToolActivity([
+      tool({ tool_id: "e-1", name: "", status: "error", error: "first empty" }),
+      tool({ tool_id: "e-2", name: "   ", status: "done" }),
+    ]);
+    expect(emptyName.status).toBe("error");
+    expect(emptyName.error).toBe("first empty");
+    expect(emptyName.errors).toHaveLength(1);
+  });
 });
