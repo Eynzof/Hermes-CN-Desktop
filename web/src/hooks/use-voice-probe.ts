@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type MutableRefObject } from "react";
 import { getProfileSwitchGeneration } from "@/lib/session-profile";
 import {
   probeAudioProvider,
@@ -11,6 +11,7 @@ export interface UseVoiceProbeOptions {
   isScopeActive: (startGen: number) => boolean;
   ensureSavedBeforeProbe?: (startGen: number) => Promise<boolean>;
   onProbeFinished?: (result: AudioProbeResult) => void;
+  probingRef?: MutableRefObject<boolean>;
 }
 
 export function useVoiceProbe({
@@ -18,10 +19,12 @@ export function useVoiceProbe({
   isScopeActive,
   ensureSavedBeforeProbe,
   onProbeFinished,
+  probingRef: externalProbingRef,
 }: UseVoiceProbeOptions) {
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<AudioProbeResult | null>(null);
-  const probingRef = useRef(false);
+  const internalProbingRef = useRef(false);
+  const probingRef = externalProbingRef ?? internalProbingRef;
 
   const runProbe = useCallback(
     async (request: AudioProbeRequest): Promise<AudioProbeResult | null> => {

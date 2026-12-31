@@ -229,4 +229,48 @@ describe("H301 probeAudioProvider, audition speakText & auto_tts_mode", () => {
     expect(receipt.supported).toBe(false);
     expect(receipt.message).toBe(DOUBAO_KERNEL_UPGRADE_NOTICE);
   });
+
+  it("P1-4 & P1-6: does not misclassify HTTP 502/400 'not found' as legacy kernel and snapshots resourceId/speaker on probe result", async () => {
+    const postSpy = vi
+      .spyOn(transport, "postJSON")
+      .mockRejectedValueOnce(new Error("HTTP 502: speaker not found"))
+      .mockResolvedValueOnce({
+        ok: true,
+        provider: "doubao",
+        latency_ms: 95,
+        detail: "ok",
+      });
+
+    const err502 = await probeAudioProvider(
+      {
+        provider: "doubao",
+        capability: "live",
+        resourceId: "volc.speech.dialog",
+        speaker: "zh_female_xiaohe_jupiter_bigtts",
+      },
+      "default",
+    );
+    expect(err502.supported).toBe(true);
+    expect(err502.ok).toBe(false);
+    expect(err502.message).not.toBe(DOUBAO_KERNEL_UPGRADE_NOTICE);
+    expect(voiceErrorMessage(new Error("HTTP 502: speaker not found"), "语音失败")).not.toContain(
+      "当前内核不支持语音功能",
+    );
+    expect(voiceErrorMessage(new Error("HTTP 400: profile not found"), "语音失败")).not.toContain(
+      "当前内核不支持语音功能",
+    );
+
+    const okSnap = await probeAudioProvider(
+      {
+        provider: "doubao",
+        capability: "live",
+        resourceId: "volc.speech.dialog",
+        speaker: "zh_female_xiaohe_jupiter_bigtts",
+      },
+      "default",
+    );
+    expect(okSnap.resourceId).toBe("volc.speech.dialog");
+    expect(okSnap.speaker).toBe("zh_female_xiaohe_jupiter_bigtts");
+    expect(postSpy).toHaveBeenCalledTimes(2);
+  });
 });

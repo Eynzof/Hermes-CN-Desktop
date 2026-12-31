@@ -45,7 +45,10 @@ export function VoiceOverviewStrip({
 
   let liveBadgeTone: "ok" | "warn" | "info" = "ok";
   let liveBadgeText = "已配置";
-  if (liveKernelMissing) {
+  if (kernelCapabilities.liveStatusState === "error") {
+    liveBadgeTone = "warn";
+    liveBadgeText = "状态异常";
+  } else if (liveKernelMissing) {
     liveBadgeTone = "info";
     liveBadgeText = "需升级内核";
   } else if (!liveConfigured || (liveProvider === DOUBAO_LIVE_PROVIDER_ID && kernelCapabilities.doubaoLiveAvailable === false)) {

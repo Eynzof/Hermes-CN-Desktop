@@ -24,6 +24,9 @@ import {
   type VoiceLiveSessionResponse,
 } from "@/lib/voice-live-protocol";
 
+export const VOICE_LIVE_NATIVE_UNAVAILABLE_NOTICE =
+  "桌面原生端实时语音安全通道尚未接通，请等待对话页原生桥接上线或在 WebApp 端使用。";
+
 export interface VoiceLiveSocketLike {
   readyState: number;
   binaryType: string;
@@ -44,7 +47,9 @@ export interface UseVoiceLiveSessionOptions {
   voiceLabel?: string;
   latencyMs?: number | null;
   history?: Array<{ role: string; content: string }>;
-  /** Optional custom socket factory (used by native bridge or tests). */
+  /** Optional override for the ready handshake timeout (ms). */
+  readyTimeoutMs?: number;
+  /** Optional custom socket factory (used by native interactive-ticket bridge or tests). */
   openSocket?: (
     session: VoiceLiveSessionResponse,
     profile?: string | null,
@@ -56,11 +61,29 @@ export interface UseVoiceLiveSessionOptions {
 }
 
 const WS_OPEN = 1;
+const MIN_READY_TIMEOUT_MS = 5_000;
+const MAX_READY_TIMEOUT_MS = 30_000;
+
+class VoiceLiveNativeTransportError extends Error {
+  constructor() {
+    super(VOICE_LIVE_NATIVE_UNAVAILABLE_NOTICE);
+    this.name = "VoiceLiveNativeTransportError";
+  }
+}
+
+function isTauriNativeSurface(): boolean {
+  return runtime.platform === "tauri" && !runtime.isGatewayWebapp();
+}
 
 async function defaultOpenVoiceLiveSocket(
   session: VoiceLiveSessionResponse,
   profile?: string | null,
 ): Promise<VoiceLiveSocketLike> {
+  // P0 fail-closed: Tauri native gateway requires Origin-free interactive ticket WS bridge.
+  // Never emit an unauthenticated WebView WebSocket that Core would reject with 4401/4403.
+  if (isTauriNativeSurface()) {
+    throw new VoiceLiveNativeTransportError();
+  }
   const wsPath = buildVoiceLiveWsPath(session.transport.url, profile);
   if (runtime.isGatewayWebapp()) {
     const { ticket } = await mintWebappSocketTicket("transcribe-stream", { profile });
@@ -91,6 +114,25 @@ async function defaultOpenVoiceLiveSocket(
   return ws;
 }
 
+function viewToArrayBuffer(view: ArrayBufferView): ArrayBuffer {
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+  return copy.buffer;
+}
+
+function isNormalCloseEvent(ev: CloseEvent | undefined): boolean {
+  if (!ev) return false;
+  return ev.wasClean === true && (ev.code === 1000 || ev.code === 1005);
+}
+
+function closeErrorMessage(ev: CloseEvent | undefined): string {
+  const code = ev?.code ?? 0;
+  if (code === 4401 || code === 4403) {
+    return "实时语音鉴权失败或会话已失效，请重新发起通话。";
+  }
+  return "实时语音连接意外中断，请重新发起通话。";
+}
+
 export function useVoiceLiveSession({
   profile,
   engine = DOUBAO_LIVE_PROVIDER_ID,
@@ -100,29 +142,77 @@ export function useVoiceLiveSession({
   voiceLabel = "VV",
   latencyMs = null,
   history,
-  openSocket = defaultOpenVoiceLiveSocket,
+  readyTimeoutMs,
+  openSocket,
   onReadyAudio,
   onAudioChunk,
   onClearPlaybackQueue,
   onMuteChanged,
 }: UseVoiceLiveSessionOptions = {}) {
   const [state, setState] = useState<VoiceLiveCallMachineState>(INITIAL_VOICE_LIVE_CALL_STATE);
+  const stateRef = useRef<VoiceLiveCallMachineState>(state);
+  stateRef.current = state;
+
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const socketRef = useRef<VoiceLiveSocketLike | null>(null);
   const sessionEpochRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const readyTimerRef = useRef<number | null>(null);
+  const prevProfileRef = useRef(profile);
 
-  const stopTimer = useCallback(() => {
+  const callbacksRef = useRef({
+    openSocket,
+    onReadyAudio,
+    onAudioChunk,
+    onClearPlaybackQueue,
+    onMuteChanged,
+  });
+  callbacksRef.current = {
+    openSocket,
+    onReadyAudio,
+    onAudioChunk,
+    onClearPlaybackQueue,
+    onMuteChanged,
+  };
+
+  const commitState = useCallback(
+    (
+      updater:
+        | VoiceLiveCallMachineState
+        | ((prev: VoiceLiveCallMachineState) => VoiceLiveCallMachineState),
+    ) => {
+      setState((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        stateRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  const stopElapsedTimer = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
   }, []);
 
-  const closeSocket = useCallback((sendStop: boolean) => {
+  const stopReadyTimer = useCallback(() => {
+    if (readyTimerRef.current !== null) {
+      window.clearTimeout(readyTimerRef.current);
+      readyTimerRef.current = null;
+    }
+  }, []);
+
+  const stopAllTimers = useCallback(() => {
+    stopElapsedTimer();
+    stopReadyTimer();
+  }, [stopElapsedTimer, stopReadyTimer]);
+
+  const closeSocket = useCallback((sendStop: boolean): boolean => {
     const ws = socketRef.current;
     socketRef.current = null;
-    if (!ws) return;
+    if (!ws) return false;
     ws.onopen = null;
     ws.onmessage = null;
     ws.onerror = null;
@@ -135,17 +225,37 @@ export function useVoiceLiveSession({
     } catch {
       // Ignore already-closing sockets.
     }
+    return true;
   }, []);
 
   const startCall = useCallback(async () => {
     const epoch = ++sessionEpochRef.current;
-    closeSocket(false);
-    stopTimer();
+    const hadSocket = closeSocket(true);
+    stopAllTimers();
+    if (hadSocket || stateRef.current.status === "active" || stateRef.current.status === "connecting") {
+      callbacksRef.current.onClearPlaybackQueue?.();
+    }
     setElapsedSeconds(0);
-    setState({
+
+    const customOpenSocket = callbacksRef.current.openSocket;
+    // P0 fail-closed BEFORE minting a one-time session_id when Tauri native lacks a bridge.
+    if (!customOpenSocket && isTauriNativeSurface()) {
+      const next: VoiceLiveCallMachineState = {
+        ...INITIAL_VOICE_LIVE_CALL_STATE,
+        status: "error",
+        statusMessage: VOICE_LIVE_NATIVE_UNAVAILABLE_NOTICE,
+      };
+      stateRef.current = next;
+      setState(next);
+      return;
+    }
+
+    const connectingState: VoiceLiveCallMachineState = {
       ...INITIAL_VOICE_LIVE_CALL_STATE,
       status: "connecting",
-    });
+    };
+    stateRef.current = connectingState;
+    setState(connectingState);
 
     try {
       const session = await createVoiceLiveSession(
@@ -154,7 +264,8 @@ export function useVoiceLiveSession({
       );
       if (sessionEpochRef.current !== epoch) return;
 
-      const ws = await openSocket(session, profile);
+      const socketFactory = customOpenSocket ?? defaultOpenVoiceLiveSocket;
+      const ws = await socketFactory(session, profile);
       if (sessionEpochRef.current !== epoch) {
         try {
           ws.close();
@@ -163,6 +274,28 @@ export function useVoiceLiveSession({
       }
 
       socketRef.current = ws;
+
+      const effectiveReadyTimeoutMs =
+        typeof readyTimeoutMs === "number" && Number.isFinite(readyTimeoutMs) && readyTimeoutMs > 0
+          ? readyTimeoutMs
+          : Math.min(
+              MAX_READY_TIMEOUT_MS,
+              Math.max(MIN_READY_TIMEOUT_MS, Math.round((session.expiresIn || 60) * 1000)),
+            );
+
+      readyTimerRef.current = window.setTimeout(() => {
+        if (sessionEpochRef.current !== epoch) return;
+        readyTimerRef.current = null;
+        if (stateRef.current.status !== "connecting") return;
+        stopElapsedTimer();
+        closeSocket(false);
+        callbacksRef.current.onClearPlaybackQueue?.();
+        commitState({
+          ...INITIAL_VOICE_LIVE_CALL_STATE,
+          status: "error",
+          statusMessage: "连接实时语音超时，未收到服务就绪响应，请重试。",
+        });
+      }, effectiveReadyTimeoutMs);
 
       const sendInit = () => {
         if (sessionEpochRef.current !== epoch) return;
@@ -175,66 +308,97 @@ export function useVoiceLiveSession({
         ws.onopen = sendInit;
       }
 
+      const deliverAudioBuffer = (buffer: ArrayBuffer) => {
+        if (sessionEpochRef.current !== epoch) return;
+        callbacksRef.current.onAudioChunk?.(buffer);
+        commitState((prev) => reduceVoiceLiveCallState(prev, { type: "speaking_audio" }));
+      };
+
       ws.onmessage = (ev: MessageEvent) => {
         if (sessionEpochRef.current !== epoch) return;
         if (typeof ev.data === "string") {
           const parsed = parseVoiceLiveServerEvent(ev.data);
           if (!parsed) return;
           if (parsed.type === "ready") {
-            onReadyAudio?.(parsed.audio);
-            stopTimer();
+            stopReadyTimer();
+            callbacksRef.current.onReadyAudio?.(parsed.audio);
+            stopElapsedTimer();
             const startedAt = Date.now();
             timerRef.current = window.setInterval(() => {
               setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
             }, 1000);
           } else if (parsed.type === "interrupted") {
-            onClearPlaybackQueue?.();
+            callbacksRef.current.onClearPlaybackQueue?.();
           } else if (parsed.type === "mute") {
-            onMuteChanged?.(parsed.muted);
+            callbacksRef.current.onMuteChanged?.(parsed.muted);
           } else if (parsed.type === "end" || parsed.type === "error") {
-            stopTimer();
+            stopAllTimers();
             closeSocket(false);
+            callbacksRef.current.onClearPlaybackQueue?.();
           }
-          setState((prev) => reduceVoiceLiveCallState(prev, parsed));
+          commitState((prev) => reduceVoiceLiveCallState(prev, parsed));
           return;
         }
         if (ev.data instanceof ArrayBuffer) {
-          onAudioChunk?.(ev.data);
-          setState((prev) => reduceVoiceLiveCallState(prev, { type: "speaking_audio" }));
+          deliverAudioBuffer(ev.data);
+          return;
+        }
+        if (ArrayBuffer.isView(ev.data)) {
+          deliverAudioBuffer(viewToArrayBuffer(ev.data));
+          return;
+        }
+        if (typeof Blob !== "undefined" && ev.data instanceof Blob) {
+          void ev.data
+            .arrayBuffer()
+            .then((buffer) => {
+              deliverAudioBuffer(buffer);
+            })
+            .catch(() => {});
         }
       };
 
       ws.onerror = () => {
         if (sessionEpochRef.current !== epoch) return;
-        stopTimer();
-        setState((prev) =>
+        stopAllTimers();
+        callbacksRef.current.onClearPlaybackQueue?.();
+        commitState((prev) =>
           prev.status === "ended"
             ? prev
             : { ...prev, status: "error", statusMessage: "实时语音连接异常，请重新发起通话。" },
         );
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev: CloseEvent) => {
         if (sessionEpochRef.current !== epoch) return;
-        stopTimer();
+        stopAllTimers();
         socketRef.current = null;
-        setState((prev) =>
-          prev.status === "active" || prev.status === "connecting"
-            ? { ...prev, status: "ended", muted: false }
-            : prev,
-        );
+        callbacksRef.current.onClearPlaybackQueue?.();
+        const normalClose = isNormalCloseEvent(ev);
+        const message = closeErrorMessage(ev);
+        commitState((prev) => {
+          if (prev.status !== "active" && prev.status !== "connecting") return prev;
+          if (normalClose) return { ...prev, status: "ended", muted: false };
+          return { ...prev, status: "error", muted: false, statusMessage: message };
+        });
       };
     } catch (error) {
       if (sessionEpochRef.current !== epoch) return;
-      stopTimer();
-      if (isUnsupportedVoiceLiveError(error)) {
-        setState({
+      stopAllTimers();
+      callbacksRef.current.onClearPlaybackQueue?.();
+      if (error instanceof VoiceLiveNativeTransportError) {
+        commitState({
+          ...INITIAL_VOICE_LIVE_CALL_STATE,
+          status: "error",
+          statusMessage: error.message,
+        });
+      } else if (isUnsupportedVoiceLiveError(error)) {
+        commitState({
           ...INITIAL_VOICE_LIVE_CALL_STATE,
           status: "unsupported",
           statusMessage: DOUBAO_KERNEL_UPGRADE_NOTICE,
         });
       } else {
-        setState({
+        commitState({
           ...INITIAL_VOICE_LIVE_CALL_STATE,
           status: "error",
           statusMessage: voiceErrorMessage(error, "发起实时语音通话失败"),
@@ -243,61 +407,79 @@ export function useVoiceLiveSession({
     }
   }, [
     closeSocket,
+    commitState,
     engine,
     history,
     model,
-    onAudioChunk,
-    onClearPlaybackQueue,
-    onMuteChanged,
-    onReadyAudio,
-    openSocket,
     profile,
-    stopTimer,
+    readyTimeoutMs,
+    stopAllTimers,
+    stopElapsedTimer,
+    stopReadyTimer,
     voice,
   ]);
 
   const sendPcmChunk = useCallback((pcm: ArrayBuffer | Uint8Array) => {
     const ws = socketRef.current;
     if (!ws || ws.readyState !== WS_OPEN) return;
+    if (stateRef.current.status !== "active" || stateRef.current.muted) return;
     ws.send(pcm);
   }, []);
 
   const toggleMute = useCallback(() => {
-    setState((prev) => {
-      const nextMuted = !prev.muted;
-      const ws = socketRef.current;
-      if (ws && ws.readyState === WS_OPEN) {
-        ws.send(encodeVoiceLiveMuteFrame(nextMuted));
-      }
-      onMuteChanged?.(nextMuted);
-      return { ...prev, muted: nextMuted };
-    });
-  }, [onMuteChanged]);
+    if (stateRef.current.status !== "active") return;
+    const nextMuted = !stateRef.current.muted;
+    const nextState: VoiceLiveCallMachineState = { ...stateRef.current, muted: nextMuted };
+    stateRef.current = nextState;
+    setState(nextState);
+    const ws = socketRef.current;
+    if (ws && ws.readyState === WS_OPEN) {
+      ws.send(encodeVoiceLiveMuteFrame(nextMuted));
+    }
+    callbacksRef.current.onMuteChanged?.(nextMuted);
+  }, []);
 
   const interrupt = useCallback(() => {
+    if (stateRef.current.status !== "active") return;
     const ws = socketRef.current;
     if (ws && ws.readyState === WS_OPEN) {
       ws.send(encodeVoiceLiveInterruptFrame());
     }
-    onClearPlaybackQueue?.();
-    setState((prev) => ({ ...prev, muted: false, phase: "listening" }));
-  }, [onClearPlaybackQueue]);
+    callbacksRef.current.onClearPlaybackQueue?.();
+    commitState((prev) => ({ ...prev, phase: "listening" }));
+  }, [commitState]);
 
   const hangup = useCallback(() => {
     sessionEpochRef.current += 1;
-    stopTimer();
+    stopAllTimers();
     closeSocket(true);
-    onClearPlaybackQueue?.();
-    setState((prev) => ({ ...prev, status: "ended", muted: false }));
-  }, [closeSocket, onClearPlaybackQueue, stopTimer]);
+    callbacksRef.current.onClearPlaybackQueue?.();
+    commitState((prev) => ({ ...prev, status: "ended", muted: false }));
+  }, [closeSocket, commitState, stopAllTimers]);
+
+  // Hang up and reset immediately if the active profile changes.
+  useEffect(() => {
+    if (prevProfileRef.current === profile) return;
+    prevProfileRef.current = profile;
+    sessionEpochRef.current += 1;
+    stopAllTimers();
+    const hadSocket = closeSocket(true);
+    if (hadSocket || stateRef.current.status === "active" || stateRef.current.status === "connecting") {
+      callbacksRef.current.onClearPlaybackQueue?.();
+    }
+    setElapsedSeconds(0);
+    stateRef.current = INITIAL_VOICE_LIVE_CALL_STATE;
+    setState(INITIAL_VOICE_LIVE_CALL_STATE);
+  }, [closeSocket, profile, stopAllTimers]);
 
   useEffect(
     () => () => {
       sessionEpochRef.current += 1;
-      stopTimer();
+      stopAllTimers();
       closeSocket(true);
+      callbacksRef.current.onClearPlaybackQueue?.();
     },
-    [closeSocket, stopTimer],
+    [closeSocket, stopAllTimers],
   );
 
   const callBarProps: LiveVoiceCallBarProps = useMemo(

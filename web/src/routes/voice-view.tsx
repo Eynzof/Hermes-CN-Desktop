@@ -65,6 +65,8 @@ export interface VoiceSettingsViewProps {
   sttProviders: VoiceProviderMeta[];
   ttsProviders: VoiceProviderMeta[];
   kernelCapabilities?: VoiceKernelCapabilities;
+  liveStatusError?: boolean;
+  onRetryLiveStatus?: () => void;
   elevenLabsVoices?: ElevenLabsVoicesResponse | null;
   saving?: boolean;
   clearingEnvKey?: string | null;
@@ -109,6 +111,8 @@ export function VoiceSettingsView({
   sttProviders,
   ttsProviders,
   kernelCapabilities,
+  liveStatusError = false,
+  onRetryLiveStatus,
   elevenLabsVoices,
   saving = false,
   clearingEnvKey = null,
@@ -190,8 +194,12 @@ export function VoiceSettingsView({
 
   const handleToggleDoubaoUnified = (enabled: boolean) => {
     if (isClearing || !onDraftChange) return;
+    if (enabled && !caps.supportsDoubaoStt && !caps.supportsDoubaoTts) return;
     const nextDraft: VoiceSettingsDraft = { ...draft, doubaoUnifiedCredentials: enabled };
     if (enabled) {
+      if (caps.supportsDoubaoLive) {
+        nextDraft.liveProvider = DOUBAO_LIVE_PROVIDER_ID;
+      }
       if (caps.supportsDoubaoStt) {
         nextDraft.sttProvider = DOUBAO_PROVIDER_ID;
         nextDraft.sttApiKey = "";
@@ -302,6 +310,8 @@ export function VoiceSettingsView({
           envVars={envVars}
           providers={effectiveLiveProviders}
           kernelCapabilities={caps}
+          liveStatusError={liveStatusError}
+          onRetryLiveStatus={onRetryLiveStatus}
           elevenLabsVoices={elevenLabsVoices}
           saving={saving}
           clearingEnvKey={clearingEnvKey}
@@ -423,7 +433,7 @@ export function VoiceSettingsView({
                     sttLanguage: nextLang,
                     values: {
                       ...draft.values,
-                      ...(draft.sttProvider === "local" ? { "stt.local.language": nextLang } : {}),
+                      "stt.local.language": nextLang,
                     },
                   });
                 }}

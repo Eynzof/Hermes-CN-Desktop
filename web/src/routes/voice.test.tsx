@@ -238,6 +238,8 @@ describe("VoiceSettingsView (H301 live voice & Doubao redesign)", () => {
 
     expect(html).toContain(DOUBAO_KERNEL_UPGRADE_NOTICE);
     expect(html).toContain('data-testid="doubao-kernel-downgrade-notice"');
+    // P2-11: legacy cn.18 disables the unified Doubao STT/TTS sync toggle
+    expect(html).toMatch(/aria-label="同步用于语音识别与回复朗读"[^>]*disabled/);
   });
 
   it("prefers schema-declared options over the hardcoded snapshot", () => {

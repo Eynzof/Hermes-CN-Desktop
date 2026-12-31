@@ -152,16 +152,26 @@ function parseEngineStatus(raw: unknown): VoiceLiveEngineStatus | null {
   };
 }
 
+export function extractVoiceLiveHttpStatus(error: unknown): number | null {
+  if (error && typeof error === "object" && "status" in error) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number" && Number.isFinite(status)) return status;
+  }
+  const raw = error instanceof Error ? error.message : String(error || "");
+  const match = /\bhttp\s+(\d{3})\b/i.exec(raw);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function isUnsupportedVoiceLiveError(error: unknown): boolean {
+  const status = extractVoiceLiveHttpStatus(error);
+  if (status !== null) {
+    return status === 404 || status === 405 || status === 501;
+  }
   const raw = error instanceof Error ? error.message : String(error || "");
   const lower = raw.toLowerCase();
-  return (
-    lower.includes("http 404") ||
-    lower.includes("http 405") ||
-    lower.includes("http 501") ||
-    lower.includes("not found") ||
-    lower.includes("not implemented")
-  );
+  return lower.includes("not implemented") || lower.includes("method not allowed");
 }
 
 export async function getVoiceLiveStatus(
@@ -312,7 +322,8 @@ export function reduceVoiceLiveCallState(
             ...state.transcript,
             userText: event.text,
             userStreaming: !event.final,
-            ...(event.final ? {} : { assistantText: undefined, assistantStreaming: false }),
+            assistantText: undefined,
+            assistantStreaming: false,
           },
         };
       }

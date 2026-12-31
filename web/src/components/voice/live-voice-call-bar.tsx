@@ -75,7 +75,7 @@ export function LiveVoiceCallBar({
   phase = "listening",
   muted = false,
   providerLabel = "豆包实时语音",
-  voiceLabel = "爽快思思",
+  voiceLabel = "VV",
   latencyMs = null,
   elapsedSeconds = 0,
   audioLevels,

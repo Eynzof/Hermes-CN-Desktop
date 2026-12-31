@@ -155,6 +155,11 @@ describe("LiveVoiceCallBar", () => {
     expect(screen.getByText(/当前内核版本暂未开启豆包实时语音接口/)).toBeTruthy();
   });
 
+  it("P2-10: defaults voiceLabel to Live speaker VV instead of TTS speaker", () => {
+    render(<LiveVoiceCallBar status="active" phase="listening" staticWaveform />);
+    expect(screen.getByText("豆包实时语音 · VV")).toBeTruthy();
+  });
+
   it("enforces zero hardcoded colors, zero shadows, and zero focus-visible outlines in CSS module", () => {
     const css = readFileSync(resolve(__dirname, "./live-voice-call-bar.module.css"), "utf8");
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);

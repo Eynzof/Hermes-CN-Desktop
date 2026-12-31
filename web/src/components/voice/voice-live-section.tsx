@@ -1,5 +1,5 @@
-import { AiAudioIcon, SysActivityIcon } from "@hermes/icons";
-import { Alert, LoadingIndicator } from "@hermes/shared-ui";
+import { AiAudioIcon } from "@hermes/icons";
+import { Alert, Button } from "@hermes/shared-ui";
 import type {
   ConfigSchemaResponse,
   ElevenLabsVoicesResponse,
@@ -32,6 +32,8 @@ export interface VoiceLiveSectionProps {
   envVars?: Record<string, EnvVarInfo>;
   providers: VoiceProviderMeta[];
   kernelCapabilities: VoiceKernelCapabilities;
+  liveStatusError?: boolean;
+  onRetryLiveStatus?: () => void;
   elevenLabsVoices?: ElevenLabsVoicesResponse | null;
   saving: boolean;
   clearingEnvKey: string | null;
@@ -58,6 +60,8 @@ export function VoiceLiveSection({
   envVars,
   providers,
   kernelCapabilities,
+  liveStatusError = false,
+  onRetryLiveStatus,
   elevenLabsVoices,
   saving,
   clearingEnvKey,
@@ -121,6 +125,24 @@ export function VoiceLiveSection({
         }}
       />
 
+      {liveStatusError ? (
+        <div className={s.sectionNotice} data-testid="voice-live-status-error">
+          <Alert
+            tone="warning"
+            size="sm"
+            actions={
+              onRetryLiveStatus ? (
+                <Button variant="outline" size="sm" onClick={onRetryLiveStatus}>
+                  重试
+                </Button>
+              ) : undefined
+            }
+          >
+            无法检测当前内核实时语音能力状态，请检查服务连接后重试。
+          </Alert>
+        </div>
+      ) : null}
+
       {liveProviderId === DOUBAO_LIVE_PROVIDER_ID ? (
         <DoubaoConfigDrawer
           draft={draft}
@@ -128,6 +150,8 @@ export function VoiceLiveSection({
           expanded={doubaoExpanded}
           kernelSupportsDoubao={kernelCapabilities.supportsDoubaoLive}
           doubaoLiveAvailable={kernelCapabilities.doubaoLiveAvailable}
+          liveStatusError={liveStatusError}
+          unifiedDisabled={!kernelCapabilities.supportsDoubaoStt && !kernelCapabilities.supportsDoubaoTts}
           busy={saving || isClearing}
           clearingEnvKey={clearingEnvKey}
           probing={probingLive}
@@ -155,7 +179,7 @@ export function VoiceLiveSection({
                 : "填写对应服务商密钥即可启用双向实时语音通道。"}
             </span>
           </div>
-          {liveProvider?.kernelUnsupported ? (
+          {!liveStatusError && liveProvider?.kernelUnsupported ? (
             <Alert tone="info" size="sm">
               当前内核版本暂未开启该实时语音接口，升级内核后即可生效。
             </Alert>
@@ -181,27 +205,7 @@ export function VoiceLiveSection({
             disabled={isClearing}
             onDraftChange={onDraftChange}
           />
-          <div className={s.cardActions}>
-            <button
-              type="button"
-              className={s.button}
-              disabled={saving || isClearing || probingLive}
-              onClick={onTestLiveConnection}
-            >
-              {probingLive ? <LoadingIndicator size="sm" /> : <SysActivityIcon size={16} aria-hidden="true" />}
-              {probingLive ? "测试中…" : "测试连接"}
-            </button>
-          </div>
-          {probeResult && probeResult.provider === liveProviderId ? (
-            <Alert
-              tone={probeResult.ok ? "success" : probeResult.supported ? "danger" : "info"}
-              size="sm"
-            >
-              {probeResult.ok
-                ? `连接正常${probeResult.latencyMs !== null ? ` · 往返延迟 ${probeResult.latencyMs} ms` : ""}`
-                : probeResult.message || "连接测试失败"}
-            </Alert>
-          ) : null}
+          <span className={s.fieldSub}>保存配置后可在对话页发起实时通话并校验连接。</span>
         </div>
       ) : null}
 

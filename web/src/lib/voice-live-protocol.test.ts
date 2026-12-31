@@ -141,4 +141,47 @@ describe("H301 voice-live-protocol", () => {
     expect(errState.status).toBe("error");
     expect(errState.statusMessage).toBe("上游断线");
   });
+
+  it("P1-3: clears previous-turn assistantText when a new user transcript arrives directly as final:true", () => {
+    let state = INITIAL_VOICE_LIVE_CALL_STATE;
+    state = reduceVoiceLiveCallState(state, {
+      type: "transcript",
+      role: "user",
+      text: "第一轮问题",
+      final: true,
+    });
+    state = reduceVoiceLiveCallState(state, {
+      type: "transcript",
+      role: "assistant",
+      text: "第一轮回答",
+      final: true,
+    });
+    expect(state.transcript.assistantText).toBe("第一轮回答");
+
+    // Next turn arrives directly as final:true without an interim final:false
+    state = reduceVoiceLiveCallState(state, {
+      type: "transcript",
+      role: "user",
+      text: "第二轮新问题",
+      final: true,
+    });
+    expect(state.transcript.userText).toBe("第二轮新问题");
+    expect(state.transcript.userStreaming).toBe(false);
+    expect(state.transcript.assistantText).toBeUndefined();
+    expect(state.transcript.assistantStreaming).toBe(false);
+  });
+
+  it("P1-4: only classifies HTTP 404/405/501 as unsupported kernel, never 502/400 with 'not found'", async () => {
+    const fetchSpy = vi
+      .spyOn(transport, "fetchJSON")
+      .mockRejectedValueOnce(new Error("HTTP 502: speaker not found"))
+      .mockRejectedValueOnce(new Error("HTTP 400: profile not found"))
+      .mockRejectedValueOnce(new Error("HTTP 501: Not Implemented"));
+
+    await expect(getVoiceLiveStatus("work")).rejects.toThrow("HTTP 502: speaker not found");
+    await expect(getVoiceLiveStatus("work")).rejects.toThrow("HTTP 400: profile not found");
+    const unsupported = await getVoiceLiveStatus("work");
+    expect(unsupported.supported).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
 });

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as transport from "@/lib/transport";
@@ -6,14 +7,18 @@ import { LiveVoiceCallBar } from "@/components/voice/live-voice-call-bar";
 import { useVoiceLiveSession, type VoiceLiveSocketLike } from "./use-voice-live-session";
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  delete window.__HERMES_RUNTIME__;
 });
 
 function createFakeSocket(): VoiceLiveSocketLike & {
   sent: Array<string | ArrayBuffer | ArrayBufferView | Blob>;
-  emitMessage: (data: string | ArrayBuffer) => void;
+  emitMessage: (data: string | ArrayBuffer | Uint8Array | Blob) => void;
   emitOpen: () => void;
+  emitClose: (code?: number, wasClean?: boolean, reason?: string) => void;
   closed: boolean;
 } {
   const sent: Array<string | ArrayBuffer | ArrayBufferView | Blob> = [];
@@ -37,8 +42,12 @@ function createFakeSocket(): VoiceLiveSocketLike & {
       sock.readyState = 1;
       sock.onopen?.(new Event("open"));
     },
-    emitMessage(data: string | ArrayBuffer) {
+    emitMessage(data: string | ArrayBuffer | Uint8Array | Blob) {
       sock.onmessage?.(new MessageEvent("message", { data }));
+    },
+    emitClose(code = 1000, wasClean = true, reason = "") {
+      sock.readyState = 3;
+      sock.onclose?.(new CloseEvent("close", { code, wasClean, reason }));
     },
   };
   return sock;
@@ -167,5 +176,195 @@ describe("useVoiceLiveSession + LiveVoiceCallBar integration (H301)", () => {
     fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
     const notice = await screen.findByTestId("live-voice-call-unsupported");
     expect(notice.textContent).toContain("当前内核版本暂未开启豆包实时语音接口");
+  });
+
+  it("P0: fails closed on Tauri native desktop without injected openSocket instead of opening unauthenticated WebSocket", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      backendReady: true,
+      nativeGateway: true,
+      currentProfile: "default",
+    };
+    const wsCtor = vi.fn();
+    vi.stubGlobal("WebSocket", wsCtor);
+    const postSpy = vi.spyOn(transport, "postJSON");
+
+    function Harness() {
+      const live = useVoiceLiveSession({ profile: "default" });
+      return (
+        <div>
+          <button type="button" onClick={() => void live.startCall()}>
+            发起通话
+          </button>
+          <LiveVoiceCallBar {...live.callBarProps} staticWaveform />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
+
+    const errBanner = await screen.findByTestId("live-voice-call-error");
+    expect(errBanner.textContent).toContain("桌面原生端实时语音安全通道尚未接通");
+    expect(wsCtor).not.toHaveBeenCalled();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it("P1-3: gates sendPcmChunk by ready/mute, avoids StrictMode double mute, keeps mute on interrupt, handles Uint8Array/Blob, abnormal close, timeout, redial, profile switch, and unmount cleanup", async () => {
+    vi.useFakeTimers();
+    const sockets: Array<ReturnType<typeof createFakeSocket>> = [];
+    const chunks: ArrayBuffer[] = [];
+    const onClearPlaybackQueue = vi.fn();
+    const onMuteChanged = vi.fn();
+
+    vi.spyOn(transport, "postJSON").mockImplementation(async () => ({
+      ok: true,
+      engine: "doubao-live",
+      session_id: `sess-${sockets.length + 1}`,
+      expires_in: 10,
+      transport: {
+        type: "websocket",
+        url: "/api/audio/transcribe-stream?purpose=doubao-live",
+        format: "pcm_s16le",
+        input_sample_rate: 16000,
+        output_sample_rate: 24000,
+        channels: 1,
+      },
+    }));
+
+    let apiRef!: ReturnType<typeof useVoiceLiveSession>;
+    function Harness({ profile }: { profile: string }) {
+      const live = useVoiceLiveSession({
+        profile,
+        onAudioChunk: (buf) => chunks.push(buf),
+        onClearPlaybackQueue,
+        onMuteChanged,
+        openSocket: async () => {
+          const sock = createFakeSocket();
+          sockets.push(sock);
+          return sock;
+        },
+      });
+      apiRef = live;
+      return <LiveVoiceCallBar {...live.callBarProps} staticWaveform />;
+    }
+
+    const { rerender, unmount } = render(
+      <StrictMode>
+        <Harness profile="profile-a" />
+      </StrictMode>,
+    );
+
+    // 1. Start call: while connecting (before "ready"), sendPcmChunk MUST drop PCM
+    await act(async () => {
+      void apiRef.startCall();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const sock1 = sockets[0]!;
+    act(() => sock1.emitOpen());
+    act(() => apiRef.sendPcmChunk(new Uint8Array([1, 2, 3, 4])));
+    // Only init frame sent; PCM dropped before ready!
+    expect(sock1.sent.length).toBe(1);
+
+    // Become ready
+    act(() => {
+      sock1.emitMessage(
+        JSON.stringify({ type: "ready", format: "pcm_s16le", input_sample_rate: 16000, output_sample_rate: 24000, channels: 1 }),
+      );
+    });
+    act(() => apiRef.sendPcmChunk(new Uint8Array([5, 6, 7, 8])));
+    expect(sock1.sent.length).toBe(2);
+
+    // 2. Toggle mute under StrictMode: sends exactly ONCE, blocks PCM, and interrupt() preserves muted=true!
+    act(() => apiRef.toggleMute());
+    const muteFrames = sock1.sent.filter((item) => item === JSON.stringify({ type: "mute", muted: true }));
+    expect(muteFrames.length).toBe(1);
+    expect(onMuteChanged).toHaveBeenCalledTimes(1);
+
+    act(() => apiRef.sendPcmChunk(new Uint8Array([9, 10])));
+    expect(sock1.sent.length).toBe(3); // unchanged while muted
+
+    act(() => apiRef.interrupt());
+    expect(apiRef.state.muted).toBe(true); // interrupt must NOT desync local mute state!
+
+    // 3. Binary Uint8Array and Blob frames both deliver ArrayBuffer to onAudioChunk
+    act(() => sock1.emitMessage(new Uint8Array([11, 12, 13, 14])));
+    expect(chunks.length).toBe(1);
+    expect(chunks[0]!.byteLength).toBe(4);
+    const fakeBlob = {
+      arrayBuffer: async () => new Uint8Array([21, 22]).buffer,
+    } as unknown as Blob;
+    Object.setPrototypeOf(fakeBlob, Blob.prototype);
+    await act(async () => {
+      sock1.emitMessage(fakeBlob);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(chunks.length).toBe(2);
+    expect(chunks[1]!.byteLength).toBe(2);
+
+    // 4. Redialing mid-call sends stop on old socket and clears playback queue
+    onClearPlaybackQueue.mockClear();
+    await act(async () => {
+      void apiRef.startCall();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sock1.sent).toContain(JSON.stringify({ type: "stop" }));
+    expect(onClearPlaybackQueue).toHaveBeenCalled();
+
+    // 5. Connecting timeout (expires_in=10s -> 10_000ms) transitions to error & clears playback queue
+    const sock2 = sockets[1]!;
+    act(() => sock2.emitOpen());
+    onClearPlaybackQueue.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(11_000);
+    });
+    expect(apiRef.state.status).toBe("error");
+    expect(sock2.closed).toBe(true);
+    expect(onClearPlaybackQueue).toHaveBeenCalled();
+
+    // 6. Abnormal WS close (4401) enters error instead of ended and clears playback queue
+    await act(async () => {
+      void apiRef.startCall();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const sock3 = sockets[2]!;
+    act(() => sock3.emitOpen());
+    onClearPlaybackQueue.mockClear();
+    act(() => sock3.emitClose(4401, false, "unauthorized"));
+    expect(apiRef.state.status).toBe("error");
+    expect(onClearPlaybackQueue).toHaveBeenCalled();
+
+    // 7. Profile switch auto-hangs-up old socket, sends stop, and clears playback queue
+    await act(async () => {
+      void apiRef.startCall();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const sock4 = sockets[3]!;
+    act(() => {
+      sock4.emitOpen();
+      sock4.emitMessage(
+        JSON.stringify({ type: "ready", format: "pcm_s16le", input_sample_rate: 16000, output_sample_rate: 24000, channels: 1 }),
+      );
+    });
+    onClearPlaybackQueue.mockClear();
+    rerender(
+      <StrictMode>
+        <Harness profile="profile-b" />
+      </StrictMode>,
+    );
+    expect(sock4.sent).toContain(JSON.stringify({ type: "stop" }));
+    expect(onClearPlaybackQueue).toHaveBeenCalled();
+    expect(apiRef.state.status).toBe("idle");
+
+    // 8. Unmount also clears playback queue
+    onClearPlaybackQueue.mockClear();
+    unmount();
+    expect(onClearPlaybackQueue).toHaveBeenCalled();
   });
 });

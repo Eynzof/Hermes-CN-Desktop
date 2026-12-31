@@ -10,6 +10,7 @@ import {
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
   buildVoiceEnvUpdates,
   buildVoiceSaveConfig,
+  buildVoiceSavePatch,
   detectVoiceKernelCapabilities,
   doubaoCredentialsConfigured,
   envConfigured,
@@ -273,7 +274,6 @@ describe("H301 Doubao live voice contract & redacted secret guards", () => {
         voice_chat_mode: "doubao-live",
         greeting: false,
         barge_in: true,
-        streaming_stt: "auto",
         auto_tts: true,
         auto_tts_mode: "voice_only",
         doubao_live: {
@@ -284,9 +284,78 @@ describe("H301 Doubao live voice contract & redacted secret guards", () => {
         },
       },
     });
+    // P1-1: never overwrite independent voice.streaming_stt when toggling stt.streaming
+    expect((next.voice as Record<string, unknown>).streaming_stt).toBeUndefined();
     // Neither App ID nor Access Token may be written into config.yaml
     expect(JSON.stringify(next)).not.toContain("real-secret-never-in-config");
     expect(JSON.stringify(next)).not.toContain("2000184920");
+  });
+
+  it("P1-1, P1-7 & P2-12: builds sparse patch without clobbering unrelated config, respects untouched voice_chat_mode/doubao_live, syncs stt.language & stt.local.language, keeps instructions with ** or ..., and preserves non-current provider sub-config", () => {
+    const fullConfig = {
+      model: { default: "claude-sonnet-4" },
+      terminal: { backend: "local" },
+      stt: { enabled: true, provider: "local", local: { language: "zh", model: "small" } },
+      tts: { provider: "openai", edge: { voice: "zh-CN-XiaoxiaoNeural" }, openai: { voice: "nova" } },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    };
+
+    const readDraft = voiceSettingsDraftFromConfig(fullConfig);
+    // Unconfigured voice_chat_mode must remain undefined (not silently defaulted to doubao-live)
+    expect(readDraft.liveProvider).toBeUndefined();
+    // P2-12: non-current TTS provider sub-config (tts.edge.voice) is preserved when reading draft
+    expect(readDraft.values["tts.edge.voice"]).toBe("zh-CN-XiaoxiaoNeural");
+
+    // 1. Editing only maxRecordingSeconds must produce a sparse patch with NO model/terminal/voice_chat_mode/doubao_live/streaming_stt
+    const sparsePatch = buildVoiceSavePatch(
+      fullConfig,
+      { ...readDraft, maxRecordingSeconds: 45 },
+      { supportsDoubaoLive: false },
+    );
+    expect(sparsePatch).not.toHaveProperty("model");
+    expect(sparsePatch).not.toHaveProperty("terminal");
+    expect((sparsePatch.voice as Record<string, unknown>).voice_chat_mode).toBeUndefined();
+    expect((sparsePatch.voice as Record<string, unknown>).doubao_live).toBeUndefined();
+    expect((sparsePatch.voice as Record<string, unknown>).streaming_stt).toBeUndefined();
+    expect((sparsePatch.voice as Record<string, unknown>).max_recording_seconds).toBe(45);
+
+    // 2. Selecting chained or openai live mode must NOT write voice.doubao_live
+    const chainedPatch = buildVoiceSavePatch(fullConfig, { ...readDraft, liveProvider: "chained" });
+    expect((chainedPatch.voice as Record<string, unknown>).voice_chat_mode).toBe("chained");
+    expect((chainedPatch.voice as Record<string, unknown>).doubao_live).toBeUndefined();
+
+    // 3. local -> doubao -> change language to "en" -> local must write BOTH stt.language & stt.local.language as "en"
+    const switchedDraft: VoiceSettingsDraft = {
+      ...readDraft,
+      sttProvider: "local",
+      sttLanguage: "en",
+      // Simulate stale values["stt.local.language"] from before switching to doubao
+      values: { ...readDraft.values, "stt.local.language": "zh" },
+    };
+    const langPatch = buildVoiceSavePatch(fullConfig, switchedDraft);
+    expect((langPatch.stt as Record<string, unknown>).language).toBe("en");
+    expect(((langPatch.stt as Record<string, unknown>).local as Record<string, unknown>).language).toBe("en");
+
+    // 4. P1-7: non-secret doubaoLiveInstructions containing ** or ... must NEVER be stripped by REDACTED_MASK_RE
+    const instructions = "用 **加粗** 标出重点，省略号用 ... 即可";
+    const instDraft = voiceSettingsDraftFromConfig({
+      ...fullConfig,
+      voice: {
+        ...fullConfig.voice,
+        voice_chat_mode: "doubao-live",
+        doubao_live: { instructions },
+      },
+    });
+    expect(instDraft.doubaoLiveInstructions).toBe(instructions);
+    const instPatch = buildVoiceSavePatch(fullConfig, instDraft);
+    expect(
+      ((instPatch.voice as Record<string, unknown>).doubao_live as Record<string, unknown>).instructions,
+    ).toBe(instructions);
+
+    // 5. P1-7: isRedactedVoiceSecret catches Unicode ellipsis and short a***z masks
+    expect(isRedactedVoiceSecret("volc…89ab")).toBe(true);
+    expect(isRedactedVoiceSecret("a***z")).toBe(true);
+    expect(isRedactedVoiceSecret("sk-a…9999")).toBe(true);
   });
 
   it("discovers Doubao Live capability from GET /api/audio/voice-live/status engines['doubao-live'] and degrades on legacy cn.18", () => {

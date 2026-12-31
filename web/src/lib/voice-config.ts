@@ -61,7 +61,10 @@ export {
 };
 
 const REDACTED_SENTINEL_WRAP_RE = /^«redacted:(.*)»$/;
-const REDACTED_MASK_RE = /^(?:\*{2,}|•{2,}|.{2,6}(?:\*{2,}|\.\.\.).{0,6})$/;
+// Matches backend secret redaction masks (***, ••••, a***z, volc...89ab, volc…89ab).
+const REDACTED_MASK_RE = /^(?:\*{2,}|•{2,}|.{1,8}(?:\*{2,}|\.{3}|…)\s*.{0,8})$/;
+
+export type VoiceLiveStatusQueryState = "loading" | "ready" | "error";
 
 export interface VoiceKernelCapabilities {
   supportsLiveVoice: boolean;
@@ -71,6 +74,7 @@ export interface VoiceKernelCapabilities {
   supportsDoubaoTts: boolean;
   doubaoLiveAvailable?: boolean;
   doubaoLiveReason?: string | null;
+  liveStatusState?: VoiceLiveStatusQueryState;
 }
 
 export interface VoiceSettingsDraft {
@@ -82,26 +86,26 @@ export interface VoiceSettingsDraft {
   values: Record<string, string | boolean | number>;
   sttApiKey: string;
   ttsApiKey: string;
-  /** Canonical voice.voice_chat_mode ("doubao-live" | "openai" | "elevenlabs" | "chained"). */
+  /** Canonical voice.voice_chat_mode ("doubao-live" | "openai" | "elevenlabs" | "chained"); undefined if untouched & absent in config. */
   liveProvider?: string;
   liveApiKey?: string;
   /** Unsaved VOLCENGINE_VOICE_APP_ID draft; never prefilled with redacted masks. */
   doubaoAppId?: string;
   /** Unsaved VOLCENGINE_VOICE_ACCESS_TOKEN draft; never prefilled with redacted masks. */
   doubaoAccessToken?: string;
-  /** voice.doubao_live.resource_id (default volc.speech.dialog). */
+  /** voice.doubao_live.resource_id (undefined if absent in config and untouched). */
   doubaoLiveResourceId?: string;
-  /** voice.doubao_live.speaker (default zh_female_vv_jupiter_bigtts). */
+  /** voice.doubao_live.speaker (undefined if absent in config and untouched). */
   doubaoLiveSpeaker?: string;
-  /** voice.doubao_live.model (default 1.2.1.1). */
+  /** voice.doubao_live.model (undefined if absent in config and untouched). */
   doubaoLiveModel?: string;
-  /** voice.doubao_live.instructions. */
+  /** voice.doubao_live.instructions (non-secret prompt text; never filtered by secret mask regex). */
   doubaoLiveInstructions?: string;
-  /** stt.doubao.resource_id (default volc.bigasr.sauc.duration). */
+  /** stt.doubao.resource_id. */
   doubaoSttResourceId?: string;
-  /** tts.doubao.resource_id (default volc.service_type.10029). */
+  /** tts.doubao.resource_id. */
   doubaoTtsResourceId?: string;
-  /** tts.doubao.speaker (default zh_female_shuangkuaisisi_moon_bigtts). */
+  /** tts.doubao.speaker. */
   doubaoTtsSpeaker?: string;
   doubaoUnifiedCredentials?: boolean;
   liveBargeIn?: boolean;
@@ -116,6 +120,10 @@ export interface VoiceSettingsDraft {
 export interface VoiceEnvUpdate {
   key: string;
   value: string;
+}
+
+export interface BuildVoiceSaveOptions {
+  supportsDoubaoLive?: boolean;
 }
 
 export function isRedactedVoiceSecret(raw?: string | null): boolean {
@@ -136,7 +144,9 @@ export function formatRedactedVoicePreview(
   if (!trimmed) return fallback;
   const match = REDACTED_SENTINEL_WRAP_RE.exec(trimmed);
   const inner = (match ? match[1] : trimmed).trim();
-  if (!inner || inner === "***" || /^•+$/.test(inner)) return fallback;
+  if (!inner || inner === "***" || inner === "..." || inner === "…" || /^•+$/.test(inner)) {
+    return fallback;
+  }
   return inner;
 }
 
@@ -173,14 +183,15 @@ export function getVoiceConfigValue(config: Record<string, unknown> | null | und
   return path.split(".").reduce<unknown>((current, key) => asRecord(current)?.[key], config);
 }
 
-function currentProvider(config: Record<string, unknown> | null | undefined, kind: VoiceConfigKind): string {
-  if (kind === "live") {
-    const mode = getVoiceConfigValue(config, "voice.voice_chat_mode");
-    if (typeof mode === "string" && mode.trim()) return normalizeLiveProviderId(mode);
-    const legacy = getVoiceConfigValue(config, "voice.live.provider");
-    if (typeof legacy === "string" && legacy.trim()) return normalizeLiveProviderId(legacy);
-    return DOUBAO_LIVE_PROVIDER_ID;
-  }
+function readExplicitLiveProvider(config: Record<string, unknown> | null | undefined): string | undefined {
+  const mode = getVoiceConfigValue(config, "voice.voice_chat_mode");
+  if (typeof mode === "string" && mode.trim()) return normalizeLiveProviderId(mode);
+  const legacy = getVoiceConfigValue(config, "voice.live.provider");
+  if (typeof legacy === "string" && legacy.trim()) return normalizeLiveProviderId(legacy);
+  return undefined;
+}
+
+function currentSttOrTtsProvider(config: Record<string, unknown> | null | undefined, kind: "stt" | "tts"): string {
   const key = kind === "stt" ? "stt.provider" : "tts.provider";
   const fallback = kind === "stt" ? "local" : "edge";
   const value = getVoiceConfigValue(config, key);
@@ -252,6 +263,7 @@ export function doubaoResourceShortLabel(resourceId: string | undefined): string
 export function detectVoiceKernelCapabilities(
   schema: ConfigSchemaResponse | null | undefined,
   voiceLiveStatus?: VoiceLiveStatusResponse | null,
+  statusState?: VoiceLiveStatusQueryState,
 ): VoiceKernelCapabilities {
   const fields = schema?.fields ?? {};
   const liveOptions = (fields["voice.voice_chat_mode"]?.options ?? fields["voice.live.provider"]?.options ?? []).map(
@@ -259,6 +271,9 @@ export function detectVoiceKernelCapabilities(
   );
   const sttOptions = fields["stt.provider"]?.options ?? [];
   const ttsOptions = fields["tts.provider"]?.options ?? [];
+
+  const effectiveState: VoiceLiveStatusQueryState =
+    statusState ?? (voiceLiveStatus !== undefined && voiceLiveStatus !== null ? "ready" : "ready");
 
   const statusEngine = voiceLiveStatus?.supported ? voiceLiveStatus.engines[DOUBAO_LIVE_PROVIDER_ID] : undefined;
   const hasStatusEngine = Boolean(statusEngine);
@@ -271,14 +286,18 @@ export function detectVoiceKernelCapabilities(
     "voice.doubao_live.resource_id" in fields ||
     "voice.doubao_live.speaker" in fields;
 
-  // Contract Section 1: GET /api/audio/voice-live/status engines["doubao-live"] is the
-  // authoritative signal when available; fall back to schema when status is absent.
-  const supportsDoubaoLive =
-    voiceLiveStatus !== undefined && voiceLiveStatus !== null
+  // When audio-voice-live-status is loading or failed with a transient 500/network error,
+  // avoid falsely branding the kernel as legacy cn.18 until a definitive 200 or 404/405/501 arrives.
+  const isUncertainStatus = effectiveState === "loading" || effectiveState === "error";
+
+  const supportsDoubaoLive = isUncertainStatus
+    ? true
+    : voiceLiveStatus !== undefined && voiceLiveStatus !== null
       ? hasStatusEngine
       : schemaDeclaresDoubaoLive;
-  const supportsLiveVoice =
-    voiceLiveStatus !== undefined && voiceLiveStatus !== null
+  const supportsLiveVoice = isUncertainStatus
+    ? true
+    : voiceLiveStatus !== undefined && voiceLiveStatus !== null
       ? hasStatusEngine || hasStatusOtherEngines
       : liveOptions.length > 0 || "voice.voice_chat_mode" in fields || "voice.live.provider" in fields;
   const supportsDoubaoStt = sttOptions.includes(DOUBAO_PROVIDER_ID) || hasStatusEngine;
@@ -293,6 +312,7 @@ export function detectVoiceKernelCapabilities(
     supportsDoubaoTts,
     doubaoLiveAvailable: statusEngine?.available,
     doubaoLiveReason: statusEngine?.reason ?? null,
+    liveStatusState: effectiveState,
   };
 }
 
@@ -320,8 +340,9 @@ export function voiceLiveProviderOptions(
   schema: ConfigSchemaResponse | null | undefined,
   current: string,
   voiceLiveStatus?: VoiceLiveStatusResponse | null,
+  statusState?: VoiceLiveStatusQueryState,
 ): VoiceProviderMeta[] {
-  const caps = detectVoiceKernelCapabilities(schema, voiceLiveStatus);
+  const caps = detectVoiceKernelCapabilities(schema, voiceLiveStatus, statusState);
   const normalizedCurrent = normalizeLiveProviderId(current);
   const rawSupported = schema?.fields["voice.voice_chat_mode"]?.options ?? [];
   const normalizedSupported = rawSupported.map((id) => normalizeLiveProviderId(id));
@@ -332,11 +353,13 @@ export function voiceLiveProviderOptions(
   const options = baseOrder.map((id) => {
     const meta = providerMeta("live", id);
     const kernelUnsupported =
-      id === DOUBAO_LIVE_PROVIDER_ID
-        ? !caps.supportsDoubaoLive
-        : id === "chained"
-          ? false
-          : !caps.supportsLiveVoice;
+      caps.liveStatusState !== "ready"
+        ? false
+        : id === DOUBAO_LIVE_PROVIDER_ID
+          ? !caps.supportsDoubaoLive
+          : id === "chained"
+            ? false
+            : !caps.supportsLiveVoice;
     return kernelUnsupported ? { ...meta, kernelUnsupported: true } : meta;
   });
 
@@ -356,8 +379,9 @@ export function voiceSectionProviderOptions(
   schema: ConfigSchemaResponse | null | undefined,
   current: string,
   voiceLiveStatus?: VoiceLiveStatusResponse | null,
+  statusState?: VoiceLiveStatusQueryState,
 ): VoiceProviderMeta[] {
-  const caps = detectVoiceKernelCapabilities(schema, voiceLiveStatus);
+  const caps = detectVoiceKernelCapabilities(schema, voiceLiveStatus, statusState);
   const schemaOptions = voiceProviderOptions(kind, schema, current);
   const alreadyHasDoubao = schemaOptions.some((item) => item.id === DOUBAO_PROVIDER_ID);
   if (alreadyHasDoubao) {
@@ -366,7 +390,12 @@ export function voiceSectionProviderOptions(
     const [doubao] = schemaOptions.splice(doubaoIndex, 1);
     return [doubao!, ...schemaOptions];
   }
-  const doubaoSupported = kind === "stt" ? caps.supportsDoubaoStt : caps.supportsDoubaoTts;
+  const doubaoSupported =
+    caps.liveStatusState !== "ready"
+      ? true
+      : kind === "stt"
+        ? caps.supportsDoubaoStt
+        : caps.supportsDoubaoTts;
   return [
     {
       ...providerMeta(kind, DOUBAO_PROVIDER_ID),
@@ -381,6 +410,10 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
+function readOptionalBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
 function normalizeNumber(value: unknown, fallback: number): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
@@ -390,11 +423,24 @@ function normalizeNumber(value: unknown, fallback: number): number {
   return fallback;
 }
 
-function normalizeString(value: unknown, fallback: string): string {
+function readOptionalNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function readOptionalSafeString(value: unknown): string | undefined {
   if (typeof value === "string" && value.trim() && !isRedactedVoiceSecret(value)) {
     return value.trim();
   }
-  return fallback;
+  return undefined;
+}
+
+function readOptionalRawString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
 }
 
 export function normalizeAutoTtsMode(
@@ -417,60 +463,61 @@ export function resolveDraftAutoTtsMode(draft: VoiceSettingsDraft): VoiceAutoTts
 export function voiceSettingsDraftFromConfig(
   config: Record<string, unknown> | null | undefined,
 ): VoiceSettingsDraft {
-  const liveProvider = currentProvider(config, "live");
-  const sttProvider = currentProvider(config, "stt");
-  const ttsProvider = currentProvider(config, "tts");
+  const liveProvider = readExplicitLiveProvider(config);
+  const sttProvider = currentSttOrTtsProvider(config, "stt");
+  const ttsProvider = currentSttOrTtsProvider(config, "tts");
+
+  // P2-12: retain existing sub-configs across ALL known providers so switching
+  // away and back does not discard previously configured provider parameters.
+  const allMetas: VoiceProviderMeta[] = [
+    ...Object.values(LIVE_PROVIDER_META),
+    ...Object.values(STT_PROVIDER_META),
+    ...Object.values(TTS_PROVIDER_META),
+  ];
   const values: Record<string, string | boolean | number> = {};
-  for (const meta of [
-    providerMeta("live", liveProvider),
-    providerMeta("stt", sttProvider),
-    providerMeta("tts", ttsProvider),
-  ]) {
+  for (const meta of allMetas) {
     for (const key of meta.configKeys) {
+      if (key in values) continue;
       const value = getVoiceConfigValue(config, key);
       if (typeof value === "boolean" || typeof value === "number") {
         values[key] = value;
+      } else if (key === "voice.doubao_live.instructions") {
+        if (typeof value === "string") values[key] = value;
       } else if (typeof value === "string" && !isRedactedVoiceSecret(value)) {
-        values[key] = value;
-      } else {
-        values[key] = "";
+        if (value) values[key] = value;
       }
+    }
+  }
+  // Ensure active provider keys always have an explicit entry for controlled inputs.
+  const activeMetas = [
+    ...(liveProvider ? [providerMeta("live", liveProvider)] : []),
+    providerMeta("stt", sttProvider),
+    providerMeta("tts", ttsProvider),
+  ];
+  for (const meta of activeMetas) {
+    for (const key of meta.configKeys) {
+      if (!(key in values)) values[key] = "";
     }
   }
 
   const legacyAutoTts = normalizeBoolean(getVoiceConfigValue(config, "voice.auto_tts"), false);
-  const autoTtsMode = normalizeAutoTtsMode(getVoiceConfigValue(config, "voice.auto_tts_mode"), legacyAutoTts);
-  const doubaoLiveResourceId = normalizeString(
-    getVoiceConfigValue(config, "voice.doubao_live.resource_id"),
-    DOUBAO_LIVE_DEFAULT_RESOURCE_ID,
-  );
-  const doubaoLiveSpeaker = normalizeString(
-    getVoiceConfigValue(config, "voice.doubao_live.speaker"),
-    DOUBAO_LIVE_DEFAULT_SPEAKER,
-  );
-  const doubaoLiveModel = normalizeString(
-    getVoiceConfigValue(config, "voice.doubao_live.model"),
-    DOUBAO_LIVE_DEFAULT_MODEL,
-  );
-  const doubaoLiveInstructions = normalizeString(
-    getVoiceConfigValue(config, "voice.doubao_live.instructions"),
-    "",
-  );
-  const doubaoSttResourceId = normalizeString(
-    getVoiceConfigValue(config, "stt.doubao.resource_id"),
-    DOUBAO_STT_DEFAULT_RESOURCE_ID,
-  );
-  const doubaoTtsResourceId = normalizeString(
-    getVoiceConfigValue(config, "tts.doubao.resource_id"),
-    DOUBAO_TTS_DEFAULT_RESOURCE_ID,
-  );
-  const doubaoTtsSpeaker = normalizeString(
-    getVoiceConfigValue(config, "tts.doubao.speaker"),
-    DOUBAO_TTS_DEFAULT_SPEAKER,
-  );
-  const sttLanguage = normalizeString(
+  const rawAutoTtsMode = getVoiceConfigValue(config, "voice.auto_tts_mode");
+  const autoTtsMode: VoiceAutoTtsMode | undefined =
+    rawAutoTtsMode === "off" || rawAutoTtsMode === "voice_only" || rawAutoTtsMode === "all"
+      ? rawAutoTtsMode
+      : undefined;
+  const effectiveAutoTts = autoTtsMode ? autoTtsMode !== "off" : legacyAutoTts;
+
+  const doubaoLiveResourceId = readOptionalSafeString(getVoiceConfigValue(config, "voice.doubao_live.resource_id"));
+  const doubaoLiveSpeaker = readOptionalSafeString(getVoiceConfigValue(config, "voice.doubao_live.speaker"));
+  const doubaoLiveModel = readOptionalSafeString(getVoiceConfigValue(config, "voice.doubao_live.model"));
+  // P1-7: instructions are non-secret user prompt text; never pass through REDACTED_MASK_RE.
+  const doubaoLiveInstructions = readOptionalRawString(getVoiceConfigValue(config, "voice.doubao_live.instructions"));
+  const doubaoSttResourceId = readOptionalSafeString(getVoiceConfigValue(config, "stt.doubao.resource_id"));
+  const doubaoTtsResourceId = readOptionalSafeString(getVoiceConfigValue(config, "tts.doubao.resource_id"));
+  const doubaoTtsSpeaker = readOptionalSafeString(getVoiceConfigValue(config, "tts.doubao.speaker"));
+  const sttLanguage = readOptionalSafeString(
     getVoiceConfigValue(config, "stt.language") ?? getVoiceConfigValue(config, "stt.local.language"),
-    "zh-en",
   );
   const unifiedDefault = sttProvider === DOUBAO_PROVIDER_ID && ttsProvider === DOUBAO_PROVIDER_ID;
 
@@ -478,15 +525,10 @@ export function voiceSettingsDraftFromConfig(
     sttEnabled: normalizeBoolean(getVoiceConfigValue(config, "stt.enabled"), true),
     sttProvider,
     ttsProvider,
-    autoTts: autoTtsMode !== "off",
+    autoTts: effectiveAutoTts,
     autoTtsMode,
     maxRecordingSeconds: normalizeNumber(getVoiceConfigValue(config, "voice.max_recording_seconds"), 120),
-    values: {
-      ...values,
-      "stt.doubao.resource_id": doubaoSttResourceId,
-      "tts.doubao.resource_id": doubaoTtsResourceId,
-      "tts.doubao.speaker": doubaoTtsSpeaker,
-    },
+    values,
     sttApiKey: "",
     ttsApiKey: "",
     liveProvider,
@@ -502,12 +544,12 @@ export function voiceSettingsDraftFromConfig(
     doubaoTtsResourceId,
     doubaoTtsSpeaker,
     doubaoUnifiedCredentials: unifiedDefault,
-    liveBargeIn: normalizeBoolean(getVoiceConfigValue(config, "voice.barge_in"), true),
-    liveGreeting: normalizeBoolean(getVoiceConfigValue(config, "voice.greeting"), true),
-    liveConciseReply: normalizeBoolean(getVoiceConfigValue(config, "voice.concise_reply"), true),
-    sttStreaming: normalizeBoolean(getVoiceConfigValue(config, "stt.streaming"), true),
+    liveBargeIn: readOptionalBoolean(getVoiceConfigValue(config, "voice.barge_in")),
+    liveGreeting: readOptionalBoolean(getVoiceConfigValue(config, "voice.greeting")),
+    liveConciseReply: readOptionalBoolean(getVoiceConfigValue(config, "voice.concise_reply")),
+    sttStreaming: readOptionalBoolean(getVoiceConfigValue(config, "stt.streaming")),
     sttLanguage,
-    ttsSpeed: normalizeNumber(getVoiceConfigValue(config, "tts.speed"), 1.0),
+    ttsSpeed: readOptionalNumber(getVoiceConfigValue(config, "tts.speed")),
   };
 }
 
@@ -516,12 +558,32 @@ function shouldPersistValue(value: string | boolean | number | undefined): value
   return typeof value === "string" && value.trim().length > 0 && !isRedactedVoiceSecret(value);
 }
 
-export function buildVoiceSaveConfig(
+function hasDoubaoLiveEdits(current: Record<string, unknown>, draft: VoiceSettingsDraft): boolean {
+  const curRes = readOptionalSafeString(getVoiceConfigValue(current, "voice.doubao_live.resource_id"));
+  const curSpk = readOptionalSafeString(getVoiceConfigValue(current, "voice.doubao_live.speaker"));
+  const curModel = readOptionalSafeString(getVoiceConfigValue(current, "voice.doubao_live.model"));
+  const curInst = readOptionalRawString(getVoiceConfigValue(current, "voice.doubao_live.instructions"));
+  return (
+    (draft.doubaoLiveResourceId !== undefined && draft.doubaoLiveResourceId !== curRes) ||
+    (draft.doubaoLiveSpeaker !== undefined && draft.doubaoLiveSpeaker !== curSpk) ||
+    (draft.doubaoLiveModel !== undefined && draft.doubaoLiveModel !== curModel) ||
+    (draft.doubaoLiveInstructions !== undefined && draft.doubaoLiveInstructions !== curInst)
+  );
+}
+
+/**
+ * P1-1: Sparse config patch for `usePatchConfig` (`PUT /api/config`).
+ * Only emits voice-owned subtrees (`stt`, `tts`, `voice`), never echoes unrelated
+ * root config keys, never fabricates `voice.voice_chat_mode` / `voice.doubao_live`
+ * when untouched, and never overwrites independent `voice.streaming_stt`.
+ */
+export function buildVoiceSavePatch(
   current: Record<string, unknown>,
   draft: VoiceSettingsDraft,
+  options?: BuildVoiceSaveOptions,
 ): Record<string, unknown> {
+  const explicitCurrentLive = readExplicitLiveProvider(current);
   const liveProvider = draft.liveProvider ? normalizeLiveProviderId(draft.liveProvider) : undefined;
-  const effectiveLiveMeta = providerMeta("live", liveProvider ?? DOUBAO_LIVE_PROVIDER_ID);
   const sttMeta = providerMeta("stt", draft.sttProvider);
   const ttsMeta = providerMeta("tts", draft.ttsProvider);
   const autoTtsMode = resolveDraftAutoTtsMode(draft);
@@ -540,16 +602,27 @@ export function buildVoiceSaveConfig(
   }
   if (draft.sttStreaming !== undefined) {
     patches.push(buildNestedConfigUpdate("stt.streaming", draft.sttStreaming));
-    patches.push(buildNestedConfigUpdate("voice.streaming_stt", draft.sttStreaming ? "auto" : "off"));
   }
   if (draft.sttLanguage && !isRedactedVoiceSecret(draft.sttLanguage)) {
-    patches.push(buildNestedConfigUpdate("stt.language", draft.sttLanguage.trim()));
+    const lang = draft.sttLanguage.trim();
+    patches.push(buildNestedConfigUpdate("stt.language", lang));
+    if (draft.sttProvider === "local") {
+      patches.push(buildNestedConfigUpdate("stt.local.language", lang));
+    }
   }
   if (typeof draft.ttsSpeed === "number" && Number.isFinite(draft.ttsSpeed)) {
     patches.push(buildNestedConfigUpdate("tts.speed", draft.ttsSpeed));
   }
+
+  const canWriteDoubaoLive =
+    options?.supportsDoubaoLive !== false ||
+    explicitCurrentLive === DOUBAO_LIVE_PROVIDER_ID ||
+    Boolean(asRecord(getVoiceConfigValue(current, "voice.doubao_live")));
+
   if (liveProvider !== undefined) {
-    patches.push(buildNestedConfigUpdate("voice.voice_chat_mode", liveProvider));
+    if (liveProvider !== DOUBAO_LIVE_PROVIDER_ID || canWriteDoubaoLive) {
+      patches.push(buildNestedConfigUpdate("voice.voice_chat_mode", liveProvider));
+    }
   }
   if (draft.liveBargeIn !== undefined) {
     patches.push(buildNestedConfigUpdate("voice.barge_in", draft.liveBargeIn));
@@ -561,39 +634,56 @@ export function buildVoiceSaveConfig(
     patches.push(buildNestedConfigUpdate("voice.concise_reply", draft.liveConciseReply));
   }
 
-  // Contract Section 1: voice.doubao_live.{resource_id, speaker, model, instructions}
-  if (draft.doubaoLiveResourceId && !isRedactedVoiceSecret(draft.doubaoLiveResourceId)) {
-    patches.push(buildNestedConfigUpdate("voice.doubao_live.resource_id", draft.doubaoLiveResourceId.trim()));
-  }
-  if (draft.doubaoLiveSpeaker && !isRedactedVoiceSecret(draft.doubaoLiveSpeaker)) {
-    patches.push(buildNestedConfigUpdate("voice.doubao_live.speaker", draft.doubaoLiveSpeaker.trim()));
-  }
-  if (draft.doubaoLiveModel && !isRedactedVoiceSecret(draft.doubaoLiveModel)) {
-    patches.push(buildNestedConfigUpdate("voice.doubao_live.model", draft.doubaoLiveModel.trim()));
-  }
-  if (draft.doubaoLiveInstructions !== undefined && !isRedactedVoiceSecret(draft.doubaoLiveInstructions)) {
-    patches.push(buildNestedConfigUpdate("voice.doubao_live.instructions", draft.doubaoLiveInstructions));
+  // Only persist voice.doubao_live.* when Doubao Live is actively selected (and supported)
+  // or the user explicitly edited a Doubao Live setting.
+  const shouldWriteDoubaoLive =
+    (liveProvider === DOUBAO_LIVE_PROVIDER_ID && canWriteDoubaoLive) ||
+    (canWriteDoubaoLive && hasDoubaoLiveEdits(current, draft));
+
+  if (shouldWriteDoubaoLive) {
+    const resId =
+      draft.doubaoLiveResourceId?.trim() ||
+      (liveProvider === DOUBAO_LIVE_PROVIDER_ID ? DOUBAO_LIVE_DEFAULT_RESOURCE_ID : "");
+    if (resId && !isRedactedVoiceSecret(resId)) {
+      patches.push(buildNestedConfigUpdate("voice.doubao_live.resource_id", resId));
+    }
+    const speaker =
+      draft.doubaoLiveSpeaker?.trim() ||
+      (liveProvider === DOUBAO_LIVE_PROVIDER_ID ? DOUBAO_LIVE_DEFAULT_SPEAKER : "");
+    if (speaker && !isRedactedVoiceSecret(speaker)) {
+      patches.push(buildNestedConfigUpdate("voice.doubao_live.speaker", speaker));
+    }
+    if (draft.doubaoLiveModel !== undefined && !isRedactedVoiceSecret(draft.doubaoLiveModel)) {
+      const trimmedModel = draft.doubaoLiveModel.trim();
+      if (trimmedModel) {
+        patches.push(buildNestedConfigUpdate("voice.doubao_live.model", trimmedModel));
+      }
+    }
+    // P1-7: instructions are non-secret user text; preserve ** and ... verbatim.
+    if (draft.doubaoLiveInstructions !== undefined) {
+      patches.push(buildNestedConfigUpdate("voice.doubao_live.instructions", draft.doubaoLiveInstructions));
+    }
   }
 
   // Contract Section 1: stt.doubao.resource_id & tts.doubao.{resource_id, speaker}
   if (draft.sttProvider === DOUBAO_PROVIDER_ID) {
     const sttRes = sanitizeSecretInput(
-      String(draft.values["stt.doubao.resource_id"] || draft.doubaoSttResourceId || DOUBAO_STT_DEFAULT_RESOURCE_ID),
+      String(draft.doubaoSttResourceId || draft.values["stt.doubao.resource_id"] || DOUBAO_STT_DEFAULT_RESOURCE_ID),
     );
     if (sttRes) patches.push(buildNestedConfigUpdate("stt.doubao.resource_id", sttRes));
   }
   if (draft.ttsProvider === DOUBAO_PROVIDER_ID) {
     const ttsRes = sanitizeSecretInput(
-      String(draft.values["tts.doubao.resource_id"] || draft.doubaoTtsResourceId || DOUBAO_TTS_DEFAULT_RESOURCE_ID),
+      String(draft.doubaoTtsResourceId || draft.values["tts.doubao.resource_id"] || DOUBAO_TTS_DEFAULT_RESOURCE_ID),
     );
     const ttsSpeaker = sanitizeSecretInput(
-      String(draft.values["tts.doubao.speaker"] || draft.doubaoTtsSpeaker || DOUBAO_TTS_DEFAULT_SPEAKER),
+      String(draft.doubaoTtsSpeaker || draft.values["tts.doubao.speaker"] || DOUBAO_TTS_DEFAULT_SPEAKER),
     );
     if (ttsRes) patches.push(buildNestedConfigUpdate("tts.doubao.resource_id", ttsRes));
     if (ttsSpeaker) patches.push(buildNestedConfigUpdate("tts.doubao.speaker", ttsSpeaker));
   }
 
-  const handledDoubaoKeys = new Set([
+  const handledKeys = new Set([
     "voice.doubao_live.resource_id",
     "voice.doubao_live.speaker",
     "voice.doubao_live.model",
@@ -601,20 +691,33 @@ export function buildVoiceSaveConfig(
     "stt.doubao.resource_id",
     "tts.doubao.resource_id",
     "tts.doubao.speaker",
+    "stt.local.language",
   ]);
-  for (const key of [...effectiveLiveMeta.configKeys, ...sttMeta.configKeys, ...ttsMeta.configKeys]) {
-    if (handledDoubaoKeys.has(key)) continue;
+  const liveKeys = liveProvider ? providerMeta("live", liveProvider).configKeys : [];
+  for (const key of [...liveKeys, ...sttMeta.configKeys, ...ttsMeta.configKeys]) {
+    if (handledKeys.has(key)) continue;
     const value = draft.values[key];
     if (shouldPersistValue(value)) patches.push(buildNestedConfigUpdate(key, value));
   }
 
-  return patches.reduce((next, patch) => mergeConfigUpdate(next, patch), current);
+  return patches.reduce<Record<string, unknown>>(
+    (next, patch) => mergeConfigUpdate(next, patch),
+    {},
+  );
+}
+
+export function buildVoiceSaveConfig(
+  current: Record<string, unknown>,
+  draft: VoiceSettingsDraft,
+  options?: BuildVoiceSaveOptions,
+): Record<string, unknown> {
+  return mergeConfigUpdate(current, buildVoiceSavePatch(current, draft, options));
 }
 
 export function buildVoiceEnvUpdates(draft: VoiceSettingsDraft): VoiceEnvUpdate[] {
   const updates = new Map<string, string>();
-  const liveProvider = normalizeLiveProviderId(draft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID);
-  const liveEnv = voiceProviderEnvKey("live", liveProvider);
+  const liveProvider = draft.liveProvider ? normalizeLiveProviderId(draft.liveProvider) : undefined;
+  const liveEnv = liveProvider ? voiceProviderEnvKey("live", liveProvider) : undefined;
   const sttEnv = voiceProviderEnvKey("stt", draft.sttProvider);
   const ttsEnv = voiceProviderEnvKey("tts", draft.ttsProvider);
 

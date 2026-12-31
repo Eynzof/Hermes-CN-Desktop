@@ -42,6 +42,8 @@ export interface AudioProbeResult {
   latencyMs: number | null;
   detail: string;
   message?: string | null;
+  resourceId?: string | null;
+  speaker?: string | null;
   checkedAt: number;
 }
 
@@ -199,14 +201,27 @@ export function getElevenLabsVoices(profile?: string | null): Promise<ElevenLabs
   );
 }
 
+export function extractHttpStatus(error: unknown): number | null {
+  if (error && typeof error === "object" && "status" in error) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number" && Number.isFinite(status)) return status;
+  }
+  const raw = error instanceof Error ? error.message : String(error || "");
+  const match = /\bhttp\s+(\d{3})\b/i.exec(raw);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function isUnsupportedAudioEndpointError(error: unknown): boolean {
+  const status = extractHttpStatus(error);
   const raw = error instanceof Error ? error.message : String(error || "");
   const lower = raw.toLowerCase();
+  if (status !== null) {
+    if (status === 404 || status === 405 || status === 501) return true;
+    return lower.includes("unsupported provider") || lower.includes("unknown provider: doubao");
+  }
   return (
-    lower.includes("http 404") ||
-    lower.includes("http 405") ||
-    lower.includes("http 501") ||
-    lower.includes("not found") ||
     lower.includes("method not allowed") ||
     lower.includes("not implemented") ||
     lower.includes("unsupported provider") ||
@@ -225,6 +240,7 @@ function parseAudioProbePayload(
   raw: unknown,
   fallbackProvider: string,
   capability: "live" | "stt" | "tts",
+  snapshot: { resourceId: string | null; speaker: string | null },
 ): AudioProbeResult {
   const rec = asRecord(raw);
   const latencyCandidate = rec?.latency_ms ?? rec?.latencyMs;
@@ -253,6 +269,8 @@ function parseAudioProbePayload(
     latencyMs,
     detail: detailRaw,
     message: !supported ? DOUBAO_KERNEL_UPGRADE_NOTICE : probeDetailMessage(detailRaw, ok),
+    resourceId: snapshot.resourceId,
+    speaker: snapshot.speaker,
     checkedAt: Date.now(),
   };
 }
@@ -263,19 +281,21 @@ export async function probeAudioProvider(
 ): Promise<AudioProbeResult> {
   const capability = request.capability ?? "live";
   const normalizedProvider = request.provider === "doubao-live" ? "doubao" : request.provider;
+  const resourceId = request.resourceId?.trim() || null;
+  const speaker = request.speaker?.trim() || null;
   const payload: Record<string, string> = {
     provider: normalizedProvider,
     capability,
   };
-  if (request.resourceId?.trim()) payload.resource_id = request.resourceId.trim();
-  if (request.speaker?.trim()) payload.speaker = request.speaker.trim();
+  if (resourceId) payload.resource_id = resourceId;
+  if (speaker) payload.speaker = speaker;
 
   try {
     const raw = await postJSON<unknown>(
       audioProfilePath("/api/audio/probe", profile),
       payload,
     );
-    return parseAudioProbePayload(raw, normalizedProvider, capability);
+    return parseAudioProbePayload(raw, normalizedProvider, capability, { resourceId, speaker });
   } catch (error) {
     if (isUnsupportedAudioEndpointError(error)) {
       return {
@@ -286,6 +306,8 @@ export async function probeAudioProvider(
         latencyMs: null,
         detail: "unsupported",
         message: DOUBAO_KERNEL_UPGRADE_NOTICE,
+        resourceId,
+        speaker,
         checkedAt: Date.now(),
       };
     }
@@ -297,6 +319,8 @@ export async function probeAudioProvider(
       latencyMs: null,
       detail: "connection_failed",
       message: voiceErrorMessage(error, "语音连通性检测失败"),
+      resourceId,
+      speaker,
       checkedAt: Date.now(),
     };
   }
@@ -366,7 +390,7 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
   if (lower.includes("faster-whisper") || lower.includes("hermes_local_stt_command")) {
     return "本地语音识别依赖不可用，请安装 faster-whisper、本地 whisper CLI，或到“语音”设置切换云端识别服务商。";
   }
-  if (lower.includes("http 404") || lower.includes("not found")) {
+  if (extractHttpStatus(error) === 404) {
     return "当前内核不支持语音功能，请先更新内核。";
   }
   if (lower.includes("audio recording is empty")) {

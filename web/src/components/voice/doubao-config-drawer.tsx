@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ChatDeleteIcon,
   ChatPlayIcon,
@@ -36,6 +36,8 @@ export interface DoubaoConfigDrawerProps {
   expanded: boolean;
   kernelSupportsDoubao: boolean;
   doubaoLiveAvailable?: boolean;
+  liveStatusError?: boolean;
+  unifiedDisabled?: boolean;
   busy?: boolean;
   clearingEnvKey?: string | null;
   probing?: boolean;
@@ -60,6 +62,8 @@ export function DoubaoConfigDrawer({
   expanded,
   kernelSupportsDoubao,
   doubaoLiveAvailable,
+  liveStatusError = false,
+  unifiedDisabled = false,
   busy = false,
   clearingEnvKey = null,
   probing = false,
@@ -79,6 +83,22 @@ export function DoubaoConfigDrawer({
 }: DoubaoConfigDrawerProps) {
   const [appIdVisible, setAppIdVisible] = useState(false);
   const [tokenVisible, setTokenVisible] = useState(false);
+
+  // P1-7: reset local password visibility when drawer collapses or secret drafts clear after save/clear.
+  useEffect(() => {
+    if (!expanded) {
+      setAppIdVisible(false);
+      setTokenVisible(false);
+    }
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!draft.doubaoAppId) setAppIdVisible(false);
+  }, [draft.doubaoAppId]);
+
+  useEffect(() => {
+    if (!draft.doubaoAccessToken) setTokenVisible(false);
+  }, [draft.doubaoAccessToken]);
 
   const appIdEnv = envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY];
   const tokenEnv = envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY];
@@ -109,14 +129,19 @@ export function DoubaoConfigDrawer({
 
   const resourceId = draft.doubaoLiveResourceId || DOUBAO_LIVE_DEFAULT_RESOURCE_ID;
   const speakerId = draft.doubaoLiveSpeaker || DOUBAO_LIVE_DEFAULT_SPEAKER;
-  const modelVersion = draft.doubaoLiveModel || DOUBAO_LIVE_DEFAULT_MODEL;
+  // P2-9: preserve empty string so the user can clear and retype; placeholder displays default.
+  const modelVersion = draft.doubaoLiveModel ?? "";
   const speakerShort = doubaoLiveSpeakerShortLabel(speakerId);
   const resourceShort = doubaoResourceShortLabel(resourceId);
 
   const isDoubaoProbe = probeResult?.provider === DOUBAO_PROVIDER_ID;
+  const receiptResourceId = probeResult?.resourceId || resourceId;
+  const receiptSpeakerShort = doubaoLiveSpeakerShortLabel(probeResult?.speaker || speakerId);
   const showKernelDowngrade =
-    !kernelSupportsDoubao || Boolean(isDoubaoProbe && probeResult?.supported === false);
+    !liveStatusError &&
+    (!kernelSupportsDoubao || Boolean(isDoubaoProbe && probeResult?.supported === false));
   const showMissingCredsHint =
+    !liveStatusError &&
     kernelSupportsDoubao &&
     !showKernelDowngrade &&
     (doubaoLiveAvailable === false || !appIdConfigured || !tokenConfigured);
@@ -480,10 +505,11 @@ export function DoubaoConfigDrawer({
           <button
             type="button"
             className={s.toggle}
-            data-on={draft.doubaoUnifiedCredentials ? "true" : undefined}
+            data-on={!unifiedDisabled && draft.doubaoUnifiedCredentials ? "true" : undefined}
             aria-label="同步用于语音识别与回复朗读"
-            disabled={busy}
+            disabled={busy || unifiedDisabled}
             onClick={() => {
+              if (unifiedDisabled) return;
               const nextUnified = !draft.doubaoUnifiedCredentials;
               if (onToggleUnified) {
                 onToggleUnified(nextUnified);
@@ -558,11 +584,11 @@ export function DoubaoConfigDrawer({
               </div>
               <div className={s.receiptMetric}>
                 <span>接入资源</span>
-                <strong>{resourceId}</strong>
+                <strong>{receiptResourceId}</strong>
               </div>
               <div className={s.receiptMetric}>
                 <span>实时音色与状态</span>
-                <strong>{`${speakerShort} · ${probeResult.detail === "ok" ? "可用" : probeResult.detail}`}</strong>
+                <strong>{`${receiptSpeakerShort} · ${probeResult.detail === "ok" ? "可用" : probeResult.detail}`}</strong>
               </div>
             </div>
           </div>

@@ -7,7 +7,10 @@ import type {
 } from "@hermes/protocol";
 import { DOUBAO_KERNEL_UPGRADE_NOTICE } from "@/lib/voice";
 import {
+  DOUBAO_STT_DEFAULT_RESOURCE_ID,
   DOUBAO_STT_RESOURCE_OPTIONS,
+  DOUBAO_TTS_DEFAULT_RESOURCE_ID,
+  DOUBAO_TTS_DEFAULT_SPEAKER,
   DOUBAO_TTS_RESOURCE_OPTIONS,
   DOUBAO_TTS_SPEAKER_OPTIONS,
   VOICE_FIELD_LABELS,
@@ -196,13 +199,15 @@ export function VoiceProviderFields({
         const field = schema.fields[key];
         const value =
           key === "tts.doubao.speaker"
-            ? String(draft.doubaoTtsSpeaker ?? fieldValue(draft, key) ?? "")
+            ? String(draft.doubaoTtsSpeaker || fieldValue(draft, key) || DOUBAO_TTS_DEFAULT_SPEAKER)
             : key === "tts.doubao.resource_id"
-              ? String(draft.doubaoTtsResourceId ?? fieldValue(draft, key) ?? "")
+              ? String(draft.doubaoTtsResourceId || fieldValue(draft, key) || DOUBAO_TTS_DEFAULT_RESOURCE_ID)
               : key === "stt.doubao.resource_id"
-                ? String(draft.doubaoSttResourceId ?? fieldValue(draft, key) ?? "")
+                ? String(draft.doubaoSttResourceId || fieldValue(draft, key) || DOUBAO_STT_DEFAULT_RESOURCE_ID)
                 : fieldValue(draft, key);
         const options = fieldOptions(key, schema, elevenLabsVoices);
+        const strValue = String(value ?? "");
+        const hasCustomOption = Boolean(options && strValue && !options.includes(strValue));
         const label = VOICE_FIELD_LABELS[key] ?? key;
         if (field?.type === "boolean") {
           return (
@@ -228,11 +233,16 @@ export function VoiceProviderFields({
               <Select
                 id={`voice-field-${key}`}
                 className={s.select}
-                value={String(value ?? "")}
+                value={strValue}
                 disabled={disabled}
                 onChange={(event) => updateValue(key, event.target.value)}
               >
                 <option value="">使用默认值</option>
+                {hasCustomOption ? (
+                  <option value={strValue}>
+                    {fieldOptionLabel(key, strValue, elevenLabsVoices)}
+                  </option>
+                ) : null}
                 {options.map((option) => (
                   <option key={option} value={option}>
                     {fieldOptionLabel(key, option, elevenLabsVoices)}
