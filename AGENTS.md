@@ -131,6 +131,6 @@ pnpm portable:package-{windows,macos-arm64,macos-intel}      # 免安装 portabl
 - **Rust 测试约定**：单元测试放模块底部 `#[cfg(test)]`；集成测试放根 `tests/`；env 依赖测试必须 `#[serial_test::serial]`；临时文件用 `tempfile::TempDir`；HTTP 用 `wiremock::MockServer`；断言优先 `pretty_assertions::assert_eq`；真后端测试 `tests/real_backend.rs` 为 opt-in。本地运行 `cargo test --all-features`。
 - **GitHub Actions 分层门禁**：
   - `web-test.yml`（`main` 分支保护必过项 `web test & typecheck`）：3 个 Linux 并行分片跑 typecheck + 全量单测 + 脚本契约测试，`push: main` 同树秒退。
-  - `web-e2e.yml`：面向 `main` 的 PR 在改动高危布局/壳层/E2E/gateway-client 路径或打 `ci:e2e` 标签时自动运行（若精确 PR head 树已通过 `hermes/local-e2e` 则跳过）；`release/**` PR 与 `push: main` 自动运行并支持 `hermes/local-e2e` 同树去重。
+  - `web-e2e.yml`：面向 `main` 的 PR 在改动高危布局/壳层/E2E/gateway-client 路径或打 `ci:e2e` 标签时自动运行轻量核心冒烟（协议冒烟 + 5 条核心主链路，若精确 PR head 树已通过 `hermes/local-e2e` 则跳过）；`push: main` 同树去重后跑核心冒烟；`release/**` PR、打 `ci:e2e:full` 标签或手动触发默认跑全量 E2E。
   - `rust-test.yml` / `rust-test-windows.yml`：按 Rust/Tauri 路径触发（关闭测试调试符号 `DEBUG=0`，仅 `main` 写缓存）。
   - `qa-desktop-candidate.yml` / `release-desktop.yml` / `release-ui-update.yml` / `sync-release-to-cnb.yml`：QA 单平台出包、正式发版（含 CNB 公开 Release 自动同步与发布说明强门禁）与签名 UI 热更新。

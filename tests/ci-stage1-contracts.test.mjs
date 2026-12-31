@@ -115,15 +115,19 @@ test("QA and release desktop workflows keep distinct Rust cache prefixes and sav
   assert.equal(relCache.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}");
 });
 
-test("web-e2e auto-triggers on high-risk layout/E2E paths while keeping read-only permissions and local-e2e dedupe", () => {
+test("web-e2e runs fast core smoke on PR/main and full suite on release/dispatch, with read-only permissions and local-e2e dedupe", () => {
   const wf = loadWorkflow("web-e2e.yml");
+  const raw = readFileSync(new URL("../.github/workflows/web-e2e.yml", import.meta.url), "utf8");
   assert.deepEqual(wf.permissions, { contents: "read" });
   assert.equal(wf.concurrency?.["cancel-in-progress"], true);
+  assert.equal(wf.on?.workflow_dispatch?.inputs?.suite?.default, "full");
+  assert.deepEqual(wf.on?.workflow_dispatch?.inputs?.suite?.options, ["full", "smoke"]);
 
   const { prepare, e2e } = wf.jobs;
   assert.ok(prepare && e2e, "web-e2e.yml must define prepare and e2e jobs");
   assert.equal(prepare.permissions, undefined);
   assert.equal(e2e.permissions, undefined);
+  assert.equal(prepare.outputs?.suite, "${{ steps.gate.outputs.suite }}");
   assert.equal(e2e.needs, "prepare");
   assert.equal(e2e.if, "needs.prepare.outputs.run_e2e == 'true'");
 
@@ -132,6 +136,17 @@ test("web-e2e auto-triggers on high-risk layout/E2E paths while keeping read-onl
   assert.match(prepareRuns, /preview-rail\//);
   assert.match(prepareRuns, /use-right-panel-layout/);
   assert.match(prepareRuns, /app-shell\//);
+  assert.match(prepareRuns, /suite=smoke/);
+  assert.match(prepareRuns, /suite=full/);
+
+  const e2eRuns = e2e.steps.map((s) => s.run ?? "").join("\n");
+  assert.match(e2eRuns, /pnpm --filter @hermes\/e2e run test:smoke/);
+  assert.match(e2eRuns, /pnpm --filter @hermes\/e2e test/);
+  assert.doesNotMatch(raw, /WANDER_MEMORY_E2E|start-memos|runtime-v1\.0\.3-cn\.16/);
+
+  const e2ePkg = JSON.parse(readFileSync(new URL("../e2e/package.json", import.meta.url), "utf8"));
+  assert.match(e2ePkg.scripts?.["test:smoke"] ?? "", /chat-loop\.spec\.ts/);
+  assert.match(e2ePkg.scripts?.["test:smoke"] ?? "", /server-requests\.spec\.ts/);
 });
 
 test("workspace package.json files do not keep unbacked eslint shell scripts", () => {

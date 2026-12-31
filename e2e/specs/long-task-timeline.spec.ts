@@ -48,35 +48,39 @@ test("长任务全程不重复、不乱序，刷新前后一样", async ({ page 
         samples += 1;
         for (const problem of found) if (!problems.includes(problem)) problems.push(problem);
       } catch { /* 正在刷新页面 */ }
-      await page.waitForTimeout(60);
+      await page.waitForTimeout(60).catch(() => {});
     }
   })();
 
-  await expect(log).toContainText("步2说明·事1");
-  await composer.fill("中途补充一句");
-  await composer.press("Enter");
-  await expect(log).toContainText("步4说明·事1", { timeout: 30_000 });
-  await page.reload();
-  await expect(log).toContainText("步6说明·事1，这一轮结束。", { timeout: 40_000 });
-  // 两个后台进程结束，内核各开一轮。
-  await expect(log).toContainText(/步2说明·后台，这一轮结束。[\s\S]*步2说明·后台，这一轮结束。/, { timeout: 40_000 });
+  try {
+    await expect(log).toContainText("步2说明·事1");
+    await composer.fill("中途补充一句");
+    await composer.press("Enter");
+    await expect(log).toContainText("步4说明·事1", { timeout: 30_000 });
+    await page.reload();
+    await expect(log).toContainText("步6说明·事1，这一轮结束。", { timeout: 40_000 });
+    // 两个后台进程结束，内核各开一轮。
+    await expect(log).toContainText(/步2说明·后台，这一轮结束。[\s\S]*步2说明·后台，这一轮结束。/, { timeout: 40_000 });
 
-  await composer.fill("long-task-e2e 第二件事");
-  await composer.press("Enter");
-  await expect(log).toContainText("步3说明·事2", { timeout: 30_000 });
-  await page.reload();
-  await expect(log).toContainText("步6说明·事2，这一轮结束。", { timeout: 40_000 });
-  await expect(page.getByRole("button", { name: "停止回复" })).toHaveCount(0);
-  await page.waitForTimeout(1500);
-  watching = false;
-  await watcher;
+    await composer.fill("long-task-e2e 第二件事");
+    await composer.press("Enter");
+    await expect(log).toContainText("步3说明·事2", { timeout: 30_000 });
+    await page.reload();
+    await expect(log).toContainText("步6说明·事2，这一轮结束。", { timeout: 40_000 });
+    await expect(page.getByRole("button", { name: "停止回复" })).toHaveCount(0);
+    await page.waitForTimeout(1500);
+  } finally {
+    watching = false;
+    await watcher;
+  }
 
   const before = await snapshot(page);
   await page.reload();
   await expect(log).toContainText("步6说明·事2，这一轮结束。", { timeout: 30_000 });
   await page.waitForTimeout(1500);
   const after = await snapshot(page);
-  expect(samples).toBeGreaterThan(50);
+  // 校验轮询采样确实在运行；不硬锁高下限，避免性能优化跑太快时误报。
+  expect(samples).toBeGreaterThanOrEqual(10);
   expect(problems).toEqual([]);
   expect(after).toEqual(before);
   expect(before.replies.flat().length).toBeGreaterThanOrEqual(4);

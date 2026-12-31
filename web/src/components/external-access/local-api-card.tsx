@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChatCopyIcon,
   CtrlChevronRightIcon,
@@ -55,7 +55,10 @@ export function LocalApiCard({
   const [busy, setBusy] = useState<"toggle" | "port" | "key" | "reset" | "probe" | null>(null);
   const [feedback, setFeedback] = useState<InlineFeedback | null>(null);
 
+  const prevPortRef = useRef(localApi.port);
   useEffect(() => {
+    if (prevPortRef.current === localApi.port) return;
+    prevPortRef.current = localApi.port;
     setPortInput(String(localApi.port));
   }, [localApi.port]);
 
