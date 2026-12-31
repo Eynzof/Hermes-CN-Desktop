@@ -48,6 +48,11 @@ import {
   flowLabel,
   formatProviderExpiry,
   isProviderExpired,
+  localizeAccountTier,
+  localizeDisconnectHint,
+  localizeOAuthButtonLabel,
+  localizeOAuthStatusError,
+  localizePlanNotice,
   OAuthLoginModal,
 } from "./settings-oauth-section";
 import s from "./settings-subscriptions-section.module.css";
@@ -224,7 +229,7 @@ export function SubscriptionsSection() {
                 <Badge tone="accent" size="sm">当前默认</Badge>
               )}
               {provider.status.account_tier && (
-                <Badge tone="neutral" size="sm">{provider.status.account_tier}</Badge>
+                <Badge tone="neutral" size="sm">{localizeAccountTier(provider.status.account_tier)}</Badge>
               )}
               {provider.status.free_tier && !provider.status.account_tier && (
                 <Badge tone="neutral" size="sm">免费层</Badge>
@@ -259,19 +264,18 @@ export function SubscriptionsSection() {
               {provider.status.error && (
                 <>
                   <span className={s.metaDot}>·</span>
-                  <span className={s.metaError}>{provider.status.error}</span>
+                  <span className={s.metaError}>{localizeOAuthStatusError(provider.status.error)}</span>
                 </>
               )}
             </div>
 
             {provider.plan_notice && (
-              <p className={s.planNotice}>{provider.plan_notice}</p>
+              <p className={s.planNotice}>{localizePlanNotice(provider.plan_notice)}</p>
             )}
 
             {provider.status.logged_in && !canDisconnect && (
               <p className={s.disconnectHint}>
-                {provider.disconnect_hint ||
-                  (inherited ? "当前订阅沿用自默认档案，请切换到默认档案管理退出登录。" : "当前订阅由外部环境托管，无法在桌面端直接退出。")}
+                {localizeDisconnectHint(provider.disconnect_hint, inherited)}
               </p>
             )}
           </div>
@@ -295,7 +299,7 @@ export function SubscriptionsSection() {
                   disabled={disconnect.isPending}
                   onClick={() => void handleDisconnect(provider, "sign_out")}
                 >
-                  {provider.sign_out_label?.trim() || "退出登录"}
+                  {localizeOAuthButtonLabel(provider.sign_out_label, "退出登录")}
                 </Button>
                 <Button
                   variant="outline"
@@ -304,7 +308,7 @@ export function SubscriptionsSection() {
                   disabled={disconnect.isPending}
                   onClick={() => void handleDisconnect(provider, "disconnect")}
                 >
-                  {provider.disconnect_label?.trim() || "撤销授权"}
+                  {localizeOAuthButtonLabel(provider.disconnect_label, "撤销授权")}
                 </Button>
               </>
             ) : canDisconnect ? (

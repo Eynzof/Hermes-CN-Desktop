@@ -3,6 +3,8 @@ import { NavExternalIcon, SysKeyIcon } from "@hermes/icons";
 import { Alert, Button, Input } from "@hermes/shared-ui";
 import { useDeleteEnv, useSetEnv } from "@/hooks/use-env";
 import { useSaveToolsetEnv, type ConfigurableToolsetName } from "@/hooks/use-toolset-config";
+import type { EnvVarInfo, ToolsetProviderEnvVar } from "@hermes/protocol";
+import { translateEnvVar } from "@/lib/env-translations";
 import { openExternalUrl } from "@/lib/external-links";
 import { formatOperationError } from "@/lib/error-normalizer";
 import { reportPromoClick } from "@/lib/telemetry";
@@ -26,6 +28,7 @@ export const SHARED_KEY_DEPENDENTS: Readonly<Record<string, readonly string[]>> 
 export interface InlineEnvKeyCardProps {
   envKey: string;
   label?: string;
+  description?: string;
   isSet: boolean;
   redactedValue?: string | null;
   url?: string | null;
@@ -33,9 +36,35 @@ export interface InlineEnvKeyCardProps {
   toolsetName?: ConfigurableToolsetName;
 }
 
+/** Resolve localized label & description for a toolset env var without leaking raw English prompts. */
+export function resolveToolsetEnvCopy(
+  env: Pick<ToolsetProviderEnvVar, "key" | "prompt" | "url" | "is_set">,
+  info?: EnvVarInfo,
+): { label: string; description?: string } {
+  const translated = translateEnvVar(
+    env.key,
+    info ?? {
+      is_set: Boolean(env.is_set),
+      redacted_value: null,
+      description: env.prompt || "",
+      url: env.url ?? null,
+      category: "tool",
+      is_password: true,
+      tools: [],
+      advanced: false,
+    },
+  );
+  const desc = translated.description?.trim();
+  return {
+    label: translated.label,
+    description: desc && desc !== env.key && desc !== translated.label ? desc : undefined,
+  };
+}
+
 export function InlineEnvKeyCard({
   envKey,
   label,
+  description,
   isSet,
   redactedValue,
   url,
@@ -117,6 +146,8 @@ export function InlineEnvKeyCard({
           ) : null}
         </div>
       </div>
+
+      {description ? <p className={s.rowSub}>{description}</p> : null}
 
       <div className={s.inlineKeyRow}>
         <Input

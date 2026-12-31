@@ -99,7 +99,7 @@ describe("WebSearchRoute auto/keyless readiness & deprecated web_extract removal
     );
 
     expect(screen.getByText("搜索：就绪 · 正文：就绪")).toBeTruthy();
-    expect(screen.getAllByText("Exa (Free)（自动）")).toHaveLength(2);
+    expect(screen.getAllByText("Exa（免费免密钥）（自动）")).toHaveLength(2);
     expect(screen.queryByText(/auxiliary\.web_extract/)).toBeNull();
   });
 

@@ -16,7 +16,9 @@ import {
   isSafeHttpsUrl,
   platformLabel,
   runtimeStatusLabel,
+  sanitizePluginMessage,
   tierLabel,
+  translateCapabilitySummary,
   type InstalledPluginView,
 } from "./plugin-model";
 import s from "./plugins-dialogs.module.css";
@@ -192,7 +194,7 @@ export function PluginDetailDrawer({
                 icon={<SysShieldAlertIcon size={16} />}
                 title="插件加载异常"
               >
-                {installed.loadError}
+                {sanitizePluginMessage(installed.loadError)}
               </Alert>
             ) : null}
 
@@ -294,7 +296,7 @@ export function PluginDetailDrawer({
             {!hasAnyCapabilities && catalog?.capability_summary && catalog.capability_summary !== "—" ? (
               <section className={s.drawerSection}>
                 <h3 className={s.drawerSectionTitle}>能力摘要</h3>
-                <p className={s.drawerDesc}>{catalog.capability_summary}</p>
+                <p className={s.drawerDesc}>{translateCapabilitySummary(catalog.capability_summary)}</p>
               </section>
             ) : null}
 

@@ -19,10 +19,12 @@ describe("translateEnvCategory", () => {
   it("translates known env categories", () => {
     expect(translateEnvCategory("tool")).toBe("工具密钥");
     expect(translateEnvCategory("messaging")).toBe("消息平台");
+    expect(translateEnvCategory("skill")).toBe("技能密钥");
+    expect(translateEnvCategory("custom")).toBe("自定义");
   });
 
   it("falls back to the raw category for unknown values", () => {
-    expect(translateEnvCategory("custom")).toBe("custom");
+    expect(translateEnvCategory("unknown_cat")).toBe("unknown_cat");
   });
 });
 
@@ -74,6 +76,53 @@ describe("translateEnvVar", () => {
     expect(translateEnvVar("SOME_PROVIDER_CUSTOM_FLAG", envInfo("Some English text", "provider")).description).toBe(
       "模型服务商的高级环境变量，变量名：SOME_PROVIDER_CUSTOM_FLAG。",
     );
+  });
+
+  it("covers all 35 newly added non-provider Core env vars with Chinese labels and descriptions", () => {
+    const keys = [
+      "FIRECRAWL_API_URL",
+      "FIRECRAWL_GATEWAY_URL",
+      "TOOL_GATEWAY_URL",
+      "CONNECTOR_GATEWAY_URL",
+      "TOOL_GATEWAY_DOMAIN",
+      "TOOL_GATEWAY_SCHEME",
+      "TOOL_GATEWAY_USER_TOKEN",
+      "PERPLEXITY_API_KEY",
+      "KEENABLE_API_KEY",
+      "PORCUPINE_ACCESS_KEY",
+      "NOTION_API_KEY",
+      "LINEAR_API_KEY",
+      "TENOR_API_KEY",
+      "HINDSIGHT_API_KEY",
+      "HINDSIGHT_API_URL",
+      "SUPERMEMORY_API_KEY",
+      "MEM0_API_KEY",
+      "OPENVIKING_API_KEY",
+      "OPENVIKING_ENDPOINT",
+      "SLACK_ALLOWED_USERS",
+      "MATRIX_REQUIRE_MENTION",
+      "MATRIX_FREE_RESPONSE_ROOMS",
+      "MATRIX_AUTO_THREAD",
+      "MATRIX_DM_AUTO_THREAD",
+      "MATRIX_DEVICE_ID",
+      "MATRIX_RECOVERY_KEY",
+      "GATEWAY_ALLOW_ALL_USERS",
+      "API_SERVER_ENABLED",
+      "API_SERVER_KEY",
+      "API_SERVER_PORT",
+      "API_SERVER_HOST",
+      "API_SERVER_MODEL_NAME",
+      "GATEWAY_PROXY_URL",
+      "GATEWAY_PROXY_KEY",
+      "HERMES_PROXY_TOKEN",
+    ];
+    expect(keys).toHaveLength(35);
+    for (const key of keys) {
+      const tr = translateEnvVar(key, envInfo("English fallback", "tool"));
+      expect(tr.label, `missing label for ${key}`).not.toBe(key);
+      expect(tr.label.trim().length, `empty label for ${key}`).toBeGreaterThan(0);
+      expect(/[\u4e00-\u9fff]/.test(tr.description), `description not Chinese for ${key}`).toBe(true);
+    }
   });
 
   it("falls back to backend-provided metadata for unknown keys", () => {

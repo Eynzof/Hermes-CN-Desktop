@@ -6,7 +6,7 @@ import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { WebBrowserHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
-import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
+import { InlineEnvKeyCard, resolveToolsetEnvCopy } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
 import { useEnvVars } from "@/hooks/use-env";
@@ -216,11 +216,11 @@ export function WebSearchRoute() {
   );
 
   const activeEnvItems = useMemo(() => {
-    const map = new Map<string, { key: string; prompt?: string; url?: string | null; isSet: boolean }>();
+    const map = new Map<string, { key: string; prompt?: string; url?: string | null; is_set: boolean }>();
     for (const row of [activeSearchRow, activeExtractRow]) {
       for (const env of row?.env_vars ?? []) {
         const isSet = Boolean(envVars?.[env.key]?.is_set ?? env.is_set);
-        map.set(env.key, { key: env.key, prompt: env.prompt, url: env.url, isSet });
+        map.set(env.key, { key: env.key, prompt: env.prompt, url: env.url, is_set: isSet });
       }
     }
     return Array.from(map.values());
@@ -241,10 +241,14 @@ export function WebSearchRoute() {
     try {
       const res = await selectProvider.mutateAsync({ provider: providerName, capability });
       if (res.needs_nous_auth) setNeedsNousNotice(true);
+      const displayLabel = (() => {
+        const matched = providers.find((row) => row.name === providerName);
+        return matched ? formatWebProviderName(matched) : providerName;
+      })();
       setActionSaved(
         capability === "search"
-          ? `已将网页搜索切换为 ${providerName}`
-          : `已将正文提取切换为 ${providerName}`,
+          ? `已将网页搜索切换为 ${displayLabel}`
+          : `已将正文提取切换为 ${displayLabel}`,
       );
     } catch (err) {
       setActionError(formatOperationError(err, "切换联网检索后端"));
@@ -437,12 +441,14 @@ export function WebSearchRoute() {
                     disabled={selectProvider.isPending}
                     onClick={() => void handleSelect(activeSearchRow.name, "extract")}
                   >
-                    正文同步用 {activeSearchRow.name}
+                    正文同步用 {formatWebProviderName(activeSearchRow)}
                   </Button>
                 ) : null}
                 <span className={s.badge} data-tone={searchReady ? "ok" : "warn"}>
                   {activeSearchRow
-                    ? (isSearchAuto ? `${activeSearchRow.name}（自动）` : activeSearchRow.name)
+                    ? (isSearchAuto
+                        ? `${formatWebProviderName(activeSearchRow)}（自动）`
+                        : formatWebProviderName(activeSearchRow))
                     : "未选择"}
                 </span>
               </div>
@@ -486,7 +492,9 @@ export function WebSearchRoute() {
               </div>
               <span className={s.badge} data-tone={extractReady ? "ok" : "warn"}>
                 {activeExtractRow
-                  ? (isExtractAuto ? `${activeExtractRow.name}（自动）` : activeExtractRow.name)
+                  ? (isExtractAuto
+                      ? `${formatWebProviderName(activeExtractRow)}（自动）`
+                      : formatWebProviderName(activeExtractRow))
                   : (keylessFallback ? "免密钥兜底" : "未配置")}
               </span>
             </div>
@@ -527,17 +535,22 @@ export function WebSearchRoute() {
                   <p className={s.cardSub}>密钥保存在当前档案中，保存后立即生效。</p>
                 </div>
               </div>
-              {activeEnvItems.map((env) => (
-                <InlineEnvKeyCard
-                  key={env.key}
-                  envKey={env.key}
-                  label={env.prompt}
-                  isSet={env.isSet}
-                  redactedValue={envVars?.[env.key]?.redacted_value}
-                  url={env.url}
-                  toolsetName="web"
-                />
-              ))}
+              {activeEnvItems.map((env) => {
+                const info = envVars?.[env.key];
+                const copy = resolveToolsetEnvCopy(env, info);
+                return (
+                  <InlineEnvKeyCard
+                    key={env.key}
+                    envKey={env.key}
+                    label={copy.label}
+                    description={copy.description}
+                    isSet={env.is_set}
+                    redactedValue={info?.redacted_value}
+                    url={env.url}
+                    toolsetName="web"
+                  />
+                );
+              })}
             </section>
           ) : null}
 

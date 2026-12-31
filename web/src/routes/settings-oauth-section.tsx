@@ -120,6 +120,73 @@ export function flowLabel(flow: string | undefined): string {
   }
 }
 
+const OAUTH_CJK_RE = /[\u4e00-\u9fff]/;
+
+const ACCOUNT_TIER_MAP: Record<string, string> = {
+  free: "免费版",
+  "free tier": "免费版",
+  trial: "试用版",
+  basic: "基础版",
+  starter: "入门版",
+  personal: "个人版",
+  hobby: "个人版",
+  paid: "付费版",
+  pro: "专业版",
+  "pro plan": "专业版",
+  team: "团队版",
+  business: "商业版",
+  enterprise: "企业版",
+  developer: "开发者版",
+  student: "教育版",
+  education: "教育版",
+};
+
+/** 仅当后端按钮文案含中文时才允许覆盖默认中文按钮文本。 */
+export function localizeOAuthButtonLabel(raw: string | null | undefined, fallback: string): string {
+  const trimmed = raw?.trim();
+  return trimmed && OAUTH_CJK_RE.test(trimmed) ? trimmed : fallback;
+}
+
+/** 将常见英文账号等级转为中文，保留 Ultra / Plus / Max 等专有等级名。 */
+export function localizeAccountTier(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed || OAUTH_CJK_RE.test(trimmed)) return trimmed;
+  return ACCOUNT_TIER_MAP[trimmed.toLowerCase()] ?? trimmed;
+}
+
+/** 将常见英文套餐提示转为中文，未命中时返回安全的中文兜底说明。 */
+export function localizePlanNotice(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed || OAUTH_CJK_RE.test(trimmed)) return trimmed;
+  if (/extra usage/i.test(trimmed)) return "该订阅受 Extra Usage 额度策略限制，请查看服务商说明。";
+  if (/free tier/i.test(trimmed)) return "当前使用免费层额度，可能存在频率或用量限制。";
+  if (/rate limit|quota/i.test(trimmed)) return "当前账号受速率或额度限制，超出后需升级套餐。";
+  if (/deprecated|no longer supported|retired/i.test(trimmed)) return "该订阅登录方式已逐步停用，请改用 API Key 或其他方式。";
+  if (/expired|re-?auth/i.test(trimmed)) return "当前授权可能已过期，请重新登录以恢复使用。";
+  if (/billing|subscription required/i.test(trimmed)) return "该功能需要有效订阅或已绑定计费方式。";
+  return "当前订阅套餐存在额外使用说明，可前往服务商文档查看详情。";
+}
+
+/** 将英文退出限制提示转为中文，未命中时使用默认中文提示。 */
+export function localizeDisconnectHint(raw: string | null | undefined, inherited: boolean): string {
+  const fallback = inherited
+    ? "当前订阅沿用自默认档案，请切换到默认档案管理退出登录。"
+    : "当前订阅由外部环境托管，无法在桌面端直接退出。";
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return fallback;
+  if (OAUTH_CJK_RE.test(trimmed)) return trimmed;
+  if (/default profile|inherited/i.test(trimmed)) return "当前订阅沿用自默认档案，请切换到默认档案管理退出登录。";
+  if (/env|environment|external|cli/i.test(trimmed)) return "当前订阅由外部环境或命令行托管，无法在桌面端直接退出。";
+  return fallback;
+}
+
+/** 统一经由操作错误归一化器输出授权状态错误，避免裸英文报错直出界面。 */
+export function localizeOAuthStatusError(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  return formatOperationError(trimmed, "授权状态");
+}
+
 export function OAuthProvidersSection({
   onlyProvider,
   excludeProvider,
@@ -261,7 +328,7 @@ export function OAuthProvidersSection({
                 {inherited && " · 沿用默认档案"}
                 {!onlyProvider && provider.status.token_preview && <> · <code>{provider.status.token_preview}</code></>}
                 {expiry && ` · ${expiry}`}
-                {provider.status.error && ` · ${provider.status.error}`}
+                {provider.status.error && ` · ${localizeOAuthStatusError(provider.status.error)}`}
               </div>
             </div>
             <ButtonGroup className={s.providerRight}>
@@ -283,7 +350,7 @@ export function OAuthProvidersSection({
                     disabled={disconnect.isPending}
                     onClick={() => void handleDisconnect(provider, "sign_out")}
                   >
-                    {provider.sign_out_label?.trim() || "退出登录"}
+                    {localizeOAuthButtonLabel(provider.sign_out_label, "退出登录")}
                   </Button>
                   <Button
                     variant="outline"
@@ -291,7 +358,7 @@ export function OAuthProvidersSection({
                     disabled={disconnect.isPending}
                     onClick={() => void handleDisconnect(provider, "disconnect")}
                   >
-                    {provider.disconnect_label?.trim() || "撤销授权"}
+                    {localizeOAuthButtonLabel(provider.disconnect_label, "撤销授权")}
                   </Button>
                 </>
               ) : canDisconnect ? (

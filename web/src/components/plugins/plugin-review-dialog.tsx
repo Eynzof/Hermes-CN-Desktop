@@ -4,6 +4,10 @@ import {
   SURFACE_DELTA_LABELS,
   capabilityLabel,
   scanCategoryLabel,
+  translateCapabilityDescription,
+  translateConsentDeltaLine,
+  translateScanFindingDescription,
+  translateScanSeverity,
   type PluginReviewPrompt,
 } from "./plugin-model";
 import s from "./plugins-dialogs.module.css";
@@ -102,19 +106,21 @@ export function PluginReviewDialog({
 
               {declaredCaps.length > 0 ? (
                 <ul className={s.reviewList}>
-                  {declaredCaps.map((capId) => (
-                    <li key={capId} className={s.reviewItem}>
-                      <div className={s.reviewItemHead}>
-                        <span className={s.reviewItemTitle}>{capabilityLabel(capId)}</span>
-                        <span className={s.reviewItemMeta}>{capId}</span>
-                      </div>
-                      {prompt.capabilityDescriptions?.[capId] ? (
-                        <p className={s.reviewItemDesc}>
-                          {prompt.capabilityDescriptions[capId]}
-                        </p>
-                      ) : null}
-                    </li>
-                  ))}
+                  {declaredCaps.map((capId) => {
+                    const desc = translateCapabilityDescription(
+                      capId,
+                      prompt.capabilityDescriptions?.[capId],
+                    );
+                    return (
+                      <li key={capId} className={s.reviewItem}>
+                        <div className={s.reviewItemHead}>
+                          <span className={s.reviewItemTitle}>{capabilityLabel(capId)}</span>
+                          <span className={s.reviewItemMeta}>{capId}</span>
+                        </div>
+                        {desc ? <p className={s.reviewItemDesc}>{desc}</p> : null}
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : null}
 
@@ -122,7 +128,9 @@ export function PluginReviewDialog({
                 <ul className={s.reviewList}>
                   {fallbackLines.map((line) => (
                     <li key={line} className={s.reviewItem}>
-                      <p className={s.reviewItemDesc}>{line}</p>
+                      <p className={s.reviewItemDesc}>
+                        {translateConsentDeltaLine(line, capabilityLabel)}
+                      </p>
                     </li>
                   ))}
                 </ul>
@@ -228,6 +236,9 @@ export function PluginReviewDialog({
                       >
                         {scanCategoryLabel(finding.category, finding.severity)}
                       </Badge>
+                      <Badge size="sm" variant="outline">
+                        {translateScanSeverity(finding.severity)}
+                      </Badge>
                       {finding.file ? (
                         <span className={s.reviewItemMeta}>
                           {finding.file}
@@ -236,7 +247,7 @@ export function PluginReviewDialog({
                       ) : null}
                     </div>
                     <p className={s.reviewItemDesc}>
-                      {finding.description || "触发安全扫描提示。"}
+                      {translateScanFindingDescription(finding.description)}
                     </p>
                   </li>
                 ))}

@@ -113,6 +113,9 @@ describe("ImageGenRoute specialized backend activation (T1-7)", () => {
     const kreaBtn = screen.getByTitle("Krea").closest("button")!;
     expect(falBtn.getAttribute("data-active")).toBe("true");
     expect(kreaBtn.getAttribute("data-active")).toBeNull();
+    expect(screen.getByText("FAL API Key")).toBeTruthy();
+    expect(screen.getByText("快速")).toBeTruthy();
+    expect(screen.getByText(/锐利清晰/)).toBeTruthy();
 
     fireEvent.click(screen.getByTitle("fal-ai/flux-2").closest("button")!);
     await waitFor(() =>

@@ -19,6 +19,11 @@ import {
   slugifyProfileName,
 } from "@/lib/profile-display";
 import {
+  resolveSkillCategory,
+  translateCategory,
+  translateSkill,
+} from "@/lib/skill-translations";
+import {
   parseModelChoiceKey,
   ProfileModelSelect,
   useModelChoices,
@@ -88,12 +93,18 @@ export function ProfileBuilderRoute() {
   const filteredSkills = useMemo(() => {
     const f = skillFilter.trim().toLowerCase();
     if (!f) return skills;
-    return skills.filter(
-      (sk) =>
+    return skills.filter((sk) => {
+      const tr = translateSkill(sk.name, sk.description);
+      const cnCategory = translateCategory(resolveSkillCategory(sk.name, sk.category));
+      return (
         sk.name.toLowerCase().includes(f) ||
+        tr.displayName.toLowerCase().includes(f) ||
         (sk.description || "").toLowerCase().includes(f) ||
-        (sk.category || "").toLowerCase().includes(f),
-    );
+        tr.description.toLowerCase().includes(f) ||
+        (sk.category || "").toLowerCase().includes(f) ||
+        cnCategory.toLowerCase().includes(f)
+      );
+    });
   }, [skills, skillFilter]);
 
   const toggleKept = (skillName: string) => {
@@ -306,28 +317,33 @@ export function ProfileBuilderRoute() {
                   ) : filteredSkills.length === 0 ? (
                     <div className={s.emptyHint}>没有匹配的技能</div>
                   ) : (
-                    filteredSkills.map((sk) => (
-                      <label key={sk.name} className={s.skillRow}>
-                        <input
-                          type="checkbox"
-                          checked={sk.name === "hermes-agent" || keptSkills.has(sk.name)}
-                          disabled={sk.name === "hermes-agent"}
-                          onChange={() => toggleKept(sk.name)}
-                        />
-                        <span className={s.skillMain}>
-                          <span className={s.skillName}>
-                            {sk.name}
-                            {sk.name === "hermes-agent" && <Badge size="sm">必需</Badge>}
-                            {sk.category && (
-                              <Badge variant="outline" size="sm">
-                                {sk.category}
-                              </Badge>
-                            )}
+                    filteredSkills.map((sk) => {
+                      const tr = translateSkill(sk.name, sk.description);
+                      const effectiveCategory = resolveSkillCategory(sk.name, sk.category);
+                      const cnCategory = translateCategory(effectiveCategory);
+                      return (
+                        <label key={sk.name} className={s.skillRow}>
+                          <input
+                            type="checkbox"
+                            checked={sk.name === "hermes-agent" || keptSkills.has(sk.name)}
+                            disabled={sk.name === "hermes-agent"}
+                            onChange={() => toggleKept(sk.name)}
+                          />
+                          <span className={s.skillMain}>
+                            <span className={s.skillName}>
+                              {tr.displayName}
+                              {sk.name === "hermes-agent" && <Badge size="sm">必需</Badge>}
+                              {(sk.category || effectiveCategory !== "other") && (
+                                <Badge variant="outline" size="sm">
+                                  {cnCategory}
+                                </Badge>
+                              )}
+                            </span>
+                            {tr.description && <span className={s.skillDesc}>{tr.description}</span>}
                           </span>
-                          {sk.description && <span className={s.skillDesc}>{sk.description}</span>}
-                        </span>
-                      </label>
-                    ))
+                        </label>
+                      );
+                    })
                   )}
                 </div>
               </>
