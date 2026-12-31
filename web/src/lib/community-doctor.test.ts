@@ -598,6 +598,30 @@ describe("strict diagnostic redaction", () => {
     }
     expect(clean).toContain("~/private/project/config.yaml");
     expect(clean).toContain("~/.hermes/config.yaml");
+    // P2-R2-1: no stray trailing "]" left behind after redactCredentials
+    expect(redactDiagnosticText("Authorization: Basic YWRtaW46czNjcjN0")).toBe("Authorization: ***");
+    expect(redactDiagnosticText("OPENAI_API_KEY=sk-proj-abc1234567890SECRETVALUE")).toBe("OPENAI_API_KEY=***");
+  });
+
+  it("stays linear-time on 50KB repeated text and preserves sibling fields in escaped JSON (P0-R2-1)", () => {
+    const bigInput = "a".repeat(50_000);
+    const start = performance.now();
+    const bigOut = redactDiagnosticText(bigInput);
+    const elapsedMs = performance.now() - start;
+    expect(bigOut).toBe(bigInput);
+    expect(elapsedMs).toBeLessThan(50);
+
+    const escapedJson = String.raw`{\"passwd\": \"s3cr3t\", \"credential\": \"cred999\", \"host\": \"ok\"}`;
+    const cleanEscaped = redactDiagnosticText(escapedJson);
+    expect(cleanEscaped).not.toContain("s3cr3t");
+    expect(cleanEscaped).not.toContain("cred999");
+    expect(cleanEscaped).toContain(String.raw`, \"host\": \"ok\"`);
+
+    const plainJson = '{"passwd": "hunter2", "credential": "cred123", "host": "ok"}';
+    const cleanPlain = redactDiagnosticText(plainJson);
+    expect(cleanPlain).not.toContain("hunter2");
+    expect(cleanPlain).not.toContain("cred123");
+    expect(cleanPlain).toContain('"host": "ok"');
   });
 
   it("masks secret fields, YAML indented block scalars, tickets, and bot webhooks in read-only YAML preview (P0-1)", () => {
