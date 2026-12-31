@@ -33,7 +33,15 @@ describe("Desktop 1.0 compatibility", () => {
     vi.unstubAllGlobals();
   });
 
-  it("accepts Core 1.0 only", () => {
+  it("accepts Core 1.0 only for Desktop 1.0 and 1.1", () => {
+    expect(compatibilityRuleForDesktop("1.1.1")?.coreSeries).toEqual(["1.0"]);
+    expect(isDesktopCoreCompatible("1.1.1", "1.0.3")).toBe(true);
+    expect(isDesktopCoreCompatible("1.1.1-qa.1", "1.0.9")).toBe(true);
+    expect(isDesktopCoreCompatible("1.1.1", "0.23.6")).toBe(false);
+    expect(isDesktopCoreCompatible("1.1.1", "0.21.0")).toBe(false);
+    expect(externalCoreSeriesForDesktop("1.1.1")).toEqual(["1.0"]);
+    expect(expectedCoreSeriesLabel("1.1.1")).toBe("1.0.x");
+
     expect(compatibilityRuleForDesktop("1.0.0")?.coreSeries).toEqual(["1.0"]);
     expect(isDesktopCoreCompatible("1.0.0", "1.0.3")).toBe(true);
     expect(isDesktopCoreCompatible("1.0.0-qa.1", "1.0.9")).toBe(true);
