@@ -69,7 +69,7 @@ test.describe("语音设置页 vs 后端 schema", () => {
     await expect(page.getByRole("heading", { name: "语音识别", exact: true })).toBeVisible();
 
     // OpenAI Whisper is the configured provider and must show its model field.
-    const openaiCard = page.locator("button", { hasText: "OpenAI Whisper" });
+    const openaiCard = page.getByTestId("voice-provider-grid-stt").getByRole("button", { name: /OpenAI Whisper/ });
     await expect(openaiCard).toBeVisible();
 
     const modelSelect = page.locator('select[id="voice-field-stt.openai.model"]');
