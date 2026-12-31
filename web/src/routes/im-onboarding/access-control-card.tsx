@@ -49,6 +49,11 @@ export interface EditablePolicyProps {
   allowlistExtra?: ReactNode;
 }
 
+export function groupMentionHint(openToAll: boolean | null): string {
+  if (openToAll) return "当前已允许所有人使用机器人。开启后，任何群成员都能 @机器人。";
+  return "开启后，已通过私聊配对或名单放行的成员可在群聊中 @机器人。陌生人默认仍会被拦截。";
+}
+
 export interface GroupChatControlProps {
   supported: boolean;
   enabled?: boolean;

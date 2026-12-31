@@ -276,6 +276,8 @@ pub struct ImOnboardingStateResult {
     pub dingtalk_open_to_all: Option<bool>,
     /// 当前平台现在是不是谁都能用（供钉钉 / 企业微信 / QQ 及后续平台复用）；读不准时为 `None`。
     pub open_to_all: Option<bool>,
+    /// 只返回私聊策略是否缺少明确授权，不把全局开关或其他档案的值带到页面。
+    pub open_policy_requires_allow_all: Option<bool>,
     /// 企业微信群聊策略（非敏感枚举，默认 pairing）。
     pub wecom_group_policy: Option<String>,
     /// QQ 群聊策略（非敏感枚举，默认 pairing）。
@@ -563,27 +565,101 @@ fn json_errcode(value: &Value) -> i64 {
     value.get("errcode").and_then(Value::as_i64).unwrap_or(0)
 }
 
+fn allow_all_enabled(value: &str) -> bool {
+    matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+}
+
+// Core only bridges YAML's global switch into the default profile's environment.
+fn yaml_allow_all(config: &serde_yaml::Value, current_profile: &str) -> String {
+    if current_profile != "default" {
+        return String::new();
+    }
+    yaml_text(&config["allow_all_users"])
+        .or_else(|| yaml_text(&config["gateway"]["allow_all_users"]))
+        .unwrap_or_default()
+}
+
+/// Core checks explicit opt-in before starting an open DM adapter. A wildcard
+/// list can authorize senders, but does not satisfy that startup requirement.
+/// Group mentions are independently gated by pairing and sender lists.
+fn open_policy_requires_allow_all(
+    platform: ImPlatform,
+    current_profile: &str,
+    env: &BTreeMap<String, String>,
+    config: Option<&serde_yaml::Value>,
+) -> Option<bool> {
+    if !matches!(platform, ImPlatform::Wecom | ImPlatform::Qqbot) {
+        return None;
+    }
+    let (name, prefix) = platform.open_to_all_spec()?;
+    let value = |key: &str| dotenv_value(env.get(key).map(String::as_str).unwrap_or_default());
+    let own = value(&format!("{prefix}_ALLOW_ALL_USERS"));
+    let global = value("GATEWAY_ALLOW_ALL_USERS");
+    if allow_all_enabled(own) || allow_all_enabled(global) {
+        return Some(false);
+    }
+    let config = config?;
+    // Explicit nested extra settings win over shorthand keys (Core config_loader).
+    let blocks = [
+        &config["gateway"][name],
+        &config["platforms"][name],
+        &config["gateway"]["platforms"][name],
+    ];
+    let env_dm = value(&format!("{prefix}_DM_POLICY"));
+    let yaml_dm = blocks
+        .iter()
+        .find_map(|block| yaml_text(&block["extra"]["dm_policy"]))
+        .or_else(|| yaml_text(&config[name]["extra"]["dm_policy"]))
+        .or_else(|| yaml_text(&config[name]["dm_policy"]))
+        .or_else(|| {
+            blocks
+                .iter()
+                .find_map(|block| yaml_text(&block["dm_policy"]))
+        })
+        .filter(|policy| !policy.is_empty());
+    // QQ takes a non-empty environment override. WeCom prefers the adapter config.
+    let dm = if platform == ImPlatform::Qqbot && !env_dm.is_empty() {
+        env_dm
+    } else {
+        yaml_dm.as_deref().unwrap_or(env_dm)
+    };
+    if dm.contains("${") {
+        return None;
+    }
+    if !dm.eq_ignore_ascii_case("open") {
+        return Some(false);
+    }
+    let global = if global.is_empty() {
+        yaml_allow_all(config, current_profile)
+    } else {
+        global.to_owned()
+    };
+    if global.contains("${") || own.contains("${") {
+        return None;
+    }
+    Some(!allow_all_enabled(&global))
+}
+
 /// 按内核的授权规则判断：某个消息平台现在是不是找得到机器人的人都能用。
 ///
 /// 供 `dingtalk` / `wecom` 及后续平台（如 `qqbot`）复用。
 /// `config` 是 `config.yaml` 的内容，读不出来时为 `None`。`.env` 里填了的以 `.env` 为准。
 /// 返回 `None` 表示读不准，页面只能说“以内核设置为准”。
-fn platform_open_to_all(
+fn platform_open_to_all_for_profile(
+    current_profile: &str,
     platform_name: &str,
     env_prefix: &str,
     env: &BTreeMap<String, String>,
     config: Option<&serde_yaml::Value>,
 ) -> Option<bool> {
     let value = |key: &str| dotenv_value(env.get(key).map(String::as_str).unwrap_or_default());
-    // 内核只认这三个词，不认 on。
-    let on = |value: &str| matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes");
     let own_key = format!("{env_prefix}_ALLOWED_USERS");
     let own_switch_key = format!("{env_prefix}_ALLOW_ALL_USERS");
     let own = value(&own_key);
     let global = value("GATEWAY_ALLOWED_USERS");
     let own_switch = value(&own_switch_key);
     let global_switch = value("GATEWAY_ALLOW_ALL_USERS");
-    if on(own_switch) || names_everyone(own) || names_everyone(global) {
+    if allow_all_enabled(own_switch) || names_everyone(own) || names_everyone(global) {
         return Some(true);
     }
     // `${变量}` 要到内核里才展开。
@@ -636,12 +712,10 @@ fn platform_open_to_all(
         return None;
     }
     if !global_switch.is_empty() {
-        return Some(on(global_switch));
+        return Some(allow_all_enabled(global_switch));
     }
-    let switch = yaml_text(&config["allow_all_users"])
-        .or_else(|| yaml_text(&config["gateway"]["allow_all_users"]))
-        .unwrap_or_default();
-    (!switch.contains("${")).then(|| on(&switch))
+    let switch = yaml_allow_all(config, current_profile);
+    (!switch.contains("${")).then(|| allow_all_enabled(&switch))
 }
 
 /// `config.yaml` 不存在时为空配置；读不了或格式不对时为 `None`。
@@ -1509,8 +1583,10 @@ fn state_snapshot(
 ) -> Result<ImOnboardingStateResult, AppError> {
     let path = env_path(hermes_home);
     let env = parse_env(&path)?;
-    let open_to_all = platform.open_to_all_spec().and_then(|(name, prefix)| {
-        platform_open_to_all(name, prefix, &env, read_config(hermes_home).as_ref())
+    let spec = platform.open_to_all_spec();
+    let config = spec.and_then(|_| read_config(hermes_home));
+    let open_to_all = spec.and_then(|(name, prefix)| {
+        platform_open_to_all_for_profile(current_profile, name, prefix, &env, config.as_ref())
     });
     Ok(ImOnboardingStateResult {
         platform: platform.as_str().to_string(),
@@ -1527,6 +1603,12 @@ fn state_snapshot(
             .then_some(open_to_all)
             .flatten(),
         open_to_all,
+        open_policy_requires_allow_all: open_policy_requires_allow_all(
+            platform,
+            current_profile,
+            &env,
+            config.as_ref(),
+        ),
         wecom_group_policy: (platform == ImPlatform::Wecom)
             .then(|| {
                 env.get("WECOM_GROUP_POLICY")
@@ -1542,6 +1624,16 @@ fn state_snapshot(
             })
             .flatten(),
     })
+}
+
+#[cfg(test)]
+fn platform_open_to_all(
+    name: &str,
+    prefix: &str,
+    env: &BTreeMap<String, String>,
+    config: Option<&serde_yaml::Value>,
+) -> Option<bool> {
+    platform_open_to_all_for_profile("default", name, prefix, env, config)
 }
 
 #[cfg(test)]
@@ -2514,6 +2606,117 @@ mod tests {
             state_snapshot(ImPlatform::Feishu, dir.path().to_str().unwrap(), "default").unwrap();
         assert!(state.configured.contains_key("FEISHU_APP_ID"));
         assert!(!state.configured.contains_key("WEIXIN_TOKEN"));
+    }
+
+    #[test]
+    fn offline_policy_distinguishes_group_mentions_from_open_direct_messages() {
+        let dir = TempDir::new().unwrap();
+        for (platform, prefix) in [(ImPlatform::Wecom, "WECOM"), (ImPlatform::Qqbot, "QQ")] {
+            for (dm, extra, blocked) in [
+                ("pairing", "", false),
+                ("open", "", true),
+                ("'OPEN'", "_ALLOW_ALL_USERS=on", true),
+                ("open", "_ALLOWED_USERS=*", true),
+                ("open", "_ALLOW_ALL_USERS=1", false),
+                ("open", "_ALLOW_ALL_USERS='YES' # explicit", false),
+                ("open", "GATEWAY_ALLOW_ALL_USERS=true", false),
+            ] {
+                let switch = if extra.starts_with('_') {
+                    format!("{prefix}{extra}")
+                } else {
+                    extra.to_owned()
+                };
+                fs::write(
+                    dir.path().join(".env"),
+                    format!("{prefix}_GROUP_POLICY=open\n{prefix}_DM_POLICY={dm}\n{switch}\n"),
+                )
+                .unwrap();
+                let state =
+                    state_snapshot(platform, dir.path().to_str().unwrap(), "default").unwrap();
+                let json = serde_json::to_value(state).unwrap();
+                assert_eq!(
+                    json["openPolicyRequiresAllowAll"], blocked,
+                    "{prefix} {dm} {switch}"
+                );
+                assert!(json["configured"].get("GATEWAY_ALLOW_ALL_USERS").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn offline_policy_respects_platform_dm_precedence() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        for (env_dm, yaml_dm, wecom_blocked, qq_blocked) in [
+            ("pairing", "open", true, false),
+            ("'OPEN'", "pairing", false, true),
+            ("'  '", "open", true, true),
+            ("", "pairing", false, false),
+        ] {
+            let settings = format!("extra:\n      dm_policy: {yaml_dm}");
+            fs::write(
+                dir.path().join("config.yaml"),
+                format!("platforms:\n  wecom:\n    {settings}\n  qqbot:\n    {settings}\n"),
+            )
+            .unwrap();
+            fs::write(
+                dir.path().join(".env"),
+                format!("WECOM_DM_POLICY={env_dm}\nQQ_DM_POLICY={env_dm}\n"),
+            )
+            .unwrap();
+            for (platform, blocked) in [
+                (ImPlatform::Wecom, wecom_blocked),
+                (ImPlatform::Qqbot, qq_blocked),
+            ] {
+                let state = state_snapshot(platform, home, "default").unwrap();
+                assert_eq!(
+                    state.open_policy_requires_allow_all,
+                    Some(blocked),
+                    "{platform:?} env={env_dm}, yaml={yaml_dm}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn offline_policy_requires_explicit_env_opt_in_for_secondary_profiles() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        for config in [
+            "allow_all_users: true\n",
+            "gateway:\n  allow_all_users: true\n",
+        ] {
+            fs::write(dir.path().join("config.yaml"), config).unwrap();
+            for (platform, prefix) in [(ImPlatform::Wecom, "WECOM"), (ImPlatform::Qqbot, "QQ")] {
+                for (profile, switch, blocked) in [
+                    ("default", "", Some(false)),
+                    ("default", "GATEWAY_ALLOW_ALL_USERS=no", Some(true)),
+                    ("default", "GATEWAY_ALLOW_ALL_USERS=${ALLOW}", None),
+                    ("work", "", Some(true)),
+                    ("work", "GATEWAY_ALLOW_ALL_USERS=YES", Some(false)),
+                    ("work", "GATEWAY_ALLOW_ALL_USERS=${ALLOW}", None),
+                ] {
+                    fs::write(
+                        dir.path().join(".env"),
+                        format!("{prefix}_DM_POLICY=open\n{switch}\n"),
+                    )
+                    .unwrap();
+                    let state = state_snapshot(platform, home, profile).unwrap();
+                    assert_eq!(
+                        state.open_policy_requires_allow_all, blocked,
+                        "{profile} {switch}"
+                    );
+                    assert_eq!(state.open_to_all, blocked.map(|blocked| !blocked));
+                }
+                fs::write(
+                    dir.path().join(".env"),
+                    format!("{prefix}_DM_POLICY=open\n{prefix}_ALLOW_ALL_USERS=1\n"),
+                )
+                .unwrap();
+                let state = state_snapshot(platform, home, "work").unwrap();
+                assert_eq!(state.open_policy_requires_allow_all, Some(false));
+            }
+        }
     }
 
     #[test]

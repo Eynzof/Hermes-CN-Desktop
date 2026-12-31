@@ -16,13 +16,14 @@ import {
   buildImDiagnosticBundle,
   buildImDiagnosticPrompt,
   explainMessagingFailure,
+  imPlatformProblem,
   explainWecomFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
-import { AccessControlCard } from "./access-control-card";
+import { AccessControlCard, groupMentionHint } from "./access-control-card";
 import { ConnectionDetailsDrawer } from "./connection-details-drawer";
 import { WecomSetupGuide } from "./console-guides";
 import { GatewayKeepaliveCard, GatewayReadyStrip } from "./gateway-keepalive-card";
@@ -151,11 +152,6 @@ export function WecomRoute() {
   }, [qrFailedSignal]);
 
   const testResult = localizeWecomTest(testPlatform.data, messagingPlatformQuery.data);
-  const raw = messagingPlatformQuery.data;
-  const problem =
-    raw && raw.state !== "connected" && (raw.error_code || raw.error_message)
-      ? explainWecomFailure(raw.error_code, raw.error_message)
-      : null;
   const showQr = !status || status === "pending";
   const progressMessage = onboarding.pollError
     ? `${textFromError(onboarding.pollError)}网络恢复后会自动继续，不用重新扫码。`
@@ -203,14 +199,15 @@ export function WecomRoute() {
     if (saveState === "saved") setBotSecret("");
   }, [saveState]);
 
-  const diagnosticBundle = buildImDiagnosticBundle({
-    platform: "wecom",
-    currentProfile: stateQuery.data?.currentProfile,
-    hermesHome: stateQuery.data?.hermesHome,
-    envPath: stateQuery.data?.envPath,
-    configured,
+  const diagnosticInput = {
+    ...stateQuery.data,
+    platform: "wecom" as const,
     statusData: statusQuery.data,
     platformInfo: messagingPlatformQuery.data,
+  };
+  const problem = imPlatformProblem(diagnosticInput);
+  const diagnosticBundle = buildImDiagnosticBundle({
+    ...diagnosticInput,
     testResult: testPlatform.data,
     testError: testPlatform.error,
     applyResult: result,
@@ -336,6 +333,7 @@ export function WecomRoute() {
                 <b>
                   允许在群聊中 <code>@机器人</code>
                 </b>{" "}
+                {groupMentionHint(openToAll)}
                 （群聊仅支持被动回复，无法主动推送通知或定时任务）
               </span>
             </label>
@@ -489,7 +487,7 @@ export function WecomRoute() {
                     enabled: groupOpen,
                     disabled: busy || !stateQuery.data,
                     onToggle: toggleGroupChat,
-                    description: "群聊仅支持被动回复，无法主动推送通知或定时任务。",
+                    description: groupMentionHint(openToAll) + "群聊仅支持被动回复，无法主动推送通知或定时任务。",
                     ariaLabel: "允许在群聊中 @机器人",
                     feedback: (
                       <QrSaveFeedback

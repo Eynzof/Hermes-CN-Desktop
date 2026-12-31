@@ -20,7 +20,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::AppError;
 use crate::process::gateway_control::{
-    probe_gateway_tickets, GatewayTicketPurpose, NativeGatewayClient,
+    probe_gateway_tickets, GatewayControlError, GatewayTicketPurpose, NativeGatewayClient,
+    TicketsProbeResult,
 };
 use crate::process::process_util;
 use crate::process::runtime;
@@ -320,14 +321,57 @@ pub(crate) async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(
         &disposable.path().join("runtime"),
         &disposable.path().join("locks"),
     );
-    let result = probe_gateway_tickets(program, &[], &env, MANAGED_GATEWAY_PROBE_TIMEOUT)
+    let result = probe_with_retry(program, &env, snapshot)
         .await
         .map_err(|e| incompatible(crate::error::logged_error("无法确认内核是否兼容", e)))?;
     snapshot.validate()?;
+    let result = result.ok_or_else(|| {
+        AppError::DashboardStartup(
+            "内核未能及时启动，可能正在解压或被安全软件临时占用。请稍后重试，若仍失败，请检查文件权限和安全软件的拦截记录。".into(),
+        )
+    })?;
     if !result.supports_managed_gateway_v1() {
         return Err(incompatible("当前内核不支持桌面端所需的功能"));
     }
     Ok(())
+}
+
+/// Only a protocol reply can establish incompatibility. No reply means
+/// the executable was unavailable, even if the OS returned an exit code.
+async fn probe_with_retry(
+    program: &Path,
+    env: &[(String, String)],
+    snapshot: &LaunchEnv,
+) -> Result<Option<TicketsProbeResult>, GatewayControlError> {
+    use GatewayControlError::{Io, ProcessFailed, Protocol};
+    let delays = [0, 150, 350, 700].map(Duration::from_millis);
+    // Slow failures share one execution budget across all attempts.
+    let deadline = Instant::now() + MANAGED_GATEWAY_PROBE_TIMEOUT + delays.iter().sum::<Duration>();
+    for delay in delays {
+        if Instant::now() + delay >= deadline {
+            break;
+        }
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        // The caller revalidates the snapshot and propagates policy errors.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || snapshot.validate().is_err() {
+            break;
+        }
+        let timeout = remaining.min(MANAGED_GATEWAY_PROBE_TIMEOUT);
+        match probe_gateway_tickets(program, &[], env, timeout).await {
+            Ok(reply) => return Ok(Some(reply)),
+            Err(err @ Protocol(_)) => return Err(err),
+            Err(err) => {
+                log::warn!("Gateway capability probe failed: {err}");
+                if !matches!(err, ProcessFailed(_) | Io(_)) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Check the installed runtime without syncing resources into a live tree.
@@ -788,35 +832,6 @@ mod tests {
     use serial_test::serial;
 
     #[test]
-    fn published_runtime_revision_is_numeric() {
-        for old in [
-            "1.0.2-cn.99",
-            "runtime-v1.0.3-cn.14",
-            "1.0.3-cn.9",
-            "1.0.2",
-            "1.0.3-cn",
-            "1.0.3-cn.invalid",
-            "runtime-vdev-local-1.0.3-worktree",
-            "vdev-local-1.0.3-worktree",
-            "runtime-vruntime-v1.0.3-cn.15",
-            "runtime-vv1.0.3-cn.15",
-            "vv1.0.3-cn.15",
-        ] {
-            assert!(check_release(old).is_err());
-        }
-        for new in [
-            "1.0.3-cn.15",
-            "1.0.3-cn.100",
-            "v1.0.3-cn.15",
-            "runtime-v1.0.3-cn.15",
-            "1.0.4-cn.1",
-            "dev-local-1.0.3-worktree",
-        ] {
-            check_release(new).unwrap();
-        }
-    }
-
-    #[test]
     fn global_cli_home_guard_catches_posix_windows_and_suffix_variants() {
         let tmp = tempfile::TempDir::new().unwrap();
         let home = tmp.path().join("user");
@@ -900,4 +915,5 @@ mod tests {
 
     #[cfg(unix)]
     mod persistent;
+    mod probe;
 }

@@ -520,6 +520,8 @@ async fn toggling_only_group_policy_skips_network_verify_and_preserves_credentia
     assert_eq!(patch["QQ_APP_ID"], APP_ID);
     assert_eq!(patch["QQ_CLIENT_SECRET"], SECRET);
     assert_eq!(patch["QQ_GROUP_POLICY"], "open");
+    assert_eq!(patch["QQ_DM_POLICY"], "pairing");
+    assert!(!patch.contains_key("QQ_ALLOW_ALL_USERS"));
     assert!(!patch.contains_key("QQ_ALLOWED_USERS"));
     assert!(!patch.contains_key("QQ_HOME_CHANNEL"));
     assert_eq!(
