@@ -193,38 +193,43 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+const STANDALONE_RUNTIME_CHECK_DISABLED_ERROR: &str =
+    "内置内核随桌面应用安装包同步更新，已停用独立内核升级";
+const STANDALONE_RUNTIME_INSTALL_DISABLED_ERROR: &str =
+    "内置内核随桌面应用安装包同步更新，请通过软件更新升级桌面端，或在故障恢复中重新解压当前内置内核";
+const MISSING_BUNDLED_RUNTIME_ERROR: &str =
+    "当前安装包未包含内置内核文件，请重新下载完整桌面安装包修复。";
+
 #[tauri::command]
 pub async fn runtime_check_update() -> Result<runtime::RuntimeUpdateCheckResult, AppError> {
-    Ok(runtime::check_runtime_update().await)
+    Ok(runtime::RuntimeUpdateCheckResult {
+        ok: false,
+        update_available: false,
+        current_runtime_version: runtime::read_current_record().map(|r| r.runtime_version),
+        manifest: None,
+        error: Some(STANDALONE_RUNTIME_CHECK_DISABLED_ERROR.into()),
+    })
 }
 
-/// Install a runtime update and restart the managed gateway.
+/// Standalone runtime updates are disabled; bundled runtimes ship in lockstep
+/// with the desktop installer.
 #[tauri::command]
 pub async fn runtime_install_update(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    _app: tauri::AppHandle,
+    _state: State<'_, AppState>,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
-    install_update(&state, app.path().resource_dir().ok().as_deref()).await
+    Ok(runtime::RuntimeInstallUpdateResult::failed(
+        STANDALONE_RUNTIME_INSTALL_DISABLED_ERROR.into(),
+    ))
 }
 
 pub(crate) async fn install_update(
-    state: &AppState,
-    resources: Option<&Path>,
+    _state: &AppState,
+    _resources: Option<&Path>,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
-    let _operation =
-        crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _guard = restart::RestartGuard::try_begin(state)?.ok_or(AppError::ProfileSwitchInFlight)?;
-    crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "内核更新")?;
-    let lock = LifecycleLock::acquire().await?;
-    let preflight = LaunchEnv::acquire()?;
-    let staged = match preflight.stage(runtime::stage_update(None, false)).await {
-        Ok(staged) => staged,
-        Err(e) => return Ok(runtime::RuntimeInstallUpdateResult::failed(e)),
-    };
-    staged
-        .stage_resources(resources)
-        .map_err(AppError::RuntimeInstallFailed)?;
-    replace_runtime_with(state, &lock, Replacement::Install(staged), true, &preflight).await
+    Ok(runtime::RuntimeInstallUpdateResult::failed(
+        STANDALONE_RUNTIME_INSTALL_DISABLED_ERROR.into(),
+    ))
 }
 
 /// The payload, the previous version, and dev venv each have a different
@@ -303,29 +308,44 @@ async fn stop_managed_backend(state: &AppState, lock: &LifecycleLock) -> Result<
     Ok(())
 }
 
-async fn install_runtime_payload(app: &tauri::AppHandle) -> runtime::RuntimeInstallUpdateResult {
-    let resource_dir = app.path().resource_dir().ok();
-    if managed_runtime_install_source(runtime::bundled_runtime_available(resource_dir.as_deref()))
-        == ManagedRuntimeInstallSource::Bundled
-    {
-        runtime::install_bundled_runtime_if_needed(resource_dir.as_deref()).await
-    } else {
-        runtime::install_runtime_update(None).await
+async fn install_runtime_payload(
+    resource_dir: Option<&Path>,
+) -> runtime::RuntimeInstallUpdateResult {
+    match managed_runtime_install_source(runtime::bundled_runtime_available(resource_dir)) {
+        ManagedRuntimeInstallSource::Bundled => {
+            runtime::install_bundled_runtime_if_needed(resource_dir).await
+        }
+        ManagedRuntimeInstallSource::Unavailable => {
+            runtime::RuntimeInstallUpdateResult::failed(MISSING_BUNDLED_RUNTIME_ERROR.into())
+        }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ManagedRuntimeInstallSource {
     Bundled,
-    SignedUpdateChannel,
+    Unavailable,
 }
 
 fn managed_runtime_install_source(bundled_available: bool) -> ManagedRuntimeInstallSource {
     if bundled_available {
         ManagedRuntimeInstallSource::Bundled
     } else {
-        ManagedRuntimeInstallSource::SignedUpdateChannel
+        ManagedRuntimeInstallSource::Unavailable
     }
+}
+
+async fn prepare_bundled_reinstall(
+    resources: Option<&Path>,
+    preflight: &std::sync::Arc<LaunchEnv>,
+) -> Result<runtime::StagedRuntime, String> {
+    if !runtime::bundled_runtime_available(resources) {
+        return Err(MISSING_BUNDLED_RUNTIME_ERROR.to_string());
+    }
+    if let Some(version) = runtime::bundled_runtime_version(resources) {
+        runtime::clear_quarantined_version(&version)?;
+    }
+    preflight.stage(runtime::stage_bundled(resources)).await
 }
 
 #[tauri::command]
@@ -350,11 +370,11 @@ pub async fn managed_runtime_install(
         return runtime_control_snapshot(&state, error.map(|e| e.to_string()));
     }
     lock.confirm_stopped().await?;
-    let install = install_runtime_payload(&app).await;
+    let install = install_runtime_payload(app.path().resource_dir().ok().as_deref()).await;
     if !install.ok || runtime::read_current_record().is_none() {
         let error = install
             .error
-            .unwrap_or_else(|| "未找到随附的内核安装包，也无法在线下载安装".to_string());
+            .unwrap_or_else(|| MISSING_BUNDLED_RUNTIME_ERROR.to_string());
         return runtime_control_snapshot(&state, Some(error));
     }
     desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped)?;
@@ -564,20 +584,7 @@ pub async fn managed_runtime_reinstall(
     let lock = LifecycleLock::acquire().await?;
     let preflight = LaunchEnv::acquire()?;
     let resources = app.path().resource_dir().ok();
-    let candidate = if runtime::bundled_runtime_available(resources.as_deref()) {
-        preflight
-            .stage(runtime::stage_bundled(resources.as_deref()))
-            .await
-    } else {
-        preflight
-            .stage(runtime::stage_update(None, true))
-            .await
-            .and_then(|staged| {
-                staged.stage_resources(resources.as_deref())?;
-                Ok(staged)
-            })
-    };
-    let staged = match candidate {
+    let staged = match prepare_bundled_reinstall(resources.as_deref(), &preflight).await {
         Ok(staged) => staged,
         Err(e) => return runtime_control_snapshot(&state, Some(e)),
     };
@@ -590,6 +597,7 @@ pub async fn managed_runtime_reinstall(
     )
     .await?;
     if result.ok {
+        crate::supervisor::reset_pause_state();
         desktop_control::set_managed_runtime_desired_state(if was_managed {
             ManagedRuntimeDesiredState::Running
         } else {
@@ -668,14 +676,14 @@ mod tests {
     }
 
     #[test]
-    fn reinstall_prefers_bundled_runtime_then_falls_back_to_signed_channel() {
+    fn reinstall_only_uses_bundled_runtime_and_fails_closed_when_missing() {
         assert_eq!(
             managed_runtime_install_source(true),
             ManagedRuntimeInstallSource::Bundled
         );
         assert_eq!(
             managed_runtime_install_source(false),
-            ManagedRuntimeInstallSource::SignedUpdateChannel
+            ManagedRuntimeInstallSource::Unavailable
         );
     }
 
@@ -719,6 +727,95 @@ mod tests {
         restart::end_restart(&state);
         std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn h318_runtime_check_and_install_update_fail_closed_without_network() {
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, root.path());
+        let check = runtime_check_update().await.unwrap();
+        assert!(!check.ok);
+        assert!(!check.update_available);
+        assert!(check.manifest.is_none());
+        assert!(
+            check
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("已停用独立内核升级"),
+            "unexpected check error: {:?}",
+            check.error
+        );
+
+        let state = AppState::new();
+        let install = install_update(&state, None).await.unwrap();
+        assert!(!install.ok);
+        assert!(
+            install
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("随桌面应用安装包同步更新"),
+            "unexpected install error: {:?}",
+            install.error
+        );
+
+        let missing_install = install_runtime_payload(None).await;
+        assert!(!missing_install.ok);
+        assert_eq!(
+            missing_install.error.as_deref(),
+            Some(MISSING_BUNDLED_RUNTIME_ERROR)
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn h318_prepare_bundled_reinstall_rejects_online_fallback_and_clears_bundled_quarantine()
+    {
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, root.path());
+        let preflight = LaunchEnv::acquire().unwrap();
+
+        // Missing bundled payload fails closed without hitting any remote update URL.
+        runtime::quarantine_runtime_version("1.0.3-cn.15", "manual-rollback").unwrap();
+        let err = match prepare_bundled_reinstall(None, &preflight).await {
+            Ok(_) => panic!("missing bundled runtime must fail closed"),
+            Err(err) => err,
+        };
+        assert_eq!(err, MISSING_BUNDLED_RUNTIME_ERROR);
+        assert!(
+            runtime::is_version_quarantined("1.0.3-cn.15"),
+            "failed missing-bundle reinstall must not mutate quarantine"
+        );
+
+        // When bundled runtime is present, reinstall clears ONLY the bundled
+        // version's quarantine marker before staging locally.
+        #[cfg(unix)]
+        {
+            let resources = TempDir::new().unwrap();
+            let (_manifest, pem) = runtime::write_test_bundle(
+                resources.path(),
+                b"#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo ok; exit 0; fi\nexit 0\n",
+            );
+            let _key = crate::update_config::UpdateTestEnv::set(
+                "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM",
+                pem,
+            );
+            runtime::quarantine_runtime_version("1.0.3-cn.14", "other-crash").unwrap();
+            let staged = prepare_bundled_reinstall(Some(resources.path()), &preflight)
+                .await
+                .expect("bundled reinstall should stage locally");
+            assert!(staged.executable().is_file());
+            assert!(
+                !runtime::is_version_quarantined("1.0.3-cn.15"),
+                "bundled version quarantine must be cleared on explicit reinstall"
+            );
+            assert!(
+                runtime::is_version_quarantined("1.0.3-cn.14"),
+                "unrelated quarantined versions must remain untouched"
+            );
+        }
+    }
 }
 
 /// Rollback runtime and restart the managed gateway.
@@ -756,6 +853,21 @@ pub async fn runtime_rollback(
     )
     .await?;
     if result.ok {
+        if let (Some(previous), Some(installed)) = (&result.previous, &result.installed) {
+            if previous.source != "local-source"
+                && previous.runtime_version != installed.runtime_version
+            {
+                if let Err(err) = runtime::quarantine_runtime_version(
+                    &previous.runtime_version,
+                    "manual-rollback",
+                ) {
+                    log::warn!(
+                        "Failed to persist quarantined runtime version {} after manual rollback: {err}",
+                        previous.runtime_version
+                    );
+                }
+            }
+        }
         desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     }
     Ok(result)

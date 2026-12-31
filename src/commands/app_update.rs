@@ -36,10 +36,18 @@ const FALLBACK_DOWNLOAD_SOURCE: &str = "github-release";
 
 // The updater, event reporting and Windows smoke test use the stable source IDs.
 pub(super) fn download_source_label(source: &str) -> &'static str {
-    match source {
+    match source.trim() {
         PRIMARY_DOWNLOAD_SOURCE | "主下载站" => "主下载站",
         FALLBACK_DOWNLOAD_SOURCE | "备用下载站" => "备用下载站",
-        _ => "更新服务",
+        _ => "自定义镜像",
+    }
+}
+
+pub(super) fn download_source_label_for(source: &str, custom_source: bool) -> &'static str {
+    match source.trim() {
+        FALLBACK_DOWNLOAD_SOURCE | "备用下载站" => "备用下载站",
+        PRIMARY_DOWNLOAD_SOURCE | "主下载站" if !custom_source => "主下载站",
+        _ => "自定义镜像",
     }
 }
 const UPDATER_CACHE_DIR: &str = "desktop-updater-cache";
@@ -1979,6 +1987,32 @@ mod tests {
             assert_eq!(download_source_label(code), name);
             assert_eq!(download_source_label(name), name);
         }
+    }
+
+    #[test]
+    fn h318_download_source_label_maps_custom_sources_to_chinese_channel_name() {
+        assert_eq!(download_source_label("custom-mirror"), "自定义镜像");
+        assert_eq!(download_source_label("自定义镜像"), "自定义镜像");
+        assert_eq!(
+            download_source_label("https://mirror.example.com/desktop"),
+            "自定义镜像"
+        );
+        assert_eq!(
+            download_source_label_for("cloudflare-cache", false),
+            "主下载站"
+        );
+        assert_eq!(
+            download_source_label_for("cloudflare-cache", true),
+            "自定义镜像"
+        );
+        assert_eq!(
+            download_source_label_for("github-release", true),
+            "备用下载站"
+        );
+        assert_eq!(
+            download_source_label_for("custom-mirror", false),
+            "自定义镜像"
+        );
     }
 
     #[test]
