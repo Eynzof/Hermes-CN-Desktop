@@ -123,6 +123,18 @@ function parseExplicitZIndex(element: Element): number | null {
   return null;
 }
 
+function isTopLevelPortalElement(element: Element): boolean {
+  if (typeof document === "undefined") return false;
+  const parent = element.parentElement;
+  if (!parent) return false;
+  if (parent === document.body) return true;
+  return (
+    parent.parentElement === document.body &&
+    (parent.hasAttribute("data-radix-portal") ||
+      parent.hasAttribute("data-radix-popper-content-wrapper"))
+  );
+}
+
 function isOverlayAboveOwner(element: Element, owner: Element): boolean {
   if (element === owner || element.contains(owner)) return false;
   if (owner.contains(element)) return true;
@@ -131,9 +143,14 @@ function isOverlayAboveOwner(element: Element, owner: Element): boolean {
   if (elemZ !== null && ownerZ !== null && elemZ !== ownerZ) {
     return elemZ > ownerZ;
   }
-  const pos = owner.compareDocumentPosition(element);
-  if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return true;
-  if (pos & Node.DOCUMENT_POSITION_PRECEDING) return false;
+  // Only apply DOM document-order stacking when `owner` is a top-level portal
+  // directly mounted under `document.body` (e.g. UnifiedPreviewModal or Radix Portal).
+  // Non-portal inline drawers inside the app container still yield to sibling dialogs.
+  if (isTopLevelPortalElement(owner)) {
+    const pos = owner.compareDocumentPosition(element);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return true;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return false;
+  }
   return true;
 }
 

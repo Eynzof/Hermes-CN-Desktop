@@ -295,6 +295,16 @@ describe("H310 R1 review regressions (P1-1 ~ P1-7 & P2-1 ~ P2-4)", () => {
     // While UnifiedPreviewModal DOES block the underlying Radix Dialog
     expect(hasBlockingOverlay('[data-testid="outer-radix-dialog"]')).toBe(true);
 
+    // Non-portal inline drawers inside the app root still yield to earlier sibling dialogs
+    const inlineHost = document.createElement("div");
+    inlineHost.innerHTML = '<div role="dialog" data-testid="foreign-sibling"></div><aside role="dialog" data-testid="inline-drawer"></aside>';
+    document.body.appendChild(inlineHost);
+    try {
+      expect(hasBlockingOverlay('[data-testid="inline-drawer"]')).toBe(true);
+    } finally {
+      inlineHost.remove();
+    }
+
     // ArrowRight & zoom work while open over Radix Dialog
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(within(previewModal).getByTestId("unified-preview-counter").textContent).toBe("2 / 2");
