@@ -29,6 +29,17 @@ function button(text: string, className = s.button) {
 }
 
 async function copyPlainText(value: string, fallbackNode?: HTMLElement): Promise<"copied" | "selected" | "failed"> {
+  if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+    try {
+      const mod = await import("@tauri-apps/plugin-clipboard-manager");
+      if (typeof mod.writeText === "function") {
+        await mod.writeText(value);
+        return "copied";
+      }
+    } catch {
+      // Fall through to Web Clipboard API / execCommand fallback below.
+    }
+  }
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);

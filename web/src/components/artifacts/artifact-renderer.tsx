@@ -584,7 +584,7 @@ export function ArtifactRenderer({
             <LoadingState variant="block" label="正在读取产物内容…" />
           ) : contentQuery.isError && needsContent && textContent === null ? (
             <div className={s.emptyState}>
-              <div>读取产物内容失败：{contentQuery.error instanceof Error ? contentQuery.error.message : "未知错误"}</div>
+              <div>{formatOperationError(contentQuery.error, "读取产物内容")}</div>
             </div>
           ) : effectiveView === "source" ? (
             <LazyCodeRenderer

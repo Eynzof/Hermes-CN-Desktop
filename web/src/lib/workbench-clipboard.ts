@@ -22,28 +22,35 @@ function copyWithExecCommand(text: string): boolean {
   }
 }
 
+function hasNativeTauriClipboard(): boolean {
+  if (typeof window === "undefined") return false;
+  return Boolean(window.__TAURI_INTERNALS__) || runtime.platform === "tauri";
+}
+
 /**
  * Copy plain text to the system clipboard with graceful fallbacks:
- * 1. `navigator.clipboard.writeText`
- * 2. `@tauri-apps/plugin-clipboard-manager` (when running in Tauri)
+ * 1. `@tauri-apps/plugin-clipboard-manager` (when running in Tauri — avoids Windows WebView2 permission prompt)
+ * 2. `navigator.clipboard.writeText`
  * 3. `document.execCommand("copy")` textarea fallback
  */
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
 
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+  if (hasNativeTauriClipboard()) {
     try {
-      await navigator.clipboard.writeText(text);
-      return true;
+      const mod = await import("@tauri-apps/plugin-clipboard-manager");
+      if (typeof mod.writeText === "function") {
+        await mod.writeText(text);
+        return true;
+      }
     } catch {
-      // Fall through to Tauri plugin / execCommand fallback
+      // Fall through to Web Clipboard API / execCommand fallback
     }
   }
 
-  if (runtime.platform === "tauri") {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
-      const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
-      await writeText(text);
+      await navigator.clipboard.writeText(text);
       return true;
     } catch {
       // Fall through to execCommand fallback

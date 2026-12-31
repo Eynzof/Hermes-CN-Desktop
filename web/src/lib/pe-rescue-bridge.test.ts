@@ -5,6 +5,7 @@ import {
   clearPeColdStartContext,
   clearQuarantinedRuntimeVersion,
   consumeForcePeFlag,
+  copyTextToClipboard,
   FORCE_PE_SESSION_KEY,
   getPeColdStartContext,
   inspectConfigYaml,
@@ -18,13 +19,21 @@ import {
 } from "./pe-rescue-bridge";
 
 const invoke = vi.hoisted(() => vi.fn());
+const tauriWriteText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: (text: string) => tauriWriteText(text),
+}));
 
 afterEach(() => {
   invoke.mockReset();
+  tauriWriteText.mockReset().mockResolvedValue(undefined);
   clearPeColdStartContext();
   window.sessionStorage.clear();
+  delete window.__TAURI_INTERNALS__;
+  delete window.__HERMES_RUNTIME__;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("pe-rescue-bridge IPC contract", () => {
@@ -262,5 +271,46 @@ describe("pe-rescue-bridge cold-start context & recovery defaults", () => {
       ],
     } as never;
     expect(resolveQuarantinedVersionToClear(nonMatching)).toBe("1.2.5");
+  });
+});
+
+describe("pe-rescue-bridge copyTextToClipboard (P2-02)", () => {
+  it("prefers @tauri-apps/plugin-clipboard-manager in Tauri runtime without invoking navigator.clipboard.writeText", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    window.__HERMES_RUNTIME__ = { platform: "tauri" };
+    const webWriteText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: webWriteText },
+    });
+
+    const ok = await copyTextToClipboard("pe-rescue-prompt");
+    expect(ok).toBe(true);
+    expect(tauriWriteText).toHaveBeenCalledTimes(1);
+    expect(tauriWriteText).toHaveBeenCalledWith("pe-rescue-prompt");
+    expect(webWriteText).not.toHaveBeenCalled();
+  });
+
+  it("falls back to navigator.clipboard.writeText when Tauri plugin fails and in browser mode", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    tauriWriteText.mockRejectedValueOnce(new Error("plugin unavailable"));
+    const webWriteText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: webWriteText },
+    });
+
+    expect(await copyTextToClipboard("fallback-1")).toBe(true);
+    expect(tauriWriteText).toHaveBeenCalledTimes(1);
+    expect(webWriteText).toHaveBeenCalledWith("fallback-1");
+
+    delete window.__TAURI_INTERNALS__;
+    window.__HERMES_RUNTIME__ = { platform: "web" };
+    tauriWriteText.mockClear();
+    webWriteText.mockClear();
+
+    expect(await copyTextToClipboard("browser-only")).toBe(true);
+    expect(tauriWriteText).not.toHaveBeenCalled();
+    expect(webWriteText).toHaveBeenCalledWith("browser-only");
   });
 });

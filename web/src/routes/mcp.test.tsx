@@ -736,6 +736,68 @@ describe("McpRoute local MCP auto-discovery & checkbox import (H240)", () => {
       putSpy.mockRestore();
     }
   });
+
+  it("P2-03: loads /mcp on reload with dict tools in 1 GET, 0 retries, and never flashes empty state", async () => {
+    routeMocks.useRealServersFullQuery = true;
+    const mcpCalls: string[] = [];
+    let sawEmptyState = false;
+    const observer = new MutationObserver(() => {
+      if (document.body.textContent?.includes("还没有 MCP 服务")) {
+        sawEmptyState = true;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+    const fetchSpy = vi
+      .spyOn(transport, "fetchJSON")
+      .mockImplementation(async (path, _opts, schema) => {
+        const strPath = String(path);
+        if (strPath.startsWith("/api/mcp/servers")) {
+          mcpCalls.push(strPath);
+          const raw = {
+            servers: [
+              {
+                name: "github-filtered",
+                transport: "http",
+                url: "https://api.githubcopilot.com/mcp/",
+                args: [],
+                env: {},
+                enabled: true,
+                tools: { include: null, exclude: ["delete_file"] },
+              },
+            ],
+          };
+          return schema ? schema.parse(raw) : raw;
+        }
+        return {};
+      });
+
+    try {
+      const store = createStore();
+      store.set(activeProfileAtom, "default");
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: 2, retryDelay: 10 } },
+      });
+      render(
+        <JotaiProvider store={store}>
+          <QueryClientProvider client={qc}>
+            <MemoryRouter>
+              <ConfirmProvider>
+                <McpRoute />
+              </ConfirmProvider>
+            </MemoryRouter>
+          </QueryClientProvider>
+        </JotaiProvider>,
+      );
+
+      expect(await screen.findByText("github-filtered")).toBeTruthy();
+      expect(mcpCalls).toHaveLength(1);
+      expect(sawEmptyState).toBe(false);
+    } finally {
+      observer.disconnect();
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 describe("McpRoute pinning badges, card quick toggle, and profile race isolation (H324)", () => {

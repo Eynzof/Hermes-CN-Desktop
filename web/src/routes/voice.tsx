@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useStore } from "jotai";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, LoadingState } from "@hermes/shared-ui";
@@ -80,29 +79,15 @@ function isVoiceDraftDirty(draft: VoiceSettingsDraft, baseline: VoiceSettingsDra
   return draftKeys.some((key) => draft.values[key] !== baseline.values[key]);
 }
 
-function VoiceRouteWithRouter({ profile }: { profile: string }) {
-  const navigate = useNavigate();
-  const handleNavigateToChat = useCallback(() => {
-    navigate("/");
-  }, [navigate]);
-  return <VoiceRouteInner key={profile} profile={profile} onNavigateToChat={handleNavigateToChat} />;
-}
-
 export function VoiceRoute() {
   const profile = useActiveProfileName();
-  const inRouter = useInRouterContext();
-  if (inRouter) {
-    return <VoiceRouteWithRouter profile={profile} />;
-  }
   return <VoiceRouteInner key={profile} profile={profile} />;
 }
 
 function VoiceRouteInner({
   profile,
-  onNavigateToChat,
 }: {
   profile: string;
-  onNavigateToChat?: () => void;
 }) {
   const store = useStore();
   const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
@@ -453,7 +438,6 @@ function VoiceRouteInner({
         onHideRevealedEnvKey={actions.hideRevealedEnvKey}
         onTestLiveConnection={() => void testLiveConnection()}
         onAuditionDoubaoVoice={() => void actions.auditionDoubaoVoice()}
-        onNavigateToChat={onNavigateToChat}
         onPermissionCleared={() => setFeedback(null)}
         onTestStt={() => void actions.testStt()}
         onTestTts={() => void actions.testTts()}

@@ -53,7 +53,6 @@ export interface DoubaoConfigDrawerProps {
   onHideRevealedEnvKey?: (envKey: string) => void;
   onTestConnection?: () => void;
   onAuditionVoice?: () => void;
-  onNavigateToChat?: () => void;
   onToggleUnified?: (enabled: boolean) => void;
 }
 
@@ -79,7 +78,6 @@ export function DoubaoConfigDrawer({
   onHideRevealedEnvKey,
   onTestConnection,
   onAuditionVoice,
-  onNavigateToChat,
   onToggleUnified,
 }: DoubaoConfigDrawerProps) {
   const [appIdVisible, setAppIdVisible] = useState(false);
@@ -256,7 +254,7 @@ export function DoubaoConfigDrawer({
           <VoiceBrandIcon providerId="doubao-live" size={20} />
           <div className={s.drawerTitleText}>
             <strong>火山引擎 · 豆包实时语音配置</strong>
-            <span>填写控制台 App ID 与 Access Token，即可在当前档案复用实时通话、流式识别与语音合成</span>
+            <span>填写控制台 App ID 与 Access Token，可在此测试连通性与试听音色；开启下方同步开关后即可在对话中使用语音识别与回复朗读</span>
           </div>
         </div>
         <button
@@ -275,7 +273,7 @@ export function DoubaoConfigDrawer({
         </Alert>
       ) : showMissingCredsHint ? (
         <Alert tone="warning" size="sm" data-testid="doubao-missing-credentials-notice">
-          豆包实时语音需要同时配置 App ID 与 Access Token，填写并保存后即可发起测试与通话。
+          豆包实时语音需要同时配置 App ID 与 Access Token，填写并保存后即可测试连通性与试听音色；对话页双向通话入口将在后续版本开放。
         </Alert>
       ) : null}
 
@@ -561,11 +559,6 @@ export function DoubaoConfigDrawer({
           {probing ? <LoadingIndicator size="sm" /> : <SysActivityIcon size={16} aria-hidden="true" />}
           <span>{probing ? "正在测试连通性…" : "测试连通性与延迟"}</span>
         </button>
-        {onNavigateToChat ? (
-          <button type="button" className={s.btn} disabled={busy} onClick={onNavigateToChat}>
-            前往对话发起通话
-          </button>
-        ) : null}
       </div>
 
       {probing ? (
@@ -584,7 +577,7 @@ export function DoubaoConfigDrawer({
             <div className={s.receiptHead}>
               <span className={s.receiptTitle}>
                 <SysSuccessIcon size={16} aria-hidden="true" />
-                <span>连接正常 · 豆包双向实时语音通道已就绪</span>
+                <span>连接正常 · 豆包实时语音凭据与通道校验通过</span>
               </span>
               <span className={s.receiptTime}>刚刚校验</span>
             </div>
