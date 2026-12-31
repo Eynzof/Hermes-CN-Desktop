@@ -1,6 +1,8 @@
 (function () {
   try {
-    var raw = localStorage.getItem("hermes-theme-paint");
+    var qsTheme = new URLSearchParams(window.location.search).get("theme");
+    var hasQsTheme = qsTheme === "dark" || qsTheme === "light";
+    var raw = hasQsTheme ? qsTheme : localStorage.getItem("hermes-theme-paint");
     var t;
     if (!raw) {
       t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -21,7 +23,7 @@
       } else {
         t = "light-modern";
       }
-      if (raw !== t) {
+      if (!hasQsTheme && raw !== t) {
         try {
           localStorage.setItem("hermes-theme-paint", t);
         } catch (_) {}

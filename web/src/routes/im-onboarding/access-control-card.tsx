@@ -288,6 +288,7 @@ export function AccessControlCard({
             ref={manageTriggerRef}
             type="button"
             className={s.linkBtn}
+            data-testid="im-manage-allowlist-btn"
             aria-expanded={manageOpen}
             onClick={() => setManageOpen((prev) => !prev)}
           >
@@ -308,6 +309,7 @@ export function AccessControlCard({
             <label className={c.compactField}>
               <span>补充允许成员 ID</span>
               <input
+                data-testid="im-allowlist-input"
                 value={editablePolicy.allowedUsersInput}
                 disabled={isRemote || editablePolicy.busy}
                 onChange={(event) => editablePolicy.onAllowedUsersChange(event.target.value)}
@@ -347,6 +349,7 @@ export function AccessControlCard({
             <button
               type="button"
               className={`${s.btn} ${s.btnSm} ${s.primary}`}
+              data-testid="im-policy-save-btn"
               disabled={isRemote || editablePolicy.busy || !editablePolicy.canSave}
               onClick={editablePolicy.onSave}
             >
@@ -361,6 +364,7 @@ export function AccessControlCard({
 
       <div
         className={c.groupSwitchRow}
+        data-testid="im-group-switch-row"
         data-dashed={groupChat.supported ? undefined : "true"}
       >
         <div className={c.groupSwitchText}>

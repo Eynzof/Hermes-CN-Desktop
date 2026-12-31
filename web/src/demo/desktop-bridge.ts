@@ -1,6 +1,7 @@
 import type {
   CodingAgentsCheckResult,
   EnvironmentCheckResult,
+  ImOnboardingApplyResult,
   ImOnboardingStateInput,
   ImOnboardingStateResult,
   LocalSubscriptionPresenceResult,
@@ -41,13 +42,25 @@ function buildImState(store: DemoStore, input: ImOnboardingStateInput): ImOnboar
       redactedValue: envVar.redacted_value ?? null,
     };
   }
+  if (platform === "feishu") {
+    configured.FEISHU_ALLOW_ALL_USERS = {
+      isSet: store.imFeishuAllowAllUsers,
+      value: store.imFeishuAllowAllUsers ? "true" : "false",
+      redactedValue: store.imFeishuAllowAllUsers ? "true" : "false",
+    };
+    configured.FEISHU_ALLOWED_USERS = {
+      isSet: store.imFeishuAllowedUsers.trim().length > 0,
+      value: store.imFeishuAllowedUsers || undefined,
+      redactedValue: store.imFeishuAllowedUsers.trim() || null,
+    };
+  }
   return {
     platform,
     currentProfile: store.activeProfile,
     hermesHome: "/demo/.hermes",
     envPath: "/demo/.hermes/.env",
     configured,
-    feishuGroupPolicy: platform === "feishu" ? "open" : null,
+    feishuGroupPolicy: platform === "feishu" ? store.imFeishuGroupPolicy : null,
     dingtalkOpenToAll: false,
     openToAll: false,
     wecomGroupPolicy: "pairing",
@@ -168,14 +181,45 @@ export function createDemoDesktopBridge(
       message: "演示模式不执行真实轮询。",
     }),
     imOnboardingApply: async (input) => {
-      notifyReadOnly("演示模式不会修改真实消息通道配置。");
+      const settings = input.settings ?? {};
+      const written: ImOnboardingApplyResult["written"] = {};
+      if (input.platform === "feishu") {
+        if (typeof settings.FEISHU_ALLOW_ALL_USERS === "string") {
+          store.imFeishuAllowAllUsers = settings.FEISHU_ALLOW_ALL_USERS.trim().toLowerCase() === "true";
+          written.FEISHU_ALLOW_ALL_USERS = {
+            isSet: store.imFeishuAllowAllUsers,
+            value: store.imFeishuAllowAllUsers ? "true" : "false",
+            redactedValue: store.imFeishuAllowAllUsers ? "true" : "false",
+          };
+        }
+        if (typeof settings.FEISHU_ALLOWED_USERS === "string") {
+          store.imFeishuAllowedUsers = settings.FEISHU_ALLOWED_USERS.trim();
+          written.FEISHU_ALLOWED_USERS = {
+            isSet: store.imFeishuAllowedUsers.length > 0,
+            value: store.imFeishuAllowedUsers || undefined,
+            redactedValue: store.imFeishuAllowedUsers || null,
+          };
+        }
+        if (typeof settings.FEISHU_GROUP_POLICY === "string" && settings.FEISHU_GROUP_POLICY.trim()) {
+          store.imFeishuGroupPolicy = settings.FEISHU_GROUP_POLICY.trim();
+          written.FEISHU_GROUP_POLICY = {
+            isSet: true,
+            value: store.imFeishuGroupPolicy,
+            redactedValue: store.imFeishuGroupPolicy,
+          };
+        }
+      }
       return {
-        ok: false,
+        ok: true,
         platform: input.platform,
         currentProfile: store.activeProfile,
         envPath: "/demo/.hermes/.env",
-        written: {},
-        restart: { requested: false, ok: false, message: "演示模式只读预览" },
+        written,
+        restart: {
+          requested: Boolean(input.restartGateway),
+          ok: true,
+          message: "演示网关已模拟重启，飞书访问策略与群聊开关已在沙箱中生效。",
+        },
       };
     },
 

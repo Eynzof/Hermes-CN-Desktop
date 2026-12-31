@@ -80,6 +80,10 @@ export class DemoStore {
   gitDiffs: Record<string, string>;
   mediaFiles: Map<string, string>;
   archivedSessions = new Set<string>();
+  revealedEnvValues = new Map<string, string>();
+  imFeishuGroupPolicy = "disabled";
+  imFeishuAllowAllUsers = false;
+  imFeishuAllowedUsers = "";
   private seqCounter = 100;
 
   constructor(nowMs = Date.now()) {

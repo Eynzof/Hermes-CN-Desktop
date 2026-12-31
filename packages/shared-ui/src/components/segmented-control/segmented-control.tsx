@@ -86,6 +86,7 @@ export function SegmentedControl<T extends string = string>({
             type="button"
             role="radio"
             aria-checked={selected}
+            data-value={option.value}
             tabIndex={selected ? 0 : -1}
             disabled={option.disabled}
             title={option.title}

@@ -187,6 +187,26 @@ export function createDemoTransportHooks(
     if (pathname === "/api/profiles/active") {
       return { active: store.activeProfile, current: store.activeProfile };
     }
+    const profileModelMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/model$/);
+    if (profileModelMatch && method === "PUT") {
+      const name = decodeURIComponent(profileModelMatch[1]!);
+      const provider = String(body.provider || "").trim();
+      const model = String(body.model || "").trim();
+      const prof = store.profiles.find((p) => p.name === name);
+      if (prof) {
+        if (provider) prof.provider = provider;
+        if (model) prof.model = model;
+      }
+      const row = store.roster.find((r) => r.name === name);
+      if (row) {
+        if (provider) row.provider = provider;
+        if (model) row.model = model;
+      }
+      if (name === store.activeProfile && model) {
+        store.modelInfo = { ...store.modelInfo, model, ...(provider ? { provider } : {}) };
+      }
+      return { ok: true, provider: provider || prof?.provider || "deepseek", model: model || prof?.model || "deepseek-v3.2" };
+    }
     const soulMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/soul$/);
     if (soulMatch) {
       const profile = decodeURIComponent(soulMatch[1]!);
@@ -205,6 +225,22 @@ export function createDemoTransportHooks(
       if (method === "PUT") {
         const patch = (body.config && typeof body.config === "object" ? body.config : body) as Record<string, unknown>;
         store.config = deepMerge(store.config, patch);
+        const nextModelCfg = (store.config.model && typeof store.config.model === "object"
+          ? store.config.model
+          : null) as Record<string, unknown> | null;
+        if (nextModelCfg) {
+          const nextModel = typeof nextModelCfg.default === "string" && nextModelCfg.default.trim()
+            ? nextModelCfg.default.trim()
+            : store.modelInfo.model;
+          const nextProvider = typeof nextModelCfg.provider === "string" && nextModelCfg.provider.trim()
+            ? nextModelCfg.provider.trim()
+            : store.modelInfo.provider;
+          store.modelInfo = {
+            ...store.modelInfo,
+            model: nextModel,
+            provider: nextProvider,
+          };
+        }
         return { ok: true };
       }
       return clone(store.config);
@@ -224,9 +260,51 @@ export function createDemoTransportHooks(
       }
       return clone(store.moaConfig);
     }
+    if (pathname === "/api/env/reveal" && method === "POST") {
+      const key = String(body.key || "").trim();
+      const value = store.revealedEnvValues.get(key) ?? (store.envVars[key]?.is_set ? "sk-demo-placeholder-key" : "");
+      return { value };
+    }
     if (pathname === "/api/env") {
-      if (method === "PUT" || method === "DELETE") {
-        emitDemoNotice("演示模式不会保存或改动真实 API 密钥，退出演示后可配置你自己的模型。");
+      if (method === "PUT") {
+        const key = String(body.key || "").trim();
+        const value = String(body.value ?? "").trim();
+        if (key) {
+          if (value) {
+            const redacted = value.length > 10
+              ? `${value.slice(0, 6)}****${value.slice(-4)}`
+              : "sk-demo-****";
+            store.revealedEnvValues.set(key, value);
+            const prev = store.envVars[key];
+            store.envVars[key] = {
+              is_set: true,
+              redacted_value: redacted,
+              description: prev?.description ?? `${key}（演示内存占位）`,
+              url: prev?.url ?? null,
+              category: prev?.category ?? "provider",
+              is_password: prev?.is_password ?? true,
+              tools: prev?.tools ?? ["chat"],
+              advanced: prev?.advanced ?? false,
+              provider: prev?.provider,
+              provider_label: prev?.provider_label,
+            };
+          } else {
+            store.revealedEnvValues.delete(key);
+            if (store.envVars[key]) {
+              store.envVars[key] = { ...store.envVars[key]!, is_set: false, redacted_value: null };
+            }
+          }
+        }
+        return { ok: true };
+      }
+      if (method === "DELETE") {
+        const key = String(body.key || "").trim();
+        if (key) {
+          store.revealedEnvValues.delete(key);
+          if (store.envVars[key]) {
+            store.envVars[key] = { ...store.envVars[key]!, is_set: false, redacted_value: null };
+          }
+        }
         return { ok: true };
       }
       return clone(store.envVars);
@@ -418,6 +496,75 @@ export function createDemoTransportHooks(
     // Messaging & Pairing
     if (pathname === "/api/messaging/platforms" && method === "GET") {
       return { platforms: clone(store.messagingPlatforms) };
+    }
+    if (pathname === "/api/messaging/channels" && method === "GET") {
+      const platformFilter = url.searchParams.get("platform")?.trim().toLowerCase() || "";
+      const profileName = url.searchParams.get("profile")?.trim() || store.activeProfile || "default";
+      const rows = store.messagingPlatforms
+        .filter((p) => !platformFilter || p.id.toLowerCase() === platformFilter)
+        .map((p) => ({
+          platform: p.id,
+          name: p.name,
+          home_channel: p.home_channel
+            ? {
+                chat_id: p.home_channel.chat_id,
+                name: p.home_channel.name || p.home_channel.chat_id,
+                thread_id: null,
+                source: "explicit",
+              }
+            : null,
+          reachability: {
+            cron: Boolean(p.configured && p.home_channel),
+            send_message: Boolean(p.configured && p.home_channel),
+            notices: Boolean(p.configured && p.home_channel),
+          },
+          reasons: {},
+          candidates: p.home_channel
+            ? [
+                {
+                  chat_id: p.home_channel.chat_id,
+                  thread_id: null,
+                  name: p.home_channel.name || p.home_channel.chat_id,
+                  chat_type: p.id === "feishu" ? "group" : "direct",
+                  session_id: null,
+                  reachability: { cron: true, send_message: true, notices: true },
+                  reasons: {},
+                },
+              ]
+            : [],
+        }));
+      return { profile: profileName, platforms: rows };
+    }
+    if (pathname === "/api/messaging/home-channel") {
+      const profileName = url.searchParams.get("profile")?.trim() || store.activeProfile || "default";
+      const platformId = String(body.platform || url.searchParams.get("platform") || "feishu").trim();
+      const found = store.messagingPlatforms.find((p) => p.id === platformId);
+      if (method === "DELETE") {
+        if (found) found.home_channel = null;
+        return {
+          ok: true,
+          profile: profileName,
+          platform: platformId,
+          home_channel: null,
+          reachability: { cron: false, send_message: false, notices: false },
+          reasons: { cron: "home_unset" },
+          hot_served: true,
+          live: { applied: true, state: "connected", detail: "演示主通道已清除" },
+        };
+      }
+      const chatId = String(body.chat_id || found?.home_channel?.chat_id || "oc_demo_ops_group");
+      const name = String(body.name || found?.home_channel?.name || "产品与运营日常群");
+      if (found) found.home_channel = { chat_id: chatId, name, platform: platformId };
+      return {
+        ok: true,
+        profile: profileName,
+        platform: platformId,
+        home_channel: { chat_id: chatId, name, thread_id: null, source: "explicit" },
+        reachability: { cron: true, send_message: true, notices: true },
+        reasons: {},
+        hot_served: true,
+        live: { applied: true, state: "connected", detail: "演示主通道已更新" },
+      };
     }
     const imTestMatch = pathname.match(/^\/api\/messaging\/platforms\/([^/]+)\/test$/);
     if (imTestMatch && method === "POST") {

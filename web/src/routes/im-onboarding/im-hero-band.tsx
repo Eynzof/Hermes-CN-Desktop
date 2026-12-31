@@ -190,6 +190,7 @@ export function ImHeroBand({
                 <button
                   type="button"
                   className={s.btn}
+                  data-testid="im-test-connection-btn"
                   onClick={onTest}
                   disabled={testPending}
                 >

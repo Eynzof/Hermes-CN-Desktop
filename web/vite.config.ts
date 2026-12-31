@@ -409,15 +409,79 @@ function hermesSessionArchivePlugin(): Plugin {
   };
 }
 
+function stripBundledHarmonyFonts(css: string): string {
+  return css
+    .replace(/@font-face\s*\{[^}]*HarmonyOS_Sans[^}]*\}\s*/gi, "")
+    .replace(
+      /"HarmonyOS Sans SC",\s*"HarmonyOS Sans",\s*/g,
+      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", ',
+    );
+}
+
+function hermesWebDemoPlugin(): Plugin {
+  const enabled = process.env.HERMES_WEB_DEMO === "1";
+  const typographySuffix = "/packages/shared-ui/src/tokens/typography.css";
+  return {
+    name: "hermes-web-demo-embed",
+    enforce: "pre",
+    resolveId(source) {
+      if (!enabled) return;
+      if (/HarmonyOS_Sans_SC_.*\.woff2/i.test(source)) {
+        return "\0hermes-web-demo-empty-font";
+      }
+    },
+    load(id) {
+      if (!enabled) return;
+      if (id === "\0hermes-web-demo-empty-font") {
+        return "export default '';";
+      }
+      const cleanId = id.split("?")[0].replace(/\\/g, "/");
+      if (cleanId.endsWith(typographySuffix)) {
+        return stripBundledHarmonyFonts(readFileSync(cleanId, "utf8"));
+      }
+    },
+    transform(code, id) {
+      if (!enabled) return;
+      const cleanId = id.split("?")[0].replace(/\\/g, "/");
+      if (cleanId.endsWith(".css") && (cleanId.endsWith(typographySuffix) || /HarmonyOS_Sans/i.test(code))) {
+        return { code: stripBundledHarmonyFonts(code), map: null };
+      }
+    },
+    generateBundle(_options, bundle) {
+      if (!enabled) return;
+      for (const fileName of Object.keys(bundle)) {
+        if (/HarmonyOS_Sans/i.test(fileName)) {
+          delete bundle[fileName];
+        }
+      }
+    },
+    transformIndexHtml(html) {
+      if (!enabled) return html;
+      let next = html;
+      const demoBase = process.env.HERMES_WEB_DEMO_BASE?.trim();
+      if (demoBase && demoBase.startsWith("/")) {
+        const normalizedBase = demoBase.endsWith("/") ? demoBase : `${demoBase}/`;
+        next = next.replace('src="./theme-boot.js"', `src="${normalizedBase}theme-boot.js"`);
+      }
+      const csp =
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'self\' data: blob:; script-src \'self\' \'unsafe-inline\'; style-src \'self\' \'unsafe-inline\'; img-src \'self\' data: blob:; font-src \'self\' data:; connect-src \'self\' data: blob:; media-src \'self\' data: blob:; frame-src \'self\' data: blob:;" />';
+      return next.includes("Content-Security-Policy")
+        ? next
+        : next.replace("</head>", `    ${csp}\n  </head>`);
+    },
+  };
+}
+
 const identity = resolveAppIdentity();
 
 export default defineConfig({
   // Packaged Tauri builds load web/dist through a custom protocol, so asset
   // URLs must stay relative instead of resolving to tauri://localhost/assets/*.
   base: "./",
-  plugins: [react(), hermesTokenPlugin(), hermesSessionLogPlugin(), hermesSessionArchivePlugin()],
+  plugins: [hermesWebDemoPlugin(), react(), hermesTokenPlugin(), hermesSessionLogPlugin(), hermesSessionArchivePlugin()],
   define: {
     __DESKTOP_IDENTITY__: JSON.stringify(webIdentity(identity, process.env)),
+    "import.meta.env.VITE_HERMES_WEB_DEMO": JSON.stringify(process.env.HERMES_WEB_DEMO === "1" ? "1" : ""),
     "import.meta.env.VITE_HERMES_BUILD_COMMIT": JSON.stringify(gitShortCommit()),
     "import.meta.env.VITE_HERMES_BUILD_DATE": JSON.stringify(gitCommitDate()),
     "import.meta.env.VITE_HERMES_DESKTOP_VERSION": JSON.stringify(desktopAppVersion()),

@@ -16,6 +16,7 @@ import {
   SysWarnIcon,
 } from "@hermes/icons";
 import { LoadingIndicator } from "@hermes/shared-ui";
+import { isDemoEmbedMode } from "@/demo/flag";
 import { fileNameFromPath } from "@/lib/composer-prompt";
 import { classifyOperationError } from "@/lib/error-normalizer";
 import { truncateMiddle } from "@/lib/truncate-middle";
@@ -661,7 +662,7 @@ export function GooseComposer({
   });
 
   useEffect(() => {
-    if (autoFocus) textareaRef.current?.focus();
+    if (autoFocus && !isDemoEmbedMode()) textareaRef.current?.focus();
   }, [autoFocus]);
 
   useEffect(() => {
