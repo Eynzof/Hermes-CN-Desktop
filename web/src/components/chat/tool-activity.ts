@@ -67,8 +67,34 @@ function summarizeCounts(tools: readonly ChatToolItem[]): string | undefined {
   return parts.length > MAX_SUMMARY_PARTS ? `${shown}…` : shown;
 }
 
-function activityStatus(tools: readonly ChatToolItem[]): ToolActivityStatus {
-  if (tools.some((tool) => tool.status === "error")) return "error";
+function normalizeToolName(name: string): string {
+  return name.trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+function unresolvedErrorTools(tools: readonly ChatToolItem[]): ChatToolItem[] {
+  const unresolved: ChatToolItem[] = [];
+  for (let i = 0; i < tools.length; i += 1) {
+    const current = tools[i]!;
+    if (current.status !== "error") continue;
+    const key = normalizeToolName(current.name);
+    let healed = false;
+    for (let j = i + 1; j < tools.length; j += 1) {
+      const later = tools[j]!;
+      if (later.status === "done" && normalizeToolName(later.name) === key) {
+        healed = true;
+        break;
+      }
+    }
+    if (!healed) unresolved.push(current);
+  }
+  return unresolved;
+}
+
+function activityStatus(
+  tools: readonly ChatToolItem[],
+  unresolvedErrors: readonly ChatToolItem[],
+): ToolActivityStatus {
+  if (unresolvedErrors.length > 0) return "error";
   if (tools.some((tool) => tool.status === "running")) return "running";
   return "done";
 }
@@ -127,9 +153,10 @@ export function summarizeToolActivity(
   tools: readonly ChatToolItem[],
   now = Date.now(),
 ): ToolActivitySummary {
-  const status = activityStatus(tools);
-  const failedTool = tools.find((tool) => tool.status === "error");
-  const errorCount = tools.filter((tool) => tool.status === "error").length;
+  const unresolvedErrors = unresolvedErrorTools(tools);
+  const status = activityStatus(tools, unresolvedErrors);
+  const failedTool = unresolvedErrors[0];
+  const errorCount = unresolvedErrors.length;
   const terminalOnly = tools.length > 0 && tools.every((tool) => isTerminalToolName(tool.name));
   const singleTool = tools.length === 1 ? tools[0] : undefined;
 
@@ -160,9 +187,10 @@ export function summarizeToolActivity(
     label,
     meta,
     error: failedTool?.error,
-    errors: tools
-      .filter((tool) => tool.status === "error")
-      .map((tool) => ({ name: toolDisplayLabel(tool.name), error: tool.error?.trim() || "执行失败" })),
+    errors: unresolvedErrors.map((tool) => ({
+      name: toolDisplayLabel(tool.name),
+      error: tool.error?.trim() || "执行失败",
+    })),
     elapsedMs: activityElapsedMs(tools, status, now),
     activeStep,
   };

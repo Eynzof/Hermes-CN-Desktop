@@ -150,6 +150,54 @@ export function lookupToolCatalog(rawName: string): ToolCatalogEntry {
       known: true,
     };
   }
+  if (key === "wiki_search") {
+    return {
+      kind: "memory",
+      label: "检索记忆星图",
+      singlePast: "检索了记忆星图",
+      singleRunning: "正在检索记忆星图",
+      singleError: "检索记忆星图失败",
+      preparing: "正在准备检索记忆星图…",
+      category: { key: "memory", format: (count) => `${count} 次记忆操作` },
+      known: true,
+    };
+  }
+  if (key === "wiki_read") {
+    return {
+      kind: "memory",
+      label: "读取记忆星图",
+      singlePast: "读取了记忆星图",
+      singleRunning: "正在读取记忆星图",
+      singleError: "读取记忆星图失败",
+      preparing: "正在准备读取记忆星图…",
+      category: { key: "memory", format: (count) => `${count} 次记忆操作` },
+      known: true,
+    };
+  }
+  if (key === "wiki_write") {
+    return {
+      kind: "memory",
+      label: "更新记忆星图",
+      singlePast: "更新了记忆星图",
+      singleRunning: "正在更新记忆星图",
+      singleError: "更新记忆星图失败",
+      preparing: "正在准备更新记忆星图…",
+      category: { key: "memory", format: (count) => `${count} 次记忆操作` },
+      known: true,
+    };
+  }
+  if (key === "wiki_clarify") {
+    return {
+      kind: "memory",
+      label: "记录待确认记忆",
+      singlePast: "提交了记忆确认",
+      singleRunning: "正在提交记忆确认",
+      singleError: "提交记忆确认失败",
+      preparing: "正在准备提交记忆确认…",
+      category: { key: "memory", format: (count) => `${count} 次记忆操作` },
+      known: true,
+    };
+  }
   if (/(^|_)(search|grep|glob|find)(_|$)/.test(key)) {
     if (key.startsWith("web_")) {
       return {
@@ -451,6 +499,11 @@ const TOOL_ARG_LABELS: Readonly<Record<string, string>> = {
   timeout: "超时时间",
   limit: "数量上限",
   query: "查询",
+  page: "主题页",
+  entries: "条目",
+  aliases: "别名",
+  facts: "事实",
+  replaces: "替换条目",
   format: "格式",
   size: "尺寸",
 };

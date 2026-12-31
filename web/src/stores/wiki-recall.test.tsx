@@ -400,4 +400,199 @@ describe("wiki-recall WS parser, profile isolation, bounded eviction & WikiRecal
     fireEvent.click(pill);
     expect(screen.getByTestId("loc").textContent).toBe("/knowledge?focus=pg_hist_reload&profile=default");
   });
+
+  it("shows 记录了 N 条记忆 for write-only turns (including same-page read-back) in both live WS and reloaded history", () => {
+    const store = createStore();
+    store.set(recordWikiToolCompleteAtom, {
+      profile: "default",
+      sessionId: "s-write",
+      messageId: "m-write",
+      payload: {
+        name: "wiki_write",
+        result: JSON.stringify({ pageUid: "pg_lin", pageTitle: "林舟", blockUid: "b_w1" }),
+      },
+      wireId: 1,
+    });
+    // Subsequent read-back verification of the same written page must NOT overwrite wiki_write
+    store.set(recordWikiToolCompleteAtom, {
+      profile: "default",
+      sessionId: "s-write",
+      messageId: "m-write",
+      payload: {
+        name: "wiki_read",
+        result: JSON.stringify({ pageUid: "pg_lin", blocks: [{ uid: "b_w1", pageUid: "pg_lin" }] }),
+      },
+      wireId: 2,
+    });
+    store.set(recordWikiToolCompleteAtom, {
+      profile: "default",
+      sessionId: "s-write",
+      messageId: "m-write",
+      payload: {
+        name: "wiki_write",
+        result: JSON.stringify({
+          createdPages: [{ uid: "pg_proj", title: "桌面端重构" }],
+        }),
+      },
+      wireId: 3,
+    });
+
+    const writeHistoryMsg: ChatMessage = {
+      id: "m-write",
+      role: "assistant",
+      text: "已为你记录。",
+      createdAt: 10,
+      tools: [
+        {
+          tool_id: "tw-err",
+          name: "wiki_write",
+          status: "error",
+          error: "HTTP 400",
+          startedAt: 1,
+        },
+        {
+          tool_id: "tw-1",
+          name: "wiki_write",
+          status: "done",
+          startedAt: 2,
+          summary: JSON.stringify({ pageUid: "pg_lin", pageTitle: "林舟", blockUid: "b_w1" }),
+        },
+        {
+          tool_id: "tr-1",
+          name: "wiki_read",
+          status: "done",
+          startedAt: 3,
+          summary: JSON.stringify({ pageUid: "pg_lin", blocks: [{ uid: "b_w1", pageUid: "pg_lin" }] }),
+        },
+        {
+          tool_id: "tw-2",
+          name: "wiki_write",
+          status: "done",
+          startedAt: 4,
+          summary: JSON.stringify({ createdPages: [{ uid: "pg_proj", title: "桌面端重构" }] }),
+        },
+      ],
+    };
+
+    // Live WS + message tools merged
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={["/tasks/s-write"]}>
+          <WikiRecallPill sessionId="s-write" profile="default" message={writeHistoryMsg} />
+          <Routes>
+            <Route path="*" element={<LocationEcho />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+    const livePill = screen.getByTestId("chat-wiki-recall-pill");
+    expect(livePill.textContent).toBe("记录了 2 条记忆");
+    expect(livePill.getAttribute("title")).toBe("查看记忆星图：林舟、桌面端重构");
+
+    // Reloaded history (empty store) must match 100%
+    cleanup();
+    const emptyStore = createStore();
+    render(
+      <Provider store={emptyStore}>
+        <MemoryRouter initialEntries={["/tasks/s-write"]}>
+          <WikiRecallPill sessionId="s-write" profile="default" message={writeHistoryMsg} />
+        </MemoryRouter>
+      </Provider>,
+    );
+    expect(screen.getByTestId("chat-wiki-recall-pill").textContent).toBe("记录了 2 条记忆");
+
+    // Untitled write-only turn uses recorded tooltip fallback
+    cleanup();
+    const untitledWriteMsg: ChatMessage = {
+      id: "m-write-untitled",
+      role: "assistant",
+      text: "已记录。",
+      createdAt: 11,
+      tools: [
+        {
+          tool_id: "tw-u",
+          name: "wiki_write",
+          status: "done",
+          startedAt: 1,
+          summary: JSON.stringify({ pageUid: "pg_untitled" }),
+        },
+      ],
+    };
+    render(
+      <Provider store={emptyStore}>
+        <MemoryRouter initialEntries={["/tasks/s-write"]}>
+          <WikiRecallPill sessionId="s-write" profile="default" message={untitledWriteMsg} />
+        </MemoryRouter>
+      </Provider>,
+    );
+    const untitledPill = screen.getByTestId("chat-wiki-recall-pill");
+    expect(untitledPill.textContent).toBe("记录了 1 条记忆");
+    expect(untitledPill.getAttribute("title")).toBe("前往记忆星图查看本轮记录的记忆");
+  });
+
+  it("shows 用到了 N 条记忆 when wiki_search hits or wiki_read reads a page not written in the same turn", () => {
+    const emptyStore = createStore();
+    const writeAndReadOtherMsg: ChatMessage = {
+      id: "m-mixed-read",
+      role: "assistant",
+      text: "结合既有记忆记录完毕。",
+      createdAt: 20,
+      tools: [
+        {
+          tool_id: "tw-1",
+          name: "wiki_write",
+          status: "done",
+          startedAt: 1,
+          summary: JSON.stringify({ pageUid: "pg_new", pageTitle: "新页" }),
+        },
+        {
+          tool_id: "tr-existing",
+          name: "wiki_read",
+          status: "done",
+          startedAt: 2,
+          summary: JSON.stringify({ pageUid: "pg_existing", pageTitle: "既有页" }),
+        },
+      ],
+    };
+    render(
+      <Provider store={emptyStore}>
+        <MemoryRouter initialEntries={["/tasks/s-mix"]}>
+          <WikiRecallPill sessionId="s-mix" profile="default" message={writeAndReadOtherMsg} />
+        </MemoryRouter>
+      </Provider>,
+    );
+    expect(screen.getByTestId("chat-wiki-recall-pill").textContent).toBe("用到了 2 条记忆");
+
+    cleanup();
+    const searchAndWriteSameMsg: ChatMessage = {
+      id: "m-search-write",
+      role: "assistant",
+      text: "查过并更新了。",
+      createdAt: 21,
+      tools: [
+        {
+          tool_id: "ts-1",
+          name: "wiki_search",
+          status: "done",
+          startedAt: 1,
+          summary: JSON.stringify({ hits: [{ pageUid: "pg_same", pageTitle: "同页" }] }),
+        },
+        {
+          tool_id: "tw-1",
+          name: "wiki_write",
+          status: "done",
+          startedAt: 2,
+          summary: JSON.stringify({ pageUid: "pg_same", pageTitle: "同页" }),
+        },
+      ],
+    };
+    render(
+      <Provider store={emptyStore}>
+        <MemoryRouter initialEntries={["/tasks/s-mix"]}>
+          <WikiRecallPill sessionId="s-mix" profile="default" message={searchAndWriteSameMsg} />
+        </MemoryRouter>
+      </Provider>,
+    );
+    expect(screen.getByTestId("chat-wiki-recall-pill").textContent).toBe("用到了 1 条记忆");
+  });
 });
