@@ -260,7 +260,8 @@ impl LifecycleLock {
         &self,
         quitting: Option<&Owner>,
     ) -> Result<Option<Identified>, AppError> {
-        let deadline = Instant::now() + READY_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + READY_TIMEOUT;
         loop {
             match self.probe_owner(quitting).await? {
                 Probe::Ready(owner) => return Ok(Some(*owner)),
@@ -275,7 +276,12 @@ impl LifecycleLock {
                     "网关仍在启动或退出，未改动运行时".into(),
                 ));
             }
-            tokio::time::sleep(POLL).await;
+            let delay = if quitting.is_some() {
+                POLL
+            } else {
+                readiness_delay(started.elapsed())
+            };
+            tokio::time::sleep(delay).await;
         }
     }
 

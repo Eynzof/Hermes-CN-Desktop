@@ -13,6 +13,7 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { scheduleGroupsIdlePrewarm } from "@/hooks/use-group-prefetch";
+import { afterFirstPaint } from "@/lib/first-paint";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
@@ -78,7 +79,7 @@ function AppShellLayout({ children }: AppShellProps) {
 
   useRememberTopTabPath(activeProfile);
 
-  useEffect(() => {
+  useEffect(() => afterFirstPaint(() => {
     if (!queryClient) return;
     const cancelBoot = scheduleBootPrewarm(queryClient, activeProfile);
     const cancelGroups = scheduleGroupsIdlePrewarm(queryClient);
@@ -86,7 +87,7 @@ function AppShellLayout({ children }: AppShellProps) {
       cancelBoot();
       cancelGroups();
     };
-  }, [queryClient, activeProfile]);
+  }), [queryClient, activeProfile]);
 
   const clearPeekLeaveTimer = useCallback(() => {
     deferredLeaveRef.current = false;

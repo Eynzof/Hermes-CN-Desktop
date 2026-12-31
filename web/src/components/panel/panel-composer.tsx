@@ -74,6 +74,7 @@ import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { recordLastSubmittedPrompt } from "@/lib/retry-last-prompt";
 import { recordComposerSendSnapshot } from "@/components/chat/send-transition";
+import { afterFirstPaint } from "@/lib/first-paint";
 import { preloadRoute } from "@/lib/route-preload";
 import type {
   ComposerModelSelection,
@@ -237,10 +238,11 @@ export function PanelComposer() {
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
-    // Eagerly warm DetailRoute + markdown chunk on mount so pressing Enter
-    // immediately after opening Home never flashes a Suspense fallback frame.
-    preloadRoute("/tasks/preload");
+    // Keep Markdown parsing off the first composer paint, then warm
+    // DetailRoute for the first send. Hover/focus preloads still take priority.
+    const cancel = afterFirstPaint(() => preloadRoute("/tasks/preload"), 240);
     return () => {
+      cancel?.();
       mountedRef.current = false;
     };
   }, []);

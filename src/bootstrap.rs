@@ -3,8 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use tauri::Emitter;
-
 use crate::connection::{ConnectionMode, LocalBackend, RemoteBackend};
 use crate::environment;
 use crate::error::AppError;
@@ -13,19 +11,8 @@ use crate::process::{
 };
 use crate::state::{AppState, DashboardHandle};
 
-/// Emit a "runtime-status" event for the frontend overlay to consume.
-/// Phases (in order along the happy path):
-///   "installing" — managed runtime is being downloaded
-///   "starting-dashboard" — runtime ready, starting gateway (or, in remote
-///                          mode, attaching to the remote agent)
-///   "ready" — full bootstrap complete, frontend can mount the app
-///   "error" — fatal; frontend should display message and offer retry
-pub fn emit_runtime_status(app: &tauri::AppHandle, phase: &str, message: &str) {
-    let _ = app.emit(
-        "runtime-status",
-        serde_json::json!({ "phase": phase, "message": message }),
-    );
-}
+pub(crate) mod progress;
+use progress::{emit_runtime_status, Phase};
 
 /// Record a fatal bootstrap error: log it, stash it in AppState for the UI to
 /// read, and emit a "runtime-status" error event. Returns the message so
@@ -37,7 +24,7 @@ pub fn record_bootstrap_error(app: &tauri::AppHandle, message: String) -> String
     if let Ok(mut inner) = state.inner.lock() {
         inner.last_runtime_error = Some(message.clone());
     }
-    emit_runtime_status(app, "error", &message);
+    emit_runtime_status(app, Phase::Error, &message);
     message
 }
 
@@ -60,17 +47,19 @@ pub fn finalize_offline_bootstrap(app: &tauri::AppHandle) {
         inner.dashboard_handle = None;
         inner.last_runtime_error = None;
     }
-    emit_runtime_status(app, "ready-offline", "内核未启动，已进入桌面引导");
+    emit_runtime_status(app, Phase::ReadyOffline, "内核未启动，已进入桌面引导");
     log::info!(
         "{} ready (managed runtime offline)",
         crate::identity::APP_IDENTITY.window_title
     );
 }
 
+/// True only when the install path already synchronized this runtime
+/// under the current lifecycle lock. Preserve fallback sync on every skip.
 async fn install_bundled_runtime_for_bootstrap(
     app: &tauri::AppHandle,
     resource_dir: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     // Allow skipping bundled runtime install via env var (e.g. when the user
     // only uses local/remote connection mode and never needs a local runtime).
     if std::env::var("HERMES_DESKTOP_SKIP_BUNDLED_RUNTIME")
@@ -78,16 +67,21 @@ async fn install_bundled_runtime_for_bootstrap(
         .unwrap_or(false)
     {
         log::info!("HERMES_DESKTOP_SKIP_BUNDLED_RUNTIME=1; skipping bundled runtime install");
-        return Ok(());
+        return Ok(false);
     }
 
     if !runtime::bundled_runtime_available(resource_dir) {
-        return Ok(());
+        return Ok(false);
     }
 
-    emit_runtime_status(app, "installing", "正在安装内置内核…");
-    log::info!("Bootstrap: install bundled runtime");
-    let install = runtime::install_bundled_runtime_if_needed(resource_dir).await;
+    let mut synced = false;
+    let install = runtime::install_bundled_runtime_with_progress(resource_dir, |step| match step {
+        runtime::BundledInstallStep::Installing => {
+            emit_runtime_status(app, Phase::Installing, "校验并安装随附的内核文件")
+        }
+        runtime::BundledInstallStep::ResourcesSynced => synced = true,
+    })
+    .await;
     if !install.ok {
         let msg = install
             .error
@@ -102,7 +96,7 @@ async fn install_bundled_runtime_for_bootstrap(
             installed.runtime_version
         );
     }
-    Ok(())
+    Ok(synced)
 }
 
 #[derive(Clone, Copy)]
@@ -162,70 +156,91 @@ async fn acquire_backend(
     resource_dir: Option<PathBuf>,
     install_bundled: bool,
 ) -> Result<ManagedBackend, String> {
-    emit_runtime_status(app, "checking-env", "正在检查本机环境…");
+    emit_runtime_status(app, Phase::CheckingEnv, "检查数据目录和本机环境");
     // Resolve the user's real PATH (login shell / registry) before anything
     // spawns, so the backend and its MCP descendants inherit it.
     log::info!("Bootstrap: resolve PATH");
-    let resolved = tauri::async_runtime::spawn_blocking(|| {
+    let path_task = tauri::async_runtime::spawn_blocking(|| {
         crate::path_resolver::refresh_blocking(crate::path_resolver::SHELL_PROBE_TIMEOUT, true)
-    })
-    .await;
-    match resolved {
-        Ok(path) => log::info!("Bootstrap: PATH resolved ({:?})", path.probe),
-        Err(err) => log::warn!("Bootstrap: PATH resolution task failed: {}", err),
-    }
-    let scope =
-        crate::process::managed_env::PolicySnapshot::capture().map_err(|e| e.to_string())?;
+    });
+    // Directory preflight does not spawn anything or consume PATH. Join
+    // before discovery, which can run the managed capabilities command.
+    let scope = crate::process::managed_env::PolicySnapshot::capture()
+        .map_err(|e| record_bootstrap_error(app, e.to_string()))?;
     let hermes_home = scope
         .isolated()
         .and_then(|home| home.resolved.to_str())
         .unwrap_or(hermes_home);
-    if let Err(err) = environment::check_bootstrap_environment(hermes_home) {
+    let preflight = environment::check_bootstrap_environment(hermes_home);
+    match path_task.await {
+        Ok(path) => log::info!("Bootstrap: PATH resolved ({:?})", path.probe),
+        Err(err) => log::warn!("Bootstrap: PATH resolution task failed: {}", err),
+    }
+    if let Err(err) = preflight {
         return Err(record_bootstrap_error(app, err));
     }
     log::info!("Bootstrap: runtime directories are writable");
 
-    acquire_or_attach_with_gate(gate, resource_dir.as_deref(), install_bundled, || async {
-        if install_bundled {
-            install_bundled_runtime_for_bootstrap(app, resource_dir.as_deref()).await?;
-        }
-
-        let info = runtime::get_runtime_info(None);
-        if info.current.is_none() && info.updates_configured {
-            emit_runtime_status(app, "installing", "正在下载内置内核…");
-            log::info!("Bootstrap: install_runtime_update");
-            let install = runtime::install_runtime_update(None).await;
-            if !install.ok {
-                let msg = install.error.unwrap_or_else(|| "未知安装错误".into());
-                return Err(format!("内置内核安装失败：{msg}"));
-            }
-            if let Some(installed) = &install.installed {
-                log::info!("Installed managed runtime v{}", installed.runtime_version);
-            }
-        } else if info.current.is_none() {
-            log::warn!(
-                "No managed runtime installed and update channel is not configured. \
+    emit_runtime_status(app, Phase::CheckingEnv, "查找正在运行的本地服务");
+    let on_spawn = || {
+        emit_runtime_status(
+            app,
+            Phase::WaitingGateway,
+            "内核进程已启动，正在等待网关响应",
+        )
+    };
+    acquire_or_attach_with_gate(
+        gate,
+        resource_dir.as_deref(),
+        install_bundled,
+        on_spawn,
+        || async {
+            emit_runtime_status(app, Phase::PreparingRuntime, "核对内核版本，同步技能和插件");
+            let synced = install_bundled
+                && install_bundled_runtime_for_bootstrap(app, resource_dir.as_deref()).await?;
+            let installed = runtime::read_current_record().is_some();
+            if !installed && runtime::updates_configured() {
+                emit_runtime_status(app, Phase::Installing, "正在下载内置内核…");
+                log::info!("Bootstrap: install_runtime_update");
+                let install = runtime::install_runtime_update(None).await;
+                if !install.ok {
+                    let msg = install.error.unwrap_or_else(|| "未知安装错误".into());
+                    return Err(format!("内置内核安装失败：{msg}"));
+                }
+                if let Some(installed) = &install.installed {
+                    log::info!("Installed managed runtime v{}", installed.runtime_version);
+                }
+            } else if !installed {
+                log::warn!(
+                    "No managed runtime installed and update channel is not configured. \
              PATH `hermes` fallback is disabled; backend startup will fail \
              until a managed runtime is installed."
-            );
-        }
+                );
+            }
 
-        if let Err(err) = runtime::sync_runtime_resources_if_available(resource_dir.as_deref()) {
-            log::warn!("Failed to sync bundled runtime resources: {}", err);
-        }
-        if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir.as_deref()) {
-            log::warn!("Failed to sync CN Webapp dist: {}", err);
-        }
+            if !synced || !installed {
+                if let Err(err) =
+                    runtime::sync_runtime_resources_if_available(resource_dir.as_deref())
+                {
+                    log::warn!("Failed to sync bundled runtime resources: {}", err);
+                }
+            }
+            log::info!("Bootstrap: runtime resources synchronized");
+            if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir.as_deref())
+            {
+                log::warn!("Failed to sync CN Webapp dist: {}", err);
+            }
 
-        emit_runtime_status(app, "starting-dashboard", "正在启动内核服务…");
-        Ok(())
-    })
+            emit_runtime_status(app, Phase::StartingDashboard, "检查内核能力并启动本地服务");
+            Ok(())
+        },
+    )
     .await
     .map_err(|err| {
         if crate::desktop_control::should_start_managed_runtime(&crate::desktop_control::read()) {
             record_bootstrap_error(app, err)
         } else {
-            emit_runtime_status(app, "ready-offline", "内核已停止");
+            emit_runtime_status(app, Phase::ReadyOffline, "内核已停止");
             err
         }
     })
@@ -240,7 +255,14 @@ pub(crate) async fn acquire_or_attach<Fut>(
 where
     Fut: std::future::Future<Output = Result<(), String>>,
 {
-    acquire_or_attach_with_gate(LaunchGate::AutomaticBoot, resources, install, prepare).await
+    acquire_or_attach_with_gate(
+        LaunchGate::AutomaticBoot,
+        resources,
+        install,
+        || {},
+        prepare,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -252,7 +274,14 @@ pub(crate) async fn acquire_or_attach_for_switch<Fut>(
 where
     Fut: std::future::Future<Output = Result<(), String>>,
 {
-    acquire_or_attach_with_gate(LaunchGate::ExplicitSwitch, resources, install, prepare).await
+    acquire_or_attach_with_gate(
+        LaunchGate::ExplicitSwitch,
+        resources,
+        install,
+        || {},
+        prepare,
+    )
+    .await
 }
 
 /// Keep the entire cold-boot preparation (including bundled install) behind
@@ -261,6 +290,7 @@ async fn acquire_or_attach_with_gate<F, Fut>(
     gate: LaunchGate,
     resources: Option<&Path>,
     install: bool,
+    on_spawn: impl FnOnce(),
     prepare: F,
 ) -> Result<crate::process::managed_gateway::ManagedBackend, String>
 where
@@ -287,7 +317,7 @@ where
     preparing.stage(prepare()).await?;
     gate.check().map_err(|e| e.to_string())?;
     let env = preparing.after_install().map_err(|e| e.to_string())?;
-    let backend = crate::process::managed_gateway::acquire_pending(&lock, &env)
+    let backend = crate::process::managed_gateway::acquire_pending(&lock, &env, on_spawn)
         .await
         .map_err(|e| e.to_string())?;
     gate.check().map_err(|e| e.to_string())?;
@@ -418,7 +448,7 @@ pub async fn connect_remote_backend(
     app: &tauri::AppHandle,
     remote: &RemoteBackend,
 ) -> DashboardHandle {
-    emit_runtime_status(app, "starting-dashboard", "正在连接远程内核…");
+    emit_runtime_status(app, Phase::StartingDashboard, "正在连接远程内核…");
     log::info!(
         "Remote mode ({}): attaching to {}",
         remote.source.as_str(),
@@ -478,16 +508,18 @@ pub async fn connect_local_backend(
     DashboardHandle,
     Option<std::sync::Arc<crate::process::gateway_control::NativeGatewayClient>>,
 ) {
-    emit_runtime_status(app, "starting-dashboard", "正在连接本地服务…");
+    emit_runtime_status(app, Phase::StartingDashboard, "正在连接本地服务…");
     log::info!("Local connection mode: attaching to {}", local.base_url);
 
-    let legacy_reachable = dashboard::probe_attached_dashboard(&local.base_url).await;
-    if let Some(native) = crate::process::gateway_control::discover_external_local_gateway(
-        Some(&local.base_url),
-        std::time::Duration::from_secs(5),
-    )
-    .await
-    {
+    // Both are read-only. Preserve the same origin/legacy precedence.
+    let (legacy_reachable, native) = tokio::join!(
+        dashboard::probe_attached_dashboard(&local.base_url),
+        crate::process::gateway_control::discover_external_local_gateway(
+            Some(&local.base_url),
+            std::time::Duration::from_secs(5),
+        ),
+    );
+    if let Some(native) = native {
         let origin = native.endpoint().api_origin.clone();
         let exact_match = origin.trim_end_matches('/') == local.base_url.trim_end_matches('/');
         if exact_match
@@ -571,13 +603,13 @@ pub async fn finalize_bootstrap_with_native_gateway(
         )
         .await
         {
-            Ok(()) => emit_runtime_status(app, "ready", ""),
+            Ok(()) => emit_runtime_status(app, Phase::Ready, ""),
             Err(_)
                 if !crate::desktop_control::should_start_managed_runtime(
                     &crate::desktop_control::read(),
                 ) =>
             {
-                emit_runtime_status(app, "ready-offline", "内核已停止");
+                emit_runtime_status(app, Phase::ReadyOffline, "内核已停止");
             }
             Err(err) => {
                 if state
@@ -585,7 +617,7 @@ pub async fn finalize_bootstrap_with_native_gateway(
                     .lock()
                     .is_ok_and(|inner| inner.dashboard_handle.is_some())
                 {
-                    emit_runtime_status(app, "ready", "");
+                    emit_runtime_status(app, Phase::Ready, "");
                 } else {
                     record_bootstrap_error(app, err.to_string());
                 }
@@ -683,6 +715,6 @@ pub async fn finalize_bootstrap_with_native_gateway(
         }
     }
 
-    emit_runtime_status(app, "ready", "");
+    emit_runtime_status(app, Phase::Ready, "");
     log::info!("{} ready", crate::identity::APP_IDENTITY.window_title);
 }

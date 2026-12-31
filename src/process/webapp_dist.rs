@@ -192,19 +192,21 @@ pub fn stage_version_with_retention(
         }
     });
 
-    // Materialize immutable copy into `versions/<safe_ver>/` (refreshing if already present
-    // so dev rebuilds pick up changed files).
-    let stage_tmp = versions.join(format!(".staging-{safe_ver}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&stage_tmp);
-    copy_regular_tree(source_dir, &stage_tmp)?;
-    if version_target.exists() {
-        let _ = fs::remove_dir_all(&version_target);
-    }
-    if let Err(rename_err) = fs::rename(&stage_tmp, &version_target) {
-        copy_regular_tree(&stage_tmp, &version_target).map_err(|copy_err| {
-            format!("stage version failed: rename={rename_err}, copy={copy_err}")
-        })?;
+    // A same-version rebuild may have different bytes. Reuse the version
+    // tree only after checking every entry, never by version or mtime alone.
+    if !same_tree(source_dir, &version_target).unwrap_or(false) {
+        let stage_tmp = versions.join(format!(".staging-{safe_ver}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&stage_tmp);
+        copy_regular_tree(source_dir, &stage_tmp)?;
+        if version_target.exists() {
+            let _ = fs::remove_dir_all(&version_target);
+        }
+        if let Err(rename_err) = fs::rename(&stage_tmp, &version_target) {
+            copy_regular_tree(&stage_tmp, &version_target).map_err(|copy_err| {
+                format!("stage version failed: rename={rename_err}, copy={copy_err}")
+            })?;
+            let _ = fs::remove_dir_all(&stage_tmp);
+        }
     }
 
     // Build/refresh `active/` without symlinks:
@@ -214,6 +216,7 @@ pub fn stage_version_with_retention(
     // 3. Swap `active/index.html` atomically via temp file + rename.
     let active = active_webapp_dist_dir();
     fs::create_dir_all(&active).map_err(|e| e.to_string())?;
+    reject_symlinks_recursive(&active)?;
 
     let mut allowed_assets: HashSet<PathBuf> = HashSet::new();
     let prev_dir = previous_version
@@ -272,6 +275,62 @@ pub fn stage_version_with_retention(
     }
 
     Ok(active)
+}
+
+// Comparisons are only a write optimization. A missing file, different
+// permissions or any read failure takes the normal copy/repair path.
+fn same_file(source: &Path, target: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+
+    let src = fs::symlink_metadata(source)?;
+    let dst = fs::symlink_metadata(target)?;
+    if !src.is_file()
+        || !dst.is_file()
+        || src.len() != dst.len()
+        || src.permissions() != dst.permissions()
+    {
+        return Ok(false);
+    }
+    let mut a = fs::File::open(source)?;
+    let mut b = fs::File::open(target)?;
+    let mut left = [0; 16 * 1024];
+    let mut right = [0; 16 * 1024];
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(b.read(&mut right)? == 0);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+fn same_tree(source: &Path, target: &Path) -> std::io::Result<bool> {
+    if !fs::symlink_metadata(target)?.is_dir() {
+        return Ok(false);
+    }
+    let mut names = fs::read_dir(target)?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<std::io::Result<HashSet<_>>>()?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !names.remove(&name) {
+            return Ok(false);
+        }
+        let dst = target.join(name);
+        let matches = if entry.file_type()?.is_dir() {
+            same_tree(&entry.path(), &dst)?
+        } else {
+            same_file(&entry.path(), &dst)?
+        };
+        if !matches {
+            return Ok(false);
+        }
+    }
+    Ok(names.is_empty())
 }
 
 /// Recursively validate that neither `root` nor any nested file/subdirectory is
@@ -368,7 +427,9 @@ fn copy_non_index_files(
             if meta.is_dir() {
                 walk(&path, &target, &next_rel, next_in_assets, allowed_assets)?;
             } else if meta.is_file() {
-                fs::copy(&path, &target).map_err(|e| e.to_string())?;
+                if !same_file(&path, &target).unwrap_or(false) {
+                    fs::copy(&path, &target).map_err(|e| e.to_string())?;
+                }
                 if next_in_assets {
                     if let Ok(asset_rel) = next_rel.strip_prefix("assets") {
                         allowed_assets.insert(asset_rel.to_path_buf());
@@ -410,7 +471,9 @@ fn copy_missing_assets(
             if let Some(parent) = dst.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let _ = fs::copy(&path, &dst);
+            if !same_file(&path, &dst).unwrap_or(false) {
+                let _ = fs::copy(&path, &dst);
+            }
             allowed_assets.insert(next_rel);
         }
     }
@@ -447,6 +510,47 @@ mod tests {
         for (name, body) in assets {
             fs::write(dir.join("assets").join(name), body).unwrap();
         }
+    }
+
+    #[test]
+    #[serial]
+    fn warm_sync_reuses_equal_assets_and_repairs_same_length_changes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
+        let src = tmp.path().join("src");
+        make_bundle(&src, "alpha", &[("app.js", "old")]);
+        let sync = || stage_version_with_retention(&src, "1.0.0", "bundled").unwrap();
+        let active = sync();
+        let staged = versions_dir().join("1.0.0");
+        let files = [active.join("assets/app.js"), staged.join("assets/app.js")];
+        let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000000000);
+        for file in &files {
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        sync();
+        for file in &files {
+            assert_eq!(fs::metadata(file).unwrap().modified().unwrap(), time);
+        }
+        fs::write(&files[0], "bad").unwrap();
+        sync();
+        assert_eq!(fs::read(&files[0]).unwrap(), b"old");
+        fs::write(&files[1], "bad").unwrap();
+        sync();
+        assert_eq!(fs::read(&files[1]).unwrap(), b"old");
+        make_bundle(&src, "bravo", &[("app.js", "new")]);
+        fs::write(staged.join("stale.js"), "stale").unwrap();
+        sync();
+        assert!(!staged.join("stale.js").exists());
+        assert_eq!(fs::read(active.join("index.html")).unwrap(), b"bravo");
+        for file in files {
+            assert_eq!(fs::read(file).unwrap(), b"new");
+        }
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]

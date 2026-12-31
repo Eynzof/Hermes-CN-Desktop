@@ -665,6 +665,7 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
 pub(crate) async fn acquire_pending(
     lock: &LifecycleLock,
     env: &Arc<LaunchEnv>,
+    on_spawn: impl FnOnce(),
 ) -> Result<ManagedBackend, AppError> {
     env.validate()?;
     if process_util::app_exiting() {
@@ -765,7 +766,8 @@ pub(crate) async fn acquire_pending(
         crate::network_proxy::gateway::prepare(&mut cmd, &gateway_home).map_err(|code| {
             AppError::RuntimeUnavailable(crate::network_proxy::describe_error(code).into())
         })?;
-    let backend = launch::spawn_for_admission(lock, env, record, cmd, &effective_path).await?;
+    let backend =
+        launch::spawn_for_admission(lock, env, record, cmd, &effective_path, on_spawn).await?;
     // Only pending proves this is our exact child, not a competing owner.
     if let Some(meta) = backend
         .handle

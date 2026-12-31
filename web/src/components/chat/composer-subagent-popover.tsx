@@ -11,7 +11,7 @@ import {
   triageSubagentRoots,
   type SubagentProgress,
 } from "@/stores/subagents";
-import { SubagentStatusIcon } from "./subagent-card-parts";
+import { SubagentStatusIcon } from "./subagent-status-icon";
 import {
   formatSubagentDuration,
   formatSubagentModelName,

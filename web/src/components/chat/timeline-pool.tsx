@@ -1,6 +1,9 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { consumeTimelineEviction, subscribeTimelineEvictions, type PoolEvictListener } from "@/lib/timeline-eviction";
 import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
 import s from "./timeline-pool.module.css";
+
+export { evictTimelinePoolEntry, clearTimelinePool } from "@/lib/timeline-eviction";
 
 /** Maximum number of recently visited session timelines kept warm in DOM. */
 export const TIMELINE_POOL_MAX_ENTRIES = 4;
@@ -8,23 +11,6 @@ export const TIMELINE_POOL_MAX_ENTRIES = 4;
 interface PoolEntry {
   key: string;
   props: MessageTimelineProps;
-}
-
-type PoolEvictListener = (key: string | null) => void;
-const poolEvictListeners = new Set<PoolEvictListener>();
-const pendingEvictions = new Set<string>();
-
-/** Evict a single pooled session pane (e.g. after delete/archive/tip-redirect). */
-export function evictTimelinePoolEntry(key: string): void {
-  if (!key) return;
-  pendingEvictions.add(key);
-  for (const listener of poolEvictListeners) listener(key);
-}
-
-/** Evict all hidden pooled session panes (e.g. connection or profile host change). */
-export function clearTimelinePool(): void {
-  pendingEvictions.clear();
-  for (const listener of poolEvictListeners) listener(null);
 }
 
 export interface TimelinePoolProps {
@@ -157,10 +143,7 @@ export function TimelinePool({
     if (!layoutChanged) {
       for (const entry of entriesRef.current) {
         if (entry.key === activeKey) continue;
-        if (pendingEvictions.has(entry.key)) {
-          pendingEvictions.delete(entry.key);
-          continue;
-        }
+        if (consumeTimelineEviction(entry.key)) continue;
         nextEntries.push(entry);
       }
     }
@@ -196,10 +179,7 @@ export function TimelinePool({
         setEntries(filtered);
       }
     };
-    poolEvictListeners.add(listener);
-    return () => {
-      poolEvictListeners.delete(listener);
-    };
+    return subscribeTimelineEvictions(listener);
   }, [activeKey]);
 
   if (!activeKey) {

@@ -31,7 +31,7 @@ pub(crate) async fn ensure_with<T>(
     env: &Arc<LaunchEnv>,
     publish: impl FnOnce(ManagedBackend) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let mut backend = acquire_pending(lock, env).await?;
+    let mut backend = acquire_pending(lock, env, || {}).await?;
     let pending = backend.take_pending();
     let result = publish(backend)?;
     if let Some(child) = pending {
@@ -46,6 +46,7 @@ pub(super) async fn spawn_for_admission(
     record: runtime::RuntimeInstallRecord,
     mut cmd: Command,
     effective_path: &std::ffi::OsStr,
+    on_spawn: impl FnOnce(),
 ) -> Result<ManagedBackend, AppError> {
     let mut pending = {
         let gate = process_util::spawn_gate();
@@ -69,6 +70,7 @@ pub(super) async fn spawn_for_admission(
     };
     crate::path_resolver::mark_applied_to_runtime(effective_path);
     let start = Instant::now();
+    on_spawn();
     let mut exited_since = None;
     loop {
         // Drop the exact unpublished child and release the lifecycle lock
@@ -115,7 +117,7 @@ pub(super) async fn spawn_for_admission(
                 "托管网关启动超时，请检查日志".into(),
             ));
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(lifecycle::readiness_delay(start.elapsed())).await;
     }
 }
 

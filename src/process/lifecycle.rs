@@ -22,6 +22,16 @@ use super::{process_util, runtime};
 use crate::error::AppError;
 
 const POLL: Duration = Duration::from_millis(250);
+// A short startup window bounds readiness lag without polling an unhealthy
+// owner at high frequency for the entire two-minute deadline.
+pub(super) fn readiness_delay(elapsed: Duration) -> Duration {
+    match elapsed.as_millis() {
+        0..=499 => Duration::from_millis(40),
+        500..=4999 => Duration::from_millis(80),
+        _ => POLL,
+    }
+}
+
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(6);
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const FORCE_GRACE: Duration = Duration::from_secs(8);
@@ -641,6 +651,16 @@ fn stop_committed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_poll_is_bounded_and_backs_off_for_long_waits() {
+        assert_eq!(readiness_delay(Duration::ZERO), Duration::from_millis(40));
+        assert_eq!(
+            readiness_delay(Duration::from_secs(1)),
+            Duration::from_millis(80)
+        );
+        assert_eq!(readiness_delay(Duration::from_secs(5)), POLL);
+    }
 
     #[test]
     #[serial_test::serial]

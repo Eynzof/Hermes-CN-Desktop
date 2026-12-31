@@ -8,6 +8,7 @@ use crate::state::{AppState, AppStateInner};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeConfig {
+    pub(crate) startup: crate::bootstrap::progress::StartupStatus,
     pub api_base_url: String,
     pub gateway_url: String,
     pub session_token: Option<String>,
@@ -184,6 +185,7 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
     });
     let (host_platform, host_arch, platform_arch) = current_host_platform_arch();
     Ok(RuntimeConfig {
+        startup: state.startup.lock()?.snapshot(),
         api_base_url: inner.api_base_url.clone(),
         gateway_url: credentials.gateway_url,
         session_token: credentials.session_token,

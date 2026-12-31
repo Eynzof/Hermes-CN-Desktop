@@ -1,9 +1,11 @@
+import { hasDemoUrlParam } from "@/demo/flag";
 import { feedbackError, rememberSubmission, type FeedbackConfig, type FeedbackPreview, type Submission, type SubmitResult } from "../feedback";
 import { ensureInvoke } from "./ipc-helpers";
 
 // This path runs before React or hermesDesktop exists. Never copy the raw
 // bootstrap error into a report, and never require the runtime's API URL.
-export async function installBootstrapFeedback(actions: HTMLElement, detail: HTMLElement, buttonStyle: string) {
+export async function installBootstrapFeedback(actions: HTMLElement, detail: HTMLElement, buttonClass: string) {
+  if (hasDemoUrlParam() || !detail.isConnected) return;
   const invoke = await ensureInvoke();
   const config = await invoke<FeedbackConfig>("feedback_get_config");
   if (!config?.enabled || !detail.isConnected) return;
@@ -11,7 +13,7 @@ export async function installBootstrapFeedback(actions: HTMLElement, detail: HTM
   function button(text: string) {
     const node = document.createElement("button");
     node.type = "button";
-    node.style.cssText = buttonStyle;
+    node.className = buttonClass;
     node.textContent = text;
     return node;
   }
@@ -31,7 +33,8 @@ export async function installBootstrapFeedback(actions: HTMLElement, detail: HTM
   description.setAttribute("aria-label", "启动问题描述");
   description.rows = 2;
   description.placeholder = "请描述启动过程和异常现象，10–4000 字。请勿包含密码或聊天内容。";
-  description.style.cssText = buttonStyle + "box-sizing:border-box;width:100%;font:inherit;padding:8px;cursor:text;resize:vertical;";
+  description.className = buttonClass;
+  description.style.cssText = "box-sizing:border-box;width:100%;font:inherit;padding:8px;cursor:text;resize:vertical;";
   const summary = document.createElement("pre");
   summary.style.cssText = "white-space:pre-wrap;user-select:text;max-height:18vh;overflow:auto;";
   const include = document.createElement("input");
