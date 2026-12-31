@@ -295,4 +295,89 @@ describe("command denoising, opaque ID filtering, and structured diff blocks (H2
       "context",
     ]);
   });
+
+  it("surfaces summaries, localized Chinese args, and structured outputs for all 4 wiki_* memory tools", () => {
+    // 1. wiki_search: row summary shows query, expanded meta shows 查询/数量上限, output does NOT collapse to "ok"
+    const wikiSearch = makeTool({
+      name: "wiki_search",
+      arguments: { query: "林舟 偏好", limit: 5 },
+      summary: JSON.stringify({
+        status: "ok",
+        hits: [
+          {
+            pageUid: "pg_lin",
+            pageTitle: "林舟",
+            blockUid: "b1",
+            snippet: "评审时直接先给结论",
+          },
+        ],
+      }),
+    });
+    expect(formatToolRowSummary(wikiSearch)).toBe("林舟 偏好");
+    const searchDetail = formatToolCallDetail(wikiSearch);
+    expect(searchDetail.hasDetail).toBe(true);
+    expect(searchDetail.meta).toContainEqual({ label: "查询", value: "林舟 偏好" });
+    expect(searchDetail.meta).toContainEqual({ label: "数量上限", value: "5" });
+    expect(searchDetail.meta).toContainEqual({ label: "命中", value: "1 条" });
+    expect(searchDetail.output?.text).not.toBe("ok");
+    expect(searchDetail.output?.text).toContain("林舟");
+    expect(searchDetail.output?.text).toContain("pg_lin");
+
+    // 2. wiki_read: row summary shows page, expanded meta shows 主题页, output with status="ok" + pageUid stays structured
+    const wikiRead = makeTool({
+      name: "wiki_read",
+      arguments: { page: "林舟" },
+      summary: JSON.stringify({
+        status: "ok",
+        pageUid: "pg_lin",
+        title: "林舟",
+        blocks: [{ uid: "b1", text: "负责 Hermes 桌面端交互打磨" }],
+      }),
+    });
+    expect(formatToolRowSummary(wikiRead)).toBe("林舟");
+    const readDetail = formatToolCallDetail(wikiRead);
+    expect(readDetail.hasDetail).toBe(true);
+    expect(readDetail.meta).toContainEqual({ label: "主题页", value: "林舟" });
+    expect(readDetail.output?.text).not.toBe("ok");
+    expect(readDetail.output?.text).toContain("pg_lin");
+    expect(readDetail.output?.text).toContain("负责 Hermes 桌面端交互打磨");
+
+    // 3. wiki_write: row summary shows page, all 5 new Chinese arg labels are reachable in expanded detail
+    const wikiWrite = makeTool({
+      name: "wiki_write",
+      arguments: {
+        page: "林舟",
+        entries: [{ fact: "负责 Hermes 桌面端" }],
+        aliases: ["Lin Zhou"],
+        facts: ["偏好先说结论"],
+        replaces: ["blk_old_1"],
+      },
+      summary: JSON.stringify({
+        status: "ok",
+        pageUid: "pg_lin",
+        blockUid: "blk_new_1",
+      }),
+    });
+    expect(formatToolRowSummary(wikiWrite)).toBe("林舟");
+    const writeDetail = formatToolCallDetail(wikiWrite);
+    expect(writeDetail.hasDetail).toBe(true);
+    expect(writeDetail.meta).toContainEqual({ label: "主题页", value: "林舟" });
+    expect(writeDetail.input?.text).toContain("条目");
+    expect(writeDetail.input?.text).toContain("别名");
+    expect(writeDetail.input?.text).toContain("事实");
+    expect(writeDetail.input?.text).toContain("替换条目");
+    expect(writeDetail.output?.text).not.toBe("ok");
+    expect(writeDetail.output?.text).toContain("pg_lin");
+
+    // 4. wiki_clarify: row summary shows page + question, hasDetail is true with localized meta
+    const wikiClarify = makeTool({
+      name: "wiki_clarify",
+      arguments: { page: "林舟", question: "是否合并旧偏好记录？" },
+    });
+    expect(formatToolRowSummary(wikiClarify)).toBe("林舟 · 是否合并旧偏好记录？");
+    const clarifyDetail = formatToolCallDetail(wikiClarify);
+    expect(clarifyDetail.hasDetail).toBe(true);
+    expect(clarifyDetail.meta).toContainEqual({ label: "主题页", value: "林舟" });
+    expect(clarifyDetail.meta).toContainEqual({ label: "问题", value: "是否合并旧偏好记录？" });
+  });
 });

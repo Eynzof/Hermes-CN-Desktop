@@ -21,6 +21,51 @@ export interface WikiRecalledPage {
   readonly pageUid: string;
   readonly pageTitle?: string;
   readonly toolName: WikiToolName;
+  readonly actions?: readonly WikiToolName[];
+}
+
+export type WikiRecallMode = "recalled" | "recorded";
+
+function getPageActions(page: WikiRecalledPage): readonly WikiToolName[] {
+  if (page.actions && page.actions.length > 0) return page.actions;
+  return [page.toolName];
+}
+
+export function mergeWikiRecalledPage(
+  existing: WikiRecalledPage,
+  incoming: WikiRecalledPage,
+): WikiRecalledPage {
+  const mergedActions = [...getPageActions(existing)];
+  for (const action of getPageActions(incoming)) {
+    if (!mergedActions.includes(action)) mergedActions.push(action);
+  }
+  const pageTitle = existing.pageTitle ?? incoming.pageTitle;
+  const toolName = existing.toolName === "wiki_write" ? "wiki_write" : incoming.toolName;
+  if (mergedActions.length > 1 || existing.actions || incoming.actions) {
+    return { pageUid: existing.pageUid, pageTitle, toolName, actions: mergedActions };
+  }
+  return { pageUid: existing.pageUid, pageTitle, toolName };
+}
+
+export function mergeWikiRecalledPages(
+  base: readonly WikiRecalledPage[],
+  incoming: readonly WikiRecalledPage[],
+): readonly WikiRecalledPage[] {
+  const merged = new Map<string, WikiRecalledPage>();
+  for (const page of [...base, ...incoming]) {
+    const existing = merged.get(page.pageUid);
+    merged.set(page.pageUid, existing ? mergeWikiRecalledPage(existing, page) : page);
+  }
+  return [...merged.values()];
+}
+
+export function resolveWikiRecallMode(pages: readonly WikiRecalledPage[]): WikiRecallMode {
+  if (pages.length === 0) return "recalled";
+  const hasSearch = pages.some((page) => getPageActions(page).includes("wiki_search"));
+  if (hasSearch) return "recalled";
+  return pages.every((page) => getPageActions(page).includes("wiki_write"))
+    ? "recorded"
+    : "recalled";
 }
 
 export interface ParsedWikiRecall {
@@ -176,7 +221,8 @@ export function extractWikiRecallsFromMessage(
     });
     if (!parsed) return;
     for (const page of parsed.pages) {
-      if (!byUid.has(page.pageUid)) byUid.set(page.pageUid, page);
+      const existing = byUid.get(page.pageUid);
+      byUid.set(page.pageUid, existing ? mergeWikiRecalledPage(existing, page) : page);
     }
   };
 
@@ -267,12 +313,10 @@ export const recordWikiToolCompleteAtom = atom(
       const key = wikiRecallMessageKey(owner, input.sessionId, input.messageId);
       const prevMap = get(wikiRecallByMessageAtom);
       const existing = prevMap[key] ?? [];
-      const merged = new Map<string, WikiRecalledPage>();
-      for (const p of existing) merged.set(p.pageUid, p);
-      for (const p of parsed.pages) merged.set(p.pageUid, p);
+      const merged = mergeWikiRecalledPages(existing, parsed.pages);
 
       const nextEntries = Object.entries(prevMap).filter(([k]) => k !== key);
-      nextEntries.push([key, [...merged.values()].slice(-MAX_PAGES_PER_MESSAGE)]);
+      nextEntries.push([key, merged.slice(-MAX_PAGES_PER_MESSAGE)]);
       const bounded =
         nextEntries.length > MAX_RECALL_MESSAGE_KEYS
           ? nextEntries.slice(-MAX_RECALL_MESSAGE_KEYS)
