@@ -207,6 +207,9 @@ describe("NetworkProxySection UI flows", () => {
     fireEvent.click(screen.getByRole("radio", { name: "手动配置" }));
 
     expect(screen.getByText("本机回环与内网本地模型始终直连")).toBeTruthy();
+    expect(
+      screen.getByText(/10\/172\.16\/192\.168、100\.64\.0\.0\/10、\*\.local）已自动直连，无需手动填写/),
+    ).toBeTruthy();
 
     const hostInput = screen.getByLabelText("代理主机") as HTMLInputElement;
     const portInput = screen.getByLabelText("代理端口") as HTMLInputElement;

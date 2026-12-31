@@ -32,9 +32,13 @@ const FIXED: &[&str] = &[
     "172.16.0.0/12",
     "192.168.0.0/16",
     "169.254.0.0/16",
+    "100.64.0.0/10",
     "fc00::/7",
     "fe80::/10",
     ".local",
+    ".docker.internal",
+    ".containers.internal",
+    ".lima.internal",
 ];
 
 #[derive(Serialize)]

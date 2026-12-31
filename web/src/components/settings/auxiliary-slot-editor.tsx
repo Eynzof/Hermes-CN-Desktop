@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useStore } from "jotai";
+import type { ProviderProbeResult } from "@hermes/protocol";
 import { Alert, Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
+import { useGateway } from "@/hooks/use-gateway";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { customProviderPresetsFromConfig } from "@/lib/provider-catalog";
+import { requestProbeProvider } from "@/lib/gateway-rpc";
+import { localNetworkPermissionHint } from "@/lib/local-network-hint";
+import { redactProbeSecret, sanitizeProbeResult } from "@/lib/provider-probe";
+import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
+  AUXILIARY_LAN_ERROR_PATTERN,
+  AUXILIARY_LAN_UNREACHABLE_MESSAGE,
   AUXILIARY_TASK_BY_ID,
   auxiliaryFormFromConfig,
   buildAuxiliarySlotPatch,
@@ -18,22 +27,144 @@ import {
   isAuxiliaryProfileBusy,
   isEffectiveAuxiliaryRouteSettled,
   isLikelyVisionCapable,
+  isPrivateOrLocalBaseUrl,
+  resolveAuxiliaryProbeTarget,
   runSerializedAuxiliaryMutation,
+  sanitizeDisplayBaseUrl,
   subscribeAuxiliaryProfileBusy,
+  type AuxiliaryMainModelFallback,
+  type AuxiliaryProbeFeedback,
+  type AuxiliaryProbeRequestParams,
+  type AuxiliaryProbeTarget,
 } from "@/lib/auxiliary-config";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
-import { formatOperationError } from "@/lib/error-normalizer";
+import { extractErrorCarriers, formatOperationError } from "@/lib/error-normalizer";
 import { activeProfileAtom } from "@/stores/ui";
 import { ModelCombobox } from "@/components/settings/model-combobox";
 import type { AuxiliaryTaskDefinition, AuxiliaryTaskForm, AuxiliaryTaskId } from "@/routes/settings-models-constants";
 import s from "./capability-hub.module.css";
+
+export type AuxiliaryProbeProviderFn = (params: AuxiliaryProbeRequestParams) => Promise<ProviderProbeResult>;
 
 export interface AuxiliarySlotEditorProps {
   taskId: AuxiliaryTaskId;
   taskDef?: AuxiliaryTaskDefinition;
   saveLabel?: string;
   showResetButton?: boolean;
+  mainModelFallback?: AuxiliaryMainModelFallback;
+  probeProvider?: AuxiliaryProbeProviderFn;
   onSaved?: () => void;
+}
+
+const fallbackProbeProvider: AuxiliaryProbeProviderFn = (params) => {
+  recordFeatureUsed("model_speed_test");
+  return requestProbeProvider(params);
+};
+
+export function formatAuxiliaryProbeFeedback(
+  result: ProviderProbeResult,
+  target: Extract<AuxiliaryProbeTarget, { kind: "ready" }>,
+): AuxiliaryProbeFeedback {
+  const targetUrl = target.targetBaseUrl ? sanitizeDisplayBaseUrl(target.targetBaseUrl) : undefined;
+  const latency = Math.max(0, Math.round(result.latency_ms ?? 0));
+  if (result.ok) {
+    const count = typeof result.model_count === "number" ? result.model_count : 0;
+    const metrics = count > 0 ? `${latency} ms · 可用模型 ${count} 个` : `${latency} ms`;
+    const rawModels = Array.isArray((result as { models?: unknown }).models)
+      ? ((result as { models?: unknown[] }).models ?? [])
+      : (result.sample_models ?? []);
+    const listed = rawModels.filter((m): m is string => typeof m === "string").map((m) => m.trim()).filter(Boolean);
+    if (target.targetModel && listed.length > 0) {
+      if (listed.includes(target.targetModel)) {
+        return {
+          tone: "ok",
+          title: target.isAutoFallback ? "主模型连接成功 · 模型可用" : "连接成功 · 模型可用",
+          metrics,
+          detail: target.isAutoFallback
+            ? `已测试当前主模型（${target.providerLabel} · ${target.targetModel}），接口连通且模型可用。`
+            : `目标模型 ${target.targetModel} 可用。`,
+          targetUrl,
+        };
+      }
+      return {
+        tone: "warn",
+        title: target.isAutoFallback ? "主模型接口可连通" : "接口可连通",
+        metrics,
+        detail: `接口可连通，但返回列表中未找到 ${target.targetModel}，请核对模型 ID（部分中转站不列出全部模型）。`,
+        targetUrl,
+      };
+    }
+    return {
+      tone: "ok",
+      title: target.isAutoFallback ? "主模型连接成功" : "连接成功",
+      metrics,
+      detail: target.isAutoFallback
+        ? `已测试当前主模型（${target.providerLabel}${target.targetModel ? ` · ${target.targetModel}` : ""}），接口测试已通过。`
+        : "接口可正常连通。",
+      targetUrl,
+    };
+  }
+  const rawError = (result.error ?? "").trim();
+  const kind = result.error_kind as string | null;
+  const status = result.status_code ?? null;
+  const metrics = latency > 0 ? `${latency} ms` : undefined;
+  const err = (title: string, detail: string, extraHint?: string): AuxiliaryProbeFeedback => ({
+    tone: "err", title, metrics, detail, extraHint, targetUrl,
+  });
+  if (isPrivateOrLocalBaseUrl(target.targetBaseUrl) && (kind === "timeout" || kind === "network" || AUXILIARY_LAN_ERROR_PATTERN.test(rawError))) {
+    return err(
+      kind === "timeout" ? "局域网/本机连接超时" : "无法连上局域网/本机服务",
+      AUXILIARY_LAN_UNREACHABLE_MESSAGE,
+      localNetworkPermissionHint(rawError, target.targetBaseUrl) ?? undefined,
+    );
+  }
+  if (kind === "auth" || status === 401 || status === 403) {
+    return err("鉴权失败", `API Key 无效、未配置或无访问权限${status ? `（状态码 ${status}）` : ""}，请检查服务商密钥或下方独立 API Key。`);
+  }
+  if (kind === "protocol" || status === 404 || status === 405 || /protocol|wrong version/i.test(rawError)) {
+    return err("接口地址或协议不匹配", `目标服务未按预期协议响应${status ? `（状态码 ${status}）` : ""}，请核对自定义接口地址与接口协议设置。`);
+  }
+  if (status === 429) return err("请求受限或额度不足", "目标服务返回限流或额度不足（状态码 429），请稍后重试或检查账户额度。");
+  if (kind === "timeout") return err("连接超时", "目标服务在超时时间内未响应，请检查网络连接、代理设置或服务商状态后重试。");
+  if (kind === "network") return err("无法连接目标服务", "连接被拒绝或目标地址不可达，请检查接口地址、端口与网络代理设置。");
+  return err(
+    status != null ? "服务返回异常响应" : "测试连接失败",
+    status != null ? `目标服务返回异常状态（状态码 ${status}），请检查接口地址、接口协议或稍后重试。` : "未能完成连通校验，请检查服务商、接口地址与密钥配置后重试。",
+  );
+}
+
+function formatAuxiliaryProbeException(
+  error: unknown,
+  target: Extract<AuxiliaryProbeTarget, { kind: "ready" }>,
+  submittedSecret?: string,
+): AuxiliaryProbeFeedback {
+  const targetUrl = target.targetBaseUrl ? sanitizeDisplayBaseUrl(target.targetBaseUrl) : undefined;
+  const raw = extractErrorCarriers(error).rawMessage;
+  if (isPrivateOrLocalBaseUrl(target.targetBaseUrl) && AUXILIARY_LAN_ERROR_PATTERN.test(raw)) {
+    return {
+      tone: "err",
+      title: "无法连上局域网/本机服务",
+      detail: AUXILIARY_LAN_UNREACHABLE_MESSAGE,
+      extraHint: localNetworkPermissionHint(raw, target.targetBaseUrl) ?? undefined,
+      targetUrl,
+    };
+  }
+  return {
+    tone: "err",
+    title: "测试连接失败",
+    detail: redactProbeSecret(formatOperationError(error, "测试连接", "connection"), submittedSecret),
+    targetUrl,
+  };
+}
+
+/** Safe outside QueryClientProvider so isolated route tests without TanStack Query still mount cleanly. */
+function useOptionalGatewayProbe(override?: AuxiliaryProbeProviderFn): AuxiliaryProbeProviderFn {
+  const queryClient = useContext(QueryClientContext);
+  if (override) return override;
+  if (!queryClient) return fallbackProbeProvider;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const { probeProvider } = useGateway();
+  return probeProvider as AuxiliaryProbeProviderFn;
 }
 
 export function AuxiliarySlotEditor(props: AuxiliarySlotEditorProps) {
@@ -47,6 +178,8 @@ function AuxiliarySlotEditorInner({
   taskDef,
   saveLabel = "保存设置",
   showResetButton = true,
+  mainModelFallback,
+  probeProvider: probeProviderOverride,
   onSaved,
 }: AuxiliarySlotEditorProps & { profile: string }) {
   const store = useStore();
@@ -71,6 +204,7 @@ function AuxiliarySlotEditorInner({
   const { data: config, refetch: refetchConfig } = useConfig(true, profile);
   const patchConfig = usePatchConfig(profile);
   const { catalog } = useProviderCatalog();
+  const probeProvider = useOptionalGatewayProbe(probeProviderOverride);
   const profileBusy = useSyncExternalStore(
     useCallback((listener) => subscribeAuxiliaryProfileBusy(profile, listener), [profile]),
     useCallback(() => isAuxiliaryProfileBusy(profile), [profile]),
@@ -98,6 +232,9 @@ function AuxiliarySlotEditorInner({
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeFeedback, setProbeFeedback] = useState<AuxiliaryProbeFeedback | null>(null);
+  const probeOpRef = useRef(0);
 
   // Sync form from server config only when the persisted value changes AND the
   // user has no unsaved local draft (R3 P2). Comparing against prevSavedFormKeyRef
@@ -105,6 +242,9 @@ function AuxiliarySlotEditorInner({
   useEffect(() => {
     if (dirty || savedFormKey === prevSavedFormKeyRef.current) return;
     prevSavedFormKeyRef.current = savedFormKey;
+    probeOpRef.current += 1;
+    setProbing(false);
+    setProbeFeedback(null);
     setForm(savedForm);
   }, [dirty, savedForm, savedFormKey]);
 
@@ -122,15 +262,68 @@ function AuxiliarySlotEditorInner({
   const modelOptions = getAuxiliaryModelOptions(form.provider, allProviders, form.model);
   const showVisionWarn =
     taskId === "vision" && !isAuto && !isLikelyVisionCapable(form.provider, form.model, allProviders);
+  const probeTarget = useMemo(
+    () =>
+      resolveAuxiliaryProbeTarget({
+        config,
+        form,
+        def,
+        allProviders,
+        profile,
+        mainModelFallback,
+      }),
+    [allProviders, config, def, form, mainModelFallback, profile],
+  );
+  const probeButtonLabel =
+    isAuto && probeTarget.kind === "ready" ? "测试当前主模型连接" : "测试连接";
+
+  const clearProbeState = () => {
+    probeOpRef.current += 1;
+    setProbing(false);
+    setProbeFeedback(null);
+  };
 
   const update = (patch: Partial<AuxiliaryTaskForm>) => {
+    clearProbeState();
     setDirty(true);
     setSaved(false);
     setError("");
     setForm((prev) => ({ ...prev, ...patch }));
   };
 
+  const handleProbe = async () => {
+    if (probing || mutating) return;
+    if (probeTarget.kind === "auto_unavailable") return;
+    if (probeTarget.kind === "invalid") {
+      setProbeFeedback({
+        tone: "err",
+        title: "接口地址格式无效",
+        detail: probeTarget.message,
+      });
+      return;
+    }
+    const startGen = getProfileSwitchGeneration();
+    const opId = ++probeOpRef.current;
+    const submittedKey = form.apiKey.trim();
+    setProbing(true);
+    setProbeFeedback(null);
+    try {
+      const rawResult = await probeProvider(probeTarget.params);
+      if (!isScopeActive(startGen) || probeOpRef.current !== opId) return;
+      const cleanResult = sanitizeProbeResult(rawResult, submittedKey);
+      setProbeFeedback(formatAuxiliaryProbeFeedback(cleanResult, probeTarget));
+    } catch (err) {
+      if (!isScopeActive(startGen) || probeOpRef.current !== opId) return;
+      setProbeFeedback(formatAuxiliaryProbeException(err, probeTarget, submittedKey));
+    } finally {
+      if (isScopeActive(startGen) && probeOpRef.current === opId) {
+        setProbing(false);
+      }
+    }
+  };
+
   const handleSave = async () => {
+    clearProbeState();
     setError("");
     setSaved(false);
     const { patch, error: validationError } = buildAuxiliarySlotPatch(config, taskId, form, def);
@@ -263,6 +456,7 @@ function AuxiliarySlotEditorInner({
   };
 
   const handleReset = async () => {
+    clearProbeState();
     setError("");
     setSaved(false);
     const startGen = getProfileSwitchGeneration();
@@ -519,6 +713,30 @@ function AuxiliarySlotEditorInner({
       {error ? <div className={s.feedbackErr} role="alert">{error}</div> : null}
       {saved ? <div className={s.feedbackOk}>✓ 已保存 {def.name} 配置</div> : null}
 
+      {probeFeedback ? (
+        <div
+          className={s.probeCard}
+          data-tone={probeFeedback.tone}
+          data-testid={`aux-probe-feedback-${taskId}`}
+          role={probeFeedback.tone === "err" ? "alert" : "status"}
+          aria-live="polite"
+        >
+          <div className={s.probeHead}>
+            <span className={s.probeTitle}>{probeFeedback.title}</span>
+            {probeFeedback.metrics ? (
+              <span className={s.probeMetrics}>{probeFeedback.metrics}</span>
+            ) : null}
+          </div>
+          <p className={s.probeDetail}>{probeFeedback.detail}</p>
+          {probeFeedback.extraHint ? (
+            <p className={s.probeDetail}>{probeFeedback.extraHint}</p>
+          ) : null}
+          {probeFeedback.targetUrl ? (
+            <p className={s.probeTarget}>目标地址：{probeFeedback.targetUrl}</p>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className={s.rowActions}>
         <Button
           type="button"
@@ -530,17 +748,34 @@ function AuxiliarySlotEditorInner({
         >
           {saveLabel}
         </Button>
-      {showResetButton && canReset ? (
+        <Button
+          type="button"
+          variant="outline"
+          loading={probing}
+          disabled={mutating || probing || probeTarget.kind === "auto_unavailable"}
+          title={probeTarget.kind === "auto_unavailable" ? probeTarget.message : undefined}
+          data-testid={`aux-probe-btn-${taskId}`}
+          onClick={() => void handleProbe()}
+        >
+          {probeButtonLabel}
+        </Button>
+        {showResetButton && canReset ? (
           <Button
             type="button"
             variant="outline"
-            disabled={mutating}
+            disabled={mutating || probing}
             onClick={() => void handleReset()}
           >
             改回自动
           </Button>
         ) : null}
       </div>
+
+      {probeTarget.kind === "auto_unavailable" ? (
+        <div className={s.probeHint} data-testid={`aux-probe-auto-hint-${taskId}`}>
+          {probeTarget.message}
+        </div>
+      ) : null}
     </div>
   );
 }

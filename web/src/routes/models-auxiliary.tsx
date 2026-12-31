@@ -460,6 +460,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                   key={currentDef.id}
                   taskId={currentDef.id}
                   taskDef={currentDef}
+                  mainModelFallback={auxiliaryModelsQuery.data?.main}
                   saveLabel={`保存「${currentDef.name}」`}
                 />
               </div>

@@ -1,5 +1,11 @@
 import { ConfigResponse, type AuxiliaryModelTaskRow } from "@hermes/protocol";
-import type { ProviderPreset } from "@/lib/provider-catalog";
+import {
+  configuredProviderBaseUrl,
+  desktopRuntimeProvider,
+  detectCustomApiModeFromUrl,
+  getProviderEntry,
+  type ProviderPreset,
+} from "@/lib/provider-catalog";
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
 import {
@@ -588,3 +594,205 @@ export function countCustomizedOwnedAuxiliary(config: Record<string, any> | unde
     return Boolean(provider && provider !== "auto");
   }).length;
 }
+
+export interface AuxiliaryMainModelFallback {
+  provider?: string | null;
+  model?: string | null;
+  baseUrl?: string | null;
+}
+
+export interface AuxiliaryProbeRequestParams {
+  provider: string;
+  api_key?: string;
+  base_url?: string;
+  api_mode?: string;
+  profile?: string;
+  timeout_ms?: number;
+}
+
+export type AuxiliaryProbeTarget =
+  | {
+      kind: "ready";
+      isAutoFallback: boolean;
+      providerId: string;
+      providerLabel: string;
+      targetModel: string;
+      targetBaseUrl: string;
+      params: AuxiliaryProbeRequestParams;
+    }
+  | { kind: "invalid"; message: string }
+  | { kind: "auto_unavailable"; message: string };
+
+export interface AuxiliaryProbeFeedback {
+  tone: "ok" | "warn" | "err";
+  title: string;
+  metrics?: string;
+  detail: string;
+  targetUrl?: string;
+  extraHint?: string;
+}
+
+const AUTO_UNAVAILABLE_MESSAGE = "当前自动跟随主模型，切到指定服务商后可单独测连通。";
+const LOCAL_DOMAIN_SUFFIXES = [".localhost", ".local", ".docker.internal", ".containers.internal", ".lima.internal"];
+
+export function validateAuxiliaryBaseUrl(
+  raw: string,
+): { ok: true; url: string } | { ok: false; message: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, url: "" };
+  if (/[\s\u0000-\u001f]/.test(trimmed)) return { ok: false, message: "自定义接口地址不能包含空格或控制字符。" };
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return { ok: false, message: "自定义接口地址必须以 http:// 或 https:// 开头，例如 http://127.0.0.1:11434/v1。" };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+      return { ok: false, message: "自定义接口地址格式无效，请检查协议、主机名与端口。" };
+    }
+    return { ok: true, url: trimmed };
+  } catch {
+    return { ok: false, message: "自定义接口地址格式无效，请检查协议、主机名与端口。" };
+  }
+}
+
+function isLocalIpv4Octets(a: number, b: number, c: number, d: number): boolean {
+  return (
+    a === 127 || (a === 0 && b === 0 && c === 0 && d === 0) || a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+function parseMappedIpv4(bare: string): [number, number, number, number] | null {
+  const dotted = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare);
+  if (dotted) {
+    const nums = dotted.slice(1).map(Number);
+    return nums.every((n) => n <= 255) ? (nums as [number, number, number, number]) : null;
+  }
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(bare);
+  if (!hex) return null;
+  const hi = Number.parseInt(hex[1]!, 16);
+  const lo = Number.parseInt(hex[2]!, 16);
+  return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+}
+
+/** Match Desktop Rust `local_host` & Core `is_local_model_host` (RFC 1918, loopback, Tailscale CGNAT, mDNS, container hosts). */
+export function isPrivateOrLocalBaseUrl(baseUrl: string | undefined | null): boolean {
+  const trimmed = (baseUrl ?? "").trim();
+  if (!trimmed) return false;
+  let bare: string;
+  try {
+    bare = new URL(trimmed).hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+  if (!bare) return false;
+  if (bare === "localhost" || LOCAL_DOMAIN_SUFFIXES.some((s) => bare.endsWith(s)) || (!bare.includes(".") && !bare.includes(":"))) {
+    return true;
+  }
+  if (bare.includes(":")) {
+    if (bare === "::1" || bare === "::" || /^f[cd][0-9a-f]{0,2}:/.test(bare) || /^fe[89ab][0-9a-f]?:/.test(bare)) return true;
+    const mapped = parseMappedIpv4(bare);
+    return mapped ? isLocalIpv4Octets(...mapped) : false;
+  }
+  const parts = bare.split(".");
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) return false;
+  const [a, b, c, d] = parts.map(Number);
+  return a <= 255 && b <= 255 && c <= 255 && d <= 255 && isLocalIpv4Octets(a, b, c, d);
+}
+
+export function sanitizeDisplayBaseUrl(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString().replace(/\/$/, "");
+  } catch {
+    return baseUrl;
+  }
+}
+
+function resolveMainModelRoute(
+  config: Record<string, any> | undefined,
+  def: AuxiliaryTaskDefinition,
+  fallback?: AuxiliaryMainModelFallback,
+) {
+  const modelObj = asRecord(config?.model);
+  const candidates = [
+    { provider: def.effective?.provider, model: def.effective?.model, baseUrl: def.effective?.base_url, apiMode: "" },
+    { provider: modelObj.provider, model: modelObj.default ?? modelObj.model, baseUrl: modelObj.base_url, apiMode: modelObj.api_mode },
+    { provider: config?.provider, model: typeof config?.model === "string" ? config.model : "", baseUrl: config?.base_url, apiMode: "" },
+    { provider: fallback?.provider, model: fallback?.model, baseUrl: fallback?.baseUrl, apiMode: "" },
+  ];
+  for (const item of candidates) {
+    const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+    if (provider && provider !== "auto") {
+      return {
+        provider,
+        model: typeof item.model === "string" ? item.model.trim() : "",
+        baseUrl: typeof item.baseUrl === "string" ? item.baseUrl.trim() : "",
+        apiMode: typeof item.apiMode === "string" ? item.apiMode.trim() : "",
+      };
+    }
+  }
+  return { provider: "", model: "", baseUrl: "", apiMode: "" };
+}
+
+export function resolveAuxiliaryProbeTarget(input: {
+  config: Record<string, any> | undefined;
+  form: AuxiliaryTaskForm;
+  def: AuxiliaryTaskDefinition;
+  allProviders: readonly ProviderPreset[];
+  profile: string;
+  mainModelFallback?: AuxiliaryMainModelFallback;
+}): AuxiliaryProbeTarget {
+  const { config, form, def, allProviders, profile, mainModelFallback } = input;
+  const trimmedProfile = profile.trim();
+  const isAuto = !form.provider.trim() || form.provider.trim() === "auto";
+  const main = isAuto ? resolveMainModelRoute(config, def, mainModelFallback) : null;
+  if (isAuto && !main?.provider) return { kind: "auto_unavailable", message: AUTO_UNAVAILABLE_MESSAGE };
+
+  const rawProvider = isAuto ? main!.provider : form.provider.trim();
+  const preset = allProviders.find((p) => p.id === rawProvider) ?? (isAuto ? allProviders.find((p) => p.id === `custom:${rawProvider}`) : undefined);
+  const providerId = preset?.id ?? rawProvider;
+  const entry = getProviderEntry(config, providerId);
+
+  const draftCheck = isAuto ? { ok: true as const, url: main!.baseUrl } : validateAuxiliaryBaseUrl(form.baseUrl);
+  if (!draftCheck.ok) return { kind: "invalid", message: draftCheck.message };
+
+  const baseUrl = draftCheck.url || configuredProviderBaseUrl(entry) || preset?.baseUrl?.trim() || "";
+  const urlCheck = validateAuxiliaryBaseUrl(baseUrl);
+  if (!urlCheck.ok) return isAuto ? { kind: "auto_unavailable", message: AUTO_UNAVAILABLE_MESSAGE } : { kind: "invalid", message: urlCheck.message };
+  if (providerId.startsWith("custom:") && !urlCheck.url) {
+    return isAuto
+      ? { kind: "auto_unavailable", message: AUTO_UNAVAILABLE_MESSAGE }
+      : { kind: "invalid", message: "未找到该服务商的接口地址，请在高级设置中填写以 http:// 或 https:// 开头的地址。" };
+  }
+
+  const explicitMode = isAuto ? main!.apiMode : def.supportsApiMode ? (form.apiMode ?? "").trim() : "";
+  const detectedMode = draftCheck.url && detectCustomApiModeFromUrl(draftCheck.url) === "anthropic_messages" ? "anthropic_messages" : "";
+  const apiMode = explicitMode || detectedMode || preset?.apiMode || (typeof entry.api_mode === "string" ? entry.api_mode.trim() : "");
+  const inlineKey = isAuto ? "" : form.apiKey.trim();
+
+  return {
+    kind: "ready",
+    isAutoFallback: isAuto,
+    providerId,
+    providerLabel: preset?.name || providerId,
+    targetModel: isAuto ? main!.model : form.model.trim(),
+    targetBaseUrl: urlCheck.url,
+    params: {
+      provider: desktopRuntimeProvider(providerId),
+      ...(urlCheck.url ? { base_url: urlCheck.url } : {}),
+      ...(inlineKey ? { api_key: inlineKey } : {}),
+      ...(apiMode ? { api_mode: apiMode } : {}),
+      ...(trimmedProfile ? { profile: trimmedProfile } : {}),
+      timeout_ms: 8000,
+    },
+  };
+}
+
+export const AUXILIARY_LAN_UNREACHABLE_MESSAGE =
+  "无法连上局域网/本机服务，请确认目标设备已开机、监听地址与端口正确（已自动绕过代理直连）。";
+export const AUXILIARY_LAN_ERROR_PATTERN =
+  /timeout|timed out|refused|econnrefused|unreachable|no route|connect(?:ion)?\s*(?:refused|reset|failed|error)|failed to fetch|ehostunreach|enetunreach/i;

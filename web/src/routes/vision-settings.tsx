@@ -228,7 +228,11 @@ export function VisionSettingsRoute() {
               </div>
               <span className={s.badge}>{describeAuxiliarySlot(config, "vision")}</span>
             </div>
-            <AuxiliarySlotEditor taskId="vision" saveLabel="保存图片理解设置" />
+            <AuxiliarySlotEditor
+              taskId="vision"
+              mainModelFallback={modelInfo ? { provider: modelInfo.provider, model: modelInfo.model } : undefined}
+              saveLabel="保存图片理解设置"
+            />
           </section>
         </div>
       )}
