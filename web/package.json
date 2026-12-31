@@ -35,6 +35,7 @@
     "@hermes/icons": "workspace:*",
     "@hermes/protocol": "workspace:*",
     "@hermes/shared-ui": "workspace:*",
+    "@hermes/wiki-ui": "workspace:*",
     "@lezer/highlight": "^1.2.5",
     "@streamdown/cjk": "^1.0.3",
     "@streamdown/math": "^1.0.2",

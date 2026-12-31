@@ -10,6 +10,7 @@ export const PINNABLE_RAIL_SHORTCUT_IDS = [
   "capabilities",
   "models",
   "memory",
+  "wiki",
   "web",
   "browser",
   "computer-use",

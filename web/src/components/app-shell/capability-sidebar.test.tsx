@@ -72,7 +72,7 @@ function renderSidebar(route: string, withQueryClient = true) {
   return render(<QueryClientProvider client={client}>{tree}</QueryClientProvider>);
 }
 
-describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-expanding subtrees", () => {
+describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 21-item IA + auto-expanding subtrees", () => {
   beforeEach(() => {
     window.__HERMES_RUNTIME__ = { platform: "tauri" };
   });
@@ -125,6 +125,8 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-
       "/voice",
       "/memory",
       "/memory/bridge",
+      "/wiki",
+      "/wiki/page-1",
       "/memconfig",
       "/openviking",
       "/hindsight",
@@ -158,6 +160,7 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-
       ["能力总览", "/capabilities"],
       ["模型", "/models"],
       ["记忆系统", "/memory"],
+      ["记忆星图", "/wiki"],
     ]);
     expect(WEB_MULTIMODAL_ITEMS.map((item) => [item.label, item.path])).toEqual([
       ["联网检索", "/web"],
@@ -187,6 +190,7 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-
 
   it.each<[string, string]>([
     ["/capabilities", "能力总览"],
+    ["/wiki", "记忆星图"],
     ["/web", "联网检索"],
     ["/browser", "浏览器自动化"],
     ["/computer-use", "电脑操控"],
@@ -242,7 +246,17 @@ describe("CapabilitySidebar H241/H270c/H290 flattened 4-group 20-item IA + auto-
     expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
   });
 
-  it("supports pinning/unpinning secondary config items (including 插件 and 手机访问) to Level-1 rail", () => {
+  it("supports pinning/unpinning secondary config items (including 插件, 记忆星图 and 手机访问) to Level-1 rail", () => {
+    renderSidebar("/wiki");
+    const wikiLink = screen.getByRole("link", { name: "记忆星图" });
+    expect(wikiLink.querySelector('svg[data-hermes-icon="nav-docs"]')).not.toBeNull();
+    expect(wikiLink.getAttribute("data-active")).toBe("true");
+    fireEvent.click(screen.getByTestId("sidebar-pin-wiki"));
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "wiki"]);
+    fireEvent.click(screen.getByTestId("sidebar-pin-wiki"));
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
+
+    cleanup();
     renderSidebar("/mobile-access");
     const mobileLink = screen.getByRole("link", { name: "手机访问" });
     expect(mobileLink.querySelector('svg[data-hermes-icon="im-mobile"]')).not.toBeNull();

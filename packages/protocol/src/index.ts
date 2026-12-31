@@ -10,6 +10,7 @@ export * from "./group-chat";
 export * from "./context-inventory";
 export * from "./artifacts";
 export * from "./plugins-api";
+export * from "./auxiliary-api";
 export * from "./remote-config";
 export * from "./network-proxy-api";
 

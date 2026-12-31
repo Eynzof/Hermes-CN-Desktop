@@ -18,7 +18,8 @@ import {
 } from "@hermes/protocol";
 
 export const VISIBLE_MEMORY_PROVIDERS = ["openviking", "hindsight"] as const;
-export type VisibleMemoryProvider = (typeof VISIBLE_MEMORY_PROVIDERS)[number];
+export type BuiltinMemoryProvider = (typeof VISIBLE_MEMORY_PROVIDERS)[number];
+export type VisibleMemoryProvider = string;
 export const DEFAULT_MEMORY_CHAR_LIMIT = 2200;
 export const DEFAULT_USER_CHAR_LIMIT = 1375;
 export const MIN_MEMORY_CHAR_LIMIT = 1;
@@ -39,7 +40,8 @@ export type SetMemoryProviderInput =
     };
 
 export interface MemoryProviderOption extends MemoryProviderListItem {
-  name: VisibleMemoryProvider;
+  name: string;
+  label?: string;
 }
 
 export interface MemoryProvidersState {
@@ -48,20 +50,48 @@ export interface MemoryProvidersState {
 }
 
 export function toMemoryProvidersState(data: MemoryProvidersResponse): MemoryProvidersState {
+  const reported = data.providers ?? [];
+  const seen = new Set<string>();
+  const options: MemoryProviderOption[] = [];
+
+  for (const item of reported) {
+    if (!item?.name || seen.has(item.name)) continue;
+    seen.add(item.name);
+    const label =
+      typeof (item as Record<string, unknown>).label === "string"
+        ? String((item as Record<string, unknown>).label)
+        : undefined;
+    options.push({
+      ...item,
+      name: item.name,
+      description: item.description ?? "",
+      available: item.available ?? false,
+      configured: item.configured ?? false,
+      status: item.status ?? "",
+      missing: item.missing ?? false,
+      setup: item.setup,
+      ...(label ? { label } : {}),
+    });
+  }
+
+  // Keep built-in cards visible against an older partial Core response that omits them.
+  for (const name of VISIBLE_MEMORY_PROVIDERS) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    options.push({
+      name,
+      description: "",
+      available: false,
+      configured: false,
+      status: "",
+      missing: false,
+      setup: undefined,
+    });
+  }
+
   return {
     active: data.active ?? "",
-    options: VISIBLE_MEMORY_PROVIDERS.map((name) => {
-      const provider = (data.providers ?? []).find((item) => item.name === name);
-      return {
-        name,
-        description: provider?.description ?? "",
-        available: provider?.available ?? false,
-        configured: provider?.configured ?? false,
-        status: provider?.status ?? "",
-        missing: provider?.missing ?? false,
-        setup: provider?.setup,
-      };
-    }),
+    options,
   };
 }
 

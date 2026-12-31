@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { __resetRailNavOrderForTests } from "@/lib/rail-nav-order";
-import { BACKUP_ITEMS, CONFIG_ITEMS, EXTENSION_ITEMS } from "./capability-sidebar";
+import { BACKUP_ITEMS, CONFIG_ITEMS, CORE_MODEL_ITEMS, EXTENSION_ITEMS } from "./capability-sidebar";
 import {
   TOP_TABS,
   chatRailDestination,
@@ -112,13 +112,23 @@ describe("TOP_TABS", () => {
     expect(CONFIG_ITEMS.some((item) => item.label === "语音" && item.path === "/voice")).toBe(true);
   });
 
-  it("keeps built-in and external memory together under the 02 config tab", () => {
+  it("keeps built-in and external memory together under the 02 config tab and promotes /wiki to Level-2", () => {
     expect(tabFor("/memory")).toBe("skills");
     expect(tabFor("/memory/bridge")).toBe("skills");
     expect(tabFor("/memconfig")).toBe("skills");
     expect(tabFor("/openviking")).toBe("skills");
     expect(tabFor("/hindsight")).toBe("skills");
+    expect(tabFor("/wiki")).toBe("skills");
+    expect(tabFor("/wiki/page-1")).toBe("skills");
+    expect(tabFor("/wikix")).toBeUndefined();
+    expect(tabFor("/knowledge")).toBeUndefined();
     expect(CONFIG_ITEMS.some((item) => item.label === "记忆系统" && item.path === "/memory")).toBe(true);
+    const memIdx = CORE_MODEL_ITEMS.findIndex((item) => item.path === "/memory");
+    expect(CORE_MODEL_ITEMS[memIdx + 1]).toMatchObject({
+      label: "记忆星图",
+      path: "/wiki",
+      shortcutId: "wiki",
+    });
   });
 
   it("keeps the hidden Wander feature out of visible navigation and exposes 3 primary top tabs", () => {

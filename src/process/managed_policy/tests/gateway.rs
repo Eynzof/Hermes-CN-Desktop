@@ -64,6 +64,26 @@ async fn start_busy(f: &Fixture, server: &MockServer) -> ManagedGatewayMeta {
 }
 
 #[tokio::test]
+#[serial_test::serial]
+async fn staged_user_plugins_are_ready_for_policy_target_before_sticky_commit() {
+    use pretty_assertions::assert_eq;
+    let f = Fixture::new();
+    let cli = install(&f, URL);
+    let root = cli.parent().unwrap().join("_internal/plugins");
+    fs::create_dir_all(root.join("builtin")).unwrap();
+    fs::write(root.join("builtin/plugin.yaml"), "name: builtin").unwrap();
+    fs::write(root.join("builtin/__init__.py"), "").unwrap();
+    runtime::stage_test_plugin(&root, "pass");
+    let work = f.base.join("profiles/work");
+    fs::write(work.join("config.yaml"), "{}").unwrap();
+    assert!(!f.base.join("active_profile").exists());
+    let result = f.relaunch().await.unwrap();
+    f.stop(true).await.unwrap();
+    assert_eq!(result.profile_name, "work");
+    assert!(work.join("plugins/example/plugin.yaml").is_file());
+}
+
+#[tokio::test]
 #[serial]
 async fn relaunch_replaces_detached_owner_and_hashes_the_launched_policy() {
     let f = Fixture::new();

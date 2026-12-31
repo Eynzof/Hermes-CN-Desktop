@@ -1,0 +1,501 @@
+/* Memory Observatory v2 Topbar, Diagnostics Popover, Whisper Banner,
+   Hover Tooltip, Unified Bottom Dock & Day-1 Cold Start styles.
+   Consumes @hermes/shared-ui `--h-*` tokens exclusively. */
+
+.wk-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.wk-retry-btn {
+  margin-top: 12px;
+}
+
+.wk-privacy-mask .wk-maskable {
+  filter: blur(6px);
+  user-select: none;
+  transition: filter 160ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wk-privacy-mask .wk-maskable,
+  .wk-fact-item--locked {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* ── Serene Observatory Topbar ───────────────────────────────────────── */
+
+.wk-obs-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  flex-wrap: wrap;
+  z-index: 24;
+}
+
+.wk-obs-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.wk-obs-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--h-line-strong);
+  flex: 0 0 auto;
+}
+
+.wk-obs-sub {
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wk-obs-bar-right {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wk-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wk-status-pill:hover {
+  border-color: var(--h-line-strong);
+  color: var(--h-text);
+}
+
+.wk-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--h-ok);
+  box-shadow: 0 0 0 2px var(--h-ok-soft);
+  flex: 0 0 auto;
+}
+
+.wk-diagnostics-popover {
+  position: absolute;
+  top: 36px;
+  right: 0;
+  z-index: 40;
+  width: 320px;
+  padding: 16px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: color-mix(in srgb, var(--h-bg-elevated) 94%, transparent);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--h-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wk-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--h-font-size-sm);
+}
+
+.wk-diag-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wk-diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+}
+
+.wk-diag-val {
+  color: var(--h-text);
+  font-family: var(--h-font-mono);
+  text-align: right;
+}
+
+.wk-diag-sep {
+  height: 1px;
+  background: var(--h-line);
+}
+
+.wk-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wk-diag-footer {
+  padding-top: 4px;
+  border-top: 1px solid var(--h-line-soft);
+  font-size: var(--h-font-size-xs);
+}
+
+/* ── Whisper Banner & Hover Tip ──────────────────────────────────────── */
+
+.wk-whisper-banner {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-pill);
+  background: color-mix(in srgb, var(--h-bg-elevated) 92%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--h-shadow-float);
+  color: var(--h-text);
+  font-size: var(--h-font-size-xs);
+  max-width: calc(100% - 48px);
+}
+
+.wk-whisper-banner--shifted {
+  left: calc(50% - 200px);
+  max-width: calc(100% - 440px);
+}
+
+.wk-whisper-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--h-ok);
+  flex: 0 0 auto;
+}
+
+.wk-whisper-dot[data-tone="info"] {
+  background: var(--h-info);
+}
+
+.wk-whisper-dot[data-tone="warn"] {
+  background: var(--h-warn);
+}
+
+.wk-whisper-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wk-whisper-btn--accent {
+  border-color: var(--h-warn-border);
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+}
+
+.wk-hover-tip {
+  position: absolute;
+  z-index: 16;
+  pointer-events: none;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-md);
+  background: color-mix(in srgb, var(--h-bg-elevated) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--h-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wk-hover-tip-title {
+  font-size: var(--h-font-size-sm);
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.wk-hover-tip-sub {
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+}
+
+/* ── Unified Bottom Dock ─────────────────────────────────────────────── */
+
+.wk-bottom-dock {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 14;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.wk-bottom-dock--shifted {
+  right: 416px;
+}
+
+.wk-bottom-dock > * {
+  pointer-events: auto;
+}
+
+.wk-dock-glass {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-lg);
+  background: color-mix(in srgb, var(--h-bg-pane) 84%, transparent);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--h-shadow-float);
+}
+
+.wk-hud-stats {
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wk-stat-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+  white-space: nowrap;
+}
+
+.wk-stat-line strong {
+  color: var(--h-text);
+  font-family: var(--h-font-mono);
+}
+
+.wk-legend-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--h-font-size-2xs);
+  color: var(--h-text-4);
+  white-space: nowrap;
+}
+
+.wk-hud-timeline {
+  flex: 1 1 240px;
+  min-width: 240px;
+  max-width: 400px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wk-tl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--h-font-size-xs);
+}
+
+.wk-tl-title {
+  color: var(--h-text-2);
+  font-weight: 500;
+}
+
+.wk-tl-date {
+  color: var(--h-text-4);
+  font-family: var(--h-font-mono);
+}
+
+.wk-spark-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 12px;
+}
+
+.wk-spark-bar {
+  flex: 1 1 auto;
+  border-radius: 4px;
+  background: var(--h-line-strong);
+}
+
+.wk-spark-bar--past {
+  background: var(--h-text-2);
+}
+
+.wk-tl-range {
+  width: 100%;
+  cursor: pointer;
+  accent-color: var(--h-accent);
+}
+
+.wk-bottom-dock .wk-graph-controls {
+  position: static;
+  padding: 4px;
+}
+
+/* ── Day-1 First Light Cold Start Card ───────────────────────────────── */
+
+.wk-cold-start-card {
+  position: absolute;
+  left: 50%;
+  bottom: 88px;
+  transform: translateX(-50%);
+  z-index: 19;
+  width: min(464px, calc(100% - 32px));
+  padding: 16px 20px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: color-mix(in srgb, var(--h-bg-pane) 92%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--h-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+}
+
+.wk-cold-title {
+  margin: 0;
+  font-size: var(--h-font-size-lg);
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.wk-cold-sub {
+  margin: 0;
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+  line-height: 1.55;
+}
+
+.wk-seed-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+
+.wk-seed-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-xs);
+  cursor: pointer;
+}
+
+.wk-seed-btn:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+}
+
+.wk-cold-foot {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+@container (max-width: 1180px) {
+  .wk-bottom-dock--shifted .wk-hud-timeline {
+    display: none;
+  }
+}
+
+@container (max-width: 960px) {
+  .wk-bottom-dock--shifted {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .wk-bottom-dock--shifted .wk-legend-line {
+    display: none;
+  }
+
+  .wk-bottom-dock--shifted .wk-stat-line {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
+@container (max-width: 760px) {
+  .wk-bottom-dock {
+    gap: 8px;
+  }
+
+  .wk-hud-timeline {
+    display: none;
+  }
+
+  .wk-stat-line,
+  .wk-legend-line {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
+@container (max-width: 720px) {
+  .wk-bottom-dock--shifted {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .wk-whisper-banner--shifted {
+    right: 12px;
+    left: 12px;
+    transform: none;
+    max-width: calc(100% - 24px);
+  }
+}

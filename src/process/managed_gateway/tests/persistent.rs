@@ -158,6 +158,23 @@ fn mock_core() {
                 json!({"instance_id":"owner-1","profile_id":req["params"]["profile_id"],"ticket":format!("ticket-{n}")})
             }
             "serve-profile" => json!({"served":req["params"]["name"]}),
+            "rescan-profiles" => {
+                json!({"multiplex":true,"served_profiles":["default","restored-work"]})
+            }
+            "reload-plugins" => {
+                let target = req["params"]["home"].as_str().unwrap();
+                if fs::remove_file(Path::new(target).join("refuse-reload-once")).is_ok() {
+                    json!({"reloaded":false,"home":target})
+                } else {
+                    let mut log = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(home.join("plugin-reloads"))
+                        .unwrap();
+                    writeln!(log, "{target}").unwrap();
+                    json!({"reloaded":true,"home":target})
+                }
+            }
             "reconcile-platforms" if home.join("refuse-reconcile").exists() => {
                 json!({"applied":false})
             }
@@ -253,6 +270,88 @@ impl Fixture {
         runtime::write_test_current_record(&cli);
         Self { _root: tmp }
     }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn staged_user_plugins_cover_cold_attach_and_new_profile_switches() {
+    use pretty_assertions::assert_eq;
+    use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(path("/api/config"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let _fixture = Fixture::new(&server.uri());
+    let home = runtime::hermes_home_dir();
+    let root = runtime::runtime_root().join("versions/test/_internal/plugins");
+    fs::create_dir_all(root.join("builtin")).unwrap();
+    fs::write(root.join("builtin/plugin.yaml"), "name: builtin").unwrap();
+    fs::write(root.join("builtin/__init__.py"), "").unwrap();
+    runtime::stage_test_plugin(&root, "first");
+    let named = home.join("profiles/work");
+    fs::create_dir_all(&named).unwrap();
+    fs::write(named.join("config.yaml"), "{}").unwrap();
+    let plugin = Path::new("plugins/example/installer.py");
+    let first = ensure_managed_backend().await.unwrap();
+    let meta = first.handle.managed_gateway.unwrap();
+    let cold = home.join(plugin).exists() && named.join(plugin).exists();
+
+    runtime::stage_test_plugin(&root, "updated");
+    let live = crate::bootstrap::acquire_or_attach(None, false, || async {
+        panic!("attach must not stage a runtime")
+    })
+    .await
+    .unwrap();
+    assert_eq!(live.handle.attached_pid, Some(meta.peer.pid));
+    let attached = fs::read_to_string(named.join(plugin)).ok();
+    let state = AppState::new();
+    {
+        let mut inner = state.inner.lock().unwrap();
+        inner.hermes_home = home.display().to_string();
+        inner.hermes_home_base = inner.hermes_home.clone();
+        inner.api_base_url = live.handle.api_base_url.clone();
+        inner.native_gateway = Some(live.native_gateway);
+        inner.dashboard_handle = Some(live.handle);
+    }
+    let new = home.join("profiles/new");
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join("config.yaml"), "{}").unwrap();
+    fs::write(new.join("refuse-reload-once"), "").unwrap();
+    for profile in ["new", "work", "new", "work", "new"] {
+        assert!(
+            crate::commands::profiles::switch_active_profile(&state, profile)
+                .await
+                .unwrap()
+                .ok
+        );
+    }
+    let restore = crate::commands::backup::restore_for_plugin_test(&state).await;
+    let restored = home.join("profiles/restored-work");
+    let lock = LifecycleLock::acquire().await.unwrap();
+    crate::commands::restart::stop_current_dashboard(&state, &lock)
+        .await
+        .unwrap();
+    let switched = fs::read_to_string(new.join(plugin)).ok();
+    let reloads = fs::read_to_string(home.join("plugin-reloads")).unwrap_or_default();
+    eprintln!("cold={cold}, reattach={attached:?}, soft switch={switched:?}, reloads={reloads:?}");
+    assert!(cold);
+    assert_eq!(attached.as_deref(), Some("updated"));
+    assert_eq!(switched.as_deref(), Some("updated"));
+    assert!(
+        restore.ok && restore.soft_switched == Some(true),
+        "{:?}",
+        restore.error
+    );
+    assert_eq!(
+        fs::read_to_string(restored.join(plugin)).unwrap(),
+        "updated"
+    );
+    assert_eq!(reloads.lines().count(), 4);
+    for target in [&home, &named, &new, &restored] {
+        assert!(reloads.lines().any(|line| Path::new(line) == target));
+    }
+    assert_eq!(fs::read_to_string(home.join("spawns")).unwrap(), "run\n");
 }
 
 // Reproduce a running cn.14 owner without using today's launcher to
@@ -458,6 +557,7 @@ async fn tray_and_im_follow_a_profile_switch_on_one_live_gateway() {
     }
     assert!(
         crate::commands::profiles::switch_active_profile(&state, "work")
+            .await
             .unwrap()
             .ok
     );

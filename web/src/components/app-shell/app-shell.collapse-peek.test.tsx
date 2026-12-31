@@ -9,9 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setExperimentalFeatureOverride } from "@/lib/features";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
+import {
+  __resetWorkbenchExtensionsForTests,
+  registerWorkbenchExtension,
+} from "@/lib/workbench-extensions";
 import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { AppShell, SIDEBAR_PEEK_LEAVE_DEBOUNCE_MS } from "./app-shell";
-import { DEFAULT_WORKBENCH_PANE_WIDTH, WORKBENCH_SIDEBAR_PANE_WIDTH_KEY } from "./use-sidebar-width";
+import {
+  DEFAULT_WORKBENCH_PANE_WIDTH,
+  WORKBENCH_RAIL_WIDTH,
+  WORKBENCH_SIDEBAR_PANE_WIDTH_KEY,
+} from "./use-sidebar-width";
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
@@ -38,17 +46,25 @@ vi.mock("./connection-target-notice", () => ({
     bannerMock.showBanner ? <div data-testid="mock-top-banner">BANNER</div> : null,
 }));
 
-vi.mock("./workbench-extension-slots", () => ({
-  WorkbenchBannerSlots: () => null,
-}));
+vi.mock("./workbench-extension-slots", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./workbench-extension-slots")>();
+  return {
+    ...actual,
+    WorkbenchBannerSlots: () => null,
+  };
+});
 
 vi.mock("./shell-floating-toolbar", () => ({
   ShellFloatingToolbar: () => <div data-testid="mock-floating-toolbar" />,
 }));
 
-vi.mock("./use-active-top-tab", () => ({
-  useRememberTopTabPath: () => {},
-}));
+vi.mock("./use-active-top-tab", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./use-active-top-tab")>();
+  return {
+    ...actual,
+    useRememberTopTabPath: () => {},
+  };
+});
 
 beforeEach(() => {
   bannerMock.showBanner = false;
@@ -68,6 +84,7 @@ afterEach(() => {
   vi.useRealTimers();
   cleanup();
   __resetUiStoreForTests();
+  __resetWorkbenchExtensionsForTests();
 });
 
 describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
@@ -226,13 +243,95 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
     expect(shell.getAttribute("data-sidebar-peeking")).toBeNull();
   });
 
-  it("P1-5: reserves macOS Tauri traffic-light clearance for edgePeekZone and collapsed mainSlot drag headers", () => {
+  it("collapses sidebar to rail-only width on /knowledge without enterprise sidebarPanes and restores full width when an extension registers a pane", () => {
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/knowledge"]}>
+          <AppShell>
+            <div data-testid="main-content">KB</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    const shell = screen.getByTestId("app-shell");
+    expect(shell.getAttribute("data-sidebar-rail-only")).toBe("true");
+    expect(shell.style.getPropertyValue("--h-workbench-sidebar-w")).toBe(
+      `${WORKBENCH_RAIL_WIDTH}px`,
+    );
+    expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe("0px");
+    expect(document.getElementById("app-sidebar")?.getAttribute("data-sidebar-mode")).toBe(
+      "rail-only",
+    );
+    expect(screen.queryByTestId("sidebar-resize-handle")).toBeNull();
+
+    cleanup();
+    registerWorkbenchExtension({
+      id: "enterprise-kb-shell",
+      sidebarPanes: [
+        {
+          id: "kb-pane",
+          matchPath: (p) => p === "/knowledge" || p.startsWith("/knowledge/"),
+          render: () => <div>enterprise pane</div>,
+        },
+      ],
+    });
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/knowledge"]}>
+          <AppShell>
+            <div data-testid="main-content">KB</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    const extShell = screen.getByTestId("app-shell");
+    expect(extShell.getAttribute("data-sidebar-rail-only")).toBeNull();
+    expect(extShell.style.getPropertyValue("--h-workbench-pane-w")).toBe(
+      `${DEFAULT_WORKBENCH_PANE_WIDTH}px`,
+    );
+    expect(extShell.style.getPropertyValue("--h-workbench-sidebar-w")).toBe(
+      `${WORKBENCH_RAIL_WIDTH + DEFAULT_WORKBENCH_PANE_WIDTH}px`,
+    );
+    expect(screen.getByTestId("sidebar-resize-handle")).toBeTruthy();
+
+    // Extension overriding /knowledge route WITHOUT sidebarPanes must also stay full-width
+    cleanup();
+    __resetWorkbenchExtensionsForTests();
+    registerWorkbenchExtension({
+      id: "enterprise-kb-route-only",
+      routes: [{ path: "/knowledge/*", element: <div>ext route</div> }],
+    });
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/knowledge"]}>
+          <AppShell>
+            <div data-testid="main-content">KB</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+    const routeExtShell = screen.getByTestId("app-shell");
+    expect(routeExtShell.getAttribute("data-sidebar-rail-only")).toBeNull();
+    expect(routeExtShell.style.getPropertyValue("--h-workbench-pane-w")).toBe(
+      `${DEFAULT_WORKBENCH_PANE_WIDTH}px`,
+    );
+    expect(screen.getByTestId("sidebar-resize-handle")).toBeTruthy();
+  });
+
+  it("P1-5: reserves macOS Tauri traffic-light clearance for edgePeekZone, collapsed mainSlot, and rail-only seam", () => {
     const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "app-shell.module.css");
     const css = fs.readFileSync(cssPath, "utf8");
     expect(css).toContain('body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]');
     expect(css).toContain("top: var(--h-shell-top-strip-h);");
     expect(css).toContain("--h-window-control-safe-left: 80px;");
     expect(css).toContain("padding-left: var(--h-window-control-safe-left);");
+    expect(css).toContain('.shell[data-sidebar-rail-only="true"][data-sidebar-visible="true"]');
+    expect(css).toContain("grid-template-columns: 80px minmax(0, 1fr);");
+    expect(css).toContain("justify-content: center;");
+    expect(css).toContain(".mainSlot::before");
   });
 
   it("H282b: enforces strict global z-index layering ladder (26 < 27 < 28 < 30 < 40 < 44 < 45 < 50)", () => {

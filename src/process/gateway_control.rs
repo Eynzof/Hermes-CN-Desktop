@@ -1492,7 +1492,7 @@ pub(crate) async fn lifecycle_request(
         // Core's profile verbs omit pid. Require a pinned OS peer and
         // reject mismatches even on these optional fields.
         || (reply["result"]["pid"] != pid && !(expected.is_some()
-            && matches!(verb, "reconcile-platforms" | "serve-profile" | "rescan-profiles")
+            && matches!(verb, "reconcile-platforms" | "serve-profile" | "rescan-profiles" | "reload-plugins")
             && reply["result"].get("pid").is_none()))
     {
         return Err(GatewayControlError::Protocol(format!(

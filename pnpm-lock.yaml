@@ -127,6 +127,33 @@ importers:
         specifier: ^6.3.0
         version: 6.4.2(@types/node@25.9.1)(yaml@2.9.1)
 
+  packages/wiki-ui:
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.2
+        version: 16.3.2(@testing-library/dom@10.4.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.2.14
+      '@types/react-dom':
+        specifier: ^19.1.0
+        version: 19.2.3(@types/react@19.2.14)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      react:
+        specifier: ^19.1.0
+        version: 19.2.6
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.2.6(react@19.2.6)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.5
+        version: 4.1.6(@types/node@25.9.1)(jsdom@26.1.0)(vite@6.4.2(@types/node@25.9.1)(yaml@2.9.1))
+
   web:
     dependencies:
       '@codemirror/commands':
@@ -198,6 +225,9 @@ importers:
       '@hermes/shared-ui':
         specifier: workspace:*
         version: link:../packages/shared-ui
+      '@hermes/wiki-ui':
+        specifier: workspace:*
+        version: link:../packages/wiki-ui
       '@lezer/highlight':
         specifier: ^1.2.5
         version: 1.2.5

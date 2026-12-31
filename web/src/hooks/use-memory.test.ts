@@ -31,13 +31,12 @@ describe("memory provider hooks contract", () => {
     mockPutJSON.mockResolvedValue({ ok: true, active: "" });
   });
 
-  it("only exposes OpenViking and Hindsight even when Core reports legacy providers", () => {
+  it("exposes all Core-reported providers dynamically including wander_memory_core", () => {
     const response = MemoryProvidersResponse.parse({
-      active: "hindsight",
+      active: "wander_memory_core",
       providers: [
-        { name: "honcho", description: "Honcho", available: true },
+        { name: "wander_memory_core", description: "个人记忆星图", available: true, configured: true },
         { name: "openviking", description: "OpenViking", available: true, configured: true },
-        { name: "mem0", description: "Mem0", available: true },
         { name: "hindsight", description: "Hindsight", available: false, configured: true },
       ],
       builtin_files: {},
@@ -45,10 +44,15 @@ describe("memory provider hooks contract", () => {
 
     const result = toMemoryProvidersState(response);
 
-    expect(result.active).toBe("hindsight");
-    expect(result.options.map((provider) => provider.name)).toEqual(["openviking", "hindsight"]);
-    expect(result.options[0].configured).toBe(true);
-    expect(result.options[1].available).toBe(false);
+    expect(result.active).toBe("wander_memory_core");
+    expect(result.options.map((provider) => provider.name)).toEqual([
+      "wander_memory_core",
+      "openviking",
+      "hindsight",
+    ]);
+    expect(result.options[0].available).toBe(true);
+    expect(result.options[1].configured).toBe(true);
+    expect(result.options[2].available).toBe(false);
   });
 
   it("keeps both supported cards visible against an older partial Core response", () => {

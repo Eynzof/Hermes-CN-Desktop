@@ -341,6 +341,36 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
   });
 
+  it("highlights 配置 on /wiki and lets pinned wiki shortcut claim /wiki exclusively without memory collision", () => {
+    const wikiView = renderRail("/wiki");
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBeNull();
+
+    act(() => {
+      pinRailShortcut("memory");
+    });
+    expect(screen.getByRole("button", { name: "记忆" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+
+    act(() => {
+      pinRailShortcut("wiki");
+    });
+    expect(
+      Array.from(wikiView.container.querySelectorAll('[data-rail-item][data-active="true"]')).map(
+        (el) => el.getAttribute("data-rail-item"),
+      ),
+    ).toEqual(["shortcut:wiki"]);
+    const wikiShortcutBtn = screen.getByRole("button", { name: "星图" });
+    expect(wikiShortcutBtn.getAttribute("title")).toBe("记忆星图");
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBeNull();
+
+    act(() => {
+      unpinRailShortcut("wiki");
+      unpinRailShortcut("memory");
+    });
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+  });
+
   it("triggers one-shot icon hover animation on inactive items, suppresses on active/touch/reduced-motion/drag", () => {
     vi.useFakeTimers();
     renderRail("/");

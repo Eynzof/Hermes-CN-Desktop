@@ -129,6 +129,7 @@ export function usePatchConfig(profileOverride?: string | null) {
       qc.invalidateQueries({ queryKey: ["config"] });
       qc.invalidateQueries({ queryKey: ["model-info"] });
       qc.invalidateQueries({ queryKey: ["toolsets"] });
+      qc.invalidateQueries({ queryKey: ["auxiliary-models"] });
       void refreshModelOptions(qc);
     },
   });

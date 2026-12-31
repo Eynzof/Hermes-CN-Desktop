@@ -186,7 +186,18 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     }
   });
 
-  it("places mobile-access right after im and computer-use right after browser in PINNABLE_RAIL_SHORTCUT_IDS", () => {
+  it("places wiki right after memory, computer-use right after browser, and mobile-access right after im in PINNABLE_RAIL_SHORTCUT_IDS", () => {
+    const memoryIdx = PINNABLE_RAIL_SHORTCUT_IDS.indexOf("memory");
+    expect(memoryIdx).toBeGreaterThanOrEqual(0);
+    expect(PINNABLE_RAIL_SHORTCUT_IDS[memoryIdx + 1]).toBe("wiki");
+
+    pinRailShortcut("wiki");
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "wiki"]);
+    expect(readRailNavOrder()).toContain("shortcut:wiki");
+
+    unpinRailShortcut("wiki");
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
+
     const browserIdx = PINNABLE_RAIL_SHORTCUT_IDS.indexOf("browser");
     expect(browserIdx).toBeGreaterThanOrEqual(0);
     expect(PINNABLE_RAIL_SHORTCUT_IDS[browserIdx + 1]).toBe("computer-use");

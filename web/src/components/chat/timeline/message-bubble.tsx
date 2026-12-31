@@ -40,6 +40,7 @@ import { MessageText } from "../message-text";
 import { PublishedArtifactList } from "../published-artifact-card";
 import { extractPublishedArtifacts } from "../published-artifacts";
 import { LatestTurnChangesSlot } from "../turn-changes-card";
+import { WikiRecallPill } from "../wiki-recall-pill";
 import { SkillInvocationMessage } from "../skill-invocation-message";
 import { ReasoningBlock, ToolChain } from "../tool-trace";
 import { useCompanionAssistantSendEnter, useUserBubbleSendEnter } from "../send-transition";
@@ -622,6 +623,9 @@ export const MessageBubble = memo(function MessageBubble({
             </>
           )}
         </div>
+        {!isUser && !isSystem && !isToolOnly ? (
+          <WikiRecallPill sessionId={sessionId} profile={profile} message={message} />
+        ) : null}
         {isLatestAssistant && !isUser && !streaming && message.status !== "error" ? (
           <LatestTurnChangesSlot sessionId={sessionId} />
         ) : null}

@@ -39,6 +39,7 @@ export const routeLoaders = {
   memory: () => import("@/routes/memory"),
   memoryBridge: () => import("@/routes/memory-bridge"),
   externalMemory: () => import("@/routes/external-memory"),
+  wiki: () => import("@/routes/wiki"),
   soul: () => import("@/routes/soul"),
   cron: () => import("@/routes/cron"),
   imOnboarding: () => import("@/routes/im-onboarding"),
@@ -130,8 +131,16 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
   if (path === "/profiles/new") return "profileBuilder";
   if (path === "/profiles") return "profiles";
   if (path === "/memory/bridge") return "memoryBridge";
+  if (path === "/wiki" || path.startsWith("/wiki/") || path === "/memory/wiki" || path === "/knowledge") return "wiki";
   if (path === "/memory") return "memory";
-  if (path === "/memconfig" || path === "/openviking" || path === "/hindsight") return "externalMemory";
+  if (
+    path === "/memconfig" ||
+    path === "/openviking" ||
+    path === "/hindsight" ||
+    path.startsWith("/memory/providers/")
+  ) {
+    return "externalMemory";
+  }
   if (path === "/soul") return "soul";
   if (path === "/cron") return "cron";
   if (path.startsWith("/im")) return "imOnboarding";

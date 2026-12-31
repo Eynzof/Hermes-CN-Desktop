@@ -270,7 +270,7 @@ fn real_directory(path: &Path) -> bool {
     })
 }
 
-fn live_soul_home(home: &Path, named: bool) -> bool {
+pub(crate) fn live_managed_home(home: &Path, named: bool) -> bool {
     use crate::profile_name::{
         is_valid_profile_name, profile_has_core_identity, profile_is_tombstoned,
     };
@@ -304,7 +304,7 @@ fn write_desktop_soul(home: &Path, named: bool) -> std::io::Result<()> {
     use crate::store_atomic::read_regular;
     use std::io::Write;
 
-    if !live_soul_home(home, named) {
+    if !live_managed_home(home, named) {
         return Ok(());
     }
     let path = home.join("SOUL.md");
@@ -320,7 +320,7 @@ fn write_desktop_soul(home: &Path, named: bool) -> std::io::Result<()> {
     tmp.as_file().sync_all()?;
     // A profile may be deleted or edited while the temp file is being flushed.
     // Never recreate a directory, follow a link, or publish over a new file.
-    if !live_soul_home(home, named) {
+    if !live_managed_home(home, named) {
         return Ok(());
     }
     if original.is_none() {

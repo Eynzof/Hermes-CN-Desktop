@@ -258,6 +258,9 @@ pub fn run_with_extensions(
                 tray::mark_hidden_to_tray();
             }
             let bundled_resource_dir = app.path().resource_dir().ok();
+            if let Some(resources) = &bundled_resource_dir {
+                runtime::register_plugin_resources(resources);
+            }
 
             #[cfg(target_os = "macos")]
             if let Err(err) = install_macos_app_menu(app) {

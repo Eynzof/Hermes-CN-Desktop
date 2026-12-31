@@ -310,6 +310,7 @@ describe("command palette item building and filtering", () => {
       ["/skills?tab=market", "技能市场"],
       ["/skills?tab=stats", "技能使用统计"],
       ["/plugins", "插件"],
+      ["/wiki", "记忆星图"],
       ["/memory/bridge", "跨工具记忆"],
       ["/openviking", "OpenViking"],
       ["/hindsight", "Hindsight"],
@@ -328,6 +329,11 @@ describe("command palette item building and filtering", () => {
       expect(cmd, `missing route ${route}`).toBeDefined();
       expect(groupLabels(query)).toContain(cmd!.label);
     }
+
+    const wikiCmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-wiki");
+    expect(wikiCmd?.subtitle).toContain("配置 ·");
+    expect(wikiCmd?.action).toEqual({ type: "navigate", to: "/wiki" });
+    expect(groupLabels("记忆星图")).toContain("记忆星图");
 
     const mobileCmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-mobile-access");
     expect(mobileCmd?.subtitle).toContain("配置 ·");

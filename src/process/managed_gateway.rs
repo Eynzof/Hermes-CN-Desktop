@@ -435,6 +435,10 @@ impl LiveOwner {
             }
         }
         self.env.validate()?;
+        if self.source != OwnerSource::Launched {
+            runtime::prepare_attached_plugins(&self.meta, &self.env, None).await;
+            self.env.validate()?;
+        }
         let native_gateway = self.meta.native_client.clone();
         let handle = DashboardHandle {
             api_base_url: native_gateway.endpoint().api_origin.clone(),
@@ -743,6 +747,7 @@ pub(crate) async fn acquire_pending(
         return live.admit(lock).await;
     }
     env.validate()?;
+    runtime::prepare_user_plugins(&record, &gateway_home, env).await;
     let spawn_args = ["--profile", "default", "gateway", "run"];
     let mut cmd = Command::new(&record.executable_path);
     use crate::win_console::HideConsoleWindow;

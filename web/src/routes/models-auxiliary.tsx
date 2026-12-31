@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { formatOperationError } from "@/lib/error-normalizer";
 import { useStore } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon } from "@hermes/icons";
-import { Button, LoadingState } from "@hermes/shared-ui";
+import { Alert, Button, LoadingState } from "@hermes/shared-ui";
 import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
+import { useAuxiliaryModels } from "@/hooks/use-auxiliary-models";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -21,6 +22,8 @@ import {
   hasNonEmptyExtraBody,
   isAuxiliaryProfileBusy,
   isEffectiveAuxiliaryRouteSettled,
+  mergePluginAuxiliaryTasks,
+  resolveAuxiliaryTaskDefinition,
   runSerializedAuxiliaryMutation,
   subscribeAuxiliaryProfileBusy,
 } from "@/lib/auxiliary-config";
@@ -30,15 +33,25 @@ import type { AuxiliaryTaskId } from "./settings-models-constants";
 import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
 
-function ownedTaskFromLocation(search: string, hash: string): AuxiliaryTaskId | null {
+function focusTaskIdFromLocation(search: string, hash: string): AuxiliaryTaskId | null {
   const params = new URLSearchParams(search);
   const rawFocus = params.get("focus")?.trim() || params.get("task")?.trim() || "";
   const rawSection = params.get("section")?.trim() || "";
   const fromQuery = rawFocus
     || (rawSection.startsWith("auxiliary-") ? rawSection.slice("auxiliary-".length).trim() : "");
   const fromHashMatch = hash.match(/^#auxiliary-(.+)$/);
-  const candidate = (fromQuery || fromHashMatch?.[1]?.trim() || "") as AuxiliaryTaskId;
+  const candidate = fromQuery || fromHashMatch?.[1]?.trim() || "";
+  return candidate ? candidate : null;
+}
+
+function ownedTaskFromLocation(
+  search: string,
+  hash: string,
+  allowedIds?: ReadonlySet<string>,
+): AuxiliaryTaskId | null {
+  const candidate = focusTaskIdFromLocation(search, hash);
   if (!candidate) return null;
+  if (allowedIds) return allowedIds.has(candidate) ? candidate : null;
   return AUXILIARY_OWNED_TASKS.some((task) => task.id === candidate) ? candidate : null;
 }
 
@@ -71,7 +84,20 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   const { hash, search } = useLocation();
   const { sub, counts } = useModelsHubMeta();
   const { data: config, isLoading, refetch: refetchConfig } = useConfig(true, profile);
+  const auxiliaryModelsQuery = useAuxiliaryModels(true, profile);
   const patchConfig = usePatchConfig(profile);
+  const pluginTasks = useMemo(
+    () => mergePluginAuxiliaryTasks(auxiliaryModelsQuery.data?.tasks),
+    [auxiliaryModelsQuery.data?.tasks],
+  );
+  const allOwnedTasks = useMemo(
+    () => [...AUXILIARY_OWNED_TASKS, ...pluginTasks],
+    [pluginTasks],
+  );
+  const allOwnedTaskIds = useMemo(
+    () => new Set<string>(allOwnedTasks.map((task) => task.id)),
+    [allOwnedTasks],
+  );
   const profileBusy = useSyncExternalStore(
     useCallback((listener) => subscribeAuxiliaryProfileBusy(profile, listener), [profile]),
     useCallback(() => isAuxiliaryProfileBusy(profile), [profile]),
@@ -80,27 +106,43 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
 
   const locationKey = `${search}${hash}`;
   const prevLocationKeyRef = useRef(locationKey);
-  const pendingFocusRef = useRef<AuxiliaryTaskId | null>(ownedTaskFromLocation(search, hash));
+  const requestedFocusTask = useMemo(() => focusTaskIdFromLocation(search, hash), [search, hash]);
+  const pendingFocusRef = useRef<AuxiliaryTaskId | null>(requestedFocusTask);
 
   const [selectedTask, setSelectedTask] = useState<AuxiliaryTaskId>(
-    () => ownedTaskFromLocation(search, hash) ?? AUXILIARY_OWNED_TASKS[0].id,
+    () => ownedTaskFromLocation(search, hash, allOwnedTaskIds) ?? AUXILIARY_OWNED_TASKS[0].id,
   );
   const [resetFeedback, setResetFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  const missingFocusTask =
+    requestedFocusTask !== null &&
+    !auxiliaryModelsQuery.isLoading &&
+    !auxiliaryModelsQuery.isFetching &&
+    !allOwnedTaskIds.has(requestedFocusTask)
+      ? requestedFocusTask
+      : null;
 
   // Only react to actual route navigation changes so config refetches never yank
   // the user back to the ?focus= slot after they manually selected another slot (R3 P2).
   useEffect(() => {
     if (locationKey === prevLocationKeyRef.current) return;
     prevLocationKeyRef.current = locationKey;
-    const target = ownedTaskFromLocation(search, hash);
+    const target = focusTaskIdFromLocation(search, hash);
     if (!target) return;
-    setSelectedTask(target);
+    if (allOwnedTaskIds.has(target)) {
+      setSelectedTask(target);
+    }
     pendingFocusRef.current = target;
-  }, [hash, locationKey, search]);
+  }, [allOwnedTaskIds, hash, locationKey, search]);
 
   useEffect(() => {
     const target = pendingFocusRef.current;
     if (!target || isLoading || !config || typeof window === "undefined") return;
+    if (!allOwnedTaskIds.has(target)) {
+      // Keep pendingFocusRef so refreshing after plugin registration auto-focuses the target.
+      return;
+    }
+    setSelectedTask(target);
     const rafHandle = window.requestAnimationFrame(() => {
       if (pendingFocusRef.current !== target) return;
       pendingFocusRef.current = null;
@@ -110,7 +152,15 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
       el.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(rafHandle);
-  }, [config, isLoading, locationKey]);
+  }, [allOwnedTaskIds, auxiliaryModelsQuery.isFetching, auxiliaryModelsQuery.isLoading, config, isLoading, locationKey]);
+
+  const handleRefreshAuxiliary = () => {
+    if (requestedFocusTask) pendingFocusRef.current = requestedFocusTask;
+    if ("refetch" in auxiliaryModelsQuery && typeof auxiliaryModelsQuery.refetch === "function") {
+      void auxiliaryModelsQuery.refetch();
+    }
+    void refetchConfig?.();
+  };
 
   const handleSelectTask = (taskId: AuxiliaryTaskId) => {
     pendingFocusRef.current = null;
@@ -118,7 +168,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   };
 
   const visibleMigratedLinks = AUXILIARY_MIGRATED_TASK_LINKS.filter((item) => item.id !== "web_extract");
-  const currentDef = AUXILIARY_TASK_BY_ID[selectedTask] ?? AUXILIARY_OWNED_TASKS[0];
+  const currentDef = resolveAuxiliaryTaskDefinition(selectedTask, pluginTasks) ?? AUXILIARY_OWNED_TASKS[0];
   const taskGroups = [
     {
       label: "常用任务",
@@ -133,6 +183,10 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
       tasks: AUXILIARY_OWNED_TASKS.filter(
         (task) => task.category === "automation" || (!task.category && task.group === "advanced"),
       ),
+    },
+    {
+      label: "插件扩展任务",
+      tasks: pluginTasks,
     },
   ].filter((group) => group.tasks.length > 0);
 
@@ -300,9 +354,9 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
           <section className={`${s.card} ${s.auxMainCard}`}>
             <div className={s.cardHead}>
               <div className={s.cardHeadMeta}>
-                <h3 className={s.cardTitle}>后台辅助任务（{AUXILIARY_OWNED_TASKS.length} 项）</h3>
+                <h3 className={s.cardTitle}>后台辅助任务（{allOwnedTasks.length} 项）</h3>
                 <p className={s.cardSub}>
-                  选「自动」时沿用主模型；为高频低成本任务指定独立模型可降低开销并加快响应。
+                  选「自动」时沿用主模型；为高频低成本任务或插件任务指定独立模型可降低开销并隔离失败回退。
                 </p>
               </div>
               <Button
@@ -316,6 +370,28 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                 全部改回自动
               </Button>
             </div>
+
+            {missingFocusTask ? (
+              <Alert
+                tone="warn"
+                size="sm"
+                layout="inline"
+                data-testid="aux-missing-focus-alert"
+                actions={(
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="aux-missing-focus-refresh-btn"
+                    onClick={handleRefreshAuxiliary}
+                  >
+                    刷新
+                  </Button>
+                )}
+              >
+                未找到辅助模型槽位「{missingFocusTask}」，请确认对应插件已启用并刷新页面；下方当前显示默认任务，请勿误改。
+              </Alert>
+            ) : null}
 
             {resetFeedback ? (
               <div
@@ -362,6 +438,11 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                     <p className={s.cardSub}>{currentDef.description}</p>
                   </div>
                   <div className={s.rowActions}>
+                    {currentDef.plugin ? (
+                      <span className={s.badge} data-testid="aux-plugin-badge">
+                        插件：{currentDef.plugin}
+                      </span>
+                    ) : null}
                     <span className={s.badge}>{describeAuxiliarySlot(config, currentDef.id)}</span>
                     {currentDef.id === "approval" ? (
                       <Button
@@ -378,6 +459,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                 <AuxiliarySlotEditor
                   key={currentDef.id}
                   taskId={currentDef.id}
+                  taskDef={currentDef}
                   saveLabel={`保存「${currentDef.name}」`}
                 />
               </div>

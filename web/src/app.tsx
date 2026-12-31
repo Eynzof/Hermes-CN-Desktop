@@ -28,7 +28,10 @@ import { RuntimeUpdateOverlay } from "@/components/runtime-update-overlay";
 import { DesktopUpdateNotifier } from "@/components/desktop-update-notifier";
 import { ConnectionAuthBanner } from "@/components/connection-auth-banner";
 import { AppShell } from "@/components/app-shell/app-shell";
-import { WorkbenchStartupGates } from "@/components/app-shell/workbench-extension-slots";
+import {
+  WorkbenchStartupGates,
+  hasExtensionKnowledgeRoute as resolveHasExtensionKnowledgeRoute,
+} from "@/components/app-shell/workbench-extension-slots";
 import { useWorkbenchExtensions, workbenchExtensionItemKey } from "@/lib/workbench-extensions";
 import { CommandPalette } from "@/components/command-palette";
 import { CronResultNotifier } from "@/hooks/use-cron-results";
@@ -93,6 +96,7 @@ const ProfileBuilderRoute = lazy(() => routeLoaders.profileBuilder().then((m) =>
 const MemoryRoute = lazy(() => routeLoaders.memory().then((m) => ({ default: m.MemoryRoute })));
 const MemoryBridgeRoute = lazy(() => routeLoaders.memoryBridge().then((m) => ({ default: m.MemoryBridgeRoute })));
 const ExternalMemoryRoute = lazy(() => routeLoaders.externalMemory().then((m) => ({ default: m.ExternalMemoryRoute })));
+const WikiRoute = lazy(() => routeLoaders.wiki().then((m) => ({ default: m.WikiRoute })));
 const SoulRoute = lazy(() => routeLoaders.soul().then((m) => ({ default: m.SoulRoute })));
 const CronRoute = lazy(() => routeLoaders.cron().then((m) => ({ default: m.CronRoute })));
 const ImOnboardingRoute = lazy(() => routeLoaders.imOnboarding().then((m) => ({ default: m.ImOnboardingRoute })));
@@ -138,6 +142,7 @@ function BackendApp() {
   const { pathname } = useLocation();
   const extensions = useWorkbenchExtensions();
   const bound = (node: ReactNode) => withBoundary(node, pathname);
+  const hasExtensionKnowledgeOverride = resolveHasExtensionKnowledgeRoute(extensions);
   return (
     <>
       <WorkbenchStartupGates>
@@ -176,6 +181,9 @@ function BackendApp() {
               <Route path="/profiles/new" element={bound(<ProfileBuilderRoute />)} />
               <Route path="/memory" element={bound(<MemoryRoute />)} />
               <Route path="/memory/bridge" element={bound(<MemoryBridgeRoute />)} />
+              <Route path="/memory/wiki" element={<Navigate to="/wiki" replace />} />
+              <Route path="/wiki" element={bound(withSuspense(<WikiRoute />))} />
+              <Route path="/memory/providers/:provider" element={bound(<ExternalMemoryRoute />)} />
               <Route path="/memconfig" element={bound(<ExternalMemoryRoute page="config" />)} />
               <Route path="/openviking" element={bound(<ExternalMemoryRoute page="openviking" />)} />
               <Route path="/hindsight" element={bound(<ExternalMemoryRoute page="hindsight" />)} />
@@ -215,6 +223,9 @@ function BackendApp() {
                   />
                 )),
               )}
+              {!hasExtensionKnowledgeOverride ? (
+                <Route path="/knowledge" element={bound(withSuspense(<WikiRoute standalone />))} />
+              ) : null}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>

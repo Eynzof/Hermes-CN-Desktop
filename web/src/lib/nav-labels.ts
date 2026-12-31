@@ -12,6 +12,7 @@ export const NAV_LABELS = {
   models: "模型",
   subscriptions: "账号订阅",
   memory: "记忆系统",
+  memoryObservatory: "记忆星图",
   soul: "人格设定",
   profiles: "档案管理",
   skills: "技能",

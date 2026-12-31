@@ -10,12 +10,14 @@ import {
 } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import { QueryClientContext } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
 import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { scheduleGroupsIdlePrewarm } from "@/hooks/use-group-prefetch";
 import { afterFirstPaint } from "@/lib/first-paint";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
+import { useWorkbenchExtensions } from "@/lib/workbench-extensions";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import { FileExportToast } from "./file-export-toast";
 import { NotificationInboxHost } from "@/components/notifications/notification-inbox-host";
@@ -25,10 +27,13 @@ import { ConnectionTargetNotice } from "./connection-target-notice";
 import { GlobalNavigationShortcuts } from "./global-nav-shortcuts";
 import { ShortcutCheatsheetDialog } from "./shortcut-cheatsheet-dialog";
 import { UnifiedPreviewModal } from "@/features/preview";
-import { WorkbenchBannerSlots } from "./workbench-extension-slots";
+import {
+  WorkbenchBannerSlots,
+  isStandaloneKnowledgeRailOnly,
+} from "./workbench-extension-slots";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
-import { useRememberTopTabPath } from "./use-active-top-tab";
+import { useActiveTopTab, useRememberTopTabPath } from "./use-active-top-tab";
 import {
   MIN_WORKBENCH_PANE_WIDTH,
   WORKBENCH_RAIL_WIDTH,
@@ -58,7 +63,11 @@ interface AppShellProps {
 
 function AppShellLayout({ children }: AppShellProps) {
   const queryClient = useContext(QueryClientContext);
+  const location = useLocation();
+  const activeTab = useActiveTopTab();
+  const extensions = useWorkbenchExtensions();
   const activeProfile = useActiveProfileName();
+  const railOnly = isStandaloneKnowledgeRailOnly(location.pathname, activeTab, extensions);
   const [toolbarWidth, setToolbarWidth] = useState<number>(248);
   const collapsed = useAtomValue(sidebarCollapsedAtom);
   const [peeking, setPeeking] = useAtom(sidebarPeekingAtom);
@@ -226,9 +235,12 @@ function AppShellLayout({ children }: AppShellProps) {
     setToolbarWidth((prev) => (Math.abs(prev - width) >= 2 ? width : prev));
   }, []);
 
+  const effectivePaneWidth = railOnly ? 0 : paneWidth;
+  const effectiveSidebarWidth = railOnly ? WORKBENCH_RAIL_WIDTH : sidebarWidth;
+
   const shellStyle = {
-    "--h-workbench-pane-w": `${paneWidth}px`,
-    "--h-workbench-sidebar-w": `${sidebarWidth}px`,
+    "--h-workbench-pane-w": `${effectivePaneWidth}px`,
+    "--h-workbench-sidebar-w": `${effectiveSidebarWidth}px`,
   } as CSSProperties;
 
   const mainStyle = {
@@ -244,6 +256,7 @@ function AppShellLayout({ children }: AppShellProps) {
       data-sidebar-layout="dual-rail"
       data-sidebar-visible={collapsed ? "false" : "true"}
       data-sidebar-collapsed={collapsed ? "true" : undefined}
+      data-sidebar-rail-only={railOnly ? "true" : undefined}
       data-sidebar-peeking={effectivePeeking ? "true" : undefined}
       data-sidebar-resizing={resizing ? "true" : undefined}
       onMouseDown={onShellTopStripDragMouseDown}
@@ -264,6 +277,7 @@ function AppShellLayout({ children }: AppShellProps) {
         id="app-sidebar"
         className={s.sidebarSlot}
         data-collapsed={collapsed ? "true" : undefined}
+        data-sidebar-mode={railOnly ? "rail-only" : undefined}
         data-peeking={effectivePeeking ? "true" : undefined}
         aria-hidden={isSidebarHidden ? true : undefined}
         inert={isSidebarHidden ? true : undefined}
@@ -271,7 +285,7 @@ function AppShellLayout({ children }: AppShellProps) {
         onPointerLeave={handleSidebarPointerLeave}
       >
         <AppSidebar />
-        {!collapsed ? (
+        {!collapsed && !railOnly ? (
           <div
             ref={resizeHandleRef}
             className={s.sidebarResizeHandle}

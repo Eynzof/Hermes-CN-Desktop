@@ -3,8 +3,10 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -25,6 +27,10 @@ Options:
   --source <dir>       Hermes-CN-Core checkout (default: ../Hermes-CN-Core, fallback: ../hermes-agent-cn)
   --plugins <dir>      Existing plugins directory to copy
   --out <dir>          Output dir (default: static/bundled-plugins)
+  --extra-plugin-wheels <list>  Optional wheel files/directories separated by commas or the OS path separator
+                              (HERMES_EXTRA_PLUGIN_WHEELS, requires Python 3)
+  --extra-plugin-bootstrap <module[:callable]>  Override the wheel's default installer module
+                                     (HERMES_EXTRA_PLUGIN_BOOTSTRAP)
 `);
 }
 
@@ -63,6 +69,8 @@ const sourcePlugins = resolve(
   argValue("--plugins", process.env.HERMES_BUNDLED_PLUGINS_SOURCE ?? join(sourceRoot, "plugins")),
 );
 const outDir = resolve(repoRoot, argValue("--out", "static/bundled-plugins"));
+const wheels = argValue("--extra-plugin-wheels", process.env.HERMES_EXTRA_PLUGIN_WHEELS);
+const bootstrap = argValue("--extra-plugin-bootstrap", process.env.HERMES_EXTRA_PLUGIN_BOOTSTRAP);
 
 function capture(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -148,6 +156,24 @@ function validatePluginTree(path) {
   }
 }
 
+// Keep Python and wheel processing entirely off the ordinary build path.
+function stageUserPlugins() {
+  const staged = mkdtempSync(join(dirname(outDir), ".install-plugins-"));
+  try {
+    const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+    const script = join(repoRoot, "scripts", "stage-plugin-wheels.py");
+    const result = spawnSync(python, ["-I", script, staged, wheels, bootstrap?.trim() ?? ""], {
+      stdio: "inherit",
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error("Failed to stage extra plugin wheels");
+    validatePluginTree(staged);
+    renameSync(staged, join(outDir, "_staged_user_plugins"));
+  } finally {
+    rmSync(staged, { recursive: true, force: true });
+  }
+}
+
 validatePluginTree(sourcePlugins);
 if (resolve(sourcePlugins) === resolve(outDir)) {
   throw new Error("source plugins and output directory are the same path");
@@ -156,6 +182,7 @@ if (resolve(sourcePlugins) === resolve(outDir)) {
 mkdirSync(dirname(outDir), { recursive: true });
 rmSync(outDir, { recursive: true, force: true });
 cpSync(sourcePlugins, outDir, { recursive: true });
+if (wheels?.trim()) stageUserPlugins();
 
 const sourceCommit = isDirectory(join(sourceRoot, ".git"))
   ? capture("git", ["rev-parse", "HEAD"], { cwd: sourceRoot })

@@ -875,6 +875,32 @@ export const HindsightRuntimeDetails = z.object({
 }).passthrough();
 export type HindsightRuntimeDetails = z.infer<typeof HindsightRuntimeDetails>;
 
+export const CustomMemoryRuntimeDetails = z.object({
+  kind: z.literal("custom"),
+  providerKind: z.string().optional(),
+}).passthrough();
+export type CustomMemoryRuntimeDetails = z.infer<typeof CustomMemoryRuntimeDetails>;
+
+export const MemoryProviderRuntimeStatusDetails = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const record = value as Record<string, unknown>;
+    if (record.kind === "openviking" || record.kind === "hindsight" || record.kind === "custom") {
+      return record;
+    }
+    return {
+      ...record,
+      ...(typeof record.kind === "string" ? { providerKind: record.kind } : {}),
+      kind: "custom",
+    };
+  },
+  z.discriminatedUnion("kind", [
+    OpenVikingRuntimeDetails,
+    HindsightRuntimeDetails,
+    CustomMemoryRuntimeDetails,
+  ]),
+);
+
 export const MemoryProviderRuntimeStatusResponse = z.object({
   provider: z.string(),
   active: z.boolean(),
@@ -886,10 +912,7 @@ export const MemoryProviderRuntimeStatusResponse = z.object({
   version: z.string(),
   checked_at: z.string(),
   error: z.string(),
-  details: z.discriminatedUnion("kind", [
-    OpenVikingRuntimeDetails,
-    HindsightRuntimeDetails,
-  ]).nullable(),
+  details: MemoryProviderRuntimeStatusDetails.nullable(),
 }).passthrough();
 export type MemoryProviderRuntimeStatusResponse = z.infer<typeof MemoryProviderRuntimeStatusResponse>;
 

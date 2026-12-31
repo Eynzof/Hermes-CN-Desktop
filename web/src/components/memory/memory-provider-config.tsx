@@ -4,7 +4,9 @@ import { Button, LoadingState, Select } from "@hermes/shared-ui";
 import type { MemoryProviderConfigResponse } from "@hermes/protocol";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
 import { openExternalUrl } from "@/lib/external-links";
+import { GRAPH_MEMORY_PROTOCOL } from "@/lib/wiki-protocol-ids";
 import {
+  LOCAL_GRAPH_MEMORY_FIELD_DESCRIPTIONS,
   humanizeKey,
   isAdvancedMemoryField,
   isMemoryFieldVisible,
@@ -61,10 +63,20 @@ export function MemoryProviderConfig({
   const advancedFields = visibleFields.filter((field) => isAdvancedMemoryField(provider, field.key));
   const dependenciesInstalled = config?.setup?.dependencies_installed ?? true;
 
+  const resolveFieldDescription = (field: MemoryProviderConfigResponse["fields"][number]): string => {
+    const raw = field.description?.trim() ?? "";
+    if (raw && raw !== field.key) return raw;
+    if (provider === GRAPH_MEMORY_PROTOCOL.providerId) {
+      return LOCAL_GRAPH_MEMORY_FIELD_DESCRIPTIONS[field.key] ?? raw;
+    }
+    return raw;
+  };
+
   const renderField = (field: MemoryProviderConfigResponse["fields"][number], index: number) => {
     const id = `${provider}-${field.key}-${index}`;
     const value = values[field.key];
     const numeric = field.kind === "integer" || field.kind === "number";
+    const description = resolveFieldDescription(field);
     if (field.kind === "boolean") {
       return (
         <label className={s.booleanField} htmlFor={id} key={id}>
@@ -76,7 +88,7 @@ export function MemoryProviderConfig({
           />
           <span>
             <strong>{humanizeKey(field.key)}</strong>
-            {field.description && <small>{field.description}</small>}
+            {description && <small>{description}</small>}
           </span>
         </label>
       );
@@ -112,7 +124,7 @@ export function MemoryProviderConfig({
           />
         )}
         <small>
-          {field.description}
+          {description}
           {field.url && (
             <button type="button" onClick={() => void openExternalUrl(field.url)}>
               获取凭据 <NavExternalIcon size={12} />

@@ -73,6 +73,7 @@ describe("MemorySystemTabs", () => {
     expect(screen.getByRole("tab", { name: "外置记忆" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tab", { name: "OpenViking" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Hindsight" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "记忆星图" })).toBeNull();
   });
 
   it("支持通过 end 槽位在 Tab 行右端承载操作按钮", () => {

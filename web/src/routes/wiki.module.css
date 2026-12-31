@@ -1,0 +1,52 @@
+.wikiPage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.wikiHero {
+  flex: 0 0 auto;
+  margin-bottom: 0;
+  padding: 12px 16px;
+  gap: 12px;
+}
+
+.setupNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.setupLink {
+  color: var(--h-info);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.setupLink:hover {
+  opacity: 0.85;
+}
+
+.workspaceFrame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-canvas);
+  overflow: hidden;
+}
+
+@container section-body (max-width: 720px) {
+  .workspaceFrame {
+    flex: 0 0 auto;
+    height: 520px;
+    min-height: 480px;
+  }
+}

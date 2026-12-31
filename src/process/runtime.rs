@@ -6,6 +6,8 @@
 
 pub(super) mod dir_ops;
 pub(crate) mod smoke_output;
+mod staged_plugins;
+pub(crate) use staged_plugins::WORK_DIR as PLUGIN_WORK_DIR;
 
 use crate::error::logged_error;
 use crate::win_console::HideConsoleWindow;
@@ -49,6 +51,7 @@ const CURATED_SKILLS_OVERRIDE: &str = "HERMES_DESKTOP_BUNDLED_CURATED_SKILLS_DIR
 const BUNDLED_SKILLS_DIR: &str = "skills";
 const BUNDLED_PLUGINS_RESOURCE_DIR: &str = "bundled-plugins";
 const BUNDLED_PLUGINS_DIR: &str = "plugins";
+const STAGED_USER_PLUGINS: &str = "_staged_user_plugins";
 const RUNTIME_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RUNTIME_MANIFEST_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const RUNTIME_ARTIFACT_HTTP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -1826,8 +1829,144 @@ fn sync_bundled_plugins_from_resource(
     if target.exists() {
         remove_replaced_plugins(&source, &target)?;
     }
-    copy_dir_all(&source, &target)?;
+    copy_dir_except(&source, &target, Some(STAGED_USER_PLUGINS))?;
+    // An incomplete optional payload must not invalidate the core runtime.
+    let extra = source.join(STAGED_USER_PLUGINS);
+    let dest = target.join(STAGED_USER_PLUGINS);
+    if staged_plugins::plain_dir(&extra)
+        && dest
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        if let Err(err) = copy_dir_all(&extra, &dest) {
+            log::warn!("Could not stage optional user plugins: {err}");
+            let _ = fs::remove_dir_all(dest);
+        }
+    }
     Ok(Some(target))
+}
+
+// The installer is independent of the online runtime revision. This path
+// belongs to the running app, including policy launches without an AppHandle.
+static PLUGIN_RESOURCES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn register_plugin_resources(resources: &Path) {
+    let _ = PLUGIN_RESOURCES.set(resources.to_path_buf());
+}
+
+fn user_plugin_source(
+    resources: Option<&Path>,
+    env: &super::managed_env::LaunchEnv,
+) -> Option<PathBuf> {
+    // An app with no extra wheels must never revive a stale runtime payload.
+    let bundled = resources
+        .map(|dir| dir.join(BUNDLED_PLUGINS_RESOURCE_DIR))
+        .or_else(|| {
+            env.entries
+                .iter()
+                .find(|(key, _)| *key == "HERMES_BUNDLED_PLUGINS")?
+                .1
+                .clone()
+        })?;
+    let staged = bundled.join(STAGED_USER_PLUGINS);
+    staged.join(MANIFEST_FILE).is_file().then_some(staged)
+}
+
+/// A multiplexer scans secondary homes while starting, before Desktop
+/// commits the target profile. The sticky selection may still be the old one.
+pub(super) async fn prepare_user_plugins(
+    record: &RuntimeInstallRecord,
+    base: &Path,
+    env: &super::managed_env::LaunchEnv,
+) {
+    if let Some(source) = user_plugin_source(PLUGIN_RESOURCES.get().map(PathBuf::as_path), env) {
+        prepare_plugin_homes(record, base, env, &source, None, None).await;
+    }
+}
+
+/// Only reconfirmed managed owners can receive a refresh. A profile switch
+/// and a restore supply the exact home, whereas reattachment covers all homes.
+pub(super) async fn prepare_attached_plugins(
+    meta: &super::managed_gateway::ManagedGatewayMeta,
+    env: &super::managed_env::LaunchEnv,
+    home: Option<&Path>,
+) {
+    let Some(source) = user_plugin_source(PLUGIN_RESOURCES.get().map(PathBuf::as_path), env) else {
+        return;
+    };
+    if meta.policy != env.policy
+        || meta.gateway_home != env.policy.gateway_home()
+        || super::managed_gateway::ensure_not_global_cli_home(&meta.gateway_home).is_err()
+    {
+        return;
+    }
+    if let Some(record) = read_current_record() {
+        prepare_plugin_homes(&record, &meta.gateway_home, env, &source, home, Some(meta)).await;
+    }
+}
+
+pub(crate) async fn prepare_live_profile(
+    meta: &super::managed_gateway::ManagedGatewayMeta,
+    home: &Path,
+) {
+    if let Some(root) = PLUGIN_RESOURCES.get() {
+        if !root
+            .join(BUNDLED_PLUGINS_RESOURCE_DIR)
+            .join(STAGED_USER_PLUGINS)
+            .join(MANIFEST_FILE)
+            .is_file()
+        {
+            return;
+        }
+    }
+    if let Ok(env) = super::managed_env::LaunchEnv::acquire() {
+        prepare_attached_plugins(meta, &env, Some(home)).await;
+    }
+}
+
+async fn prepare_plugin_homes(
+    record: &RuntimeInstallRecord,
+    base: &Path,
+    env: &super::managed_env::LaunchEnv,
+    staged: &Path,
+    target: Option<&Path>,
+    live: Option<&super::managed_gateway::ManagedGatewayMeta>,
+) {
+    use futures_util::StreamExt;
+
+    if !staged_plugins::plain_dir(base) {
+        return;
+    }
+    let profiles = base.join("profiles");
+    let mut homes = vec![target.unwrap_or(base).to_owned()];
+    if target.is_none() && env.policy.isolated().is_none() && staged_plugins::plain_dir(&profiles) {
+        if let Ok(entries) = fs::read_dir(&profiles) {
+            homes.extend(entries.flatten().map(|e| e.path()));
+        }
+    }
+    futures_util::stream::iter(homes)
+        .for_each_concurrent(4, |home| {
+            let profiles = &profiles;
+            async move {
+                let named = home != base;
+                if (named && (env.policy.isolated().is_some() || home.parent() != Some(profiles)))
+                    || !crate::environment::live_managed_home(&home, named)
+                    || env.validate().is_err()
+                {
+                    return;
+                }
+                staged_plugins::prepare(
+                    record,
+                    &home,
+                    staged,
+                    &env.entries,
+                    Duration::from_secs(15),
+                    live,
+                )
+                .await;
+            }
+        })
+        .await;
 }
 
 /// Clear `target` for a fresh copy of `source`, but keep plugins that only the
@@ -1839,6 +1978,19 @@ fn remove_replaced_plugins(source: &Path, target: &Path) -> Result<(), String> {
     for entry in fs::read_dir(target).map_err(resource_error)? {
         let entry = entry.map_err(resource_error)?;
         let path = entry.path();
+        if entry.file_name() == STAGED_USER_PLUGINS {
+            // Do not merge into a locked or linked remnant, and never let
+            // its cleanup break publication of unrelated Core plugins.
+            let removal = if staged_plugins::plain_dir(&path) {
+                dir_ops::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            if let Err(err) = removal {
+                log::warn!("Could not clean optional plugin resources: {err}");
+            }
+            continue;
+        }
         if !entry.file_type().map_err(resource_error)?.is_dir() {
             fs::remove_file(&path).map_err(resource_error)?;
             continue;
@@ -3534,7 +3686,7 @@ fn contains_skill_markdown(dir: &Path) -> bool {
 }
 
 fn contains_plugin_manifest(dir: &Path) -> bool {
-    if !dir.is_dir() {
+    if dir.ends_with(STAGED_USER_PLUGINS) || !dir.is_dir() {
         return false;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -3560,6 +3712,9 @@ fn contains_plugin_manifest(dir: &Path) -> bool {
 }
 
 fn collect_missing_plugin_inits(dir: &Path, missing: &mut Vec<PathBuf>) {
+    if dir.ends_with(STAGED_USER_PLUGINS) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -3587,6 +3742,9 @@ fn collect_missing_plugin_inits(dir: &Path, missing: &mut Vec<PathBuf>) {
 }
 
 fn collect_missing_dashboard_plugin_apis(dir: &Path, missing: &mut Vec<PathBuf>) {
+    if dir.ends_with(STAGED_USER_PLUGINS) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -3673,9 +3831,16 @@ fn copy_error(error: impl std::fmt::Display) -> String {
 }
 
 pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_except(src, dst, None)
+}
+
+fn copy_dir_except(src: &Path, dst: &Path, skip: Option<&str>) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(copy_error)?;
     for entry in fs::read_dir(src).map_err(copy_error)? {
         let entry = entry.map_err(copy_error)?;
+        if skip.is_some_and(|name| entry.file_name() == name) {
+            continue;
+        }
         let target = dst.join(entry.file_name());
         let file_type = entry.file_type().map_err(copy_error)?;
         #[cfg(unix)]
@@ -3731,6 +3896,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (year, month as u32, day)
 }
 
+#[cfg(all(test, unix))]
+pub(super) use tests::stage_test_plugin;
 #[cfg(all(test, unix))]
 pub(crate) use tests::write_test_bundle;
 
@@ -5637,6 +5804,450 @@ mod tests {
 
         assert!(err.contains("缺少 SKILL.md"), "unexpected error: {err}");
         assert!(!runtime.join("_internal").join("skills").exists());
+    }
+
+    pub(crate) fn stage_test_plugin(bundled: &Path, code: &str) -> serde_json::Value {
+        let stage = bundled.join(STAGED_USER_PLUGINS);
+        let package = stage.join("__payload__/example");
+        fs::create_dir_all(&package).unwrap();
+        let mut hash = Sha256::new();
+        for (file, data) in [
+            ("__init__.py", ""),
+            ("installer.py", code),
+            ("plugin.yaml", "name: example\n"),
+        ] {
+            fs::write(package.join(file), data).unwrap();
+            hash.update(file.as_bytes());
+            hash.update([0]);
+            hash.update(Sha256::digest(data));
+        }
+        let manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "plugins": [{"id":"example","version":"1.0","sha256":format!("{:x}", hash.finalize()),"source":"__payload__/example"}],
+        });
+        write_json_file(&stage.join(MANIFEST_FILE), &manifest).unwrap();
+        manifest
+    }
+
+    fn plugin_env(bundled: &Path) -> std::sync::Arc<crate::process::managed_env::LaunchEnv> {
+        let mut env = crate::process::managed_env::LaunchEnv::for_drain();
+        std::sync::Arc::get_mut(&mut env).unwrap().entries =
+            vec![("HERMES_BUNDLED_PLUGINS", Some(bundled.to_owned()))];
+        env
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_survive_skipped_resource_sync_on_quarantined_bundle() {
+        let tmp = TempDir::new().unwrap();
+        let resources = tmp.path().join("resources");
+        let source = resources.join(BUNDLED_PLUGINS_RESOURCE_DIR);
+        let runtime = tmp.path().join("runtime");
+        let installed = runtime.join("versions/latest");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&installed).unwrap();
+        fs::create_dir(&home).unwrap();
+        let (bundled, _) = write_test_bundle(&resources, COMPATIBLE_RUNTIME);
+        stage_test_plugin(&source, "pass");
+        fs::write(installed.join("hermes"), COMPATIBLE_RUNTIME).unwrap();
+        let _runtime_root = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, &runtime);
+        write_test_current_record(&installed.join("hermes"));
+        // H318: bundled resources are skipped only when the bundled version is
+        // quarantined while a healthy fallback runtime stays active on disk.
+        quarantine_runtime_version(&bundled.runtime_version, "manual-rollback").unwrap();
+        let record = read_current_record().unwrap();
+        let synced = sync_runtime_resources_if_available(Some(&resources));
+        assert!(bundled_runtime_would_downgrade(&record, &bundled));
+        assert!(synced.unwrap().bundled_plugins.is_none());
+        let target = runtime_bundled_plugins_dir(&installed);
+        assert!(!target.exists());
+        let env = plugin_env(&target);
+        let staged = user_plugin_source(Some(&resources), &env).unwrap();
+        prepare_plugin_homes(&record, &home, &env, &staged, None, None).await;
+        assert!(home.join("plugins/example/plugin.yaml").is_file());
+        assert!(!target.exists());
+        // An ordinary build must not fall back to stale installer data.
+        stage_test_plugin(&target, "stale");
+        assert_eq!(user_plugin_source(Some(&resources), &env), Some(staged));
+        assert!(user_plugin_source(Some(tmp.path()), &env).is_none());
+        assert_eq!(
+            user_plugin_source(None, &env),
+            Some(target.join(STAGED_USER_PLUGINS))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn staged_user_plugins_cleanup_failure_does_not_block_core_sync() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let runtime = tmp.path().join("runtime");
+        let source = tmp
+            .path()
+            .join(BUNDLED_PLUGINS_RESOURCE_DIR)
+            .join("builtin");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("plugin.yaml"), "name: builtin").unwrap();
+        fs::write(source.join("__init__.py"), "pass").unwrap();
+        let target = runtime_bundled_plugins_dir(&runtime);
+        let stale = target.join(STAGED_USER_PLUGINS);
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("locked"), "old").unwrap();
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = sync_bundled_plugins_from_resource(Some(tmp.path()), &runtime);
+        if stale.exists() {
+            fs::set_permissions(&stale, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        result.unwrap();
+        assert!(target.join("builtin/plugin.yaml").is_file());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_reap_abandoned_staging_but_preserve_rollback_copies() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let work = home.join(PLUGIN_WORK_DIR);
+        let backup = work.join("swap-recovery/previous");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("plugin.yaml"), "name: example").unwrap();
+        fs::create_dir_all(work.join("swap-abandoned/new")).unwrap();
+        stage_test_plugin(tmp.path(), "pass");
+        let record = fixture_install_record("1.0.3", 18);
+        let env = plugin_env(tmp.path());
+        prepare_user_plugins(&record, &home, &env).await;
+        assert!(!work.join("swap-abandoned").exists());
+        assert!(backup.join("plugin.yaml").exists());
+        assert_eq!(fs::read_dir(home.join("plugins")).unwrap().count(), 1);
+        assert!(home.join("plugins/example/plugin.yaml").is_file());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_real_python_entry_points_and_module_mode() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("test home");
+        fs::create_dir(&home).unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        assert!(StdCommand::new(python)
+            .hide_console_window()
+            .args(["-I", "-m", "venv", "--without-pip"])
+            .arg(tmp.path().join("venv"))
+            .status()
+            .unwrap()
+            .success());
+        let mut record = fixture_install_record("1.0.3", 18);
+        record.path = tmp.path().display().to_string();
+        record.source = "local-source".into();
+        let env = plugin_env(tmp.path());
+        let path = tmp.path().join(STAGED_USER_PLUGINS).join(MANIFEST_FILE);
+        let stamp = home.join("plugins/.hermes-plugin-bootstrap.json");
+        let calls = home.join("calls");
+        let code = r#"import os, sys
+from pathlib import Path
+def main():
+    home = Path(os.environ['HERMES_HOME'])
+    assert sys.flags.isolated and sys.dont_write_bytecode
+    assert sys.argv[1:] == ['--ensure-default', '--hermes-home', str(home)]
+    with (home / 'calls').open('a') as f:
+        f.write('x')
+    if not (home / 'allow').exists():
+        print('x' * 200000, file=sys.stderr)
+        print('installer failed', file=sys.stderr)
+        return 9
+"#;
+        let mut manifest = stage_test_plugin(tmp.path(), code);
+        manifest["bootstrap"] = serde_json::json!({
+            "module":"example.installer", "callable":"main", "args":["--ensure-default"]
+        });
+        write_json_file(&path, &manifest).unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert!(!stamp.exists(), "entry point failure must retry");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "x");
+        fs::write(home.join("allow"), "").unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        prepare_user_plugins(&record, &home, &env).await;
+        assert!(stamp.is_file());
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "xx");
+        let guarded = format!("{code}\nif __name__ == '__main__': main()\n");
+        let mut next = stage_test_plugin(tmp.path(), &guarded);
+        next["bootstrap"] = manifest["bootstrap"].clone();
+        write_json_file(&path, &next).unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "xxx");
+        next["bootstrap"]
+            .as_object_mut()
+            .unwrap()
+            .remove("callable");
+        write_json_file(&path, &next).unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "xxxx");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_absent_is_a_noop_and_resync_drops_old_payload() {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join(BUNDLED_PLUGINS_RESOURCE_DIR);
+        let runtime = tmp.path().join("runtime");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(source.join("builtin")).unwrap();
+        fs::write(source.join("builtin/plugin.yaml"), "name: builtin").unwrap();
+        fs::write(source.join("builtin/__init__.py"), "").unwrap();
+        stage_test_plugin(&source, "pass");
+        // Missing optional files must not prevent the ordinary tree loading.
+        fs::remove_file(
+            source
+                .join(STAGED_USER_PLUGINS)
+                .join("__payload__/example/__init__.py"),
+        )
+        .unwrap();
+        let bundled = sync_bundled_plugins_from_resource(Some(tmp.path()), &runtime)
+            .unwrap()
+            .unwrap();
+        assert!(bundled.join(STAGED_USER_PLUGINS).is_dir());
+        validate_bundled_plugins_tree(&bundled).unwrap();
+        fs::remove_dir_all(source.join(STAGED_USER_PLUGINS)).unwrap();
+        sync_bundled_plugins_from_resource(Some(tmp.path()), &runtime).unwrap();
+        assert!(!bundled.join(STAGED_USER_PLUGINS).exists());
+        prepare_user_plugins(
+            &fixture_install_record("1.0.3", 18),
+            &home,
+            &plugin_env(&bundled),
+        )
+        .await;
+        assert!(!home.exists());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_seed_live_homes_and_skip_tombstones() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().join("base");
+        let home = base.join("profiles/work");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(base.join("active_profile"), "work").unwrap();
+        stage_test_plugin(tmp.path(), "pass");
+        let env = plugin_env(tmp.path());
+        let record = fixture_install_record("1.0.3", 18);
+        prepare_user_plugins(&record, &base, &env).await;
+        assert!(!home.join("plugins").exists());
+        fs::write(home.join("config.yaml"), "{}").unwrap();
+        fs::create_dir(base.join("profiles/.deleted")).unwrap();
+        let tombstone = base.join("profiles/.deleted/work");
+        fs::write(&tombstone, "").unwrap();
+        prepare_user_plugins(&record, &base, &env).await;
+        assert!(!home.join("plugins").exists());
+        fs::remove_file(tombstone).unwrap();
+        prepare_user_plugins(&record, &base, &env).await;
+        assert!(home.join("plugins/example/plugin.yaml").is_file());
+        assert!(base.join("plugins/example/plugin.yaml").is_file());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_install_once_and_replace_only_managed_versions() {
+        let tmp = TempDir::new().unwrap();
+        let bundled = tmp.path().join("bundled");
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let plugin = home.join("plugins/example");
+        let record = fixture_install_record("1.0.3", 18);
+        let env = plugin_env(&bundled);
+        stage_test_plugin(&bundled, "old");
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(
+            fs::read_to_string(plugin.join("installer.py")).unwrap(),
+            "old"
+        );
+        fs::write(plugin.join("retained"), "unchanged").unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert!(plugin.join("retained").exists());
+
+        let updated = stage_test_plugin(&bundled, "updated");
+        let staged = bundled
+            .join(STAGED_USER_PLUGINS)
+            .join("__payload__/example/installer.py");
+        fs::write(&staged, "corrupt").unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(
+            fs::read_to_string(plugin.join("installer.py")).unwrap(),
+            "old"
+        );
+        fs::write(staged, "updated").unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(
+            fs::read_to_string(plugin.join("installer.py")).unwrap(),
+            "updated"
+        );
+        let stamp: serde_json::Value =
+            read_json_file(&plugin.join(".hermes-managed-plugin.json")).unwrap();
+        assert_eq!(stamp["sha256"], updated["plugins"][0]["sha256"]);
+        assert!(!plugin.join("retained").exists());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_leave_manual_install_and_malformed_stamp_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let plugin = home.join("plugins/example");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("__init__.py"), "custom").unwrap();
+        stage_test_plugin(tmp.path(), "new");
+        let env = plugin_env(tmp.path());
+        for malformed in [false, true] {
+            if malformed {
+                fs::write(plugin.join(".hermes-managed-plugin.json"), "{}").unwrap();
+            }
+            prepare_user_plugins(&fixture_install_record("1.0.3", 18), &home, &env).await;
+            assert_eq!(
+                fs::read_to_string(plugin.join("__init__.py")).unwrap(),
+                "custom"
+            );
+            assert!(!plugin.join("installer.py").exists());
+            assert_eq!(
+                plugin.join(".hermes-managed-plugin.json").exists(),
+                malformed
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_reject_unsafe_names_sources_and_bootstrap_arguments() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let original = stage_test_plugin(tmp.path(), "pass");
+        let path = tmp.path().join(STAGED_USER_PLUGINS).join(MANIFEST_FILE);
+        let env = plugin_env(tmp.path());
+        for (field, value) in [
+            ("/plugins/0/id", "../outside"),
+            ("/plugins/0/id", "Bad"),
+            ("/plugins/0/id", &"a".repeat(65)),
+            ("/plugins/0/source", "../elsewhere"),
+            ("/bootstrap/module", "example..installer"),
+            ("/bootstrap/module", "example.-option"),
+            ("/bootstrap/module", "unowned.module"),
+            ("/bootstrap/callable", "main.extra"),
+            ("/bootstrap/callable", "-bad"),
+            ("/bootstrap/args/0", "--other"),
+        ] {
+            let mut config = original.clone();
+            config["bootstrap"] = serde_json::json!({"module":"example.installer","callable":"main","args":["--ensure-default"]});
+            *config.pointer_mut(field).unwrap() = value.into();
+            write_json_file(&path, &config).unwrap();
+            prepare_user_plugins(&fixture_install_record("1.0.3", 18), &home, &env).await;
+            assert!(!home.join("plugins").exists(), "{value}");
+            assert!(!home.join("outside").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_refuse_profile_and_package_symlinks() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&outside).unwrap();
+        stage_test_plugin(tmp.path(), "pass");
+        let env = plugin_env(tmp.path());
+        let record = fixture_install_record("1.0.3", 18);
+        symlink(&outside, home.join("plugins")).unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        fs::remove_file(home.join("plugins")).unwrap();
+        let init = tmp
+            .path()
+            .join(STAGED_USER_PLUGINS)
+            .join("__payload__/example/__init__.py");
+        fs::remove_file(&init).unwrap();
+        fs::write(outside.join("empty"), "").unwrap();
+        symlink(outside.join("empty"), init).unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(fs::read_dir(home.join("plugins")).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staged_user_plugins_bootstrap_retries_failure_and_times_out_then_stamps_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        fs::write(home.join("MEMORY.md"), "built-in").unwrap();
+        let stage = tmp.path().join(STAGED_USER_PLUGINS);
+        let mut manifest = stage_test_plugin(tmp.path(), "pass");
+        manifest["bootstrap"] =
+            serde_json::json!({"module":"example.installer","args":["--ensure-default"]});
+        write_json_file(&stage.join(MANIFEST_FILE), &manifest).unwrap();
+        let stub = tmp.path().join("runtime");
+        fs::write(
+            &stub,
+            r#"#!/bin/sh
+set -eu
+test "$1" = __run-script
+test -f "$2"
+test "$3" = example.installer
+test "$4" = --ensure-default
+test "$5" = --hermes-home
+test "$6" = "$HERMES_HOME"
+test "$PYTHONPATH" = "$HERMES_HOME/plugins"
+test -f "$PYTHONPATH/example/plugin.yaml"
+printf x >> "$HERMES_HOME/calls"
+if test -e "$HERMES_HOME/hang"; then exec sleep 30; fi
+test -e "$HERMES_HOME/allow"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut record = fixture_install_record("1.0.3", 18);
+        record.executable_path = stub.to_string_lossy().to_string();
+        let env = plugin_env(tmp.path());
+        let stamp = home.join("plugins/.hermes-plugin-bootstrap.json");
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), "x");
+        assert!(!stamp.exists());
+        fs::write(home.join("hang"), "").unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            staged_plugins::prepare(
+                &record,
+                &home,
+                &stage,
+                &env.entries,
+                Duration::from_millis(250),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!stamp.exists());
+        assert_eq!(
+            fs::read_to_string(home.join("MEMORY.md")).unwrap(),
+            "built-in"
+        );
+        assert!(!home.join("config.yaml").exists());
+        fs::remove_file(home.join("hang")).unwrap();
+        fs::write(home.join("allow"), "").unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert!(stamp.is_file());
+        let calls = fs::read_to_string(home.join("calls")).unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), calls);
+        let mut upgraded = stage_test_plugin(tmp.path(), "new");
+        upgraded["bootstrap"] = manifest["bootstrap"].clone();
+        write_json_file(&stage.join(MANIFEST_FILE), &upgraded).unwrap();
+        prepare_user_plugins(&record, &home, &env).await;
+        assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), calls + "x");
     }
 
     #[test]
