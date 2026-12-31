@@ -27,6 +27,9 @@ import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { useFsList } from "@/hooks/use-fs-list";
 import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
 import { type FilePreview } from "@/lib/runtime";
+import { desktopPreviewBridge } from "@/lib/desktop-preview-bridge";
+import { resolvePersistentSessionId } from "@/lib/session-map";
+import { sessionProfileOf, launchProfile, useProfileSwitchGeneration } from "@/lib/session-profile";
 import {
   buildBreadcrumbs,
   formatBytes,
@@ -72,6 +75,7 @@ const LazyCodeEditor = lazy(() =>
 );
 
 interface FilePreviewTabProps {
+  sessionId: string;
   workspaceRoot: string;
   filePath: string | null;
   onSelectFile: (path: string | null) => void;
@@ -95,7 +99,10 @@ const BROWSER_MIN_HEIGHT = 72;
 const BROWSER_MIN_BOTTOM = 120;
 const SPLITTER_HEIGHT = 8;
 
-export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePreviewTabProps) {
+export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFile }: FilePreviewTabProps) {
+  const generation = useProfileSwitchGeneration();
+  const profile = sessionProfileOf(sessionId) ?? launchProfile();
+  const persistentId = resolvePersistentSessionId(sessionId) ?? sessionId;
   const [dir, setDir] = useState(workspaceRoot);
   // Switching to another file resets the editor and would silently drop an
   // unsaved draft — confirm first (the atom is written by the editor below).
@@ -209,23 +216,29 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
     let watchId: string | null = null;
     let debounce: number | null = null;
 
+    const registration = desktopPreviewBridge.registerWorkspacePreviewRoot({ sessionId: persistentId, profile });
+    let readSeq = 0;
     const read = () => {
+      const seq = ++readSeq;
       const bridge = window.hermesDesktop;
       if (!bridge?.readWorkspaceFile) {
         setLoadError("文件预览需要在桌面端中使用。");
         return;
       }
       setLoading(true);
-      bridge
-        .readWorkspaceFile({ path: filePath, root: workspaceRoot })
+      registration.then(async (workspaceGrant) => {
+          if (!workspaceGrant || cancelled) throw new Error("无法读取会话工作区");
+          const file = await bridge.readWorkspaceFile!({ path: filePath, grant: workspaceGrant.nonce });
+          return { ...file, workspaceGrant };
+        })
         .then((res) => {
-          if (cancelled) return;
+          if (cancelled || seq !== readSeq) return;
           setPreview(res);
           setLoadError(null);
           setFileRevision((rev) => rev + 1);
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (cancelled || seq !== readSeq) return;
           setPreview(null);
           setLoadError(
             classifyOperationError(err, {
@@ -235,15 +248,18 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
           );
         })
         .finally(() => {
-          if (!cancelled) setLoading(false);
+          if (!cancelled && seq === readSeq) setLoading(false);
         });
     };
 
     read();
 
     // Live watch: re-read (debounced) on every change to the selected file.
-    void window.hermesDesktop?.watchPreviewFile?.({ path: filePath })
+    void registration.then((root) => root && !cancelled
+      ? window.hermesDesktop?.watchPreviewFile?.({ path: filePath, grant: root.nonce })
+      : null)
       .then((res) => {
+        if (!res) return;
         if (cancelled) {
           void window.hermesDesktop?.stopPreviewFileWatch?.({ watchId: res.watchId });
           return;
@@ -264,7 +280,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
       unsubscribe?.();
       if (watchId) void window.hermesDesktop?.stopPreviewFileWatch?.({ watchId });
     };
-  }, [filePath, workspaceRoot, reloadTick]);
+  }, [filePath, workspaceRoot, reloadTick, persistentId, profile, generation]);
 
   if (!workspaceRoot) {
     return (
@@ -365,6 +381,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
       <div className={s.fileLower}>
         {filePath ? (
           <FileViewer
+            key={`${generation}:${profile}:${persistentId}:${filePath}`}
             path={filePath}
             workspaceRoot={workspaceRoot}
             preview={preview}
@@ -434,6 +451,7 @@ function FileViewer({
 
   const draftRef = useRef("");
   const baselineRef = useRef("");
+  const revisionRef = useRef<{ grant: string; expectedSha256: string } | null>(null);
   const readViewRef = useRef<HTMLDivElement>(null);
   const editorApiRef = useRef<CodeEditorApi | null>(null);
   const hoverRef = useRef(false);
@@ -507,6 +525,8 @@ function FileViewer({
   const beginEdit = useCallback(() => {
     const text = preview?.text ?? "";
     const scrollTop = editorApiRef.current?.getScrollTop();
+    if (!preview?.sha256 || !preview.workspaceGrant) return;
+    revisionRef.current = { grant: preview.workspaceGrant.nonce, expectedSha256: preview.sha256 };
     baselineRef.current = text;
     draftRef.current = text;
     setPendingScrollTop(scrollTop && scrollTop > 0 ? scrollTop : undefined);
@@ -516,7 +536,7 @@ function FileViewer({
     setSaveError(null);
     setConflict(false);
     setEditing(true);
-  }, [preview?.text]);
+  }, [preview]);
 
   const beginEditRef = useRef(beginEdit);
   beginEditRef.current = beginEdit;
@@ -553,41 +573,34 @@ function FileViewer({
   const saveEdit = useCallback(
     async (force = false) => {
       const bridge = window.hermesDesktop;
-      if (saving || !bridge?.writeWorkspaceFile) return;
+      const revision = revisionRef.current;
+      if (saving || !bridge?.writeWorkspaceFile || !revision) return;
+      const { grant } = revision;
+      const content = draftRef.current;
       setSaving(true);
       setSaveError(null);
       try {
-        if (!force && bridge.readWorkspaceFile) {
-          try {
-            const current = await bridge.readWorkspaceFile({ path, root: workspaceRoot });
-            if (isStaleOnDisk(current, baselineRef.current)) {
-              setConflict(true);
-              setSaving(false);
-              return;
-            }
-          } catch {
-            // Couldn't re-read for the check — fall through and attempt the write.
-          }
+        // A confirmed overwrite also requires a fresh, exact disk revision.
+        const current = await bridge.readWorkspaceFile?.({ path, grant });
+        if (!current?.sha256 || (!force && isStaleOnDisk(current, baselineRef.current))) {
+          setConflict(true);
+          return;
         }
-        // `keepLineEndings` inside CodeMirror already preserves exact CRLF/LF/CR
-        // line breaks in `draftRef.current`.
-        const content = draftRef.current;
-        await bridge.writeWorkspaceFile({
-          path,
-          root: workspaceRoot,
-          content,
-        });
+        const expectedSha256 = force ? current.sha256 : revision.expectedSha256;
+        const saved = await bridge.writeWorkspaceFile({ path, grant, content, expectedSha256 });
+        revisionRef.current = { grant, expectedSha256: saved.sha256 };
         baselineRef.current = content;
-        setDirty(false);
+        setDirty(draftRef.current !== content);
         setConflict(false);
         onReload();
       } catch (err) {
-        setSaveError(formatOperationError(err, "保存文件"));
+        if ((err as { code?: string })?.code === "preview_conflict") setConflict(true);
+        else setSaveError(formatOperationError(err, "保存文件"));
       } finally {
         setSaving(false);
       }
     },
-    [saving, path, workspaceRoot, onReload],
+    [saving, path, onReload],
   );
 
   const openPathExternal = useCallback((target: string) => {

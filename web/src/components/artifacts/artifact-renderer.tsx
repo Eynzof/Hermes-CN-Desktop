@@ -1,3 +1,4 @@
+import { useArtifactGrants } from "@/hooks/use-artifact-grants";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -27,7 +28,6 @@ import {
   revealArtifactInFileManager,
   saveArtifactExportFile,
   useArtifactContent,
-  useArtifactSandboxInfo,
   type ArtifactViewMode,
   type InlineArtifactDraft,
 } from "@/hooks/use-artifacts";
@@ -226,13 +226,11 @@ export function ArtifactRenderer({
       activeFiles.length === 0,
   );
 
-  // Desktop Rust loopback preview sandbox is bound to `AppState.current_profile` (`activeProfile`).
-  // Never serve a different profile's artifact through it; fall back to profile-scoped REST/content.
-  const isSandboxCompatible = ownerProfile === activeProfile;
-  const sandboxQuery = useArtifactSandboxInfo(
-    isSandboxCompatible && Boolean(slug) && (kind === "page" || kind === "pdf" || kind === "image"),
+  const [sandboxQuery] = useArtifactGrants(
+    slug && (kind === "page" || kind === "pdf" || kind === "image")
+      ? [{ profile: ownerProfile, slug, version: activeVersion }] : [],
   );
-  const sandboxInfo = isSandboxCompatible ? (sandboxQuery.data ?? null) : null;
+  const sandboxInfo = sandboxQuery?.data ?? null;
 
   const canToggleSource = canToggleArtifactSourceView(kind);
   const effectiveView: ArtifactViewMode =
@@ -282,12 +280,8 @@ export function ArtifactRenderer({
     }
   }, [activeVersion, artifactProfile, config.theme, previewPath, sandboxInfo, slug]);
 
-  const pdfCrossProfileTauri =
-    kind === "pdf" && !isSandboxCompatible && runtime.platform === "tauri";
-  const pdfStreamUrl = pdfCrossProfileTauri ? null : streamUrl;
-  const pdfUnavailableMessage = pdfCrossProfileTauri
-    ? `当前正在跨档案查看（所属档案：${ownerProfile}），桌面端本地预览沙箱绑定当前活跃档案，暂不支持直接内嵌 PDF；请点击「另存为」查看或切换至该档案。`
-    : undefined;
+  const pdfStreamUrl = runtime.platform === "tauri" && !sandboxInfo ? null : streamUrl;
+  const pdfUnavailableMessage = sandboxQuery?.isError ? "无法获取预览，请另存为后查看。" : undefined;
 
   const imageSrc = useMemo(() => {
     if (kind !== "image") return "";
@@ -301,15 +295,8 @@ export function ArtifactRenderer({
   const showFilePicker = activeFiles.length > 1 && (effectiveView === "source" || kind === "page");
   const canRevealLocal = Boolean(artifact?.file_path && hasRevealInFileManagerBridge());
   const browserUrl =
-    kind === "link"
-      ? artifact?.url?.trim() && isSafeBrowserArtifactUrl(artifact.url)
-        ? artifact.url.trim()
-        : null
-      : kind === "page" || kind === "pdf"
-        ? sandboxInfo && streamUrl && isSafeBrowserArtifactUrl(streamUrl)
-          ? streamUrl
-          : null
-        : null;
+    kind === "link" && artifact?.url?.trim() && isSafeBrowserArtifactUrl(artifact.url)
+      ? artifact.url.trim() : null;
 
   const pushNotice = (tone: "ok" | "error" | "info", message: string) => {
     setNotice({ tone, message });

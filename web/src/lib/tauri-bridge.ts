@@ -361,6 +361,10 @@ const tauriBridge = {
     return invokeCommand("save_download_file", { input });
   },
 
+  async grantArtifactPreview(input: { profile: string; slug: string; version: number }): Promise<ArtifactSandboxInfo> {
+    return invokeCommand("grant_artifact_preview", { input });
+  },
+
   async artifactSandboxInfo(): Promise<ArtifactSandboxInfo> {
     return invokeCommand("artifact_sandbox_info");
   },
@@ -507,8 +511,12 @@ const tauriBridge = {
     return invokeCommand("read_workspace_file", { input });
   },
 
-  async readFileDataUrl(path: string): Promise<string> {
-    return invokeCommand("read_file_data_url", { input: { path } });
+  async readAttachmentDataUrl(path: string): Promise<string> {
+    return invokeCommand("read_attachment_data_url", { input: { path } });
+  },
+
+  async readMediaDataUrl(path: string, profile: string): Promise<string> {
+    return invokeCommand("read_media_data_url", { input: { path, profile } });
   },
 
   async writeWorkspaceFile(input: WriteWorkspaceFileInput): Promise<WriteWorkspaceFileResult> {
@@ -544,7 +552,7 @@ const tauriBridge = {
     repoStatus: (input) => invokeCommand("git_repo_status", { input }),
   } satisfies HermesGitBridge,
 
-  async watchPreviewFile(input: { path: string }): Promise<WatchPreviewFileResult> {
+  async watchPreviewFile(input: ReadWorkspaceFileInput): Promise<WatchPreviewFileResult> {
     return invokeCommand("watch_preview_file", { input });
   },
 

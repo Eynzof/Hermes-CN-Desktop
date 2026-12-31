@@ -160,8 +160,8 @@ describe("use-artifacts WS sync and browser bridge fallback", () => {
 
     const sandboxUrl =
       "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/demo/v/1/index.html";
-    await openArtifactUrlInBrowser(sandboxUrl);
-    expect(openSpy).toHaveBeenLastCalledWith(sandboxUrl, "_blank", "noopener,noreferrer");
+    await expect(openArtifactUrlInBrowser(sandboxUrl)).rejects.toThrow();
+    expect(openSpy).toHaveBeenCalledTimes(1);
   });
 
   it("encodes UTF-8 strings including CJK characters into valid base64", () => {

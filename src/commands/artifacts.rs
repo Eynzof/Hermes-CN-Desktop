@@ -1,9 +1,9 @@
 //! Native Tauri commands for Artifact preview sandbox & local file actions:
-//! - `artifact_sandbox_info`: returns `{ baseUrl, nonce, pureOffline }`
+//! - `artifact_sandbox_info`: returns `{ baseUrl, pureOffline }`
 //! - `set_artifact_sandbox_offline`: persists `artifact_sandbox_offline` in `ui_store`
 //!   and flips the sandbox's `AtomicBool` live without restart
 //! - `reveal_in_file_manager`: validates & reveals a local file/directory in Finder/Explorer
-//! - `open_artifact_in_browser`: opens ONLY the active loopback sandbox URL or a valid `https://` URL
+//! - `open_artifact_in_browser`: opens only a valid `https://` URL
 //! - `save_artifact_export`: saves base64 artifact bytes through the native save dialog
 
 use std::fs;
@@ -12,51 +12,69 @@ use std::path::PathBuf;
 use base64::Engine;
 use tauri::State;
 
+use crate::capability_registry::{authenticated_get, context, denied, ArtifactGrant};
 use crate::commands::file_save::safe_download_name;
 use crate::commands::kanban_attachments::reveal_in_os_file_manager;
 use crate::error::{AppError, AppResult};
-use crate::preview_sandbox::{self, parse_sandbox_path, ArtifactSandboxInfo, PreviewSandboxHandle};
+use crate::preview_sandbox::{is_safe_slug, ArtifactSandboxInfo};
 use crate::state::AppState;
 use crate::ui_store;
 
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXPORT_BASE64_LEN: usize = MAX_EXPORT_BYTES.div_ceil(3) * 4;
 
-fn ensure_sandbox_handle(
-    app: &tauri::AppHandle,
-    state: &State<'_, AppState>,
-) -> AppResult<PreviewSandboxHandle> {
-    let (existing, hermes_home) = {
-        let inner = state.inner.lock()?;
-        (inner.preview_sandbox.clone(), inner.hermes_home.clone())
-    };
-    if let Some(handle) = existing {
-        return Ok(handle);
-    }
+#[tauri::command]
+pub fn artifact_sandbox_info(state: State<'_, AppState>) -> AppResult<ArtifactSandboxInfo> {
+    Ok(context(&state)?.0.info())
+}
 
-    let initial_offline = ui_store::artifact_sandbox_offline(&hermes_home);
-    let handle = preview_sandbox::start_for_app(app.clone(), initial_offline)?;
-    let mut inner = state.inner.lock()?;
-    if let Some(race_winner) = inner.preview_sandbox.clone() {
-        return Ok(race_winner);
-    }
-    inner.preview_sandbox = Some(handle.clone());
-    Ok(handle)
+#[derive(serde::Serialize)]
+pub struct GrantedPreview {
+    #[serde(flatten)]
+    info: ArtifactSandboxInfo,
+    #[serde(flatten)]
+    scope: ArtifactGrant,
+    nonce: String,
 }
 
 #[tauri::command]
-pub fn artifact_sandbox_info(
-    app: tauri::AppHandle,
+pub async fn grant_artifact_preview<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
-) -> Result<ArtifactSandboxInfo, String> {
-    let handle = ensure_sandbox_handle(&app, &state).map_err(|e| e.to_string())?;
-    Ok(handle.info())
+    input: ArtifactGrant,
+) -> AppResult<GrantedPreview> {
+    let (handle, epoch) = context(&state)?;
+    if !is_safe_slug(&input.slug) || input.version == 0 {
+        return Err(denied());
+    }
+    // Check the version with the same credential and profile policy used by
+    // the desktop REST proxy. The URL cannot supply or override these fields.
+    let result = authenticated_get(
+        &app,
+        &state,
+        &input.profile,
+        format!("/api/artifacts/{}/versions", input.slug),
+    )
+    .await?;
+    if result["slug"] != input.slug
+        || !result["versions"]
+            .as_array()
+            .is_some_and(|versions| versions.iter().any(|v| v["version"] == input.version))
+        || context(&state)?.1 != epoch
+    {
+        return Err(denied());
+    }
+    let nonce = handle.artifacts.lock()?.grant(epoch, &input)?;
+    Ok(GrantedPreview {
+        info: handle.info(),
+        scope: input,
+        nonce,
+    })
 }
 
 #[tauri::command]
 pub fn set_artifact_sandbox_offline(
     offline: bool,
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ArtifactSandboxInfo, String> {
     let hermes_home = {
@@ -69,7 +87,7 @@ pub fn set_artifact_sandbox_offline(
     if !hermes_home.trim().is_empty() {
         ui_store::set_artifact_sandbox_offline(&hermes_home, offline).map_err(|e| e.to_string())?;
     }
-    let handle = ensure_sandbox_handle(&app, &state).map_err(|e| e.to_string())?;
+    let handle = context(&state).map_err(|e| e.to_string())?.0;
     handle.set_pure_offline(offline);
     Ok(handle.info())
 }
@@ -141,16 +159,8 @@ pub async fn reveal_in_file_manager(
         .map_err(|e| crate::error::logged_error("无法在文件夹中显示该文件", e))
 }
 
-/// Strictly allow ONLY:
-/// 1. The active loopback sandbox URL (`http://127.0.0.1:<port>/p/<nonce>/a/<slug>/v/<version>/<path>`)
-/// 2. Valid `https://` URLs with a host
-///
-/// Rejects `file://`, `javascript:`, `data:`, arbitrary `http://`, wrong port,
-/// wrong/missing nonce, or traversal segments.
-pub fn validate_artifact_browser_url(
-    raw: &str,
-    sandbox: Option<&ArtifactSandboxInfo>,
-) -> AppResult<String> {
+/// Capability links are never handed to another application.
+pub fn validate_artifact_browser_url(raw: &str) -> AppResult<String> {
     let target = raw.trim();
     if target.is_empty() {
         return Err(AppError::InvalidRequest("链接不能为空".to_string()));
@@ -171,63 +181,15 @@ pub fn validate_artifact_browser_url(
             }
             Ok(parsed.to_string())
         }
-        "http" => {
-            let Some(info) = sandbox else {
-                return Err(AppError::InvalidRequest(
-                    "为保障安全，仅允许打开本地预览链接或 HTTPS 链接".to_string(),
-                ));
-            };
-            let base = url::Url::parse(&info.base_url)
-                .map_err(|e| AppError::Internal("本地预览地址配置无效".into()).with_raw(e))?;
-            let expected_port = base.port_or_known_default();
-            if parsed.host_str() != Some("127.0.0.1")
-                || parsed.port_or_known_default() != expected_port
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-            {
-                return Err(AppError::InvalidRequest(
-                    "仅允许打开本地预览链接或 HTTPS 链接".to_string(),
-                ));
-            }
-
-            // Inspect the raw path before dot-segment normalization too so
-            // `http://127.0.0.1:<port>/p/<nonce>/a/s/v/1/sub/../index.html` is rejected.
-            let raw_path_before_query = extract_raw_http_path(target);
-            parse_sandbox_path(raw_path_before_query, &info.nonce).map_err(|_| {
-                AppError::InvalidRequest("本地预览链接无效或已过期，请重新打开预览".to_string())
-            })?;
-            parse_sandbox_path(parsed.path(), &info.nonce).map_err(|_| {
-                AppError::InvalidRequest("预览链接的路径未通过安全检查".to_string())
-            })?;
-            Ok(parsed.to_string())
-        }
         scheme => Err(AppError::InvalidRequest(format!(
             "不支持此链接类型：{scheme}"
         ))),
     }
 }
 
-fn extract_raw_http_path(raw_url: &str) -> &str {
-    let without_scheme = raw_url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(raw_url);
-    let after_authority = match without_scheme.find('/') {
-        Some(idx) => &without_scheme[idx..],
-        None => "/",
-    };
-    after_authority.split(['?', '#']).next().unwrap_or("/")
-}
-
 #[tauri::command]
-pub async fn open_artifact_in_browser(
-    url: String,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let sandbox_info = ensure_sandbox_handle(&app, &state).map(|h| h.info()).ok();
-    let validated =
-        validate_artifact_browser_url(&url, sandbox_info.as_ref()).map_err(|e| e.to_string())?;
+pub async fn open_artifact_in_browser(url: String) -> Result<(), String> {
+    let validated = validate_artifact_browser_url(&url).map_err(|e| e.to_string())?;
     open::that(&validated).map_err(|e| crate::error::logged_error("无法在系统浏览器中打开链接", e))
 }
 
@@ -310,34 +272,20 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    fn sample_sandbox() -> ArtifactSandboxInfo {
-        ArtifactSandboxInfo {
-            base_url: "http://127.0.0.1:45678".to_string(),
-            nonce: "0123456789abcdef0123456789abcdef".to_string(),
-            pure_offline: false,
-        }
-    }
-
     #[test]
-    fn open_artifact_in_browser_allows_sandbox_and_https_urls() {
-        let sandbox = sample_sandbox();
+    fn open_artifact_in_browser_allows_only_https() {
         let valid_sandbox_url =
-            "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/demo-1/v/2/index.html?mode=dark&theme=dark-modern";
-        assert_eq!(
-            validate_artifact_browser_url(valid_sandbox_url, Some(&sandbox)).unwrap(),
-            valid_sandbox_url
-        );
-
+            "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/index.html";
+        assert!(validate_artifact_browser_url(valid_sandbox_url).is_err());
         let valid_https = "https://hermesagent.org.cn/docs/artifacts?tab=1";
         assert_eq!(
-            validate_artifact_browser_url(valid_https, Some(&sandbox)).unwrap(),
+            validate_artifact_browser_url(valid_https).unwrap(),
             valid_https
         );
     }
 
     #[test]
     fn open_artifact_in_browser_rejects_forbidden_protocols_and_tampered_sandbox_urls() {
-        let sandbox = sample_sandbox();
         for bad in [
             "",
             "   ",
@@ -360,14 +308,13 @@ mod tests {
             "https://example.com/\nX-Injected: 1",
         ] {
             assert!(
-                validate_artifact_browser_url(bad, Some(&sandbox)).is_err(),
+                validate_artifact_browser_url(bad).is_err(),
                 "expected rejection for {bad:?}"
             );
         }
         // Without an active sandbox, even a local http URL is rejected.
         assert!(validate_artifact_browser_url(
             "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/demo/v/1/index.html",
-            None
         )
         .is_err());
     }

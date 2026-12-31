@@ -456,6 +456,7 @@ declare global {
       /** 弹「保存」对话框，把内容（base64）存成本机文件。群聊附件下载用。 */
       saveDownloadFile?(input: SaveDownloadFileInput): Promise<SaveDownloadFileResult>;
       /** Artifact 本地 Loopback 预览沙箱信息（端口、nonce、纯离线标志）。 */
+      grantArtifactPreview?(input: { profile: string; slug: string; version: number }): Promise<ArtifactSandboxInfo>;
       artifactSandboxInfo?(): Promise<ArtifactSandboxInfo>;
       /** 持久化并即时切换 Artifact 预览沙箱纯离线模式，无需重启。 */
       setArtifactSandboxOffline?(offline: boolean): Promise<ArtifactSandboxInfo>;
@@ -571,12 +572,15 @@ declare global {
       terminalResize?(input: { terminalId: string; cols: number; rows: number }): Promise<boolean>;
       terminalClose?(input: { terminalId: string }): Promise<boolean>;
       onTerminalOutput?(handler: (event: TerminalEventPayload) => void): () => void;
-      readFileDataUrl?(path: string): Promise<string>;
+      readAttachmentDataUrl?(path: string): Promise<string>;
+      readMediaDataUrl?(path: string, profile: string): Promise<string>;
+      registerWorkspacePreviewRoot?(input: { sessionId: string; profile: string }): Promise<{ baseUrl: string; nonce: string } | null>;
+      readWorkspaceFileBytes?(input: ReadWorkspaceFileInput): Promise<ArrayBuffer>;
       readWorkspaceFile?(input: ReadWorkspaceFileInput): Promise<FilePreview>;
       writeWorkspaceFile?(input: WriteWorkspaceFileInput): Promise<WriteWorkspaceFileResult>;
       /** Git ops backing the review pane (issue #328). */
       git?: HermesGitBridge;
-      watchPreviewFile?(input: { path: string }): Promise<WatchPreviewFileResult>;
+      watchPreviewFile?(input: ReadWorkspaceFileInput): Promise<WatchPreviewFileResult>;
       stopPreviewFileWatch?(input: { watchId: string }): Promise<boolean>;
       onPreviewFileChanged?(handler: (payload: PreviewFileChangedPayload) => void): () => void;
       onFileDrop?(handler: (payload: DesktopFileDropPayload) => void): () => void;

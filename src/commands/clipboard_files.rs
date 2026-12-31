@@ -300,6 +300,7 @@ pub async fn read_clipboard_files(
             AppError::FileError("无法读取剪贴板中的文件，请重新复制".into()).with_raw(e)
         })??;
     require_local_filesystem(state.inner.lock()?.connection_mode, "文件粘贴")?;
+    crate::capability_registry::grant_attachments(&state, files.iter().map(|f| &f.path))?;
     Ok(files)
 }
 

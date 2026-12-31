@@ -669,7 +669,7 @@ export function PageRenderer({
                     : "复制富文本"}
             </button>
           ) : null}
-          {showOpenInBrowser && sandboxUrl && !workspacePreviewUrl ? (
+          {showOpenInBrowser && sandboxUrl?.startsWith("https://") && !workspacePreviewUrl ? (
             <button
               type="button"
               className={s.actionBtn}

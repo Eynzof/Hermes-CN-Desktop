@@ -44,7 +44,7 @@ import {
   parseLeadingSlashCommand,
   resolveComposerSkillCommand,
 } from "@/lib/composer-skills";
-import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
+import { isRemoteConnection, readAttachmentDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
   rememberAnnouncedWorkspace,
@@ -411,7 +411,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           remote: isRemoteConnection(),
           canonicalGateway,
           readImageBytes: readImageBytesFromPath,
-          readFileDataUrl,
+          readAttachmentDataUrl,
           detectDroppedPath: (sid, p) => detectDroppedPath(sid, p, stagingProfile),
           uploadFile: (sid, file, onProgress) => uploadAttachmentFile(sid, file, onProgress, stagingProfile),
           onAttachmentUpdate(id, patch) {

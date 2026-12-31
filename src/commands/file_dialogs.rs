@@ -43,7 +43,7 @@ pub async fn pick_files(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<FilePickerResult> {
-    require_local_filesystem(&state, "本机文件选择")?;
+    // Native selections may also be uploaded as bytes to an attached remote.
     use tauri_plugin_dialog::DialogExt;
 
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -68,8 +68,11 @@ pub async fn pick_files(
             let _ = tx.send(result);
         });
 
-    rx.await
-        .map_err(|e| AppError::Internal("无法获取所选路径，请重试".into()).with_raw(e))
+    let result = rx
+        .await
+        .map_err(|e| AppError::Internal("无法获取所选路径，请重试".into()).with_raw(e))?;
+    crate::capability_registry::grant_attachments(&state, &result.paths)?;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -247,8 +250,20 @@ pub async fn open_workspace_path(
 }
 
 #[tauri::command]
-pub async fn open_external_url(input: ExternalUrlInput) -> AppResult<SimpleApiResult> {
+pub async fn open_external_url(
+    input: ExternalUrlInput,
+    state: State<'_, AppState>,
+) -> AppResult<SimpleApiResult> {
     let target = validate_external_url(&input.url)?;
+    if let Some(handle) = state.inner.lock()?.preview_sandbox.as_ref() {
+        if url::Url::parse(&target)
+            .is_ok_and(|url| url.origin().ascii_serialization() == handle.base_url())
+        {
+            return Err(AppError::InvalidRequest(
+                "本地预览链接无法在外部打开".into(),
+            ));
+        }
+    }
 
     open::that(&target).map_err(|e| AppError::FileError("无法打开链接".into()).with_raw(e))?;
 

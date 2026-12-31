@@ -7,8 +7,8 @@ use hyper::header::{ALLOW, ORIGIN};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
-use super::workspace::resolve_within_root_strict;
 use super::*;
+use crate::fs_guard::resolve_within_root_strict;
 
 const CSP: &str = concat!(
     "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; ",
@@ -125,21 +125,20 @@ pub(super) async fn serve<U: SandboxUpstream>(
     else {
         return missing();
     };
+    let Some(target) = upstream.target() else {
+        return missing();
+    };
+    if target.connection_mode == ConnectionMode::Remote {
+        return missing();
+    }
     let Some(root) = handle
         .roots
         .lock()
         .ok()
-        .and_then(|mut roots| roots.lookup(nonce))
+        .and_then(|mut roots| roots.lookup(nonce, target.epoch))
     else {
         return missing();
     };
-    // A previously issued URL must not keep serving local files in remote mode.
-    if upstream
-        .target()
-        .is_none_or(|target| target.connection_mode == ConnectionMode::Remote)
-    {
-        return missing();
-    }
     if raw.to_ascii_lowercase().contains("%2f") {
         return missing();
     }
@@ -149,7 +148,7 @@ pub(super) async fn serve<U: SandboxUpstream>(
     let mime = mime_type(&decoded);
     let relative = decoded.into_owned();
     let Ok(Ok((file, len))) = tokio::task::spawn_blocking(move || -> AppResult<_> {
-        let file = resolve_within_root_strict(&root, &relative)?;
+        let file = resolve_within_root_strict(&root, &relative)?.file;
         let len = file.metadata()?.len();
         Ok((file, len))
     })

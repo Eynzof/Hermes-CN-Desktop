@@ -293,7 +293,10 @@ export type ReindexArtifactsRequest = z.infer<typeof ReindexArtifactsRequest>;
 
 export const ArtifactSandboxInfo = z.object({
   baseUrl: z.string().url(),
-  nonce: z.string().regex(HEX_NONCE_32_PATTERN, "Sandbox nonce must be 32 hex characters"),
+  nonce: z.string().regex(HEX_NONCE_32_PATTERN, "Sandbox nonce must be 32 hex characters").optional(),
+  profile: z.string().min(1).optional(),
+  slug: SafeArtifactSlug.optional(),
+  version: z.number().int().positive().optional(),
   pureOffline: z.boolean(),
 });
 export type ArtifactSandboxInfo = z.infer<typeof ArtifactSandboxInfo>;
@@ -370,6 +373,7 @@ export function parseArtifactWsEvent(value: unknown): ArtifactWsEvent {
 }
 
 export interface ArtifactSandboxUrlOptions {
+  profile?: string | null;
   slug: string;
   version: number;
   path: string;
@@ -379,7 +383,7 @@ export interface ArtifactSandboxUrlOptions {
 
 /**
  * Build a validated loopback sandbox preview URL:
- * `http://127.0.0.1:<port>/p/<nonce>/a/<slug>/v/<version>/<path>?mode=...&theme=...`
+ * `http://127.0.0.1:<port>/p/<nonce>/<path>?mode=...&theme=...`
  */
 export function buildArtifactSandboxUrl(
   info: ArtifactSandboxInfo,
@@ -397,7 +401,11 @@ export function buildArtifactSandboxUrl(
   }
 
   const base = validInfo.baseUrl.replace(/\/+$/, "");
-  const encodedSlug = encodeURIComponent(options.slug);
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(base) || !validInfo.nonce || !validInfo.profile ||
+      (options.profile && options.profile !== validInfo.profile) ||
+      validInfo.slug !== options.slug || validInfo.version !== options.version) {
+    throw new Error("预览授权与当前产物不匹配");
+  }
   const encodedPath = options.path
     .split("/")
     .map((segment) => encodeURIComponent(segment))
@@ -411,5 +419,5 @@ export function buildArtifactSandboxUrl(
     params.set("theme", options.theme.trim());
   }
   const query = params.toString();
-  return `${base}/p/${validInfo.nonce}/a/${encodedSlug}/v/${options.version}/${encodedPath}${query ? `?${query}` : ""}`;
+  return `${base}/p/${validInfo.nonce}/${encodedPath}${query ? `?${query}` : ""}`;
 }

@@ -479,6 +479,7 @@ export function PreviewRail({
             ) : null}
             {!remote && displayPanel === "files" ? (
               <FilePreviewTab
+                sessionId={sessionId}
                 workspaceRoot={workspaceRoot}
                 filePath={selection.filePath}
                 onSelectFile={(path) => patchSelection({ filePath: path })}

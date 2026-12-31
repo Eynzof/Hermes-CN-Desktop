@@ -129,7 +129,7 @@ describe("群聊输入框的附件（复用普通对话输入框的附件条）"
       return `data:text/plain;base64,${btoa("hello")}`;
     });
     Object.assign(window, {
-      hermesDesktop: { pickFiles: vi.fn(async () => ({ canceled: false, paths: ["/Users/me/说明.txt", "/Users/me/大视频.mov"] })), readFileDataUrl: read },
+      hermesDesktop: { pickFiles: vi.fn(async () => ({ canceled: false, paths: ["/Users/me/说明.txt", "/Users/me/大视频.mov"] })), readAttachmentDataUrl: read },
     });
     try {
       render(<Harness />);
@@ -168,12 +168,12 @@ describe("群聊输入框的附件（复用普通对话输入框的附件条）"
       kind: "files" as const,
       paths: ["/tmp/wechat_shot.png"],
     }));
-    const readFileDataUrl = vi.fn(
+    const readAttachmentDataUrl = vi.fn(
       async () =>
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=",
     );
     Object.assign(window, {
-      hermesDesktop: { windowType: "tauri", readClipboardMedia, readFileDataUrl },
+      hermesDesktop: { windowType: "tauri", readClipboardMedia, readAttachmentDataUrl },
     });
     try {
       render(<Harness />);

@@ -1,12 +1,12 @@
 //! Loopback-only preview server for artifacts and registered workspace files.
 //! The /w/ route has a separate local-only policy. The artifact route below
-//! serves versioned artifact assets on `http://127.0.0.1:<port>/p/<nonce>/a/<slug>/v/<version>/<path>`
+//! serves versioned artifact assets on `http://127.0.0.1:<port>/p/<grant>/<path>`
 //! by streaming raw bytes from the active Core connection (Managed / Local / Remote,
 //! including Bearer token or OAuth cookie auth) and rewriting security headers uniformly:
 //! - Strict normal-mode or pure-offline CSP (hot-swappable via `AtomicBool`, no restart)
 //! - Constant `connect-src 'self'` in both modes
 //! - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`
-//! - `Access-Control-Allow-Origin: *` only on validated sandbox paths
+//! - `Access-Control-Allow-Origin: null` only for opaque subresources
 //! - Non-intrusive 2-theme HTML bridge `<script>` injected only into `200 OK` `text/html` responses
 
 pub mod workspace;
@@ -26,11 +26,10 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::header::{
-    HeaderName, HeaderValue, ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_HEADERS,
-    ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CACHE_CONTROL,
-    CONTENT_LENGTH, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST,
-    IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, RANGE, REFERRER_POLICY,
-    X_CONTENT_TYPE_OPTIONS,
+    HeaderName, HeaderValue, ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION,
+    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG,
+    HOST, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, ORIGIN, RANGE,
+    REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -41,6 +40,9 @@ use tauri::Manager;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
+use crate::capability_registry::{
+    ArtifactGrant, ArtifactGrantRegistry, AttachmentRegistry, Epoch, RootRegistry,
+};
 use crate::connection::ConnectionMode;
 use crate::error::{AppError, AppResult};
 use crate::process::dashboard::fetch_session_token;
@@ -48,12 +50,13 @@ use crate::state::{AppState, DashboardAuth};
 
 /// Exact CSP header for normal mode (`pure_offline == false`), allowing whitelisted
 /// static CDNs (including BootCDN and npmmirror) while keeping `connect-src 'self'`.
-pub const CSP_NORMAL: &str = concat!("default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.tailwindcss.com https://cdn.plot.ly https://cdn.bootcdn.net https://registry.npmmirror.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.bootcdn.net; font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.bootcdn.net; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' ", env!("DESKTOP_UI_SCHEME"), ": http://", env!("DESKTOP_UI_SCHEME"), ".localhost http://localhost:* http://127.0.0.1:*");
+pub const CSP_NORMAL: &str = concat!("sandbox allow-scripts allow-forms; default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.tailwindcss.com https://cdn.plot.ly https://cdn.bootcdn.net https://registry.npmmirror.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.bootcdn.net; font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.bootcdn.net; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' ", env!("DESKTOP_UI_SCHEME"), ": http://", env!("DESKTOP_UI_SCHEME"), ".localhost http://localhost:* http://127.0.0.1:*");
 
 /// Exact CSP header for pure-offline mode (`pure_offline == true`), removing every
 /// external CDN origin while preserving `connect-src 'self'`.
-pub const CSP_OFFLINE: &str = concat!("default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' ", env!("DESKTOP_UI_SCHEME"), ": http://", env!("DESKTOP_UI_SCHEME"), ".localhost http://localhost:* http://127.0.0.1:*");
+pub const CSP_OFFLINE: &str = concat!("sandbox allow-scripts allow-forms; default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' ", env!("DESKTOP_UI_SCHEME"), ": http://", env!("DESKTOP_UI_SCHEME"), ".localhost http://localhost:* http://127.0.0.1:*");
 
+pub const CSP_PASSIVE: &str = "default-src 'none'; object-src 'self'; img-src 'self';";
 const MAX_HTML_INJECT_BYTES: usize = 32 * 1024 * 1024;
 const THEME_BRIDGE_MARKER: &[u8] = b"data-hermes-theme-bridge";
 
@@ -82,7 +85,6 @@ static SANDBOX_PROXY_HTTP_CLIENT: LazyLock<crate::network_proxy::GatewayClients>
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactSandboxInfo {
     pub base_url: String,
-    pub nonce: String,
     pub pure_offline: bool,
 }
 
@@ -90,18 +92,15 @@ pub struct ArtifactSandboxInfo {
 #[derive(Clone)]
 pub struct PreviewSandboxHandle {
     port: u16,
-    nonce: String,
     pure_offline: Arc<AtomicBool>,
-    roots: Arc<Mutex<workspace::RootRegistry>>,
+    pub(crate) roots: Arc<Mutex<RootRegistry>>,
+    pub(crate) artifacts: Arc<Mutex<ArtifactGrantRegistry>>,
+    pub(crate) attachments: Arc<Mutex<AttachmentRegistry>>,
 }
 
 impl PreviewSandboxHandle {
     pub fn port(&self) -> u16 {
         self.port
-    }
-
-    pub fn nonce(&self) -> &str {
-        &self.nonce
     }
 
     pub fn base_url(&self) -> String {
@@ -121,7 +120,8 @@ impl PreviewSandboxHandle {
         Self {
             port: 0,
             roots: Default::default(),
-            nonce: "test-nonce".to_string(),
+            artifacts: Default::default(),
+            attachments: Default::default(),
             pure_offline: Arc::new(AtomicBool::new(pure_offline)),
         }
     }
@@ -129,7 +129,6 @@ impl PreviewSandboxHandle {
     pub fn info(&self) -> ArtifactSandboxInfo {
         ArtifactSandboxInfo {
             base_url: self.base_url(),
-            nonce: self.nonce.clone(),
             pure_offline: self.pure_offline(),
         }
     }
@@ -141,7 +140,7 @@ pub struct SandboxUpstreamTarget {
     pub api_base_url: String,
     pub auth: DashboardAuth,
     pub connection_mode: ConnectionMode,
-    pub profile: Option<String>,
+    pub epoch: Epoch,
 }
 
 /// Upstream resolver abstraction so production resolves live `AppState` while
@@ -170,7 +169,7 @@ impl StaticUpstream {
                 api_base_url: api_base_url.into(),
                 auth: DashboardAuth::Token(session_token),
                 connection_mode: ConnectionMode::Local,
-                profile: None,
+                epoch: Epoch::default(),
             }),
         }
     }
@@ -195,27 +194,19 @@ impl SandboxUpstream for StaticUpstream {
 }
 
 /// Production upstream resolver backed by Tauri's managed `AppState`.
-struct AppStateUpstream {
-    app: tauri::AppHandle,
+struct AppStateUpstream<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
 }
 
-impl SandboxUpstream for AppStateUpstream {
+impl<R: tauri::Runtime> SandboxUpstream for AppStateUpstream<R> {
     fn target(&self) -> Option<SandboxUpstreamTarget> {
         let state = self.app.state::<AppState>();
         let inner = state.inner.lock().ok()?;
-        let profile = {
-            let trimmed = inner.current_profile.trim();
-            if trimmed.is_empty() || trimmed == "default" {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        };
         Some(SandboxUpstreamTarget {
             api_base_url: inner.api_base_url.clone(),
             auth: inner.dashboard_auth(),
             connection_mode: inner.connection_mode,
-            profile,
+            epoch: Epoch::from(&*inner),
         })
     }
 
@@ -263,6 +254,18 @@ pub struct RunningPreviewSandbox {
 }
 
 impl RunningPreviewSandbox {
+    /// Headless harness equivalent of authenticated native issuance.
+    pub fn grant(&self, profile: &str, slug: &str, version: u64) -> AppResult<String> {
+        self.handle.artifacts.lock()?.grant(
+            Epoch::default(),
+            &ArtifactGrant {
+                profile: profile.into(),
+                slug: slug.into(),
+                version,
+            },
+        )
+    }
+
     pub fn handle(&self) -> &PreviewSandboxHandle {
         &self.handle
     }
@@ -308,8 +311,8 @@ pub fn generate_nonce() -> AppResult<String> {
 
 /// Synchronously bind `127.0.0.1:0` and spawn the loopback preview sandbox on
 /// Tauri's async runtime. Safe to call directly inside `tauri::Builder::setup`.
-pub fn start_for_app(
-    app: tauri::AppHandle,
+pub fn start_for_app<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     initial_pure_offline: bool,
 ) -> AppResult<PreviewSandboxHandle> {
     let std_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| {
@@ -322,12 +325,12 @@ pub fn start_for_app(
         .local_addr()
         .map_err(|error| AppError::Internal(format!("无法读取产物预览沙箱端口: {error}")))?
         .port();
-    let nonce = generate_nonce()?;
     let pure_offline = Arc::new(AtomicBool::new(initial_pure_offline));
     let handle = PreviewSandboxHandle {
         port,
         roots: Default::default(),
-        nonce,
+        artifacts: Default::default(),
+        attachments: Default::default(),
         pure_offline,
     };
 
@@ -369,12 +372,12 @@ pub async fn start_with_upstream<U: SandboxUpstream>(
         .local_addr()
         .map_err(|error| AppError::Internal(format!("无法读取产物预览沙箱端口: {error}")))?
         .port();
-    let nonce = generate_nonce()?;
     let pure_offline = Arc::new(AtomicBool::new(initial_pure_offline));
     let handle = PreviewSandboxHandle {
         port,
         roots: Default::default(),
-        nonce,
+        artifacts: Default::default(),
+        attachments: Default::default(),
         pure_offline,
     };
 
@@ -426,15 +429,7 @@ async fn serve_loop<U: SandboxUpstream>(
     }
 }
 
-/// Validated route components parsed from `/p/<nonce>/a/<slug>/v/<version>/<path>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedArtifactPath {
-    pub slug: String,
-    pub version: u64,
-    pub encoded_rel_path: String,
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -461,7 +456,7 @@ fn contains_raw_traversal_or_forbidden(raw_path: &str) -> bool {
         || lower.contains(".%2e")
 }
 
-fn is_safe_slug(slug: &str) -> bool {
+pub(crate) fn is_safe_slug(slug: &str) -> bool {
     if slug.is_empty() || slug.len() > 128 || slug == "." || slug == ".." || slug.contains("..") {
         return false;
     }
@@ -475,49 +470,20 @@ fn is_safe_slug(slug: &str) -> bool {
     chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
-/// Validate a sandbox URL path `/p/<nonce>/a/<slug>/v/<version>/<path>`.
-/// Returns `Err(StatusCode::FORBIDDEN)` for missing/invalid nonce or any path
-/// traversal (`..`, NUL, backslashes, encoded separators).
-pub fn parse_sandbox_path(
-    raw_path: &str,
-    expected_nonce: &str,
-) -> Result<ParsedArtifactPath, StatusCode> {
-    // Validate `/p/<nonce>/...` first so missing or wrong nonce is always 403.
-    let parts: Vec<&str> = raw_path.split('/').collect();
-    if parts.len() < 4 || !parts[0].is_empty() || parts[1] != "p" {
+// The path never chooses an upstream scope, including through legacy URLs.
+fn parse_sandbox_path(raw_path: &str) -> Result<(&str, String), StatusCode> {
+    let (nonce, rel) = raw_path
+        .strip_prefix("/p/")
+        .and_then(|p| p.split_once('/'))
+        .ok_or(StatusCode::FORBIDDEN)?;
+    if nonce.len() != 32
+        || !nonce.bytes().all(|b| b.is_ascii_hexdigit())
+        || contains_raw_traversal_or_forbidden(raw_path)
+    {
         return Err(StatusCode::FORBIDDEN);
     }
-    if !constant_time_eq(parts[2].as_bytes(), expected_nonce.as_bytes()) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    // Any traversal or forbidden characters anywhere in the path are always 403.
-    if contains_raw_traversal_or_forbidden(raw_path) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    if parts.len() < 8 || parts[3] != "a" || parts[5] != "v" {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
-    let raw_slug = parts[4];
-    let decoded_slug = urlencoding::decode(raw_slug).map_err(|_| StatusCode::FORBIDDEN)?;
-    if !is_safe_slug(&decoded_slug) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    let raw_version = parts[6];
-    if raw_version.is_empty() || !raw_version.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let version: u64 = raw_version
-        .parse()
-        .ok()
-        .filter(|v| *v >= 1)
-        .ok_or(StatusCode::BAD_REQUEST)?;
-
-    let mut encoded_segments = Vec::with_capacity(parts.len() - 7);
-    for raw_seg in &parts[7..] {
+    let mut encoded_segments = Vec::new();
+    for raw_seg in rel.split('/') {
         if raw_seg.is_empty() {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -533,22 +499,21 @@ pub fn parse_sandbox_path(
         {
             return Err(StatusCode::FORBIDDEN);
         }
+        if decoded.contains('%')
+            || (encoded_segments.is_empty() && matches!(decoded.as_ref(), "prof" | "a"))
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
         encoded_segments.push(urlencoding::encode(&decoded).into_owned());
     }
-
-    Ok(ParsedArtifactPath {
-        slug: decoded_slug.into_owned(),
-        version,
-        encoded_rel_path: encoded_segments.join("/"),
-    })
+    Ok((nonce, encoded_segments.join("/")))
 }
 
 fn valid_host(value: Option<&HeaderValue>, port: u16) -> bool {
     let Some(host) = value.and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    host.eq_ignore_ascii_case(&format!("127.0.0.1:{port}"))
-        || host.eq_ignore_ascii_case(&format!("localhost:{port}"))
+    host == format!("127.0.0.1:{port}")
 }
 
 /// Returns true when the Content-Type media type is `text/html`.
@@ -665,40 +630,58 @@ async fn handle_request<U: SandboxUpstream>(
     if request.uri().path().starts_with("/w/") {
         return Ok(workspace_http::serve(request, handle, upstream).await);
     }
-    if !valid_host(request.headers().get(HOST), handle.port()) {
+    let mut hosts = request.headers().get_all(HOST).iter();
+    if !valid_host(hosts.next(), handle.port())
+        || hosts.next().is_some()
+        || request
+            .uri()
+            .authority()
+            .is_some_and(|a| a.as_str() != format!("127.0.0.1:{}", handle.port()))
+    {
         return Ok(rejected_response(StatusCode::FORBIDDEN, "Forbidden host"));
     }
-
-    let raw_path = request.uri().path();
-    let parsed = match parse_sandbox_path(raw_path, handle.nonce()) {
-        Ok(parsed) => parsed,
-        Err(status) => {
-            let msg = match status {
-                StatusCode::FORBIDDEN => "Forbidden",
-                StatusCode::BAD_REQUEST => "Invalid artifact preview path",
-                _ => "Not Found",
-            };
-            return Ok(rejected_response(status, msg));
-        }
+    let reject = || rejected_response(StatusCode::FORBIDDEN, "Forbidden");
+    let Ok((nonce, relative)) = parse_sandbox_path(request.uri().path()) else {
+        return Ok(reject());
     };
-
+    if request.uri().query().is_some_and(|q| {
+        url::form_urlencoded::parse(q.as_bytes())
+            .any(|(key, _)| !matches!(key.as_ref(), "mode" | "theme"))
+    }) {
+        return Ok(reject());
+    }
+    let Some(target) = upstream.target() else {
+        return Ok(reject());
+    };
+    let Some(grant) = handle
+        .artifacts
+        .lock()
+        .ok()
+        .and_then(|mut r| r.resolve(target.epoch, nonce))
+    else {
+        return Ok(reject());
+    };
+    let mut origins = request.headers().get_all(ORIGIN).iter();
+    let origin = origins.next();
+    let opaque = origin.is_some_and(|o| o == "null");
+    if origins.next().is_some()
+        || origin.is_some_and(|o| !opaque && o.as_bytes() != handle.base_url().as_bytes())
+    {
+        return Ok(reject());
+    }
+    let allow_cors = opaque
+        && matches!(
+            request
+                .headers()
+                .get("sec-fetch-dest")
+                .and_then(|v| v.to_str().ok()),
+            Some("script" | "font" | "style" | "image" | "audio" | "video")
+        );
+    if opaque && !allow_cors {
+        return Ok(reject());
+    }
     let pure_offline = handle.pure_offline();
     let method = request.method().clone();
-
-    if method == Method::OPTIONS {
-        let mut response = sandbox_empty_response(StatusCode::NO_CONTENT, pure_offline);
-        response.headers_mut().insert(
-            ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, HEAD, OPTIONS"),
-        );
-        response.headers_mut().insert(
-            ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static(
-                "Range, If-Range, If-None-Match, If-Modified-Since, Content-Type",
-            ),
-        );
-        return Ok(response);
-    }
 
     if method != Method::GET && method != Method::HEAD {
         return Ok(sandbox_text_response(
@@ -708,13 +691,6 @@ async fn handle_request<U: SandboxUpstream>(
         ));
     }
 
-    let Some(target) = upstream.target() else {
-        return Ok(sandbox_text_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Hermes Core 尚未就绪",
-            pure_offline,
-        ));
-    };
     if target.api_base_url.trim().is_empty() {
         return Ok(sandbox_text_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -726,9 +702,9 @@ async fn handle_request<U: SandboxUpstream>(
     let upstream_url = format!(
         "{}/api/artifacts/{}/versions/{}/files/{}",
         target.api_base_url.trim_end_matches('/'),
-        urlencoding::encode(&parsed.slug),
-        parsed.version,
-        parsed.encoded_rel_path
+        urlencoding::encode(&grant.slug),
+        grant.version,
+        relative
     );
 
     let forwarded_headers = extract_forwarded_request_headers(request.headers());
@@ -743,7 +719,7 @@ async fn handle_request<U: SandboxUpstream>(
         &upstream_url,
         target.connection_mode,
         &target.auth,
-        target.profile.as_deref(),
+        &grant.profile,
         &forwarded_headers,
     )
     .await
@@ -779,7 +755,7 @@ async fn handle_request<U: SandboxUpstream>(
                     &upstream_url,
                     target.connection_mode,
                     &retry_auth,
-                    target.profile.as_deref(),
+                    &grant.profile,
                     &forwarded_headers,
                 )
                 .await
@@ -801,6 +777,7 @@ async fn handle_request<U: SandboxUpstream>(
     if method == Method::HEAD {
         let mut response = sandbox_empty_response(status, pure_offline);
         copy_safe_metadata_headers(&upstream_headers, response.headers_mut(), true);
+        apply_sandbox_security_headers(response.headers_mut(), pure_offline, allow_cors);
         return Ok(response);
     }
 
@@ -836,7 +813,7 @@ async fn handle_request<U: SandboxUpstream>(
         if let Ok(val) = HeaderValue::from_str(&len.to_string()) {
             response.headers_mut().insert(CONTENT_LENGTH, val);
         }
-        apply_sandbox_security_headers(response.headers_mut(), pure_offline, true);
+        apply_sandbox_security_headers(response.headers_mut(), pure_offline, allow_cors);
         return Ok(response);
     }
 
@@ -848,7 +825,7 @@ async fn handle_request<U: SandboxUpstream>(
     let mut response = Response::new(body);
     *response.status_mut() = status;
     copy_safe_metadata_headers(&upstream_headers, response.headers_mut(), true);
-    apply_sandbox_security_headers(response.headers_mut(), pure_offline, true);
+    apply_sandbox_security_headers(response.headers_mut(), pure_offline, allow_cors);
     Ok(response)
 }
 
@@ -893,7 +870,7 @@ async fn send_upstream_request(
     url: &str,
     mode: ConnectionMode,
     auth: &DashboardAuth,
-    profile: Option<&str>,
+    profile: &str,
     forwarded_headers: &[(HeaderName, HeaderValue)],
 ) -> Result<reqwest::Response, String> {
     let mut builder = match auth {
@@ -919,7 +896,7 @@ async fn send_upstream_request(
             let ticket = native
                 .mint_ticket(
                     crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
-                    profile,
+                    Some(profile),
                     Duration::from_secs(5),
                 )
                 .await
@@ -928,6 +905,7 @@ async fn send_upstream_request(
         }
         DashboardAuth::Unavailable | DashboardAuth::Token(None) | DashboardAuth::Oauth(_) => {}
     }
+    builder = builder.query(&[("profile", profile)]);
     for (name, value) in forwarded_headers {
         builder = builder.header(name.as_str(), value.as_bytes());
     }
@@ -965,17 +943,32 @@ fn copy_safe_metadata_headers(
 fn apply_sandbox_security_headers(
     headers: &mut hyper::HeaderMap,
     pure_offline: bool,
-    allow_cors_wildcard: bool,
+    allow_cors: bool,
 ) {
-    headers.insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(content_security_policy(pure_offline)),
-    );
+    let mime = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let policy =
+        if mime == "application/pdf" || (mime.starts_with("image/") && mime != "image/svg+xml") {
+            CSP_PASSIVE
+        } else {
+            content_security_policy(pure_offline)
+        };
+    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if allow_cors_wildcard {
-        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    if allow_cors {
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("null"),
+        );
     }
 }
 
@@ -1005,7 +998,7 @@ fn sandbox_empty_response(status: StatusCode, pure_offline: bool) -> Response<Sa
     let body: SandboxBody = Empty::new().map_err(|never| match never {}).boxed();
     let mut response = Response::new(body);
     *response.status_mut() = status;
-    apply_sandbox_security_headers(response.headers_mut(), pure_offline, true);
+    apply_sandbox_security_headers(response.headers_mut(), pure_offline, false);
     response
 }
 
@@ -1023,7 +1016,7 @@ fn sandbox_text_response(
         CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    apply_sandbox_security_headers(response.headers_mut(), pure_offline, true);
+    apply_sandbox_security_headers(response.headers_mut(), pure_offline, false);
     response
 }
 
@@ -1045,40 +1038,34 @@ mod tests {
     #[test]
     fn parse_sandbox_path_accepts_valid_routes() {
         let nonce = "0123456789abcdef0123456789abcdef";
-        let parsed = parse_sandbox_path(
-            "/p/0123456789abcdef0123456789abcdef/a/auto-ab12cd34ef56/v/2/charts/%E6%8A%A5%E5%91%8A%201.html",
-            nonce,
+        let (key, rel) = parse_sandbox_path(
+            "/p/0123456789abcdef0123456789abcdef/charts/%E6%8A%A5%E5%91%8A%201.html",
         )
         .unwrap();
-        assert_eq!(parsed.slug, "auto-ab12cd34ef56");
-        assert_eq!(parsed.version, 2);
-        assert_eq!(
-            parsed.encoded_rel_path,
-            "charts/%E6%8A%A5%E5%91%8A%201.html"
-        );
+        assert_eq!(key, nonce);
+        assert_eq!(rel, "charts/%E6%8A%A5%E5%91%8A%201.html");
     }
 
     #[test]
     fn parse_sandbox_path_rejects_bad_nonce_and_traversal() {
-        let nonce = "0123456789abcdef0123456789abcdef";
         for bad in [
             "/",
-            "/a/demo/v/1/index.html",
-            "/p/wrongnonce0000000000000000000000/a/demo/v/1/index.html",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/../secret.txt",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/sub/../../secret.txt",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/%2e%2e/secret.txt",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/%2E%2E%2Fsecret.txt",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/a\\b.txt",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/a%5cb.txt",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/a%00b.txt",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/./index.html",
-            "/p/0123456789abcdef0123456789abcdef/a/demo/v/1/sub//index.html",
+            "/index.html",
+            "/p/wrongnonce0000000000000000000000/index.html",
+            "/p/0123456789abcdef0123456789abcdef/../secret.txt",
+            "/p/0123456789abcdef0123456789abcdef/sub/../../secret.txt",
+            "/p/0123456789abcdef0123456789abcdef/%2e%2e/secret.txt",
+            "/p/0123456789abcdef0123456789abcdef/%2E%2E%2Fsecret.txt",
+            "/p/0123456789abcdef0123456789abcdef/a\\b.txt",
+            "/p/0123456789abcdef0123456789abcdef/a%5cb.txt",
+            "/p/0123456789abcdef0123456789abcdef/a%00b.txt",
+            "/p/0123456789abcdef0123456789abcdef/./index.html",
+            "/p/0123456789abcdef0123456789abcdef/sub//index.html",
             "/p/0123456789abcdef0123456789abcdef/a/../v/1/index.html",
             "/p/0123456789abcdef0123456789abcdef/a/bad%2fslug/v/1/index.html",
         ] {
             assert_eq!(
-                parse_sandbox_path(bad, nonce),
+                parse_sandbox_path(bad),
                 Err(StatusCode::FORBIDDEN),
                 "expected 403 for {bad}"
             );
@@ -1149,5 +1136,132 @@ mod tests {
         assert!(!is_html_content_type(Some("application/pdf")));
         assert!(!is_html_content_type(Some("text/plain; charset=utf-8")));
         assert!(!is_html_content_type(None));
+    }
+}
+
+#[cfg(test)]
+mod h310_regressions {
+    use super::*;
+    #[test]
+    fn synchronous_start_binds_before_returning() {
+        let app = tauri::test::mock_app();
+        app.manage(AppState::new());
+        let start = std::time::Instant::now();
+        let handle = start_for_app(app.handle().clone(), true).unwrap();
+        let elapsed = start.elapsed();
+        assert_ne!(handle.port(), 0);
+        assert!(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, handle.port())).is_err());
+        println!("Synchronous preview bind and dispatch: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn oauth_requests_use_the_granted_profile() {
+        use crate::oauth_session::{OauthSession, PersistedCookie};
+        use wiremock::{
+            matchers::{header, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let core = MockServer::start().await;
+        let session = OauthSession::new(&core.uri()).unwrap();
+        session.import_cookies(&[PersistedCookie {
+            name: "hermes_session_at".into(),
+            value: "fixture".into(),
+            expires_at_ms: None,
+        }]);
+        Mock::given(path("/api/artifacts/page/versions/2/files/index.html"))
+            .and(query_param("profile", "owner"))
+            .and(header("cookie", "hermes_session_at=fixture"))
+            .respond_with(ResponseTemplate::new(200).insert_header("content-type", "text/html"))
+            .expect(1)
+            .mount(&core)
+            .await;
+        let upstream = Arc::new(StaticUpstream::with_target(SandboxUpstreamTarget {
+            api_base_url: core.uri(),
+            auth: DashboardAuth::Oauth(Arc::new(session)),
+            connection_mode: ConnectionMode::Remote,
+            epoch: Epoch::default(),
+        }));
+        let server = start_with_upstream(upstream.clone(), false).await.unwrap();
+        let url = format!(
+            "{}/p/{}/index.html",
+            server.info().base_url,
+            server.grant("owner", "page", 2).unwrap()
+        );
+        assert_eq!(reqwest::get(&url).await.unwrap().status(), 200);
+        let mut changed = upstream.target().unwrap();
+        changed.epoch = Epoch(2, 3);
+        upstream.set_target(changed);
+        assert_eq!(reqwest::get(&url).await.unwrap().status(), 403);
+    }
+
+    #[test]
+    fn exact_host() {
+        assert!(!valid_host(
+            Some(&HeaderValue::from_static("localhost:1234")),
+            1234
+        ));
+    }
+
+    #[test]
+    fn no_wildcard_cors() {
+        let mut headers = hyper::HeaderMap::new();
+        apply_sandbox_security_headers(&mut headers, false, true);
+        assert_ne!(headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
+    }
+
+    #[test]
+    fn mime_policies() {
+        for mime in ["text/html", "image/svg+xml", "application/pdf", "image/png"] {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+            apply_sandbox_security_headers(&mut headers, false, false);
+            let csp = headers[CONTENT_SECURITY_POLICY].to_str().unwrap();
+            if matches!(mime, "text/html" | "image/svg+xml") {
+                assert!(csp.contains("sandbox allow-scripts allow-forms;"));
+            } else {
+                assert!(!csp.contains("script-src"));
+                assert!(csp.contains("object-src 'self'"));
+            }
+        }
+    }
+    #[tokio::test]
+    async fn cannot_change_artifact_or_profile() {
+        let core = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&core)
+            .await;
+        let upstream = Arc::new(StaticUpstream::new(core.uri(), Some("test".into())));
+        let sandbox = start_with_upstream(upstream.clone(), false).await.unwrap();
+        let info = sandbox.info();
+        let key = sandbox.grant("alpha", "demo", 1).unwrap();
+        let base = format!("{}/p/{key}", info.base_url);
+        let allowed = reqwest::get(format!("{base}/index.html")).await.unwrap();
+        assert_eq!(allowed.status(), 200);
+        let requests = core.received_requests().await.unwrap();
+        assert_eq!(requests[0].url.query(), Some("profile=alpha"));
+        assert_eq!(
+            requests[0].url.path(),
+            "/api/artifacts/demo/versions/1/files/index.html"
+        );
+        for origin in ["https://example.org", "null"] {
+            let res = reqwest::Client::new()
+                .get(format!("{base}/index.html"))
+                .header("Origin", origin)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 403);
+        }
+        for path in [
+            "a/other/v/1/index.html",
+            "a/demo/v/2/index.html",
+            "prof/other/index.html",
+            "index.html?profile=other",
+        ] {
+            let res = reqwest::get(format!("{base}/{path}")).await.unwrap();
+            assert!(matches!(res.status().as_u16(), 403 | 404));
+        }
+        assert_eq!(core.received_requests().await.unwrap().len(), 1);
     }
 }

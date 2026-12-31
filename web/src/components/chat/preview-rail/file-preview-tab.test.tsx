@@ -42,6 +42,7 @@ class ResizeObserverMock {
 type DesktopBridgeMock = {
   windowType: "tauri";
   request: ReturnType<typeof vi.fn>;
+  registerWorkspacePreviewRoot: ReturnType<typeof vi.fn>;
   readWorkspaceFile: ReturnType<typeof vi.fn>;
   writeWorkspaceFile: ReturnType<typeof vi.fn>;
   watchPreviewFile: ReturnType<typeof vi.fn>;
@@ -59,10 +60,11 @@ function installBridge(
   const bridge: DesktopBridgeMock = {
     windowType: "tauri",
     request: vi.fn(),
+    registerWorkspacePreviewRoot: vi.fn(async () => ({ baseUrl: "http://127.0.0.1:41000/w/test", nonce: "test" })),
     readWorkspaceFile: vi.fn(async ({ path }: { path: string }) => {
       const hit = files[path];
       if (!hit) throw new Error(`ENOENT: ${path}`);
-      return { ...hit };
+      return { ...hit, sha256: "baseline" };
     }),
     writeWorkspaceFile: vi.fn(async ({ path, content }: { path: string; content: string }) => {
       files[path] = {
@@ -71,7 +73,7 @@ function installBridge(
         binary: false,
         truncated: false,
       };
-      return { path };
+      return { path, sha256: "updated" };
     }),
     watchPreviewFile: vi.fn(async () => ({ watchId: "watch-1" })),
     stopPreviewFileWatch: vi.fn(async () => true),
@@ -102,6 +104,7 @@ function renderTab(
       <QueryClientProvider client={queryClient}>
         <ConfirmProvider>
           <FilePreviewTab
+            sessionId="session"
             workspaceRoot="/ws"
             filePath={filePath}
             onSelectFile={onSelectFile}
@@ -175,7 +178,7 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
       <Provider store={store}>
         <QueryClientProvider client={queryClient}>
           <ConfirmProvider>
-            <FilePreviewTab workspaceRoot="/ws" filePath="/ws/main.rs" onSelectFile={onSelectFile} />
+            <FilePreviewTab sessionId="session" workspaceRoot="/ws" filePath="/ws/main.rs" onSelectFile={onSelectFile} />
           </ConfirmProvider>
         </QueryClientProvider>
       </Provider>,
@@ -261,7 +264,8 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
     await waitFor(() => {
       expect(bridge.writeWorkspaceFile).toHaveBeenCalledWith({
         path: "/ws/win.ts",
-        root: "/ws",
+        grant: "test",
+        expectedSha256: "baseline",
         content: "const a = 1;\r\nconst b = 99;\r\n",
       });
     });

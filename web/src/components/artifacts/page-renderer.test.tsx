@@ -67,9 +67,9 @@ describe("PageRenderer one-click rich-text copy", () => {
   });
 
   it("P1-1: never reads arbitrary local absolute file paths embedded in artifact HTML and reports missingImages", async () => {
-    const readFileDataUrl = vi.fn(async () => "data:image/png;base64,AAAA");
-    (window as unknown as { hermesDesktop?: { readFileDataUrl: typeof readFileDataUrl } }).hermesDesktop = {
-      readFileDataUrl,
+    const readMediaDataUrl = vi.fn(async () => "data:image/png;base64,AAAA");
+    (window as unknown as { hermesDesktop?: { readMediaDataUrl: typeof readMediaDataUrl } }).hermesDesktop = {
+      readMediaDataUrl,
     };
     const written: Array<Record<string, Blob | Promise<Blob>>> = [];
     const write = vi.fn(async (items: Array<{ data: Record<string, Blob | Promise<Blob>> }>) => {
@@ -98,7 +98,7 @@ describe("PageRenderer one-click rich-text copy", () => {
       fireEvent.click(screen.getByTestId("page-rich-copy-btn"));
     });
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
-    expect(readFileDataUrl).not.toHaveBeenCalled();
+    expect(readMediaDataUrl).not.toHaveBeenCalled();
     expect(onNotice).toHaveBeenCalledWith("ok", expect.stringContaining("1 张图片未能内联"));
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop;
   });
@@ -120,6 +120,7 @@ describe("PageRenderer one-click rich-text copy", () => {
     const sandbox = {
       baseUrl: "http://127.0.0.1:43210",
       nonce: "0123456789abcdef0123456789abcdef",
+      profile: "default", slug: "p1", version: 1,
       pureOffline: true,
     };
     const { rerender } = render(
@@ -178,6 +179,7 @@ describe("PageRenderer one-click rich-text copy", () => {
           sandboxInfo={{
             baseUrl: "http://127.0.0.1:43210",
             nonce: "fedcba9876543210fedcba9876543210",
+            profile: "default", slug: "p-timeout", version: 1,
             pureOffline: true,
           }}
           onNotice={onNotice}

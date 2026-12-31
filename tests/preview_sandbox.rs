@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use hermes_agent_cn::commands::artifacts::{resolve_reveal_path, validate_artifact_browser_url};
 use hermes_agent_cn::preview_sandbox::{
-    start_with_upstream, StaticUpstream, CSP_NORMAL, CSP_OFFLINE,
+    start_with_upstream, StaticUpstream, CSP_NORMAL, CSP_OFFLINE, CSP_PASSIVE,
 };
 use hermes_agent_cn::ui_store;
 use pretty_assertions::assert_eq;
@@ -89,7 +89,10 @@ async fn wrong_or_missing_nonce_and_bad_host_return_403_without_hitting_upstream
     assert_eq!(res.status().as_u16(), 403);
 
     // DNS-rebinding Host header -> 403
-    let valid_path = format!("/p/{}/a/demo/v/1/index.html", info.nonce);
+    let valid_path = format!(
+        "/p/{}/index.html",
+        sandbox.grant("default", "demo", 1).unwrap()
+    );
     let (status, _) =
         send_raw_http_get(sandbox.handle().port(), "evil.example:80", &valid_path).await;
     assert_eq!(status, 403);
@@ -108,16 +111,16 @@ async fn path_traversal_variants_return_403_without_hitting_upstream() {
     let sandbox = start_with_upstream(upstream, false).await.unwrap();
     let port = sandbox.handle().port();
     let host = format!("127.0.0.1:{port}");
-    let nonce = sandbox.handle().nonce();
+    let nonce = sandbox.grant("default", "demo", 1).unwrap();
 
     let attacks = [
-        format!("/p/{nonce}/a/demo/v/1/../secret.txt"),
-        format!("/p/{nonce}/a/demo/v/1/sub/../../secret.txt"),
-        format!("/p/{nonce}/a/demo/v/1/%2e%2e/secret.txt"),
-        format!("/p/{nonce}/a/demo/v/1/%2E%2E%2Fsecret.txt"),
-        format!("/p/{nonce}/a/demo/v/1/sub%5csecret.txt"),
-        format!("/p/{nonce}/a/demo/v/1/sub\\secret.txt"),
-        format!("/p/{nonce}/a/demo/v/1/index.html%00.png"),
+        format!("/p/{nonce}/../secret.txt"),
+        format!("/p/{nonce}/sub/../../secret.txt"),
+        format!("/p/{nonce}/%2e%2e/secret.txt"),
+        format!("/p/{nonce}/%2E%2E%2Fsecret.txt"),
+        format!("/p/{nonce}/sub%5csecret.txt"),
+        format!("/p/{nonce}/sub\\secret.txt"),
+        format!("/p/{nonce}/index.html%00.png"),
         format!("/p/{nonce}/a/../v/1/index.html"),
         format!("/p/{nonce}/a/bad%2fslug/v/1/index.html"),
     ];
@@ -159,7 +162,11 @@ async fn csp_switches_live_between_normal_and_pure_offline_while_preserving_conn
     let upstream = Arc::new(StaticUpstream::new(core.uri(), Some("tok-live".into())));
     let sandbox = start_with_upstream(upstream, false).await.unwrap();
     let info = sandbox.info();
-    let url = format!("{}/p/{}/a/demo/v/1/app.js", info.base_url, info.nonce);
+    let url = format!(
+        "{}/p/{}/app.js",
+        info.base_url,
+        sandbox.grant("default", "demo", 1).unwrap()
+    );
     let client = http_client();
 
     // 1. Normal mode: allows whitelisted CDNs (incl. BootCDN + npmmirror) & connect-src 'self'
@@ -189,13 +196,10 @@ async fn csp_switches_live_between_normal_and_pure_offline_while_preserving_conn
         normal_res.headers().get("cache-control").unwrap(),
         "no-store"
     );
-    assert_eq!(
-        normal_res
-            .headers()
-            .get("access-control-allow-origin")
-            .unwrap(),
-        "*"
-    );
+    assert!(normal_res
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
     assert!(normal_res.headers().get("set-cookie").is_none());
     assert!(normal_res.headers().get("x-frame-options").is_none());
     assert_eq!(normal_res.text().await.unwrap(), "console.log('ok');");
@@ -247,8 +251,9 @@ async fn html_response_injects_non_intrusive_theme_bridge_without_clobbering_mar
     let sandbox = start_with_upstream(upstream, false).await.unwrap();
     let info = sandbox.info();
     let url = format!(
-        "{}/p/{}/a/page-1/v/3/index.html?mode=dark&theme=dark-modern",
-        info.base_url, info.nonce
+        "{}/p/{}/index.html?mode=dark&theme=dark-modern",
+        info.base_url,
+        sandbox.grant("default", "page-1", 3).unwrap()
     );
     let res = http_client().get(&url).send().await.unwrap();
     assert_eq!(res.status().as_u16(), 200);
@@ -276,8 +281,9 @@ async fn html_response_injects_non_intrusive_theme_bridge_without_clobbering_mar
 
     // HTML fragment without <head> injects right at document start.
     let frag_url = format!(
-        "{}/p/{}/a/page-1/v/3/fragment.html?mode=light&theme=light-modern",
-        info.base_url, info.nonce
+        "{}/p/{}/fragment.html?mode=light&theme=light-modern",
+        info.base_url,
+        sandbox.grant("default", "page-1", 3).unwrap()
     );
     let frag_res = http_client().get(&frag_url).send().await.unwrap();
     assert_eq!(frag_res.status().as_u16(), 200);
@@ -328,21 +334,24 @@ async fn png_and_pdf_range_binary_responses_stream_byte_for_byte_unmodified() {
 
     let png_res = client
         .get(format!(
-            "{}/p/{}/a/img-1/v/1/hero.png",
-            info.base_url, info.nonce
+            "{}/p/{}/hero.png",
+            info.base_url,
+            sandbox.grant("default", "img-1", 1).unwrap()
         ))
         .send()
         .await
         .unwrap();
     assert_eq!(png_res.status().as_u16(), 200);
     assert_eq!(png_res.headers().get("content-type").unwrap(), "image/png");
+    assert_eq!(png_res.headers()["content-security-policy"], CSP_PASSIVE);
     let got_png = png_res.bytes().await.unwrap();
     assert_eq!(got_png.as_ref(), png_bytes.as_slice());
 
     let pdf_res = client
         .get(format!(
-            "{}/p/{}/a/doc-1/v/2/report.pdf",
-            info.base_url, info.nonce
+            "{}/p/{}/report.pdf",
+            info.base_url,
+            sandbox.grant("default", "doc-1", 2).unwrap()
         ))
         .header("Range", "bytes=0-16")
         .send()
@@ -360,7 +369,7 @@ async fn png_and_pdf_range_binary_responses_stream_byte_for_byte_unmodified() {
     );
     assert_eq!(
         pdf_res.headers().get("content-security-policy").unwrap(),
-        CSP_NORMAL
+        CSP_PASSIVE
     );
     let got_pdf = pdf_res.bytes().await.unwrap();
     assert_eq!(got_pdf.as_ref(), pdf_slice.as_slice());
@@ -374,14 +383,12 @@ async fn open_artifact_in_browser_guard_and_ui_store_offline_persistence_work_en
     let info = sandbox.info();
 
     let valid_sandbox = format!(
-        "{}/p/{}/a/deck/v/1/index.html?mode=light&theme=light-modern",
-        info.base_url, info.nonce
+        "{}/p/{}/index.html?mode=light&theme=light-modern",
+        info.base_url,
+        sandbox.grant("default", "deck", 1).unwrap()
     );
-    assert_eq!(
-        validate_artifact_browser_url(&valid_sandbox, Some(&info)).unwrap(),
-        valid_sandbox
-    );
-    assert!(validate_artifact_browser_url("https://example.com/report", Some(&info)).is_ok());
+    assert!(validate_artifact_browser_url(&valid_sandbox).is_err());
+    assert!(validate_artifact_browser_url("https://example.com/report").is_ok());
 
     for blocked in [
         "file:///etc/passwd",
@@ -393,10 +400,14 @@ async fn open_artifact_in_browser_guard_and_ui_store_offline_persistence_work_en
             info.base_url,
             "f".repeat(32)
         ),
-        &format!("{}/p/{}/a/deck/v/1/../secret", info.base_url, info.nonce),
+        &format!(
+            "{}/p/{}/../secret",
+            info.base_url,
+            sandbox.grant("default", "deck", 1).unwrap()
+        ),
     ] {
         assert!(
-            validate_artifact_browser_url(blocked, Some(&info)).is_err(),
+            validate_artifact_browser_url(blocked).is_err(),
             "expected open_artifact_in_browser guard to block {blocked}"
         );
     }
@@ -416,4 +427,46 @@ async fn open_artifact_in_browser_guard_and_ui_store_offline_persistence_work_en
         std::fs::canonicalize(&artifact_file).unwrap()
     );
     assert!(resolve_reveal_path(home.path().join("missing.html").to_str().unwrap()).is_err());
+}
+
+#[tokio::test]
+async fn opaque_subresources_only_and_svg_sandbox_on_head_and_get() {
+    let core = MockServer::start().await;
+    Mock::given(path("/api/artifacts/demo/versions/1/files/picture.svg"))
+        .and(wiremock::matchers::query_param("profile", "alpha"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/svg+xml; charset=utf-8"),
+        )
+        .expect(2)
+        .mount(&core)
+        .await;
+    let server = start_with_upstream(Arc::new(StaticUpstream::new(core.uri(), None)), false)
+        .await
+        .unwrap();
+    let nonce = server.grant("alpha", "demo", 1).unwrap();
+    let url = format!("{}/p/{nonce}/picture.svg", server.info().base_url);
+    for method in [reqwest::Method::GET, reqwest::Method::HEAD] {
+        let res = http_client()
+            .request(method, &url)
+            .header("origin", "null")
+            .header("sec-fetch-dest", "image")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.headers()["access-control-allow-origin"], "null");
+        assert!(res.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("sandbox allow-scripts allow-forms;"));
+    }
+    let port = server.handle().port();
+    for host in [
+        format!("localhost:{port}"),
+        format!("127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}"),
+    ] {
+        let (status, _) = send_raw_http_get(port, &host, &format!("/p/{nonce}/picture.svg")).await;
+        assert!(matches!(status, 400 | 403));
+    }
 }

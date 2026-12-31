@@ -1,17 +1,13 @@
 //! Bounded workspace CSV/TSV preview.
 use crate::error::{AppError, AppResult};
-use crate::preview_sandbox::workspace::{private_dirs, resolve_within_root_strict, WorkspaceRoot};
+use crate::fs_guard::{resolve_within_root_strict, WorkspaceRoot};
 use serde::{Deserialize, Serialize};
-use std::{
-    borrow::Cow,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::{borrow::Cow, io::Read, path::Path};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabularInput {
-    pub root_path: String,
+    pub grant: String,
     pub rel_path: String,
     pub max_rows: Option<usize>,
 }
@@ -44,18 +40,17 @@ pub async fn read_tabular_preview(
     // too, including when a caller leaves the tab before parsing finishes.
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let slot = SLOTS.acquire().await.map_err(|_| AppError::NotReady)?;
-    let private = private_dirs(&state, "表格预览")?;
+    let root = crate::preview_sandbox::workspace::workspace(&state, &input.grant)?;
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        read_table(&input, &private)
+        read_table(&input, &root)
     })
     .await
     .map_err(|_| AppError::Internal("表格预览中断".into()))?
 }
 
-fn read_table(input: &TabularInput, private: &[PathBuf]) -> AppResult<TabularPreview> {
-    let root = WorkspaceRoot::checked(Path::new(&input.root_path), private)?;
-    let file = resolve_within_root_strict(&root, &input.rel_path)?;
+fn read_table(input: &TabularInput, root: &WorkspaceRoot) -> AppResult<TabularPreview> {
+    let file = resolve_within_root_strict(root, &input.rel_path)?.file;
     let too_large = || AppError::InvalidRequest("表格预览限 32 MB 以内的文件".into());
     let size = file.metadata()?.len();
     if size > MAX_FILE_BYTES {
@@ -250,11 +245,11 @@ mod tests {
         fs::write(dir.path().join(name), bytes).unwrap();
         read_table(
             &TabularInput {
-                root_path: dir.path().to_str().unwrap().into(),
+                grant: String::new(),
                 rel_path: name.into(),
                 max_rows,
             },
-            &[],
+            &WorkspaceRoot::checked(dir.path(), &[]).unwrap(),
         )
         .unwrap()
     }
@@ -370,11 +365,14 @@ mod tests {
             outside.path().to_str().unwrap(),
         ] {
             let input = TabularInput {
-                root_path: dir.path().to_str().unwrap().into(),
+                grant: String::new(),
                 rel_path: rel.into(),
                 max_rows: None,
             };
-            assert!(read_table(&input, &[]).is_err(), "{rel}");
+            assert!(
+                read_table(&input, &WorkspaceRoot::checked(dir.path(), &[]).unwrap()).is_err(),
+                "{rel}"
+            );
         }
     }
 }

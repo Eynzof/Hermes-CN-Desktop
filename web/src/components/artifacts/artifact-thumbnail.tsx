@@ -698,8 +698,7 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({ item, profile
   const activeProfile = useActiveProfileName();
   const ctxProfile = useContext(ArtifactOwnerProfileContext);
   const ownerProfile = profile?.trim() || ctxProfile?.trim() || activeProfile;
-  // Desktop loopback sandbox proxies only `activeProfile`; mask it whenever previewing another profile.
-  const effectiveSandboxInfo = ownerProfile === activeProfile ? sandboxInfo : null;
+  const effectiveSandboxInfo = sandboxInfo?.profile === ownerProfile ? sandboxInfo : null;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const inView = useInViewOnce(stageRef);
   const stageWidth = useContainerWidth(stageRef, item.kind === "page");

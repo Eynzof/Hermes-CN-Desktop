@@ -1,19 +1,13 @@
 // Right-rail rich preview (issue #233). Mirrors the Rust commands in
 // src/commands/preview.rs and the upstream Electron preload API.
 export interface ReadWorkspaceFileInput {
-  /**
-   * Absolute path, or relative to `root`. Must resolve inside `root` (or,
-   * when `root` is empty/stale, inside the user's home subtree).
-   */
   path: string;
-  /**
-   * Session workspace root; reads are confined to this directory. When it
-   * cannot be resolved, reads are confined to the home subtree instead.
-   */
-  root: string;
+  grant: string;
 }
 
 export interface FilePreview {
+  sha256?: string;
+  workspaceGrant?: { baseUrl: string; nonce: string };
   /** UTF-8 text content, when the file is textual. */
   text?: string;
   /** `data:<mime>;base64,...` for previewable images. */
@@ -33,16 +27,13 @@ export interface FilePreview {
   lossyUtf8?: boolean;
 }
 
-export interface WriteWorkspaceFileInput {
-  /** Absolute path, or relative to `root`. Must resolve inside `root`. */
-  path: string;
-  /** Session workspace root; writes are confined to this directory. */
-  root: string;
-  /** New UTF-8 file content. */
+export interface WriteWorkspaceFileInput extends ReadWorkspaceFileInput {
+  expectedSha256: string;
   content: string;
 }
 
 export interface WriteWorkspaceFileResult {
+  sha256: string;
   /** Canonical path actually written. */
   path: string;
 }

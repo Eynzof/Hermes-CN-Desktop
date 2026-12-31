@@ -174,11 +174,12 @@ export function createDemoDesktopBridge(
     },
 
     // Media & virtual workspace files
-    readFileDataUrl: async (path: string) => {
+    readAttachmentDataUrl: async (path: string) => {
       const found = store.mediaFiles.get(path);
       if (found) return found;
       throw new Error("演示媒体文件不存在");
     },
+    registerWorkspacePreviewRoot: async () => ({ baseUrl: "https://demo.invalid", nonce: "demo" }),
     readWorkspaceFile: async ({ path }) => {
       const resolved = store.resolveWorkspaceFile(path);
       if (!resolved) {
@@ -190,6 +191,7 @@ export function createDemoDesktopBridge(
         };
       }
       return {
+        sha256: resolved.content,
         text: resolved.content,
         byteSize: resolved.content.length,
         binary: false,
@@ -201,7 +203,7 @@ export function createDemoDesktopBridge(
         ? path.slice(DEMO_WORKSPACE_ROOT.length).replace(/^\/+/, "")
         : path.replace(/^\/+/, "");
       store.workspaceFiles.set(rel, content);
-      return { path: `${DEMO_WORKSPACE_ROOT}/${rel}` };
+      return { path: `${DEMO_WORKSPACE_ROOT}/${rel}`, sha256: content };
     },
     watchPreviewFile: async () => ({ watchId: "demo-watch-1" }),
     stopPreviewFileWatch: async () => true,
