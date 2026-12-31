@@ -8,6 +8,7 @@ import {
   type ContextInspector,
 } from "@/hooks/use-context-inventory";
 import { reloadMcp, useMcpServersFull, useSetMcpEnabled } from "@/hooks/use-mcp";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useBundledSkills, useSkills, useToggleSkill } from "@/hooks/use-skills";
 import { configurableToolset } from "@/lib/context-inventory";
 import { isRequiredCoreSkill } from "@/lib/required-skills";
@@ -24,6 +25,8 @@ export interface ItemToggle {
  */
 export function useContextToggles(inspector: ContextInspector, enabled: boolean) {
   const { profile } = inspector;
+  const activeProfile = useActiveProfileName();
+  const isCrossProfile = Boolean(profile && profile !== activeProfile);
   const qc = useQueryClient();
   const skills = useSkills(profile);
   const bundled = useBundledSkills(profile);
@@ -65,13 +68,13 @@ export function useContextToggles(inspector: ContextInspector, enabled: boolean)
       const row = configurableToolset(item, toolsets.data ?? []);
       return row ? toolsetToggle(row) : null;
     }
-    // MCP 的开关接口只管当前档案；别的档案的对话不给开关。
-    if (item.kind === "mcp_server" && !profile) {
+    // MCP 的开关接口只管当前档案；真正跨档案的对话不给就地开关。
+    if (item.kind === "mcp_server" && !isCrossProfile) {
       const server = servers.data?.find((row) => row.name === item.name);
       if (!server) return null;
       return make(item.id, server.enabled, async () => {
         await setMcp.mutateAsync({ name: server.name, enabled: !server.enabled });
-        await reloadMcp();
+        await reloadMcp(profile ?? activeProfile);
       });
     }
     return null;
@@ -80,5 +83,5 @@ export function useContextToggles(inspector: ContextInspector, enabled: boolean)
   const closedToolsets = (toolsets.data ?? [])
     .filter((row) => !row.enabled)
     .map((row) => ({ row, toggle: toolsetToggle(row) }));
-  return { toggleFor, closedToolsets, error };
+  return { toggleFor, closedToolsets, error, isCrossProfile };
 }

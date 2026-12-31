@@ -12,6 +12,7 @@ import type { ConnectionState } from "@/lib/gateway-client";
 import { imagePartFromSource } from "@/lib/message-images";
 import { notifyFromGatewayEvent } from "@/lib/notifications";
 import { resolvePersistentSessionId } from "@/lib/session-map";
+import { sessionProfileOf } from "@/lib/session-profile";
 import { getUiTurnStats, readUiValue, recordUiTurnStats, removeUiValue, stableTextHash, writeUiValue } from "@/lib/ui-store";
 import {
   countersFromGatewayUsage,
@@ -645,8 +646,9 @@ export function __resetTurnUsageBaselinesForTests(): void {
 
 async function previousSessionUsage(
   sessionId: string,
+  profile?: string,
 ): Promise<{ baseline: UsageCounters | null; hasRows: boolean }> {
-  const rows = await getUiTurnStats(sessionId);
+  const rows = await getUiTurnStats(sessionId, profile);
   let latest: { at: number; counters: UsageCounters } | null = null;
   for (const row of rows) {
     const counters = countersFromMetadata((row.metadata as Record<string, unknown> | undefined)?.sessionUsage);
@@ -663,22 +665,24 @@ async function resolveTurnUsage(
   turnIndex: number | undefined,
   rawUsage: unknown,
   rawTurnUsage: unknown,
+  profile?: string,
 ): Promise<{ turn: TurnUsage | null; current: UsageCounters | null }> {
   const current = countersFromGatewayUsage(rawUsage);
   const fromCore = turnUsageFromCore(rawTurnUsage);
   if (!fromCore && !current) return { turn: null, current: null };
-  let entry = sessionUsageBaselines.get(sessionId);
+  const baselineKey = profile ? `${profile}:${sessionId}` : sessionId;
+  let entry = sessionUsageBaselines.get(baselineKey);
   if (!entry || entry.messageId !== messageId) {
     let baseline = entry?.current ?? null;
     let fresh = false;
     if (!entry && !fromCore && current) {
-      const previous = await previousSessionUsage(sessionId);
+      const previous = await previousSessionUsage(sessionId, profile);
       baseline = previous.baseline;
       // 本地没有这个会话的任何记录、而且这是运行时里的第一条助手消息：全新会话。
       fresh = !previous.hasRows && turnIndex === 1;
     }
     entry = { messageId, baseline, current: current ?? entry?.current ?? ZERO_USAGE, fresh };
-    sessionUsageBaselines.set(sessionId, entry);
+    sessionUsageBaselines.set(baselineKey, entry);
   }
   if (fromCore) return { turn: fromCore, current };
   if (!current) return { turn: null, current: null };
@@ -718,17 +722,14 @@ function persistCompletedTurnStats(before: ChatSessionRuntime, runtime: ChatSess
   if (!message || !metadata) return;
 
   const persistentSessionId = resolvePersistentSessionId(event.session_id) ?? event.session_id;
+  const ownerProfile = runtime.ownerProfile?.trim() || sessionProfileOf(event.session_id) || sessionProfileOf(persistentSessionId);
   const payload = (event.payload ?? {}) as Record<string, unknown>;
   const timing = metadata.timing;
   const turnIndex = assistantTurnIndex(runtime, message.id);
   const gatewaySessionId = event.session_id;
   void (async () => {
     const { turn, current } = await resolveTurnUsage(
-      persistentSessionId,
-      message.id,
-      turnIndex,
-      payload.usage,
-      payload.turn_usage,
+      persistentSessionId, message.id, turnIndex, payload.usage, payload.turn_usage, ownerProfile,
     ).catch(() => ({ turn: null, current: null }));
     if (!turn && !current) return;
     // Older gateways may supply only one field. Full routes also survive
@@ -742,6 +743,7 @@ function persistCompletedTurnStats(before: ChatSessionRuntime, runtime: ChatSess
     await recordUiTurnStats({
       id: `${persistentSessionId}:${message.id}`,
       sessionId: persistentSessionId,
+      ...(ownerProfile ? { profile: ownerProfile } : {}),
       gatewaySessionId: gatewaySessionId === persistentSessionId ? undefined : gatewaySessionId,
       clientMessageId: message.id,
       turnIndex,

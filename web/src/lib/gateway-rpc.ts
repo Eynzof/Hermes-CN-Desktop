@@ -157,13 +157,16 @@ export async function requestExecSlashCommand(
 
 export async function requestCompletePath(
   word: string,
-  opts?: { sessionId?: string; cwd?: string },
+  opts?: { sessionId?: string; cwd?: string; profile?: string | null },
 ): Promise<SlashCompletionResult> {
   ensureGatewayRuntime();
   const params: { word: string; session_id?: string; cwd?: string; profile?: string } = { word };
   if (opts?.sessionId) {
     params.session_id = opts.sessionId;
-    const profile = sessionWireProfile(opts.sessionId);
+    const profile = sessionWireProfile(opts.sessionId, opts.profile ?? undefined);
+    if (profile) params.profile = profile;
+  } else {
+    const profile = wireProfile(opts?.profile);
     if (profile) params.profile = profile;
   }
   if (opts?.cwd) params.cwd = opts.cwd;

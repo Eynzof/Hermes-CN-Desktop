@@ -75,6 +75,8 @@ export interface PreviewRailSubagentTabProps {
 interface PreviewRailProps {
   /** Resolved session id; scopes the per-session selection. */
   sessionId: string;
+  /** Session owner profile (locks files, terminal, artifacts, and process logs to this profile). */
+  ownerProfile?: string;
   /** Session workspace root for file reads (may be empty). */
   workspaceRoot: string;
   /** Whether the right rail is logically open. Defaults to `Boolean(active)`. */
@@ -152,6 +154,7 @@ const TABS: Array<{
 
 export function PreviewRail({
   sessionId,
+  ownerProfile,
   workspaceRoot,
   open,
   instantClose = false,
@@ -480,6 +483,7 @@ export function PreviewRail({
             {!remote && displayPanel === "files" ? (
               <FilePreviewTab
                 sessionId={sessionId}
+                ownerProfile={ownerProfile}
                 workspaceRoot={workspaceRoot}
                 filePath={selection.filePath}
                 onSelectFile={(path) => patchSelection({ filePath: path })}
@@ -494,17 +498,20 @@ export function PreviewRail({
               />
             ) : null}
             {!remote && displayPanel === "terminal" ? (
-              <TerminalTab workspaceRoot={workspaceRoot} />
+              <TerminalTab workspaceRoot={workspaceRoot} profile={ownerProfile} />
             ) : null}
             {displayPanel === "logs" ? (
               <TraceTab
                 sessionId={sessionId}
+                ownerProfile={ownerProfile}
                 {...traceTab}
                 isWide={innerWidth >= 700}
                 onOpenSubagents={() => void setActive("subagents")}
               />
             ) : null}
-            {displayPanel === "artifacts" ? <ArtifactsTab sessionId={sessionId} /> : null}
+            {displayPanel === "artifacts" ? (
+              <ArtifactsTab sessionId={sessionId} profile={ownerProfile} />
+            ) : null}
             {displayPanel === "subagents" ? (
               <SubagentPanelContent
                 sessionId={subagentTab?.gatewaySessionId}

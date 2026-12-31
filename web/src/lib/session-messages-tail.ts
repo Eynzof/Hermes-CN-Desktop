@@ -287,5 +287,5 @@ export function prefetchSessionMessages(
       fetchJSON(withProfileQuery(`/api/sessions/${id}`, profile), { signal }, SessionDetail),
     staleTime: SESSION_MESSAGES_STALE_TIME_MS,
   });
-  prefetchSessionTurnStats(qc, id);
+  prefetchSessionTurnStats(qc, id, profile);
 }

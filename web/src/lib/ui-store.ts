@@ -734,11 +734,21 @@ export async function recordUiTurnStats(stats: UiTurnStats): Promise<void> {
   await bridge()?.uiStoreRecordTurnStats?.(stats).catch(() => {});
 }
 
-export async function getUiTurnStats(sessionId: string | undefined): Promise<UiTurnStats[]> {
+export async function getUiTurnStats(sessionId: string | undefined, profile?: string): Promise<UiTurnStats[]> {
   if (!sessionId) return [];
-  if (demoOverlay) return clone(demoOverlay.turnStats.filter((item) => item.sessionId === sessionId || item.gatewaySessionId === sessionId));
+  const cleanProfile = profile?.trim() || undefined;
+  if (demoOverlay) {
+    return clone(
+      demoOverlay.turnStats.filter(
+        (item) =>
+          (item.sessionId === sessionId || item.gatewaySessionId === sessionId) &&
+          (!cleanProfile || !item.profile || item.profile === cleanProfile),
+      ),
+    );
+  }
   try {
-    return await bridge()?.uiStoreGetTurnStats?.({ sessionId }) ?? [];
+    const input = cleanProfile ? { sessionId, profile: cleanProfile } : { sessionId };
+    return await bridge()?.uiStoreGetTurnStats?.(input) ?? [];
   } catch {
     return [];
   }

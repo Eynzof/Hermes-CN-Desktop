@@ -189,7 +189,11 @@ export function DetailRoute() {
   const conversationFontSizeMode = useAtomValue(conversationFontSizeAtom);
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
   const taskId = activeSessionId ?? urlTaskId;
-  const turnStats = useSessionTurnStats(taskId);
+  // 这个对话属于哪个档案。第一次渲染时记录可能还没写进去，先用链接上的 ?profile=。
+  // 同一个 id 可能在几个档案里（导入备份），运行时和续聊用的网关会话也按它挑。
+  const recordedProfile = useSessionProfile(resolvePersistentSessionId(taskId) ?? taskId);
+  const ownerProfile = routeProfile && urlTaskId === taskId ? routeProfile : recordedProfile;
+  const turnStats = useSessionTurnStats(taskId, ownerProfile);
 
   const timelineRef = useRef<(() => void) | null>(null);
   const timelinePinRef = useRef<(() => void) | null>(null);
@@ -211,7 +215,7 @@ export function DetailRoute() {
   } = gateway;
   const { data: modelOptionsCache } = useModelOptions();
   const activeProfile = useActiveProfileName();
-  const preview = useSessionPreviewPanel(activeProfile, resolvePersistentSessionId(urlTaskId));
+  const preview = useSessionPreviewPanel(ownerProfile, resolvePersistentSessionId(urlTaskId));
   const [dismissedConflictKey, setDismissedConflictKey] = useState<string | null>(null);
   const [switchingModel, setSwitchingModel] = useState(false);
   // 思考强度是每个对话自己的：先看刚在这个对话里选的，再看会话详情里存的，
@@ -232,10 +236,6 @@ export function DetailRoute() {
   const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
   const clearSettledDecisions = useSetAtom(clearSettledDecisionsForSessionAtom);
 
-  // 这个对话属于哪个档案。第一次渲染时记录可能还没写进去，先用链接上的 ?profile=。
-  // 同一个 id 可能在几个档案里（导入备份），运行时和续聊用的网关会话也按它挑。
-  const recordedProfile = useSessionProfile(resolvePersistentSessionId(taskId) ?? taskId);
-  const ownerProfile = routeProfile && urlTaskId === taskId ? routeProfile : recordedProfile;
   const {
     restSessionId,
     activeMappedGatewaySessionId,
@@ -597,7 +597,7 @@ export function DetailRoute() {
     skillsAvailable: true,
     includeSessionCommands: true,
   });
-  const isGitRepo = useWorkspaceGitStatus(effectiveWorkspace);
+  const isGitRepo = useWorkspaceGitStatus(effectiveWorkspace, ownerProfile);
   const prefillComposerText = useCallback(
     (text: string) => {
       setComposerPrefill((prefill) => ({
@@ -1196,8 +1196,8 @@ export function DetailRoute() {
   const openReviewPanel = useCallback(() => preview.select("review"), [preview]);
   const detailReview = useDetailReview({ sessionId: taskId, runtimeSessionId, workspaceRoot: effectiveWorkspace, busy: runtimeIsBusy, onOpenReviewPanel: openReviewPanel, onOpenCheckpoints: checkpoints.open, onAskAgentFix: prefillComposerText });
   const artifactChatContextValue = useMemo<ArtifactChatContextValue>(
-    () => ({ sessionId: restSessionId ?? taskId ?? undefined, sessionTitle: title, openArtifact: openChatArtifact }),
-    [openChatArtifact, restSessionId, taskId, title],
+    () => ({ sessionId: restSessionId ?? taskId ?? undefined, sessionTitle: title, profile: ownerProfile, openArtifact: openChatArtifact }),
+    [openChatArtifact, ownerProfile, restSessionId, taskId, title],
   );
 
   const chatBlobState = useChatBlobMotionState({
@@ -1384,12 +1384,13 @@ export function DetailRoute() {
                   completePath(word, {
                     sessionId: runtimeSessionId ?? undefined,
                     cwd: cwd || effectiveWorkspace || undefined,
+                    profile: ownerProfile,
                   }),
                 sessions: sessionsData?.sessions,
-                profile: activeProfile,
+                profile: ownerProfile,
                 agents: mentionAgents,
                 isGitRepo,
-                listWorkspaceEntries: listWorkspaceFsEntries,
+                listWorkspaceEntries: (dir) => listWorkspaceFsEntries(dir, ownerProfile),
                 disabled: runtimeIsBusy,
               }}
               contextUsage={contextUsage}
@@ -1406,6 +1407,7 @@ export function DetailRoute() {
         {taskId ? (
           <PreviewRail
             sessionId={taskId}
+            ownerProfile={ownerProfile}
             workspaceRoot={effectiveWorkspace}
             open={Boolean(preview.panel) && !checkpoints.isOpen}
             instantClose={checkpoints.isOpen}

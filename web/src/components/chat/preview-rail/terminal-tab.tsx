@@ -2,6 +2,7 @@ import { GlobalTerminalDock } from "@/components/console/global-terminal-dock";
 
 export interface TerminalTabProps {
   workspaceRoot?: string;
+  profile?: string;
 }
 
 /**
@@ -9,6 +10,12 @@ export interface TerminalTabProps {
  * workspace & shared persistent PTY pool as `/console` (zero bottom dock,
  * zero split, zero port scanner).
  */
-export function TerminalTab({ workspaceRoot }: TerminalTabProps) {
-  return <GlobalTerminalDock variant="rail" fallbackHomePath={workspaceRoot || null} />;
+export function TerminalTab({ workspaceRoot, profile }: TerminalTabProps) {
+  return (
+    <GlobalTerminalDock
+      variant="rail"
+      fallbackHomePath={workspaceRoot || null}
+      profile={profile}
+    />
+  );
 }

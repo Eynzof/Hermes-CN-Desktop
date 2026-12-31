@@ -2066,6 +2066,37 @@ mod auth_retry_tests {
         }
         crate::oauth_session::drop_session(&server.uri());
     }
+
+    #[test]
+    fn network_proxy_routes_are_host_level_and_never_append_profile_query() {
+        let mut master_hdr = std::collections::HashMap::new();
+        master_hdr.insert("X-Hermes-Profile".to_string(), "master".to_string());
+
+        for (route, verb) in [
+            ("/api/network-proxy", "GET"),
+            ("/api/network-proxy/status", "GET"),
+            ("/api/network-proxy/probe", "POST"),
+            ("/api/network-proxy/probe?target=xai", "POST"),
+            ("/api/network/proxy", "GET"),
+            ("/api/network/proxy/probe", "POST"),
+        ] {
+            assert!(
+                crate::process::gateway_control::is_host_level_route(route, Some(verb)),
+                "expected host-level route: {route}"
+            );
+            assert_eq!(
+                crate::process::gateway_control::native_grant_profile_with_headers(
+                    route,
+                    None,
+                    Some(verb),
+                    Some(&master_hdr),
+                )
+                .unwrap(),
+                (None, false),
+                "network proxy route must not pick up X-Hermes-Profile: {route}"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -2448,5 +2479,123 @@ mod native_retry_tests {
             )
             .expect("valid base64");
         assert_eq!(decoded, bom_payload);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn native_network_proxy_probe_omits_profile_query_under_non_default_profile() {
+        use crate::connection::ConnectionMode;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let master_home = base.join("profiles/master");
+        fs::create_dir_all(&master_home).unwrap();
+        let socket = base.join("gateway.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let app = tauri::test::mock_app();
+        let state = AppState::new();
+        let server = MockServer::start().await;
+        let endpoint = GatewayEndpoint {
+            profile_id: base.to_string_lossy().into_owned(),
+            instance_id: "owner".into(),
+            authority_epoch: 1,
+            runtime_protocol: 1,
+            api_origin: server.uri(),
+            capabilities: vec!["session-authority-v1".into()],
+            supervisor: String::new(),
+            control_home: None,
+            code_sha: None,
+            transport: None,
+        };
+        let expected_profile_id = endpoint.profile_id.clone();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = ConnectionMode::Managed;
+            inner.api_base_url = server.uri();
+            inner.hermes_home_base = base.to_string_lossy().into_owned();
+            inner.hermes_home = master_home.to_string_lossy().into_owned();
+            inner.current_profile = "master".to_string();
+            inner.native_gateway = Some(Arc::new(NativeGatewayClient::new(
+                endpoint,
+                None,
+                vec![],
+                vec![],
+            )));
+        }
+
+        let tickets = tokio::spawn(async move {
+            loop {
+                let (pipe, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(pipe);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["params"]["purpose"], "native-http");
+                assert_eq!(req["params"]["profile_id"], expected_profile_id);
+                let reply = serde_json::json!({
+                    "id": 1,
+                    "protocol": 1,
+                    "ok": true,
+                    "result": {
+                        "profile_id": req["params"]["profile_id"],
+                        "instance_id": "owner",
+                        "ticket": "host-ticket"
+                    }
+                });
+                stream
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("X-Hermes-Profile".to_string(), "master".to_string());
+
+        for (verb, route) in [
+            ("GET", "/api/network-proxy/status"),
+            ("POST", "/api/network-proxy/probe"),
+            ("GET", "/api/network/proxy"),
+            ("POST", "/api/network/proxy/probe"),
+        ] {
+            let _mock = Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(|req: &wiremock::Request| {
+                    if req.url.query_pairs().any(|(k, _)| k == "profile") {
+                        return ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                            "error": "profile_not_supported"
+                        }));
+                    }
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({ "ok": true }))
+                })
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+
+            let response = api_request_from_state_for_caller(
+                app.handle(),
+                ApiRequestInput {
+                    path: route.to_string(),
+                    method: Some(verb.to_string()),
+                    headers: Some(headers.clone()),
+                    body: if verb == "POST" {
+                        Some(r#"{"target":"duckduckgo"}"#.to_string())
+                    } else {
+                        None
+                    },
+                },
+                &state,
+                ApiCaller::NativeDesktop,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status, 200, "route={route}");
+        }
+
+        tickets.abort();
     }
 }

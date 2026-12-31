@@ -8,6 +8,8 @@ import type { ContextInventoryItem, ContextInventoryResult } from "@hermes/proto
 import { Button, Select } from "@hermes/shared-ui";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useConfig } from "@/hooks/use-config";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import {
   useContextInventory,
   useContextItemText,
@@ -94,9 +96,15 @@ function Overview({ data, detailed, inspector, busy, openGroup, setOpenGroup, on
   const groups = orderedGroups(data);
   const sum = groups.reduce((total, group) => total + group.tokens, 0);
   const share = (tokens: number) => `${layout.max > 0 ? Math.min(100, (tokens / layout.max) * 100) : 0}%`;
+  const activeProfile = useActiveProfileName();
+  const profileDisplay = useProfileDisplayResolver();
   const toggles = useContextToggles(inspector, detailed);
+  const isCrossProfile = Boolean(inspector.profile && inspector.profile !== activeProfile);
+  const crossProfileLabel = isCrossProfile && inspector.profile
+    ? profileDisplay.resolve(inspector.profile).label
+    : "";
   const toggleGroup = (id: string) => setOpenGroup(openGroup === id ? null : id);
-  const itemProps = { inspector, onView, toggleFor: toggles.toggleFor };
+  const itemProps = { inspector, activeProfile, onView, toggleFor: toggles.toggleFor };
 
   return (
     <div className={s.root}>
@@ -139,6 +147,15 @@ function Overview({ data, detailed, inspector, busy, openGroup, setOpenGroup, on
               <Collapsible open={open && expandable}>
                 <div className={s.detail}>
                   <p className={s.note}>{GROUP_NOTES[group.id]}</p>
+                  {isCrossProfile && group.id === "mcp" ? (
+                    <p className={s.note} data-testid="context-cross-profile-hint">
+                      当前对话属于档案「{crossProfileLabel}」，切换右上角档案后可在此开关或管理 MCP。
+                    </p>
+                  ) : isCrossProfile && group.id === "memory" ? (
+                    <p className={s.note} data-testid="context-cross-profile-hint">
+                      当前对话属于档案「{crossProfileLabel}」，切换右上角档案后可跳转对应的记忆或人格页面。
+                    </p>
+                  ) : null}
                   <ItemList items={items} {...itemProps} />
                   {group.id === "tools" ? <ClosedToolsets toggles={toggles} /> : null}
                 </div>
@@ -163,6 +180,11 @@ function Overview({ data, detailed, inspector, busy, openGroup, setOpenGroup, on
             <Collapsible open={openGroup === "deferred"}>
               <div className={s.detail}>
                 <p className={s.note}>这些工具只留了名字，用到时才把说明加载进来，所以没有算在已用里。</p>
+                {isCrossProfile && data.deferred.some((item) => item.kind === "mcp_server") ? (
+                  <p className={s.note} data-testid="context-cross-profile-hint">
+                    当前对话属于档案「{crossProfileLabel}」，切换右上角档案后可在此开关或管理 MCP。
+                  </p>
+                ) : null}
                 <ItemList items={[...data.deferred].sort((a, b) => b.tokens - a.tokens)} {...itemProps} />
               </div>
             </Collapsible>
@@ -209,6 +231,7 @@ function GroupRow({ id, label, hint, count, tokens, percent, open, onClick }: {
 
 interface ItemContext {
   inspector: ContextInspector;
+  activeProfile: string;
   onView: (item: ContextInventoryItem) => void;
   toggleFor: (item: ContextInventoryItem) => ItemToggle | null;
 }
@@ -228,11 +251,11 @@ function ItemList({ items, ...context }: { items: ContextInventoryItem[] } & Ite
   );
 }
 
-function ItemRow({ item, inspector, onView, toggleFor }: { item: ContextInventoryItem } & ItemContext) {
+function ItemRow({ item, inspector, activeProfile, onView, toggleFor }: { item: ContextInventoryItem } & ItemContext) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const title = contextItemTitle(item);
-  const route = contextItemRoute(item, inspector.profile);
+  const route = contextItemRoute(item, inspector.profile, activeProfile);
   const toggle = toggleFor(item);
   const tools = [...(item.tools ?? [])].sort((a, b) => b.tokens - a.tokens);
   return (

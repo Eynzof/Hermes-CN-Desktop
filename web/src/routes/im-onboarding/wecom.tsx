@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSetAtom } from "jotai";
 import { ChatSaveIcon } from "@hermes/icons";
 import type {
@@ -20,6 +20,7 @@ import {
   explainWecomFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
@@ -68,6 +69,25 @@ export function localizeWecomTest(
 }
 
 export function WecomRoute() {
+  const activeProfile = useActiveProfileName();
+  const [homeEpoch, setHomeEpoch] = useState(0);
+  const trackedRef = useRef<{ profile: string; home?: string }>({ profile: activeProfile });
+  if (trackedRef.current.profile !== activeProfile) {
+    trackedRef.current = { profile: activeProfile, home: undefined };
+  }
+  const onObservedHome = useCallback((home: string | undefined) => {
+    if (!home) return;
+    if (trackedRef.current.home && trackedRef.current.home !== home) {
+      trackedRef.current.home = home;
+      setHomeEpoch((n) => n + 1);
+    } else if (!trackedRef.current.home) {
+      trackedRef.current.home = home;
+    }
+  }, []);
+  return <WecomRouteInner key={`${activeProfile}:${homeEpoch}`} onObservedHome={onObservedHome} />;
+}
+
+function WecomRouteInner({ onObservedHome }: { onObservedHome: (home: string | undefined) => void }) {
   const gatewayStart = useGatewayStartControl();
   const clearWecomSession = useSetAtom(wecomSessionAtom);
   const statusQuery = useStatus();
@@ -92,6 +112,9 @@ export function WecomRoute() {
   });
 
   const { stateQuery, flow, pollResult, status, credential, latestSave } = onboarding;
+  useEffect(() => {
+    onObservedHome(stateQuery.data?.hermesHome);
+  }, [onObservedHome, stateQuery.data?.hermesHome]);
   const busy = runtime.isRemote() || onboarding.busy;
   const { state: saveState } = latestSave;
   const openToAll = stateQuery.data?.openToAll ?? null;

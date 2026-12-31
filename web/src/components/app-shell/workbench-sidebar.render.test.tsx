@@ -39,6 +39,7 @@ import {
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 
 const state = vi.hoisted(() => ({
+  activeProfile: "default",
   sessions: [] as SessionSummary[],
   prefetch: vi.fn(),
   archiveMutate: vi.fn(),
@@ -100,7 +101,7 @@ vi.mock("@/hooks/use-session-branch", () => ({
   }),
 }));
 vi.mock("@/hooks/use-profiles", () => ({
-  useActiveProfileName: () => "default",
+  useActiveProfileName: () => state.activeProfile,
 }));
 
 import { WorkbenchSidebar } from "./workbench-sidebar";
@@ -180,6 +181,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
   afterEach(() => {
     cleanup();
     resetStores();
+    state.activeProfile = "default";
     state.sessions = [];
     state.prefetch.mockReset();
     state.archiveMutate.mockReset();
@@ -1030,5 +1032,46 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
 
     const idleRow = container.querySelector('[data-session-id="s-bg-idle"]') as HTMLElement;
     expect(idleRow.querySelector('[data-testid="session-roster-badge"]')).toBeNull();
+  });
+
+  it("H320 Item 6: 多档案切至非默认档案时，非默认会话（含文件夹内）仍常显档案标识，默认档案留白", () => {
+    state.activeProfile = "master";
+    setProfileCustomLabel("master", "马库斯");
+    const folder = createSessionFolder({ name: "核心课题", color: "violet", icon: "spark" })!;
+    assignSessionToFolder("m-folder", folder.id, "master");
+    state.sessions = [
+      row("d-1", "默认档案历史会话", "default"),
+      row("m-1", "马库斯的普通对话", "master"),
+      row("m-folder", "文件夹里的马库斯对话", "master"),
+    ];
+
+    const { container } = renderSidebar();
+
+    // Default profile session stays blank (no noise) even when activeProfile === "master".
+    const defaultRow = container.querySelector('[data-session-id="d-1"]') as HTMLElement;
+    expect(defaultRow).not.toBeNull();
+    expect(defaultRow.querySelector('[data-profile-badge="true"]')).toBeNull();
+    expect(screen.queryByTitle(/档案 default|档案 默认档案/)).toBeNull();
+
+    // Non-default sessions (both ungrouped and inside folders) ALWAYS show the profile badge!
+    const masterRow = container.querySelector('[data-session-id="m-1"]') as HTMLElement;
+    const masterBadge = masterRow.querySelector('[data-profile-badge="true"]') as HTMLElement;
+    expect(masterBadge).not.toBeNull();
+    expect(masterBadge.textContent).toBe("马库斯");
+    expect(masterBadge.getAttribute("title")).toBe("档案 马库斯 (master)");
+    expect(masterBadge.closest('[data-hide-on-hover="true"]')).toBeNull();
+
+    const folderRow = container.querySelector('[data-session-id="m-folder"]') as HTMLElement;
+    const folderBadge = folderRow.querySelector('[data-profile-badge="true"]') as HTMLElement;
+    expect(folderBadge).not.toBeNull();
+    expect(folderBadge.textContent).toBe("马库斯");
+  });
+
+  it("H320 Item 6: 单档案（仅 default）下不展示任何档案标识", () => {
+    state.activeProfile = "default";
+    state.sessions = [row("d-only-1", "普通默认会话", "default")];
+
+    const { container } = renderSidebar();
+    expect(container.querySelector('[data-profile-badge="true"]')).toBeNull();
   });
 });

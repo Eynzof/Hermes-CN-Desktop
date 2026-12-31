@@ -1,12 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
+import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
 import { FsListResponse } from "@hermes/protocol";
 
-export function useFsList(path: string, options?: { enabled?: boolean }) {
+export function useFsList(path: string, options?: { enabled?: boolean; profile?: string }) {
+  const profile = options?.profile?.trim() || undefined;
   return useQuery({
-    queryKey: ["fs-list", path],
+    queryKey: ["fs-list", profile ?? "", path],
     queryFn: ({ signal }) =>
-      fetchJSON(`/api/fs/list?path=${encodeURIComponent(path)}`, { signal }, FsListResponse),
+      fetchJSON(
+        withProfileQuery(`/api/fs/list?path=${encodeURIComponent(path)}`, profile),
+        { signal },
+        FsListResponse,
+      ),
     enabled: options?.enabled ?? true,
     staleTime: 0,
     refetchOnWindowFocus: false,

@@ -57,9 +57,13 @@ function browserRowNote(row: ToolsetProviderRow): string {
 }
 
 export function BrowserSettingsRoute() {
-  const navigate = useNavigate();
   const profile = useActiveProfileName();
-  const { data: config, isLoading: configLoading } = useConfig();
+  return <BrowserSettingsRouteInner key={profile} profile={profile} />;
+}
+
+function BrowserSettingsRouteInner({ profile }: { profile: string }) {
+  const navigate = useNavigate();
+  const { data: config, isLoading: configLoading } = useConfig(true, profile);
   const { data: envVars } = useEnvVars();
   const { data: toolsets } = useToolsets(runtime.isBackendReady(), profile);
   const browserToolset = useToolsetConfig("browser", runtime.isBackendReady(), profile);
