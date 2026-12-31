@@ -2,7 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useSearchParams } from "react-router-dom";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { DEFAULT_PREVIEW_PANEL, normalizePreviewPanel, PREVIEW_PANEL_QUERY_KEY, type PreviewPanel } from "@/lib/preview-rail";
-import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { readUiValue, removeUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 import { recordFeatureUsed, type TelemetryFeatureId } from "@/lib/telemetry-features";
 
 const PREVIEW_PANEL_FEATURE: Partial<Record<PreviewPanel, TelemetryFeatureId>> = {
@@ -25,7 +25,11 @@ export function useSessionPreviewPanel(profile: string, sessionId?: string) {
     const raw = readUiValue<PreviewPanel | null>(key, null);
     return raw === null ? null : normalizePreviewPanel(raw);
   };
-  const saved = useSyncExternalStore(subscribeUiStore, read, read);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => (key ? subscribeUiKey(key, onStoreChange) : () => {}),
+    [key],
+  );
+  const saved = useSyncExternalStore(subscribe, read, read);
   const panel = fromUrl === null ? saved : normalizePreviewPanel(fromUrl);
 
   // A direct link is an explicit request to open this tab in this conversation.

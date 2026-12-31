@@ -603,5 +603,38 @@ describe("send-transition", () => {
       );
       expect(getActiveBubbleFlight()).toBeNull();
     });
+
+    it("recordDetailComposerDeparture reads last item from the active TimelinePool slot, not an earlier hidden slot", () => {
+      const chatColumn = document.createElement("div");
+      chatColumn.dataset.part = "chat-column";
+
+      const hiddenSlot = document.createElement("div");
+      hiddenSlot.dataset.poolActive = "false";
+      hiddenSlot.innerHTML =
+        '<div data-part="timeline-scroll"><div data-part="timeline-item"><div data-message-id="hidden-msg"></div></div></div>';
+      const hiddenItem = hiddenSlot.querySelector<HTMLElement>('[data-part="timeline-item"]')!;
+      hiddenItem.getBoundingClientRect = () => makeRect({ top: 100, left: 40, width: 500, height: 40 });
+
+      const activeSlot = document.createElement("div");
+      activeSlot.dataset.poolActive = "true";
+      activeSlot.innerHTML =
+        '<div data-part="timeline-scroll"><div data-part="timeline-item"><div data-message-id="active-msg"></div></div></div>';
+      const activeItem = activeSlot.querySelector<HTMLElement>('[data-part="timeline-item"]')!;
+      activeItem.getBoundingClientRect = () => makeRect({ top: 420, left: 40, width: 500, height: 60 });
+
+      const box = document.createElement("div");
+      box.getBoundingClientRect = () => makeRect({ top: 680, left: 260, width: 760, height: 112 });
+
+      chatColumn.append(hiddenSlot, activeSlot, box);
+      document.body.appendChild(chatColumn);
+      try {
+        expect(recordDetailComposerDeparture({ sessionId: "s-active-pool", boxEl: box, textareaEl: null })).toBe(true);
+        const snap = consumeBubbleDepartureSnapshot("detail", ["s-active-pool"]);
+        expect(snap?.prevTimelineItemId).toBe("active-msg");
+        expect(snap?.prevTimelineItemBottom).toBe(480);
+      } finally {
+        chatColumn.remove();
+      }
+    });
   });
 });

@@ -6,6 +6,7 @@ import { resolvePersistentSessionId } from "@/lib/session-map";
 import {
   flushDebouncedUiWrites,
   peekUiValue,
+  registerBeforeUiFlush,
   uiStoreGeneration,
   writeUiValue,
   writeUiValueDebounced,
@@ -13,6 +14,7 @@ import {
 
 export const READ_ANCHORS_STORAGE_KEY = "hermes.session-read-anchors.v1";
 const MAX_STORED_ANCHORS = 200;
+const ANCHOR_CAPTURE_DEBOUNCE_MS = 180;
 const ANCHOR_WRITE_DEBOUNCE_MS = 320;
 const BOTTOM_THRESHOLD_PX = 16;
 const UNREAD_DIVIDER_LEAD_PX = 48;
@@ -156,8 +158,8 @@ export function writeSessionReadAnchor(
   };
   const next = pruneAnchorMap(map);
   return options.immediate
-    ? writeUiValue(READ_ANCHORS_STORAGE_KEY, next)
-    : writeUiValueDebounced(READ_ANCHORS_STORAGE_KEY, next, ANCHOR_WRITE_DEBOUNCE_MS);
+    ? writeUiValue(READ_ANCHORS_STORAGE_KEY, next, { notifyGlobal: false, skipClone: true })
+    : writeUiValueDebounced(READ_ANCHORS_STORAGE_KEY, next, ANCHOR_WRITE_DEBOUNCE_MS, { notifyGlobal: false, skipClone: true });
 }
 
 export function recordUnreadVisit(
@@ -307,7 +309,20 @@ export function captureViewportReadAnchor(
   let lastVisibleId: string | null = null;
 
   if (hasViewportRect && items.length > 0) {
-    for (const item of items) {
+    // Binary search for the first timeline item whose bottom enters the viewport (O(log N)),
+    // then walk only the visible slice and stop immediately past viewport bottom.
+    let lo = 0;
+    let hi = items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (items[mid]!.getBoundingClientRect().bottom <= viewportRect.top) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    for (let i = lo; i < items.length; i += 1) {
+      const item = items[i]!;
       const id = item.dataset.messageId;
       if (!id) continue;
       const rect = item.getBoundingClientRect();
@@ -319,6 +334,8 @@ export function captureViewportReadAnchor(
       }
       if (relTop <= viewportRect.height) {
         lastVisibleId = id;
+      } else {
+        break;
       }
     }
   }
@@ -420,6 +437,9 @@ export function useTimelineReadAnchor({
   const pendingPlacementRef = useRef<OpenPlacement | null>(null);
   const programmaticPlacementRef = useRef<{ top: number; userInteracted: boolean } | null>(null);
   const lastValidAnchorRef = useRef<{ key: string; anchor: SessionReadAnchor } | null>(null);
+  const pendingCaptureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCaptureRef = useRef(false);
+  const lastScrollActivityAtRef = useRef(0);
   const userMessageCountAtVisitRef = useRef<number | null>(null);
   const lastReadIdRef = useRef<string | null>(null);
   const prevActiveRef = useRef(active);
@@ -462,7 +482,16 @@ export function useTimelineReadAnchor({
     };
   }, [active, containerRef]);
 
+  const cancelPendingCapture = useCallback(() => {
+    pendingCaptureRef.current = false;
+    if (pendingCaptureTimerRef.current !== null) {
+      clearTimeout(pendingCaptureTimerRef.current);
+      pendingCaptureTimerRef.current = null;
+    }
+  }, []);
+
   const flushCachedAnchor = useCallback(() => {
+    cancelPendingCapture();
     const cached = lastValidAnchorRef.current;
     if (shouldBlockAnchorPersistence(cached?.key)) {
       lastValidAnchorRef.current = null;
@@ -472,10 +501,11 @@ export function useTimelineReadAnchor({
       writeSessionReadAnchor(cached.key, cached.anchor, { immediate: true });
     }
     flushDebouncedUiWrites();
-  }, []);
+  }, [cancelPendingCapture]);
 
   const persistCurrentAnchor = useCallback(
     (immediate = false) => {
+      cancelPendingCapture();
       if (!activeRef.current || !anchorKey || shouldBlockAnchorPersistence(anchorKey)) return;
       const viewport = containerRef.current;
       const content = messagesRef.current;
@@ -488,8 +518,40 @@ export function useTimelineReadAnchor({
       lastValidAnchorRef.current = { key: anchorKey, anchor: captured };
       writeSessionReadAnchor(anchorKey, captured, { immediate });
     },
-    [anchorKey, containerRef, messagesRef],
+    [anchorKey, cancelPendingCapture, containerRef, messagesRef],
   );
+
+  // Flush any deferred scroll-anchor capture right before ui-store flushes (unload/profile switch/tests),
+  // ONLY while this timeline pane is still active (never re-measuring a deactivated trimmed TimelinePool DOM).
+  useEffect(() => {
+    if (!active) return;
+    return registerBeforeUiFlush(() => {
+      if (activeRef.current && pendingCaptureRef.current) {
+        persistCurrentAnchor(false);
+      }
+    });
+  }, [active, persistCurrentAnchor]);
+
+  const scheduleDeferredCapture = useCallback(() => {
+    if (!activeRef.current || !anchorKey || shouldBlockAnchorPersistence(anchorKey)) return;
+    pendingCaptureRef.current = true;
+    lastScrollActivityAtRef.current = Date.now();
+    if (pendingCaptureTimerRef.current !== null) return;
+    const run = () => {
+      pendingCaptureTimerRef.current = null;
+      if (!activeRef.current || !pendingCaptureRef.current) {
+        pendingCaptureRef.current = false;
+        return;
+      }
+      const remaining = ANCHOR_CAPTURE_DEBOUNCE_MS - (Date.now() - lastScrollActivityAtRef.current);
+      if (remaining > 12) {
+        pendingCaptureTimerRef.current = setTimeout(run, remaining);
+        return;
+      }
+      persistCurrentAnchor(false);
+    };
+    pendingCaptureTimerRef.current = setTimeout(run, ANCHOR_CAPTURE_DEBOUNCE_MS);
+  }, [anchorKey, persistCurrentAnchor]);
 
   const dismissUnreadDivider = useCallback(() => {
     programmaticPlacementRef.current = null;
@@ -689,9 +751,13 @@ export function useTimelineReadAnchor({
           }
         }
       }
-      persistCurrentAnchor(immediate);
+      if (immediate) {
+        persistCurrentAnchor(true);
+      } else {
+        scheduleDeferredCapture();
+      }
     },
-    [active, containerRef, dismissUnreadDivider, persistCurrentAnchor, unreadDividerMessageId],
+    [active, containerRef, dismissUnreadDivider, persistCurrentAnchor, scheduleDeferredCapture, unreadDividerMessageId],
   );
 
   return {

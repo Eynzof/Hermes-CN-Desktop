@@ -558,8 +558,19 @@ export function startFloatingScrollbars(): () => void {
 
   const onTransitionEnd = (e: TransitionEvent) => {
     if (!GEOMETRY_TRANSITION_RE.test(e.propertyName)) return;
-    if (e.target instanceof Element && e.target.classList.contains(FLOATING_SCROLLBAR_THUMB_CLASS)) return;
-    onResize();
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (target.classList.contains(FLOATING_SCROLLBAR_THUMB_CLASS)) return;
+    let anyAffected = false;
+    for (const b of bars) {
+      if (!b.el) continue;
+      if (b.el.contains(target) && target !== b.el) continue;
+      if (e.propertyName === "transform" && !target.contains(b.el)) continue;
+      if (!target.contains(b.el) && target.closest("[data-no-floating-scrollbar]")) continue;
+      anyAffected = true;
+      invalidate(b);
+    }
+    if (anyAffected) clearExcluded();
   };
 
   document.addEventListener("pointerover", onPointerOver, { passive: true });

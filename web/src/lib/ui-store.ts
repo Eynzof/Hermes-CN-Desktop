@@ -71,17 +71,19 @@ interface DebouncedEntry {
 }
 
 const debouncedWrites = new Map<string, DebouncedEntry>();
+const beforeFlushHooks = new Set<() => void>();
 let unloadFlushInstalled = false;
 
-function notify(key?: string): void {
-  listeners.forEach((listener) => listener());
-  if (key !== undefined) {
-    keyListeners.get(key)?.forEach((listener) => listener());
-    return;
-  }
-  keyListeners.forEach((set) => {
-    set.forEach((listener) => listener());
-  });
+export interface WriteUiValueOptions { notifyGlobal?: boolean; skipClone?: boolean; }
+export function registerBeforeUiFlush(hook: () => void): () => void {
+  beforeFlushHooks.add(hook);
+  return () => { beforeFlushHooks.delete(hook); };
+}
+
+function notify(key?: string, notifyGlobal = true): void {
+  if (notifyGlobal || key === undefined) listeners.forEach((listener) => listener());
+  if (key !== undefined) { keyListeners.get(key)?.forEach((listener) => listener()); return; }
+  keyListeners.forEach((set) => { set.forEach((listener) => listener()); });
 }
 
 function bridge() {
@@ -236,6 +238,7 @@ function cancelDebouncedKey(key: string): void {
 
 /** Flush any pending debounced UI store writes immediately (used on blur/send/unload/flushUiStore). */
 export function flushDebouncedUiWrites(): void {
+  if (beforeFlushHooks.size > 0) for (const hook of Array.from(beforeFlushHooks)) { try { hook(); } catch {} }
   if (debouncedWrites.size === 0) return;
   const entries = Array.from(debouncedWrites.entries());
   debouncedWrites.clear();
@@ -577,11 +580,11 @@ export async function flushUiStore(): Promise<void> {
   if (lastWriteError) { const error = lastWriteError; lastWriteError = undefined; throw error; }
 }
 
-export function writeUiValue(key: string, value: unknown): boolean {
+export function writeUiValue(key: string, value: unknown, options?: WriteUiValueOptions): boolean {
   if (!canMutateUiStore()) { console.warn(`[ui-store] Rejected write for "${key}" while store state is "${storeState}"`); return false; }
   cancelDebouncedKey(key);
-  (demoOverlay ? demoOverlay.kv : kvCache)[key] = clone(value);
-  notify(key);
+  (demoOverlay ? demoOverlay.kv : kvCache)[key] = options?.skipClone ? value : clone(value);
+  notify(key, options?.notifyGlobal ?? true);
   void commitPersistedKey(key, "set", value, activeStoreProfile(), true);
   return true;
 }
@@ -628,11 +631,11 @@ export function patchUiCacheOnly(updates?: Record<string, unknown>, removals?: r
 
 export function hasNativeUiKvPersistence(): boolean { return typeof bridge()?.uiStoreSetKv === "function"; }
 
-export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): boolean {
+export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250, options?: WriteUiValueOptions): boolean {
   if (!canMutateUiStore()) { console.warn(`[ui-store] Rejected debounced write for "${key}" while store state is "${storeState}"`); return false; }
   cancelDebouncedKey(key);
-  (demoOverlay ? demoOverlay.kv : kvCache)[key] = clone(value);
-  notify(key);
+  (demoOverlay ? demoOverlay.kv : kvCache)[key] = options?.skipClone ? value : clone(value);
+  notify(key, options?.notifyGlobal ?? true);
   ensureUnloadFlush();
   const ownerGeneration = generation;
   const ownerProfile = activeStoreProfile();

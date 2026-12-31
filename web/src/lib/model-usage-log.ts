@@ -1,4 +1,4 @@
-import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { readUiValue, removeUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 
 // Records every model selection so the picker can surface "recently used"
 // without a server round-trip. UI SQLite-backed; the per-renderer subscriber
@@ -154,7 +154,7 @@ export function rankRecentModels(
 // (record/forget) can stay in any context.
 export function subscribeModelUsage(listener: () => void): () => void {
   subscribers.add(listener);
-  const unsubscribe = subscribeUiStore(listener);
+  const unsubscribe = subscribeUiKey(STORAGE_KEY, listener);
   return () => {
     subscribers.delete(listener);
     unsubscribe();

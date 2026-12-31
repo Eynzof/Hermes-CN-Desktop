@@ -716,6 +716,18 @@ describe("startFloatingScrollbars", () => {
     transition(y, "transform");
     transition(host, "opacity");
     transition(host, "background-color");
+    // Unrelated sibling overlay transitions (e.g. TurnNavigator ticks) & inner descendants must not trigger reflows.
+    const navOverlay = document.createElement("div");
+    navOverlay.setAttribute("data-no-floating-scrollbar", "");
+    const tick = document.createElement("span");
+    navOverlay.append(tick);
+    host.append(navOverlay);
+    transition(tick, "width");
+    transition(tick, "transform");
+    const innerBtn = document.createElement("button");
+    pane.firstElementChild?.append(innerBtn);
+    transition(innerBtn, "width");
+    transition(innerBtn, "transform");
     expect(rafQueue).toHaveLength(0);
     transition(host, "width");
     transition(host, "flex-basis");

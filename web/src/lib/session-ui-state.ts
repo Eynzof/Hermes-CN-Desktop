@@ -1,5 +1,5 @@
 import { runtime } from "@/lib/runtime";
-import { readUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 import { parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { explicitProfile, launchProfile } from "@/lib/session-profile";
 
@@ -208,9 +208,11 @@ export function pinEntrySessionId(entry: string): string {
 export function subscribeSessionUiStateChanges(listener: () => void): () => void {
   const onEvent = () => listener();
   window.addEventListener(SESSION_UI_STATE_CHANGED_EVENT, onEvent);
-  const unsubscribe = subscribeUiStore(listener);
+  const unsubTitles = subscribeUiKey(SESSION_TITLE_OVERRIDES_STORAGE_KEY, listener);
+  const unsubPinned = subscribeUiKey(PINNED_SESSION_IDS_STORAGE_KEY, listener);
   return () => {
     window.removeEventListener(SESSION_UI_STATE_CHANGED_EVENT, onEvent);
-    unsubscribe();
+    unsubTitles();
+    unsubPinned();
   };
 }

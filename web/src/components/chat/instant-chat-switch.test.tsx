@@ -157,6 +157,27 @@ describe("H124/H160 tail pagination, old-Core fallback, and prewarm", () => {
     expect(reconciled.messages[83]?.id).toBe(124);
     expect(reconciled.pagination?.next_cursor).toBe("cur-41");
     expect(reconciled.pagination?.oldest_id).toBe(41);
+
+    // Also preserves older ui_messages prefix alongside raw messages when both carry ui_messages.
+    const makeUi = (start: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const id = start + idx;
+        return {
+          id: `ui-${id}`,
+          sessionId: "s-bg",
+          role: (id % 2 === 0 ? "assistant" : "user") as "user" | "assistant",
+          createdAt: 1_700_000_000 + id,
+          status: "complete" as const,
+          parts: [{ type: "text" as const, text: `ui body ${id}` }],
+        };
+      });
+    const reconciledWithUi = reconcileRefetchedTail(
+      { ...existing, ui_messages: makeUi(41, 80) },
+      { ...freshTail, ui_messages: makeUi(85, 40) },
+    );
+    expect(reconciledWithUi.ui_messages).toHaveLength(84);
+    expect(reconciledWithUi.ui_messages?.[0]?.id).toBe("ui-41");
+    expect(reconciledWithUi.ui_messages?.[83]?.id).toBe("ui-124");
   });
 
   it("falls back safely on old Core full responses without pagination metadata", () => {
