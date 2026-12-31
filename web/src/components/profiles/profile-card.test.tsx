@@ -1,6 +1,7 @@
 import type { ProfileSummary } from "@hermes/protocol";
 import ReactDOMServer from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { __resetProfileCustomLabelsForTests } from "@/lib/profile-display";
 import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
 import { ASSISTANT_AVATAR_KEY, ASSISTANT_DISPLAY_NAME_KEY } from "@/stores/ui";
@@ -90,5 +91,47 @@ describe("ProfileCard", () => {
     expect(html).toContain(">Claudia</span>");
     expect(html).toContain(">default</span>");
     expect(html).toContain(`src="${avatar}"`);
+
+    // P2-1: SSR / cross-test ui-store resets must immediately sync without stale Jotai atom state
+    __resetUiStoreForTests({
+      [ASSISTANT_DISPLAY_NAME_KEY]: "Nova",
+      [ASSISTANT_AVATAR_KEY]: "",
+    });
+    const afterReset = renderCard({
+      profile: { ...profile, name: "default", is_default: true },
+    });
+    expect(afterReset).toContain(">Nova</span>");
+    expect(afterReset).not.toContain(">Claudia</span>");
+    expect(afterReset).not.toContain(`src="${avatar}"`);
+  });
+
+  it("P2-1: useProfileDisplayResolver stays synchronized across SSR renders and ui-store resets", () => {
+    const avatar = "data:image/png;base64,iVBORw0KGgo=";
+    function ResolverProbe() {
+      const { resolve } = useProfileDisplayResolver();
+      const info = resolve("default");
+      return (
+        <div
+          data-label={info.label}
+          data-avatar={info.avatarAgent?.avatarDataUrl ?? ""}
+        />
+      );
+    }
+
+    __resetUiStoreForTests({
+      [ASSISTANT_DISPLAY_NAME_KEY]: "Claudia",
+      [ASSISTANT_AVATAR_KEY]: avatar,
+    });
+    const first = ReactDOMServer.renderToStaticMarkup(<ResolverProbe />);
+    expect(first).toContain('data-label="Claudia"');
+    expect(first).toContain(`data-avatar="${avatar}"`);
+
+    __resetUiStoreForTests({
+      [ASSISTANT_DISPLAY_NAME_KEY]: "Nova",
+      [ASSISTANT_AVATAR_KEY]: "",
+    });
+    const second = ReactDOMServer.renderToStaticMarkup(<ResolverProbe />);
+    expect(second).toContain('data-label="Nova"');
+    expect(second).toContain('data-avatar=""');
   });
 });

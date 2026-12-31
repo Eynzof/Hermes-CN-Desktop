@@ -259,4 +259,52 @@ describe("profile-display localization", () => {
       blob: undefined,
     });
   });
+
+  it("rejects unsafe assistantAvatarDataUrl payloads (svg+xml, https, file, javascript, html, control chars)", () => {
+    const unsafePayloads = [
+      "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+",
+      "https://evil.test/avatar.png",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4=",
+      "data:image/png;base64,QUFB\nQQ==",
+    ];
+
+    for (const payload of unsafePayloads) {
+      const fromOpt = resolveProfileDisplay("default", {
+        assistantDisplayName: "Claudia",
+        assistantAvatarDataUrl: payload,
+      });
+      expect(fromOpt.avatarAgent).toBeUndefined();
+
+      writeUiValue(ASSISTANT_AVATAR_KEY, payload);
+      const fromStore = resolveProfileDisplay("default", {
+        assistantDisplayName: "Claudia",
+      });
+      expect(fromStore.avatarAgent).toBeUndefined();
+    }
+  });
+
+  it("ignores default 'Hermes' displayName on a default bot when label is also 'Hermes'", () => {
+    const defaultBot = {
+      name: "default",
+      label: "Hermes",
+      displayName: "Hermes",
+      hasAvatar: false,
+    };
+
+    const withCustomAssistant = resolveProfileDisplay("default", {
+      bots: [defaultBot],
+      assistantDisplayName: "Claudia",
+    });
+    expect(withCustomAssistant.label).toBe("Claudia");
+    expect(withCustomAssistant.source).toBe("assistant");
+
+    const withoutCustomAssistant = resolveProfileDisplay("default", {
+      bots: [defaultBot],
+      assistantDisplayName: "Hermes",
+    });
+    expect(withoutCustomAssistant.label).toBe("默认档案");
+    expect(withoutCustomAssistant.source).toBe("default");
+  });
 });

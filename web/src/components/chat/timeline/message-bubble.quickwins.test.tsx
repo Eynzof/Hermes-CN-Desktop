@@ -369,7 +369,21 @@ describe("MessageBubble P1-A quick wins", () => {
     expect(css).toContain(".copyCluster:hover .richCopyReveal");
     expect(css).toContain(".copyCluster:focus-within .richCopyReveal");
     expect(css).toContain('.richCopyReveal[data-active="true"]');
-    expect(css).toMatch(/@media\s*\(hover:\s*none\)/);
+    // Specificity guard (P1-2): [data-active="true"] under hover/focus-within and @media (hover: none)
+    // must outrank the 120px hover/focus rule so status notices ("2 张图片未能内联" / error) are never clipped.
+    const hoverRuleIndex = css.indexOf(".copyCluster:hover .richCopyReveal,");
+    const activeHoverIndex = css.indexOf('.copyCluster:hover .richCopyReveal[data-active="true"]');
+    const activeFocusIndex = css.indexOf('.copyCluster:focus-within .richCopyReveal[data-active="true"]');
+    expect(hoverRuleIndex).toBeGreaterThan(-1);
+    expect(activeHoverIndex).toBeGreaterThan(hoverRuleIndex);
+    expect(activeFocusIndex).toBeGreaterThan(hoverRuleIndex);
+    const activeRuleBlock = css.slice(activeHoverIndex).match(/\{[^}]*\}/)?.[0] ?? "";
+    expect(activeRuleBlock).toContain("max-width: 400px;");
+
+    const touchBlock = css.match(/@media\s*\(hover:\s*none\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(touchBlock).toContain(".copyCluster:hover .richCopyReveal");
+    expect(touchBlock).toContain(".copyCluster:focus-within .richCopyReveal");
+    expect(touchBlock).toContain("max-width: 400px;");
     expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.richCopyReveal/);
     vi.unstubAllGlobals();
   });

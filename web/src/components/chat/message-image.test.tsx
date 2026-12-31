@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaProfileContext, MessageImage } from "./message-image";
@@ -126,5 +128,8 @@ describe("MessageImage original image copy", () => {
     const dragEvent = new Event("dragstart", { bubbles: true, cancelable: true });
     img.dispatchEvent(dragEvent);
     expect(dragEvent.defaultPrevented).toBe(true);
+
+    const css = fs.readFileSync(path.resolve(import.meta.dirname, "message-image.module.css"), "utf8");
+    expect(css).toContain("-webkit-user-drag: none;");
   });
 });

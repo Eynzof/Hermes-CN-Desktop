@@ -247,7 +247,9 @@
   pointer-events: auto;
 }
 
-.richCopyReveal[data-active="true"] {
+.copyCluster .richCopyReveal[data-active="true"],
+.copyCluster:hover .richCopyReveal[data-active="true"],
+.copyCluster:focus-within .richCopyReveal[data-active="true"] {
   max-width: 400px;
   padding-left: 8px;
   opacity: 1;
@@ -255,7 +257,9 @@
 }
 
 @media (hover: none) {
-  .copyCluster .richCopyReveal {
+  .copyCluster .richCopyReveal,
+  .copyCluster:hover .richCopyReveal,
+  .copyCluster:focus-within .richCopyReveal {
     max-width: 400px;
     padding-left: 8px;
     opacity: 1;

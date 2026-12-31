@@ -3,8 +3,8 @@ import {
   ASSISTANT_AVATAR_KEY,
   ASSISTANT_DISPLAY_NAME_KEY,
   DEFAULT_ASSISTANT_DISPLAY_NAME,
-  normalizeAssistantAvatarDataUrl,
   normalizeAssistantDisplayName,
+  normalizeRasterImageDataUrl,
 } from "@/stores/ui";
 import type { Agent, RosterProfile } from "@/lib/bots/roster";
 
@@ -153,7 +153,7 @@ function resolveCustomAssistantAvatar(explicit: string | null | undefined): stri
     explicit !== undefined
       ? explicit
       : readUiValue<string>(ASSISTANT_AVATAR_KEY, "");
-  return normalizeAssistantAvatarDataUrl(raw);
+  return normalizeRasterImageDataUrl(raw);
 }
 
 export function setProfileCustomLabel(slug: string, label: string): void {
@@ -231,9 +231,10 @@ function botDisplayLabelOf(bot: ProfileBotMeta | Agent | RosterProfile, slug: st
   if ("label" in bot && typeof bot.label === "string" && bot.label.trim()) {
     const label = bot.label.trim();
     // Ignore default fallback "Hermes" for `default` profile unless explicitly titled in meta/displayName.
-    if (slug === DEFAULT_PROFILE_SLUG && label === "Hermes") {
+    if (slug === DEFAULT_PROFILE_SLUG && label === DEFAULT_ASSISTANT_DISPLAY_NAME) {
       if ("displayName" in bot && typeof bot.displayName === "string" && bot.displayName.trim()) {
-        return bot.displayName.trim();
+        const displayName = bot.displayName.trim();
+        return displayName === DEFAULT_ASSISTANT_DISPLAY_NAME ? "" : displayName;
       }
       return "";
     }

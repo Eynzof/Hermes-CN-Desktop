@@ -4,6 +4,11 @@
   max-width: 100%;
 }
 
+.imageWrap a,
+.imageWrap img {
+  -webkit-user-drag: none;
+}
+
 .copyImageBtn {
   position: absolute;
   top: 8px;

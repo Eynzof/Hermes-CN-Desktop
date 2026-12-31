@@ -89,4 +89,45 @@ describe("智能体头像", () => {
     expect(useAgentAvatarMock).toHaveBeenCalledWith(null);
     expect(getByTestId("avatar-url").textContent).toBe(inlineAvatar);
   });
+
+  it("拒绝非法 avatarDataUrl（svg+xml / https / file / javascript / data:text/html / 控制字符），直接回退团子且不发起多余网络查询", () => {
+    const unsafeUrls = [
+      "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+",
+      "https://evil.test/avatar.png",
+      "http://evil.test/avatar.png",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+      "data:image/png;base64,QUFB\nQQ==",
+    ];
+
+    for (const unsafeUrl of unsafeUrls) {
+      useAgentAvatarMock.mockClear();
+      const { container, unmount } = render(
+        <AgentAvatar
+          agent={{ name: "default", label: "Claudia", hasAvatar: true, avatarDataUrl: unsafeUrl }}
+          size={32}
+        />,
+      );
+      expect(useAgentAvatarMock).toHaveBeenCalledWith(null);
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.querySelector("[data-blob]")?.getAttribute("data-blob")).toBe(blobIdOf("default"));
+      unmount();
+
+      useAgentAvatarMock.mockClear();
+      function Probe() {
+        const url = useAgentAvatarUrl({
+          name: "default",
+          label: "Claudia",
+          hasAvatar: true,
+          avatarDataUrl: unsafeUrl,
+        });
+        return <span data-testid="unsafe-url">{url ?? ""}</span>;
+      }
+      const probe = render(<Probe />);
+      expect(useAgentAvatarMock).toHaveBeenCalledWith(null);
+      expect(probe.getByTestId("unsafe-url").textContent).toBe(agentBlobAvatarUrl({ name: "default" }));
+      probe.unmount();
+    }
+  });
 });
