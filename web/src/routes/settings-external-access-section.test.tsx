@@ -329,14 +329,17 @@ describe("ExternalAccessSection (H287-web)", () => {
 
     renderSection();
     await screen.findByTestId("external-access-openai-card");
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("external_access_status", { profile: "default" }, undefined);
+    });
 
     const portInput = screen.getByLabelText("监听端口");
     // Out-of-range ports (< 1024 or > 65535) disable Save and show immediate inline range hint.
     fireEvent.change(portInput, { target: { value: "80" } });
-    expect(screen.getByTestId("openai-port-error").textContent).toContain("1024–65535");
+    expect((await screen.findByTestId("openai-port-error")).textContent).toContain("1024–65535");
     expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
     fireEvent.change(portInput, { target: { value: "99999" } });
-    expect(screen.getByTestId("openai-port-error").textContent).toContain("1024–65535");
+    expect((await screen.findByTestId("openai-port-error")).textContent).toContain("1024–65535");
     expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
 
     fireEvent.change(portInput, { target: { value: "8742" } });

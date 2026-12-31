@@ -1,8 +1,0 @@
-node_modules/
-test-results/
-playwright-report/
-results.json
-junit.xml
-.env
-secrets/
-__pycache__/

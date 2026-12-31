@@ -1,13 +1,12 @@
 # End-to-end suite: real web UI -> real Core backend -> local fake model.
 #
 # Single-slot workflow to avoid multiplying runner queue demand.
-# - On PRs targeting `main`: runs automatically when labeled `ci:e2e` OR when
-#   high-risk layout/shell/E2E/gateway-client paths change (unless the exact PR
-#   head tree already passed verified local E2E via `hermes/local-e2e`).
-# - On PRs targeting `release/**`, `push: main` (newest merge only), and
-#   `workflow_dispatch`: runs automatically.
-# - On `push: main`: skips early when `hermes/local-e2e` already recorded a
-#   verified pass for the exact merged Git tree.
+# - On PRs targeting `main` and on `push: main`: runs the fast Core Smoke suite
+#   (browserless protocol smoke + 5 core business-loop specs) when triggered by
+#   high-risk layout/shell/E2E/gateway-client paths or the `ci:e2e` label,
+#   unless the exact tree already passed verified local E2E via `hermes/local-e2e`.
+# - On PRs targeting `release/**`, PRs labeled `ci:e2e:full`, and manual
+#   `workflow_dispatch` (default `suite: full`): runs the full Playwright suite.
 name: web-e2e
 
 on:
@@ -17,6 +16,14 @@ on:
     branches: [main, "release/**"]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: "E2E suite to run (full = all specs, smoke = protocol + 5 core specs)"
+        type: choice
+        default: full
+        options:
+          - full
+          - smoke
 
 permissions:
   contents: read
@@ -31,6 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_e2e: ${{ steps.gate.outputs.run_e2e }}
+      suite: ${{ steps.gate.outputs.suite }}
       reason: ${{ steps.gate.outputs.reason }}
     steps:
       - name: Checkout target commit
@@ -49,29 +57,35 @@ jobs:
           TARGET_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: node scripts/ci-tree-status.mjs check --context hermes/local-e2e --sha "$TARGET_SHA"
 
-      - name: Decide whether full Playwright E2E must run
+      - name: Decide whether Playwright E2E must run and which suite
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_SUITE: ${{ inputs.suite }}
           HAS_E2E_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e') }}
+          HAS_E2E_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e:full') }}
           LOCAL_E2E_SKIP: ${{ steps.dedupe.outputs.skip }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            suite="${INPUT_SUITE:-full}"
             echo "run_e2e=true" >> "$GITHUB_OUTPUT"
-            echo "reason=workflow_dispatch" >> "$GITHUB_OUTPUT"
+            echo "suite=$suite" >> "$GITHUB_OUTPUT"
+            echo "reason=workflow_dispatch-$suite" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [ "$EVENT_NAME" = "push" ]; then
             if [ "$LOCAL_E2E_SKIP" = "true" ]; then
               echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+              echo "suite=smoke" >> "$GITHUB_OUTPUT"
               echo "reason=local-e2e-tree-dedupe" >> "$GITHUB_OUTPUT"
             else
               echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+              echo "suite=smoke" >> "$GITHUB_OUTPUT"
               echo "reason=push-main" >> "$GITHUB_OUTPUT"
             fi
             exit 0
@@ -79,12 +93,21 @@ jobs:
 
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$BASE_REF" != "main" ]; then
             echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "suite=full" >> "$GITHUB_OUTPUT"
             echo "reason=release-branch-pr" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$HAS_E2E_FULL_LABEL" = "true" ]; then
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "suite=full" >> "$GITHUB_OUTPUT"
+            echo "reason=ci-e2e-full-label" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [ "$HAS_E2E_LABEL" = "true" ]; then
             echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "suite=smoke" >> "$GITHUB_OUTPUT"
             echo "reason=ci-e2e-label" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -94,6 +117,7 @@ jobs:
           matched="$(printf '%s\n' "$changed_files" | grep -E "$high_risk_re" || true)"
           if [ -z "$matched" ]; then
             echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+            echo "suite=smoke" >> "$GITHUB_OUTPUT"
             echo "reason=non-high-risk-pr" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -103,9 +127,11 @@ jobs:
           if [ "$LOCAL_E2E_SKIP" = "true" ]; then
             echo "Exact PR head tree already verified by hermes/local-e2e; skipping duplicate cloud E2E."
             echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+            echo "suite=smoke" >> "$GITHUB_OUTPUT"
             echo "reason=high-risk-pr-local-e2e-dedupe" >> "$GITHUB_OUTPUT"
           else
             echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "suite=smoke" >> "$GITHUB_OUTPUT"
             echo "reason=high-risk-paths" >> "$GITHUB_OUTPUT"
           fi
 
@@ -114,9 +140,6 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
-    env:
-      # Wander-Memory is hidden in the 0.9.x/1.0.x release line, so its spec is off.
-      WANDER_MEMORY_E2E: "false"
     defaults:
       run:
         working-directory: Hermes-CN-Desktop
@@ -130,30 +153,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Eynzof/Hermes-CN-Core
-          # Pin the runtime this desktop release ships with (1.0 -> v1.0.3-cn.16);
-          # Core main is not the backend the release line talks to.
-          ref: runtime-v1.0.3-cn.16
+          # Pin the latest published stable Core runtime (currently v1.0.3-cn.17;
+          # bump when the next stable runtime tag is published).
+          ref: runtime-v1.0.3-cn.17
           path: Hermes-CN-Core
-
-      - name: Verify Wander-Memory access is configured
-        if: env.WANDER_MEMORY_E2E == 'true'
-        env:
-          WANDER_MEMORY_DEPLOY_KEY: ${{ secrets.WANDER_MEMORY_DEPLOY_KEY }}
-        run: |
-          if [ -z "$WANDER_MEMORY_DEPLOY_KEY" ]; then
-            echo "::error::WANDER_MEMORY_DEPLOY_KEY is not configured"
-            exit 1
-          fi
-
-      - name: Checkout Wander-Memory backend
-        if: env.WANDER_MEMORY_E2E == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: Wander-Minds/Wander-Memory
-          ref: efea8c6b0ea8c16cf1593082a93905acd7a055e3
-          path: Wander-Memory
-          ssh-key: ${{ secrets.WANDER_MEMORY_DEPLOY_KEY }}
-          persist-credentials: false
 
       - uses: pnpm/action-setup@v4
         with:
@@ -167,12 +170,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: Hermes-CN-Desktop/pnpm-lock.yaml
 
-      - name: Set up Python for Wander-Memory
-        if: env.WANDER_MEMORY_E2E == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
         with:
           version: "0.13.5"
@@ -181,14 +178,6 @@ jobs:
       - name: Install Core from its lockfile
         working-directory: Hermes-CN-Core
         run: uv sync --locked --extra all
-
-      - name: Install Wander-Memory (Python) into .venv
-        if: env.WANDER_MEMORY_E2E == 'true'
-        working-directory: Wander-Memory
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install -U pip
-          .venv/bin/pip install -e .
 
       - name: Install desktop deps
         run: pnpm install --frozen-lockfile
@@ -239,8 +228,15 @@ jobs:
           done
           node e2e/harness/protocol-smoke.mjs
 
-      - name: Playwright E2E
-        run: pnpm --filter @hermes/e2e test
+      - name: Playwright E2E (${{ needs.prepare.outputs.suite || 'smoke' }})
+        env:
+          E2E_SUITE: ${{ needs.prepare.outputs.suite || 'smoke' }}
+        run: |
+          if [ "$E2E_SUITE" = "full" ]; then
+            pnpm --filter @hermes/e2e test
+          else
+            pnpm --filter @hermes/e2e run test:smoke
+          fi
 
       - name: Upload report
         if: ${{ !cancelled() }}

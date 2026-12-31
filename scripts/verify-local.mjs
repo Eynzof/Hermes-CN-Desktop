@@ -274,7 +274,6 @@ function runParallelE2E({ shards, coreDir }) {
     Object.assign(env, {
       CI: "1",
       HOME: shardHome,
-      WANDER_MEMORY_E2E: "false",
       HERMES_CORE_DIR: resolvedCoreDir,
       E2E_RUNTIME_DIR: shardRuntime,
       // Keep Playwright browsers on the host cache instead of the temp HOME.

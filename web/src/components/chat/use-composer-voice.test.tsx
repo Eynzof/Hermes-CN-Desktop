@@ -104,12 +104,16 @@ describe("GooseComposer voice polish", () => {
     expect(mockTranscribe).not.toHaveBeenCalled();
     expect(screen.queryByTestId("voice-recording-capsule")).toBeNull();
 
-    // 2. Cancel via Escape key
-    fireEvent.click(screen.getByRole("button", { name: /语音输入/ }));
+    // 2. Cancel via Escape key — flush async start + passive keydown listener effect first.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /语音输入/ }));
+    });
     await waitFor(() => expect(screen.getByTestId("voice-recording-capsule")).toBeTruthy());
 
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(mockCancel).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    await waitFor(() => expect(mockCancel).toHaveBeenCalledTimes(2));
     expect(mockTranscribe).not.toHaveBeenCalled();
     expect(screen.queryByTestId("voice-recording-capsule")).toBeNull();
   });

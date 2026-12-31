@@ -6,6 +6,7 @@
   "description": "End-to-end tests: real Core backend + local fake model, driven through the real web UI.",
   "scripts": {
     "test": "playwright test",
+    "test:smoke": "playwright test specs/chat-loop.spec.ts specs/clarify-batch.spec.ts specs/composer-busy-queue.spec.ts specs/server-requests.spec.ts specs/session-restart.spec.ts",
     "test:headed": "playwright test --headed",
     "test:ui": "playwright test --ui",
     "smoke": "node harness/protocol-smoke.mjs",
