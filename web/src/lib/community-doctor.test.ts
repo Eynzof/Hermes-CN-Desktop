@@ -622,6 +622,16 @@ describe("strict diagnostic redaction", () => {
     expect(cleanPlain).not.toContain("hunter2");
     expect(cleanPlain).not.toContain("cred123");
     expect(cleanPlain).toContain('"host": "ok"');
+
+    // R3 regression: `?`, `;`, `:`, `/` must not be swallowed by an accidental `.-\\` char-class range
+    const urlParams =
+      "https://example.com/api?passwd=url_secret_1&credential=url_secret_2;passwd=semi_secret;credential=semi_cred_2";
+    const cleanUrl = redactDiagnosticText(urlParams);
+    expect(cleanUrl).not.toContain("url_secret_1");
+    expect(cleanUrl).not.toContain("url_secret_2");
+    expect(cleanUrl).not.toContain("semi_secret");
+    expect(cleanUrl).not.toContain("semi_cred_2");
+    expect(redactDiagnosticText("?credential=solo_query_cred")).not.toContain("solo_query_cred");
   });
 
   it("masks secret fields, YAML indented block scalars, tickets, and bot webhooks in read-only YAML preview (P0-1)", () => {

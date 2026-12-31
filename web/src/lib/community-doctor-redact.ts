@@ -26,7 +26,7 @@ const SHORT_PROVIDER_SECRET_RE =
   /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16})/g;
 // 4. Extra key names (`passwd`, `credential`, unescaped) and JSON-escaped secret strings (`\"api_key\": \"...\"`)
 const EXTRA_SENSITIVE_KV_RE =
-  /(^|[^A-Za-z0-9_.-\\])(["']?)([A-Za-z0-9_.-]*(?:passwd|credential)[A-Za-z0-9_.-]*)\2([ \t]*[:=][ \t]*)(?:(["'])([^"'\r\n]*)\5|([^\s,"'`;\r\n}\]]+))/gi;
+  /(^|[^A-Za-z0-9_.\\-])(["']?)([A-Za-z0-9_.-]*(?:passwd|credential)[A-Za-z0-9_.-]*)\2([ \t]*[:=][ \t]*)(?:(["'])([^"'\r\n]*)\5|([^\s,"'`;\r\n}\]]+))/gi;
 const ESCAPED_JSON_SECRET_RE =
   /(\\"[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|authorization|ticket|cookie|credential)[A-Za-z0-9_.-]*\\"[ \t]*:[ \t]*\\")((?:\\\\.|[^"\\\r\n])*)(\\")/gi;
 
