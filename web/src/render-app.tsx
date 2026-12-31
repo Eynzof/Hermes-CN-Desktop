@@ -5,7 +5,7 @@ import { BrowserRouter, HashRouter } from "react-router-dom";
 import { Provider as JotaiProvider, getDefaultStore } from "jotai";
 import { DEFAULT_THEME_CONFIG, applyPlatformToDOM, applyThemeToDOM, normalizeThemeConfig, themeAtom, type ThemeConfig } from "@hermes/shared-ui";
 import { DemoModeRouterHost, DemoQueryClientProvider } from "./demo/demo-mode-root";
-import { hasDemoUrlParam } from "./demo/flag";
+import { hasDemoUrlParam, isDemoEmbedMode, isWebDemoBuild } from "./demo/flag";
 import { runtime } from "./lib/runtime";
 import { installAppVisibility } from "./lib/app-visibility";
 import { installDebugCapture } from "./lib/debug-install";
@@ -52,7 +52,16 @@ export async function renderApp(overlay?: BootstrapOverlay) {
   installExternalLinkHandling();
   await Promise.all([initUiStore(), installExitListener()]);
 
-  const initialTheme = normalizeThemeConfig(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
+  const urlThemeParam =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("theme") : null;
+  const initialTheme = normalizeThemeConfig({
+    ...readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG),
+    ...(urlThemeParam === "dark"
+      ? { theme: "dark-modern" }
+      : urlThemeParam === "light"
+        ? { theme: "light-modern" }
+        : {}),
+  });
   applyThemeToDOM(initialTheme);
   // Seed the shared jotai store so `useTheme()` (and the appearance controls)
   // start from the persisted theme/density/scale instead of the defaults.
@@ -61,7 +70,7 @@ export async function renderApp(overlay?: BootstrapOverlay) {
   const jotaiStore = getDefaultStore();
   jotaiStore.set(themeAtom, initialTheme);
 
-  if (!hasDemoUrlParam()) {
+  if (!hasDemoUrlParam() && !isWebDemoBuild()) {
     await fetchDevToken();
   }
   // Pause every poll while the window is hidden (P0-6). Must run before any
@@ -73,7 +82,7 @@ export async function renderApp(overlay?: BootstrapOverlay) {
   // Do not evaluate persisted atoms before initUiStore. Once hydrated,
   // start the default route and its shell in parallel with the store modules.
   if (overlay && runtime.isBackendReady() && runtime.getGuideState() !== "pending"
-    && !hasDemoUrlParam() && ["", "#", "#/"].includes(location.hash)) {
+    && !hasDemoUrlParam() && !isWebDemoBuild() && ["", "#", "#/"].includes(location.hash)) {
     preloadRoute("/");
   }
   const [{ App }, { hydratePersistedUiAtoms }, { hydratePersistedChatAtoms }] = await Promise.all([
@@ -83,9 +92,12 @@ export async function renderApp(overlay?: BootstrapOverlay) {
   hydratePersistedChatAtoms(jotaiStore);
 
   // Relative Vite build (`base: "./"`) under Core's strict CSP (`base-uri 'none'`)
-  // must use HashRouter on the gateway-served Webapp surface so nested reloads keep
-  // resolving `./assets/*` reliably.
-  const Router = runtime.platform !== "web" || runtime.isGatewayWebapp() ? HashRouter : BrowserRouter;
+  // must use HashRouter on the gateway-served Webapp surface and static web-demo
+  // embeds so nested routes & reloads keep resolving `./assets/*` reliably.
+  const Router =
+    isWebDemoBuild() || isDemoEmbedMode() || runtime.platform !== "web" || runtime.isGatewayWebapp()
+      ? HashRouter
+      : BrowserRouter;
 
   const root = document.getElementById("root")!;
   createRoot(root).render(

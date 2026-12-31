@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon, CtrlCheckIcon, CtrlCloseIcon } from "@hermes/icons";
-import { setDemoTourOpen, useDemoModeSnapshot } from "../flag";
+import { isDemoEmbedMode, setDemoTourOpen, useDemoModeSnapshot } from "../flag";
 import s from "./demo-tour-chip.module.css";
 
 interface DemoTourStop {
@@ -97,7 +97,7 @@ export function DemoTourChip() {
     setVisited((prev) => (prev.includes(matched.id) ? prev : [...prev, matched.id]));
   }, [location.pathname]);
 
-  if (!snapshot.active || !snapshot.tourOpen) return null;
+  if (!snapshot.active || !snapshot.tourOpen || isDemoEmbedMode()) return null;
 
   const nextStop = DEMO_TOUR_STOPS[(activeIdx + 1) % DEMO_TOUR_STOPS.length]!;
 

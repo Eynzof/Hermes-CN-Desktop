@@ -74,6 +74,30 @@ export interface ResetDemoModeOptions {
 }
 
 export const DEMO_DEFAULT_LANDING_ROUTE = "/tasks/demo-dev-feature?panel=artifacts";
+export const DEMO_EMBED_LANDING_ROUTE = "/tasks/demo-dev-feature";
+
+export function isWebDemoBuild(): boolean {
+  return import.meta.env.VITE_HERMES_WEB_DEMO === "1";
+}
+
+export function isDemoEmbedMode(
+  loc: Pick<Location, "search" | "hash"> | undefined = typeof window !== "undefined" ? window.location : undefined,
+): boolean {
+  if (!loc) return false;
+  try {
+    const searchParams = new URLSearchParams(loc.search || "");
+    if (searchParams.get("embed") === "1" || searchParams.get("embed") === "true") return true;
+    const hash = loc.hash || "";
+    const qIndex = hash.indexOf("?");
+    if (qIndex >= 0) {
+      const hashParams = new URLSearchParams(hash.slice(qIndex + 1));
+      if (hashParams.get("embed") === "1" || hashParams.get("embed") === "true") return true;
+    }
+  } catch {
+    // Ignore malformed query strings.
+  }
+  return false;
+}
 
 let snapshot: DemoModeSnapshot = {
   active: false,
@@ -295,6 +319,7 @@ export function setDemoModeSnapshotInternal(patch: Partial<DemoModeSnapshot>): v
 export function hasDemoUrlParam(
   loc: Pick<Location, "search" | "hash"> | undefined = typeof window !== "undefined" ? window.location : undefined,
 ): boolean {
+  if (isWebDemoBuild()) return true;
   if (!loc) return false;
   try {
     const searchParams = new URLSearchParams(loc.search || "");

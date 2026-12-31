@@ -30,11 +30,15 @@ import {
 import { DemoModeBanner } from "./components/demo-mode-banner";
 import { DemoTourChip } from "./components/demo-tour-chip";
 import { installDemoDesktopBridge, uninstallDemoDesktopBridge } from "./desktop-bridge";
+import { installDemoEmbedBridge, postDemoEmbedState } from "./embed-bridge";
 import {
   clearDemoNotice,
   DEMO_DEFAULT_LANDING_ROUTE,
+  DEMO_EMBED_LANDING_ROUTE,
   getDemoModeSnapshot,
   getDemoNavigate,
+  isDemoEmbedMode,
+  isWebDemoBuild,
   normalizeDemoExitPath,
   registerDemoRuntimeHooks,
   setDemoModeSnapshotInternal,
@@ -197,6 +201,7 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
       ],
     });
 
+    const embedMode = isDemoEmbedMode();
     const jotai = getDefaultStore();
     resetTransientJotaiAtoms();
     hydratePersistedUiAtoms(jotai);
@@ -204,16 +209,21 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
     jotai.set(activeProfileAtom, "default");
     jotai.set(activeSessionIdAtom, "demo-dev-feature");
     jotai.set(gwSessionIdAtom, "demo-dev-feature");
-    jotai.set(activeArtifactSelectionAtom, {
-      slug: "desktop-export-preview",
-      profile: "default",
-      sessionId: "demo-dev-feature",
-      version: 2,
-      view: "preview",
-    });
+    if (!embedMode) {
+      jotai.set(activeArtifactSelectionAtom, {
+        slug: "desktop-export-preview",
+        profile: "default",
+        sessionId: "demo-dev-feature",
+        version: 2,
+        view: "preview",
+      });
+    }
 
-    const defaultTourOpen =
-      typeof window === "undefined" || window.innerWidth <= 0 ? true : window.innerWidth > 1200;
+    const defaultTourOpen = embedMode
+      ? false
+      : typeof window === "undefined" || window.innerWidth <= 0
+        ? true
+        : window.innerWidth > 1200;
 
     setDemoModeSnapshotInternal({
       active: true,
@@ -226,6 +236,10 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
       activeProfile: "default",
       notice: null,
     });
+
+    if (embedMode || isWebDemoBuild()) {
+      installDemoEmbedBridge();
+    }
 
     dispatchRuntimeChanged();
 
@@ -258,7 +272,13 @@ export async function enterDemoRuntime(options: EnterDemoModeOptions = {}): Prom
     activeInstance = mountDemoInstance(entryContext, nextEpoch);
 
     const navigate = options.navigate ?? getDemoNavigate();
-    navigate?.(options.initialRoute ?? DEMO_DEFAULT_LANDING_ROUTE, { replace: true });
+    const landingRoute =
+      options.initialRoute ??
+      (isDemoEmbedMode() ? DEMO_EMBED_LANDING_ROUTE : DEMO_DEFAULT_LANDING_ROUTE);
+    navigate?.(landingRoute, { replace: true });
+    if (isDemoEmbedMode() || isWebDemoBuild()) {
+      window.setTimeout(() => postDemoEmbedState("hermes-demo:ready", landingRoute), 40);
+    }
   } catch (error) {
     if (!activeInstance) {
       rollbackDemoSandbox(null);
@@ -288,7 +308,11 @@ export async function resetDemoRuntime(options: ResetDemoModeOptions = {}): Prom
   activeInstance = mountDemoInstance(entryContext, nextEpoch);
 
   const navigate = options.navigate ?? getDemoNavigate();
-  navigate?.(DEMO_DEFAULT_LANDING_ROUTE, { replace: true });
+  const landingRoute = isDemoEmbedMode() ? DEMO_EMBED_LANDING_ROUTE : DEMO_DEFAULT_LANDING_ROUTE;
+  navigate?.(landingRoute, { replace: true });
+  if (isDemoEmbedMode() || isWebDemoBuild()) {
+    window.setTimeout(() => postDemoEmbedState("hermes-demo:ready", landingRoute), 40);
+  }
 }
 
 export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promise<void> {

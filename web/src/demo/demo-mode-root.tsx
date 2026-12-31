@@ -6,12 +6,15 @@ import {
   clearDemoExitingTarget,
   enterDemoMode,
   hasDemoUrlParam,
+  isDemoEmbedMode,
   isDemoRoutePath,
+  isWebDemoBuild,
   normalizeDemoExitPath,
   registerDemoNavigate,
   stripDemoUrlParam,
   useDemoModeSnapshot,
 } from "./flag";
+import { postDemoEmbedState } from "./embed-bridge";
 
 /**
  * Provides the active TanStack QueryClient (`liveQueryClient` normally, or an
@@ -52,6 +55,13 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
     registerDemoNavigate(navigate);
     return () => registerDemoNavigate(null);
   }, [navigate]);
+
+  useEffect(() => {
+    if (!snapshot.active) return;
+    if (!isDemoEmbedMode() && !isWebDemoBuild()) return;
+    const full = `${location.pathname || "/"}${location.search || ""}`;
+    postDemoEmbedState("hermes-demo:state", full);
+  }, [location.pathname, location.search, snapshot.active]);
 
   const urlHasDemoNow =
     !snapshot.active &&

@@ -10,6 +10,7 @@ import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
 import { afterFirstPaint } from "@/lib/first-paint";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
+import { isDemoEmbedMode, isDemoMode, isWebDemoBuild } from "@/demo/flag";
 import { startRemoteConfigPoller } from "@/lib/remote-config";
 import {
   PING_INTERVAL_MS,
@@ -300,12 +301,27 @@ export function App() {
     guideState === "pending" ||
     (isGuide && new URLSearchParams(location.search).get("replay") !== "1");
   useEffect(() => {
-    hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
+    const persisted = readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG);
+    const urlThemeParam =
+      typeof window !== "undefined" && (isWebDemoBuild() || isDemoEmbedMode())
+        ? new URLSearchParams(window.location.search).get("theme")
+        : null;
+    hydrateTheme({
+      ...persisted,
+      ...(urlThemeParam === "dark"
+        ? { theme: "dark-modern" }
+        : urlThemeParam === "light"
+          ? { theme: "light-modern" }
+          : {}),
+    });
   }, [hydrateTheme]);
-  useEffect(() => afterFirstPaint(startRemoteConfigPoller), []);
+  useEffect(() => {
+    if (isWebDemoBuild() || isDemoMode()) return;
+    return afterFirstPaint(startRemoteConfigPoller);
+  }, []);
   useRouteVisitTelemetry(location.pathname, !isFirstRunGuide && keepingWorkbench);
   useEffect(() => afterFirstPaint(() => {
-    if (isFirstRunGuide) return;
+    if (isFirstRunGuide || isWebDemoBuild() || isDemoMode()) return;
     const check = () => {
       void sendTelemetryPingIfDue();
       void sendStabilityTelemetryIfDue();

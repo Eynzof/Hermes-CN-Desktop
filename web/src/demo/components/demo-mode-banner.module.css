@@ -128,3 +128,25 @@
 .noticeDismiss:hover {
   background: var(--h-fill-subtle);
 }
+
+.embedNotice {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  max-width: 360px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.embedNoticeDismiss {
+  flex: 0 0 auto;
+}

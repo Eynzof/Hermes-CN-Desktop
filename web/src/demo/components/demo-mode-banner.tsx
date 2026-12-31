@@ -1,8 +1,10 @@
 import { useNavigate } from "react-router-dom";
 import { CtrlCloseIcon, ImRefreshIcon, NavGuideIcon } from "@hermes/icons";
+import { Button } from "@hermes/shared-ui";
 import {
   clearDemoNotice,
   exitDemoMode,
+  isDemoEmbedMode,
   resetDemoMode,
   setDemoTourOpen,
   useDemoModeSnapshot,
@@ -14,6 +16,28 @@ export function DemoModeBanner() {
   const navigate = useNavigate();
 
   if (!snapshot.active) return null;
+
+  if (isDemoEmbedMode()) {
+    return snapshot.notice ? (
+      <div
+        className={s.embedNotice}
+        role="status"
+        data-testid="demo-mode-notice"
+      >
+        <span className={s.noticeText}>{snapshot.notice.message}</span>
+        <Button
+          size="xs"
+          variant="outline"
+          className={s.embedNoticeDismiss}
+          leadingIcon={<CtrlCloseIcon size={12} aria-hidden="true" />}
+          onClick={clearDemoNotice}
+          aria-label="关闭提示"
+        >
+          知道了
+        </Button>
+      </div>
+    ) : null;
+  }
 
   // runtime.isBackendReady() describes the simulated gateway during a demo.
   const showConfigureCta = window.__HERMES_RUNTIME__?.backendReady !== false

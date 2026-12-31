@@ -2098,6 +2098,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                       <div className={s.providerHeaderActions}>
                         <span
                           className={s.statusBadge}
+                          data-testid="models-provider-status"
                           data-on={selectedHasCredentials}
                           data-loading={envPending && !selectedHasCredentials ? "true" : undefined}
                         >
@@ -2174,6 +2175,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                     <div className={s.providerFormGrid}>
                       <Field label="API Key" className={s.fieldRow}>
                         <Input
+                          data-testid="models-api-key-input"
                           aria-label={selectedProvider.apiKeyLabel}
                           title={selectedProvider.apiKeyLabel}
                           mono
@@ -2301,6 +2303,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
 
                     <ButtonGroup align="start" className={s.providerActions}>
                       <Button
+                        data-testid="models-save-btn"
                         variant="solid"
                         tone="accent"
                         loading={providerSavePending}
@@ -2316,6 +2319,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                         {showSavedFlash ? "✓ 已保存" : "保存配置"}
                       </Button>
                       <Button
+                        data-testid="models-set-current-btn"
                         variant={isFormDirty || selectedProviderIsCurrent ? "outline" : "solid"}
                         tone={isFormDirty || selectedProviderIsCurrent ? "neutral" : "accent"}
                         loading={providerSetCurrentPending}
@@ -2339,6 +2343,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                         {selectedProviderIsCurrent ? "正在使用" : "使用此模型"}
                       </Button>
                       <Button
+                        data-testid="models-probe-btn"
                         variant="outline"
                         loading={probeForSelected?.status === "pending"}
                         disabled={providerDeletePending || !canProbeSelected || !selectedProviderEndpointPreview}

@@ -10,6 +10,11 @@ import type { DemoSessionRecord } from "./fixtures/sessions";
 import { handleDemoGroupsRpc } from "./gateway-groups";
 import { buildSimulatedReplyPlan } from "./gateway-reply-planner";
 import type { DemoStore } from "./store";
+import {
+  handleDemoConfigSet,
+  handleDemoProviderModels,
+  handleDemoProviderProbe,
+} from "./gateway-provider-rpc";
 
 interface ActiveSimulatedTurn {
   sessionId: string;
@@ -704,6 +709,8 @@ export class DemoGatewayClient implements GatewayClientLike {
       };
     }
     if (method === "model.options") return clone(this.store.modelOptions);
+    if (method === "provider.probe") return handleDemoProviderProbe(this.store, params);
+    if (method === "provider.models") return handleDemoProviderModels(this.store, params);
     if (method === "commands.catalog") {
       return {
         pairs: [["/help", "查看演示快捷说明"], ["/clear", "新建演示对话"], ["/compact", "压缩上下文"]],
@@ -725,7 +732,7 @@ export class DemoGatewayClient implements GatewayClientLike {
       return { cwd: DEMO_WORKSPACE_ROOT, value: "0", model: this.store.modelInfo.model };
     }
     if (method === "config.set") {
-      return { status: "ok", key: String(params.key ?? ""), value: String(params.value ?? ""), scope: "session" };
+      return handleDemoConfigSet(this.store, params);
     }
     if (method === "reload.mcp" || method === "reload.env") {
       return { status: "ok", message: "演示模式已在内存中刷新配置" };

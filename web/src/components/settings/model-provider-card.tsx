@@ -227,7 +227,7 @@ export function ProbeResultRow({
   const result = probe.result;
   if (probe.status === "ok" && result?.ok) {
     return (
-      <div className={s.desc} style={{ marginTop: 8 }}>
+      <div className={s.desc} data-testid="models-probe-result" data-status="ok" style={{ marginTop: 8 }}>
         ✓ 连接成功 · 延迟 {result.latency_ms} ms · 可用模型 {result.model_count} 个
       </div>
     );
