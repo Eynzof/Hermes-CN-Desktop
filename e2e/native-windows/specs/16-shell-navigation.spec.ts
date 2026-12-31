@@ -54,7 +54,7 @@ test('ENV-001 原生环境重新检测、分类和诊断来源核对', async ({ 
   expect(serialized).toContain('C:\\\\HermesE2E\\\\runtime');
   expect(serialized).toContain(baseline.runtimeVersion);
   await expect(app.getByRole('heading', { name: '核心环境正常', exact: true })).toBeVisible();
-  for (const title of ['核心环境', '本机内核', '本机工具', '浏览器能力', '路径']) await expect(app.getByRole('heading', { name: title, exact: true })).toBeVisible();
+  for (const title of ['核心环境', '内置内核', '本机工具', '浏览器能力', '路径']) await expect(app.getByRole('heading', { name: title, exact: true })).toBeVisible();
   await testInfo.attach('environment-diagnostics', { body: JSON.stringify(diagnostics, null, 2), contentType: 'application/json' });
 });
 

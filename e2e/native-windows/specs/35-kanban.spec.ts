@@ -18,7 +18,7 @@ test('KANBAN-001 原生看板：建卡、改描述、评论、附件、状态迁
   const toast = (title: string) => app.getByRole('region', { name: '看板提醒', includeHidden: true }).getByRole('status', { includeHidden: true }).filter({ hasText: title });
   try {
     await main.getByRole('button', { name: '新建任务', exact: true }).first().click();
-    const dialog = app.getByRole('dialog', { name: '在 分诊 新建任务' });
+    const dialog = app.getByRole('dialog', { name: '在 待整理 新建任务' });
     await dialog.getByRole('textbox', { name: '标题', exact: true }).fill(name);
     await dialog.getByLabel('负责人').selectOption({ label: '未分配（搁置 — 不会运行）' });
     await dialog.getByRole('button', { name: '创建任务', exact: true }).click();

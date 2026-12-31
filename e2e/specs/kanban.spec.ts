@@ -105,9 +105,9 @@ test("KAN-01/02 建卡并派给智能体", async ({ page, request }, testInfo) =
   await expect(page.getByRole("button", { name: /^看板：/ })).toBeVisible();
   await expect(main(page).getByText("此看板暂无任务")).toBeVisible();
 
-  // 顶栏“新建任务”建到分诊；负责人用默认档案。
+  // 顶栏“新建任务”建到待整理；负责人用默认档案。
   await main(page).getByRole("button", { name: "新建任务", exact: true }).first().click();
-  const dialog = page.getByRole("dialog", { name: "在 分诊 新建任务" });
+  const dialog = page.getByRole("dialog", { name: "在 待整理 新建任务" });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("textbox", { name: "标题" }).fill(CARD_ASSIGNED);
   await dialog.getByRole("textbox", { name: "描述（可选）" }).fill("e2e：只建卡，不让调度器跑。");
@@ -115,7 +115,7 @@ test("KAN-01/02 建卡并派给智能体", async ({ page, request }, testInfo) =
   await dialog.getByRole("button", { name: "创建任务" }).click();
   await expect(dialog).toBeHidden();
 
-  const triage = column(page, "分诊");
+  const triage = column(page, "待整理");
   await expect(card(triage, CARD_ASSIGNED)).toBeVisible();
   await expect.poll(async () => (await taskByTitle(request, CARD_ASSIGNED))?.status).toBe("triage");
   expect((await taskByTitle(request, CARD_ASSIGNED))?.assignee).toBe("default");
@@ -246,7 +246,7 @@ test("KAN-05 新建并切换看板", async ({ page, request }) => {
 
   // 新卡建在当前（第二个）看板上。
   await main(page).getByRole("button", { name: "新建任务", exact: true }).first().click();
-  const newTask = page.getByRole("dialog", { name: "在 分诊 新建任务" });
+  const newTask = page.getByRole("dialog", { name: "在 待整理 新建任务" });
   await newTask.getByRole("textbox", { name: "标题" }).fill(CARD_SECOND);
   await newTask.getByLabel("负责人").selectOption({ label: "未分配（搁置 — 不会运行）" });
   await newTask.getByRole("button", { name: "创建任务" }).click();
