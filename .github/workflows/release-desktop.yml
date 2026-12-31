@@ -219,10 +219,15 @@ jobs:
             echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
       - name: Validate version, compatibility matrix and generated files
+        env:
+          RECOVERY_SOURCE_SHA: ${{ inputs.recovery_source_sha }}
         run: |
           pnpm typecheck
           pnpm hot-update:control:test
           node --test scripts/desktop-release-policy.test.mjs
+          if [ -z "$RECOVERY_SOURCE_SHA" ]; then
+            node --test scripts/fetch-pinned-plugin-wheels.test.mjs scripts/stage-bundled-plugins.test.mjs
+          fi
           pnpm --dir infra/hot-update-staging test
           pnpm --dir infra/release-mirror test
 
@@ -249,6 +254,11 @@ jobs:
         with:
           node-version: "22.22.0"
           cache: pnpm
+      - name: Set up Python (Windows)
+        if: matrix.runtime_platform == 'win32' && !inputs.recovery_source_sha
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -313,9 +323,18 @@ jobs:
           persist-credentials: false
       - name: Stage pinned bundled content
         shell: bash
+        env:
+          RECOVERY_SOURCE_SHA: ${{ inputs.recovery_source_sha }}
         run: |
+          set -euo pipefail
           node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source --curated-out static/bundled-curated-skills
-          node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source
+          if [[ -z "$RECOVERY_SOURCE_SHA" ]]; then
+            node scripts/fetch-pinned-plugin-wheels.mjs --out "$RUNNER_TEMP/pinned-plugin-wheels"
+            node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source --extra-plugin-wheels "$RUNNER_TEMP/pinned-plugin-wheels"
+            node scripts/fetch-pinned-plugin-wheels.mjs --verify-staged static/bundled-plugins
+          else
+            node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source
+          fi
           node scripts/stage-bundled-runtime.mjs \
             --repo Eynzof/Hermes-CN-Core \
             --tag "${{ needs.preflight.outputs.runtime_tag }}" \

@@ -138,6 +138,12 @@ jobs:
         with:
           node-version: "22.22.0"
 
+      - name: Set up Python (Windows)
+        if: matrix.runtime_platform == 'win32'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.0
@@ -241,7 +247,9 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source --curated-out static/bundled-curated-skills
-          node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source
+          node scripts/fetch-pinned-plugin-wheels.mjs --out "$RUNNER_TEMP/pinned-plugin-wheels"
+          node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source --extra-plugin-wheels "$RUNNER_TEMP/pinned-plugin-wheels"
+          node scripts/fetch-pinned-plugin-wheels.mjs --verify-staged static/bundled-plugins
           stage_args=(
             --repo Eynzof/Hermes-CN-Core
             --tag "${{ inputs.bundled_runtime_tag }}"
