@@ -19,6 +19,7 @@ const IMAGE_OPEN_TAG = "[hermes ui image]";
 const IMAGE_MISSING_OPEN_TAG = "hermes ui image]";
 const IMAGE_CLOSE_TAG = "[/hermes ui image]";
 const WORKSPACE_OPEN_TAG = "[hermes ui workspace]";
+const WORKSPACE_MISSING_OPEN_TAG = "hermes ui workspace]";
 const WORKSPACE_CLOSE_TAG = "[/hermes ui workspace]";
 
 const IMAGE_FALLBACK_PREAMBLE_RE =
@@ -83,7 +84,88 @@ function isEllipsisOnly(value: string): boolean {
   return hasEllipsis;
 }
 
-/** O(1) 守卫：仅当未闭合标签后为协议字段/省略号/截断前缀时才按截断图片块剥离，不误删正常提问。 */
+/** O(N) 线性守卫：判定标签后是否仅为可选的重复序号（如 `#2`）、省略号或空白。 */
+function isNumberedSuffixOrEmpty(text: string, start: number): boolean {
+  if (start >= text.length) return true;
+  if (text[start] === "#") {
+    let i = start + 1;
+    while (i < text.length && text[i]! >= "0" && text[i]! <= "9") i += 1;
+    if (i > start + 1) {
+      const rest = text.slice(i);
+      return !hasNonWhitespace(rest) || isEllipsisOnly(rest);
+    }
+  }
+  return isEllipsisOnly(text.slice(start));
+}
+
+function isTruncatedWorkspaceMissingOpenTail(
+  text: string,
+  lower: string,
+  bodyStart: number,
+): boolean {
+  const start = skipWhitespace(text, bodyStart);
+  if (isNumberedSuffixOrEmpty(text, start)) return true;
+  if (lower.startsWith("workspace", start) || lower.startsWith("instruction", start)) {
+    return true;
+  }
+  let end = text.length;
+  while (end > start && isWhitespaceChar(text[end - 1])) end -= 1;
+  if (end - start > 16) return false;
+  const core = stripTrailingEllipsis(lower.slice(start, end));
+  return core.length > 0 && ("workspace=".startsWith(core) || "instruction=".startsWith(core));
+}
+
+/**
+ * 线性跳过任意长度前置 `[Hermes UI Workspace]` 块、历史裸标签（含 `#2` 序号）
+ * 及无闭合标签的截断残段，避免 `compactText` 兜底回显脏协议标题。
+ */
+function stripLeadingHermesUiWorkspaceBlocks(value: string): {
+  hadWorkspaceBlock: boolean;
+  text: string;
+} {
+  const normalized = value.replace(/\r\n?/g, "\n");
+  const lower = normalized.toLowerCase();
+  const firstNonWs = skipWhitespace(normalized, 0);
+  let start = firstNonWs;
+  let hadWorkspaceBlock = false;
+
+  while (start < normalized.length) {
+    if (lower.startsWith(WORKSPACE_OPEN_TAG, start)) {
+      hadWorkspaceBlock = true;
+      const bodyStart = start + WORKSPACE_OPEN_TAG.length;
+      const closeIdx = lower.indexOf(WORKSPACE_CLOSE_TAG, bodyStart);
+      if (closeIdx === -1) {
+        return { hadWorkspaceBlock: true, text: "" };
+      }
+      start = skipWhitespace(normalized, closeIdx + WORKSPACE_CLOSE_TAG.length);
+      continue;
+    }
+    if (start === firstNonWs && lower.startsWith(WORKSPACE_MISSING_OPEN_TAG, start)) {
+      const bodyStart = start + WORKSPACE_MISSING_OPEN_TAG.length;
+      const closeIdx = lower.indexOf(WORKSPACE_CLOSE_TAG, bodyStart);
+      if (closeIdx !== -1) {
+        hadWorkspaceBlock = true;
+        start = skipWhitespace(normalized, closeIdx + WORKSPACE_CLOSE_TAG.length);
+        continue;
+      }
+      if (isTruncatedWorkspaceMissingOpenTail(normalized, lower, bodyStart)) {
+        return { hadWorkspaceBlock: true, text: "" };
+      }
+    }
+    break;
+  }
+
+  if (!hadWorkspaceBlock) {
+    return { hadWorkspaceBlock: false, text: normalized };
+  }
+  const rest = normalized.slice(start);
+  if (!rest || isEllipsisOnly(rest)) {
+    return { hadWorkspaceBlock: true, text: "" };
+  }
+  return { hadWorkspaceBlock: true, text: rest };
+}
+
+/** O(1) 守卫：仅当未闭合标签后为协议字段/序号/省略号/截断前缀时才按截断图片块剥离，不误删正常提问。 */
 function isTruncatedImageBlockTail(
   text: string,
   lower: string,
@@ -95,9 +177,13 @@ function isTruncatedImageBlockTail(
   if (lower.startsWith("name=", start) || lower.startsWith("description:", start)) {
     return true;
   }
-  const restLen = text.length - start;
-  if (restLen > 16) return false;
-  const trimmed = lower.slice(start).trimEnd();
+  if (!hasPrecedingContent && isNumberedSuffixOrEmpty(text, start)) {
+    return true;
+  }
+  let end = text.length;
+  while (end > start && isWhitespaceChar(text[end - 1])) end -= 1;
+  if (end - start > 16) return false;
+  const trimmed = lower.slice(start, end);
   if (!trimmed) return !hasPrecedingContent;
   if (isEllipsisOnly(trimmed)) return true;
   const core = stripTrailingEllipsis(trimmed);
@@ -275,33 +361,56 @@ function sanitizeHermesUiImageText(value: string | null | undefined): {
   return { hadImageBlock, firstImageName, text };
 }
 
-function sliceForPreviewMarkdown(text: string): string {
-  if (text.length <= PREVIEW_MARKDOWN_WINDOW) return text;
-  // 线性跳过前置 `[Hermes UI Workspace]...[/Hermes UI Workspace]` 块后截取有界窗口，
-  // 保证超长或对抗输入传入 `stripMarkdownPreview` 时仍保持线性时间。
-  const lower = text.toLowerCase();
-  let start = skipWhitespace(text, 0);
-  while (lower.startsWith(WORKSPACE_OPEN_TAG, start)) {
-    const closeIdx = lower.indexOf(WORKSPACE_CLOSE_TAG, start + WORKSPACE_OPEN_TAG.length);
-    if (closeIdx === -1) return "";
-    start = skipWhitespace(text, closeIdx + WORKSPACE_CLOSE_TAG.length);
+interface AnalyzedPreviewText {
+  text: string;
+  hadImageBlock: boolean;
+  firstImageName: string;
+}
+
+function analyzePreviewText(value: string | null | undefined): AnalyzedPreviewText {
+  if (!value) {
+    return { text: "", hadImageBlock: false, firstImageName: "" };
   }
-  return text.slice(start, start + PREVIEW_MARKDOWN_WINDOW);
+  const workspaceSanitized = stripLeadingHermesUiWorkspaceBlocks(value);
+  if (workspaceSanitized.hadWorkspaceBlock && !workspaceSanitized.text) {
+    return { text: "", hadImageBlock: false, firstImageName: "" };
+  }
+
+  const imageSanitized = sanitizeHermesUiImageText(workspaceSanitized.text);
+  if (imageSanitized.hadImageBlock) {
+    if (!isEllipsisOnly(imageSanitized.text)) {
+      const afterImageWorkspace = stripLeadingHermesUiWorkspaceBlocks(imageSanitized.text);
+      const bounded = afterImageWorkspace.text.slice(0, PREVIEW_MARKDOWN_WINDOW);
+      const visible = stripMarkdownPreview(bounded);
+      if (visible && !isEllipsisOnly(visible)) {
+        return {
+          text: visible,
+          hadImageBlock: true,
+          firstImageName: imageSanitized.firstImageName,
+        };
+      }
+    }
+    return {
+      text: "",
+      hadImageBlock: true,
+      firstImageName: imageSanitized.firstImageName,
+    };
+  }
+
+  const bounded = workspaceSanitized.text.slice(0, PREVIEW_MARKDOWN_WINDOW);
+  const cleaned = stripMarkdownPreview(bounded);
+  const text =
+    cleaned || (workspaceSanitized.hadWorkspaceBlock ? "" : compactText(bounded));
+  return { text, hadImageBlock: false, firstImageName: "" };
 }
 
 function previewText(value: string | null | undefined): string {
-  const imageSanitized = sanitizeHermesUiImageText(value);
-  if (imageSanitized.hadImageBlock) {
-    if (!isEllipsisOnly(imageSanitized.text)) {
-      const visible = stripMarkdownPreview(sliceForPreviewMarkdown(imageSanitized.text));
-      if (visible && !isEllipsisOnly(visible)) return visible;
-    }
-    return imageSanitized.firstImageName
-      ? `图片：${imageSanitized.firstImageName}`
-      : "图片对话";
+  const analyzed = analyzePreviewText(value);
+  if (analyzed.text) return analyzed.text;
+  if (analyzed.hadImageBlock) {
+    return analyzed.firstImageName ? `图片：${analyzed.firstImageName}` : "图片对话";
   }
-  const bounded = value ? sliceForPreviewMarkdown(value) : value;
-  return stripMarkdownPreview(bounded) || compactText(bounded);
+  return "";
 }
 
 /** CJK / fullwidth / wide Unicode code points count as 2 visual units; ASCII/halfwidth as 1. */
@@ -430,8 +539,16 @@ export function sessionDisplayTitle(session: {
   title?: string | null;
   preview?: string | null;
 }): string {
-  return truncateText(
-    previewText(session.title) || previewText(session.preview) || session.id,
-    DISPLAY_TITLE_MAX,
-  );
+  const title = analyzePreviewText(session.title);
+  if (title.text) {
+    return truncateText(title.text, DISPLAY_TITLE_MAX);
+  }
+  const preview = analyzePreviewText(session.preview);
+  const resolved =
+    preview.text ||
+    (title.firstImageName ? `图片：${title.firstImageName}` : "") ||
+    (preview.firstImageName ? `图片：${preview.firstImageName}` : "") ||
+    (title.hadImageBlock || preview.hadImageBlock ? "图片对话" : "") ||
+    session.id;
+  return truncateText(resolved, DISPLAY_TITLE_MAX);
 }
