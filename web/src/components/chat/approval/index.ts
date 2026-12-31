@@ -26,6 +26,10 @@ export {
   type RunsOnRisk,
 } from "./approval-runs-on";
 export {
+  ComposerYoloPill,
+  type ComposerYoloPillProps,
+} from "./composer-yolo-pill";
+export {
   SessionYoloNoticeToast,
   SessionYoloToggle,
   isSessionYoloUnsupportedError,

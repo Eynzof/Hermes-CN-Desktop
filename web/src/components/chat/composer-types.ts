@@ -196,6 +196,21 @@ export interface ComposerReasoningPickerProps {
   disabledReason?: string;
 }
 
+export interface ComposerSessionYoloProps {
+  /** Per-session restart-free YOLO state synced via session.info / session.resume / config.set("yolo"). */
+  sessionYolo: boolean;
+  /** True when global YOLO (managed runtime flag or approvals.mode === "yolo") is active. */
+  globalYolo: boolean;
+  /** True while an RPC toggle is in flight. */
+  busy: boolean;
+  /** True when backend returned unsupported (-32601 / unknown key). */
+  unsupported: boolean;
+  /** True when session surface is read-only / mirrored (disables session-level toggle). */
+  disabled?: boolean;
+  onToggle: (nextEnabled: boolean) => void;
+  onOpenGlobalSettings: () => void;
+}
+
 export class ComposerAttachmentError extends Error {
   attachmentId?: string;
 
