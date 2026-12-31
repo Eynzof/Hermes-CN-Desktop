@@ -268,13 +268,19 @@ function liveTurns(stored: HermesUIMessage[], live: HermesUIMessage[]): (string 
 const toolIds = (messages: HermesUIMessage[]) =>
   new Set(messages.flatMap((message) => message.parts.filter(isTool).map((part) => part.toolCallId)));
 
-/** 两边的同一个工具：谁跑完了用谁的结果。 */
-function withFinishedTools(parts: HermesMessagePart[], other: HermesMessagePart[]): HermesMessagePart[] {
-  const finished = new Map(other.filter(isTool).filter((part) => part.state !== "running").map((part) => [part.toolCallId, part]));
+/** 同一调用优先用已完成的结果。结果到达前，实时事件已经带有包装调用的实际工具名。 */
+function reconcileTools(parts: HermesMessagePart[], other: HermesMessagePart[]): HermesMessagePart[] {
+  const byId = new Map(other.filter(isTool).map((part) => [part.toolCallId, part]));
   return parts.map((part) => {
     if (!isTool(part) || part.state !== "running") return part;
-    const done = finished.get(part.toolCallId);
-    return done ? { ...done, input: done.input ?? part.input, startedAt: done.startedAt ?? part.startedAt } : part;
+    const match = byId.get(part.toolCallId);
+    if (!match) return part;
+    if (match.state !== "running") {
+      return { ...match, input: match.input ?? part.input, startedAt: match.startedAt ?? part.startedAt };
+    }
+    return part.name === "tool_call" && Boolean(match.name) && match.name !== part.name
+      ? { ...part, name: match.name, input: match.input ?? part.input }
+      : part;
   });
 }
 
@@ -309,7 +315,7 @@ function continueSaved(saved: HermesMessagePart[], live: HermesMessagePart[]): H
     if (isTool(part)) break;
     if (later.some((candidate) => alreadySaved(candidate, part))) seam = index;
   }
-  return [...withFinishedTools(saved, live), ...live.slice(seam + 1)]
+  return [...reconcileTools(saved, live), ...live.slice(seam + 1)]
     .filter((part) => part.type !== "text" || part.text !== "");
 }
 
@@ -341,7 +347,7 @@ function mergeReply(
     ...live,
     ...identity,
     status: context.open ? live.status : settled,
-    parts: withFinishedTools(live.parts, saved.parts)
+    parts: reconcileTools(live.parts, saved.parts)
       .filter((part) => context.open || part.type !== "progress"),
   };
   if (liveIsWhole) {
@@ -525,9 +531,11 @@ export function mergeByTurn(rawStored: HermesUIMessage[], rawLive: HermesUIMessa
   // `foldTurns` so multi-step IM tool-call turns fold in chronological order without splits.
   const turnByPersistedId = new Map<number, string>();
   const turnByClientId = new Map<string, string>();
+  const streamingTurns = new Set<string>();
   live.forEach((message, index) => {
     const turn = turns[index];
     if (!turn) return;
+    if (message.role === "assistant" && message.status === "streaming") streamingTurns.add(turn);
     if (typeof message.metadata?.persistedId === "number") {
       turnByPersistedId.set(message.metadata.persistedId, turn);
     }
@@ -555,19 +563,37 @@ export function mergeByTurn(rawStored: HermesUIMessage[], rawLive: HermesUIMessa
     }
     return undefined;
   };
+  const adoptedReplyTurns = new Set<string>();
   const normalizedStored =
-    turnByPersistedId.size > 0 || turnByClientId.size > 0
-      ? rawStored.map((message) => {
+    turnByPersistedId.size > 0 || turnByClientId.size > 0 || streamingTurns.size > 0
+      ? rawStored.map((message, index) => {
           if (turnIdOf(message)) return message;
-          const adopted = storedTurnOf(message);
+          let adopted = storedTurnOf(message);
+          // 规范网关先写入带 submission_id 的提问，直到结束回执才给出回复的行号。
+          // 只认领该提问紧邻的第一条回复，避免把实时回复插在无编号的工具记录前面。
+          const prompt = rawStored[index - 1];
+          if (!adopted && message.role === "assistant" && !message.metadata?.clientMessageId &&
+              prompt?.role === "user" && !isSystemTriggerUser(prompt) && !isCorrection(prompt)) {
+            const turn = storedTurnOf(prompt);
+            if (turn && streamingTurns.has(turn)) adopted = turn;
+          }
           if (!adopted) return message;
-          return {
-            ...message,
-            metadata: { ...message.metadata, gatewayTurnId: adopted },
-          };
+          if (message.role === "assistant") adoptedReplyTurns.add(adopted);
+          return { ...message, metadata: { ...message.metadata, gatewayTurnId: adopted } };
         })
       : rawStored;
-  const stored = blocksOf(foldTurns(normalizedStored, deps), turnIdOf);
+  let folded = foldTurns(normalizedStored, deps);
+  if (adoptedReplyTurns.size > 0) {
+    // 先折叠同回合的所有行。末行没有结束原因时，正文可能仍带着上一步的工具标记。
+    folded = folded.map(message => {
+      const turn = turnIdOf(message);
+      if (message.role !== "assistant" || !turn || !adoptedReplyTurns.has(turn)) return message;
+      const reason = message.metadata?.finishReason;
+      const toolStage = (reason === "tool_calls" || reason === "function_call") && !endsWithText(message);
+      return toolStage ? { ...message, metadata: { ...message.metadata, turnOpen: true } } : message;
+    });
+  }
+  const stored = blocksOf(folded, turnIdOf);
   const liveBlocks = blocksOf(live, (_message, index) => turns[index]);
   const storedAt = new Map(stored.flatMap((block, index) => (block.turn ? [[block.turn, index] as const] : [])));
 
