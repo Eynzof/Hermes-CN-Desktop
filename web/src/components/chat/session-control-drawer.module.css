@@ -1,0 +1,420 @@
+/* ── Expanded Management Drawer (zero shadow, strict 4px grid) ───────────── */
+.drawer {
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-xl);
+  background: var(--h-bg-elevated);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.drawerHead {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--h-line-soft);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.drawerHeadMain {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drawerHeadMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drawerTitle {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--h-text);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.drawerHeadActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.noticeBanner {
+  padding: 8px 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-warn-border);
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.noticeBanner[data-tone="blocked"] {
+  border-color: var(--h-err-border);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.noticeBannerMain {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.noticeBannerMain svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+/* ── Subgoals & Gates Section ────────────────────────────────────────────── */
+.drawerSection {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sectionTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sectionTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text-2);
+}
+
+.sectionCount {
+  font-size: 11.5px;
+  color: var(--h-text-3);
+}
+
+.miniProgress {
+  width: 64px;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.miniProgressFill {
+  display: block;
+  height: 100%;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-ok-dot);
+  transition: width 0.2s ease;
+}
+
+.miniProgressFill[data-state="paused"],
+.miniProgressFill[data-state="waiting"] {
+  background: var(--h-warn-dot);
+}
+
+.miniProgressFill[data-state="blocked"] {
+  background: var(--h-err-dot);
+}
+
+.subgoalList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.subgoalEmpty {
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--h-text-3);
+}
+
+.subgoalItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid transparent;
+  min-width: 0;
+}
+
+.subgoalItem:hover {
+  background: var(--h-bg-soft);
+  border-color: var(--h-line-soft);
+}
+
+.subgoalOrdinal {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.subgoalText {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--h-text);
+  overflow-wrap: anywhere;
+}
+
+.rowIconBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.rowIconBtn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.rowIconBtn:hover:not(:disabled) {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.rowIconBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.subgoalAddForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.subgoalAddInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.12s ease;
+}
+
+.subgoalAddInput::placeholder {
+  color: var(--h-text-4);
+}
+
+.subgoalAddInput:focus {
+  border-color: var(--h-accent-border);
+}
+
+/* ── Heartbeat / Loop Cadence Footer ─────────────────────────────────────── */
+.drawerCadence {
+  padding: 12px 16px;
+  border-top: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cadenceRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.cadenceInfo {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cadenceLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text);
+  white-space: nowrap;
+}
+
+.cadenceLabel svg {
+  width: 12px;
+  height: 12px;
+  color: var(--h-text-2);
+}
+
+.cadenceMeta {
+  font-size: 11.5px;
+  color: var(--h-text-3);
+  overflow-wrap: anywhere;
+}
+
+.cadenceControls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  max-width: 100%;
+}
+
+.segBtn {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.segBtn:hover:not(:disabled) {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.segBtn[data-active="true"] {
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+}
+
+.segBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cadenceDetail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 11.5px;
+  color: var(--h-text-3);
+  line-height: 1.5;
+  min-width: 0;
+}
+
+.cadenceDetailItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cadenceDetailItem strong {
+  font-weight: 500;
+  color: var(--h-text-2);
+  flex-shrink: 0;
+}
+
+/* ── Narrow Window & Short Viewport Responsiveness (960x680 safe) ────────── */
+@container hermes-composer (max-width: 600px) {
+  .drawerHead {
+    flex-direction: column;
+    padding: 8px 12px;
+  }
+
+  .drawerSection {
+    padding: 8px 12px;
+  }
+
+  .drawerCadence {
+    padding: 8px 12px;
+  }
+}
+
+@media (max-height: 720px) {
+  .drawer {
+    max-height: calc(100vh - 208px);
+    overflow-y: auto;
+  }
+
+  .subgoalList {
+    max-height: 144px;
+  }
+
+  .drawerHead,
+  .drawerSection,
+  .drawerCadence {
+    padding: 8px 12px;
+  }
+}

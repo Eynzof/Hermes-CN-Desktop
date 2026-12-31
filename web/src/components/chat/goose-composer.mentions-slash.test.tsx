@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Provider as JotaiProvider, createStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as gatewayClientModule from "@/lib/gateway-client";
+import * as gatewayRuntimeModule from "@/lib/gateway-runtime";
 import { buildSlashCatalog } from "@/lib/slash-catalog";
+import { __resetSessionControlCacheForTests } from "@/hooks/use-session-control";
+import { gwConnectionAtom } from "@/stores/chat";
 import { GooseComposer } from "./goose-composer";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  __resetSessionControlCacheForTests();
+});
 
 describe("GooseComposer Slash Catalog & @ Mention completion", () => {
   it("renders full localized slash catalog, filters by keyword, and navigates with Arrow/Enter/Esc", async () => {
@@ -237,5 +246,226 @@ describe("GooseComposer Slash Catalog & @ Mention completion", () => {
     );
     expect(onSend.mock.calls[0]?.[0]?.skillCommandNames).not.toContain("queue");
     expect(onSend.mock.calls[0]?.[0]?.skillCommandNames).not.toContain("dup/one");
+  });
+
+  it("H302-web: prioritizes /goal and /loop in slash palette with clickable quick-fill templates and keyboard switching", () => {
+    const commands = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    render(
+      <MemoryRouter>
+        <GooseComposer
+          slashCatalog={{ commands }}
+          skillPicker={{ skills: [] }}
+          onSend={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+    fireEvent.change(textarea, { target: { value: "/", selectionStart: 1, selectionEnd: 1 } });
+
+    const listbox = screen.getByRole("listbox", { name: "斜杠命令" });
+    expect(listbox.textContent).toContain("/goal");
+    expect(listbox.textContent).toContain("/loop");
+    expect(listbox.textContent).toContain("快捷模板");
+
+    // Highlighted first option is /goal; clicking a template fills the composer and closes popup.
+    const goalTemplates = screen.getByTestId("slash-templates-bar");
+    expect(goalTemplates.textContent).toContain("草拟目标与验收标准");
+
+    // ArrowDown moves selection to /loop and switches quick templates immediately.
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(screen.getByTestId("slash-templates-bar").textContent).toContain("每 5 分钟检查构建");
+
+    fireEvent.click(screen.getByRole("button", { name: "每 5 分钟检查构建" }));
+    expect(textarea.value).toMatch(/^\/loop 5m /);
+    expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
+  });
+
+  it("H302-web: docks SessionControlBar above GooseComposer when control state exists and stays hidden when empty", () => {
+    const emptyControl = {
+      scopeKey: "default\0sess-empty",
+      snapshot: { goal: null, loop: null, heartbeat: null, revision: "", updated_at: 0 },
+      hasControl: false,
+      loading: false,
+      busyAction: null,
+      error: null,
+      feedback: null,
+      unsupported: false,
+      pauseGoal: vi.fn().mockResolvedValue(true),
+      resumeGoal: vi.fn().mockResolvedValue(true),
+      clearGoal: vi.fn().mockResolvedValue(true),
+      unwaitGoal: vi.fn().mockResolvedValue(true),
+      addSubgoal: vi.fn().mockResolvedValue(true),
+      removeSubgoal: vi.fn().mockResolvedValue(true),
+      clearSubgoals: vi.fn().mockResolvedValue(true),
+      pauseLoop: vi.fn().mockResolvedValue(true),
+      resumeLoop: vi.fn().mockResolvedValue(true),
+      stopLoop: vi.fn().mockResolvedValue(true),
+      pauseHeartbeat: vi.fn().mockResolvedValue(true),
+      resumeHeartbeat: vi.fn().mockResolvedValue(true),
+      clearHeartbeat: vi.fn().mockResolvedValue(true),
+      setCadence: vi.fn().mockResolvedValue(true),
+      refresh: vi.fn().mockResolvedValue(undefined),
+      dismissFeedback: vi.fn(),
+      clearError: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <GooseComposer sessionControl={emptyControl} onSend={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("session-control-bar")).toBeNull();
+
+    rerender(
+      <MemoryRouter>
+        <GooseComposer
+          sessionControl={{
+            ...emptyControl,
+            hasControl: true,
+            snapshot: {
+              goal: {
+                title: "收口会话循环控制条",
+                status: "active",
+                turns_used: 2,
+                max_turns: 15,
+                contract: {},
+                subgoals: ["补齐单测"],
+                gates: [],
+                wait_barrier: null,
+              },
+              loop: null,
+              heartbeat: null,
+              revision: "rev-bar-1",
+              updated_at: 1735600100,
+            },
+          }}
+          onSend={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("session-control-bar")).toBeTruthy();
+    expect(screen.getByTestId("goal-collapsed-bar").textContent).toContain("收口会话循环控制条");
+  });
+
+  it("P0: clicking 继续 on GooseComposer SessionControlBar submits goal.resume dispatch message via onSend (idle & busy queue)", async () => {
+    const pausedSnapshot = {
+      goal: {
+        title: "恢复后台目标续跑",
+        status: "paused",
+        turns_used: 3,
+        max_turns: 15,
+        contract: {},
+        subgoals: ["补齐回归单测"],
+        gates: [],
+        wait_barrier: null,
+      },
+      loop: null,
+      heartbeat: null,
+      revision: "rev-paused-1",
+      updated_at: 1735600100,
+    };
+    const resumedSnapshot = {
+      ...pausedSnapshot,
+      goal: { ...pausedSnapshot.goal, status: "active" },
+      revision: "rev-resumed-1",
+    };
+
+    const mockRequest = vi.fn().mockImplementation(async (method: string) => {
+      if (method === "session.control.read") {
+        return { control: pausedSnapshot };
+      }
+      if (method === "session.control") {
+        return {
+          control: resumedSnapshot,
+          dispatch: {
+            type: "send",
+            output: null,
+            notice: null,
+            message: "[Continuing toward your standing goal]\nGoal: 恢复后台目标续跑",
+            display: "▶ Resuming goal",
+          },
+        };
+      }
+      return {};
+    });
+
+    const fakeClient = {
+      state: "open",
+      request: mockRequest,
+      on: () => () => {},
+    };
+
+    vi.spyOn(gatewayRuntimeModule, "ensureGatewayRuntime").mockReturnValue(
+      fakeClient as unknown as ReturnType<typeof gatewayRuntimeModule.ensureGatewayRuntime>,
+    );
+    vi.spyOn(gatewayClientModule, "getGatewayClient").mockReturnValue(
+      fakeClient as unknown as ReturnType<typeof gatewayClientModule.getGatewayClient>,
+    );
+
+    const store = createStore();
+    store.set(gwConnectionAtom, "open");
+    const onSend = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <JotaiProvider store={store}>
+        <MemoryRouter>
+          <GooseComposer
+            draftScopeKey="sess-p0"
+            transitionSessionId="sess-p0"
+            subagents={{ sessionId: "sess-p0", ownerProfile: "default", subagents: [] }}
+            onSend={onSend}
+          />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("goal-collapsed-bar").textContent).toContain("恢复后台目标续跑");
+    });
+
+    // Keep an unsent user draft in the textarea to ensure goal.resume does not wipe it.
+    const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+    fireEvent.change(textarea, { target: { value: "保留的草稿", selectionStart: 5, selectionEnd: 5 } });
+
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]).toMatchObject({
+      text: "[Continuing toward your standing goal]\nGoal: 恢复后台目标续跑",
+    });
+    expect(onSend.mock.calls[0]?.[0]?.deliveryMode).toBeUndefined();
+    expect(textarea.value).toBe("保留的草稿");
+
+    // Now test busy + queue mode on another paused session: dispatches with deliveryMode: "queue"
+    onSend.mockClear();
+    rerender(
+      <JotaiProvider store={store}>
+        <MemoryRouter>
+          <GooseComposer
+            draftScopeKey="sess-p0-busy"
+            transitionSessionId="sess-p0-busy"
+            subagents={{ sessionId: "sess-p0-busy", ownerProfile: "default", subagents: [] }}
+            loading
+            busySubmitMode="queue"
+            onSend={onSend}
+          />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "继续" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]).toMatchObject({
+      text: "[Continuing toward your standing goal]\nGoal: 恢复后台目标续跑",
+      deliveryMode: "queue",
+    });
   });
 });

@@ -123,7 +123,9 @@ import { RouteMismatchError } from "@/lib/session-route";
 import { ComposerModelButton } from "./goose-composer-reasoning";
 import { ComposerWorkspacePill } from "./composer-workspace-pill";
 import { ComposerPopupPanels } from "./goose-composer-popups";
+import { SessionControlBar } from "./session-control-bar";
 import { useComposerModelOptions } from "./use-composer-model-options";
+import { useSessionControl, type SessionControlController } from "@/hooks/use-session-control";
 import { recordDetailComposerDeparture, useComposerSendLanding } from "./send-transition";
 import s from "./goose-composer.module.css";
 
@@ -185,6 +187,8 @@ interface GooseComposerProps {
   contextInspector?: ContextInspector;
   telemetry?: ComposerTelemetryProps | null;
   subagents?: ComposerSubagentsProps | null;
+  /** Optional injected goal/loop/heartbeat control state (auto-bound from live session when omitted). */
+  sessionControl?: SessionControlController | null;
   onDraftChange?: (text: string) => void;
   /** Hide `/compress` affordances when the composer is not bound to an existing session. */
   showCompressCommand?: boolean;
@@ -256,6 +260,7 @@ export function GooseComposer({
   contextInspector,
   telemetry,
   subagents,
+  sessionControl,
   onDraftChange,
   showCompressCommand = true,
   initialWorkspacePath = "",
@@ -1077,6 +1082,50 @@ export function GooseComposer({
     focusTextareaAt(next.cursor);
   };
 
+  const liveControlSessionId =
+    !isBig && sessionControl === undefined
+      ? (subagents?.sessionId || transitionSessionId)
+      : undefined;
+  const liveControlSessionIdRef = useRef(liveControlSessionId);
+  liveControlSessionIdRef.current = liveControlSessionId;
+  const dispatchSessionControlSend = useCallback(
+    async (dispatch: { sessionId: string; message: string; display?: string | null }) => {
+      if (dispatch.sessionId !== (liveControlSessionIdRef.current?.trim() || "")) return;
+      if (!onSend || disabled) {
+        throw new Error("当前会话暂无法发送续跑指令");
+      }
+      if (onBeforeSend && onBeforeSend() === false) {
+        throw new Error("当前会话暂不支持立即发送续跑指令");
+      }
+      if (loading && !busySubmitMode) {
+        throw new Error("当前回复正在进行中，目标状态已恢复，请待本轮结束后继续");
+      }
+      const payload: ComposerSubmitPayload = {
+        text: dispatch.message,
+        attachments: [],
+        workspacePath: workspacePath.trim() || undefined,
+        modelSelection: selectedModelRef.current ?? undefined,
+        reasoningEffort: reasoningPicker?.value ?? undefined,
+        ...(loading && busySubmitMode ? { deliveryMode: "queue" } : {}),
+      };
+      await onSend(payload, { updateAttachment: () => {} });
+      return loading && busySubmitMode
+        ? { feedback: "已恢复目标，已加入队列待本轮结束后自动续跑" }
+        : undefined;
+    },
+    [busySubmitMode, disabled, loading, onBeforeSend, onSend, reasoningPicker?.value, workspacePath],
+  );
+  const internalSessionControl = useSessionControl({
+    sessionId: liveControlSessionId,
+    ownerProfile: subagents?.ownerProfile ?? voiceProfile,
+    enabled: Boolean(liveControlSessionId),
+    onDispatchSend: dispatchSessionControlSend,
+  });
+  const activeSessionControl = sessionControl !== undefined ? sessionControl : internalSessionControl;
+  const controlBarScopeKey =
+    activeSessionControl?.scopeKey ||
+    `${subagents?.ownerProfile ?? voiceProfile ?? ""}\0${liveControlSessionId || draftScopeKey || ""}`;
+
   const commitCommandSelection = (candidate: SlashCommandEntry) => {
     if (!slashToken) return;
     // Fill "/skill " (then the skill sub-picker opens) or "/<cmd> " (then the
@@ -1085,6 +1134,14 @@ export function GooseComposer({
     setValue(next.text);
     setDismissedSlashToken("");
     focusTextareaAt(next.cursor);
+  };
+
+  const commitTemplateSelection = (fill: string) => {
+    setValue(fill);
+    setSelectionStart(fill.length);
+    setSelectionEnd(fill.length);
+    setDismissedSlashToken("");
+    focusTextareaAt(fill.length);
   };
 
   const clearSelectedSkill = () => {
@@ -1552,6 +1609,14 @@ export function GooseComposer({
       {!isBig ? (
         <ComposerPeerCapsules telemetry={telemetry} subagents={subagents} />
       ) : null}
+      {!isBig ? (
+        <SessionControlBar
+          key={controlBarScopeKey}
+          scopeKey={controlBarScopeKey}
+          controller={activeSessionControl}
+          disabled={disabled}
+        />
+      ) : null}
       <div
         ref={composerBoxRef}
         className={s.box}
@@ -1681,6 +1746,7 @@ export function GooseComposer({
           slashListRef={slashListRef}
           onSkillHover={setSkillActiveIndex}
           onSelectCommand={commitCommandSelection}
+          onSelectTemplate={commitTemplateSelection}
           onSelectSkill={commitSkillSelection}
           mentionPanelOpen={mentionPanelOpen}
           mentionLoading={mentionLoading}

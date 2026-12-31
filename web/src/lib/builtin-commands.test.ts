@@ -127,4 +127,36 @@ describe("filterComposerCommands", () => {
   it("returns nothing for an unrelated query", () => {
     expect(filterComposerCommands("deploy", { skillsAvailable: true })).toEqual([]);
   });
+
+  it("P2: places /btw after /goal and /loop even when base catalog only contains goal and loop", () => {
+    const goalAndLoop = [
+      {
+        token: "goal",
+        command: "/goal",
+        displayName: "长期目标",
+        description: "设定跨轮次目标",
+        category: "自动化",
+        kind: "backend" as const,
+        aliases: ["goal"],
+      },
+      {
+        token: "loop",
+        command: "/loop",
+        displayName: "会话循环",
+        description: "按固定间隔循环执行",
+        category: "自动化",
+        kind: "backend" as const,
+        aliases: ["loop"],
+      },
+    ];
+    const merged = resolveComposerSlashCandidates({
+      query: "",
+      loading: false,
+      showCompressCommand: true,
+      skillsAvailable: false,
+      catalogCommands: goalAndLoop,
+      filterCatalog: (cmds) => [...cmds],
+    });
+    expect(merged.map((c) => c.token)).toEqual(["goal", "loop", "btw"]);
+  });
 });
