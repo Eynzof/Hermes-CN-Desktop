@@ -228,4 +228,33 @@ describe("summarizeToolActivity", () => {
     expect(searchSummary.status).toBe("done");
     expect(searchSummary.label).toBe("检索了记忆星图");
   });
+
+  it("handles error-done-error, terminalOnly self-healing, and never self-heals empty tool names", () => {
+    const errorDoneError = summarizeToolActivity([
+      tool({ tool_id: "w-1", name: "wiki_write", status: "error", error: "first fail" }),
+      tool({ tool_id: "w-2", name: "wiki_write", status: "done" }),
+      tool({ tool_id: "w-3", name: "wiki_write", status: "error", error: "final fail" }),
+    ]);
+    expect(errorDoneError.status).toBe("error");
+    expect(errorDoneError.label).toBe("运行了 3 个工具，1 个失败");
+    expect(errorDoneError.error).toBe("final fail");
+    expect(errorDoneError.errors).toEqual([{ name: "更新记忆星图", error: "final fail" }]);
+
+    const terminalHealed = summarizeToolActivity([
+      tool({ tool_id: "t-1", name: "terminal", status: "error", error: "exit 1" }),
+      tool({ tool_id: "t-2", name: "terminal", status: "done" }),
+    ]);
+    expect(terminalHealed.status).toBe("done");
+    expect(terminalHealed.label).toBe("运行了 2 条终端命令");
+    expect(terminalHealed.error).toBeUndefined();
+    expect(terminalHealed.errors).toEqual([]);
+
+    const emptyName = summarizeToolActivity([
+      tool({ tool_id: "e-1", name: "", status: "error", error: "first empty" }),
+      tool({ tool_id: "e-2", name: "   ", status: "done" }),
+    ]);
+    expect(emptyName.status).toBe("error");
+    expect(emptyName.error).toBe("first empty");
+    expect(emptyName.errors).toHaveLength(1);
+  });
 });

@@ -2,6 +2,7 @@ import type { ChatToolItem } from "./chat-types";
 import {
   isTerminalToolName,
   lookupToolCatalog,
+  normalizeToolKey,
   toolDisplayLabel,
 } from "./tool-catalog";
 import { formatToolRowSummary } from "./tool-detail";
@@ -32,7 +33,7 @@ const BACKGROUND_JOB_TOOL_RE = /^(?:process|cronjob|schedule_cronjob|remove_cron
 export function isImportantToolCall(tool: ChatToolItem): boolean {
   const entry = lookupToolCatalog(tool.name);
   if (entry.kind === "edit" || entry.kind === "agent") return true;
-  const normalized = tool.name.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const normalized = normalizeToolKey(tool.name);
   if (BACKGROUND_JOB_TOOL_RE.test(normalized)) return true;
   if (tool.arguments?.background === true) return true;
   return false;
@@ -42,7 +43,7 @@ function summarizeCounts(tools: readonly ChatToolItem[]): string | undefined {
   const counts = new Map<string, { count: number; label: (count: number) => string }>();
   tools.forEach((tool) => {
     const entry = lookupToolCatalog(tool.name);
-    const fallbackKey = tool.name.trim().toLowerCase().replace(/[\s-]+/g, "_") || "tool";
+    const fallbackKey = normalizeToolKey(tool.name) || "tool";
     const key = entry.category?.key ?? `tool:${fallbackKey}`;
     const current = counts.get(key);
     if (current) {
@@ -67,20 +68,20 @@ function summarizeCounts(tools: readonly ChatToolItem[]): string | undefined {
   return parts.length > MAX_SUMMARY_PARTS ? `${shown}…` : shown;
 }
 
-function normalizeToolName(name: string): string {
-  return name.trim().toLowerCase().replace(/[\s-]+/g, "_");
-}
-
 function unresolvedErrorTools(tools: readonly ChatToolItem[]): ChatToolItem[] {
   const unresolved: ChatToolItem[] = [];
   for (let i = 0; i < tools.length; i += 1) {
     const current = tools[i]!;
     if (current.status !== "error") continue;
-    const key = normalizeToolName(current.name);
+    const key = normalizeToolKey(current.name);
+    if (!key) {
+      unresolved.push(current);
+      continue;
+    }
     let healed = false;
     for (let j = i + 1; j < tools.length; j += 1) {
       const later = tools[j]!;
-      if (later.status === "done" && normalizeToolName(later.name) === key) {
+      if (later.status === "done" && normalizeToolKey(later.name) === key) {
         healed = true;
         break;
       }

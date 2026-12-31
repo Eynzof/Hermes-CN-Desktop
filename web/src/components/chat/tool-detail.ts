@@ -1,11 +1,20 @@
 import type { ChatToolItem } from "./chat-types";
 import {
-  localizeToolArgKey,
   localizeToolProgressSummary,
+  normalizeToolKey,
   toolSemanticMeta,
   type ToolSemanticKind,
   type ToolSemanticMeta,
 } from "./tool-catalog";
+import {
+  LEGACY_MEMORY_ARG_KEYS,
+  MEMORY_ACTION_LABELS,
+  MEMORY_TARGET_LABELS,
+  formatGenericToolArgs,
+  formatMemoryRowSummary,
+  formatWikiHits,
+  hasWikiStructuredFields,
+} from "./tool-detail-args";
 import {
   buildToolDiffFromStrings,
   parseUnifiedToolDiff,
@@ -266,20 +275,6 @@ function shortBasenameOrPath(rawPath: string): string {
   return stripWorkspacePrefix(clean);
 }
 
-const MEMORY_ACTION_LABELS: Record<string, string> = {
-  add: "新增",
-  replace: "更新",
-  remove: "删除",
-  delete: "删除",
-  read: "读取",
-  list: "查看",
-};
-
-const MEMORY_TARGET_LABELS: Record<string, string> = {
-  memory: "长期记忆",
-  user: "用户画像",
-};
-
 /** 为单条工具行生成人类可读的一行摘要（无 JSON 壳、无换行、已去噪）。 */
 export function formatToolRowSummary(tool: ChatToolItem): string | undefined {
   const { kind } = toolSemanticMeta(tool.name);
@@ -309,15 +304,8 @@ export function formatToolRowSummary(tool: ChatToolItem): string | undefined {
     if (query && scope) return `${collapseOneLine(query)} · ${shortBasenameOrPath(scope)}`;
     if (query) return collapseOneLine(query);
   } else if (kind === "memory") {
-    const rawAction = firstStringFromRecord(args, ["action", "op"]);
-    const rawTarget = firstStringFromRecord(args, ["target", "store"]);
-    const action = rawAction ? (MEMORY_ACTION_LABELS[rawAction.toLowerCase()] ?? rawAction) : undefined;
-    const target = rawTarget ? (MEMORY_TARGET_LABELS[rawTarget.toLowerCase()] ?? rawTarget) : undefined;
-    const content = firstStringFromRecord(args, ["content", "text", "old_text"]);
-    const head = [action, target].filter(Boolean).join(" · ");
-    if (head && content) return `${head} · ${collapseOneLine(content)}`;
-    if (content) return collapseOneLine(content);
-    if (head) return head;
+    const memorySummary = formatMemoryRowSummary(args);
+    if (memorySummary) return memorySummary;
   } else if (kind === "web" || kind === "browser") {
     const url = firstStringFromRecord(args, ["url", "href"]);
     if (url) return collapseOneLine(url);
@@ -511,6 +499,20 @@ function unwrapStructuredOutput(
     if (kind === "memory") {
       const usage = asString(record.usage);
       if (usage) meta.push({ label: "容量", value: usage });
+      if (hasWikiStructuredFields(record)) {
+        if (Array.isArray(record.hits)) {
+          meta.push({ label: "命中", value: `${record.hits.length} 条` });
+          const formatted = formatWikiHits(record.hits);
+          if (formatted) return { text: formatted, exitCode, error, meta, mono: true };
+        }
+        return {
+          text: JSON.stringify(record, null, 2),
+          exitCode,
+          error,
+          meta,
+          mono: true,
+        };
+      }
       const message =
         asString(record.message) ??
         asString(record.output) ??
@@ -671,31 +673,48 @@ export function formatToolCallDetail(tool: ChatToolItem): FormattedToolDetail {
     if (path) meta.push({ label: "目录", value: path });
     if (glob) meta.push({ label: "文件过滤", value: glob });
   } else if (kind === "memory") {
-    const rawAction = firstStringFromRecord(args, ["action", "op"]);
-    const rawTarget = firstStringFromRecord(args, ["target", "store"]);
-    if (rawAction) {
-      meta.push({ label: "操作", value: MEMORY_ACTION_LABELS[rawAction.toLowerCase()] ?? rawAction });
-    }
-    if (rawTarget) {
-      meta.push({ label: "目标", value: MEMORY_TARGET_LABELS[rawTarget.toLowerCase()] ?? rawTarget });
-    }
-    const content = firstStringFromRecord(args, ["content", "text"]);
-    const oldText = firstStringFromRecord(args, ["old_text"]);
-    if (oldText && content) {
-      const built = buildToolDiffFromStrings(oldText, content);
-      input = {
-        label: "记忆变更",
-        text: built.text,
-        copyText: content,
-        mono: false,
-        kind: "diff",
-        diffLines: built.lines,
-        diffStats: built.stats,
-      };
-    } else if (content) {
-      input = { label: "记忆内容", text: normalizeOutputText(content), copyText: content, mono: false };
-    } else if (oldText) {
-      input = { label: "匹配内容", text: normalizeOutputText(oldText), copyText: oldText, mono: false };
+    const isWikiTool = normalizeToolKey(tool.name).startsWith("wiki_");
+    if (isWikiTool && args && Object.keys(args).length > 0) {
+      const formatted = formatGenericToolArgs(args, normalizeOutputText);
+      meta.push(...formatted.meta);
+      input = formatted.input;
+    } else {
+      const rawAction = firstStringFromRecord(args, ["action", "op"]);
+      const rawTarget = firstStringFromRecord(args, ["target", "store"]);
+      if (rawAction) {
+        meta.push({ label: "操作", value: MEMORY_ACTION_LABELS[rawAction.toLowerCase()] ?? rawAction });
+      }
+      if (rawTarget) {
+        meta.push({ label: "目标", value: MEMORY_TARGET_LABELS[rawTarget.toLowerCase()] ?? rawTarget });
+      }
+      const content = firstStringFromRecord(args, ["content", "text"]);
+      const oldText = firstStringFromRecord(args, ["old_text"]);
+      if (oldText && content) {
+        const built = buildToolDiffFromStrings(oldText, content);
+        input = {
+          label: "记忆变更",
+          text: built.text,
+          copyText: content,
+          mono: false,
+          kind: "diff",
+          diffLines: built.lines,
+          diffStats: built.stats,
+        };
+      } else if (content) {
+        input = { label: "记忆内容", text: normalizeOutputText(content), copyText: content, mono: false };
+      } else if (oldText) {
+        input = { label: "匹配内容", text: normalizeOutputText(oldText), copyText: oldText, mono: false };
+      }
+      if (args) {
+        const extraArgs = Object.fromEntries(
+          Object.entries(args).filter(([key]) => !LEGACY_MEMORY_ARG_KEYS.has(key)),
+        );
+        if (Object.keys(extraArgs).length > 0) {
+          const formatted = formatGenericToolArgs(extraArgs, normalizeOutputText);
+          meta.push(...formatted.meta);
+          if (!input) input = formatted.input;
+        }
+      }
     }
   } else if (kind === "web" || kind === "browser") {
     const url = firstStringFromRecord(args, ["url", "href"]);
@@ -709,29 +728,9 @@ export function formatToolCallDetail(tool: ChatToolItem): FormattedToolDetail {
     const text = firstStringFromRecord(args, ["text", "value", "script"]);
     if (text) input = { label: "参数", text: normalizeOutputText(text), copyText: text, mono: true };
   } else if (args && Object.keys(args).length > 0) {
-    const entries = Object.entries(args).filter(([, value]) => value !== undefined && value !== null && value !== "");
-    const simpleEntries: ToolDetailMetaItem[] = [];
-    const complexEntries: Record<string, unknown> = {};
-    for (const [key, value] of entries) {
-      const displayKey = localizeToolArgKey(key);
-      if (typeof value === "string" && !value.includes("\n") && value.length <= 120) {
-        simpleEntries.push({ label: displayKey, value });
-      } else if (typeof value === "number" || typeof value === "boolean") {
-        simpleEntries.push({ label: displayKey, value: String(value) });
-      } else {
-        complexEntries[key] = value;
-      }
-    }
-    meta.push(...simpleEntries);
-    const complexKeys = Object.keys(complexEntries);
-    if (complexKeys.length === 1 && typeof complexEntries[complexKeys[0]!] === "string") {
-      const key = complexKeys[0]!;
-      const text = normalizeOutputText(complexEntries[key] as string);
-      input = { label: localizeToolArgKey(key), text, copyText: text, mono: false };
-    } else if (complexKeys.length > 0) {
-      const text = JSON.stringify(complexEntries, null, 2);
-      input = { label: "参数", text, copyText: text, mono: true };
-    }
+    const formatted = formatGenericToolArgs(args, normalizeOutputText);
+    meta.push(...formatted.meta);
+    input = formatted.input;
   }
 
   const rawBody = tool.summary ?? tool.preview;

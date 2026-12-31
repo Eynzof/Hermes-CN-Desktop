@@ -62,7 +62,7 @@ const AGENT_NAMES = new Set(["delegate_task", "send_message", "message_agent", "
 const CRON_NAMES = new Set(["cronjob", "schedule_cronjob", "list_cronjobs", "remove_cronjob"]);
 const COMPUTER_USE_NAMES = new Set(["computer_use", "desktop_control"]);
 
-function normalizeToolKey(name: string): string {
+export function normalizeToolKey(name: string): string {
   return name.trim().toLowerCase().replace(/[\s-]+/g, "_");
 }
 
