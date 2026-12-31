@@ -142,11 +142,17 @@ describe("validateUpdateConfig", () => {
     expect(validateUpdateConfig(legacyRuntimeUrl)).toBeNull();
   });
 
-  it("rejects out-of-range timeouts in Chinese", () => {
+  it("rejects out-of-range and non-integer timeouts in Chinese", () => {
     const cfg = defaultUpdateConfig();
     cfg.timeoutSeconds = 9999;
     const err = validateUpdateConfig(cfg);
     expect(err).toBe("超时时间必须在 1 到 300 秒之间");
     for (const term of FORBIDDEN_JARGON) expect(err).not.toContain(term);
+
+    const floatCfg = defaultUpdateConfig();
+    floatCfg.timeoutSeconds = 10.5;
+    const floatErr = validateUpdateConfig(floatCfg);
+    expect(floatErr).toContain("整数");
+    for (const term of FORBIDDEN_JARGON) expect(floatErr).not.toContain(term);
   });
 });

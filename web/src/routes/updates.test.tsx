@@ -267,4 +267,37 @@ describe("consumer software updates", () => {
     expect(screen.getByText(/SHA256 expected/)).toBeTruthy();
     expect(screen.getByText("Hermes Desktop v0.9.0")).toBeTruthy();
   });
+
+  it("uses filtered activeTargets for updateImpact and applyUpdateLabel when legacy runtime targets coexist with ui targets", async () => {
+    current = {
+      ...INITIAL_UPDATE_STATE,
+      currentVersion: "1.1.1",
+      phase: "ready",
+      checkedAt: 1,
+      targets: [
+        {
+          kind: "runtime",
+          currentVersion: "1.0.3-cn.13",
+          version: "1.0.3-cn.99",
+          notes: "历史散装内核",
+          publishedAt: null,
+          size: 4096,
+        },
+        {
+          kind: "ui",
+          currentVersion: "1.1.1",
+          version: "1.1.1-ui.2",
+          notes: "界面微调",
+          publishedAt: null,
+          size: 2048,
+        },
+      ],
+    };
+    acceptSoftwareUpdateState(current);
+    await mount();
+
+    expect(screen.getByText("应用更新时会刷新界面，内核无需重启。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "刷新界面并应用" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重启内核并应用" })).toBeNull();
+  });
 });

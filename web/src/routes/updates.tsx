@@ -133,6 +133,10 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
     () => state.targets.filter((target) => target.kind !== "runtime"),
     [state.targets],
   );
+  const activeUpdateState = useMemo(
+    () => (activeTargets.length === state.targets.length ? state : { ...state, targets: activeTargets }),
+    [activeTargets, state],
+  );
   const ready = state.phase === "ready" && activeTargets.length > 0;
   const available = activeTargets.length > 0;
   const title = state.phase === "checking" ? "正在检查更新" : state.phase === "downloading" ? "正在下载更新"
@@ -412,7 +416,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
         {available && state.phase !== "completed" && (
           <p className={s.impact}>
             <SysShieldOkIcon size={16} />
-            {updateImpact(state)}
+            {updateImpact(activeUpdateState)}
           </p>
         )}
 
@@ -428,7 +432,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
                 onClick={() => void updates.apply()}
               >
                 <ImRefreshIcon size={16} />
-                {applyUpdateLabel(state)}
+                {applyUpdateLabel(activeUpdateState)}
               </Button>
             ) : available && !["waiting", "applying", "completed"].includes(state.phase) ? (
               <Button variant="solid" tone="accent" disabled={busy || !updates.supported} onClick={() => void updates.download()}>

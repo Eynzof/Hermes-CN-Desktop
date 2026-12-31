@@ -1,6 +1,6 @@
-import { useCallback, useId, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { ChatCopyIcon, ImNetworkIcon, SysLockIcon } from "@hermes/icons";
-import type { UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
+import type { SoftwareUpdateState, UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
 import { Button, CopyButton, SegmentedControl, StatusDot, type SegmentedOption } from "@hermes/shared-ui";
 import { CollapsibleChevron } from "@/components/ui/collapsible";
 import { formatOperationError } from "@/lib/error-normalizer";
@@ -15,10 +15,10 @@ import {
   getUpdateCredentialStatus,
   hasUpdateConfigBridge,
   importUpdateInvitation,
+  isDefaultShellUpdaterEndpoint,
   setUpdateConfig,
   validateUpdateConfig,
 } from "@/lib/update-config";
-import type { SoftwareUpdateState } from "@hermes/protocol";
 import s from "./advanced-update-options.module.css";
 
 const CHANNEL_OPTIONS: readonly SegmentedOption<UpdateChannelSegment>[] = [
@@ -28,6 +28,11 @@ const CHANNEL_OPTIONS: readonly SegmentedOption<UpdateChannelSegment>[] = [
 ];
 
 type InlineFeedback = { tone: "ok" | "error"; text: string } | null;
+
+export function toEndpointDraft(shellUpdaterEndpoint: string, stateCustomSource?: boolean): string {
+  if (isDefaultShellUpdaterEndpoint(shellUpdaterEndpoint, stateCustomSource)) return "";
+  return shellUpdaterEndpoint.trim();
+}
 
 export function toManifestDraft(releaseManifestUrl: string): string {
   const trimmed = releaseManifestUrl.trim();
@@ -41,8 +46,10 @@ function toSavedManifestUrl(draft: string): string {
 }
 
 export interface ChannelSourcePartitionProps {
-  cfgDraft: UpdateConfig;
-  setCfgDraft: React.Dispatch<React.SetStateAction<UpdateConfig>>;
+  savedConfig: UpdateConfig;
+  cfgLoaded: boolean;
+  endpointDraft: string;
+  setEndpointDraft: React.Dispatch<React.SetStateAction<string>>;
   manifestDraft: string;
   setManifestDraft: React.Dispatch<React.SetStateAction<string>>;
   timeoutDraft: string;
@@ -52,16 +59,18 @@ export interface ChannelSourcePartitionProps {
   effectiveChannel: string;
   customSourceActive: boolean;
   updateBusy: boolean;
-  initialSourceFeedback: InlineFeedback;
-  adoptConfigSnapshot: (config: UpdateConfig) => void;
+  loadFeedback: InlineFeedback;
+  adoptConfigSnapshot: (config: UpdateConfig, stateCustomSource?: boolean) => void;
   markConfigLoaded: () => void;
   onRefreshUpdate: () => Promise<SoftwareUpdateState>;
   onCheckUpdate: () => Promise<SoftwareUpdateState>;
 }
 
 export function ChannelSourcePartition({
-  cfgDraft,
-  setCfgDraft,
+  savedConfig,
+  cfgLoaded,
+  endpointDraft,
+  setEndpointDraft,
   manifestDraft,
   setManifestDraft,
   timeoutDraft,
@@ -71,7 +80,7 @@ export function ChannelSourcePartition({
   effectiveChannel,
   customSourceActive,
   updateBusy,
-  initialSourceFeedback,
+  loadFeedback,
   adoptConfigSnapshot,
   markConfigLoaded,
   onRefreshUpdate,
@@ -84,61 +93,95 @@ export function ChannelSourcePartition({
   const timeoutInputId = useId();
 
   const [cfgSaving, setCfgSaving] = useState(false);
+  const [optimisticChannel, setOptimisticChannel] = useState<UpdateChannelSegment | null>(null);
   const [invitationText, setInvitationText] = useState("");
   const [betaDrawerOpen, setBetaDrawerOpen] = useState(false);
   const [customSourceOpen, setCustomSourceOpen] = useState(false);
+  const [channelFeedback, setChannelFeedback] = useState<InlineFeedback>(null);
   const [inviteFeedback, setInviteFeedback] = useState<InlineFeedback>(null);
   const [sourceFeedback, setSourceFeedback] = useState<InlineFeedback>(null);
+  const channelSwitchingRef = useRef(false);
 
-  const visibleSourceFeedback = sourceFeedback ?? initialSourceFeedback;
-  const segmentChannel = resolveChannelSegmentValue(effectiveChannel);
-  const isPreviewChannel = effectiveChannel.trim().toLowerCase() === "canary";
-  const showBeta = effectiveChannel !== "stable" || betaDrawerOpen;
+  const displayedChannel = optimisticChannel ?? effectiveChannel;
+  const segmentChannel = resolveChannelSegmentValue(displayedChannel);
+  const isPreviewChannel = displayedChannel.trim().toLowerCase() === "canary";
+  const showBeta = betaDrawerOpen;
   const showCustom = customSourceOpen;
 
-  const rawDeviceId = (cfgDraft.deviceId || credentialStatus?.deviceId || "").trim();
+  const channelControlDisabled =
+    !cfgLoaded || cfgSaving || updateBusy || !hasUpdateConfigBridge();
+
+  const channelOptions = useMemo(
+    () => CHANNEL_OPTIONS.map((option) => ({ ...option, disabled: channelControlDisabled })),
+    [channelControlDisabled],
+  );
+
+  const partitionFeedback = channelFeedback ?? loadFeedback;
+
+  const rawDeviceId = (savedConfig.deviceId || credentialStatus?.deviceId || "").trim();
   const maskedDeviceId = maskDeviceId(rawDeviceId);
 
   const handleChannelChange = useCallback(
     async (nextChannel: UpdateChannelSegment) => {
+      if (channelControlDisabled || channelSwitchingRef.current) return;
+      channelSwitchingRef.current = true;
+      setChannelFeedback(null);
       setInviteFeedback(null);
       setSourceFeedback(null);
-      setBetaDrawerOpen(nextChannel !== "stable");
-      const nextConfig: UpdateConfig = { ...cfgDraft, channel: nextChannel };
-      setCfgDraft(nextConfig);
-      if (!hasUpdateConfigBridge()) return;
+
+      // Submit strictly from persisted savedConfig so unsaved custom source drafts never leak.
+      const nextConfig: UpdateConfig = { ...savedConfig, channel: nextChannel };
       const validationError = validateUpdateConfig(nextConfig);
       if (validationError) {
-        setSourceFeedback({ tone: "error", text: validationError });
+        channelSwitchingRef.current = false;
+        setChannelFeedback({ tone: "error", text: validationError });
         return;
+      }
+
+      const prevBetaOpen = betaDrawerOpen;
+      setOptimisticChannel(nextChannel);
+      if (nextChannel !== "stable") {
+        setBetaDrawerOpen(true);
+      } else {
+        setBetaDrawerOpen(false);
       }
       setCfgSaving(true);
       try {
         const saved = await setUpdateConfig(nextConfig);
-        adoptConfigSnapshot(saved.config);
+        const refreshed = await onRefreshUpdate();
+        adoptConfigSnapshot(saved.config, refreshed.customSource);
         markConfigLoaded();
         if (window.hermesDesktop?.getUpdateCredentialStatus) {
           setCredentialStatus(await getUpdateCredentialStatus());
         }
-        await onRefreshUpdate();
+        setOptimisticChannel(null);
       } catch (error) {
-        setSourceFeedback({ tone: "error", text: formatOperationError(error, "切换更新渠道") });
+        setOptimisticChannel(null);
+        setBetaDrawerOpen(prevBetaOpen);
+        setChannelFeedback({ tone: "error", text: formatOperationError(error, "切换更新渠道") });
       } finally {
         setCfgSaving(false);
+        channelSwitchingRef.current = false;
       }
     },
-    [adoptConfigSnapshot, cfgDraft, markConfigLoaded, onRefreshUpdate, setCfgDraft, setCredentialStatus],
+    [
+      adoptConfigSnapshot,
+      betaDrawerOpen,
+      channelControlDisabled,
+      markConfigLoaded,
+      onRefreshUpdate,
+      savedConfig,
+      setCredentialStatus,
+    ],
   );
 
+  // Decoupled from persisted channel: toggling the invitation drawer never writes disk.
   const handleToggleBetaDrawer = useCallback(() => {
-    if (effectiveChannel !== "stable") {
-      void handleChannelChange("stable");
-      return;
-    }
     setBetaDrawerOpen((prev) => !prev);
-  }, [effectiveChannel, handleChannelChange]);
+  }, []);
 
   const handleImportInvitation = useCallback(async () => {
+    if (cfgSaving || updateBusy) return;
     const raw = invitationText.trim();
     if (!raw) {
       setInviteFeedback({ tone: "error", text: "请先粘贴内测邀请配置内容" });
@@ -146,30 +189,48 @@ export function ChannelSourcePartition({
     }
     setCfgSaving(true);
     setInviteFeedback(null);
+    setChannelFeedback(null);
     try {
       const saved = await importUpdateInvitation(raw);
-      adoptConfigSnapshot(saved.config);
+      const refreshed = await onRefreshUpdate();
+      adoptConfigSnapshot(saved.config, refreshed.customSource);
       markConfigLoaded();
       setInvitationText("");
       if (window.hermesDesktop?.getUpdateCredentialStatus) {
         setCredentialStatus(await getUpdateCredentialStatus());
       }
-      await onRefreshUpdate();
       setInviteFeedback({ tone: "ok", text: "邀请配置已导入，令牌已安全写入系统凭据库" });
     } catch (error) {
       setInviteFeedback({ tone: "error", text: formatOperationError(error, "导入邀请配置") });
     } finally {
       setCfgSaving(false);
     }
-  }, [adoptConfigSnapshot, invitationText, markConfigLoaded, onRefreshUpdate, setCredentialStatus]);
+  }, [
+    adoptConfigSnapshot,
+    cfgSaving,
+    invitationText,
+    markConfigLoaded,
+    onRefreshUpdate,
+    setCredentialStatus,
+    updateBusy,
+  ]);
 
   const handleSaveCustomSource = useCallback(async () => {
+    if (!cfgLoaded || cfgSaving || updateBusy) return;
     setSourceFeedback(null);
+    const trimmedTimeout = timeoutDraft.trim();
+    const parsedTimeout = trimmedTimeout === "" ? Number.NaN : Number(trimmedTimeout);
+    const trimmedEndpoint = endpointDraft.trim();
+    const resolvedEndpoint = trimmedEndpoint
+      ? trimmedEndpoint
+      : isDefaultShellUpdaterEndpoint(savedConfig.shellUpdaterEndpoint, customSourceActive)
+        ? savedConfig.shellUpdaterEndpoint
+        : "";
     const candidate: UpdateConfig = {
-      ...cfgDraft,
-      shellUpdaterEndpoint: cfgDraft.shellUpdaterEndpoint.trim(),
+      ...savedConfig,
+      shellUpdaterEndpoint: resolvedEndpoint,
       releaseManifestUrl: toSavedManifestUrl(manifestDraft),
-      timeoutSeconds: Number(timeoutDraft),
+      timeoutSeconds: parsedTimeout,
     };
     const validationError = validateUpdateConfig(candidate);
     if (validationError) {
@@ -183,9 +244,9 @@ export function ChannelSourcePartition({
     setCfgSaving(true);
     try {
       const saved = await setUpdateConfig(candidate);
-      adoptConfigSnapshot(saved.config);
-      markConfigLoaded();
       const checkResult = await onCheckUpdate();
+      adoptConfigSnapshot(saved.config, checkResult.customSource);
+      markConfigLoaded();
       if (checkResult.phase === "error") {
         setSourceFeedback({
           tone: "error",
@@ -199,34 +260,47 @@ export function ChannelSourcePartition({
     } finally {
       setCfgSaving(false);
     }
-  }, [adoptConfigSnapshot, cfgDraft, manifestDraft, markConfigLoaded, onCheckUpdate, timeoutDraft]);
+  }, [
+    adoptConfigSnapshot,
+    cfgLoaded,
+    cfgSaving,
+    customSourceActive,
+    endpointDraft,
+    manifestDraft,
+    markConfigLoaded,
+    onCheckUpdate,
+    savedConfig,
+    timeoutDraft,
+    updateBusy,
+  ]);
 
   const handleResetCustomSource = useCallback(async () => {
+    if (!cfgLoaded || cfgSaving || updateBusy) return;
     setSourceFeedback(null);
     const resetConfig: UpdateConfig = {
-      ...cfgDraft,
+      ...savedConfig,
       shellUpdaterEndpoint: "",
       releaseManifestUrl: DEFAULT_RELEASE_MANIFEST_URL,
       timeoutSeconds: DEFAULT_UPDATE_TIMEOUT_SECONDS,
     };
-    adoptConfigSnapshot(resetConfig);
     if (!hasUpdateConfigBridge()) {
+      adoptConfigSnapshot(resetConfig, false);
       setSourceFeedback({ tone: "ok", text: "已恢复默认主下载站与备用下载站" });
       return;
     }
     setCfgSaving(true);
     try {
       const saved = await setUpdateConfig(resetConfig);
-      adoptConfigSnapshot(saved.config);
+      const refreshed = await onRefreshUpdate();
+      adoptConfigSnapshot(saved.config, refreshed.customSource);
       markConfigLoaded();
-      await onRefreshUpdate();
       setSourceFeedback({ tone: "ok", text: "已恢复默认主下载站与备用下载站" });
     } catch (error) {
       setSourceFeedback({ tone: "error", text: formatOperationError(error, "恢复默认更新源") });
     } finally {
       setCfgSaving(false);
     }
-  }, [adoptConfigSnapshot, cfgDraft, markConfigLoaded, onRefreshUpdate]);
+  }, [adoptConfigSnapshot, cfgLoaded, cfgSaving, markConfigLoaded, onRefreshUpdate, savedConfig, updateBusy]);
 
   return (
     <section className={s.partition} aria-labelledby={headingId}>
@@ -264,7 +338,7 @@ export function ChannelSourcePartition({
           <SegmentedControl
             className={s.channelSegmented}
             value={segmentChannel}
-            options={CHANNEL_OPTIONS}
+            options={channelOptions}
             onValueChange={(next) => void handleChannelChange(next)}
             ariaLabel="更新渠道"
             size="md"
@@ -278,6 +352,15 @@ export function ChannelSourcePartition({
           </span>
         </div>
       </div>
+
+      {partitionFeedback && (
+        <div
+          className={s.partitionFeedback}
+          role={partitionFeedback.tone === "error" ? "alert" : "status"}
+        >
+          {partitionFeedback.text}
+        </div>
+      )}
 
       {!showBeta && !showCustom && (
         <div className={s.compactRowBar}>
@@ -375,7 +458,7 @@ export function ChannelSourcePartition({
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={cfgSaving || !invitationText}
+                    disabled={cfgSaving || updateBusy || !invitationText}
                     onClick={() => {
                       setInvitationText("");
                       setInviteFeedback(null);
@@ -387,7 +470,7 @@ export function ChannelSourcePartition({
                     variant="outline"
                     size="sm"
                     loading={cfgSaving}
-                    disabled={cfgSaving || !invitationText.trim()}
+                    disabled={cfgSaving || updateBusy || !invitationText.trim()}
                     onClick={() => void handleImportInvitation()}
                   >
                     导入邀请配置
@@ -417,9 +500,9 @@ export function ChannelSourcePartition({
                     id={endpointInputId}
                     type="url"
                     className={s.inputField}
-                    value={cfgDraft.shellUpdaterEndpoint}
+                    value={endpointDraft}
                     onChange={(event) => {
-                      setCfgDraft((prev) => ({ ...prev, shellUpdaterEndpoint: event.target.value }));
+                      setEndpointDraft(event.target.value);
                       if (sourceFeedback) setSourceFeedback(null);
                     }}
                     placeholder="留空默认连接官方主下载站与备用下载站"
@@ -451,6 +534,7 @@ export function ChannelSourcePartition({
                       type="number"
                       min={1}
                       max={300}
+                      step={1}
                       className={s.inputField}
                       value={timeoutDraft}
                       onChange={(event) => {
@@ -463,20 +547,20 @@ export function ChannelSourcePartition({
               </div>
 
               <div className={s.inlineActions}>
-                {visibleSourceFeedback && (
+                {sourceFeedback && (
                   <span
                     className={s.inlineFeedback}
-                    data-tone={visibleSourceFeedback.tone === "error" ? "error" : undefined}
-                    role={visibleSourceFeedback.tone === "error" ? "alert" : "status"}
+                    data-tone={sourceFeedback.tone === "error" ? "error" : undefined}
+                    role={sourceFeedback.tone === "error" ? "alert" : "status"}
                   >
-                    {visibleSourceFeedback.text}
+                    {sourceFeedback.text}
                   </span>
                 )}
                 <div className={s.actionGroup}>
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={cfgSaving || updateBusy}
+                    disabled={!cfgLoaded || cfgSaving || updateBusy}
                     onClick={() => void handleResetCustomSource()}
                   >
                     恢复默认源
@@ -485,7 +569,7 @@ export function ChannelSourcePartition({
                     variant="outline"
                     size="sm"
                     loading={cfgSaving}
-                    disabled={cfgSaving || updateBusy}
+                    disabled={!cfgLoaded || cfgSaving || updateBusy}
                     onClick={() => void handleSaveCustomSource()}
                   >
                     保存并测试连接

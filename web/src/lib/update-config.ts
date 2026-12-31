@@ -13,9 +13,21 @@ import type {
 
 export const DEFAULT_RELEASE_MANIFEST_URL = __DESKTOP_IDENTITY__.releaseManifestUrl;
 export const DEFAULT_RUNTIME_BASE_URL = __DESKTOP_IDENTITY__.runtimeBaseUrl;
+export const DEFAULT_OFFICIAL_SHELL_UPDATER_ENDPOINT =
+  "https://hot-update.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}";
 export const DEFAULT_UPDATE_CHANNEL = "stable";
 export const DEFAULT_UPDATE_TIMEOUT_SECONDS = 10;
 export const UPDATE_CHANNELS = ["stable", "beta", "canary", "prototype"] as const;
+
+export function isDefaultShellUpdaterEndpoint(
+  endpoint: string,
+  stateCustomSource?: boolean,
+): boolean {
+  const trimmed = endpoint.trim();
+  if (!trimmed) return true;
+  if (trimmed === DEFAULT_OFFICIAL_SHELL_UPDATER_ENDPOINT) return true;
+  return stateCustomSource === false;
+}
 
 export function defaultUpdateConfig(): UpdateConfig {
   return {
@@ -116,7 +128,10 @@ export function validateUpdateConfig(config: UpdateConfig): string | null {
       return "备用发布清单地址格式无效，请填写完整的 HTTPS 地址";
     }
   }
-  if (!Number.isFinite(config.timeoutSeconds) || config.timeoutSeconds < 1 || config.timeoutSeconds > 300) {
+  if (!Number.isInteger(config.timeoutSeconds)) {
+    return "超时时间必须是 1 到 300 秒之间的整数";
+  }
+  if (config.timeoutSeconds < 1 || config.timeoutSeconds > 300) {
     return "超时时间必须在 1 到 300 秒之间";
   }
   return null;

@@ -18,6 +18,7 @@ import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { versionLabel } from "@/lib/build-info";
 import { redact, redactSummary } from "@/lib/debug-redact";
 import { formatOperationError } from "@/lib/error-normalizer";
+import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
 import {
   formatDownloadSourceLabel,
@@ -34,7 +35,11 @@ import {
   normalizeUpdateConfig,
 } from "@/lib/update-config";
 import { useConfirm } from "@/lib/use-confirm";
-import { ChannelSourcePartition, toManifestDraft } from "./channel-source-partition";
+import {
+  ChannelSourcePartition,
+  toEndpointDraft,
+  toManifestDraft,
+} from "./channel-source-partition";
 import s from "./advanced-update-options.module.css";
 
 type InlineFeedback = { tone: "ok" | "error"; text: string } | null;
@@ -60,10 +65,11 @@ export function AdvancedUpdateOptions({
   const p2HeadingId = useId();
   const p3HeadingId = useId();
 
-  const [cfgDraft, setCfgDraft] = useState<UpdateConfig>(() => ({
+  const [savedConfig, setSavedConfig] = useState<UpdateConfig>(() => ({
     ...defaultUpdateConfig(),
     channel: state.channel || "stable",
   }));
+  const [endpointDraft, setEndpointDraft] = useState("");
   const [manifestDraft, setManifestDraft] = useState("");
   const [timeoutDraft, setTimeoutDraft] = useState(String(DEFAULT_UPDATE_TIMEOUT_SECONDS));
   const [cfgLoaded, setCfgLoaded] = useState(false);
@@ -85,12 +91,16 @@ export function AdvancedUpdateOptions({
     [onDiagDetailOpenChange],
   );
 
-  const adoptConfigSnapshot = useCallback((rawConfig: UpdateConfig) => {
-    const normalized = normalizeUpdateConfig(rawConfig);
-    setCfgDraft(normalized);
-    setManifestDraft(toManifestDraft(normalized.releaseManifestUrl));
-    setTimeoutDraft(String(normalized.timeoutSeconds));
-  }, []);
+  const adoptConfigSnapshot = useCallback(
+    (rawConfig: UpdateConfig, stateCustomSource?: boolean) => {
+      const normalized = normalizeUpdateConfig(rawConfig);
+      setSavedConfig(normalized);
+      setEndpointDraft(toEndpointDraft(normalized.shellUpdaterEndpoint, stateCustomSource));
+      setManifestDraft(toManifestDraft(normalized.releaseManifestUrl));
+      setTimeoutDraft(String(normalized.timeoutSeconds));
+    },
+    [],
+  );
 
   const markConfigLoaded = useCallback(() => setCfgLoaded(true), []);
 
@@ -99,11 +109,25 @@ export function AdvancedUpdateOptions({
     if (!hasUpdateConfigBridge()) return;
     void (async () => {
       try {
-        const snapshot = await getUpdateConfig();
+        const [snapshot, latestState] = await Promise.all([
+          getUpdateConfig(),
+          window.hermesDesktop?.softwareUpdateSnapshot
+            ? updates.refresh()
+            : Promise.resolve(state),
+        ]);
         if (cancelled) return;
-        adoptConfigSnapshot(snapshot.config);
+        if (!snapshot.ok) {
+          setLoadFeedback({
+            tone: "error",
+            text: formatOperationError(snapshot.configError ?? "读取更新配置失败", "读取更新配置"),
+          });
+          return;
+        }
+        adoptConfigSnapshot(snapshot.config, latestState.customSource);
         if (snapshot.configError) {
           setLoadFeedback({ tone: "error", text: formatOperationError(snapshot.configError, "读取更新配置") });
+        } else {
+          setLoadFeedback(null);
         }
         if (window.hermesDesktop?.getUpdateCredentialStatus) {
           const cred = await getUpdateCredentialStatus();
@@ -119,13 +143,11 @@ export function AdvancedUpdateOptions({
     return () => {
       cancelled = true;
     };
-  }, [adoptConfigSnapshot]);
+  }, [adoptConfigSnapshot, updates.refresh]);
 
-  const effectiveChannel = cfgLoaded ? cfgDraft.channel : state.channel || cfgDraft.channel;
-  const customSourceActive =
-    state.customSource ||
-    Boolean(cfgDraft.shellUpdaterEndpoint.trim()) ||
-    Boolean(toManifestDraft(cfgDraft.releaseManifestUrl));
+  const effectiveChannel = cfgLoaded ? savedConfig.channel : state.channel || savedConfig.channel;
+  // Rely strictly on the Rust-authoritative customSource flag (release builds carry a non-empty official endpoint).
+  const customSourceActive = Boolean(state.customSource);
 
   const runtimeInfo = runtimeInfoQuery.data;
   const runtimeVersion = runtimeInfo?.current?.runtimeVersion;
@@ -233,22 +255,38 @@ export function AdvancedUpdateOptions({
       danger: false,
     });
     if (!confirmed) return;
+    const wasOffline =
+      offlineMode ||
+      (typeof window !== "undefined" && window.__HERMES_RUNTIME__?.backendReady === false);
     setReextractingKernel(true);
     setRecoveryFeedback(null);
     try {
       const result = await window.hermesDesktop.reinstallManagedRuntime();
+      runtime.applyRuntimeControlResult?.(result);
       if (!result.ok) {
+        await runtimeInfoQuery.refetch().catch(() => undefined);
         setRecoveryFeedback({
           tone: "error",
           text: formatOperationError(result.error, "重新解压内置内核"),
         });
         return;
       }
-      await runtimeInfoQuery.refetch();
+      if (result.backendReady) {
+        await runtime.refreshGatewayUrl?.().catch(() => undefined);
+        forceExistingGatewayReconnect("reinstall-managed-runtime");
+        window.dispatchEvent(new Event("hermes-runtime-changed"));
+      }
+      await runtimeInfoQuery.refetch().catch(() => undefined);
       setRecoveryFeedback({
         tone: "ok",
-        text: `已重新解压并验证配套内置内核（${boundKernelDisplay}）`,
+        text:
+          wasOffline && result.backendReady
+            ? `已重新解压并启动配套内置内核（${boundKernelDisplay}），正在进入工作台…`
+            : `已重新解压并验证配套内置内核（${boundKernelDisplay}）`,
       });
+      if (wasOffline && result.backendReady) {
+        window.setTimeout(() => window.location.reload(), 350);
+      }
     } catch (error) {
       setRecoveryFeedback({
         tone: "error",
@@ -257,7 +295,7 @@ export function AdvancedUpdateOptions({
     } finally {
       setReextractingKernel(false);
     }
-  }, [boundKernelDisplay, canReextractKernel, confirm, runtimeInfoQuery]);
+  }, [boundKernelDisplay, canReextractKernel, confirm, offlineMode, runtimeInfoQuery]);
 
   const buildDiagnosticPayload = useCallback(() => {
     const payload = redact({
@@ -320,8 +358,10 @@ export function AdvancedUpdateOptions({
   return (
     <div className={s.root}>
       <ChannelSourcePartition
-        cfgDraft={cfgDraft}
-        setCfgDraft={setCfgDraft}
+        savedConfig={savedConfig}
+        cfgLoaded={cfgLoaded}
+        endpointDraft={endpointDraft}
+        setEndpointDraft={setEndpointDraft}
         manifestDraft={manifestDraft}
         setManifestDraft={setManifestDraft}
         timeoutDraft={timeoutDraft}
@@ -331,7 +371,7 @@ export function AdvancedUpdateOptions({
         effectiveChannel={effectiveChannel}
         customSourceActive={customSourceActive}
         updateBusy={busy}
-        initialSourceFeedback={loadFeedback}
+        loadFeedback={loadFeedback}
         adoptConfigSnapshot={adoptConfigSnapshot}
         markConfigLoaded={markConfigLoaded}
         onRefreshUpdate={updates.refresh}

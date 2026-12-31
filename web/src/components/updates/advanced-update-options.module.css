@@ -269,6 +269,16 @@
   color: var(--h-color-danger-fg);
 }
 
+.partitionFeedback {
+  padding: 8px 12px;
+  border: 1px solid var(--h-color-danger-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* ── Shared Pills ────────────────────────────────────────────────────── */
 
 .pill {
