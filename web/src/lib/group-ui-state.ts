@@ -1,4 +1,4 @@
-import { readUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 
 const PINNED_GROUP_IDS_STORAGE_KEY = "hermes-cn-ui.pinnedGroupIds";
 const MUTED_GROUP_IDS_STORAGE_KEY = "hermes-cn-ui.mutedGroupIds";
@@ -157,9 +157,13 @@ export function subscribeGroupUiStateChanges(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const onEvent = () => listener();
   window.addEventListener(GROUP_UI_STATE_CHANGED_EVENT, onEvent);
-  const unsubscribe = subscribeUiStore(listener);
+  const unsubPinned = subscribeUiKey(PINNED_GROUP_IDS_STORAGE_KEY, listener);
+  const unsubMuted = subscribeUiKey(MUTED_GROUP_IDS_STORAGE_KEY, listener);
+  const unsubArchived = subscribeUiKey(ARCHIVED_GROUP_IDS_STORAGE_KEY, listener);
   return () => {
     window.removeEventListener(GROUP_UI_STATE_CHANGED_EVENT, onEvent);
-    unsubscribe();
+    unsubPinned();
+    unsubMuted();
+    unsubArchived();
   };
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { modelUsageKey } from "@/lib/model-usage-log";
-import { readUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 
 // 用户收藏的模型，按收藏的先后排列。只记「服务商:模型」，和「最近」用同一种
 // key；服务商暂时不可用时留着记录，恢复后自动出现。
@@ -20,6 +20,6 @@ export function toggleFavoriteModel(provider: string, model: string): void {
 
 export function useFavoriteModels(): string[] {
   const [keys, setKeys] = useState(readFavoriteModels);
-  useEffect(() => subscribeUiStore(() => setKeys(readFavoriteModels())), []);
+  useEffect(() => subscribeUiKey(STORAGE_KEY, () => setKeys(readFavoriteModels())), []);
   return keys;
 }

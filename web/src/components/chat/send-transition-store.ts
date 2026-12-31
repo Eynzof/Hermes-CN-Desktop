@@ -421,9 +421,11 @@ export function recordDetailComposerDeparture(params: {
   let prevTimelineItemId: string | undefined;
   let prevTimelineItemBottom: number | undefined;
   if (typeof document !== "undefined") {
-    const scrollEl = params.boxEl
-      .closest('[data-part="chat-column"]')
-      ?.querySelector<HTMLElement>('[data-part="timeline-scroll"]')
+    const chatColumn = params.boxEl.closest('[data-part="chat-column"]');
+    const scrollEl =
+      chatColumn?.querySelector<HTMLElement>('[data-pool-active="true"] [data-part="timeline-scroll"]')
+      ?? chatColumn?.querySelector<HTMLElement>('[data-part="timeline-scroll"]')
+      ?? document.querySelector<HTMLElement>('[data-pool-active="true"] [data-part="timeline-scroll"]')
       ?? document.querySelector<HTMLElement>('[data-part="timeline-scroll"]');
     const items = scrollEl?.querySelectorAll<HTMLElement>('[data-part="timeline-item"]');
     const lastItem = items && items.length > 0 ? items[items.length - 1] : null;

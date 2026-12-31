@@ -14,15 +14,12 @@
   position: absolute;
   left: 0;
   top: 0;
-  border-radius: var(--h-radius-pill);
-  background: var(--h-scrollbar-thumb);
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transition:
     visibility 200ms linear,
-    opacity 200ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1)),
-    background-color 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1));
+    opacity 200ms var(--h-ease-standard);
 }
 
 .hermes-floating-scrollbar-thumb[data-on] {
@@ -39,24 +36,32 @@
   inset: -4px;
 }
 
-.hermes-floating-scrollbar-thumb:hover,
-.hermes-floating-scrollbar-thumb[data-drag] {
+/* Scale only the paint layer. The thumb's translation and hit area stay fixed. */
+.hermes-floating-scrollbar-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-scrollbar-thumb);
+  transform-origin: right bottom;
+  transition: transform 120ms var(--h-ease-standard), background-color 120ms var(--h-ease-standard);
+}
+
+.hermes-floating-scrollbar-thumb:is(:hover, [data-drag])::after {
   background: var(--h-scrollbar-thumb-hover);
 }
 
-/* Slight cross-axis expansion on hover/drag (3px -> 4px). */
-.hermes-floating-scrollbar-thumb[data-axis="y"]:hover,
-.hermes-floating-scrollbar-thumb[data-axis="y"][data-drag] {
-  width: 4px !important;
+.hermes-floating-scrollbar-thumb[data-axis="y"]:is(:hover, [data-drag])::after {
+  transform: scaleX(calc(4 / 3));
 }
 
-.hermes-floating-scrollbar-thumb[data-axis="x"]:hover,
-.hermes-floating-scrollbar-thumb[data-axis="x"][data-drag] {
-  height: 4px !important;
+.hermes-floating-scrollbar-thumb[data-axis="x"]:is(:hover, [data-drag])::after {
+  transform: scaleY(calc(4 / 3));
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hermes-floating-scrollbar-thumb {
+  .hermes-floating-scrollbar-thumb,
+  .hermes-floating-scrollbar-thumb::after {
     transition: none;
   }
 }

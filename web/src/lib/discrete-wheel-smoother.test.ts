@@ -289,6 +289,7 @@ describe("installDiscreteWheelSmoother", () => {
     scroller.remove();
     delete window.__HERMES_MACOS_WHEEL_KIND__;
     delete window.__HERMES_LAST_DISCRETE_WHEEL_TS__;
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, true);
@@ -301,6 +302,165 @@ describe("installDiscreteWheelSmoother", () => {
       for (const cb of callbacks) cb(nowMs);
     }
   }
+
+  function tick(target: Element = scroller, deltaY = 120) {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+
+  it("keeps Tauri listener-free until a fresh AppKit tick and disarms on precise, blur or 1500ms idle", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
+    const signal = window.__HERMES_ON_MACOS_WHEEL_SIGNAL__!;
+    const arms = () => add.mock.calls.filter(([name]) => name === "wheel");
+    const disarms = () => remove.mock.calls.filter(([name]) => name === "wheel");
+    try {
+      expect(arms()).toHaveLength(0);
+      expect(tick()).toBe(false);
+      signal("discrete", nowMs - 151);
+      expect(arms()).toHaveLength(0);
+      signal("discrete", nowMs);
+      expect(arms()).toHaveLength(1);
+      expect(arms()[0]![2]).toEqual({ capture: true, passive: false });
+      expect(rafQueue).toHaveLength(0); // escaped tick must not be replayed
+      expect(tick(scroller, 4.5)).toBe(true);
+      expect(rafQueue).toHaveLength(1);
+      const old = nowMs;
+      nowMs += 10;
+      signal("precise", 0);
+      expect(rafQueue).toHaveLength(0);
+      expect(disarms()).toHaveLength(1);
+      signal("discrete", old);
+      expect(tick()).toBe(false);
+      expect(arms()).toHaveLength(1);
+
+      signal("discrete", ++nowMs);
+      expect(tick()).toBe(true);
+      window.dispatchEvent(new Event("blur"));
+      expect(disarms()).toHaveLength(2);
+      expect(rafQueue).toHaveLength(0);
+      signal("discrete", ++nowMs);
+      vi.advanceTimersByTime(1100);
+      nowMs += 1100;
+      expect(tick()).toBe(false); // stale hardware marker cannot claim even a large delta
+      signal("discrete", nowMs);
+      expect(arms()).toHaveLength(3);
+      vi.advanceTimersByTime(1499);
+      expect(disarms()).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(disarms()).toHaveLength(3);
+      expect(tick()).toBe(false);
+    } finally {
+      cleanup();
+    }
+    expect(window.__HERMES_ON_MACOS_WHEEL_SIGNAL__).toBeUndefined();
+    signal("discrete", ++nowMs);
+    expect(arms()).toHaveLength(3);
+  });
+
+  it("disarms on reduced motion or disabled settings and requires a new signal to resume", () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos", signalBridge: true });
+    const signal = () => window.__HERMES_ON_MACOS_WHEEL_SIGNAL__!("discrete", ++nowMs);
+    try {
+      signal();
+      expect(tick()).toBe(true);
+      media.matches = true;
+      media.dispatchEvent(new Event("change"));
+      expect(rafQueue).toHaveLength(0);
+      signal();
+      expect(tick()).toBe(false);
+      media.matches = false;
+      media.dispatchEvent(new Event("change"));
+      expect(tick()).toBe(false);
+      signal();
+      expect(tick()).toBe(true);
+      writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, false);
+      expect(rafQueue).toHaveLength(0);
+      signal();
+      writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, true);
+      expect(tick()).toBe(false);
+      signal();
+      expect(tick()).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each([false, true])("never starts or retargets unless preventDefault succeeds (bridge %s)", (signalBridge) => {
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos", signalBridge });
+    try {
+      window.__HERMES_ON_MACOS_WHEEL_SIGNAL__?.("discrete", nowMs);
+      const rejected = () => {
+        for (const reason of ["non-cancelable", "claimed", "ignored"]) {
+          const event = new WheelEvent("wheel", {
+            deltaY: -120, bubbles: true, cancelable: reason !== "non-cancelable",
+          });
+          if (reason === "claimed") event.preventDefault();
+          const prevent = vi.spyOn(event, "preventDefault").mockImplementation(() => {});
+          scroller.dispatchEvent(event);
+          expect(prevent).toHaveBeenCalledTimes(reason === "ignored" ? 1 : 0);
+        }
+      };
+      rejected();
+      expect(rafQueue).toHaveLength(0);
+      nowMs += 40;
+      expect(tick()).toBe(true);
+      flushFrames(1);
+      rejected();
+      flushFrames(60);
+      expect(scroller.scrollTop).toBe(2120);
+      expect(window.__HERMES_WHEEL_SMOOTHER_STATS__?.intercepted).toBe(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("reuses a resolved burst target only across stable origin, size, direction and scroll range", () => {
+    const inner = scroller.appendChild(document.createElement("div"));
+    inner.style.overflowY = "auto";
+    Object.defineProperty(inner, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(inner, "scrollHeight", { configurable: true, value: 600 });
+    inner.scrollTop = 250;
+    const a = inner.appendChild(document.createElement("span"));
+    const b = inner.appendChild(document.createElement("span"));
+    const height = vi.spyOn(a, "scrollHeight", "get");
+    const styles = vi.spyOn(window, "getComputedStyle");
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
+    try {
+      expect(tick(a)).toBe(true);
+      expect(tick(a)).toBe(true);
+      expect(height).toHaveBeenCalledTimes(1);
+      expect(styles).toHaveBeenCalledTimes(1);
+      expect(tick(b)).toBe(true);
+      expect(tick(b, -120)).toBe(true);
+      expect(styles).toHaveBeenCalledTimes(3);
+      Object.defineProperty(inner, "scrollHeight", { value: 700 });
+      expect(tick(b, -120)).toBe(true);
+      expect(styles).toHaveBeenCalledTimes(4);
+      inner.scrollTop = 0;
+      expect(tick(b, -120)).toBe(true);
+      flushFrames(1);
+      expect(scroller.scrollTop).toBeLessThan(2000);
+      inner.remove();
+      scroller.appendChild(b);
+      expect(tick(b, -120)).toBe(true);
+      for (const name of ["cm-editor", "xterm", "xterm-viewport"]) {
+        scroller.className = name;
+        expect(tick(b, -120)).toBe(false);
+      }
+      scroller.className = "";
+      scroller.dataset.wheelSmooth = "off";
+      expect(tick(b)).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
 
   it("stays 100% inert on Windows and Linux without preventing wheel events", () => {
     const winCleanup = installDiscreteWheelSmoother({ hostOS: "windows" });

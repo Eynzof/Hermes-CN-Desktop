@@ -1,4 +1,4 @@
-import { peekUiValue, readUiValue, subscribeUiKey, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { peekUiValue, readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { scopedSessionKey } from "@/lib/session-key";
@@ -428,10 +428,9 @@ export function peekSessionGroupingStateReadOnly(): SessionGroupingStateV1 {
 
 export function subscribeSessionFoldersChanges(listener: () => void): () => void {
   const unsubKey = subscribeUiKey(foldersStorageKey(), listener);
-  const unsubAll = subscribeUiStore(listener);
-  if (typeof window === "undefined") return () => { unsubKey(); unsubAll(); };
+  if (typeof window === "undefined") return unsubKey;
   window.addEventListener(SESSION_FOLDERS_CHANGED_EVENT, listener);
-  return () => { window.removeEventListener(SESSION_FOLDERS_CHANGED_EVENT, listener); unsubKey(); unsubAll(); };
+  return () => { window.removeEventListener(SESSION_FOLDERS_CHANGED_EVENT, listener); unsubKey(); };
 }
 
 /** Resolve which virtual folder a session belongs to (composite key first, legacy bare fallback for active owner only). */

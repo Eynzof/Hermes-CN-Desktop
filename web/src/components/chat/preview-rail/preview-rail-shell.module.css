@@ -1,64 +1,59 @@
-/* Outer clipping column & fixed-width inner panel coordination for PreviewRail.
- * Mirrors Monoid's two-layer side panel (col clips at `0..whole` while inner pane stays at
- * fixed `whole` width so content slides without squish/reflow; releases clip at rest so the
- * left-edge resize seam straddles the chat column cleanly). */
-
+/* Split reserves the full width on open. At close the shell leaves flex
+   flow immediately. The opaque inner panel and its shadow slide together,
+   letting the expanded conversation show through the vacated area. */
 .shell {
   flex: 0 0 0px;
   width: 0;
+  min-width: 0;
   min-height: 0;
   height: 100%;
   position: relative;
   display: flex;
   align-items: stretch;
-  overflow: hidden;
   box-sizing: border-box;
-  box-shadow: none;
-  transition-property: width, flex-basis, box-shadow;
-  transition-duration: var(--h-rail-move-duration, 350ms);
-  transition-timing-function: var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1));
-}
-
-.shell[data-state="open"] {
-  overflow: visible;
-  box-shadow: var(--h-shadow-raised);
-}
-
-.shell[data-state="opening"] {
-  overflow: hidden;
-  box-shadow: var(--h-shadow-raised);
 }
 
 .shell[data-state="closing"],
 .shell[data-state="closed"] {
-  overflow: hidden;
-  box-shadow: none;
   pointer-events: none;
 }
 
-/* Narrow-host Overlay mode (hostWidth < 721px, aligned with Monoid panel_node.pion):
- * full-height opaque right-edge cover from top: 0 above ShellFloatingToolbar (z=32 > 30),
- * zero layout column width, non-modal without scrim. */
+.shell[data-state="closing"],
 .shell[data-overlay="true"] {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
   flex: 0 0 0px;
-  z-index: var(--h-z-right-overlay, 32);
-  overflow: hidden;
 }
 
-.shell[data-overlay="true"][data-state="open"],
-.shell[data-overlay="true"][data-state="opening"] {
-  overflow: hidden;
-  box-shadow: var(--h-shadow-float);
+/* Split-mode closing slides above ChatFrostedHeader (z=20) & composerDock (z=18),
+   but stays below ShellFloatingToolbar (z=30) so top-right chrome never flickers. */
+.shell[data-state="closing"] {
+  z-index: 25;
+}
+
+/* Narrow-host overlay covers ShellFloatingToolbar (z=30) from top: 0 per H282b. */
+.shell[data-overlay="true"] {
+  z-index: var(--h-z-right-overlay, 32);
+}
+
+.inner {
+  height: 100%;
+  flex: 0 0 auto;
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-raised);
+}
+
+.shell[data-state="opening"] > .inner,
+.shell[data-state="closing"] > .inner {
+  will-change: transform;
 }
 
 .shell[data-overlay="true"] > .inner {
   padding-top: 0;
   border-left: 1px solid var(--h-line-strong);
-  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-float);
 }
 
 .overlayCloseBtn {
@@ -80,36 +75,4 @@
 .overlayCloseBtn:hover {
   background: var(--h-fill-subtle);
   color: var(--h-text);
-}
-
-.shell[data-resizing="true"],
-.shell[data-snap="true"] {
-  transition: none;
-}
-
-.inner {
-  height: 100%;
-  flex: 0 0 auto;
-  box-shadow: none;
-  animation: none;
-  transition: none;
-}
-
-/* Wide/narrow mode toggle while open at rest transitions inner width in lockstep with shell. */
-.shell[data-state="open"]:not([data-resizing="true"]):not([data-snap="true"]) > .inner {
-  transition-property: width;
-  transition-duration: var(--h-rail-move-duration, 350ms);
-  transition-timing-function: var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .shell,
-  .shell > .inner {
-    transition: none;
-  }
-}
-
-:global([data-reduced-motion]) .shell,
-:global([data-reduced-motion]) .shell > .inner {
-  transition: none;
 }

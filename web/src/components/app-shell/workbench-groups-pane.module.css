@@ -317,6 +317,9 @@
   display: inline-flex;
   box-shadow: 0 0 0 1.5px var(--h-bg-chrome);
   transition: transform 240ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.groupRowWrap:hover .groupAvatarCell {
   will-change: transform;
 }
 

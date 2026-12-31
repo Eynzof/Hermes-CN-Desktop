@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import {
   ChatMuteIcon,
@@ -26,7 +26,7 @@ export interface ShellFloatingToolbarProps {
   onWidthChange?: (widthPx: number) => void;
 }
 
-export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProps) {
+function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const slot = useShellToolbarSlot();
   const { config: themeConfig, update: updateTheme } = useTheme();
@@ -163,3 +163,6 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
     </div>
   );
 }
+
+export const ShellFloatingToolbar = memo(ShellFloatingToolbarInner);
+ShellFloatingToolbar.displayName = "ShellFloatingToolbar";

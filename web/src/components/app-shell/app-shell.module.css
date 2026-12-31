@@ -19,6 +19,11 @@
   cursor: col-resize;
 }
 
+.shell[data-sidebar-resizing="true"] .sidebarBody,
+.shell[data-sidebar-resizing="true"] .mainSlot {
+  pointer-events: none;
+}
+
 .shell[data-sidebar-visible="false"] {
   grid-template-columns: 0px minmax(0, 1fr);
 }
@@ -43,6 +48,7 @@
   height: 100%;
   position: relative;
   z-index: 40;
+  contain: layout style;
   background: var(--h-bg-rail-pane);
 }
 
@@ -52,7 +58,7 @@
   bottom: 0;
   left: 0;
   width: var(--h-workbench-sidebar-w);
-  transform: translateX(-100%);
+  transform: translate3d(-100%, 0, 0);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -66,7 +72,7 @@
 }
 
 .sidebarSlot[data-collapsed="true"][data-peeking="true"] {
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -187,6 +193,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  contain: layout style;
   background: var(--h-bg-canvas);
 }
 

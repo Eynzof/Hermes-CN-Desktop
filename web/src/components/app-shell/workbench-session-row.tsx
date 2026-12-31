@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { useAtomValue } from "jotai";
+import { useStore } from "jotai";
 import {
   ChatArchiveIcon,
   ChatMoreIcon,
@@ -30,6 +30,8 @@ import { SessionRosterBadge } from "./session-roster-badge";
 import type { SessionRosterBadge as SessionRosterBadgeData } from "@/stores/subagent-roster";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
 import r from "./workbench-session-row.module.css";
+
+export const TITLE_EXPAND_DWELL_MS = 180;
 
 export interface WorkbenchSessionRowProps {
   session: SessionSummary;
@@ -64,6 +66,7 @@ export interface WorkbenchSessionRowProps {
   subagentBadge?: SessionRosterBadgeData | null;
   onClick: (session: SessionSummary) => void;
   onHover?: (session: SessionSummary) => void;
+  onHoverLeave?: () => void;
   onPrewarm?: (session: SessionSummary) => void;
   onContextMenu?: (session: SessionSummary, event: MouseEvent<HTMLDivElement>) => void;
   onOpenMenu?: (session: SessionSummary, x: number, y: number, anchorTop?: number) => void;
@@ -93,6 +96,7 @@ function WorkbenchSessionRowInner({
   subagentBadge = null,
   onClick,
   onHover,
+  onHoverLeave,
   onPrewarm,
   onContextMenu,
   onOpenMenu,
@@ -102,9 +106,9 @@ function WorkbenchSessionRowInner({
 }: WorkbenchSessionRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLSpanElement | null>(null);
-  const sidebarCollapsed = useAtomValue(sidebarCollapsedAtom);
-  const sidebarPeeking = useAtomValue(sidebarPeekingAtom);
-  const sidebarHidden = sidebarCollapsed && !sidebarPeeking;
+  const titleExpandTimerRef = useRef<number | null>(null);
+  const titleExpandScrollCleanupRef = useRef<(() => void) | null>(null);
+  const store = useStore();
   const [expandedTitleRect, setExpandedTitleRect] = useState<{
     top: number;
     left: number;
@@ -157,11 +161,24 @@ function WorkbenchSessionRowInner({
       : `档案 ${profileSlug}`
     : undefined;
 
-  const hideExpandedTitle = useCallback(() => {
-    setExpandedTitleRect((prev) => (prev === null ? prev : null));
+  const clearTitleExpandTimer = useCallback(() => {
+    if (titleExpandTimerRef.current !== null) {
+      window.clearTimeout(titleExpandTimerRef.current);
+      titleExpandTimerRef.current = null;
+    }
+    if (titleExpandScrollCleanupRef.current) {
+      titleExpandScrollCleanupRef.current();
+      titleExpandScrollCleanupRef.current = null;
+    }
   }, []);
 
+  const hideExpandedTitle = useCallback(() => {
+    clearTitleExpandTimer();
+    setExpandedTitleRect((prev) => (prev === null ? prev : null));
+  }, [clearTitleExpandTimer]);
+
   const revealExpandedTitleIfTruncated = useCallback(() => {
+    const sidebarHidden = store.get(sidebarCollapsedAtom) && !store.get(sidebarPeekingAtom);
     if (isArchiving || contextMenuOpen || sidebarHidden) return;
     const el = titleRef.current;
     if (!el || el.scrollWidth <= el.clientWidth + 1) {
@@ -184,24 +201,38 @@ function WorkbenchSessionRowInner({
     const maxTop = Math.max(4, viewportHeight - chipHeight - 4);
     const top = Math.min(Math.max(4, rawTop), maxTop);
     setExpandedTitleRect({ top, left, minWidth, maxWidth });
-  }, [contextMenuOpen, isArchiving, sidebarHidden]);
+  }, [contextMenuOpen, isArchiving, store]);
+
+  useEffect(() => () => clearTitleExpandTimer(), [clearTitleExpandTimer]);
 
   useEffect(() => {
-    if (isArchiving || contextMenuOpen || sidebarHidden) setExpandedTitleRect(null);
-  }, [contextMenuOpen, isArchiving, sidebarHidden, title]);
+    if (isArchiving || contextMenuOpen) {
+      clearTitleExpandTimer();
+      setExpandedTitleRect(null);
+    }
+  }, [clearTitleExpandTimer, contextMenuOpen, isArchiving, title]);
 
   useEffect(() => {
     if (!expandedTitleRect) return;
     const dismiss = () => setExpandedTitleRect(null);
+    const checkSidebarHidden = () => {
+      if (store.get(sidebarCollapsedAtom) && !store.get(sidebarPeekingAtom)) {
+        dismiss();
+      }
+    };
+    const unsubCollapsed = store.sub(sidebarCollapsedAtom, checkSidebarHidden);
+    const unsubPeeking = store.sub(sidebarPeekingAtom, checkSidebarHidden);
     window.addEventListener("scroll", dismiss, true);
     window.addEventListener("resize", dismiss);
     window.addEventListener("blur", dismiss);
     return () => {
+      unsubCollapsed();
+      unsubPeeking();
       window.removeEventListener("scroll", dismiss, true);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);
     };
-  }, [expandedTitleRect]);
+  }, [expandedTitleRect, store]);
 
   const handleClick = () => {
     if (isArchiving) return;
@@ -212,9 +243,28 @@ function WorkbenchSessionRowInner({
     if (isArchiving) return;
     onHover?.(session);
   };
+  const handleRowMouseLeave = () => {
+    hideExpandedTitle();
+    onHoverLeave?.();
+  };
   const handleTitleMouseEnter = () => {
     if (isArchiving) return;
-    revealExpandedTitleIfTruncated();
+    clearTitleExpandTimer();
+    if (typeof window !== "undefined") {
+      const cancelOnScroll = () => clearTitleExpandTimer();
+      window.addEventListener("scroll", cancelOnScroll, { capture: true, passive: true });
+      titleExpandScrollCleanupRef.current = () => {
+        window.removeEventListener("scroll", cancelOnScroll, { capture: true });
+      };
+    }
+    titleExpandTimerRef.current = window.setTimeout(() => {
+      titleExpandTimerRef.current = null;
+      if (titleExpandScrollCleanupRef.current) {
+        titleExpandScrollCleanupRef.current();
+        titleExpandScrollCleanupRef.current = null;
+      }
+      revealExpandedTitleIfTruncated();
+    }, TITLE_EXPAND_DWELL_MS);
   };
   const handlePointerDown = () => {
     // Drag-safe read-ahead: never stopPropagation or navigate on pointerDown so
@@ -432,7 +482,7 @@ function WorkbenchSessionRowInner({
           }
         }}
         onMouseEnter={handleHover}
-        onMouseLeave={hideExpandedTitle}
+        onMouseLeave={handleRowMouseLeave}
         onFocus={handleHover}
         onBlur={hideExpandedTitle}
       >
@@ -517,7 +567,7 @@ function WorkbenchSessionRowInner({
           }
         }}
         onMouseEnter={handleHover}
-        onMouseLeave={hideExpandedTitle}
+        onMouseLeave={handleRowMouseLeave}
         onFocus={handleHover}
         onBlur={hideExpandedTitle}
       >
@@ -707,6 +757,7 @@ function areWorkbenchSessionRowPropsEqual(
     prev.moaPresetNames === next.moaPresetNames &&
     prev.onClick === next.onClick &&
     prev.onHover === next.onHover &&
+    prev.onHoverLeave === next.onHoverLeave &&
     prev.onPrewarm === next.onPrewarm &&
     prev.onContextMenu === next.onContextMenu &&
     prev.onOpenMenu === next.onOpenMenu &&

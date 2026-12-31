@@ -13,7 +13,7 @@
 //!
 //! We install a lightweight main-thread `NSEvent` local monitor scoped to the
 //! main `NSWindow`. Because local monitors run inside `[NSApplication sendEvent:]`
-//! strictly before `[WKWebView scrollWheel:]`, dispatching a compile-time static
+//! strictly before `[WKWebView scrollWheel:]`, dispatching a sequenced
 //! `NSString` via `[wkWebView evaluateJavaScript:completionHandler:nil]` queues
 //! the marker ahead of the DOM `WheelEvent` on the WebContent IPC pipe, while
 //! emitting **0 `eval()` calls** throughout sustained 120Hz trackpad / Magic
@@ -101,6 +101,28 @@ impl WheelMonitorState {
     }
 }
 
+// Sequence at the source, before IPC. An older evaluation must never overwrite a
+// newer precise marker. Charge queueing delay against the JS freshness window.
+#[cfg(any(target_os = "macos", test))]
+fn js_for_action(action: WheelEvalAction, seq: u64, sent_ms: u128) -> String {
+    let signal = match action {
+        WheelEvalAction::MarkDiscrete => format!(
+            "const ts=(window.performance?performance.now():Date.now())-Math.max(0,Date.now()-{sent_ms});\
+             window.__HERMES_MACOS_WHEEL_KIND__='discrete';\
+             window.__HERMES_LAST_DISCRETE_WHEEL_TS__=ts;\
+             window.__HERMES_ON_MACOS_WHEEL_SIGNAL__?.('discrete',ts);"
+        ),
+        WheelEvalAction::MarkPrecise => "window.__HERMES_MACOS_WHEEL_KIND__='precise';\
+             window.__HERMES_LAST_DISCRETE_WHEEL_TS__=0;\
+             window.__HERMES_ON_MACOS_WHEEL_SIGNAL__?.('precise',0);"
+            .to_owned(),
+    };
+    format!(
+        "(()=>{{if((window.__HERMES_MACOS_WHEEL_SEQ__??0)>={seq})return;\
+         window.__HERMES_MACOS_WHEEL_SEQ__={seq};{signal}}})();"
+    )
+}
+
 #[cfg(target_os = "macos")]
 mod macos_impl {
     use super::*;
@@ -109,29 +131,26 @@ mod macos_impl {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{msg_send, sel, MainThreadMarker};
     use objc2_app_kit::{NSEvent, NSEventMask, NSWindow};
-    use objc2_foundation::{ns_string, NSString};
+    use objc2_foundation::NSString;
     use std::cell::RefCell;
     use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     static MONITOR_TOKEN: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
 
-    fn js_for_action(action: WheelEvalAction) -> &'static NSString {
-        match action {
-            WheelEvalAction::MarkDiscrete => ns_string!(
-                "window.__HERMES_MACOS_WHEEL_KIND__='discrete';window.__HERMES_LAST_DISCRETE_WHEEL_TS__=(window.performance?performance.now():Date.now());"
-            ),
-            WheelEvalAction::MarkPrecise => ns_string!(
-                "window.__HERMES_MACOS_WHEEL_KIND__='precise';window.__HERMES_LAST_DISCRETE_WHEEL_TS__=0;"
-            ),
-        }
-    }
+    static SIGNAL_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
     unsafe fn eval_wheel_script_on_wk_webview(wk_webview: &AnyObject, action: WheelEvalAction) {
-        let script = js_for_action(action);
+        let seq = SIGNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let sent_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let script = NSString::from_str(&js_for_action(action, seq, sent_ms));
         let completion: Option<&block2::DynBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>> = None;
         let _: () =
-            msg_send![wk_webview, evaluateJavaScript: script, completionHandler: completion];
+            msg_send![wk_webview, evaluateJavaScript: &*script, completionHandler: completion];
     }
 
     /// Install the macOS local `NSEventMask::ScrollWheel` monitor for `window`.
@@ -291,6 +310,30 @@ pub use macos_impl::{install, uninstall};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discrete_script_orders_legacy_markers_before_optional_signal() {
+        let script = js_for_action(WheelEvalAction::MarkDiscrete, 7, 123456);
+        assert!(script.contains("if((window.__HERMES_MACOS_WHEEL_SEQ__??0)>=7)return;"));
+        assert!(script.contains("window.__HERMES_MACOS_WHEEL_SEQ__=7;const ts="));
+        assert!(script.contains("Date.now()-123456"));
+        assert!(script.ends_with(
+            "window.__HERMES_MACOS_WHEEL_KIND__='discrete';\
+             window.__HERMES_LAST_DISCRETE_WHEEL_TS__=ts;\
+             window.__HERMES_ON_MACOS_WHEEL_SIGNAL__?.('discrete',ts);})();"
+        ));
+    }
+
+    #[test]
+    fn precise_script_invalidates_older_signals_and_clears_timestamp() {
+        let script = js_for_action(WheelEvalAction::MarkPrecise, 8, 123457);
+        assert!(script.ends_with(
+            "window.__HERMES_MACOS_WHEEL_SEQ__=8;\
+             window.__HERMES_MACOS_WHEEL_KIND__='precise';\
+             window.__HERMES_LAST_DISCRETE_WHEEL_TS__=0;\
+             window.__HERMES_ON_MACOS_WHEEL_SIGNAL__?.('precise',0);})();"
+        ));
+    }
 
     #[test]
     fn classifies_discrete_mechanical_wheel_only_when_non_precise_and_non_gesture() {

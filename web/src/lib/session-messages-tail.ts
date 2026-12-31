@@ -163,11 +163,30 @@ export function reconcileRefetchedTail(
   if (olderPrefix.length === 0) return freshTail;
 
   const mergedMessages = [...olderPrefix, ...freshTail.messages];
+
+  let mergedUiMessages = freshTail.ui_messages;
+  if (existing.ui_messages?.length && freshTail.ui_messages?.length) {
+    const freshUiIds = new Set(freshTail.ui_messages.map((m) => m.id));
+    const overlapIdx = existing.ui_messages.findIndex((m) => freshUiIds.has(m.id));
+    if (overlapIdx > 0) {
+      mergedUiMessages = [...existing.ui_messages.slice(0, overlapIdx), ...freshTail.ui_messages];
+    } else if (overlapIdx === -1) {
+      const freshFirstCreatedAt = freshTail.ui_messages[0]!.createdAt;
+      const olderUi = existing.ui_messages.filter(
+        (m) => m.createdAt < freshFirstCreatedAt && !freshUiIds.has(m.id),
+      );
+      if (olderUi.length > 0) {
+        mergedUiMessages = [...olderUi, ...freshTail.ui_messages];
+      }
+    }
+  }
+
   const existingPagination = existing.pagination;
   const freshPagination = freshTail.pagination;
   return {
     ...freshTail,
     messages: mergedMessages,
+    ...(mergedUiMessages ? { ui_messages: mergedUiMessages } : {}),
     pagination: {
       ...freshPagination,
       order: "latest",

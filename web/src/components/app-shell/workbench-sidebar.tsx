@@ -18,7 +18,7 @@ import { useWorkbenchFrozenLists } from "@/hooks/use-hover-frozen-order";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import {
-  prefetchSessionMessages, useAllProfilesSessions, useArchiveSession, useDeleteSessions, useUnarchiveSession,
+  useAllProfilesSessions, useArchiveSession, useDeleteSessions, useUnarchiveSession,
 } from "@/hooks/use-sessions";
 import { explicitProfile, sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
 import {
@@ -26,7 +26,6 @@ import {
 } from "@/lib/connection-fence";
 import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { isSessionUnread, markSessionRead } from "@/lib/session-unread";
-import { preloadRoute } from "@/lib/route-preload";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
@@ -58,6 +57,7 @@ import type { FolderModalResult } from "./folder-modal";
 import type { FolderRowMenuAnchor } from "./folder-row-menu";
 import { usePendingArchiveQueue, type PendingArchiveCommitMeta } from "./use-pending-archive-queue";
 import { useSessionOrganize } from "./use-session-organize";
+import { HOVER_PREFETCH_DWELL_MS, useSidebarHoverPrefetch } from "./use-sidebar-hover-prefetch";
 import { useWorkbenchSessionFilters } from "./use-workbench-session-filters";
 import { mergeWorkbenchBotSessions } from "./workbench-bot-sessions";
 import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
@@ -67,6 +67,8 @@ import { WorkbenchChatsPane, type RenderRowOptions } from "./workbench-chats-pan
 import { WorkbenchSidebarOverlays, type FolderModalState, type SessionContextMenuState } from "./workbench-sidebar-overlays";
 import { WORKBENCH_RECENT_LIMIT, isClosedHomeDraft, type WorkbenchRailView, type WorkbenchStatusFilter } from "./workbench-chat-helpers";
 import s from "./workbench-sidebar.module.css";
+
+export { HOVER_PREFETCH_DWELL_MS };
 
 export interface WorkbenchSidebarProps {
   /** Controlled Rail 2 workbench view (driven by global Rail 1 in AppSidebar). */
@@ -557,19 +559,9 @@ export function WorkbenchSidebar({
     [navigate, ownerOf, queryClient, setActiveId],
   );
 
-  const prewarmSession = useCallback(
-    (sess: SessionSummary, immediate = false) => {
-      if (immediate) {
-        prefetchSessionMessages(queryClient, ownerOf(sess), sess.id, { immediate: true });
-      } else {
-        prefetchSessionMessages(queryClient, ownerOf(sess), sess.id);
-      }
-      preloadRoute("/tasks/detail");
-    },
-    [ownerOf, queryClient],
-  );
-  const handleHoverSession = useCallback((sess: SessionSummary) => prewarmSession(sess, false), [prewarmSession]);
-  const handlePrewarmSession = useCallback((sess: SessionSummary) => prewarmSession(sess, true), [prewarmSession]);
+  const sidebarAsideRef = useRef<HTMLElement | null>(null);
+  const { cancelHoverPrefetch, handleHoverSession, handlePrewarmSession } =
+    useSidebarHoverPrefetch({ asideRef: sidebarAsideRef, queryClient, ownerOf });
 
   const handleContextMenuSession = useCallback(
     (sess: SessionSummary, event: MouseEvent<HTMLDivElement>) => {
@@ -632,6 +624,7 @@ export function WorkbenchSidebar({
         subagentBadge={resolveSessionRosterBadge({ sessionId: sess.id, profile: owner, rosterByKey: subagentRosterByKey, subagentsBySession })}
         onClick={handleSelectSession}
         onHover={handleHoverSession}
+        onHoverLeave={cancelHoverPrefetch}
         onPrewarm={handlePrewarmSession}
         onContextMenu={handleContextMenuSession}
         onOpenMenu={handleOpenSessionMenu}
@@ -649,6 +642,7 @@ export function WorkbenchSidebar({
 
   return (
     <aside
+      ref={sidebarAsideRef}
       className={s.sidebar}
       data-rail-view={activeRailView}
       data-order-frozen={orderFrozen ? "true" : undefined}

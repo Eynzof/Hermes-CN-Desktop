@@ -18,6 +18,7 @@ interface TooltipPosition {
 
 const TOOLTIP_OFFSET_PX = 4;
 const VIEWPORT_MARGIN_PX = 8;
+export const STATUS_TOOLTIP_DWELL_MS = 180;
 
 function RunningGlyph() {
   return (
@@ -211,18 +212,55 @@ export function WorkbenchSessionStatusIcon({ kind, tooltip }: WorkbenchSessionSt
   const tooltipId = useId();
   const triggerRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const hoverScrollCleanupRef = useRef<(() => void) | null>(null);
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<TooltipPosition | null>(null);
 
-  const handleShow = useCallback(() => {
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (hoverScrollCleanupRef.current) {
+      hoverScrollCleanupRef.current();
+      hoverScrollCleanupRef.current = null;
+    }
+  }, []);
+
+  const handleShowImmediate = useCallback(() => {
+    clearHoverTimer();
     if (!tooltip) return;
     setOpen(true);
-  }, [tooltip]);
+  }, [clearHoverTimer, tooltip]);
+
+  const handleMouseEnter = useCallback(() => {
+    clearHoverTimer();
+    if (!tooltip) return;
+    if (typeof window !== "undefined") {
+      const cancelOnScroll = () => clearHoverTimer();
+      window.addEventListener("scroll", cancelOnScroll, { capture: true, passive: true });
+      hoverScrollCleanupRef.current = () => {
+        window.removeEventListener("scroll", cancelOnScroll, { capture: true });
+      };
+    }
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      if (hoverScrollCleanupRef.current) {
+        hoverScrollCleanupRef.current();
+        hoverScrollCleanupRef.current = null;
+      }
+      setOpen(true);
+    }, STATUS_TOOLTIP_DWELL_MS);
+  }, [clearHoverTimer, tooltip]);
 
   const handleHide = useCallback(() => {
+    clearHoverTimer();
     setOpen(false);
     setPos(null);
-  }, []);
+  }, [clearHoverTimer]);
+
+  useEffect(() => () => clearHoverTimer(), [clearHoverTimer]);
 
   useLayoutEffect(() => {
     if (!open || !tooltip) {
@@ -321,9 +359,9 @@ export function WorkbenchSessionStatusIcon({ kind, tooltip }: WorkbenchSessionSt
         role="img"
         aria-label={tooltip}
         aria-describedby={open && tooltip ? tooltipId : undefined}
-        onMouseEnter={handleShow}
+        onMouseEnter={handleMouseEnter}
         onMouseLeave={handleHide}
-        onFocus={handleShow}
+        onFocus={handleShowImmediate}
         onBlur={handleHide}
         onPointerDown={handleHide}
       >

@@ -157,6 +157,27 @@ describe("H124/H160 tail pagination, old-Core fallback, and prewarm", () => {
     expect(reconciled.messages[83]?.id).toBe(124);
     expect(reconciled.pagination?.next_cursor).toBe("cur-41");
     expect(reconciled.pagination?.oldest_id).toBe(41);
+
+    // Also preserves older ui_messages prefix alongside raw messages when both carry ui_messages.
+    const makeUi = (start: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const id = start + idx;
+        return {
+          id: `ui-${id}`,
+          sessionId: "s-bg",
+          role: (id % 2 === 0 ? "assistant" : "user") as "user" | "assistant",
+          createdAt: 1_700_000_000 + id,
+          status: "complete" as const,
+          parts: [{ type: "text" as const, text: `ui body ${id}` }],
+        };
+      });
+    const reconciledWithUi = reconcileRefetchedTail(
+      { ...existing, ui_messages: makeUi(41, 80) },
+      { ...freshTail, ui_messages: makeUi(85, 40) },
+    );
+    expect(reconciledWithUi.ui_messages).toHaveLength(84);
+    expect(reconciledWithUi.ui_messages?.[0]?.id).toBe("ui-41");
+    expect(reconciledWithUi.ui_messages?.[83]?.id).toBe("ui-124");
   });
 
   it("falls back safely on old Core full responses without pagination metadata", () => {
@@ -279,6 +300,58 @@ describe("H124/H160 Keep-Alive TimelinePool and server upward loading", () => {
       </MemoryRouter>,
     );
     expect(container.querySelector('[data-pool-key="work:shared-id"]')).toBeNull();
+  });
+
+  it("locks inactive pooled slot width to last active pixel width and unlocks on reactivation", () => {
+    const msgsA = makeChatMessages("lock-a", 4);
+    const msgsB = makeChatMessages("lock-b", 4);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-part") === "timeline-pool-slot") {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          right: 760,
+          bottom: 600,
+          width: 760,
+          height: 600,
+          toJSON: () => ({}),
+        };
+      }
+      return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) };
+    });
+
+    try {
+      const { container, rerender } = render(
+        <MemoryRouter>
+          <TimelinePool activeKey="default:lock-a" layoutKey="standard" activeProps={{ messages: msgsA }} />
+        </MemoryRouter>,
+      );
+
+      const slotA = container.querySelector('[data-pool-key="default:lock-a"]') as HTMLElement;
+      expect(slotA.style.width).toBe("");
+
+      // Switch to B: A becomes inactive and locks to 760px
+      rerender(
+        <MemoryRouter>
+          <TimelinePool activeKey="default:lock-b" layoutKey="standard" activeProps={{ messages: msgsB }} />
+        </MemoryRouter>,
+      );
+      expect(slotA.getAttribute("data-pool-active")).toBe("false");
+      expect(slotA.style.width).toBe("760px");
+
+      // Switch back to A: A unlocks width to resume fluid resizing
+      rerender(
+        <MemoryRouter>
+          <TimelinePool activeKey="default:lock-a" layoutKey="standard" activeProps={{ messages: msgsA }} />
+        </MemoryRouter>,
+      );
+      expect(slotA.getAttribute("data-pool-active")).toBe("true");
+      expect(slotA.style.width).toBe("");
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 
   it("anchors to trailing window when cold session transitions from empty loading state to 120 messages", () => {
