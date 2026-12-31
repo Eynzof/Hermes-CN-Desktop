@@ -1,11 +1,21 @@
-import { registerEscapeHandler } from "@/lib/shortcut-registry";
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useSetAtom } from "jotai";
 import type { PendingRouteView } from "@hermes/protocol";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
+import {
+  closePreviewModalAtom,
+  isSafeRasterImageDataUrl,
+  openPreviewModalAtom,
+  syncPreviewModalItemsAtom,
+  type PreviewItem,
+} from "@/features/preview";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { fileNameFromPath, isImagePath } from "@/lib/composer-prompt";
+import { isSafeLocalRevealPath } from "@/lib/markdown-local-path";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { reasoningEffortShortLabel, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { readAttachmentDataUrl } from "@/lib/transport";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import { isVoiceSetupErrorMessage } from "@/lib/voice";
 import type { ComposerAttachment, ComposerModelSelection } from "./composer-types";
@@ -260,6 +270,7 @@ export function AttachmentTray({
   pastedTexts,
   onExpandPastedText,
   onRemovePastedText,
+  ownerProfile,
 }: {
   attachments: ComposerAttachment[];
   onRemove: (id: string) => void;
@@ -267,179 +278,267 @@ export function AttachmentTray({
   pastedTexts?: readonly PastedTextAttachment[];
   onExpandPastedText?: (id: string) => void;
   onRemovePastedText?: (id: string) => void;
+  ownerProfile?: string;
 }) {
-  const [lightboxId, setLightboxId] = useState<string | null>(null);
-  const lightbox = lightboxId
-    ? attachments.find((item) => item.id === lightboxId && item.kind === "image" && Boolean(item.previewUrl)) ?? null
-    : null;
+  const trayOriginKey = `composer-tray:${useId()}`;
+  const activeProfile = useActiveProfileName();
+  const resolvedOwnerProfile = ownerProfile?.trim() || activeProfile?.trim() || "default";
+  const openModal = useSetAtom(openPreviewModalAtom);
+  const syncModalItems = useSetAtom(syncPreviewModalItemsAtom);
+  const closeModal = useSetAtom(closePreviewModalAtom);
+
+  const canReadDesktopAttachment =
+    typeof window !== "undefined" && typeof window.hermesDesktop?.readAttachmentDataUrl === "function";
+
+  // Resolve pre-send desktop image thumbnails via PR #1136 attachment capability grants.
+  // Component-level mountedRef + activeKeysRef keep in-flight reads alive across
+  // React StrictMode double-effects and concurrent attachment appends.
+  const [resolvedPathPreviews, setResolvedPathPreviews] = useState<Record<string, string>>({});
+  const requestedKeysRef = useRef<Set<string>>(new Set());
+  const activeKeysRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (lightboxId && !lightbox) setLightboxId(null);
-  }, [lightbox, lightboxId]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
-    if (!lightbox) return;
-    return registerEscapeHandler({
-      id: "attachment.dismiss", priority: 85, allowInEditable: true,
-      overlay: '[data-testid="attachment-lightbox"]',
-      handler: () => {
-        setLightboxId(null);
-        return true;
-      },
+    const activeKeys = new Set<string>();
+    const pending: Array<{ cacheKey: string; path: string }> = [];
+
+    for (const item of attachments) {
+      if (item.kind !== "image" || item.previewUrl || item.source !== "path" || !item.path) continue;
+      const cacheKey = `${item.id}:${item.path}`;
+      activeKeys.add(cacheKey);
+      if (canReadDesktopAttachment && !requestedKeysRef.current.has(cacheKey)) {
+        pending.push({ cacheKey, path: item.path });
+      }
+    }
+
+    activeKeysRef.current = activeKeys;
+
+    for (const key of Array.from(requestedKeysRef.current)) {
+      if (!activeKeys.has(key)) requestedKeysRef.current.delete(key);
+    }
+
+    setResolvedPathPreviews((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (activeKeys.has(k)) next[k] = v;
+        else changed = true;
+      }
+      return changed ? next : prev;
     });
-  }, [lightbox]);
+
+    if (!pending.length) return;
+    for (const entry of pending) {
+      requestedKeysRef.current.add(entry.cacheKey);
+      void readAttachmentDataUrl(entry.path)
+        .then((dataUrl) => {
+          if (!mountedRef.current || !activeKeysRef.current.has(entry.cacheKey)) return;
+          if (!isSafeRasterImageDataUrl(dataUrl)) return;
+          setResolvedPathPreviews((prev) =>
+            prev[entry.cacheKey] === dataUrl ? prev : { ...prev, [entry.cacheKey]: dataUrl },
+          );
+        })
+        .catch(() => {});
+    }
+  }, [attachments, canReadDesktopAttachment]);
+
+  const previewableImages = useMemo<Array<{ attachment: ComposerAttachment; item: PreviewItem; thumbUrl?: string }>>(() => {
+    const out: Array<{ attachment: ComposerAttachment; item: PreviewItem; thumbUrl?: string }> = [];
+    for (const att of attachments) {
+      if (att.kind !== "image") continue;
+      const cacheKey = att.path ? `${att.id}:${att.path}` : "";
+      const thumbUrl = att.previewUrl || (cacheKey ? resolvedPathPreviews[cacheKey] : undefined);
+      const canPreview = Boolean(thumbUrl || (att.source === "path" && att.path && canReadDesktopAttachment));
+      if (!canPreview) continue;
+      out.push({
+        attachment: att,
+        thumbUrl,
+        item: {
+          id: `composer:${att.id}`,
+          title: att.name,
+          fileName: att.name,
+          mimeType: att.mimeType,
+          ownerProfile: resolvedOwnerProfile,
+          category: "image",
+          source: {
+            kind: "composer",
+            attachmentId: att.id,
+            src: thumbUrl,
+            path: att.path,
+            file: att.file,
+            mimeType: att.mimeType,
+            size: att.size,
+          },
+          onRevealPath:
+            att.source === "path" && att.path && isSafeLocalRevealPath(att.path) ? att.path : undefined,
+        },
+      });
+    }
+    return out;
+  }, [attachments, canReadDesktopAttachment, resolvedOwnerProfile, resolvedPathPreviews]);
+
+  // Keep global modal in sync when attachments change or are removed (never ghost-reopen).
+  useEffect(() => {
+    syncModalItems({
+      originKey: trayOriginKey,
+      items: previewableImages.map((entry) => entry.item),
+      closeIfActiveMissing: true,
+    });
+  }, [previewableImages, syncModalItems, trayOriginKey]);
+
+  useEffect(() => () => {
+    closeModal(trayOriginKey);
+  }, [closeModal, trayOriginKey]);
+
+  const handleOpenAttachmentPreview = useCallback(
+    (attachmentId: string, triggerEl: HTMLElement) => {
+      const idx = previewableImages.findIndex((entry) => entry.attachment.id === attachmentId);
+      if (idx < 0) return;
+      openModal({
+        items: previewableImages.map((entry) => entry.item),
+        activeIndex: idx,
+        originKey: trayOriginKey,
+        returnFocusEl: triggerEl,
+      });
+    },
+    [openModal, previewableImages, trayOriginKey],
+  );
 
   const hasPasted = Boolean(pastedTexts?.length);
   if (!attachments.length && !hasPasted) return null;
 
   return (
-    <>
-      <div className={s.attachmentTray}>
-        {attachments.map((attachment) => {
-          const indeterminate = isIndeterminateUpload(attachment);
-          const displayName = truncateMiddle(attachment.name, 28);
-          return (
-            <span
-              key={attachment.id}
-              className={s.attachmentChip}
-              data-kind={attachment.kind}
-              data-status={attachment.status}
-              title={attachment.error || attachment.path || attachment.name}
-            >
-              {attachment.kind === "image" && attachment.previewUrl ? (
-                <button
-                  type="button"
-                  className={a.previewButton}
-                  onClick={() => setLightboxId(attachment.id)}
-                  aria-label={`预览图片 ${attachment.name}`}
-                  title={`点击放大预览 ${attachment.name}`}
-                >
-                  <span className={s.attachmentPreview}>
-                    <img src={attachment.previewUrl} alt={attachment.name} />
-                  </span>
-                </button>
-              ) : (
-                <span className={s.attachmentIcon} aria-hidden="true">
-                  {attachment.kind === "directory" ? "□" : attachment.kind === "image" ? "▧" : "▤"}
-                </span>
-              )}
-              <span className={s.attachmentMeta}>
-                <span className={s.attachmentName}>{displayName}</span>
-                <span className={s.attachmentDetail}>
-                  {indeterminate || attachment.status === "processing" ? (
-                    <span className={a.uploadStatusRow}>
-                      <LoadingIndicator size="xs" />
-                      <span>{attachmentDetail(attachment)}</span>
-                    </span>
-                  ) : (
-                    attachmentDetail(attachment)
-                  )}
-                </span>
-                {attachment.status === "uploading" ? (
-                  indeterminate ? (
-                    <span className={a.indeterminateBar} aria-hidden="true" data-indeterminate="true">
-                      <span />
-                    </span>
-                  ) : (
-                    <span className={s.attachmentProgress} aria-hidden="true">
-                      <span
-                        style={{
-                          transform: `scaleX(${Math.max(0, Math.min(100, attachment.progress ?? 0)) / 100})`,
-                        }}
-                      />
-                    </span>
-                  )
-                ) : null}
-              </span>
-              <span className={a.pastedActions}>
-                {attachment.status === "error" && onRetry ? (
-                  <button
-                    type="button"
-                    className={a.retryButton}
-                    onClick={() => onRetry(attachment.id)}
-                    aria-label={`重试 ${attachment.name}`}
-                  >
-                    ↻ 重试
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => onRemove(attachment.id)}
-                  disabled={isAttachmentBusy(attachment)}
-                  aria-label={`移除 ${attachment.name}`}
-                >
-                  ×
-                </button>
-              </span>
-            </span>
-          );
-        })}
-
-        {pastedTexts?.map((card) => (
+    <div className={s.attachmentTray}>
+      {attachments.map((attachment) => {
+        const indeterminate = isIndeterminateUpload(attachment);
+        const displayName = truncateMiddle(attachment.name, 28);
+        const previewEntry = previewableImages.find((entry) => entry.attachment.id === attachment.id);
+        return (
           <span
-            key={card.id}
-            className={a.pastedCard}
-            data-kind="pasted-text"
-            data-testid="pasted-text-card"
-            title={card.preview}
+            key={attachment.id}
+            className={s.attachmentChip}
+            data-kind={attachment.kind}
+            data-status={attachment.status}
+            title={attachment.error || attachment.path || attachment.name}
           >
-            <span className={a.pastedIcon} aria-hidden="true">▤</span>
-            <span className={a.pastedMeta}>
-              <span className={a.pastedPreview}>{card.preview}</span>
-              <span className={a.pastedStats}>{`${card.lineCount} 行 · ${card.charCount} 字`}</span>
-            </span>
-            <span className={a.pastedActions}>
-              {onExpandPastedText ? (
-                <button
-                  type="button"
-                  className={a.expandButton}
-                  onClick={() => onExpandPastedText(card.id)}
-                  aria-label="展开为正文"
-                >
-                  ✎ 展开为正文
-                </button>
-              ) : null}
-              {onRemovePastedText ? (
-                <button
-                  type="button"
-                  className={a.removeButton}
-                  onClick={() => onRemovePastedText(card.id)}
-                  aria-label="移除粘贴文本"
-                >
-                  ×
-                </button>
-              ) : null}
-            </span>
-          </span>
-        ))}
-      </div>
-
-      {lightbox && lightbox.previewUrl ? (
-        <div
-          className={a.lightboxBackdrop}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`预览 ${lightbox.name}`}
-          data-testid="attachment-lightbox"
-          onClick={() => setLightboxId(null)}
-        >
-          <div className={a.lightboxDialog} onClick={(event) => event.stopPropagation()}>
-            <div className={a.lightboxHeader}>
-              <span className={a.lightboxTitle}>{lightbox.name}</span>
+            {previewEntry ? (
               <button
                 type="button"
-                className={a.removeButton}
-                onClick={() => setLightboxId(null)}
-                aria-label="关闭图片预览"
+                className={a.previewButton}
+                onClick={(event) => handleOpenAttachmentPreview(attachment.id, event.currentTarget)}
+                aria-label={`预览图片 ${attachment.name}`}
+                title={`点击放大预览 ${attachment.name}`}
+              >
+                {previewEntry.thumbUrl ? (
+                  <span className={s.attachmentPreview}>
+                    <img src={previewEntry.thumbUrl} alt={attachment.name} />
+                  </span>
+                ) : (
+                  <span className={s.attachmentIcon} aria-hidden="true">▧</span>
+                )}
+              </button>
+            ) : (
+              <span className={s.attachmentIcon} aria-hidden="true">
+                {attachment.kind === "directory" ? "□" : attachment.kind === "image" ? "▧" : "▤"}
+              </span>
+            )}
+            <span className={s.attachmentMeta}>
+              <span className={s.attachmentName}>{displayName}</span>
+              <span className={s.attachmentDetail}>
+                {indeterminate || attachment.status === "processing" ? (
+                  <span className={a.uploadStatusRow}>
+                    <LoadingIndicator size="xs" />
+                    <span>{attachmentDetail(attachment)}</span>
+                  </span>
+                ) : (
+                  attachmentDetail(attachment)
+                )}
+              </span>
+              {attachment.status === "uploading" ? (
+                indeterminate ? (
+                  <span className={a.indeterminateBar} aria-hidden="true" data-indeterminate="true">
+                    <span />
+                  </span>
+                ) : (
+                  <span className={s.attachmentProgress} aria-hidden="true">
+                    <span
+                      style={{
+                        transform: `scaleX(${Math.max(0, Math.min(100, attachment.progress ?? 0)) / 100})`,
+                      }}
+                    />
+                  </span>
+                )
+              ) : null}
+            </span>
+            <span className={a.pastedActions}>
+              {attachment.status === "error" && onRetry ? (
+                <button
+                  type="button"
+                  className={a.retryButton}
+                  onClick={() => onRetry(attachment.id)}
+                  aria-label={`重试 ${attachment.name}`}
+                >
+                  ↻ 重试
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => onRemove(attachment.id)}
+                disabled={isAttachmentBusy(attachment)}
+                aria-label={`移除 ${attachment.name}`}
               >
                 ×
               </button>
-            </div>
-            <img className={a.lightboxImage} src={lightbox.previewUrl} alt={lightbox.name} />
-          </div>
-        </div>
-      ) : null}
-    </>
+            </span>
+          </span>
+        );
+      })}
+
+      {pastedTexts?.map((card) => (
+        <span
+          key={card.id}
+          className={a.pastedCard}
+          data-kind="pasted-text"
+          data-testid="pasted-text-card"
+          title={card.preview}
+        >
+          <span className={a.pastedIcon} aria-hidden="true">▤</span>
+          <span className={a.pastedMeta}>
+            <span className={a.pastedPreview}>{card.preview}</span>
+            <span className={a.pastedStats}>{`${card.lineCount} 行 · ${card.charCount} 字`}</span>
+          </span>
+          <span className={a.pastedActions}>
+            {onExpandPastedText ? (
+              <button
+                type="button"
+                className={a.expandButton}
+                onClick={() => onExpandPastedText(card.id)}
+                aria-label="展开为正文"
+              >
+                ✎ 展开为正文
+              </button>
+            ) : null}
+            {onRemovePastedText ? (
+              <button
+                type="button"
+                className={a.removeButton}
+                onClick={() => onRemovePastedText(card.id)}
+                aria-label="移除粘贴文本"
+              >
+                ×
+              </button>
+            ) : null}
+          </span>
+        </span>
+      ))}
+    </div>
   );
 }
 

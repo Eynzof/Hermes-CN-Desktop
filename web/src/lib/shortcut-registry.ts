@@ -112,16 +112,60 @@ export function isShortcutSurfaceVisible(element: Element): boolean {
   return !element.closest('[hidden], [aria-hidden="true"], [inert]');
 }
 
+function parseExplicitZIndex(element: Element): number | null {
+  if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") return null;
+  let cur: Element | null = element;
+  while (cur && cur !== document.documentElement) {
+    const z = Number.parseInt(window.getComputedStyle(cur).zIndex, 10);
+    if (Number.isFinite(z)) return z;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function isTopLevelPortalElement(element: Element): boolean {
+  if (typeof document === "undefined") return false;
+  const parent = element.parentElement;
+  if (!parent) return false;
+  if (parent === document.body) return true;
+  return (
+    parent.parentElement === document.body &&
+    (parent.hasAttribute("data-radix-portal") ||
+      parent.hasAttribute("data-radix-popper-content-wrapper"))
+  );
+}
+
+function isOverlayAboveOwner(element: Element, owner: Element): boolean {
+  if (element === owner || element.contains(owner)) return false;
+  if (owner.contains(element)) return true;
+  const elemZ = parseExplicitZIndex(element);
+  const ownerZ = parseExplicitZIndex(owner);
+  if (elemZ !== null && ownerZ !== null && elemZ !== ownerZ) {
+    return elemZ > ownerZ;
+  }
+  // Only apply DOM document-order stacking when `owner` is a top-level portal
+  // directly mounted under `document.body` (e.g. UnifiedPreviewModal or Radix Portal).
+  // Non-portal inline drawers inside the app container still yield to sibling dialogs.
+  if (isTopLevelPortalElement(owner)) {
+    const pos = owner.compareDocumentPosition(element);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return true;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return false;
+  }
+  return true;
+}
+
 export function hasBlockingOverlay(except?: string, includeSearch = false): boolean {
   if (typeof document === "undefined") return false;
   const selector = includeSearch
     ? BLOCKING_OVERLAY_SELECTOR + ', [role="search"], [role="listbox"], [data-testid="chat-find-bar"], [data-testid="preview-rail-find-tab"]'
     : BLOCKING_OVERLAY_SELECTOR;
-  // Nested popups can dismiss themselves inside a dialog. A child or unrelated
-  // dialog still blocks Escape from reaching the parent.
+  // Nested popups can dismiss themselves inside a dialog. A child or higher-stacked
+  // sibling portal dialog still blocks Escape from reaching an underlying overlay,
+  // while an earlier/lower-stacked sibling dialog does not block a foreground modal.
   const owner = except ? Array.from(document.querySelectorAll(except)).find(isShortcutSurfaceVisible) : undefined;
   for (const element of document.querySelectorAll(selector)) {
-    if (!isShortcutSurfaceVisible(element) || (owner && element.contains(owner))) continue;
+    if (!isShortcutSurfaceVisible(element)) continue;
+    if (owner && !isOverlayAboveOwner(element, owner)) continue;
     if (element.matches('[role="listbox"]') &&
         element.closest('[data-testid="trace-list-pane"], [data-testid="checkpoint-drawer"]')) continue;
     return true;

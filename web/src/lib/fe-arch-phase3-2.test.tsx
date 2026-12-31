@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createStore, Provider as JotaiProvider } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ImageLightbox } from "@/components/artifacts/image-renderer";
+import { UnifiedPreviewModal, openPreviewModal, resetPreviewSlotsForTests } from "@/features/preview";
 import { WorkspacePickerModal } from "@/components/composer/workspace-picker/workspace-picker-modal";
 
 vi.mock("@/hooks/use-fs-list", () => ({
@@ -19,9 +20,10 @@ vi.mock("@/hooks/use-fs-list", () => ({
 
 afterEach(() => {
   cleanup();
+  resetPreviewSlotsForTests();
 });
 
-describe("Phase 3.2 — Radix Dialog consolidation accessibility & IME-safe Escape", () => {
+describe("Phase 3.2 — Modal accessibility & IME-safe Escape", () => {
   it("WorkspacePickerModal mounts via Radix Dialog portal, closes on Escape, and ignores IME Escape (229)", () => {
     const onCancel = vi.fn();
     const onConfirm = vi.fn();
@@ -46,33 +48,52 @@ describe("Phase 3.2 — Radix Dialog consolidation accessibility & IME-safe Esca
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it("ImageLightbox mounts via Radix Dialog portal, closes on Escape, and navigates with Arrow keys", () => {
-    const onClose = vi.fn();
-    const onIndexChange = vi.fn();
+  it("UnifiedPreviewModal mounts into document.body portal, closes via shortcut-registry Escape (IME-safe), and navigates with Arrow keys", () => {
+    const store = createStore();
 
     render(
-      <ImageLightbox
-        items={[
-          { title: "图 1", src: "https://example.test/1.png" },
-          { title: "图 2", src: "https://example.test/2.png" },
-        ]}
-        index={0}
-        onIndexChange={onIndexChange}
-        onClose={onClose}
-      />,
+      <JotaiProvider store={store}>
+        <UnifiedPreviewModal />
+      </JotaiProvider>,
     );
 
+    act(() => {
+      openPreviewModal(
+        {
+          items: [
+            {
+              id: "p32-1",
+              title: "图 1",
+              ownerProfile: "default",
+              category: "image",
+              source: { kind: "artifact", src: "https://example.test/1.png" },
+            },
+            {
+              id: "p32-2",
+              title: "图 2",
+              ownerProfile: "default",
+              category: "image",
+              source: { kind: "artifact", src: "https://example.test/2.png" },
+            },
+          ],
+          activeIndex: 0,
+        },
+        store,
+      );
+    });
+
     const dialog = screen.getByRole("dialog");
-    expect(dialog.getAttribute("data-testid")).toBe("artifact-image-lightbox");
+    expect(dialog.getAttribute("data-testid")).toBe("unified-preview-modal");
     expect(dialog.getAttribute("data-state")).toBe("open");
+    expect(dialog.parentElement).toBe(document.body);
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(onIndexChange).toHaveBeenCalledWith(1);
+    expect(dialog.textContent).toContain("图 2");
 
     fireEvent.keyDown(dialog, { key: "Escape", keyCode: 229 });
-    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("unified-preview-modal")).toBeTruthy();
 
     fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
   });
 });

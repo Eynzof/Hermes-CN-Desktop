@@ -520,7 +520,7 @@
   line-height: 1.45;
 }
 
-/* ── SVG & Image Canvas + Lightbox ──────────────────────────────────── */
+/* ── SVG & Image Canvas ─────────────────────────────────────────────── */
 
 .canvasStage {
   flex: 1;
@@ -567,87 +567,6 @@
   color: var(--h-text-2);
   min-width: 44px;
   text-align: center;
-}
-
-.lightboxBackdrop {
-  position: fixed;
-  inset: 0;
-  top: 0;
-  left: 0;
-  transform: none;
-  width: 100vw;
-  max-width: none;
-  height: 100vh;
-  max-height: none;
-  z-index: 950;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  background: var(--h-bg-app);
-  display: flex;
-  flex-direction: column;
-  animation: none;
-}
-
-.lightboxBar {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
-}
-
-.lightboxTitle {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--h-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lightboxStage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  overflow: auto;
-  position: relative;
-}
-
-.lightboxNavBtn {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 40px;
-  height: 40px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-elevated);
-  color: var(--h-text);
-  cursor: pointer;
-  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
-}
-
-.lightboxNavBtn:hover:not(:disabled) {
-  border-color: var(--h-line-strong);
-  background: var(--h-fill-subtle);
-}
-
-.lightboxNavPrev {
-  left: 16px;
-}
-
-.lightboxNavNext {
-  right: 16px;
 }
 
 /* ── CodeMirror 6 Wrapper ───────────────────────────────────────────── */

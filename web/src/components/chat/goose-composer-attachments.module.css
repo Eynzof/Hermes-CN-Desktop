@@ -164,54 +164,6 @@
   color: var(--h-text);
 }
 
-.lightboxBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--h-z-modal);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: color-mix(in srgb, var(--h-bg-canvas) 76%, transparent);
-  backdrop-filter: blur(4px);
-}
-
-.lightboxDialog {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: min(92vw, 960px);
-  max-height: 88vh;
-  padding: 12px;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-lg);
-  background: var(--h-bg-elevated);
-  box-shadow: var(--h-shadow-modal);
-}
-
-.lightboxHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.lightboxTitle {
-  color: var(--h-text);
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lightboxImage {
-  max-width: 100%;
-  max-height: calc(88vh - 80px);
-  object-fit: contain;
-  border-radius: var(--h-radius-sm);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .indeterminateBar > span {
     animation: none;

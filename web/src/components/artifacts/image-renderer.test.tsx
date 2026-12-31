@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createStore, Provider as JotaiProvider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ImageLightbox, ImageRenderer } from "./image-renderer";
+import {
+  UnifiedPreviewModal,
+  openPreviewModal,
+  resetPreviewSlotsForTests,
+  setPreviewModalIndex,
+} from "@/features/preview";
+import { ImageRenderer } from "./image-renderer";
 
 const PNG_BYTES = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
@@ -39,15 +46,22 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetPreviewSlotsForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-describe("ImageRenderer & ImageLightbox original image copy", () => {
-  it("provides 复制原图 button in ImageRenderer toolbar and copies original bytes", async () => {
+describe("ImageRenderer & UnifiedPreviewModal original image copy", () => {
+  it("provides 复制原图 button in ImageRenderer toolbar, opens UnifiedPreviewModal on 全屏查看, and copies original bytes", async () => {
     const { write, writtenItems } = stubWebImageClipboard();
+    const store = createStore();
 
-    render(<ImageRenderer title="成品图" src={PNG_DATA_URL} />);
+    render(
+      <JotaiProvider store={store}>
+        <ImageRenderer title="成品图" src={PNG_DATA_URL} />
+        <UnifiedPreviewModal />
+      </JotaiProvider>,
+    );
 
     const btn = screen.getByTestId("artifact-image-copy-btn");
     expect(btn.textContent).toContain("复制原图");
@@ -63,20 +77,41 @@ describe("ImageRenderer & ImageLightbox original image copy", () => {
     });
     expect(bytes).toEqual(PNG_BYTES);
     await waitFor(() => expect(btn.textContent).toContain("已复制原图"));
+
+    // Clicking 全屏查看 opens UnifiedPreviewModal
+    fireEvent.click(screen.getByRole("button", { name: /全屏查看/ }));
+    expect(await screen.findByTestId("unified-preview-modal")).toBeTruthy();
   });
 
-  it("supports 复制原图 button and Cmd/Ctrl+C shortcut inside ImageLightbox without hijacking text selection", async () => {
+  it("supports 复制原图 button and Cmd/Ctrl+C shortcut inside UnifiedPreviewModal without hijacking text selection", async () => {
     const { write } = stubWebImageClipboard();
+    const store = createStore();
 
     render(
-      <ImageLightbox
-        items={[{ title: "大图 1", src: PNG_DATA_URL }]}
-        index={0}
-        onClose={vi.fn()}
-      />,
+      <JotaiProvider store={store}>
+        <UnifiedPreviewModal />
+      </JotaiProvider>,
     );
 
-    const btn = screen.getByTestId("lightbox-image-copy-btn");
+    act(() => {
+      openPreviewModal(
+        {
+          items: [
+            {
+              id: "art-copy-1",
+              title: "大图 1",
+              ownerProfile: "default",
+              category: "image",
+              source: { kind: "artifact", src: PNG_DATA_URL },
+            },
+          ],
+          activeIndex: 0,
+        },
+        store,
+      );
+    });
+
+    const btn = await screen.findByTestId("unified-preview-copy-btn");
     expect(btn.textContent).toContain("复制原图");
 
     // When text is selected, Cmd/Ctrl+C must NOT hijack normal text copy
@@ -97,21 +132,41 @@ describe("ImageRenderer & ImageLightbox original image copy", () => {
   });
 });
 
-
-describe("ImageLightbox R2 selection, dedupe & stale-copy cancellation (P1-6, P2-1)", () => {
+describe("UnifiedImageStage R2 selection, dedupe & stale-copy cancellation (P1-6, P2-1)", () => {
   it("P2-1: does not hijack Cmd+C when two full-width spaces are selected, and allows immediate Cmd+C after switching image within 400ms", async () => {
     const { write } = stubWebImageClipboard();
-    const { rerender } = render(
-      <ImageLightbox
-        items={[
-          { title: "图 A", src: PNG_DATA_URL },
-          { title: "图 B", src: `${PNG_DATA_URL}#b` },
-        ]}
-        index={0}
-        onIndexChange={vi.fn()}
-        onClose={vi.fn()}
-      />,
+    const store = createStore();
+
+    render(
+      <JotaiProvider store={store}>
+        <UnifiedPreviewModal />
+      </JotaiProvider>,
     );
+
+    act(() => {
+      openPreviewModal(
+        {
+          items: [
+            {
+              id: "art-a",
+              title: "图 A",
+              ownerProfile: "default",
+              category: "image",
+              source: { kind: "artifact", src: PNG_DATA_URL },
+            },
+            {
+              id: "art-b",
+              title: "图 B",
+              ownerProfile: "default",
+              category: "image",
+              source: { kind: "artifact", src: `${PNG_DATA_URL}#b` },
+            },
+          ],
+          activeIndex: 0,
+        },
+        store,
+      );
+    });
 
     // Non-collapsed whitespace selection ("　　") must NOT be hijacked
     vi.spyOn(window, "getSelection").mockReturnValue({
@@ -130,29 +185,31 @@ describe("ImageLightbox R2 selection, dedupe & stale-copy cancellation (P1-6, P2
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
 
     // Immediately switch to image B (<400ms) and press Cmd+C -> must NOT be swallowed by image A's dedupe window
-    rerender(
-      <ImageLightbox
-        items={[
-          { title: "图 A", src: PNG_DATA_URL },
-          { title: "图 B", src: `${PNG_DATA_URL}#b` },
-        ]}
-        index={1}
-        onIndexChange={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
+    act(() => {
+      setPreviewModalIndex(1, store);
+    });
     fireEvent.keyDown(window, { key: "c", metaKey: true });
     await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
   });
 
   it("P1-6: invalidates in-flight copy when switching image or unmounting so stale image never writes to clipboard", async () => {
     const { write } = stubWebImageClipboard();
-    const pendingResolvers: Array<(val: { slug: string; version: number; path: string; mime_type: string; encoding: "base64"; content: string; size_bytes: number; sha256: string }) => void> = [];
+    const pendingResolvers: Array<
+      (val: {
+        slug: string;
+        version: number;
+        path: string;
+        mime_type: string;
+        encoding: "base64";
+        content: string;
+        size_bytes: number;
+        sha256: string;
+      }) => void
+    > = [];
     const artifactsMod = await import("@/hooks/use-artifacts");
     const getContentSpy = vi.spyOn(artifactsMod, "getArtifactContent").mockImplementation(
       () => new Promise((resolve) => { pendingResolvers.push(resolve); }),
     );
-    // Force TypeError fallback on ClipboardItem so write() only fires after async fetch finishes
     class SyncOnlyClipboardItem {
       data: Record<string, Blob>;
       constructor(data: Record<string, unknown>) {
@@ -164,33 +221,45 @@ describe("ImageLightbox R2 selection, dedupe & stale-copy cancellation (P1-6, P2
     }
     vi.stubGlobal("ClipboardItem", SyncOnlyClipboardItem);
 
-    const { rerender, unmount } = render(
-      <ImageLightbox
-        items={[
-          { title: "旧图 A", src: "/api/artifacts/demo/versions/1/files/a.png" },
-          { title: "新图 B", src: "/api/artifacts/demo/versions/1/files/b.png" },
-        ]}
-        index={0}
-        onIndexChange={vi.fn()}
-        onClose={vi.fn()}
-      />,
+    const store = createStore();
+    const { unmount } = render(
+      <JotaiProvider store={store}>
+        <UnifiedPreviewModal />
+      </JotaiProvider>,
     );
 
-    fireEvent.click(screen.getByTestId("lightbox-image-copy-btn"));
+    act(() => {
+      openPreviewModal(
+        {
+          items: [
+            {
+              id: "stale-a",
+              title: "旧图 A",
+              ownerProfile: "default",
+              category: "image",
+              source: { kind: "artifact", src: "/api/artifacts/demo/versions/1/files/a.png" },
+            },
+            {
+              id: "stale-b",
+              title: "新图 B",
+              ownerProfile: "default",
+              category: "image",
+              source: { kind: "artifact", src: "/api/artifacts/demo/versions/1/files/b.png" },
+            },
+          ],
+          activeIndex: 0,
+        },
+        store,
+      );
+    });
+
+    fireEvent.click(await screen.findByTestId("unified-preview-copy-btn"));
     await waitFor(() => expect(getContentSpy).toHaveBeenCalledTimes(1));
 
     // Switch to image B while A is still in flight -> A must be invalidated
-    rerender(
-      <ImageLightbox
-        items={[
-          { title: "旧图 A", src: "/api/artifacts/demo/versions/1/files/a.png" },
-          { title: "新图 B", src: "/api/artifacts/demo/versions/1/files/b.png" },
-        ]}
-        index={1}
-        onIndexChange={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
+    act(() => {
+      setPreviewModalIndex(1, store);
+    });
 
     pendingResolvers[0]!({
       slug: "demo",
@@ -206,7 +275,7 @@ describe("ImageLightbox R2 selection, dedupe & stale-copy cancellation (P1-6, P2
     expect(write).not.toHaveBeenCalled();
 
     // Start copy on B then unmount before B resolves -> B must also be cancelled
-    fireEvent.click(screen.getByTestId("lightbox-image-copy-btn"));
+    fireEvent.click(screen.getByTestId("unified-preview-copy-btn"));
     await waitFor(() => expect(getContentSpy).toHaveBeenCalledTimes(2));
     unmount();
     pendingResolvers[1]!({
