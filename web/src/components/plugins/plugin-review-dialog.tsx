@@ -261,7 +261,7 @@ export function PluginReviewDialog({
 
           <div className={s.dialogFoot}>
             {isDangerous ? (
-              <Button variant="solid" tone="neutral" size="md" onClick={onCancel}>
+              <Button variant="solid" tone="accent" size="md" onClick={onCancel}>
                 知道了
               </Button>
             ) : (

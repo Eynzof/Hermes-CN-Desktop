@@ -375,7 +375,7 @@ export function PluginDetailDrawer({
                     </Button>
                   ) : null}
                   <Button
-                    variant="solid"
+                    variant={installed.isEnabled ? "outline" : "solid"}
                     tone={installed.isEnabled ? "neutral" : "accent"}
                     size="md"
                     loading={isBusy}

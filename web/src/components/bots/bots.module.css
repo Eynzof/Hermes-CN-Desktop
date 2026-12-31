@@ -20,8 +20,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--h-button-height-xs, 20px);
-  height: var(--h-button-height-xs, 20px);
+  width: var(--h-button-height-xs, 24px);
+  height: var(--h-button-height-xs, 24px);
   border: none;
   border-radius: var(--h-radius-xs);
   background: transparent;
@@ -32,6 +32,21 @@
 .rosterAdd:hover {
   background: var(--h-bg-soft);
   color: var(--h-text);
+}
+
+.rosterRowTrigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .rosterAvatar {

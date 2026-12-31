@@ -427,29 +427,25 @@ export function NotificationInboxDrawer({
                       return (
                         <div
                           key={item.id}
-                          role="button"
-                          tabIndex={0}
                           className={s.recentCard}
-                          onClick={() => handleOpenRecentItem(item)}
-                          onKeyDown={(event) => {
-                            if (event.target !== event.currentTarget) return;
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              handleOpenRecentItem(item);
-                            }
-                          }}
                         >
-                          <div className={s.cardTop}>
-                            <span
-                              className={s.tag}
-                              data-tone={item.kind === "error" ? "danger" : "info"}
-                            >
-                              {item.tag}
-                            </span>
-                            <span className={s.cardTitle}>{copy.title}</span>
-                            <span className={s.cardTime}>{formatRelativeTime(item.timestamp)}</span>
-                          </div>
-                          <p className={s.cardDetail}>{copy.body}</p>
+                          <button
+                            type="button"
+                            className={s.recentCardTrigger}
+                            onClick={() => handleOpenRecentItem(item)}
+                          >
+                            <div className={s.cardTop}>
+                              <span
+                                className={s.tag}
+                                data-tone={item.kind === "error" ? "danger" : "info"}
+                              >
+                                {item.tag}
+                              </span>
+                              <span className={s.cardTitle}>{copy.title}</span>
+                              <span className={s.cardTime}>{formatRelativeTime(item.timestamp)}</span>
+                            </div>
+                            <p className={s.cardDetail}>{copy.body}</p>
+                          </button>
                           <div className={s.cardFooter}>
                             {item.profile && !controls.privacyMode && (
                               <span className={s.profileTag}>{item.profile}</span>

@@ -17,8 +17,14 @@
     cursor: pointer;
     outline: none;
     transition:
-      background var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
-      border-color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease);
+      background-color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
+      border-color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
+      box-shadow var(--h-duration-fast, 120ms) var(--h-ease-standard, ease);
+  }
+
+  /* H189-safe focus indicator: box-shadow only, never CSS outline. */
+  .root:focus-visible:not(:disabled) {
+    box-shadow: var(--h-focus-shadow);
   }
 
   .root[data-size="sm"] {

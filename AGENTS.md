@@ -79,7 +79,7 @@ pnpm verify:merge                          # rebase origin/main + push 后运行
 pnpm verify -- --e2e-only --record-status  # 若已跑过 pnpm verify，push 后仅补跑 2 分片 E2E 并回写状态
 ```
 
-单项命令：`pnpm typecheck`（含 7 项自定义静态守卫与各 workspace `tsc`）、`pnpm test:unit`、`cargo check`。本仓未安装 ESLint，勿调用 `eslint`。
+单项命令：`pnpm typecheck`（含 8 项自定义静态守卫与各 workspace `tsc`）、`pnpm test:unit`、`cargo check`。本仓未安装 ESLint，勿调用 `eslint`。
 
 ### 打包
 

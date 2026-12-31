@@ -207,7 +207,7 @@ export function RadioGroup({ value, options, onChange }: {
   return (
     <div className={s.radioGroup}>
       {options.map((o) => (
-        <button key={o.value} className={s.radioBtn} data-active={o.value === value} onClick={() => onChange(o.value)}>{o.label}</button>
+        <button key={o.value} type="button" className={s.radioBtn} data-active={o.value === value} onClick={() => onChange(o.value)}>{o.label}</button>
       ))}
     </div>
   );
@@ -248,7 +248,7 @@ export function ConfigFieldRow({ fieldKey, field, value, onSave, showCategory }:
       <Row
         label={label}
         sub={showCategory ? `[${CATEGORY_CN[field.category] ?? field.category}] ${fieldKey}` : fieldKey}
-        right={<button className={s.toggle} data-on={!!value} onClick={() => onSave(!value)}><span className={s.toggleThumb} /></button>}
+        right={<button type="button" className={s.toggle} data-on={!!value} onClick={() => onSave(!value)}><span className={s.toggleThumb} /></button>}
       />
     );
   }

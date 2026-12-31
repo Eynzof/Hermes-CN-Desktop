@@ -22,9 +22,9 @@
     display: inline-flex;
     align-self: flex-start;
     padding: 4px;
-    background: var(--h-bg-soft);
-    border: 1px solid var(--h-line);
-    border-radius: var(--h-radius-md);
+    background: var(--h-segment-track-bg);
+    border: 1px solid var(--h-segment-track-border);
+    border-radius: var(--h-segment-radius);
   }
 
   .trigger {
@@ -33,16 +33,20 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    border: 0;
+    border: 1px solid transparent;
     background: transparent;
     color: var(--h-text-2);
-    font-size: 12.5px;
+    font-size: var(--h-segment-font-size);
     font-weight: 500;
     cursor: pointer;
     outline: none;
     user-select: none;
     white-space: nowrap;
-    transition: color var(--h-duration-fast, 120ms), background var(--h-duration-fast, 120ms);
+    transition:
+      color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
+      background-color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
+      border-color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
+      box-shadow var(--h-duration-fast, 120ms) var(--h-ease-standard, ease);
   }
 
   .trigger[data-variant="underline"] {
@@ -66,15 +70,26 @@
   }
 
   .trigger[data-variant="segmented"] {
-    height: 28px;
+    height: var(--h-segment-height-md);
     padding: 0 12px;
-    border-radius: var(--h-radius-sm);
+    border-radius: var(--h-segment-thumb-radius);
   }
 
   .trigger[data-variant="segmented"][data-state="active"] {
-    background: var(--h-bg-elevated);
+    background: var(--h-segment-thumb-bg);
+    border-color: var(--h-segment-thumb-border);
+    box-shadow: var(--h-segment-thumb-shadow);
     color: var(--h-text);
     font-weight: 500;
+  }
+
+  /* H189-safe focus indicator: box-shadow only, never CSS outline. */
+  .trigger:focus-visible:not(:disabled) {
+    box-shadow: var(--h-focus-shadow);
+  }
+
+  .trigger[data-variant="segmented"][data-state="active"]:focus-visible:not(:disabled) {
+    box-shadow: var(--h-segment-thumb-shadow), var(--h-focus-shadow);
   }
 
   .trigger:hover:not(:disabled) {

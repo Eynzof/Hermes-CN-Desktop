@@ -273,50 +273,49 @@ function AgentRow({
       className={sidebar.sessionRow}
       data-active={active ? "true" : undefined}
       data-visual-status={visualState.status}
-      aria-busy={opening ? "true" : undefined}
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen();
-        }
-      }}
-      title={`和 ${agent.label} 的常驻对话`}
     >
-      <span className={s.rosterAvatar}>
-        <AgentAvatar
-          agent={agent}
-          size={24}
-          tier="interactive"
-          state={blobState}
-          trackRef={rowRef}
-        />
-      </span>
-      <div className={sidebar.rowMain}>
-        <div className={sidebar.ttl}>
-          <span className={sidebar.ttlText}>{agent.label}</span>
-        </div>
-        <div className={sidebar.meta}>
-          {statusPresentation.showDot ? (
+      <button
+        type="button"
+        className={s.rosterRowTrigger}
+        data-active={active ? "true" : undefined}
+        data-visual-status={visualState.status}
+        aria-busy={opening ? "true" : undefined}
+        onClick={onOpen}
+        title={`和 ${agent.label} 的常驻对话`}
+      >
+        <span className={s.rosterAvatar}>
+          <AgentAvatar
+            agent={agent}
+            size={24}
+            tier="interactive"
+            state={blobState}
+            trackRef={rowRef}
+          />
+        </span>
+        <div className={sidebar.rowMain}>
+          <div className={sidebar.ttl}>
+            <span className={sidebar.ttlText}>{agent.label}</span>
+          </div>
+          <div className={sidebar.meta}>
+            {statusPresentation.showDot ? (
+              <span
+                className={s.rosterStatusDot}
+                data-status={visualState.status}
+                role="img"
+                aria-label={statusPresentation.tooltip}
+                title={statusPresentation.tooltip}
+              />
+            ) : null}
             <span
-              className={s.rosterStatusDot}
-              data-status={visualState.status}
-              role="img"
-              aria-label={statusPresentation.tooltip}
-              title={statusPresentation.tooltip}
-            />
-          ) : null}
-          <span
-            className={s.rosterPreview}
-            data-status-tone={statusPresentation.liveText ? visualState.status : undefined}
-          >
-            {preview}
-          </span>
-          {when ? <span className={s.rosterWhen}>{when}</span> : null}
+              className={s.rosterPreview}
+              data-status-tone={statusPresentation.liveText ? visualState.status : undefined}
+            >
+              {preview}
+            </span>
+            {when ? <span className={s.rosterWhen}>{when}</span> : null}
+          </div>
         </div>
-      </div>
+      </button>
       <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
         <Popover.Trigger asChild>
           <button

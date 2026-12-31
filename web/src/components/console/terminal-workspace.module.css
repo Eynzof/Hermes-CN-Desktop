@@ -186,6 +186,7 @@
 }
 
 .tabCloseBtn {
+  position: relative;
   width: 16px;
   height: 16px;
   padding: 0;
@@ -199,7 +200,16 @@
   cursor: pointer;
   flex-shrink: 0;
   opacity: 0;
-  transition: opacity 0.12s, background-color 0.12s, color 0.12s;
+  transition:
+    opacity var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.tabCloseBtn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 
 .termTab:hover .tabCloseBtn,

@@ -339,7 +339,7 @@
   justify-content: center;
   flex: 0 0 auto;
   gap: 4px;
-  height: var(--h-control-height-lg);
+  height: var(--h-button-height-lg);
   padding: 0 12px;
   border: 1px solid var(--h-err-border);
   border-radius: var(--h-radius-sm);

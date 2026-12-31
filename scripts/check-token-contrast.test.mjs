@@ -68,6 +68,11 @@ test("parseThemeTokens resolves cascade and detects low-contrast regressions", (
 test("repository design tokens pass WCAG 2.1 and APCA-W3 contrast gate across light & dark", () => {
   const { rows, failures } = runContrastCheck();
   assert.ok(rows.length >= 100, `expected comprehensive contrast matrix, got ${rows.length} pairs`);
+  for (const ground of ["--h-color-danger-fg", "--h-color-success-fg", "--h-color-warning-fg"]) {
+    const matched = rows.filter((r) => r.ink === "--h-color-fg-on-accent" && r.ground === ground);
+    assert.equal(matched.length, 2, `expected light & dark solid button contrast check for ${ground}`);
+    assert.ok(matched.every((r) => r.ok), `expected ${ground} solid button contrast to pass`);
+  }
   assert.deepEqual(
     failures,
     [],

@@ -10,7 +10,7 @@ test("connected Core agent skill appears under My Skills and loads its markdown"
   await mySkillsTab.click();
 
   await page.getByPlaceholder("搜索我的技能…").fill(SKILL_NAME);
-  const skillRow = page.locator('[role="button"]').filter({ hasText: SKILL_NAME }).first();
+  const skillRow = page.getByRole("button", { name: SKILL_NAME }).first();
   await expect(skillRow).toBeVisible();
   await skillRow.click();
 

@@ -339,14 +339,7 @@
 
 /* ── Row 1: Title + Rest Badges / Hover Quick Actions ─────────────────────── */
 
-.topLine {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  width: 100%;
-  min-height: 20px;
-}
+.topLine { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; min-height: 20px; }
 
 .title {
   flex: 1 1 auto;
@@ -390,19 +383,10 @@
   animation: workbenchStatusTooltipFade var(--h-duration-fast) ease-out;
 }
 
-.topRestMeta {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
+.topRestMeta { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; min-width: 0; transition: opacity var(--h-duration-fast) var(--h-ease-standard); }
 .row:hover .topRestMeta[data-hide-on-hover="true"],
 .row:focus-within .topRestMeta[data-hide-on-hover="true"],
-.row[data-menu-open="true"] .topRestMeta[data-hide-on-hover="true"] {
-  display: none;
-}
+.row[data-menu-open="true"] .topRestMeta[data-hide-on-hover="true"] { opacity: 0; pointer-events: none; }
 
 .projectTag {
   max-width: 72px;
@@ -478,17 +462,15 @@
 }
 
 .topActions {
-  flex: 0 0 auto;
-  display: none;
-  align-items: center;
-  gap: 4px;
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%); flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 4px; padding-left: 4px;
+  border-radius: var(--h-radius-xs); background: color-mix(in srgb, var(--h-text) 4%, var(--h-bg-rail-pane));
+  opacity: 0; pointer-events: none; transition: opacity var(--h-duration-fast) var(--h-ease-standard);
 }
-
+.row[data-active="true"] .topActions { background: color-mix(in srgb, var(--h-text) 8%, var(--h-bg-rail-pane)); }
 .row:hover .topActions,
 .row:focus-within .topActions,
-.row[data-menu-open="true"] .topActions {
-  display: inline-flex;
-}
+.row[data-menu-open="true"] .topActions { opacity: 1; pointer-events: auto; }
 
 .actionBtn {
   display: inline-flex;
