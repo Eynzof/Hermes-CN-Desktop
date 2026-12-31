@@ -182,31 +182,31 @@ export function TokenBreakdownBar({ span }: { span: TraceSpan }) {
         {cacheRead > 0 ? (
           <span className={s.legendItem}>
             <span className={`${s.legendDot} ${s.tokenSegCacheRead}`} />
-            Cache Read {formatTokens(cacheRead)}
+            缓存读取 {formatTokens(cacheRead)}
           </span>
         ) : null}
         {uncachedInput > 0 ? (
           <span className={s.legendItem}>
             <span className={`${s.legendDot} ${s.tokenSegInput}`} />
-            Input {formatTokens(uncachedInput)}
+            输入 {formatTokens(uncachedInput)}
           </span>
         ) : null}
         {cacheWrite > 0 ? (
           <span className={s.legendItem}>
             <span className={`${s.legendDot} ${s.tokenSegCacheWrite}`} />
-            Cache Write {formatTokens(cacheWrite)}
+            缓存写入 {formatTokens(cacheWrite)}
           </span>
         ) : null}
         {reasoning > 0 ? (
           <span className={s.legendItem}>
             <span className={`${s.legendDot} ${s.tokenSegReasoning}`} />
-            Reasoning {formatTokens(reasoning)}
+            推理 {formatTokens(reasoning)}
           </span>
         ) : null}
         {output > 0 ? (
           <span className={s.legendItem}>
             <span className={`${s.legendDot} ${s.tokenSegOutput}`} />
-            Output {formatTokens(output)}
+            输出 {formatTokens(output)}
           </span>
         ) : null}
       </div>

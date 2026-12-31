@@ -185,7 +185,7 @@ export function MoaSlotPicker({
               className={s.pickerSearchInput}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索模型或渠道（支持中文别名，如 neon / astra / 千问）"
+              placeholder="搜索模型或服务商（如 DeepSeek / 千问 / Claude）"
               aria-label="搜索模型或渠道"
               autoFocus
             />
@@ -242,20 +242,20 @@ export function MoaSlotPicker({
           </div>
 
           <div className={s.pickerManualSection}>
-            <div className={s.pickerManualTitle}>手动指定（兜底）</div>
+            <div className={s.pickerManualTitle}>手动填写模型</div>
             <div className={s.pickerManualRow}>
               <Input
                 mono
                 value={manualProvider}
                 onChange={(event) => setManualProvider(event.target.value)}
-                placeholder="provider slug"
+                placeholder="服务商标识"
                 aria-label="手动输入服务商"
               />
               <Input
                 mono
                 value={manualModel}
                 onChange={(event) => setManualModel(event.target.value)}
-                placeholder="model ID"
+                placeholder="模型 ID"
                 aria-label="手动输入模型 ID"
               />
               <Button

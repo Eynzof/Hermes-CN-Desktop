@@ -108,17 +108,17 @@ function ModelTooltip({
       <div className={s.tooltipTitle}>{item.name}</div>
       <div className={s.tooltipRow}>
         <span className={s.tooltipDot} style={{ background: "var(--h-accent)" }} />
-        <span>Provider</span>
+        <span>服务商</span>
         <strong>{item.provider}</strong>
       </div>
       <div className={s.tooltipRow}>
         <span className={s.tooltipDot} style={{ background: "var(--sky)" }} />
-        <span>Tokens</span>
+        <span>Token</span>
         <strong>{formatTokens(item.tokens)}</strong>
       </div>
       <div className={s.tooltipRow}>
         <span className={s.tooltipDot} style={{ background: "var(--h-warn)" }} />
-        <span>API</span>
+        <span>调用次数</span>
         <strong>{formatInteger(item.apiCalls)}</strong>
       </div>
       <div className={s.tooltipRow}>

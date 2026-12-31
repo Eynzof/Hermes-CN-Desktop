@@ -380,7 +380,7 @@ function PerformanceSessionTable({ sessions, onOpen }: { sessions: AnalyticsPerf
                   <th>TTFT</th>
                   <th>耗时</th>
                   <th>输出</th>
-                  <th>Token Speed</th>
+                  <th>输出速度</th>
                   <th>时间</th>
                 </tr>
               </thead>
@@ -434,7 +434,7 @@ function PerformancePanel({
           sub={perf.ttftSamples > 0 ? `${formatInteger(perf.ttftSamples)} 次首字延迟采样` : statsLoading ? "正在读取采样…" : "还没有采样"}
         />
         <PerformanceKpiCard
-          label="Token Speed P50"
+          label="速度 P50"
           value={formatNullableSpeed(perf.p50TokPerSec)}
           sub={perf.speedSamples > 0 ? `${formatInteger(perf.speedSamples)} 次速度采样` : statsLoading ? "正在读取采样…" : "还没有采样"}
         />

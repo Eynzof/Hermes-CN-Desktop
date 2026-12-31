@@ -10,6 +10,7 @@ import {
 } from "@hermes/icons";
 import type { ContextInventoryResult } from "@hermes/protocol";
 import { useContextItemText } from "@/hooks/use-context-inventory";
+import { formatOperationError } from "@/lib/error-normalizer";
 import {
   fetchSessionMessageFull,
   formatExactMs,
@@ -244,7 +245,7 @@ export function TraceInspector({
               </div>
               <div className={s.metaCell}>
                 <span className={s.metaKey}>状态</span>
-                <StatusIndicator status={span.status} suffix={span.toolExitCode !== undefined ? `exit ${span.toolExitCode}` : undefined} />
+                <StatusIndicator status={span.status} suffix={span.toolExitCode !== undefined ? `退出码 ${span.toolExitCode}` : undefined} />
               </div>
               <div className={s.metaCell}>
                 <span className={s.metaKey}>工具</span>
@@ -253,7 +254,7 @@ export function TraceInspector({
                 </span>
               </div>
               <div className={`${s.metaCell} ${s.metaCellWide}`}>
-                <span className={s.metaKey}>Span ID</span>
+                <span className={s.metaKey}>调用编号</span>
                 <span className={s.metaVal} title={span.spanId}>
                   {span.spanId}
                 </span>
@@ -261,7 +262,7 @@ export function TraceInspector({
             </div>
 
             <div className={s.sectionCard}>
-              <SectionHeader title="参数" meta={span.toolCallId ? `tool_call_id: ${span.toolCallId}` : undefined} onJump={() => setActiveTab("args")} />
+              <SectionHeader title="参数" meta={span.toolCallId ? `调用 ID：${span.toolCallId}` : undefined} onJump={() => setActiveTab("args")} />
               {span.toolArgsRaw ? <JsonSyntaxBlock text={span.toolArgsRaw} /> : <p className={s.noteText}>本次调用未附带参数。</p>}
             </div>
 
@@ -297,7 +298,7 @@ export function TraceInspector({
             </div>
 
             <div className={s.sectionCard}>
-              <SectionHeader title="计时" meta={span.timingEstimated ? "估算" : "本地单调时钟"} onJump={() => setActiveTab("timing")} />
+              <SectionHeader title="计时" meta={span.timingEstimated ? "估算" : "实测"} onJump={() => setActiveTab("timing")} />
               <div className={s.actionRow}>
                 <span className={s.metaVal}>开始时间 {formatTimestampMs(span.startedAtMs)}</span>
                 <span className={s.metaVal}>
@@ -337,7 +338,7 @@ export function TraceInspector({
             </div>
             {fullMessageQuery.isError ? (
               <div className={s.errorBox}>
-                拉取完整结果失败：{fullMessageQuery.error instanceof Error ? fullMessageQuery.error.message : "未知错误"}
+                {formatOperationError(fullMessageQuery.error, "拉取完整结果")}
               </div>
             ) : null}
             {span.toolError ? <div className={s.errorBox}>{span.toolError}</div> : null}
@@ -356,13 +357,13 @@ export function TraceInspector({
             <SectionHeader title={`工具 JSON Schema · ${span.toolName ?? span.name}`} meta={schemaQuery.data?.masked ? "已脱敏" : schemaItemKey ?? "离线"} />
             {!gatewaySessionId ? (
               <p className={s.noteText}>
-                当前为历史离线会话，未持有活跃网关上下文。发送续聊消息或打开活跃会话后，将通过 `session.context_inventory` 自动拉取真实传给模型的工具 JSON Schema。
+                当前为历史离线会话，未持有活跃网关上下文。发送续聊消息或打开活跃会话后，将自动拉取传给模型的工具定义（JSON Schema）。
               </p>
             ) : schemaQuery.isLoading ? (
-              <p className={s.noteText}>正在从会话上下文读取 `tool:{span.toolName ?? span.name}` Schema…</p>
+              <p className={s.noteText}>正在从会话上下文读取工具 {span.toolName ?? span.name} 定义…</p>
             ) : schemaQuery.isError ? (
               <div className={s.errorBox}>
-                未能读取工具 Schema：{schemaQuery.error instanceof Error ? schemaQuery.error.message : "当前工具不在活跃上下文中"}
+                {formatOperationError(schemaQuery.error, "读取工具定义")}
               </div>
             ) : schemaQuery.data?.text ? (
               <JsonSyntaxBlock text={schemaQuery.data.text} tall />

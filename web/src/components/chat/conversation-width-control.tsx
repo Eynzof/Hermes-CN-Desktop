@@ -61,11 +61,11 @@ export function ConversationWidthControl({ value, onChange }: ConversationWidthC
             type="button"
             role="radio"
             aria-checked={active}
-            aria-label={`将对话宽度设为${option.title}（${option.value}）`}
+            aria-label={`将对话宽度设为${option.title}`}
             className={s.option}
             data-active={active ? "true" : undefined}
             data-width-value={option.value}
-            title={`对话宽度：${option.title}（${option.value}）`}
+            title={`对话宽度：${option.title}`}
             onClick={() => onChange(option.value)}
           >
             {option.label}

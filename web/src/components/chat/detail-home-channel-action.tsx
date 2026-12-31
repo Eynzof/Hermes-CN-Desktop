@@ -301,7 +301,7 @@ export function DetailHomeChannelAction({
         )}
       >
         <ChatStarIcon size={12} aria-hidden="true" />
-        <span>Home 频道</span>
+        <span>默认推送频道</span>
       </span>
     );
   }
@@ -324,12 +324,12 @@ export function DetailHomeChannelAction({
         localError ??
         (unreachable && target.candidate
           ? formatUnreachableTooltip(target.candidate)
-          : `将此会话设为档案「${ownerProfile}」的 ${platformRow.name || platformRow.platform} Home 频道`)
+          : `将此会话设为档案「${ownerProfile}」的 ${platformRow.name || platformRow.platform} 默认推送频道`)
       }
       onClick={() => void handleSetHome()}
     >
       <ChatPinIcon size={12} aria-hidden="true" />
-      <span>{setHomeChannel.isPending ? "正在设置…" : "设为 Home 频道"}</span>
+      <span>{setHomeChannel.isPending ? "正在设置…" : "设为默认推送频道"}</span>
     </button>
   );
 }

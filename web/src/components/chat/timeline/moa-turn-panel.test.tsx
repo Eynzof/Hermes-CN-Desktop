@@ -168,7 +168,7 @@ describe("MoaTurnPanel", () => {
 
     expect(screen.getByTestId("moa-tabs-view")).toBeTruthy();
     expect(screen.queryByTestId("moa-compare-grid")).toBeNull();
-    expect(screen.getByTestId("moa-turn-panel").textContent).toContain("含 1 席降级");
+    expect(screen.getByTestId("moa-turn-panel").textContent).toContain("1 席未成功");
 
     fireEvent.click(screen.getByTestId("moa-seat-tab-1"));
     expect(screen.getByTestId("moa-seat-pane-2").textContent).toContain("执行失败（已降级）");

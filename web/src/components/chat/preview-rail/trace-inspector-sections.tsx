@@ -42,11 +42,18 @@ export function GenerationInspectorContent({
         <div className={s.metaGrid} data-testid="trace-inspector-meta">
           <div className={s.metaCell}>
             <span className={s.metaKey}>层级</span>
-            <span className={s.metaVal}>第 {span.turnIndex} 轮 (Turn)</span>
+            <span className={s.metaVal}>第 {span.turnIndex} 轮</span>
           </div>
           <div className={s.metaCell}>
             <span className={s.metaKey}>状态</span>
-            <StatusIndicator status={span.status} suffix={span.finishReason ? `(${span.finishReason})` : undefined} />
+            <StatusIndicator
+              status={span.status}
+              suffix={
+                span.finishReason
+                  ? `（${({ stop: "正常结束", tool_calls: "调用工具", length: "达到长度上限", content_filter: "安全过滤" } as Record<string, string>)[span.finishReason] ?? span.finishReason}）`
+                  : undefined
+              }
+            />
           </div>
           <div className={`${s.metaCell} ${s.metaCellWide}`}>
             <span className={s.metaKey}>模型</span>
@@ -91,8 +98,8 @@ export function GenerationInspectorContent({
             <SectionHeader
               title="系统提示词与当步上下文"
               meta={[
-                view.systemSpan.contextHash ? `prompt #${view.systemSpan.contextHash}` : "",
-                view.systemSpan.toolSchemaCount ? `${view.systemSpan.toolSchemaCount} tool schemas` : "",
+                view.systemSpan.contextHash ? `提示词 #${view.systemSpan.contextHash}` : "",
+                view.systemSpan.toolSchemaCount ? `${view.systemSpan.toolSchemaCount} 个工具定义` : "",
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -102,11 +109,22 @@ export function GenerationInspectorContent({
               <div className={s.chipRow}>
                 {view.systemSpan.contextGroups
                   .filter((g) => g.id !== "conversation")
-                  .map((g) => (
-                    <span key={g.id} className={s.contextChip}>
-                      {g.id} {formatTokens(g.tokens)}
-                    </span>
-                  ))}
+                  .map((g) => {
+                    const groupLabel =
+                      ({
+                        system_prompt: "系统提示词",
+                        tools: "工具定义",
+                        skills: "技能说明",
+                        memory: "长期记忆",
+                        user_context: "用户画像",
+                        context_files: "项目规则",
+                      } as Record<string, string>)[g.id] ?? g.id;
+                    return (
+                      <span key={g.id} className={s.contextChip} title={g.id}>
+                        {groupLabel} {formatTokens(g.tokens)}
+                      </span>
+                    );
+                  })}
               </div>
             ) : (
               <p className={s.noteText}>{view.systemSpan.summary}</p>
@@ -118,8 +136,8 @@ export function GenerationInspectorContent({
           <SectionHeader
             title="推理过程与工具调用"
             meta={[
-              span.reasoningTokens ? `${span.reasoningTokens} reasoning tok` : "",
-              span.parallelToolCalls?.length ? `${span.parallelToolCalls.length} parallel calls` : "",
+              span.reasoningTokens ? `推理 ${span.reasoningTokens} tok` : "",
+              span.parallelToolCalls?.length ? `${span.parallelToolCalls.length} 个并行调用` : "",
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -380,11 +398,11 @@ export function ContextInspectorContent({
           <div className={s.metaCell}>
             <span className={s.metaKey}>类型</span>
             <span className={s.metaVal} title={span.contextSubtype ?? "context_inject"}>
-              {span.contextSubtype ?? "context_inject"}
+              {({ context_inject: "上下文注入", system_prompt: "系统提示词", compaction: "压缩摘要" } as Record<string, string>)[span.contextSubtype ?? "context_inject"] ?? span.contextSubtype ?? "上下文注入"}
             </span>
           </div>
           <div className={s.metaCell}>
-            <span className={s.metaKey}>前缀 Hash</span>
+            <span className={s.metaKey}>前缀哈希</span>
             <span className={s.metaVal}>{span.contextHash ? `#${span.contextHash}` : "—"}</span>
           </div>
           <div className={s.metaCell}>
@@ -394,7 +412,7 @@ export function ContextInspectorContent({
           <div className={s.metaCell}>
             <span className={s.metaKey}>工具 / 技能</span>
             <span className={s.metaVal}>
-              {span.toolSchemaCount ?? 0} tools · {span.skillCount ?? 0} skills
+              {span.toolSchemaCount ?? 0} 个工具 · {span.skillCount ?? 0} 个技能
             </span>
           </div>
         </div>

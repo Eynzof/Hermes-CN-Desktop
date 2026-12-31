@@ -342,7 +342,9 @@ export function MoaTurnPanel({
                             {seat.displayModel}
                           </span>
                           {seat.reasoningEffort ? (
-                            <span className={s.seatEffort}>{seat.reasoningEffort}</span>
+                            <span className={s.seatEffort}>
+                              {({ none: "无思考", low: "低思考", medium: "中思考", high: "高思考", xhigh: "极高思考" } as Record<string, string>)[seat.reasoningEffort.toLowerCase()] ?? seat.reasoningEffort}
+                            </span>
                           ) : null}
                         </div>
 
@@ -436,7 +438,7 @@ export function MoaTurnPanel({
                 </span>
               </div>
               {meta?.fanout ? (
-                <span className={s.liveFooterFanout}>{`fanout: ${meta.fanout}`}</span>
+                <span className={s.liveFooterFanout}>{`触发方式：${meta.fanout === "user_turn" ? "每轮并发" : meta.fanout}`}</span>
               ) : null}
             </div>
           </>
@@ -452,7 +454,7 @@ export function MoaTurnPanel({
                 <span className={s.summaryMeta}>
                   {[
                     completedDurationMs ? `耗时 ${formatDurationSeconds(completedDurationMs)}` : "",
-                    failedSeats > 0 ? `含 ${failedSeats} 席降级` : "",
+                    failedSeats > 0 ? `${failedSeats} 席未成功` : "",
                     meta?.archived ? "已归档，切换会话后可回放" : "",
                   ]
                     .filter(Boolean)

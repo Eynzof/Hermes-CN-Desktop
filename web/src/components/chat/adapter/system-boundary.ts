@@ -31,6 +31,12 @@ const INTERRUPT_PLACEHOLDER_EXACT = new Set([
 const GROUP_REPLY_TRUNCATED_RE =
   /\[Reply truncated\.\s*Ask the Bot to share the full result as a file\.\]/gi;
 
+const INLINE_STREAM_DROP_RE =
+  /⚠(?:️)?\s*Connection dropped mid tool-call;\s*reconnecting…?/gi;
+
+const INLINE_STREAM_STALL_RE =
+  /⚠(?:️)?\s*Stream stalled mid tool-call(?:\s*\(([^)]+)\))?\.?/gi;
+
 export function isHiddenDisplayKind(displayKind: unknown): boolean {
   return displayKind === "hidden";
 }
@@ -40,14 +46,26 @@ export function isInterruptPlaceholderText(text: string | undefined | null): boo
   return INTERRUPT_PLACEHOLDER_EXACT.has(text.trim().toLowerCase());
 }
 
-/** Localize inline Core English suffixes appended to normal assistant text (e.g. group chat truncation). */
+/** Localize inline Core English suffixes/warnings appended to normal assistant text. */
 export function localizeReplyInlineSuffix(text: string): string {
-  if (!text || !GROUP_REPLY_TRUNCATED_RE.test(text)) return text;
-  GROUP_REPLY_TRUNCATED_RE.lastIndex = 0;
-  return text.replace(
-    GROUP_REPLY_TRUNCATED_RE,
-    "[回复内容过长已截断，可让智能体将完整结果以文件形式发送。]",
-  );
+  if (!text) return text;
+  let next = text;
+  if (GROUP_REPLY_TRUNCATED_RE.test(next)) {
+    GROUP_REPLY_TRUNCATED_RE.lastIndex = 0;
+    next = next.replace(
+      GROUP_REPLY_TRUNCATED_RE,
+      "[回复内容过长已截断，可让智能体将完整结果以文件形式发送。]",
+    );
+  }
+  if (INLINE_STREAM_DROP_RE.test(next)) {
+    INLINE_STREAM_DROP_RE.lastIndex = 0;
+    next = next.replace(INLINE_STREAM_DROP_RE, "⚠️ 工具调用期间连接中断，正在重连…");
+  }
+  if (INLINE_STREAM_STALL_RE.test(next)) {
+    INLINE_STREAM_STALL_RE.lastIndex = 0;
+    next = next.replace(INLINE_STREAM_STALL_RE, "⚠️ 工具调用期间流式输出停滞，正在重试…");
+  }
+  return next;
 }
 
 /**
@@ -92,15 +110,18 @@ export function localizeKnownCoreBoundaryText(text: string | undefined | null): 
     };
   }
 
-  if (/^I reached the iteration limit and couldn't generate a summary\.?$/i.test(trimmed)) {
+  if (
+    /^I reached the iteration limit and couldn't generate a summary\.?$/i.test(trimmed) ||
+    /^I ran out of steps for this turn and couldn't generate a summary\.?$/i.test(trimmed)
+  ) {
     return {
       text: "已达到单轮最大执行步数上限，未能生成总结。",
       error: false,
     };
   }
 
-  const iterationLimit = /^I reached the iteration limit\b/i.exec(trimmed);
-  if (iterationLimit && trimmed.length < 180) {
+  const iterationLimit = /^(?:I reached the iteration limit|I ran out of steps for this turn)\b/i.exec(trimmed);
+  if (iterationLimit && trimmed.length < 220) {
     return {
       text: "已达到单轮最大执行步数上限。",
       error: false,

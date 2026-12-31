@@ -9,6 +9,7 @@ import {
 import type { AnalyticsResponse } from "@hermes/protocol";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { useAnalytics } from "@/hooks/use-analytics";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { relativeTime } from "@/lib/format";
 import { skillTranslations } from "@/lib/skill-translations";
 import s from "./skill-usage-stats.module.css";
@@ -68,7 +69,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
     <section className={s.page} aria-label="技能使用统计">
       <header className={s.hero}>
         <div>
-          <span className={s.eyebrow}>Usage Analytics</span>
+          <span className={s.eyebrow}>使用统计</span>
           <h2>技能使用统计</h2>
           <p>
             统计每个技能被加载使用的次数；编辑技能的操作单独计数，不算在使用次数里。
@@ -107,7 +108,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
           <SysAnalyticsIcon size={24} />
           <div>
             <strong>技能统计加载失败</strong>
-            <p>{query.error instanceof Error ? query.error.message : "请求失败，请稍后重试。"}</p>
+            <p>{formatOperationError(query.error, "读取技能统计")}</p>
           </div>
         </div>
       ) : skills ? (
@@ -165,7 +166,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
             ) : (
               <div className={s.ranking} role="table" aria-label="技能使用排行">
                 <div className={s.rankingHead} role="row">
-                  <span role="columnheader">Skill</span>
+                  <span role="columnheader">技能</span>
                   <span role="columnheader">调用分布</span>
                   <span role="columnheader">调用</span>
                   <span role="columnheader">编辑</span>
