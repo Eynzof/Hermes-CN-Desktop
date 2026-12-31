@@ -21,6 +21,7 @@ import {
   applyZoomBy,
   computeVisibleMetrics,
   stepObservatoryFrame,
+  type HudInsets,
   type ObservatoryCamera,
 } from "./wiki-canvas-camera";
 import { drawObservatoryCanvas, type LiveRecallComet } from "./wiki-canvas-draw";
@@ -94,6 +95,7 @@ interface SimState {
   colors: GraphThemeColors;
   w: number;
   h: number;
+  hudInsets: HudInsets;
   animTime: number;
   breatheUntilMs: number;
   physicsAccum: number;
@@ -115,6 +117,26 @@ function breatheWindowForNodeCount(nodeCount: number): number {
   if (nodeCount === 0) return BREATHE_EMPTY_WINDOW_MS;
   if (nodeCount >= LARGE_GRAPH_NODE_THRESHOLD) return BREATHE_LARGE_WINDOW_MS;
   return BREATHE_NORMAL_WINDOW_MS;
+}
+
+function measureStageHudInsets(stage: HTMLElement, h: number): HudInsets {
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.height <= 0 || h <= 0) {
+    return { top: 56, bottom: 72 };
+  }
+  const toolbar = stage.querySelector<HTMLElement>(".wk-graph-toolbar");
+  const dock = stage.querySelector<HTMLElement>(".wk-bottom-dock");
+  const toolbarRect = toolbar?.getBoundingClientRect();
+  const dockRect = dock?.getBoundingClientRect();
+  const top =
+    toolbarRect && toolbarRect.height > 0
+      ? Math.max(0, Math.min(h * 0.45, toolbarRect.bottom - stageRect.top))
+      : 56;
+  const bottom =
+    dockRect && dockRect.height > 0
+      ? Math.max(0, Math.min(h * 0.45, stageRect.bottom - dockRect.top))
+      : 72;
+  return { top, bottom };
 }
 
 export function useWikiGraphCanvas({
@@ -175,6 +197,7 @@ export function useWikiGraphCanvas({
     colors: readGraphThemeColors(null),
     w: 800,
     h: 560,
+    hudInsets: { top: 56, bottom: 72 },
     animTime: 0,
     breatheUntilMs: Date.now() + breatheWindowForNodeCount(dataset.nodes.length),
     physicsAccum: 0,
@@ -340,6 +363,7 @@ export function useWikiGraphCanvas({
         reducedMotion: prefersReducedMotion(),
         animTime: st.animTime,
         comets: st.comets,
+        hudInsets: st.hudInsets,
       });
     };
 
@@ -373,6 +397,36 @@ export function useWikiGraphCanvas({
       st.breatheUntilMs = Date.now() + breatheWindowForNodeCount(st.nodes.length);
     };
 
+    const observedHudEls = new Set<Element>();
+    const hudRo =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            const next = measureStageHudInsets(stage, st.h);
+            if (
+              Math.abs(next.top - st.hudInsets.top) > 0.5 ||
+              Math.abs(next.bottom - st.hudInsets.bottom) > 0.5
+            ) {
+              st.hudInsets = next;
+              dirtyDraw = true;
+              schedule();
+            }
+          })
+        : null;
+    const observeHudElements = () => {
+      if (!hudRo) return;
+      for (const selector of [".wk-graph-toolbar", ".wk-bottom-dock"]) {
+        const el = stage.querySelector(selector);
+        if (el && !observedHudEls.has(el)) {
+          observedHudEls.add(el);
+          hudRo.observe(el);
+        }
+      }
+    };
+    const syncHudInsets = () => {
+      observeHudElements();
+      st.hudInsets = measureStageHudInsets(stage, st.h);
+    };
+
     const resize = () => {
       const rect = stage.getBoundingClientRect();
       const newW = Math.max(1, rect.width || 800);
@@ -386,6 +440,7 @@ export function useWikiGraphCanvas({
       }
       st.w = newW;
       st.h = newH;
+      syncHudInsets();
       const bw = Math.round(newW * dpr);
       const bh = Math.round(newH * dpr);
       if (canvas.width !== bw || canvas.height !== bh) {
@@ -400,7 +455,17 @@ export function useWikiGraphCanvas({
     };
 
     const fitView = (animate = false) => {
-      applyFitView(st.cam, st.nodes, st.w, st.h, Boolean(selectedRef.current), animate, prefersReducedMotion());
+      syncHudInsets();
+      applyFitView(
+        st.cam,
+        st.nodes,
+        st.w,
+        st.h,
+        Boolean(selectedRef.current),
+        animate,
+        prefersReducedMotion(),
+        st.hudInsets,
+      );
       dirtyDraw = true;
       schedule();
     };
@@ -631,6 +696,8 @@ export function useWikiGraphCanvas({
       cancelAnimationFrame(rafId);
       detachInteractions();
       ro?.disconnect();
+      hudRo?.disconnect();
+      observedHudEls.clear();
       mo?.disconnect();
       mq?.removeEventListener?.("change", onMq);
       document.removeEventListener("visibilitychange", onVisibilityChange);

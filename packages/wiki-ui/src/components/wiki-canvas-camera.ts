@@ -15,6 +15,11 @@ export interface ObservatoryCamera {
   targetScale: number | null;
 }
 
+export interface HudInsets {
+  readonly top: number;
+  readonly bottom: number;
+}
+
 export interface ViewportMetrics {
   readonly visW: number;
   readonly cx: number;
@@ -49,10 +54,18 @@ export function applyFitView(
   hasSelection: boolean,
   animate: boolean,
   reducedMotion: boolean,
+  hudInsets?: HudInsets,
 ): void {
   const { visW, cx: viewCx, cy: viewCy } = computeVisibleMetrics(w, h, hasSelection);
+  const topInset = hudInsets ? Math.max(0, hudInsets.top) : 0;
+  const bottomInset = hudInsets ? Math.max(0, hudInsets.bottom) : 0;
+  const safeTop = topInset + 24;
+  const safeBottom = Math.max(safeTop + 80, h - bottomInset - 28);
+  const labelSafeBottom = Math.max(safeTop + 60, h - bottomInset - 44);
   if (!nodes.length) {
-    const targetY = h * 0.38;
+    const targetY = hudInsets
+      ? Math.min(safeBottom - 40, Math.max(safeTop + 40, h * 0.38))
+      : h * 0.38;
     if (animate && !reducedMotion) {
       cam.targetX = viewCx;
       cam.targetY = targetY;
@@ -71,12 +84,15 @@ export function applyFitView(
   const hi = nodes.length > 24 ? Math.ceil(xs.length * 0.96) - 1 : xs.length - 1;
   const bw = Math.max(240, xs[hi]! - xs[lo]!);
   const bh = Math.max(240, ys[hi]! - ys[lo]!);
+  const availW = Math.max(120, visW - (hudInsets && w <= 520 ? 96 : 150));
+  const availH = hudInsets ? Math.max(80, labelSafeBottom - safeTop) : h - 170;
   const targetScale = Math.min(
     1.22,
-    Math.max(0.28, Math.min((visW - 150) / bw, (h - 170) / bh)),
+    Math.max(0.28, Math.min(availW / bw, availH / bh)),
   );
+  const effectiveCy = hudInsets ? (safeTop + labelSafeBottom) / 2 : viewCy;
   const targetX = viewCx - ((xs[lo]! + xs[hi]!) / 2) * targetScale;
-  const targetY = viewCy - ((ys[lo]! + ys[hi]!) / 2) * targetScale;
+  const targetY = effectiveCy - ((ys[lo]! + ys[hi]!) / 2) * targetScale;
   if (animate && !reducedMotion) {
     cam.targetScale = targetScale;
     cam.targetX = targetX;
