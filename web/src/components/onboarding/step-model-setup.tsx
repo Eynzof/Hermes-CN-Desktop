@@ -84,7 +84,7 @@ function StepModelSetupInner({
   );
   const { catalog } = useProviderCatalog();
   const { data: config } = useConfig(backendReady, profile);
-  const { data: modelInfo } = useModelInfo(profile);
+  const { data: modelInfo, isLoading: loadingModel } = useModelInfo(profile);
   const { data: envVars } = useEnvVars(profile);
   const [path, setPath] = useState<ModelSetupPath>("direct");
   const { data: oauthProviders } = useOAuthProviders(backendReady && path === "subscription");
@@ -371,6 +371,13 @@ function StepModelSetupInner({
     }
   };
 
+  // A quick click on cold start can beat /api/model/info. Only an untouched
+  // choice depends on the existing model. Explicit edits and Skip stay usable.
+  const canReuseModel = !apiKey.trim() && (
+    (path === "direct" && !directTouched) ||
+    (path === "subscription" && subscriptionChoice === null && !codingPlanTouched && !oauthToActivate)
+  );
+
   const handleSaveAndNext = async () => {
     setSaveError("");
     const startGen = getProfileSwitchGeneration();
@@ -383,10 +390,7 @@ function StepModelSetupInner({
       path === "subscription" &&
       Boolean(oauthToActivate) &&
       (subscriptionChoice === "oauth" || (subscriptionChoice === null && !trimmedKey && !codingPlanTouched));
-    if (
-      (path === "direct" && !trimmedKey && !directTouched && alreadyConfigured) ||
-      (path === "subscription" && subscriptionChoice === null && !trimmedKey && !codingPlanTouched && !oauthToActivate && alreadyConfigured)
-    ) {
+    if (canReuseModel && alreadyConfigured) {
       onSaved();
       return;
     }
@@ -782,7 +786,7 @@ function StepModelSetupInner({
           <Button variant="ghost" size="md" disabled={saving} onClick={onSkip}>
             {replay ? "直接看下一步" : "先跳过逛逛"}
           </Button>
-          <Button variant="solid" tone="accent" size="lg" loading={saving} trailingIcon={<CtrlArrowRightIcon size={16} />} onClick={() => void handleSaveAndNext()}>
+          <Button variant="solid" tone="accent" size="lg" loading={saving || (canReuseModel && loadingModel)} trailingIcon={<CtrlArrowRightIcon size={16} />} onClick={() => void handleSaveAndNext()}>
             保存并下一步
           </Button>
         </div>
