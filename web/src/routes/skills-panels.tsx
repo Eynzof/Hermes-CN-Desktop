@@ -153,6 +153,7 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential, pending
   return (
     <div
       className={s.skillRow}
+      data-skill-row="true"
       data-active={active}
       data-disabled={!effectiveEnabled}
     >
