@@ -27,7 +27,7 @@ export function isSoftwareWebglRenderer(renderer: string | null | undefined): bo
   return SOFTWARE_RENDERER_PATTERN.test(renderer);
 }
 
-function isAppleWebKitEngine(userAgent: string): boolean {
+export function isAppleWebKitEngine(userAgent: string): boolean {
   const ua = userAgent.toLowerCase();
   return ua.includes("applewebkit") && !ua.includes("chrome/") && !ua.includes("chromium/") && !ua.includes("edg/");
 }

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -156,7 +157,7 @@ vi.mock("@/lib/terminal-bridge", async () => {
   };
 });
 
-import { EmbeddedTerminal } from "./embedded-terminal";
+import { EmbeddedTerminal, type EmbeddedTerminalHandle } from "./embedded-terminal";
 
 beforeEach(() => {
   writeSpy.mockClear();
@@ -357,4 +358,32 @@ describe("EmbeddedTerminal OSC 10/11 replay suppression (H285b R1 fix)", () => {
       if (uaDesc) Object.defineProperty(navigator, "userAgent", uaDesc);
     }
   });
+});
+
+it("does not report a stale write failure after closing or replacing the terminal", async () => {
+  let fail!: (error: Error) => void;
+  writeSpy.mockReturnValueOnce(new Promise<boolean>((_, reject) => { fail = reject; }));
+  attachSpy.mockResolvedValue({
+    terminalId: "closing",
+    alive: true,
+    exitCode: null,
+    lastSeq: 0,
+    truncated: false,
+    chunks: [],
+  });
+  const onError = vi.fn();
+  const ref = createRef<EmbeddedTerminalHandle>();
+  render(
+    <JotaiProvider store={createStore()}>
+      <EmbeddedTerminal ref={ref} existingTerminalId="closing" onError={onError} />
+    </JotaiProvider>,
+  );
+  await waitFor(() => expect(attachSpy).toHaveBeenCalledOnce());
+  await act(async () => {
+    ref.current?.insertCommand("test");
+    ref.current?.close();
+    fail(new Error("closed"));
+  });
+  expect(writeSpy).toHaveBeenCalledOnce();
+  expect(onError).not.toHaveBeenCalled();
 });

@@ -11,13 +11,14 @@ import { detectHostOS } from "@/lib/runtime";
 import { readTerminalClipboardText, writeTerminalClipboardText } from "@/lib/terminal-bridge";
 import { clampTerminalFontSize, DEFAULT_TERMINAL_FONT_SIZE } from "@/stores/terminal";
 import { attachTerminalImeGuard } from "./terminal-ime";
+import { attachWebkitTextInput } from "./terminal-webkit-input";
 import {
   createTerminalKeyEventHandler,
   mirrorTerminalSelection,
   type TerminalZoomAction,
 } from "./terminal-shortcuts";
 import { formatOscColorReply, type TerminalThemePalette } from "./terminal-theme";
-import { probeWebglSupport, releaseWebglContexts } from "./terminal-webgl-gate";
+import { isAppleWebKitEngine, probeWebglSupport, releaseWebglContexts } from "./terminal-webgl-gate";
 
 export const RESIZE_DEBOUNCE_MS = 80;
 export const TERMINAL_FONT_SIZE = DEFAULT_TERMINAL_FONT_SIZE;
@@ -203,37 +204,39 @@ export function createTerminalEngine(
     term.clear();
   };
 
-  term.attachCustomKeyEventHandler(
-    createTerminalKeyEventHandler({
-      hostOS: detectHostOS(),
-      isComposing: imeGuard.isComposing,
-      hasSelection: () => term.hasSelection(),
-      getTabCount: callbacks.getTabCount,
-      onClear: clearTerminal,
-      onCopySelection: () => {
-        void copySelection();
-      },
-      onPaste: () => {
-        void pasteFromClipboard();
-      },
-      onSelectAll: () => term.selectAll(),
-      onOpenSearch: callbacks.onOpenSearch,
-      onCloseActiveTab: callbacks.onCloseActiveTab,
-      onZoom: callbacks.onZoom,
-    }),
-  );
+  const hostOS = detectHostOS();
+  const handleShortcut = createTerminalKeyEventHandler({
+    hostOS,
+    isComposing: imeGuard.isComposing,
+    hasSelection: () => term.hasSelection(),
+    getTabCount: callbacks.getTabCount,
+    onClear: clearTerminal,
+    onCopySelection: () => {
+      void copySelection();
+    },
+    onPaste: () => {
+      void pasteFromClipboard();
+    },
+    onSelectAll: () => term.selectAll(),
+    onOpenSearch: callbacks.onOpenSearch,
+    onCloseActiveTab: callbacks.onCloseActiveTab,
+    onZoom: callbacks.onZoom,
+  });
+  const onData = (data: string) => {
+    if (!disposed) callbacks.onData(data);
+  };
+  if (hostOS === "macos" && term.textarea && isAppleWebKitEngine(navigator.userAgent)) {
+    disposables.push(attachWebkitTextInput(container, term, imeGuard.isComposing, handleShortcut, onData));
+  } else {
+    term.attachCustomKeyEventHandler(handleShortcut);
+    disposables.push(term.onData(onData));
+  }
 
   disposables.push(
     term.onSelectionChange(() => {
       const selected = term.getSelection();
       mirrorTerminalSelection(container, selected, imeGuard.isComposing());
       if (!disposed) callbacks.onSelectionChange?.(selected);
-    }),
-  );
-
-  disposables.push(
-    term.onData((data) => {
-      if (!disposed) callbacks.onData(data);
     }),
   );
 
