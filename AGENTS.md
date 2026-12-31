@@ -113,6 +113,14 @@ pnpm portable:package-{windows,macos-arm64,macos-intel}      # 免安装 portabl
 - ❌ 不要在 `web/src/routes/` 里塞业务逻辑（抽到 `hooks/` 或 `lib/`）
 - ❌ 不要在组件里写硬编码颜色（用 `packages/shared-ui/src/tokens/` CSS 变量）
 
+## 文案与本地化红线
+
+- **唯一术语与文案真源**：[`docs/copy/glossary.yaml`](docs/copy/glossary.yaml) 与 [`docs/copywriting-guide.md`](docs/copywriting-guide.md)。
+- **面向终端用户**：禁止在用户可见文案中暴露研发黑话与内部实现（如 `PE 模式`、`受管内核`、`首版`、`壳更新`、`ui_store`、`分诊`、`执行进程`、`词元`、RPC 方法名或 `H2xx/P-xxx` 编号），也不要堆砌重复防御性免责长文。
+- **报错必须分域且失败封闭为中文**：界面禁止直接渲染裸 `err.message` / `String(err)` 或后端 JSON 原文，系统原生通知永远不输出未翻译英文；技术原文统一收入折叠详情与调试日志。
+- **跨平台快捷键与导航名**：禁止在界面硬编码 `⌘`（统一用 `web/src/lib/shortcut-keys.ts` 的 `modKey` / `formatShortcut`）；跨页引导路径与导航标题对齐 `web/src/lib/nav-labels.ts`（`NAV_LABELS` / `NAV_GUIDE`）。
+- **静态门禁**：`pnpm run copy:check`（已并入 `pnpm typecheck`）强制校验禁用词、硬编码 `⌘`、原始报错直出、`HTTP` 状态正则与纯英文界面字面量棘轮；确有正当技术例外可加 `// copy-allow: <原因>`。
+
 ## 端口
 
 - **9120**：外部 Dashboard 可选端口；托管模式按控制通道动态返回端口连接。
