@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { useSetAtom } from "jotai";
 import {
   AiModelIcon,
+  AiProfilesIcon,
   AiSkillsIcon,
   AiSoulIcon,
   ChatEditIcon,
@@ -121,20 +122,14 @@ export function AgentDialogsProvider({ children }: { children: ReactNode }) {
 }
 
 /** 卡片底部图标按钮。 */
-export type AgentCardAction = "mention" | "chat" | "edit" | "soul" | "model" | "skills";
-/** 图标按钮下面的一行文字链接。 */
+export type AgentCardAction = "mention" | "chat" | "edit" | "soul" | "model" | "skills" | "profiles";
+/** @deprecated 已全部并入同级图标方块按钮；保留仅用于向后兼容未迁移的调用方。 */
 export type AgentCardLink = "soul" | "model" | "skills" | "profiles";
 
 const ACTION_LABEL: Record<AgentCardAction, string> = {
   mention: "@ 此成员",
   chat: "发消息",
   edit: "编辑资料",
-  soul: "编辑人格",
-  model: "模型设置",
-  skills: "管理技能",
-};
-
-const LINK_LABEL: Record<AgentCardLink, string> = {
   soul: "编辑人格",
   model: "模型设置",
   skills: "管理技能",
@@ -155,6 +150,8 @@ function ActionIcon({ action }: { action: AgentCardAction }) {
       return <AiModelIcon size={20} aria-hidden />;
     case "skills":
       return <AiSkillsIcon size={20} aria-hidden />;
+    case "profiles":
+      return <AiProfilesIcon size={20} aria-hidden />;
   }
 }
 
@@ -241,9 +238,14 @@ export function AgentProfileCard({
         return;
     }
   };
-  const needsProfile = (action: AgentCardAction | AgentCardLink) => action !== "mention" && !profile;
+  const needsProfile = (action: AgentCardAction) => action !== "mention" && !profile;
+  // 统一将所有动作（含旧调用方传入的 links）并入同级图标方块网格并去重。
   // 主档案还不是智能体：不给「编辑资料」（档案还没拉到时先照常显示、按钮不可点）。
-  const shownActions = actions.filter((action) => action !== "edit" || !profile || canEditAgentProfile(profile, agent));
+  const mergedActions: AgentCardAction[] = [];
+  for (const action of [...actions, ...links]) {
+    if (!mergedActions.includes(action)) mergedActions.push(action);
+  }
+  const shownActions = mergedActions.filter((action) => action !== "edit" || !profile || canEditAgentProfile(profile, agent));
 
   return (
     <>
@@ -308,17 +310,6 @@ export function AgentProfileCard({
                 </Popover.Close>
               ))}
             </div>
-            {links.length ? (
-              <div className={s.cardLinks}>
-                {links.map((link) => (
-                  <Popover.Close asChild key={link}>
-                    <button type="button" disabled={needsProfile(link)} onClick={() => run(link)}>
-                      {LINK_LABEL[link]}
-                    </button>
-                  </Popover.Close>
-                ))}
-              </div>
-            ) : null}
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>

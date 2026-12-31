@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { getDefaultStore } from "jotai";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionSummary } from "@hermes/protocol";
 import { parseRoster, toAgents, botMetaOf, type RosterProfile } from "@/lib/bots/roster";
 import { modelChoiceKey, type ModelChoice } from "@/components/profiles/profile-model-select";
+import { __resetSessionProfilesForTests, setExplicitProfileRouting } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 
 const DEFAULT_CHOICES: ModelChoice[] = [
   {
@@ -33,6 +37,7 @@ const h = vi.hoisted(() => ({
   provisionChief: { mutate: vi.fn(), isPending: false, error: null as Error | null },
   setModelMutate: vi.fn(),
   detachFollowDefaultModel: vi.fn().mockResolvedValue(true),
+  fetchSessionsList: vi.fn(),
   modelChoices: [] as ModelChoice[],
   modelsLoading: false,
   modelsError: false,
@@ -62,6 +67,7 @@ vi.mock("@/hooks/use-agents", () => ({
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
   useSetProfileModel: () => ({
     mutate: h.setModelMutate,
     isPending: false,
@@ -69,6 +75,14 @@ vi.mock("@/hooks/use-profiles", () => ({
     error: null,
   }),
 }));
+
+vi.mock("@/hooks/use-sessions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/use-sessions")>();
+  return {
+    ...actual,
+    fetchSessionsList: (...args: unknown[]) => h.fetchSessionsList(...args),
+  };
+});
 
 vi.mock("@/lib/bots/default-chief-of-staff", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/bots/default-chief-of-staff")>();
@@ -106,7 +120,13 @@ vi.mock("@/components/bots/agent-create-dialog", () => ({ AgentCreateDialog: () 
 import { AgentsRoute } from "./agents";
 
 function Search() {
-  return <output data-testid="search">{useLocation().search}</output>;
+  const loc = useLocation();
+  return (
+    <>
+      <output data-testid="search">{loc.search}</output>
+      <output data-testid="location">{`${loc.pathname}${loc.search}`}</output>
+    </>
+  );
 }
 
 function seedRoster(rawProfiles: unknown[]) {
@@ -132,6 +152,7 @@ const renderAt = (url: string) => {
                 </>
               }
             />
+            <Route path="*" element={<Search />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -148,6 +169,15 @@ function rowByHandle(handle: string): HTMLElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  __resetSessionProfilesForTests();
+  setExplicitProfileRouting(true);
+  getDefaultStore().set(activeProfileAtom, "default");
+  h.fetchSessionsList.mockResolvedValue({
+    sessions: [],
+    total: 0,
+    limit: 50,
+    offset: 0,
+  });
   h.modelChoices = [...DEFAULT_CHOICES];
   h.modelsLoading = false;
   h.modelsError = false;
@@ -434,5 +464,157 @@ describe("智能体管理页重构（H267）", () => {
     const noChoiceAlice = within(rowByHandle("alice")).getByRole("combobox", { name: "模型" }) as HTMLSelectElement;
     expect(noChoiceAlice.disabled).toBe(true);
     expect(noChoiceAlice.selectedOptions[0]?.textContent).toBe("custom-relay · my-local-model");
+  });
+});
+
+function makeAgentSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    source: "gateway",
+    user_id: null,
+    model: "gpt-4o",
+    title: `会话 ${overrides.id}`,
+    preview: `摘要 ${overrides.id}`,
+    started_at: nowSec - 900,
+    ended_at: nowSec - 300,
+    last_active: nowSec - 300,
+    end_reason: "stop",
+    message_count: 2,
+    input_tokens: 100,
+    output_tokens: 150,
+    estimated_cost_usd: null,
+    is_active: false,
+    archived: false,
+    ...overrides,
+  };
+}
+
+describe("智能体卡片下挂会话列表下拉（H323）", () => {
+  it("默认全部卡片收起且零多余查询，展开某张卡片仅按该档案加载且多卡独立互不干扰", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    seedRoster([
+      {
+        name: "default",
+        is_default: true,
+        provider: "openai",
+        model: "gpt-4o",
+        description: "主工作档案",
+      },
+      {
+        name: "chief-of-staff",
+        description: "长期个人幕僚",
+        provider: "openai",
+        model: "gpt-4o",
+        ui_meta: {
+          "hermes-bots": {
+            title: "幕僚长",
+            builtinTemplate: "chief-of-staff",
+            created: 3,
+          },
+        },
+        canonical_session: {
+          id: "cos-canon",
+          resolved_id: "cos-canon-tip",
+          preview: "周会纪要已归档",
+          last_active: nowSec - 90,
+        },
+      },
+      {
+        name: "researcher",
+        description: "深度调研与资料检索",
+        provider: "deepseek",
+        model: "deepseek-v4-flash",
+        ui_meta: {
+          "hermes-bots": {
+            title: "资料研究员",
+            created: 2,
+          },
+        },
+        canonical_session: {
+          id: "res-canon",
+          resolved_id: "res-canon",
+          preview: "竞品对比框架已更新",
+          last_active: nowSec - 180,
+        },
+      },
+    ]);
+
+    h.fetchSessionsList.mockImplementation(
+      async (_limit: number, _offset: number, opts?: { profile?: string }) => {
+        if (opts?.profile === "chief-of-staff") {
+          return {
+            sessions: [
+              makeAgentSession({
+                id: "cos-s1",
+                profile: "chief-of-staff",
+                title: "季度节奏复盘",
+              }),
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+          };
+        }
+        if (opts?.profile === "researcher") {
+          return {
+            sessions: [
+              makeAgentSession({
+                id: "res-s1",
+                profile: "researcher",
+                title: "开源方案选型对比",
+              }),
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+          };
+        }
+        return { sessions: [], total: 0, limit: 50, offset: 0 };
+      },
+    );
+
+    renderAt("/agents");
+
+    // 页面首次渲染：所有卡片均收起，零会话列表请求
+    expect(h.fetchSessionsList).not.toHaveBeenCalled();
+
+    const cosToggle = screen.getByTestId("agent-sessions-toggle-chief-of-staff");
+    const resToggle = screen.getByTestId("agent-sessions-toggle-researcher");
+    const defaultToggle = screen.getByTestId("agent-sessions-toggle-default");
+    expect(cosToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(resToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(defaultToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // 展开幕僚长卡片：仅查询 chief-of-staff
+    fireEvent.click(cosToggle);
+    await waitFor(() => {
+      expect(screen.getByText("季度节奏复盘")).toBeTruthy();
+    });
+    expect(h.fetchSessionsList).toHaveBeenCalledTimes(1);
+    expect(h.fetchSessionsList).toHaveBeenLastCalledWith(
+      50,
+      0,
+      expect.objectContaining({ profile: "chief-of-staff" }),
+    );
+    expect(screen.getByTestId("agent-canonical-session-chief-of-staff")).toBeTruthy();
+    expect(resToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // 再展开资料研究员卡片：两张卡片同时展开互不干扰
+    fireEvent.click(resToggle);
+    await waitFor(() => {
+      expect(screen.getByText("开源方案选型对比")).toBeTruthy();
+    });
+    expect(h.fetchSessionsList).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("季度节奏复盘")).toBeTruthy();
+
+    // 收起幕僚长卡片，资料研究员保持展开
+    fireEvent.click(cosToggle);
+    expect(screen.queryByText("季度节奏复盘")).toBeNull();
+    expect(screen.getByText("开源方案选型对比")).toBeTruthy();
+
+    // 点击资料研究员的普通会话：携带 ?profile=researcher 跳转且不改全局档案
+    fireEvent.click(screen.getByTestId("agent-regular-session-researcher-res-s1"));
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/res-s1?profile=researcher");
+    expect(getDefaultStore().get(activeProfileAtom)).toBe("default");
   });
 });

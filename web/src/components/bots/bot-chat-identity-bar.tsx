@@ -44,8 +44,7 @@ export function BotChatIdentityBar({ agent, motionState = "idle" }: BotChatIdent
           handle={agent.handle}
           side="bottom"
           avatar={<AgentAvatar agent={agent} size={64} tier="hero" />}
-          actions={["edit", "soul", "model"]}
-          links={["skills", "profiles"]}
+          actions={["edit", "soul", "model", "skills", "profiles"]}
           trigger={
             <button
               ref={identityBtnRef}

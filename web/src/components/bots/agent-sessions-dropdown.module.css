@@ -1,0 +1,348 @@
+/* 智能体卡片底部的可展开会话下拉：1px 平直边框、零 box-shadow、严格 4px 栅格。 */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-top: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+}
+
+.toggleBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 16px;
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  text-align: left;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.toggleBar:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.toggleBar:focus-visible {
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+}
+
+.toggleLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.toggleIcon {
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
+.toggleCount {
+  color: var(--h-text-2);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.toggleRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
+.toggleHint {
+  font-size: 11px;
+}
+
+.toggleChevron {
+  flex: 0 0 auto;
+  transition: transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.toggleChevron[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--h-line-soft);
+  background: var(--h-bg-pane);
+}
+
+.panelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.panelHeaderLabel {
+  color: var(--h-text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.canonicalWrap {
+  min-width: 0;
+}
+
+.canonicalRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  text-align: left;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.canonicalRow:hover,
+.canonicalRow:focus-visible {
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-subtle);
+}
+
+.canonicalIcon {
+  flex: 0 0 auto;
+  color: var(--h-text-2);
+}
+
+.canonicalBody {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.canonicalTitleLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.canonicalTitle {
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.canonicalCollabHint {
+  color: var(--h-text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.canonicalPreview {
+  overflow: hidden;
+  color: var(--h-text-2);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.regularSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sectionSubLabel {
+  padding: 4px 0 0;
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sessionList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sessionListItem {
+  min-width: 0;
+}
+
+.sessionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 13px;
+  text-align: left;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.sessionRow:hover,
+.sessionRow:focus-visible {
+  border-color: var(--h-line-soft);
+  background: var(--h-bg-soft);
+}
+
+.rowLeading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.sessionTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 450;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rowTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.statusText {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--h-text-3);
+  white-space: nowrap;
+}
+
+.statusText[data-status="running"] {
+  color: var(--h-session-status-running-text);
+}
+
+.statusText[data-status="needs_human"] {
+  color: var(--h-session-status-needs-human-text);
+}
+
+.statusText[data-status="error"] {
+  color: var(--h-session-status-error-text);
+}
+
+.timeText {
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rowArrow {
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
+.stateRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
+.errorRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-err-border, var(--h-err));
+  border-radius: var(--h-radius-sm);
+  background: var(--h-err-soft, var(--h-bg-soft));
+  color: var(--h-err);
+  font-size: 12px;
+}
+
+.errorText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.emptyBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+}
+
+.emptyText {
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
+.emptyHintRow {
+  padding: 4px 0;
+  color: var(--h-text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.panelFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.footerLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.footerNote {
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
