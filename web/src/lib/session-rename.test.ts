@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayRpcError } from "./gateway-client-types";
 import { renameSession } from "./session-rename";
 import { readSessionTitleOverrides } from "./session-ui-state";
 import { __resetUiStoreForTests } from "./ui-store";
@@ -111,5 +112,35 @@ describe("renameSession", () => {
       renameSession("sess_x", "x", { setSessionTitle, resumeSession }),
     ).rejects.toThrow(/network down/);
     expect(resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("retries via resumeSession on Chinese and structured RPC session_not_found errors", async () => {
+    const setSessionTitleZh = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("找不到该会话"))
+      .mockResolvedValueOnce("中文重试成功");
+    const resumeZh = vi.fn().mockResolvedValue("sess_zh_resumed");
+    expect(
+      await renameSession("sess_zh", "中文标题", {
+        setSessionTitle: setSessionTitleZh,
+        resumeSession: resumeZh,
+      }),
+    ).toBe("中文重试成功");
+    expect(resumeZh).toHaveBeenCalledWith("sess_zh", undefined);
+
+    const setSessionTitleRpc = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new GatewayRpcError(4004, "not found", { reason: "session_not_found" }),
+      )
+      .mockResolvedValueOnce("结构化重试成功");
+    const resumeRpc = vi.fn().mockResolvedValue("sess_rpc_resumed");
+    expect(
+      await renameSession("sess_rpc", "结构化标题", {
+        setSessionTitle: setSessionTitleRpc,
+        resumeSession: resumeRpc,
+      }),
+    ).toBe("结构化重试成功");
+    expect(resumeRpc).toHaveBeenCalledWith("sess_rpc", undefined);
   });
 });

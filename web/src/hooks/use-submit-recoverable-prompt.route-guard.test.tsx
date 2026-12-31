@@ -499,7 +499,7 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
       }),
     );
     expect(recovery.result.current.mismatch).not.toBeNull();
-    expect(recovery.result.current.error).toContain("transient network error");
+    expect(recovery.result.current.error).toContain("网络连接失败");
     expect(clearPaused).not.toHaveBeenCalled();
 
     // 2. While second retry is still in flight, banner remains until awaited promise resolves.

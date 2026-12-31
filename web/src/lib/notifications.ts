@@ -181,24 +181,19 @@ export function localizeNotificationError(detail: string | undefined): string {
   if (!detail) return "这次回复没有完成，点击查看详情";
   const trimmed = detail.trim();
   if (!trimmed) return "这次回复没有完成，点击查看详情";
-  const humanized = humanizeGatewayError(trimmed);
-  if (humanized !== trimmed) return humanized;
+  const presented = presentError(trimmed);
+  if (presented.title !== "这次回复出错了") return presented.title;
   const summary = extractErrorSummary(trimmed);
-  if (!summary) {
-    const presented = presentError(trimmed);
-    return presented.title !== "这次回复出错了"
-      ? presented.title
-      : "这次回复没有完成，点击查看详情";
-  }
-  if (summary === "连接已断开") return "与内核的连接断开了";
-  if (/[\u4e00-\u9fff]/.test(summary)) {
+  if (summary && /[\u4e00-\u9fff]/.test(summary)) {
     const plain = stripMarkdown(summary);
     return plain || "这次回复没有完成，点击查看详情";
   }
-  const presented = presentError(trimmed);
-  if (presented.title !== "这次回复出错了") return presented.title;
-  const plain = stripMarkdown(summary);
-  return plain || "这次回复没有完成，点击查看详情";
+  const humanized = humanizeGatewayError(trimmed);
+  if (humanized && humanized !== trimmed && humanized !== "操作未完成，请重试。") {
+    return humanized;
+  }
+  // Never emit unmatched raw English technical strings into OS notifications.
+  return "这次回复没有完成，点击查看详情";
 }
 
 function lastUserPromptSummary(

@@ -6,7 +6,16 @@ import { activeProfileAtom } from "@/stores/ui";
 import { AttachmentUploadResult } from "@hermes/protocol";
 import { ensureBackendCompatible } from "./version-check";
 import { getDemoTransportHooks, isDemoMode } from "@/demo/flag";
+import {
+  HttpError,
+  httpStatusOf,
+  isHttpStatus,
+  isRouteUnsupportedError,
+  parseHttpErrorBody,
+} from "./http-error";
 import type { DownloadExternalImageInput, DownloadedImageResult } from "./runtime";
+
+export { HttpError, httpStatusOf, isHttpStatus, isRouteUnsupportedError, parseHttpErrorBody };
 
 interface Parser<T> {
   parse(value: unknown): T;
@@ -129,7 +138,12 @@ async function fetchViaElectron<T>(
 
   if (!result.ok) {
     reportRestFailure(init?.method ?? "GET", path, result.status, result.body);
-    throw new Error(`HTTP ${result.status}: ${result.body}`);
+    throw new HttpError({
+      status: result.status,
+      method: init?.method ?? "GET",
+      path,
+      rawBody: result.body,
+    });
   }
 
   const data = result.body ? JSON.parse(result.body) : null;
@@ -163,7 +177,12 @@ export async function fetchJSON<T>(
     const body = await res.text();
     handleWebappUnauthenticatedResponse(res.status, body);
     reportRestFailure(init?.method ?? "GET", path, res.status, body);
-    throw new Error(`HTTP ${res.status}: ${body}`);
+    throw new HttpError({
+      status: res.status,
+      method: init?.method ?? "GET",
+      path,
+      rawBody: body,
+    });
   }
   const data = await res.json();
   return parser ? parser.parse(data) : data as T;
@@ -204,7 +223,7 @@ export async function fetchMediaDataUrl(
     `/api/media?path=${encodeURIComponent(path)}${profile ? `&profile=${encodeURIComponent(profile)}` : ""}`,
   );
   if (typeof result.data_url !== "string" || !result.data_url.startsWith("data:image/")) {
-    throw new Error("Media response did not contain an image data URL");
+    throw new Error("图片数据返回异常，无法加载");
   }
   return result.data_url;
 }
@@ -379,7 +398,12 @@ export async function fetchExternalJSON<T>(
     if (!result.ok || (expectedStatus !== undefined && result.status !== expectedStatus)) {
       const safeBody = sanitizeErrorBody(result.body, { redactSecrets, omitErrorBody });
       reportRestFailure(fetchInit.method ?? "GET", safeUrl, result.status, safeBody);
-      throw new Error(`HTTP ${result.status}: ${safeBody}`);
+      throw new HttpError({
+        status: result.status,
+        method: fetchInit.method ?? "GET",
+        path: safeUrl,
+        rawBody: safeBody,
+      });
     }
     const data = result.body ? JSON.parse(result.body) : null;
     return parser ? parser.parse(data) : data as T;
@@ -391,7 +415,12 @@ export async function fetchExternalJSON<T>(
       if (!res.ok || (expectedStatus !== undefined && res.status !== expectedStatus)) {
         const safeBody = sanitizeErrorBody(await res.text(), { redactSecrets, omitErrorBody });
         reportRestFailure(fetchInit.method ?? "GET", safeUrl, res.status, safeBody);
-        throw new Error(`HTTP ${res.status}: ${safeBody}`);
+        throw new HttpError({
+          status: res.status,
+          method: fetchInit.method ?? "GET",
+          path: safeUrl,
+          rawBody: safeBody,
+        });
       }
       const data = await res.json();
       return parser ? parser.parse(data) : data as T;
@@ -430,11 +459,24 @@ export async function fetchExternalText(url: string, init?: RequestInit): Promis
       headers,
       body: typeof init?.body === "string" ? init.body : null,
     });
-    if (!result.ok) throw new Error(`HTTP ${result.status}: ${result.body}`);
+    if (!result.ok) {
+      throw new HttpError({
+        status: result.status,
+        method: init?.method ?? "GET",
+        path: url,
+        rawBody: result.body,
+      });
+    }
     return result.body ?? "";
   }
   return fetchExternalBrowser(url, { ...init, headers }, async res => {
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      throw new HttpError({
+        status: res.status,
+        method: init?.method ?? "GET",
+        path: url,
+      });
+    }
     return res.text();
   });
 }
@@ -483,7 +525,7 @@ export async function downloadExternalImageFile(url: string): Promise<File> {
   const blob = await fetchExternalBrowser(url, {
     headers: { Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.3" },
   }, async res => {
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new HttpError({ status: res.status, method: "GET", path: url });
     return res.blob();
   });
   if (!blob.type.startsWith("image/")) {
@@ -540,7 +582,12 @@ export async function uploadAttachmentFile(
         ...(explicitTargetProfile ? { profile: explicitTargetProfile } : {}),
       });
       if (!result.ok) {
-        throw new Error(`HTTP ${result.status}: ${result.body}`);
+        throw new HttpError({
+          status: result.status,
+          method: "POST",
+          path: "/api/upload",
+          rawBody: result.body,
+        });
       }
       onProgress?.(100);
       return AttachmentUploadResult.parse(JSON.parse(result.body));
@@ -573,7 +620,12 @@ export async function uploadAttachmentFile(
     xhr.onload = () => {
       if (xhr.status < 200 || xhr.status >= 300) {
         handleWebappUnauthenticatedResponse(xhr.status, xhr.responseText);
-        reject(new Error(`HTTP ${xhr.status}: ${xhr.responseText}`));
+        reject(new HttpError({
+          status: xhr.status,
+          method: "POST",
+          path: uploadPath,
+          rawBody: xhr.responseText,
+        }));
         return;
       }
       try {
@@ -611,7 +663,14 @@ export async function uploadKanbanAttachment(
       kanbanTask: taskId,
       kanbanBoard: board || undefined,
     });
-    if (!result.ok) throw new Error(`HTTP ${result.status}: ${result.body}`);
+    if (!result.ok) {
+      throw new HttpError({
+        status: result.status,
+        method: "POST",
+        path: `/api/plugins/kanban/tasks/${encodeURIComponent(taskId)}/attachments`,
+        rawBody: result.body,
+      });
+    }
     return result.body ? JSON.parse(result.body) : null;
   }
   const form = new FormData();
@@ -628,7 +687,12 @@ export async function uploadKanbanAttachment(
     const body = await res.text();
     handleWebappUnauthenticatedResponse(res.status, body);
     reportRestFailure("POST", path, res.status, body);
-    throw new Error(`HTTP ${res.status}: ${body}`);
+    throw new HttpError({
+      status: res.status,
+      method: "POST",
+      path,
+      rawBody: body,
+    });
   }
   return res.json();
 }

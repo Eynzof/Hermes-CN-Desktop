@@ -254,7 +254,7 @@ describe("transport · debug-bus integration", () => {
   it("fetchMediaDataUrl rejects a malformed media response", async () => {
     stubFetch(() => makeResponse(200, '{"data_url":"https://example.com/not-inline.png"}'));
 
-    await expect(fetchMediaDataUrl("/tmp/a.png")).rejects.toThrow(/image data URL/);
+    await expect(fetchMediaDataUrl("/tmp/a.png")).rejects.toThrow(/图片数据返回异常/);
   });
 
   it("fetchExternalJSON pushes a REST entry on non-ok response", async () => {
