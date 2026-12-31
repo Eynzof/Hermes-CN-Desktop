@@ -5,9 +5,9 @@ import {
   ChatMuteIcon,
   ChatPinIcon,
   ChatUnarchiveIcon,
-  ChatUndoIcon,
   NavGroupsIcon,
 } from "@hermes/icons";
+import { Button } from "@hermes/shared-ui";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { toolSemanticMeta } from "@/components/chat/tool-detail";
 import { ROUTING_LABELS } from "@/lib/group-chat/labels";
@@ -36,6 +36,7 @@ export interface WorkbenchGroupRowProps {
   onCommitRename: (nextName: string) => void;
   onCancelRename: () => void;
   onCancelArchive: () => void;
+  onCommitArchiveNow: () => void;
   onUnarchive: () => void;
 }
 
@@ -64,6 +65,7 @@ export function WorkbenchGroupRow({
   onCommitRename,
   onCancelRename,
   onCancelArchive,
+  onCommitArchiveNow,
   onUnarchive,
 }: WorkbenchGroupRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -126,24 +128,47 @@ export function WorkbenchGroupRow({
   };
 
   if (pendingArchive) {
+    const isCollapsing = pendingArchive.phase === "collapsing";
     return (
       <div
         className={g.archiveWrap}
         data-archive-phase={pendingArchive.phase}
         data-testid={`group-pending-archive-${room.room_id}`}
+        role="status"
+        aria-live="polite"
       >
         <div className={g.archiveTray}>
-          <span className={g.archiveLabel}>
-            已归档「{room.name}」({pendingArchive.remainingSec}s)
+          <span className={g.archiveLabel} title={room.name}>
+            {isCollapsing ? "即将归档" : `即将归档 · ${pendingArchive.remainingSec}s`}
           </span>
-          <button
-            type="button"
-            className={g.archiveUndoBtn}
-            onClick={onCancelArchive}
-          >
-            <ChatUndoIcon size={12} aria-hidden="true" />
-            <span>撤销</span>
-          </button>
+          <div className={g.archiveActions}>
+            <Button
+              type="button"
+              variant="outline"
+              tone="neutral"
+              size="xs"
+              className={g.archiveUndoBtn}
+              data-archive-undo-btn="true"
+              aria-label={`撤销归档「${room.name}」`}
+              disabled={isCollapsing}
+              onClick={onCancelArchive}
+            >
+              撤销
+            </Button>
+            <Button
+              type="button"
+              variant="solid"
+              tone="accent"
+              size="xs"
+              className={g.archiveCommitNowBtn}
+              data-archive-commit-now-btn="true"
+              aria-label={`立即归档「${room.name}」`}
+              disabled={isCollapsing}
+              onClick={onCommitArchiveNow}
+            >
+              立即归档
+            </Button>
+          </div>
         </div>
       </div>
     );

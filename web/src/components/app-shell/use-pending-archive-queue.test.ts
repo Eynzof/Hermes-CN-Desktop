@@ -2,6 +2,10 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  __resetConnectionFenceForTests,
+  beginConnectionTransition,
+} from "@/lib/connection-fence";
+import {
   ARCHIVE_COLLAPSE_MS,
   ARCHIVE_COUNTDOWN_MS,
   usePendingArchiveQueue,
@@ -14,6 +18,7 @@ describe("usePendingArchiveQueue", () => {
   });
 
   afterEach(() => {
+    __resetConnectionFenceForTests();
     vi.useRealTimers();
   });
 
@@ -168,5 +173,126 @@ describe("usePendingArchiveQueue", () => {
       vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS + ARCHIVE_COLLAPSE_MS);
     });
     expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("commitArchiveNow skips remaining countdown, collapses smoothly, and commits exactly once", () => {
+    const onCommit = vi.fn();
+    const { result } = renderHook(() => usePendingArchiveQueue({ onCommit }));
+
+    act(() => {
+      result.current.scheduleArchive("s-now");
+      vi.advanceTimersByTime(500);
+    });
+
+    let accepted = false;
+    act(() => {
+      accepted = result.current.commitArchiveNow("s-now");
+    });
+    expect(accepted).toBe(true);
+    expect(result.current.pendingById.get("s-now")).toMatchObject({
+      sessionId: "s-now",
+      phase: "collapsing",
+      remainingSec: 0,
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Repeated call during collapsing stays idempotent without resetting collapse timer
+    act(() => {
+      vi.advanceTimersByTime(100);
+      expect(result.current.commitArchiveNow("s-now")).toBe(true);
+      vi.advanceTimersByTime(ARCHIVE_COLLAPSE_MS - 100);
+    });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("s-now", { fromFlush: false });
+    expect(result.current.pendingById.size).toBe(0);
+
+    // Calling again after commit returns false and never double-commits
+    let afterCommit = true;
+    act(() => {
+      afterCommit = result.current.commitArchiveNow("s-now");
+    });
+    expect(afterCommit).toBe(false);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("commitArchiveNow returns false for missing or cancelled sessions and commits immediately when collapseMs is 0", () => {
+    const onCommit = vi.fn();
+    const { result } = renderHook(() => usePendingArchiveQueue({ onCommit, collapseMs: 0 }));
+
+    let missing = true;
+    act(() => {
+      missing = result.current.commitArchiveNow("does-not-exist");
+    });
+    expect(missing).toBe(false);
+
+    act(() => {
+      result.current.scheduleArchive("s-cancel");
+      result.current.cancelArchive("s-cancel");
+    });
+    let cancelled = true;
+    act(() => {
+      cancelled = result.current.commitArchiveNow("s-cancel");
+    });
+    expect(cancelled).toBe(false);
+    expect(onCommit).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.scheduleArchive("s-instant");
+    });
+    let instant = false;
+    act(() => {
+      instant = result.current.commitArchiveNow("s-instant");
+    });
+    expect(instant).toBe(true);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("s-instant", { fromFlush: false });
+    expect(result.current.pendingById.size).toBe(0);
+  });
+
+  it("commitArchiveNow drops entry without committing when connection fence is invalid", () => {
+    const onCommit = vi.fn();
+    const { result } = renderHook(() => usePendingArchiveQueue({ onCommit }));
+
+    act(() => {
+      result.current.scheduleArchive("s-stale");
+    });
+
+    beginConnectionTransition();
+
+    let accepted = true;
+    act(() => {
+      accepted = result.current.commitArchiveNow("s-stale");
+    });
+    expect(accepted).toBe(false);
+    expect(result.current.pendingById.size).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS + ARCHIVE_COLLAPSE_MS);
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("commitArchiveNow only accelerates the target session while other countdowns keep running", () => {
+    const onCommit = vi.fn();
+    const { result } = renderHook(() => usePendingArchiveQueue({ onCommit }));
+
+    act(() => {
+      result.current.scheduleArchive("s-a");
+      result.current.scheduleArchive("s-b");
+    });
+
+    act(() => {
+      expect(result.current.commitArchiveNow("s-a")).toBe(true);
+      vi.advanceTimersByTime(ARCHIVE_COLLAPSE_MS);
+    });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenLastCalledWith("s-a", { fromFlush: false });
+    expect(result.current.pendingById.get("s-b")?.phase).toBe("countdown");
+
+    act(() => {
+      vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS);
+    });
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(onCommit).toHaveBeenLastCalledWith("s-b", { fromFlush: false });
   });
 });
