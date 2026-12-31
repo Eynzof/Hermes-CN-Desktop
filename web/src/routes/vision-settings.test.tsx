@@ -56,8 +56,15 @@ vi.mock("@/hooks/use-context-inventory", () => ({
   }),
 }));
 
+const auxSlotEditorMock = vi.hoisted(() => ({
+  lastProps: null as Record<string, unknown> | null,
+}));
+
 vi.mock("@/components/settings/auxiliary-slot-editor", () => ({
-  AuxiliarySlotEditor: () => <div data-testid="aux-slot-editor" />,
+  AuxiliarySlotEditor: (props: Record<string, unknown>) => {
+    auxSlotEditorMock.lastProps = props;
+    return <div data-testid="aux-slot-editor" />;
+  },
 }));
 
 vi.mock("@/components/app-shell/config-hub-tabs", () => ({
@@ -280,5 +287,21 @@ describe("VisionSettingsRoute primary model vision capability tri-state alert (H
     const alert = screen.getByRole("status");
     expect(alert.getAttribute("data-tone")).toBe("neutral");
     expect(alert.textContent).toContain("暂未读取到主模型 当前模型 的看图能力声明");
+  });
+
+  it("passes main model fallback into AuxiliarySlotEditor for auto-mode connection probe", () => {
+    state.modelInfo = {
+      model: "deepseek-v4-flash",
+      provider: "deepseek",
+      capabilities: { supports_vision: false },
+    } as typeof state.modelInfo & { provider?: string };
+
+    renderVision();
+
+    expect(auxSlotEditorMock.lastProps).toMatchObject({
+      taskId: "vision",
+      saveLabel: "保存图片理解设置",
+      mainModelFallback: { provider: "deepseek", model: "deepseek-v4-flash" },
+    });
   });
 });

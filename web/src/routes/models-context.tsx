@@ -409,7 +409,11 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
               </div>
               <span className={s.badge}>{describeAuxiliarySlot(config, "compression")}</span>
             </div>
-            <AuxiliarySlotEditor taskId="compression" saveLabel="保存压缩摘要模型" />
+            <AuxiliarySlotEditor
+              taskId="compression"
+              mainModelFallback={modelInfo ? { provider: modelInfo.provider, model: modelInfo.model } : undefined}
+              saveLabel="保存压缩摘要模型"
+            />
           </section>
         </div>
       )}

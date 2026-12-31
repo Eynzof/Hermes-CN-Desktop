@@ -894,4 +894,35 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     expect(listPane.getAttribute("role")).toBe("listbox");
     expect(listPane.getAttribute("aria-label")).toBe("后台辅助任务列表");
   });
+
+  it("renders the connection probe button in ModelsAuxiliaryRoute detail pane and clears stale probe feedback on slot switch", () => {
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      auxiliary: {
+        title_generation: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "invalid-url-without-scheme",
+        },
+        approval: {
+          provider: "auto",
+        },
+      },
+    };
+
+    render(
+      <MemoryRouter initialEntries={["/models/auxiliary?focus=title_generation"]}>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+
+    const probeBtn = screen.getByTestId("aux-probe-btn-title_generation");
+    expect(probeBtn.textContent).toBe("测试连接");
+    fireEvent.click(probeBtn);
+    expect(screen.getByTestId("aux-probe-feedback-title_generation").textContent).toContain("http:// 或 https://");
+
+    fireEvent.click(document.getElementById("auxiliary-approval")!);
+    expect(screen.queryByTestId("aux-probe-feedback-title_generation")).toBeNull();
+    expect(screen.getByTestId("aux-probe-btn-approval").textContent).toBe("测试当前主模型连接");
+  });
 });

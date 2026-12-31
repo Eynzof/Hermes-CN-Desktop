@@ -21,6 +21,19 @@ pub(crate) fn loopback(url: &Url) -> bool {
     }
 }
 
+const LOCAL_DOMAIN_SUFFIXES: &[&str] = &[
+    ".local",
+    ".docker.internal",
+    ".containers.internal",
+    ".lima.internal",
+];
+
+fn is_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    let is_cgnat = a == 100 && (64..=127).contains(&b);
+    ip.is_private() || ip.is_link_local() || is_cgnat
+}
+
 pub(crate) fn local_host(url: &Url) -> bool {
     if loopback(url) {
         return true;
@@ -28,15 +41,16 @@ pub(crate) fn local_host(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(host)) => {
             let host = host.trim_end_matches('.');
-            !host.contains('.') || host.ends_with(".local")
+            !host.contains('.')
+                || LOCAL_DOMAIN_SUFFIXES
+                    .iter()
+                    .any(|suffix| host.ends_with(suffix))
         }
-        Some(Host::Ipv4(ip)) => ip.is_private() || ip.is_link_local(),
+        Some(Host::Ipv4(ip)) => is_local_ipv4(ip),
         Some(Host::Ipv6(ip)) => {
             ip.is_unique_local()
                 || ip.is_unicast_link_local()
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|ip| ip.is_private() || ip.is_link_local())
+                || ip.to_ipv4_mapped().is_some_and(is_local_ipv4)
         }
         None => false,
     }

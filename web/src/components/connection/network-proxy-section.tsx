@@ -22,7 +22,6 @@ import { useNetworkProxy } from "@/hooks/use-network-proxy";
 import type { NetworkProxyConfig, NetworkProxyTarget } from "@/lib/tauri-bridge";
 import {
   DEFAULT_MANUAL_PROXY,
-  FIXED_LOOPBACK_BYPASS_NOTE,
   MANUAL_SCHEME_OPTIONS,
   PROXY_MODE_OPTIONS,
   buildNetworkProxyConfig,
@@ -51,6 +50,9 @@ const MODE_BADGE_LABELS: Record<NetworkProxyMode, string> = {
   manual: "手动配置",
   direct: "直连",
 };
+
+const AUTO_BYPASS_NETWORK_NOTE =
+  "本机与常见内网地址（localhost、127.0.0.0/8、10/172.16/192.168、100.64.0.0/10、*.local）已自动直连，无需手动填写；容器宿主机与本地模型（Ollama、LM Studio 等）同样默认直连。";
 
 function RouterHashObserver({ onTargetHash }: { onTargetHash: () => void }) {
   const location = useLocation();
@@ -440,7 +442,7 @@ export function NetworkProxySection() {
                           本机回环与内网本地模型始终直连
                         </Badge>
                       </div>
-                      <p className={s.fieldHint}>{FIXED_LOOPBACK_BYPASS_NOTE}</p>
+                      <p className={s.fieldHint}>{AUTO_BYPASS_NETWORK_NOTE}</p>
                     </div>
 
                     <details className={s.bypassDetails} open={bypassText.trim().length > 0}>
@@ -453,7 +455,7 @@ export function NetworkProxySection() {
                           mono
                           rows={3}
                           aria-label="自定义绕过规则"
-                          placeholder={"例如 .corp.local\n192.168.1.23"}
+                          placeholder={"例如 .corp.example\n203.0.113.10"}
                           value={bypassText}
                           invalid={!built.ok && built.field === "bypass"}
                           disabled={busy}
@@ -461,7 +463,7 @@ export function NetworkProxySection() {
                           onChange={(e) => setBypassText(e.target.value)}
                         />
                         <p className={s.fieldHint}>
-                          支持域名、域名后缀（如 .local 或 *.internal）与 IP 地址，最多 128 条。
+                          支持域名、域名后缀（如 .corp.example 或 *.internal）与 IP 地址，最多 128 条；本机与常见内网地址（含 100.64.0.0/10、*.local）已自动直连，无需手动填写。
                         </p>
                       </div>
                     </details>
