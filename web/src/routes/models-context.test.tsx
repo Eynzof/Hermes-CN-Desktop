@@ -363,4 +363,20 @@ describe("ModelsContextRoute protect_last_n validation, default & profile isolat
     const protectInput = screen.getByLabelText("保护最近消息数") as HTMLInputElement;
     expect(protectInput.parentElement?.classList.contains(s.rowActions)).toBe(true);
   });
+
+  it("wires mainModelFallback from modelInfo into compression AuxiliarySlotEditor for auto-mode probe (H325 P1-3)", () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter>
+          <ModelsContextRoute />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    const probeBtn = screen.getByTestId("aux-probe-btn-compression") as HTMLButtonElement;
+    expect(probeBtn.disabled).toBe(false);
+    expect(probeBtn.textContent).toBe("测试当前主模型连接");
+  });
 });

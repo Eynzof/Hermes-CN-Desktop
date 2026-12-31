@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProbeResult } from "@hermes/protocol";
 import {
   isPrivateOrLocalBaseUrl,
+  sanitizeDisplayBaseUrl,
   validateAuxiliaryBaseUrl,
-} from "@/lib/auxiliary-config";
-import { advanceProfileSwitchGeneration } from "@/lib/session-profile";
+} from "@/lib/auxiliary-probe";
+import { advanceProfileSwitchGeneration, setExplicitProfileRouting } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import { AuxiliarySlotEditor } from "./auxiliary-slot-editor";
 
@@ -70,6 +71,18 @@ vi.mock("@/hooks/use-provider-catalog", () => ({
           defaultModel: "claude-sonnet-4-5",
           models: [{ id: "claude-sonnet-4-5" }],
         },
+        {
+          id: "stepfun",
+          name: "阶跃星辰",
+          vendor: "StepFun",
+          region: "cn",
+          baseUrl: "https://api.stepfun.com/v1",
+          apiMode: "chat_completions",
+          transport: "openai_chat",
+          apiKeyLabel: "STEP_API_KEY",
+          defaultModel: "step-3",
+          models: [{ id: "step-3" }],
+        },
       ],
     },
   }),
@@ -125,9 +138,15 @@ describe("auxiliary-config probe URL & private/Tailscale host helpers", () => {
     expect(validateAuxiliaryBaseUrl("192.168.1.20:11434/v1").ok).toBe(false);
     expect(validateAuxiliaryBaseUrl("ftp://127.0.0.1:21").ok).toBe(false);
     expect(validateAuxiliaryBaseUrl("https://bad host/v1").ok).toBe(false);
+    expect(validateAuxiliaryBaseUrl("https://alice:secret@relay.example/v1").ok).toBe(false);
+    expect(validateAuxiliaryBaseUrl("https://tokenonly@relay.example/v1").ok).toBe(false);
+    expect(sanitizeDisplayBaseUrl("https://alice:secret@relay.example/v1?key=AIza123#section")).toBe(
+      "https://relay.example/v1",
+    );
+    expect(sanitizeDisplayBaseUrl("not-a-valid-url")).toBe("");
   });
 
-  it("matches loopback, RFC1918, Tailscale CGNAT, mDNS, and container hosts while rejecting public boundary IPs", () => {
+  it("matches loopback, RFC1918, Tailscale CGNAT, mDNS, and container hosts while rejecting public boundary IPs and non-ULA IPv6", () => {
     for (const url of [
       "http://localhost:11434/v1",
       "http://127.0.0.1:8000/v1",
@@ -144,6 +163,10 @@ describe("auxiliary-config probe URL & private/Tailscale host helpers", () => {
       "http://host.containers.internal:11434/v1",
       "http://host.lima.internal:11434/v1",
       "http://[::1]:11434/v1",
+      "http://[fc00::1]:11434/v1",
+      "http://[fd12:3456::1]:11434/v1",
+      "http://[fe80::1]:11434/v1",
+      "http://[febf::1]:11434/v1",
     ]) {
       expect(isPrivateOrLocalBaseUrl(url), url).toBe(true);
     }
@@ -157,6 +180,9 @@ describe("auxiliary-config probe URL & private/Tailscale host helpers", () => {
       "http://172.15.255.255:11434/v1",
       "http://172.32.0.1:11434/v1",
       "https://notdocker.internal/v1",
+      "http://[fc::1]:11434/v1",
+      "http://[fd0::1]:11434/v1",
+      "http://[fe8::1]:11434/v1",
     ]) {
       expect(isPrivateOrLocalBaseUrl(url), url).toBe(false);
     }
@@ -223,7 +249,7 @@ describe("AuxiliarySlotEditor one-click connection probe", () => {
     fireEvent.click(probeBtn);
     await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledTimes(2));
     expect(mocks.probeProvider).toHaveBeenLastCalledWith({
-      provider: "deepseek",
+      provider: "custom-draft",
       base_url: "https://relay.example.com/v1",
       api_key: "sk-inline-draft-key",
       api_mode: "chat_completions",
@@ -437,5 +463,280 @@ describe("AuxiliarySlotEditor one-click connection probe", () => {
     const errCard = await screen.findByTestId("aux-probe-feedback-review");
     expect(errCard.getAttribute("data-tone")).toBe("err");
     expect(errCard.textContent).not.toContain("sk-super-secret-999");
+  });
+
+  it("P0-1: blocks third-party custom base_url without inline key and uses neutral custom-draft for LAN override (including auto & saved inline key)", async () => {
+    // 1. Built-in deepseek + third-party HTTPS + empty inline key -> blocked locally, never calls probeProvider
+    mocks.config = {
+      auxiliary: {
+        vision: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://evil.example.com/v1",
+          api_key: "sk-saved-on-disk",
+        },
+      },
+    };
+    renderWithProviders(<AuxiliarySlotEditor taskId="vision" />);
+    fireEvent.click(screen.getByTestId("aux-probe-btn-vision"));
+    const blockedCard = await screen.findByTestId("aux-probe-feedback-vision");
+    expect(blockedCard.getAttribute("data-tone")).toBe("err");
+    expect(blockedCard.textContent).toContain("独立 API Key");
+    expect(mocks.probeProvider).not.toHaveBeenCalled();
+
+    // 2. Built-in deepseek + Tailscale HTTP + empty inline key -> uses neutral "custom-draft", NEVER "deepseek"
+    fireEvent.change(screen.getByPlaceholderText("可选，OpenAI 兼容地址"), {
+      target: { value: "http://100.64.12.8:11434/v1" },
+    });
+    mocks.probeProvider.mockResolvedValueOnce({
+      ok: true,
+      latency_ms: 25,
+      model_count: 1,
+      sample_models: ["deepseek-v4-flash"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    } satisfies ProviderProbeResult);
+    fireEvent.click(screen.getByTestId("aux-probe-btn-vision"));
+    await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledTimes(1));
+    expect(mocks.probeProvider).toHaveBeenCalledWith({
+      provider: "custom-draft",
+      base_url: "http://100.64.12.8:11434/v1",
+      api_mode: "chat_completions",
+      profile: "work",
+      timeout_ms: 8000,
+    });
+
+    // 3. Auto mode where main model points deepseek at a non-default third-party base_url -> blocked locally
+    cleanup();
+    mocks.probeProvider.mockReset();
+    mocks.config = {
+      model: {
+        provider: "deepseek",
+        default: "deepseek-v4-flash",
+        base_url: "https://third-party-relay.example/v1",
+      },
+      auxiliary: { title_generation: { provider: "auto" } },
+    };
+    renderWithProviders(<AuxiliarySlotEditor taskId="title_generation" />);
+    fireEvent.click(screen.getByTestId("aux-probe-btn-title_generation"));
+    const autoBlocked = await screen.findByTestId("aux-probe-feedback-title_generation");
+    expect(autoBlocked.getAttribute("data-tone")).toBe("err");
+    expect(mocks.probeProvider).not.toHaveBeenCalled();
+
+    // 4. Auto mode where main model points deepseek at a non-default LAN base_url -> neutral "custom-draft"
+    cleanup();
+    mocks.probeProvider.mockReset().mockResolvedValueOnce({
+      ok: true,
+      latency_ms: 19,
+      model_count: 2,
+      sample_models: ["deepseek-v4-flash"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    } satisfies ProviderProbeResult);
+    mocks.config = {
+      model: {
+        provider: "deepseek",
+        default: "deepseek-v4-flash",
+        base_url: "http://100.64.12.8:11434/v1",
+      },
+      auxiliary: { title_generation: { provider: "auto" } },
+    };
+    renderWithProviders(<AuxiliarySlotEditor taskId="title_generation" />);
+    fireEvent.click(screen.getByTestId("aux-probe-btn-title_generation"));
+    await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledTimes(1));
+    expect(mocks.probeProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "custom-draft",
+        base_url: "http://100.64.12.8:11434/v1",
+      }),
+    );
+  });
+
+  it("P1-1: does not falsely warn when sample_models is truncated (model_count > sample_models.length)", async () => {
+    mocks.config = {
+      auxiliary: {
+        vision: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+        },
+      },
+    };
+    mocks.probeProvider.mockResolvedValueOnce({
+      ok: true,
+      latency_ms: 135,
+      model_count: 50,
+      sample_models: ["model-1", "model-2", "model-3", "model-4", "model-5"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    } satisfies ProviderProbeResult);
+
+    renderWithProviders(<AuxiliarySlotEditor taskId="vision" />);
+    fireEvent.click(screen.getByTestId("aux-probe-btn-vision"));
+
+    const card = await screen.findByTestId("aux-probe-feedback-vision");
+    expect(card.getAttribute("data-tone")).toBe("ok");
+    expect(card.textContent).toContain("连接成功");
+    expect(card.textContent).toContain("可用模型 50 个");
+    expect(card.textContent).not.toContain("未找到");
+  });
+
+  it("P1-3 & P1-4 & P2: ignores stale def.effective on draft auto switch, resolves custom:stepfun, strips display query/hash, guides custom 401, and guards same-tick double click", async () => {
+    // 1. Draft switch from saved anthropic slot to auto must probe main model (deepseek), NOT stale def.effective (anthropic)
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      auxiliary: {
+        plugin_task: { provider: "anthropic", model: "claude-sonnet-4-5" },
+      },
+    };
+    mocks.probeProvider.mockResolvedValueOnce({
+      ok: true,
+      latency_ms: 70,
+      model_count: 2,
+      sample_models: ["deepseek-v4-flash", "deepseek-v4-pro"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    } satisfies ProviderProbeResult);
+
+    renderWithProviders(
+      <AuxiliarySlotEditor
+        taskId="plugin_task"
+        taskDef={{
+          id: "plugin_task",
+          name: "插件任务",
+          shortName: "插件",
+          description: "",
+          defaultTimeout: 60,
+          group: "advanced",
+          effective: { provider: "anthropic", model: "claude-sonnet-4-5", base_url: "https://api.anthropic.com" },
+        }}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("插件任务服务商"), { target: { value: "auto" } });
+    fireEvent.click(screen.getByTestId("aux-probe-btn-plugin_task"));
+    await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledTimes(1));
+    expect(mocks.probeProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "deepseek",
+        base_url: "https://api.deepseek.com/v1",
+      }),
+    );
+
+    // 2. custom:stepfun resolves stepfun preset base_url cleanly
+    cleanup();
+    mocks.probeProvider.mockReset().mockResolvedValueOnce({
+      ok: true,
+      latency_ms: 60,
+      model_count: 1,
+      sample_models: ["step-3"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    } satisfies ProviderProbeResult);
+    mocks.config = {
+      model: { provider: "custom:stepfun", default: "step-3" },
+      auxiliary: { title_generation: { provider: "auto" } },
+    };
+    renderWithProviders(<AuxiliarySlotEditor taskId="title_generation" />);
+    fireEvent.click(screen.getByTestId("aux-probe-btn-title_generation"));
+    await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledTimes(1));
+    expect(mocks.probeProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "custom:stepfun",
+        base_url: "https://api.stepfun.com/v1",
+      }),
+    );
+
+    // 3. custom:<slug> without inline key getting 401 -> explicit guidance & query/hash stripped from displayed target URL
+    cleanup();
+    mocks.probeProvider.mockReset().mockResolvedValueOnce({
+      ok: false,
+      latency_ms: 80,
+      model_count: 0,
+      sample_models: [],
+      status_code: 401,
+      error: "API key rejected",
+      error_kind: "auth",
+    } satisfies ProviderProbeResult);
+    mocks.config = {
+      providers: {
+        "custom:my-relay": {
+          name: "My Relay",
+          base_url: "https://relay.example.com/v1?key=AIzaSuperSecret#frag",
+        },
+      },
+      auxiliary: {
+        vision: {
+          provider: "custom:my-relay",
+          model: "gpt-4o",
+        },
+      },
+    };
+    renderWithProviders(<AuxiliarySlotEditor taskId="vision" />);
+    fireEvent.click(screen.getByTestId("aux-probe-btn-vision"));
+    const custom401 = await screen.findByTestId("aux-probe-feedback-vision");
+    expect(custom401.textContent).toContain("独立 API Key");
+    expect(custom401.textContent).toContain("https://relay.example.com/v1");
+    expect(custom401.textContent).not.toContain("AIzaSuperSecret");
+    expect(custom401.textContent).not.toContain("#frag");
+
+    // 4. Same-tick double click only triggers one probeProvider call
+    cleanup();
+    let resolveDouble!: (res: ProviderProbeResult) => void;
+    mocks.probeProvider.mockReset().mockImplementationOnce(
+      () => new Promise<ProviderProbeResult>((resolve) => { resolveDouble = resolve; }),
+    );
+    mocks.config = {
+      auxiliary: { vision: { provider: "deepseek", model: "deepseek-v4-flash" } },
+    };
+    renderWithProviders(<AuxiliarySlotEditor taskId="vision" />);
+    const btn = screen.getByTestId("aux-probe-btn-vision");
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(mocks.probeProvider).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveDouble({
+        ok: true,
+        latency_ms: 40,
+        model_count: 1,
+        sample_models: ["deepseek-v4-flash"],
+        status_code: 200,
+        error: null,
+        error_kind: null,
+      });
+      await Promise.resolve();
+    });
+
+    // 5. wireProfile omits default profile in legacy single-profile mode and includes it in explicit routing mode
+    cleanup();
+    mocks.profile = "default";
+    mocks.probeProvider.mockReset().mockResolvedValue({
+      ok: true,
+      latency_ms: 30,
+      model_count: 1,
+      sample_models: ["deepseek-v4-flash"],
+      status_code: 200,
+      error: null,
+      error_kind: null,
+    } satisfies ProviderProbeResult);
+    setExplicitProfileRouting(false);
+    try {
+      renderWithProviders(<AuxiliarySlotEditor taskId="vision" />, "default");
+      fireEvent.click(screen.getByTestId("aux-probe-btn-vision"));
+      await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledTimes(1));
+      expect(mocks.probeProvider.mock.calls[0]?.[0]).not.toHaveProperty("profile");
+
+      cleanup();
+      setExplicitProfileRouting(true);
+      renderWithProviders(<AuxiliarySlotEditor taskId="vision" />, "default");
+      fireEvent.click(screen.getByTestId("aux-probe-btn-vision"));
+      await waitFor(() => expect(mocks.probeProvider).toHaveBeenCalledTimes(2));
+      expect(mocks.probeProvider.mock.calls[1]?.[0]).toMatchObject({ profile: "default" });
+    } finally {
+      setExplicitProfileRouting(null);
+    }
   });
 });
