@@ -142,6 +142,29 @@
   color: var(--h-color-fg-muted);
 }
 
+.retrySwitchAction {
+  flex: 0 1 auto;
+  max-width: 240px;
+  min-width: 0;
+  font-family: var(--h-font-cn);
+  font-size: var(--h-button-font-size-sm);
+  box-shadow: none;
+}
+
+.retrySwitchLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.noticeSwitchAction {
+  align-self: flex-start;
+  margin-top: 8px;
+  max-width: 100%;
+  box-shadow: none;
+}
+
 .fallbackBadge {
   display: inline-flex;
   align-items: center;

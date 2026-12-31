@@ -76,12 +76,12 @@ export interface RouteTransitionRecord {
 
 export const routeTransitionByKeyAtom = atom<Record<string, RouteTransitionRecord>>({});
 
-/** Compact single-line route switch text (e.g. `旧模型 → 新模型`). */
+/** Localized single-line route switch notice shown in the session timeline. */
 export function formatRouteChangeNotice(fromModel: string, toModel: string): string {
   const from = fromModel.trim();
   const to = toModel.trim();
   if (!from || !to || from === to) return "";
-  return `${from} → ${to}`;
+  return `已将当前会话模型从 ${from} 切换为 ${to}，后续回复将使用新模型。`;
 }
 
 export interface RecordSessionRouteInput {
