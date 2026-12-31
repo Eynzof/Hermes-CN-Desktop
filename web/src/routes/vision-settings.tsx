@@ -136,7 +136,13 @@ export function VisionSettingsRoute() {
             configured={Boolean(primaryVision === true || config.auxiliary?.vision?.model)}
           />
           <Alert
-            tone={primaryVision === true ? "success" : "warning"}
+            tone={
+              primaryVision === true
+                ? "success"
+                : primaryVision === false
+                  ? "warning"
+                  : "neutral"
+            }
             layout="inline"
             actions={(
               <Button type="button" variant="outline" size="xs" onClick={() => navigate("/models")}>
@@ -149,9 +155,13 @@ export function VisionSettingsRoute() {
                 <>
                   当前主模型 <code>{modelInfo?.model || "当前模型"}</code> 原生支持看图。「自动」模式下直接发原图给主模型，无需额外配置视觉模型。
                 </>
+              ) : primaryVision === false ? (
+                <>
+                  当前主模型 <code>{modelInfo?.model || "未知模型"}</code> 不支持原图输入。无需更换主模型，在下方指定一个视觉分析模型即可补齐看图能力。
+                </>
               ) : (
                 <>
-                  当前主模型 <code>{modelInfo?.model || "未知模型"}</code> 可能不支持原图输入。无需更换主模型，在下方指定一个视觉分析模型即可补齐看图能力。
+                  暂未读取到主模型 <code>{modelInfo?.model || "当前模型"}</code> 的看图能力声明。「自动」模式下内核会按模型目录自动判定；如确认支持看图，也可在下方将图片输入模式设为「原图」。
                 </>
               )}
             </p>

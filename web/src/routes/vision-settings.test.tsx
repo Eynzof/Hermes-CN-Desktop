@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   profile: "default",
+  configModel: { supports_vision: false } as Record<string, unknown> | string | null | undefined,
+  modelInfo: {
+    model: "test-model",
+    capabilities: { supports_vision: false },
+  } as { model?: string; capabilities?: { supports_vision?: boolean } } | undefined,
   togglePending: false,
   toggleMutate: vi.fn(),
   toggleReset: vi.fn(),
@@ -21,13 +26,13 @@ vi.mock("@/hooks/use-config", () => ({
   useConfig: () => ({
     isLoading: false,
     data: {
-      model: { supports_vision: false },
+      model: state.configModel,
       agent: { image_input_mode: "auto" },
       auxiliary: {},
     },
   }),
   useModelInfo: () => ({
-    data: { model: "test-model", capabilities: { supports_vision: false } },
+    data: state.modelInfo,
   }),
   usePatchConfig: () => ({
     isPending: state.patchPending,
@@ -73,6 +78,8 @@ function renderVision() {
 afterEach(() => {
   cleanup();
   state.profile = "default";
+  state.configModel = { supports_vision: false };
+  state.modelInfo = { model: "test-model", capabilities: { supports_vision: false } };
   state.togglePending = false;
   state.toggleMutate.mockReset();
   state.toggleReset.mockReset();
@@ -172,5 +179,104 @@ describe("VisionSettingsRoute mutation error surfacing and pending guards", () =
     expect(select.style.width).toBe("");
     expect(select.getAttribute("data-full-width")).toBe("false");
     expect(wrap.parentElement?.classList.contains(s.rowActions)).toBe(true);
+  });
+});
+
+describe("VisionSettingsRoute primary model vision capability tri-state alert (H314)", () => {
+  it("renders success alert when capabilities.supports_vision is true", () => {
+    state.configModel = {};
+    state.modelInfo = { model: "gemini-4-hydrogen", capabilities: { supports_vision: true } };
+
+    renderVision();
+
+    const alert = screen.getByRole("status");
+    expect(alert.getAttribute("data-tone")).toBe("success");
+    expect(alert.textContent).toContain("当前主模型 gemini-4-hydrogen 原生支持看图");
+    expect(alert.textContent).not.toContain("不支持原图输入");
+    expect(screen.getByRole("button", { name: "切换主模型" })).toBeTruthy();
+  });
+
+  it("renders warning alert when capabilities.supports_vision is false", () => {
+    state.configModel = {};
+    state.modelInfo = { model: "deepseek-chat", capabilities: { supports_vision: false } };
+
+    renderVision();
+
+    const alert = screen.getByRole("status");
+    expect(alert.getAttribute("data-tone")).toBe("warning");
+    expect(alert.textContent).toContain("当前主模型 deepseek-chat 不支持原图输入");
+    expect(alert.textContent).not.toContain("可能不支持原图输入");
+    expect(screen.getByRole("button", { name: "切换主模型" })).toBeTruthy();
+  });
+
+  it("renders neutral alert when capabilities omits supports_vision and model.supports_vision is unset", () => {
+    state.configModel = {};
+    state.modelInfo = { model: "gemini-4-hydrogen", capabilities: {} };
+
+    renderVision();
+
+    const alert = screen.getByRole("status");
+    expect(alert.getAttribute("data-tone")).toBe("neutral");
+    expect(alert.getAttribute("data-tone")).not.toBe("warning");
+    expect(alert.textContent).toContain("暂未读取到主模型 gemini-4-hydrogen 的看图能力声明");
+    expect(alert.textContent).toContain("「自动」模式下内核会按模型目录自动判定");
+    expect(alert.textContent).not.toContain("不支持原图输入");
+    expect(screen.getByRole("button", { name: "切换主模型" })).toBeTruthy();
+  });
+
+  it.each([
+    {
+      name: "model.supports_vision=true overrides empty capabilities",
+      configModel: { supports_vision: true },
+      capabilities: {},
+      expectedTone: "success",
+      expectedText: "原生支持看图",
+    },
+    {
+      name: "model.supports_vision=true overrides capabilities.supports_vision=false",
+      configModel: { supports_vision: true },
+      capabilities: { supports_vision: false },
+      expectedTone: "success",
+      expectedText: "原生支持看图",
+    },
+    {
+      name: "model.supports_vision=false overrides empty capabilities",
+      configModel: { supports_vision: false },
+      capabilities: {},
+      expectedTone: "warning",
+      expectedText: "不支持原图输入",
+    },
+    {
+      name: "model.supports_vision=false overrides capabilities.supports_vision=true",
+      configModel: { supports_vision: false },
+      capabilities: { supports_vision: true },
+      expectedTone: "warning",
+      expectedText: "不支持原图输入",
+    },
+  ])("prioritizes explicit config.model.supports_vision: $name", ({
+    configModel,
+    capabilities,
+    expectedTone,
+    expectedText,
+  }) => {
+    state.configModel = configModel;
+    state.modelInfo = { model: "custom-relay-model", capabilities };
+
+    renderVision();
+
+    const alert = screen.getByRole("status");
+    expect(alert.getAttribute("data-tone")).toBe(expectedTone);
+    expect(alert.textContent).toContain(expectedText);
+  });
+
+  it("handles string config.model safely with empty capabilities", () => {
+    state.configModel = "gemini-4-hydrogen";
+    state.modelInfo = { model: "", capabilities: {} };
+
+    renderVision();
+
+    const alert = screen.getByRole("status");
+    expect(alert.getAttribute("data-tone")).toBe("neutral");
+    expect(alert.textContent).toContain("暂未读取到主模型 当前模型 的看图能力声明");
   });
 });
