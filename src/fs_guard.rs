@@ -17,7 +17,7 @@ impl WorkspaceRoot {
         let root = canonical_root(path)?;
         let mut excluded = Vec::new();
         for dir in private.iter().filter(|dir| !dir.as_os_str().is_empty()) {
-            let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            let real = canonical_exclusion(dir)?;
             if root.starts_with(&real) {
                 return Err(denied());
             }
@@ -31,6 +31,28 @@ impl WorkspaceRoot {
             excluded,
         })
     }
+}
+
+// A custom data root may not exist until after a workspace is granted.
+// Resolve aliases (including macOS /var) on its nearest existing ancestor.
+fn canonical_exclusion(path: &Path) -> AppResult<PathBuf> {
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(base) => {
+                let tail = path.strip_prefix(ancestor).map_err(|_| denied())?;
+                if tail
+                    .components()
+                    .any(|c| !matches!(c, Component::Normal(_)))
+                {
+                    return Err(denied());
+                }
+                return Ok(base.join(tail));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(denied()),
+        }
+    }
+    Err(denied())
 }
 
 fn denied() -> AppError {
@@ -253,23 +275,44 @@ pub(crate) fn identity(file: &File) -> std::io::Result<(u64, u64)> {
     ))
 }
 
-/// For a native picker selection or a magic-checked media read, grant just one file.
-pub(crate) fn single_file(path: &Path, private: &[PathBuf]) -> AppResult<VerifiedFile> {
-    if !local_path(path) || path.components().any(|c| c == Component::ParentDir) {
+pub(crate) enum SingleFileAccess {
+    NativeSelection,
+    Media,
+}
+
+fn hidden_component(path: &Path) -> bool {
+    path.components().any(
+        |part| matches!(part, Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")),
+    )
+}
+
+/// An unprompted media read must not enter hidden directories, even through
+/// an alias. Native selections still require a checked, individual file grant.
+pub(crate) fn single_file(
+    path: &Path,
+    private: &[PathBuf],
+    access: SingleFileAccess,
+) -> AppResult<VerifiedFile> {
+    let allowed = |p: &Path| {
+        local_path(p)
+            && (matches!(access, SingleFileAccess::NativeSelection) || !hidden_component(p))
+    };
+    if !allowed(path) || path.components().any(|c| c == Component::ParentDir) {
         return Err(denied());
     }
     let real = path.canonicalize().map_err(|_| denied())?;
-    if !local_path(&real)
+    if !allowed(&real)
         || !real
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(safe_segment)
-        || private
-            .iter()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .any(|dir| real.starts_with(dir.canonicalize().unwrap_or_else(|_| dir.clone())))
     {
         return Err(denied());
+    }
+    for dir in private.iter().filter(|dir| !dir.as_os_str().is_empty()) {
+        if real.starts_with(canonical_exclusion(dir)?) {
+            return Err(denied());
+        }
     }
     let file = open_verified(&real).map_err(|_| denied())?;
     if !file.metadata()?.is_file() {
@@ -358,7 +401,7 @@ impl Drop for Sibling {
 #[cfg(windows)]
 pub(crate) struct Sibling {
     temp: tempfile::NamedTempFile,
-    _parent: File,
+    parent: File,
 }
 #[cfg(windows)]
 impl Sibling {
@@ -375,18 +418,40 @@ impl Sibling {
         verify_handle(&parent, dir)?;
         let temp = tempfile::NamedTempFile::new_in(dir)?;
         verify_handle(temp.as_file(), temp.path())?;
-        Ok(Self {
-            temp,
-            _parent: parent,
-        })
+        Ok(Self { temp, parent })
     }
     pub fn file(&mut self) -> &mut File {
         self.temp.as_file_mut()
     }
-    pub fn replace(self, target: &Path) -> std::io::Result<()> {
-        verify_handle(self.temp.as_file(), self.temp.path())?;
-        self.temp.persist(target).map_err(|e| e.error)?;
-        Ok(())
+    /// A false result means a retry encountered a different destination.
+    pub fn replace(
+        self,
+        target: &Path,
+        mut still_current: impl FnMut() -> bool,
+    ) -> std::io::Result<bool> {
+        let mut staged = Some(self.temp);
+        let mut retrying = false;
+        crate::store_atomic::retry_rename(|| {
+            if retrying && !still_current() {
+                return Ok(());
+            }
+            retrying = true;
+            verify_handle(
+                &self.parent,
+                target.parent().ok_or(std::io::ErrorKind::InvalidInput)?,
+            )?;
+            let tmp = staged.as_ref().expect("staged file retained until rename");
+            verify_handle(tmp.as_file(), tmp.path())?;
+            let tmp = staged.take().expect("verified staged file");
+            match tmp.persist(target) {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    staged = Some(error.file);
+                    Err(error.error)
+                }
+            }
+        })?;
+        Ok(staged.is_none())
     }
 }
 
@@ -394,6 +459,63 @@ impl Sibling {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(windows)]
+    #[test]
+    fn windows_busy_rename_revalidates_before_retry() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("note.txt");
+        for changed in [false, true] {
+            fs::write(&target, "initial").unwrap();
+            let mut tmp = Sibling::create(&parent).unwrap();
+            tmp.file().write_all(b"saved").unwrap();
+            // Deny delete sharing until the first rename attempt is over.
+            let mut lock = Some(
+                File::options()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .open(&target)
+                    .unwrap(),
+            );
+            let replaced = tmp
+                .replace(&target, || {
+                    drop(lock.take());
+                    if changed {
+                        fs::write(&target, "external").unwrap();
+                    }
+                    fs::read_to_string(&target).unwrap() == "initial"
+                })
+                .unwrap();
+            assert!(lock.is_none());
+            assert_eq!(replaced, !changed);
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                if changed { "external" } else { "saved" }
+            );
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_private_path_is_resolved_from_existing_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("project");
+        std::fs::create_dir(&real).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let guarded = WorkspaceRoot::checked(&real, &[alias.join("custom/profiles")]).unwrap();
+        std::fs::create_dir_all(real.join("custom/profiles")).unwrap();
+        std::fs::write(real.join("custom/profiles/note"), b"private").unwrap();
+        std::fs::write(real.join("custom/ordinary"), b"public").unwrap();
+        assert!(guarded.open("custom/profiles/note").is_err());
+        assert!(guarded.open("custom/ordinary").is_ok());
+    }
+
     #[test]
     fn roots_must_be_existing_local_non_sensitive_directories() {
         let dir = tempfile::tempdir().unwrap();

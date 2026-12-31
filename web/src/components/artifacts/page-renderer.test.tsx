@@ -438,3 +438,24 @@ it("renders compiled desktop JSX through an opaque shell and sends it once to th
   ready(frame.contentWindow);
   expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("connect-src 'none'"));
 });
+
+it("obtains the desktop shell for a persisted JSX page while the artifact grant is unavailable", async () => {
+  const previous = window.hermesDesktop;
+  let finish!: (value: { baseUrl: string; pureOffline: boolean }) => void;
+  const pending = new Promise<{ baseUrl: string; pureOffline: boolean }>((resolve) => { finish = resolve; });
+  const artifactSandboxInfo = vi.fn(() => pending);
+  window.hermesDesktop = { windowType: "tauri", request: vi.fn(), artifactSandboxInfo };
+  try {
+    render(<PageRenderer title="持久化组件" entryFile="counter.tsx" slug="counter" version={2}
+      htmlContent="export default function Counter(){return <button>OK</button>}" />);
+    const frame = await screen.findByTestId("artifact-page-iframe");
+    await waitFor(() => expect(artifactSandboxInfo).toHaveBeenCalledOnce());
+    expect(frame.hasAttribute("srcdoc")).toBe(false);
+    await act(async () => { finish({ baseUrl: "http://127.0.0.1:41525", pureOffline: false }); });
+    const loaded = screen.getByTestId("artifact-page-iframe");
+    expect(loaded.getAttribute("src")).toBe("http://127.0.0.1:41525/inline.html");
+    expect(loaded.hasAttribute("srcdoc")).toBe(false);
+  } finally {
+    window.hermesDesktop = previous;
+  }
+});

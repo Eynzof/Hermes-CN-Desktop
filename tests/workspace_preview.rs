@@ -145,6 +145,34 @@ async fn serves_local_resources_verbatim_and_isolates_active_content() {
 }
 
 #[tokio::test]
+async fn workspace_pdf_and_raster_images_have_script_free_policy() {
+    let ws = Workspace::new().await;
+    for ext in ["pdf", "png", "jpeg", "gif", "webp", "ico", "avif"] {
+        let path = format!("file.{ext}");
+        fs::write(ws.root.path().join(&path), b"test").unwrap();
+        for (method, range, status) in [
+            ("GET", "", 200),
+            ("HEAD", "", 200),
+            ("GET", "Range: bytes=1-2\r\n", 206),
+        ] {
+            let (headers, _) = ws
+                .request(
+                    method,
+                    &format!("{}/{path}", ws.prefix),
+                    &ws.host,
+                    range,
+                    status,
+                )
+                .await;
+            let csp = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-security-policy: "));
+            assert_eq!(csp, Some(hermes_agent_cn::preview_sandbox::CSP_PASSIVE));
+        }
+    }
+}
+
+#[tokio::test]
 async fn accepts_only_exact_host_nonce_get_and_head() {
     let ws = Workspace::new().await;
     fs::write(ws.root.path().join("a.js"), "ok").unwrap();

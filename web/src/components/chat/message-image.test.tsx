@@ -277,3 +277,23 @@ describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
     );
   });
 });
+
+it("displays a private chat screenshot through authenticated media when native media access is denied", async () => {
+  window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true };
+  window.__TAURI_INTERNALS__ = {};
+  const path = "/home/fixture/.hermes/uploads/screenshot.png";
+  const request = vi.fn(async ({ path: url }: { path: string }) => ({
+    ok: true, status: 200, statusText: "OK", headers: {},
+    body: JSON.stringify(url === "/api/version" ? { version: EXPECTED_BACKEND_VERSION } : { data_url: PNG_DATA_URL }),
+  }));
+  const readMediaDataUrl = vi.fn().mockRejectedValue(new Error("denied"));
+  window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
+  render(<MediaProfileContext.Provider value="default">
+    <MessageImage image={{ url: path, alt: "聊天截图" }} />
+  </MediaProfileContext.Provider>);
+  expect((await screen.findByRole("img")).getAttribute("src")).toBe(PNG_DATA_URL);
+  expect(readMediaDataUrl).toHaveBeenCalledWith(path, "default");
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    path: "/api/media?path=" + encodeURIComponent(path) + "&profile=default",
+  }));
+});

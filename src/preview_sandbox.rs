@@ -646,7 +646,7 @@ const INLINE_POLICY: &str = concat!(
     env!("DESKTOP_UI_SCHEME"),
     ": http://",
     env!("DESKTOP_UI_SCHEME"),
-    ".localhost http://localhost:9545 http://127.0.0.1:9545"
+    ".localhost"
 );
 
 fn inline_shell() -> Response<SandboxBody> {
@@ -656,10 +656,14 @@ fn inline_shell() -> Response<SandboxBody> {
         CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    headers.insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(INLINE_POLICY),
-    );
+    #[cfg(not(debug_assertions))]
+    let policy = HeaderValue::from_static(INLINE_POLICY);
+    // Vite can fall back to another loopback port in a development build.
+    #[cfg(debug_assertions)]
+    let policy = format!("{INLINE_POLICY} http://localhost:* http://127.0.0.1:*")
+        .parse()
+        .expect("static inline preview policy");
+    headers.insert(CONTENT_SECURITY_POLICY, policy);
     response
 }
 
@@ -1195,6 +1199,25 @@ mod tests {
 #[cfg(test)]
 mod h310_regressions {
     use super::*;
+    #[test]
+    fn inline_ancestors_follow_build_mode() {
+        assert!(!INLINE_POLICY.contains("http://localhost:"));
+        assert!(!INLINE_POLICY.contains("127.0.0.1:"));
+        let response = inline_shell();
+        let policy = response.headers()[CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        let ancestors = policy.split_once("frame-ancestors ").unwrap().1;
+        for origin in ["http://localhost:*", "http://127.0.0.1:*"] {
+            assert_eq!(
+                ancestors.split_whitespace().any(|item| item == origin),
+                cfg!(debug_assertions)
+            );
+        }
+        assert!(!ancestors.contains(":9545"));
+        assert!(ancestors.contains(env!("DESKTOP_UI_SCHEME")));
+    }
+
     #[test]
     fn synchronous_start_binds_before_returning() {
         let app = tauri::test::mock_app();

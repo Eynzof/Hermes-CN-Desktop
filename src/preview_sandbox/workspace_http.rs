@@ -186,6 +186,11 @@ pub(super) async fn serve<U: SandboxUpstream>(
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if mime.starts_with("text/html") || mime == "image/svg+xml" {
         headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    } else if mime == "application/pdf" || mime.starts_with("image/") {
+        headers.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP_PASSIVE),
+        );
     }
     // A sandbox without allow-same-origin has an opaque origin. Fonts and
     // ES modules use CORS even when relative to that document.

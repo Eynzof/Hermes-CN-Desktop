@@ -60,3 +60,10 @@ it("never hands a preview capability to the external browser", () => {
   expect(normalizeExternalUrl("http://127.0.0.1:43219/anything")).toBeNull();
   expect(normalizeExternalUrl("http://127.0.0.1:9120/dashboard")).toBe("http://127.0.0.1:9120/dashboard");
 });
+
+it("ignores malformed preview origins without losing a valid guard", () => {
+  setPreviewOrigin("http://127.0.0.1:48125");
+  expect(setPreviewOrigin("://bad origin")).toBeNull();
+  expect(setPreviewOrigin("https://example.net")).toBeNull();
+  expect(normalizeExternalUrl("http://127.0.0.1:48125/inline.html")).toBeNull();
+});

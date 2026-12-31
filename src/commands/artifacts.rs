@@ -273,6 +273,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn only_authenticated_artifact_versions_receive_grants() {
         use tauri::Manager;
         use wiremock::{
@@ -283,9 +284,13 @@ mod tests {
         Mock::given(path("/api/artifacts/demo/versions"))
             .and(query_param("profile", "default"))
             .and(header("authorization", "Bearer fixture"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "slug":"demo","versions":[{"version":3}]
-            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("connection", "close")
+                    .set_body_json(serde_json::json!({
+                        "slug":"demo","versions":[{"version":3}]
+                    })),
+            )
             .expect(2)
             .mount(&core)
             .await;
@@ -311,7 +316,7 @@ mod tests {
                 },
             )
         };
-        assert!(grant(1).await.is_err());
+        assert!(matches!(grant(1).await, Err(AppError::OriginViolation(_))));
         let payload = serde_json::to_value(grant(3).await.unwrap()).unwrap();
         assert_eq!(payload["profile"], "default");
         assert_eq!(payload["version"], 3);

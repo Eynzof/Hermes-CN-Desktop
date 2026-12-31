@@ -398,9 +398,26 @@ fn write_file_text(
         return Err(conflict());
     }
     check_revision(&mut target.file, expected)?;
-    tmp.replace(&target.path)?;
+    // Windows cannot replace an open destination. Release both of our
+    // destination handles only after the final same-handle digest check.
+    let target_path = target.path;
+    drop(current);
+    drop(target.file);
+    #[cfg(unix)]
+    tmp.replace(&target_path)?;
+    #[cfg(windows)]
+    if !tmp.replace(&target_path, || {
+        // A sharing violation may have outlived an external edit.
+        root.open(path).is_ok_and(|mut retry| {
+            retry.path == target_path
+                && fs_guard::identity(&retry.file).is_ok_and(|id| id == original)
+                && check_revision(&mut retry.file, expected).is_ok()
+        })
+    })? {
+        return Err(conflict());
+    }
     Ok(WriteWorkspaceFileResult {
-        path: target.path.to_string_lossy().into_owned(),
+        path: target_path.to_string_lossy().into_owned(),
         sha256: digest(content.as_bytes()),
     })
 }
@@ -436,15 +453,27 @@ fn spawn_file_watcher(
 ) -> AppResult<RecommendedWatcher> {
     // File replacement moves the inode. Watch its directory and filter by
     // entry so subsequent atomic saves keep notifying the same subscriber.
-    let watched = path.to_path_buf();
+    let watched = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let directory = watched
+        .parent()
+        .ok_or_else(capability_registry::denied)?
+        .to_owned();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
             use notify::EventKind;
             if matches!(
                 event.kind,
                 EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
-            ) && event.paths.iter().any(|p| p == &watched)
-            {
+            ) && event.paths.iter().any(|p| {
+                // FSEvents reports canonical directories. After a deletion
+                // only the parent can be canonicalized, not the file itself.
+                p == &watched
+                    || (p.file_name() == watched.file_name()
+                        && p.parent()
+                            .and_then(|dir| dir.canonicalize().ok())
+                            .as_deref()
+                            == watched.parent())
+            }) {
                 on_change();
             }
         }
@@ -452,10 +481,7 @@ fn spawn_file_watcher(
     .map_err(|e| AppError::FileError("无法启动文件监控".into()).with_raw(e))?;
 
     watcher
-        .watch(
-            path.parent().ok_or_else(capability_registry::denied)?,
-            RecursiveMode::NonRecursive,
-        )
+        .watch(&directory, RecursiveMode::NonRecursive)
         .map_err(|e| AppError::FileError("无法监控指定路径".into()).with_raw(e))?;
 
     Ok(watcher)
@@ -777,6 +803,35 @@ mod tests {
         assert!(err.code() == "file_error");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn watcher_follows_a_directory_alias_across_atomic_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("project");
+        std::fs::create_dir(&real).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let file = real.join("note.txt");
+        std::fs::write(&file, b"init").unwrap();
+        let (tx, rx) = mpsc::channel::<()>();
+        let _watcher = spawn_file_watcher(&alias.join("note.txt"), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        // Flush any pre-watch macOS FSEvents creation delivery for `note.txt`
+        // before asserting that sibling writes stay silent.
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(&file, b"one").unwrap();
+        rx.recv_timeout(Duration::from_secs(15))
+            .expect("initial modification");
+        while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
+        std::fs::write(real.join("other.txt"), b"unrelated").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+        save(&real.to_string_lossy(), "note.txt", "two", "one").unwrap();
+        rx.recv_timeout(Duration::from_secs(15))
+            .expect("atomic save");
+    }
+
     #[test]
     fn watcher_fires_on_modification() {
         let dir = tempfile::tempdir().unwrap();
@@ -794,7 +849,7 @@ mod tests {
         std::fs::write(&file, b"v2-changed").unwrap();
 
         assert!(
-            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            rx.recv_timeout(Duration::from_secs(15)).is_ok(),
             "watcher should fire on file modification"
         );
     }

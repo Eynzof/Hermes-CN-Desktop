@@ -273,7 +273,9 @@ export function PageRenderer({
     return injectConsoleBridgeIntoHtml(themed);
   }, [htmlContent, isJsx, jsxCompileState.html, jsxCompileState.key, jsxSourceKey, sandboxUrl]);
 
-  const inline = useInlinePreview(iframeRef, fallbackSrcDoc, sandboxInfo?.baseUrl, Boolean(slug));
+  const inline = useInlinePreview(iframeRef, fallbackSrcDoc, sandboxInfo?.baseUrl, Boolean(slug) && !isJsx);
+  // Never run desktop JSX under the main document's inherited script policy while the shell loads.
+  const needsJsxShell = isJsx && typeof window !== "undefined" && Boolean(window.hermesDesktop?.artifactSandboxInfo);
   const iframeLoadedRef = useRef(false);
   const useWebappPreviewShell = !sandboxUrl && !isJsx && runtime.isGatewayWebapp() && Boolean(fallbackSrcDoc);
   const webappPreviewUrl = useWebappPreviewShell
@@ -736,7 +738,7 @@ export function PageRenderer({
             data-viewport={viewport}
             title={title}
             src={sandboxUrl ?? inline?.url ?? webappPreviewUrl ?? undefined}
-            srcDoc={sandboxUrl || inline || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
+            srcDoc={sandboxUrl || inline || needsJsxShell || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
             sandbox={ARTIFACT_IFRAME_SANDBOX}
             referrerPolicy="no-referrer"
             onLoad={handleIframeLoad}

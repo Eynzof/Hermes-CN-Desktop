@@ -15,9 +15,16 @@ function getNativeWindowOpen(): NativeWindowOpen | null {
 
 let previewOrigin: string | undefined;
 
-export function setPreviewOrigin(base: string): void {
-  const url = new URL(base);
-  if (url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port) previewOrigin = url.origin;
+export function setPreviewOrigin(base: string): string | null {
+  try {
+    const url = new URL(base);
+    if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port) return null;
+    previewOrigin = url.origin;
+    return previewOrigin;
+  } catch {
+    // A malformed bridge response must not clear the last known sandbox guard.
+    return null;
+  }
 }
 
 function isPreviewLink(raw: string | URL | null | undefined): boolean {
