@@ -208,17 +208,24 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       return () => window.cancelAnimationFrame(frame);
     }, [active]);
 
-    const writeRaw = useCallback((data: string) => {
+    const sendInput = useCallback((data: string) => {
       const id = terminalIdRef.current;
       const engine = engineRef.current;
       if (!id || !engine) return;
-      engine.focus();
       void terminalBridge.write({ terminalId: id, data }).catch((err) => {
+        // Closing a PTY cancels queued writes. Do not mark a replacement tab as failed.
+        if (engineRef.current !== engine || terminalIdRef.current !== id) return;
         const message = err instanceof Error ? err.message : String(err);
         callbacksRef.current.onError?.(message);
         setStatus("error");
       });
     }, []);
+
+    const writeRaw = useCallback((data: string) => {
+      if (!terminalIdRef.current) return;
+      engineRef.current?.focus();
+      sendInput(data);
+    }, [sendInput]);
 
     const insertDroppedPaths = useCallback(
       (paths: readonly string[]) => {
@@ -346,13 +353,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
         // Keep OSC 10/11 replies disabled until attach replay chunks drain through xterm.
         oscColorReplyEnabled: false,
         onData: (data) => {
-          const id = terminalIdRef.current;
-          if (!id || !sessionAlive) return;
-          void terminalBridge.write({ terminalId: id, data }).catch((err) => {
-            const message = err instanceof Error ? err.message : String(err);
-            callbacksRef.current.onError?.(message);
-            setStatus("error");
-          });
+          if (sessionAlive) sendInput(data);
         },
         onResize: (cols, rows) => {
           const id = terminalIdRef.current;
@@ -508,7 +509,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       };
       // Palette & fontSize hot-swap via setters; callbacks live in callbacksRef.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [mountAttachId, purpose, showBanner]);
+    }, [mountAttachId, purpose, showBanner, sendInput]);
 
     const handleDragEnter = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
       const types = Array.from(event.dataTransfer?.types ?? []);

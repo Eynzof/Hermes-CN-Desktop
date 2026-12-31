@@ -125,31 +125,37 @@ impl History {
 #[derive(Default)]
 struct Batch {
     data: String,
-    deadline: Option<Instant>,
+    // The first readable bytes after idle go straight to the webview. Only
+    // subsequent reads inside this window wait for a coalesced trailing frame.
+    next_emit: Option<Instant>,
 }
 
 impl Batch {
     fn push(&mut self, mut text: &str, now: Instant, emit: &mut impl FnMut(String)) {
         while !text.is_empty() {
-            self.deadline.get_or_insert(now + BATCH_WINDOW);
             let room = BATCH_BYTES - self.data.len();
             let split = text.floor_char_boundary(room.min(text.len()));
             self.data.push_str(&text[..split]);
             text = &text[split..];
-            if self.data.len() == BATCH_BYTES || !text.is_empty() {
-                self.flush(emit);
+            if self.data.len() == BATCH_BYTES
+                || !text.is_empty()
+                || self.next_emit.is_none_or(|t| now >= t)
+            {
+                self.flush(now, emit);
             }
         }
     }
 
     fn remaining(&self, now: Instant) -> Option<Duration> {
-        self.deadline
-            .map(|deadline| deadline.saturating_duration_since(now))
+        if self.data.is_empty() {
+            return None;
+        }
+        self.next_emit.map(|t| t.saturating_duration_since(now))
     }
 
-    fn flush(&mut self, emit: &mut impl FnMut(String)) {
-        self.deadline = None;
+    fn flush(&mut self, now: Instant, emit: &mut impl FnMut(String)) {
         if !self.data.is_empty() {
+            self.next_emit = Some(now + BATCH_WINDOW);
             emit(std::mem::take(&mut self.data));
         }
     }
@@ -208,17 +214,17 @@ pub(super) fn pump(
         }
         let remaining = batch.remaining(now).unwrap_or(CHILD_POLL);
         if remaining.is_zero() {
-            batch.flush(&mut |s| emit(Output::Data(s)));
+            batch.flush(Instant::now(), &mut |s| emit(Output::Data(s)));
             continue;
         }
         match rx.recv_timeout(remaining) {
             Ok(Ok(data)) => batch.push(&data, Instant::now(), &mut |s| emit(Output::Data(s))),
             Ok(Err(error)) => {
-                batch.flush(&mut |s| emit(Output::Data(s)));
+                batch.flush(Instant::now(), &mut |s| emit(Output::Data(s)));
                 emit(Output::Error(error.to_string()));
             }
             Err(RecvTimeoutError::Timeout) => {
-                batch.flush(&mut |s| emit(Output::Data(s)));
+                batch.flush(Instant::now(), &mut |s| emit(Output::Data(s)));
                 // A descendant may have inherited the slave. After the shell
                 // exits, finish the session once queued output has drained.
                 if status.is_ready() && remaining == CHILD_POLL {
@@ -228,7 +234,7 @@ pub(super) fn pump(
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    batch.flush(&mut |s| emit(Output::Data(s)));
+    batch.flush(Instant::now(), &mut |s| emit(Output::Data(s)));
     // EOF and process exit may arrive in either order. Don't hold a session
     // lock across wait(): close/shutdown must still be able to kill the child.
     loop {
@@ -295,6 +301,30 @@ mod tests {
     }
 
     #[test]
+    fn idle_echo_is_immediate_and_a_burst_keeps_the_first_deadline() {
+        let mut batch = Batch::default();
+        let mut frames = Vec::new();
+        let start = Instant::now();
+        batch.push("h", start, &mut |s| frames.push(s));
+        assert_eq!(frames, vec!["h"]);
+        assert_eq!(batch.remaining(start), None);
+
+        for ms in 1..16 {
+            batch.push("中", start + Duration::from_millis(ms), &mut |s| {
+                frames.push(s)
+            });
+        }
+        assert_eq!(frames.len(), 1);
+        assert_eq!(batch.remaining(start + BATCH_WINDOW), Some(Duration::ZERO));
+        batch.flush(start + BATCH_WINDOW, &mut |s| frames.push(s));
+        assert_eq!(frames[1], "中".repeat(15));
+
+        batch.push("e", start + BATCH_WINDOW * 3, &mut |s| frames.push(s));
+        assert_eq!(frames[2], "e");
+        assert_eq!(batch.remaining(start + BATCH_WINDOW * 3), None);
+    }
+
+    #[test]
     fn batch_flushes_on_first_deadline_or_size_without_splitting_utf8() {
         let mut batch = Batch::default();
         let start = Instant::now();
@@ -310,14 +340,15 @@ mod tests {
             batch.remaining(start + Duration::from_millis(16)),
             Some(Duration::ZERO)
         );
-        batch.flush(&mut emit);
+        batch.flush(start + BATCH_WINDOW, &mut emit);
         let large = "x".repeat(16 * 1024 - 1) + "🌍" + &"y".repeat(16 * 1024);
-        batch.push(&large, start, &mut emit);
-        batch.flush(&mut emit);
-        assert_eq!(frames[0], "中a");
-        assert_eq!(frames[1].len(), 16 * 1024 - 1);
-        assert_eq!(frames[2].len(), 16 * 1024);
-        assert_eq!(frames[1..].concat(), large);
+        batch.push(&large, start + BATCH_WINDOW, &mut emit);
+        batch.flush(start + BATCH_WINDOW, &mut emit);
+        assert_eq!(frames[0], "中");
+        assert_eq!(frames[1], "a");
+        assert_eq!(frames[2].len(), 16 * 1024 - 1);
+        assert_eq!(frames[3].len(), 16 * 1024);
+        assert_eq!(frames[2..].concat(), large);
         assert_eq!(batch.remaining(start), None);
     }
 }

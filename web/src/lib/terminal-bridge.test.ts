@@ -300,3 +300,57 @@ describe("terminal-bridge (H277b)", () => {
     expect(terminalBridge.isSupported()).toBe(false);
   });
 });
+
+describe("terminalBridge.write ordering", () => {
+  const write = (data: string, terminalId = "a") => terminalBridge.write({ terminalId, data });
+
+  it("sends the first key immediately and coalesces only queued writes to the same PTY", async () => {
+    let release!: (ok: boolean) => void;
+    const held = new Promise<boolean>((resolve) => { release = resolve; });
+    const terminalWrite = vi.fn(async (_input: { data: string; terminalId: string }) => true)
+      .mockReturnValueOnce(held);
+    Object.defineProperty(window, "hermesDesktop", { configurable: true, value: { terminalWrite } });
+
+    const first = write("h");
+    const rest = Array.from("ermes\r中文🌎".repeat(100), (s) => write(s));
+    await write("ls", "b");
+    const beforeRelease = terminalWrite.mock.calls.map(([input]) => input);
+    release(true);
+    await Promise.all([first, ...rest]);
+    expect(beforeRelease).toEqual([
+      { terminalId: "a", data: "h" },
+      { terminalId: "b", data: "ls" },
+    ]);
+    expect(terminalWrite).toHaveBeenCalledTimes(3);
+    expect(terminalWrite.mock.calls[2]?.[0]).toEqual({ terminalId: "a", data: "ermes\r中文🌎".repeat(100) });
+  });
+
+  it.each(["reject", "false"])("reports %s and never sends a queued Enter after a failed prefix", async (reason) => {
+    const terminalWrite = vi.fn(async () => true).mockImplementationOnce(async () => {
+      if (reason === "reject") throw new Error("write failed");
+      return false;
+    });
+    Object.defineProperty(window, "hermesDesktop", { configurable: true, value: { terminalWrite } });
+
+    const results = await Promise.allSettled([write("prefix"), write("\r")]);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(terminalWrite).toHaveBeenCalledTimes(1);
+    await expect(write("next")).resolves.toBe(true);
+    expect(terminalWrite).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels pending input on explicit close without waiting on a blocked writer", async () => {
+    let release!: (ok: boolean) => void;
+    const terminalWrite = vi.fn(async () => true)
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => { release = resolve; }));
+    const terminalClose = vi.fn(async () => true);
+    Object.defineProperty(window, "hermesDesktop", { configurable: true, value: { terminalWrite, terminalClose } });
+    const first = write("one");
+    const next = write("two");
+    await terminalBridge.close({ terminalId: "a" });
+    release(true);
+    await first;
+    await expect(next).rejects.toThrow();
+    expect(terminalWrite).toHaveBeenCalledTimes(1);
+  });
+});

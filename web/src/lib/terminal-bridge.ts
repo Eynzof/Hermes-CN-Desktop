@@ -79,6 +79,46 @@ function hasNativeTauriRuntime(): boolean {
   return Boolean(window.__TAURI_INTERNALS__) || runtime.platform === "tauri";
 }
 
+interface WriteQueue {
+  tail?: Promise<boolean>;
+  pending?: { terminalId: string; data: string };
+}
+
+// One IPC in flight per PTY, shared by keyboard, paste, OSC replies and command
+// actions across remounts. The Rust mutex only orders requests once they arrive.
+const writers = new Map<string, WriteQueue>();
+const MAX_COALESCED_CHARS = 16 * 1024;
+
+function writeInOrder({ terminalId, data }: { terminalId: string; data: string }): Promise<boolean> {
+  const queue: WriteQueue = writers.get(terminalId) ?? {};
+  if (queue.pending && queue.tail && queue.pending.data.length + data.length <= MAX_COALESCED_CHARS) {
+    queue.pending.data += data;
+    return queue.tail;
+  }
+
+  writers.set(terminalId, queue);
+  const input = { terminalId, data };
+  const send = async () => {
+    if (writers.get(terminalId) !== queue) throw new Error("终端会话已关闭。");
+    if (queue.pending === input) queue.pending = undefined;
+    const desktop = getDesktopBridge();
+    const ok = desktop?.terminalWrite
+      ? await desktop.terminalWrite(input)
+      : await invokeCommand<boolean>("terminal_write", { input });
+    if (!ok) throw new Error("写入终端失败。");
+    return true;
+  };
+
+  // No timer on the first key. Reject the entire unsent suffix on failure:
+  // in particular, an Enter must never execute a partially written command.
+  if (queue.tail) queue.pending = input;
+  const done = (queue.tail ? queue.tail.then(send) : send()).finally(() => {
+    if (queue.tail === done && writers.get(terminalId) === queue) writers.delete(terminalId);
+  });
+  queue.tail = done;
+  return done;
+}
+
 export const terminalBridge: TerminalBridgeApi = {
   isSupported(): boolean {
     if (typeof window === "undefined") return false;
@@ -132,14 +172,8 @@ export const terminalBridge: TerminalBridgeApi = {
 
   async write(input: { terminalId: string; data: string }): Promise<boolean> {
     if (isDemoMode()) return false;
-    const desktop = getDesktopBridge();
-    if (desktop?.terminalWrite) {
-      return desktop.terminalWrite(input);
-    }
-    if (hasNativeTauriRuntime()) {
-      return invokeCommand<boolean>("terminal_write", { input });
-    }
-    return false;
+    if (!getDesktopBridge()?.terminalWrite && !hasNativeTauriRuntime()) return false;
+    return writeInOrder(input);
   },
 
   async resize(input: { terminalId: string; cols: number; rows: number }): Promise<boolean> {
@@ -155,6 +189,7 @@ export const terminalBridge: TerminalBridgeApi = {
   },
 
   async close(input: { terminalId: string }): Promise<boolean> {
+    writers.delete(input.terminalId);
     if (isDemoMode()) return false;
     const desktop = getDesktopBridge();
     if (desktop?.terminalClose) {
