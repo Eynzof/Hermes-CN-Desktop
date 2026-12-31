@@ -202,7 +202,14 @@ pub fn read_attachment_data_url(
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let bytes = bounded_bytes(selected.file, FILE_DATA_URL_MAX_BYTES)?;
+    let bytes = bounded_bytes(selected.file, FILE_DATA_URL_MAX_BYTES).map_err(|err| {
+        if crate::image_transcode::is_heic_extension(&ext) && err.to_string().contains("文件过大")
+        {
+            AppError::InvalidRequest(crate::image_transcode::HEIC_TOO_LARGE_ERROR.into())
+        } else {
+            err
+        }
+    })?;
     if let Some(transcoded) = crate::image_transcode::transcode_non_web_image_for_upload(
         &bytes,
         &ext,
@@ -952,6 +959,70 @@ mod h310_regressions {
             msg.contains("HEIC") && msg.contains("JPG/PNG"),
             "expected readable Chinese HEIC error, got: {msg}"
         );
+    }
+
+    #[test]
+    fn read_attachment_data_url_reports_heic_too_large_and_skips_mp4_attachments() {
+        use crate::preview_sandbox::PreviewSandboxHandle;
+        use tauri::Manager;
+
+        let state = AppState::new();
+        state.inner.lock().unwrap().preview_sandbox =
+            Some(PreviewSandboxHandle::dummy_for_tests(false));
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let state = app.state::<AppState>();
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Oversized (> 16 MiB) `.heic` must surface HEIC_TOO_LARGE_ERROR instead of generic/unsupported.
+        let big_heic = dir.path().join("48mp_photo.HEIC");
+        {
+            let file = fs::File::create(&big_heic).unwrap();
+            file.set_len(FILE_DATA_URL_MAX_BYTES + 1).unwrap();
+        }
+        capability_registry::grant_attachments(&state, None, [&big_heic]).unwrap();
+        let size_err = read_attachment_data_url(
+            AttachmentInput {
+                path: big_heic.to_string_lossy().into_owned(),
+            },
+            state.clone(),
+        )
+        .unwrap_err();
+        assert!(
+            size_err
+                .to_string()
+                .contains(crate::image_transcode::HEIC_TOO_LARGE_ERROR),
+            "expected HEIC_TOO_LARGE_ERROR, got: {size_err}"
+        );
+
+        // 2. `.mp4` attachments (both ftypmp42+hevc and even ftypmif1+heic) must NOT be routed
+        //    through HEIC image transcode.
+        for (name, bytes) in [
+            (
+                "clip_hevc.mp4",
+                b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
+            ),
+            (
+                "weird_box.mp4",
+                b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic".as_slice(),
+            ),
+        ] {
+            let mp4_path = dir.path().join(name);
+            fs::write(&mp4_path, bytes).unwrap();
+            capability_registry::grant_attachments(&state, None, [&mp4_path]).unwrap();
+            let url = read_attachment_data_url(
+                AttachmentInput {
+                    path: mp4_path.to_string_lossy().into_owned(),
+                },
+                state.clone(),
+            )
+            .expect("mp4 attachment should read verbatim without HEIC transcode");
+            assert!(
+                url.starts_with("data:application/octet-stream;base64,"),
+                "unexpected data URL for {name}: {url}"
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]

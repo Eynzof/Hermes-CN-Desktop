@@ -10,6 +10,7 @@ import {
   readImageBytesFromPath,
   uploadAttachmentFile,
 } from "./transport";
+import { hasHeicMagicBytes } from "./heic-image";
 import { resetVersionCheck } from "./version-check";
 import { EXPECTED_BACKEND_VERSION } from "./build-info";
 
@@ -249,6 +250,42 @@ describe("transport · debug-bus integration", () => {
     await expect(readImageBytesFromPath("/Users/enzo/Desktop/IMG_003.HEIC")).rejects.toThrow(
       "当前系统暂不支持直接解码 HEIC 图片，请先转为 JPG/PNG 后重试",
     );
+  });
+
+  it("readImageBytesFromPath preserves size/auth errors for HEIC and disguised-extension HEIC", async () => {
+    const readAttachmentDataUrl = vi.fn()
+      .mockRejectedValueOnce(new Error("请求参数无效：图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试"))
+      .mockRejectedValueOnce(new Error("请求参数无效：文件过大，无法读取"))
+      .mockRejectedValueOnce(new Error("请求地址超出允许范围：预览授权无效或已过期，请重新打开"));
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readAttachmentDataUrl };
+
+    // Disguised `.jpg` carrying HEIC bytes hitting Rust's size ceiling must still surface the error.
+    await expect(readImageBytesFromPath("/Users/enzo/Desktop/disguised.jpg")).rejects.toThrow(
+      "图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试",
+    );
+    // Oversized / expired-grant `.heic` must surface exact size/auth errors instead of falling back to "暂不支持".
+    await expect(readImageBytesFromPath("/Users/enzo/Desktop/48mp.HEIC")).rejects.toThrow(
+      "文件过大，无法读取",
+    );
+    await expect(readImageBytesFromPath("/Users/enzo/Desktop/expired.heif")).rejects.toThrow(
+      "预览授权无效或已过期，请重新打开",
+    );
+  });
+
+  it("hasHeicMagicBytes rejects MIAF-AVIF and ISO-BMFF video/audio containers", () => {
+    const enc = (s: string) => new TextEncoder().encode(s);
+    const ftyp = (major: string, compat: string) =>
+      new Uint8Array([0, 0, 0, 16 + compat.length, ...enc("ftyp"), ...enc(major), 0, 0, 0, 0, ...enc(compat)]);
+
+    expect(hasHeicMagicBytes(ftyp("heic", "mif1heic"))).toBe(true);
+    expect(hasHeicMagicBytes(ftyp("miaf", "mif1heic"))).toBe(true);
+    expect(hasHeicMagicBytes(ftyp("miaf", "avifmif1"))).toBe(false);
+    expect(hasHeicMagicBytes(ftyp("miaf", "mif1avis"))).toBe(false);
+    expect(hasHeicMagicBytes(ftyp("mp42", "mp42hevc"))).toBe(false);
+    expect(hasHeicMagicBytes(ftyp("isom", "isomhevc"))).toBe(false);
+    expect(hasHeicMagicBytes(ftyp("qt  ", "qt  hevc"))).toBe(false);
+    expect(hasHeicMagicBytes(ftyp("M4V ", "M4V hevc"))).toBe(false);
+    expect(hasHeicMagicBytes(ftyp("M4A ", "M4A mif1"))).toBe(false);
   });
 
   it("fetchMediaDataUrl loads an encoded gateway image path", async () => {

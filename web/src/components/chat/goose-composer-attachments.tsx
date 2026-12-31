@@ -341,6 +341,19 @@ export function AttachmentTray({
       return changed ? next : prev;
     });
 
+    const activeAttachmentIds = new Set(attachments.map((item) => item.id));
+    setFailedThumbKeys((prev) => {
+      let changed = false;
+      const next: Record<string, true> = {};
+      for (const k of Object.keys(prev)) {
+        const sep = k.indexOf(":");
+        const id = sep >= 0 ? k.slice(0, sep) : k;
+        if (activeAttachmentIds.has(id)) next[k] = true;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+
     if (!pending.length) return;
     for (const entry of pending) {
       requestedKeysRef.current.add(entry.cacheKey);

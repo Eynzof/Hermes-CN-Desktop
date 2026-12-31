@@ -52,14 +52,18 @@ pub(crate) fn is_heic_extension(ext: &str) -> bool {
 
 /// Sniff an ISO-BMFF `ftyp` header for HEIC / HEIF brands.
 ///
-/// Explicitly excludes AVIF (`avif` / `avis` major brands), which often carry
-/// `mif1` in their compatible brand list.
+/// Scans the full `ftyp` brand list and explicitly rejects:
+/// - AVIF (`avif` / `avis` in either major or compatible brands, including `miaf` major brand)
+/// - Common ISO-BMFF video/audio containers (`mp41`, `mp42`, `isom`, `iso2`, `qt  `, `M4V `, `M4A `)
 pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
     if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
         return false;
     }
     let major = &bytes[8..12];
-    if matches!(major, b"avif" | b"avis") {
+    if matches!(
+        major,
+        b"avif" | b"avis" | b"mp41" | b"mp42" | b"isom" | b"iso2" | b"qt  " | b"M4V " | b"M4A "
+    ) {
         return false;
     }
     let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
@@ -83,22 +87,55 @@ pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
                 | b"hevs"
         )
     };
-    if is_heic_brand(major) {
-        return true;
-    }
+    let mut has_heic_brand = is_heic_brand(major);
     let mut offset = 16;
     while offset + 4 <= scan_end {
-        if is_heic_brand(&bytes[offset..offset + 4]) {
-            return true;
+        let brand = &bytes[offset..offset + 4];
+        if matches!(brand, b"avif" | b"avis") {
+            return false;
+        }
+        if is_heic_brand(brand) {
+            has_heic_brand = true;
         }
         offset += 4;
     }
-    false
+    has_heic_brand
+}
+
+fn is_image_or_empty_extension(ext: &str) -> bool {
+    let trimmed = ext.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        return true;
+    }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "apng"
+            | "avif"
+            | "bmp"
+            | "gif"
+            | "heic"
+            | "heif"
+            | "ico"
+            | "jpeg"
+            | "jpg"
+            | "png"
+            | "svg"
+            | "tif"
+            | "tiff"
+            | "webp"
+    )
 }
 
 /// Returns true when the payload should go through HEIC/HEIF transcoding.
+///
+/// Only sniffs ISO-BMFF magic bytes when the extension is empty or a known image
+/// extension so non-image attachments (such as `.mp4` / `.mov`) are never routed
+/// into image transcoding.
 pub(crate) fn is_heic_candidate(bytes: &[u8], ext: &str) -> bool {
-    is_heic_extension(ext) || is_heic_isobmff(bytes)
+    if is_heic_extension(ext) {
+        return true;
+    }
+    is_image_or_empty_extension(ext) && is_heic_isobmff(bytes)
 }
 
 #[cfg_attr(
@@ -163,7 +200,7 @@ fn transcode_heic_with_preference(
         return Err(AppError::InvalidRequest(HEIC_TOO_LARGE_ERROR.into()));
     }
 
-    let transcoded = platform_transcode_heic(bytes, preference)?;
+    let transcoded = platform_transcode_heic(bytes, preference, max_output_bytes)?;
     if transcoded.bytes.is_empty() {
         return Err(AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()));
     }
@@ -176,18 +213,19 @@ fn transcode_heic_with_preference(
 fn platform_transcode_heic(
     bytes: &[u8],
     preference: TranscodeOutputPreference,
+    max_output_bytes: usize,
 ) -> AppResult<TranscodedImage> {
     #[cfg(target_os = "macos")]
     {
-        macos::transcode_heic(bytes, preference)
+        macos::transcode_heic(bytes, preference, max_output_bytes)
     }
     #[cfg(target_os = "windows")]
     {
-        windows_wic::transcode_heic(bytes, preference)
+        windows_wic::transcode_heic(bytes, preference, max_output_bytes)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (bytes, preference);
+        let _ = (bytes, preference, max_output_bytes);
         Err(AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into()))
     }
 }
@@ -199,11 +237,12 @@ mod macos {
 
     use super::{
         validate_dimensions, TranscodeOutputPreference, TranscodedImage, HEIC_DECODE_FAILED_ERROR,
-        JPEG_QUALITY,
+        HEIC_TOO_LARGE_ERROR, JPEG_QUALITY,
     };
     use crate::error::{AppError, AppResult};
 
     type CFIndex = isize;
+    type CFTypeID = usize;
     type CFTypeRef = *const c_void;
     type CFAllocatorRef = *const c_void;
     type CFDataRef = *const c_void;
@@ -227,6 +266,9 @@ mod macos {
         static kCFTypeDictionaryValueCallBacks: c_void;
 
         fn CFRelease(cf: CFTypeRef);
+        fn CFGetTypeID(cf: CFTypeRef) -> CFTypeID;
+        fn CFNumberGetTypeID() -> CFTypeID;
+        fn CFBooleanGetTypeID() -> CFTypeID;
         fn CFDataCreate(allocator: CFAllocatorRef, bytes: *const u8, length: CFIndex) -> CFDataRef;
         fn CFDataCreateMutable(allocator: CFAllocatorRef, capacity: CFIndex) -> CFMutableDataRef;
         fn CFDataGetLength(the_data: CFDataRef) -> CFIndex;
@@ -382,8 +424,8 @@ mod macos {
                 keys.as_ptr(),
                 values.as_ptr(),
                 keys.len() as CFIndex,
-                &kCFTypeDictionaryKeyCallBacks as *const c_void,
-                &kCFTypeDictionaryValueCallBacks as *const c_void,
+                ptr::addr_of!(kCFTypeDictionaryKeyCallBacks),
+                ptr::addr_of!(kCFTypeDictionaryValueCallBacks),
             )
         };
         CfOwned::new(ptr)
@@ -391,7 +433,7 @@ mod macos {
 
     fn dict_i64(dict: CFDictionaryRef, key: CFStringRef) -> Option<i64> {
         let val = unsafe { CFDictionaryGetValue(dict, key) };
-        if val.is_null() {
+        if val.is_null() || unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
             return None;
         }
         let mut out = 0i64;
@@ -407,7 +449,7 @@ mod macos {
 
     fn dict_bool(dict: CFDictionaryRef, key: CFStringRef) -> Option<bool> {
         let val = unsafe { CFDictionaryGetValue(dict, key) };
-        if val.is_null() {
+        if val.is_null() || unsafe { CFGetTypeID(val) != CFBooleanGetTypeID() } {
             return None;
         }
         Some(unsafe { CFBooleanGetValue(val) != 0 })
@@ -420,6 +462,7 @@ mod macos {
     pub(super) fn transcode_heic(
         bytes: &[u8],
         preference: TranscodeOutputPreference,
+        max_output_bytes: usize,
     ) -> AppResult<TranscodedImage> {
         let cf_len = CFIndex::try_from(bytes.len()).map_err(|_| decode_err())?;
         let cf_data = CfOwned::new(unsafe { CFDataCreate(ptr::null(), bytes.as_ptr(), cf_len) })
@@ -524,14 +567,18 @@ mod macos {
         }
 
         let out_len = unsafe { CFDataGetLength(out_data.as_ptr()) };
-        if out_len <= 0 {
+        let byte_len = usize::try_from(out_len).map_err(|_| decode_err())?;
+        if byte_len == 0 {
             return Err(decode_err());
+        }
+        if byte_len > max_output_bytes {
+            return Err(AppError::InvalidRequest(HEIC_TOO_LARGE_ERROR.into()));
         }
         let ptr = unsafe { CFDataGetBytePtr(out_data.as_ptr()) };
         if ptr.is_null() {
             return Err(decode_err());
         }
-        let out_bytes = unsafe { std::slice::from_raw_parts(ptr, out_len as usize) }.to_vec();
+        let out_bytes = unsafe { std::slice::from_raw_parts(ptr, byte_len) }.to_vec();
 
         Ok(TranscodedImage {
             mime,
@@ -622,7 +669,7 @@ mod windows_wic {
 
     use super::{
         validate_dimensions, TranscodeOutputPreference, TranscodedImage, HEIC_DECODE_FAILED_ERROR,
-        HEIC_UNSUPPORTED_ERROR, JPEG_QUALITY,
+        HEIC_TOO_LARGE_ERROR, HEIC_UNSUPPORTED_ERROR, JPEG_QUALITY,
     };
     use crate::error::{AppError, AppResult};
 
@@ -733,8 +780,13 @@ mod windows_wic {
     }
 
     fn map_decoder_error(err: &windows_core::Error) -> AppError {
+        const MF_E_TOPO_CODEC_NOT_FOUND: windows_core::HRESULT =
+            windows_core::HRESULT(0xC00D_5212_u32 as i32);
         let code = err.code();
-        if code == WINCODEC_ERR_COMPONENTNOTFOUND || code == WINCODEC_ERR_UNKNOWNIMAGEFORMAT {
+        if code == WINCODEC_ERR_COMPONENTNOTFOUND
+            || code == WINCODEC_ERR_UNKNOWNIMAGEFORMAT
+            || code == MF_E_TOPO_CODEC_NOT_FOUND
+        {
             AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into())
         } else {
             AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into())
@@ -744,6 +796,7 @@ mod windows_wic {
     pub(super) fn transcode_heic(
         bytes: &[u8],
         preference: TranscodeOutputPreference,
+        max_output_bytes: usize,
     ) -> AppResult<TranscodedImage> {
         let _com = ComGuard::init()?;
 
@@ -765,8 +818,7 @@ mod windows_wic {
         }
         .map_err(|e| map_decoder_error(&e))?;
 
-        let frame = unsafe { decoder.GetFrame(0) }
-            .map_err(|_| AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()))?;
+        let frame = unsafe { decoder.GetFrame(0) }.map_err(|e| map_decoder_error(&e))?;
 
         let (mut width, mut height) = (0u32, 0u32);
         unsafe { frame.GetSize(&mut width, &mut height) }
@@ -872,7 +924,7 @@ mod windows_wic {
         unsafe { frame_encode.SetPixelFormat(&mut negotiated_fmt) }
             .map_err(|_| AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()))?;
         unsafe { frame_encode.WriteSource(&*converter, ptr::null()) }
-            .map_err(|_| AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()))?;
+            .map_err(|e| map_decoder_error(&e))?;
         unsafe { frame_encode.Commit() }
             .map_err(|_| AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()))?;
         unsafe { encoder.Commit() }
@@ -885,6 +937,9 @@ mod windows_wic {
             .map_err(|_| AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()))?;
         if byte_len == 0 {
             return Err(AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()));
+        }
+        if byte_len > max_output_bytes {
+            return Err(AppError::InvalidRequest(HEIC_TOO_LARGE_ERROR.into()));
         }
 
         let hglobal = unsafe { GetHGlobalFromStream(&out_stream) }
@@ -926,13 +981,47 @@ mod tests {
             assert!(is_heic_isobmff(header), "expected HEIC for {header:?}");
         }
 
-        // AVIF with `mif1` compatible brand MUST NOT be misclassified as HEIC.
+        // AVIF with `mif1` compatible brand (both major=avif and major=miaf) MUST NOT match HEIC.
         assert!(!is_heic_isobmff(
             b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf"
         ));
         assert!(!is_heic_isobmff(
             b"\x00\x00\x00\x1cftypavis\x00\x00\x00\x00avismsf1miaf"
         ));
+        assert!(!is_heic_isobmff(
+            b"\x00\x00\x00\x1cftypmiaf\x00\x00\x00\x00avifmif1heic"
+        ));
+        assert!(!is_heic_isobmff(
+            b"\x00\x00\x00\x1cftypmiaf\x00\x00\x00\x00mif1avisheic"
+        ));
+
+        // Common MP4 / MOV / M4V / M4A containers whose compatible brands include `hevc`/`mif1`
+        // MUST NOT be misclassified as HEIC.
+        for video_header in [
+            b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
+            b"\x00\x00\x00\x1cftypmp41\x00\x00\x00\x00mp41hevcisom".as_slice(),
+            b"\x00\x00\x00\x1cftypisom\x00\x00\x00\x00isomhevcmp41".as_slice(),
+            b"\x00\x00\x00\x1cftypiso2\x00\x00\x00\x00iso2hevcmp41".as_slice(),
+            b"\x00\x00\x00\x1cftypqt  \x00\x00\x00\x00qt  hevcmif1".as_slice(),
+            b"\x00\x00\x00\x1cftypM4V \x00\x00\x00\x00M4V hevcmp42".as_slice(),
+            b"\x00\x00\x00\x1cftypM4A \x00\x00\x00\x00M4A mif1mp42".as_slice(),
+        ] {
+            assert!(
+                !is_heic_isobmff(video_header),
+                "expected non-HEIC for video/audio container {video_header:?}"
+            );
+        }
+
+        // Extension gating: non-image attachments (e.g. `.mp4`/`.mov`) must never trigger
+        // magic-byte HEIC transcode, while empty/image extensions still detect disguised HEIC.
+        let heic_magic = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic";
+        assert!(!is_heic_candidate(heic_magic, "mp4"));
+        assert!(!is_heic_candidate(heic_magic, "mov"));
+        assert!(!is_heic_candidate(heic_magic, "bin"));
+        assert!(is_heic_candidate(heic_magic, ""));
+        assert!(is_heic_candidate(heic_magic, "jpg"));
+        assert!(is_heic_candidate(b"not-magic", "heic"));
+
         // Non-HEIC formats pass through.
         assert!(!is_heic_isobmff(b"\x89PNG\r\n\x1a\n"));
         assert!(!is_heic_isobmff(b"\xff\xd8\xff\xe0\x00\x10JFIF"));

@@ -831,4 +831,71 @@ describe("HEIC / HEIF auto-transcode in prepareComposerPrompt", () => {
 
     expect(attachImageBytes).not.toHaveBeenCalled();
   });
+
+  it("propagates oversized HEIC errors instead of misreporting unsupported and enforces browser 25 MiB output cap", async () => {
+    const attachImageBytes = vi.fn();
+    const readImageBytes = vi.fn(async () => {
+      throw new Error("图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试");
+    });
+
+    await expect(
+      prepareComposerPrompt(
+        "s1",
+        {
+          text: "发大图",
+          attachments: [{
+            id: "big-heic",
+            source: "path",
+            path: "/Users/enzo/Photos/48MP.HEIC",
+            name: "48MP.HEIC",
+            kind: "image",
+            status: "ready",
+          }],
+        },
+        {
+          attachImage: vi.fn(),
+          attachImageBytes,
+          canonicalGateway: true,
+          readImageBytes,
+          detectDroppedPath: vi.fn(),
+        },
+      ),
+    ).rejects.toThrow("图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试");
+    expect(attachImageBytes).not.toHaveBeenCalled();
+
+    // Browser HEIC transcode exceeding 25 MiB output cap must reject with HEIC_TOO_LARGE_ERROR.
+    const hugeBase64 = "A".repeat(34_952_540); // > 25 MiB decoded bytes
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 4, height: 2, close: vi.fn() })));
+    vi.stubGlobal("document", {
+      createElement: vi.fn(() => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage: vi.fn() }),
+        toDataURL: () => `data:image/jpeg;base64,${hugeBase64}`,
+      })),
+    });
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99])], "huge.heic", {
+      type: "image/heic",
+    });
+
+    await expect(
+      prepareComposerPrompt(
+        "s1",
+        {
+          text: "浏览器大图",
+          attachments: [{
+            id: "b-huge",
+            source: "browser",
+            file: heicFile,
+            name: "huge.heic",
+            kind: "image",
+            status: "ready",
+            mimeType: "image/heic",
+          }],
+        },
+        { attachImage: vi.fn(), attachImageBytes, detectDroppedPath: vi.fn() },
+      ),
+    ).rejects.toThrow("图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试");
+    expect(attachImageBytes).not.toHaveBeenCalled();
+  });
 });

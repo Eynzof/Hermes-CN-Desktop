@@ -7,6 +7,18 @@ const HEIC_EXTENSION_RE = /\.(?:heic|heif)$/i;
 const HEIC_MIME_RE = /^image\/hei[cf](?:-sequence)?$/i;
 const MAX_BROWSER_HEIC_DIMENSION = 16_384;
 const MAX_BROWSER_HEIC_PIXELS = 100_000_000;
+const MAX_BROWSER_HEIC_OUTPUT_BYTES = 25 * 1024 * 1024;
+const NON_HEIC_MAJOR_BRANDS = new Set([
+  "avif",
+  "avis",
+  "mp41",
+  "mp42",
+  "isom",
+  "iso2",
+  "qt  ",
+  "M4V ",
+  "M4A ",
+]);
 const HEIC_BRANDS = new Set([
   "heic",
   "heix",
@@ -50,18 +62,20 @@ function asciiFourCC(bytes: Uint8Array, offset: number): string {
 export function hasHeicMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.length < 12 || asciiFourCC(bytes, 4) !== "ftyp") return false;
   const major = asciiFourCC(bytes, 8);
-  if (major === "avif" || major === "avis") return false;
+  if (NON_HEIC_MAJOR_BRANDS.has(major)) return false;
   const boxSize =
     (((bytes[0] ?? 0) << 24) >>> 0) +
     ((bytes[1] ?? 0) << 16) +
     ((bytes[2] ?? 0) << 8) +
     (bytes[3] ?? 0);
   const scanEnd = Math.min(bytes.length, 64, boxSize >= 12 ? boxSize : bytes.length);
-  if (HEIC_BRANDS.has(major)) return true;
+  let hasHeicBrand = HEIC_BRANDS.has(major);
   for (let offset = 16; offset + 4 <= scanEnd; offset += 4) {
-    if (HEIC_BRANDS.has(asciiFourCC(bytes, offset))) return true;
+    const brand = asciiFourCC(bytes, offset);
+    if (brand === "avif" || brand === "avis") return false;
+    if (HEIC_BRANDS.has(brand)) hasHeicBrand = true;
   }
-  return false;
+  return hasHeicBrand;
 }
 
 export function parseDataUrlImage(
@@ -107,13 +121,13 @@ function readIpcErrorText(failure: unknown): string {
 
 export function extractHeicIpcError(failure: unknown, path: string): Error | null {
   const cleaned = readIpcErrorText(failure)
-    .replace(/^(?:请求参数无效|文件操作失败)：/, "")
+    .replace(/^(?:请求参数无效|文件操作失败|请求地址超出允许范围)：/, "")
     .trim();
   if (!cleaned) return null;
-  if (/(?:HEIC|HEIF|转码|解码)/i.test(cleaned)) {
+  if (/(?:HEIC|HEIF|转码|解码|图片尺寸或体积过大)/i.test(cleaned)) {
     return new Error(cleaned);
   }
-  if (isHeicPath(path) && /图片尺寸或体积过大/.test(cleaned)) {
+  if (isHeicPath(path) && /(?:文件过大|授权无效|已过期)/.test(cleaned)) {
     return new Error(cleaned);
   }
   return null;
@@ -274,6 +288,9 @@ export async function transcodeBrowserHeicFile(file: File): Promise<{
         type: targetMime,
         ...(targetMime === "image/jpeg" ? { quality: 0.9 } : {}),
       });
+      if (blob.size > MAX_BROWSER_HEIC_OUTPUT_BYTES) {
+        throw new Error(HEIC_TOO_LARGE_ERROR);
+      }
       const outMime = blob.type === "image/png" ? "image/png" : "image/jpeg";
       const b64 = uint8ToBase64(new Uint8Array(await blob.arrayBuffer()));
       dataUrl = b64 ? `data:${outMime};base64,${b64}` : "";
@@ -287,6 +304,14 @@ export async function transcodeBrowserHeicFile(file: File): Promise<{
     }
     const mimeType = match[1]!.toLowerCase() === "image/png" ? "image/png" : "image/jpeg";
     const contentBase64 = match[2]!;
+    const padding = contentBase64.endsWith("==") ? 2 : contentBase64.endsWith("=") ? 1 : 0;
+    const decodedBytes = Math.floor((contentBase64.length * 3) / 4) - padding;
+    if (decodedBytes <= 0) {
+      throw new Error(HEIC_BROWSER_UNSUPPORTED_ERROR);
+    }
+    if (decodedBytes > MAX_BROWSER_HEIC_OUTPUT_BYTES) {
+      throw new Error(HEIC_TOO_LARGE_ERROR);
+    }
     return {
       contentBase64,
       mimeType,

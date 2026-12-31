@@ -518,9 +518,14 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
       status: "ready",
       previewUrl: "blob:heic-unsupported",
     };
-    render(<AttachmentTray attachments={[browserHeic]} onRemove={vi.fn()} />);
+    const { rerender } = render(<AttachmentTray attachments={[browserHeic]} onRemove={vi.fn()} />);
     const brokenImg = screen.getByRole("img", { name: "broken-browser.heic" });
     fireEvent.error(brokenImg);
     expect(screen.queryByRole("img", { name: "broken-browser.heic" })).toBeNull();
+
+    // Removing the attachment prunes failedThumbKeys so a subsequent attachment with the same id/url retries cleanly.
+    rerender(<AttachmentTray attachments={[]} onRemove={vi.fn()} />);
+    rerender(<AttachmentTray attachments={[browserHeic]} onRemove={vi.fn()} />);
+    expect(screen.getByRole("img", { name: "broken-browser.heic" })).toBeTruthy();
   });
 });

@@ -373,7 +373,7 @@ impl MediaGrant {
             [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => "image/tiff",
             [0, 0, 1, 0, ..] if valid_icon(&bytes) => "image/x-icon",
             [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f' | b's', ..] => "image/avif",
-            [_, _, _, _, b'f', b't', b'y', b'p', b'h', b'e', b'i', b'c' | b'x', ..] => "image/heic",
+            _ if crate::image_transcode::is_heic_isobmff(&bytes) => "image/heic",
             _ => return Err(denied()),
         };
         Ok(Self { mime, bytes })
@@ -588,5 +588,38 @@ mod tests {
         reg.expire(Instant::now() + ARTIFACT_TTL);
         assert!(reg.resolve(epoch, &key).is_none());
         assert!(reg.0.len() < 2);
+    }
+
+    #[test]
+    fn media_grant_aligns_heif_brands_and_rejects_miaf_avif_or_video() {
+        for valid_heif in [
+            b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic".as_slice(),
+            b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic".as_slice(),
+            b"\x00\x00\x00\x18ftypmsf1\x00\x00\x00\x00msf1hevc".as_slice(),
+            b"\x00\x00\x00\x18ftypmiaf\x00\x00\x00\x00mif1heic".as_slice(),
+        ] {
+            assert_eq!(
+                MediaGrant::from_bytes(valid_heif.to_vec()).unwrap().mime,
+                "image/heic"
+            );
+        }
+        assert_eq!(
+            MediaGrant::from_bytes(
+                b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf".to_vec()
+            )
+            .unwrap()
+            .mime,
+            "image/avif"
+        );
+        for rejected in [
+            b"\x00\x00\x00\x1cftypmiaf\x00\x00\x00\x00avifmif1heic".as_slice(),
+            b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
+            b"\x00\x00\x00\x1cftypisom\x00\x00\x00\x00isomhevcmp41".as_slice(),
+        ] {
+            assert!(
+                MediaGrant::from_bytes(rejected.to_vec()).is_err(),
+                "expected denied for {rejected:?}"
+            );
+        }
     }
 }
