@@ -457,11 +457,17 @@ function hermesWebDemoPlugin(): Plugin {
     },
     transformIndexHtml(html) {
       if (!enabled) return html;
+      let next = html;
+      const demoBase = process.env.HERMES_WEB_DEMO_BASE?.trim();
+      if (demoBase && demoBase.startsWith("/")) {
+        const normalizedBase = demoBase.endsWith("/") ? demoBase : `${demoBase}/`;
+        next = next.replace('src="./theme-boot.js"', `src="${normalizedBase}theme-boot.js"`);
+      }
       const csp =
         '<meta http-equiv="Content-Security-Policy" content="default-src \'self\' data: blob:; script-src \'self\' \'unsafe-inline\'; style-src \'self\' \'unsafe-inline\'; img-src \'self\' data: blob:; font-src \'self\' data:; connect-src \'self\' data: blob:; media-src \'self\' data: blob:; frame-src \'self\' data: blob:;" />';
-      return html.includes("Content-Security-Policy")
-        ? html
-        : html.replace("</head>", `    ${csp}\n  </head>`);
+      return next.includes("Content-Security-Policy")
+        ? next
+        : next.replace("</head>", `    ${csp}\n  </head>`);
     },
   };
 }

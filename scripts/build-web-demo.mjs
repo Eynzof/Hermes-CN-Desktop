@@ -30,22 +30,26 @@ export function buildWebDemo(argv) {
     options: {
       out: { type: "string" },
       version: { type: "string" },
+      base: { type: "string" },
     },
   });
 
   const outDir = resolve(values.out || join(webRoot, "dist-demo"));
   const distDir = join(webRoot, "dist");
+  const rawBase = (values.base || "./").trim();
+  const base = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
 
   const env = {
     ...process.env,
     HERMES_WEB_DEMO: "1",
     VITE_HERMES_WEB_DEMO: "1",
+    HERMES_WEB_DEMO_BASE: base,
     HERMES_REMOTE_CONFIG_CHANNEL: "",
     ...(values.version ? { HERMES_DESKTOP_APP_VERSION: values.version.trim() } : {}),
   };
 
-  console.log("[build-web-demo] 开始构建社区桌面端纯静态 Web-Embed 包…");
-  execFileSync("pnpm", ["--filter", "@hermes/web", "exec", "vite", "build", "--base=./"], {
+  console.log(`[build-web-demo] 开始构建社区桌面端纯静态 Web-Embed 包（base=${base}）…`);
+  execFileSync("pnpm", ["--filter", "@hermes/web", "exec", "vite", "build", `--base=${base}`], {
     cwd: repoRoot,
     env,
     stdio: "inherit",
