@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Provider as JotaiProvider, createStore, getDefaultStore } from "jotai";
@@ -208,8 +209,8 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     );
 
     // Dirty the draft by changing TTS provider before clicking "试听".
-    const openaiButtons = screen.getAllByRole("button", { name: /OpenAI/ });
-    fireEvent.click(openaiButtons[1]!);
+    const ttsGrid = screen.getByTestId("voice-provider-grid-tts");
+    fireEvent.click(within(ttsGrid).getByRole("button", { name: /OpenAI/ }));
 
     fireEvent.click(screen.getByRole("button", { name: "试听" }));
     await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(1));
@@ -298,8 +299,8 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     );
 
     // Dirty TTS provider + OPENAI_API_KEY on Profile A and click "试听" (triggers config PUT then env PUT).
-    const openaiButtons = screen.getAllByRole("button", { name: /OpenAI/ });
-    fireEvent.click(openaiButtons[1]!);
+    const ttsGrid = screen.getByTestId("voice-provider-grid-tts");
+    fireEvent.click(within(ttsGrid).getByRole("button", { name: /OpenAI/ }));
     fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-profile-a-voice-secret" } });
     fireEvent.click(screen.getByRole("button", { name: "试听" }));
 
@@ -881,8 +882,8 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
 
     // Switch back to OpenAI and type draft, then trigger clear.
-    const openaiBtns = screen.getAllByRole("button", { name: /OpenAI/ });
-    fireEvent.click(openaiBtns[0]!);
+    const sttGrid = screen.getByTestId("voice-provider-grid-stt");
+    fireEvent.click(within(sttGrid).getByRole("button", { name: /OpenAI/ }));
     fireEvent.change(screen.getAllByLabelText("API Key")[0]!, { target: { value: "sk-openai-pending" } });
     fireEvent.click(screen.getByTestId("voice-clear-stt-key"));
 
@@ -898,13 +899,13 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const sttTestBtn = screen.getByRole("button", { name: "测试识别" }) as HTMLButtonElement;
     const xaiProviderBtn = screen.getByRole("button", { name: /xAI Grok STT/ }) as HTMLButtonElement;
     const sttInputPending = screen.getAllByLabelText("API Key")[0] as HTMLInputElement;
-    const autoTtsToggle = screen.getByRole("button", { name: "自动朗读回复" }) as HTMLButtonElement;
+    const autoTtsBtn = screen.getByRole("button", { name: "全部新回复" }) as HTMLButtonElement;
     const maxRecInput = screen.getByLabelText("最长录音时长") as HTMLInputElement;
     expect(ttsTestBtn.disabled).toBe(true);
     expect(sttTestBtn.disabled).toBe(true);
     expect(xaiProviderBtn.disabled).toBe(true);
     expect(sttInputPending.disabled).toBe(true);
-    expect(autoTtsToggle.disabled).toBe(true);
+    expect(autoTtsBtn.disabled).toBe(true);
     expect(maxRecInput.disabled).toBe(true);
     fireEvent.click(ttsTestBtn);
     fireEvent.click(xaiProviderBtn);
@@ -919,5 +920,136 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
 
     await waitFor(() => expect(screen.queryByTestId("voice-clear-stt-key")).toBeNull());
     expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
+  });
+
+  it("H301: saves VOLCENGINE env credentials without leaking redacted masks, shows probe latency receipt, and gracefully degrades on cn.18 404", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const initialConfig = {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    };
+    const initialEnv = {
+      VOLCENGINE_VOICE_APP_ID: {
+        is_set: true,
+        redacted_value: "«redacted:2000...4920»",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+      VOLCENGINE_VOICE_ACCESS_TOKEN: {
+        is_set: true,
+        redacted_value: "«redacted:volc...89ab»",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    };
+    qc.setQueryData(["config", "default"], initialConfig);
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], initialEnv);
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/audio/voice-live/status")) throw new Error("HTTP 404: Not Found");
+      if (path.startsWith("/api/config/schema")) return SCHEMA;
+      if (path.startsWith("/api/config")) return initialConfig;
+      if (path.startsWith("/api/env")) return initialEnv;
+      return {};
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/voice"]}>
+        <JotaiProvider store={store}>
+          <QueryClientProvider client={qc}>
+            <ConfirmProvider>
+              <Routes>
+                <Route path="/voice" element={<VoiceRoute />} />
+                <Route path="/" element={<div data-testid="chat-home-route">CHAT_HOME</div>} />
+              </Routes>
+            </ConfirmProvider>
+          </QueryClientProvider>
+        </JotaiProvider>
+      </MemoryRouter>,
+    );
+
+    // Expand Doubao panel from compact summary
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    expect(screen.getByTestId("doubao-config-drawer")).toBeTruthy();
+    // Legacy cn.18 without engines["doubao-live"] displays gentle downgrade notice
+    expect(await screen.findByTestId("doubao-kernel-downgrade-notice")).toBeTruthy();
+    expect(screen.getByTestId("doubao-kernel-downgrade-notice").textContent).toContain(
+      "当前内核版本暂未开启豆包实时语音接口，升级内核后即可生效",
+    );
+    // Credential statuses never expose raw «redacted:» wrapper
+    expect(screen.getByTestId("doubao-app-id-status").textContent).not.toContain("«redacted:");
+    expect(screen.getByTestId("doubao-token-status").textContent).not.toContain("«redacted:");
+
+    // Pasting redacted sentinels into App ID / Access Token must NEVER write /api/env
+    const appIdInput = screen.getByLabelText("App ID") as HTMLInputElement;
+    const tokenInput = screen.getByLabelText("Access Token") as HTMLInputElement;
+    fireEvent.change(appIdInput, { target: { value: "«redacted:2000...4920»" } });
+    fireEvent.change(tokenInput, { target: { value: "«redacted:***»" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+
+    await waitFor(() => expect(mockPutJSON).toHaveBeenCalledTimes(1));
+    expect(mockPutJSON.mock.calls[0]![0]).toBe("/api/config");
+    expect(mockPutJSON.mock.calls.some((call) => String(call[0]).includes("/api/env"))).toBe(false);
+
+    // Typing real VOLCENGINE_VOICE_APP_ID & VOLCENGINE_VOICE_ACCESS_TOKEN writes each via individual PUT /api/env
+    mockPutJSON.mockClear();
+    fireEvent.change(appIdInput, { target: { value: "2000184920" } });
+    fireEvent.change(tokenInput, { target: { value: "real-volc-token-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+
+    await waitFor(() => expect(mockPutJSON).toHaveBeenCalledTimes(3));
+    expect(mockPutJSON.mock.calls[1]).toEqual([
+      "/api/env",
+      { key: "VOLCENGINE_VOICE_APP_ID", value: "2000184920" },
+      expect.anything(),
+    ]);
+    expect(mockPutJSON.mock.calls[2]).toEqual([
+      "/api/env",
+      { key: "VOLCENGINE_VOICE_ACCESS_TOKEN", value: "real-volc-token-123" },
+      expect.anything(),
+    ]);
+
+    // Connectivity probe returning 404 on legacy cn.18 degrades gracefully without uncaught error
+    mockPostJSON.mockRejectedValueOnce(new Error("HTTP 404: Not Found"));
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+    const receipt404 = await screen.findByTestId("doubao-probe-receipt");
+    expect(receipt404.getAttribute("data-state")).toBe("unsupported");
+    expect(receipt404.textContent).toContain("当前内核版本暂未开启豆包实时语音接口，升级内核后即可生效");
+
+    // Connectivity probe succeeding on new kernel sends strict contract body & renders latency receipt
+    mockPostJSON.mockResolvedValueOnce({
+      ok: true,
+      provider: "doubao",
+      latency_ms: 128,
+      detail: "ok",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+    await waitFor(() => {
+      const okReceipt = screen.getByTestId("doubao-probe-receipt");
+      expect(okReceipt.getAttribute("data-state")).toBe("ok");
+      expect(okReceipt.textContent).toContain("128 ms");
+      expect(okReceipt.textContent).toContain("volc.speech.dialog");
+    });
+    expect(mockPostJSON).toHaveBeenLastCalledWith("/api/audio/probe", {
+      provider: "doubao",
+      capability: "live",
+      resource_id: "volc.speech.dialog",
+      speaker: "zh_female_vv_jupiter_bigtts",
+    });
+
+    // Clicking "进入对话通话" inside Router navigates to chat route
+    fireEvent.click(screen.getByRole("button", { name: "进入对话通话" }));
+    expect(await screen.findByTestId("chat-home-route")).toBeTruthy();
   });
 });

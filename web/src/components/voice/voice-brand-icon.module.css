@@ -1,0 +1,16 @@
+.wrap {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line-soft);
+  color: var(--h-text-2);
+}
+
+.wrap[data-size="16"] {
+  width: 20px;
+  height: 20px;
+}
