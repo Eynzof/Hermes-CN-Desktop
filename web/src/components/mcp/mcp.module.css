@@ -89,7 +89,11 @@
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-rest);
+  box-shadow: none;
+}
+
+.pinBadge {
+  gap: 4px;
 }
 
 .card[data-focused="true"] {

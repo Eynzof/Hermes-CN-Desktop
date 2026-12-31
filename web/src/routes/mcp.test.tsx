@@ -737,3 +737,272 @@ describe("McpRoute local MCP auto-discovery & checkbox import (H240)", () => {
     }
   });
 });
+
+describe("McpRoute pinning badges, card quick toggle, and profile race isolation (H324)", () => {
+  it("loads tools.tool_search config per profile, toggles whole-server direct cleanly with null clear, and preserves sibling entries", async () => {
+    routeMocks.serversByProfile.work = [
+      {
+        name: "github",
+        transport: "http",
+        url: "https://api.githubcopilot.com/mcp/",
+        args: [],
+        env: {},
+        enabled: true,
+      },
+      {
+        name: "docs.v2",
+        transport: "http",
+        url: "https://docs.example/mcp",
+        args: [],
+        env: {},
+        enabled: true,
+      },
+    ];
+
+    let configDoc: Record<string, unknown> = {
+      tools: {
+        tool_search: {
+          exposure: { "docs.v2": "direct", other_srv: "direct" },
+          always_load: [
+            "todo_list",
+            "mcp__github__get_file_contents",
+            "mcp__github__create_issue",
+          ],
+        },
+      },
+    };
+
+    const fetchSpy = vi
+      .spyOn(transport, "fetchJSON")
+      .mockImplementation(async (path) => {
+        if (String(path).startsWith("/api/config")) {
+          return configDoc;
+        }
+        return { servers: routeMocks.serversByProfile.work };
+      });
+    const putSpy = vi
+      .spyOn(transport, "putJSON")
+      .mockImplementation(async (_path, body) => {
+        const patch = (body as { config?: Record<string, unknown> })?.config;
+        const patchTs = (patch?.tools as Record<string, unknown> | undefined)?.tool_search as
+          | Record<string, unknown>
+          | undefined;
+        if (patchTs?.exposure && typeof patchTs.exposure === "object") {
+          const prevTs = (configDoc.tools as Record<string, unknown>).tool_search as Record<
+            string,
+            unknown
+          >;
+          configDoc = {
+            ...configDoc,
+            tools: {
+              tool_search: {
+                ...prevTs,
+                exposure: {
+                  ...(prevTs.exposure as Record<string, unknown>),
+                  ...(patchTs.exposure as Record<string, unknown>),
+                },
+              },
+            },
+          };
+        }
+        return { ok: true };
+      });
+
+    try {
+      renderMcpRoute("work");
+
+      // Badges reflect config immediately before any tool probing
+      expect((await screen.findByTestId("mcp-card-pin-badge-docs.v2")).textContent).toContain(
+        "常驻直调",
+      );
+      expect(screen.getByTestId("mcp-card-pin-badge-github").textContent).toContain("常驻 2 项");
+
+      // Turn OFF whole-server direct on dotted server name `docs.v2`
+      fireEvent.click(screen.getByTestId("mcp-card-pin-toggle-docs.v2"));
+      await waitFor(() => {
+        expect(putSpy).toHaveBeenCalledWith(
+          "/api/config?profile=work",
+          {
+            config: {
+              tools: {
+                tool_search: {
+                  exposure: { "docs.v2": null },
+                },
+              },
+            },
+          },
+          expect.anything(),
+        );
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("mcp-card-pin-badge-docs.v2")).toBeNull();
+      });
+      expect(screen.getByText(/已取消 docs\.v2 整服务常驻直调/)).toBeTruthy();
+
+      // Turn ON whole-server direct on `github` -> badge switches from 「常驻 2 项」 to 「常驻直调」
+      fireEvent.click(screen.getByTestId("mcp-card-pin-toggle-github"));
+      await waitFor(() => {
+        expect(putSpy).toHaveBeenCalledWith(
+          "/api/config?profile=work",
+          {
+            config: {
+              tools: {
+                tool_search: {
+                  exposure: { github: "direct" },
+                },
+              },
+            },
+          },
+          expect.anything(),
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("mcp-card-pin-badge-github").textContent).toContain("常驻直调");
+      });
+      // Pinning-only toggle does not trigger slow stdio reloadMcp
+      expect(routeMocks.reloadMcp).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it("ignores stale whole-server pin toggle completion if activeProfile switches mid-flight", async () => {
+    const fetchSpy = vi.spyOn(transport, "fetchJSON").mockImplementation(async (path) => {
+      if (String(path).startsWith("/api/config")) {
+        return { tools: { tool_search: { exposure: {}, always_load: [] } } };
+      }
+      return { servers: [] };
+    });
+
+    let resolveSlowPut!: (val: { ok: boolean }) => void;
+    const putSpy = vi.spyOn(transport, "putJSON").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowPut = resolve;
+        }),
+    );
+
+    try {
+      const { store } = renderMcpRoute("profile-a");
+      const toggleBtn = (await screen.findByTestId("mcp-card-pin-toggle-srv-a")) as HTMLButtonElement;
+      await waitFor(() => expect(toggleBtn.disabled).toBe(false));
+
+      fireEvent.click(toggleBtn);
+      await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1));
+
+      // Switch to profile-b before profile-a's PUT settles
+      await act(async () => {
+        store.set(activeProfileAtom, "profile-b");
+      });
+      expect(await screen.findByText("srv-b")).toBeTruthy();
+
+      await act(async () => {
+        resolveSlowPut({ ok: true });
+        await Promise.resolve();
+      });
+
+      // Profile B must NOT show Profile A's notice or pin badge
+      expect(screen.queryByText(/srv-a/)).toBeNull();
+      expect(screen.queryByTestId("mcp-card-pin-badge-srv-b")).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it("P2-1 & P1-2: disables sibling card pin toggles while one save is in-flight, rejects ok:false responses, and excludes probed claimed wire names from unprobed siblings", async () => {
+    routeMocks.serversByProfile.work = [
+      {
+        name: "my-app",
+        transport: "http",
+        url: "https://my-app.example/mcp",
+        args: [],
+        env: {},
+        enabled: true,
+      },
+      {
+        name: "my_app",
+        transport: "http",
+        url: "https://my-underscore.example/mcp",
+        args: [],
+        env: {},
+        enabled: true,
+      },
+    ];
+
+    const fetchSpy = vi.spyOn(transport, "fetchJSON").mockImplementation(async (path) => {
+      if (String(path).startsWith("/api/config")) {
+        return {
+          tools: {
+            tool_search: {
+              exposure: {},
+              always_load: ["mcp__my_app__ping"],
+            },
+          },
+        };
+      }
+      return { servers: routeMocks.serversByProfile.work };
+    });
+    const postSpy = vi.spyOn(transport, "postJSON").mockResolvedValue({
+      ok: true,
+      tools: [{ name: "ping", description: "Ping", schema_chars: 400 }],
+    });
+
+    let resolveFirstPut!: (val: { ok: boolean }) => void;
+    const putSpy = vi
+      .spyOn(transport, "putJSON")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstPut = resolve;
+          }),
+      );
+
+    try {
+      renderMcpRoute("work");
+
+      // Before probing: my_app (exact unsanitized) gets the 1 badge, my-app gets none (no double-count)
+      expect((await screen.findByTestId("mcp-card-pin-badge-my_app")).textContent).toContain(
+        "常驻 1 项",
+      );
+      expect(screen.queryByTestId("mcp-card-pin-badge-my-app")).toBeNull();
+
+      // Open drawer on my-app to probe `ping` -> now my-app claims `mcp__my_app__ping` and unprobed my_app drops it!
+      const myAppToggle = screen.getByTestId("mcp-card-pin-toggle-my-app") as HTMLButtonElement;
+      const myAppCard = myAppToggle.closest('[class*="card"]') as HTMLElement;
+      fireEvent.click(myAppCard.querySelector("button:nth-of-type(2)") as HTMLButtonElement);
+      expect(await screen.findByTestId("mcp-tool-row-ping")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "关闭抽屉" }));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("mcp-card-pin-badge-my-app").textContent).toContain("常驻 1 项");
+        expect(screen.queryByTestId("mcp-card-pin-badge-my_app")).toBeNull();
+      });
+
+      // Click toggle on my-app -> sibling my_app toggle MUST be disabled while in-flight
+      const myUnderscoreToggle = screen.getByTestId(
+        "mcp-card-pin-toggle-my_app",
+      ) as HTMLButtonElement;
+      expect(myUnderscoreToggle.disabled).toBe(false);
+      fireEvent.click(myAppToggle);
+
+      await waitFor(() => {
+        expect(myUnderscoreToggle.disabled).toBe(true);
+      });
+
+      // Resolve with { ok: false } -> MUST show error notice and NOT mark my-app as direct
+      await act(async () => {
+        resolveFirstPut({ ok: false });
+        await Promise.resolve();
+      });
+      expect(await screen.findByText(/更新 my-app 常驻状态失败/)).toBeTruthy();
+      expect(screen.getByTestId("mcp-card-pin-badge-my-app").textContent).toContain("常驻 1 项");
+      expect(myUnderscoreToggle.disabled).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      postSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+});

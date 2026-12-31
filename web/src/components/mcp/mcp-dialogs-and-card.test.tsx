@@ -170,3 +170,130 @@ describe("McpServerCard plugin-sourced MCP guard (T1-7 / P1-8 / R3-P2)", () => {
     expect(screen.getByRole("button", { name: "退出登录" })).toBeTruthy();
   });
 });
+
+describe("McpServerCard pinning badges and quick toggle (H324)", () => {
+  const baseServer: McpServer = {
+    name: "github",
+    transport: "http",
+    url: "https://api.githubcopilot.com/mcp/",
+    args: [],
+    env: {},
+    enabled: true,
+  };
+
+  it("renders whole-server direct badge, partial pinned-count badge, and quick toggle states", () => {
+    const onToggleServerDirect = vi.fn();
+
+    const { rerender } = render(
+      <ConfirmProvider>
+        <McpServerCard
+          server={baseServer}
+          pinSummary={{ serverDirect: true, pinnedCount: 3, exposureMode: "direct" }}
+          pinningReady
+          testing={false}
+          reloading={false}
+          toggling={false}
+          onToggleServerDirect={onToggleServerDirect}
+          onTest={vi.fn()}
+          onToggle={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ConfirmProvider>,
+    );
+
+    expect(screen.getByTestId("mcp-card-pin-badge-github").textContent).toContain("常驻直调");
+    const toggleBtn = screen.getByTestId("mcp-card-pin-toggle-github") as HTMLButtonElement;
+    expect(toggleBtn.textContent).toContain("已常驻");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggleBtn);
+    expect(onToggleServerDirect).toHaveBeenCalledTimes(1);
+
+    // Partial single-tool pinning shows 「常驻 N 项」
+    rerender(
+      <ConfirmProvider>
+        <McpServerCard
+          server={baseServer}
+          pinSummary={{ serverDirect: false, pinnedCount: 2, exposureMode: null }}
+          pinningReady
+          testing={false}
+          reloading={false}
+          toggling={false}
+          onToggleServerDirect={onToggleServerDirect}
+          onTest={vi.fn()}
+          onToggle={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ConfirmProvider>,
+    );
+
+    expect(screen.getByTestId("mcp-card-pin-badge-github").textContent).toContain("常驻 2 项");
+    const offBtn = screen.getByTestId("mcp-card-pin-toggle-github") as HTMLButtonElement;
+    expect(offBtn.textContent).toContain("整服务常驻");
+    expect(offBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(offBtn.disabled).toBe(false);
+
+    // Disabled server blocks turning ON whole-server direct, but allows turning OFF
+    rerender(
+      <ConfirmProvider>
+        <McpServerCard
+          server={{ ...baseServer, enabled: false }}
+          pinSummary={{ serverDirect: false, pinnedCount: 0, exposureMode: null }}
+          pinningReady
+          testing={false}
+          reloading={false}
+          toggling={false}
+          onToggleServerDirect={onToggleServerDirect}
+          onTest={vi.fn()}
+          onToggle={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ConfirmProvider>,
+    );
+    expect(screen.queryByTestId("mcp-card-pin-badge-github")).toBeNull();
+    expect((screen.getByTestId("mcp-card-pin-toggle-github") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    rerender(
+      <ConfirmProvider>
+        <McpServerCard
+          server={{ ...baseServer, enabled: false }}
+          pinSummary={{ serverDirect: true, pinnedCount: 0, exposureMode: "direct" }}
+          pinningReady
+          testing={false}
+          reloading={false}
+          toggling={false}
+          onToggleServerDirect={onToggleServerDirect}
+          onTest={vi.fn()}
+          onToggle={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ConfirmProvider>,
+    );
+    expect((screen.getByTestId("mcp-card-pin-toggle-github") as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // P2-1: pinningBusy disables quick-toggle button while another card is saving
+    rerender(
+      <ConfirmProvider>
+        <McpServerCard
+          server={baseServer}
+          pinSummary={{ serverDirect: false, pinnedCount: 0, exposureMode: null }}
+          pinningBusy
+          pinningReady
+          testing={false}
+          reloading={false}
+          toggling={false}
+          onToggleServerDirect={onToggleServerDirect}
+          onTest={vi.fn()}
+          onToggle={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ConfirmProvider>,
+    );
+    expect((screen.getByTestId("mcp-card-pin-toggle-github") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+});

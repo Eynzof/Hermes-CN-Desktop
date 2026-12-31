@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Badge, Button, Drawer, LoadingState, Switch } from "@hermes/shared-ui";
+import { Alert, Badge, Button, Drawer, LoadingState } from "@hermes/shared-ui";
 import { ChatSearchIcon, CtrlCloseIcon, ImRefreshIcon } from "@hermes/icons";
 import {
   buildInitialToolDraftMap,
@@ -7,8 +7,6 @@ import {
   classifyMcpToolRole,
   computeMcpToolsStats,
   countDirtyTools,
-  estimateToolTokens,
-  formatTokenCount,
   isUnsupportedMcpToolsEndpointError,
   normalizeMcpToolFilter,
   probeMcpServerTools,
@@ -18,10 +16,32 @@ import {
   type McpToolsStats,
   type NormalizedMcpToolFilter,
 } from "@/lib/mcp-tools";
+import {
+  buildDrawerPinningPatch,
+  buildInitialPinnedDraftMap,
+  computePinnedToolsStats,
+  countDirtyDrawerChanges,
+  EMPTY_TOOL_SEARCH_PINNING_CONFIG,
+  isServerPinnedDirect,
+  mergePreservingDirtyDraft,
+  patchMcpPinningConfig,
+  type ToolSearchPinningConfig,
+} from "@/lib/mcp-pinning";
+import { McpToolRow } from "./mcp-tool-row";
+import { McpToolsDrawerMetrics } from "./mcp-tools-drawer-metrics";
 import { errText, transportTone } from "./parse";
 import s from "./mcp-tools-drawer.module.css";
 
-type ToolFilterTab = "all" | "enabled" | "disabled";
+type ToolFilterTab = "all" | "enabled" | "pinned" | "disabled";
+
+export interface McpDrawerSaveMeta {
+  filterChanged: boolean;
+  pinningChanged: boolean;
+  pinningPatch: Record<string, unknown> | null;
+  serverDirect: boolean;
+  pinnedCount: number;
+  pinnedTokens: number;
+}
 
 export interface McpToolsDrawerProps {
   open: boolean;
@@ -29,6 +49,14 @@ export interface McpToolsDrawerProps {
   profile: string;
   initialTools?: McpRichToolInfo[];
   initialFilter?: NormalizedMcpToolFilter;
+  pinningConfig?: ToolSearchPinningConfig;
+  pinningReady?: boolean;
+  onSavePinning?: (patch: Record<string, unknown>) => Promise<unknown>;
+  onFilterCommitted?: (
+    serverName: string,
+    nextFilter: NormalizedMcpToolFilter,
+    tools: McpRichToolInfo[],
+  ) => void;
   onClose: () => void;
   onToolsLoaded?: (serverName: string, tools: McpRichToolInfo[]) => void;
   onSaved: (
@@ -36,6 +64,7 @@ export interface McpToolsDrawerProps {
     nextFilter: NormalizedMcpToolFilter,
     tools: McpRichToolInfo[],
     stats: McpToolsStats,
+    meta?: McpDrawerSaveMeta,
   ) => void;
 }
 
@@ -52,6 +81,10 @@ export function McpToolsDrawer({
   profile,
   initialTools,
   initialFilter,
+  pinningConfig = EMPTY_TOOL_SEARCH_PINNING_CONFIG,
+  pinningReady = true,
+  onSavePinning,
+  onFilterCommitted,
   onClose,
   onToolsLoaded,
   onSaved,
@@ -61,6 +94,10 @@ export function McpToolsDrawer({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [baselineMap, setBaselineMap] = useState<Record<string, boolean>>({});
   const [draftMap, setDraftMap] = useState<Record<string, boolean>>({});
+  const [pinnedBaselineMap, setPinnedBaselineMap] = useState<Record<string, boolean>>({});
+  const [pinnedDraftMap, setPinnedDraftMap] = useState<Record<string, boolean>>({});
+  const [serverDirectBaseline, setServerDirectBaseline] = useState(false);
+  const [serverDirectDraft, setServerDirectDraft] = useState(false);
   const [search, setSearch] = useState("");
   const [filterTab, setFilterTab] = useState<ToolFilterTab>("all");
   const [saving, setSaving] = useState(false);
@@ -70,6 +107,11 @@ export function McpToolsDrawer({
   const sessionSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const baselineMapRef = useRef<Record<string, boolean>>({});
+  const pinnedBaselineMapRef = useRef<Record<string, boolean>>({});
+  const serverDirectBaselineRef = useRef(false);
+  const pinningConfigRef = useRef(pinningConfig);
+  pinningConfigRef.current = pinningConfig;
+
   const serverName = server?.name ?? null;
   const activeFilter = useMemo<NormalizedMcpToolFilter>(
     () =>
@@ -89,6 +131,7 @@ export function McpToolsDrawer({
 
   const applyDiscoveredTools = useCallback(
     (
+      targetName: string,
       nextTools: McpRichToolInfo[],
       filter: NormalizedMcpToolFilter,
       preserveDirty = false,
@@ -96,26 +139,35 @@ export function McpToolsDrawer({
       const nextBaseline = buildInitialToolDraftMap(nextTools, filter);
       const prevBaseline = baselineMapRef.current;
       baselineMapRef.current = nextBaseline;
+
+      const nextPinnedBaseline = buildInitialPinnedDraftMap(
+        targetName,
+        nextTools,
+        pinningConfigRef.current,
+      );
+      const prevPinnedBaseline = pinnedBaselineMapRef.current;
+      pinnedBaselineMapRef.current = nextPinnedBaseline;
+
       setTools(nextTools);
       setBaselineMap(nextBaseline);
+      setPinnedBaselineMap(nextPinnedBaseline);
       if (!preserveDirty) {
         setDraftMap(nextBaseline);
+        setPinnedDraftMap(nextPinnedBaseline);
         return;
       }
-      setDraftMap((prevDraft) => {
-        const merged: Record<string, boolean> = {};
-        for (const tool of nextTools) {
-          const hasPrevDraft = Object.prototype.hasOwnProperty.call(prevDraft, tool.name);
-          const hasPrevBase = Object.prototype.hasOwnProperty.call(prevBaseline, tool.name);
-          const wasDirty =
-            hasPrevDraft &&
-            (!hasPrevBase || Boolean(prevDraft[tool.name]) !== Boolean(prevBaseline[tool.name]));
-          merged[tool.name] = wasDirty
-            ? Boolean(prevDraft[tool.name])
-            : Boolean(nextBaseline[tool.name]);
-        }
-        return merged;
-      });
+      setDraftMap((prevDraft) =>
+        mergePreservingDirtyDraft(nextTools, prevDraft, prevBaseline, nextBaseline, true),
+      );
+      setPinnedDraftMap((prevDraft) =>
+        mergePreservingDirtyDraft(
+          nextTools,
+          prevDraft,
+          prevPinnedBaseline,
+          nextPinnedBaseline,
+          true,
+        ),
+      );
     },
     [],
   );
@@ -141,7 +193,7 @@ export function McpToolsDrawer({
           setLoadError(res.error || "无法读取该 MCP 服务的工具列表");
           return;
         }
-        applyDiscoveredTools(res.tools, filter, preserveDirty);
+        applyDiscoveredTools(targetName, res.tools, filter, preserveDirty);
         onToolsLoaded?.(targetName, res.tools);
       } catch (err) {
         if (!mountedRef.current || reqSeqRef.current !== seq || sessionSeqRef.current !== sessionSeq) {
@@ -166,8 +218,13 @@ export function McpToolsDrawer({
     setSaveError(null);
     setLoadError(null);
 
+    const initialDirect = isServerPinnedDirect(serverName, pinningConfigRef.current);
+    serverDirectBaselineRef.current = initialDirect;
+    setServerDirectBaseline(initialDirect);
+    setServerDirectDraft(initialDirect);
+
     if (initialTools && initialTools.length > 0) {
-      applyDiscoveredTools(initialTools, activeFilter, false);
+      applyDiscoveredTools(serverName, initialTools, activeFilter, false);
       // If cached list came from an older probe without schema_chars/annotations,
       // silently enrich while preserving any user edits made before enrichment settles.
       if (!hasRichToolMetadata(initialTools)) {
@@ -175,9 +232,12 @@ export function McpToolsDrawer({
       }
     } else {
       baselineMapRef.current = {};
+      pinnedBaselineMapRef.current = {};
       setTools([]);
       setBaselineMap({});
       setDraftMap({});
+      setPinnedBaselineMap({});
+      setPinnedDraftMap({});
       void loadTools(serverName, activeFilter, false, false);
     }
     return () => {
@@ -188,25 +248,77 @@ export function McpToolsDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, serverName, profile]);
 
+  const pinningSyncKey = useMemo(() => {
+    if (!serverName) return "";
+    const direct = isServerPinnedDirect(serverName, pinningConfig) ? "1" : "0";
+    return `${direct}:${pinningConfig.alwaysLoad.join("\0")}`;
+  }, [pinningConfig, serverName]);
+
+  // Sync pinning baselines if config finishes loading or refreshes after drawer opens,
+  // without clobbering any unsaved edits the user already made.
+  useEffect(() => {
+    if (!open || !serverName || saving) return;
+    const nextDirect = isServerPinnedDirect(serverName, pinningConfig);
+    const prevDirectBase = serverDirectBaselineRef.current;
+    serverDirectBaselineRef.current = nextDirect;
+    setServerDirectBaseline(nextDirect);
+    setServerDirectDraft((prevDraft) =>
+      prevDraft === prevDirectBase ? nextDirect : prevDraft,
+    );
+
+    if (tools.length === 0) return;
+    const nextPinnedBaseline = buildInitialPinnedDraftMap(serverName, tools, pinningConfig);
+    const prevPinnedBase = pinnedBaselineMapRef.current;
+    pinnedBaselineMapRef.current = nextPinnedBaseline;
+    setPinnedBaselineMap(nextPinnedBaseline);
+    setPinnedDraftMap((prevDraft) =>
+      mergePreservingDirtyDraft(tools, prevDraft, prevPinnedBase, nextPinnedBaseline, false),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, serverName, pinningSyncKey]);
+
   const stats = useMemo(() => computeMcpToolsStats(tools, draftMap), [tools, draftMap]);
+  const pinnedStats = useMemo(
+    () => computePinnedToolsStats(tools, draftMap, pinnedDraftMap, serverDirectDraft),
+    [draftMap, pinnedDraftMap, serverDirectDraft, tools],
+  );
   const dirtyCount = useMemo(
-    () => countDirtyTools(tools, baselineMap, draftMap),
-    [baselineMap, draftMap, tools],
+    () =>
+      countDirtyDrawerChanges(
+        tools,
+        baselineMap,
+        draftMap,
+        pinnedBaselineMap,
+        pinnedDraftMap,
+        serverDirectBaseline,
+        serverDirectDraft,
+      ),
+    [
+      baselineMap,
+      draftMap,
+      pinnedBaselineMap,
+      pinnedDraftMap,
+      serverDirectBaseline,
+      serverDirectDraft,
+      tools,
+    ],
   );
 
   const filteredTools = useMemo(() => {
     const q = search.trim().toLowerCase();
     return tools.filter((tool) => {
       const enabled = Boolean(draftMap[tool.name]);
+      const effectivelyPinned = enabled && (serverDirectDraft || Boolean(pinnedDraftMap[tool.name]));
       if (filterTab === "enabled" && !enabled) return false;
       if (filterTab === "disabled" && enabled) return false;
+      if (filterTab === "pinned" && !effectivelyPinned) return false;
       if (!q) return true;
       return (
         tool.name.toLowerCase().includes(q) ||
         tool.description.toLowerCase().includes(q)
       );
     });
-  }, [draftMap, filterTab, search, tools]);
+  }, [draftMap, filterTab, pinnedDraftMap, search, serverDirectDraft, tools]);
 
   const endpoint = server
     ? server.transport === "http"
@@ -236,6 +348,8 @@ export function McpToolsDrawer({
 
   const handleReset = () => {
     setDraftMap({ ...baselineMap });
+    setPinnedDraftMap({ ...pinnedBaselineMap });
+    setServerDirectDraft(serverDirectBaseline);
     setSaveError(null);
   };
 
@@ -245,28 +359,127 @@ export function McpToolsDrawer({
     const targetProfile = profile;
     const saveSeq = sessionSeqRef.current;
     const snapshotTools = tools;
+    const snapshotBaseline = { ...baselineMap };
     const snapshotDraft = { ...draftMap };
+    const snapshotPinnedDraft = { ...pinnedDraftMap };
+    const snapshotServerDirect = serverDirectDraft;
+    const snapshotPinning = pinningConfigRef.current;
     const snapshotStats = computeMcpToolsStats(snapshotTools, snapshotDraft);
-    const payload = buildMcpToolsUpdatePayload(snapshotTools, snapshotDraft, targetProfile);
+    const snapshotPinnedStats = computePinnedToolsStats(
+      snapshotTools,
+      snapshotDraft,
+      snapshotPinnedDraft,
+      snapshotServerDirect,
+    );
+
+    const filterChanged = countDirtyTools(snapshotTools, snapshotBaseline, snapshotDraft) > 0;
+    const pinningPatch = pinningReady
+      ? buildDrawerPinningPatch({
+          serverName: targetName,
+          tools: snapshotTools,
+          baselineEnabledMap: snapshotBaseline,
+          enabledDraftMap: snapshotDraft,
+          pinnedDraftMap: snapshotPinnedDraft,
+          serverDirectDraft: snapshotServerDirect,
+          currentPinning: snapshotPinning,
+        })
+      : null;
+    const shouldSavePinning = pinningPatch !== null;
+    const shouldSaveFilter = filterChanged || !shouldSavePinning;
+
     setSaving(true);
     setSaveError(null);
+    let committedFilter = activeFilter;
+    let filterSavedNow = false;
+
     try {
-      const res = await saveMcpServerToolsFilter(targetName, payload, targetProfile);
-      if (!mountedRef.current || sessionSeqRef.current !== saveSeq) return;
-      if (!res.ok) {
-        const rawErr = (res as { error?: unknown }).error;
-        const message =
-          typeof rawErr === "string" && rawErr.trim()
-            ? rawErr.trim()
-            : "保存工具配置失败，内核未确认生效";
-        throw new Error(message);
+      if (shouldSaveFilter) {
+        const payload = buildMcpToolsUpdatePayload(snapshotTools, snapshotDraft, targetProfile);
+        const res = await saveMcpServerToolsFilter(targetName, payload, targetProfile);
+        if (!mountedRef.current || sessionSeqRef.current !== saveSeq) return;
+        if (!res.ok) {
+          const rawErr = (res as { error?: unknown }).error;
+          const message =
+            typeof rawErr === "string" && rawErr.trim()
+              ? rawErr.trim()
+              : "保存工具配置失败，内核未确认生效";
+          throw new Error(message);
+        }
+        committedFilter = normalizeMcpToolFilter({ tools: res.tools ?? payload });
+        const nextBaseline = buildInitialToolDraftMap(snapshotTools, committedFilter);
+        baselineMapRef.current = nextBaseline;
+        setBaselineMap(nextBaseline);
+        setDraftMap(nextBaseline);
+        filterSavedNow = true;
+        if (shouldSavePinning) {
+          // Explicitly mark newly disabled pinned tools as unpinned in draft BEFORE Step 2
+          // so a pinning failure keeps dirtyCount >= 1 and retries always_load cleanup cleanly.
+          const nextPinnedDraft = { ...snapshotPinnedDraft };
+          let clearedAny = false;
+          for (const tool of snapshotTools) {
+            if (
+              snapshotBaseline[tool.name] &&
+              !nextBaseline[tool.name] &&
+              nextPinnedDraft[tool.name]
+            ) {
+              nextPinnedDraft[tool.name] = false;
+              clearedAny = true;
+            }
+          }
+          if (clearedAny) {
+            setPinnedDraftMap(nextPinnedDraft);
+          }
+          onFilterCommitted?.(targetName, committedFilter, snapshotTools);
+        }
       }
-      const nextFilter = normalizeMcpToolFilter({ tools: res.tools ?? payload });
-      const nextBaseline = buildInitialToolDraftMap(snapshotTools, nextFilter);
-      baselineMapRef.current = nextBaseline;
-      setBaselineMap(nextBaseline);
-      setDraftMap(nextBaseline);
-      onSaved(targetName, nextFilter, snapshotTools, snapshotStats);
+
+      if (shouldSavePinning && pinningPatch) {
+        try {
+          const pinRes = onSavePinning
+            ? await onSavePinning(pinningPatch)
+            : await patchMcpPinningConfig(pinningPatch, targetProfile);
+          if (!mountedRef.current || sessionSeqRef.current !== saveSeq) return;
+          if (
+            pinRes &&
+            typeof pinRes === "object" &&
+            "ok" in pinRes &&
+            (pinRes as { ok?: unknown }).ok === false
+          ) {
+            throw new Error("内核未确认保存常驻直调配置");
+          }
+        } catch (pinErr) {
+          if (!mountedRef.current || sessionSeqRef.current !== saveSeq) return;
+          const detail = errText(pinErr);
+          setSaveError(
+            filterSavedNow
+              ? `工具启用范围已保存，但常驻直调配置保存失败：${detail}。可直接重新点击保存重试。`
+              : `保存常驻直调配置失败：${detail}`,
+          );
+          return;
+        }
+
+        const nextPinnedBaseline: Record<string, boolean> = {};
+        for (const tool of snapshotTools) {
+          nextPinnedBaseline[tool.name] = Boolean(
+            snapshotDraft[tool.name] && snapshotPinnedDraft[tool.name],
+          );
+        }
+        pinnedBaselineMapRef.current = nextPinnedBaseline;
+        serverDirectBaselineRef.current = snapshotServerDirect;
+        setPinnedBaselineMap(nextPinnedBaseline);
+        setPinnedDraftMap(nextPinnedBaseline);
+        setServerDirectBaseline(snapshotServerDirect);
+        setServerDirectDraft(snapshotServerDirect);
+      }
+
+      onSaved(targetName, committedFilter, snapshotTools, snapshotStats, {
+        filterChanged: shouldSaveFilter,
+        pinningChanged: shouldSavePinning,
+        pinningPatch,
+        serverDirect: snapshotServerDirect,
+        pinnedCount: snapshotPinnedStats.pinnedCount,
+        pinnedTokens: snapshotPinnedStats.pinnedTokens,
+      });
     } catch (err) {
       if (!mountedRef.current || sessionSeqRef.current !== saveSeq) return;
       if (isUnsupportedMcpToolsEndpointError(err)) {
@@ -348,53 +561,15 @@ export function McpToolsDrawer({
                 </div>
               </header>
 
-              <div className={s.metrics}>
-                <div className={s.metricsRow}>
-                  <div className={s.metricCard}>
-                    <span className={s.metricLabel}>已启用工具</span>
-                    <span className={s.metricValue} data-testid="mcp-drawer-enabled-ratio">
-                      {stats.enabledCount} / {stats.total}
-                    </span>
-                    <span className={s.metricHint}>
-                      只读 {stats.readonlyEnabled} 项 · 写入 {stats.writeEnabled} 项
-                    </span>
-                  </div>
-                  <div className={s.metricCard}>
-                    <span className={s.metricLabel}>每次对话预计节省</span>
-                    <span
-                      className={s.metricValue}
-                      data-tone={stats.savedTokens > 0 ? "ok" : undefined}
-                      data-testid="mcp-drawer-saved-tokens"
-                    >
-                      {stats.savedTokens > 0
-                        ? `约 ${formatTokenCount(stats.savedTokens)} Token`
-                        : "0 Token"}
-                    </span>
-                    <span className={s.metricHint}>
-                      当前工具上下文约 {formatTokenCount(stats.activeTokens)} Token
-                    </span>
-                  </div>
-                </div>
-
-                <div className={s.tokenBarWrap}>
-                  <div className={s.tokenBarTrack} aria-hidden="true">
-                    <div
-                      className={s.tokenBarUsed}
-                      style={{ width: `${stats.usedPct}%` }}
-                    />
-                  </div>
-                  <div className={s.tokenBarLegend}>
-                    <span>
-                      已占用约 {formatTokenCount(stats.activeTokens)} Token（{stats.usedPct}%）
-                    </span>
-                    <span>
-                      {stats.disabledCount > 0
-                        ? `已省去 ${stats.disabledCount} 个工具定义`
-                        : "已启用全部工具"}
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <McpToolsDrawerMetrics
+                stats={stats}
+                pinnedStats={pinnedStats}
+                serverEnabled={server.enabled}
+                serverDirectDraft={serverDirectDraft}
+                pinningReady={pinningReady}
+                saving={saving}
+                onToggleServerDirect={(checked) => setServerDirectDraft(checked)}
+              />
 
               <div className={s.controls}>
                 <div className={s.searchBox}>
@@ -455,6 +630,7 @@ export function McpToolsDrawer({
                       [
                         ["all", "全部"],
                         ["enabled", "已启用"],
+                        ["pinned", "已常驻"],
                         ["disabled", "已屏蔽"],
                       ] as const
                     ).map(([value, label]) => (
@@ -462,6 +638,7 @@ export function McpToolsDrawer({
                         key={value}
                         type="button"
                         className={s.filterBtn}
+                        aria-pressed={filterTab === value}
                         data-active={filterTab === value}
                         onClick={() => setFilterTab(value)}
                       >
@@ -523,59 +700,31 @@ export function McpToolsDrawer({
                   </div>
                 ) : filteredTools.length === 0 ? (
                   <div className={s.emptyPane}>
-                    没有匹配的工具，请调整关键词或筛选状态。
+                    {filterTab === "pinned" && !search.trim()
+                      ? "暂无常驻直调的工具，可点击工具右侧图钉图标或开启上方整服务常驻。"
+                      : "没有匹配的工具，请调整关键词或筛选状态。"}
                   </div>
                 ) : (
-                  filteredTools.map((tool) => {
-                    const enabled = Boolean(draftMap[tool.name]);
-                    const role = classifyMcpToolRole(tool);
-                    const tokens = estimateToolTokens(tool);
-                    const roleTone =
-                      role === "readonly"
-                        ? "info"
-                        : role === "destructive"
-                          ? "danger"
-                          : "warning";
-                    const roleLabel =
-                      role === "readonly"
-                        ? "只读"
-                        : role === "destructive"
-                          ? "高危写入"
-                          : "写入";
-                    return (
-                      <div
-                        key={tool.name}
-                        className={s.toolRow}
-                        role="listitem"
-                        data-enabled={enabled}
-                        data-testid={`mcp-tool-row-${tool.name}`}
-                      >
-                        <div className={s.toolMain}>
-                          <div className={s.toolHead}>
-                            <span className={s.toolName}>{tool.name}</span>
-                            <Badge tone={roleTone} variant="soft" size="sm">
-                              {roleLabel}
-                            </Badge>
-                            <span className={s.toolTokens}>
-                              ~{formatTokenCount(tokens)} Token
-                            </span>
-                          </div>
-                          <p className={s.toolDesc}>
-                            {tool.description || "该工具未提供额外说明"}
-                          </p>
-                        </div>
-                        <Switch
-                          size="md"
-                          checked={enabled}
-                          disabled={saving}
-                          aria-label={`切换工具 ${tool.name}`}
-                          onCheckedChange={(checked) => {
-                            setDraftMap((prev) => ({ ...prev, [tool.name]: checked }));
-                          }}
-                        />
-                      </div>
-                    );
-                  })
+                  filteredTools.map((tool) => (
+                    <McpToolRow
+                      key={tool.name}
+                      tool={tool}
+                      enabled={Boolean(draftMap[tool.name])}
+                      pinned={Boolean(pinnedDraftMap[tool.name])}
+                      serverDirect={serverDirectDraft}
+                      pinningReady={pinningReady}
+                      saving={saving}
+                      onToggleEnabled={(checked) => {
+                        setDraftMap((prev) => ({ ...prev, [tool.name]: checked }));
+                      }}
+                      onTogglePinned={() => {
+                        setPinnedDraftMap((prev) => ({
+                          ...prev,
+                          [tool.name]: !prev[tool.name],
+                        }));
+                      }}
+                    />
+                  ))
                 )}
               </div>
 

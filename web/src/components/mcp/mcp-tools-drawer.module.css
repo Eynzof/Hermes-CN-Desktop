@@ -4,7 +4,7 @@
 }
 
 .panel {
-  width: 504px;
+  width: 540px;
   max-width: calc(100vw - 24px);
   background: var(--h-bg-pane);
   border-left: 1px solid var(--h-line-strong);
@@ -117,6 +117,95 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.pinSection {
+  padding: 12px;
+  border-radius: var(--h-radius-md);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pinSection[data-direct="true"] {
+  border-color: var(--h-color-accent-border);
+  background: var(--h-color-accent-soft);
+}
+
+.pinHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pinMetric {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--h-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pinMetric strong {
+  font-family: var(--h-font-mono);
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.pinIcon {
+  color: var(--h-color-accent-fg);
+  flex-shrink: 0;
+}
+
+.pinMasterToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pinMasterToggle[data-disabled="true"] {
+  cursor: not-allowed;
+}
+
+.pinMasterLabel {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--h-text);
+  white-space: nowrap;
+}
+
+.pinDirectBanner {
+  padding: 8px 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-color-accent-border);
+  background: var(--h-bg-pane);
+  color: var(--h-color-accent-fg);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.pinGuidance {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--h-text-3);
+  line-height: 1.5;
+}
+
+.pinUnavailable {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--h-color-warning-fg);
+  line-height: 1.4;
 }
 
 .tokenBarTrack {
@@ -292,6 +381,21 @@
 .toolRow[data-enabled="false"] .toolName,
 .toolRow[data-enabled="false"] .toolDesc {
   color: var(--h-text-3);
+}
+
+.toolRow[data-enabled="true"][data-pinned="true"] {
+  border-color: var(--h-color-accent-border);
+}
+
+.toolControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.inlinePinBadge {
+  gap: 4px;
 }
 
 .toolMain {

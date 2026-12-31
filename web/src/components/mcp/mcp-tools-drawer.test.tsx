@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpRichServer } from "@/lib/mcp-tools";
+import { readToolSearchPinningConfig } from "@/lib/mcp-pinning";
 import { McpToolsDrawer } from "./mcp-tools-drawer";
 
 const transportMocks = vi.hoisted(() => ({
@@ -273,5 +274,298 @@ describe("McpToolsDrawer", () => {
       await Promise.resolve();
     });
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("H324: supports per-tool pinning, pinned filter tab, disabled-tool pin guard, whole-server direct banner, and pin-only save", async () => {
+    const pinningConfig = readToolSearchPinningConfig({
+      tools: {
+        tool_search: {
+          exposure: { linear: "direct" },
+          always_load: ["todo_list", "mcp__linear__list_issues"],
+        },
+      },
+    });
+    const onSavePinning = vi.fn().mockResolvedValue({ ok: true });
+    const onSaved = vi.fn();
+
+    render(
+      <McpToolsDrawer
+        open
+        server={GITHUB_SERVER}
+        profile="work"
+        initialTools={SAMPLE_TOOLS}
+        pinningConfig={pinningConfig}
+        pinningReady
+        onSavePinning={onSavePinning}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    // Disabled tool (delete_file) must have its pin button disabled with clear guidance
+    const disabledPinBtn = screen.getByTestId("mcp-tool-pin-delete_file") as HTMLButtonElement;
+    expect(disabledPinBtn.disabled).toBe(true);
+    expect(disabledPinBtn.getAttribute("aria-label")).toContain("已停用");
+
+    // Pin get_file_contents (260 tokens)
+    const getFilePinBtn = screen.getByTestId("mcp-tool-pin-get_file_contents") as HTMLButtonElement;
+    expect(getFilePinBtn.disabled).toBe(false);
+    expect(getFilePinBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(getFilePinBtn);
+    expect(getFilePinBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("mcp-drawer-pinned-summary").textContent).toContain("常驻直调 1 项");
+    expect(screen.getByTestId("mcp-drawer-pinned-summary").textContent).toContain("260 Token");
+    expect(screen.getByText("有 1 项未保存更改")).toBeTruthy();
+
+    // Filter tab 「已常驻」 shows only get_file_contents
+    fireEvent.click(screen.getByRole("button", { name: "已常驻" }));
+    expect(screen.getByTestId("mcp-tool-row-get_file_contents")).toBeTruthy();
+    expect(screen.queryByTestId("mcp-tool-row-create_issue")).toBeNull();
+    expect(screen.queryByTestId("mcp-tool-row-delete_file")).toBeNull();
+
+    // Toggle whole-server direct ON: banner appears, enabled tools show 「已随服务常驻」, fixed tokens = 260 + 250 = 510
+    const masterSwitch = screen.getByRole("switch", { name: "整服务常驻直调" });
+    fireEvent.click(masterSwitch);
+    expect(screen.getByTestId("mcp-drawer-direct-banner").textContent).toContain(
+      "已开启整服务常驻：所有已启用工具每轮直接可见",
+    );
+    expect(screen.getByTestId("mcp-drawer-pinned-summary").textContent).toContain("常驻直调 2 项");
+    expect(screen.getByTestId("mcp-drawer-pinned-summary").textContent).toContain("510 Token");
+    expect(screen.getByTestId("mcp-tool-pin-get_file_contents").textContent).toBe("已随服务常驻");
+    expect(screen.getByTestId("mcp-tool-pin-create_issue").textContent).toBe("已随服务常驻");
+    expect((screen.getByTestId("mcp-tool-pin-create_issue") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    // Turn whole-server direct back OFF -> single-tool pin stays intact, save ONLY calls onSavePinning (not tools filter)
+    fireEvent.click(masterSwitch);
+    expect(screen.queryByTestId("mcp-drawer-direct-banner")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+
+    await waitFor(() => {
+      expect(onSavePinning).toHaveBeenCalledTimes(1);
+    });
+    expect(onSavePinning).toHaveBeenCalledWith({
+      tools: {
+        tool_search: {
+          always_load: [
+            "todo_list",
+            "mcp__linear__list_issues",
+            "mcp__github__get_file_contents",
+          ],
+        },
+      },
+    });
+    expect(transportMocks.putJSON).not.toHaveBeenCalled();
+    expect(onSaved).toHaveBeenCalledWith(
+      "github",
+      expect.anything(),
+      SAMPLE_TOOLS,
+      expect.anything(),
+      expect.objectContaining({
+        filterChanged: false,
+        pinningChanged: true,
+        serverDirect: false,
+        pinnedCount: 1,
+        pinnedTokens: 260,
+      }),
+    );
+  });
+
+  it("H324: reports partial failure clearly when tool filter saves but pinning config fails, and retries only pinning on next click", async () => {
+    transportMocks.putJSON.mockResolvedValueOnce({
+      ok: true,
+      name: "github",
+      tools: { exclude: ["create_issue", "delete_file"] },
+    });
+    const onSavePinning = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("HTTP 500: Disk full"))
+      .mockResolvedValueOnce({ ok: true });
+    const onFilterCommitted = vi.fn();
+    const onSaved = vi.fn();
+
+    render(
+      <McpToolsDrawer
+        open
+        server={GITHUB_SERVER}
+        profile="work"
+        initialTools={SAMPLE_TOOLS}
+        pinningConfig={readToolSearchPinningConfig({ tools: { tool_search: { always_load: [] } } })}
+        pinningReady
+        onSavePinning={onSavePinning}
+        onFilterCommitted={onFilterCommitted}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    // Change BOTH filter (disable create_issue) AND pinning (pin get_file_contents)
+    fireEvent.click(screen.getByRole("switch", { name: "切换工具 create_issue" }));
+    fireEvent.click(screen.getByTestId("mcp-tool-pin-get_file_contents"));
+
+    // First save: filter succeeds, pinning fails -> stays open, notifies partial failure, commits filter baseline
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("工具启用范围已保存，但常驻直调配置保存失败");
+    expect(onFilterCommitted).toHaveBeenCalledTimes(1);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+    expect(onSavePinning).toHaveBeenCalledTimes(1);
+
+    // Retry save: MUST NOT re-send filter PUT, ONLY retries pinning PUT and succeeds!
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+    expect(onSavePinning).toHaveBeenCalledTimes(2);
+  });
+
+  it("P1-1: keeps dirtyCount >= 1 and cleans always_load on retry when disabling an already-pinned tool hits partial pinning failure", async () => {
+    transportMocks.putJSON.mockResolvedValueOnce({
+      ok: true,
+      name: "github",
+      tools: { exclude: ["get_file_contents", "delete_file"] },
+    });
+    const onSavePinning = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("HTTP 500: Disk full"))
+      .mockResolvedValueOnce({ ok: true });
+    const onSaved = vi.fn();
+
+    render(
+      <McpToolsDrawer
+        open
+        server={GITHUB_SERVER}
+        profile="work"
+        initialTools={SAMPLE_TOOLS}
+        pinningConfig={readToolSearchPinningConfig({
+          tools: {
+            tool_search: {
+              always_load: ["todo_list", "mcp__github__get_file_contents"],
+            },
+          },
+        })}
+        pinningReady
+        onSavePinning={onSavePinning}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    // Disable already-pinned get_file_contents ONLY
+    fireEvent.click(screen.getByRole("switch", { name: "切换工具 get_file_contents" }));
+    expect(screen.getByText("有 1 项未保存更改")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("工具启用范围已保存，但常驻直调配置保存失败");
+    // Dirty count MUST remain >= 1 so user knows cleanup is still pending
+    expect(screen.getByText("有 1 项未保存更改")).toBeTruthy();
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+    expect(onSavePinning).toHaveBeenCalledTimes(1);
+
+    // Retry MUST skip tools filter PUT and retry ONLY always_load cleanup
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+    expect(onSavePinning).toHaveBeenCalledTimes(2);
+    expect(onSavePinning).toHaveBeenLastCalledWith({
+      tools: {
+        tool_search: {
+          always_load: ["todo_list"],
+        },
+      },
+    });
+  });
+
+  it("P1-1: preserves both disabled-tool unpin and newly pinned tool on retry after partial failure", async () => {
+    transportMocks.putJSON.mockResolvedValueOnce({
+      ok: true,
+      name: "github",
+      tools: { exclude: ["get_file_contents", "delete_file"] },
+    });
+    const onSavePinning = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("HTTP 503: Busy"))
+      .mockResolvedValueOnce({ ok: true });
+    const onSaved = vi.fn();
+
+    render(
+      <McpToolsDrawer
+        open
+        server={GITHUB_SERVER}
+        profile="work"
+        initialTools={SAMPLE_TOOLS}
+        pinningConfig={readToolSearchPinningConfig({
+          tools: {
+            tool_search: {
+              always_load: ["todo_list", "mcp__github__get_file_contents"],
+            },
+          },
+        })}
+        pinningReady
+        onSavePinning={onSavePinning}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    // Disable pinned A (get_file_contents) AND pin B (create_issue)
+    fireEvent.click(screen.getByRole("switch", { name: "切换工具 get_file_contents" }));
+    fireEvent.click(screen.getByTestId("mcp-tool-pin-create_issue"));
+
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+    await screen.findByRole("alert");
+    expect(screen.getByText("有 2 项未保存更改")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+    expect(onSavePinning).toHaveBeenCalledTimes(2);
+    expect(onSavePinning).toHaveBeenLastCalledWith({
+      tools: {
+        tool_search: {
+          always_load: ["todo_list", "mcp__github__create_issue"],
+        },
+      },
+    });
+  });
+
+  it("P2-2: keeps per-tool pin aria-label constant with aria-pressed and exposes aria-pressed on filter tabs", () => {
+    render(
+      <McpToolsDrawer
+        open
+        server={GITHUB_SERVER}
+        profile="work"
+        initialTools={SAMPLE_TOOLS}
+        pinningConfig={readToolSearchPinningConfig({ tools: { tool_search: { always_load: [] } } })}
+        pinningReady
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    const pinBtn = screen.getByTestId("mcp-tool-pin-get_file_contents");
+    const labelBefore = pinBtn.getAttribute("aria-label");
+    expect(labelBefore).toBe("常驻直调工具 get_file_contents");
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(pinBtn);
+    expect(pinBtn.getAttribute("aria-label")).toBe(labelBefore);
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("true");
+
+    const allTab = screen.getByRole("button", { name: "全部" });
+    const pinnedTab = screen.getByRole("button", { name: "已常驻" });
+    expect(allTab.getAttribute("aria-pressed")).toBe("true");
+    expect(pinnedTab.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(pinnedTab);
+    expect(allTab.getAttribute("aria-pressed")).toBe("false");
+    expect(pinnedTab.getAttribute("aria-pressed")).toBe("true");
   });
 });

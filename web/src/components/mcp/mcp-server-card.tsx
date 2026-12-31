@@ -1,13 +1,14 @@
 import { useMcpOAuth } from "@/hooks/use-mcp-oauth";
 import { useConfirm } from "@/lib/use-confirm";
 import { Badge, Button } from "@hermes/shared-ui";
-import { AiTurboIcon, ChatDeleteIcon, SysPowerIcon, UiSlidersIcon } from "@hermes/icons";
+import { AiTurboIcon, ChatDeleteIcon, ChatPinIcon, SysPowerIcon, UiSlidersIcon } from "@hermes/icons";
 import type { McpTestResult } from "@hermes/protocol";
 import {
   formatTokenCount,
   type McpRichServer,
   type McpServerToolSummary,
 } from "@/lib/mcp-tools";
+import type { McpServerPinSummary } from "@/lib/mcp-pinning";
 import { transportTone } from "./parse";
 import s from "./mcp.module.css";
 
@@ -16,11 +17,16 @@ export function McpServerCard({
   focused = false,
   selected = false,
   toolSummary,
+  pinSummary,
+  pinning = false,
+  pinningBusy = false,
+  pinningReady = true,
   result,
   testing,
   reloading,
   toggling,
   onManageTools,
+  onToggleServerDirect,
   onTest,
   onToggle,
   onDelete,
@@ -29,11 +35,16 @@ export function McpServerCard({
   focused?: boolean;
   selected?: boolean;
   toolSummary?: McpServerToolSummary;
+  pinSummary?: McpServerPinSummary;
+  pinning?: boolean;
+  pinningBusy?: boolean;
+  pinningReady?: boolean;
   result?: McpTestResult;
   testing: boolean;
   reloading: boolean;
   toggling: boolean;
   onManageTools?: () => void;
+  onToggleServerDirect?: () => void;
   onTest: () => void;
   onToggle: () => void;
   onDelete: () => void;
@@ -52,6 +63,8 @@ export function McpServerCard({
 
   const hasProbedTools =
     typeof toolSummary?.total === "number" && toolSummary.total > 0;
+  const isServerDirect = Boolean(pinSummary?.serverDirect);
+  const pinnedToolCount = pinSummary?.pinnedCount ?? 0;
   const manageToolsLabel = hasProbedTools
     ? `管理已启用工具（${toolSummary!.enabledCount}/${toolSummary!.total}）`
     : toolSummary?.filter.mode === "exclude" && toolSummary.filter.exclude.length > 0
@@ -82,6 +95,29 @@ export function McpServerCard({
               {server.auth}
             </Badge>
           )}
+          {isServerDirect ? (
+            <Badge
+              className={s.pinBadge}
+              tone={server.enabled ? "accent" : "neutral"}
+              variant={server.enabled ? "soft" : "outline"}
+              size="sm"
+              data-testid={`mcp-card-pin-badge-${server.name}`}
+            >
+              <ChatPinIcon size={12} aria-hidden="true" />
+              <span>常驻直调</span>
+            </Badge>
+          ) : pinnedToolCount > 0 ? (
+            <Badge
+              className={s.pinBadge}
+              tone={server.enabled ? "info" : "neutral"}
+              variant={server.enabled ? "soft" : "outline"}
+              size="sm"
+              data-testid={`mcp-card-pin-badge-${server.name}`}
+            >
+              <ChatPinIcon size={12} aria-hidden="true" />
+              <span>常驻 {pinnedToolCount} 项</span>
+            </Badge>
+          ) : null}
           {!server.enabled && (
             <Badge tone="neutral" variant="outline" size="sm">
               已停用
@@ -145,6 +181,39 @@ export function McpServerCard({
       </div>
 
       <div className={s.cardActions}>
+        {onToggleServerDirect ? (
+          <Button
+            size="sm"
+            variant={isServerDirect ? "soft" : "outline"}
+            tone={isServerDirect ? "accent" : "neutral"}
+            loading={pinning}
+            disabled={
+              (!server.enabled && !isServerDirect) ||
+              !pinningReady ||
+              reloading ||
+              toggling ||
+              pinning ||
+              pinningBusy
+            }
+            leadingIcon={pinning ? undefined : <ChatPinIcon size={12} />}
+            aria-pressed={isServerDirect}
+            title={
+              !server.enabled && !isServerDirect
+                ? "停用状态无法开启整服务常驻直调"
+                : !pinningReady
+                  ? "暂未读取到配置，请稍后重试"
+                  : pinningBusy && !pinning
+                    ? "正在保存其他服务的常驻配置，请稍候"
+                    : isServerDirect
+                      ? "取消整服务常驻直调，恢复按需发现"
+                      : "设为整服务常驻直调：所有已启用工具每轮直接可见"
+            }
+            data-testid={`mcp-card-pin-toggle-${server.name}`}
+            onClick={onToggleServerDirect}
+          >
+            {isServerDirect ? "已常驻" : "整服务常驻"}
+          </Button>
+        ) : null}
         {onManageTools ? (
           <Button
             size="sm"
