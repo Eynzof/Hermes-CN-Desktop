@@ -1,7 +1,7 @@
 /* /profiles/new 分步创建向导。全部走 shared-ui token。 */
 
 .titleWithBack {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;

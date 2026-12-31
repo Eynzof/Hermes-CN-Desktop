@@ -113,4 +113,18 @@ describe("MessageImage original image copy", () => {
       expect(copyBtn.textContent).toContain("已复制原图");
     });
   });
+
+  it("disables native dragging on both the image frame link and img element to prevent accidental composer drop errors", () => {
+    const { container } = render(<MessageImage image={{ url: PNG_DATA_URL, alt: "防误拖图片" }} />);
+
+    const link = container.querySelector("a");
+    const img = screen.getByRole("img", { name: "防误拖图片" });
+
+    expect(link?.getAttribute("draggable")).toBe("false");
+    expect(img.getAttribute("draggable")).toBe("false");
+
+    const dragEvent = new Event("dragstart", { bubbles: true, cancelable: true });
+    img.dispatchEvent(dragEvent);
+    expect(dragEvent.defaultPrevented).toBe(true);
+  });
 });

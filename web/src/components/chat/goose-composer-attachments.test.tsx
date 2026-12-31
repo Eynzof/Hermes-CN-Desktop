@@ -162,6 +162,50 @@ describe("GooseComposer long-text paste card", () => {
 
     resolveFirst();
   });
+
+  it("ignores in-page drag-and-drop without real external files so accidental drags never trigger a false drop error", () => {
+    let dropHandler: ((payload: { phase: "enter" | "over" | "drop" | "leave"; paths: string[] }) => void) | null = null;
+    window.hermesDesktop = {
+      windowType: "tauri",
+      onFileDrop: (handler) => {
+        dropHandler = handler;
+        return () => {
+          dropHandler = null;
+        };
+      },
+    } as typeof window.hermesDesktop;
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <GooseComposer />
+        </MemoryRouter>,
+      );
+
+      // Simulate an in-page dragstart (e.g. dragging an image/link/text inside the chat)
+      fireEvent(window, new Event("dragstart"));
+      act(() => {
+        dropHandler?.({ phase: "enter", paths: [] });
+        dropHandler?.({ phase: "drop", paths: [] });
+      });
+      fireEvent(window, new Event("dragend"));
+
+      expect(screen.queryByText(/没能读取拖入的文件/)).toBeNull();
+
+      // Also verify DOM drop carrying only an internal web URL (no Files) does not activate or fail
+      const box = container.querySelector('[data-part="composer-box"]') as HTMLElement;
+      fireEvent.drop(box, {
+        dataTransfer: {
+          types: ["text/uri-list", "text/html"],
+          files: [],
+          getData: (type: string) => (type === "text/uri-list" ? "https://example.test/image.png" : ""),
+        },
+      });
+      expect(screen.queryByText(/没能读取拖入的文件/)).toBeNull();
+    } finally {
+      delete window.hermesDesktop;
+    }
+  });
 });
 
 describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () => {

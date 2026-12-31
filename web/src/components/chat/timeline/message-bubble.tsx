@@ -657,14 +657,25 @@ export const MessageBubble = memo(function MessageBubble({
                 tooltip="从手机端发送"
               />
             ) : null}
-            {copyable ? (
-              <CopyButton text={copyable} showStatusIcon={false}>
-                复制
-              </CopyButton>
-            ) : null}
-            {!isUser && !isSystem && !isToolOnly && !streaming && hasRichCopyContent ? (
-              <RichCopyButton message={message} />
-            ) : null}
+            {copyable && !isUser && !isSystem && !isToolOnly && !streaming && hasRichCopyContent ? (
+              <span className={b.copyCluster} data-testid="message-copy-cluster">
+                <CopyButton text={copyable} showStatusIcon={false}>
+                  复制
+                </CopyButton>
+                <RichCopyButton message={message} collapsible />
+              </span>
+            ) : (
+              <>
+                {copyable ? (
+                  <CopyButton text={copyable} showStatusIcon={false}>
+                    复制
+                  </CopyButton>
+                ) : null}
+                {!isUser && !isSystem && !isToolOnly && !streaming && hasRichCopyContent ? (
+                  <RichCopyButton message={message} />
+                ) : null}
+              </>
+            )}
             {readable && speech ? (
               <button
                 type="button"

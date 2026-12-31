@@ -3,13 +3,20 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { blobIdOf } from "@/lib/bots/blob-avatars";
 
+const useAgentAvatarMock = vi.hoisted(() =>
+  vi.fn(() => ({ data: "data:image/png;base64,iVBORw0KGgo=" as string | null })),
+);
+
 vi.mock("@/hooks/use-agents", () => ({
-  useAgentAvatar: () => ({ data: "data:image/png;base64,iVBORw0KGgo=" }),
+  useAgentAvatar: useAgentAvatarMock,
 }));
 
-import { AgentAvatar, agentBlobAvatarUrl } from "./agent-avatar";
+import { AgentAvatar, agentBlobAvatarUrl, useAgentAvatarUrl } from "./agent-avatar";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useAgentAvatarMock.mockClear();
+});
 
 describe("智能体头像", () => {
   it("上传的图片保持静态；图片显示不出来（坏图）时退回具备活球能力的团子", () => {
@@ -45,5 +52,41 @@ describe("智能体头像", () => {
     const url = decodeURIComponent(agentBlobAvatarUrl({ name: "bob", blob: "blob-05" }));
     expect(url).toContain('<rect width="64" height="64"');
     expect(url).not.toContain("<text");
+  });
+
+  it("支持 avatarDataUrl 内联直出且不发起多余网络查询，坏图时平滑回退团子", () => {
+    const inlineAvatar = "data:image/png;base64,QUFBQQ==";
+    const { container } = render(
+      <AgentAvatar
+        agent={{ name: "default", label: "Claudia", hasAvatar: true, avatarDataUrl: inlineAvatar }}
+        size={32}
+      />,
+    );
+
+    expect(useAgentAvatarMock).toHaveBeenCalledWith(null);
+    const img = container.querySelector("img");
+    expect(img?.getAttribute("src")).toBe(inlineAvatar);
+    expect(container.querySelector("[data-blob]")).toBeNull();
+
+    // 坏图回退到团子，不得回落到 useAgentAvatar 缓存图
+    fireEvent.error(img!);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("[data-blob]")?.getAttribute("data-blob")).toBe(blobIdOf("default"));
+  });
+
+  it("useAgentAvatarUrl 在提供 avatarDataUrl 时直接返回且跳过网络查询", () => {
+    const inlineAvatar = "data:image/png;base64,QkJCQg==";
+    function Probe() {
+      const url = useAgentAvatarUrl({
+        name: "default",
+        label: "Claudia",
+        hasAvatar: true,
+        avatarDataUrl: inlineAvatar,
+      });
+      return <span data-testid="avatar-url">{url ?? ""}</span>;
+    }
+    const { getByTestId } = render(<Probe />);
+    expect(useAgentAvatarMock).toHaveBeenCalledWith(null);
+    expect(getByTestId("avatar-url").textContent).toBe(inlineAvatar);
   });
 });

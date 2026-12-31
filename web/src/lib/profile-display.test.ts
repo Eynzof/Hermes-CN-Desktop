@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
+import { ASSISTANT_AVATAR_KEY, ASSISTANT_DISPLAY_NAME_KEY } from "@/stores/ui";
+import type { RosterProfile } from "@/lib/bots/roster";
 import {
   DEFAULT_PROFILE_LABEL,
   PROFILE_SLUG_RE,
@@ -127,5 +129,134 @@ describe("profile-display localization", () => {
 
     // Preserves valid ASCII slugs directly.
     expect(slugifyProfileName("sandbox-01")).toBe("sandbox-01");
+  });
+
+  it("resolves default profile with custom assistant name/avatar priority and keeps fallback when unset", () => {
+    const customAvatar = "data:image/png;base64,iVBORw0KGgo=";
+
+    // Unset or default "Hermes" stays 默认档案 with no avatarAgent fallback icon.
+    const unset = resolveProfileDisplay("default", {
+      assistantDisplayName: "Hermes",
+      assistantAvatarDataUrl: "",
+    });
+    expect(unset.label).toBe("默认档案");
+    expect(unset.secondarySlug).toBe("default");
+    expect(unset.source).toBe("default");
+    expect(unset.avatarAgent).toBeUndefined();
+
+    // Custom assistant name & avatar Data URL apply to default (and never leak to non-default).
+    const claudia = resolveProfileDisplay("default", {
+      assistantDisplayName: "Claudia",
+      assistantAvatarDataUrl: customAvatar,
+    });
+    expect(claudia.label).toBe("Claudia");
+    expect(claudia.secondarySlug).toBe("default");
+    expect(claudia.source).toBe("assistant");
+    expect(claudia.avatarAgent).toEqual({
+      name: "default",
+      label: "Claudia",
+      hasAvatar: true,
+      avatarDataUrl: customAvatar,
+    });
+    expect(formatProfileDisplay("default", { assistantDisplayName: "Claudia" })).toBe("Claudia (default)");
+
+    const work = resolveProfileDisplay("work", {
+      assistantDisplayName: "Claudia",
+      assistantAvatarDataUrl: customAvatar,
+    });
+    expect(work.label).toBe("work");
+    expect(work.avatarAgent).toBeUndefined();
+
+    // Bound agent display name and avatar/blob beat assistantDisplayName & assistantAvatarDataUrl.
+    const withAgent = resolveProfileDisplay("default", {
+      bots: [{ name: "default", title: "总控助理", hasAvatar: false, blob: "blob-07" }],
+      assistantDisplayName: "Claudia",
+      assistantAvatarDataUrl: customAvatar,
+    });
+    expect(withAgent.label).toBe("总控助理");
+    expect(withAgent.source).toBe("agent");
+    expect(withAgent.avatarAgent).toEqual({
+      name: "default",
+      label: "总控助理",
+      hasAvatar: false,
+      blob: "blob-07",
+    });
+
+    // Explicit per-profile custom label beats bound agent & assistantDisplayName,
+    // while keeping assistantAvatarDataUrl when no bound agent exists.
+    const withCustom = resolveProfileDisplay("default", {
+      customLabels: { default: "主工作台" },
+      assistantDisplayName: "Claudia",
+      assistantAvatarDataUrl: customAvatar,
+    });
+    expect(withCustom.label).toBe("主工作台");
+    expect(withCustom.source).toBe("custom");
+    expect(withCustom.avatarAgent).toEqual({
+      name: "default",
+      label: "主工作台",
+      hasAvatar: true,
+      avatarDataUrl: customAvatar,
+    });
+
+    // Reads ui-store values automatically when options omit assistant fields, and keeps
+    // explicit "默认档案" override instead of reverting to Claudia.
+    writeUiValue(ASSISTANT_DISPLAY_NAME_KEY, "Claudia");
+    writeUiValue(ASSISTANT_AVATAR_KEY, customAvatar);
+    const fromStore = resolveProfileDisplay("default");
+    expect(fromStore.label).toBe("Claudia");
+    expect(fromStore.avatarAgent?.avatarDataUrl).toBe(customAvatar);
+
+    setProfileCustomLabel("default", "默认档案");
+    expect(readProfileCustomLabels().default).toBe("默认档案");
+    expect(resolveProfileDisplay("default").label).toBe("默认档案");
+    expect(resolveProfileDisplay("default").source).toBe("custom");
+  });
+
+  it("preserves hasAvatar on non-bot RosterProfile rows instead of dropping avatarAgent", () => {
+    const nonBotWork: RosterProfile = {
+      name: "work",
+      isDefault: false,
+      displayName: "",
+      description: "",
+      model: "",
+      provider: "",
+      hasAvatar: true,
+      uiMeta: null,
+      revisions: {},
+      canonical: null,
+    };
+    const nonBotDefault: RosterProfile = {
+      name: "default",
+      isDefault: true,
+      displayName: "",
+      description: "",
+      model: "",
+      provider: "",
+      hasAvatar: true,
+      uiMeta: null,
+      revisions: {},
+      canonical: null,
+    };
+
+    const workInfo = resolveProfileDisplay("work", { bots: [nonBotWork] });
+    expect(workInfo.avatarAgent).toEqual({
+      name: "work",
+      label: "work",
+      hasAvatar: true,
+      blob: undefined,
+    });
+
+    const defaultInfo = resolveProfileDisplay("default", {
+      bots: [nonBotDefault],
+      assistantDisplayName: "Claudia",
+      assistantAvatarDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+    expect(defaultInfo.label).toBe("Claudia");
+    expect(defaultInfo.avatarAgent).toEqual({
+      name: "default",
+      label: "Claudia",
+      hasAvatar: true,
+      blob: undefined,
+    });
   });
 });

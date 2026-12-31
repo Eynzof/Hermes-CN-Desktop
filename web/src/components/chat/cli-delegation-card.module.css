@@ -190,7 +190,7 @@
 
 .timelineRow {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-width: 0;
   padding-left: 12px;

@@ -1,4 +1,5 @@
 import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
+import { useAtomValue } from "jotai";
 import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
 import { agentRosterKey } from "@/hooks/use-agents";
 import { fetchRoster, toAgents, type RosterProfile } from "@/lib/bots/roster";
@@ -11,6 +12,10 @@ import {
   type ProfileDisplayInfo,
   type ProfileLabelMap,
 } from "@/lib/profile-display";
+import {
+  assistantAvatarDataUrlAtom,
+  assistantDisplayNameAtom,
+} from "@/stores/ui";
 
 const FALLBACK_QUERY_CLIENT = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -40,6 +45,8 @@ export interface ProfileDisplayResolver {
  */
 export function useProfileDisplayResolver(): ProfileDisplayResolver {
   const labels = useProfileCustomLabels();
+  const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
+  const assistantAvatarDataUrl = useAtomValue(assistantAvatarDataUrlAtom);
   const qc = useContext(QueryClientContext);
   const roster = useQuery<RosterProfile[]>(
     {
@@ -63,14 +70,24 @@ export function useProfileDisplayResolver(): ProfileDisplayResolver {
 
   const resolve = useCallback(
     (profileName: string | null | undefined) =>
-      resolveProfileDisplay(profileName, { bots, customLabels: labels }),
-    [bots, labels],
+      resolveProfileDisplay(profileName, {
+        bots,
+        customLabels: labels,
+        assistantDisplayName,
+        assistantAvatarDataUrl,
+      }),
+    [assistantAvatarDataUrl, assistantDisplayName, bots, labels],
   );
 
   const format = useCallback(
     (profileName: string | null | undefined) =>
-      formatProfileDisplay(profileName, { bots, customLabels: labels }),
-    [bots, labels],
+      formatProfileDisplay(profileName, {
+        bots,
+        customLabels: labels,
+        assistantDisplayName,
+        assistantAvatarDataUrl,
+      }),
+    [assistantAvatarDataUrl, assistantDisplayName, bots, labels],
   );
 
   return useMemo(

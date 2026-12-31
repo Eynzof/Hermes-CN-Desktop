@@ -1,6 +1,9 @@
 import type { ProfileSummary } from "@hermes/protocol";
 import ReactDOMServer from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { __resetProfileCustomLabelsForTests } from "@/lib/profile-display";
+import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
+import { ASSISTANT_AVATAR_KEY, ASSISTANT_DISPLAY_NAME_KEY } from "@/stores/ui";
 import { ProfileCard, type ProfileCardProps } from "./profile-card";
 
 const profile: ProfileSummary = {
@@ -62,11 +65,30 @@ describe("ProfileCard", () => {
     expect(renderCard()).toContain('data-profile="work"');
   });
 
+  afterEach(() => {
+    __resetUiStoreForTests();
+    __resetProfileCustomLabelsForTests();
+  });
+
   it("shows an accessible pending state while switching", () => {
     const html = renderCard({ isSwitching: true, switchDisabled: true });
 
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain("切换中…");
     expect(html).toContain("disabled");
+  });
+
+  it("renders custom assistant name and Data URL avatar for default profile without QueryClientProvider", () => {
+    const avatar = "data:image/png;base64,iVBORw0KGgo=";
+    writeUiValue(ASSISTANT_DISPLAY_NAME_KEY, "Claudia");
+    writeUiValue(ASSISTANT_AVATAR_KEY, avatar);
+
+    const html = renderCard({
+      profile: { ...profile, name: "default", is_default: true },
+    });
+
+    expect(html).toContain(">Claudia</span>");
+    expect(html).toContain(">default</span>");
+    expect(html).toContain(`src="${avatar}"`);
   });
 });

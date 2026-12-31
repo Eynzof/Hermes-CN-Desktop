@@ -47,5 +47,42 @@ describe("TopBar", () => {
     expect(titleBlock).toContain("text-overflow: ellipsis;");
     expect(titleBlock).toContain("overflow: hidden;");
     expect(titleGroupBlock).toContain("overflow: hidden;");
+    expect(titleGroupBlock).toContain("align-items: center;");
+    expect(titleGroupBlock).not.toContain("align-items: baseline;");
+  });
+
+  it("带返回按钮的向导顶栏使用 block flex 容器并居中对齐，避免基线退化错位", () => {
+    const builderCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../profiles/profile-builder.module.css"),
+      "utf8",
+    );
+    const titleWithBackBlock = builderCss.match(/\.titleWithBack\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(titleWithBackBlock).toContain("display: flex;");
+    expect(titleWithBackBlock).toContain("align-items: center;");
+    expect(titleWithBackBlock).not.toContain("display: inline-flex;");
+    expect(titleWithBackBlock).not.toContain("align-items: baseline;");
+
+    const auditedFixedRules: Array<{ rel: string; selector: string }> = [
+      { rel: "../profiles/profiles.module.css", selector: ".nameBlock" },
+      { rel: "../sidebar/profile-selector.module.css", selector: ".menuItemCopy" },
+      { rel: "../settings/moa-overlays.module.css", selector: ".pickerTriggerText" },
+      { rel: "../chat/context-analyzer.module.css", selector: ".itemName" },
+      { rel: "../chat/cli-delegation-card.module.css", selector: ".timelineRow" },
+      { rel: "../projects/project-folders.module.css", selector: ".head" },
+      { rel: "../group-chat/create-group-dialog.module.css", selector: ".memberOptionTop" },
+      { rel: "../kanban/kanban.module.css", selector: ".feedRow" },
+      { rel: "../notifications/critical-announcement-banner.module.css", selector: ".copy" },
+      { rel: "../app-shell/app-shell.module.css", selector: ".sidebarInfoRow" },
+      { rel: "../../routes/agents.module.css", selector: ".itemName" },
+      { rel: "../../routes/project-detail.module.css", selector: ".crumb" },
+    ];
+
+    for (const { rel, selector } of auditedFixedRules) {
+      const css = fs.readFileSync(path.resolve(import.meta.dirname, rel), "utf8");
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const block = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{[^}]*\\}`))?.[0] ?? "";
+      expect(block, `${rel} ${selector}`).toContain("align-items: center;");
+      expect(block, `${rel} ${selector}`).not.toContain("align-items: baseline;");
+    }
   });
 });

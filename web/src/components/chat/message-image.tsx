@@ -196,6 +196,8 @@ export function MessageImage({ image }: MessageImageProps) {
         target="_blank"
         rel="noreferrer"
         title={image.title || label}
+        draggable={false}
+        onDragStart={(event) => event.preventDefault()}
       >
         <img
           ref={imgRef}
@@ -203,6 +205,8 @@ export function MessageImage({ image }: MessageImageProps) {
           alt={label}
           loading="lazy"
           decoding="async"
+          draggable={false}
+          onDragStart={(event) => event.preventDefault()}
           onError={() => setFailedSrc(src)}
         />
       </a>

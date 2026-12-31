@@ -96,7 +96,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .moaChevron {
+  .moaChevron,
+  .richCopyReveal {
     transition: none;
   }
 }
@@ -208,6 +209,58 @@
   font-size: var(--h-font-size-xs);
   line-height: 1.4;
   white-space: nowrap;
+}
+
+.copyCluster {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  line-height: inherit;
+}
+
+.copyCluster button {
+  line-height: inherit;
+}
+
+.richCopyReveal {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 0;
+  padding-left: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  line-height: inherit;
+  transition:
+    max-width 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    padding-left 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 160ms ease;
+}
+
+.copyCluster:hover .richCopyReveal,
+.copyCluster:focus-within .richCopyReveal {
+  max-width: 120px;
+  padding-left: 8px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.richCopyReveal[data-active="true"] {
+  max-width: 400px;
+  padding-left: 8px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .copyCluster .richCopyReveal {
+    max-width: 400px;
+    padding-left: 8px;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .richCopyError,

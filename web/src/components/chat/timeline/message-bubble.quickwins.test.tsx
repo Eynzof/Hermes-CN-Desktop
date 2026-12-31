@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -287,6 +289,88 @@ describe("MessageBubble P1-A quick wins", () => {
     });
     expect(onEditResend).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("inline-edit-esc-hint")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it("collapses rich-copy inside .copyCluster by default, reveals on active/feedback states, keeps image-only always visible, and enforces CSS hover/touch/reduced-motion rules", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn(async () => {});
+    class FakeClipboardItem {
+      data: Record<string, unknown>;
+      constructor(data: Record<string, unknown>) { this.data = data; }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+
+    const assistantTextMsg: ChatMessage = {
+      id: "a-cluster",
+      role: "assistant",
+      createdAt: 2,
+      status: "complete",
+      blocks: [{ type: "text", text: "普通可复制的回复正文" }],
+    };
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <MessageBubble message={assistantTextMsg} messageIndex={0} />
+      </MemoryRouter>,
+    );
+
+    const cluster = screen.getByTestId("message-copy-cluster");
+    const reveal = screen.getByTestId("message-rich-copy-reveal");
+    const richBtn = screen.getByTestId("message-rich-copy-btn");
+    expect(cluster.contains(reveal)).toBe(true);
+    expect(reveal.contains(richBtn)).toBe(true);
+    expect(reveal.getAttribute("data-active")).toBeNull();
+
+    // 点击复制富文本后，反馈态期间保持 data-active="true"
+    await act(async () => {
+      fireEvent.click(richBtn);
+      await Promise.resolve();
+    });
+    expect(richBtn.textContent).toBe("已复制富文本");
+    expect(reveal.getAttribute("data-active")).toBe("true");
+
+    // 反馈超时回落 idle 后，收起回默认态
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(richBtn.textContent).toBe("复制富文本");
+    expect(reveal.getAttribute("data-active")).toBeNull();
+
+    // 纯图片回复（无纯文本可复制）直接常显，不包裹在折叠容器中
+    const imageOnlyMsg: ChatMessage = {
+      id: "a-image-only",
+      role: "assistant",
+      createdAt: 3,
+      status: "complete",
+      blocks: [{ type: "image", image: { url: "data:image/png;base64,iVBORw0KGgo=", alt: "示例图" } }],
+    };
+    rerender(
+      <MemoryRouter>
+        <MessageBubble message={imageOnlyMsg} messageIndex={0} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("message-rich-copy-btn")).toBeTruthy();
+    expect(screen.queryByTestId("message-copy-cluster")).toBeNull();
+    expect(screen.queryByTestId("message-rich-copy-reveal")).toBeNull();
+
+    // CSS 契约：默认收起零占位、悬停/聚焦/反馈态展开、无死区、触屏兜底与减动效尊重
+    const css = fs.readFileSync(path.resolve(import.meta.dirname, "message-bubble.module.css"), "utf8");
+    const clusterBlock = css.match(/\.copyCluster\s*\{[^}]*\}/)?.[0] ?? "";
+    const revealBlock = css.match(/(?:^|\n)\.richCopyReveal\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(clusterBlock).toContain("display: inline-flex;");
+    expect(clusterBlock).toContain("align-items: center;");
+    expect(revealBlock).toContain("max-width: 0;");
+    expect(revealBlock).toContain("padding-left: 0;");
+    expect(revealBlock).toContain("opacity: 0;");
+    expect(revealBlock).toContain("pointer-events: none;");
+    expect(revealBlock).toContain("overflow: hidden;");
+    expect(css).toContain(".copyCluster:hover .richCopyReveal");
+    expect(css).toContain(".copyCluster:focus-within .richCopyReveal");
+    expect(css).toContain('.richCopyReveal[data-active="true"]');
+    expect(css).toMatch(/@media\s*\(hover:\s*none\)/);
+    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.richCopyReveal/);
     vi.unstubAllGlobals();
   });
 });
