@@ -1,20 +1,20 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type TransitionEvent as ReactTransitionEvent,
 } from "react";
 import { CtrlCloseIcon } from "@hermes/icons";
 import {
   RIGHT_PANEL_OVERLAY_MAX_WIDTH,
   useRightPanelLayout,
 } from "@/components/chat/use-right-panel-layout";
-import { prefersReducedMotion } from "@/lib/monoid-move-motion";
+import { moveAt, moveMs, prefersReducedMotion } from "@/lib/monoid-move-motion";
 import { isUiStoreReady, readUiValue, removeUiValue, writeUiValue } from "@/lib/ui-store";
 import s from "./artifacts-drawer-shell.module.css";
 
@@ -25,10 +25,17 @@ export const ARTIFACTS_DRAWER_SPLIT_THRESHOLD = MIN_DRAWER_WIDTH + MIN_LIST_PANE
 export const FALLBACK_DEFAULT_DRAWER_WIDTH = 560;
 export const MAX_DEFAULT_DRAWER_WIDTH = 720;
 export const DRAWER_ANIMATION_MS = 260;
-export const DRAWER_FALLBACK_BUFFER_MS = 60;
+export const DRAWER_FALLBACK_BUFFER_MS = 80;
 
 const KEYBOARD_STEP_PX = 24;
 const KEYBOARD_SHIFT_STEP_PX = 64;
+const MOVE_SAMPLES = Array.from({ length: 29 }, (_, i) => moveAt(i / 28));
+
+function slideFrames(from: number, to: number): Keyframe[] {
+  return MOVE_SAMPLES.map((progress) => ({
+    transform: `translate3d(${from + (to - from) * progress}px, 0, 0)`,
+  }));
+}
 
 export type ArtifactsDrawerPhase = "closed" | "opening" | "open" | "closing";
 
@@ -106,6 +113,7 @@ interface DrawerMotionState {
   phase: ArtifactsDrawerPhase;
   displayedKey: string | null;
   lockedWidth: number | null;
+  durationMs: number;
 }
 
 function reduceDrawerMotion(
@@ -122,21 +130,25 @@ function reduceDrawerMotion(
       phase: reducedMotion ? "open" : "opening",
       displayedKey: activeKey,
       lockedWidth: null,
+      durationMs: moveMs(targetWidth),
     };
   }
 
   if (wasOpen && !isOpen) {
+    const durationMs = moveMs(targetWidth);
     if (reducedMotion) {
       return {
         phase: "closed",
         displayedKey: null,
         lockedWidth: null,
+        durationMs,
       };
     }
     return {
       phase: "closing",
       displayedKey: prev.displayedKey,
       lockedWidth: targetWidth,
+      durationMs,
     };
   }
 
@@ -155,7 +167,7 @@ function settleDrawerMotion(prev: DrawerMotionState): DrawerMotionState {
     return { ...prev, phase: "open", lockedWidth: null };
   }
   if (prev.phase === "closing") {
-    return { phase: "closed", displayedKey: null, lockedWidth: null };
+    return { ...prev, phase: "closed", displayedKey: null, lockedWidth: null };
   }
   return prev;
 }
@@ -181,12 +193,15 @@ export function ArtifactsDrawerShell({
   renderContent,
 }: ArtifactsDrawerShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
   const workspaceWidthRef = useRef(workspaceWidth);
   workspaceWidthRef.current = workspaceWidth;
 
   const [customWidth, setCustomWidth] = useState<number | null>(() => readPersistedDrawerWidth());
   const [resizing, setResizing] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const closeTopRef = useRef(0);
 
   const layout = useRightPanelLayout({
     containerRef: shellRef,
@@ -204,18 +219,20 @@ export function ArtifactsDrawerShell({
   });
   const maxWidth = layout.maxSplitWidth;
   const targetWidth = layout.renderedWidth;
+  const reduced = prefersReducedMotion();
 
   const [motionState, setMotionState] = useState<DrawerMotionState>(() => ({
     phase: activeKey !== null ? "open" : "closed",
     displayedKey: activeKey,
     lockedWidth: null,
+    durationMs: moveMs(targetWidth),
   }));
 
   const nextMotion = reduceDrawerMotion(
     motionState,
     activeKey,
     targetWidth,
-    prefersReducedMotion(),
+    reduced,
   );
   if (nextMotion !== motionState) {
     setMotionState(nextMotion);
@@ -223,26 +240,85 @@ export function ArtifactsDrawerShell({
   const activeMotion = nextMotion;
   const isLogicallyOpen = activeMotion.phase === "open" || activeMotion.phase === "opening";
   const isMounted = activeMotion.phase !== "closed" && activeMotion.displayedKey !== null;
+  const innerWidth = activeMotion.lockedWidth ?? targetWidth;
 
-  useEffect(() => {
-    if (activeMotion.phase !== "opening" && activeMotion.phase !== "closing") return;
-    const timer = window.setTimeout(() => {
-      setMotionState((current) => settleDrawerMotion(current));
-    }, DRAWER_ANIMATION_MS + DRAWER_FALLBACK_BUFFER_MS);
-    return () => window.clearTimeout(timer);
-  }, [activeMotion.phase]);
+  // Keep split-mode closing aligned with .workspace's exact vertical offset inside .page
+  // (which owns position: relative so narrow overlay can still cover TopBar from top: 0).
+  if (activeMotion.phase === "closing" && !layout.isOverlay) {
+    const parentTop = shellRef.current?.parentElement?.offsetTop;
+    if (typeof parentTop === "number" && Number.isFinite(parentTop)) {
+      closeTopRef.current = parentTop;
+    }
+  }
+
+  // Run compositor-only WAAPI translate3d slide on .drawer so .listPane never reflows mid-motion.
+  const runIdRef = useRef(0);
+  const interruptedRef = useRef<{ panel: HTMLElement; visible: number } | null>(null);
+  useLayoutEffect(() => {
+    const previous = interruptedRef.current;
+    interruptedRef.current = null;
+    const { phase, durationMs } = activeMotion;
+    if (phase !== "opening" && phase !== "closing") return;
+    const panel = drawerRef.current;
+    const run = ++runIdRef.current;
+    let done = false;
+    const finish = () => {
+      if (done || runIdRef.current !== run) return;
+      done = true;
+      setMotionState((current) =>
+        current.phase === phase ? settleDrawerMotion(current) : current,
+      );
+    };
+    if (!panel || layout.snap || reduced || !innerWidth || typeof panel.animate !== "function") {
+      return finish();
+    }
+
+    const from = previous?.panel === panel
+      ? Math.max(0, Math.min(innerWidth, innerWidth - previous.visible))
+      : phase === "opening" ? innerWidth : 0;
+    const to = phase === "opening" ? 0 : innerWidth;
+    const duration = durationMs * Math.abs(to - from) / innerWidth;
+    if (duration < 1) return finish();
+
+    let animation: Animation;
+    try {
+      animation = panel.animate(slideFrames(from, to), {
+        duration,
+        easing: "linear",
+        fill: "both",
+      });
+    } catch {
+      return finish();
+    }
+    animation.onfinish = finish;
+    animation.oncancel = finish;
+    const timeout = window.setTimeout(finish, duration + DRAWER_FALLBACK_BUFFER_MS);
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    media?.addEventListener?.("change", finish);
+    return () => {
+      ++runIdRef.current;
+      window.clearTimeout(timeout);
+      media?.removeEventListener?.("change", finish);
+      if (!done && panel.isConnected && typeof DOMMatrix === "function") {
+        const transform = getComputedStyle(panel).transform;
+        if (transform && transform !== "none") {
+          interruptedRef.current = { panel, visible: innerWidth - new DOMMatrix(transform).m41 };
+        }
+      }
+      animation.onfinish = animation.oncancel = null;
+      animation.cancel();
+    };
+  }, [activeMotion.phase, activeMotion.durationMs, innerWidth, layout.snap, reduced]);
+
+  useLayoutEffect(() => {
+    if (activeMotion.phase === "closed" || layout.isOverlay) {
+      dragCleanupRef.current?.();
+    }
+  }, [activeMotion.phase, layout.isOverlay]);
 
   useEffect(() => () => {
     dragCleanupRef.current?.();
   }, []);
-
-  const handleShellTransitionEnd = useCallback(
-    (event: ReactTransitionEvent<HTMLDivElement>) => {
-      if (event.target !== shellRef.current || event.propertyName !== "width") return;
-      setMotionState((current) => settleDrawerMotion(current));
-    },
-    [],
-  );
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -259,6 +335,18 @@ export function ArtifactsDrawerShell({
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
 
+      const applyLiveWidth = (next: number) => {
+        const px = `${next}px`;
+        if (shellRef.current) {
+          shellRef.current.style.width = px;
+          shellRef.current.style.flexBasis = layout.isOverlay ? "0px" : px;
+        }
+        if (drawerRef.current) {
+          drawerRef.current.style.width = px;
+        }
+        handleRef.current?.setAttribute("aria-valuenow", String(next));
+      };
+
       setResizing(true);
       onResizingChange?.(true);
       setMotionState((current) =>
@@ -273,7 +361,7 @@ export function ArtifactsDrawerShell({
         );
         if (next !== latestWidth) {
           latestWidth = next;
-          setCustomWidth(next);
+          applyLiveWidth(next);
         }
       };
 
@@ -286,7 +374,12 @@ export function ArtifactsDrawerShell({
         document.body.style.userSelect = prevBodySelect;
         dragCleanupRef.current = null;
         if (commitPersist) {
+          if (latestWidth !== startWidth) {
+            setCustomWidth(latestWidth);
+          }
           persistDrawerWidth(latestWidth);
+        } else {
+          applyLiveWidth(startWidth);
         }
         if (notifyState) {
           setResizing(false);
@@ -303,7 +396,7 @@ export function ArtifactsDrawerShell({
       window.addEventListener("blur", onCancel);
       dragCleanupRef.current = () => finish(false, false);
     },
-    [layout.resizable, onResizingChange, targetWidth],
+    [layout.isOverlay, layout.resizable, onResizingChange, targetWidth],
   );
 
   const handleResizeDoubleClick = useCallback(() => {
@@ -342,11 +435,14 @@ export function ArtifactsDrawerShell({
     [targetWidth],
   );
 
-  const innerWidth = activeMotion.lockedWidth ?? targetWidth;
-  const shellWidth = isLogicallyOpen ? targetWidth : 0;
+  // Reserve the full split width immediately on open; release flex flow immediately on close
+  // while sliding the opaque .drawer out over the expanded gallery grid.
   const shellStyle: CSSProperties = {
-    width: shellWidth,
-    flexBasis: layout.isOverlay ? 0 : shellWidth,
+    width: activeMotion.phase === "closed" ? 0 : innerWidth,
+    flexBasis: isLogicallyOpen && !layout.isOverlay ? innerWidth : 0,
+    ...(activeMotion.phase === "closing" && !layout.isOverlay
+      ? { top: closeTopRef.current }
+      : undefined),
   };
 
   return (
@@ -360,10 +456,10 @@ export function ArtifactsDrawerShell({
       data-snap={layout.snap ? "true" : undefined}
       aria-hidden={!isLogicallyOpen ? "true" : undefined}
       style={shellStyle}
-      onTransitionEnd={handleShellTransitionEnd}
     >
       {isLogicallyOpen && layout.resizable ? (
         <div
+          ref={handleRef}
           className={s.resizeHandle}
           role="separator"
           tabIndex={0}
@@ -382,6 +478,7 @@ export function ArtifactsDrawerShell({
 
       {isMounted && activeMotion.displayedKey ? (
         <aside
+          ref={drawerRef}
           className={s.drawer}
           aria-label="产物预览抽屉"
           data-testid="artifacts-preview-drawer"

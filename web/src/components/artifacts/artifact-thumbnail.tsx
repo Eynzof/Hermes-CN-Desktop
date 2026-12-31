@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   DocBundleIcon,
@@ -694,7 +694,7 @@ export interface ArtifactThumbnailProps {
   sandboxInfo?: ArtifactSandboxInfo | null;
 }
 
-export function ArtifactThumbnail({ item, profile, sandboxInfo }: ArtifactThumbnailProps) {
+export const ArtifactThumbnail = memo(function ArtifactThumbnail({ item, profile, sandboxInfo }: ArtifactThumbnailProps) {
   const activeProfile = useActiveProfileName();
   const ctxProfile = useContext(ArtifactOwnerProfileContext);
   const ownerProfile = profile?.trim() || ctxProfile?.trim() || activeProfile;
@@ -749,4 +749,4 @@ export function ArtifactThumbnail({ item, profile, sandboxInfo }: ArtifactThumbn
       )}
     </div>
   );
-}
+});

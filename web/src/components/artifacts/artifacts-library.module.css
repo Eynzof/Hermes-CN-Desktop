@@ -222,22 +222,10 @@
   overflow-x: hidden;
   padding: 20px max(24px, calc((100% - 1600px) / 2));
   container-type: inline-size;
-  transition: padding 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .listPane[data-split="true"] {
   padding: 16px 20px;
-}
-
-.listPane[data-resizing="true"],
-:global([data-reduced-motion]) .listPane {
-  transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .listPane {
-    transition: none;
-  }
 }
 
 /* ── Visual Thumbnail Gallery Grid ──────────────────────────────────── */
