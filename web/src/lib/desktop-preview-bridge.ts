@@ -5,6 +5,7 @@
 // `null` (or a pure-Web fallback parser) when running in browser dev mode or
 // before the corresponding Rust command is registered.
 
+import { setPreviewOrigin } from "./external-links";
 import { decodeBase64ToBytes, saveArtifactExportFile } from "@/hooks/use-artifacts";
 
 export interface WorkspacePreviewRoot {
@@ -13,7 +14,7 @@ export interface WorkspacePreviewRoot {
 }
 
 export interface ReadTabularPreviewInput {
-  rootPath: string;
+  grant: string;
   relPath: string;
   maxRows?: number;
 }
@@ -48,20 +49,19 @@ export interface PreviewSnapshotResult {
  * and native encoding-aware tabular reader).
  */
 export interface DesktopPreviewBridgeAdapter {
-  registerWorkspacePreviewRoot(rootPath: string): Promise<WorkspacePreviewRoot | null>;
+  registerWorkspacePreviewRoot(input: { sessionId: string; profile: string }): Promise<WorkspacePreviewRoot | null>;
   readTabularPreview(
     input: ReadTabularPreviewInput,
     fallback?: { text?: string; delimiter?: string },
   ): Promise<TabularPreviewResult | null>;
   capturePreviewSnapshot(input: CapturePreviewSnapshotInput): Promise<PreviewSnapshotResult | null>;
   readWorkspaceFileBytes(
-    filePath: string,
-    fallbackDataUrl?: string | null,
+    input: { path: string; grant: string },
   ): Promise<ArrayBuffer | null>;
 }
 
 interface ElectronPreviewPreloadExtension {
-  registerWorkspacePreviewRoot?(input: { rootPath: string }): Promise<WorkspacePreviewRoot | null>;
+  registerWorkspacePreviewRoot?(input: { sessionId: string; profile: string }): Promise<WorkspacePreviewRoot | null>;
   readTabularPreview?(input: ReadTabularPreviewInput): Promise<TabularPreviewResult | null>;
   capturePreviewSnapshot?(input: CapturePreviewSnapshotInput): Promise<PreviewSnapshotResult | null>;
 }
@@ -69,7 +69,6 @@ interface ElectronPreviewPreloadExtension {
 type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 const DEFAULT_TABULAR_MAX_ROWS = 5000;
-const rootCache = new Map<string, WorkspacePreviewRoot>();
 let cachedInvoke: InvokeFn | null = null;
 let testInvokeOverride: InvokeFn | null = null;
 
@@ -80,7 +79,6 @@ export function __setPreviewInvokeForTests(fn: InvokeFn | null): void {
 export function __resetDesktopPreviewBridgeForTests(): void {
   testInvokeOverride = null;
   cachedInvoke = null;
-  rootCache.clear();
 }
 
 function isTauriEnvironment(): boolean {
@@ -505,33 +503,15 @@ function isValidSnapshotResult(value: unknown): value is PreviewSnapshotResult {
 }
 
 export const desktopPreviewBridge: DesktopPreviewBridgeAdapter = {
-  async registerWorkspacePreviewRoot(rootPath: string): Promise<WorkspacePreviewRoot | null> {
-    const trimmed = rootPath.trim();
-    if (!trimmed) return null;
-    const cached = rootCache.get(trimmed);
-    if (cached) return cached;
-
-    const electron = getElectronPreviewExtension();
-    if (typeof electron?.registerWorkspacePreviewRoot === "function") {
-      try {
-        const res = await electron.registerWorkspacePreviewRoot({ rootPath: trimmed });
-        if (isValidWorkspacePreviewRoot(res)) {
-          rootCache.set(trimmed, res);
-          return res;
-        }
-      } catch {
-        // Fall through to Tauri / null degradation.
-      }
-    }
-
-    const res = await safeInvoke<WorkspacePreviewRoot>("register_workspace_preview_root", {
-      input: { rootPath: trimmed },
-    });
-    if (isValidWorkspacePreviewRoot(res)) {
-      rootCache.set(trimmed, res);
-      return res;
-    }
-    return null;
+  async registerWorkspacePreviewRoot(input: { sessionId: string; profile: string }): Promise<WorkspacePreviewRoot | null> {
+    if (!input.sessionId.trim() || !input.profile.trim()) return null;
+    const preload = getElectronPreviewExtension()?.registerWorkspacePreviewRoot;
+    const result = preload
+      ? await preload(input).catch(() => null)
+      : await safeInvoke<WorkspacePreviewRoot>("register_workspace_preview_root", { input });
+    if (!isValidWorkspacePreviewRoot(result)) return null;
+    setPreviewOrigin(result.baseUrl);
+    return result;
   },
 
   async readTabularPreview(
@@ -539,7 +519,7 @@ export const desktopPreviewBridge: DesktopPreviewBridgeAdapter = {
     fallback?: { text?: string; delimiter?: string },
   ): Promise<TabularPreviewResult | null> {
     const normalizedInput: ReadTabularPreviewInput = {
-      rootPath: input.rootPath,
+      grant: input.grant,
       relPath: input.relPath,
       ...(typeof input.maxRows === "number" ? { maxRows: input.maxRows } : {}),
     };
@@ -598,25 +578,13 @@ export const desktopPreviewBridge: DesktopPreviewBridgeAdapter = {
   },
 
   async readWorkspaceFileBytes(
-    filePath: string,
-    fallbackDataUrl?: string | null,
+    input: { path: string; grant: string },
   ): Promise<ArrayBuffer | null> {
-    if (fallbackDataUrl) {
-      try {
-        return dataUrlToArrayBuffer(fallbackDataUrl);
-      } catch {
-        // Fall through to bridge read.
-      }
-    }
-    const readFileDataUrl =
-      typeof window !== "undefined" ? window.hermesDesktop?.readFileDataUrl : undefined;
-    if (typeof readFileDataUrl !== "function") return null;
-    try {
-      const dataUrl = await readFileDataUrl(filePath);
-      if (!dataUrl) return null;
-      return dataUrlToArrayBuffer(dataUrl);
-    } catch {
-      return null;
-    }
+    if (!input.grant) return null;
+    const preload = typeof window !== "undefined" ? window.hermesDesktop?.readWorkspaceFileBytes : undefined;
+    const bytes = preload
+      ? await preload(input).catch(() => null)
+      : await safeInvoke<ArrayBuffer>("read_workspace_file_bytes", { input });
+    return bytes instanceof ArrayBuffer ? bytes : null;
   },
 };

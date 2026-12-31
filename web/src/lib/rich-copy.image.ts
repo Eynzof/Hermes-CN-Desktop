@@ -1,4 +1,5 @@
-import { parseArtifactSandboxInfo, type ArtifactSandboxInfo } from "@hermes/protocol";
+import type { ArtifactSandboxInfo } from "@hermes/protocol";
+import { lookupArtifactGrant } from "@/hooks/use-artifact-grants";
 import { getArtifactContent } from "@/hooks/use-artifacts";
 import { isLikelyLocalFilePath, normalizeLocalFilePath } from "@/lib/message-images";
 import { runtime } from "@/lib/runtime";
@@ -158,33 +159,9 @@ function getAppOriginHref(): string {
   return "http://localhost/";
 }
 
-function isLoopbackSandboxCandidate(rawSrc: string): boolean {
-  try {
-    const u = new URL(rawSrc, getAppOriginHref());
-    return (
-      (u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
-      /^\/p\/[^/]+\/a\/[^/]+\/v\/\d+\/.+$/.test(u.pathname)
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function defaultGetSandboxInfo(): Promise<ArtifactSandboxInfo | null> {
-  if (typeof window === "undefined" || typeof window.hermesDesktop?.artifactSandboxInfo !== "function") {
-    return null;
-  }
-  try {
-    const raw = await window.hermesDesktop.artifactSandboxInfo();
-    return parseArtifactSandboxInfo(raw);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * 严格按应用配置的同源/基路径或当前会话沙箱 origin + nonce 识别可信产物 URL：
- * - 外部 origin 即使路径形如 `/api/artifacts/...` 或 `/p/.../a/...` 也一律返回 `null`；
+ * - 外部 origin 即使路径形如 `/api/artifacts/...` 或 `/p/...` 也一律返回 `null`；
  * - 绝不读取或信任 URL `?profile=` 查询参数（档案名一律取调用方 React 上下文状态）。
  */
 export function parseArtifactFileRoute(
@@ -216,9 +193,9 @@ export function parseArtifactFileRoute(
     }
 
     // 2. 匹配当前桌面预览沙箱的精确 loopback origin + 活体 nonce
-    if (context.sandboxInfo?.baseUrl && context.sandboxInfo?.nonce) {
+    if (context.sandboxInfo?.slug && context.sandboxInfo.version && context.sandboxInfo.nonce) {
       const expectedSandboxBase = new URL(
-        `/p/${encodeURIComponent(context.sandboxInfo.nonce)}/a/`,
+        `/p/${encodeURIComponent(context.sandboxInfo.nonce)}/`,
         context.sandboxInfo.baseUrl,
       );
       if (
@@ -226,17 +203,8 @@ export function parseArtifactFileRoute(
         candidate.pathname.startsWith(expectedSandboxBase.pathname)
       ) {
         const sandboxSuffix = candidate.pathname.slice(expectedSandboxBase.pathname.length);
-        const sandboxMatch = /^([^/]+)\/v\/(\d+)\/(.+)$/.exec(sandboxSuffix);
-        if (sandboxMatch) {
-          const path = decodeRouteSegments(sandboxMatch[3]!);
-          if (path) {
-            return {
-              slug: decodeURIComponent(sandboxMatch[1]!),
-              version: Number(sandboxMatch[2]),
-              path,
-            };
-          }
-        }
+        const path = decodeRouteSegments(sandboxSuffix);
+        if (path) return { slug: context.sandboxInfo.slug, version: context.sandboxInfo.version, path };
       }
     }
   } catch {
@@ -498,13 +466,14 @@ async function resolveOriginalImageBlob(
   // 产物图片：仅采信显式强类型 artifact 元信息，或严格匹配同源 API 基路径 / 当前沙箱 origin+nonce；
   // profile 一律使用调用方可信上下文状态，绝不采信 URL 参数。
   let artifactRoute: ParsedArtifactRoute | null = source.artifact ?? null;
+  let owner = source.profile ?? undefined;
   if (!artifactRoute && rawSrc) {
     let sandboxInfo = source.sandboxInfo ?? options.sandboxInfo ?? null;
-    if (!sandboxInfo && isLoopbackSandboxCandidate(rawSrc)) {
-      sandboxInfo = await raceWithAbort(
-        (options.getSandboxInfo ?? defaultGetSandboxInfo)(),
-        signal,
-      );
+    if (/^http:\/\/127\.0\.0\.1:\d+\/p\//.test(rawSrc)) {
+      sandboxInfo ??= options.getSandboxInfo
+        ? await raceWithAbort(options.getSandboxInfo(), signal) : lookupArtifactGrant(rawSrc);
+      if (!sandboxInfo?.profile || (owner && sandboxInfo.profile !== owner)) throw new Error("图片预览授权已失效");
+      owner = sandboxInfo.profile;
     }
     artifactRoute = parseArtifactFileRoute(rawSrc, { sandboxInfo });
   }
@@ -515,7 +484,7 @@ async function resolveOriginalImageBlob(
         artifactRoute.slug,
         artifactRoute.version,
         artifactRoute.path,
-        source.profile ?? undefined,
+        owner,
         signal,
       ),
       signal,

@@ -1,23 +1,11 @@
-// Right-rail rich preview backend (issue #233).
-//
-// Powers the task-detail right rail's file/code preview and "文件实时刷新"
-// (live file watch). Mirrors the Electron reference preload API
-// (apps/desktop right-rail: readFileText / watchPreviewFile /
-// onPreviewFileChanged) so the ported React component logic stays close.
-//
-// Two capabilities:
-// - `read_workspace_file`: read a single file from the session workspace,
-//   capped and binary-safe, with a containment guard so the renderer can't
-//   steer it outside the workspace root (or, when the root is empty/stale,
-//   outside the user's home subtree — see `resolve_within_root`).
-// - `watch_preview_file` / `stop_preview_file_watch`: native fs watch that
-//   emits a `preview-file-changed` event on every change. The renderer
-//   debounces (matching the upstream 200ms FILE_RELOAD_DEBOUNCE_MS) before
-//   re-reading, so Rust stays a thin raw-event source.
-
+//! Checked workspace reads, binary IPC, native attachment selection and revisioned saves.
+use crate::capability_registry::{self, MediaGrant};
+use crate::fs_guard::{self, WorkspaceRoot};
+use crate::preview_sandbox::workspace::workspace;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -30,11 +18,6 @@ use tauri::{AppHandle, Emitter, State};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-fn require_local_preview(state: &State<'_, AppState>) -> AppResult<()> {
-    let inner = state.inner.lock()?;
-    crate::connection::require_local_filesystem(inner.connection_mode, "本机文件预览")
-}
-
 /// Tauri event emitted to the renderer whenever a watched file changes.
 const PREVIEW_FILE_CHANGED: &str = "preview-file-changed";
 
@@ -43,7 +26,7 @@ const PREVIEW_FILE_CHANGED: &str = "preview-file-changed";
 const TEXT_PREVIEW_MAX_BYTES: u64 = 512 * 1024;
 /// Cap inline image data URLs so a giant asset can't balloon the IPC payload.
 const IMAGE_PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
-/// Match the upstream desktop bridge cap for arbitrary file data URLs.
+/// Bound desktop file payloads before serializing a response.
 const FILE_DATA_URL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Bytes sampled from the head of a file to decide text vs binary.
 const BINARY_SNIFF_BYTES: usize = 4096;
@@ -53,26 +36,30 @@ const BINARY_SNIFF_BYTES: usize = 4096;
 const TEXT_WRITE_MAX_BYTES: usize = 1_000_000;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadWorkspaceFileInput {
-    /// File to read. Absolute or relative to `root`; must resolve inside `root`
-    /// (or, when `root` is empty/stale, inside the user's home subtree).
     pub path: String,
-    /// Session workspace root. Reads are confined to this directory; when it
-    /// cannot be resolved, they are confined to the home subtree instead.
-    pub root: String,
+    pub grant: String,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadFileDataUrlInput {
-    /// Absolute local file path, or a `file://` URL.
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentInput {
     pub path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaInput {
+    pub path: String,
+    pub profile: String,
 }
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilePreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     /// UTF-8 text content, when the file is textual. Lossy (�-substituted)
     /// when `lossy_utf8` is set — display-only in that case.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,29 +81,23 @@ pub struct FilePreview {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WriteWorkspaceFileInput {
-    /// File to write. Absolute or relative to `root`; must resolve inside `root`.
     pub path: String,
-    /// Session workspace root. Writes are confined to this directory.
-    pub root: String,
-    /// New UTF-8 file content.
+    pub grant: String,
+    pub expected_sha256: String,
     pub content: String,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteWorkspaceFileResult {
+    pub sha256: String,
     /// Canonical path actually written.
     pub path: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WatchPreviewFileInput {
-    pub path: String,
-}
-
+pub type WatchPreviewFileInput = ReadWorkspaceFileInput;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchPreviewFileResult {
@@ -134,111 +115,6 @@ pub struct StopPreviewFileWatchInput {
 struct PreviewFileChangedPayload {
     watch_id: String,
     path: String,
-}
-
-/// Resolve `path` (preferably absolute, as the renderer's file browser sends)
-/// to a canonical, existing file, confined to an authorization boundary
-/// (#288):
-///
-/// - when `root` canonicalizes, the boundary is the workspace root;
-/// - when `root` is empty or stale (fails to canonicalize), the boundary
-///   falls back to the user's **home subtree** — the same gate the
-///   dashboard's `/api/fs/list` browser enforces, so everything the browser
-///   can list stays readable (the "no content" bug #265 fixed) without
-///   turning a stale root into an arbitrary absolute-path read primitive.
-///
-/// Traversal (`..`) and symlink escapes are always caught: both sides of the
-/// comparison are canonicalized.
-///
-/// **Read path only.** Writes go through the strict
-/// [`resolve_within_root_strict`], which never falls back past the root.
-fn resolve_within_root(root: &str, path: &str) -> AppResult<PathBuf> {
-    resolve_within_boundary(root, path, dirs::home_dir())
-}
-
-/// [`resolve_within_root`] with the home-subtree fallback injectable so tests
-/// stay hermetic (never touch the real `$HOME`).
-fn resolve_within_boundary(root: &str, path: &str, home: Option<PathBuf>) -> AppResult<PathBuf> {
-    let raw = path.trim();
-    if raw.is_empty() {
-        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
-    }
-    let root = root.trim();
-
-    let candidate = {
-        let pb = PathBuf::from(raw);
-        if pb.is_absolute() {
-            pb
-        } else if !root.is_empty() {
-            PathBuf::from(root).join(pb)
-        } else {
-            return Err(AppError::InvalidRequest(
-                "请先打开工作区再使用相对路径".to_string(),
-            ));
-        }
-    };
-
-    let real = candidate
-        .canonicalize()
-        .map_err(|e| AppError::FileError("无法访问指定路径".into()).with_raw(e))?;
-
-    let root_boundary = if root.is_empty() {
-        None
-    } else {
-        PathBuf::from(root).canonicalize().ok()
-    };
-    let boundary = root_boundary
-        .or_else(|| home.and_then(|h| h.canonicalize().ok()))
-        .ok_or_else(|| AppError::FileError("工作区根目录不可访问，且无法解析主目录".to_string()))?;
-    if !real.starts_with(&boundary) {
-        return Err(AppError::OriginViolation(format!(
-            "路径超出当前工作区范围：{}",
-            real.display()
-        )));
-    }
-
-    Ok(real)
-}
-
-/// Strict resolver for the **write** path. Unlike the lenient read-side
-/// [`resolve_within_root`], a write must never proceed without a verified
-/// workspace containment: an empty `root`, a `root` that fails to
-/// canonicalize, or a target that resolves outside the canonical root are all
-/// hard errors — otherwise the command could overwrite any existing file the
-/// process can touch.
-fn resolve_within_root_strict(root: &str, path: &str) -> AppResult<PathBuf> {
-    let raw = path.trim();
-    if raw.is_empty() {
-        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
-    }
-    let root = root.trim();
-    if root.is_empty() {
-        return Err(AppError::InvalidRequest(
-            "写入文件前需要先指定工作区根目录".to_string(),
-        ));
-    }
-    let root_real = PathBuf::from(root)
-        .canonicalize()
-        .map_err(|e| AppError::FileError("工作区根目录不可访问".into()).with_raw(e))?;
-
-    let candidate = {
-        let pb = PathBuf::from(raw);
-        if pb.is_absolute() {
-            pb
-        } else {
-            root_real.join(pb)
-        }
-    };
-    let real = candidate
-        .canonicalize()
-        .map_err(|e| AppError::FileError("路径不可访问".into()).with_raw(e))?;
-    if !real.starts_with(&root_real) {
-        return Err(AppError::OriginViolation(format!(
-            "路径超出当前工作区范围：{}",
-            real.display()
-        )));
-    }
-    Ok(real)
 }
 
 /// Map a lowercase file extension to an image MIME type, when previewable.
@@ -291,31 +167,62 @@ fn decode_file_url_path(raw: &str) -> AppResult<PathBuf> {
         .map_err(|_| AppError::InvalidRequest("文件链接无效".to_string()))
 }
 
-fn read_file_data_url_impl(path: &str) -> AppResult<String> {
-    let raw = path.trim();
-    if raw.is_empty() {
-        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
+fn bounded_bytes(file: fs::File, limit: u64) -> AppResult<Vec<u8>> {
+    let too_large = || AppError::InvalidRequest("文件过大，无法读取".into());
+    if file.metadata()?.len() > limit {
+        return Err(too_large());
     }
-    let resolved = decode_file_url_path(raw)?.canonicalize()?;
-    let meta = fs::metadata(&resolved)?;
-    if !meta.is_file() {
-        return Err(AppError::FileError("目标不是普通文件".to_string()));
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
     }
-    if meta.len() > FILE_DATA_URL_MAX_BYTES {
-        return Err(AppError::InvalidRequest(format!(
-            "文件过大（{} 字节，上限 {} 字节）",
-            meta.len(),
-            FILE_DATA_URL_MAX_BYTES
-        )));
-    }
-    let ext = resolved
+    Ok(bytes)
+}
+
+fn data_url(mime: &str, bytes: Vec<u8>) -> String {
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+#[tauri::command]
+pub fn read_attachment_data_url(
+    input: AttachmentInput,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    let path = decode_file_url_path(&input.path)?;
+    let (handle, epoch) = capability_registry::context(&state)?;
+    let private = capability_registry::private_dirs(&state)?;
+    let selected = handle.attachments.lock()?.open(epoch, &path, &private)?;
+    let ext = selected
+        .path
         .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let bytes = fs::read(&resolved)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(format!("data:{};base64,{}", data_url_mime(&ext), b64))
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    Ok(data_url(
+        data_url_mime(&ext),
+        bounded_bytes(selected.file, FILE_DATA_URL_MAX_BYTES)?,
+    ))
+}
+
+#[tauri::command]
+pub fn read_media_data_url(input: MediaInput, state: State<'_, AppState>) -> AppResult<String> {
+    {
+        let inner = state.inner.lock()?;
+        crate::connection::require_local_filesystem(inner.connection_mode, "本机图片预览")?;
+        if input.profile != inner.current_profile {
+            return Err(capability_registry::denied());
+        }
+    }
+    let media = MediaGrant::checked(
+        &decode_file_url_path(&input.path)?,
+        &capability_registry::private_dirs(&state)?,
+        FILE_DATA_URL_MAX_BYTES,
+    )?;
+    Ok(data_url(media.mime, media.bytes))
 }
 
 /// Heuristic binary sniff over a head sample: any NUL byte, or a high ratio of
@@ -335,12 +242,12 @@ fn looks_binary(sample: &[u8]) -> bool {
 }
 
 /// Core, AppHandle-free read logic so it can be unit-tested directly.
-fn read_file_preview(root: &str, path: &str) -> AppResult<FilePreview> {
-    let resolved = resolve_within_root(root, path)?;
-    let meta = fs::metadata(&resolved)?;
-    if !meta.is_file() {
-        return Err(AppError::FileError("目标不是普通文件".to_string()));
-    }
+fn preview(root: &WorkspaceRoot, path: &str) -> AppResult<FilePreview> {
+    let fs_guard::VerifiedFile {
+        file,
+        path: resolved,
+    } = root.open(path)?;
+    let meta = file.metadata()?;
     let byte_size = meta.len();
 
     let ext = resolved
@@ -356,7 +263,7 @@ fn read_file_preview(root: &str, path: &str) -> AppResult<FilePreview> {
                 ..Default::default()
             });
         }
-        let bytes = fs::read(&resolved)?;
+        let bytes = bounded_bytes(file, IMAGE_PREVIEW_MAX_BYTES)?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         return Ok(FilePreview {
             data_url: Some(format!("data:{mime};base64,{b64}")),
@@ -368,7 +275,6 @@ fn read_file_preview(root: &str, path: &str) -> AppResult<FilePreview> {
 
     // Read at most the text cap + 1 byte (the extra byte only signals "there is
     // more", it is never surfaced).
-    let file = fs::File::open(&resolved)?;
     let mut buf = Vec::new();
     file.take(TEXT_PREVIEW_MAX_BYTES + 1)
         .read_to_end(&mut buf)?;
@@ -391,6 +297,8 @@ fn read_file_preview(root: &str, path: &str) -> AppResult<FilePreview> {
         Err(_) => (String::from_utf8_lossy(&buf[..keep]).into_owned(), true),
     };
     Ok(FilePreview {
+        sha256: (!lossy_utf8 && buf.len() == keep && byte_size == keep as u64)
+            .then(|| digest(&buf)),
         text: Some(text),
         byte_size,
         truncated: byte_size > TEXT_PREVIEW_MAX_BYTES,
@@ -405,55 +313,112 @@ pub fn read_workspace_file(
     input: ReadWorkspaceFileInput,
     state: State<'_, AppState>,
 ) -> AppResult<FilePreview> {
-    require_local_preview(&state)?;
-    read_file_preview(&input.root, &input.path)
+    preview(&workspace(&state, &input.grant)?, &input.path)
 }
 
 #[tauri::command]
-pub fn read_file_data_url(
-    input: ReadFileDataUrlInput,
+pub fn read_workspace_file_bytes(
+    input: ReadWorkspaceFileInput,
     state: State<'_, AppState>,
-) -> AppResult<String> {
-    require_local_preview(&state)?;
-    read_file_data_url_impl(&input.path)
+) -> AppResult<tauri::ipc::Response> {
+    let opened = workspace(&state, &input.grant)?.open(&input.path)?;
+    Ok(tauri::ipc::Response::new(bounded_bytes(
+        opened.file,
+        FILE_DATA_URL_MAX_BYTES,
+    )?))
 }
 
-/// Core, AppHandle-free write logic so it can be unit-tested directly. Mirrors
-/// the Electron `hermes:fs:writeText` hardening: a size cap, a **strict**
-/// workspace-containment guard ([`resolve_within_root_strict`] — unlike reads,
-/// a missing or un-canonicalizable root is a hard error), and an
-/// existing-regular-file requirement (the spot editor only ever saves a file it
-/// already previewed, so this never creates files or directory trees and never
-/// escapes the root). The write itself is atomic: the full content goes to a
-/// sibling temp file which is then renamed over the target, so a crash
-/// mid-write can never leave a half-written file. Stale-on-disk detection is
-/// the caller's job (re-read + compare before save).
-fn write_file_text(root: &str, path: &str, content: &str) -> AppResult<WriteWorkspaceFileResult> {
-    if content.len() > TEXT_WRITE_MAX_BYTES {
-        return Err(AppError::InvalidRequest(
-            "文件内容过大，无法保存".to_string(),
-        ));
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum SaveError {
+    Conflict {
+        code: &'static str,
+        message: &'static str,
+    },
+    Other(AppError),
+}
+impl From<AppError> for SaveError {
+    fn from(error: AppError) -> Self {
+        Self::Other(error)
     }
-    let resolved = resolve_within_root_strict(root, path)?;
-    let meta = fs::metadata(&resolved)?;
-    if !meta.is_file() {
-        return Err(AppError::FileError("目标不是普通文件".to_string()));
+}
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> Self {
+        Self::Other(error.into())
     }
+}
 
-    let dir = resolved
-        .parent()
-        .ok_or_else(|| AppError::FileError("找不到目标文件的父目录".to_string()))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|e| AppError::FileError("创建临时文件失败".into()).with_raw(e))?;
-    io::Write::write_all(&mut tmp, content.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    // NamedTempFile creates 0600 on Unix; carry the original mode over so the
-    // rename doesn't silently tighten (or loosen) the file's permissions.
-    tmp.as_file().set_permissions(meta.permissions())?;
-    tmp.persist(&resolved)
-        .map_err(|e| AppError::FileError("替换目标文件失败".into()).with_raw(e))?;
+fn conflict() -> SaveError {
+    SaveError::Conflict {
+        code: "preview_conflict",
+        message: "文件已在磁盘上发生变化，请重新加载或确认覆盖",
+    }
+}
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn check_revision(file: &mut fs::File, expected: &str) -> Result<(), SaveError> {
+    file.rewind()?;
+    let mut bytes = Vec::new();
+    file.take(TEXT_WRITE_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > TEXT_WRITE_MAX_BYTES || digest(&bytes) != expected {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+fn write_file_text(
+    root: &WorkspaceRoot,
+    path: &str,
+    content: &str,
+    expected: &str,
+) -> Result<WriteWorkspaceFileResult, SaveError> {
+    // Serialize the whole read/compare/replace cycle, including aliases of
+    // the same file. Do not hold the application state lock during disk I/O.
+    static SAVES: Mutex<()> = Mutex::new(());
+    if content.len() > TEXT_WRITE_MAX_BYTES {
+        return Err(AppError::InvalidRequest("文件内容过大，无法保存".into()).into());
+    }
+    let _guard = SAVES.lock().map_err(|_| AppError::StateLockPoisoned)?;
+    let mut target = root.open(path)?;
+    check_revision(&mut target.file, expected)?;
+    let original = fs_guard::identity(&target.file)?;
+    let permissions = target.file.metadata()?.permissions();
+    let dir = target.path.parent().ok_or_else(conflict)?;
+    let mut tmp = fs_guard::Sibling::create(dir)?;
+    tmp.file().write_all(content.as_bytes())?;
+    tmp.file().set_permissions(permissions)?;
+    tmp.file().sync_all()?;
+    // The editor or a sync tool may have replaced the directory entry or
+    // modified the same inode while the temporary file was being synced.
+    let current = root.open(path).map_err(|_| conflict())?;
+    if current.path != target.path || fs_guard::identity(&current.file)? != original {
+        return Err(conflict());
+    }
+    check_revision(&mut target.file, expected)?;
+    // Windows cannot replace an open destination. Release both of our
+    // destination handles only after the final same-handle digest check.
+    let target_path = target.path;
+    drop(current);
+    drop(target.file);
+    #[cfg(unix)]
+    tmp.replace(&target_path)?;
+    #[cfg(windows)]
+    if !tmp.replace(&target_path, || {
+        // A sharing violation may have outlived an external edit.
+        root.open(path).is_ok_and(|mut retry| {
+            retry.path == target_path
+                && fs_guard::identity(&retry.file).is_ok_and(|id| id == original)
+                && check_revision(&mut retry.file, expected).is_ok()
+        })
+    })? {
+        return Err(conflict());
+    }
     Ok(WriteWorkspaceFileResult {
-        path: resolved.to_string_lossy().to_string(),
+        path: target_path.to_string_lossy().into_owned(),
+        sha256: digest(content.as_bytes()),
     })
 }
 
@@ -461,9 +426,13 @@ fn write_file_text(root: &str, path: &str, content: &str) -> AppResult<WriteWork
 pub fn write_workspace_file(
     input: WriteWorkspaceFileInput,
     state: State<'_, AppState>,
-) -> AppResult<WriteWorkspaceFileResult> {
-    require_local_preview(&state)?;
-    write_file_text(&input.root, &input.path, &input.content)
+) -> Result<WriteWorkspaceFileResult, SaveError> {
+    write_file_text(
+        &workspace(&state, &input.grant)?,
+        &input.path,
+        &input.content,
+        &input.expected_sha256,
+    )
 }
 
 /// Live watcher registry. Keeping the `RecommendedWatcher` alive is what keeps
@@ -482,13 +451,29 @@ fn spawn_file_watcher(
     path: &Path,
     on_change: impl Fn() + Send + 'static,
 ) -> AppResult<RecommendedWatcher> {
+    // File replacement moves the inode. Watch its directory and filter by
+    // entry so subsequent atomic saves keep notifying the same subscriber.
+    let watched = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let directory = watched
+        .parent()
+        .ok_or_else(capability_registry::denied)?
+        .to_owned();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
             use notify::EventKind;
             if matches!(
                 event.kind,
                 EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
-            ) {
+            ) && event.paths.iter().any(|p| {
+                // FSEvents reports canonical directories. After a deletion
+                // only the parent can be canonicalized, not the file itself.
+                p == &watched
+                    || (p.file_name() == watched.file_name()
+                        && p.parent()
+                            .and_then(|dir| dir.canonicalize().ok())
+                            .as_deref()
+                            == watched.parent())
+            }) {
                 on_change();
             }
         }
@@ -496,7 +481,7 @@ fn spawn_file_watcher(
     .map_err(|e| AppError::FileError("无法启动文件监控".into()).with_raw(e))?;
 
     watcher
-        .watch(path, RecursiveMode::NonRecursive)
+        .watch(&directory, RecursiveMode::NonRecursive)
         .map_err(|e| AppError::FileError("无法监控指定路径".into()).with_raw(e))?;
 
     Ok(watcher)
@@ -508,18 +493,11 @@ pub fn watch_preview_file(
     input: WatchPreviewFileInput,
     state: State<'_, AppState>,
 ) -> AppResult<WatchPreviewFileResult> {
-    require_local_preview(&state)?;
-    let path = PathBuf::from(input.path.trim());
-    if !path.exists() {
-        return Err(AppError::FileError(format!(
-            "无法监控不存在的路径：{}",
-            path.display()
-        )));
-    }
-
+    let opened = workspace(&state, &input.grant)?.open(&input.path)?;
+    let path = opened.path;
     let watch_id = format!("watch-{}", WATCH_SEQ.fetch_add(1, Ordering::Relaxed));
     let emit_id = watch_id.clone();
-    let emit_path = path.to_string_lossy().to_string();
+    let emit_path = input.path;
 
     let watcher = spawn_file_watcher(&path, move || {
         let _ = app.emit(
@@ -538,6 +516,29 @@ pub fn watch_preview_file(
 #[tauri::command]
 pub fn stop_preview_file_watch(input: StopPreviewFileWatchInput) -> AppResult<bool> {
     Ok(watchers().lock()?.remove(&input.watch_id).is_some())
+}
+
+#[cfg(test)]
+fn read_file_preview(root: &str, path: &str) -> AppResult<FilePreview> {
+    preview(&WorkspaceRoot::checked(Path::new(root), &[])?, path)
+}
+#[cfg(test)]
+fn save(
+    root: &str,
+    path: &str,
+    content: &str,
+    baseline: &str,
+) -> AppResult<WriteWorkspaceFileResult> {
+    write_file_text(
+        &WorkspaceRoot::checked(Path::new(root), &[])?,
+        path,
+        content,
+        &digest(baseline.as_bytes()),
+    )
+    .map_err(|e| match e {
+        SaveError::Other(err) => err,
+        _ => panic!("unexpected conflict"),
+    })
 }
 
 #[cfg(test)]
@@ -654,86 +655,13 @@ mod tests {
     }
 
     #[test]
-    fn stale_root_falls_back_to_home_subtree_for_reads() {
-        // The file browser always sends an absolute path; a workspace root that
-        // canonicalize() can't resolve must not block a valid read of a file
-        // the browser can list (the "no content" bug, #265). The browser is
-        // gated to the home subtree, so that is the fallback boundary (#288).
-        let home = tempfile::tempdir().unwrap();
-        let file = home.path().join("a.txt");
-        std::fs::write(&file, b"hello").unwrap();
-
-        let resolved = resolve_within_boundary(
-            "/no/such/root-xyz-404",
-            &file.to_string_lossy(),
-            Some(home.path().to_path_buf()),
-        )
-        .unwrap();
-        assert_eq!(resolved, file.canonicalize().unwrap());
-    }
-
-    #[test]
-    fn stale_root_rejects_absolute_path_outside_home() {
-        // A stale/missing root must NOT grant arbitrary absolute-path reads
-        // (#288): outside the home-subtree fallback boundary → hard error.
-        let home = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let secret = outside.path().join("secret.txt");
-        std::fs::write(&secret, b"nope").unwrap();
-
-        let err = resolve_within_boundary(
-            "/no/such/root-xyz-404",
-            &secret.to_string_lossy(),
-            Some(home.path().to_path_buf()),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, AppError::OriginViolation(_)),
-            "expected OriginViolation, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn empty_root_confines_absolute_reads_to_home() {
-        let home = tempfile::tempdir().unwrap();
-        let inside = home.path().join("ok.txt");
-        std::fs::write(&inside, b"ok").unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let secret = outside.path().join("secret.txt");
-        std::fs::write(&secret, b"nope").unwrap();
-
-        let resolved = resolve_within_boundary(
-            "",
-            &inside.to_string_lossy(),
-            Some(home.path().to_path_buf()),
-        )
-        .unwrap();
-        assert_eq!(resolved, inside.canonicalize().unwrap());
-
-        let err = resolve_within_boundary(
-            "",
-            &secret.to_string_lossy(),
-            Some(home.path().to_path_buf()),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, AppError::OriginViolation(_)),
-            "expected OriginViolation, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn stale_root_without_home_is_a_hard_error() {
+    fn stale_or_blank_root_never_grants_home() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.txt");
-        std::fs::write(&file, b"hello").unwrap();
-
-        let err = resolve_within_boundary("/no/such/root-xyz-404", &file.to_string_lossy(), None)
-            .unwrap_err();
-        assert!(
-            err.code() == "file_error",
-            "expected FileError, got {err:?}"
-        );
+        let file = dir.path().join("note");
+        fs::write(&file, "fixture").unwrap();
+        for root in ["", "/no/such/root-xyz-404"] {
+            assert!(read_file_preview(root, &file.to_string_lossy()).is_err());
+        }
     }
 
     #[test]
@@ -743,7 +671,7 @@ mod tests {
         let file = dir.path().join("note.md");
         std::fs::write(&file, b"old").unwrap();
 
-        let result = write_file_text(&root, "note.md", "new content").unwrap();
+        let result = save(&root, "note.md", "new content", "old").unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "new content",
@@ -759,7 +687,7 @@ mod tests {
         let file = dir.path().join("doc.txt");
         std::fs::write(&file, b"before").unwrap();
 
-        write_file_text(&root, "doc.txt", "after").unwrap();
+        save(&root, "doc.txt", "after", "before").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
         // The temp file must have been renamed over the target, not left behind.
         let names: Vec<String> = std::fs::read_dir(dir.path())
@@ -780,20 +708,18 @@ mod tests {
         std::fs::write(&file, b"echo hi").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        write_file_text(&root, "script.sh", "echo bye").unwrap();
+        save(&root, "script.sh", "echo bye", "echo hi").unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755, "atomic replace must not reset the mode");
     }
 
     #[test]
     fn write_rejects_empty_root() {
-        // The read path tolerates a blank root for absolute paths; the write
-        // path must not — otherwise any existing file becomes writable.
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("target.txt");
         std::fs::write(&file, b"keep").unwrap();
 
-        let err = write_file_text("", &file.to_string_lossy(), "pwned").unwrap_err();
+        let err = save("", &file.to_string_lossy(), "pwned", "keep").unwrap_err();
         assert!(
             matches!(err, AppError::InvalidRequest(_)),
             "expected InvalidRequest, got {err:?}"
@@ -807,14 +733,18 @@ mod tests {
 
     #[test]
     fn write_rejects_uncanonicalizable_root() {
-        // Same story for a root that doesn't exist: reads skip containment,
         // writes must fail hard instead of falling through to the target.
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("target.txt");
         std::fs::write(&file, b"keep").unwrap();
 
-        let err =
-            write_file_text("/no/such/root-xyz-404", &file.to_string_lossy(), "pwned").unwrap_err();
+        let err = save(
+            "/no/such/root-xyz-404",
+            &file.to_string_lossy(),
+            "pwned",
+            "keep",
+        )
+        .unwrap_err();
         assert!(
             err.code() == "file_error",
             "expected FileError, got {err:?}"
@@ -834,7 +764,7 @@ mod tests {
         let secret = dir.path().join("secret.txt");
         std::fs::write(&secret, b"keep").unwrap();
 
-        let err = write_file_text(&root.to_string_lossy(), "../secret.txt", "pwned").unwrap_err();
+        let err = save(&root.to_string_lossy(), "../secret.txt", "pwned", "keep").unwrap_err();
         assert!(
             matches!(err, AppError::OriginViolation(_)),
             "expected OriginViolation, got {err:?}"
@@ -854,7 +784,7 @@ mod tests {
         std::fs::write(&file, b"small").unwrap();
 
         let huge = "x".repeat(TEXT_WRITE_MAX_BYTES + 1);
-        let err = write_file_text(&root, "big.txt", &huge).unwrap_err();
+        let err = save(&root, "big.txt", &huge, "small").unwrap_err();
         assert!(matches!(err, AppError::InvalidRequest(_)));
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -866,12 +796,40 @@ mod tests {
     #[test]
     fn write_rejects_missing_file() {
         // The spot editor only saves files it previewed; a path that doesn't
-        // resolve must fail rather than create a new file.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().to_string();
 
-        let err = write_file_text(&root, "does-not-exist.txt", "data").unwrap_err();
+        let err = save(&root, "does-not-exist.txt", "data", "").unwrap_err();
         assert!(err.code() == "file_error");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watcher_follows_a_directory_alias_across_atomic_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("project");
+        std::fs::create_dir(&real).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let file = real.join("note.txt");
+        std::fs::write(&file, b"init").unwrap();
+        let (tx, rx) = mpsc::channel::<()>();
+        let _watcher = spawn_file_watcher(&alias.join("note.txt"), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        // Flush any pre-watch macOS FSEvents creation delivery for `note.txt`
+        // before asserting that sibling writes stay silent.
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(&file, b"one").unwrap();
+        rx.recv_timeout(Duration::from_secs(15))
+            .expect("initial modification");
+        while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
+        std::fs::write(real.join("other.txt"), b"unrelated").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+        save(&real.to_string_lossy(), "note.txt", "two", "one").unwrap();
+        rx.recv_timeout(Duration::from_secs(15))
+            .expect("atomic save");
     }
 
     #[test]
@@ -891,8 +849,61 @@ mod tests {
         std::fs::write(&file, b"v2-changed").unwrap();
 
         assert!(
-            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            rx.recv_timeout(Duration::from_secs(15)).is_ok(),
             "watcher should fire on file modification"
         );
+    }
+}
+
+#[cfg(test)]
+mod h310_regressions {
+    use super::*;
+
+    #[test]
+    fn renderer_root_and_revisionless_write_are_rejected() {
+        let input = serde_json::json!({"root":"/somewhere","path":"a","content":"x"});
+        assert!(serde_json::from_value::<WriteWorkspaceFileInput>(input.clone()).is_err());
+        assert!(serde_json::from_value::<ReadWorkspaceFileInput>(input.clone()).is_err());
+        assert!(serde_json::from_value::<WatchPreviewFileInput>(input).is_err());
+    }
+
+    #[test]
+    fn credential_directories_are_denied() {
+        let home = tempfile::tempdir().unwrap();
+        for sub in [".ssh", ".hermes"] {
+            let dir = home.path().join(sub);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("sample"), b"fixture").unwrap();
+            assert!(read_file_preview(&dir.to_string_lossy(), "sample").is_err());
+        }
+    }
+
+    #[test]
+    fn concurrent_stale_writer_cannot_overwrite() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("note");
+        std::fs::write(&file, "before").unwrap();
+        let checked = WorkspaceRoot::checked(root.path(), &[]).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let save = |content: &str| {
+            barrier.wait();
+            write_file_text(&checked, "note", content, &digest(b"before"))
+        };
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| save("first"));
+            let b = scope.spawn(|| save("second"));
+            let current = match (a.join().unwrap(), b.join().unwrap()) {
+                (Ok(_), Err(SaveError::Conflict { .. })) => "first",
+                (Err(SaveError::Conflict { .. }), Ok(_)) => "second",
+                other => panic!("expected exactly one winner: {other:?}"),
+            };
+            assert_eq!(fs::read_to_string(&file).unwrap(), current);
+        });
+        fs::write(&file, "external edit").unwrap();
+        assert!(matches!(
+            write_file_text(&checked, "note", "stale", &digest(b"before")),
+            Err(SaveError::Conflict { .. })
+        ));
+        assert_eq!(fs::read_to_string(file).unwrap(), "external edit");
     }
 }

@@ -288,7 +288,7 @@ export async function prepareComposerPrompt(
     readImageBytes?(
       path: string,
     ): Promise<{ contentBase64: string; filename: string } | null>;
-    readFileDataUrl?(path: string): Promise<string | null>;
+    readAttachmentDataUrl?(path: string): Promise<string | null>;
     detectDroppedPath(sessionId: string, path: string): Promise<InputDetectDropResult>;
     onAttachmentUpdate?(id: string, patch: Partial<ComposerAttachment>): void;
   },
@@ -490,14 +490,14 @@ export async function prepareComposerPrompt(
         if (!attached) {
           const dataUrl = attachment.file
             ? await readFileAsDataUrl(attachment.file)
-            : helpers.remote && path && helpers.readFileDataUrl
-              ? await helpers.readFileDataUrl(path)
+            : helpers.remote && path && helpers.readAttachmentDataUrl
+              ? await helpers.readAttachmentDataUrl(path)
               : undefined;
-          if (!path && !dataUrl) {
+          if ((!path || helpers.remote) && !dataUrl) {
             throw new Error("无法读取文件数据");
           }
           options.beforeAttachment?.();
-          attached = await helpers.attachFile(sessionId, path || undefined, dataUrl || undefined, name);
+          attached = await helpers.attachFile(sessionId, helpers.remote ? undefined : path || undefined, dataUrl || undefined, name);
         }
         if (attached.attached === false) {
           throw new Error(attached.ref_text || "文件附件未能添加");

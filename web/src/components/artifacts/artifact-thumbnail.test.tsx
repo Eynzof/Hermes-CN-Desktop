@@ -37,6 +37,7 @@ import {
 const SAMPLE_SANDBOX: ArtifactSandboxInfo = {
   baseUrl: "http://127.0.0.1:45678",
   nonce: "0123456789abcdef0123456789abcdef",
+  profile: "default",
   pureOffline: false,
 };
 
@@ -81,7 +82,7 @@ function renderThumb(
   return render(
     <JotaiProvider store={store}>
       <QueryClientProvider client={qc}>
-        <ArtifactThumbnail item={item} profile={options?.profile} sandboxInfo={options?.sandboxInfo} />
+        <ArtifactThumbnail item={item} profile={options?.profile} sandboxInfo={options?.sandboxInfo ? { ...options.sandboxInfo, slug: item.slug, version: item.current_version } : null} />
       </QueryClientProvider>
     </JotaiProvider>,
   );
@@ -250,7 +251,7 @@ describe("ArtifactThumbnail multi-format visual renderers", () => {
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(iframe.getAttribute("width")).toBe("960");
     expect(iframe.getAttribute("height")).toBe("600");
-    expect((iframe as HTMLIFrameElement).src).toContain("/a/kpi-board/v/2/index.html");
+    expect((iframe as HTMLIFrameElement).src).toContain("/p/0123456789abcdef0123456789abcdef/index.html");
     expect(iframe.getAttribute("style")).toContain("scale(");
 
     cleanup();

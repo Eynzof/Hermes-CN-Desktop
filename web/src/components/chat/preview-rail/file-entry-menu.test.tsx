@@ -84,6 +84,7 @@ beforeEach(() => {
   (window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
     windowType: "tauri",
     request: vi.fn(),
+    registerWorkspacePreviewRoot: vi.fn(async () => ({ baseUrl: "http://127.0.0.1:41000/w/test", nonce: "test" })),
     readWorkspaceFile: vi.fn().mockResolvedValue({
       text: "export const a = 1;\n",
       byteSize: 20,
@@ -110,7 +111,7 @@ function renderTab(filePath: string | null = "/ws/app.ts", onSelectFile = vi.fn(
     <Provider store={createStore()}>
       <QueryClientProvider client={qc}>
         <ConfirmProvider>
-          <FilePreviewTab workspaceRoot="/ws" filePath={filePath} onSelectFile={onSelectFile} />
+          <FilePreviewTab sessionId="session" workspaceRoot="/ws" filePath={filePath} onSelectFile={onSelectFile} />
         </ConfirmProvider>
       </QueryClientProvider>
     </Provider>,

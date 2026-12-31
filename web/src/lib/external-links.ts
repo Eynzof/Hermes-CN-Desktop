@@ -13,9 +13,33 @@ function getNativeWindowOpen(): NativeWindowOpen | null {
   return nativeWindowOpen;
 }
 
+let previewOrigin: string | undefined;
+
+export function setPreviewOrigin(base: string): string | null {
+  try {
+    const url = new URL(base);
+    if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port) return null;
+    previewOrigin = url.origin;
+    return previewOrigin;
+  } catch {
+    // A malformed bridge response must not clear the last known sandbox guard.
+    return null;
+  }
+}
+
+function isPreviewLink(raw: string | URL | null | undefined): boolean {
+  try {
+    const url = new URL(String(raw));
+    return url.origin === previewOrigin ||
+      (url.protocol === "http:" && url.hostname === "127.0.0.1" && /^\/(p|w|m)\//.test(url.pathname));
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeExternalUrl(raw: string | URL | null | undefined): string | null {
   const value = String(raw ?? "").trim();
-  if (!value) return null;
+  if (!value || isPreviewLink(value)) return null;
 
   if (ALLOWED_MACOS_SYSTEM_PREFERENCES_URLS.has(value)) {
     return value;
@@ -70,6 +94,7 @@ function patchWindowOpen() {
   if (current.__hermesExternalLinkPatch) return;
 
   const patched = ((url?: string | URL, target?: string, features?: string) => {
+    if (isPreviewLink(url)) return null;
     const normalized = normalizeExternalUrl(url);
     if (normalized && window.hermesDesktop?.openExternalUrl) {
       void openExternalUrl(normalized, { nativeOpen: original });
@@ -91,6 +116,10 @@ function handleExternalAnchorClick(event: MouseEvent) {
   if (!(anchor instanceof HTMLAnchorElement)) return;
 
   const href = anchor.getAttribute("href");
+  if (isPreviewLink(href)) {
+    event.preventDefault();
+    return;
+  }
   if (!normalizeExternalUrl(href)) return;
 
   event.preventDefault();

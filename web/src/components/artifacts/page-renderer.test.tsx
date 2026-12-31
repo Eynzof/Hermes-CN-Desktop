@@ -67,9 +67,9 @@ describe("PageRenderer one-click rich-text copy", () => {
   });
 
   it("P1-1: never reads arbitrary local absolute file paths embedded in artifact HTML and reports missingImages", async () => {
-    const readFileDataUrl = vi.fn(async () => "data:image/png;base64,AAAA");
-    (window as unknown as { hermesDesktop?: { readFileDataUrl: typeof readFileDataUrl } }).hermesDesktop = {
-      readFileDataUrl,
+    const readMediaDataUrl = vi.fn(async () => "data:image/png;base64,AAAA");
+    (window as unknown as { hermesDesktop?: { readMediaDataUrl: typeof readMediaDataUrl } }).hermesDesktop = {
+      readMediaDataUrl,
     };
     const written: Array<Record<string, Blob | Promise<Blob>>> = [];
     const write = vi.fn(async (items: Array<{ data: Record<string, Blob | Promise<Blob>> }>) => {
@@ -98,7 +98,7 @@ describe("PageRenderer one-click rich-text copy", () => {
       fireEvent.click(screen.getByTestId("page-rich-copy-btn"));
     });
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
-    expect(readFileDataUrl).not.toHaveBeenCalled();
+    expect(readMediaDataUrl).not.toHaveBeenCalled();
     expect(onNotice).toHaveBeenCalledWith("ok", expect.stringContaining("1 张图片未能内联"));
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop;
   });
@@ -120,6 +120,7 @@ describe("PageRenderer one-click rich-text copy", () => {
     const sandbox = {
       baseUrl: "http://127.0.0.1:43210",
       nonce: "0123456789abcdef0123456789abcdef",
+      profile: "default", slug: "p1", version: 1,
       pureOffline: true,
     };
     const { rerender } = render(
@@ -178,6 +179,7 @@ describe("PageRenderer one-click rich-text copy", () => {
           sandboxInfo={{
             baseUrl: "http://127.0.0.1:43210",
             nonce: "fedcba9876543210fedcba9876543210",
+            profile: "default", slug: "p-timeout", version: 1,
             pureOffline: true,
           }}
           onNotice={onNotice}
@@ -414,4 +416,46 @@ export default function Counter() {
     expect(activeMatch![1]).not.toMatch(/font-weight\s*:/);
     expect(css).toMatch(/\.segBtn\s*\{[^}]*font-weight:\s*500;/s);
   });
+});
+
+it("renders compiled desktop JSX through an opaque shell and sends it once to the current frame", async () => {
+  const baseUrl = "http://127.0.0.1:45678";
+  render(<PageRenderer title="计数器" entryFile="counter.jsx" sandboxInfo={{ baseUrl, pureOffline: true }}
+    htmlContent="export default function Counter(){return <button>OK</button>}" />);
+  const frame = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+  expect(frame.getAttribute("src")).toBe(baseUrl + "/inline.html");
+  expect(frame.hasAttribute("srcdoc")).toBe(false);
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+  const send = vi.fn();
+  const ready = (source: Window | null) => {
+    const event = new MessageEvent("message", { source, origin: "null", data: { type: "hermes:inline-ready" } });
+    Object.defineProperty(event, "ports", { value: [{ postMessage: send, close: vi.fn() }] });
+    window.dispatchEvent(event);
+  };
+  ready(window);
+  expect(send).not.toHaveBeenCalled();
+  ready(frame.contentWindow);
+  ready(frame.contentWindow);
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("connect-src 'none'"));
+});
+
+it("obtains the desktop shell for a persisted JSX page while the artifact grant is unavailable", async () => {
+  const previous = window.hermesDesktop;
+  let finish!: (value: { baseUrl: string; pureOffline: boolean }) => void;
+  const pending = new Promise<{ baseUrl: string; pureOffline: boolean }>((resolve) => { finish = resolve; });
+  const artifactSandboxInfo = vi.fn(() => pending);
+  window.hermesDesktop = { windowType: "tauri", request: vi.fn(), artifactSandboxInfo };
+  try {
+    render(<PageRenderer title="持久化组件" entryFile="counter.tsx" slug="counter" version={2}
+      htmlContent="export default function Counter(){return <button>OK</button>}" />);
+    const frame = await screen.findByTestId("artifact-page-iframe");
+    await waitFor(() => expect(artifactSandboxInfo).toHaveBeenCalledOnce());
+    expect(frame.hasAttribute("srcdoc")).toBe(false);
+    await act(async () => { finish({ baseUrl: "http://127.0.0.1:41525", pureOffline: false }); });
+    const loaded = screen.getByTestId("artifact-page-iframe");
+    expect(loaded.getAttribute("src")).toBe("http://127.0.0.1:41525/inline.html");
+    expect(loaded.hasAttribute("srcdoc")).toBe(false);
+  } finally {
+    window.hermesDesktop = previous;
+  }
 });

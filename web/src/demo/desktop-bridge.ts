@@ -7,6 +7,7 @@ import type {
   RuntimeInfo,
   YoloModeStatus,
 } from "@hermes/protocol";
+import { sha256Digest } from "@/lib/sha256-fallback";
 import type { BackgroundServiceSnapshot } from "@/lib/runtime-background";
 import { emitDemoNotice } from "./flag";
 import { DEMO_WORKSPACE_ROOT } from "./fixtures/media";
@@ -18,6 +19,11 @@ let savedBridge: Window["hermesDesktop"] | undefined;
 let bridgeInstalled = false;
 
 const DEMO_READONLY_MESSAGE = "演示模式仅作离线预览，退出后即可操作本机文件、终端或真实账号。";
+
+function demoRevision(content: string): string {
+  const digest = sha256Digest(new TextEncoder().encode(content));
+  return Array.from(digest, (value) => value.toString(16).padStart(2, "0")).join("");
+}
 
 function notifyReadOnly(detail?: string): void {
   emitDemoNotice(detail ?? DEMO_READONLY_MESSAGE, {
@@ -174,11 +180,12 @@ export function createDemoDesktopBridge(
     },
 
     // Media & virtual workspace files
-    readFileDataUrl: async (path: string) => {
+    readAttachmentDataUrl: async (path: string) => {
       const found = store.mediaFiles.get(path);
       if (found) return found;
       throw new Error("演示媒体文件不存在");
     },
+    registerWorkspacePreviewRoot: async () => ({ baseUrl: "https://demo.invalid", nonce: "demo" }),
     readWorkspaceFile: async ({ path }) => {
       const resolved = store.resolveWorkspaceFile(path);
       if (!resolved) {
@@ -190,18 +197,23 @@ export function createDemoDesktopBridge(
         };
       }
       return {
+        sha256: demoRevision(resolved.content),
         text: resolved.content,
         byteSize: resolved.content.length,
         binary: false,
         truncated: false,
       };
     },
-    writeWorkspaceFile: async ({ path, content }) => {
+    writeWorkspaceFile: async ({ path, content, expectedSha256 }) => {
+      const source = store.resolveWorkspaceFile(path);
+      if (!source || demoRevision(source.content) !== expectedSha256) {
+        throw Object.assign(new Error("文件已在磁盘上发生变化"), { code: "preview_conflict" });
+      }
       const rel = path.startsWith(DEMO_WORKSPACE_ROOT)
         ? path.slice(DEMO_WORKSPACE_ROOT.length).replace(/^\/+/, "")
         : path.replace(/^\/+/, "");
       store.workspaceFiles.set(rel, content);
-      return { path: `${DEMO_WORKSPACE_ROOT}/${rel}` };
+      return { path: `${DEMO_WORKSPACE_ROOT}/${rel}`, sha256: demoRevision(content) };
     },
     watchPreviewFile: async () => ({ watchId: "demo-watch-1" }),
     stopPreviewFileWatch: async () => true,

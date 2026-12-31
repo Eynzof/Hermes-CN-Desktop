@@ -34,6 +34,7 @@ import {
   saveExportFile,
   saveTextExport,
 } from "@/lib/file-export";
+import { setPreviewOrigin } from "@/lib/external-links";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
 import {
@@ -269,8 +270,9 @@ export function hasRevealInFileManagerBridge(): boolean {
 export async function fetchArtifactSandboxInfo(): Promise<ArtifactSandboxInfo | null> {
   const fn = typeof window !== "undefined" ? window.hermesDesktop?.artifactSandboxInfo : undefined;
   if (typeof fn !== "function") return null;
-  const raw = await fn();
-  return parseArtifactSandboxInfo(raw);
+  const info = parseArtifactSandboxInfo(await fn());
+  setPreviewOrigin(info.baseUrl);
+  return info;
 }
 
 export async function updateArtifactSandboxOffline(offline: boolean): Promise<ArtifactSandboxInfo> {
@@ -295,13 +297,6 @@ export function isSafeBrowserArtifactUrl(url: string): boolean {
   try {
     const parsed = new URL(url.trim());
     if (parsed.protocol === "https:") return Boolean(parsed.hostname);
-    if (
-      parsed.protocol === "http:" &&
-      parsed.hostname === "127.0.0.1" &&
-      /^\/p\/[0-9a-fA-F]{32}\/a\//.test(parsed.pathname)
-    ) {
-      return true;
-    }
     return false;
   } catch {
     return false;
@@ -311,7 +306,7 @@ export function isSafeBrowserArtifactUrl(url: string): boolean {
 export async function openArtifactUrlInBrowser(url: string): Promise<void> {
   const trimmed = url.trim();
   if (!isSafeBrowserArtifactUrl(trimmed)) {
-    throw new Error("仅允许打开本机产物预览沙箱链接或合法 https:// 链接");
+    throw new Error("仅允许在浏览器中打开有效的 HTTPS 链接");
   }
   const fn =
     typeof window !== "undefined" ? window.hermesDesktop?.openArtifactInBrowser : undefined;

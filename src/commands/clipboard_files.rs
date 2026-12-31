@@ -294,12 +294,18 @@ pub async fn read_clipboard_files(
         return Err(AppError::InvalidRequest("仅主窗口可粘贴文件".into()));
     }
     require_local_filesystem(state.inner.lock()?.connection_mode, "文件粘贴")?;
+    let epoch = crate::capability_registry::context(&state)?.1;
     let files = tauri::async_runtime::spawn_blocking(|| selection().map(validate_files))
         .await
         .map_err(|e| {
             AppError::FileError("无法读取剪贴板中的文件，请重新复制".into()).with_raw(e)
         })??;
     require_local_filesystem(state.inner.lock()?.connection_mode, "文件粘贴")?;
+    crate::capability_registry::grant_attachments(
+        &state,
+        Some(epoch),
+        files.iter().map(|f| &f.path),
+    )?;
     Ok(files)
 }
 

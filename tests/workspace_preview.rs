@@ -28,7 +28,7 @@ impl Workspace {
         let host = format!("127.0.0.1:{}", handle.port());
         let prefix = format!("/w/{}", info.nonce);
         assert_eq!(info.base_url, format!("http://{host}{prefix}"));
-        assert_ne!(info.nonce, handle.nonce());
+        assert_ne!(info.nonce, server.grant("default", "demo", 1).unwrap());
         assert_eq!(info.nonce.len(), 32);
         assert!(info.nonce.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(
@@ -145,6 +145,34 @@ async fn serves_local_resources_verbatim_and_isolates_active_content() {
 }
 
 #[tokio::test]
+async fn workspace_pdf_and_raster_images_have_script_free_policy() {
+    let ws = Workspace::new().await;
+    for ext in ["pdf", "png", "jpeg", "gif", "webp", "ico", "avif"] {
+        let path = format!("file.{ext}");
+        fs::write(ws.root.path().join(&path), b"test").unwrap();
+        for (method, range, status) in [
+            ("GET", "", 200),
+            ("HEAD", "", 200),
+            ("GET", "Range: bytes=1-2\r\n", 206),
+        ] {
+            let (headers, _) = ws
+                .request(
+                    method,
+                    &format!("{}/{path}", ws.prefix),
+                    &ws.host,
+                    range,
+                    status,
+                )
+                .await;
+            let csp = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-security-policy: "));
+            assert_eq!(csp, Some(hermes_agent_cn::preview_sandbox::CSP_PASSIVE));
+        }
+    }
+}
+
+#[tokio::test]
 async fn accepts_only_exact_host_nonce_get_and_head() {
     let ws = Workspace::new().await;
     fs::write(ws.root.path().join("a.js"), "ok").unwrap();
@@ -162,7 +190,7 @@ async fn accepts_only_exact_host_nonce_get_and_head() {
     for method in ["POST", "PUT", "DELETE", "OPTIONS"] {
         ws.request(method, &path, &ws.host, "", 405).await;
     }
-    for invalid in ["bad", ws.server.handle().nonce()] {
+    for invalid in ["bad", &ws.server.grant("default", "demo", 1).unwrap()] {
         ws.request("GET", &format!("/w/{invalid}/a.js"), &ws.host, "", 404)
             .await;
     }
@@ -290,6 +318,34 @@ async fn denied_names_and_paths_are_indistinguishable_from_missing_files() {
     }
 }
 
+// The production IPC must derive the workspace from a Core-owned session row.
+async fn session_fixture(
+    state: &hermes_agent_cn::state::AppState,
+    root: &std::path::Path,
+    dirs: &[&str],
+) -> wiremock::MockServer {
+    use wiremock::{
+        matchers::{path, query_param},
+        Mock, MockServer, ResponseTemplate,
+    };
+    let core = MockServer::start().await;
+    for (index, dir) in std::iter::once(&"").chain(dirs).enumerate() {
+        let id = format!("session-{index}");
+        Mock::given(path(format!("/api/sessions/{id}")))
+            .and(query_param("profile", "default"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id":id,"profile":"default","cwd":root.join(dir)
+            })))
+            .mount(&core)
+            .await;
+    }
+    let mut inner = state.inner.lock().unwrap();
+    inner.connection_mode = hermes_agent_cn::connection::ConnectionMode::Local;
+    inner.api_base_url = core.uri();
+    inner.session_token = Some("fixture".into());
+    core
+}
+
 #[test]
 #[serial_test::serial]
 fn native_commands_match_the_bridge_and_obey_connection_mode() {
@@ -302,18 +358,24 @@ fn native_commands_match_the_bridge_and_obey_connection_mode() {
     let ws = tauri::async_runtime::block_on(Workspace::new());
     let state = AppState::new();
     state.inner.lock().unwrap().preview_sandbox = Some(ws.server.handle().clone());
+    let _core = tauri::async_runtime::block_on(session_fixture(&state, ws.root.path(), &[]));
     let app = mock_builder()
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             hermes_agent_cn::preview_sandbox::workspace::register_workspace_preview_root,
             hermes_agent_cn::commands::tabular_preview::read_tabular_preview,
+            hermes_agent_cn::commands::preview::read_workspace_file,
+            hermes_agent_cn::commands::preview::read_workspace_file_bytes,
+            hermes_agent_cn::commands::preview::write_workspace_file,
+            hermes_agent_cn::commands::preview::read_attachment_data_url,
+            hermes_agent_cn::commands::preview::read_media_data_url,
         ])
         .build(mock_context(noop_assets()))
         .unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
-    let invoke = |name: &str, input: Value| {
+    let raw = |name: &str, input: Value| {
         let url = if cfg!(windows) {
             "http://tauri.localhost"
         } else {
@@ -331,15 +393,23 @@ fn native_commands_match_the_bridge_and_obey_connection_mode() {
                 body: tauri::ipc::InvokeBody::Json(json!({"input":input})),
             },
         )
-        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let invoke = |name: &str, input: Value| {
+        raw(name, input).map(|body| body.deserialize::<Value>().unwrap())
     };
     let root = ws.root.path();
     fs::write(root.join("test.csv"), "名,值\n一,1\n二,2\n").unwrap();
-    let register = || invoke("register_workspace_preview_root", json!({"rootPath":root}));
+    assert!(invoke("register_workspace_preview_root", json!({"rootPath":root})).is_err());
+    let register = || {
+        invoke(
+            "register_workspace_preview_root",
+            json!({"sessionId":"session-0","profile":"default"}),
+        )
+    };
     let read = || {
         invoke(
             "read_tabular_preview",
-            json!({"rootPath":root,"relPath":"test.csv","maxRows":1}),
+            json!({"grant":ws.prefix.strip_prefix("/w/").unwrap(),"relPath":"test.csv","maxRows":1}),
         )
     };
     assert_eq!(
@@ -355,6 +425,44 @@ fn native_commands_match_the_bridge_and_obey_connection_mode() {
             "encoding": "UTF-8", "delimiter": ",", "headers": ["名","值"],
             "rows": [["一","1"]], "totalRows": 2, "truncated": true, "columnCount": 2
         })
+    );
+    let grant = ws.prefix.strip_prefix("/w/").unwrap();
+    for name in ["book.xlsx", "note.docx"] {
+        let bytes = b"PK\x03\x04\x00\xff";
+        fs::write(root.join(name), bytes).unwrap();
+        let output = raw(
+            "read_workspace_file_bytes",
+            json!({"grant":grant,"path":name}),
+        )
+        .unwrap();
+        assert!(matches!(output,tauri::ipc::InvokeResponseBody::Raw(data) if data==bytes));
+        assert!(raw(
+            "read_workspace_file_bytes",
+            json!({"grant":"unknown","path":name})
+        )
+        .is_err());
+        assert!(raw("read_attachment_data_url", json!({"path":root.join(name)})).is_err());
+        assert!(raw(
+            "read_media_data_url",
+            json!({"profile":"default","path":root.join(name)})
+        )
+        .is_err());
+    }
+    let current = invoke(
+        "read_workspace_file",
+        json!({"grant":grant,"path":"test.csv"}),
+    )
+    .unwrap();
+    let save = json!({"grant":grant,"path":"test.csv","content":"persisted","expectedSha256":current["sha256"]});
+    let saved = invoke("write_workspace_file", save.clone()).unwrap();
+    assert_ne!(saved["sha256"], current["sha256"]);
+    assert_eq!(
+        invoke("write_workspace_file", save).unwrap_err()["code"],
+        "preview_conflict"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("test.csv")).unwrap(),
+        "persisted"
     );
     app.state::<AppState>()
         .inner
@@ -440,14 +548,21 @@ async fn assert_private_roots(
     use tauri::Manager;
 
     state.inner.lock().unwrap().preview_sandbox = Some(ws.server.handle().clone());
+    let root = ws.root.path();
+    let _core = session_fixture(&state, root, dirs).await;
     let app = tauri::test::mock_app();
     app.manage(state);
-    let root = ws.root.path();
     let register = |path: &std::path::Path| {
+        let index = dirs
+            .iter()
+            .position(|dir| root.join(dir) == path)
+            .map_or(0, |i| i + 1);
         register_workspace_preview_root(
+            app.handle().clone(),
             app.state(),
             WorkspaceRootInput {
-                root_path: path.to_str().unwrap().into(),
+                profile: "default".into(),
+                session_id: format!("session-{index}"),
             },
         )
     };
@@ -455,7 +570,11 @@ async fn assert_private_roots(
         read_tabular_preview(
             app.state(),
             TabularInput {
-                root_path: path.to_str().unwrap().into(),
+                grant: if path == root {
+                    ws.prefix.strip_prefix("/w/").unwrap().into()
+                } else {
+                    path.to_string_lossy().into_owned()
+                },
                 rel_path,
                 max_rows: None,
             },

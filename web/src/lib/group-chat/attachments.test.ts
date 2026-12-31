@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 
 const upload = vi.hoisted(() => vi.fn());
-const readFileDataUrl = vi.hoisted(() => vi.fn());
+const readAttachmentDataUrl = vi.hoisted(() => vi.fn());
 vi.mock("./client", () => ({ uploadGroupAttachment: upload }));
-vi.mock("@/lib/transport", () => ({ readFileDataUrl }));
+vi.mock("@/lib/transport", () => ({ readAttachmentDataUrl }));
 
 import {
   base64ToBytes,
@@ -77,7 +77,7 @@ describe("加附件前的检查", () => {
 describe("uploadGroupAttachments", () => {
   beforeEach(() => {
     upload.mockReset();
-    readFileDataUrl.mockReset();
+    readAttachmentDataUrl.mockReset();
     upload.mockImplementation(async (input: { uploadId: string; kind: string; name: string; mime: string; dataBase64: string }) => ({
       attachment_id: `saved-${input.uploadId}`,
       kind: input.kind,
@@ -88,7 +88,7 @@ describe("uploadGroupAttachments", () => {
   });
 
   it("依次存好，返回发言要引用的清单；桌面端选的路径经桌面端读", async () => {
-    readFileDataUrl.mockResolvedValue(`data:application/pdf;base64,${bytesToBase64(PDF)}`);
+    readAttachmentDataUrl.mockResolvedValue(`data:application/pdf;base64,${bytesToBase64(PDF)}`);
     const updates: Array<[string, Partial<ComposerAttachment>]> = [];
     const uploaded = newGroupUploadCache();
     const manifest = await uploadGroupAttachments(
@@ -105,7 +105,7 @@ describe("uploadGroupAttachments", () => {
       { attachment_id: "saved-att-pdf", kind: "pdf", name: "报告.pdf", size: PDF.length, mime: "application/pdf" },
     ]);
     expect(upload.mock.calls[0]![0]).toMatchObject({ roomId: "room-1", uploadId: "att-img", kind: "image" });
-    expect(readFileDataUrl).toHaveBeenCalledWith("/tmp/报告.pdf");
+    expect(readAttachmentDataUrl).toHaveBeenCalledWith("/tmp/报告.pdf");
     expect(updates.filter(([, patch]) => patch.status === "done").map(([id]) => id)).toEqual(["att-img", "att-pdf"]);
     expect([...uploaded.entries.keys()]).toEqual(["att-img", "att-pdf"]);
   });
@@ -135,7 +135,7 @@ describe("uploadGroupAttachments", () => {
     await expect(
       uploadGroupAttachments("room-1", [fileAttachment("x", big, "x.bin"), fileAttachment("y", big, "y.bin")], newGroupUploadCache()),
     ).rejects.toThrow("25 MB");
-    readFileDataUrl.mockResolvedValue(null);
+    readAttachmentDataUrl.mockResolvedValue(null);
     await expect(
       uploadGroupAttachments("room-1", [{ id: "p", source: "path", path: "/nope", name: "nope.txt", kind: "file", status: "ready" }], newGroupUploadCache()),
     ).rejects.toThrow("读不到 nope.txt");
@@ -173,7 +173,7 @@ describe("桌面端选的文件先读成 File", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("读成带大小和类型的文件", async () => {
-    vi.stubGlobal("window", { hermesDesktop: { readFileDataUrl: vi.fn(async () => `data:image/png;base64,${bytesToBase64(PNG)}`) } });
+    vi.stubGlobal("window", { hermesDesktop: { readAttachmentDataUrl: vi.fn(async () => `data:image/png;base64,${bytesToBase64(PNG)}`) } });
     const file = await fileFromDesktopPath("/Users/me/截图.png");
     expect(file.name).toBe("截图.png");
     expect(file.size).toBe(PNG.length);
@@ -182,7 +182,7 @@ describe("桌面端选的文件先读成 File", () => {
 
   it("太大、文件夹、其它错误：说清楚原因，不笼统说读不到", async () => {
     const read = vi.fn();
-    vi.stubGlobal("window", { hermesDesktop: { readFileDataUrl: read } });
+    vi.stubGlobal("window", { hermesDesktop: { readAttachmentDataUrl: read } });
     read.mockRejectedValueOnce({ code: "invalid_request", message: "file is too large (20000000 bytes; limit 16777216 bytes)" });
     await expect(fileFromDesktopPath("/a/大视频.mov")).rejects.toThrow("大视频.mov 超过 15 MB");
     read.mockRejectedValueOnce(new Error("Not a regular file"));

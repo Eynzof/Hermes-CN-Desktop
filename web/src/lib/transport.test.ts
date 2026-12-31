@@ -7,6 +7,7 @@ import {
   fetchExternalText,
   fetchJSON,
   fetchMediaDataUrl,
+  readImageBytesFromPath,
   uploadAttachmentFile,
 } from "./transport";
 import { resetVersionCheck } from "./version-check";
@@ -201,6 +202,17 @@ describe("transport · debug-bus integration", () => {
     expect(restPushes.length).toBe(0);
   });
 
+  it("only a native selection can supply remote image bytes", async () => {
+    const readAttachmentDataUrl = vi.fn().mockResolvedValueOnce("data:image/png;base64,TE9DQUw=").mockRejectedValueOnce(new Error("denied"));
+    const readWorkspaceFile = vi.fn();
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readWorkspaceFile, readAttachmentDataUrl };
+    await expect(readImageBytesFromPath("/local/photo.png")).resolves.toEqual({
+      filename: "photo.png", contentBase64: "TE9DQUw=",
+    });
+    await expect(readImageBytesFromPath("/local/sibling.png")).resolves.toBeNull();
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+  });
+
   it("fetchMediaDataUrl loads an encoded gateway image path", async () => {
     stubFetch(() => makeResponse(200, '{"data_url":"data:image/png;base64,QUJD"}'));
 
@@ -222,25 +234,25 @@ describe("transport · debug-bus integration", () => {
   });
 
   it("fetchMediaDataUrl prefers the desktop file bridge for local images", async () => {
-    const readFileDataUrl = vi.fn(async () => "data:image/png;base64,REVT");
+    const readMediaDataUrl = vi.fn(async () => "data:image/png;base64,REVT");
     window.hermesDesktop = {
       windowType: "tauri",
       request: vi.fn(),
-      readFileDataUrl,
+      readMediaDataUrl,
     };
     stubFetch(() => makeResponse(500, "should not fetch"));
 
     await expect(fetchMediaDataUrl("/Users/me/Library/Application Support/Hermes/out.png"))
       .resolves.toBe("data:image/png;base64,REVT");
 
-    expect(readFileDataUrl).toHaveBeenCalledWith("/Users/me/Library/Application Support/Hermes/out.png");
+    expect(readMediaDataUrl).toHaveBeenCalledWith("/Users/me/Library/Application Support/Hermes/out.png", "default");
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("reads remote history images only from the connected gateway", async () => {
     window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "remote", sessionToken: "qa" };
-    const readFileDataUrl = vi.fn(async () => "data:image/png;base64,TE9DQUw=");
-    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readFileDataUrl };
+    const readMediaDataUrl = vi.fn(async () => "data:image/png;base64,TE9DQUw=");
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readMediaDataUrl };
     const path = "/profile/images/fixture.png";
     stubFetch(() => makeResponse(200, '{"data_url":"data:image/png;base64,UkVNT1RF"}'));
     await expect(fetchMediaDataUrl(path)).resolves.toBe("data:image/png;base64,UkVNT1RF");
@@ -248,7 +260,7 @@ describe("transport · debug-bus integration", () => {
       expect.objectContaining({ headers: expect.objectContaining({ "X-Hermes-Session-Token": "qa" }) }));
     stubFetch(() => makeResponse(404, "image missing"));
     await expect(fetchMediaDataUrl(path)).rejects.toThrow("404");
-    expect(readFileDataUrl).not.toHaveBeenCalled();
+    expect(readMediaDataUrl).not.toHaveBeenCalled();
   });
 
   it("fetchMediaDataUrl rejects a malformed media response", async () => {

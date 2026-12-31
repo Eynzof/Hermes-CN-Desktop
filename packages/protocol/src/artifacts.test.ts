@@ -284,6 +284,7 @@ describe("ArtifactSandboxInfo, URL builder, and ArtifactWsEvent", () => {
   const sandboxInfo = {
     baseUrl: "http://127.0.0.1:54321",
     nonce: "0123456789abcdef0123456789abcdef",
+    profile: "default", slug: "ab12cd34ef56", version: 3,
     pureOffline: false,
   };
 
@@ -301,6 +302,10 @@ describe("ArtifactSandboxInfo, URL builder, and ArtifactWsEvent", () => {
   });
 
   it("builds safe loopback sandbox preview URLs with encoded paths and theme query", () => {
+    const scope = { slug: "ab12cd34ef56", version: 3, path: "index.html" };
+    for (const mismatch of [{ slug: "other" }, { version: 1 }, { profile: "other" }]) {
+      expect(() => buildArtifactSandboxUrl(sandboxInfo, { ...scope, ...mismatch })).toThrow();
+    }
     const url = buildArtifactSandboxUrl(sandboxInfo, {
       slug: "ab12cd34ef56",
       version: 3,
@@ -309,7 +314,7 @@ describe("ArtifactSandboxInfo, URL builder, and ArtifactWsEvent", () => {
       theme: "dark-modern",
     });
     expect(url).toBe(
-      "http://127.0.0.1:54321/p/0123456789abcdef0123456789abcdef/a/ab12cd34ef56/v/3/charts/%E6%9C%88%E5%BA%A6%20%E6%8A%A5%E5%91%8A.html?mode=dark&theme=dark-modern",
+      "http://127.0.0.1:54321/p/0123456789abcdef0123456789abcdef/charts/%E6%9C%88%E5%BA%A6%20%E6%8A%A5%E5%91%8A.html?mode=dark&theme=dark-modern",
     );
 
     expect(() =>

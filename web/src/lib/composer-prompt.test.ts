@@ -317,6 +317,23 @@ describe("composer prompt preparation", () => {
     expect(result.displayText).toBe("读一下 PDF\n\n附件：report.pdf");
   });
 
+  it("sends only native-approved attachment bytes to remote file.attach", async () => {
+    const path = "/local/report.pdf";
+    const data = "data:application/pdf;base64,JVBERi0xLjc=";
+    const payload = { text: "总结", attachments: [{
+      id: "a", source: "path" as const, kind: "file" as const, status: "ready" as const,
+      path, name: "report.pdf",
+    }] };
+    const attachFile = vi.fn(async () => ({ attached: true, ref_text: "@file:report.pdf", path: "/remote/report.pdf" }));
+    const helpers = { remote: true, attachFile, attachImage: vi.fn(), detectDroppedPath: vi.fn(),
+      readAttachmentDataUrl: vi.fn().mockResolvedValueOnce(data).mockResolvedValueOnce(null) };
+    await prepareComposerPrompt("s", payload, helpers);
+    expect(helpers.readAttachmentDataUrl).toHaveBeenCalledWith(path);
+    expect(attachFile).toHaveBeenCalledWith("s", undefined, data, "report.pdf");
+    await expect(prepareComposerPrompt("s", payload, helpers)).rejects.toThrow();
+    expect(attachFile).toHaveBeenCalledTimes(1);
+  });
+
   it("attaches a local non-image path via file.attach before detect_drop", async () => {
     const attachFile = vi.fn(async () => ({
       attached: true,

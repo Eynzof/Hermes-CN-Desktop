@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizeExternalUrl, openExternalUrl } from "./external-links";
+import { normalizeExternalUrl, openExternalUrl, setPreviewOrigin } from "./external-links";
 
 afterEach(() => {
   delete (globalThis as any).window;
@@ -50,4 +50,20 @@ describe("external-links", () => {
     expect(desktopOpen).toHaveBeenCalledWith({ url: "https://hermesagent.org.cn/" });
     expect(fallbackOpen).not.toHaveBeenCalled();
   });
+});
+
+it("never hands a preview capability to the external browser", () => {
+  for (const kind of ["p","w","m"]) {
+    expect(normalizeExternalUrl(`http://127.0.0.1:43219/${kind}/abcd/item`)).toBeNull();
+  }
+  setPreviewOrigin("http://127.0.0.1:43219/w/test");
+  expect(normalizeExternalUrl("http://127.0.0.1:43219/anything")).toBeNull();
+  expect(normalizeExternalUrl("http://127.0.0.1:9120/dashboard")).toBe("http://127.0.0.1:9120/dashboard");
+});
+
+it("ignores malformed preview origins without losing a valid guard", () => {
+  setPreviewOrigin("http://127.0.0.1:48125");
+  expect(setPreviewOrigin("://bad origin")).toBeNull();
+  expect(setPreviewOrigin("https://example.net")).toBeNull();
+  expect(normalizeExternalUrl("http://127.0.0.1:48125/inline.html")).toBeNull();
 });

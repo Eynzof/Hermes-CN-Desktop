@@ -1,4 +1,5 @@
 import { registerEscapeHandler } from "@/lib/shortcut-registry";
+import { useArtifactGrants } from "@/hooks/use-artifact-grants";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { NavArtifactsIcon } from "@hermes/icons";
@@ -8,7 +9,6 @@ import { TopBar } from "@/components/top-bar/top-bar";
 import {
   useArtifactCapabilities,
   useArtifactDetail,
-  useArtifactSandboxInfo,
   useDeleteArtifact,
   useReindexArtifacts,
   type ArtifactViewMode,
@@ -225,11 +225,11 @@ export function ArtifactsLibrary() {
     profile: selectedTarget?.profile ?? scopeProfile,
   });
 
-  const sandboxNeeded =
-    capabilities.artifactsSupported &&
-    (isAllProfilesMode || scopeProfile === activeProfile || selectedTarget?.profile === activeProfile);
-  const sandboxQuery = useArtifactSandboxInfo(sandboxNeeded);
-  const activeSandboxInfo = sandboxNeeded ? sandboxQuery.data : null;
+  const previewItems = listData.items.filter(({ item }) => ["page", "image", "files"].includes(item.kind));
+  const grantQueries = useArtifactGrants(previewItems.map(({ item, ownerProfile }) => ({
+    profile: ownerProfile, slug: item.slug, version: item.current_version,
+  })));
+  const grants = new Map(previewItems.map(({ key }, i) => [key, grantQueries[i]?.data]));
 
   const reindexSingleMutation = useReindexArtifacts();
   const reindexAll = useReindexAllArtifacts();
@@ -278,7 +278,7 @@ export function ArtifactsLibrary() {
     return items
       .filter((entry) => entry.item.kind === "image")
       .map((entry) => {
-        const sandboxForItem = entry.ownerProfile === activeProfile ? activeSandboxInfo : null;
+        const sandboxForItem = grants.get(entry.key);
         let src = "";
         try {
           src = resolveArtifactFileUrl(sandboxForItem, {
@@ -295,7 +295,7 @@ export function ArtifactsLibrary() {
           lightbox: { title: entry.item.title, src },
         };
       });
-  }, [activeProfile, activeSandboxInfo, items]);
+  }, [grants, items]);
 
   const selectArtifact = useCallback(
     (target: SelectedArtifactTarget | null) => {
@@ -609,7 +609,7 @@ export function ArtifactsLibrary() {
                         <ArtifactThumbnail
                           item={item}
                           profile={ownerProfile}
-                          sandboxInfo={ownerProfile === activeProfile ? activeSandboxInfo : null}
+                          sandboxInfo={grants.get(entry.key)}
                         />
 
                         <div className={s.cardBody}>

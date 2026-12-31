@@ -110,10 +110,10 @@ function installWorkspaceBridge(
       if (!hit) throw new Error(`ENOENT: ${path}`);
       return { ...hit };
     }),
-    readFileDataUrl: vi.fn(async (path: string) => {
+    readWorkspaceFileBytes: vi.fn(async ({ path }: { path: string }) => {
       const hit = dataUrls[path];
       if (!hit) throw new Error(`No dataUrl for ${path}`);
-      return hit;
+      return Uint8Array.from(atob(hit.split(",")[1]!), (c) => c.charCodeAt(0)).buffer;
     }),
     watchPreviewFile,
     stopPreviewFileWatch,
@@ -143,6 +143,7 @@ function renderFileTab(filePath: string) {
       <QueryClientProvider client={qc}>
         <ConfirmProvider>
           <FilePreviewTab
+            sessionId="session"
             workspaceRoot="/ws"
             filePath={filePath}
             onSelectFile={vi.fn()}

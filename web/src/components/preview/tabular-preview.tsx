@@ -17,6 +17,7 @@ import s from "./tabular-preview.module.css";
 export interface TabularPreviewProps {
   filePath: string;
   workspaceRoot: string;
+  grant?: string;
   fallbackText?: string;
   maxRows?: number;
   reloadTick?: number;
@@ -63,6 +64,7 @@ function compareCellValues(a: string, b: string): number {
 export function TabularPreview({
   filePath,
   workspaceRoot,
+  grant = "",
   fallbackText,
   maxRows = 5000,
   reloadTick = 0,
@@ -85,7 +87,7 @@ export function TabularPreview({
 
     void desktopPreviewBridge
       .readTabularPreview(
-        { rootPath: workspaceRoot, relPath, maxRows },
+        { grant, relPath, maxRows },
         fallbackText !== undefined
           ? { text: fallbackText, delimiter: isTsv ? "\t" : undefined }
           : undefined,
@@ -111,7 +113,7 @@ export function TabularPreview({
     return () => {
       cancelled = true;
     };
-  }, [fallbackText, filePath, isTsv, maxRows, reloadTick, workspaceRoot]);
+  }, [fallbackText, filePath, grant, isTsv, maxRows, reloadTick, workspaceRoot]);
 
   const sortedRows = useMemo(() => {
     if (!data) return [];

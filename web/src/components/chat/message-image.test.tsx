@@ -37,8 +37,8 @@ it("loads a relative media URL through Tauri IPC without honoring an embedded fo
     ok: true, status: 200, statusText: "OK", headers: {},
     body: JSON.stringify(path === "/api/version" ? { version: EXPECTED_BACKEND_VERSION } : { data_url: data }),
   }));
-  const readFileDataUrl = vi.fn();
-  window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
+  const readMediaDataUrl = vi.fn();
+  window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
   const { container } = render(
     <MessageImage image={{ url: "/api/media/file?path=%2Froot%2Fuploads%2Fa%2520b.png&profile=other", alt: "网关图片" }} />,
   );
@@ -49,7 +49,7 @@ it("loads a relative media URL through Tauri IPC without honoring an embedded fo
   const lightbox = await screen.findByTestId("artifact-image-lightbox");
   expect(within(lightbox).getByRole("img", { name: "网关图片" }).getAttribute("src")).toBe(data);
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/media?path=%2Froot%2Fuploads%2Fa%2520b.png" }));
-  expect(readFileDataUrl).not.toHaveBeenCalled();
+  expect(readMediaDataUrl).not.toHaveBeenCalled();
 });
 
 it("rebinds the same uploaded path on profile change and ignores the previous request", async () => {
@@ -63,8 +63,8 @@ it("rebinds the same uploaded path on profile change and ignores the previous re
     return { ok: true, status: 200, statusText: "OK", headers: {},
       body: JSON.stringify(path === "/api/version" ? { version: EXPECTED_BACKEND_VERSION } : { data_url }) };
   });
-  const readFileDataUrl = vi.fn();
-  window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
+  const readMediaDataUrl = vi.fn();
+  window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
   const view = (profile: string) => <MediaProfileContext.Provider value={profile}>
     <MessageImage image={{ url: "/home/uploads/shared.png" }} />
   </MediaProfileContext.Provider>;
@@ -78,7 +78,7 @@ it("rebinds the same uploaded path on profile change and ignores the previous re
   finish();
   await old;
   expect(image.getAttribute("src")).toBe("data:image/png;base64,VFdP");
-  expect(readFileDataUrl).not.toHaveBeenCalled();
+  expect(readMediaDataUrl).not.toHaveBeenCalled();
 });
 
 describe("MessageImage original image copy", () => {
@@ -276,4 +276,24 @@ describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
       "https://example.test/standalone.png",
     );
   });
+});
+
+it("displays a private chat screenshot through authenticated media when native media access is denied", async () => {
+  window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true };
+  window.__TAURI_INTERNALS__ = {};
+  const path = "/home/fixture/.hermes/uploads/screenshot.png";
+  const request = vi.fn(async ({ path: url }: { path: string }) => ({
+    ok: true, status: 200, statusText: "OK", headers: {},
+    body: JSON.stringify(url === "/api/version" ? { version: EXPECTED_BACKEND_VERSION } : { data_url: PNG_DATA_URL }),
+  }));
+  const readMediaDataUrl = vi.fn().mockRejectedValue(new Error("denied"));
+  window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
+  render(<MediaProfileContext.Provider value="default">
+    <MessageImage image={{ url: path, alt: "聊天截图" }} />
+  </MediaProfileContext.Provider>);
+  expect((await screen.findByRole("img")).getAttribute("src")).toBe(PNG_DATA_URL);
+  expect(readMediaDataUrl).toHaveBeenCalledWith(path, "default");
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    path: "/api/media?path=" + encodeURIComponent(path) + "&profile=default",
+  }));
 });
