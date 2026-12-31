@@ -1603,27 +1603,21 @@ pub fn sync_runtime_resources_if_available(
         return Ok(RuntimeResourceSyncResult::default());
     };
 
-    // Bootstrap calls this again after bundled installation. Apply the same
-    // revision rule here so that second sync cannot mix older resources into
-    // the newer runtime we just preserved.
+    // Bootstrap calls this again after bundled installation. If the bundled
+    // runtime is quarantined while a healthy fallback version is active, keep
+    // that fallback tree's resources intact instead of mixing in quarantined
+    // bundled resources.
     if current.source != "local-source" {
         if let Some(manifest) = bundled_runtime_dir(resource_dir)
             .and_then(|dir| read_json_file::<RuntimeUpdateManifest>(&bundled_manifest_path(&dir)))
         {
-            if is_newer_compatible_runtime(&current, &manifest) {
+            if bundled_runtime_would_downgrade(&current, &manifest) {
                 return Ok(RuntimeResourceSyncResult::default());
             }
         }
     }
 
     sync_available_runtime_resources_from_resource(resource_dir, Path::new(&current.path))
-}
-
-fn is_newer_compatible_runtime(
-    current: &RuntimeInstallRecord,
-    bundled: &RuntimeUpdateManifest,
-) -> bool {
-    bundled_runtime_would_downgrade(current, bundled)
 }
 
 pub fn current_bundled_skills_dir() -> Option<PathBuf> {
@@ -1987,62 +1981,39 @@ fn validate_manifest_for_shell(
     Ok(())
 }
 
-fn numeric_version(version: &str) -> Option<(u64, u64, u64)> {
-    let core = version
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .split(['-', '+'])
-        .next()?;
-    let mut parts = core.split('.');
-    let parsed = (
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    );
-    if parts.next().is_some() {
-        None
-    } else {
-        Some(parsed)
-    }
-}
-
+/// Whether the currently installed runtime should be preserved rather than
+/// converging to the desktop installer's bundled runtime.
+///
+/// Lockstep rule (H318): the bundled runtime shipped inside the desktop
+/// installer is the single authoritative runtime. Higher standalone revision
+/// numbers no longer block converging back to the bundled runtime. Only two
+/// exceptions preserve an existing runtime:
+/// 1. Development `local-source` runtime when preservation is enabled.
+/// 2. Fault-recovery quarantine: the bundled runtime version is quarantined
+///    while the currently installed runtime exists on disk and is healthy.
 fn bundled_runtime_would_downgrade(
     current: &RuntimeInstallRecord,
     bundled: &RuntimeUpdateManifest,
 ) -> bool {
-    bundled_runtime_would_downgrade_for_shell(env!("CARGO_PKG_VERSION"), current, bundled)
+    if current.source == "local-source" {
+        return preserve_local_source_runtime();
+    }
+    Path::new(&current.executable_path).is_file()
+        && !is_version_quarantined(&current.runtime_version)
+        && is_version_quarantined(&bundled.runtime_version)
 }
 
-/// An installed runtime the shell no longer accepts (Desktop 1.0 meeting the
-/// 0.21 runtime a 0.9.7 install left behind) is never "newer": the bundled one
-/// replaces it, so an in-place upgrade does not stop at an incompatibility.
-fn bundled_runtime_would_downgrade_for_shell(
-    desktop_version: &str,
+fn runtime_matches_bundled(
     current: &RuntimeInstallRecord,
     bundled: &RuntimeUpdateManifest,
 ) -> bool {
-    if current.runtime_flavor != bundled.runtime_flavor {
-        return false;
-    }
-    let Ok(matrix) = crate::version_compatibility::CompatibilityMatrix::parse_embedded() else {
-        return false;
-    };
-    if matrix
-        .check(desktop_version, &current.kernel_version)
-        .is_err()
-    {
-        return false;
-    }
-    match (
-        numeric_version(&current.kernel_version),
-        numeric_version(&bundled.kernel_version),
-    ) {
-        (Some(current_kernel), Some(bundled_kernel)) if current_kernel > bundled_kernel => true,
-        (Some(current_kernel), Some(bundled_kernel)) if current_kernel == bundled_kernel => {
-            current.runtime_revision > bundled.runtime_revision
-        }
-        _ => false,
-    }
+    current.runtime_version == bundled.runtime_version
+        && current.source == "bundled"
+        && current
+            .artifact_sha256
+            .as_deref()
+            .is_some_and(|hash| hash.eq_ignore_ascii_case(&bundled.sha256))
+        && Path::new(&current.executable_path).is_file()
 }
 
 fn runtime_source_info(record: &RuntimeInstallRecord) -> Option<RuntimeSourceInfo> {
@@ -2575,21 +2546,8 @@ impl StagedRuntime {
         self.staging.path().join(&self.executable)
     }
 
+    #[cfg(all(test, unix))]
     pub fn stage_resources(&self, resources: Option<&Path>) -> Result<(), String> {
-        if let Some(bundled) = bundled_manifest(resources) {
-            if bundled_runtime_would_downgrade(
-                &install_record_from_manifest(
-                    &self.manifest,
-                    &self.target,
-                    &self.executable,
-                    self.source,
-                    None,
-                ),
-                &bundled,
-            ) {
-                return Ok(());
-            }
-        }
         sync_available_runtime_resources_from_resource(resources, self.staging.path()).map(|_| ())
     }
 
@@ -2711,30 +2669,25 @@ fn bundled_manifest(resources: Option<&Path>) -> Option<RuntimeUpdateManifest> {
     read_json_file(&bundled_manifest_path(&bundled_runtime_dir(resources)?))
 }
 
+pub(crate) fn bundled_runtime_version(resources: Option<&Path>) -> Option<String> {
+    bundled_manifest(resources).map(|manifest| manifest.runtime_version)
+}
+
 pub(crate) fn bundled_replacement_needed(resources: Option<&Path>) -> bool {
     let (Some(current), Some(bundle)) = (read_current_record(), bundled_manifest(resources)) else {
         return false;
     };
-    if current.source == "local-source" && preserve_local_source_runtime() {
+    if bundled_runtime_would_downgrade(&current, &bundle) {
+        if current.source != "local-source" {
+            log::warn!(
+                "Skipping bundled runtime {} because it is quarantined in runtime-bad-versions.json while current {} is healthy",
+                bundle.runtime_version,
+                current.runtime_version
+            );
+        }
         return false;
     }
-    if Path::new(&current.executable_path).is_file()
-        && !is_version_quarantined(&current.runtime_version)
-        && is_version_quarantined(&bundle.runtime_version)
-    {
-        log::warn!(
-            "Skipping bundled runtime {} because it is quarantined in runtime-bad-versions.json while current {} is healthy",
-            bundle.runtime_version,
-            current.runtime_version
-        );
-        return false;
-    }
-    !bundled_runtime_would_downgrade(&current, &bundle)
-        && (current.runtime_version != bundle.runtime_version
-            || current
-                .artifact_sha256
-                .as_ref()
-                .is_some_and(|hash| !hash.eq_ignore_ascii_case(&bundle.sha256)))
+    !runtime_matches_bundled(&current, &bundle)
 }
 
 pub(crate) async fn stage_bundled(resources: Option<&Path>) -> Result<StagedRuntime, String> {
@@ -2751,6 +2704,7 @@ pub(crate) async fn stage_bundled(resources: Option<&Path>) -> Result<StagedRunt
     Ok(staged)
 }
 
+#[cfg(all(test, unix))]
 pub(crate) async fn stage_update(
     candidate: Option<RuntimeUpdateManifest>,
     reinstall: bool,
@@ -2902,9 +2856,7 @@ pub(crate) async fn install_bundled_runtime_with_progress(
                     error: Some(error.clone()),
                 };
             }
-            if current.runtime_version == manifest.runtime_version
-                && Path::new(&current.executable_path).is_file()
-            {
+            if runtime_matches_bundled(&current, &manifest) {
                 if let Err(e) =
                     sync_runtime_resources_from_resource(resource_dir, Path::new(&current.path))
                 {
@@ -2923,33 +2875,11 @@ pub(crate) async fn install_bundled_runtime_with_progress(
                     error: None,
                 };
             }
-            if Path::new(&current.executable_path).is_file()
-                && !is_version_quarantined(&current.runtime_version)
-                && is_version_quarantined(&manifest.runtime_version)
-            {
+            if bundled_runtime_would_downgrade(&current, &manifest) {
                 log::warn!(
                     "Preserving active runtime {} and skipping quarantined bundled runtime {}",
                     current.runtime_version,
                     manifest.runtime_version,
-                );
-                return RuntimeInstallUpdateResult {
-                    ok: true,
-                    installed: None,
-                    previous: Some(current),
-                    error: None,
-                };
-            }
-            if Path::new(&current.executable_path).is_file()
-                && bundled_runtime_would_downgrade(&current, &manifest)
-            {
-                log::info!(
-                    "Preserving newer compatible runtime {} (kernel {}, revision {}) over bundled {} (kernel {}, revision {})",
-                    current.runtime_version,
-                    current.kernel_version,
-                    current.runtime_revision,
-                    manifest.runtime_version,
-                    manifest.kernel_version,
-                    manifest.runtime_revision,
                 );
                 return RuntimeInstallUpdateResult {
                     ok: true,
@@ -3802,7 +3732,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(all(test, unix))]
-pub(super) use tests::write_test_bundle;
+pub(crate) use tests::write_test_bundle;
 
 #[cfg(test)]
 mod tests {
@@ -4188,68 +4118,141 @@ mod tests {
     }
 
     #[test]
-    fn bundled_runtime_downgrade_guard_preserves_newer_compatible_runtime() {
-        let current = fixture_install_record("0.21.1", 1);
-        let mut bundled = fixture_manifest();
-        bundled.runtime_version = "0.21.0-cn.9".to_string();
-        bundled.runtime_revision = 9;
-        assert!(bundled_runtime_would_downgrade_for_shell(
-            SHELL_09, &current, &bundled
-        ));
+    #[serial]
+    fn bundled_runtime_downgrade_guard_only_preserves_local_source_and_quarantined_bundle() {
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let _preserve =
+            crate::update_config::UpdateTestEnv::set("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME", "1");
 
-        let current = fixture_install_record("0.21.0", 10);
-        assert!(bundled_runtime_would_downgrade_for_shell(
-            SHELL_09, &current, &bundled
-        ));
-    }
-
-    #[test]
-    fn bundled_runtime_downgrade_guard_allows_upgrade_or_compatibility_repair() {
-        let mut bundled = fixture_manifest();
-        bundled.runtime_version = "0.21.0-cn.9".to_string();
-        bundled.runtime_revision = 9;
-
-        let older = fixture_install_record("0.21.0", 8);
-        assert!(!bundled_runtime_would_downgrade_for_shell(
-            SHELL_09, &older, &bundled
-        ));
-
-        let incompatible = fixture_install_record("0.22.0", 10);
-        assert!(!bundled_runtime_would_downgrade_for_shell(
-            SHELL_09,
-            &incompatible,
-            &bundled
-        ));
-    }
-
-    /// Desktop 1.0 over a 0.9.7 install: the 0.21 runtime it left (cn.27) is
-    /// replaced by the bundled 1.0 one; a newer 1.0 runtime is kept.
-    #[test]
-    fn desktop_10_replaces_the_runtime_a_097_install_left() {
         let mut bundled = fixture_manifest();
         bundled.kernel_version = "1.0.3".to_string();
-        bundled.runtime_version = "1.0.3-cn.2".to_string();
-        bundled.runtime_revision = 2;
+        bundled.runtime_version = "1.0.3-cn.15".to_string();
+        bundled.runtime_revision = 15;
 
-        let from_097 = fixture_install_record("0.21.0", 27);
-        assert!(!bundled_runtime_would_downgrade_for_shell(
-            "1.0.0", &from_097, &bundled
-        ));
+        // Higher standalone revision must NOT block converging to bundled.
+        let mut higher = seed_test_version_on_disk(root.path(), "1.0.3-cn.18", None);
+        higher.runtime_revision = 18;
+        higher.source = "update".to_string();
+        assert!(!bundled_runtime_would_downgrade(&higher, &bundled));
+
+        let mut later_patch = seed_test_version_on_disk(root.path(), "1.0.4-cn.1", None);
+        later_patch.kernel_version = "1.0.4".to_string();
+        later_patch.runtime_revision = 1;
+        later_patch.source = "update".to_string();
+        assert!(!bundled_runtime_would_downgrade(&later_patch, &bundled));
+
+        // Development local-source runtime is preserved when preservation is enabled.
+        let mut local = seed_test_version_on_disk(root.path(), "dev-local-1.0.3", None);
+        local.source = "local-source".to_string();
+        assert!(bundled_runtime_would_downgrade(&local, &bundled));
+        {
+            let _no_preserve = crate::update_config::UpdateTestEnv::set(
+                "HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME",
+                "0",
+            );
+            assert!(!bundled_runtime_would_downgrade(&local, &bundled));
+        }
+
+        // Quarantined bundled version is skipped while an existing healthy version stays on disk.
+        let healthy = seed_test_version_on_disk(root.path(), "1.0.3-cn.14", None);
+        quarantine_runtime_version("1.0.3-cn.15", "manual-rollback").unwrap();
+        assert!(bundled_runtime_would_downgrade(&healthy, &bundled));
+
+        // If the healthy fallback executable is missing, do not preserve it.
+        fs::remove_file(&healthy.executable_path).unwrap();
+        assert!(!bundled_runtime_would_downgrade(&healthy, &bundled));
+
+        // Compatibility checks for desktop 1.0 vs 0.9 shells remain intact.
         assert!(validate_manifest_for_shell("1.0.0", &bundled).is_ok());
         assert!(validate_manifest_for_shell("1.0.0", &fixture_manifest()).is_err());
-        // The 0.9 shell keeps its own rule.
         assert!(validate_manifest_for_shell(SHELL_09, &bundled).is_err());
+    }
 
-        let newer = fixture_install_record("1.0.3", 5);
-        assert!(bundled_runtime_would_downgrade_for_shell(
-            "1.0.0", &newer, &bundled
-        ));
-        let later_patch = fixture_install_record("1.0.4", 1);
-        assert!(bundled_runtime_would_downgrade_for_shell(
-            "1.0.0",
-            &later_patch,
-            &bundled
-        ));
+    #[test]
+    #[serial]
+    fn h318_p2_release_local_source_is_not_preserved_even_when_bundle_is_quarantined() {
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let _no_preserve =
+            crate::update_config::UpdateTestEnv::set("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME", "0");
+
+        let mut bundled = fixture_manifest();
+        bundled.kernel_version = "1.0.3".to_string();
+        bundled.runtime_version = "1.0.3-cn.15".to_string();
+        bundled.runtime_revision = 15;
+        quarantine_runtime_version("1.0.3-cn.15", "manual-rollback").unwrap();
+
+        let mut local = seed_test_version_on_disk(root.path(), "dev-local-1.0.3", None);
+        local.source = "local-source".to_string();
+
+        assert!(
+            !bundled_runtime_would_downgrade(&local, &bundled),
+            "release build must not preserve stale local-source even if bundled version is quarantined"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn h318_higher_standalone_revision_does_not_block_bundled_convergence() {
+        let root = TempDir::new().unwrap();
+        let resources = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let mut higher = seed_test_version_on_disk(root.path(), "1.0.3-cn.18", None);
+        higher.runtime_revision = 18;
+        higher.source = "update".to_string();
+        write_json_file(&current_record_path(), &higher).unwrap();
+
+        let bundled_manifest = RuntimeUpdateManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            channel: DEFAULT_CHANNEL.to_string(),
+            runtime_version: "1.0.3-cn.15".to_string(),
+            kernel_version: "1.0.3".to_string(),
+            runtime_flavor: "cn".to_string(),
+            runtime_revision: 15,
+            platform: current_platform().to_string(),
+            arch: current_arch().to_string(),
+            artifact_url: "https://example.invalid/runtime.zip".to_string(),
+            sha256: "b".repeat(64),
+            signature: "sig".to_string(),
+            source_repo: "Eynzof/Hermes-CN-Core".to_string(),
+            source_commit: "deadbeef".to_string(),
+            min_app_version: None,
+            created_at: None,
+        };
+        let bundled_dir = resources.path().join("bundled-runtime");
+        fs::create_dir_all(&bundled_dir).unwrap();
+        write_json_file(&bundled_manifest_path(&bundled_dir), &bundled_manifest).unwrap();
+        fs::write(bundled_artifact_path(&bundled_dir), b"bundled-payload").unwrap();
+
+        assert!(
+            !bundled_runtime_would_downgrade(&higher, &bundled_manifest),
+            "higher standalone revision must no longer block bundled runtime convergence"
+        );
+        assert!(
+            bundled_replacement_needed(Some(resources.path())),
+            "bundled_replacement_needed must converge higher standalone runtime back to bundled"
+        );
+
+        // Same version with source != "bundled" also triggers convergence.
+        let mut same_ver_update = seed_test_version_on_disk(root.path(), "1.0.3-cn.15", None);
+        same_ver_update.source = "update".to_string();
+        same_ver_update.artifact_sha256 = Some(bundled_manifest.sha256.clone());
+        write_json_file(&current_record_path(), &same_ver_update).unwrap();
+        assert!(bundled_replacement_needed(Some(resources.path())));
+
+        // Same version and source == "bundled" with mismatched artifact_sha256 triggers convergence.
+        let mut bad_sha = same_ver_update.clone();
+        bad_sha.source = "bundled".to_string();
+        bad_sha.artifact_sha256 = Some("c".repeat(64));
+        write_json_file(&current_record_path(), &bad_sha).unwrap();
+        assert!(bundled_replacement_needed(Some(resources.path())));
+
+        // Exact match (version + source == "bundled" + artifact_sha256 + exe present) needs no replacement.
+        let mut exact = bad_sha;
+        exact.artifact_sha256 = Some(bundled_manifest.sha256.clone());
+        write_json_file(&current_record_path(), &exact).unwrap();
+        assert!(!bundled_replacement_needed(Some(resources.path())));
     }
 
     // -------- containment roots --------
@@ -6003,21 +6006,23 @@ esac
     #[tokio::test]
     #[serial]
     #[cfg(unix)]
-    async fn install_bundled_runtime_preserves_newer_compatible_revisions() {
+    async fn install_bundled_runtime_converges_non_matching_installs_to_bundled() {
         use std::os::unix::fs::PermissionsExt;
 
-        for (kernel, flavor, revision, executable_present, should_install) in [
-            ("1.0.3", "cn", 16, true, false),
-            ("1.0.3", "cn", 100, true, false),
-            ("1.0.4", "cn", 1, true, false),
-            ("1.0.3", "cn", 15, true, false),
-            ("1.0.3", "cn", 14, true, true),
-            ("0.23.6", "cn", 99, true, true),
+        for (kernel, flavor, revision, source, sha_matches, executable_present, should_install) in [
+            ("1.0.3", "cn", 16, "update", true, true, true),
+            ("1.0.3", "cn", 100, "update", true, true, true),
+            ("1.0.4", "cn", 1, "update", true, true, true),
+            ("1.0.3", "cn", 15, "update", true, true, true),
+            ("1.0.3", "cn", 15, "bundled", false, true, true),
+            ("1.0.3", "cn", 15, "bundled", true, true, false),
+            ("1.0.3", "cn", 14, "bundled", true, true, true),
+            ("0.23.6", "cn", 99, "update", true, true, true),
             // In-place upgrade from 0.9.7: its 0.21 runtime gives way to the bundled one.
-            ("0.21.0", "cn", 27, true, true),
-            ("1.1.0", "cn", 1, true, true),
-            ("1.0.3", "other", 16, true, true),
-            ("1.0.3", "cn", 16, false, true),
+            ("0.21.0", "cn", 27, "update", true, true, true),
+            ("1.1.0", "cn", 1, "update", true, true, true),
+            ("1.0.3", "other", 16, "update", true, true, true),
+            ("1.0.3", "cn", 15, "bundled", true, false, true),
         ] {
             let dir = TempDir::new().unwrap();
             let runtime_root = dir.path().join("runtime");
@@ -6044,6 +6049,9 @@ esac
             current_manifest.runtime_flavor = flavor.into();
             current_manifest.runtime_revision = revision;
             current_manifest.runtime_version = format!("{kernel}-{flavor}.{revision}");
+            if !sha_matches {
+                current_manifest.sha256 = "f".repeat(64);
+            }
             let current_dir = runtime_root
                 .join("versions")
                 .join(&current_manifest.runtime_version);
@@ -6056,7 +6064,7 @@ esac
                 &current_manifest,
                 &current_dir,
                 &current_exe,
-                "update",
+                source,
                 None,
             );
             let current_web = current_dir
@@ -6086,25 +6094,30 @@ esac
 
             assert!(
                 result.ok,
-                "{kernel}-{flavor}.{revision}: {:?}",
+                "{kernel}-{flavor}.{revision} ({source}, sha_matches={sha_matches}): {:?}",
                 result.error
             );
             assert!(sync_result.is_ok(), "{sync_result:?}");
-            assert_eq!(result.installed.is_some(), should_install);
+            assert_eq!(
+                result.installed.is_some(),
+                should_install,
+                "{kernel}-{flavor}.{revision} ({source}, sha_matches={sha_matches}, exe={executable_present})"
+            );
             let after = after.unwrap();
             if should_install {
                 assert_eq!(after.runtime_version, bundled_manifest.runtime_version);
+                assert_eq!(after.source, "bundled");
+                assert_eq!(
+                    after.artifact_sha256.as_deref(),
+                    Some(bundled_manifest.sha256.as_str())
+                );
             } else {
                 assert_eq!(after.runtime_version, current.runtime_version);
                 assert_eq!(after_record, original_record);
-                let expected: &[u8] = if kernel != bundled_manifest.kernel_version
-                    || revision > bundled_manifest.runtime_revision
-                {
-                    b"installed dashboard"
-                } else {
+                assert_eq!(
+                    fs::read(current_web.join("index.html")).unwrap(),
                     b"bundled dashboard"
-                };
-                assert_eq!(fs::read(current_web.join("index.html")).unwrap(), expected);
+                );
             }
         }
     }

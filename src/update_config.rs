@@ -204,13 +204,13 @@ pub fn load_from(path: &Path) -> UpdateConfigLoad {
             Ok(config) => (config, None),
             Err(e) => (
                 UpdateConfig::default(),
-                Some(format!("update-config.json 解析失败，已回退默认值：{}", e)),
+                Some(format!("更新配置文件解析失败，已恢复默认设置：{}", e)),
             ),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (UpdateConfig::default(), None),
         Err(e) => (
             UpdateConfig::default(),
-            Some(format!("update-config.json 读取失败，已回退默认值：{}", e)),
+            Some(format!("更新配置文件读取失败，已恢复默认设置：{}", e)),
         ),
     };
     let config = apply_env_overrides(&config);
@@ -238,42 +238,37 @@ pub fn load_optional() -> Option<UpdateConfig> {
 /// whitelist, timeout bounds).
 pub fn validate(config: &UpdateConfig) -> Result<(), String> {
     if !ALLOWED_CHANNELS.contains(&config.channel.as_str()) {
-        return Err(format!(
-            "channel 必须是 {} 之一，当前是 {}",
-            ALLOWED_CHANNELS.join(" / "),
-            config.channel
-        ));
+        return Err("不支持的更新渠道，请选择稳定版、测试版或内测版".to_string());
     }
     validate_shell_updater_endpoint(&config.shell_updater_endpoint)?;
     if !config.device_id.is_empty() {
         if config.device_id.len() > 128 {
-            return Err("deviceId 不能超过 128 个字符".to_string());
+            return Err("设备标识不能超过 128 个字符".to_string());
         }
         if !config
             .device_id
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
         {
-            return Err("deviceId 只能包含字母、数字、点、下划线和连字符".to_string());
+            return Err("设备标识只能包含字母、数字、点、下划线和连字符".to_string());
         }
     }
-    validate_https_optional(&config.release_manifest_url, "releaseManifestUrl")?;
-    validate_https_optional(&config.runtime_base_url, "runtimeBaseUrl")?;
-    validate_https_optional(&config.runtime_manifest_url, "runtimeManifestUrl")?;
+    validate_https_optional(&config.release_manifest_url, "备用发布清单地址")?;
+    validate_https_optional(&config.runtime_base_url, "历史内核下载地址")?;
+    validate_https_optional(&config.runtime_manifest_url, "历史内核清单地址")?;
     if !(MIN_TIMEOUT_SECONDS..=MAX_TIMEOUT_SECONDS).contains(&config.timeout_seconds) {
         return Err(format!(
-            "timeoutSeconds 必须在 {MIN_TIMEOUT_SECONDS}–{MAX_TIMEOUT_SECONDS} 秒之间，当前是 {}",
-            config.timeout_seconds
+            "超时时间必须在 {MIN_TIMEOUT_SECONDS} 到 {MAX_TIMEOUT_SECONDS} 秒之间"
         ));
     }
     for (idx, mirror) in config.mirrors.iter().enumerate() {
         validate_https_optional(
             &mirror.release_manifest_url,
-            &format!("mirrors[{}].releaseManifestUrl", idx),
+            &format!("第 {} 个备用镜像的发布清单地址", idx + 1),
         )?;
         validate_https_optional(
             &mirror.runtime_base_url,
-            &format!("mirrors[{}].runtimeBaseUrl", idx),
+            &format!("第 {} 个备用镜像的内核下载地址", idx + 1),
         )?;
     }
     Ok(())
@@ -286,8 +281,8 @@ fn validate_https_optional(value: &str, label: &str) -> Result<(), String> {
     }
     match url::Url::parse(trimmed) {
         Ok(u) if u.scheme() == "https" => Ok(()),
-        Ok(u) => Err(format!("{label} 必须是 https 地址，当前是 {}", u.scheme())),
-        Err(e) => Err(format!("{label} 不是有效 URL：{}", e)),
+        Ok(_) => Err(format!("{label} 必须使用 HTTPS 地址")),
+        Err(_) => Err(format!("{label} 格式无效，请填写完整的 HTTPS 地址")),
     }
 }
 
@@ -297,7 +292,7 @@ pub fn validate_shell_updater_endpoint(value: &str) -> Result<(), String> {
         return Ok(());
     }
     let endpoint = url::Url::parse(trimmed)
-        .map_err(|error| format!("shellUpdaterEndpoint 不是有效 URL：{error}"))?;
+        .map_err(|_| "桌面更新检查地址格式无效，请填写完整的 HTTPS 地址".to_string())?;
     let segments = endpoint
         .path_segments()
         .map(|items| items.collect::<Vec<_>>())
@@ -312,10 +307,7 @@ pub fn validate_shell_updater_endpoint(value: &str) -> Result<(), String> {
         || segments[0] != "v1"
         || segments[1] != "check"
     {
-        return Err(
-            "shellUpdaterEndpoint 必须是 Hermes Cloudflare 控制域名的 /v1/check/{channel}/{target}/{arch}/{current_version} https 模板"
-                .to_string(),
-        );
+        return Err("桌面更新检查地址必须是受信任的 HTTPS 更新服务地址".to_string());
     }
     Ok(())
 }
@@ -464,16 +456,13 @@ pub fn read_device_token(device_id: &str) -> Result<Option<String>, String> {
 
 fn validate_invitation(input: &ImportUpdateInvitationInput) -> Result<(), String> {
     if input.schema_version != 1 {
-        return Err(format!(
-            "邀请配置 schemaVersion 必须为 1，当前是 {}",
-            input.schema_version
-        ));
+        return Err("邀请配置格式版本不受支持，请获取最新的内测邀请配置".to_string());
     }
     if !matches!(input.channel.as_str(), "prototype" | "canary" | "beta") {
-        return Err("邀请配置只允许 prototype / canary / beta".to_string());
+        return Err("内测邀请配置仅适用于测试版或内测版通道".to_string());
     }
     if input.device_id.trim().is_empty() || input.token.trim().is_empty() {
-        return Err("邀请配置缺少 deviceId 或 token".to_string());
+        return Err("邀请配置缺少设备标识或访问令牌，请核对后重新粘贴".to_string());
     }
     let candidate = UpdateConfig {
         channel: input.channel.clone(),
@@ -792,7 +781,8 @@ mod tests {
             ..UpdateConfig::default()
         };
         let err = validate(&cfg).unwrap_err();
-        assert!(err.contains("https"), "{}", err);
+        assert!(err.to_ascii_lowercase().contains("https"), "{}", err);
+        assert!(!err.contains("shellUpdaterEndpoint"), "{}", err);
     }
 
     #[test]
@@ -804,7 +794,9 @@ mod tests {
             ..UpdateConfig::default()
         };
         let err = validate(&cfg).unwrap_err();
-        assert!(err.contains("Hermes Cloudflare 控制域名"), "{err}");
+        assert!(err.contains("受信任的 HTTPS 更新服务地址"), "{err}");
+        assert!(!err.contains("Cloudflare"), "{err}");
+        assert!(!err.contains("shellUpdaterEndpoint"), "{err}");
     }
 
     #[test]
@@ -814,7 +806,8 @@ mod tests {
             ..UpdateConfig::default()
         };
         let err = validate(&cfg).unwrap_err();
-        assert!(err.contains("channel"), "{}", err);
+        assert!(err.contains("更新渠道"), "{}", err);
+        assert!(!err.contains("channel"), "{}", err);
     }
 
     #[test]
@@ -853,7 +846,8 @@ mod tests {
             ..UpdateConfig::default()
         };
         let err = validate(&cfg).unwrap_err();
-        assert!(err.contains("timeoutSeconds"), "{}", err);
+        assert!(err.contains("超时时间"), "{}", err);
+        assert!(!err.contains("timeoutSeconds"), "{}", err);
         let cfg_zero = UpdateConfig {
             timeout_seconds: 0,
             ..UpdateConfig::default()
@@ -889,5 +883,79 @@ mod tests {
         };
         assert!(save_to(&path, &cfg).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn h318_validation_errors_avoid_developer_jargon() {
+        let bad_host = UpdateConfig {
+            shell_updater_endpoint:
+                "https://evil.example/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}"
+                    .to_string(),
+            ..UpdateConfig::default()
+        };
+        let err_host = validate(&bad_host).unwrap_err();
+        for forbidden in ["shellUpdaterEndpoint", "Cloudflare", "deviceId"] {
+            assert!(!err_host.contains(forbidden), "{err_host}");
+        }
+
+        let bad_device = UpdateConfig {
+            device_id: "bad device!".to_string(),
+            ..UpdateConfig::default()
+        };
+        let err_device = validate(&bad_device).unwrap_err();
+        assert!(err_device.contains("设备标识"), "{err_device}");
+        assert!(!err_device.contains("deviceId"), "{err_device}");
+
+        let bad_manifest = UpdateConfig {
+            release_manifest_url: "http://mirror.example/latest.json".to_string(),
+            ..UpdateConfig::default()
+        };
+        let err_manifest = validate(&bad_manifest).unwrap_err();
+        assert!(err_manifest.contains("备用发布清单地址"), "{err_manifest}");
+        assert!(
+            !err_manifest.contains("releaseManifestUrl"),
+            "{err_manifest}"
+        );
+
+        let bad_timeout = UpdateConfig {
+            timeout_seconds: 9999,
+            ..UpdateConfig::default()
+        };
+        let err_timeout = validate(&bad_timeout).unwrap_err();
+        assert_eq!(err_timeout, "超时时间必须在 1 到 300 秒之间");
+
+        let bad_inv_schema = validate_invitation(&ImportUpdateInvitationInput {
+            schema_version: 9,
+            endpoint: "https://hot-update-staging.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}".to_string(),
+            channel: "beta".to_string(),
+            device_id: "dev-1".to_string(),
+            token: "tok".to_string(),
+        })
+        .unwrap_err();
+        assert!(
+            !bad_inv_schema.contains("schemaVersion"),
+            "{bad_inv_schema}"
+        );
+
+        let bad_inv_channel = validate_invitation(&ImportUpdateInvitationInput {
+            schema_version: 1,
+            endpoint: "https://hot-update-staging.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}".to_string(),
+            channel: "stable".to_string(),
+            device_id: "dev-1".to_string(),
+            token: "tok".to_string(),
+        })
+        .unwrap_err();
+        assert!(!bad_inv_channel.contains("prototype"), "{bad_inv_channel}");
+
+        let bad_inv_missing = validate_invitation(&ImportUpdateInvitationInput {
+            schema_version: 1,
+            endpoint: "https://hot-update-staging.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}".to_string(),
+            channel: "beta".to_string(),
+            device_id: String::new(),
+            token: String::new(),
+        })
+        .unwrap_err();
+        assert!(!bad_inv_missing.contains("deviceId"), "{bad_inv_missing}");
+        assert!(!bad_inv_missing.contains("token"), "{bad_inv_missing}");
     }
 }

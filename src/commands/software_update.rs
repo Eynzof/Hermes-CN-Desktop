@@ -43,6 +43,12 @@ pub struct UpdateIssue {
 pub struct SoftwareUpdateState {
     pub phase: String,
     pub current_version: String,
+    #[serde(default = "default_ui_version")]
+    pub ui_version: String,
+    #[serde(default)]
+    pub ui_hotfix_active: bool,
+    #[serde(default)]
+    pub ui_hotfix_installed_at: Option<String>,
     pub channel: String,
     pub custom_source: bool,
     pub development: bool,
@@ -61,11 +67,25 @@ pub struct SoftwareUpdateState {
     pub completed_at: Option<u64>,
 }
 
+fn default_ui_version() -> String {
+    env!("CARGO_PKG_VERSION").into()
+}
+
+fn refresh_ui_layer_fields(state: &mut SoftwareUpdateState) {
+    let layer = ui_update::active_ui_layer_status();
+    state.ui_version = layer.ui_version;
+    state.ui_hotfix_active = layer.ui_hotfix_active;
+    state.ui_hotfix_installed_at = layer.ui_hotfix_installed_at;
+}
+
 impl Default for SoftwareUpdateState {
     fn default() -> Self {
         Self {
             phase: "idle".into(),
             current_version: env!("CARGO_PKG_VERSION").into(),
+            ui_version: default_ui_version(),
+            ui_hotfix_active: false,
+            ui_hotfix_installed_at: None,
             channel: "stable".into(),
             custom_source: false,
             development: cfg!(debug_assertions),
@@ -92,12 +112,39 @@ struct UpdateRecord {
     state: SoftwareUpdateState,
     fingerprint: String,
     shell: Option<app_update::ShellCandidate>,
-    runtime: Option<runtime::RuntimeUpdateManifest>,
+    #[serde(default)]
+    runtime: Option<serde_json::Value>,
     ui: Option<ui_update::UiUpdateManifest>,
     prepared: Vec<String>,
     #[serde(default)]
     awaiting_ui: bool,
     previous_ui: Option<ui_update::UiInstallRecord>,
+}
+
+const STANDALONE_RUNTIME_CHECK_DISABLED_ERROR: &str =
+    "内置内核随桌面应用安装包同步更新，不支持单独检查或升级内核";
+const STANDALONE_RUNTIME_INSTALL_DISABLED_ERROR: &str =
+    "内置内核随桌面应用同步更新，不支持单独安装";
+
+fn is_custom_source(config: &crate::update_config::UpdateConfig) -> bool {
+    let default_cfg = crate::update_config::UpdateConfig::default();
+    let shell = config.shell_updater_endpoint.trim();
+    let release = config.release_manifest_url.trim();
+    (!shell.is_empty() && shell != default_cfg.shell_updater_endpoint)
+        || (!release.is_empty() && release != crate::update_config::DEFAULT_RELEASE_MANIFEST_URL)
+}
+
+fn reject_legacy_runtime_record(record: &UpdateRecord) -> Result<(), String> {
+    if record.runtime.is_some()
+        || record
+            .state
+            .targets
+            .iter()
+            .any(|target| target.kind == "runtime")
+    {
+        return Err(STANDALONE_RUNTIME_INSTALL_DISABLED_ERROR.into());
+    }
+    Ok(())
 }
 
 fn now() -> u64 {
@@ -115,9 +162,34 @@ fn load_record() -> UpdateRecord {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    // Smoothly migrate legacy persisted standalone runtime update state.
+    record.runtime = None;
+    record.state.targets.retain(|t| t.kind != "runtime");
+    record.prepared.retain(|k| k != "runtime");
+    if record.state.current_component.as_deref() == Some("runtime") {
+        record.state.current_component = None;
+    }
+    if record.state.targets.is_empty()
+        && matches!(
+            record.state.phase.as_str(),
+            "available" | "ready" | "waiting"
+        )
+    {
+        record.state.phase = "idle".into();
+    }
     // Older releases persisted the updater's diagnostic IDs in this display field.
-    if let Some(source) = &record.state.download_source {
-        record.state.download_source = Some(app_update::download_source_label(source).to_string());
+    if let Some(source) = record
+        .state
+        .download_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|source| !source.is_empty())
+    {
+        record.state.download_source = Some(
+            app_update::download_source_label_for(source, record.state.custom_source).to_string(),
+        );
+    } else {
+        record.state.download_source = None;
     }
     if matches!(record.state.phase.as_str(), "checking" | "downloading") {
         record.state.phase = if record.state.targets.is_empty() {
@@ -143,6 +215,7 @@ fn load_record() -> UpdateRecord {
     }
     record.state.current_version = env!("CARGO_PKG_VERSION").into();
     record.state.development = cfg!(debug_assertions);
+    refresh_ui_layer_fields(&mut record.state);
     record
 }
 
@@ -158,6 +231,7 @@ fn change(persist: bool, update: impl FnOnce(&mut UpdateRecord)) -> SoftwareUpda
     let mut store = RECORD.lock().unwrap();
     let record = store.get_or_insert_with(load_record);
     update(record);
+    refresh_ui_layer_fields(&mut record.state);
     if persist {
         let write = || -> Result<(), String> {
             fs::create_dir_all(runtime::runtime_root()).map_err(|e| e.to_string())?;
@@ -196,11 +270,15 @@ fn change(persist: bool, update: impl FnOnce(&mut UpdateRecord)) -> SoftwareUpda
 /// Refresh the on-disk `HERMES_WEBAPP_DIST` (`webapp-dist/active/`) tree after
 /// unified Track-B UI apply, restore, or rollback so browser Webapp clients see
 /// the updated or rolled-back UI immediately without a Gateway restart (#20).
-fn sync_webapp_dist_after_ui_change(app: Option<&AppHandle>) {
-    let resource_dir = app.and_then(|handle| handle.path().resource_dir().ok());
-    if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir.as_deref()) {
+fn sync_webapp_dist_from_resources(resource_dir: Option<&std::path::Path>) {
+    if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir) {
         log::warn!("Failed to refresh webapp-dist after unified UI update/rollback: {err}");
     }
+}
+
+fn sync_webapp_dist_after_ui_change(app: Option<&AppHandle>) {
+    let resource_dir = app.and_then(|handle| handle.path().resource_dir().ok());
+    sync_webapp_dist_from_resources(resource_dir.as_deref());
 }
 
 // Call before creating the WebView: an unacknowledged UI must never prevent
@@ -288,9 +366,8 @@ fn source_fingerprint() -> String {
     format!(
         "{:x}",
         Sha256::digest(format!(
-            "{}|{:?}|{:?}",
+            "{}|{:?}",
             serde_json::to_string(&config).unwrap_or_default(),
-            runtime::configured_manifest_url(),
             ui_update::ui_manifest_url()
         ))
     )
@@ -324,8 +401,9 @@ pub fn download_progress(bytes: u64, total: Option<u64>) {
 pub fn app_progress(_percent: u8, source: Option<&str>) {
     change(false, |r| {
         if r.state.phase == "downloading" {
-            r.state.download_source =
-                source.map(|id| app_update::download_source_label(id).to_string());
+            r.state.download_source = source.map(|id| {
+                app_update::download_source_label_for(id, r.state.custom_source).to_string()
+            });
         }
     });
 }
@@ -349,11 +427,8 @@ pub async fn software_update_snapshot(app: AppHandle) -> Result<SoftwareUpdateSt
                 *r = UpdateRecord::default();
             }
             r.state.channel = config.channel.clone();
-            r.state.custom_source = (!config.shell_updater_endpoint.is_empty()
-                && config.shell_updater_endpoint
-                    != crate::update_config::DEFAULT_SHELL_UPDATE_ENDPOINT)
-                || config.runtime_base_url != crate::update_config::DEFAULT_RUNTIME_BASE_URL
-                || !config.runtime_manifest_url.is_empty();
+            r.state.custom_source = is_custom_source(&config);
+            refresh_ui_layer_fields(&mut r.state);
             match activity {
                 Ok(activities) => {
                     r.state.activities = activities;
@@ -380,29 +455,33 @@ pub async fn software_update_snapshot(app: AppHandle) -> Result<SoftwareUpdateSt
     .map_err(|e| crate::error::logged_error("无法获取更新状态，请重试", e))
 }
 
-#[tauri::command]
-pub async fn software_update_check(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    component: Option<String>,
-) -> Result<SoftwareUpdateState, String> {
-    let _operation = UpdateOperation::begin()?;
-    let _ = APP.set(app.clone());
-    let component = component.as_deref().unwrap_or("all");
-    if !["all", "app", "runtime", "ui"].contains(&component) {
+async fn check_updates_with<F, Fut>(
+    component: &str,
+    check_shell: F,
+) -> Result<SoftwareUpdateState, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<app_update::ShellCandidate>, String>>,
+{
+    if component == "runtime" {
+        return Err(STANDALONE_RUNTIME_CHECK_DISABLED_ERROR.into());
+    }
+    if !["all", "app", "ui"].contains(&component) {
         return Err("未知的更新组件".into());
     }
     change(false, |r| {
         r.state.phase = "checking".into();
         r.state.error = None;
     });
+    let config = crate::update_config::load().config;
     let mut record = UpdateRecord {
         fingerprint: source_fingerprint(),
         ..Default::default()
     };
-    record.state.channel = crate::update_config::load().config.channel;
+    record.state.channel = config.channel.clone();
+    record.state.custom_source = is_custom_source(&config);
     if component == "all" || component == "app" {
-        match app_update::selected_candidate(&app).await {
+        match check_shell().await {
             Ok(Some(candidate)) => {
                 record.state.targets.push(UpdateTarget {
                     kind: "app".into(),
@@ -416,33 +495,6 @@ pub async fn software_update_check(
             }
             Ok(None) => {}
             Err(error) => record.state.warnings.push(issue(error)),
-        }
-    }
-    let managed = state
-        .inner
-        .lock()
-        .map_err(|e| crate::error::AppError::from(e).to_string())?
-        .connection_mode
-        == ConnectionMode::Managed;
-    if record.shell.is_none() && managed && (component == "all" || component == "runtime") {
-        let check = runtime::check_runtime_update().await;
-        if check.ok && check.update_available {
-            if let Some(candidate) = check.manifest {
-                record.state.targets.push(UpdateTarget {
-                    kind: "runtime".into(),
-                    version: candidate.runtime_version.clone(),
-                    current_version: check.current_runtime_version.unwrap_or_default(),
-                    notes: None,
-                    published_at: candidate.created_at.clone(),
-                    size: None,
-                });
-                record.runtime = Some(candidate);
-            }
-        } else if !check.ok {
-            record
-                .state
-                .warnings
-                .push(issue(check.error.unwrap_or_default()));
         }
     }
     if record.shell.is_none() && (component == "all" || component == "ui") {
@@ -484,7 +536,20 @@ pub async fn software_update_check(
     Ok(change(true, |r| *r = record))
 }
 
+#[tauri::command]
+pub async fn software_update_check(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    component: Option<String>,
+) -> Result<SoftwareUpdateState, String> {
+    let _operation = UpdateOperation::begin()?;
+    let _ = APP.set(app.clone());
+    let component = component.as_deref().unwrap_or("all");
+    check_updates_with(component, || app_update::selected_candidate(&app)).await
+}
+
 async fn revalidate(app: &AppHandle, record: &UpdateRecord) -> Result<(), String> {
+    reject_legacy_runtime_record(record)?;
     if record.fingerprint != source_fingerprint() {
         return Err("更新来源或版本已发生变化，请重新检查".into());
     }
@@ -494,15 +559,6 @@ async fn revalidate(app: &AppHandle, record: &UpdateRecord) -> Result<(), String
             .is_some_and(|c| c.version == expected.version && c.metadata == expected.metadata)
         {
             return Err("更新版本已发生变化或已撤回".into());
-        }
-    }
-    if let Some(expected) = &record.runtime {
-        let check = runtime::check_runtime_update().await;
-        if !check.ok {
-            return Err(check.error.unwrap_or_default());
-        }
-        if !check.manifest.is_some_and(|c| c == *expected) {
-            return Err("内核更新版本已发生变化或已撤回".into());
         }
     }
     if let Some(expected) = &record.ui {
@@ -522,6 +578,7 @@ pub async fn software_update_download(app: AppHandle) -> Result<SoftwareUpdateSt
     let _operation = UpdateOperation::begin()?;
     let _sleep_guard = crate::prevent_sleep::Guard::new("下载软件更新");
     let record = read_record();
+    reject_legacy_runtime_record(&record)?;
     if record.state.targets.is_empty() {
         return Err("请先检查更新".into());
     }
@@ -540,22 +597,9 @@ pub async fn software_update_download(app: AppHandle) -> Result<SoftwareUpdateSt
             }
             persisted(|r| {
                 r.prepared = vec!["app".into()];
-                r.state.download_source = result
-                    .download_source
-                    .as_deref()
-                    .map(|id| app_update::download_source_label(id).to_string());
-            })?;
-        }
-        if let Some(candidate) = &record.runtime {
-            change(false, |r| {
-                r.state.current_component = Some("runtime".into());
-                r.state.progress = None;
-            });
-            runtime::prepare_runtime_update(candidate).await?;
-            persisted(|r| {
-                if !r.prepared.iter().any(|k| k == "runtime") {
-                    r.prepared.push("runtime".into());
-                }
+                r.state.download_source = result.download_source.as_deref().map(|id| {
+                    app_update::download_source_label_for(id, r.state.custom_source).to_string()
+                });
             })?;
         }
         if let Some(candidate) = &record.ui {
@@ -586,9 +630,12 @@ pub fn software_update_cancel() -> SoftwareUpdateState {
     if read_record().state.phase == "downloading" {
         crate::update_operation::cancel();
     }
-    read_record().state
+    let mut state = read_record().state;
+    refresh_ui_layer_fields(&mut state);
+    state
 }
 
+#[cfg(all(test, unix))]
 async fn apply_runtime<R: tauri::Runtime>(
     app: &AppHandle<R>,
     state: &State<'_, AppState>,
@@ -642,7 +689,22 @@ async fn rollback_locked(
     running: bool,
 ) -> Result<(), String> {
     let preflight = LaunchEnv::acquire().map_err(|e| e.to_string())?;
-    rollback_with(state, lock, running, &preflight, !running).await
+    let result = rollback_with(state, lock, running, &preflight, !running).await?;
+    if let (Some(previous), Some(installed)) = (&result.previous, &result.installed) {
+        if previous.source != "local-source"
+            && previous.runtime_version != installed.runtime_version
+        {
+            if let Err(err) =
+                runtime::quarantine_runtime_version(&previous.runtime_version, "manual-rollback")
+            {
+                log::warn!(
+                    "Failed to persist quarantined runtime version {} after manual rollback: {err}",
+                    previous.runtime_version
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn rollback_with(
@@ -651,7 +713,7 @@ async fn rollback_with(
     running: bool,
     preflight: &Arc<LaunchEnv>,
     offline_manual: bool,
-) -> Result<(), String> {
+) -> Result<runtime::RuntimeInstallUpdateResult, String> {
     preflight.validate().map_err(|e| e.to_string())?;
     let target = preflight
         .stage(runtime::stage_manual_rollback(offline_manual))
@@ -668,9 +730,10 @@ async fn rollback_with(
     if !result.ok {
         return Err(result.error.unwrap_or_default());
     }
-    Ok(())
+    Ok(result)
 }
 
+#[cfg(all(test, unix))]
 async fn verify_running_kernel(state: &State<'_, AppState>, expected: &str) -> Result<(), String> {
     let base_url = state
         .inner
@@ -681,6 +744,7 @@ async fn verify_running_kernel(state: &State<'_, AppState>, expected: &str) -> R
     verify_kernel_at(&base_url, expected).await
 }
 
+#[cfg(test)]
 pub(super) async fn verify_kernel_at(base_url: &str, expected: &str) -> Result<(), String> {
     // This post-install check only addresses our own managed kernel.
     let version: serde_json::Value = reqwest::Client::builder()
@@ -711,6 +775,7 @@ pub async fn software_update_apply(
 ) -> Result<SoftwareUpdateState, String> {
     let _operation = UpdateOperation::begin()?;
     let record = read_record();
+    reject_legacy_runtime_record(&record)?;
     if record.state.targets.is_empty()
         || record
             .state
@@ -740,16 +805,6 @@ pub async fn software_update_apply(
         } else {
             fail(result.error.unwrap_or_default())
         });
-    }
-    if let Some(candidate) = record.runtime.clone() {
-        if let Err(error) = apply_runtime(&app, &state, candidate).await {
-            return Ok(fail(error));
-        }
-        persisted(|r| {
-            r.runtime = None;
-            r.state.targets.retain(|t| t.kind != "runtime");
-            r.prepared.retain(|k| k != "runtime");
-        })?;
     }
     if let Some(candidate) = record.ui {
         let previous = ui_update::ui_current_record();
@@ -818,6 +873,28 @@ pub fn software_update_acknowledge(source_commit: String) -> SoftwareUpdateState
     })
 }
 
+fn reset_record_after_rollback(reload_required: bool) -> SoftwareUpdateState {
+    let config = crate::update_config::load().config;
+    let custom_source = is_custom_source(&config);
+    change(true, |r| {
+        *r = UpdateRecord::default();
+        r.state.channel = config.channel;
+        r.state.custom_source = custom_source;
+        r.state.phase = "completed".into();
+        r.state.completed_at = Some(now());
+        r.state.reload_required = reload_required;
+    })
+}
+
+fn rollback_ui_with_resources(resource_dir: Option<&std::path::Path>) -> SoftwareUpdateState {
+    let result = ui_update::restore_bundled_ui();
+    if !result.ok {
+        return fail(result.error.unwrap_or_default());
+    }
+    sync_webapp_dist_from_resources(resource_dir);
+    reset_record_after_rollback(true)
+}
+
 #[tauri::command]
 pub async fn software_update_rollback(
     app: AppHandle,
@@ -851,20 +928,12 @@ pub async fn software_update_rollback(
         if let Err(error) = rollback_locked(&state, &lock, managed_running(&state)?).await {
             return Ok(fail(error));
         }
-    } else {
-        let result = ui_update::rollback_ui_update();
-        if !result.ok {
-            return Ok(fail(result.error.unwrap_or_default()));
-        }
-        sync_webapp_dist_after_ui_change(Some(&app));
+        let _ = APP.set(app);
+        return Ok(reset_record_after_rollback(false));
     }
+    let resource_dir = app.path().resource_dir().ok();
     let _ = APP.set(app);
-    Ok(change(true, |r| {
-        *r = UpdateRecord::default();
-        r.state.phase = "completed".into();
-        r.state.completed_at = Some(now());
-        r.state.reload_required = component == "ui";
-    }))
+    Ok(rollback_ui_with_resources(resource_dir.as_deref()))
 }
 
 #[cfg(all(test, unix))]
@@ -945,5 +1014,533 @@ mod tests {
         assert!(active.join("assets/main-999.js").is_file());
 
         std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn h318_load_record_strips_legacy_runtime_targets_and_resets_phase_to_idle() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+        for phase in ["available", "ready", "waiting"] {
+            let legacy = serde_json::json!({
+                "state": {
+                    "phase": phase,
+                    "currentVersion": env!("CARGO_PKG_VERSION"),
+                    "channel": "stable",
+                    "customSource": false,
+                    "development": true,
+                    "checkedAt": 123456,
+                    "targets": [{
+                        "kind": "runtime",
+                        "version": "1.0.3-cn.18",
+                        "currentVersion": "1.0.3-cn.15",
+                        "notes": null,
+                        "publishedAt": null,
+                        "size": null
+                    }],
+                    "progress": null,
+                    "downloadedBytes": 0,
+                    "totalBytes": null,
+                    "currentComponent": "runtime",
+                    "error": null,
+                    "warnings": [],
+                    "activities": [],
+                    "activityError": null,
+                    "downloadSource": "cloudflare-cache",
+                    "reloadRequired": false,
+                    "completedAt": null
+                },
+                "fingerprint": "legacy-fp",
+                "shell": null,
+                "runtime": {
+                    "schemaVersion": 1,
+                    "channel": "stable",
+                    "runtimeVersion": "1.0.3-cn.18",
+                    "kernelVersion": "1.0.3",
+                    "runtimeFlavor": "cn",
+                    "runtimeRevision": 18,
+                    "platform": runtime::current_platform(),
+                    "arch": runtime::current_arch(),
+                    "artifactUrl": "https://example.invalid/runtime.zip",
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                    "signature": "sig",
+                    "sourceRepo": "Eynzof/Hermes-CN-Core",
+                    "sourceCommit": "deadbeef"
+                },
+                "ui": null,
+                "prepared": ["runtime"],
+                "awaitingUi": false,
+                "previousUi": null
+            });
+            fs::write(record_path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let loaded = load_record();
+            assert!(
+                loaded.runtime.is_none(),
+                "legacy runtime candidate must be cleared for phase={phase}"
+            );
+            assert!(
+                loaded.state.targets.is_empty(),
+                "legacy runtime target must be stripped for phase={phase}"
+            );
+            assert!(
+                loaded.prepared.is_empty(),
+                "legacy runtime prepared key must be stripped for phase={phase}"
+            );
+            assert_eq!(
+                loaded.state.phase, "idle",
+                "empty targets must reset phase={phase} to idle"
+            );
+            assert_eq!(loaded.state.download_source.as_deref(), Some("主下载站"));
+            assert_eq!(loaded.state.ui_version, env!("CARGO_PKG_VERSION"));
+            assert!(!loaded.state.ui_hotfix_active);
+            assert_eq!(loaded.state.ui_hotfix_installed_at, None);
+        }
+
+        // Mixed legacy runtime + ui targets keep the ui target and active phase.
+        let mixed = serde_json::json!({
+            "state": {
+                "phase": "available",
+                "currentVersion": env!("CARGO_PKG_VERSION"),
+                "channel": "stable",
+                "customSource": false,
+                "development": true,
+                "checkedAt": 123456,
+                "targets": [
+                    {
+                        "kind": "runtime",
+                        "version": "1.0.3-cn.18",
+                        "currentVersion": "1.0.3-cn.15",
+                        "notes": null,
+                        "publishedAt": null,
+                        "size": null
+                    },
+                    {
+                        "kind": "ui",
+                        "version": "9.0.1",
+                        "currentVersion": env!("CARGO_PKG_VERSION"),
+                        "notes": null,
+                        "publishedAt": null,
+                        "size": null
+                    }
+                ],
+                "progress": null,
+                "downloadedBytes": 0,
+                "totalBytes": null,
+                "currentComponent": null,
+                "error": null,
+                "warnings": [],
+                "activities": [],
+                "activityError": null,
+                "downloadSource": null,
+                "reloadRequired": false,
+                "completedAt": null
+            },
+            "fingerprint": "mixed-fp",
+            "shell": null,
+            "runtime": { "runtimeVersion": "1.0.3-cn.18" },
+            "ui": null,
+            "prepared": ["runtime", "ui"],
+            "awaitingUi": false,
+            "previousUi": null
+        });
+        fs::write(record_path(), serde_json::to_vec(&mixed).unwrap()).unwrap();
+        let loaded = load_record();
+        assert!(loaded.runtime.is_none());
+        assert_eq!(loaded.state.targets.len(), 1);
+        assert_eq!(loaded.state.targets[0].kind, "ui");
+        assert_eq!(loaded.prepared, vec!["ui".to_string()]);
+        assert_eq!(loaded.state.phase, "available");
+    }
+
+    struct ResetRecordGuard;
+    impl ResetRecordGuard {
+        fn new() -> Self {
+            *RECORD.lock().unwrap() = None;
+            Self
+        }
+    }
+    impl Drop for ResetRecordGuard {
+        fn drop(&mut self) {
+            *RECORD.lock().unwrap() = None;
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn h318_check_rejects_runtime_and_all_never_requests_runtime_manifest() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+        let _guard = ResetRecordGuard::new();
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/runtime/manifest.json"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/ui/manifest.json"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let _rt_url = crate::update_config::UpdateTestEnv::set(
+            "HERMES_RUNTIME_UPDATE_MANIFEST_URL",
+            format!("{}/runtime/manifest.json", server.uri()),
+        );
+        let _ui_url = crate::update_config::UpdateTestEnv::set(
+            "HERMES_UI_UPDATE_MANIFEST_URL",
+            format!("{}/ui/manifest.json", server.uri()),
+        );
+
+        let err = check_updates_with("runtime", || async {
+            panic!("runtime check must fail closed before checking shell");
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, STANDALONE_RUNTIME_CHECK_DISABLED_ERROR);
+
+        let state_all = check_updates_with("all", || async { Ok(None) })
+            .await
+            .unwrap();
+        assert_eq!(state_all.phase, "idle");
+        assert!(state_all.targets.is_empty());
+        assert_eq!(state_all.ui_version, env!("CARGO_PKG_VERSION"));
+        assert!(!state_all.ui_hotfix_active);
+        assert_eq!(state_all.ui_hotfix_installed_at, None);
+
+        let state_ui = check_updates_with("ui", || async {
+            panic!("ui-only check must not query shell updater");
+        })
+        .await
+        .unwrap();
+        assert_eq!(state_ui.phase, "idle");
+        assert!(state_ui.targets.is_empty());
+    }
+
+    #[test]
+    fn h318_reject_legacy_runtime_record_and_custom_source_and_camel_case_fields() {
+        let record = UpdateRecord {
+            runtime: Some(serde_json::json!({ "runtimeVersion": "1.0.3-cn.18" })),
+            ..Default::default()
+        };
+        assert_eq!(
+            reject_legacy_runtime_record(&record).unwrap_err(),
+            STANDALONE_RUNTIME_INSTALL_DISABLED_ERROR
+        );
+
+        let mut target_only = UpdateRecord::default();
+        target_only.state.targets.push(UpdateTarget {
+            kind: "runtime".into(),
+            version: "1.0.3-cn.18".into(),
+            current_version: "1.0.3-cn.15".into(),
+            notes: None,
+            published_at: None,
+            size: None,
+        });
+        assert_eq!(
+            reject_legacy_runtime_record(&target_only).unwrap_err(),
+            STANDALONE_RUNTIME_INSTALL_DISABLED_ERROR
+        );
+
+        let mut cfg = crate::update_config::UpdateConfig::default();
+        assert!(!is_custom_source(&cfg));
+        cfg.runtime_base_url = "https://legacy-runtime.example/runtime".into();
+        cfg.runtime_manifest_url = "https://legacy-runtime.example/stable.json".into();
+        assert!(
+            !is_custom_source(&cfg),
+            "legacy runtime URLs must no longer mark custom_source=true"
+        );
+        cfg.release_manifest_url = "https://mirror.example/latest.json".into();
+        assert!(is_custom_source(&cfg));
+
+        let serialized = serde_json::to_value(SoftwareUpdateState {
+            ui_version: "9.2.0".into(),
+            ui_hotfix_active: true,
+            ui_hotfix_installed_at: Some("2026-12-31T08:30:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(serialized["uiVersion"], "9.2.0");
+        assert_eq!(serialized["uiHotfixActive"], true);
+        assert_eq!(serialized["uiHotfixInstalledAt"], "2026-12-31T08:30:00Z");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn h318_rollback_ui_restores_bundled_ui_and_refreshes_state_and_webapp_dist() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+        let _override =
+            crate::update_config::UpdateTestEnv::unset("HERMES_DESKTOP_WEBAPP_DIST_DIR");
+        let _guard = ResetRecordGuard::new();
+
+        // Seed bundled webapp-dist resource + two installed UI hotfixes (9.0.1 -> 9.0.2).
+        let resources = tmp.path().join("resources");
+        let bundled_dist = resources.join("webapp-dist");
+        fs::create_dir_all(bundled_dist.join("assets")).unwrap();
+        fs::write(bundled_dist.join("index.html"), "<html data-ui='bundled'>").unwrap();
+        fs::write(bundled_dist.join("assets/bundled.js"), "console.log('b')").unwrap();
+
+        let v1 = tmp.path().join("ui/versions/9.0.1");
+        let v2 = tmp.path().join("ui/versions/9.0.2");
+        fs::create_dir_all(v1.join("assets")).unwrap();
+        fs::create_dir_all(v2.join("assets")).unwrap();
+        fs::write(v1.join("index.html"), "<html data-ui='9.0.1'>").unwrap();
+        fs::write(v2.join("index.html"), "<html data-ui='9.0.2'>").unwrap();
+        fs::write(v2.join("assets/hotfix.js"), "console.log('h2')").unwrap();
+
+        let installed_at = "2026-12-31T08:20:00Z".to_string();
+        let rec = ui_update::UiInstallRecord {
+            schema_version: 1,
+            ui_version: "9.0.2".to_string(),
+            app_version_floor: "0.1.0".to_string(),
+            channel: "stable".to_string(),
+            path: v2.to_string_lossy().to_string(),
+            sha256: "0".repeat(64),
+            source: "update".to_string(),
+            installed_at: installed_at.clone(),
+            previous_ui_version: Some("9.0.1".to_string()),
+        };
+        fs::create_dir_all(tmp.path().join("ui")).unwrap();
+        fs::write(
+            tmp.path().join("ui/current.json"),
+            serde_json::to_string(&rec).unwrap(),
+        )
+        .unwrap();
+
+        let before = change(false, |_| {});
+        assert_eq!(before.ui_version, "9.0.2");
+        assert!(before.ui_hotfix_active);
+        assert_eq!(
+            before.ui_hotfix_installed_at.as_deref(),
+            Some(installed_at.as_str())
+        );
+
+        let after = rollback_ui_with_resources(Some(&resources));
+        assert_eq!(after.phase, "completed");
+        assert!(after.reload_required);
+        assert_eq!(after.ui_version, env!("CARGO_PKG_VERSION"));
+        assert!(!after.ui_hotfix_active);
+        assert_eq!(after.ui_hotfix_installed_at, None);
+        assert!(!tmp.path().join("ui/current.json").exists());
+
+        let active = crate::process::webapp_dist::active_webapp_dist_dir();
+        assert_eq!(
+            fs::read_to_string(active.join("index.html")).unwrap(),
+            "<html data-ui='bundled'>"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn h318_manual_runtime_rollback_quarantines_rolled_back_bundled_version() {
+        use crate::process::gateway_control::{
+            REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TICKET_PURPOSES,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let root = tempfile::TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, root.path());
+        let probe = serde_json::json!({
+            "protocol": 1,
+            "purposes": REQUIRED_TICKET_PURPOSES,
+            "managed_lifecycle_revision": 1,
+            "managed_capabilities": REQUIRED_MANAGED_CAPABILITIES,
+        });
+        for version in ["1.0.3-cn.16", "1.0.3-cn.17"] {
+            let dir = root.path().join("versions").join(version);
+            fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join(format!(
+                "hermes-agent-cn-runtime-{}-{}",
+                runtime::current_platform(),
+                runtime::current_arch()
+            ));
+            fs::write(&exe, format!("#!/bin/sh\necho '{probe}'\n")).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+            let rec = runtime::RuntimeInstallRecord {
+                schema_version: runtime::MANIFEST_SCHEMA_VERSION,
+                runtime_version: version.to_string(),
+                kernel_version: "1.0.3".to_string(),
+                runtime_flavor: "cn".to_string(),
+                runtime_revision: if version.ends_with("17") { 17 } else { 16 },
+                platform: runtime::current_platform().to_string(),
+                arch: runtime::current_arch().to_string(),
+                path: dir.to_string_lossy().to_string(),
+                executable_path: exe.to_string_lossy().to_string(),
+                source: "bundled".to_string(),
+                installed_at: "2026-12-31T08:00:00Z".to_string(),
+                source_repo: None,
+                source_commit: None,
+                local_dirty_hash: None,
+                artifact_sha256: Some("a".repeat(64)),
+                previous_runtime_version: if version.ends_with("17") {
+                    Some("1.0.3-cn.16".to_string())
+                } else {
+                    None
+                },
+            };
+            fs::write(
+                root.path().join("current.json"),
+                serde_json::to_string_pretty(&rec).unwrap(),
+            )
+            .unwrap();
+            if version == "1.0.3-cn.16" {
+                runtime::promote_current_runtime_to_lkg().unwrap().unwrap();
+            }
+        }
+
+        let app = mock_builder()
+            .manage(AppState::new())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        test_runtime_change(app.handle(), &app.state(), None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            runtime::read_current_record().unwrap().runtime_version,
+            "1.0.3-cn.16"
+        );
+        assert!(
+            runtime::is_version_quarantined("1.0.3-cn.17"),
+            "manual runtime rollback must quarantine the rolled-back bundled version"
+        );
+
+        // Next restart must NOT overwrite the rolled-back 1.0.3-cn.16 with quarantined bundled 1.0.3-cn.17.
+        let resources = tempfile::TempDir::new().unwrap();
+        let bundled_dir = resources.path().join("bundled-runtime");
+        fs::create_dir_all(&bundled_dir).unwrap();
+        fs::write(
+            bundled_dir.join(format!(
+                "hermes-agent-cn-runtime-{}-{}.zip",
+                runtime::current_platform(),
+                runtime::current_arch()
+            )),
+            b"bundled-17",
+        )
+        .unwrap();
+        let bundled_manifest = runtime::RuntimeUpdateManifest {
+            schema_version: runtime::MANIFEST_SCHEMA_VERSION,
+            channel: "stable".to_string(),
+            runtime_version: "1.0.3-cn.17".to_string(),
+            kernel_version: "1.0.3".to_string(),
+            runtime_flavor: "cn".to_string(),
+            runtime_revision: 17,
+            platform: runtime::current_platform().to_string(),
+            arch: runtime::current_arch().to_string(),
+            artifact_url: "https://example.invalid/runtime.zip".to_string(),
+            sha256: "a".repeat(64),
+            signature: "sig".to_string(),
+            source_repo: "Eynzof/Hermes-CN-Core".to_string(),
+            source_commit: "deadbeef".to_string(),
+            min_app_version: None,
+            created_at: None,
+        };
+        fs::write(
+            bundled_dir.join(format!(
+                "stable-{}-{}.json",
+                runtime::current_platform(),
+                runtime::current_arch()
+            )),
+            serde_json::to_string_pretty(&bundled_manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !runtime::bundled_replacement_needed(Some(resources.path())),
+            "quarantined bundled 1.0.3-cn.17 must not immediately overwrite rolled-back 1.0.3-cn.16"
+        );
+        // Clearing quarantine re-enables bundled convergence (proves manifest was genuinely read).
+        runtime::clear_quarantined_version("1.0.3-cn.17").unwrap();
+        assert!(runtime::bundled_replacement_needed(Some(resources.path())));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn h318_p2_load_record_uses_custom_source_for_download_source_and_drops_blank() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+
+        let custom_legacy = serde_json::json!({
+            "state": {
+                "phase": "ready",
+                "currentVersion": env!("CARGO_PKG_VERSION"),
+                "channel": "beta",
+                "customSource": true,
+                "development": true,
+                "checkedAt": 123456,
+                "targets": [{
+                    "kind": "app",
+                    "version": "9.9.9",
+                    "currentVersion": env!("CARGO_PKG_VERSION"),
+                    "notes": null,
+                    "publishedAt": null,
+                    "size": 1024
+                }],
+                "progress": 100.0,
+                "downloadedBytes": 1024,
+                "totalBytes": 1024,
+                "currentComponent": "app",
+                "error": null,
+                "warnings": [],
+                "activities": [],
+                "activityError": null,
+                "downloadSource": "cloudflare-cache",
+                "reloadRequired": false,
+                "completedAt": null
+            },
+            "fingerprint": "fp",
+            "shell": null,
+            "runtime": null,
+            "ui": null,
+            "prepared": ["app"],
+            "awaitingUi": false,
+            "previousUi": null
+        });
+        fs::write(record_path(), serde_json::to_vec(&custom_legacy).unwrap()).unwrap();
+        let loaded = load_record();
+        assert_eq!(loaded.state.download_source.as_deref(), Some("自定义镜像"));
+
+        let mut blank_source = custom_legacy;
+        blank_source["state"]["downloadSource"] = serde_json::json!("   ");
+        fs::write(record_path(), serde_json::to_vec(&blank_source).unwrap()).unwrap();
+        let loaded_blank = load_record();
+        assert_eq!(loaded_blank.state.download_source, None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn h318_p2_rollback_preserves_configured_channel_and_custom_source() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+        let _override =
+            crate::update_config::UpdateTestEnv::unset("HERMES_DESKTOP_WEBAPP_DIST_DIR");
+        let _guard = ResetRecordGuard::new();
+
+        let cfg = crate::update_config::UpdateConfig {
+            channel: "beta".into(),
+            release_manifest_url: "https://mirror.example/latest.json".into(),
+            ..Default::default()
+        };
+        crate::update_config::save(&cfg).unwrap();
+
+        let after_ui = rollback_ui_with_resources(None);
+        assert_eq!(after_ui.phase, "completed");
+        assert!(after_ui.reload_required);
+        assert_eq!(after_ui.channel, "beta");
+        assert!(after_ui.custom_source);
+
+        let after_runtime = reset_record_after_rollback(false);
+        assert_eq!(after_runtime.phase, "completed");
+        assert!(!after_runtime.reload_required);
+        assert_eq!(after_runtime.channel, "beta");
+        assert!(after_runtime.custom_source);
     }
 }

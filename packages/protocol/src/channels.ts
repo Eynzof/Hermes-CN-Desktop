@@ -1004,6 +1004,9 @@ export interface SoftwareUpdateActivity { id: string; kind: string; sessionId: s
 export interface SoftwareUpdateState {
   phase: "idle" | "checking" | "available" | "downloading" | "ready" | "waiting" | "applying" | "completed" | "error";
   currentVersion: string;
+  uiVersion?: string;
+  uiHotfixActive?: boolean;
+  uiHotfixInstalledAt?: string | null;
   channel: string;
   customSource: boolean;
   development: boolean;
