@@ -703,7 +703,7 @@ export function resolveComputerUseError(error: unknown, fallback: string): strin
 
 export function isApplicationsPermissionError(error: unknown): boolean {
   const message = resolveComputerUseError(error, "");
-  return /permission denied|eacces|eperm|os error 13|read-only|无写入权限|没有写入权限|缺少权限|只读/i.test(
+  return /permission denied|eacces|eperm|os error 13|read-only|无法写入|无写入权限|没有写入权限|缺少权限|只读/i.test(
     message,
   );
 }

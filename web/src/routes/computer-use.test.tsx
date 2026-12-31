@@ -1279,4 +1279,298 @@ describe("ComputerUseRoute", () => {
     expect(screen.queryByTestId("computer-use-reveal-driver-btn")).toBeNull();
     expect(screen.queryByTestId("computer-use-reset-perms-btn")).toBeNull();
   });
+
+  it("truncates auto-grant and skips polling when pre-migration returns needsGatewayRestart: true (P1-1)", async () => {
+    window.__HERMES_RUNTIME__!.hostPlatform = "darwin";
+    window.__HERMES_RUNTIME__!.hostArch = "arm64";
+
+    let currentDriverInfo: ComputerUseDriverInfo = {
+      ...MAC_DRIVER_INFO,
+      appBundlePath: "/Users/demo/Library/Application Support/hermes/CuaDriver.app",
+      inApplicationsDir: false,
+      needsApplicationsInstall: true,
+    };
+    const state: MockBackendState = {
+      status: makeStatus({
+        platform: "darwin",
+        installed: true,
+        version: "0.52.0",
+        ready: false,
+        can_grant: true,
+        accessibility: false,
+        screen_recording: false,
+      }),
+      config: { approvals: { mode: "smart" } },
+      toolsetEnabled: true,
+      postSetupStatus: { running: false },
+      grantStatus: { running: false },
+    };
+    wireBackend(state);
+
+    let statusFetchCount = 0;
+    const origFetch = transportMocks.fetchJSON.getMockImplementation()!;
+    transportMocks.fetchJSON.mockImplementation(async (path: string, opts?: any) => {
+      if (path.startsWith("/api/tools/computer-use/status")) statusFetchCount += 1;
+      return origFetch(path, opts);
+    });
+
+    const prepareMock = vi.fn().mockImplementation(async () => {
+      currentDriverInfo = {
+        ...MAC_DRIVER_INFO,
+        appBundlePath: "/Applications/CuaDriver.app",
+        inApplicationsDir: true,
+        needsApplicationsInstall: false,
+      };
+      return {
+        ok: true,
+        appBundlePath: "/Applications/CuaDriver.app",
+        binaryPath: "/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
+        inApplicationsDir: true,
+        needsGatewayRestart: true,
+        migratedFromLegacy: true,
+        staleDuplicatesCleaned: true,
+      };
+    });
+    const openSettingsMock = vi.fn().mockResolvedValue({ ok: true, target: "accessibility" });
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      computerUseDriverInfo: vi.fn().mockImplementation(async () => currentDriverInfo),
+      computerUseInstallDriver: vi.fn(),
+      computerUseUninstallDriver: vi.fn(),
+      onComputerUseInstallProgress: vi.fn(() => () => {}),
+      computerUsePrepareMacosApp: prepareMock,
+      computerUseOpenPermissionSettings: openSettingsMock,
+      computerUseRevealDriverApp: vi.fn().mockResolvedValue({ ok: true, appBundlePath: "/Applications/CuaDriver.app" }),
+      computerUseResetMacosPermissions: vi.fn().mockResolvedValue({ ok: true, cleanedDuplicates: true }),
+      restartManagedRuntime: vi.fn().mockResolvedValue({ ok: true }),
+    };
+
+    // Case 1: clicking "自动引导授权" with needsGatewayRestart: true aborts before POST /permissions/grant.
+    renderComputerUse();
+    await screen.findByTestId("computer-use-macos-migrate-alert");
+    fireEvent.click(screen.getByTestId("computer-use-grant-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("computer-use-restart-notice")).toBeTruthy();
+    });
+    expect(transportMocks.postJSON).not.toHaveBeenCalledWith(
+      "/api/tools/computer-use/permissions/grant",
+      expect.anything(),
+    );
+    expect(screen.getByTestId("computer-use-notice").textContent).toContain("重启内置内核");
+
+    // Case 2: clicking "打开辅助功能设置" with needsGatewayRestart: true opens settings, shows restart notice, and does NOT poll.
+    cleanup();
+    currentDriverInfo = {
+      ...MAC_DRIVER_INFO,
+      appBundlePath: "/Users/demo/Library/Application Support/hermes/CuaDriver.app",
+      inApplicationsDir: false,
+      needsApplicationsInstall: true,
+    };
+    renderComputerUse();
+    await screen.findByTestId("computer-use-macos-migrate-alert");
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("computer-use-open-accessibility-btn"));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(openSettingsMock).toHaveBeenCalledWith({ target: "accessibility" });
+      expect(screen.getByTestId("computer-use-notice").textContent).toContain("重启内置内核");
+      expect(screen.getByTestId("computer-use-restart-notice")).toBeTruthy();
+
+      const afterOpenCount = statusFetchCount;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+      });
+      expect(statusFetchCount).toBe(afterOpenCount);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts follow-up actions when pre-migration fails, matches H308-rust 无法写入 wording, and refreshes driverInfo on focus (P1-2/P2-1/P2-2)", async () => {
+    window.__HERMES_RUNTIME__!.hostPlatform = "darwin";
+    window.__HERMES_RUNTIME__!.hostArch = "arm64";
+
+    let currentDriverInfo: ComputerUseDriverInfo = {
+      ...MAC_DRIVER_INFO,
+      appBundlePath: "/Users/demo/Library/Application Support/hermes/CuaDriver.app",
+      inApplicationsDir: false,
+      needsApplicationsInstall: true,
+    };
+    const state: MockBackendState = {
+      status: makeStatus({
+        platform: "darwin",
+        installed: true,
+        version: "0.52.0",
+        ready: false,
+        can_grant: true,
+        accessibility: false,
+        screen_recording: false,
+      }),
+      config: { approvals: { mode: "smart" } },
+      toolsetEnabled: true,
+      postSetupStatus: { running: false },
+      grantStatus: { running: false },
+    };
+    wireBackend(state);
+
+    const prepareMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("无法写入「应用程序」目录，请手动拖入"))
+      .mockResolvedValueOnce({
+        ok: false,
+        appBundlePath: "",
+        binaryPath: "",
+        inApplicationsDir: false,
+        needsGatewayRestart: false,
+        migratedFromLegacy: false,
+        staleDuplicatesCleaned: false,
+      });
+    const openSettingsMock = vi.fn().mockResolvedValue({ ok: true, target: "accessibility" });
+    const driverInfoMock = vi.fn().mockImplementation(async () => currentDriverInfo);
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      computerUseDriverInfo: driverInfoMock,
+      computerUseInstallDriver: vi.fn(),
+      computerUseUninstallDriver: vi.fn(),
+      onComputerUseInstallProgress: vi.fn(() => () => {}),
+      computerUsePrepareMacosApp: prepareMock,
+      computerUseOpenPermissionSettings: openSettingsMock,
+      computerUseRevealDriverApp: vi.fn().mockResolvedValue({ ok: true, appBundlePath: "/Users/demo/Library/Application Support/hermes/CuaDriver.app" }),
+    };
+
+    renderComputerUse();
+    await screen.findByTestId("computer-use-macos-migrate-alert");
+
+    // Pre-migration rejects with H308-rust "无法写入" -> surfaces Finder drag error and MUST NOT open System Settings.
+    fireEvent.click(screen.getByTestId("computer-use-open-accessibility-btn"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("在访达中定位 Cua Driver");
+    });
+    expect(openSettingsMock).not.toHaveBeenCalled();
+
+    // Pre-migration returns { ok: false } -> auto-grant MUST abort without calling /permissions/grant.
+    fireEvent.click(screen.getByTestId("computer-use-grant-btn"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("迁移 CuaDriver.app 到「应用程序」目录失败");
+    });
+    expect(transportMocks.postJSON).not.toHaveBeenCalledWith(
+      "/api/tools/computer-use/permissions/grant",
+      expect.anything(),
+    );
+
+    // P2-2: user manually drags CuaDriver.app into /Applications and focuses back -> driverInfo refetches and clears migration banner.
+    currentDriverInfo = {
+      ...MAC_DRIVER_INFO,
+      appBundlePath: "/Applications/CuaDriver.app",
+      inApplicationsDir: true,
+      needsApplicationsInstall: false,
+    };
+    const infoCallsBefore = driverInfoMock.mock.calls.length;
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => {
+      expect(driverInfoMock.mock.calls.length).toBeGreaterThan(infoCallsBefore);
+      expect(screen.queryByTestId("computer-use-macos-migrate-alert")).toBeNull();
+    });
+  });
+
+  it("uses cancelRefetch: false on focus and 2.5s polling so slow Core checks are never self-cancelled (P1-3)", async () => {
+    window.__HERMES_RUNTIME__!.hostPlatform = "darwin";
+    window.__HERMES_RUNTIME__!.hostArch = "arm64";
+
+    const state: MockBackendState = {
+      status: makeStatus({
+        platform: "darwin",
+        installed: true,
+        version: "0.52.0",
+        ready: false,
+        can_grant: true,
+        accessibility: false,
+        screen_recording: false,
+      }),
+      config: { approvals: { mode: "smart" } },
+      toolsetEnabled: true,
+      postSetupStatus: { running: false },
+      grantStatus: { running: false },
+    };
+    wireBackend(state);
+
+    let holdNextStatus = false;
+    let heldSignal: AbortSignal | undefined;
+    let resolveHeldStatus: (() => void) | null = null;
+    let statusCalls = 0;
+    const origFetch = transportMocks.fetchJSON.getMockImplementation()!;
+    transportMocks.fetchJSON.mockImplementation(async (path: string, opts?: { signal?: AbortSignal }) => {
+      if (path.startsWith("/api/tools/computer-use/status")) {
+        statusCalls += 1;
+        if (holdNextStatus) {
+          holdNextStatus = false;
+          heldSignal = opts?.signal;
+          return new Promise((resolve) => {
+            resolveHeldStatus = () => resolve(state.status);
+          });
+        }
+      }
+      return origFetch(path, opts);
+    });
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      computerUseDriverInfo: vi.fn().mockResolvedValue({
+        ...MAC_DRIVER_INFO,
+        appBundlePath: "/Applications/CuaDriver.app",
+        inApplicationsDir: true,
+        needsApplicationsInstall: false,
+      }),
+      computerUseInstallDriver: vi.fn(),
+      computerUseUninstallDriver: vi.fn(),
+      onComputerUseInstallProgress: vi.fn(() => () => {}),
+      computerUseOpenPermissionSettings: vi.fn().mockResolvedValue({ ok: true, target: "accessibility" }),
+    };
+
+    renderComputerUse();
+    await screen.findByTestId("computer-use-open-accessibility-btn");
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("computer-use-open-accessibility-btn"));
+        await Promise.resolve();
+      });
+
+      // Hold the first 2.5s poll in flight (simulating a >2.5s slow Core status probe).
+      holdNextStatus = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_500);
+      });
+      expect(resolveHeldStatus).toBeTruthy();
+      const countWhileHeld = statusCalls;
+
+      // Trigger both a window focus and another 2.5s poll tick while still in flight:
+      // neither may abort the in-flight request or stack a second overlapping probe.
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await vi.advanceTimersByTimeAsync(2_600);
+      });
+      expect(heldSignal?.aborted).toBe(false);
+      expect(statusCalls).toBe(countWhileHeld);
+
+      await act(async () => {
+        resolveHeldStatus?.();
+        await Promise.resolve();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

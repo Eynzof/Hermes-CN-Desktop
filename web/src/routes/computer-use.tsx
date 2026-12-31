@@ -22,15 +22,8 @@ const INSTALL_STEPS = ["下载驱动包", "校验 SHA-256", "安装与体检"] a
 const APP_DIR_PERM_ERR =
   "无法自动写入「应用程序」目录（无写入权限），请点击「在访达中定位 Cua Driver」，手动将其拖入「应用程序」目录后刷新状态。";
 
-function StatusBadge({
-  text, tone, dot = true, testId,
-}: { text: string; tone: cu.ComputerUseBadgeTone; dot?: boolean; testId?: string }) {
-  return (
-    <span className={s.badge} data-tone={tone} data-testid={testId}>
-      {dot ? <span className={s.badgeDot} aria-hidden="true" /> : null}
-      <span>{text}</span>
-    </span>
-  );
+function StatusBadge({ text, tone, dot = true, testId }: { text: string; tone: cu.ComputerUseBadgeTone; dot?: boolean; testId?: string }) {
+  return <span className={s.badge} data-tone={tone} data-testid={testId}>{dot ? <span className={s.badgeDot} aria-hidden="true" /> : null}<span>{text}</span></span>;
 }
 
 export function ComputerUseRoute() {
@@ -49,16 +42,12 @@ export function ComputerUseRoute() {
   const statusQuery = useQuery({
     queryKey: ["computer-use", "status", profile],
     queryFn: ({ signal }) => cu.fetchComputerUseStatus(profile, signal),
-    enabled: backendReady,
-    retry: false,
-    refetchOnWindowFocus: false,
+    enabled: backendReady, retry: false, refetchOnWindowFocus: false,
   });
   const driverInfoQuery = useQuery({
     queryKey: ["computer-use", "driver-info"],
     queryFn: () => cu.fetchComputerUseDriverInfo(),
-    enabled: isManagedDesktop,
-    retry: false,
-    refetchOnWindowFocus: false,
+    enabled: isManagedDesktop, retry: false, refetchOnWindowFocus: false,
   });
 
   const [installMode, setInstallMode] = useState<InstallMode>("idle");
@@ -89,21 +78,15 @@ export function ComputerUseRoute() {
   const pollStartedAtRef = useRef(0);
   const statusRefetchRef = useRef(statusQuery.refetch);
   statusRefetchRef.current = statusQuery.refetch;
+  const driverInfoRefetchRef = useRef(driverInfoQuery.refetch);
+  driverInfoRefetchRef.current = driverInfoQuery.refetch;
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: ["computer-use"] }),
-      qc.invalidateQueries({ queryKey: ["toolsets"] }),
-      qc.invalidateQueries({ queryKey: ["config"] }),
-    ]);
+    await Promise.all([qc.invalidateQueries({ queryKey: ["computer-use"] }), qc.invalidateQueries({ queryKey: ["toolsets"] }), qc.invalidateQueries({ queryKey: ["config"] })]);
   }, [qc]);
 
   useEffect(() => {
-    setActionError(null);
-    setActionNotice(null);
-    setNeedsRestartNotice(false);
-    setPollingPerms(false);
-    setDoctorOpenOverride(null);
+    setActionError(null); setActionNotice(null); setNeedsRestartNotice(false); setPollingPerms(false); setDoctorOpenOverride(null);
   }, [profile]);
 
   useEffect(() => () => {
@@ -221,7 +204,8 @@ export function ComputerUseRoute() {
       const now = Date.now();
       if (now - lastFocusRefetchRef.current < cu.PERMISSION_FOCUS_THROTTLE_MS) return;
       lastFocusRefetchRef.current = now;
-      void statusRefetchRef.current();
+      void statusRefetchRef.current({ cancelRefetch: false });
+      if (needsMacosAppMigration) void driverInfoRefetchRef.current({ cancelRefetch: false });
     };
     window.addEventListener("focus", onReturn);
     document.addEventListener("visibilitychange", onReturn);
@@ -229,20 +213,20 @@ export function ComputerUseRoute() {
       window.removeEventListener("focus", onReturn);
       document.removeEventListener("visibilitychange", onReturn);
     };
-  }, [promoteMacPermsCard]);
+  }, [needsMacosAppMigration, promoteMacPermsCard]);
 
   useEffect(() => {
     if (!pollingPerms) return;
-    if (!canGrant || !driverInstalled || allMacPermsGranted) { setPollingPerms(false); return; }
+    if (!canGrant || !driverInstalled || !coreDetectedInstalled || allMacPermsGranted) { setPollingPerms(false); return; }
     const id = window.setInterval(() => {
       if (Date.now() - pollStartedAtRef.current >= cu.PERMISSION_POLL_MAX_MS) { setPollingPerms(false); return; }
-      void statusRefetchRef.current();
+      void statusRefetchRef.current({ cancelRefetch: false });
     }, cu.PERMISSION_POLL_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [allMacPermsGranted, canGrant, driverInstalled, pollingPerms]);
+  }, [allMacPermsGranted, canGrant, coreDetectedInstalled, driverInstalled, pollingPerms]);
 
   const startPermissionPolling = () => {
-    if (!canGrant || allMacPermsGranted) return;
+    if (!canGrant || !coreDetectedInstalled || allMacPermsGranted) return;
     pollStartedAtRef.current = Date.now();
     setPollingPerms(true);
   };
@@ -378,59 +362,62 @@ export function ComputerUseRoute() {
     }, false);
   }
 
-  async function maybePreMigrateMacosApp(): Promise<string | null> {
-    if (!(needsMacosAppMigration && canPrepareMacosApp)) return null;
-    try {
-      const result = await cu.prepareMacosAppNative();
-      if (result?.ok) {
-        if (result.needsGatewayRestart) setNeedsRestartNotice(true);
-        void refreshAll();
-      }
-      return null;
-    } catch (error) {
-      return cu.isApplicationsPermissionError(error)
-        ? APP_DIR_PERM_ERR
-        : cu.resolveComputerUseError(error, "迁移 CuaDriver.app 到「应用程序」目录失败");
-    }
-  }
-
-  async function handlePrepareMacosApp() {
-    if (!isManagedDesktop || preparingApp || isInstalling || uninstalling) return;
-    setPreparingApp(true);
-    setActionError(null);
-    setActionNotice(null);
+  async function execPrepareMacosApp(): Promise<{
+    error: string | null;
+    needsGatewayRestart: boolean;
+    result: cu.ComputerUsePrepareMacosAppResult | null;
+  }> {
     try {
       const result = await cu.prepareMacosAppNative();
       if (!result) {
-        setActionError("当前桌面端版本暂不支持自动迁移，请更新桌面客户端或手动将 CuaDriver.app 移入「应用程序」目录");
-        return;
+        return { error: "当前桌面端版本暂不支持自动迁移，请更新桌面客户端或手动将 CuaDriver.app 移入「应用程序」目录", needsGatewayRestart: false, result: null };
       }
-      if (!result.ok) throw new Error("迁移到「应用程序」目录失败");
+      if (!result.ok) return { error: "迁移 CuaDriver.app 到「应用程序」目录失败", needsGatewayRestart: false, result: null };
       if (result.needsGatewayRestart) setNeedsRestartNotice(true);
-      await refreshAll();
-      setActionNotice(cu.resolvePrepareMacosAppNotice(result));
+      return { error: null, needsGatewayRestart: result.needsGatewayRestart, result };
     } catch (error) {
-      setActionError(
-        cu.isApplicationsPermissionError(error)
-          ? APP_DIR_PERM_ERR
-          : cu.resolveComputerUseError(error, "迁移 CuaDriver.app 到「应用程序」目录失败"),
-      );
-    } finally {
-      setPreparingApp(false);
+      return {
+        error: cu.isApplicationsPermissionError(error) ? APP_DIR_PERM_ERR : cu.resolveComputerUseError(error, "迁移 CuaDriver.app 到「应用程序」目录失败"),
+        needsGatewayRestart: false,
+        result: null,
+      };
     }
   }
 
-  async function runGrantPermissions(skipPreMigrate: boolean, preErr: string | null = null) {
+  const maybePreMigrateMacosApp = () =>
+    needsMacosAppMigration
+      ? execPrepareMacosApp()
+      : Promise.resolve({ error: null, needsGatewayRestart: false, result: null });
+
+  async function handlePrepareMacosApp() {
+    if (!isManagedDesktop || preparingApp || isInstalling || uninstalling) return;
+    await runBusy(setPreparingApp, "迁移 CuaDriver.app 到「应用程序」目录失败", async () => {
+      const prep = await execPrepareMacosApp();
+      if (prep.error || !prep.result) { setActionError(prep.error ?? "迁移 CuaDriver.app 到「应用程序」目录失败"); return; }
+      await refreshAll();
+      setActionNotice(cu.resolvePrepareMacosAppNotice(prep.result));
+    });
+  }
+
+  async function runGrantPermissions(skipPreMigrate: boolean) {
     if (!canGrant || !coreDetectedInstalled || grantSubmitting || watchingGrant) return;
     await runBusy(setGrantSubmitting, "触发系统权限授权失败", async () => {
       grantWasRunningRef.current = false;
       qc.removeQueries({ queryKey: GRANT_ACTION_KEY });
-      const migrationErr = skipPreMigrate ? preErr : await maybePreMigrateMacosApp();
+      if (!skipPreMigrate) {
+        const prep = await maybePreMigrateMacosApp();
+        if (prep.error) { setActionError(prep.error); return; }
+        if (prep.needsGatewayRestart && prep.result) {
+          await refreshAll();
+          setActionNotice(cu.resolvePrepareMacosAppNotice(prep.result));
+          return;
+        }
+        if (prep.result) void refreshAll();
+      }
       startPermissionPolling();
       await cu.requestComputerUsePermissionsGrant(profile);
       setWatchingGrant(true);
-      if (migrationErr) setActionError(migrationErr);
-      else setActionNotice("已拉起系统权限授权窗口，请在系统弹窗中批准，返回后将自动刷新状态");
+      setActionNotice("已拉起系统权限授权窗口，请在系统弹窗中批准，返回后将自动刷新状态");
     }, !skipPreMigrate);
   }
 
@@ -440,17 +427,29 @@ export function ComputerUseRoute() {
     setActionError(null);
     setActionNotice(null);
     try {
-      const migrationErr = await maybePreMigrateMacosApp();
-      startPermissionPolling();
+      const prep = await maybePreMigrateMacosApp();
+      if (prep.error) { setActionError(prep.error); return; }
       const result = await cu.openPermissionSettingsNative(target);
       if (!result) {
-        if (coreDetectedInstalled) await runGrantPermissions(true, migrationErr);
-        else setActionError(migrationErr ?? "当前桌面端版本暂不支持直达系统设置，请先重启内置内核或更新客户端");
+        if (prep.needsGatewayRestart && prep.result) { await refreshAll(); setActionNotice(cu.resolvePrepareMacosAppNotice(prep.result)); return; }
+        if (prep.result) void refreshAll();
+        if (coreDetectedInstalled) await runGrantPermissions(true);
+        else setActionError("当前桌面端版本暂不支持直达系统设置，请先重启内置内核或更新客户端");
         return;
       }
-      if (!result.ok) { setActionError(migrationErr ?? "打开系统设置失败，请手动前往「系统设置 → 隐私与安全性」"); return; }
-      if (migrationErr) setActionError(migrationErr);
-      else setActionNotice(`已打开系统设置「${target === "accessibility" ? "辅助功能" : "屏幕录制"}」，开启 Cua Driver 后将自动刷新状态`);
+      if (!result.ok) {
+        if (prep.result) await refreshAll();
+        setActionError("打开系统设置失败，请手动前往「系统设置 → 隐私与安全性」");
+        return;
+      }
+      if (prep.needsGatewayRestart) {
+        await refreshAll();
+        setActionNotice("已迁移至「应用程序」并打开系统设置，开启 Cua Driver 后请点击「重启内置内核」以刷新授权状态");
+        return;
+      }
+      if (prep.result) void refreshAll();
+      startPermissionPolling();
+      setActionNotice(`已打开系统设置「${target === "accessibility" ? "辅助功能" : "屏幕录制"}」，开启 Cua Driver 后将自动刷新状态`);
     } catch (error) {
       setActionError(cu.resolveComputerUseError(error, "打开系统设置失败"));
     } finally {
