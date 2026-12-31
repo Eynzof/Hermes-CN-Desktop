@@ -746,28 +746,6 @@
   42% { transform: translate(-5%, 4%); }
 }
 
-/* 20. 星图 (NavDocsIcon — tone [1]=left page; stroke [1]=left page, [2]=right page, [3]=spine) */
-.shortcutIcon[data-icon-anim="shortcut:wiki"][data-icon-animating="true"] {
-  transform-origin: center;
-  animation: railShortcutWiki 420ms var(--rail-shortcut-ease) 1;
-}
-
-.shortcutIcon[data-icon-anim="shortcut:wiki"][data-icon-animating="true"] svg > g:last-child > :nth-child(2) {
-  transform-box: fill-box;
-  transform-origin: left center;
-  animation: railShortcutWikiPage 360ms var(--rail-shortcut-ease) 1;
-}
-
-@keyframes railShortcutWiki {
-  0%, 100% { transform: translateY(0) scale(1); }
-  40% { transform: translateY(-4%) scale(1.04); }
-}
-
-@keyframes railShortcutWikiPage {
-  0%, 100% { transform: scaleX(1); }
-  45% { transform: scaleX(0.84); }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .shortcutIcon[data-icon-anim][data-icon-animating="true"],
   .shortcutIcon[data-icon-anim][data-icon-animating="true"] svg > g > * {

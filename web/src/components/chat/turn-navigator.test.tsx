@@ -361,21 +361,38 @@ describe("TurnNavigator", () => {
   });
 
   it("supports ⌘G / Ctrl+G outline hotkey, ⌥⇧↑/↓ direct turn jump, and sticky day group headers", () => {
-    const now = new Date(2026, 11, 30, 15, 0);
-    const todayTs = new Date(2026, 11, 30, 10, 0).getTime();
-    const yesterdayTs = new Date(2026, 11, 29, 14, 0).getTime();
-    const earlierTs = new Date(2026, 11, 20, 9, 30).getTime();
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const todayTs = new Date(currentYear, now.getMonth(), now.getDate(), 10, 0).getTime();
+    const yesterdayTs = new Date(currentYear, now.getMonth(), now.getDate() - 1, 14, 0).getTime();
+    // Pick a same-year date far from today/yesterday on any calendar day, plus a prior-year date.
+    const sameYearDate =
+      now.getMonth() < 6
+        ? new Date(currentYear, 11, 20, 9, 30)
+        : new Date(currentYear, 0, 15, 9, 30);
+    const sameYearTs = sameYearDate.getTime();
+    const sameYearLabel = `${sameYearDate.getMonth() + 1}月${sameYearDate.getDate()}日`;
+    const prevYear = currentYear - 1;
+    const prevYearTs = new Date(prevYear, 5, 15, 9, 30).getTime();
+    const prevYearLabel = `${prevYear}年6月15日`;
 
     expect(formatTurnDayGroup(todayTs, now)).toBe("今天");
     expect(formatTurnDayGroup(yesterdayTs, now)).toBe("昨天");
-    expect(formatTurnDayGroup(earlierTs, now)).toBe("12月20日");
+    expect(formatTurnDayGroup(sameYearTs, now)).toBe(sameYearLabel);
+    expect(formatTurnDayGroup(prevYearTs, now)).toBe(prevYearLabel);
 
     const turns = [
-      makeTurn(0, { createdAt: earlierTs, summary: "更早的问题" }),
-      makeTurn(1, { createdAt: yesterdayTs, summary: "昨天的问题" }),
-      makeTurn(2, { createdAt: todayTs, summary: "今天的问题" }),
+      makeTurn(0, { createdAt: prevYearTs, summary: "去年的问题" }),
+      makeTurn(1, { createdAt: sameYearTs, summary: "更早的问题" }),
+      makeTurn(2, { createdAt: yesterdayTs, summary: "昨天的问题" }),
+      makeTurn(3, { createdAt: todayTs, summary: "今天的问题" }),
     ];
-    expect(groupTurnsByDay(turns, now).map((g) => g.label)).toEqual(["12月20日", "昨天", "今天"]);
+    expect(groupTurnsByDay(turns, now).map((g) => g.label)).toEqual([
+      prevYearLabel,
+      sameYearLabel,
+      "昨天",
+      "今天",
+    ]);
     expect(stepTurnId(turns, "turn-2", -1)).toBe("turn-1");
     expect(stepTurnId(turns, "turn-2", 1)).toBe("turn-3");
     expect(stepTurnId(turns, "turn-1", -1)).toBe("turn-1");
@@ -402,7 +419,8 @@ describe("TurnNavigator", () => {
     fireEvent.keyDown(document, { key: "g", metaKey: true });
     const dialog = screen.getByRole("dialog", { name: "对话目录" });
     expect(dialog).toBeTruthy();
-    expect(within(dialog).getByText("12月20日")).toBeTruthy();
+    expect(within(dialog).getByText(sameYearLabel)).toBeTruthy();
+    expect(within(dialog).getByText(prevYearLabel)).toBeTruthy();
     expect(document.activeElement).toBe(within(dialog).getByPlaceholderText("查找消息"));
   });
 

@@ -5,6 +5,7 @@ import s from "./section-shell.module.css";
 interface SectionShellProps {
   title: ReactNode;
   sub?: ReactNode;
+  topBarActions?: ReactNode;
   tabs?: ReactNode;
   rail?: ReactNode;
   railLabel?: string;
@@ -16,6 +17,7 @@ interface SectionShellProps {
 export function SectionShell({
   title,
   sub,
+  topBarActions,
   tabs,
   rail,
   railLabel = "页面右侧边栏",
@@ -24,7 +26,7 @@ export function SectionShell({
 }: SectionShellProps) {
   return (
     <main className={s.page}>
-      <TopBar title={title} sub={sub} />
+      <TopBar title={title} sub={sub} actions={topBarActions} />
       {tabs}
       <div
         className={s.body}

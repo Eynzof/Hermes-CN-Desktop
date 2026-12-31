@@ -11,13 +11,17 @@ import {
   hasExtensionKnowledgeRoute,
 } from "./workbench-extension-slots";
 
+const knowledgeMocks = vi.hoisted(() => ({
+  enabled: true,
+}));
+
 vi.mock("@/hooks/use-wiki-memory", () => ({
   useWikiMemoryAvailability: () => ({
-    enabled: true,
-    providerActive: true,
-    wikiPluginEnabled: true,
-    wikiPluginInstalled: true,
-    enabledPlugins: ["wander_wiki"],
+    enabled: knowledgeMocks.enabled,
+    providerActive: knowledgeMocks.enabled,
+    wikiPluginEnabled: knowledgeMocks.enabled,
+    wikiPluginInstalled: knowledgeMocks.enabled,
+    enabledPlugins: knowledgeMocks.enabled ? ["wander_wiki"] : [],
   }),
 }));
 
@@ -52,17 +56,25 @@ vi.mock("./agent-route-memory", () => ({
 import { WorkbenchRailNav } from "./workbench-rail-nav";
 
 afterEach(() => {
+  knowledgeMocks.enabled = true;
   cleanup();
   __resetWorkbenchExtensionsForTests();
 });
 
 describe("WorkbenchRailNav single active highlight on /knowledge, /wiki and /memory/wiki (P1-4)", () => {
-  it("highlights only 记忆星图 at /knowledge when graph memory is enabled and no extension overrides it", () => {
-    render(
+  it("keeps 记忆星图 permanently between 产物库 and 看板 even before graph memory is enabled and highlights only 记忆星图 at /knowledge", () => {
+    knowledgeMocks.enabled = false;
+    const { container } = render(
       <MemoryRouter initialEntries={["/knowledge"]}>
         <WorkbenchRailNav activeRailView="chats" onSelectRailView={vi.fn()} />
       </MemoryRouter>,
     );
+
+    const labels = Array.from(container.querySelectorAll("[data-rail-item]")).map((el) =>
+      el.getAttribute("aria-label"),
+    );
+    expect(labels.indexOf("记忆星图")).toBe(labels.indexOf("产物库") + 1);
+    expect(labels.indexOf("看板")).toBe(labels.indexOf("记忆星图") + 1);
 
     const activeButtons = screen
       .getAllByRole("button")
@@ -95,7 +107,7 @@ describe("WorkbenchRailNav single active highlight on /knowledge, /wiki and /mem
     expect(activeButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual(["配置"]);
   });
 
-  it("lets extension railSlots.knowledge completely replace CommunityWikiRailFallback", () => {
+  it("lets extension railSlots.knowledge completely replace CommunityWikiRailFallback between 产物库 and 看板", () => {
     registerWorkbenchExtension({
       id: "overlay-ext",
       railSlots: {
@@ -106,13 +118,19 @@ describe("WorkbenchRailNav single active highlight on /knowledge, /wiki and /mem
       },
     });
 
-    render(
+    const { container } = render(
       <MemoryRouter initialEntries={["/knowledge"]}>
         <WorkbenchRailNav activeRailView="chats" onSelectRailView={vi.fn()} />
       </MemoryRouter>,
     );
 
     expect(screen.queryByRole("button", { name: "记忆星图" })).toBeNull();
+    const labels = Array.from(
+      container.querySelectorAll("[data-rail-item], [data-rail-extension]"),
+    ).map((el) => el.getAttribute("aria-label"));
+    expect(labels.indexOf("组织知识")).toBe(labels.indexOf("产物库") + 1);
+    expect(labels.indexOf("看板")).toBe(labels.indexOf("组织知识") + 1);
+
     const activeButtons = screen
       .getAllByRole("button")
       .filter((btn) => btn.getAttribute("data-active") === "true");

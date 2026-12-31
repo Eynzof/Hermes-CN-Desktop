@@ -248,6 +248,10 @@
   line-height: 1.55;
 }
 
+.wanderIntroCard {
+  margin: 12px 16px 0;
+}
+
 .offlineHint,
 .offlineNotice,
 .compatNotice,
