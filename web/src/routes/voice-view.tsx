@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  AiAudioIcon,
   AiVoiceIcon,
   ChatPlayIcon,
   ChatSaveIcon,
@@ -90,7 +89,6 @@ export interface VoiceSettingsViewProps {
   onHideRevealedEnvKey?: (envKey: string) => void;
   onTestLiveConnection?: () => void;
   onAuditionDoubaoVoice?: () => void;
-  onNavigateToChat?: () => void;
   onTestStt?: () => void;
   onPermissionCleared?: () => void;
   onTestTts?: () => void;
@@ -136,7 +134,6 @@ export function VoiceSettingsView({
   onHideRevealedEnvKey,
   onTestLiveConnection,
   onAuditionDoubaoVoice,
-  onNavigateToChat,
   onTestStt,
   onPermissionCleared,
   onTestTts,
@@ -276,12 +273,6 @@ export function VoiceSettingsView({
           <p>统一管理实时语音通话、语音识别与回复朗读，所有配置与凭据仅保存在当前档案。</p>
         </div>
         <div className={s.heroActions}>
-          {onNavigateToChat ? (
-            <button type="button" className={s.button} onClick={onNavigateToChat} disabled={isClearing}>
-              <AiAudioIcon size={16} aria-hidden="true" />
-              进入对话通话
-            </button>
-          ) : null}
           <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving || isClearing}>
             {saving ? <LoadingIndicator size="sm" /> : <ChatSaveIcon size={16} aria-hidden="true" />}
             保存配置
@@ -328,7 +319,6 @@ export function VoiceSettingsView({
           onHideRevealedEnvKey={onHideRevealedEnvKey}
           onTestLiveConnection={onTestLiveConnection}
           onAuditionDoubaoVoice={onAuditionDoubaoVoice}
-          onNavigateToChat={onNavigateToChat}
           onToggleUnified={handleToggleDoubaoUnified}
         />
 

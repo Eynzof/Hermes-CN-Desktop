@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onFirstScreen } from "./first-paint";
 import {
@@ -15,9 +18,13 @@ import {
 } from "./tauri-bridge";
 
 const invoke = vi.hoisted(() => vi.fn());
+const tauriClipboardWriteText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
 let runtimeStatusHandler: ((event: { payload: { phase: string; message: string } }) => void) | null = null;
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: (text: string) => tauriClipboardWriteText(text),
+}));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (eventName: string, handler: typeof runtimeStatusHandler) => {
     if (eventName === "runtime-status") {
@@ -31,8 +38,10 @@ afterEach(() => {
   vi.useRealTimers();
   runtimeStatusHandler = null;
   invoke.mockReset();
+  tauriClipboardWriteText.mockReset().mockResolvedValue(undefined);
   clearPeColdStartContext();
   window.sessionStorage.clear();
+  delete window.__TAURI_INTERNALS__;
   document.documentElement.removeAttribute("data-theme");
   document.documentElement.removeAttribute("data-classic-no-motion");
   vi.unstubAllGlobals();
@@ -449,5 +458,77 @@ describe("cold-start progress", () => {
     root.firstElementChild!.replaceChildren(document.createElement("main"));
     await Promise.resolve();
     expect(document.getElementById("hermes-bootstrap-overlay")).toBeNull();
+  });
+
+  it("P1-01: hides error detail area during normal cold start and declares explicit [hidden] { display: none } in CSS", () => {
+    const cssPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "./tauri-bridge-parts/bootstrap-overlay.module.css",
+    );
+    const css = fs.readFileSync(cssPath, "utf8");
+    for (const selector of [
+      ".detail[hidden]",
+      ".foldBody[hidden]",
+      ".exportStatus[hidden]",
+      ".step[hidden]",
+      ".track[hidden]",
+      ".percentage[hidden]",
+      ".hint[hidden]",
+    ]) {
+      expect(css).toContain(selector);
+    }
+    expect(css).toMatch(/\.detail\[hidden\][\s\S]*?display:\s*none;/);
+
+    const overlay = showBootstrapOverlay("正在检查环境…");
+    try {
+      const detail = document.getElementById("hermes-bootstrap-error-detail") as HTMLElement | null;
+      const foldBody = document.getElementById("hermes-bootstrap-error-fold-body") as HTMLElement | null;
+      const exportStatus = detail?.querySelector('[role="status"]') as HTMLElement | null;
+      expect(detail?.hidden).toBe(true);
+      expect(foldBody?.hidden).toBe(true);
+      expect(exportStatus?.hidden).toBe(true);
+
+      overlay.update("error", "模拟启动失败");
+      expect(detail?.hidden).toBe(false);
+      expect(foldBody?.hidden).toBe(true);
+    } finally {
+      overlay.dismiss();
+    }
+  });
+
+  it("P2-02: prefers @tauri-apps/plugin-clipboard-manager in Tauri runtime without touching navigator.clipboard.writeText", async () => {
+    const { screen, fireEvent } = await import("@testing-library/dom");
+    window.__TAURI_INTERNALS__ = {};
+    const webWriteText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: webWriteText },
+    });
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "build_external_ai_rescue_prompt") {
+        return {
+          mode: "redacted_share",
+          prompt: "# Tauri 原生剪贴板排查说明",
+          charCount: 15,
+          pathsPreserved: false,
+          logLinesIncluded: 2,
+          configHasError: false,
+        };
+      }
+      if (command === "feedback_get_config") return { enabled: false, baseUrl: "" };
+      throw new Error(command);
+    });
+
+    const overlay = showBootstrapOverlay("starting");
+    try {
+      overlay.update("error", "ChunkLoadError");
+      fireEvent.click(screen.getByRole("button", { name: "复制排查说明给 AI" }));
+      await vi.waitFor(() => {
+        expect(tauriClipboardWriteText).toHaveBeenCalledWith("# Tauri 原生剪贴板排查说明");
+      });
+      expect(webWriteText).not.toHaveBeenCalled();
+    } finally {
+      overlay.dismiss();
+    }
   });
 });

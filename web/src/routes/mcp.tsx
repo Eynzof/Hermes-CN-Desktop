@@ -652,11 +652,16 @@ function McpRouteInner({ profile }: { profile: string }) {
                 ? { include: null, exclude: nextFilter.exclude }
                 : null;
           if (queryClient && servers.length > 0) {
+            const updatedServers = servers.map((srv) =>
+              srv.name === name ? { ...srv, tools: nextToolsField } : srv,
+            );
+            queryClient.setQueryData<McpRichServer[]>(
+              ["mcp-servers-full", profile],
+              updatedServers,
+            );
             queryClient.setQueryData<McpRichServer[]>(
               ["mcp-servers-rich", profile],
-              servers.map((srv) =>
-                srv.name === name ? { ...srv, tools: nextToolsField } : srv,
-              ),
+              updatedServers,
             );
           }
           setToolFilterOverrides((prev) => ({ ...prev, [name]: nextFilter }));
@@ -694,11 +699,16 @@ function McpRouteInner({ profile }: { profile: string }) {
                 ? { include: null, exclude: nextFilter.exclude }
                 : null;
           if (queryClient && servers.length > 0) {
+            const updatedServers = servers.map((srv) =>
+              srv.name === name ? { ...srv, tools: nextToolsField } : srv,
+            );
+            queryClient.setQueryData<McpRichServer[]>(
+              ["mcp-servers-full", profile],
+              updatedServers,
+            );
             queryClient.setQueryData<McpRichServer[]>(
               ["mcp-servers-rich", profile],
-              servers.map((srv) =>
-                srv.name === name ? { ...srv, tools: nextToolsField } : srv,
-              ),
+              updatedServers,
             );
           }
           setToolFilterOverrides((prev) => ({ ...prev, [name]: nextFilter }));

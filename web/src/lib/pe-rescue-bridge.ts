@@ -279,6 +279,17 @@ export async function switchProxyToDirectOffline(
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (hasPeRescueIpc() || runtime.platform === "tauri") {
+    try {
+      const mod = await import("@tauri-apps/plugin-clipboard-manager");
+      if (typeof mod.writeText === "function") {
+        await mod.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to Web Clipboard API / execCommand fallback below.
+    }
+  }
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);

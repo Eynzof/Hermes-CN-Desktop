@@ -1049,9 +1049,13 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
       speaker: "zh_female_vv_jupiter_bigtts",
     });
 
-    // Clicking "进入对话通话" inside Router navigates to chat route
-    fireEvent.click(screen.getByRole("button", { name: "进入对话通话" }));
-    expect(await screen.findByTestId("chat-home-route")).toBeTruthy();
+    // P1-02: dead-link chat live-call buttons must NOT render anywhere on /voice,
+    // and section copy must honestly describe current capability & upcoming live-call entry.
+    expect(screen.queryByRole("button", { name: "进入对话通话" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "前往对话发起通话" })).toBeNull();
+    expect(document.body.textContent).not.toContain("在对话页一键发起双向语音对话");
+    expect(document.body.textContent).toContain("后续版本开放");
+    expect(document.body.textContent).toContain("同步用于语音识别与回复朗读");
   });
 
   it("P1-1 & P1-2: uses sparse PUT /api/config, writes .env before config, and reports partial failure cleanly without tearing config", async () => {

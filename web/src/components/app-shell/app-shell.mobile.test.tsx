@@ -410,6 +410,13 @@ describe("AppShell mobile web drawer adaptation (H326)", () => {
     expect(appShellCss).toContain('critical-announcement-banner');
     expect(appShellCss).not.toContain(".topBannerStack:not(:empty) + .mainRoutePane [data-window-drag]");
     expect(toolbarCss).toContain("topbar-preview-rail-btn");
+    expect(toolbarCss).toContain("group-collab-toggle");
+    const groupRoomCss = fs.readFileSync(
+      path.resolve(webDir, "src/routes/group-room.module.css"),
+      "utf8",
+    );
+    expect(groupRoomCss).toMatch(/\.headerActions:empty\s*\{\s*display:\s*none;/);
+    expect(groupRoomCss).toContain("@media not all and (min-width: 768px)");
     expect(detailCss).toContain("preview-rail-shell");
     expect(detailCss).toContain("safe-area-inset-bottom");
     expect(previewRailCss).toContain("min-width: 768px");

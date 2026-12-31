@@ -50,7 +50,6 @@ export interface VoiceLiveSectionProps {
   onHideRevealedEnvKey?: (envKey: string) => void;
   onTestLiveConnection?: () => void;
   onAuditionDoubaoVoice?: () => void;
-  onNavigateToChat?: () => void;
   onToggleUnified?: (enabled: boolean) => void;
 }
 
@@ -78,7 +77,6 @@ export function VoiceLiveSection({
   onHideRevealedEnvKey,
   onTestLiveConnection,
   onAuditionDoubaoVoice,
-  onNavigateToChat,
   onToggleUnified,
 }: VoiceLiveSectionProps) {
   const liveProviderId = normalizeLiveProviderId(draft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID);
@@ -96,7 +94,7 @@ export function VoiceLiveSection({
             <h3>实时语音通话</h3>
           </div>
           <p className={s.cardDesc}>
-            在对话页一键发起双向语音对话，支持自然停顿检测与随时打断；需执行工具任务时可切换「分段串联模式」。
+            可先在此配置实时语音凭据、测试连通性与试听音色，对话页一键双向通话入口将在后续版本开放；开启下方「同步用于语音识别与回复朗读」即可立刻在对话中使用豆包语音输入与回复播报。
           </p>
         </div>
         <VoiceEnvBadge
@@ -166,7 +164,6 @@ export function VoiceLiveSection({
           onHideRevealedEnvKey={onHideRevealedEnvKey}
           onTestConnection={onTestLiveConnection}
           onAuditionVoice={onAuditionDoubaoVoice}
-          onNavigateToChat={onNavigateToChat}
           onToggleUnified={onToggleUnified}
         />
       ) : liveProviderId !== "chained" ? (
@@ -175,8 +172,8 @@ export function VoiceLiveSection({
             <strong>{liveProvider?.label ?? liveProviderId}配置</strong>
             <span>
               {liveProviderId === "openai"
-                ? "使用当前档案的 OpenAI 语音密钥建立双向实时语音连接。"
-                : "填写对应服务商密钥即可启用双向实时语音通道。"}
+                ? "使用当前档案的 OpenAI 语音密钥配置双向实时语音通道。"
+                : "填写对应服务商密钥以配置双向实时语音通道。"}
             </span>
           </div>
           {!liveStatusError && liveProvider?.kernelUnsupported ? (
@@ -205,7 +202,7 @@ export function VoiceLiveSection({
             disabled={isClearing}
             onDraftChange={onDraftChange}
           />
-          <span className={s.fieldSub}>保存配置后可在对话页发起实时通话并校验连接。</span>
+          <span className={s.fieldSub}>当前可先保存凭据，对话页一键双向通话入口将在后续版本开放。</span>
         </div>
       ) : null}
 
@@ -213,7 +210,7 @@ export function VoiceLiveSection({
         <div className={s.switchRow}>
           <div className={s.switchText}>
             <strong>接通后主动问候</strong>
-            <span>点击发起通话并连接成功后，助手会先用简短口语向你打招呼。</span>
+            <span>双向通话接通后，助手会先用简短口语向你打招呼。</span>
           </div>
           <button
             type="button"

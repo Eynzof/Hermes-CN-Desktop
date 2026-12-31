@@ -146,6 +146,16 @@
   gap: 12px;
 }
 
+.detail[hidden],
+.foldBody[hidden],
+.exportStatus[hidden],
+.step[hidden],
+.track[hidden],
+.percentage[hidden],
+.hint[hidden] {
+  display: none;
+}
+
 .primaryActions {
   display: flex;
   flex-wrap: wrap;
