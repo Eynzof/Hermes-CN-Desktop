@@ -298,8 +298,8 @@ describe("V2 PE rescue home", () => {
         input: { mode: "local_agent" },
       });
     });
-    expect(writeText).toHaveBeenCalledWith("# 本机排查说明 /Users/demo/.hermes");
     expect(await screen.findByText(/已复制排查说明/)).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith("# 本机排查说明 /Users/demo/.hermes");
 
     // Checked -> redacted_share
     fireEvent.click(screen.getByLabelText(/同时隐藏文件夹路径/));
@@ -309,7 +309,9 @@ describe("V2 PE rescue home", () => {
         input: { mode: "redacted_share" },
       });
     });
-    expect(writeText).toHaveBeenLastCalledWith("# 全脱敏排查说明 <HOME>");
+    await waitFor(() => {
+      expect(writeText).toHaveBeenLastCalledWith("# 全脱敏排查说明 <HOME>");
+    });
   });
 
   it("shows targeted plain-language config fix card only when config is invalid and resets with backup", async () => {

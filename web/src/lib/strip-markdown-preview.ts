@@ -26,39 +26,14 @@ function isWhitespaceChar(ch: string | undefined): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
 }
 
+const ASCII_UPPER_RUN_RE = /[A-Z]+/g;
+
 /**
  * 严格 1:1 保持 UTF-16 长度不变的 ASCII 小写转换（仅将 `0x41..0x5A` 转为 `0x61..0x7A`）。
- * 避免 `String.prototype.toLowerCase()` 对变长 Unicode 字符（如 `İ` U+0130 -> `i\u0307`）展开
- * 导致 `lower` 与原文下标错位。
+ * 避免对变长 Unicode 字符（如 `İ` U+0130 -> `i\u0307`）展开导致 `lower` 与原文下标错位。
  */
 function toAsciiLower(value: string): string {
-  const len = value.length;
-  let firstUpper = -1;
-  for (let i = 0; i < len; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code >= 0x41 && code <= 0x5a) {
-      firstUpper = i;
-      break;
-    }
-  }
-  if (firstUpper === -1) return value;
-
-  const chunkSize = 8192;
-  const buf = new Uint16Array(Math.min(len - firstUpper, chunkSize));
-  const chunks: string[] = firstUpper > 0 ? [value.slice(0, firstUpper)] : [];
-  let pos = firstUpper;
-  while (pos < len) {
-    const count = Math.min(chunkSize, len - pos);
-    for (let i = 0; i < count; i += 1) {
-      const code = value.charCodeAt(pos + i);
-      buf[i] = code >= 0x41 && code <= 0x5a ? code | 0x20 : code;
-    }
-    chunks.push(
-      String.fromCharCode(...(count === buf.length ? buf : buf.subarray(0, count))),
-    );
-    pos += count;
-  }
-  return chunks.join("");
+  return value.replace(ASCII_UPPER_RUN_RE, (seg) => seg.toLowerCase());
 }
 
 function skipWhitespace(text: string, start: number, end: number = text.length): number {
@@ -352,49 +327,64 @@ function cleanInlineMarkdown(text: string): string {
   let next = text;
 
   // 图片：完整语法、引用语法、或后端截断的半截图片语法 → [图片]
-  next = next.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, "[图片]");
-  next = next.replace(/!\[[^\]\n]*\]\[[^\]\n]*\]/g, "[图片]");
-  next = next.replace(/!\[[^\]\n]*\]\([^)\n]*(?:\.{3}|…)?$/g, "[图片]");
+  if (next.includes("![")) {
+    next = next.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, "[图片]");
+    next = next.replace(/!\[[^\]\n]*\]\[[^\]\n]*\]/g, "[图片]");
+    next = next.replace(/!\[[^\]\n]*\]\([^)\n]*(?:\.{3}|…)?$/g, "[图片]");
+  }
 
   // 链接：完整语法、引用语法、或后端截断的半截链接语法 → label
-  next = next.replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, "$1");
-  next = next.replace(/\[([^\]\n]+)\]\[[^\]\n]*\]/g, "$1");
-  next = next.replace(/\[([^\]\n]+)\]\([^)\n]*(?:\.{3}|…)?$/g, "$1");
-  next = next.replace(/<(https?:\/\/[^>\s]+)>/g, "$1");
-
-  // 常见行内 HTML 标签（<small> / <span> / <mark> / <br> 等）
-  next = next.replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>\n]*)?\/?>/g, "");
+  if (next.includes("](")) {
+    next = next.replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, "$1");
+    next = next.replace(/\[([^\]\n]+)\]\([^)\n]*(?:\.{3}|…)?$/g, "$1");
+  }
+  if (next.includes("][")) {
+    next = next.replace(/\[([^\]\n]+)\]\[[^\]\n]*\]/g, "$1");
+  }
+  if (next.includes("<")) {
+    next = next.replace(/<(https?:\/\/[^>\s]+)>/g, "$1");
+    // 常见行内 HTML 标签（<small> / <span> / <mark> / <br> 等）
+    next = next.replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>\n]*)?\/?>/g, "");
+  }
 
   // 行内代码（双反引号与单反引号）
-  next = next.replace(/``([^`\n]+)``/g, "$1");
-  next = next.replace(/`([^`\n]+)`/g, "$1");
+  if (next.includes("`")) {
+    next = next.replace(/``([^`\n]+)``/g, "$1");
+    next = next.replace(/`([^`\n]+)`/g, "$1");
+  }
 
   // 迭代剥离粗斜体 / 粗体 / 斜体 / 删除线（兼容嵌套，如 **_文本_**）
-  for (let pass = 0; pass < 3; pass += 1) {
-    const prev = next;
-    next = next.replace(/~~([^~\n]+?)~~/g, "$1");
-    next = next.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "$1");
-    next = next.replace(/(?<![\w])___([^_\n]+?)___(?![\w])/g, "$1");
-    next = next.replace(/\*\*([^*\n]+?)\*\*/g, "$1");
-    next = next.replace(/(?<![\w])__([^_\n]+?)__(?![\w])/g, "$1");
-    // 单星号/单下划线：避免误伤 2 * 3 * 4 与 snake_case_name
-    next = next.replace(/\*([^\s*](?:[^*\n]*?[^\s*])?)\*/g, "$1");
-    next = next.replace(/(?<![\w])_([^\s_](?:[^_\n]*?[^\s_])?)_(?![\w])/g, "$1");
-    if (next === prev) break;
+  if (next.includes("*") || next.includes("_") || next.includes("~")) {
+    for (let pass = 0; pass < 3; pass += 1) {
+      const prev = next;
+      next = next.replace(/~~([^~\n]+?)~~/g, "$1");
+      next = next.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "$1");
+      next = next.replace(/(?<![\w])___([^_\n]+?)___(?![\w])/g, "$1");
+      next = next.replace(/\*\*([^*\n]+?)\*\*/g, "$1");
+      next = next.replace(/(?<![\w])__([^_\n]+?)__(?![\w])/g, "$1");
+      // 单星号/单下划线：避免误伤 2 * 3 * 4 与 snake_case_name
+      next = next.replace(/\*([^\s*](?:[^*\n]*?[^\s*])?)\*/g, "$1");
+      next = next.replace(/(?<![\w])_([^\s_](?:[^_\n]*?[^\s_])?)_(?![\w])/g, "$1");
+      if (next === prev) break;
+    }
   }
 
   // 反斜杠转义标点
-  next = next.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1");
+  if (next.includes("\\")) {
+    next = next.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1");
+  }
 
   // 兜底清洗后端截断遗留的未闭合 Markdown 标记（如 "**研发组月度订阅审..."、
   // "**核心判断：6 人试..."、"归档完成：**《Q1..."、"核心判断**..."）
-  next = next.replace(/^(?:\*{1,3}|_{2,3}|~~|`{1,3})(?=\S)/, "");
-  next = next.replace(/(?<!\w)(?:\*{2,3}|~~)(?=\S)/g, "");
-  next = next.replace(/(^|\s)_{2,3}(?=\S)/g, "$1");
-  next = next.replace(/(?<=\S)(?:\*{2,3}|_{2,3}|~~)(?=(\.{3}|…)?(\s|$))/g, "");
-  next = next.replace(/^`+/, "").replace(/`+(?=(\.{3}|…)?$)/, "");
-  // 截断末尾残留的单星号（如 "标题*..."）
-  next = next.replace(/(?<=\S)\*(?=(\.{3}|…)$)/, "");
+  if (next.includes("*") || next.includes("_") || next.includes("~") || next.includes("`")) {
+    next = next.replace(/^(?:\*{1,3}|_{2,3}|~~|`{1,3})(?=\S)/, "");
+    next = next.replace(/(?<!\w)(?:\*{2,3}|~~)(?=\S)/g, "");
+    next = next.replace(/(^|\s)_{2,3}(?=\S)/g, "$1");
+    next = next.replace(/(?<=\S)(?:\*{2,3}|_{2,3}|~~)(?=(\.{3}|…)?(\s|$))/g, "");
+    next = next.replace(/^`+/, "").replace(/`+(?=(\.{3}|…)?$)/, "");
+    // 截断末尾残留的单星号（如 "标题*..."）
+    next = next.replace(/(?<=\S)\*(?=(\.{3}|…)$)/, "");
+  }
 
   return next;
 }
