@@ -8,6 +8,7 @@ import { ContentActionStrip } from "@/components/page-layout/content-action-stri
 import { AgentAvatar, AgentBlobAvatar } from "@/components/bots/agent-avatar";
 import { AgentCreateDialog } from "@/components/bots/agent-create-dialog";
 import { AgentEditDialog } from "@/components/bots/agent-edit-dialog";
+import { AgentSessionsDropdown } from "@/components/bots/agent-sessions-dropdown";
 import { ProfileSoulDialog } from "@/components/profiles/profile-editors";
 import {
   modelChoiceKey,
@@ -166,82 +167,91 @@ function AgentItem({
 
   return (
     <li ref={rowRef} className={s.item} data-hidden={agent.hidden ? "true" : undefined}>
-      <div className={s.itemIdentity}>
-        <AgentAvatar
-          agent={agent}
-          size={32}
-          tier="interactive"
-          state={agent.hidden ? "sleep" : "idle"}
-          trackRef={rowRef}
-        />
-        <div className={s.itemText}>
-          <div className={s.itemName}>
-            <span className={s.itemLabel}>{agent.label}</span>
-            <span className={s.handle}>@{agent.handle}</span>
-            {agent.hidden ? <span className={s.tag}>已隐藏</span> : null}
-          </div>
-          <div className={s.itemMeta}>
-            {stripMarkdownPreview(agent.description) || "还没有简介"}
-          </div>
-        </div>
-      </div>
-
-      {confirming ? (
-        <div className={s.confirmControls}>
-          <span className={s.confirmText}>
-            移出后它不再是智能体，档案保留。它的常驻对话不会出现在侧栏里，重新设为智能体就能找回。
-          </span>
-          <span className={s.confirmButtons}>
-            <Button size="xs" variant="solid" tone="danger" disabled={busy} onClick={onRemove}>
-              移出
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => setConfirming(false)}>
-              取消
-            </Button>
-          </span>
-        </div>
-      ) : (
-        <div className={s.itemControls}>
-          <div
-            className={s.modelControl}
-            title={controlTitle}
-            aria-busy={isSaving ? "true" : undefined}
-            data-saving={isSaving ? "true" : undefined}
-          >
-            <div className={s.modelSelectWrap}>
-              <ProfileModelSelect
-                id={`agent-model-${agent.name}`}
-                value={effectiveKey}
-                onChange={handleModelChange}
-                choices={rowChoices}
-                noneLabel={noneLabel}
-                disabled={selectDisabled}
-              />
+      <div className={s.itemMain}>
+        <div className={s.itemIdentity}>
+          <AgentAvatar
+            agent={agent}
+            size={32}
+            tier="interactive"
+            state={agent.hidden ? "sleep" : "idle"}
+            trackRef={rowRef}
+          />
+          <div className={s.itemText}>
+            <div className={s.itemName}>
+              <span className={s.itemLabel}>{agent.label}</span>
+              <span className={s.handle}>@{agent.handle}</span>
+              {agent.hidden ? <span className={s.tag}>已隐藏</span> : null}
             </div>
-            {isSaving ? (
-              <span className={s.modelSaving} role="status" aria-label="正在保存模型">
-                <LoadingIndicator size="xs" />
-              </span>
-            ) : null}
-          </div>
-          <div className={s.itemActions}>
-            {agent.hidden ? (
-              <Button size="xs" variant="outline" disabled={busy} onClick={onShowInSidebar}>
-                在侧栏显示
-              </Button>
-            ) : null}
-            <Button size="xs" variant="ghost" disabled={busy} onClick={onSoul}>
-              人设
-            </Button>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}>
-              编辑
-            </Button>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirming(true)}>
-              移出名册
-            </Button>
+            <div className={s.itemMeta}>
+              {stripMarkdownPreview(agent.description) || "还没有简介"}
+            </div>
           </div>
         </div>
-      )}
+
+        {confirming ? (
+          <div className={s.confirmControls}>
+            <span className={s.confirmText}>
+              移出后它不再是智能体，档案保留。它的常驻对话不会出现在侧栏里，重新设为智能体就能找回。
+            </span>
+            <span className={s.confirmButtons}>
+              <Button size="xs" variant="solid" tone="danger" disabled={busy} onClick={onRemove}>
+                移出
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setConfirming(false)}>
+                取消
+              </Button>
+            </span>
+          </div>
+        ) : (
+          <div className={s.itemControls}>
+            <div
+              className={s.modelControl}
+              title={controlTitle}
+              aria-busy={isSaving ? "true" : undefined}
+              data-saving={isSaving ? "true" : undefined}
+            >
+              <div className={s.modelSelectWrap}>
+                <ProfileModelSelect
+                  id={`agent-model-${agent.name}`}
+                  value={effectiveKey}
+                  onChange={handleModelChange}
+                  choices={rowChoices}
+                  noneLabel={noneLabel}
+                  disabled={selectDisabled}
+                />
+              </div>
+              {isSaving ? (
+                <span className={s.modelSaving} role="status" aria-label="正在保存模型">
+                  <LoadingIndicator size="xs" />
+                </span>
+              ) : null}
+            </div>
+            <div className={s.itemActions}>
+              {agent.hidden ? (
+                <Button size="xs" variant="outline" disabled={busy} onClick={onShowInSidebar}>
+                  在侧栏显示
+                </Button>
+              ) : null}
+              <Button size="xs" variant="ghost" disabled={busy} onClick={onSoul}>
+                人设
+              </Button>
+              <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}>
+                编辑
+              </Button>
+              <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirming(true)}>
+                移出名册
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+      <AgentSessionsDropdown
+        profileName={agent.name}
+        label={agent.label}
+        canonical={agent.canonical}
+        isAgent
+        agent={agent}
+      />
     </li>
   );
 }
@@ -267,35 +277,43 @@ function ProfileItem({
 
   return (
     <li ref={rowRef} className={s.item}>
-      <div className={s.itemIdentity}>
-        <AgentAvatar
-          agent={{ name: profile.name, label, hasAvatar: profile.hasAvatar }}
-          size={32}
-          tier="interactive"
-          trackRef={rowRef}
-        />
-        <div className={s.itemText}>
-          <div className={s.itemName}>
-            <span className={s.itemLabel}>{label}</span>
-            <span className={s.handle}>@{handle}</span>
+      <div className={s.itemMain}>
+        <div className={s.itemIdentity}>
+          <AgentAvatar
+            agent={{ name: profile.name, label, hasAvatar: profile.hasAvatar }}
+            size={32}
+            tier="interactive"
+            trackRef={rowRef}
+          />
+          <div className={s.itemText}>
+            <div className={s.itemName}>
+              <span className={s.itemLabel}>{label}</span>
+              <span className={s.handle}>@{handle}</span>
+            </div>
+            <div className={s.itemMeta}>
+              {stripMarkdownPreview(profile.description) || "还没有简介"}
+            </div>
           </div>
-          <div className={s.itemMeta}>
-            {stripMarkdownPreview(profile.description) || "还没有简介"}
+        </div>
+        <div className={s.itemControls}>
+          {modelText ? (
+            <span className={s.profileModelTag} title={modelText}>
+              {modelText}
+            </span>
+          ) : null}
+          <div className={s.itemActions}>
+            <Button size="xs" variant="outline" disabled={busy} onClick={onAdd}>
+              设为智能体
+            </Button>
           </div>
         </div>
       </div>
-      <div className={s.itemControls}>
-        {modelText ? (
-          <span className={s.profileModelTag} title={modelText}>
-            {modelText}
-          </span>
-        ) : null}
-        <div className={s.itemActions}>
-          <Button size="xs" variant="outline" disabled={busy} onClick={onAdd}>
-            设为智能体
-          </Button>
-        </div>
-      </div>
+      <AgentSessionsDropdown
+        profileName={profile.name}
+        label={label}
+        canonical={null}
+        isAgent={false}
+      />
     </li>
   );
 }
