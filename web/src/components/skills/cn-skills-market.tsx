@@ -3,12 +3,13 @@ import { QueryClientContext } from "@tanstack/react-query";
 import {
   ChatSearchIcon,
   CtrlCheckIcon,
-  CtrlPlusIcon,
   ImRefreshIcon,
+  SysShieldIcon,
 } from "@hermes/icons";
 import type { SkillHubResult } from "@hermes/protocol";
 import { Alert, Badge, Button, LoadingState } from "@hermes/shared-ui";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
 import {
   findCnRegistrySource,
   isCnRegistryAvailable,
@@ -19,7 +20,10 @@ import {
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { isCommunityFeaturesEnabled } from "@/lib/remote-config";
 import { explicitProfile } from "@/lib/session-profile";
+import { runSkillHubUninstall } from "@/lib/skill-review";
 import { categoryTranslations, translateCategory } from "@/lib/skill-translations";
+import { SkillReviewModal, type SkillReviewTarget } from "./skill-review-modal";
+import { useSkillHubUpdatesController } from "./skills-updates-bar";
 import s from "./cn-skills-market.module.css";
 
 interface InstallFeedback {
@@ -100,10 +104,14 @@ function CnSkillsMarketPanelScoped({
   onOpenInstalledSkill,
   renderExternalMarketplaces,
 }: CnSkillsMarketPanelProps & { targetProfile: string }) {
+  const queryClient = useContext(QueryClientContext);
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const [uninstallingId, setUninstallingId] = useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<SkillReviewTarget | null>(null);
   const [feedback, setFeedback] = useState<InstallFeedback | null>(null);
+  const updatesCtrl = useSkillHubUpdatesController(targetProfile);
 
   const sourcesQuery = useSkillsHubSources(profileOverride);
   const sourcesReady = sourcesQuery.isSuccess && !sourcesQuery.isPlaceholderData;
@@ -173,9 +181,9 @@ function CnSkillsMarketPanelScoped({
     void Promise.all([sourcesQuery.refetch(), catalogQuery.refetch()]);
   };
 
-  const handleInstall = async (entry: SkillHubResult) => {
+  const handleInstall = async (entry: Pick<SkillReviewTarget, "identifier" | "name" | "title">) => {
     if (!cnAvailable || !catalogConfirmed || staleExpired || installingId) return;
-    const displayName = entry.title_zh?.trim() || entry.name;
+    const displayName = entry.title;
     setInstallingId(entry.identifier);
     setFeedback(null);
     try {
@@ -184,12 +192,14 @@ function CnSkillsMarketPanelScoped({
         profile: targetProfile,
       });
       if (result.confirmed) {
+        setReviewTarget(null);
         setFeedback({
           tone: "success",
           text: `已安装「${displayName}」，可在「我的技能」中查看与管理。`,
           installedSkillName: entry.name,
         });
       } else {
+        setReviewTarget(null);
         setFeedback({
           tone: "warning",
           text: `「${displayName}」的安装结果未确认，请稍后刷新查看。`,
@@ -197,12 +207,47 @@ function CnSkillsMarketPanelScoped({
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "请稍后重试。";
+      const formatted = `安装「${displayName}」失败：${detail}`;
       setFeedback({
         tone: "danger",
-        text: `安装「${displayName}」失败：${detail}`,
+        text: formatted,
       });
+      throw new Error(formatted);
     } finally {
       setInstallingId((current) => (current === entry.identifier ? null : current));
+    }
+  };
+
+  const handleUninstall = async (target: SkillReviewTarget) => {
+    if (uninstallingId) return;
+    setUninstallingId(target.identifier);
+    setFeedback(null);
+    try {
+      const res = await runSkillHubUninstall(target.name, targetProfile);
+      invalidateCommandsCatalogCache();
+      updatesCtrl.removeUpdateByName(target.name, target.identifier, targetProfile);
+      if (queryClient) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["skills"] }),
+          queryClient.invalidateQueries({ queryKey: ["skills-hub"] }),
+        ]);
+      }
+      setReviewTarget(null);
+      setFeedback({
+        tone: res.confirmed ? "success" : "warning",
+        text: res.confirmed
+          ? `已从档案「${targetProfile}」卸载「${target.title}」。`
+          : `「${target.title}」的卸载请求已提交，结果尚未确认，请稍后刷新查看。`,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "请稍后重试。";
+      setFeedback({
+        tone: "danger",
+        text: `卸载「${target.title}」失败：${detail}`,
+      });
+      throw error;
+    } finally {
+      setUninstallingId((current) => (current === target.identifier ? null : current));
     }
   };
 
@@ -214,7 +259,7 @@ function CnSkillsMarketPanelScoped({
         <div className={s.heroText}>
           <h1 className={s.heroTitle}>中文社区技能市场</h1>
           <p className={s.heroDesc}>
-            精选并经签名校验的中文社区技能，支持实时搜索与一键安装到当前档案。
+            精选并经签名校验的中文社区技能，点击任意技能即可先审查源码与静态安全扫描结果，再安装到当前档案。
           </p>
         </div>
         <div className={s.heroActions}>
@@ -390,13 +435,37 @@ function CnSkillsMarketPanelScoped({
               !isInstalled &&
               Boolean(nameOwners && Array.from(nameOwners).some((id) => id !== entry.identifier));
             const isInstallingThis = installingId === entry.identifier;
+            const updateEntry =
+              updatesCtrl.updatesByIdentifier.get(entry.identifier) ??
+              updatesCtrl.updatesByIdentifier.get(entry.name);
+            const hasUpdate = isInstalled && Boolean(updateEntry);
+
+            const openReview = () => {
+              setReviewTarget({
+                identifier: entry.identifier,
+                name: entry.name,
+                title,
+                description: summary,
+                source: entry.source || "cn-registry",
+                version: entry.version,
+                installedVersion: updateEntry?.installed_version ?? (isInstalled ? entry.version : undefined),
+                latestVersion: updateEntry?.latest_version ?? entry.version,
+                license: entry.license,
+                installed: isInstalled,
+                hasUpdate,
+                bundled: isBundled,
+                hasNameConflict: hasLocalNameConflict,
+                staleExpired,
+              });
+            };
 
             return (
               <article
                 key={entry.identifier}
-                className={s.card}
+                className={`${s.card} ${s.cardInteractive}`}
                 role="listitem"
                 data-testid={`cn-skill-card-${entry.name}`}
+                onClick={openReview}
               >
                 <div className={s.cardHead}>
                   <div className={s.cardTitleGroup}>
@@ -407,11 +476,22 @@ function CnSkillsMarketPanelScoped({
                       </span>
                     ) : null}
                   </div>
-                  <div className={s.cardAction}>
+                  <div className={s.cardAction} onClick={(e) => e.stopPropagation()}>
                     {isBundled ? (
                       <Badge tone="neutral" variant="soft" size="md">
                         已内置
                       </Badge>
+                    ) : hasUpdate ? (
+                      <Button
+                        type="button"
+                        variant="solid"
+                        tone="accent"
+                        size="sm"
+                        aria-label={`审查更新 ${title}`}
+                        onClick={openReview}
+                      >
+                        审查更新
+                      </Button>
                     ) : isInstalled ? (
                       <Badge tone="success" variant="soft" size="md">
                         <CtrlCheckIcon size={12} aria-hidden="true" />
@@ -430,16 +510,15 @@ function CnSkillsMarketPanelScoped({
                     ) : (
                       <Button
                         type="button"
-                        variant="solid"
-                        tone="accent"
+                        variant="outline"
                         size="sm"
                         loading={isInstallingThis}
                         disabled={!catalogConfirmed || staleExpired || Boolean(installingId)}
-                        leadingIcon={isInstallingThis ? undefined : <CtrlPlusIcon size={12} />}
-                        aria-label={`安装 ${title}`}
-                        onClick={() => void handleInstall(entry)}
+                        leadingIcon={isInstallingThis ? undefined : <SysShieldIcon size={12} />}
+                        aria-label={`审查并安装 ${title}`}
+                        onClick={openReview}
                       >
-                        {isInstallingThis ? "安装中…" : "安装"}
+                        {isInstallingThis ? "安装中…" : "审查并安装"}
                       </Button>
                     )}
                   </div>
@@ -474,6 +553,24 @@ function CnSkillsMarketPanelScoped({
       )}
 
       {renderExternalMarketplaces?.("secondary") ?? null}
+
+      <SkillReviewModal
+        open={Boolean(reviewTarget)}
+        target={reviewTarget}
+        profile={targetProfile}
+        installing={Boolean(reviewTarget && installingId === reviewTarget.identifier)}
+        checkingUpdates={updatesCtrl.checking}
+        updating={updatesCtrl.updating}
+        uninstalling={Boolean(reviewTarget && uninstallingId === reviewTarget.identifier)}
+        onClose={() => setReviewTarget(null)}
+        onInstall={(target) => handleInstall(target)}
+        onCheckUpdates={() => updatesCtrl.checkUpdates()}
+        onApplyUpdate={async () => {
+          await updatesCtrl.applyUpdates();
+          setReviewTarget(null);
+        }}
+        onUninstall={(target) => handleUninstall(target)}
+      />
     </div>
   );
 }

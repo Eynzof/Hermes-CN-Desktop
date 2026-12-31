@@ -6,6 +6,7 @@ import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpServer } from "@hermes/protocol";
+import * as transport from "@/lib/transport";
 import type {
   DiscoverLocalMcpResult,
   ResolveDiscoveredMcpResult,
@@ -19,6 +20,8 @@ const routeMocks = vi.hoisted(() => ({
   createMcpServer: vi.fn(),
   invalidateMcpServers: vi.fn().mockResolvedValue(undefined),
   serversByProfile: {} as Record<string, McpServer[]>,
+  useRealServersFullQuery: false,
+  removeMcpServer: vi.fn<(name: string, opts?: { onSuccess?: () => void }) => void>(),
   discover: vi.fn<(forceRefresh?: boolean) => Promise<DiscoverLocalMcpResult>>(),
   resolve: vi.fn<(ids: string[]) => Promise<ResolveDiscoveredMcpResult>>(),
 }));
@@ -31,9 +34,19 @@ vi.mock("@/hooks/use-mcp", async () => {
     ...actual,
     reloadMcp: (...args: unknown[]) => routeMocks.reloadMcp(...args),
     createMcpServer: (...args: unknown[]) => routeMocks.createMcpServer(...args),
-    useInvalidateMcpServers: () => routeMocks.invalidateMcpServers,
+    useInvalidateMcpServers: () => {
+      const realInvalidate = actual.useInvalidateMcpServers();
+      return () => {
+        routeMocks.invalidateMcpServers();
+        return routeMocks.useRealServersFullQuery ? realInvalidate() : Promise.resolve();
+      };
+    },
     useMcpServersFull: () => {
+      const realQuery = actual.useMcpServersFull();
       const profile = readAtom(profileAtom);
+      if (routeMocks.useRealServersFullQuery) {
+        return realQuery;
+      }
       const custom = routeMocks.serversByProfile[profile];
       return {
         data: custom ?? [
@@ -52,7 +65,11 @@ vi.mock("@/hooks/use-mcp", async () => {
       };
     },
     useAddMcpServer: () => ({ mutate: vi.fn(), isPending: false }),
-    useRemoveMcpServer: () => ({ mutate: vi.fn(), isPending: false }),
+    useRemoveMcpServer: () => ({
+      mutate: (name: string, opts?: { onSuccess?: () => void }) =>
+        routeMocks.removeMcpServer(name, opts),
+      isPending: false,
+    }),
     useSetMcpEnabled: () => ({ mutate: vi.fn(), isPending: false }),
     useTestMcpServer: () => ({ mutate: vi.fn(), isPending: false }),
   };
@@ -79,6 +96,8 @@ beforeEach(() => {
     enabled: true,
   });
   routeMocks.invalidateMcpServers.mockReset().mockResolvedValue(undefined);
+  routeMocks.useRealServersFullQuery = false;
+  routeMocks.removeMcpServer.mockReset();
   routeMocks.discover.mockReset();
   routeMocks.resolve.mockReset();
   for (const key of Object.keys(routeMocks.serversByProfile)) {
@@ -550,5 +569,171 @@ describe("McpRoute local MCP auto-discovery & checkbox import (H240)", () => {
       expect(settled.textContent).toContain("bad-srv（配置无效）");
       expect(settled.textContent).not.toContain("正在后台重新载入");
     });
+  });
+
+  it("opens per-server tool selector drawer from card button and unmounts cleanly on profile switch", async () => {
+    const { store } = renderMcpRoute("profile-a");
+
+    fireEvent.click(screen.getByRole("button", { name: /管理已启用工具/ }));
+    expect(await screen.findByTestId("mcp-tools-drawer")).toBeTruthy();
+
+    await act(async () => {
+      store.set(activeProfileAtom, "profile-b");
+    });
+
+    expect(screen.queryByTestId("mcp-tools-drawer")).toBeNull();
+    expect(screen.getByText("srv-b")).toBeTruthy();
+  });
+
+  it("P0-1: refreshes rich servers list when mcp-servers-full is invalidated after Zod mismatch and avoids first-save loading flash", async () => {
+    routeMocks.useRealServersFullQuery = true;
+
+    let serverState: Array<Record<string, unknown>> = [
+      {
+        name: "github",
+        transport: "http",
+        url: "https://api.githubcopilot.com/mcp/",
+        args: [],
+        env: {},
+        enabled: true,
+        tools: null,
+      },
+    ];
+    let richFetchCount = 0;
+
+    const fetchSpy = vi
+      .spyOn(transport, "fetchJSON")
+      .mockImplementation(async (_path, _opts, schema) => {
+        const raw = { servers: serverState };
+        if (schema) {
+          const parsed = schema.parse(raw);
+          // Track fetches that parsed through McpRichServersResponseSchema (dict tools allowed)
+          if (serverState.some((srv) => srv.tools && !Array.isArray(srv.tools))) {
+            richFetchCount += 1;
+          }
+          return parsed;
+        }
+        return raw;
+      });
+    const postSpy = vi.spyOn(transport, "postJSON").mockResolvedValue({
+      ok: true,
+      tools: [
+        {
+          name: "get_file",
+          description: "Read file",
+          schema_chars: 800,
+          annotations: { readOnlyHint: true },
+        },
+        {
+          name: "delete_file",
+          description: "Delete file",
+          schema_chars: 800,
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+      ],
+    });
+    const putSpy = vi.spyOn(transport, "putJSON").mockImplementation(async () => {
+      serverState = [
+        {
+          ...serverState[0]!,
+          tools: { include: null, exclude: ["delete_file"] },
+        },
+      ];
+      return { ok: true, name: "github", tools: { include: null, exclude: ["delete_file"] } };
+    });
+
+    try {
+      const { qc } = renderMcpRoute("default");
+      expect(await screen.findByText("github")).toBeTruthy();
+
+      // First save transitions Core response from tools: null -> tools: { exclude: [...] }
+      fireEvent.click(screen.getByRole("button", { name: /管理已启用工具/ }));
+      expect(await screen.findByTestId("mcp-tool-row-delete_file")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "仅保留只读工具" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+
+      // Wait for drawer to close; list must stay rendered without flashing LoadingState
+      await waitFor(() => expect(screen.queryByTestId("mcp-tools-drawer")).toBeNull());
+      expect(screen.queryByText("正在加载 MCP 服务…")).toBeNull();
+      expect(screen.getByText("github")).toBeTruthy();
+      await waitFor(() => expect(richFetchCount).toBeGreaterThanOrEqual(1));
+
+      // Now simulate subsequent mutation (e.g. OAuth / Add / Toggle / Delete) adding a server
+      // and invalidating ["mcp-servers-full"] only.
+      serverState = [
+        ...serverState,
+        {
+          name: "linear",
+          transport: "http",
+          url: "https://mcp.linear.app/sse",
+          args: [],
+          env: {},
+          enabled: true,
+          tools: null,
+        },
+      ];
+      await act(async () => {
+        await qc.invalidateQueries({ queryKey: ["mcp-servers-full"] });
+      });
+
+      // Rich list MUST refresh automatically and render the newly added "linear" server!
+      expect(await screen.findByText("linear")).toBeTruthy();
+    } finally {
+      fetchSpy.mockRestore();
+      postSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it("P1-3: clears cached tool summary and filter override when deleting a server", async () => {
+    routeMocks.serversByProfile.default = [
+      {
+        name: "github",
+        transport: "http",
+        url: "https://api.githubcopilot.com/mcp/",
+        args: [],
+        env: {},
+        enabled: true,
+      },
+    ];
+    routeMocks.removeMcpServer.mockImplementation((_name, opts) => {
+      opts?.onSuccess?.();
+    });
+    const postSpy = vi.spyOn(transport, "postJSON").mockResolvedValue({
+      ok: true,
+      tools: [
+        { name: "get_file", description: "Read", schema_chars: 400, annotations: { readOnlyHint: true } },
+        { name: "delete_file", description: "Delete", schema_chars: 400, annotations: { readOnlyHint: false } },
+      ],
+    });
+    const putSpy = vi.spyOn(transport, "putJSON").mockResolvedValue({
+      ok: true,
+      name: "github",
+      tools: { exclude: ["delete_file"] },
+    });
+
+    try {
+      renderMcpRoute("default");
+      fireEvent.click(screen.getByRole("button", { name: /管理已启用工具/ }));
+      expect(await screen.findByTestId("mcp-tool-row-delete_file")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "仅保留只读工具" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存生效" }));
+
+      expect(
+        await screen.findByRole("button", { name: "管理已启用工具（1/2）" }),
+      ).toBeTruthy();
+
+      // Delete "github" -> cached summary & filter override must be cleared cleanly
+      fireEvent.click(screen.getByRole("button", { name: "删除" }));
+      fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "管理已启用工具" })).toBeTruthy();
+      });
+      expect(screen.queryByRole("button", { name: "管理已启用工具（1/2）" })).toBeNull();
+    } finally {
+      postSpy.mockRestore();
+      putSpy.mockRestore();
+    }
   });
 });

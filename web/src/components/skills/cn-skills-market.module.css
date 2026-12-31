@@ -161,6 +161,16 @@
   min-width: 0;
 }
 
+.cardInteractive {
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.cardInteractive:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-soft);
+}
+
 .cardHead {
   display: flex;
   align-items: flex-start;

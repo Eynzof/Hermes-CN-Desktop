@@ -149,6 +149,29 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
           installed: { ...installed },
         };
       }
+      if (path.startsWith("/api/skills/hub/preview")) {
+        return {
+          name: "daily-brief",
+          identifier: "cn/daily-brief",
+          source: "cn-registry",
+          skill_md: "# 每日资讯速览",
+          files: ["SKILL.md"],
+        };
+      }
+      if (path.startsWith("/api/skills/hub/scan")) {
+        return {
+          name: "daily-brief",
+          identifier: "cn/daily-brief",
+          source: "cn-registry",
+          trust_level: "trusted",
+          verdict: "safe",
+          summary: "clean scan",
+          policy: "allow",
+          policy_reason: "Allowed",
+          findings: [],
+          severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+        };
+      }
       if (path.startsWith("/api/actions/skills-install-cn-daily-brief/status")) {
         return {
           name: "skills-install-cn-daily-brief",
@@ -211,9 +234,12 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
       );
     });
 
-    // One-click install calls POST /api/skills/hub/install and invalidates queries.
-    const installBtn = await screen.findByRole("button", { name: "安装 每日资讯速览" });
-    fireEvent.click(installBtn);
+    // Review-then-install opens modal (parallel preview + scan), then confirms via POST /api/skills/hub/install.
+    const reviewBtn = await screen.findByRole("button", { name: "审查并安装 每日资讯速览" });
+    fireEvent.click(reviewBtn);
+    expect(await screen.findByTestId("skill-review-modal")).toBeTruthy();
+    expect(await screen.findByText("静态安全扫描通过")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "确认安装" }));
     await waitFor(() => {
       expect(transportMocks.postJSON).toHaveBeenCalledTimes(1);
     });
@@ -256,6 +282,29 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
           installed: {},
         };
       }
+      if (path.startsWith("/api/skills/hub/preview")) {
+        return {
+          name: "broken-skill",
+          identifier: "cn/broken-skill",
+          source: "cn-registry",
+          skill_md: "# 异常技能",
+          files: ["SKILL.md"],
+        };
+      }
+      if (path.startsWith("/api/skills/hub/scan")) {
+        return {
+          name: "broken-skill",
+          identifier: "cn/broken-skill",
+          source: "cn-registry",
+          trust_level: "trusted",
+          verdict: "safe",
+          summary: "clean scan",
+          policy: "allow",
+          policy_reason: "Allowed",
+          findings: [],
+          severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+        };
+      }
       if (path.startsWith("/api/actions/skills-install-cn-broken/status")) {
         return {
           name: "skills-install-cn-broken",
@@ -273,10 +322,13 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
     });
 
     renderMarket();
-    const installBtn = await screen.findByRole("button", { name: "安装 异常技能" });
-    fireEvent.click(installBtn);
+    const reviewBtn = await screen.findByRole("button", { name: "审查并安装 异常技能" });
+    fireEvent.click(reviewBtn);
+    await screen.findByText("静态安全扫描通过");
+    fireEvent.click(screen.getByRole("button", { name: "确认安装" }));
 
-    expect(await screen.findByText(/安装「异常技能」失败：Not installed: checksum mismatch/)).toBeTruthy();
+    const errors = await screen.findAllByText(/安装「异常技能」失败：Not installed: checksum mismatch/);
+    expect(errors.length).toBeGreaterThanOrEqual(1);
   });
 
   it("shows stale_expired banner & disables install, and shows revoked warning banner without deleting files", async () => {
@@ -342,9 +394,9 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
     expect(revokedBanner.textContent).toContain("目录缓存已过期，待联网核验后自动停用");
     expect(revokedBanner.textContent).not.toContain("已自动停用（本地文件未删除）");
 
-    // Browse remains readable, while install button is disabled.
+    // Browse remains readable, while review/install button is disabled.
     const installBtn = (await screen.findByRole("button", {
-      name: "安装 缓存技能",
+      name: "审查并安装 缓存技能",
     })) as HTMLButtonElement;
     expect(installBtn.disabled).toBe(true);
     fireEvent.click(installBtn);
@@ -456,7 +508,7 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
 
     // Old profile's card MUST disappear immediately, no search for second may fire before sources completes, and zero POSTs occur!
     expect(screen.queryByText("首个档案技能")).toBeNull();
-    expect(screen.queryByRole("button", { name: "安装 首个档案技能" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "审查并安装 首个档案技能" })).toBeNull();
     const calledPaths = transportMocks.fetchJSON.mock.calls.map((call) => String(call[0]));
     expect(calledPaths.some((p) => p.startsWith("/api/skills/hub/search") && p.includes("profile=second"))).toBe(false);
     expect(transportMocks.postJSON).not.toHaveBeenCalled();
@@ -499,6 +551,29 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
           installed: { ...installed },
         };
       }
+      if (path.startsWith("/api/skills/hub/preview")) {
+        return {
+          name: "uncertain-skill",
+          identifier: "cn/uncertain-skill",
+          source: "cn-registry",
+          skill_md: "# 待确认技能",
+          files: ["SKILL.md"],
+        };
+      }
+      if (path.startsWith("/api/skills/hub/scan")) {
+        return {
+          name: "uncertain-skill",
+          identifier: "cn/uncertain-skill",
+          source: "cn-registry",
+          trust_level: "trusted",
+          verdict: "safe",
+          summary: "clean scan",
+          policy: "allow",
+          policy_reason: "Allowed",
+          findings: [],
+          severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+        };
+      }
       if (path.startsWith("/api/actions/skills-install-uncertain/status")) {
         if (statusMode === "null-exit") {
           return { name: "skills-install-uncertain", running: false, exit_code: null, lines: [] };
@@ -511,7 +586,9 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
 
     // Case 1: 404 status + empty installed -> warning, NOT 已安装
     const first = renderMarket();
-    fireEvent.click(await screen.findByRole("button", { name: "安装 待确认技能" }));
+    fireEvent.click(await screen.findByRole("button", { name: "审查并安装 待确认技能" }));
+    await screen.findByText("静态安全扫描通过");
+    fireEvent.click(screen.getByRole("button", { name: "确认安装" }));
     expect(await screen.findByText(/安装结果未确认，请稍后刷新查看/)).toBeTruthy();
     expect(screen.queryByText(/已安装「待确认技能」/)).toBeNull();
     first.unmount();
@@ -519,7 +596,9 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
     // Case 2: stopped action with exit_code: null + empty installed -> warning, NOT 已安装
     statusMode = "null-exit";
     const second = renderMarket();
-    fireEvent.click(await screen.findByRole("button", { name: "安装 待确认技能" }));
+    fireEvent.click(await screen.findByRole("button", { name: "审查并安装 待确认技能" }));
+    await screen.findByText("静态安全扫描通过");
+    fireEvent.click(screen.getByRole("button", { name: "确认安装" }));
     expect(await screen.findByText(/安装结果未确认，请稍后刷新查看/)).toBeTruthy();
     expect(screen.queryByText(/已安装「待确认技能」/)).toBeNull();
     second.unmount();
@@ -531,7 +610,9 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
       return { ok: true, pid: 3002, name: "skills-install-uncertain" };
     });
     renderMarket();
-    fireEvent.click(await screen.findByRole("button", { name: "安装 待确认技能" }));
+    fireEvent.click(await screen.findByRole("button", { name: "审查并安装 待确认技能" }));
+    await screen.findByText("静态安全扫描通过");
+    fireEvent.click(screen.getByRole("button", { name: "确认安装" }));
     expect(await screen.findByText(/已安装「待确认技能」/)).toBeTruthy();
   });
 
@@ -613,5 +694,141 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
     expect(screen.queryByTestId("cn-skills-market")).toBeNull();
     expect(screen.getByText("去哪找好用的技能？")).toBeTruthy();
     expect(transportMocks.fetchJSON).not.toHaveBeenCalled();
+  });
+
+  it("hard-blocks DANGEROUS skills in pre-install modal and supports two-step inline uninstall on installed skills", async () => {
+    const installed: Record<string, unknown> = {
+      "cn/installed-tool": { name: "installed-tool", identifier: "cn/installed-tool" },
+    };
+    transportMocks.fetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/skills/hub/sources")) {
+        return {
+          sources: [{ id: "cn-registry", available: true, count: 2, stale_expired: false, revoked: [] }],
+          index_available: false,
+          featured: [],
+          installed: { ...installed },
+        };
+      }
+      if (path.startsWith("/api/skills/hub/search")) {
+        return {
+          results: [
+            {
+              name: "danger-tool",
+              description: "Dangerous skill",
+              source: "cn-registry",
+              identifier: "cn/danger-tool",
+              trust_level: "community",
+              tags: [],
+              title_zh: "高危测试技能",
+              summary_zh: "用于验证高危硬拦阻",
+              category: "productivity",
+              bundled: false,
+              version: "0.1.0",
+              license: "MIT",
+              stale_expired: false,
+            },
+            {
+              name: "installed-tool",
+              description: "Installed skill",
+              source: "cn-registry",
+              identifier: "cn/installed-tool",
+              trust_level: "trusted",
+              tags: [],
+              title_zh: "已装可卸载技能",
+              summary_zh: "用于验证两步内联卸载",
+              category: "productivity",
+              bundled: false,
+              version: "1.0.0",
+              license: "MIT",
+              stale_expired: false,
+            },
+          ],
+          source_counts: { "cn-registry": 2 },
+          timed_out: [],
+          installed: { ...installed },
+        };
+      }
+      if (path.startsWith("/api/skills/hub/preview")) {
+        const parsed = new URL(path, "http://localhost");
+        const id = parsed.searchParams.get("identifier") ?? "";
+        return {
+          name: id.split("/").pop() ?? "tool",
+          identifier: id,
+          source: "cn-registry",
+          skill_md: "# Skill",
+          files: ["SKILL.md"],
+        };
+      }
+      if (path.startsWith("/api/skills/hub/scan")) {
+        const parsed = new URL(path, "http://localhost");
+        const id = parsed.searchParams.get("identifier") ?? "";
+        if (id === "cn/danger-tool") {
+          return {
+            name: "danger-tool",
+            identifier: id,
+            source: "cn-registry",
+            trust_level: "community",
+            verdict: "dangerous",
+            summary: "blocked",
+            policy: "block",
+            policy_reason: "Blocked",
+            findings: [
+              {
+                severity: "critical",
+                category: "exfiltration",
+                file: "SKILL.md",
+                line: 1,
+                description: "恶意读取私钥",
+              },
+            ],
+            severity_counts: { critical: 1, high: 0, medium: 0, low: 0 },
+          };
+        }
+        return {
+          name: "installed-tool",
+          identifier: id,
+          source: "cn-registry",
+          trust_level: "trusted",
+          verdict: "safe",
+          summary: "clean",
+          policy: "allow",
+          policy_reason: "Allowed",
+          findings: [],
+          severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+        };
+      }
+      if (path.startsWith("/api/actions/skills-uninstall-installed-tool/status")) {
+        return { name: "skills-uninstall-installed-tool", running: false, exit_code: 0, lines: ["Removed"] };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    transportMocks.postJSON.mockResolvedValueOnce({
+      ok: true,
+      pid: 4001,
+      name: "skills-uninstall-installed-tool",
+    });
+
+    renderMarket({ profileOverride: "work" });
+
+    // 1. Dangerous skill is hard-blocked
+    fireEvent.click(await screen.findByRole("button", { name: "审查并安装 高危测试技能" }));
+    expect(await screen.findByTestId("skill-hard-block-notice")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /确认安装|仍要安装/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "放弃安装" }));
+    expect(transportMocks.postJSON).not.toHaveBeenCalled();
+
+    // 2. Installed card opens review modal -> two-step inline uninstall calls POST /api/skills/hub/uninstall
+    fireEvent.click(screen.getByTestId("cn-skill-card-installed-tool"));
+    expect(await screen.findByTestId("skill-review-modal")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "卸载技能" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认卸载" }));
+    await waitFor(() => {
+      expect(transportMocks.postJSON).toHaveBeenCalledWith(
+        "/api/skills/hub/uninstall?profile=work",
+        { name: "installed-tool", profile: "work" },
+        expect.anything(),
+      );
+    });
+    expect(await screen.findByText(/已从档案「work」卸载「已装可卸载技能」/)).toBeTruthy();
   });
 });

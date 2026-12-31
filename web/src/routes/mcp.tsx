@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useStore } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
@@ -11,9 +12,10 @@ import {
   SysSuccessIcon,
   SysWarnIcon,
 } from "@hermes/icons";
-import type { McpServer, McpTestResult } from "@hermes/protocol";
+import type { McpTestResult } from "@hermes/protocol";
 import {
   reloadMcp,
+  useInvalidateMcpServers,
   useLocalMcpDiscovery,
   useMcpServersFull,
   useSetMcpEnabled,
@@ -27,13 +29,27 @@ import {
   McpDiscoveryBanner,
   McpDiscoveryImportDialog,
   McpServerCard,
+  McpToolsDrawer,
   type McpAddDialogInitialValues,
   type McpBatchImportSummary,
 } from "@/components/mcp";
 import { errText } from "@/components/mcp/parse";
+import drawerStyles from "@/components/mcp/mcp-tools-drawer.module.css";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { ErrorHintsCard } from "@/components/remote-config/error-hints-card";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import {
+  buildInitialToolDraftMap,
+  computeMcpToolsStats,
+  formatTokenCount,
+  isMcpToolsSchemaError,
+  normalizeMcpToolFilter,
+  useMcpServersRich,
+  type McpRichServer,
+  type McpRichToolInfo,
+  type McpServerToolSummary,
+  type NormalizedMcpToolFilter,
+} from "@/lib/mcp-tools";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
@@ -99,21 +115,71 @@ function McpRouteInner({ profile }: { profile: string }) {
     [store],
   );
 
+  const queryClient = useContext(QueryClientContext);
   const serversQuery = useMcpServersFull();
+  const invalidateMcpServers = useInvalidateMcpServers();
+  const isToolsSchemaMismatch =
+    serversQuery.isError && isMcpToolsSchemaError(serversQuery.error);
+  const richServersQuery = useMcpServersRich(profile, isToolsSchemaMismatch);
   const discovery = useLocalMcpDiscovery();
   const setEnabled = useSetMcpEnabled();
   const testMut = useTestMcpServer();
 
+  const syncRichQueuedRef = useRef(false);
+  const refreshRichServers = useCallback(() => {
+    if (!queryClient || syncRichQueuedRef.current) return;
+    syncRichQueuedRef.current = true;
+    queueMicrotask(() => {
+      syncRichQueuedRef.current = false;
+      if (!mountedRef.current) return;
+      void queryClient.invalidateQueries({ queryKey: ["mcp-servers-rich", profile] });
+    });
+  }, [profile, queryClient]);
+
+  useEffect(() => {
+    if (!queryClient) return;
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (!mountedRef.current) return;
+      const key = event.query.queryKey;
+      if (!Array.isArray(key) || key[0] !== "mcp-servers-full") return;
+      if (key.length > 1 && key[1] !== profile) return;
+      // Note: TanStack Query v5 keeps `state.isInvalidated === true` across failed
+      // refetches (ZodError), so subsequent `invalidateQueries(["mcp-servers-full"])`
+      // calls skip `"invalidate"` and go straight to `"fetch"`. Listening to both
+      // (coalesced via microtask) guarantees `["mcp-servers-rich", profile]` always refreshes.
+      if (
+        event.type === "removed" ||
+        (event.type === "updated" &&
+          (event.action.type === "invalidate" ||
+            event.action.type === "fetch" ||
+            event.action.type === "success"))
+      ) {
+        refreshRichServers();
+      }
+    });
+  }, [profile, queryClient, refreshRichServers]);
+
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [drawerServerName, setDrawerServerName] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [discoveryDismissed, setDiscoveryDismissed] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, McpTestResult>>({});
+  const [toolsByServer, setToolsByServer] = useState<Record<string, McpRichToolInfo[]>>({});
+  const [toolFilterOverrides, setToolFilterOverrides] = useState<
+    Record<string, NormalizedMcpToolFilter>
+  >({});
   const [testingName, setTestingName] = useState<string | null>(null);
   const [togglingName, setTogglingName] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const reloadSeqRef = useRef(0);
 
-  const servers = serversQuery.data ?? [];
+  const servers: McpRichServer[] = useMemo(
+    () => (isToolsSchemaMismatch ? (richServersQuery.data ?? []) : (serversQuery.data ?? [])),
+    [isToolsSchemaMismatch, richServersQuery.data, serversQuery.data],
+  );
+  const serversReady = isToolsSchemaMismatch
+    ? Boolean(richServersQuery.data)
+    : Boolean(serversQuery.data);
   const existingNames = useMemo(() => servers.map((srv) => srv.name), [servers]);
   const existingNameSet = useMemo(() => new Set(existingNames), [existingNames]);
   const unimportedCandidates = useMemo(
@@ -127,13 +193,55 @@ function McpRouteInner({ profile }: { profile: string }) {
     if (!focusedFound) return;
     document.querySelector('[data-focused="true"]')?.scrollIntoView({ block: "center" });
   }, [focused, focusedFound]);
-  const isError = serversQuery.isError;
-  const isLoading = serversQuery.isLoading;
+  const isError = isToolsSchemaMismatch ? richServersQuery.isError : serversQuery.isError;
+  const isLoading =
+    serversQuery.isLoading ||
+    (isToolsSchemaMismatch &&
+      !richServersQuery.data &&
+      (richServersQuery.isLoading || (!richServersQuery.isFetched && !richServersQuery.isError)));
+  const loadError = isToolsSchemaMismatch ? richServersQuery.error : serversQuery.error;
   const enabledCount = servers.filter((srv) => srv.enabled).length;
+
+  const toolSummaryByServer = useMemo(() => {
+    const map: Record<string, McpServerToolSummary> = {};
+    for (const srv of servers) {
+      const filter = toolFilterOverrides[srv.name] ?? normalizeMcpToolFilter(srv);
+      const cachedTools = toolsByServer[srv.name];
+      if (cachedTools && cachedTools.length > 0) {
+        const draft = buildInitialToolDraftMap(cachedTools, filter);
+        const st = computeMcpToolsStats(cachedTools, draft);
+        map[srv.name] = {
+          total: st.total,
+          enabledCount: st.enabledCount,
+          disabledCount: st.disabledCount,
+          activeTokens: st.activeTokens,
+          savedTokens: st.savedTokens,
+          filter,
+        };
+      } else {
+        map[srv.name] = { filter };
+      }
+    }
+    return map;
+  }, [servers, toolFilterOverrides, toolsByServer]);
+
+  const totalSavedTokens = useMemo(() => {
+    let saved = 0;
+    for (const srv of servers) {
+      if (!srv.enabled) continue;
+      saved += toolSummaryByServer[srv.name]?.savedTokens ?? 0;
+    }
+    return saved;
+  }, [servers, toolSummaryByServer]);
+
+  const drawerServer = useMemo(
+    () => (drawerServerName ? (servers.find((srv) => srv.name === drawerServerName) ?? null) : null),
+    [drawerServerName, servers],
+  );
 
   const sub = isError
     ? "读取失败"
-    : serversQuery.data
+    : serversReady
       ? `已启用 ${enabledCount} / ${servers.length}`
       : isLoading
         ? "加载中…"
@@ -208,7 +316,7 @@ function McpRouteInner({ profile }: { profile: string }) {
     }
   };
 
-  const handleToggle = (server: McpServer) => {
+  const handleToggle = (server: McpRichServer) => {
     const startGen = getProfileSwitchGeneration();
     const next = !server.enabled;
     setTogglingName(server.name);
@@ -217,6 +325,7 @@ function McpRouteInner({ profile }: { profile: string }) {
       {
         onSuccess: () => {
           if (!isScopeActive(startGen)) return;
+          refreshRichServers();
           void runReload(`已${next ? "启用" : "停用"} ${server.name}`);
         },
         onError: (err) => {
@@ -230,13 +339,20 @@ function McpRouteInner({ profile }: { profile: string }) {
     );
   };
 
-  const handleTest = (server: McpServer) => {
+  const handleTest = (server: McpRichServer) => {
     const startGen = getProfileSwitchGeneration();
     setTestingName(server.name);
     testMut.mutate(server.name, {
       onSuccess: (res) => {
         if (!isScopeActive(startGen)) return;
         setTestResults((prev) => ({ ...prev, [server.name]: res }));
+        if (res.ok && res.tools.length > 0) {
+          setToolsByServer((prev) =>
+            prev[server.name]?.some((t) => typeof t.schema_chars === "number")
+              ? prev
+              : { ...prev, [server.name]: res.tools },
+          );
+        }
         if (!res.ok) setNotice({ tone: "err", text: `${server.name}：${res.error ?? "连接失败"}` });
       },
       onError: (err) => {
@@ -253,7 +369,7 @@ function McpRouteInner({ profile }: { profile: string }) {
 
   const showDiscoveryBanner =
     !isError &&
-    Boolean(serversQuery.data) &&
+    serversReady &&
     discovery.enabled &&
     !discoveryDismissed &&
     unimportedCandidates.length > 0;
@@ -352,24 +468,33 @@ function McpRouteInner({ profile }: { profile: string }) {
       <div className={s.sectionHead}>
         <ImGatewayIcon size={16} />
         <span className={s.sectionTitle}>我的 MCP 服务</span>
-        {!isError && serversQuery.data && (
+        {!isError && serversReady && (
           <span className={s.sectionCount}>{servers.length}</span>
         )}
+        {!isError && totalSavedTokens > 0 ? (
+          <span className={drawerStyles.sectionSummary}>
+            已启用服务合计每次对话节省约 <strong>{formatTokenCount(totalSavedTokens)} Token</strong>
+          </span>
+        ) : null}
       </div>
 
       {isError ? (
         <div className={s.errorState}>
           <strong>MCP 服务读取失败。</strong>
           <p>
-            {serversQuery.error instanceof Error ? serversQuery.error.message : "未知错误"}
+            {loadError instanceof Error ? loadError.message : "未知错误"}
             。通常重启一下内核就能解决。
           </p>
-          <Button variant="outline" size="sm" onClick={() => void serversQuery.refetch()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void (isToolsSchemaMismatch ? richServersQuery.refetch() : serversQuery.refetch())}
+          >
             重试
           </Button>
           <ErrorHintsCard
             source="mcp"
-            message={serversQuery.error instanceof Error ? serversQuery.error.message : ""}
+            message={loadError instanceof Error ? loadError.message : ""}
           />
         </div>
       ) : isLoading ? (
@@ -387,9 +512,12 @@ function McpRouteInner({ profile }: { profile: string }) {
               key={`${profile}:${server.name}`}
               server={server}
               focused={server.name === focused}
+              selected={drawerServerName === server.name}
+              toolSummary={toolSummaryByServer[server.name]}
               result={testResults[server.name]}
               testing={testingName === server.name}
               toggling={togglingName === server.name}
+              onManageTools={() => setDrawerServerName(server.name)}
               onTest={() => handleTest(server)}
               reloading={reloading}
               onToggle={() => handleToggle(server)}
@@ -403,13 +531,54 @@ function McpRouteInner({ profile }: { profile: string }) {
         onPrefillRemote={(initialValues) => setEditor({ kind: "add", initialValues })}
       />
 
+      <McpToolsDrawer
+        open={Boolean(drawerServer)}
+        server={drawerServer}
+        profile={profile}
+        initialTools={drawerServer ? toolsByServer[drawerServer.name] : undefined}
+        initialFilter={drawerServer ? toolSummaryByServer[drawerServer.name]?.filter : undefined}
+        onClose={() => setDrawerServerName(null)}
+        onToolsLoaded={(name, loadedTools) => {
+          setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
+        }}
+        onSaved={(name, nextFilter, loadedTools, stats) => {
+          const nextToolsField =
+            nextFilter.mode === "include"
+              ? { include: nextFilter.include, exclude: null }
+              : nextFilter.mode === "exclude"
+                ? { include: null, exclude: nextFilter.exclude }
+                : null;
+          if (queryClient && servers.length > 0) {
+            queryClient.setQueryData<McpRichServer[]>(
+              ["mcp-servers-rich", profile],
+              servers.map((srv) =>
+                srv.name === name ? { ...srv, tools: nextToolsField } : srv,
+              ),
+            );
+          }
+          setToolFilterOverrides((prev) => ({ ...prev, [name]: nextFilter }));
+          setToolsByServer((prev) => ({ ...prev, [name]: loadedTools }));
+          setDrawerServerName(null);
+          void invalidateMcpServers();
+          refreshRichServers();
+          const msg =
+            stats.savedTokens > 0
+              ? `已保存 ${name} 工具配置（启用 ${stats.enabledCount}/${stats.total}），每次新对话预计节省约 ${formatTokenCount(stats.savedTokens)} Token`
+              : `已保存 ${name} 工具配置，当前全部 ${stats.total} 个工具均已启用`;
+          void runReload(msg);
+        }}
+      />
+
       {editor?.kind === "add" && (
         <McpAddDialog
           key={editor.initialValues?.url ?? "manual"}
           existingNames={existingNames}
           initialValues={editor.initialValues}
           onClose={() => setEditor(null)}
-          onSaved={() => runReload("服务已添加")}
+          onSaved={() => {
+            refreshRichServers();
+            void runReload("服务已添加");
+          }}
         />
       )}
       {editor?.kind === "import" && (
@@ -421,6 +590,7 @@ function McpRouteInner({ profile }: { profile: string }) {
           onClose={() => setEditor(null)}
           onImported={(summary) => {
             setDiscoveryDismissed(true);
+            refreshRichServers();
             const { tone, text } = formatImportNotice(summary);
             void runReload(text, tone, { showImmediate: true });
           }}
@@ -431,12 +601,27 @@ function McpRouteInner({ profile }: { profile: string }) {
           name={editor.name}
           onClose={() => setEditor(null)}
           onDeleted={() => {
+            const deletedName = editor.name;
             setTestResults((prev) => {
               const next = { ...prev };
-              delete next[editor.name];
+              delete next[deletedName];
               return next;
             });
-            void runReload(`已删除 ${editor.name}`);
+            setToolsByServer((prev) => {
+              if (!(deletedName in prev)) return prev;
+              const next = { ...prev };
+              delete next[deletedName];
+              return next;
+            });
+            setToolFilterOverrides((prev) => {
+              if (!(deletedName in prev)) return prev;
+              const next = { ...prev };
+              delete next[deletedName];
+              return next;
+            });
+            setDrawerServerName((current) => (current === deletedName ? null : current));
+            refreshRichServers();
+            void runReload(`已删除 ${deletedName}`);
           }}
         />
       )}

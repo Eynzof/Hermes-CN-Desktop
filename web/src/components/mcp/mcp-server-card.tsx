@@ -1,28 +1,39 @@
 import { useMcpOAuth } from "@/hooks/use-mcp-oauth";
 import { useConfirm } from "@/lib/use-confirm";
 import { Badge, Button } from "@hermes/shared-ui";
-import { AiTurboIcon, ChatDeleteIcon, SysPowerIcon } from "@hermes/icons";
-import type { McpServer, McpTestResult } from "@hermes/protocol";
+import { AiTurboIcon, ChatDeleteIcon, SysPowerIcon, UiSlidersIcon } from "@hermes/icons";
+import type { McpTestResult } from "@hermes/protocol";
+import {
+  formatTokenCount,
+  type McpRichServer,
+  type McpServerToolSummary,
+} from "@/lib/mcp-tools";
 import { transportTone } from "./parse";
 import s from "./mcp.module.css";
 
 export function McpServerCard({
   server,
   focused = false,
+  selected = false,
+  toolSummary,
   result,
   testing,
   reloading,
   toggling,
+  onManageTools,
   onTest,
   onToggle,
   onDelete,
 }: {
-  server: McpServer;
+  server: McpRichServer;
   focused?: boolean;
+  selected?: boolean;
+  toolSummary?: McpServerToolSummary;
   result?: McpTestResult;
   testing: boolean;
   reloading: boolean;
   toggling: boolean;
+  onManageTools?: () => void;
   onTest: () => void;
   onToggle: () => void;
   onDelete: () => void;
@@ -39,8 +50,22 @@ export function McpServerCard({
       ? server.url ?? "—"
       : [server.command, ...(server.args ?? [])].filter(Boolean).join(" ") || "—";
 
+  const hasProbedTools =
+    typeof toolSummary?.total === "number" && toolSummary.total > 0;
+  const manageToolsLabel = hasProbedTools
+    ? `管理已启用工具（${toolSummary!.enabledCount}/${toolSummary!.total}）`
+    : toolSummary?.filter.mode === "exclude" && toolSummary.filter.exclude.length > 0
+      ? `管理已启用工具（已屏蔽 ${toolSummary.filter.exclude.length}）`
+      : toolSummary?.filter.mode === "include"
+        ? `管理已启用工具（仅开 ${toolSummary.filter.include.length}）`
+        : "管理已启用工具";
+
   return (
-    <div className={`${s.card} ${!server.enabled ? s.cardDisabled : ""}`} data-focused={focused ? "true" : undefined}>
+    <div
+      className={`${s.card} ${!server.enabled ? s.cardDisabled : ""}`}
+      data-focused={focused ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
+    >
       <div className={s.cardMain}>
         <div className={s.cardHead}>
           <span className={s.cardName}>{server.name}</span>
@@ -70,6 +95,36 @@ export function McpServerCard({
           {isPluginManaged && <span>{pluginHint}</span>}
         </div>
 
+        {toolSummary && (hasProbedTools || toolSummary.filter.mode !== "all") ? (
+          <div className={s.toolStrip}>
+            {hasProbedTools ? (
+              <>
+                <span className={s.footprintPill}>
+                  工具上下文约 {formatTokenCount(toolSummary.activeTokens ?? 0)} Token / 次
+                </span>
+                {server.enabled &&
+                (toolSummary.disabledCount ?? 0) > 0 &&
+                (toolSummary.savedTokens ?? 0) > 0 ? (
+                  <span className={s.savingPill}>
+                    <span className={s.savingDot} aria-hidden="true" />
+                    已屏蔽 {toolSummary.disabledCount} 项，每次对话省约{" "}
+                    {formatTokenCount(toolSummary.savedTokens ?? 0)} Token
+                  </span>
+                ) : null}
+              </>
+            ) : toolSummary.filter.mode === "exclude" && toolSummary.filter.exclude.length > 0 ? (
+              <span className={s.savingPill}>
+                <span className={s.savingDot} aria-hidden="true" />
+                已屏蔽 {toolSummary.filter.exclude.length} 项工具
+              </span>
+            ) : toolSummary.filter.mode === "include" ? (
+              <span className={s.footprintPill}>
+                仅启用 {toolSummary.filter.include.length} 项工具
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         {oauth.message && <p role="status">{oauth.message}</p>}
         {result && (
           result.ok ? (
@@ -90,6 +145,17 @@ export function McpServerCard({
       </div>
 
       <div className={s.cardActions}>
+        {onManageTools ? (
+          <Button
+            size="sm"
+            variant="outline"
+            leadingIcon={<UiSlidersIcon size={12} />}
+            disabled={reloading}
+            onClick={onManageTools}
+          >
+            {manageToolsLabel}
+          </Button>
+        ) : null}
         {server.transport === "http" && server.auth !== "header" && (
           oauth.authorizing ? (
             <Button size="sm" variant="outline" onClick={() => void oauth.cancel()}>取消授权</Button>
