@@ -5,11 +5,14 @@ import { LoadingIndicator } from "@hermes/shared-ui";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import {
   closePreviewModalAtom,
+  isSafeRasterImageDataUrl,
   openPreviewModalAtom,
   syncPreviewModalItemsAtom,
   type PreviewItem,
 } from "@/features/preview";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { fileNameFromPath, isImagePath } from "@/lib/composer-prompt";
+import { isSafeLocalRevealPath } from "@/lib/markdown-local-path";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { reasoningEffortShortLabel, type ReasoningEffort } from "@/lib/reasoning-effort";
 import { readAttachmentDataUrl } from "@/lib/transport";
@@ -266,6 +269,7 @@ export function AttachmentTray({
   pastedTexts,
   onExpandPastedText,
   onRemovePastedText,
+  ownerProfile,
 }: {
   attachments: ComposerAttachment[];
   onRemove: (id: string) => void;
@@ -273,8 +277,11 @@ export function AttachmentTray({
   pastedTexts?: readonly PastedTextAttachment[];
   onExpandPastedText?: (id: string) => void;
   onRemovePastedText?: (id: string) => void;
+  ownerProfile?: string;
 }) {
   const trayOriginKey = `composer-tray:${useId()}`;
+  const activeProfile = useActiveProfileName();
+  const resolvedOwnerProfile = ownerProfile?.trim() || activeProfile?.trim() || "default";
   const openModal = useSetAtom(openPreviewModalAtom);
   const syncModalItems = useSetAtom(syncPreviewModalItemsAtom);
   const closeModal = useSetAtom(closePreviewModalAtom);
@@ -283,8 +290,19 @@ export function AttachmentTray({
     typeof window !== "undefined" && typeof window.hermesDesktop?.readAttachmentDataUrl === "function";
 
   // Resolve pre-send desktop image thumbnails via PR #1136 attachment capability grants.
+  // Component-level mountedRef + activeKeysRef keep in-flight reads alive across
+  // React StrictMode double-effects and concurrent attachment appends.
   const [resolvedPathPreviews, setResolvedPathPreviews] = useState<Record<string, string>>({});
   const requestedKeysRef = useRef<Set<string>>(new Set());
+  const activeKeysRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const activeKeys = new Set<string>();
@@ -298,6 +316,8 @@ export function AttachmentTray({
         pending.push({ cacheKey, path: item.path });
       }
     }
+
+    activeKeysRef.current = activeKeys;
 
     for (const key of Array.from(requestedKeysRef.current)) {
       if (!activeKeys.has(key)) requestedKeysRef.current.delete(key);
@@ -314,21 +334,18 @@ export function AttachmentTray({
     });
 
     if (!pending.length) return;
-    let active = true;
     for (const entry of pending) {
       requestedKeysRef.current.add(entry.cacheKey);
       void readAttachmentDataUrl(entry.path)
         .then((dataUrl) => {
-          if (!active || !dataUrl) return;
+          if (!mountedRef.current || !activeKeysRef.current.has(entry.cacheKey)) return;
+          if (!isSafeRasterImageDataUrl(dataUrl)) return;
           setResolvedPathPreviews((prev) =>
             prev[entry.cacheKey] === dataUrl ? prev : { ...prev, [entry.cacheKey]: dataUrl },
           );
         })
         .catch(() => {});
     }
-    return () => {
-      active = false;
-    };
   }, [attachments, canReadDesktopAttachment]);
 
   const previewableImages = useMemo<Array<{ attachment: ComposerAttachment; item: PreviewItem; thumbUrl?: string }>>(() => {
@@ -347,7 +364,7 @@ export function AttachmentTray({
           title: att.name,
           fileName: att.name,
           mimeType: att.mimeType,
-          ownerProfile: "default",
+          ownerProfile: resolvedOwnerProfile,
           category: "image",
           source: {
             kind: "composer",
@@ -358,12 +375,13 @@ export function AttachmentTray({
             mimeType: att.mimeType,
             size: att.size,
           },
-          onRevealPath: att.source === "path" ? att.path : undefined,
+          onRevealPath:
+            att.source === "path" && att.path && isSafeLocalRevealPath(att.path) ? att.path : undefined,
         },
       });
     }
     return out;
-  }, [attachments, canReadDesktopAttachment, resolvedPathPreviews]);
+  }, [attachments, canReadDesktopAttachment, resolvedOwnerProfile, resolvedPathPreviews]);
 
   // Keep global modal in sync when attachments change or are removed (never ghost-reopen).
   useEffect(() => {

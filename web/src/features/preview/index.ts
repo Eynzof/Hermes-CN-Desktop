@@ -2,6 +2,7 @@ export {
   clampGalleryIndex,
   derivePreviewDownloadFilename,
   inferPreviewCategoryFromName,
+  isSafeRasterImageDataUrl,
   resolvePreviewImageSrc,
   type PreviewContentCategory,
   type PreviewGalleryContext,
@@ -69,4 +70,6 @@ export {
   savePreviewImage,
   useOriginalImageCopy,
   type ImageCopyState,
+  type ImageSaveState,
+  type SavePreviewImageResult,
 } from "./image-actions";

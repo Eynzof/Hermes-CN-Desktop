@@ -12,6 +12,15 @@ import { downloadExternalImageFile, fetchMediaDataUrl, readAttachmentDataUrl } f
 import { derivePreviewDownloadFilename, resolvePreviewImageSrc, type PreviewItem } from "./model";
 
 export type ImageCopyState = "idle" | "copying" | "copied" | "error";
+export type ImageSaveState = "idle" | "saving" | "saved" | "error";
+
+export interface SavePreviewImageResult {
+  status: "saved" | "canceled" | "error";
+  error?: string;
+}
+
+const LOOPBACK_ARTIFACT_GRANT_RE = /^http:\/\/127\.0\.0\.1:\d+\/p\//i;
+const LOOPBACK_SANDBOX_URL_RE = /^http:\/\/127\.0\.0\.1:\d+\/(?:p|w)\//i;
 
 export function hasActiveTextSelection(): boolean {
   const sel = typeof window !== "undefined" ? window.getSelection?.() : null;
@@ -26,12 +35,7 @@ export function hasActiveTextSelection(): boolean {
 export function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    (target as HTMLElement).isContentEditable
-  );
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target as HTMLElement).isContentEditable;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -80,8 +84,7 @@ function parseBase64DataUrl(dataUrl: string): { base64: string; mimeType: string
   }
   try {
     const decoded = decodeURIComponent(payload);
-    const bytes = new TextEncoder().encode(decoded);
-    return { base64: bytesToBase64(bytes), mimeType };
+    return { base64: bytesToBase64(new TextEncoder().encode(decoded)), mimeType };
   } catch {
     return null;
   }
@@ -103,30 +106,16 @@ export function buildCopySourceForPreviewItem(
     };
   }
   if (item.source.kind === "composer") {
-    return {
-      src,
-      blob: item.source.file ?? null,
-      profile: item.ownerProfile,
-      imgElement,
-    };
+    return { src, blob: item.source.file ?? null, profile: item.ownerProfile, imgElement };
   }
   if (item.source.kind === "artifact") {
     const artifact: TrustedArtifactTarget | null =
       item.source.slug && item.source.version && item.source.path
         ? { slug: item.source.slug, version: item.source.version, path: item.source.path }
         : null;
-    return {
-      src,
-      artifact,
-      profile: item.ownerProfile,
-      imgElement,
-    };
+    return { src, artifact, profile: item.ownerProfile, imgElement };
   }
-  return {
-    src,
-    profile: item.ownerProfile,
-    imgElement,
-  };
+  return { src, profile: item.ownerProfile, imgElement };
 }
 
 export function useOriginalImageCopy(input: {
@@ -223,7 +212,7 @@ async function resolveExportPayload(
   resolvedSrc: string | undefined,
   imgElement: HTMLImageElement | null,
 ): Promise<{ base64: string; mimeType: string } | null> {
-  const src = resolvedSrc ?? resolvePreviewImageSrc(item) ?? "";
+  const src = (resolvedSrc ?? resolvePreviewImageSrc(item) ?? "").trim();
   if (src.startsWith("data:")) {
     return parseBase64DataUrl(src);
   }
@@ -250,36 +239,40 @@ async function resolveExportPayload(
     return parseBase64DataUrl(dataUrl);
   }
 
+  // Artifact branch is strictly fail-closed: never fall through to external
+  // downloaders or canvas fallback on missing/expired grants or profile mismatch.
   if (item.source.kind === "artifact") {
-    let route =
+    let owner = item.ownerProfile?.trim() || "";
+    let sandboxInfo = null;
+    if (LOOPBACK_ARTIFACT_GRANT_RE.test(src)) {
+      sandboxInfo = lookupArtifactGrant(src);
+      if (!sandboxInfo?.profile || (owner && sandboxInfo.profile !== owner)) {
+        return null;
+      }
+      owner = sandboxInfo.profile;
+    }
+    const route =
       item.source.slug && item.source.version && item.source.path
         ? { slug: item.source.slug, version: item.source.version, path: item.source.path }
-        : null;
-    let owner = item.ownerProfile;
-    if (!route && src) {
-      const sandboxInfo = /^http:\/\/127\.0\.0\.1:\d+\/p\//.test(src)
-        ? lookupArtifactGrant(src)
-        : null;
-      if (sandboxInfo?.profile) owner = sandboxInfo.profile;
-      route = parseArtifactFileRoute(src, { sandboxInfo });
+        : src
+          ? parseArtifactFileRoute(src, { sandboxInfo })
+          : null;
+    if (!route) return null;
+    const content = await getArtifactContent(route.slug, route.version, route.path, owner || undefined);
+    if (content.encoding === "base64" && content.content) {
+      return { base64: content.content, mimeType: content.mime_type || item.mimeType || "image/png" };
     }
-    if (route) {
-      const content = await getArtifactContent(route.slug, route.version, route.path, owner);
-      if (content.encoding === "base64" && content.content) {
-        return {
-          base64: content.content,
-          mimeType: content.mime_type || item.mimeType || "image/png",
-        };
-      }
-    }
+    return null;
+  }
+
+  // Never forward loopback capability URLs (/p/ or /w/) to the external downloader.
+  if (LOOPBACK_SANDBOX_URL_RE.test(src)) {
+    return null;
   }
 
   if (/^https?:\/\//i.test(src)) {
     const file = await downloadExternalImageFile(src);
-    return {
-      base64: await blobToBase64(file),
-      mimeType: file.type || item.mimeType || "image/png",
-    };
+    return { base64: await blobToBase64(file), mimeType: file.type || item.mimeType || "image/png" };
   }
 
   if (imgElement && imgElement.complete && imgElement.naturalWidth > 0 && typeof document !== "undefined") {
@@ -300,22 +293,96 @@ export async function savePreviewImage(
   item: PreviewItem,
   resolvedSrc: string | undefined,
   imgElement: HTMLImageElement | null,
-): Promise<boolean> {
+): Promise<SavePreviewImageResult> {
   if (item.onSaveAs) {
-    await item.onSaveAs();
-    return true;
+    try {
+      await item.onSaveAs();
+      return { status: "saved" };
+    } catch {
+      const msg = "保存图片失败，请稍后重试";
+      emitFileExportError(msg);
+      return { status: "error", error: msg };
+    }
   }
   try {
     const payload = await resolveExportPayload(item, resolvedSrc, imgElement);
     if (!payload) {
-      emitFileExportError("当前图片暂不支持直接保存");
-      return false;
+      const msg = "当前图片授权已失效或暂不支持直接保存";
+      emitFileExportError(msg);
+      return { status: "error", error: msg };
     }
     const filename = derivePreviewDownloadFilename(item, payload.mimeType);
     const saved = await saveExportFile(filename, payload.base64, payload.mimeType);
-    return Boolean(saved);
+    return saved ? { status: "saved" } : { status: "canceled" };
   } catch {
-    emitFileExportError("保存图片失败，请稍后重试");
-    return false;
+    const msg = "保存图片失败，请稍后重试";
+    emitFileExportError(msg);
+    return { status: "error", error: msg };
   }
+}
+
+export function usePreviewImageSave(input: {
+  item: PreviewItem;
+  resolvedSrc: string | undefined;
+  imgRef: { current: HTMLImageElement | null };
+}) {
+  const { item, resolvedSrc, imgRef } = input;
+  const [saveState, setSaveState] = useState<ImageSaveState>("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    seqRef.current += 1;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setSaveState("idle");
+    setSaveError(null);
+  }, [item.id]);
+
+  const handleSaveAs = useCallback(async () => {
+    if (saveState === "saving") return;
+    const seq = (seqRef.current += 1);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setSaveState("saving");
+    setSaveError(null);
+    const result = await savePreviewImage(item, resolvedSrc, imgRef.current);
+    if (!mountedRef.current || seqRef.current !== seq) return;
+    if (result.status === "saved") {
+      setSaveState("saved");
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current && seqRef.current === seq) setSaveState("idle");
+      }, 1800);
+    } else if (result.status === "error") {
+      setSaveState("error");
+      setSaveError(result.error ?? "保存图片失败");
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current && seqRef.current === seq) {
+          setSaveState("idle");
+          setSaveError(null);
+        }
+      }, 2800);
+    } else {
+      setSaveState("idle");
+    }
+  }, [imgRef, item, resolvedSrc, saveState]);
+
+  return { saveState, saveError, handleSaveAs };
 }

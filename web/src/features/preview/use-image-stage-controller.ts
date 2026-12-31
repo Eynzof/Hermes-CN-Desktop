@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
@@ -15,16 +16,22 @@ import {
   buildCopySourceForPreviewItem,
   hasActiveTextSelection,
   isEditableEventTarget,
-  savePreviewImage,
   useOriginalImageCopy,
+  usePreviewImageSave,
 } from "./image-actions";
-import { clampGalleryIndex, resolvePreviewImageSrc, type PreviewItem } from "./model";
+import {
+  clampGalleryIndex,
+  isSafeRasterImageDataUrl,
+  resolvePreviewImageSrc,
+  type PreviewItem,
+} from "./model";
 import { getPreviewSnapshot, savePreviewSnapshotAtom } from "./stores/preview-snapshots";
 
 export const IMAGE_MIN_ZOOM = 0.25;
 export const IMAGE_MAX_ZOOM = 5;
 const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 5] as const;
 const SHORTCUT_COPY_DEDUPE_MS = 400;
+const DRAG_CLICK_THRESHOLD_PX = 3;
 const MODAL_OVERLAY_SELECTOR = '[data-testid="unified-preview-modal"]';
 
 export interface ImageTransformState {
@@ -32,6 +39,10 @@ export interface ImageTransformState {
   panX: number;
   panY: number;
   fitMode: "fit" | "actual" | "custom";
+}
+
+interface BoundTransformState extends ImageTransformState {
+  itemId: string;
 }
 
 const DEFAULT_TRANSFORM: ImageTransformState = { zoom: 1, panX: 0, panY: 0, fitMode: "fit" };
@@ -73,39 +84,59 @@ export function useImageStageController(input: {
 
   const [resolvedMap, setResolvedMap] = useState<Record<string, { src?: string; failed?: boolean }>>({});
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const [panning, setPanning] = useState(false);
-  const [transform, setTransform] = useState<ImageTransformState>(() => {
-    const cached = getPreviewSnapshot(current.id, store)?.image;
-    return cached ? { ...cached } : DEFAULT_TRANSFORM;
-  });
+
+  const [boundTransform, setBoundTransform] = useState<BoundTransformState>(() => ({
+    itemId: current.id,
+    ...(getPreviewSnapshot(current.id, store)?.image ?? DEFAULT_TRANSFORM),
+  }));
+
+  // Derive current item's transform synchronously during render (zero 1-frame stale flash).
+  const transform: ImageTransformState =
+    boundTransform.itemId === current.id
+      ? boundTransform
+      : (getPreviewSnapshot(current.id, store)?.image ?? DEFAULT_TRANSFORM);
+  const transformRef = useRef<ImageTransformState>(transform);
+  transformRef.current = transform;
 
   const lastItemIdRef = useRef(current.id);
-  const panOriginRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    baseX: number;
-    baseY: number;
-  } | null>(null);
+  const panOriginRef = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number } | null>(null);
+  const didPanDragRef = useRef(false);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
   const lastShortcutCopyRef = useRef<{ id: string; at: number }>({ id: "", at: 0 });
   const thumbRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
+  // Reset transient gestures cleanly when switching items without polluting snapshots.
   useEffect(() => {
     if (lastItemIdRef.current === current.id) return;
     lastItemIdRef.current = current.id;
     setBrokenSrc(null);
     setPanning(false);
     panOriginRef.current = null;
-    const cached = getPreviewSnapshot(current.id, store)?.image;
-    setTransform(cached ? { ...cached } : DEFAULT_TRANSFORM);
+    didPanDragRef.current = false;
+    activePointersRef.current.clear();
+    pinchStartRef.current = null;
+    setBoundTransform({
+      itemId: current.id,
+      ...(getPreviewSnapshot(current.id, store)?.image ?? DEFAULT_TRANSFORM),
+    });
   }, [current.id, store]);
 
-  useEffect(() => {
-    saveSnapshot({ id: current.id, patch: { image: transform } });
-  }, [current.id, saveSnapshot, transform]);
+  const commitTransform = useCallback(
+    (updater: (prev: ImageTransformState) => ImageTransformState) => {
+      const targetId = current.id;
+      const base =
+        boundTransform.itemId === targetId
+          ? transformRef.current
+          : (getPreviewSnapshot(targetId, store)?.image ?? DEFAULT_TRANSFORM);
+      const next = updater(base);
+      transformRef.current = next;
+      setBoundTransform({ itemId: targetId, ...next });
+      saveSnapshot({ id: targetId, patch: { image: next } });
+    },
+    [boundTransform.itemId, current.id, saveSnapshot, store],
+  );
 
   useEffect(() => {
     if (!hasMultiple) return;
@@ -128,7 +159,6 @@ export function useImageStageController(input: {
       (!needsAttachmentResolve && !currentSrc),
   );
 
-  // Lazily resolve desktop path attachment via PR #1136 attachment capability grant
   useEffect(() => {
     if (!needsAttachmentResolve || asyncEntry || current.source.kind !== "composer" || !current.source.path) {
       return;
@@ -138,7 +168,10 @@ export function useImageStageController(input: {
     void readAttachmentDataUrl(current.source.path)
       .then((dataUrl) => {
         if (!active) return;
-        setResolvedMap((prev) => ({ ...prev, [targetId]: dataUrl ? { src: dataUrl } : { failed: true } }));
+        setResolvedMap((prev) => ({
+          ...prev,
+          [targetId]: isSafeRasterImageDataUrl(dataUrl) ? { src: dataUrl } : { failed: true },
+        }));
       })
       .catch(() => {
         if (active) setResolvedMap((prev) => ({ ...prev, [targetId]: { failed: true } }));
@@ -170,7 +203,7 @@ export function useImageStageController(input: {
         const neighborId = neighbor.id;
         void readAttachmentDataUrl(neighbor.source.path)
           .then((dataUrl) => {
-            if (!active || !dataUrl) return;
+            if (!active || !isSafeRasterImageDataUrl(dataUrl)) return;
             setResolvedMap((prev) => (prev[neighborId] ? prev : { ...prev, [neighborId]: { src: dataUrl } }));
           })
           .catch(() => {});
@@ -187,20 +220,21 @@ export function useImageStageController(input: {
     [current, currentSrc],
   );
   const imageCopy = useOriginalImageCopy({ src: currentSrc, profile: current.ownerProfile, buildSource: buildCopySource });
+  const { saveState, saveError, handleSaveAs } = usePreviewImageSave({ item: current, resolvedSrc: currentSrc, imgRef: imageCopy.imgRef });
 
   const handleZoomIn = useCallback(() => {
-    setTransform((prev) => ({ ...prev, zoom: stepZoom(prev.zoom, 1), fitMode: "custom" }));
-  }, []);
+    commitTransform((prev) => ({ ...prev, zoom: stepZoom(prev.zoom, 1), fitMode: "custom" }));
+  }, [commitTransform]);
   const handleZoomOut = useCallback(() => {
-    setTransform((prev) => applyZoomKeepingPan(prev, stepZoom(prev.zoom, -1)));
-  }, []);
-  const handleResetZoom = useCallback(() => setTransform(DEFAULT_TRANSFORM), []);
+    commitTransform((prev) => applyZoomKeepingPan(prev, stepZoom(prev.zoom, -1)));
+  }, [commitTransform]);
+  const handleResetZoom = useCallback(() => commitTransform(() => DEFAULT_TRANSFORM), [commitTransform]);
   const handleDoubleClickImage = useCallback(() => {
-    setTransform((prev) => {
+    commitTransform((prev) => {
       const atDefault = Math.abs(prev.zoom - 1) < 0.01 && prev.panX === 0 && prev.panY === 0 && prev.fitMode === "fit";
       return atDefault ? { zoom: 2, panX: 0, panY: 0, fitMode: "actual" } : DEFAULT_TRANSFORM;
     });
-  }, []);
+  }, [commitTransform]);
 
   const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
     if (event.deltaY === 0) return;
@@ -208,42 +242,38 @@ export function useImageStageController(input: {
     const factor = event.ctrlKey || event.metaKey
       ? Math.exp(-event.deltaY * 0.01)
       : event.deltaY < 0 ? 1.15 : 1 / 1.15;
-    setTransform((prev) => applyZoomKeepingPan(prev, prev.zoom * factor));
+    commitTransform((prev) => applyZoomKeepingPan(prev, prev.zoom * factor));
+  }, [commitTransform]);
+
+  const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    const pointerId = Number.isFinite(event.pointerId) ? event.pointerId : 0;
+    didPanDragRef.current = false;
+    activePointersRef.current.set(pointerId, { x: event.clientX, y: event.clientY });
+
+    const cur = transformRef.current;
+    if (activePointersRef.current.size === 2) {
+      const [p1, p2] = Array.from(activePointersRef.current.values());
+      pinchStartRef.current = { dist: Math.hypot(p2!.x - p1!.x, p2!.y - p1!.y) || 1, zoom: cur.zoom };
+      didPanDragRef.current = true;
+      panOriginRef.current = null;
+      setPanning(false);
+      return;
+    }
+
+    if (cur.zoom <= 1) return;
+    if (event.target instanceof Element && event.target.closest("button")) return;
+    panOriginRef.current = {
+      pointerId, startX: event.clientX, startY: event.clientY, baseX: cur.panX, baseY: cur.panY,
+    };
+    setPanning(true);
+    try {
+      event.currentTarget.setPointerCapture(pointerId);
+    } catch {
+      // Ignore unsupported pointer capture.
+    }
   }, []);
-
-  const handlePointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0 && event.pointerType === "mouse") return;
-      if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
-      const pointerId = Number.isFinite(event.pointerId) ? event.pointerId : 0;
-      activePointersRef.current.set(pointerId, { x: event.clientX, y: event.clientY });
-
-      if (activePointersRef.current.size === 2) {
-        const [p1, p2] = Array.from(activePointersRef.current.values());
-        pinchStartRef.current = { dist: Math.hypot(p2!.x - p1!.x, p2!.y - p1!.y) || 1, zoom: transform.zoom };
-        panOriginRef.current = null;
-        setPanning(false);
-        return;
-      }
-
-      if (transform.zoom <= 1) return;
-      if (event.target instanceof Element && event.target.closest("button")) return;
-      panOriginRef.current = {
-        pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        baseX: transform.panX,
-        baseY: transform.panY,
-      };
-      setPanning(true);
-      try {
-        event.currentTarget.setPointerCapture(pointerId);
-      } catch {
-        // Ignore unsupported pointer capture.
-      }
-    },
-    [transform.panX, transform.panY, transform.zoom],
-  );
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
@@ -254,17 +284,17 @@ export function useImageStageController(input: {
     if (activePointersRef.current.size === 2 && pinchStartRef.current) {
       const [p1, p2] = Array.from(activePointersRef.current.values());
       const nextDist = Math.hypot(p2!.x - p1!.x, p2!.y - p1!.y);
-      setTransform((prev) => applyZoomKeepingPan(prev, pinchStartRef.current!.zoom * (nextDist / pinchStartRef.current!.dist)));
+      didPanDragRef.current = true;
+      commitTransform((prev) => applyZoomKeepingPan(prev, pinchStartRef.current!.zoom * (nextDist / pinchStartRef.current!.dist)));
       return;
     }
     const origin = panOriginRef.current;
     if (!origin || origin.pointerId !== pointerId) return;
-    setTransform((prev) => ({
-      ...prev,
-      panX: origin.baseX + (event.clientX - origin.startX),
-      panY: origin.baseY + (event.clientY - origin.startY),
-    }));
-  }, []);
+    const dx = event.clientX - origin.startX;
+    const dy = event.clientY - origin.startY;
+    if (Math.hypot(dx, dy) > DRAG_CLICK_THRESHOLD_PX) didPanDragRef.current = true;
+    commitTransform((prev) => ({ ...prev, panX: origin.baseX + dx, panY: origin.baseY + dy }));
+  }, [commitTransform]);
 
   const handlePointerUpOrCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const pointerId = Number.isFinite(event.pointerId) ? event.pointerId : 0;
@@ -276,25 +306,32 @@ export function useImageStageController(input: {
     }
   }, []);
 
-  const triggerShortcutCopy = useCallback(
-    (event: Event) => {
-      if (!currentSrc || event.defaultPrevented || isEditableEventTarget(event.target) || hasActiveTextSelection()) {
-        return;
-      }
-      event.preventDefault();
-      const now = Date.now();
-      const prev = lastShortcutCopyRef.current;
-      if (prev.id === current.id && now - prev.at < SHORTCUT_COPY_DEDUPE_MS) return;
-      lastShortcutCopyRef.current = { id: current.id, at: now };
-      void imageCopy.copy();
-    },
-    [current.id, currentSrc, imageCopy],
-  );
+  const handleStageClick = useCallback((event: ReactMouseEvent<HTMLDivElement>, onClose: () => void) => {
+    if (didPanDragRef.current) {
+      didPanDragRef.current = false;
+      return;
+    }
+    if (event.target === event.currentTarget && !panning) onClose();
+  }, [panning]);
 
+  const triggerShortcutCopy = useCallback((event: Event) => {
+    if (!currentSrc || event.defaultPrevented || isEditableEventTarget(event.target) || hasActiveTextSelection()) {
+      return;
+    }
+    event.preventDefault();
+    const now = Date.now();
+    const prev = lastShortcutCopyRef.current;
+    if (prev.id === current.id && now - prev.at < SHORTCUT_COPY_DEDUPE_MS) return;
+    lastShortcutCopyRef.current = { id: current.id, at: now };
+    void imageCopy.copy();
+  }, [current.id, currentSrc, imageCopy]);
+
+  // Capture phase at priority 70 (> interface-scale 20, < menus 90) so Cmd/Ctrl +/-/0 zooms the preview image.
   useEffect(() => {
     const unbindKeys = registerGlobalShortcut({
       id: "preview.image.controls",
       priority: 70,
+      capture: true,
       allowInEditable: false,
       handler: (event) => {
         if (hasBlockingOverlay(MODAL_OVERLAY_SELECTOR)) return false;
@@ -313,16 +350,19 @@ export function useImageStageController(input: {
         const modOrBare = bare || (isPrimaryPlatformMod(event) && !event.altKey);
         if (modOrBare && (zKey === "+" || (zKey === "=" && !event.shiftKey))) {
           event.preventDefault();
+          event.stopPropagation();
           handleZoomIn();
           return true;
         }
         if (modOrBare && zKey === "-") {
           event.preventDefault();
+          event.stopPropagation();
           handleZoomOut();
           return true;
         }
         if (modOrBare && zKey === "0") {
           event.preventDefault();
+          event.stopPropagation();
           handleResetZoom();
           return true;
         }
@@ -343,39 +383,12 @@ export function useImageStageController(input: {
     };
   }, [clampedIndex, handleResetZoom, handleZoomIn, handleZoomOut, hasMultiple, items.length, onIndexChange, triggerShortcutCopy]);
 
-  const handleSaveAs = useCallback(async () => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      await savePreviewImage(current, currentSrc, imageCopy.imgRef.current);
-    } finally {
-      setSaving(false);
-    }
-  }, [current, currentSrc, imageCopy.imgRef, saving]);
-
   return {
-    clampedIndex,
-    current,
-    hasMultiple,
-    resolvedMap,
-    currentSrc,
-    needsAttachmentResolve,
-    isResolvingAttachment,
-    isBroken,
-    setBrokenSrc,
-    saving,
-    panning,
-    transform,
-    thumbRefs,
-    imageCopy,
-    handleZoomIn,
-    handleZoomOut,
-    handleResetZoom,
-    handleDoubleClickImage,
-    handleWheel,
-    handlePointerDown,
-    handlePointerMove,
-    handlePointerUpOrCancel,
-    handleSaveAs,
+    clampedIndex, current, hasMultiple, resolvedMap, currentSrc,
+    needsAttachmentResolve, isResolvingAttachment, isBroken, setBrokenSrc,
+    saveState, saveError, panning, transform, thumbRefs, imageCopy,
+    handleZoomIn, handleZoomOut, handleResetZoom, handleDoubleClickImage,
+    handleWheel, handlePointerDown, handlePointerMove, handlePointerUpOrCancel,
+    handleStageClick, handleSaveAs,
   };
 }

@@ -11,6 +11,7 @@ import {
 import { useSetAtom } from "jotai";
 import { ChatCopyIcon, DocImageBrokenIcon } from "@hermes/icons";
 import { openPreviewModalAtom, type PreviewItem } from "@/features/preview";
+import { isSafeLocalRevealPath } from "@/lib/markdown-local-path";
 import { isLikelyLocalFilePath, mediaImagePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
 import { copyOriginalImageToClipboard } from "@/lib/rich-copy.image";
 import { fetchMediaDataUrl } from "@/lib/transport";
@@ -202,7 +203,8 @@ export function MessageImage({ image }: MessageImageProps) {
         gatewayOnly: Boolean(gatewayPath),
         alt: label,
       },
-      onRevealPath: !gatewayPath && localPath ? localPath : undefined,
+      onRevealPath:
+        !gatewayPath && localPath && isSafeLocalRevealPath(localPath) ? localPath : undefined,
     };
   }, [gatewayPath, image.name, image.title, instanceId, label, localPath, profile, src]);
 

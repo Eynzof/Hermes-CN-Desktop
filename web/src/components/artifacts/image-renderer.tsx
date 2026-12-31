@@ -1,4 +1,4 @@
-import { useCallback, useContext, useId, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useState } from "react";
 import { useSetAtom } from "jotai";
 import {
   ChatCopyIcon,
@@ -8,7 +8,13 @@ import {
   DocDownloadIcon,
   ImResetIcon,
 } from "@hermes/icons";
-import { openPreviewModalAtom, useOriginalImageCopy } from "@/features/preview";
+import {
+  closePreviewModalAtom,
+  openPreviewModalAtom,
+  syncPreviewModalItemsAtom,
+  useOriginalImageCopy,
+  type PreviewItem,
+} from "@/features/preview";
 import { ArtifactOwnerProfileContext } from "@/hooks/use-artifacts";
 import s from "./artifacts.module.css";
 import ir from "./image-renderer.module.css";
@@ -24,33 +30,53 @@ export interface ImageRendererProps {
 
 export function ImageRenderer({ title, src, onSaveAs }: ImageRendererProps) {
   const instanceId = useId();
+  const originKey = `artifact-image:${instanceId}`;
   const ownerProfile = useContext(ArtifactOwnerProfileContext);
   const openModal = useSetAtom(openPreviewModalAtom);
+  const syncModalItems = useSetAtom(syncPreviewModalItemsAtom);
+  const closeModal = useSetAtom(closePreviewModalAtom);
   const [zoomIdx, setZoomIdx] = useState(DEFAULT_ZOOM_INDEX);
   const zoom = ZOOM_STEPS[zoomIdx] ?? 1;
   const imageCopy = useOriginalImageCopy({ src, profile: ownerProfile });
 
+  const previewItem = useMemo<PreviewItem | null>(() => {
+    if (!src) return null;
+    const profile = ownerProfile?.trim() || "default";
+    return {
+      id: originKey,
+      title,
+      ownerProfile: profile,
+      category: "image",
+      source: { kind: "artifact", src },
+      onSaveAs,
+    };
+  }, [onSaveAs, originKey, ownerProfile, src, title]);
+
+  // Keep any open fullscreen preview in sync when src/title/profile updates (or src clears).
+  useEffect(() => {
+    syncModalItems({
+      originKey,
+      items: previewItem ? [previewItem] : [],
+      closeIfActiveMissing: true,
+    });
+  }, [originKey, previewItem, syncModalItems]);
+
+  // Close owned modal cleanly if this ImageRenderer unmounts.
+  useEffect(() => () => {
+    closeModal(originKey);
+  }, [closeModal, originKey]);
+
   const handleOpenFullscreen = useCallback(
     (triggerEl?: HTMLElement | null) => {
-      if (!src) return;
-      const profile = ownerProfile?.trim() || "default";
+      if (!previewItem) return;
       openModal({
-        items: [
-          {
-            id: `artifact-image:${profile}:${src}`,
-            title,
-            ownerProfile: profile,
-            category: "image",
-            source: { kind: "artifact", src },
-            onSaveAs,
-          },
-        ],
+        items: [previewItem],
         activeIndex: 0,
-        originKey: `artifact-image:${instanceId}`,
+        originKey,
         returnFocusEl: triggerEl ?? null,
       });
     },
-    [instanceId, onSaveAs, openModal, ownerProfile, src, title],
+    [openModal, originKey, previewItem],
   );
 
   return (

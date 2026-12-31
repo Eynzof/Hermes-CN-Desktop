@@ -352,6 +352,7 @@ describe("UnifiedPreviewModal & UnifiedImageStage interactions", () => {
     const unsubHigher = registerEscapeHandler({
       id: "test.higher-overlay",
       priority: 85,
+      capture: true,
       allowInEditable: true,
       overlay: '[data-testid="unified-preview-modal"]',
       handler: higherEsc,

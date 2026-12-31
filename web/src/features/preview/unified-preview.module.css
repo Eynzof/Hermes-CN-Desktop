@@ -106,13 +106,16 @@
   border-color: var(--h-accent-border);
 }
 
-.copyControl[data-copy-state="copied"] {
+.copyControl[data-copy-state="copied"],
+.saveControl[data-save-state="saved"] {
   border-color: var(--h-ok-border);
   background: var(--h-ok-soft);
   color: var(--h-ok);
 }
 
-.copyControl[data-copy-state="error"] {
+.copyControl[data-copy-state="error"],
+.saveControl[data-save-state="error"],
+.revealControl[data-reveal-state="error"] {
   border-color: var(--h-err-border);
   background: var(--h-err-soft);
   color: var(--h-err);

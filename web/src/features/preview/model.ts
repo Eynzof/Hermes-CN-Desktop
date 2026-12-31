@@ -131,6 +131,13 @@ export function inferPreviewCategoryFromName(
   return "binary";
 }
 
+const SAFE_RASTER_IMAGE_DATA_URL_RE = /^data:image\/(?!svg(?:\+xml)?\b)[a-z0-9.+-]+(?:;[^,]*)?,/i;
+
+/** Accepts raster `data:image/*` URLs while excluding SVG data URLs. */
+export function isSafeRasterImageDataUrl(value: unknown): value is string {
+  return typeof value === "string" && SAFE_RASTER_IMAGE_DATA_URL_RE.test(value.trim());
+}
+
 export function clampGalleryIndex(index: number, length: number): number {
   if (length <= 0 || !Number.isFinite(index)) return 0;
   return Math.max(0, Math.min(Math.trunc(index), length - 1));

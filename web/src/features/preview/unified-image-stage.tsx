@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChatCopyIcon,
   CtrlChevronLeftIcon,
@@ -13,6 +13,8 @@ import {
   ImResetIcon,
 } from "@hermes/icons";
 import { Button, IconButton, LoadingIndicator } from "@hermes/shared-ui";
+import { hasRevealInFileManagerBridge } from "@/hooks/use-artifacts";
+import { isSafeLocalRevealPath } from "@/lib/markdown-local-path";
 import { runtime } from "@/lib/runtime";
 import { formatShortcut } from "@/lib/shortcut-keys";
 import { resolvePreviewImageSrc, type PreviewItem } from "./model";
@@ -41,24 +43,64 @@ export function UnifiedImageStage({
   const ctrl = useImageStageController({ items, activeIndex, onIndexChange });
   const { current, clampedIndex, hasMultiple, currentSrc, transform, imageCopy } = ctrl;
 
-  const canRevealInFileManager = Boolean(
-    current.onRevealPath &&
-      typeof window !== "undefined" &&
-      typeof window.hermesDesktop?.revealInFileManager === "function",
-  );
+  const [revealState, setRevealState] = useState<"idle" | "error">("idle");
+  const revealSeqRef = useRef(0);
+  const revealTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
-  const handleReveal = useCallback(() => {
-    if (!current.onRevealPath) return;
-    void window.hermesDesktop?.revealInFileManager?.(current.onRevealPath);
-  }, [current.onRevealPath]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      revealSeqRef.current += 1;
+      if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    revealSeqRef.current += 1;
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+    setRevealState("idle");
+  }, [current.id, current.onRevealPath]);
+
+  const safeRevealPath =
+    current.onRevealPath && isSafeLocalRevealPath(current.onRevealPath)
+      ? current.onRevealPath
+      : null;
+  const canRevealInFileManager = Boolean(safeRevealPath && hasRevealInFileManagerBridge());
+
+  const handleReveal = useCallback(async () => {
+    if (!safeRevealPath || !hasRevealInFileManagerBridge()) return;
+    const seq = (revealSeqRef.current += 1);
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+    setRevealState("idle");
+    try {
+      await window.hermesDesktop?.revealInFileManager?.(safeRevealPath);
+    } catch {
+      if (!mountedRef.current || revealSeqRef.current !== seq) return;
+      setRevealState("error");
+      revealTimerRef.current = window.setTimeout(() => {
+        revealTimerRef.current = null;
+        if (mountedRef.current && revealSeqRef.current === seq) setRevealState("idle");
+      }, 2800);
+    }
+  }, [safeRevealPath]);
 
   const saveActionLabel = useMemo(() => {
     const hasNativeSave =
       typeof window !== "undefined" &&
       typeof window.hermesDesktop?.saveArtifactExport === "function";
-    if (ctrl.saving) return "保存中…";
+    if (ctrl.saveState === "saving") return "保存中…";
+    if (ctrl.saveState === "saved") return "已保存";
+    if (ctrl.saveState === "error") return "保存失败";
     return hasNativeSave || runtime.platform === "tauri" ? "另存为" : "下载";
-  }, [ctrl.saving]);
+  }, [ctrl.saveState]);
 
   const zoomPercent = Math.round(transform.zoom * 100);
   const canPan = transform.zoom > 1;
@@ -136,10 +178,11 @@ export function UnifiedImageStage({
           <Button
             size="sm"
             variant="outline"
-            className={s.toolbarControl}
+            className={`${s.toolbarControl} ${s.saveControl}`}
             data-testid="unified-preview-save-btn"
-            disabled={(!currentSrc && !current.onSaveAs) || ctrl.saving}
-            title={saveActionLabel}
+            data-save-state={ctrl.saveState}
+            disabled={(!currentSrc && !current.onSaveAs) || ctrl.saveState === "saving"}
+            title={ctrl.saveError ?? saveActionLabel}
             onClick={() => void ctrl.handleSaveAs()}
             leadingIcon={<DocDownloadIcon size={12} aria-hidden="true" />}
           >
@@ -150,13 +193,14 @@ export function UnifiedImageStage({
             <Button
               size="sm"
               variant="outline"
-              className={s.toolbarControl}
+              className={`${s.toolbarControl} ${s.revealControl}`}
               data-testid="unified-preview-reveal-btn"
-              title="在文件管理器中定位"
-              onClick={handleReveal}
+              data-reveal-state={revealState}
+              title={revealState === "error" ? "无法在文件管理器中打开该路径" : "在文件管理器中定位"}
+              onClick={() => void handleReveal()}
               leadingIcon={<DocFolderOpenIcon size={12} aria-hidden="true" />}
             >
-              定位文件
+              {revealState === "error" ? "定位失败" : "定位文件"}
             </Button>
           ) : null}
 
@@ -188,11 +232,7 @@ export function UnifiedImageStage({
           onPointerMove={ctrl.handlePointerMove}
           onPointerUp={ctrl.handlePointerUpOrCancel}
           onPointerCancel={ctrl.handlePointerUpOrCancel}
-          onClick={(event) => {
-            if (event.target === event.currentTarget && !ctrl.panning) {
-              onClose();
-            }
-          }}
+          onClick={(event) => ctrl.handleStageClick(event, onClose)}
         >
           {hasMultiple ? (
             <IconButton
