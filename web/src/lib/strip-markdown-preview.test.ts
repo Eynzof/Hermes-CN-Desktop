@@ -100,5 +100,76 @@ describe("stripMarkdownPreview", () => {
     expect(stripMarkdownPreview("请解释一下 Hermes UI Workspace 的作用")).toBe(
       "请解释一下 Hermes UI Workspace 的作用",
     );
+    expect(stripMarkdownPreview("[Hermes UI Workspace] 实现细节讨论")).toBe(
+      "[Hermes UI Workspace] 实现细节讨论",
+    );
+  });
+
+  it("strips complete, truncated, and missing-bracket [Hermes UI Image] protocol blocks while preserving ordinary prose (P2-04)", () => {
+    const multiline = [
+      "[Hermes UI Image]",
+      "name=rc1-icon.png",
+      "description:",
+      "[User attached image: rc1-icon.png]",
+      "[/Hermes UI Image]",
+      "",
+      "帮我看下这张图里的配色",
+    ].join("\n");
+    expect(stripMarkdownPreview(multiline)).toBe("帮我看下这张图里的配色");
+
+    const singleLine =
+      "[Hermes UI Image] name=shot.png description: [User attached image: shot.png] [/Hermes UI Image] 检查对齐";
+    expect(stripMarkdownPreview(singleLine)).toBe("检查对齐");
+
+    const multiple =
+      "[Hermes UI Image] name=a.png [/Hermes UI Image] [Hermes UI Image] name=b.png description: ok [/Hermes UI Image] 对比差异";
+    expect(stripMarkdownPreview(multiple)).toBe("对比差异");
+
+    // Truncated unclosed forms
+    expect(stripMarkdownPreview("[Hermes UI Image] name=rc1.png description: [User at...")).toBe("");
+    expect(stripMarkdownPreview("[Hermes UI Image] nam...")).toBe("");
+    expect(stripMarkdownPreview("[Hermes UI Image]...")).toBe("");
+    expect(stripMarkdownPreview("[Hermes UI Image]")).toBe("");
+    expect(stripMarkdownPreview("[Hermes UI Image] name=a.png [/Hermes UI Image]...")).toBe("");
+
+    // Missing leading '[' forms
+    expect(stripMarkdownPreview("Hermes UI Image] name=legacy.png description: [User at...")).toBe("");
+    expect(stripMarkdownPreview("Hermes UI Image]...")).toBe("");
+    expect(
+      stripMarkdownPreview("Hermes UI Image] name=legacy.png description: ok [/Hermes UI Image] 收到请回复"),
+    ).toBe("收到请回复");
+
+    // Combined workspace + image blocks
+    expect(
+      stripMarkdownPreview(
+        "[Hermes UI Workspace]\nworkspace=/demo\n[/Hermes UI Workspace]\n\n[Hermes UI Image]\nname=shot.png\ndescription:\n[User attached image: shot.png]\n[/Hermes UI Image]\n\n分析这份截图",
+      ),
+    ).toBe("分析这份截图");
+
+    // Ordinary prose discussing [Hermes UI Image] must NOT be stripped
+    expect(stripMarkdownPreview("讨论 [Hermes UI Image] 实现细节")).toBe(
+      "讨论 [Hermes UI Image] 实现细节",
+    );
+    expect(stripMarkdownPreview("[Hermes UI Image] 实现细节")).toBe(
+      "[Hermes UI Image] 实现细节",
+    );
+    expect(stripMarkdownPreview("请解释什么是 [Hermes UI Image]")).toBe(
+      "请解释什么是 [Hermes UI Image]",
+    );
+  });
+
+  it("handles huge repeated unclosed protocol tags and spaces in linear O(N) time (< 50ms) (P2-04)", () => {
+    const cases = [
+      `${"[Hermes UI Image]".repeat(20_000)}${" ".repeat(50_000)}`,
+      `${"[Hermes UI Workspace]".repeat(20_000)}${" ".repeat(50_000)}`,
+      `${"[Hermes UI Image]".repeat(20_000)}${" ".repeat(50_000)}x`,
+    ];
+
+    for (const input of cases) {
+      const start = performance.now();
+      stripMarkdownPreview(input);
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(50);
+    }
   });
 });

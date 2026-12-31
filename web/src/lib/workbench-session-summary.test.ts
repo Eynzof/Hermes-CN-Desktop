@@ -183,5 +183,20 @@ describe("workbench-session-summary", () => {
 
     // Duplicate preview falls back cleanly to message count (never blank, never timestamp)
     expect(resolveWorkbenchRowSummary(sess, completed)).toBe("共 6 条消息");
+
+    // P2-04: sidebar row 2 never leaks [Hermes UI Image] protocol tags
+    const imageTruncatedSess = makeSession({
+      title: "RC1 图标验收",
+      preview: "[Hermes UI Image] name=rc1-icon.png description: [User at...",
+      message_count: 2,
+    });
+    expect(resolveWorkbenchRowSummary(imageTruncatedSess, completed)).toBe("共 2 条消息");
+
+    const imageWithCaptionSess = makeSession({
+      title: "截图核对",
+      preview: "[Hermes UI Image] name=shot.png [/Hermes UI Image] 帮我检查按钮边距",
+      message_count: 2,
+    });
+    expect(resolveWorkbenchRowSummary(imageWithCaptionSess, completed)).toBe("帮我检查按钮边距");
   });
 });

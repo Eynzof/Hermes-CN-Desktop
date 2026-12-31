@@ -124,6 +124,18 @@ export async function installBootstrapFeedback(actions: HTMLElement, detail: HTM
         const copy = button("复制编号");
         copy.dataset.copyId = "true";
         copy.onclick = async () => {
+          if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+            try {
+              const mod = await import("@tauri-apps/plugin-clipboard-manager");
+              if (typeof mod.writeText === "function") {
+                await mod.writeText(receipt!.ticketId);
+                copy.textContent = "已复制";
+                return;
+              }
+            } catch {
+              // Fall through to Web Clipboard API below.
+            }
+          }
           try {
             await navigator.clipboard.writeText(receipt!.ticketId);
             copy.textContent = "已复制";

@@ -161,7 +161,8 @@
     max-width: 80px;
   }
 
-  .trailingSlot :global([data-testid="topbar-preview-rail-btn"]) {
+  .trailingSlot :global([data-testid="topbar-preview-rail-btn"]),
+  .trailingSlot :global([data-testid="group-collab-toggle"]) {
     display: none;
   }
 

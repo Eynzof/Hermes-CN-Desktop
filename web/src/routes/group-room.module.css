@@ -139,6 +139,10 @@
   -webkit-app-region: no-drag;
 }
 
+.headerActions:empty {
+  display: none;
+}
+
 .collabToggleBtn {
   height: 36px;
   min-width: 36px;
@@ -526,6 +530,21 @@
   border-color: color-mix(in srgb, var(--h-status-danger-dot) 18%, var(--h-line));
   border-left-color: var(--h-status-danger-dot);
   background: color-mix(in srgb, var(--h-status-danger-dot) 4%, var(--h-bg-soft));
+}
+
+@media not all and (min-width: 768px) {
+  .collabToggleBtn {
+    display: none;
+  }
+
+  .headerTop {
+    padding-right: calc(var(--h-floating-toolbar-w, 160px) + 20px);
+    gap: 8px;
+  }
+
+  .titleGroup {
+    gap: 4px;
+  }
 }
 
 @media (max-width: 720px) {

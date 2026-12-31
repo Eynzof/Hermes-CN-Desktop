@@ -1353,4 +1353,46 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     expect(backIframe.getAttribute("srcdoc")).toContain("Rendered HTML Entry");
     expect(backIframe.getAttribute("srcdoc")).not.toContain("body { color: red; }");
   });
+
+  it("P2-05: formats artifact content load failures with formatOperationError instead of leaking raw HTTP 500 JSON", async () => {
+    vi.mocked(fetchJSON).mockRejectedValueOnce(
+      new Error('HTTP 500: {"error":"disk read failed"}'),
+    );
+
+    const artifact: ArtifactDetail = {
+      slug: "broken-doc",
+      title: "损坏报告",
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "doc.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 16,
+      file_count: 1,
+      created_at: "2026-12-31T00:00:00Z",
+      updated_at: "2026-12-31T00:00:00Z",
+      versions: [
+        { version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s1", created_at: "2026-12-31T00:00:00Z" },
+      ],
+      current_files: [
+        { path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "s1" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={artifact} profile="default" />);
+
+    const errorEl = await screen.findByText(/读取产物内容失败：服务暂时不可用/);
+    expect(errorEl).toBeTruthy();
+    expect(document.body.textContent).not.toContain("HTTP 500");
+    expect(document.body.textContent).not.toContain('{"error"');
+  });
 });

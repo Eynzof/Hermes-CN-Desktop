@@ -77,6 +77,61 @@ describe("McpServersFullResponse (GET /api/mcp/servers)", () => {
     expect(parsed.servers[0].source).toBe("plugin");
     expect(parsed.servers[0].plugin).toBe("acme-tools");
   });
+
+  it("accepts Core tool filter dict shapes ({ include }, { exclude }, {}), legacy string[], null, and omitted tools (P2-03)", () => {
+    const parsed = McpServersFullResponse.parse({
+      servers: [
+        {
+          name: "include-srv",
+          transport: "http",
+          url: "https://example.com/include",
+          enabled: true,
+          tools: { include: ["read_file", "list_dir"] },
+        },
+        {
+          name: "exclude-srv",
+          transport: "http",
+          url: "https://example.com/exclude",
+          enabled: true,
+          tools: { include: null, exclude: ["delete_file"] },
+        },
+        {
+          name: "empty-dict-srv",
+          transport: "stdio",
+          command: "npx",
+          enabled: true,
+          tools: {},
+        },
+        {
+          name: "legacy-array-srv",
+          transport: "stdio",
+          command: "uvx",
+          enabled: true,
+          tools: ["search"],
+        },
+        {
+          name: "null-tools-srv",
+          transport: "stdio",
+          command: "uvx",
+          enabled: true,
+          tools: null,
+        },
+        {
+          name: "omitted-tools-srv",
+          transport: "stdio",
+          command: "uvx",
+          enabled: true,
+        },
+      ],
+    });
+    expect(parsed.servers).toHaveLength(6);
+    expect(parsed.servers[0].tools).toEqual({ include: ["read_file", "list_dir"] });
+    expect(parsed.servers[1].tools).toEqual({ include: null, exclude: ["delete_file"] });
+    expect(parsed.servers[2].tools).toEqual({});
+    expect(parsed.servers[3].tools).toEqual(["search"]);
+    expect(parsed.servers[4].tools).toBeNull();
+    expect(parsed.servers[5].tools).toBeUndefined();
+  });
 });
 
 describe("McpTestResult (POST /api/mcp/servers/{name}/test)", () => {
