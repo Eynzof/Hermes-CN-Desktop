@@ -16,6 +16,7 @@ import { scheduleGroupsIdlePrewarm } from "@/hooks/use-group-prefetch";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
+import { FileExportToast } from "./file-export-toast";
 import { NotificationInboxHost } from "@/components/notifications/notification-inbox-host";
 import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { AppSidebar } from "./app-sidebar";
@@ -293,6 +294,7 @@ function AppShellLayout({ children }: AppShellProps) {
         </div>
         <div className={s.mainRoutePane}>{children}</div>
         <ArchiveUndoToast />
+        <FileExportToast />
       </div>
 
       <GlobalNavigationShortcuts />

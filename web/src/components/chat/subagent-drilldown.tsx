@@ -8,7 +8,6 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { useAtom } from "jotai";
 import { CtrlChevronLeftIcon, CtrlChevronRightIcon } from "@hermes/icons";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { useSubagentTranscript } from "@/hooks/use-subagent-transcript";
@@ -22,7 +21,6 @@ import {
   registerGlobalShortcut,
 } from "@/lib/shortcut-registry";
 import { SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE } from "@/lib/subagent-rpc";
-import { subagentDrilldownLayoutAtom } from "@/stores/subagent-drilldown-layout";
 import {
   buildSubagentTree,
   flattenSubagents,
@@ -73,8 +71,7 @@ function statusBadgeLabel(status: SubagentStatus): string {
 
 /**
  * Layer 3: Full-Fidelity Subagent Drill-Down Overlay covering the chat column
- * (default full-width in-canvas, toggleable to wide right slide-over drawer,
- * persisted via ui-store). Features sibling stepper (`‹ 2 / 5 ›`, `[` / `]`),
+ * in full-width in-canvas mode. Features sibling stepper (`‹ 2 / 5 ›`, `[` / `]`),
  * structured `session.transcript(subagent_id)` rendering, and direct bottom
  * `subagent.steer` (running) / `subagent.continue` (finished) interaction.
  */
@@ -89,7 +86,6 @@ export function SubagentDrilldown({
   onQuoteToMain,
   onSubagentContinued,
 }: SubagentDrilldownProps) {
-  const [layout, setLayout] = useAtom(subagentDrilldownLayoutAtom);
   const { steer, stop, continueSubagent } = useSubagentControl(sessionId, ownerProfile);
 
   const [inputText, setInputText] = useState("");
@@ -446,15 +442,11 @@ export function SubagentDrilldown({
     }
   };
 
-  const toggleLayout = () => {
-    setLayout(layout === "canvas" ? "drawer" : "canvas");
-  };
-
   return (
     <section
       className={s.overlay}
       data-testid="subagent-drilldown"
-      data-layout={layout}
+      data-layout="canvas"
       data-subagent-id={activeItem.id}
       aria-label={`子会话详情：${activeItem.goal}`}
     >
@@ -497,15 +489,6 @@ export function SubagentDrilldown({
               <CtrlChevronRightIcon size={12} aria-hidden="true" />
             </button>
           </div>
-
-          <button
-            type="button"
-            className={s.miniBtn}
-            data-testid="drilldown-layout-toggle"
-            onClick={toggleLayout}
-          >
-            {layout === "canvas" ? "切右侧宽抽屉" : "切画布全宽"}
-          </button>
 
           {canControl && isRunning ? (
             <button

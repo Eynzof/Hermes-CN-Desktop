@@ -28,6 +28,12 @@ import {
 import { z } from "zod";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
+import {
+  decodeBase64ToBytes,
+  encodeUtf8ToBase64,
+  saveExportFile,
+  saveTextExport,
+} from "@/lib/file-export";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
 import {
@@ -318,57 +324,12 @@ export async function openArtifactUrlInBrowser(url: string): Promise<void> {
   }
 }
 
-export function encodeUtf8ToBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  const chunks: string[] = [];
-  for (let i = 0; i < bytes.length; i += 0x8000) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-  return btoa(chunks.join(""));
-}
-
-export function decodeBase64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64.trim());
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-export async function saveArtifactExportFile(
-  defaultFilename: string,
-  contentBase64: string,
-  mimeType = "application/octet-stream",
-): Promise<string | null> {
-  const fn = typeof window !== "undefined" ? window.hermesDesktop?.saveArtifactExport : undefined;
-  if (typeof fn === "function") {
-    return fn(defaultFilename, contentBase64);
-  }
-  // Browser preview fallback: trigger native download via Blob URL.
-  if (typeof document === "undefined" || typeof URL === "undefined") return null;
-  const bytes = decodeBase64ToBytes(contentBase64);
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: mimeType });
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const anchor = document.createElement("a");
-    anchor.href = objectUrl;
-    anchor.download = defaultFilename;
-    anchor.rel = "noopener";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    return defaultFilename;
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-  }
-}
-
-export async function saveArtifactTextExport(
-  defaultFilename: string,
-  text: string,
-  mimeType = "text/plain;charset=utf-8",
-): Promise<string | null> {
-  return saveArtifactExportFile(defaultFilename, encodeUtf8ToBase64(text), mimeType);
-}
+export {
+  decodeBase64ToBytes,
+  encodeUtf8ToBase64,
+  saveExportFile as saveArtifactExportFile,
+  saveTextExport as saveArtifactTextExport,
+};
 
 // ── Gateway WS Real-time Sync (ref-counted singleton) ─────────────────
 
@@ -383,11 +344,27 @@ function isArtifactEventName(type: unknown): boolean {
   );
 }
 
+function isPublishArtifactToolComplete(event: { type?: unknown; payload?: unknown }): boolean {
+  if (event.type !== "tool.complete") return false;
+  const raw = event.payload as Record<string, unknown> | undefined;
+  const name =
+    typeof raw?.name === "string"
+      ? raw.name
+      : typeof raw?.tool_name === "string"
+        ? raw.tool_name
+        : "";
+  return name.trim().toLowerCase() === "publish_artifact";
+}
+
 export function retainArtifactWsSync(queryClient: QueryClient): () => void {
   wsSyncListeners += 1;
   if (wsSyncListeners === 1) {
     const client = getGatewayClient();
     stopWsSync = client.onAny((event) => {
+      if (isPublishArtifactToolComplete(event)) {
+        void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
+        return;
+      }
       if (!isArtifactEventName(event.type)) return;
       void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
 
@@ -510,6 +487,7 @@ export function useArtifactsList(
     queryFn: ({ signal }) => listArtifacts({ ...filter, profile }, signal),
     enabled,
     staleTime: 15_000,
+    refetchOnMount: "always",
     retry: (count, error) => !isHttpNotFoundError(error) && count < 1,
   });
 }
@@ -549,6 +527,7 @@ export function useInfiniteArtifactsList(
     },
     enabled,
     staleTime: 15_000,
+    refetchOnMount: "always",
     retry: (count, error) => !isHttpNotFoundError(error) && count < 1,
   });
 }

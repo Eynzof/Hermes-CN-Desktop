@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import QRCode from "qrcode";
 import { CtrlChevronRightIcon, ImMobileIcon, ImNetworkIcon, SysFailIcon, SysSuccessIcon } from "@hermes/icons";
 import { Alert, Button, Input, LoadingIndicator } from "@hermes/shared-ui";
+import type { ConfirmDialogSpec } from "@/components/ui/confirm-dialog";
 import { runtime } from "@/lib/runtime";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
   extractApiErrorMessage,
   fetchWebappAccessStatus,
@@ -29,42 +31,42 @@ const LAN_HTTP_CAVEAT =
 const SIGN_OUT_HONESTY_NOTE =
   "退出登录（强制全部设备下线）会立即结束网页端及 Password 密码直连的手机 App 会话，不会清除手机本地缓存的历史标题；浏览器授权登录需在对应设备单独退出。手机端 Choose Agents 关闭档案仅本地隐藏，不等于撤权。";
 
-function MobileAccessRouterButton() {
-  const navigate = useNavigate();
+function MobileAccessButton({ onClick }: { onClick: () => void }) {
   return (
     <Button
       variant="outline"
       size="sm"
       leadingIcon={<ImMobileIcon size={16} aria-hidden="true" />}
       trailingIcon={<CtrlChevronRightIcon size={16} aria-hidden="true" />}
-      onClick={() => navigate("/mobile-access")}
+      onClick={onClick}
     >
       连接官方手机 App（含中文图文教程）
     </Button>
   );
+}
+
+function MobileAccessRouterButton() {
+  const navigate = useNavigate();
+  return <MobileAccessButton onClick={() => navigate("/mobile-access")} />;
 }
 
 function MobileAccessEntryButton() {
-  const inRouter = useInRouterContext();
-  if (inRouter) return <MobileAccessRouterButton />;
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      leadingIcon={<ImMobileIcon size={16} aria-hidden="true" />}
-      trailingIcon={<CtrlChevronRightIcon size={16} aria-hidden="true" />}
-      onClick={() => {
-        window.location.hash = "#/mobile-access";
-      }}
-    >
-      连接官方手机 App（含中文图文教程）
-    </Button>
-  );
+  if (useInRouterContext()) return <MobileAccessRouterButton />;
+  return <MobileAccessButton onClick={() => { window.location.hash = "#/mobile-access"; }} />;
+}
+
+function restartConfirmSpec(activeTurns: number | null): ConfirmDialogSpec {
+  const body = activeTurns === null
+    ? "无法确认是否有进行中的桌面、浏览器或消息平台对话，应用远程网页访问设置需要重启网关并可能中断当前回复。是否继续？"
+    : `当前有 ${activeTurns} 个进行中的对话或消息平台任务，应用远程网页访问设置需要重启网关并会中断当前回复。是否继续？`;
+  return { title: "确认重启网关", body, confirmLabel: "继续并重启", cancelLabel: "取消", danger: true };
 }
 
 interface Notice {
+  id: number;
   tone: "info" | "success" | "warning" | "error";
   text: string;
+  scope?: "top" | "form";
 }
 
 async function waitForStatus(
@@ -95,11 +97,36 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
     runtime.isGatewayWebapp() || Boolean(window.__HERMES_RUNTIME__?.browserCompanion);
   const canManage = !isBrowserSurface && runtime.isManaged() && runtime.isNativeGateway();
 
+  const confirmApi = useOptionalConfirm();
   const [status, setStatus] = useState<WebappAccessStatus | null>(null);
   const [fetchFailed, setFetchFailed] = useState(false);
   const [loading, setLoading] = useState(canManage);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const noticeSeqRef = useRef(0);
+  const noticeRef = useRef<HTMLDivElement | null>(null);
+
+  const showNotice = useCallback(
+    (tone: Notice["tone"], text: string, scope: "top" | "form" = "top") => {
+      noticeSeqRef.current += 1;
+      setNotice({ id: noticeSeqRef.current, tone, text, scope });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!notice) return;
+    noticeRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  }, [notice]);
+
+  const askConfirm = useCallback(
+    async (spec: ConfirmDialogSpec): Promise<boolean> => {
+      if (confirmApi) return confirmApi.confirm(spec);
+      const fallbackText = typeof spec.body === "string" ? spec.body : spec.title;
+      return typeof window.confirm === "function" ? window.confirm(fallbackText) : true;
+    },
+    [confirmApi],
+  );
 
   const [mode, setMode] = useState<WebappAccessMode>("lan");
   const [publicUrl, setPublicUrl] = useState("");
@@ -134,14 +161,11 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       // unverified recovery mode so stale endpoints are never displayed (#12).
       setStatus(null);
       setFetchFailed(true);
-      setNotice({
-        tone: "error",
-        text: extractApiErrorMessage(error, "无法读取远程网页访问状态"),
-      });
+      showNotice("error", extractApiErrorMessage(error, "无法读取远程网页访问状态"));
     } finally {
       setLoading(false);
     }
-  }, [applyStatus, canManage]);
+  }, [applyStatus, canManage, showNotice]);
 
   useEffect(() => {
     void refresh();
@@ -185,15 +209,8 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
     } catch {
       activeTurns = null;
     }
-    if (activeTurns === null) {
-      return window.confirm(
-        "无法确认是否有进行中的桌面、浏览器或消息平台对话，应用远程网页访问设置需要重启网关并可能中断当前回复。是否继续？",
-      );
-    }
-    if (activeTurns > 0) {
-      return window.confirm(
-        `当前有 ${activeTurns} 个进行中的对话或消息平台任务，应用远程网页访问设置需要重启网关并会中断当前回复。是否继续？`,
-      );
+    if (activeTurns === null || activeTurns > 0) {
+      return askConfirm(restartConfirmSpec(activeTurns));
     }
     return true;
   };
@@ -241,7 +258,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
     try {
       creds = validatePasswordFields(true);
     } catch (error) {
-      setNotice({ tone: "error", text: (error as Error).message });
+      showNotice("error", (error as Error).message, "form");
       return;
     }
     setBusyAction("password");
@@ -256,10 +273,11 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       applyStatus(updated);
       if (updated.enabled && updated.restart_required) {
         if (!(await confirmActiveTurnsBeforeRestart())) {
-          setNotice({
-            tone: "warning",
-            text: `已保存用户名 ${creds.user} 的新密码，但你取消了重启；当前仍按旧密码验证，请手动重启网关后生效。`,
-          });
+          showNotice(
+            "warning",
+            `已保存用户名 ${creds.user} 的新密码，但你取消了重启；当前仍按旧密码验证，请手动重启网关后生效。`,
+            "form",
+          );
           return;
         }
         await restartManagedGateway();
@@ -269,16 +287,17 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
         );
         if (verified) applyStatus(verified);
         if (!verifyWebappServing(verified, "basic")) {
-          setNotice({
-            tone: "warning",
-            text: `已保存用户名 ${creds.user} 的新密码，但重启后尚未确认监听生效，请稍后重试重启或检查网关状态。`,
-          });
+          showNotice(
+            "warning",
+            `已保存用户名 ${creds.user} 的新密码，但重启后尚未确认监听生效，请稍后重试重启或检查网关状态。`,
+            "form",
+          );
           return;
         }
       }
-      setNotice({ tone: "success", text: `已保存用户名 ${creds.user} 的访问密码，旧浏览器会话已吊销。` });
+      showNotice("success", `已保存用户名 ${creds.user} 的访问密码，旧浏览器会话已吊销。`, "form");
     } catch (error) {
-      setNotice({ tone: "error", text: extractApiErrorMessage(error, "保存访问密码失败") });
+      showNotice("error", extractApiErrorMessage(error, "保存访问密码失败"), "form");
     } finally {
       setBusyAction(null);
     }
@@ -296,7 +315,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
         throw new Error("自定义公网/内网地址必须以 https:// 开头");
       }
     } catch (error) {
-      setNotice({ tone: "error", text: (error as Error).message });
+      showNotice("error", (error as Error).message, "form");
       return;
     }
 
@@ -327,13 +346,13 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       if (verified) applyStatus(verified);
 
       if (verifyWebappServing(verified, "basic")) {
-        setNotice({ tone: "success", text: "远程网页访问已启动，且已核验密码鉴权与监听地址生效。" });
+        showNotice("success", "远程网页访问已启动，且已核验密码鉴权与监听地址生效。", "top");
       } else {
         const reason = verified?.gateway.reason || "网关未能在预期端口启用密码访问";
-        setNotice({ tone: "error", text: `启用后核验未通过：${reason}` });
+        showNotice("error", `启用后核验未通过：${reason}`, "form");
       }
     } catch (error) {
-      setNotice({ tone: "error", text: extractApiErrorMessage(error, "启用远程网页访问失败") });
+      showNotice("error", extractApiErrorMessage(error, "启用远程网页访问失败"), "form");
     } finally {
       setBusyAction(null);
     }
@@ -352,12 +371,12 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       const verified = await waitForStatus((st) => verifyWebappStopped(st), pollDelayMs);
       if (verified) applyStatus(verified);
       if (verifyWebappStopped(verified)) {
-        setNotice({ tone: "success", text: "远程网页访问已停用，所有浏览器会话已吊销。" });
+        showNotice("success", "远程网页访问已停用，所有浏览器会话已吊销。");
       } else {
-        setNotice({ tone: "warning", text: "已写入停用配置，但网关监听状态尚未确认关闭，请刷新确认。" });
+        showNotice("warning", "已写入停用配置，但网关监听状态尚未确认关闭，请刷新确认。");
       }
     } catch (error) {
-      setNotice({ tone: "error", text: extractApiErrorMessage(error, "停用远程网页访问失败") });
+      showNotice("error", extractApiErrorMessage(error, "停用远程网页访问失败"));
     } finally {
       setBusyAction(null);
     }
@@ -370,12 +389,12 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       const res = await signOutWebappAccess();
       applyStatus(res);
       const closed = res.revoked?.connections_closed ?? 0;
-      setNotice({
-        tone: "success",
-        text: `已结束网页端及密码直连手机会话并断开 ${closed} 条活动连接；不清除手机本地缓存标题，浏览器授权登录需在对应设备单独退出。`,
-      });
+      showNotice(
+        "success",
+        `已结束网页端及密码直连手机会话并断开 ${closed} 条活动连接；不清除手机本地缓存标题，浏览器授权登录需在对应设备单独退出。`,
+      );
     } catch (error) {
-      setNotice({ tone: "error", text: extractApiErrorMessage(error, "强制下线失败") });
+      showNotice("error", extractApiErrorMessage(error, "强制下线失败"));
     } finally {
       setBusyAction(null);
     }
@@ -383,7 +402,14 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
 
   const handleReset = async () => {
     setNotice(null);
-    if (!window.confirm("将停用远程网页访问、清除已保存密码并立即吊销所有浏览器登录态，是否继续？")) {
+    const confirmedReset = await askConfirm({
+      title: "重置密码并停用远程访问",
+      body: "将停用远程网页访问、清除已保存密码并立即吊销所有浏览器登录态，是否继续？",
+      confirmLabel: "确认重置",
+      cancelLabel: "取消",
+      danger: true,
+    });
+    if (!confirmedReset) {
       return;
     }
     if (!(await confirmActiveTurnsBeforeRestart())) return;
@@ -399,15 +425,15 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       const verified = await waitForStatus((st) => verifyWebappStopped(st), pollDelayMs);
       if (verified) applyStatus(verified);
       if (verifyWebappStopped(verified)) {
-        setNotice({ tone: "success", text: "已重置远程网页访问密码、停用监听并吊销所有浏览器会话。" });
+        showNotice("success", "已重置远程网页访问密码、停用监听并吊销所有浏览器会话。");
       } else {
-        setNotice({
-          tone: "warning",
-          text: "已写入重置配置并请求吊销，但网关监听状态尚未确认关闭，请刷新确认或重试。",
-        });
+        showNotice(
+          "warning",
+          "已写入重置配置并请求吊销，但网关监听状态尚未确认关闭，请刷新确认或重试。",
+        );
       }
     } catch (error) {
-      setNotice({ tone: "error", text: extractApiErrorMessage(error, "重置远程网页访问失败") });
+      showNotice("error", extractApiErrorMessage(error, "重置远程网页访问失败"));
     } finally {
       setBusyAction(null);
     }
@@ -417,9 +443,9 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
     if (!liveUrl) return;
     try {
       await navigator.clipboard.writeText(liveUrl);
-      setNotice({ tone: "info", text: "访问地址已复制到剪贴板。" });
+      showNotice("info", "访问地址已复制到剪贴板。");
     } catch {
-      setNotice({ tone: "warning", text: "当前环境无法自动复制，请手动选中地址复制。" });
+      showNotice("warning", "当前环境无法自动复制，请手动选中地址复制。");
     }
   };
 
@@ -466,10 +492,12 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
 
   return (
     <div className={s.stack}>
-      {notice && (
-        <Alert tone={notice.tone} size="sm">
-          {notice.text}
-        </Alert>
+      {notice && notice.scope !== "form" && (
+        <div ref={noticeRef}>
+          <Alert tone={notice.tone} size="sm">
+            {notice.text}
+          </Alert>
+        </div>
       )}
 
       <section className={s.card}>
@@ -719,6 +747,14 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
             />
           </label>
         </div>
+
+        {notice && notice.scope === "form" && (
+          <div ref={noticeRef}>
+            <Alert tone={notice.tone} size="sm">
+              {notice.text}
+            </Alert>
+          </div>
+        )}
 
         <div className={s.actions}>
           <Button

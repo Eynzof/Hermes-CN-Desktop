@@ -46,7 +46,7 @@
 
 .composerBackdrop {
   position: absolute;
-  top: -40px;
+  top: -16px;
   left: 0;
   right: 0;
   bottom: 0;
@@ -55,30 +55,29 @@
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    color-mix(in srgb, var(--h-bg-canvas) 18%, transparent) 12px,
-    color-mix(in srgb, var(--h-bg-canvas) 54%, transparent) 24px,
-    color-mix(in srgb, var(--h-bg-canvas) 82%, transparent) 32px,
-    color-mix(in srgb, var(--h-bg-canvas) 96%, transparent) 40px,
-    var(--h-bg-canvas) 48px,
+    color-mix(in srgb, var(--h-bg-canvas) 16%, transparent) 8px,
+    color-mix(in srgb, var(--h-bg-canvas) 56%, transparent) 16px,
+    color-mix(in srgb, var(--h-bg-canvas) 88%, transparent) 24px,
+    var(--h-bg-canvas) 32px,
     var(--h-bg-canvas) 100%
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    color-mix(in srgb, var(--h-bg-canvas) 18%, transparent) 12px,
-    color-mix(in srgb, var(--h-bg-canvas) 54%, transparent) 24px,
-    color-mix(in srgb, var(--h-bg-canvas) 82%, transparent) 32px,
-    color-mix(in srgb, var(--h-bg-canvas) 96%, transparent) 40px,
-    var(--h-bg-canvas) 48px,
+    color-mix(in srgb, var(--h-bg-canvas) 16%, transparent) 8px,
+    color-mix(in srgb, var(--h-bg-canvas) 56%, transparent) 16px,
+    color-mix(in srgb, var(--h-bg-canvas) 88%, transparent) 24px,
+    var(--h-bg-canvas) 32px,
     var(--h-bg-canvas) 100%
   );
 }
 
-/* When the 24px collapsed telemetry ear tab sits alone atop the composer card,
-   anchor the 40px fade curve to the composer box top edge so messages glide
-   smoothly down beside the ear tab instead of fading 24px early. */
-.composerDock:has([data-testid="composer-telemetry-ear"]):not(:has([data-part="queue-panel"])) .composerBackdrop {
-  top: -16px;
+/* When floating peer micro-capsules (`子会话` / `上下文`, 28px + 8px gap = 36px)
+   sit alone atop the composer card without banners/queue above them, anchor the
+   top scrim near the composer card lip so scrolled prose stays crisp behind the
+   capsules instead of washing out early. */
+.composerDock:has(> .composerArea > :first-child > [data-testid="composer-peer-capsules"]:first-child) .composerBackdrop {
+  top: 20px;
 }
 
 .composerArea {

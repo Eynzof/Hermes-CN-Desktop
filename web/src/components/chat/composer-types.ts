@@ -96,8 +96,6 @@ export interface ComposerSubagentsProps {
   onOpenSubagentDetail?: (subagentId: string) => void;
   /** Currently open Layer 3 drill-down subagent ID (closes any open popover cleanly). */
   activeDetailId?: string | null;
-  /** Optional callback triggered after a successful subagent.continue so hydration refreshes promptly. */
-  onSubagentContinued?: () => void;
 }
 
 export interface ComposerSubmitPayload {

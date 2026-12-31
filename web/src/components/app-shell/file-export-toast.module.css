@@ -1,0 +1,113 @@
+/* Global file export completion/error feedback toast.
+   Strict 4px grid, token-only colors, flat crisp border (no shadow). */
+
+.toast {
+  position: fixed;
+  right: 20px;
+  bottom: 40px;
+  z-index: var(--h-z-toast);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+}
+
+.toast[data-tone="error"] {
+  border-color: var(--h-err-border);
+  background: var(--h-err-soft);
+}
+
+.iconWrap {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--h-ok);
+}
+
+.toast[data-tone="error"] .iconWrap {
+  color: var(--h-err);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text);
+  font-weight: 500;
+}
+
+.toast[data-tone="error"] .message {
+  color: var(--h-err);
+}
+
+.error {
+  color: var(--h-err);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.actionBtn:hover {
+  border-color: var(--h-accent-border);
+  background: var(--h-accent-soft);
+}
+
+.closeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.closeBtn:hover {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}

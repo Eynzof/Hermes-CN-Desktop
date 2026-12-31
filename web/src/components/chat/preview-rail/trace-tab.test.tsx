@@ -11,6 +11,7 @@ import type { SubagentProgress } from "@/stores/subagents";
 import type { ChatMessage } from "../chat-types";
 import { MessageTimeline } from "../message-timeline";
 import { PreviewRail } from "./preview-rail";
+import { TraceTab } from "./trace-tab";
 import { TraceChatContext, type TraceFocusRequest } from "./trace-context";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -397,8 +398,9 @@ describe("TraceTab & PreviewRail Phase 1 integration", () => {
 
     // Export OTLP / JSON button triggers blob download
     fireEvent.click(screen.getByTestId("trace-export-btn"));
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-trace");
+    await waitFor(() => {
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+    });
 
     // Click 前往子 Agent 控制台 switches PreviewRail active tab to subagents
     fireEvent.click(screen.getByTestId("trace-goto-subagent-console"));
@@ -543,5 +545,51 @@ describe("TraceTab & PreviewRail Phase 1 integration", () => {
     const crumb = screen.getByTestId("trace-parent-crumb");
     expect(crumb.getAttribute("title")).toContain("对应用后端核心层的状态同步");
     expect(screen.getByTestId("trace-inspector-meta")).toBeTruthy();
+  });
+
+  it("H307-6: invokes saveArtifactExport on Trace export click, handles cancel quietly, and surfaces write errors visibly", async () => {
+    vi.mocked(fetchContextInventory).mockResolvedValue({ status: "empty" });
+    const saveArtifactExport = vi
+      .fn()
+      .mockResolvedValueOnce("/tmp/hermes-trace-sess-export.json")
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("磁盘空间不足"));
+    window.hermesDesktop = { saveArtifactExport } as unknown as Window["hermesDesktop"];
+
+    try {
+      const rawMessages: SessionMessage[] = [
+        { id: 1, session_id: "sess-export", role: "user", content: "测试导出", timestamp: BASE_SEC },
+        { id: 2, session_id: "sess-export", role: "assistant", content: "完成", timestamp: BASE_SEC + 2 },
+      ];
+
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <TraceTab
+            sessionId="sess-export"
+            rawMessages={rawMessages}
+            isWide
+          />
+        </QueryClientProvider>,
+      );
+
+      // 1) Native save succeeds
+      fireEvent.click(screen.getByTestId("trace-export-btn"));
+      await waitFor(() => expect(saveArtifactExport).toHaveBeenCalledTimes(1));
+      expect(saveArtifactExport.mock.calls[0]?.[0]).toBe("hermes-trace-sess-export.json");
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      // 2) User cancels save dialog -> quiet, no error alert
+      fireEvent.click(screen.getByTestId("trace-export-btn"));
+      await waitFor(() => expect(saveArtifactExport).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      // 3) Native save rejects -> visible error alert, no unhandled rejection
+      fireEvent.click(screen.getByTestId("trace-export-btn"));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("磁盘空间不足");
+    } finally {
+      delete window.hermesDesktop;
+    }
   });
 });

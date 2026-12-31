@@ -219,7 +219,13 @@ function DetailCodeSection({
               data-open={expanded}
               onClick={() => setExpanded((value) => !value)}
             >
-              <span>{expanded ? "收起输出" : `展开全部（共 ${lineCount} 行）`}</span>
+              <span>
+                {expanded
+                  ? "收起输出"
+                  : lineCount > LONG_OUTPUT_LINE_LIMIT
+                    ? `展开全部（共 ${lineCount} 行）`
+                    : `展开全部（共 ${block.text.length} 字符）`}
+              </span>
               <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
             </button>
           ) : null}

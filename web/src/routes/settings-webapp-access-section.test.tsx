@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QRCode from "qrcode";
 import * as api from "@/lib/webapp-access-api";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import { WebappAccessSection } from "./settings-webapp-access-section";
 
 vi.mock("qrcode", () => ({
@@ -474,5 +475,98 @@ describe("WebappAccessSection", () => {
     expect(screen.queryByRole("button", { name: "复制地址" })).toBeNull();
     expect(screen.queryByTestId("webapp-access-qr")).toBeNull();
     expect(QRCode.toDataURL).not.toHaveBeenCalled();
+  });
+
+  it("H307-1: uses in-app ConfirmDialog instead of window.confirm on start/stop/reset even when WKWebView window.confirm returns false", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.spyOn(api, "fetchWebappAccessStatus")
+      .mockResolvedValueOnce(offStatus())
+      .mockResolvedValueOnce(servingLanStatus(9121));
+    const startSpy = vi.spyOn(api, "startWebappAccess").mockResolvedValue({
+      ...offStatus({
+        enabled: true,
+        mode: "lan",
+        port: 9121,
+        basic_auth_configured: true,
+        basic_auth_username: "admin",
+      }),
+      restart_required: true,
+    });
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      backgroundStatus: vi.fn().mockResolvedValue({ activeTurns: 0, activeTurnsUnknown: true }),
+      restartManagedRuntime: vi.fn().mockResolvedValue({ ok: true, backendReady: true }),
+    } as unknown as Window["hermesDesktop"];
+
+    render(
+      <ConfirmProvider>
+        <WebappAccessSection pollDelayMs={1} />
+      </ConfirmProvider>,
+    );
+    await screen.findByTestId("webapp-lan-http-caveat");
+
+    fireEvent.change(screen.getByPlaceholderText("设置访问密码"), { target: { value: "secret-123" } });
+    fireEvent.change(screen.getByPlaceholderText("再次输入密码"), { target: { value: "secret-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "启用远程网页访问" }));
+
+    // In-app dialog opens instead of calling window.confirm
+    expect(await screen.findByRole("heading", { name: "确认重启网关" })).toBeTruthy();
+    expect(confirmSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "继续并重启" }));
+    await waitFor(() => {
+      expect(startSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: "lan",
+          authMode: "basic",
+          password: "secret-123",
+        }),
+      );
+    });
+    expect(await screen.findByTestId("webapp-access-live-panel")).toBeTruthy();
+
+    // Reset also uses in-app ConfirmDialog (never window.confirm)
+    const resetSpy = vi.spyOn(api, "resetWebappAccess").mockResolvedValue({
+      ...offStatus(),
+      ok: true,
+      restart_required: false,
+    });
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      backgroundStatus: vi.fn().mockResolvedValue({ activeTurns: 1 }),
+      restartManagedRuntime: vi.fn().mockResolvedValue({ ok: true, backendReady: true }),
+    } as unknown as Window["hermesDesktop"];
+
+    fireEvent.click(screen.getByRole("button", { name: "重置密码并停用" }));
+    expect(await screen.findByRole("heading", { name: "重置密码并停用远程访问" })).toBeTruthy();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认重置" }));
+    expect(await screen.findByRole("heading", { name: "确认重启网关" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "继续并重启" }));
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("H307-1: scrolls notice banner into view when validation error occurs", async () => {
+    vi.spyOn(api, "fetchWebappAccessStatus").mockResolvedValue(offStatus());
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    render(
+      <ConfirmProvider>
+        <WebappAccessSection pollDelayMs={1} />
+      </ConfirmProvider>,
+    );
+    await screen.findByTestId("webapp-lan-http-caveat");
+
+    fireEvent.click(screen.getByRole("button", { name: "启用远程网页访问" }));
+    expect(await screen.findByText(/必须先设置登录密码/)).toBeTruthy();
+    await waitFor(() => {
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+    });
   });
 });

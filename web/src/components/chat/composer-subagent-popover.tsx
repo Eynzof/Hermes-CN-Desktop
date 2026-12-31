@@ -4,7 +4,6 @@ import { Popover } from "@hermes/shared-ui";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { formatTokens } from "@/lib/format";
 import { humanizeGatewayError } from "@/lib/gateway-result";
-import { SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE } from "@/lib/subagent-rpc";
 import {
   buildSubagentTree,
   flattenSubagents,
@@ -20,8 +19,6 @@ import {
 } from "./subagent-trace-format";
 import s from "./composer-subagent-popover.module.css";
 
-const DEFAULT_RESUME_PROMPT = "请从中断处继续完成剩余任务。";
-
 type SubagentCapsuleTone = "err" | "run" | "done";
 
 export interface ComposerSubagentPopoverProps {
@@ -32,7 +29,6 @@ export interface ComposerSubagentPopoverProps {
   onOpenChange: (open: boolean) => void;
   shouldSuppressCloseAutoFocus?: () => boolean;
   onOpenSubagentDetail?: (subagentId: string) => void;
-  onSubagentContinued?: () => void;
 }
 
 function resolveActivityLine(item: SubagentProgress): { text: string; isError: boolean } {
@@ -65,7 +61,6 @@ function SubagentPopoverItem({
   onToggle,
   onSteer,
   onStop,
-  onContinue,
   onOpenDetail,
 }: {
   item: SubagentProgress;
@@ -75,10 +70,6 @@ function SubagentPopoverItem({
   onToggle: () => void;
   onSteer: (subagentId: string, text: string) => Promise<{ status: "queued" | "rejected" }>;
   onStop: (subagentId: string) => Promise<{ found: boolean }>;
-  onContinue: (
-    subagentId: string,
-    text: string,
-  ) => Promise<{ status: "continued" | "rejected"; error?: string | null; unsupported?: boolean }>;
   onOpenDetail: () => void;
 }) {
   const [inputText, setInputText] = useState("");
@@ -86,7 +77,6 @@ function SubagentPopoverItem({
   const [notice, setNotice] = useState<RowNotice | null>(null);
 
   const isRunning = item.status === "running" || item.status === "queued";
-  const isFailed = item.status === "failed";
   const controllable = canControl && !isSyntheticSubagentId(item.id);
   const steerBlocked = item.acceptingSteer === false;
   const activity = useMemo(() => resolveActivityLine(item), [item]);
@@ -132,35 +122,6 @@ function SubagentPopoverItem({
       setNotice({
         text: result.found ? "已发送停止信号，等待退出…" : "子任务已经结束或离线。",
       });
-    } catch (error) {
-      setNotice({ text: humanizeGatewayError(error), tone: "err" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleContinueSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const trimmed = inputText.trim() || (isFailed ? DEFAULT_RESUME_PROMPT : "");
-    if (!trimmed || busy || !controllable) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const result = await onContinue(item.id, trimmed);
-      if (result.unsupported) {
-        setNotice({
-          text: result.error || SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE,
-          tone: "warn",
-        });
-      } else if (result.status === "continued") {
-        setInputText("");
-        setNotice({ text: "已恢复子会话并继续执行…" });
-      } else {
-        setNotice({
-          text: result.error || "无法继续该子会话，请在主会话中继续追问。",
-          tone: "warn",
-        });
-      }
     } catch (error) {
       setNotice({ text: humanizeGatewayError(error), tone: "err" });
     } finally {
@@ -224,27 +185,6 @@ function SubagentPopoverItem({
             </form>
           ) : null}
 
-          {controllable && !isRunning ? (
-            <form className={s.quickForm} onSubmit={(event) => void handleContinueSubmit(event)}>
-              <input
-                type="text"
-                className={s.quickInput}
-                value={inputText}
-                onChange={(event) => setInputText(event.target.value)}
-                placeholder={isFailed ? "输入指令或直接从断点继续…" : "基于此子会话继续追问…"}
-                aria-label={isFailed ? "从断点继续指令" : "续聊指令"}
-                disabled={busy}
-              />
-              <button
-                type="submit"
-                className={`${s.miniBtn} ${s.miniBtnPrimary}`}
-                disabled={busy || (!isFailed && !inputText.trim())}
-              >
-                {isFailed ? "从断点继续" : "续聊"}
-              </button>
-            </form>
-          ) : null}
-
           {notice || (controllable && isRunning && steerBlocked) ? (
             <p className={s.quickNotice} data-tone={notice?.tone} role="status">
               {notice ? notice.text : "当前子会话正在收尾，暂不接受插话。"}
@@ -272,7 +212,7 @@ function SubagentPopoverItem({
 /**
  * Left peer floating micro-capsule (`[ <ChatSubsessionIcon /> 子会话 · ... ]`)
  * paired with a floating quick-control popover (triage order, completed folding,
- * inline steer/stop, continue with graceful fallback, and detail drill-down trigger).
+ * running inline steer/stop, and detail drill-down trigger).
  */
 export function ComposerSubagentPopover({
   sessionId,
@@ -282,9 +222,8 @@ export function ComposerSubagentPopover({
   onOpenChange,
   shouldSuppressCloseAutoFocus,
   onOpenSubagentDetail,
-  onSubagentContinued,
 }: ComposerSubagentPopoverProps) {
-  const { steer, stop, stopAll, continueSubagent } = useSubagentControl(sessionId, ownerProfile);
+  const { steer, stop, stopAll } = useSubagentControl(sessionId, ownerProfile);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [stopAllBusy, setStopAllBusy] = useState(false);
@@ -370,14 +309,6 @@ export function ComposerSubagentPopover({
     } finally {
       setStopAllBusy(false);
     }
-  };
-
-  const handleContinue = async (subagentId: string, text: string) => {
-    const result = await continueSubagent(subagentId, text);
-    if (result.status === "continued") {
-      onSubagentContinued?.();
-    }
-    return result;
   };
 
   return (
@@ -487,7 +418,6 @@ export function ComposerSubagentPopover({
                 onToggle={() => setExpandedId((cur) => (cur === item.id ? null : item.id))}
                 onSteer={steer}
                 onStop={stop}
-                onContinue={handleContinue}
                 onOpenDetail={() => {
                   onOpenChange(false);
                   onOpenSubagentDetail?.(item.id);

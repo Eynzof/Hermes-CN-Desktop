@@ -75,7 +75,6 @@ export function ComposerPeerCapsules({
           onOpenChange={handleSubagentOpenChange}
           shouldSuppressCloseAutoFocus={shouldSuppressCloseAutoFocus}
           onOpenSubagentDetail={subagents.onOpenSubagentDetail}
-          onSubagentContinued={subagents.onSubagentContinued}
         />
       ) : null}
       {showContext && telemetry ? (
