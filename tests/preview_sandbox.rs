@@ -470,3 +470,36 @@ async fn opaque_subresources_only_and_svg_sandbox_on_head_and_get() {
         assert!(matches!(status, 400 | 403));
     }
 }
+
+#[tokio::test]
+async fn inline_shell_is_static_opaque_and_has_no_upstream_or_cors() {
+    let core = MockServer::start().await;
+    let upstream = Arc::new(StaticUpstream::new(core.uri(), Some("unused".into())));
+    let handle = start_with_upstream(upstream, false).await.unwrap();
+    let url = format!("{}/inline.html", handle.info().base_url);
+    let client = http_client();
+    let res = client.get(&url).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.headers().get("access-control-allow-origin").is_none());
+    let csp = res.headers()["content-security-policy"].to_str().unwrap();
+    for rule in [
+        "sandbox allow-scripts allow-forms;",
+        "default-src 'none'",
+        "connect-src 'none'",
+        "form-action 'none'",
+        "frame-ancestors",
+    ] {
+        assert!(csp.contains(rule));
+    }
+    assert!(!csp.contains("allow-same-origin"));
+    assert!(res.text().await.unwrap().contains("MessageChannel"));
+    for request in [
+        client.get(&url).header("origin", "null"),
+        client.get(&url).header("host", "localhost"),
+        client.get(format!("{url}?file=other")),
+        client.post(&url),
+    ] {
+        assert_eq!(request.send().await.unwrap().status(), 403);
+    }
+    assert!(core.received_requests().await.unwrap().is_empty());
+}

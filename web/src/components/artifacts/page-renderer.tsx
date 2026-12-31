@@ -1,3 +1,4 @@
+import { useInlinePreview } from "./use-inline-preview";
 import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -272,6 +273,7 @@ export function PageRenderer({
     return injectConsoleBridgeIntoHtml(themed);
   }, [htmlContent, isJsx, jsxCompileState.html, jsxCompileState.key, jsxSourceKey, sandboxUrl]);
 
+  const inline = useInlinePreview(iframeRef, fallbackSrcDoc, sandboxInfo?.baseUrl, Boolean(slug));
   const iframeLoadedRef = useRef(false);
   const useWebappPreviewShell = !sandboxUrl && !isJsx && runtime.isGatewayWebapp() && Boolean(fallbackSrcDoc);
   const webappPreviewUrl = useWebappPreviewShell
@@ -726,14 +728,15 @@ export function PageRenderer({
       <div className={ps.stage} data-viewport={viewport}>
         <div className={ps.viewportFrame} data-viewport={viewport}>
           <iframe
+            key={inline?.key}
             ref={iframeRef}
             className={ps.iframe}
             style={{ border: 0 }}
             data-testid="artifact-page-iframe"
             data-viewport={viewport}
             title={title}
-            src={sandboxUrl ?? webappPreviewUrl ?? undefined}
-            srcDoc={sandboxUrl || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
+            src={sandboxUrl ?? inline?.url ?? webappPreviewUrl ?? undefined}
+            srcDoc={sandboxUrl || inline || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
             sandbox={ARTIFACT_IFRAME_SANDBOX}
             referrerPolicy="no-referrer"
             onLoad={handleIframeLoad}

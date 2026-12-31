@@ -622,6 +622,47 @@ fn find_after_head_open_tag(html: &[u8]) -> Option<usize> {
     None
 }
 
+// A desktop srcdoc inherits the main window's ban on inline scripts. The
+// compiled JSX must instead execute in its own opaque, network-free document.
+// Only a private channel delivers the bytes. This endpoint has no access to
+// any file, profile, credential or preview grant.
+const INLINE_SHELL: &str = r#"<!doctype html><meta charset="utf-8"><script>
+if (parent !== window) {
+  const channel = new MessageChannel();
+  channel.port1.onmessage = ({data}) => {
+    channel.port1.close();
+    if (typeof data !== "string") return;
+    document.open();
+    document.write(data);
+    document.close();
+  };
+  parent.postMessage({type:"hermes:inline-ready"}, "*", [channel.port2]);
+}
+</script>"#;
+const INLINE_POLICY: &str = concat!(
+    "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; ",
+    "style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; ",
+    "connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors ",
+    env!("DESKTOP_UI_SCHEME"),
+    ": http://",
+    env!("DESKTOP_UI_SCHEME"),
+    ".localhost http://localhost:9545 http://127.0.0.1:9545"
+);
+
+fn inline_shell() -> Response<SandboxBody> {
+    let mut response = sandbox_text_response(StatusCode::OK, INLINE_SHELL, true);
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(INLINE_POLICY),
+    );
+    response
+}
+
 async fn handle_request<U: SandboxUpstream>(
     request: Request<Incoming>,
     handle: PreviewSandboxHandle,
@@ -641,6 +682,18 @@ async fn handle_request<U: SandboxUpstream>(
         return Ok(rejected_response(StatusCode::FORBIDDEN, "Forbidden host"));
     }
     let reject = || rejected_response(StatusCode::FORBIDDEN, "Forbidden");
+    if request.uri().path() == "/inline.html" {
+        return Ok(
+            if request.method() == Method::GET
+                && request.uri().query().is_none()
+                && !request.headers().contains_key(ORIGIN)
+            {
+                inline_shell()
+            } else {
+                reject()
+            },
+        );
+    }
     let Ok((nonce, relative)) = parse_sandbox_path(request.uri().path()) else {
         return Ok(reject());
     };

@@ -417,3 +417,24 @@ export default function Counter() {
     expect(css).toMatch(/\.segBtn\s*\{[^}]*font-weight:\s*500;/s);
   });
 });
+
+it("renders compiled desktop JSX through an opaque shell and sends it once to the current frame", async () => {
+  const baseUrl = "http://127.0.0.1:45678";
+  render(<PageRenderer title="计数器" entryFile="counter.jsx" sandboxInfo={{ baseUrl, pureOffline: true }}
+    htmlContent="export default function Counter(){return <button>OK</button>}" />);
+  const frame = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+  expect(frame.getAttribute("src")).toBe(baseUrl + "/inline.html");
+  expect(frame.hasAttribute("srcdoc")).toBe(false);
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+  const send = vi.fn();
+  const ready = (source: Window | null) => {
+    const event = new MessageEvent("message", { source, origin: "null", data: { type: "hermes:inline-ready" } });
+    Object.defineProperty(event, "ports", { value: [{ postMessage: send, close: vi.fn() }] });
+    window.dispatchEvent(event);
+  };
+  ready(window);
+  expect(send).not.toHaveBeenCalled();
+  ready(frame.contentWindow);
+  ready(frame.contentWindow);
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("connect-src 'none'"));
+});
