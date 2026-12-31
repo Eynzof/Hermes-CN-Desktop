@@ -1,3 +1,5 @@
+import type { RuntimeRecoveryInfo } from "./pe-rescue";
+
 export const CHANNEL_PREFIX = "hermes_desktop";
 
 const ch = (name: string) => `${CHANNEL_PREFIX}:${name}` as const;
@@ -147,7 +149,7 @@ export interface RuntimeProcessInfo {
   gatewayWsRelayActive: boolean;
 }
 
-export interface RuntimeInfo {
+export interface RuntimeInfo extends RuntimeRecoveryInfo {
   mode:
     | "managed"
     | "managed-pending"

@@ -687,6 +687,7 @@ where
         Output = Result<crate::process::managed_gateway::ManagedBackend, String>,
     >,
 {
+    crate::state::set_runtime_exit_code(None);
     crate::desktop_control::require_explicit_switch_allowed()?;
     let policy = crate::process::managed_env::PolicySnapshot::capture()?;
     let base = policy.gateway_home();
@@ -1080,6 +1081,7 @@ pub(crate) async fn apply_managed(
     app: &tauri::AppHandle,
     state: &State<'_, AppState>,
 ) -> Result<ApplyConnectionResult, AppError> {
+    crate::state::set_runtime_exit_code(None);
     let (already_managed, api_base_url, gateway_url, session_token) = {
         let inner = state.inner.lock()?;
         if let Some(meta) = inner

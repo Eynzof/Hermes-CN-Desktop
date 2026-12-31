@@ -501,6 +501,7 @@ mod tests {
             preview_sandbox: None,
             dashboard_restart_in_flight: false,
             last_runtime_error: None,
+            last_runtime_exit_code: &crate::state::LAST_RUNTIME_EXIT_CODE,
             yolo_mode: false,
             connection_mode: crate::connection::ConnectionMode::Managed,
             oauth_session: None,

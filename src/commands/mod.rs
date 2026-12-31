@@ -35,6 +35,7 @@ pub mod memory;
 #[cfg(windows)]
 pub mod microphone;
 pub mod notify;
+pub mod pe_rescue;
 pub mod preview;
 pub mod profiles;
 pub mod proxy;
