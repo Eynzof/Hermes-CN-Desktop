@@ -291,11 +291,31 @@ describe("企业微信扫码与手填兜底", () => {
 });
 
 describe("群聊开关、配对审批与放开提醒", () => {
+  it("网关离线时直接指出私聊权限冲突，并提示恢复配对", async () => {
+    desktop.imOnboardingState.mockResolvedValue({
+      platform: "wecom",
+      currentProfile: "default",
+      hermesHome: "/tmp/hh",
+      configured: {
+        WECOM_BOT_ID: { isSet: true },
+        WECOM_SECRET: { isSet: true },
+        WECOM_DM_POLICY: { isSet: true, value: "open" },
+      },
+      openPolicyRequiresAllowAll: true,
+      openToAll: false,
+    });
+    open();
+    expect(await screen.findByText("企业微信私聊权限设置冲突")).toBeTruthy();
+    expect(screen.getByText(/改回.*配对.*重启网关/)).toBeTruthy();
+    expect(desktop.imOnboardingApply).not.toHaveBeenCalled();
+  });
+
   it("未配置凭据前勾选群聊开关会随后续手填保存一并提交 WECOM_GROUP_POLICY=open", async () => {
     open();
     const toggle = (await screen.findByRole("checkbox", { name: /允许在群聊中/ })) as HTMLInputElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
+    expect(screen.getByText(/私聊配对.*名单放行.*陌生人.*拦截/)).toBeTruthy();
     expect(screen.getAllByText(/群聊仅支持被动回复/).length).toBeGreaterThan(0);
 
     fireEvent.click(toggle);
@@ -336,6 +356,7 @@ describe("群聊开关、配对审批与放开提醒", () => {
     const toggle = (await screen.findByRole("switch", { name: /允许在群聊中/ })) as HTMLButtonElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/私聊配对.*名单放行.*陌生人.*拦截/)).toBeTruthy();
     fireEvent.click(toggle);
 
     await waitFor(() =>
@@ -405,6 +426,8 @@ describe("群聊开关、配对审批与放开提醒", () => {
     });
     open();
     await screen.findByText("已开放所有人");
+    expect(screen.getByText(/任何群成员都能 @机器人/)).toBeTruthy();
+    expect(screen.queryByText(/陌生人默认仍会被拦截/)).toBeNull();
     expect(screen.getByText(/企业微信允许所有人/)).toBeTruthy();
     expect(screen.getAllByText(/原生流式/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/单连接限制/).length).toBeGreaterThan(0);
