@@ -11,8 +11,8 @@ pub(super) fn apply_defaults(cmd: &mut Command, home: &Path) -> Option<PathBuf> 
     apply_hub(cmd, &crate::identity::APP_IDENTITY, |k| {
         std::env::var_os(k).is_some()
     });
-    let (root, pkg) = computer_use::driver().ok()?;
-    apply_driver(cmd, home, &root, &pkg, |k| std::env::var_os(k))
+    let (paths, pkg) = computer_use::driver().ok()?;
+    apply_driver(cmd, home, &paths, &pkg, |k| std::env::var_os(k))
 }
 
 fn child_env(cmd: &Command, key: &str) -> Option<Option<OsString>> {
@@ -24,16 +24,23 @@ fn child_env(cmd: &Command, key: &str) -> Option<Option<OsString>> {
 fn apply_driver(
     cmd: &mut Command,
     home: &Path,
-    root: &Path,
+    paths: &install::DriverPaths,
     pkg: &Package,
     inherited: impl Fn(&str) -> Option<OsString>,
 ) -> Option<PathBuf> {
-    let binary = root.join("current").join(pkg.binary);
+    let location = paths.resolve(pkg);
+    let binary = location.managed_binary_path;
     // Preserve explicit removals and empty overrides as well as custom paths.
     if let Some(value) = child_env(cmd, DRIVER_ENV).or_else(|| inherited(DRIVER_ENV).map(Some)) {
         return (value.as_deref() == Some(binary.as_os_str())).then_some(binary);
     }
-    if !install::installed(root, pkg) {
+    // The macOS CLI requires the Applications bundle even when Core has
+    // a separate PM copy. Pre-bind it before the first Desktop install.
+    #[cfg(target_os = "macos")]
+    let check_pm = pkg.platform != "darwin" && !location.installed_by_desktop;
+    #[cfg(not(target_os = "macos"))]
+    let check_pm = !location.installed_by_desktop;
+    if check_pm {
         let store = child_env(cmd, "HERMES_RUNTIME_DIR")
             .unwrap_or_else(|| inherited("HERMES_RUNTIME_DIR"))
             .filter(|s| !s.is_empty())
@@ -249,6 +256,47 @@ mod tests {
         assert!(!launch.recorded(tmp.path()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_uses_applications_then_legacy_and_prebinds_before_install() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = install::DriverPaths {
+            root: tmp.path().join("data"),
+            applications_dir: tmp.path().join("Applications"),
+        };
+        fs::create_dir(&paths.applications_dir).unwrap();
+        let pkg = computer_use::catalog::package("darwin", "arm64", false, None).unwrap();
+        let app = paths.applications_dir.join(pkg.binary);
+        let old = paths.root.join("current").join(pkg.binary);
+        let launch = || {
+            let mut cmd = Command::new("gateway");
+            let path = apply_driver(&mut cmd, tmp.path(), &paths, &pkg, |_| None).unwrap();
+            assert_eq!(child_env(&cmd, DRIVER_ENV), Some(Some(path.clone().into())));
+            path
+        };
+        let before = launch();
+        assert_eq!(before, app);
+        assert!(!before.exists());
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, b"old").unwrap();
+        assert_eq!(launch(), old);
+        fs::create_dir_all(app.parent().unwrap()).unwrap();
+        symlink(&old, &app).unwrap();
+        assert_eq!(launch(), old);
+        fs::remove_file(&app).unwrap();
+        fs::write(&app, b"new").unwrap();
+        assert!(before.is_file());
+        assert_eq!(launch(), app);
+        fs::remove_file(app).unwrap();
+        fs::remove_file(&old).unwrap();
+        fs::set_permissions(&paths.applications_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(launch(), old);
+        fs::set_permissions(&paths.applications_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     #[test]
     fn driver_path_is_live_and_overrides_or_pm_take_precedence() {
         use std::fs;
@@ -257,9 +305,10 @@ mod tests {
         let root = tmp.path().join("app data/cua-driver");
         let pkg = computer_use::catalog::package("linux", "x64", false, None).unwrap();
         let binary = root.join("current").join(pkg.binary);
+        let paths = install::DriverPaths::new(&root);
         let mut fresh = Command::new("gateway");
         assert_eq!(
-            apply_driver(&mut fresh, &home, &root, &pkg, |_| None),
+            apply_driver(&mut fresh, &home, &paths, &pkg, |_| None),
             Some(binary.clone())
         );
         let configured = PathBuf::from(child_env(&fresh, DRIVER_ENV).unwrap().unwrap());
@@ -279,33 +328,33 @@ mod tests {
         }]}}});
         fs::write(store.join("facts.json"), facts.to_string()).unwrap();
         let mut pm = Command::new("gateway");
-        assert_eq!(apply_driver(&mut pm, &home, &root, &pkg, |_| None), None);
+        assert_eq!(apply_driver(&mut pm, &home, &paths, &pkg, |_| None), None);
         assert!(child_env(&pm, DRIVER_ENV).is_none());
         pm.env("HERMES_RUNTIME_DIR", &store);
         assert_eq!(
-            apply_driver(&mut pm, tmp.path(), &root, &pkg, |_| None),
+            apply_driver(&mut pm, tmp.path(), &paths, &pkg, |_| None),
             None
         );
         fs::write(&binary, b"desktop").unwrap();
         assert_eq!(
-            apply_driver(&mut pm, &home, &root, &pkg, |_| None),
+            apply_driver(&mut pm, &home, &paths, &pkg, |_| None),
             Some(binary.clone())
         );
         for value in ["", "custom"] {
             let mut cmd = Command::new("gateway");
             cmd.env(DRIVER_ENV, value);
-            assert_eq!(apply_driver(&mut cmd, &home, &root, &pkg, |_| None), None);
+            assert_eq!(apply_driver(&mut cmd, &home, &paths, &pkg, |_| None), None);
             assert_eq!(child_env(&cmd, DRIVER_ENV), Some(Some(value.into())));
         }
         let mut cmd = Command::new("gateway");
         assert_eq!(
-            apply_driver(&mut cmd, &home, &root, &pkg, |_| Some("external".into())),
+            apply_driver(&mut cmd, &home, &paths, &pkg, |_| Some("external".into())),
             None
         );
         assert!(child_env(&cmd, DRIVER_ENV).is_none());
         cmd.env_remove(DRIVER_ENV);
         assert_eq!(
-            apply_driver(&mut cmd, &home, &root, &pkg, |_| Some(
+            apply_driver(&mut cmd, &home, &paths, &pkg, |_| Some(
                 binary.clone().into()
             )),
             None

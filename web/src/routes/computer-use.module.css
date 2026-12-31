@@ -585,6 +585,85 @@
   gap: var(--h-space-2);
 }
 
+.doctorSummaryLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  min-width: 0;
+}
+
+.permStepTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  min-width: 0;
+}
+
+.permStepNum {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--h-line-strong);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--h-font-mono);
+  font-size: var(--h-font-size-2xs);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.permStepNum[data-state="done"] {
+  background: var(--h-ok-soft);
+  border-color: var(--h-ok-border);
+  color: var(--h-ok);
+}
+
+.permStepNum[data-state="pending"] {
+  background: var(--h-warn-soft);
+  border-color: var(--h-warn-border);
+  color: var(--h-warn);
+}
+
+.permGuide {
+  padding: var(--h-space-2) var(--h-space-3);
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-2);
+}
+
+.permGuideText {
+  margin: 0;
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-2);
+  line-height: var(--h-line-height-normal);
+}
+
+.permGuideActions {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  flex-wrap: wrap;
+}
+
+.permGuideMeta {
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+}
+
+.tccResetRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-2);
+  flex-wrap: wrap;
+}
+
 .cmdBar {
   display: flex;
   align-items: center;
@@ -706,5 +785,10 @@
 
   .stepTrack {
     grid-template-columns: 1fr;
+  }
+
+  .inlineAlert[data-layout="inline"] {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
