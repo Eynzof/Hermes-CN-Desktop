@@ -87,13 +87,8 @@ import {
   resolveSessionTitleOverride,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
-import { voiceAutoTtsFromConfig } from "@/lib/voice";
-import {
-  buildRetryPromptPayload,
-  getRecordedPromptForSession,
-  recordLastSubmittedPrompt,
-  updateRecordedPromptAttachment,
-} from "@/lib/retry-last-prompt";
+import { voiceAutoTtsModeFromConfig } from "@/lib/voice";
+import { buildRetryPromptPayload, consumeSessionVoiceAutoTts, getRecordedPromptForSession, recordLastSubmittedPrompt, updateRecordedPromptAttachment } from "@/lib/retry-last-prompt";
 import { ChatFrostedHeader } from "@/components/chat/chat-frosted-header";
 import { SessionMoaHeaderPill } from "@/components/chat/moa-header-pill";
 import { BotChatIdentityBar } from "@/components/bots/bot-chat-identity-bar";
@@ -1172,7 +1167,9 @@ export function DetailRoute() {
       stop,
     ],
   );
-  const autoTts = voiceAutoTtsFromConfig(config);
+  const autoTtsMode = voiceAutoTtsModeFromConfig(config);
+  const autoTts = autoTtsMode !== "off";
+  const consumeVoiceAutoTts = useCallback(() => consumeSessionVoiceAutoTts([taskId, restSessionId, runtimeSessionId], ownerProfile), [ownerProfile, restSessionId, runtimeSessionId, taskId]);
   const hasActiveComposerPrefill = composerPrefill.sessionId === taskId && composerPrefill.nonce > 0;
   const composerInitial = hasActiveComposerPrefill ? composerPrefill.text : storedComposerDraft;
   const composerInitialNonce = hasActiveComposerPrefill ? composerPrefill.nonce : 0;
@@ -1302,6 +1299,8 @@ export function DetailRoute() {
                       sessionUsage: runtimeIsBusy ? sessionUsage : undefined,
                       progressModel: runtimeIsBusy ? model || undefined : undefined,
                       autoTts,
+                      autoTtsMode,
+                      onConsumeVoiceAutoTts: consumeVoiceAutoTts,
                       ownerProfile,
                       onRetryError: runtimeIsBusy || h232.composerLocked ? undefined : retryLastPrompt,
                       onCompress: runtimeIsBusy || stop || h232.composerLocked ? undefined : compressFromError,

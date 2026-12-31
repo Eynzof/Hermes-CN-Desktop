@@ -98,8 +98,11 @@ export function voiceMaxRecordingSecondsFromConfig(
 export function voiceAutoTtsModeFromConfig(
   config: Record<string, unknown> | undefined | null,
 ): VoiceAutoTtsMode {
-  const legacy = nestedValue(config, "voice.auto_tts") === true;
-  return normalizeAutoTtsMode(nestedValue(config, "voice.auto_tts_mode"), legacy);
+  const rawAutoTts = nestedValue(config, "voice.auto_tts");
+  const enabled =
+    rawAutoTts === true ||
+    (typeof rawAutoTts === "string" && /^(?:1|true|yes|on)$/i.test(rawAutoTts.trim()));
+  return normalizeAutoTtsMode(nestedValue(config, "voice.auto_tts_mode"), enabled);
 }
 
 export function voiceAutoTtsFromConfig(

@@ -82,6 +82,8 @@ const MemoTimelineSlot = memo(
           jumpRef: undefined,
           pinRef: undefined,
           autoTts: false,
+          autoTtsMode: "off",
+          onConsumeVoiceAutoTts: undefined,
           findOpen: false,
           findExternal: undefined,
           pendingApproval: undefined,

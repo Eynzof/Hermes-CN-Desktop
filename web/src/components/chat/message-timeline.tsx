@@ -28,7 +28,9 @@ import s from "./message-timeline.module.css";
 import { useTimelineScroll } from "./use-timeline-scroll";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { classifyPromptNotice } from "@/lib/prompt-recovery";
+import { useTimelineAutoTts } from "./use-timeline-auto-tts";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
+import type { VoiceAutoTtsMode } from "@/lib/voice-config";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { buildReadAnchorKey, hasRestorableOpenPlacement, useTimelineReadAnchor } from "@/lib/read-anchor";
 import { getReadableText, type RetryNowResult } from "./timeline/message-blocks";
@@ -102,6 +104,10 @@ export interface MessageTimelineProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   autoTts?: boolean;
+  /** Tri-state auto-TTS scope aligned with Core (`off` | `voice_only` | `all`). */
+  autoTtsMode?: VoiceAutoTtsMode;
+  /** Consumes whether the latest submitted user turn originated from voice dictation (`voice_only` gate). */
+  onConsumeVoiceAutoTts?: () => boolean;
   ownerProfile?: string | null;
   /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
   onRetryError?: () => void;
@@ -162,7 +168,7 @@ export function MessageTimeline({
   jumpRef, pinRef,
   messages, deliveryNotices, onEditDeliveryNotice, onDismissDeliveryNotice,
   loading = false, statusMessage, retryWait, onRetryNow, pendingApproval, hasPendingOverlay,
-  turnStartedAt, sessionUsage, progressModel, autoTts = false, ownerProfile, onRetryError, onCompress, compressDisabled,
+  turnStartedAt, sessionUsage, progressModel, autoTts = false, autoTtsMode, onConsumeVoiceAutoTts, ownerProfile, onRetryError, onCompress, compressDisabled,
   findOpen = false, findFocusNonce = 0, onCloseFind, findExternal, messageActions, emptyState,
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE, windowStep = TIMELINE_WINDOW_EXPAND_STEP,
   active = true, sessionKey, sessionId, profile,
@@ -171,8 +177,6 @@ export function MessageTimeline({
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
-  const autoTtsSeenRef = useRef<Set<string>>(new Set());
-  const autoTtsSessionKeyRef = useRef<string | undefined>(undefined);
   const pendingScrollRestoreRef = useRef<PrependScrollAnchor | null>(null);
   const pendingTurnJumpRef = useRef<{ id: string; behavior: ScrollBehavior } | null>(null);
   const activeTurnStoreRef = useRef<ActiveTurnStore | null>(null);
@@ -370,28 +374,14 @@ export function MessageTimeline({
     containerRef.current?.focus({ preventScroll: true });
   }, [showLatestTurn]);
 
-  useEffect(() => {
-    if (!active) return;
-    const completed = messages.filter((message) =>
-      message.role === "assistant" &&
-      message.status === "complete" &&
-      Boolean(getReadableText(message)),
-    );
-    const ttsSessionKey = sessionKey || messages[0]?.id;
-    if (autoTtsSessionKeyRef.current !== ttsSessionKey) {
-      autoTtsSessionKeyRef.current = ttsSessionKey;
-      autoTtsSeenRef.current = new Set(completed.map((message) => message.id));
-      return;
-    }
-
-    const fresh = completed.filter((message) => !autoTtsSeenRef.current.has(message.id));
-    for (const message of completed) autoTtsSeenRef.current.add(message.id);
-    if (!autoTts || fresh.length === 0) return;
-
-    const target = fresh[fresh.length - 1];
-    const text = target ? getReadableText(target) : undefined;
-    if (target && text) void playSpeech(target.id, text);
-  }, [active, autoTts, messages, playSpeech, sessionKey]);
+  useTimelineAutoTts({
+    active,
+    messages,
+    sessionKey,
+    autoTtsMode: autoTtsMode ?? (autoTts ? "all" : "off"),
+    onConsumeVoiceAutoTts,
+    playSpeech,
+  });
 
   const findTurnAnchorNode = useCallback((id: string): HTMLDivElement | null => {
     const root = messagesRef.current;

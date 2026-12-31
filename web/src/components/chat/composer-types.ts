@@ -110,6 +110,8 @@ export interface ComposerSubmitPayload {
    * queue = 排到这次回复之后（Alt/Option+Enter）。空闲时忽略。
    */
   deliveryMode?: "steer" | "queue";
+  /** True when the submitted prompt included voice dictation (STT) input. */
+  fromVoice?: boolean;
 }
 
 export interface ComposerSubmitControls {
