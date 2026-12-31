@@ -538,4 +538,50 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
       }),
     );
   });
+
+  it("never lets English sign_out_label / disconnect_label overwrite Chinese buttons and localizes tier, notice, hint, and errors", () => {
+    mockLocalSubscriptionsDiscover.mockResolvedValue({
+      generatedAtMs: Date.now(),
+      managedLocalMode: true,
+      tools: [],
+    });
+    mockOAuthProviders.current = [
+      {
+        id: "google-ai-ultra",
+        name: "Google AI Ultra",
+        flow: "pkce",
+        split_sign_out: true,
+        disconnectable: true,
+        sign_out_label: "Sign out",
+        disconnect_label: "Revoke access",
+        plan_notice: "Free tier rate limits apply",
+        status: {
+          logged_in: true,
+          account_email: "user@example.com",
+          account_tier: "Free tier",
+          error: "Request timed out",
+        },
+      },
+      {
+        id: "openai-codex",
+        name: "ChatGPT or Codex",
+        flow: "device_code",
+        disconnectable: false,
+        disconnect_hint: "Managed by external CLI environment",
+        status: { logged_in: true },
+      },
+    ];
+
+    renderSubscriptions();
+
+    expect(screen.getByRole("button", { name: "退出登录" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "撤销授权" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke access" })).toBeNull();
+    expect(screen.getByText("免费版")).toBeTruthy();
+    expect(screen.getByText(/当前使用免费层额度/)).toBeTruthy();
+    expect(screen.getByText(/外部环境或命令行托管/)).toBeTruthy();
+    expect(screen.queryByText("Request timed out")).toBeNull();
+    expect(screen.getByText(/超时/)).toBeTruthy();
+  });
 });

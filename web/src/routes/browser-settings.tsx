@@ -6,7 +6,7 @@ import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { WebBrowserHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
-import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
+import { InlineEnvKeyCard, resolveToolsetEnvCopy } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
 import { useEnvVars } from "@/hooks/use-env";
@@ -27,6 +27,12 @@ function isLocalBrowserRow(row: ToolsetProviderRow): boolean {
   const lower = `${row.name} ${row.badge} ${row.tag}`.toLowerCase();
   if (lower.includes("cloud") || lower.includes("subscription") || lower.includes("nous")) return false;
   return Boolean(row.post_setup) || lower.includes("local") || lower.includes("chromium") || lower.includes("lightpanda");
+}
+
+function formatBrowserProviderName(name: string): string {
+  const trimmed = name.trim();
+  if (trimmed.toLowerCase() === "local chromium") return "本地内置 Chromium";
+  return trimmed;
 }
 
 function browserStatusBadge(row: ToolsetProviderRow): string {
@@ -97,7 +103,7 @@ export function BrowserSettingsRoute() {
     try {
       const res = await selectProvider.mutateAsync({ provider: providerName });
       if (res.needs_nous_auth) setNeedsNousNotice(true);
-      setActionSaved(`已将浏览器后端切换为 ${providerName}`);
+      setActionSaved(`已将浏览器后端切换为 ${formatBrowserProviderName(providerName)}`);
     } catch (err) {
       setActionError(formatOperationError(err, "切换浏览器后端"));
     }
@@ -139,7 +145,9 @@ export function BrowserSettingsRoute() {
         <div className={s.choiceHead}>
           <span className={s.choiceBrand}>
             <CapabilityBrandIcon brand={brand} fallback="browser" />
-            <span className={s.choiceName} title={row.name}>{row.name}</span>
+            <span className={s.choiceName} title={row.name}>
+              {formatBrowserProviderName(row.name)}
+            </span>
           </span>
           <span className={s.badge} data-tone={row.status === "ready" ? "ok" : undefined}>
             {browserStatusBadge(row)}
@@ -174,7 +182,9 @@ export function BrowserSettingsRoute() {
               </div>
               <div className={s.rowActions}>
                 <span className={s.badge} data-tone={activeRow?.status === "ready" ? "ok" : "warn"}>
-                  {activeRow ? `${activeRow.name} · ${activeRow.status === "ready" ? "就绪" : "待配置"}` : "未选择"}
+                  {activeRow
+                    ? `${formatBrowserProviderName(activeRow.name)} · ${activeRow.status === "ready" ? "就绪" : "待配置"}`
+                    : "未选择"}
                 </span>
                 <button
                   type="button"
@@ -259,7 +269,7 @@ export function BrowserSettingsRoute() {
             >
               <p>
                 已预选来自「{pendingPreset.sourceTitle}」的推荐方案：将云浏览器通道切换为{" "}
-                <strong>{pendingPreset.providerName}</strong>。确认后生效。
+                <strong>{formatBrowserProviderName(pendingPreset.providerName)}</strong>。确认后生效。
               </p>
             </Alert>
           ) : null}
@@ -335,17 +345,22 @@ export function BrowserSettingsRoute() {
               </Alert>
             ) : null}
 
-            {(activeRow?.env_vars ?? []).map((env) => (
-              <InlineEnvKeyCard
-                key={env.key}
-                envKey={env.key}
-                label={env.prompt}
-                isSet={Boolean(envVars?.[env.key]?.is_set ?? env.is_set)}
-                redactedValue={envVars?.[env.key]?.redacted_value}
-                url={env.url}
-                toolsetName="browser"
-              />
-            ))}
+            {(activeRow?.env_vars ?? []).map((env) => {
+              const info = envVars?.[env.key];
+              const copy = resolveToolsetEnvCopy(env, info);
+              return (
+                <InlineEnvKeyCard
+                  key={env.key}
+                  envKey={env.key}
+                  label={copy.label}
+                  description={copy.description}
+                  isSet={Boolean(info?.is_set ?? env.is_set)}
+                  redactedValue={info?.redacted_value}
+                  url={env.url}
+                  toolsetName="browser"
+                />
+              );
+            })}
           </section>
 
           <section className={s.card}>

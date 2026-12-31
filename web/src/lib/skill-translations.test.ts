@@ -48,8 +48,132 @@ describe("curated skill translations", () => {
     }
   });
 
-  it("translates curated and databases categories", () => {
+  it("translates curated, databases, and general categories", () => {
     expect(translateCategory("curated")).toBe("精选技能");
     expect(translateCategory("databases")).toBe("数据库");
+    expect(translateCategory("general")).toBe("通用");
+  });
+
+  it("covers swarm-it and all 106 Core v1.0-stable optional skills with Chinese copy", () => {
+    const expectedSkills = [
+      "swarm-it",
+      "agent-merge-conflict-arbiter",
+      "blackbox",
+      "dynamic-workflow",
+      "grok",
+      "openhands",
+      "evm",
+      "hyperliquid",
+      "solana",
+      "one-three-one-rule",
+      "ai-presenter-video",
+      "anatomy",
+      "archify",
+      "auteur",
+      "baoyu-article-illustrator",
+      "brag-slim",
+      "brag",
+      "concept-diagrams",
+      "creative-ideation",
+      "draw-your-font",
+      "dream-loop",
+      "hyperframes",
+      "impeccable",
+      "ip-as-logo",
+      "kanban-video-orchestrator",
+      "meme-generation",
+      "mono-color",
+      "simple-english",
+      "social-media-content-calendar",
+      "system-atlas",
+      "tldraw-offline",
+      "unreal-mcp",
+      "jupyter-notebook",
+      "actual-setup",
+      "docker-management",
+      "hermes-s6-container-supervision",
+      "inference-sh-cli",
+      "pinggy-tunnel",
+      "setup-wizard-generator",
+      "watchers",
+      "adversarial-ux-test",
+      "agentmail",
+      "3-statement-model",
+      "comps-analysis",
+      "dcf-model",
+      "excel-author",
+      "lbo-model",
+      "merger-model",
+      "pptx-author",
+      "stocks",
+      "fitness-nutrition",
+      "neuroskill-bci",
+      "fastmcp",
+      "mcp-oauth-remote-gateway",
+      "accelerate",
+      "chroma",
+      "faiss",
+      "flash-attention",
+      "lambda-labs",
+      "modal",
+      "nemo-curator",
+      "peft",
+      "pytorch-lightning",
+      "saelens",
+      "simpo",
+      "slime",
+      "tensorrt-llm",
+      "torchtitan",
+      "stripe-link-cli",
+      "stripe-projects",
+      "box",
+      "canvas",
+      "decision-questionnaire",
+      "here-now",
+      "live-dashboard",
+      "memento-flashcards",
+      "property-listings",
+      "shop",
+      "siyuan",
+      "telephony",
+      "bioinformatics",
+      "darwinian-evolver",
+      "domain-intel",
+      "drug-discovery",
+      "gitnexus-explorer",
+      "osint-investigation",
+      "parallel-cli",
+      "qmd",
+      "rss-feeds",
+      "scrapling",
+      "1password",
+      "oss-forensics",
+      "sherlock",
+      "unbroker",
+      "web-pentest",
+      "reddit-reading",
+      "ast-grep",
+      "code-wiki",
+      "grill-me",
+      "inspecting-hermes-desktop-dom",
+      "pr-lens",
+      "rest-graphql-debug",
+      "cloudflare-temporary-deploy",
+      "har-derived-api-client",
+      "page-agent",
+      "publish-site",
+      "scrollcraft",
+    ];
+    expect(expectedSkills).toHaveLength(107);
+    const banned = ["词元", "受管内核", "首版", "执行进程", "分诊", "ui_store", "子代理", "子会话"];
+    for (const name of expectedSkills) {
+      const tr = translateSkill(name, "fallback");
+      expect(tr.displayName, `missing ${name}`).not.toBe(name);
+      expect(/[\u4e00-\u9fff]/.test(tr.displayName), `${name} displayName`).toBe(true);
+      expect(/[\u4e00-\u9fff]/.test(tr.description), `${name} description`).toBe(true);
+      for (const term of banned) {
+        expect(`${tr.displayName} ${tr.description}`).not.toContain(term);
+      }
+    }
   });
 });

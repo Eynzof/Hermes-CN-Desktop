@@ -11,7 +11,23 @@ import type {
   RuntimeInfo,
 } from "@hermes/protocol";
 import { extractPluginErrorDetail } from "@/hooks/use-plugins";
+import {
+  translateBundledPlugin,
+  translateCapabilityDescription,
+  translateCapabilitySummary,
+  translateConsentDeltaLine,
+  translateScanFindingDescription,
+  translateScanSeverity,
+} from "@/lib/plugin-translations";
 import type { RuntimePlatform } from "@/lib/runtime";
+
+export {
+  translateCapabilityDescription,
+  translateCapabilitySummary,
+  translateConsentDeltaLine,
+  translateScanFindingDescription,
+  translateScanSeverity,
+};
 
 export const BUNDLED_ONLY_NOTICE_TEXT =
   "当前桌面版内置预装插件可直接使用，外部插件安装与独立更新将在后续版本开放。";
@@ -155,10 +171,15 @@ export const BUNDLED_GROUP_LABELS: Record<string, string> = {
   image_gen: "图片生成",
   video_gen: "视频生成",
   browser: "浏览器",
+  computer_use: "桌面操控",
+  config_backends: "配置后端",
   cron_providers: "定时调度",
   dashboard_auth: "界面认证",
   delegation: "任务委派",
+  "disk-cleanup": "磁盘清理",
+  "model-providers": "模型服务商",
   platforms: "消息平台",
+  "security-guidance": "安全提醒",
   web: "联网检索",
 };
 
@@ -487,18 +508,29 @@ export function buildInstalledPlugins(
     const provenance = resolveProvenance(row, matched);
     const runtimeStatus = normalizeRuntimeStatus(row.runtime_status);
     const updateAvailable = Boolean(row.update_available || matched?.update_available);
-    const displayName =
-      row.title?.trim() ||
-      matched?.title?.trim() ||
-      row.dashboard_manifest?.label?.trim() ||
-      row.name;
-
     const isAmbiguousName = (nameCounts.get(row.name) ?? 0) > 1;
     const nested = extractNestedPluginKeyFromPath(row.path);
     const apiName = isAmbiguousName && nested ? nested.key : row.name;
     const baseId = isAmbiguousName && nested ? nested.key : row.name;
     const id = usedIds.has(baseId) ? `${baseId}#${index}` : baseId;
     usedIds.add(id);
+
+    const bundledTr =
+      provenance === "bundled" ? translateBundledPlugin(row.name, nested) : null;
+    const rawDisplayName =
+      row.title?.trim() ||
+      matched?.title?.trim() ||
+      row.dashboard_manifest?.label?.trim() ||
+      "";
+    const displayName =
+      bundledTr && (!rawDisplayName || !/[\u4e00-\u9fff]/.test(rawDisplayName))
+        ? bundledTr.displayName
+        : rawDisplayName || row.name;
+    const rawDescription = row.description.trim() || matched?.description.trim() || "";
+    const description =
+      bundledTr && (!rawDescription || !/[\u4e00-\u9fff]/.test(rawDescription))
+        ? bundledTr.description
+        : rawDescription;
 
     const groupLabel =
       nested && (provenance === "bundled" || isAmbiguousName)
@@ -512,7 +544,7 @@ export function buildInstalledPlugins(
       displayName,
       bundledGroupLabel: groupLabel,
       isAmbiguousName,
-      description: row.description.trim() || matched?.description.trim() || "",
+      description,
       version: row.version.trim() || matched?.version.trim() || "",
       provenance,
       runtimeStatus,

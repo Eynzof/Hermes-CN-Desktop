@@ -7,7 +7,7 @@ import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
-import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
+import { InlineEnvKeyCard, resolveToolsetEnvCopy } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useEnvVars } from "@/hooks/use-env";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -28,6 +28,112 @@ import { ImageGenPanel } from "./settings-image-gen-panel";
 import s from "@/components/settings/capability-hub.module.css";
 
 type ImageGenChannelMode = "off" | "custom" | "toolset";
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+const IMAGE_SPEED_LABELS: Record<string, string> = {
+  instant: "秒出",
+  "ultra fast": "极快",
+  "very fast": "极快",
+  turbo: "极快",
+  fast: "快速",
+  quick: "快速",
+  balanced: "均衡",
+  medium: "均衡",
+  moderate: "均衡",
+  normal: "标准",
+  standard: "标准",
+  slow: "精绘",
+  "high quality": "精绘",
+};
+
+const IMAGE_STRENGTH_LABELS: Record<string, string> = {
+  sharp: "锐利清晰",
+  photorealistic: "写实摄影",
+  photorealism: "写实摄影",
+  realistic: "画面真实",
+  natural: "自然质感",
+  portraits: "人像出色",
+  portrait: "人像出色",
+  "text rendering": "文字渲染准确",
+  typography: "文字排版",
+  text: "擅长文字",
+  editing: "支持编辑",
+  edit: "支持编辑",
+  inpainting: "局部重绘",
+  "multi-reference": "多参考图",
+  reference: "参考图一致",
+  "style transfer": "风格迁移",
+  "high quality": "画质精细",
+  detailed: "细节丰富",
+  artistic: "艺术感强",
+  illustration: "插画风格",
+  anime: "动漫二次元",
+  logos: "标志设计",
+  logo: "标志设计",
+  "graphic design": "平面设计",
+  posters: "海报设计",
+  diagrams: "图表绘制",
+  layout: "构图稳定",
+  composition: "构图稳定",
+  lighting: "光影出色",
+  cinematic: "电影质感",
+  "concept art": "概念原画",
+  product: "商品摄影",
+  versatile: "用途广泛",
+  general: "通用均衡",
+  "general purpose": "通用均衡",
+  "all-round": "全能均衡",
+  "all-rounder": "全能均衡",
+  flagship: "旗舰效果",
+  "best quality": "顶级画质",
+  fast: "生成快速",
+  speed: "速度快",
+  cheap: "性价比高",
+  affordable: "价格实惠",
+  budget: "经济实惠",
+  drafts: "草图迭代",
+  iteration: "快速迭代",
+  prototyping: "原型预览",
+  creative: "创意表现",
+  consistent: "角色一致",
+  "3d": "3D 渲染",
+};
+
+function formatImageModelSpeed(speed: string): string {
+  const trimmed = speed.trim();
+  if (!trimmed || CJK_RE.test(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (IMAGE_SPEED_LABELS[lower]) return IMAGE_SPEED_LABELS[lower];
+  const range = trimmed.match(/^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*s$/i);
+  if (range) return `${range[1]}–${range[2]} 秒`;
+  const approx = trimmed.match(/^~?\s*(\d+(?:\.\d+)?)\s*s$/i);
+  if (approx) return `约 ${approx[1]} 秒`;
+  return trimmed;
+}
+
+function formatImageModelStrengths(strengths: string): string {
+  const trimmed = strengths.trim();
+  if (!trimmed || CJK_RE.test(trimmed)) return trimmed;
+  const parts = trimmed.split(/\s*[,;/·]\s*/).filter(Boolean);
+  return parts
+    .map((part) => IMAGE_STRENGTH_LABELS[part.toLowerCase()] ?? part)
+    .join("、");
+}
+
+function formatImageModelPrice(price: string): string {
+  const trimmed = price.trim();
+  if (!trimmed || CJK_RE.test(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (lower === "free") return "免费";
+  if (lower === "included") return "含于订阅";
+  if (lower === "varies" || lower === "variable") return "按规格计费";
+  return trimmed
+    .replace(/\bper\s+image\b|\/image\b|\/img\b/gi, "/张")
+    .replace(/\/MP\b/gi, "/百万像素")
+    .replace(/\bapprox\.?\b/gi, "约 ")
+    .replace(/\bcheap\b/gi, "低价");
+}
 
 function isOpenAiImageRow(row: ToolsetProviderRow): boolean {
   const lower = row.name.toLowerCase();
@@ -263,7 +369,7 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
                   </span>
                   <span className={s.badge}>{specializedProviders.length || 8} 家后端</span>
                 </div>
-                <p className={s.choiceDesc}>FAL、Krea、OpenRouter、Codex、xAI、DeepInfra、Meta AI、Nous。</p>
+                <p className={s.choiceDesc}>支持 FAL、Krea、OpenRouter、Codex、xAI、DeepInfra、Meta AI、Nous 等服务。</p>
               </button>
             </div>
 
@@ -340,17 +446,22 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
                       </p>
                     ) : null}
 
-                    {(activeToolsetRow?.env_vars ?? []).map((env) => (
-                      <InlineEnvKeyCard
-                        key={env.key}
-                        envKey={env.key}
-                        label={env.prompt}
-                        isSet={Boolean(envVars?.[env.key]?.is_set ?? env.is_set)}
-                        redactedValue={envVars?.[env.key]?.redacted_value}
-                        url={env.url}
-                        toolsetName="image_gen"
-                      />
-                    ))}
+                    {(activeToolsetRow?.env_vars ?? []).map((env) => {
+                      const info = envVars?.[env.key];
+                      const copy = resolveToolsetEnvCopy(env, info);
+                      return (
+                        <InlineEnvKeyCard
+                          key={env.key}
+                          envKey={env.key}
+                          label={copy.label}
+                          description={copy.description}
+                          isSet={Boolean(info?.is_set ?? env.is_set)}
+                          redactedValue={info?.redacted_value}
+                          url={env.url}
+                          toolsetName="image_gen"
+                        />
+                      );
+                    })}
 
                     {needsNousNotice || (activeToolsetRow?.managed_nous_feature && activeToolsetRow.status !== "ready") ? (
                       <Alert
@@ -402,10 +513,19 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
                                 >
                                   <div className={s.choiceHead}>
                                     <span className={s.choiceName} title={model.id}>{model.display}</span>
-                                    {model.speed ? <span className={`${s.badge} ${s.mono}`}>{model.speed}</span> : null}
+                                    {model.speed ? (
+                                      <span className={`${s.badge} ${s.mono}`}>
+                                        {formatImageModelSpeed(model.speed)}
+                                      </span>
+                                    ) : null}
                                   </div>
                                   <p className={s.choiceDesc}>
-                                    {[model.strengths, model.price].filter(Boolean).join(" · ") || model.id}
+                                    {[
+                                      model.strengths ? formatImageModelStrengths(model.strengths) : "",
+                                      model.price ? formatImageModelPrice(model.price) : "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ") || model.id}
                                   </p>
                                 </button>
                               );

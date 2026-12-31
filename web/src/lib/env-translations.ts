@@ -1,4 +1,5 @@
 import type { EnvVarInfo } from "@hermes/protocol";
+import { EXTRA_ENV_VAR_TRANSLATIONS } from "./env-translations-extra";
 
 /**
  * 环境变量（/models 页面）的中文展示层。
@@ -15,9 +16,11 @@ export interface EnvVarTranslation {
 const ENV_CATEGORY_TRANSLATIONS: Record<string, string> = {
   provider: "模型服务商",
   tool: "工具密钥",
+  skill: "技能密钥",
   messaging: "消息平台",
   setting: "设置",
   service: "服务",
+  custom: "自定义",
 };
 
 const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
@@ -564,6 +567,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
     label: "YOLO 模式",
     description: "自动批准高风险命令，也可以在「高级 → 偏好设置 → 安全与隐私」里切换。",
   },
+  ...EXTRA_ENV_VAR_TRANSLATIONS,
 };
 
 const PROVIDER_PREFIX_TRANSLATIONS: Record<string, string> = {

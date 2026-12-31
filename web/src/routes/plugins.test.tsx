@@ -1103,7 +1103,7 @@ describe("PluginsRoute (/plugins Plugin Management Center)", () => {
     expect(screen.getByRole("button", { name: "重新扫描" })).toBeTruthy();
 
     // Bundled plugin toggle still works 100%
-    fireEvent.click(screen.getByRole("switch", { name: "启用 chronos" }));
+    fireEvent.click(screen.getByRole("switch", { name: "启用 Chronos 托管定时调度" }));
     await waitFor(() => {
       expect(transportMocks.postJSON).toHaveBeenCalledWith(
         "/api/dashboard/agent-plugins/chronos/enable",

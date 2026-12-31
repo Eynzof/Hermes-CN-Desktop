@@ -61,6 +61,7 @@ export function PluginCard({
           <button
             type="button"
             className={s.cardTitleBtn}
+            title={plugin.name}
             onClick={(event) => {
               event.stopPropagation();
               onSelect(plugin);

@@ -9,6 +9,8 @@
  * 类目翻译在 `categoryTranslations` 里。
  */
 
+import { optionalSkillTranslations } from "./skill-translations-optional";
+
 export interface SkillTranslation {
   /** 中文展示名 */
   displayName: string;
@@ -31,6 +33,7 @@ export const categoryTranslations: Record<string, string> = {
   email: "邮件",
   finance: "金融财务",
   gaming: "游戏",
+  general: "通用",
   github: "GitHub",
   health: "健康",
   leisure: "生活",
@@ -103,6 +106,10 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   opencode: {
     displayName: "OpenCode 代写",
     description: "委托 OpenCode CLI 完成代码任务（功能开发、PR 审查）。",
+  },
+  "swarm-it": {
+    displayName: "蜂群并行协作",
+    description: "将复杂任务拆分给多个子任务并行处理，并汇总各自结果。",
   },
 
   // —— creative ——
@@ -690,6 +697,7 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "元宝群组",
     description: "元宝群组：@提及成员，查询信息 / 成员列表。",
   },
+  ...optionalSkillTranslations,
 };
 
 /** 部分顶层内置技能在内核未按目录归类（category 为空）；按其语义归入对应分组，避免落入「其他」。 */
