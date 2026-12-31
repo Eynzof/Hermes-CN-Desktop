@@ -300,8 +300,8 @@ export function detectVoiceKernelCapabilities(
     : voiceLiveStatus !== undefined && voiceLiveStatus !== null
       ? hasStatusEngine || hasStatusOtherEngines
       : liveOptions.length > 0 || "voice.voice_chat_mode" in fields || "voice.live.provider" in fields;
-  const supportsDoubaoStt = sttOptions.includes(DOUBAO_PROVIDER_ID) || hasStatusEngine;
-  const supportsDoubaoTts = ttsOptions.includes(DOUBAO_PROVIDER_ID) || hasStatusEngine;
+  const supportsDoubaoStt = isUncertainStatus || sttOptions.includes(DOUBAO_PROVIDER_ID) || hasStatusEngine;
+  const supportsDoubaoTts = isUncertainStatus || ttsOptions.includes(DOUBAO_PROVIDER_ID) || hasStatusEngine;
   const supportsDoubao = supportsDoubaoLive || supportsDoubaoStt || supportsDoubaoTts;
 
   return {
@@ -619,9 +619,13 @@ export function buildVoiceSavePatch(
     explicitCurrentLive === DOUBAO_LIVE_PROVIDER_ID ||
     Boolean(asRecord(getVoiceConfigValue(current, "voice.doubao_live")));
 
-  if (liveProvider !== undefined) {
-    if (liveProvider !== DOUBAO_LIVE_PROVIDER_ID || canWriteDoubaoLive) {
-      patches.push(buildNestedConfigUpdate("voice.voice_chat_mode", liveProvider));
+  const doubaoLiveEdited = hasDoubaoLiveEdits(current, draft);
+  const effectiveLiveProvider =
+    liveProvider ?? (canWriteDoubaoLive && doubaoLiveEdited ? DOUBAO_LIVE_PROVIDER_ID : undefined);
+
+  if (effectiveLiveProvider !== undefined) {
+    if (effectiveLiveProvider !== DOUBAO_LIVE_PROVIDER_ID || canWriteDoubaoLive) {
+      patches.push(buildNestedConfigUpdate("voice.voice_chat_mode", effectiveLiveProvider));
     }
   }
   if (draft.liveBargeIn !== undefined) {
@@ -637,19 +641,19 @@ export function buildVoiceSavePatch(
   // Only persist voice.doubao_live.* when Doubao Live is actively selected (and supported)
   // or the user explicitly edited a Doubao Live setting.
   const shouldWriteDoubaoLive =
-    (liveProvider === DOUBAO_LIVE_PROVIDER_ID && canWriteDoubaoLive) ||
-    (canWriteDoubaoLive && hasDoubaoLiveEdits(current, draft));
+    (effectiveLiveProvider === DOUBAO_LIVE_PROVIDER_ID && canWriteDoubaoLive) ||
+    (canWriteDoubaoLive && doubaoLiveEdited);
 
   if (shouldWriteDoubaoLive) {
     const resId =
       draft.doubaoLiveResourceId?.trim() ||
-      (liveProvider === DOUBAO_LIVE_PROVIDER_ID ? DOUBAO_LIVE_DEFAULT_RESOURCE_ID : "");
+      (effectiveLiveProvider === DOUBAO_LIVE_PROVIDER_ID ? DOUBAO_LIVE_DEFAULT_RESOURCE_ID : "");
     if (resId && !isRedactedVoiceSecret(resId)) {
       patches.push(buildNestedConfigUpdate("voice.doubao_live.resource_id", resId));
     }
     const speaker =
       draft.doubaoLiveSpeaker?.trim() ||
-      (liveProvider === DOUBAO_LIVE_PROVIDER_ID ? DOUBAO_LIVE_DEFAULT_SPEAKER : "");
+      (effectiveLiveProvider === DOUBAO_LIVE_PROVIDER_ID ? DOUBAO_LIVE_DEFAULT_SPEAKER : "");
     if (speaker && !isRedactedVoiceSecret(speaker)) {
       patches.push(buildNestedConfigUpdate("voice.doubao_live.speaker", speaker));
     }

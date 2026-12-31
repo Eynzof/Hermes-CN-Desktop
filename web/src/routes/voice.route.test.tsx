@@ -1116,6 +1116,12 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const sentBody = mockPutJSON.mock.calls[1]![1] as { config: Record<string, unknown> };
     expect(sentBody.config).not.toHaveProperty("model");
     expect(sentBody.config).not.toHaveProperty("terminal");
+    // R2 P1-1: saving Doubao App ID + Token on a fresh profile (no prior voice_chat_mode) persists voice_chat_mode: "doubao-live"
+    expect((sentBody.config.voice as Record<string, unknown>).voice_chat_mode).toBe("doubao-live");
+    expect((sentBody.config.voice as Record<string, unknown>).doubao_live).toMatchObject({
+      resource_id: "volc.speech.dialog",
+      speaker: "zh_female_vv_jupiter_bigtts",
+    });
   });
 
   it("P1-4, P1-5, P1-6, P1-7 & P2: distinguishes 500 status error with retry, handles DELETE 404 idempotently, keeps probe/audition non-persisting, resets stale probe on edits/clear, drops 422 non-Doubao probe button, clears revealed secrets on collapse, allows clearing model, and disables unified toggle on legacy cn.18", async () => {
@@ -1242,6 +1248,25 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     // Changing speaker immediately invalidates stale receipt
     fireEvent.change(speakerSelect, { target: { value: "zh_male_yunzhou_jupiter_bigtts" } });
     expect(screen.queryByTestId("doubao-probe-receipt")).toBeNull();
+
+    // R2 P1-2: if speaker changes while a probe request is STILL in flight, the stale response must be discarded
+    let resolveStaleProbe!: (val: { ok: boolean; provider: string; latency_ms: number; detail: string }) => void;
+    mockPostJSON.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveStaleProbe = resolve; }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+    await waitFor(() =>
+      expect(mockPostJSON.mock.calls.filter((c) => String(c[0]).includes("/api/audio/probe")).length).toBe(2),
+    );
+    // Change speaker mid-flight -> resetProbe bumps probeSeqRef and clears probing state
+    fireEvent.change(speakerSelect, { target: { value: "zh_male_xiaotian_jupiter_bigtts" } });
+    await act(async () => {
+      resolveStaleProbe({ ok: true, provider: "doubao", latency_ms: 77, detail: "ok" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("doubao-probe-receipt")).toBeNull();
+    expect(screen.queryByText(/77 ms/)).toBeNull();
 
     // P1-5: Doubao audition with unsaved speaker does NOT silently write /api/config, and rapid double-click triggers only one request (no overlapping audio)
     let resolveAudition!: (val: { ok: boolean; provider: string; mime_type: string; data_url: string }) => void;

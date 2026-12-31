@@ -16,6 +16,7 @@ import {
   DOUBAO_LIVE_DEFAULT_MODEL,
   DOUBAO_LIVE_DEFAULT_RESOURCE_ID,
   DOUBAO_LIVE_DEFAULT_SPEAKER,
+  DOUBAO_LIVE_PROVIDER_ID,
   DOUBAO_LIVE_RESOURCE_OPTIONS,
   DOUBAO_LIVE_SPEAKER_OPTIONS,
   DOUBAO_PROVIDER_ID,
@@ -145,6 +146,16 @@ export function DoubaoConfigDrawer({
     kernelSupportsDoubao &&
     !showKernelDowngrade &&
     (doubaoLiveAvailable === false || !appIdConfigured || !tokenConfigured);
+
+  const patchDoubaoDraft = (patch: Partial<VoiceSettingsDraft>) => {
+    onDraftChange?.({
+      ...draft,
+      ...(kernelSupportsDoubao && !liveStatusError && draft.liveProvider === undefined
+        ? { liveProvider: DOUBAO_LIVE_PROVIDER_ID }
+        : {}),
+      ...patch,
+    });
+  };
 
   const handleToggleEye = (envKey: string, hasDraftValue: boolean, isRevealed: boolean, isConfigured: boolean) => {
     const setLocalVisible =
@@ -288,7 +299,7 @@ export function DoubaoConfigDrawer({
                 autoComplete="off"
                 onChange={(event) => {
                   onHideRevealedEnvKey?.(VOLCENGINE_VOICE_APP_ID_ENV_KEY);
-                  onDraftChange?.({ ...draft, doubaoAppId: event.target.value });
+                  patchDoubaoDraft({ doubaoAppId: event.target.value });
                 }}
               />
               <button
@@ -354,7 +365,7 @@ export function DoubaoConfigDrawer({
                 autoComplete="off"
                 onChange={(event) => {
                   onHideRevealedEnvKey?.(VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY);
-                  onDraftChange?.({ ...draft, doubaoAccessToken: event.target.value });
+                  patchDoubaoDraft({ doubaoAccessToken: event.target.value });
                 }}
               />
               <button
@@ -411,7 +422,7 @@ export function DoubaoConfigDrawer({
             className={s.select}
             value={resourceId}
             disabled={busy}
-            onChange={(event) => onDraftChange?.({ ...draft, doubaoLiveResourceId: event.target.value })}
+            onChange={(event) => patchDoubaoDraft({ doubaoLiveResourceId: event.target.value })}
           >
             {hasCustomResource ? <option value={resourceId}>{resourceId}</option> : null}
             {DOUBAO_LIVE_RESOURCE_OPTIONS.map((option) => (
@@ -433,7 +444,7 @@ export function DoubaoConfigDrawer({
               className={s.select}
               value={speakerId}
               disabled={busy}
-              onChange={(event) => onDraftChange?.({ ...draft, doubaoLiveSpeaker: event.target.value })}
+              onChange={(event) => patchDoubaoDraft({ doubaoLiveSpeaker: event.target.value })}
             >
               {hasCustomSpeaker ? <option value={speakerId}>{speakerId}</option> : null}
               {DOUBAO_LIVE_SPEAKER_OPTIONS.map((option) => (
@@ -475,7 +486,7 @@ export function DoubaoConfigDrawer({
             value={modelVersion}
             disabled={busy}
             placeholder={DOUBAO_LIVE_DEFAULT_MODEL}
-            onChange={(event) => onDraftChange?.({ ...draft, doubaoLiveModel: event.target.value })}
+            onChange={(event) => patchDoubaoDraft({ doubaoLiveModel: event.target.value })}
           />
         </div>
 
@@ -491,7 +502,7 @@ export function DoubaoConfigDrawer({
             value={draft.doubaoLiveInstructions ?? ""}
             disabled={busy}
             placeholder="例如：回复保持口语化，每次不超过三句话"
-            onChange={(event) => onDraftChange?.({ ...draft, doubaoLiveInstructions: event.target.value })}
+            onChange={(event) => patchDoubaoDraft({ doubaoLiveInstructions: event.target.value })}
           />
         </div>
       </div>

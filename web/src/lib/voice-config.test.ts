@@ -356,6 +356,26 @@ describe("H301 Doubao live voice contract & redacted secret guards", () => {
     expect(isRedactedVoiceSecret("volc…89ab")).toBe(true);
     expect(isRedactedVoiceSecret("a***z")).toBe(true);
     expect(isRedactedVoiceSecret("sk-a…9999")).toBe(true);
+
+    // 6. R2 P1-1: editing a Doubao live field on a new profile (liveProvider undefined) activates voice_chat_mode: "doubao-live"
+    const editedDoubaoPatch = buildVoiceSavePatch(
+      fullConfig,
+      { ...readDraft, doubaoLiveSpeaker: "zh_female_xiaohe_jupiter_bigtts" },
+      { supportsDoubaoLive: true },
+    );
+    expect((editedDoubaoPatch.voice as Record<string, unknown>).voice_chat_mode).toBe("doubao-live");
+    expect(
+      ((editedDoubaoPatch.voice as Record<string, unknown>).doubao_live as Record<string, unknown>).speaker,
+    ).toBe("zh_female_xiaohe_jupiter_bigtts");
+
+    // 7. R2 P2-3: transient 500/loading statusState does NOT mark Doubao STT/TTS as unsupported legacy kernel
+    const capsErr = detectVoiceKernelCapabilities(schema, undefined, "error");
+    expect(capsErr.supportsDoubaoLive).toBe(true);
+    expect(capsErr.supportsDoubaoStt).toBe(true);
+    expect(capsErr.supportsDoubaoTts).toBe(true);
+    const capsLoading = detectVoiceKernelCapabilities(schema, undefined, "loading");
+    expect(capsLoading.supportsDoubaoStt).toBe(true);
+    expect(capsLoading.supportsDoubaoTts).toBe(true);
   });
 
   it("discovers Doubao Live capability from GET /api/audio/voice-live/status engines['doubao-live'] and degrades on legacy cn.18", () => {

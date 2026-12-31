@@ -249,8 +249,17 @@ export function useVoiceActions({
         }
         if (!isScopeActive(startGen)) return false;
 
+        const shouldPromoteDoubaoLive =
+          kernelCapabilities.supportsDoubaoLive &&
+          kernelCapabilities.liveStatusState !== "error" &&
+          envResult.draftAfter.liveProvider === undefined &&
+          envResult.savedKeys.some(isDoubaoEnvKey);
+        const draftForPatch: VoiceSettingsDraft = shouldPromoteDoubaoLive
+          ? { ...envResult.draftAfter, liveProvider: DOUBAO_LIVE_PROVIDER_ID }
+          : envResult.draftAfter;
+
         try {
-          const sparsePatch = buildVoiceSavePatch(config, envResult.draftAfter, {
+          const sparsePatch = buildVoiceSavePatch(config, draftForPatch, {
             supportsDoubaoLive: kernelCapabilities.supportsDoubaoLive,
           });
           await patchConfig.mutateAsync(sparsePatch);
@@ -267,7 +276,7 @@ export function useVoiceActions({
         }
 
         const nextSavedDraft: VoiceSettingsDraft = {
-          ...envResult.draftAfter,
+          ...draftForPatch,
           sttApiKey: "",
           ttsApiKey: "",
           liveApiKey: "",
