@@ -301,11 +301,9 @@ pub fn run_with_extensions(
                 );
                 app.dialog()
                     .message(
-                        "应用正被 macOS 隔离机制（App Translocation）从临时路径运行。\n\n\
-                         如果你使用的是免安装版（portable）：数据将无法保存到解压目录。\n\
-                         请把解压出来的整个文件夹移动到其他位置后重新启动，\n\
-                         或在终端执行：xattr -dr com.apple.quarantine <解压目录>\n\n\
-                         普通安装版用户请将应用拖入「应用程序」文件夹后重新打开。",
+                        "macOS 正从临时目录运行此应用。请将应用拖入「应用程序」文件夹后重新打开。\n\n\
+                         如果你使用免安装版，当前无法将数据保存到解压目录。请将解压后的整个文件夹移到其他位置再启动。\n\
+                         确认应用来源可信后，也可以在终端执行：xattr -dr com.apple.quarantine <解压目录>",
                     )
                     .title("检测到 macOS 应用隔离")
                     .show(|_| {});
@@ -615,6 +613,10 @@ pub fn run_with_extensions(
             commands::computer_use::computer_use_driver_info,
             commands::computer_use::computer_use_install_driver,
             commands::computer_use::computer_use_uninstall_driver,
+            commands::computer_use::computer_use_prepare_macos_app,
+            commands::computer_use::computer_use_open_permission_settings,
+            commands::computer_use::computer_use_reveal_driver_app,
+            commands::computer_use::computer_use_reset_macos_permissions,
             commands::local_gateways::local_gateways_discover,
             commands::local_gateways::import_allowlisted_env_key,
             commands::local_subscriptions::local_subscriptions_discover,

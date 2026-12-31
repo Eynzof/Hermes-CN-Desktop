@@ -114,7 +114,7 @@ pub fn resolve_reveal_path(raw: &str) -> AppResult<PathBuf> {
         )));
     }
     let canonical = fs::canonicalize(trimmed)
-        .map_err(|e| AppError::InvalidRequest(format!("路径不存在或无法访问: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest("路径不存在或无法访问".into()).with_raw(e))?;
     if !canonical.is_file() && !canonical.is_dir() {
         return Err(AppError::InvalidRequest(
             "目标既不是文件也不是目录".to_string(),
@@ -137,7 +137,8 @@ pub async fn reveal_in_file_manager(
             .map_err(|e| e.to_string())?;
     }
     let target = resolve_reveal_path(&path).map_err(|e| e.to_string())?;
-    reveal_in_os_file_manager(&target).map_err(|e| format!("无法在文件夹中显示: {e}"))
+    reveal_in_os_file_manager(&target)
+        .map_err(|e| crate::error::logged_error("无法在文件夹中显示该文件", e))
 }
 
 /// Strictly allow ONLY:
@@ -159,13 +160,13 @@ pub fn validate_artifact_browser_url(
     }
 
     let parsed = url::Url::parse(target)
-        .map_err(|e| AppError::InvalidRequest(format!("链接格式无效：{e}")))?;
+        .map_err(|e| AppError::InvalidRequest("链接格式无效".into()).with_raw(e))?;
 
     match parsed.scheme() {
         "https" => {
             if parsed.host().is_none() {
                 return Err(AppError::InvalidRequest(
-                    "HTTPS URL must include a host".to_string(),
+                    "HTTPS 链接缺少主机地址".to_string(),
                 ));
             }
             Ok(parsed.to_string())
@@ -173,12 +174,11 @@ pub fn validate_artifact_browser_url(
         "http" => {
             let Some(info) = sandbox else {
                 return Err(AppError::InvalidRequest(
-                    "Refusing to open non-sandbox http URL".to_string(),
+                    "为保障安全，仅允许打开本地预览链接或 HTTPS 链接".to_string(),
                 ));
             };
-            let base = url::Url::parse(&info.base_url).map_err(|e| {
-                AppError::Internal(format!("Invalid sandbox base URL configuration: {e}"))
-            })?;
+            let base = url::Url::parse(&info.base_url)
+                .map_err(|e| AppError::Internal("本地预览地址配置无效".into()).with_raw(e))?;
             let expected_port = base.port_or_known_default();
             if parsed.host_str() != Some("127.0.0.1")
                 || parsed.port_or_known_default() != expected_port
@@ -186,8 +186,7 @@ pub fn validate_artifact_browser_url(
                 || parsed.password().is_some()
             {
                 return Err(AppError::InvalidRequest(
-                    "Only the local artifact preview sandbox http://127.0.0.1:<port>/p/<nonce>/... or https:// URLs are allowed"
-                        .to_string(),
+                    "仅允许打开本地预览链接或 HTTPS 链接".to_string(),
                 ));
             }
 
@@ -195,18 +194,15 @@ pub fn validate_artifact_browser_url(
             // `http://127.0.0.1:<port>/p/<nonce>/a/s/v/1/sub/../index.html` is rejected.
             let raw_path_before_query = extract_raw_http_path(target);
             parse_sandbox_path(raw_path_before_query, &info.nonce).map_err(|_| {
-                AppError::InvalidRequest(
-                    "Sandbox URL must match /p/<nonce>/a/<slug>/v/<version>/<path> with valid nonce and no traversal"
-                        .to_string(),
-                )
+                AppError::InvalidRequest("本地预览链接无效或已过期，请重新打开预览".to_string())
             })?;
             parse_sandbox_path(parsed.path(), &info.nonce).map_err(|_| {
-                AppError::InvalidRequest("Sandbox URL path failed security validation".to_string())
+                AppError::InvalidRequest("预览链接的路径未通过安全检查".to_string())
             })?;
             Ok(parsed.to_string())
         }
         scheme => Err(AppError::InvalidRequest(format!(
-            "Refusing to open unsupported URL scheme: {scheme}"
+            "不支持此链接类型：{scheme}"
         ))),
     }
 }
@@ -232,7 +228,7 @@ pub async fn open_artifact_in_browser(
     let sandbox_info = ensure_sandbox_handle(&app, &state).map(|h| h.info()).ok();
     let validated =
         validate_artifact_browser_url(&url, sandbox_info.as_ref()).map_err(|e| e.to_string())?;
-    open::that(&validated).map_err(|e| format!("无法在系统浏览器中打开: {e}"))
+    open::that(&validated).map_err(|e| crate::error::logged_error("无法在系统浏览器中打开链接", e))
 }
 
 /// Decode and size-check base64 payload for `save_artifact_export`.
@@ -240,16 +236,16 @@ pub fn decode_export_payload(content_base64: &str) -> AppResult<Vec<u8>> {
     let trimmed = content_base64.trim();
     if trimmed.len() > MAX_EXPORT_BASE64_LEN {
         return Err(AppError::InvalidRequest(format!(
-            "导出内容超过 {} MiB 上限",
+            "导出内容超过 {} MB 上限",
             MAX_EXPORT_BYTES / 1024 / 1024
         )));
     }
     let data = base64::engine::general_purpose::STANDARD
         .decode(trimmed)
-        .map_err(|e| AppError::InvalidRequest(format!("Base64 内容格式无效：{e}")))?;
+        .map_err(|e| AppError::InvalidRequest("导出内容编码无效".into()).with_raw(e))?;
     if data.len() > MAX_EXPORT_BYTES {
         return Err(AppError::InvalidRequest(format!(
-            "导出内容超过 {} MiB 上限",
+            "导出内容超过 {} MB 上限",
             MAX_EXPORT_BYTES / 1024 / 1024
         )));
     }
@@ -281,7 +277,8 @@ async fn choose_export_save_path(
             let result = path.and_then(|p| p.as_path().map(|path| path.to_path_buf()));
             let _ = tx.send(result);
         });
-    rx.await.map_err(|e| AppError::Internal(e.to_string()))
+    rx.await
+        .map_err(|e| AppError::Internal("无法获取保存位置，请重试".into()).with_raw(e))
 }
 
 #[tauri::command]
@@ -302,8 +299,8 @@ pub async fn save_artifact_export(
     let write_path = path.clone();
     tauri::async_runtime::spawn_blocking(move || fs::write(&write_path, data))
         .await
-        .map_err(|e| format!("保存任务异常: {e}"))?
-        .map_err(|e| format!("写入文件失败: {e}"))?;
+        .map_err(|e| crate::error::logged_error("保存任务异常结束，请重试", e))?
+        .map_err(|e| AppError::from(e).to_string())?;
 
     Ok(Some(path.to_string_lossy().to_string()))
 }

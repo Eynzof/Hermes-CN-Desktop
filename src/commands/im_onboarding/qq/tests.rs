@@ -469,7 +469,7 @@ async fn switching_bot_clears_old_allowlist_and_writes_new_scanner_openid() {
         Some(&old),
     )
     .unwrap_err();
-    assert!(missing_secret.to_string().contains("QQ_CLIENT_SECRET"));
+    assert!(missing_secret.to_string().contains("QQ 机器人应用密钥"));
 
     // 同一机器人重新扫码：合并新扫码人 OpenID 到现有白名单，且严禁覆盖已有非空 QQ_HOME_CHANNEL。
     let same_bot_env = env_map(&[

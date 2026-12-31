@@ -589,8 +589,8 @@ mod tests {
         let lock = runtime::runtime_root().join("desktop-control.lock");
         let _ = fs::remove_file(&lock);
         fs::create_dir(lock).unwrap();
-        assert!(matches!(f.stop(true).await, Err(AppError::FileError(_))));
-        assert!(matches!(f.relaunch().await, Err(AppError::FileError(_))));
+        assert!(matches!(f.stop(true).await, Err(err) if err.code() == "file_error"));
+        assert!(matches!(f.relaunch().await, Err(err) if err.code() == "file_error"));
         f.assert_untouched();
     }
 
@@ -609,7 +609,7 @@ mod tests {
             &f.base.join("profiles/work"),
             &managed_env::LaunchEnv::for_drain().policy,
         );
-        assert!(matches!(result, Err(AppError::FileError(_))));
+        assert!(matches!(result, Err(err) if err.code() == "file_error"));
         assert!(!f.base.join("active_profile").exists());
         assert_eq!(f.state.inner.lock().unwrap().profile_generation, 0);
         f.assert_stopped(1);

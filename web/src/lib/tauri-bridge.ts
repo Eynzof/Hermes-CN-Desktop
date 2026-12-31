@@ -176,6 +176,11 @@ const computerUseBridge: import("./computer-use").ComputerUseBridge = {
   computerUseInstallDriver: ({ force = false } = {}) =>
     invokeCommand("computer_use_install_driver", { force }),
   computerUseUninstallDriver: () => invokeCommand("computer_use_uninstall_driver"),
+  computerUsePrepareMacosApp: () => invokeCommand("computer_use_prepare_macos_app"),
+  computerUseOpenPermissionSettings: (input) =>
+    invokeCommand("computer_use_open_permission_settings", { target: input.target }),
+  computerUseRevealDriverApp: () => invokeCommand("computer_use_reveal_driver_app"),
+  computerUseResetMacosPermissions: () => invokeCommand("computer_use_reset_macos_permissions"),
   onComputerUseInstallProgress(handler) {
     let unlisten: (() => void) | null = null;
     let disposed = false;

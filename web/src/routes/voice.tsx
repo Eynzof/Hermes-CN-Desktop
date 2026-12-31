@@ -1,50 +1,76 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useStore } from "jotai";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, LoadingState } from "@hermes/shared-ui";
-import type { EnvVarInfo } from "@hermes/protocol";
-import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
-import { useDeleteEnv, useEnvVars, useSetEnv } from "@/hooks/use-env";
+import { useConfig, useConfigSchema } from "@/hooks/use-config";
+import { useEnvVars } from "@/hooks/use-env";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { useMicRecorder } from "@/hooks/use-mic-recorder";
-import {
-  getProfileSwitchGeneration,
-  isCurrentProfileGeneration,
-  useProfileSwitchGeneration,
-} from "@/lib/session-profile";
-import { useConfirm } from "@/lib/use-confirm";
+import { useVoiceActions } from "@/hooks/use-voice-actions";
+import { useVoiceProbe } from "@/hooks/use-voice-probe";
+import { isCurrentProfileGeneration } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
+import { DOUBAO_KERNEL_UPGRADE_NOTICE, getElevenLabsVoices } from "@/lib/voice";
+import { getVoiceLiveStatus } from "@/lib/voice-live-protocol";
 import {
-  getElevenLabsVoices,
-  speakText,
-  transcribeAudioBlob,
-  voiceErrorMessage,
-} from "@/lib/voice";
-import {
+  DOUBAO_LIVE_DEFAULT_RESOURCE_ID,
+  DOUBAO_LIVE_DEFAULT_SPEAKER,
+  DOUBAO_LIVE_PROVIDER_ID,
+  DOUBAO_PROVIDER_ID,
+  VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_APP_ID_ENV_KEY,
   buildVoiceEnvUpdates,
-  buildVoiceSaveConfig,
+  detectVoiceKernelCapabilities,
   getVoiceConfigValue,
-  voiceProviderEnvKey,
-  voiceProviderLabel,
-  voiceProviderOptions,
+  normalizeLiveProviderId,
+  normalizeSttTtsProviderId,
+  resolveDraftAutoTtsMode,
+  sanitizeSecretInput,
+  voiceLiveProviderOptions,
+  voiceProviderShortLabel,
+  voiceSectionProviderOptions,
   voiceSettingsDraftFromConfig,
+  type VoiceLiveStatusQueryState,
   type VoiceSettingsDraft,
 } from "@/lib/voice-config";
 import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
-import { SHARED_KEY_DEPENDENTS } from "@/components/settings/toolset-shared";
 import { SectionShell } from "./section-shell";
 import { VoiceSettingsView, type VoiceFeedback } from "./voice-view";
 
 export { VoiceSettingsView } from "./voice-view";
 
 function isVoiceDraftDirty(draft: VoiceSettingsDraft, baseline: VoiceSettingsDraft): boolean {
-  if (draft.sttApiKey !== "" || draft.ttsApiKey !== "") return true;
+  if (
+    sanitizeSecretInput(draft.sttApiKey) !== "" ||
+    sanitizeSecretInput(draft.ttsApiKey) !== "" ||
+    sanitizeSecretInput(draft.liveApiKey) !== "" ||
+    sanitizeSecretInput(draft.doubaoAppId) !== "" ||
+    sanitizeSecretInput(draft.doubaoAccessToken) !== ""
+  ) {
+    return true;
+  }
   if (
     draft.sttProvider !== baseline.sttProvider ||
     draft.ttsProvider !== baseline.ttsProvider ||
+    draft.liveProvider !== baseline.liveProvider ||
     draft.sttEnabled !== baseline.sttEnabled ||
+    draft.sttStreaming !== baseline.sttStreaming ||
+    draft.sttLanguage !== baseline.sttLanguage ||
     draft.autoTts !== baseline.autoTts ||
-    draft.maxRecordingSeconds !== baseline.maxRecordingSeconds
+    resolveDraftAutoTtsMode(draft) !== resolveDraftAutoTtsMode(baseline) ||
+    draft.maxRecordingSeconds !== baseline.maxRecordingSeconds ||
+    draft.ttsSpeed !== baseline.ttsSpeed ||
+    draft.doubaoLiveResourceId !== baseline.doubaoLiveResourceId ||
+    draft.doubaoLiveSpeaker !== baseline.doubaoLiveSpeaker ||
+    draft.doubaoLiveModel !== baseline.doubaoLiveModel ||
+    draft.doubaoLiveInstructions !== baseline.doubaoLiveInstructions ||
+    draft.doubaoSttResourceId !== baseline.doubaoSttResourceId ||
+    draft.doubaoTtsResourceId !== baseline.doubaoTtsResourceId ||
+    draft.doubaoTtsSpeaker !== baseline.doubaoTtsSpeaker ||
+    draft.doubaoUnifiedCredentials !== baseline.doubaoUnifiedCredentials ||
+    draft.liveBargeIn !== baseline.liveBargeIn ||
+    draft.liveGreeting !== baseline.liveGreeting ||
+    draft.liveConciseReply !== baseline.liveConciseReply
   ) {
     return true;
   }
@@ -54,15 +80,31 @@ function isVoiceDraftDirty(draft: VoiceSettingsDraft, baseline: VoiceSettingsDra
   return draftKeys.some((key) => draft.values[key] !== baseline.values[key]);
 }
 
+function VoiceRouteWithRouter({ profile }: { profile: string }) {
+  const navigate = useNavigate();
+  const handleNavigateToChat = useCallback(() => {
+    navigate("/");
+  }, [navigate]);
+  return <VoiceRouteInner key={profile} profile={profile} onNavigateToChat={handleNavigateToChat} />;
+}
+
 export function VoiceRoute() {
   const profile = useActiveProfileName();
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <VoiceRouteWithRouter profile={profile} />;
+  }
   return <VoiceRouteInner key={profile} profile={profile} />;
 }
 
-function VoiceRouteInner({ profile }: { profile: string }) {
-  const qc = useQueryClient();
+function VoiceRouteInner({
+  profile,
+  onNavigateToChat,
+}: {
+  profile: string;
+  onNavigateToChat?: () => void;
+}) {
   const store = useStore();
-  const { confirm } = useConfirm();
   const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
   const {
     data: config,
@@ -79,34 +121,44 @@ function VoiceRouteInner({ profile }: { profile: string }) {
     refetch: refetchSchema,
   } = useConfigSchema();
   const { data: envVars } = useEnvVars(profile);
-  const saveConfig = useSaveConfig(profile);
-  const setEnv = useSetEnv(profile);
-  const deleteEnv = useDeleteEnv(profile);
-  const { handle: micRecorder } = useMicRecorder();
-  const micRecorderRef = useRef(micRecorder);
-  micRecorderRef.current = micRecorder;
+  const {
+    data: voiceLiveStatus,
+    isPending: voiceLiveStatusPending,
+    isError: voiceLiveStatusError,
+    refetch: refetchVoiceLiveStatus,
+  } = useQuery({
+    queryKey: ["audio-voice-live-status", profile],
+    queryFn: () => getVoiceLiveStatus(profile),
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const liveStatusState: VoiceLiveStatusQueryState = voiceLiveStatusError
+    ? "error"
+    : voiceLiveStatusPending
+      ? "loading"
+      : "ready";
+
   const initialDraft = config ? voiceSettingsDraftFromConfig(config) : null;
   const [draft, setDraft] = useState<VoiceSettingsDraft | null>(() => initialDraft);
   const baselineRef = useRef<VoiceSettingsDraft | null>(initialDraft);
   const draftRef = useRef<VoiceSettingsDraft | null>(draft);
   draftRef.current = draft;
+
   const [feedback, setFeedback] = useState<VoiceFeedback | null>(null);
-  const [clearingEnvKey, setClearingEnvKey] = useState<string | null>(null);
-  const clearingKeyRef = useRef<string | null>(null);
-  const savingRef = useRef(false);
-  const envWriteEpochRef = useRef(0);
-  const [sttTesting, setSttTesting] = useState(false);
-  const [ttsTesting, setTtsTesting] = useState(false);
-  const sttTestingRef = useRef(false);
-  const ttsTestingRef = useRef(false);
-  const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。");
-  const switchGen = useProfileSwitchGeneration();
-  const mountSwitchGenRef = useRef(switchGen);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [doubaoExpanded, setDoubaoExpanded] = useState(false);
+  const [ttsSampleText, setTtsSampleText] = useState(
+    "你好，我是 Hermes。听到这段话，说明流式语音朗读已经准备好了。",
+  );
+
   const mountedRef = useRef(true);
-  const sttTimerRef = useRef<number | null>(null);
-  const sttTimerResolveRef = useRef<(() => void) | null>(null);
-  const sttRecordingRef = useRef(false);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const isScopeActive = useCallback(
     (startGen: number) =>
@@ -115,44 +167,6 @@ function VoiceRouteInner({ profile }: { profile: string }) {
       store.get(activeProfileAtom) === initialStoreProfileRef.current,
     [store],
   );
-
-  const cancelActiveStt = useCallback(() => {
-    if (sttTimerRef.current !== null) {
-      window.clearTimeout(sttTimerRef.current);
-      sttTimerRef.current = null;
-    }
-    sttTimerResolveRef.current?.();
-    sttTimerResolveRef.current = null;
-    if (sttRecordingRef.current) {
-      sttRecordingRef.current = false;
-      micRecorderRef.current.cancel();
-    }
-  }, []);
-
-  const cancelActiveMedia = useCallback(() => {
-    cancelActiveStt();
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.src = "";
-      audioRef.current = null;
-    }
-  }, [cancelActiveStt]);
-
-  // Cancel active mic/audio immediately if a soft profile switch begins before key={profile} unmounts.
-  useLayoutEffect(() => {
-    if (switchGen !== mountSwitchGenRef.current) {
-      cancelActiveMedia();
-    }
-  }, [cancelActiveMedia, switchGen]);
-
-  // Only clean up media resources on true unmount / key={profile} switch — never on rerenders.
-  useLayoutEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      cancelActiveMedia();
-    };
-  }, [cancelActiveMedia]);
 
   useEffect(() => {
     if (!config) return;
@@ -175,241 +189,183 @@ function VoiceRouteInner({ profile }: { profile: string }) {
     retry: false,
   });
 
+  const kernelCapabilities = useMemo(
+    () => detectVoiceKernelCapabilities(schema, voiceLiveStatus, liveStatusState),
+    [liveStatusState, schema, voiceLiveStatus],
+  );
+  const liveProviders = useMemo(
+    () =>
+      activeDraft && schema
+        ? voiceLiveProviderOptions(
+            schema,
+            activeDraft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID,
+            voiceLiveStatus,
+            liveStatusState,
+          )
+        : [],
+    [activeDraft, liveStatusState, schema, voiceLiveStatus],
+  );
   const sttProviders = useMemo(
-    () => activeDraft && schema ? voiceProviderOptions("stt", schema, activeDraft.sttProvider) : [],
-    [activeDraft, schema],
+    () =>
+      activeDraft && schema
+        ? voiceSectionProviderOptions("stt", schema, activeDraft.sttProvider, voiceLiveStatus, liveStatusState)
+        : [],
+    [activeDraft, liveStatusState, schema, voiceLiveStatus],
   );
   const ttsProviders = useMemo(
-    () => activeDraft && schema ? voiceProviderOptions("tts", schema, activeDraft.ttsProvider) : [],
-    [activeDraft, schema],
+    () =>
+      activeDraft && schema
+        ? voiceSectionProviderOptions("tts", schema, activeDraft.ttsProvider, voiceLiveStatus, liveStatusState)
+        : [],
+    [activeDraft, liveStatusState, schema, voiceLiveStatus],
   );
 
   const isDraftDirty = Boolean(
     activeDraft && baselineRef.current && isVoiceDraftDirty(activeDraft, baselineRef.current),
   );
 
-  const saveDraft = async (options?: { silentSuccess?: boolean; startGen?: number }): Promise<boolean> => {
-    if (!config || !activeDraft) return false;
-    if (clearingKeyRef.current !== null || deleteEnv.isPending || savingRef.current) return false;
-    const startGen = options?.startGen ?? getProfileSwitchGeneration();
-    if (!isScopeActive(startGen)) return false;
-    savingRef.current = true;
-    setFeedback(null);
-    try {
-      await saveConfig.mutateAsync(buildVoiceSaveConfig(config, activeDraft));
-      if (!isScopeActive(startGen)) return false;
-      for (const update of buildVoiceEnvUpdates(activeDraft)) {
-        if (!isScopeActive(startGen)) return false;
-        envWriteEpochRef.current += 1;
-        await setEnv.mutateAsync(update);
-        if (!isScopeActive(startGen)) return false;
-      }
-      const nextSavedDraft = { ...activeDraft, sttApiKey: "", ttsApiKey: "" };
-      baselineRef.current = nextSavedDraft;
-      if (isScopeActive(startGen)) {
-        setDraft(nextSavedDraft);
-        if (!options?.silentSuccess) {
-          setFeedback({ tone: "ok", message: "语音设置已保存。" });
-        }
-      }
-      return true;
-    } catch (error) {
-      if (isScopeActive(startGen)) {
-        setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
-      }
-      return false;
-    } finally {
-      savingRef.current = false;
-    }
-  };
+  const sharedProbingRef = useRef(false);
+  const resetProbeBridgeRef = useRef<() => void>(() => {});
+  const handleResetProbe = useCallback(() => {
+    resetProbeBridgeRef.current();
+  }, []);
 
-  const save = async () => {
-    await saveDraft();
-  };
+  const actions = useVoiceActions({
+    profile,
+    config,
+    activeDraft,
+    draftRef,
+    baselineRef,
+    isDraftDirty,
+    kernelCapabilities,
+    ttsSampleText,
+    probingRef: sharedProbingRef,
+    isScopeActive,
+    setDraft,
+    setFeedback,
+    onResetProbe: handleResetProbe,
+  });
 
-  const clearEnvKey = async (_kind: "stt" | "tts", envKey: string) => {
-    if (
-      clearingKeyRef.current !== null ||
-      deleteEnv.isPending ||
-      savingRef.current ||
-      saveConfig.isPending ||
-      setEnv.isPending ||
-      sttTestingRef.current ||
-      ttsTestingRef.current
-    ) {
+  const ownProbeEnvRefreshRef = useRef(false);
+  const ensureSavedBeforeProbe = useCallback(
+    async (startGen: number) => {
+      const currentDraft = draftRef.current ?? activeDraft;
+      if (currentDraft && buildVoiceEnvUpdates(currentDraft).length > 0) {
+        ownProbeEnvRefreshRef.current = true;
+      }
+      return actions.savePendingEnvUpdatesOnly(startGen);
+    },
+    [actions, activeDraft],
+  );
+
+  const { probing: probingLive, probeResult, runProbe, resetProbe } = useVoiceProbe({
+    profile,
+    isScopeActive,
+    probingRef: sharedProbingRef,
+    // P1-5: probe only saves unsaved .env credentials; never silently writes config.yaml.
+    ensureSavedBeforeProbe,
+    onProbeFinished: (result) => {
+      if (result.ok) {
+        setFeedback({
+          tone: "ok",
+          message:
+            result.latencyMs !== null
+              ? `实时语音连通正常，往返延迟 ${result.latencyMs} ms。`
+              : "实时语音连通性校验通过。",
+        });
+      } else if (!result.supported) {
+        setFeedback({
+          tone: "info",
+          message: result.message || DOUBAO_KERNEL_UPGRADE_NOTICE,
+        });
+      } else {
+        setFeedback({
+          tone: "error",
+          message: result.message || "实时语音连通性测试失败。",
+        });
+      }
+    },
+  });
+  resetProbeBridgeRef.current = resetProbe;
+
+  // P1-6 & R3: invalidate probe on external env removal/rotation (never self-cancelling
+  // this probe's own pre-save env refresh while sharedProbingRef is active).
+  const appIdSet = Boolean(envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.is_set);
+  const appIdRedacted = envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.redacted_value ?? "";
+  const tokenSet = Boolean(envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.is_set);
+  const tokenRedacted = envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.redacted_value ?? "";
+  const prevEnvSnapshotRef = useRef({ appIdSet, appIdRedacted, tokenSet, tokenRedacted });
+  useEffect(() => {
+    const prev = prevEnvSnapshotRef.current;
+    prevEnvSnapshotRef.current = { appIdSet, appIdRedacted, tokenSet, tokenRedacted };
+    const externallyRemoved = (prev.appIdSet && !appIdSet) || (prev.tokenSet && !tokenSet);
+    if (externallyRemoved) {
+      ownProbeEnvRefreshRef.current = false;
+      resetProbe();
       return;
     }
-    const startGen = getProfileSwitchGeneration();
-    const targetProfile = profile;
-    if (!isScopeActive(startGen)) return;
-
-    clearingKeyRef.current = envKey;
-    try {
-      const dependents = SHARED_KEY_DEPENDENTS[envKey];
-      const sharedNote = dependents ? `该密钥同时供 ${dependents.join("、")} 使用。` : "";
-      const fallbackNote =
-        envKey === "VOICE_TOOLS_OPENAI_KEY"
-          ? "仅清除此专用密钥；如果当前档案已配置通用 OpenAI 密钥，语音服务仍可能继续使用。"
-          : envKey === "XAI_API_KEY"
-            ? "仅清除此密钥；如果当前档案已登录 xAI 账号，服务仍可能继续使用。"
-            : "清除后，依赖此密钥的语音服务将停止生效。";
-      const ok = await confirm({
-        title: "清除语音 API Key",
-        body: `将从档案「${targetProfile}」移除该语音密钥。${sharedNote}${fallbackNote}此操作不可撤销。`,
-        confirmLabel: "确认清除",
-        cancelLabel: "取消",
-        danger: true,
-      });
-      if (!ok || !isScopeActive(startGen)) return;
-
-      const clearEpoch = ++envWriteEpochRef.current;
-      const beforeUpdatedAt = qc.getQueryState(["env", targetProfile])?.dataUpdatedAt ?? 0;
-      setClearingEnvKey(envKey);
-      setFeedback(null);
-      await deleteEnv.mutateAsync(envKey);
-
-      const isLatestWrite = envWriteEpochRef.current === clearEpoch;
-      let serverStillConfigured = false;
-      if (isLatestWrite) {
-        // 优先信赖 useDeleteEnv.onSuccess 触发的服务端权威 refetch；仅在 refetch 未落盘时做兜底更新。
-        const afterUpdatedAt = qc.getQueryState(["env", targetProfile])?.dataUpdatedAt ?? 0;
-        if (afterUpdatedAt <= beforeUpdatedAt) {
-          qc.setQueryData<Record<string, EnvVarInfo>>(["env", targetProfile], (prev) => {
-            if (!prev || !(envKey in prev)) return prev;
-            return {
-              ...prev,
-              [envKey]: { ...prev[envKey], is_set: false, redacted_value: "" },
-            };
-          });
-        } else {
-          const fresh = qc.getQueryData<Record<string, EnvVarInfo>>(["env", targetProfile]);
-          serverStillConfigured = Boolean(fresh?.[envKey]?.is_set);
-        }
-        if (envKey === "ELEVENLABS_API_KEY") {
-          void qc.invalidateQueries({ queryKey: ["audio-elevenlabs-voices", targetProfile] });
-        }
-      }
-      if (!isScopeActive(startGen) || !isLatestWrite) return;
-
-      setDraft((prev) => {
-        if (!prev) return prev;
-        const clearStt = voiceProviderEnvKey("stt", prev.sttProvider) === envKey;
-        const clearTts = voiceProviderEnvKey("tts", prev.ttsProvider) === envKey;
-        if (!clearStt && !clearTts) return prev;
-        return {
-          ...prev,
-          sttApiKey: clearStt ? "" : prev.sttApiKey,
-          ttsApiKey: clearTts ? "" : prev.ttsApiKey,
-        };
-      });
-      setFeedback(
-        serverStillConfigured
-          ? { tone: "info", message: "已刷新密钥状态，当前档案仍有可用密钥配置。" }
-          : { tone: "ok", message: "已清除当前档案的语音 API Key。" },
-      );
-    } catch (error) {
-      if (isScopeActive(startGen)) {
-        setFeedback({ tone: "error", message: voiceErrorMessage(error, `清除密钥 ${envKey} 失败`) });
-      }
-    } finally {
-      if (clearingKeyRef.current === envKey) clearingKeyRef.current = null;
-      if (isScopeActive(startGen)) setClearingEnvKey(null);
-    }
-  };
-
-  const testStt = async () => {
-    if (!activeDraft || clearingKeyRef.current !== null || deleteEnv.isPending) return;
-    const startGen = getProfileSwitchGeneration();
-    sttTestingRef.current = true;
-    setSttTesting(true);
-    try {
-      if (isDraftDirty) {
-        const savedOk = await saveDraft({ silentSuccess: true, startGen });
-        if (!savedOk || !isScopeActive(startGen)) return;
-      }
-      const testSeconds = Math.min(5, Math.max(1, Math.trunc(activeDraft.maxRecordingSeconds || 5)));
-      setFeedback({ tone: "info", message: `请开始说话，试录将在 ${testSeconds} 秒后自动停止并识别。` });
-      const recorder = micRecorderRef.current;
-      sttRecordingRef.current = true;
-      await recorder.start();
-      if (!isScopeActive(startGen)) {
-        sttRecordingRef.current = false;
-        recorder.cancel();
-        return;
-      }
-      await new Promise<void>((resolve) => {
-        sttTimerResolveRef.current = resolve;
-        sttTimerRef.current = window.setTimeout(() => {
-          sttTimerRef.current = null;
-          sttTimerResolveRef.current = null;
-          resolve();
-        }, testSeconds * 1000);
-      });
-      if (!isScopeActive(startGen)) {
-        cancelActiveStt();
-        return;
-      }
-      const recording = await recorder.stop();
-      sttRecordingRef.current = false;
-      if (!isScopeActive(startGen)) return;
-      if (!recording?.audio) throw new Error("没有录到声音，请再试一次。");
-      const result = await transcribeAudioBlob(recording.audio, profile);
-      if (!isScopeActive(startGen)) return;
-      setFeedback({
-        tone: "ok",
-        message: result.transcript
-          ? `识别成功：${result.transcript}`
-          : "识别完成，但没有识别出文字。请说得清楚一些，或换一个服务商试试。",
-      });
-    } catch (error) {
-      cancelActiveStt();
-      if (isScopeActive(startGen)) {
-        setFeedback({ tone: "error", message: voiceErrorMessage(error, "语音识别测试失败") });
-      }
-    } finally {
-      sttTestingRef.current = false;
-      if (sttRecordingRef.current) cancelActiveStt();
-      if (isScopeActive(startGen)) setSttTesting(false);
-    }
-  };
-
-  const testTts = async () => {
-    if (clearingKeyRef.current !== null || deleteEnv.isPending) return;
-    const text = ttsSampleText.trim();
-    if (!text) {
-      setFeedback({ tone: "error", message: "请先填写试听文本。" });
+    const envChanged =
+      prev.appIdSet !== appIdSet ||
+      prev.tokenSet !== tokenSet ||
+      prev.appIdRedacted !== appIdRedacted ||
+      prev.tokenRedacted !== tokenRedacted;
+    if (!envChanged) return;
+    if (sharedProbingRef.current || ownProbeEnvRefreshRef.current) {
+      if (!sharedProbingRef.current) ownProbeEnvRefreshRef.current = false;
       return;
     }
-    const startGen = getProfileSwitchGeneration();
-    ttsTestingRef.current = true;
-    setTtsTesting(true);
-    setFeedback(null);
-    try {
-      if (isDraftDirty) {
-        const savedOk = await saveDraft({ silentSuccess: true, startGen });
-        if (!savedOk || !isScopeActive(startGen)) return;
+    resetProbe();
+  }, [appIdRedacted, appIdSet, resetProbe, tokenRedacted, tokenSet]);
+
+  // P1-7: clear revealed plaintext secrets when drawer collapses or live provider switches away from Doubao.
+  const handleDoubaoExpandedChange = useCallback(
+    (expanded: boolean) => {
+      setDoubaoExpanded(expanded);
+      if (!expanded) {
+        actions.clearRevealedEnvValues();
       }
-      audioRef.current?.pause();
-      const result = await speakText(text, profile);
-      if (!isScopeActive(startGen)) return;
-      const audio = new Audio(result.data_url);
-      audioRef.current = audio;
-      await audio.play();
-      if (!isScopeActive(startGen)) {
-        audio.pause();
-        audio.src = "";
-        return;
+    },
+    [actions],
+  );
+
+  const handleDraftChange = useCallback(
+    (next: VoiceSettingsDraft) => {
+      if (actions.clearingKeyRef.current !== null || actions.deletePending) return;
+      const prev = draftRef.current ?? activeDraft;
+      const nextLive = next.liveProvider ? normalizeLiveProviderId(next.liveProvider) : undefined;
+      if (nextLive && nextLive !== DOUBAO_LIVE_PROVIDER_ID) {
+        actions.clearRevealedEnvValues();
       }
-      setFeedback({ tone: "ok", message: "正在播放试听…" });
-    } catch (error) {
-      if (isScopeActive(startGen)) {
-        setFeedback({ tone: "error", message: voiceErrorMessage(error, "朗读测试失败") });
+      // P1-6 & R3: user editing Doubao probe parameters immediately invalidates stale/in-flight probe.
+      if (
+        prev &&
+        (normalizeLiveProviderId(prev.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID) !==
+          normalizeLiveProviderId(next.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID) ||
+          (prev.doubaoLiveResourceId ?? "") !== (next.doubaoLiveResourceId ?? "") ||
+          (prev.doubaoLiveSpeaker ?? "") !== (next.doubaoLiveSpeaker ?? "") ||
+          (prev.doubaoAppId ?? "") !== (next.doubaoAppId ?? "") ||
+          (prev.doubaoAccessToken ?? "") !== (next.doubaoAccessToken ?? ""))
+      ) {
+        resetProbe();
       }
-    } finally {
-      ttsTestingRef.current = false;
-      if (isScopeActive(startGen)) setTtsTesting(false);
-    }
-  };
+      setDraft(next);
+    },
+    [actions, activeDraft, resetProbe],
+  );
+
+  // P1-6: POST /api/audio/probe only supports Doubao; ignore unsupported non-Doubao live providers.
+  const testLiveConnection = useCallback(async () => {
+    const currentDraft = draftRef.current ?? activeDraft;
+    if (!currentDraft || actions.clearingKeyRef.current !== null || actions.deletePending) return;
+    const liveId = normalizeLiveProviderId(currentDraft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID);
+    if (liveId !== DOUBAO_LIVE_PROVIDER_ID) return;
+    await runProbe({
+      provider: DOUBAO_PROVIDER_ID,
+      capability: "live",
+      resourceId: currentDraft.doubaoLiveResourceId || DOUBAO_LIVE_DEFAULT_RESOURCE_ID,
+      speaker: currentDraft.doubaoLiveSpeaker || DOUBAO_LIVE_DEFAULT_SPEAKER,
+    });
+  }, [actions.clearingKeyRef, actions.deletePending, activeDraft, runProbe]);
 
   if (configIsError || schemaIsError) {
     const message =
@@ -417,7 +373,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
       (schemaError instanceof Error ? schemaError.message : null) ??
       "语音配置加载失败";
     return (
-      <SectionShell title="语音" sub="配置语音识别与回复朗读" tabs={<MediaHubTabs active="voice" />}>
+      <SectionShell title="语音" sub="配置实时通话、语音识别与回复朗读" tabs={<MediaHubTabs active="voice" />}>
         <Alert
           tone="danger"
           title="语音配置加载失败"
@@ -441,17 +397,26 @@ function VoiceRouteInner({ profile }: { profile: string }) {
 
   if (configLoading || schemaLoading || !config || !schema || !activeDraft) {
     return (
-      <SectionShell title="语音" sub="配置语音识别与回复朗读" tabs={<MediaHubTabs active="voice" />}>
+      <SectionShell title="语音" sub="配置实时通话、语音识别与回复朗读" tabs={<MediaHubTabs active="voice" />}>
         <LoadingState variant="page" label="正在加载语音配置…" />
       </SectionShell>
     );
   }
 
+  const existingMode = getVoiceConfigValue(config, "voice.voice_chat_mode");
   const existingStt = getVoiceConfigValue(config, "stt.provider");
   const existingTts = getVoiceConfigValue(config, "tts.provider");
-  const sttId = typeof existingStt === "string" && existingStt.trim() ? existingStt : "local";
-  const ttsId = typeof existingTts === "string" && existingTts.trim() ? existingTts : "edge";
-  const sub = `语音识别：${voiceProviderLabel("stt", sttId)} · 回复朗读：${voiceProviderLabel("tts", ttsId)}`;
+  const liveId =
+    typeof existingMode === "string" && existingMode.trim()
+      ? normalizeLiveProviderId(existingMode)
+      : activeDraft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID;
+  // P2-12: normalize "volcengine" aliases so the header subtitle displays "豆包语音".
+  const sttId = normalizeSttTtsProviderId(typeof existingStt === "string" ? existingStt : undefined, "local");
+  const ttsId = normalizeSttTtsProviderId(typeof existingTts === "string" ? existingTts : undefined, "edge");
+  const sub =
+    `实时通话：${voiceProviderShortLabel("live", liveId)} · ` +
+    `语音识别：${voiceProviderShortLabel("stt", sttId)} · ` +
+    `回复朗读：${voiceProviderShortLabel("tts", ttsId)}`;
 
   return (
     <SectionShell title="语音" sub={sub} tabs={<MediaHubTabs active="voice" />}>
@@ -459,23 +424,39 @@ function VoiceRouteInner({ profile }: { profile: string }) {
         draft={activeDraft}
         schema={schema}
         envVars={envVars}
+        liveProviders={liveProviders}
         sttProviders={sttProviders}
         ttsProviders={ttsProviders}
+        kernelCapabilities={kernelCapabilities}
+        liveStatusError={voiceLiveStatusError}
+        onRetryLiveStatus={() => void refetchVoiceLiveStatus()}
         elevenLabsVoices={elevenLabsVoices.data ?? null}
-        saving={saveConfig.isPending || setEnv.isPending || deleteEnv.isPending}
-        clearingEnvKey={clearingEnvKey}
-        sttTesting={sttTesting}
-        ttsTesting={ttsTesting}
+        saving={actions.saving}
+        clearingEnvKey={actions.clearingEnvKey}
+        sttTesting={actions.sttTesting}
+        ttsTesting={actions.ttsTesting}
+        probingLive={probingLive}
+        probeResult={probeResult}
+        doubaoExpanded={doubaoExpanded}
+        doubaoAuditioning={actions.doubaoAuditioning}
+        revealedEnvValues={actions.revealedEnvValues}
+        revealingEnvKey={actions.revealingEnvKey}
         feedback={feedback}
+        sttTestHint={actions.sttTestHint}
+        ttsTestHint={actions.ttsTestHint}
         ttsSampleText={ttsSampleText}
-        onDraftChange={(next) => {
-          if (clearingKeyRef.current === null && !deleteEnv.isPending) setDraft(next);
-        }}
-        onSave={() => void save()}
-        onClearEnvKey={(kind, envKey) => void clearEnvKey(kind, envKey)}
+        onDraftChange={handleDraftChange}
+        onDoubaoExpandedChange={handleDoubaoExpandedChange}
+        onSave={() => void actions.saveDraft()}
+        onClearEnvKey={(kind, envKey) => void actions.clearEnvKey(kind, envKey)}
+        onRevealEnvKey={(envKey) => void actions.revealEnvKey(envKey)}
+        onHideRevealedEnvKey={actions.hideRevealedEnvKey}
+        onTestLiveConnection={() => void testLiveConnection()}
+        onAuditionDoubaoVoice={() => void actions.auditionDoubaoVoice()}
+        onNavigateToChat={onNavigateToChat}
         onPermissionCleared={() => setFeedback(null)}
-        onTestStt={() => void testStt()}
-        onTestTts={() => void testTts()}
+        onTestStt={() => void actions.testStt()}
+        onTestTts={() => void actions.testTts()}
         onTtsSampleTextChange={setTtsSampleText}
       />
     </SectionShell>

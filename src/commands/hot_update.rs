@@ -169,7 +169,7 @@ pub async fn hot_update_backend(
     let _guard =
         super::restart::RestartGuard::try_begin(&state)?.ok_or(AppError::ProfileSwitchInFlight)?;
     let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
-    let stage = tempfile::tempdir().map_err(|e| AppError::FileError(e.to_string()))?;
+    let stage = tempfile::tempdir()?;
     Ok(run_hot_update(
         &app,
         &state,
@@ -406,7 +406,7 @@ mod tests {
             ..test_inner()
         };
         let error = guard_error(&inner).unwrap();
-        assert!(error.contains("外部 Hermes"), "{}", error);
+        assert!(error.contains("外部内核"), "{}", error);
         std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
@@ -419,7 +419,7 @@ mod tests {
             ..test_inner()
         };
         let error = guard_error(&inner).unwrap();
-        assert!(error.contains("外部 Hermes"), "{}", error);
+        assert!(error.contains("外部内核"), "{}", error);
         std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 

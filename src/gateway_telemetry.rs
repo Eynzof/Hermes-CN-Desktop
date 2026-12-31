@@ -391,7 +391,7 @@ async fn serve_parked_profile(
     let parent = meta
         .gateway_home
         .canonicalize()
-        .map_err(|e| AppError::FileError(e.to_string()))?;
+        .map_err(|e| AppError::FileError("无法访问内核数据目录".into()).with_raw(e))?;
     if home.canonicalize().ok() != Some(parent.join("profiles").join(profile)) {
         return Err(AppError::InvalidRequest("无法核实托管档案目录".into()));
     }
@@ -453,11 +453,11 @@ pub(crate) async fn reconcile_profile(
         if !crate::profile_name::is_valid_profile_name(&profile)
             || home != meta.gateway_home.join("profiles").join(&profile)
         {
-            return Err(AppError::InvalidRequest("档案目录与托管内核不匹配".into()));
+            return Err(AppError::InvalidRequest("档案目录与内置内核不匹配".into()));
         }
         serve_parked_profile(&meta, home, &profile).await?;
     } else if home != meta.gateway_home {
-        return Err(AppError::InvalidRequest("档案目录与托管内核不匹配".into()));
+        return Err(AppError::InvalidRequest("档案目录与内置内核不匹配".into()));
     }
     let reply =
         lifecycle::checked_request(&meta, "reconcile-platforms", json!({"home":expected_home}))

@@ -123,7 +123,7 @@ fn coerce_config(
         Some("remote") => ConnectionMode::Remote,
         Some(other) => {
             return Err(AppError::InvalidRequest(format!(
-                "未知的连接模式: {}",
+                "未知的连接模式：{}",
                 other
             )))
         }
@@ -165,15 +165,13 @@ fn coerce_config(
 
     if mode == ConnectionMode::Remote {
         if remote_url.is_none() {
-            return Err(AppError::InvalidRequest(
-                "远程模式需要填写远程 Hermes Agent 地址".to_string(),
-            ));
+            return Err(AppError::InvalidRequest("请填写远程内核地址".to_string()));
         }
         // OAuth mode needs only the URL — the cookie session is provisioned by
         // the interactive login flow, not this form.
         if remote_auth_mode == connection::RemoteAuthMode::Token && remote_token.is_none() {
             return Err(AppError::InvalidRequest(
-                "远程 token 模式需要填写 session token".to_string(),
+                "请填写远程服务的会话令牌".to_string(),
             ));
         }
     }
@@ -218,7 +216,7 @@ fn test_target(input: &ConnectionConfigInput) -> AppResult<TestTarget> {
         Some("managed") | None => saved.mode,
         Some(other) => {
             return Err(AppError::InvalidRequest(format!(
-                "未知的连接模式: {}",
+                "未知的连接模式：{}",
                 other
             )))
         }
@@ -254,9 +252,7 @@ fn test_target(input: &ConnectionConfigInput) -> AppResult<TestTarget> {
         .filter(|v| !v.is_empty())
         .or(env_url.as_deref())
         .or(saved.remote_url.as_deref())
-        .ok_or_else(|| {
-            AppError::InvalidRequest("没有可测试的远程地址：请先填写 URL".to_string())
-        })?;
+        .ok_or_else(|| AppError::InvalidRequest("请先填写远程内核地址再测试连接".to_string()))?;
     let token = input
         .remote_token
         .as_deref()
@@ -270,9 +266,7 @@ fn test_target(input: &ConnectionConfigInput) -> AppResult<TestTarget> {
             })
         })
         .or_else(|| saved.token_for(raw_url))
-        .ok_or_else(|| {
-            AppError::InvalidRequest("没有可测试的 token：请先填写 session token".to_string())
-        })?;
+        .ok_or_else(|| AppError::InvalidRequest("请先填写会话令牌再测试连接".to_string()))?;
 
     Ok(TestTarget::Remote {
         base_url: connection::normalize_remote_base_url(raw_url)?,
@@ -432,7 +426,7 @@ async fn fetch_status_native_gateway(
             Duration::from_secs(5),
         )
         .await
-        .map_err(|err| AppError::Internal(format!("本地 Gateway 票据签发失败: {err}")))?;
+        .map_err(|err| AppError::Internal(format!("无法获取本地服务连接凭据：{err}")))?;
     fetch_ticket_status(&native.endpoint().api_origin, &ticket).await
 }
 
@@ -468,12 +462,12 @@ pub(super) async fn test_native_local_gateway_connection(
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             if !result.http_ok {
-                result.error = Some(format!("本地 Gateway 返回 HTTP {}", status));
+                result.error = Some(format!("本地服务返回状态码 {}", status));
                 return Ok(result);
             }
         }
         Err(err) => {
-            result.error = Some(format!("本地 Gateway 状态探测失败: {}", err));
+            result.error = Some(format!("检查本地服务状态失败：{}", err));
             return Ok(result);
         }
     }
@@ -484,10 +478,7 @@ pub(super) async fn test_native_local_gateway_connection(
             result.ws_ok = true;
         }
         Err(failure) => {
-            result.error = Some(format!(
-                "本地 Gateway HTTP 可达但 WebSocket（/api/ws）握手失败: {}",
-                failure.error
-            ));
+            result.error = Some(format!("本地服务可访问，但实时连接失败：{}", failure.error));
         }
     }
     result.ok = result.http_ok && result.ws_ok;
@@ -551,17 +542,19 @@ pub async fn test_connection_config(
                 .map(str::to_string);
             if status == 401 {
                 result.error = Some(if is_local {
-                    "无法自动读取本地 dashboard session token，或 token 已过期（HTTP 401）"
-                        .to_string()
+                    "无法读取本地会话令牌，或令牌已过期（HTTP 401）".to_string()
                 } else {
-                    "token 无效或已过期（HTTP 401）".to_string()
+                    "会话令牌无效或已过期（HTTP 401）".to_string()
                 });
             } else if !result.http_ok {
-                result.error = Some(format!("目标网关返回 HTTP {}", status));
+                result.error = Some(format!("目标服务返回状态码 {}", status));
             }
         }
         Err(err) => {
-            result.error = Some(format!("无法连接目标地址: {}", err));
+            result.error = Some(crate::error::logged_error(
+                "无法连接目标地址，请检查地址和网络",
+                err.without_url(),
+            ));
             return Ok(result);
         }
     }
@@ -570,21 +563,19 @@ pub async fn test_connection_config(
         // The gateway is gated but the user is testing with token mode — route
         // them to the OAuth login flow instead of a dead-end.
         result.needs_oauth_login = true;
-        result.error =
-            Some("该网关启用了登录门，请在下方选择登录方式（OAuth / 密码）后再连接".to_string());
+        result.error = Some("此服务需要登录。请在下方选择授权登录或密码登录后再连接".to_string());
         return Ok(result);
     }
 
     if token.is_none() {
-        result.error = Some("HTTP 可达，但无法自动读取 dashboard session token".to_string());
+        result.error = Some("服务可访问，但无法自动读取会话令牌".to_string());
         return Ok(result);
     }
 
     result.ws_ok = dashboard::dashboard_supports_ws(&base_url, token.as_deref()).await;
     if result.http_ok && !result.ws_ok {
-        result.error = Some(
-            "HTTP 可达但 WebSocket（/api/ws）握手失败：检查代理/防火墙是否放行 WS，以及 token 是否正确".to_string(),
-        );
+        result.error =
+            Some("服务可访问，但无法建立实时连接。请检查代理、防火墙和会话令牌".to_string());
     }
 
     result.ok = result.http_ok && result.ws_ok;
@@ -615,7 +606,7 @@ async fn test_oauth_connection(
     }
     if !session.has_live_session() {
         result.needs_oauth_login = true;
-        result.error = Some("尚未登录该网关，请先完成登录".to_string());
+        result.error = Some("请先登录该服务".to_string());
         return Ok(result);
     }
 
@@ -625,7 +616,10 @@ async fn test_oauth_connection(
             result.http_ok = (200..300).contains(&status);
         }
         Err(err) => {
-            result.error = Some(format!("无法连接目标地址: {}", err));
+            result.error = Some(crate::error::logged_error(
+                "无法连接目标地址，请检查地址和网络",
+                err.without_url(),
+            ));
             return Ok(result);
         }
     }
@@ -634,9 +628,7 @@ async fn test_oauth_connection(
         Ok(ticket) => {
             result.ws_ok = dashboard::dashboard_supports_ws_ticket(&base_url, &ticket).await;
             if !result.ws_ok {
-                result.error = Some(
-                    "已登录但 WebSocket（/api/ws）握手失败：检查代理/防火墙是否放行 WS".to_string(),
-                );
+                result.error = Some("已登录，但无法建立实时连接。请检查代理和防火墙".to_string());
             }
         }
         Err(AppError::AuthSessionExpired(_)) => {
@@ -645,7 +637,7 @@ async fn test_oauth_connection(
             return Ok(result);
         }
         Err(err) => {
-            result.error = Some(format!("获取 WebSocket 票据失败: {}", err));
+            result.error = Some(err.to_string());
             return Ok(result);
         }
     }
@@ -670,7 +662,7 @@ pub async fn apply_connection_config(
         return Ok(ApplyConnectionResult {
             ok: false,
             mode: config.mode.as_str().to_string(),
-            error: Some("运行时正在切换中，请稍后再试".to_string()),
+            error: Some("内核正在切换中，请稍后再试".to_string()),
             ..Default::default()
         });
     }
@@ -718,7 +710,7 @@ where
             return Ok(ApplyConnectionResult {
                 ok: false,
                 mode: "managed".to_string(),
-                error: Some(format!("本地内核启动失败：{}", err)),
+                error: Some(format!("内置内核启动失败：{}", err)),
                 ..Default::default()
             })
         }
@@ -769,7 +761,7 @@ async fn apply_remote(
             ok: false,
             mode: "remote".to_string(),
             error: Some(format!(
-                "远程 Hermes Agent 不可达（{}/api/status 无响应），已保存配置但未切换",
+                "远程内核未响应（{}），已保存设置但未切换",
                 base_url
             )),
             ..Default::default()
@@ -779,10 +771,7 @@ async fn apply_remote(
         return Ok(ApplyConnectionResult {
             ok: false,
             mode: "remote".to_string(),
-            error: Some(
-                "远程 WebSocket（/api/ws）握手失败：检查 token 是否正确，已保存配置但未切换"
-                    .to_string(),
-            ),
+            error: Some("无法建立远程实时连接，请检查会话令牌。已保存设置但未切换".to_string()),
             ..Default::default()
         });
     }
@@ -829,9 +818,7 @@ async fn apply_remote_oauth(
         return Ok(ApplyConnectionResult {
             ok: false,
             mode: "remote".to_string(),
-            error: Some(
-                "该后端未启用登录门（auth_required=false），请改用会话令牌模式".to_string(),
-            ),
+            error: Some("此服务未启用账号登录，请改用会话令牌连接".to_string()),
             ..Default::default()
         });
     }
@@ -925,7 +912,7 @@ async fn apply_local_connection(
                         ok: false,
                         mode: "local".to_string(),
                         error: Some(format!(
-                            "本地 Gateway 不可用（{}/api/status 返回 HTTP {}），已保存配置但未切换",
+                            "本地服务不可用（{} 返回状态码 {}），已保存设置但未切换",
                             origin, status
                         )),
                         ..Default::default()
@@ -935,10 +922,7 @@ async fn apply_local_connection(
                     return Ok(ApplyConnectionResult {
                         ok: false,
                         mode: "local".to_string(),
-                        error: Some(format!(
-                            "本地 Gateway 探测失败（{}），已保存配置但未切换",
-                            err
-                        )),
+                        error: Some(format!("检查本地服务失败（{}），已保存设置但未切换", err)),
                         ..Default::default()
                     });
                 }
@@ -952,7 +936,7 @@ async fn apply_local_connection(
                         ok: false,
                         mode: "local".to_string(),
                         error: Some(format!(
-                            "本地 Gateway WebSocket（/api/ws）握手失败：{}，已保存配置但未切换",
+                            "本地实时连接失败：{}，已保存设置但未切换",
                             failure.error
                         )),
                         ..Default::default()
@@ -1007,7 +991,7 @@ async fn apply_local_connection(
             ok: false,
             mode: "local".to_string(),
             error: Some(format!(
-                "本地 Hermes Agent CLI 不可达（{}/api/status 无响应），已保存配置但未切换",
+                "本地服务未响应（{}），已保存设置但未切换",
                 base_url
             )),
             ..Default::default()
@@ -1020,10 +1004,7 @@ async fn apply_local_connection(
             return Ok(ApplyConnectionResult {
                 ok: false,
                 mode: "local".to_string(),
-                error: Some(
-                    "无法从本地 dashboard 页面自动读取 session token，请确认 Hermes Agent CLI dashboard 正常运行"
-                        .to_string(),
-                ),
+                error: Some("无法自动读取会话令牌，请确认本地服务已启动".to_string()),
                 ..Default::default()
             })
         }
@@ -1033,10 +1014,7 @@ async fn apply_local_connection(
         return Ok(ApplyConnectionResult {
             ok: false,
             mode: "local".to_string(),
-            error: Some(
-                "本地 WebSocket（/api/ws）握手失败：检查本机 dashboard 状态与 session token"
-                    .to_string(),
-            ),
+            error: Some("无法建立本地实时连接，请检查本地服务状态和会话令牌".to_string()),
             ..Default::default()
         });
     }
@@ -1051,7 +1029,7 @@ async fn apply_local_connection(
                 ok: false,
                 mode: "local".to_string(),
                 error: Some(
-                    "本地 dashboard 未返回 hermes_home，已保存配置但未切换，避免误读桌面端内置内核的 Memory"
+                    "本地服务未返回数据目录。为避免误读其他档案的记忆，已保存设置但未切换"
                         .to_string(),
                 ),
                 ..Default::default()

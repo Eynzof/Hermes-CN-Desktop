@@ -68,7 +68,8 @@ pub async fn pick_files(
             let _ = tx.send(result);
         });
 
-    rx.await.map_err(|e| AppError::Internal(e.to_string()))
+    rx.await
+        .map_err(|e| AppError::Internal("无法获取所选路径，请重试".into()).with_raw(e))
 }
 
 #[tauri::command]
@@ -101,7 +102,8 @@ pub async fn pick_directory(
             let _ = tx.send(result);
         });
 
-    rx.await.map_err(|e| AppError::Internal(e.to_string()))
+    rx.await
+        .map_err(|e| AppError::Internal("无法获取所选路径，请重试".into()).with_raw(e))
 }
 
 #[tauri::command]
@@ -175,7 +177,9 @@ fn validate_open_target(raw: &str) -> AppResult<PathBuf> {
         )));
     }
     let candidate = PathBuf::from(path);
-    fs::metadata(&candidate).map_err(|e| AppError::InvalidRequest(format!("路径不可访问：{e}")))?;
+    fs::metadata(&candidate).map_err(|e| {
+        AppError::InvalidRequest("路径不可访问，请检查文件是否存在和访问权限".into()).with_raw(e)
+    })?;
     Ok(candidate)
 }
 
@@ -186,7 +190,7 @@ fn validate_external_url(raw: &str) -> AppResult<String> {
     }
 
     let parsed = url::Url::parse(target)
-        .map_err(|e| AppError::InvalidRequest(format!("链接格式无效：{e}")))?;
+        .map_err(|e| AppError::InvalidRequest("链接格式无效".into()).with_raw(e))?;
 
     match parsed.scheme() {
         "http" | "https" => {
@@ -233,7 +237,8 @@ pub async fn open_workspace_path(
     require_local_filesystem(&state, "本机 Finder / 资源管理器")?;
     let target = validate_open_target(&input.path)?;
 
-    open::that(&target).map_err(|e| AppError::FileError(format!("打开目标失败：{}", e)))?;
+    open::that(&target)
+        .map_err(|e| AppError::FileError("无法打开所选文件或目录".into()).with_raw(e))?;
 
     Ok(SimpleApiResult {
         ok: true,
@@ -245,7 +250,7 @@ pub async fn open_workspace_path(
 pub async fn open_external_url(input: ExternalUrlInput) -> AppResult<SimpleApiResult> {
     let target = validate_external_url(&input.url)?;
 
-    open::that(&target).map_err(|e| AppError::FileError(format!("打开链接失败：{}", e)))?;
+    open::that(&target).map_err(|e| AppError::FileError("无法打开链接".into()).with_raw(e))?;
 
     Ok(SimpleApiResult {
         ok: true,
@@ -289,7 +294,7 @@ mod tests {
         ));
         assert!(matches!(
             validate_open_target("/no/such/path/hermes-xyz-404"),
-            Err(AppError::InvalidRequest(_))
+            Err(error) if error.code() == "invalid_request"
         ));
     }
 

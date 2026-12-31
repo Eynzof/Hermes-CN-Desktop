@@ -2023,7 +2023,9 @@ pub(crate) async fn discover_with_state(
                 scan_preview_in(&ctx)
             })
             .await
-            .map_err(|err| format!("local mcp discovery join error: {err}"))
+            .map_err(|err| {
+                crate::error::logged_error("扫描本地 MCP 服务时后台任务异常结束，请重试", err)
+            })
         })
         .await
         .map_err(AppError::Internal)
@@ -2065,7 +2067,9 @@ pub(crate) async fn resolve_with_state(
         resolve_in(&ctx, &ids)
     })
     .await
-    .map_err(|err| AppError::Internal(format!("local mcp resolve join error: {err}")))
+    .map_err(|err| {
+        AppError::Internal("读取本地 MCP 设置的任务异常结束，请重试".into()).with_raw(err)
+    })
 }
 
 #[tauri::command]

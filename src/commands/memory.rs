@@ -46,20 +46,9 @@ fn acquire_memory_write_lock(path: &Path) -> AppResult<MemoryFileLock> {
         .read(true)
         .write(true)
         .open(&lock_path)
-        .map_err(|err| {
-            AppError::FileError(format!(
-                "Failed to open memory lock {}: {}",
-                lock_path.display(),
-                err
-            ))
-        })?;
-    file.lock_exclusive().map_err(|err| {
-        AppError::FileError(format!(
-            "Failed to lock memory file {}: {}",
-            lock_path.display(),
-            err
-        ))
-    })?;
+        .map_err(|err| AppError::FileError("无法打开记忆锁文件".into()).with_raw(err))?;
+    file.lock_exclusive()
+        .map_err(|err| AppError::FileError("无法锁定记忆文件，请稍后重试".into()).with_raw(err))?;
     Ok(MemoryFileLock {
         _file: file,
         _in_process: in_process,
@@ -206,11 +195,7 @@ fn read_file_safe(path: &Path, limit: usize) -> AppResult<MemoryFileInfo> {
             char_count: 0,
             char_limit: limit,
         }),
-        Err(err) => Err(AppError::FileError(format!(
-            "Failed to read {}: {}",
-            path.display(),
-            err
-        ))),
+        Err(err) => Err(AppError::FileError("无法读取记忆文件".into()).with_raw(err)),
     }
 }
 
@@ -240,31 +225,21 @@ fn serialize_entries(entries: &[MemoryEntry]) -> String {
 }
 
 fn write_file_safe(path: &Path, content: &str) -> AppResult<()> {
-    let parent = path.parent().ok_or_else(|| {
-        AppError::FileError("Memory file path has no parent directory".to_string())
-    })?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::FileError("找不到记忆文件所在目录".to_string()))?;
     fs::create_dir_all(parent)?;
 
     let existing_permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|err| {
-        AppError::FileError(format!(
-            "Failed to create temp file in {}: {}",
-            parent.display(),
-            err
-        ))
-    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|err| AppError::FileError("无法创建临时记忆文件".into()).with_raw(err))?;
     tmp.write_all(content.as_bytes())?;
     tmp.as_file().sync_all()?;
     if let Some(perms) = existing_permissions {
         let _ = tmp.as_file().set_permissions(perms);
     }
-    tmp.persist(path).map_err(|err| {
-        AppError::FileError(format!(
-            "Failed to replace {}: {}",
-            path.display(),
-            err.error
-        ))
-    })?;
+    tmp.persist(path)
+        .map_err(|err| AppError::FileError("无法替换记忆文件".into()).with_raw(err.error))?;
     Ok(())
 }
 
@@ -276,7 +251,7 @@ fn active_hermes_home_checked(
     let inner = state.inner.lock()?;
     if inner.connection_mode == crate::connection::ConnectionMode::Remote {
         return Err(AppError::InvalidRequest(
-            "远程记忆编辑需要远端 Hermes Agent 提供记忆读写 API；当前桌面端不会读取内置内核的 Memory。".to_string(),
+            "当前连接到远程内核，暂不支持在桌面端编辑远程记忆。".to_string(),
         ));
     }
     if inner.hermes_home.trim().is_empty() {
@@ -292,10 +267,9 @@ fn active_hermes_home_checked(
     }
     if let Some(expected_gen) = expected_profile_generation {
         if inner.profile_generation != expected_gen {
-            return Err(AppError::InvalidRequest(format!(
-                "当前档案代次已更新（当前 {}，期望 {}），已拒绝写入旧档案记忆，请刷新后重试。",
-                inner.profile_generation, expected_gen
-            )));
+            return Err(AppError::InvalidRequest(
+                "当前档案已更新，记忆未保存。请刷新后重试。".into(),
+            ));
         }
     }
     Ok(PathBuf::from(inner.hermes_home.clone()))
@@ -452,7 +426,7 @@ where
 {
     task::spawn_blocking(work)
         .await
-        .map_err(|err| AppError::Internal(format!("memory task failed: {}", err)))?
+        .map_err(|err| AppError::Internal("记忆读写任务异常结束，请重试".into()).with_raw(err))?
 }
 
 #[tauri::command]
@@ -734,19 +708,19 @@ mod tests {
 
         assert!(matches!(
             read_memory_from_home(home.path()),
-            Err(AppError::FileError(_))
+            Err(err) if err.code() == "file_error"
         ));
         assert!(matches!(
             add_memory_entry_in_home(home.path(), "new entry".to_string()),
-            Err(AppError::FileError(_))
+            Err(err) if err.code() == "file_error"
         ));
         assert!(matches!(
             update_memory_entry_in_home(home.path(), 0, "updated".to_string()),
-            Err(AppError::FileError(_))
+            Err(err) if err.code() == "file_error"
         ));
         assert!(matches!(
             remove_memory_entry_in_home(home.path(), 0),
-            Err(AppError::FileError(_))
+            Err(err) if err.code() == "file_error"
         ));
         assert_eq!(fs::read(&mem_path).unwrap(), gbk_bytes);
 
@@ -756,7 +730,7 @@ mod tests {
         fs::write(&user_file_path, gbk_bytes).unwrap();
         assert!(matches!(
             read_memory_from_home(home.path()),
-            Err(AppError::FileError(_))
+            Err(err) if err.code() == "file_error"
         ));
         assert_eq!(fs::read(&user_file_path).unwrap(), gbk_bytes);
     }

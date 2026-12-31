@@ -267,7 +267,7 @@ pub(crate) fn ensure_not_global_cli_home(gateway_home: &Path) -> Result<(), AppE
         suffix.as_deref(),
     ) {
         return Err(AppError::DashboardStartup(format!(
-            "托管 Gateway 拒绝绑定全局 CLI 目录 {}，请保持独立托管或便携目录隔离",
+            "内置内核不能使用命令行工具的数据目录 {}，请为桌面端选择独立的数据目录",
             matched.display()
         )));
     }
@@ -278,7 +278,7 @@ const FLOOR: &str = "1.0.3-cn.15";
 
 fn incompatible(reason: impl std::fmt::Display) -> AppError {
     AppError::RuntimeSmokeFailed(format!(
-        "托管内核不兼容（{reason}）。请在「运行时管理」更新或重装 runtime-v{FLOOR} 或更高版本，需支持托管生命周期协议 managed_lifecycle_revision >= 1、宿主状态隔离和看板调度冻结。"
+        "{reason}。请在「高级 → 引擎与连接 → 内核管理」更新或重装 v{FLOOR} 或更高版本。"
     ))
 }
 
@@ -292,15 +292,16 @@ pub(crate) fn check_release(version: &str) -> Result<(), AppError> {
         .strip_prefix("runtime-v")
         .or_else(|| version.strip_prefix('v'))
         .unwrap_or(version);
-    let release = semver::Version::parse(release_tag).map_err(|_| incompatible(version))?;
+    let release =
+        semver::Version::parse(release_tag).map_err(|_| incompatible("无法识别内核版本"))?;
     let cn_rev: u64 = release
         .pre
         .as_str()
         .strip_prefix("cn.")
         .and_then(|t| t.split(['-', '.']).next()?.parse().ok())
-        .ok_or_else(|| incompatible(version))?;
+        .ok_or_else(|| incompatible("当前内核与桌面端不兼容"))?;
     if (release.major, release.minor, release.patch, cn_rev) < (1, 0, 3, 15) {
-        return Err(incompatible(version));
+        return Err(incompatible(format!("内核 {release} 与桌面端不兼容")));
     }
     Ok(())
 }
@@ -313,7 +314,7 @@ pub(crate) async fn validate_candidate(program: &Path) -> Result<(), AppError> {
 
 pub(crate) async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(), AppError> {
     snapshot.validate()?;
-    let disposable = tempfile::tempdir().map_err(|e| AppError::FileError(e.to_string()))?;
+    let disposable = tempfile::tempdir()?;
     let env = snapshot.cli(
         disposable.path(),
         &disposable.path().join("runtime"),
@@ -321,10 +322,10 @@ pub(crate) async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(
     );
     let result = probe_gateway_tickets(program, &[], &env, MANAGED_GATEWAY_PROBE_TIMEOUT)
         .await
-        .map_err(|e| incompatible(format!("无法确认网关能力：{e}")))?;
+        .map_err(|e| incompatible(crate::error::logged_error("无法确认内核是否兼容", e)))?;
     snapshot.validate()?;
     if !result.supports_managed_gateway_v1() {
-        return Err(incompatible("缺少托管网关能力"));
+        return Err(incompatible("当前内核不支持桌面端所需的功能"));
     }
     Ok(())
 }
@@ -338,7 +339,7 @@ pub(crate) async fn validate_current() -> Result<(), AppError> {
 
 pub(crate) async fn validate_current_with(env: &LaunchEnv) -> Result<(), AppError> {
     let record =
-        runtime::read_current_record().ok_or_else(|| incompatible("未找到托管内核记录"))?;
+        runtime::read_current_record().ok_or_else(|| incompatible("未找到内置内核记录"))?;
     check_release(&record.runtime_version)?;
     probe_with(Path::new(&record.executable_path), env).await
 }
@@ -373,7 +374,7 @@ impl LiveOwner {
         }
         let binary = self
             .binary
-            .ok_or_else(|| incompatible("无法核实运行中网关的内核版本，请手动重启内核"))?;
+            .ok_or_else(|| incompatible("无法核实正在运行的内核版本，请手动重启内核"))?;
         // Only our own child has already passed the probe under this lock.
         // A competing starter and every deferred replacement must pass here.
         if self.source != OwnerSource::Launched {
@@ -674,7 +675,7 @@ pub(crate) async fn acquire_pending(
     }
     let (record, _) = runtime::current_runtime_with_cli().ok_or_else(|| {
         AppError::RuntimeUnavailable(format!(
-            "未找到托管内核，请在「运行时管理」安装 runtime-v{FLOOR} 或更高版本。"
+            "未找到内置内核，请在「高级 → 引擎与连接 → 内核管理」安装 v{FLOOR} 或更高版本。"
         ))
     })?;
     check_release(&record.runtime_version)?;
@@ -760,8 +761,10 @@ pub(crate) async fn acquire_pending(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let proxy = crate::network_proxy::gateway::prepare(&mut cmd, &gateway_home)
-        .map_err(|code| AppError::RuntimeUnavailable(code.into()))?;
+    let proxy =
+        crate::network_proxy::gateway::prepare(&mut cmd, &gateway_home).map_err(|code| {
+            AppError::RuntimeUnavailable(crate::network_proxy::describe_error(code).into())
+        })?;
     let backend = launch::spawn_for_admission(lock, env, record, cmd, &effective_path).await?;
     // Only pending proves this is our exact child, not a competing owner.
     if let Some(meta) = backend

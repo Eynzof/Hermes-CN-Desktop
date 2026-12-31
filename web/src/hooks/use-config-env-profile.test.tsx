@@ -158,6 +158,20 @@ describe("profile-scoped config/env/moa REST routing under canonical gateway (#1
     );
   });
 
+  it("appends preserve_language=true when preserveLanguage option is enabled", async () => {
+    const { result } = renderHook(() => useSaveConfig(undefined, { preserveLanguage: true }), {
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await result.current.mutateAsync({ display: { language: "en" } });
+    });
+    expect(transportMocks.putJSON).toHaveBeenCalledWith(
+      "/api/config?profile=work&preserve_language=true",
+      { config: { display: { language: "en" } } },
+      expect.anything(),
+    );
+  });
+
   it("scopes GET/PUT/DELETE /api/env and POST /api/env/reveal to the active sibling profile", async () => {
     const wrapper = createWrapper();
     renderHook(() => useEnvVars(), { wrapper });

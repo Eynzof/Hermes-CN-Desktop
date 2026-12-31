@@ -222,7 +222,11 @@ fn failed_restore_does_not_report_success_or_clean_other_files() {
     fs::write(path.join("keep.txt"), "keep\n").unwrap();
     fs::write(path.join(".git/index.lock"), "").unwrap();
     let err = review_revert_impl(&path.to_string_lossy(), None).unwrap_err();
-    assert!(err.to_string().contains("index.lock"), "{err}");
+    assert!(err.to_string().contains("仓库正在被占用"), "{err}");
+    assert!(json!(err)["details"]["raw"]
+        .as_str()
+        .unwrap()
+        .contains("index.lock"));
     assert!(path.join("keep.txt").is_file());
     assert!(review_revert_impl(&path.to_string_lossy(), Some("missing")).is_err());
 }
@@ -340,6 +344,31 @@ esac"#,
 
 #[cfg(unix)]
 #[test]
+fn missing_pull_request_does_not_report_a_github_failure() {
+    let dir = init_repo();
+    let path = dir.path();
+    mock_gh(
+        path,
+        r#"
+if [ "$1" = "auth" ]; then exit 0; fi
+echo 'no pull requests found for branch "main"' >&2
+exit 1"#,
+    );
+    let info = json!(ship_info_impl(
+        &path.to_string_lossy(),
+        &path.join("mock-gh"),
+        CHILD_TIMEOUT
+    ));
+    assert_eq!(info["ghReady"], true);
+    assert!(info["pr"].is_null());
+    assert!(info["ghError"].is_null());
+    assert!(info["lastCommitSummary"]["relativeTime"]
+        .as_str()
+        .is_some_and(|t| t == "刚刚" || t.ends_with('前') || t.contains('-')));
+}
+
+#[cfg(unix)]
+#[test]
 fn failed_gh_uses_stderr() {
     let dir = init_repo();
     mock_gh(dir.path(), "echo 'permission denied on branch' >&2; exit 1");
@@ -348,9 +377,12 @@ fn failed_gh_uses_stderr() {
         &["pr", "create", "--fill"],
         CHILD_TIMEOUT,
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("permission denied on branch"));
+    .unwrap_err();
+    assert!(error.to_string().contains("权限不足"));
+    assert_eq!(
+        json!(error)["details"]["raw"],
+        "permission denied on branch"
+    );
 }
 
 #[test]
@@ -529,7 +561,7 @@ exit 1"#,
     assert_eq!(info["ghReady"], true);
     assert!(info["ghError"]
         .as_str()
-        .is_some_and(|s| s.contains("unable to reach API")));
+        .is_some_and(|s| s.contains("无法连接到 GitHub")));
     assert_eq!(info["lastCommitSummary"]["message"], "init");
     assert_eq!(info["ciChecks"], Value::Null);
 }

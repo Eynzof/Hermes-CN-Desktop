@@ -162,29 +162,29 @@ impl GatewayTicketPurpose {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayControlError {
-    #[error("gateway control peer refused: {0}")]
+    #[error("{0}")]
     RefusedOwner(#[from] super::gateway_control_windows::RefusedOwner),
-    #[error("invalid local gateway endpoint: {0}")]
+    #[error("本地服务的连接信息无效，请重启内核")]
     InvalidEndpoint(String),
-    #[error("invalid profile route: {0}")]
+    #[error("无法连接到指定档案，请检查档案名称")]
     InvalidRoute(String),
-    #[error("unsafe gateway control path: {0}")]
+    #[error("本地服务目录的路径或权限不安全，请检查数据目录")]
     UnsafeControlPath(String),
-    #[error("group-writable profile home requires runtime ticket bridge: {0:?}")]
+    #[error("档案目录允许同组用户写入，请使用内置内核连接")]
     GroupWritableHome(Vec<PathBuf>),
-    #[error("gateway control socket missing: {0}")]
+    #[error("未找到本地服务，请确认内核已启动")]
     ControlSocketMissing(String),
-    #[error("stale gateway owner: {0}")]
+    #[error("本地服务已发生变化，请重新连接")]
     StaleOwner(String),
-    #[error("gateway control protocol error: {0}")]
+    #[error("本地服务响应异常，请检查内核版本")]
     Protocol(String),
-    #[error("gateway control timed out: {0}")]
+    #[error("本地服务响应超时，请稍后重试")]
     Timeout(String),
-    #[error("gateway control I/O error: {0}")]
+    #[error("无法与本地服务通信，请检查内核状态")]
     Io(String),
-    #[error("gateway CLI process failed: {0}")]
+    #[error("本地服务命令执行失败，请检查内核是否安装完整")]
     ProcessFailed(String),
-    #[error("gateway refused ticket ({code}): {message}")]
+    #[error("本地服务拒绝了连接请求，请重新连接")]
     TicketRefused { code: String, message: String },
 }
 

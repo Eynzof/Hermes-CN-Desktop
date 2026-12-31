@@ -339,7 +339,7 @@ fn manual_credentials_need_both_halves_for_a_new_bot() {
         ("DINGTALK_CLIENT_SECRET", "old-secret"),
     ];
     let err = patch(&input(None, Some(("ding-new", ""))), &old).unwrap_err();
-    assert!(err.to_string().contains("DINGTALK_CLIENT_SECRET"));
+    assert!(err.to_string().contains("钉钉应用密钥"));
     // 只换密钥，或者什么都不填（重新启动）：沿用已保存的。
     let rotated = patch(&input(None, Some(("ding-old", "next"))), &old).unwrap();
     assert_eq!(rotated["DINGTALK_CLIENT_SECRET"], "next");

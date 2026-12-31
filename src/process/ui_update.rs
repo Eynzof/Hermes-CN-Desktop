@@ -22,6 +22,7 @@
 //       manifest.json              archived signed UiUpdateManifest
 //     downloads/<uiVersion>.zip
 
+use crate::error::logged_error;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -142,43 +143,33 @@ fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 
 fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        fs::create_dir_all(parent).map_err(|e| logged_error("无法保存界面版本记录", e))?;
     }
-    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    let file = tempfile::NamedTempFile::new_in(path.parent().ok_or("UI record directory missing")?)
-        .map_err(|e| e.to_string())?;
-    fs::write(file.path(), format!("{}\n", json)).map_err(|e| e.to_string())?;
-    file.persist(path).map_err(|e| e.to_string())?;
+    let json =
+        serde_json::to_string_pretty(data).map_err(|e| logged_error("无法保存界面版本记录", e))?;
+    let file = tempfile::NamedTempFile::new_in(path.parent().ok_or("找不到界面版本记录目录")?)
+        .map_err(|e| logged_error("无法保存界面版本记录", e))?;
+    fs::write(file.path(), format!("{}\n", json))
+        .map_err(|e| logged_error("无法保存界面版本记录", e))?;
+    file.persist(path)
+        .map_err(|e| logged_error("无法保存界面版本记录", e))?;
     Ok(())
 }
 
 /// Create `path` under `ui_root()` and verify it cannot escape the UI root
 /// (mirrors runtime.rs's `ensure_managed_subdir`).
 fn ensure_ui_subdir(path: &Path, label: &str) -> Result<PathBuf, String> {
-    fs::create_dir_all(path).map_err(|error| {
-        format!(
-            "Failed to create managed UI {label} directory {}: {}",
-            path.display(),
-            error
-        )
-    })?;
-    let canonical_root = ui_root().canonicalize().map_err(|error| {
-        format!(
-            "Failed to validate UI root {}: {}",
-            ui_root().display(),
-            error
-        )
-    })?;
-    let canonical_path = path.canonicalize().map_err(|error| {
-        format!(
-            "Failed to validate managed UI {label} directory {}: {}",
-            path.display(),
-            error
-        )
-    })?;
+    fs::create_dir_all(path)
+        .map_err(|error| logged_error(&format!("无法创建界面{label}目录"), error))?;
+    let canonical_root = ui_root()
+        .canonicalize()
+        .map_err(|error| logged_error("无法检查界面目录", error))?;
+    let canonical_path = path
+        .canonicalize()
+        .map_err(|error| logged_error(&format!("无法检查界面{label}目录"), error))?;
     if canonical_path == canonical_root || !canonical_path.starts_with(&canonical_root) {
         return Err(format!(
-            "Managed UI {label} directory escapes UI root: {}",
+            "{label}目录超出界面安装目录范围：{}",
             canonical_path.display()
         ));
     }
@@ -192,41 +183,29 @@ fn remove_existing_ui_target(target: &Path) -> Result<(), String> {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
-            return Err(format!(
-                "Failed to inspect existing UI target {}: {}",
-                target.display(),
-                error
-            ));
+            return Err(logged_error("无法检查界面目录", error));
         }
     };
     if metadata.file_type().is_symlink() {
         return Err(format!(
-            "Refusing to replace symlinked UI target {}",
+            "界面安装目录是符号链接，无法替换：{}",
             target.display()
         ));
     }
     if !metadata.is_dir() {
-        return Err(format!(
-            "Existing UI target is not a directory: {}",
-            target.display()
-        ));
+        return Err(format!("界面安装路径未指向目录：{}", target.display()));
     }
-    let versions = ensure_ui_subdir(&ui_versions_root(), "versions")?;
-    let canonical_target = target.canonicalize().map_err(|error| {
-        format!(
-            "Failed to validate existing UI target {}: {}",
-            target.display(),
-            error
-        )
-    })?;
+    let versions = ensure_ui_subdir(&ui_versions_root(), "版本")?;
+    let canonical_target = target
+        .canonicalize()
+        .map_err(|error| logged_error("无法检查界面目录", error))?;
     if !canonical_target.starts_with(&versions) {
         return Err(format!(
-            "Existing UI target escapes versions directory: {}",
+            "界面安装路径超出版本目录范围：{}",
             canonical_target.display()
         ));
     }
-    fs::remove_dir_all(target)
-        .map_err(|error| format!("Failed to remove existing UI target: {error}"))
+    fs::remove_dir_all(target).map_err(|error| logged_error("无法删除原界面版本", error))
 }
 
 // ─────────────────────────── manifest URL cascade ──────────────────────────
@@ -316,8 +295,8 @@ pub(crate) fn configured_ui_public_key() -> Option<String> {
 
 /// Verify the UI manifest signature with the configured UI public key.
 pub fn verify_ui_signature(manifest: &UiUpdateManifest) -> Result<(), String> {
-    let public_key_pem = configured_ui_public_key()
-        .ok_or_else(|| "UI update public key is not configured".to_string())?;
+    let public_key_pem =
+        configured_ui_public_key().ok_or_else(|| "尚未配置界面更新签名公钥".to_string())?;
     let payload = ui_signature_payload(manifest);
     runtime::verify_payload_signature(&payload, &manifest.signature, &public_key_pem)
 }
@@ -443,19 +422,11 @@ pub fn resolve_ui_asset(version_dir: &Path, request_path: &str) -> Option<PathBu
 /// that fails this is discarded and the current UI stays active.
 fn ui_smoke_check(dist_dir: &Path) -> Result<(), String> {
     let index_path = dist_dir.join("index.html");
-    let content = fs::read_to_string(&index_path).map_err(|e| {
-        format!(
-            "UI smoke check failed: index.html is not readable UTF-8 ({}): {}",
-            index_path.display(),
-            e
-        )
-    })?;
+    let content = fs::read_to_string(&index_path)
+        .map_err(|e| logged_error("无法读取界面首页文件，请重新下载更新包", e))?;
     let assets_root = dist_dir.join("assets");
     if !assets_root.is_dir() {
-        return Err(format!(
-            "UI smoke check failed: assets/ directory missing at {}",
-            assets_root.display()
-        ));
+        return Err(format!("界面更新包缺少资源目录：{}", assets_root.display()));
     }
     let mut found = false;
     let mut rest: &str = content.as_str();
@@ -477,9 +448,7 @@ fn ui_smoke_check(dist_dir: &Path) -> Result<(), String> {
         rest = tail;
     }
     if !found {
-        return Err(
-            "UI smoke check failed: index.html references no existing assets/ file".to_string(),
-        );
+        return Err("界面首页引用的资源文件均不存在，请重新下载更新包".to_string());
     }
     Ok(())
 }
@@ -497,14 +466,14 @@ pub async fn check_ui_update() -> UiUpdateCheckResult {
                 update_available: false,
                 current_ui_version: None,
                 manifest: None,
-                error: Some("UI update manifest URL is not configured".to_string()),
+                error: Some("尚未配置界面更新清单地址".to_string()),
             };
         }
     };
 
     let pool = match crate::network_proxy::current() {
         Ok(pool) => pool,
-        Err(code) => return err_check(code.into()),
+        Err(code) => return err_check(crate::network_proxy::describe_error(code).into()),
     };
     match pool
         .clients
@@ -527,7 +496,7 @@ pub async fn check_ui_update() -> UiUpdateCheckResult {
             Ok(manifest) => {
                 if manifest.schema_version != UI_SCHEMA_VERSION {
                     return err_check(format!(
-                        "UI manifest schemaVersion is {}, expected {}",
+                        "界面更新清单格式不兼容，收到版本 {}，需要版本 {}",
                         manifest.schema_version, UI_SCHEMA_VERSION
                     ));
                 }
@@ -535,7 +504,7 @@ pub async fn check_ui_update() -> UiUpdateCheckResult {
                     || manifest.arch != runtime::current_arch()
                 {
                     return err_check(format!(
-                        "UI manifest is for {}-{}, not {}-{}",
+                        "界面更新包与当前平台不兼容，适用于 {}-{}，当前为 {}-{}",
                         manifest.platform,
                         manifest.arch,
                         runtime::current_platform(),
@@ -543,11 +512,11 @@ pub async fn check_ui_update() -> UiUpdateCheckResult {
                     ));
                 }
                 if let Err(e) = verify_ui_signature(&manifest) {
-                    return err_check(format!("UI manifest signature verification failed: {e}"));
+                    return err_check(format!("界面更新清单签名校验失败：{e}"));
                 }
                 if !desktop_ge(&manifest.app_version_floor) {
                     return err_check(format!(
-                        "UI package requires desktop >= {}, current {}",
+                        "请先将桌面端升级到 {} 或更高版本，当前版本为 {}",
                         manifest.app_version_floor,
                         env!("CARGO_PKG_VERSION")
                     ));
@@ -562,10 +531,19 @@ pub async fn check_ui_update() -> UiUpdateCheckResult {
                     error: None,
                 }
             }
-            Err(e) => err_check(format!("Failed to parse UI manifest: {e}")),
+            Err(e) => err_check(logged_error(
+                "无法解析界面更新清单，请稍后重试",
+                e.without_url(),
+            )),
         },
-        Ok(res) => err_check(format!("UI manifest HTTP {}", res.status())),
-        Err(e) => err_check(e.to_string()),
+        Ok(res) => err_check(format!(
+            "获取界面更新清单失败（HTTP {}）",
+            res.status().as_u16()
+        )),
+        Err(e) => err_check(logged_error(
+            "获取界面更新清单失败，请检查网络或代理设置",
+            e.without_url(),
+        )),
     }
 }
 
@@ -636,32 +614,35 @@ fn validate_ui_candidate(manifest: &UiUpdateManifest) -> Result<String, String> 
 
 pub async fn prepare_ui_update(manifest: &UiUpdateManifest) -> Result<(), String> {
     let version = validate_ui_candidate(manifest)?;
-    let url = url::Url::parse(&manifest.artifact_url).map_err(|e| e.to_string())?;
+    let url = url::Url::parse(&manifest.artifact_url)
+        .map_err(|e| logged_error("更新包下载地址无效", e))?;
     let allow_http = url.scheme() == "http"
         && (cfg!(test) || cfg!(debug_assertions))
         && std::env::var("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT").is_ok();
     if url.scheme() != "https" && !allow_http {
-        return Err("artifact_url must be https".into());
+        return Err("更新包下载地址必须使用 HTTPS".into());
     }
-    let downloads = ensure_ui_subdir(&ui_downloads_root(), "downloads")?;
+    let downloads = ensure_ui_subdir(&ui_downloads_root(), "下载")?;
     let path = downloads.join(format!("{version}.zip"));
     if runtime::file_sha256(&path).as_deref() == Some(&manifest.sha256.to_lowercase()) {
         return Ok(());
     }
-    let response = crate::network_proxy::current()?
+    let response = crate::network_proxy::current()
+        .map_err(crate::network_proxy::describe_error)?
         .clients
         .ui
         .get(url)
         .timeout(UI_ARTIFACT_HTTP_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Download failed: {e}"))?
+        .map_err(|e| logged_error("下载界面更新包失败，请检查网络或代理设置", e.without_url()))?
         .error_for_status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| logged_error("下载界面更新包失败，请稍后重试", e.without_url()))?;
     let bytes = crate::update_operation::response_bytes(response).await?;
-    fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    fs::write(&path, bytes)
+        .map_err(|e| logged_error("无法保存更新包，请检查磁盘空间和写入权限", e))?;
     if runtime::file_sha256(&path).as_deref() != Some(&manifest.sha256.to_lowercase()) {
-        return Err("SHA-256 校验失败：界面更新包完整性校验未通过".into());
+        return Err("界面更新包完整性校验未通过，请重新下载".into());
     }
     Ok(())
 }
@@ -671,18 +652,18 @@ pub fn apply_prepared_ui(manifest: UiUpdateManifest) -> UiInstallUpdateResult {
         Ok(version) => version,
         Err(error) => return err_install(error),
     };
-    let downloads = match ensure_ui_subdir(&ui_downloads_root(), "downloads") {
+    let downloads = match ensure_ui_subdir(&ui_downloads_root(), "下载") {
         Ok(path) => path,
         Err(error) => return err_install(error),
     };
     let zip_path = downloads.join(format!("{version_segment}.zip"));
     if runtime::file_sha256(&zip_path).as_deref() != Some(&manifest.sha256.to_lowercase()) {
-        return err_install("SHA-256 校验失败：已下载的界面更新包不可用，请重新下载".into());
+        return err_install("界面更新包完整性校验未通过，请重新下载".into());
     }
     // Extract into a staging dir inside ui/versions (not system temp — keep
     // the same tree discipline as the runtime installer).
     let versions = ui_versions_root();
-    if let Err(e) = ensure_ui_subdir(&versions, "versions") {
+    if let Err(e) = ensure_ui_subdir(&versions, "版本") {
         return err_install(e);
     }
     let staging = match runtime::StagingDir::create(&versions, UI_STAGING_PREFIX) {
@@ -690,7 +671,7 @@ pub fn apply_prepared_ui(manifest: UiUpdateManifest) -> UiInstallUpdateResult {
         Err(e) => return err_install(e),
     };
     if let Err(e) = runtime::extract_zip(&zip_path, staging.path()) {
-        return err_install(format!("Failed to extract UI zip: {e}"));
+        return err_install(format!("界面更新包解压失败：{e}"));
     }
 
     // UI smoke check: UTF-8 index.html + a real assets/ reference.
@@ -706,7 +687,10 @@ pub fn apply_prepared_ui(manifest: UiUpdateManifest) -> UiInstallUpdateResult {
     }
     if let Err(e) = fs::rename(staging.path(), &target) {
         if let Err(e2) = runtime::copy_dir_all(staging.path(), &target) {
-            return err_install(format!("Failed to install UI: rename={e}, copy={e2}"));
+            return err_install(logged_error(
+                "安装界面更新失败，请检查磁盘空间和写入权限",
+                format_args!("rename={e}, copy={e2}"),
+            ));
         }
     }
 
@@ -743,7 +727,7 @@ pub fn restore_ui_record(record: Option<&UiInstallRecord>) -> Result<(), String>
         None => match fs::remove_file(ui_current_record_path()) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(logged_error("无法清除界面版本记录", e)),
         },
     }
 }
@@ -758,7 +742,7 @@ pub fn rollback_ui_update() -> UiInstallUpdateResult {
                 ok: false,
                 installed: None,
                 previous: None,
-                error: Some("No current UI record".to_string()),
+                error: Some("找不到当前界面版本记录".to_string()),
             };
         }
     };
@@ -783,7 +767,7 @@ pub fn rollback_ui_update() -> UiInstallUpdateResult {
                 ok: false,
                 installed: None,
                 previous: Some(current),
-                error: Some(format!("Invalid previous UI version: {error}")),
+                error: Some(format!("上一界面版本无效：{error}")),
             };
         }
     };
@@ -793,7 +777,7 @@ pub fn rollback_ui_update() -> UiInstallUpdateResult {
             ok: false,
             installed: None,
             previous: Some(current),
-            error: Some("UI versions directory missing on disk".to_string()),
+            error: Some("找不到界面版本目录".to_string()),
         };
     }
     let prev_dir = versions.join(&prev_segment);
@@ -802,10 +786,7 @@ pub fn rollback_ui_update() -> UiInstallUpdateResult {
             ok: false,
             installed: None,
             previous: Some(current),
-            error: Some(format!(
-                "Previous UI version not found on disk: {}",
-                prev_dir.display()
-            )),
+            error: Some(format!("找不到上一版本的界面文件：{}", prev_dir.display())),
         };
     }
     let prev_manifest: Option<UiUpdateManifest> = read_json_file(&prev_dir.join(UI_MANIFEST_FILE));
@@ -1173,7 +1154,7 @@ mod tests {
         let dist = tmp.path().join("dist");
         std::fs::create_dir_all(dist.join("assets")).unwrap();
         let err = ui_smoke_check(&dist).unwrap_err();
-        assert!(err.contains("index.html"));
+        assert!(err.contains("首页文件"));
     }
 
     #[test]
@@ -1188,7 +1169,7 @@ mod tests {
         )
         .unwrap();
         let err = ui_smoke_check(&dist).unwrap_err();
-        assert!(err.contains("no existing assets/ file"));
+        assert!(err.contains("资源文件均不存在"));
     }
 
     #[test]
@@ -1202,7 +1183,7 @@ mod tests {
         )
         .unwrap();
         let err = ui_smoke_check(&dist).unwrap_err();
-        assert!(err.contains("assets/ directory missing"));
+        assert!(err.contains("缺少资源目录"));
     }
 
     // ── resolve_ui_asset path-traversal guard ────────────────────────────────
@@ -1478,7 +1459,7 @@ mod tests {
 
         let result = install_ui_update().await;
         assert!(!result.ok);
-        assert!(result.error.unwrap().contains("SHA-256"));
+        assert!(result.error.unwrap().contains("完整性校验未通过"));
         assert!(ui_current_record().is_none());
 
         restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
@@ -1556,7 +1537,7 @@ mod tests {
 
         let result = rollback_ui_update();
         assert!(!result.ok);
-        assert!(result.error.unwrap().contains("not found on disk"));
+        assert!(result.error.unwrap().contains("找不到上一版本的界面文件"));
 
         restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
     }

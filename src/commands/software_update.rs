@@ -115,6 +115,10 @@ fn load_record() -> UpdateRecord {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    // Older releases persisted the updater's diagnostic IDs in this display field.
+    if let Some(source) = &record.state.download_source {
+        record.state.download_source = Some(app_update::download_source_label(source).to_string());
+    }
     if matches!(record.state.phase.as_str(), "checking" | "downloading") {
         record.state.phase = if record.state.targets.is_empty() {
             "idle"
@@ -236,6 +240,7 @@ fn issue(detail: String) -> UpdateIssue {
         || lower.contains("签名")
         || lower.contains("sha-256")
         || lower.contains("sha256")
+        || lower.contains("完整性校验")
     {
         (
             "verification_failed",
@@ -292,7 +297,10 @@ fn source_fingerprint() -> String {
 }
 
 fn managed_running(state: &AppState) -> Result<bool, String> {
-    let inner = state.inner.lock().map_err(|e| e.to_string())?;
+    let inner = state
+        .inner
+        .lock()
+        .map_err(|e| crate::error::AppError::from(e).to_string())?;
     Ok(inner.connection_mode == ConnectionMode::Managed
         && inner
             .dashboard_handle
@@ -316,7 +324,8 @@ pub fn download_progress(bytes: u64, total: Option<u64>) {
 pub fn app_progress(_percent: u8, source: Option<&str>) {
     change(false, |r| {
         if r.state.phase == "downloading" {
-            r.state.download_source = source.map(str::to_string);
+            r.state.download_source =
+                source.map(|id| app_update::download_source_label(id).to_string());
         }
     });
 }
@@ -368,7 +377,7 @@ pub async fn software_update_snapshot(app: AppHandle) -> Result<SoftwareUpdateSt
         })
     })
     .await
-    .map_err(|e| format!("无法获取更新状态：{e}"))
+    .map_err(|e| crate::error::logged_error("无法获取更新状态，请重试", e))
 }
 
 #[tauri::command]
@@ -412,7 +421,7 @@ pub async fn software_update_check(
     let managed = state
         .inner
         .lock()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::error::AppError::from(e).to_string())?
         .connection_mode
         == ConnectionMode::Managed;
     if record.shell.is_none() && managed && (component == "all" || component == "runtime") {
@@ -531,7 +540,10 @@ pub async fn software_update_download(app: AppHandle) -> Result<SoftwareUpdateSt
             }
             persisted(|r| {
                 r.prepared = vec!["app".into()];
-                r.state.download_source = result.download_source;
+                r.state.download_source = result
+                    .download_source
+                    .as_deref()
+                    .map(|id| app_update::download_source_label(id).to_string());
             })?;
         }
         if let Some(candidate) = &record.runtime {
@@ -660,7 +672,7 @@ async fn verify_running_kernel(state: &State<'_, AppState>, expected: &str) -> R
     let base_url = state
         .inner
         .lock()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::error::AppError::from(e).to_string())?
         .api_base_url
         .clone();
     verify_kernel_at(&base_url, expected).await
@@ -672,17 +684,17 @@ pub(super) async fn verify_kernel_at(base_url: &str, expected: &str) -> Result<(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| "version_client_unavailable")?
+        .map_err(|_| "无法初始化内核版本检查，请重试")?
         .get(format!("{base_url}/api/version"))
         .timeout(std::time::Duration::from_secs(15))
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::error::AppError::from(e).to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::error::AppError::from(e).to_string())?
         .json()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::error::AppError::from(e).to_string())?;
     if version.get("version").and_then(|v| v.as_str()) != Some(expected) {
         return Err(format!("启动的内核版本与更新目标 {expected} 不一致"));
     }
@@ -821,7 +833,7 @@ pub async fn software_update_rollback(
         if state
             .inner
             .lock()
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::error::AppError::from(e).to_string())?
             .connection_mode
             != ConnectionMode::Managed
         {
@@ -880,6 +892,10 @@ mod tests {
         assert_eq!(issue.code, "verification_failed");
         assert!(!issue.message.contains("SHA"));
         assert!(issue.detail.contains("expected a"));
+        assert_eq!(
+            super::issue("更新包完整性校验未通过，请重新下载".into()).code,
+            "verification_failed"
+        );
     }
 
     #[test]

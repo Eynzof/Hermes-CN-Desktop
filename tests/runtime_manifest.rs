@@ -163,7 +163,7 @@ async fn returns_manifest_when_remote_responds_with_valid_json() {
 async fn rejects_signed_pre_floor_release_before_offering_an_update() {
     let result = check_version_fixture("1.0.3-cn.14").await;
     assert!(!result.ok && !result.update_available && result.manifest.is_none());
-    assert!(result.error.unwrap().contains("runtime-v1.0.3-cn.15"));
+    assert!(result.error.unwrap().contains("v1.0.3-cn.15"));
 }
 
 #[tokio::test]
@@ -171,7 +171,7 @@ async fn rejects_signed_pre_floor_release_before_offering_an_update() {
 async fn rejects_manifest_for_incompatible_kernel_series() {
     let result = check_version_fixture("0.20.0-cn.1").await;
     assert!(!result.ok && !result.update_available);
-    assert!(result.error.unwrap().contains("目标为 Core 0.20.x"));
+    assert!(result.error.unwrap().contains("目标为内核 0.20.x"));
 }
 
 #[tokio::test]
@@ -217,7 +217,7 @@ async fn returns_error_on_malformed_json() {
 
     assert!(!result.ok);
     let err = result.error.unwrap();
-    assert!(err.contains("Failed to parse"), "got: {}", err);
+    assert!(err.contains("无法解析内核更新清单"), "got: {}", err);
 
     clear_env();
 }
@@ -245,7 +245,7 @@ async fn returns_error_for_wrong_platform() {
 
     assert!(!result.ok);
     let err = result.error.unwrap();
-    assert!(err.contains("Manifest is for"), "got: {}", err);
+    assert!(err.contains("内核更新包与当前平台不兼容"), "got: {}", err);
 
     clear_env();
 }

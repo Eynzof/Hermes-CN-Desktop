@@ -67,7 +67,9 @@ impl LifecycleLock {
             Ok(true)
         })
         .await
-        .map_err(|err| AppError::Internal(err.to_string()))?
+        .map_err(|err| {
+            AppError::Internal("恢复内核连接的任务异常结束，请重试".into()).with_raw(err)
+        })?
     }
 
     #[cfg(unix)]
@@ -128,9 +130,13 @@ impl LifecycleLock {
                     .map_err(AppError::RuntimeUnavailable)
             })
             .await
-            .map_err(|err| AppError::Internal(err.to_string()))?
+            .map_err(|err| {
+                AppError::Internal("恢复内核连接的任务异常结束，请重试".into()).with_raw(err)
+            })?
         })
         .await
-        .map_err(|err| AppError::Internal(err.to_string()))?
+        .map_err(|err| {
+            AppError::Internal("恢复内核连接的任务异常结束，请重试".into()).with_raw(err)
+        })?
     }
 }

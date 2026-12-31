@@ -164,11 +164,11 @@ pub fn db_path(hermes_home: &str) -> PathBuf {
 }
 
 fn sqlite_err(e: rusqlite::Error) -> AppError {
-    AppError::Internal(format!("UI store sqlite error: {}", e))
+    AppError::Internal("无法读写界面数据库，请检查数据目录和磁盘空间".into()).with_raw(e)
 }
 
 fn json_err(e: serde_json::Error) -> AppError {
-    AppError::Internal(format!("UI store json error: {}", e))
+    AppError::Internal("界面数据格式无效".into()).with_raw(e)
 }
 
 #[cfg(unix)]
@@ -288,7 +288,7 @@ where
     }
     let entry = pool
         .get(&path)
-        .ok_or_else(|| AppError::Internal("ui_store pooled connection missing".into()))?;
+        .ok_or_else(|| AppError::Internal("界面数据库连接不可用，请重启应用".into()))?;
     f(&entry.conn)
 }
 
@@ -377,10 +377,10 @@ fn init_schema(conn: &Connection) -> AppResult<()> {
 fn clean_key(key: &str) -> AppResult<String> {
     let key = key.trim();
     if key.is_empty() {
-        return Err(AppError::InvalidRequest("UI store key is empty".into()));
+        return Err(AppError::InvalidRequest("界面设置名称不能为空".into()));
     }
     if key.len() > 256 {
-        return Err(AppError::InvalidRequest("UI store key is too long".into()));
+        return Err(AppError::InvalidRequest("界面设置名称过长".into()));
     }
     Ok(key.to_string())
 }
@@ -665,7 +665,7 @@ pub fn remove_kv_with_global_prefs(
 pub fn set_session_archived(hermes_home: &str, session_id: &str, archived: bool) -> AppResult<()> {
     let session_id = session_id.trim();
     if session_id.is_empty() {
-        return Err(AppError::InvalidRequest("session id is empty".into()));
+        return Err(AppError::InvalidRequest("会话编号不能为空".into()));
     }
     with_conn(hermes_home, |conn| {
         conn.execute(
@@ -694,12 +694,10 @@ pub fn read_archived_session_ids(hermes_home: &str) -> HashSet<String> {
 
 pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<()> {
     if stat.id.trim().is_empty() {
-        return Err(AppError::InvalidRequest("turn stats id is empty".into()));
+        return Err(AppError::InvalidRequest("缺少对话统计编号".into()));
     }
     if stat.session_id.trim().is_empty() {
-        return Err(AppError::InvalidRequest(
-            "turn stats session id is empty".into(),
-        ));
+        return Err(AppError::InvalidRequest("缺少对话统计的会话编号".into()));
     }
     let has_usage = stat
         .metadata
@@ -933,7 +931,7 @@ pub(crate) fn telemetry_turn_stats_window(
 ) -> AppResult<Vec<UiTurnStats>> {
     if home.trim().is_empty() {
         return Err(AppError::InvalidRequest(
-            "Missing telemetry profile root".into(),
+            "找不到统计数据所在的档案目录".into(),
         ));
     }
     // Wait for writers already stamped before the renderer captured until_ms.
@@ -985,11 +983,7 @@ pub(crate) fn telemetry_turn_stats_window(
                 log::warn!("Skipping corrupt secondary telemetry database");
                 continue;
             }
-            Ok(None) => {
-                return Err(AppError::Internal(
-                    "Primary database has no turn_stats".into(),
-                ))
-            }
+            Ok(None) => return Err(AppError::Internal("主数据库中没有对话统计记录".into())),
             Err(error) => return Err(sqlite_err(error)),
         };
         // Prefer the default, then lexical profile order. At most one page
@@ -1060,7 +1054,9 @@ fn read_telemetry_page(
 
 pub fn record_event(hermes_home: &str, input: UiEventInput) -> AppResult<()> {
     if input.id.trim().is_empty() || input.event_name.trim().is_empty() {
-        return Err(AppError::InvalidRequest("UI event id/name is empty".into()));
+        return Err(AppError::InvalidRequest(
+            "界面事件编号和名称不能为空".into(),
+        ));
     }
     let props_json = match &input.props {
         Some(value) => Some(serde_json::to_string(value).map_err(json_err)?),
@@ -1241,7 +1237,8 @@ pub fn desktop_outbox(operation: OutboxOperation) -> AppResult<Vec<Value>> {
 }
 
 fn outbox_transaction(root: &Path, operation: OutboxOperation, now: i64) -> AppResult<Vec<Value>> {
-    fs::create_dir_all(root).map_err(|e| AppError::Internal(e.to_string()))?;
+    fs::create_dir_all(root)
+        .map_err(|e| AppError::Internal("无法创建数据目录".into()).with_raw(e))?;
     let mut db = Connection::open(root.join(OUTBOX_FILE)).map_err(sqlite_err)?;
     db.execute_batch(
         "PRAGMA busy_timeout=5000;
@@ -1287,7 +1284,7 @@ fn outbox_transaction(root: &Path, operation: OutboxOperation, now: i64) -> AppR
             }
         }
         OutboxOperation::Put { envelope } => {
-            let invalid = || AppError::Internal("invalid outbox envelope".into());
+            let invalid = || AppError::Internal("待发送消息格式无效".into());
             let key = |name: &str| {
                 envelope[name]
                     .as_str()
@@ -1315,7 +1312,7 @@ fn outbox_transaction(root: &Path, operation: OutboxOperation, now: i64) -> AppR
             }
             .map_err(sqlite_err)?;
             if changed != 1 {
-                return Err(AppError::Internal("stale outbox version".into()));
+                return Err(AppError::Internal("待发送消息已更新，请刷新后重试".into()));
             }
         }
         OutboxOperation::Remove {

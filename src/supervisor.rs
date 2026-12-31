@@ -182,7 +182,7 @@ fn decide_crash_loop_recovery(
 ) -> CrashLoopRecovery {
     if !tracker.can_auto_rollback() {
         return CrashLoopRecovery::Pause {
-            reason: "已执行过自动回滚但内核仍连续异常退出，停止重复回滚".to_string(),
+            reason: "已执行过自动回退但内核仍连续异常退出，停止重复回退".to_string(),
         };
     }
     match lkg_candidate {
@@ -493,7 +493,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                     .map(|(cur, lkg)| (cur.runtime_version, lkg.runtime_version))
             })
             .await
-            .unwrap_or_else(|err| Err(format!("LKG 候选检查任务失败：{err}")));
+            .unwrap_or_else(|err| Err(crate::error::logged_error("无法检查上一稳定内核版本", err)));
             let pause_error = match decide_crash_loop_recovery(&tracker, lkg_candidate) {
                 CrashLoopRecovery::AutoRollback {
                     crashing_version,
@@ -512,7 +512,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                             restart::end_restart(&state);
                             tracker.record_auto_rollback();
                             let notice_body = format!(
-                                "内核版本 {} 连续异常退出，已自动隔离并回滚至上一稳定版本 {} 恢复运行。",
+                                "内核版本 {} 连续异常退出，已自动隔离并回退至上一稳定版本 {} 恢复运行。",
                                 outcome.crashing_version, outcome.restored_version
                             );
                             log::info!(
@@ -523,7 +523,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                             let _ = app.emit("managed-runtime-changed", ());
                             crate::commands::notify::notify_background_system(
                                 &app,
-                                "内置内核已自动回滚恢复",
+                                "内置内核已自动回退恢复",
                                 &notice_body,
                                 true,
                             );
@@ -538,7 +538,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                                 err
                             );
                             format!(
-                                "内核版本 {} 多次启动失败，自动回滚至 {} 也未成功（{}），已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。",
+                                "内核版本 {} 多次启动失败，自动回退至 {} 也未成功（{}），已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。",
                                 crashing_version, lkg_version, err
                             )
                         }
@@ -554,7 +554,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                         "网关多次启动失败，已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。"
                             .to_string()
                     } else {
-                        "自动回滚到上一稳定内核后仍多次异常退出，已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。"
+                        "自动回退到上一稳定内核后仍多次异常退出，已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。"
                             .to_string()
                     }
                 }
@@ -569,7 +569,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             crate::commands::notify::notify_background_system(
                 &app,
                 "内置内核多次异常退出",
-                "已达到自动重启上限并暂停重启，请在「PE 模式 → 内核」检查运行状态、回滚版本或手动重启。",
+                "已达到自动重启上限并暂停重启，请进入维护模式，在「高级 → 引擎与连接 → 内核管理」检查运行状态、回退版本或手动重启。",
                 true,
             );
             crate::tray::sync_menu_from_runtime(&app);

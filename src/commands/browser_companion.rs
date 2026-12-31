@@ -85,7 +85,7 @@ struct BrowserRuntimeConfig {
 }
 
 const NATIVE_GATEWAY_COMPANION_DISABLED_MESSAGE: &str =
-    "当前已连接统一本地网关，浏览器伴生已停用；请前往「高级 → 引擎与连接 → 连接与访问」启用内置网页版。";
+    "当前连接不支持浏览器伴生模式；请前往「高级 → 引擎与连接 → 连接与访问」启用内置网页版。";
 
 #[tauri::command]
 pub async fn open_browser_companion(
@@ -124,7 +124,7 @@ pub async fn open_browser_companion(
     );
 
     open::that(&launch_url)
-        .map_err(|error| AppError::Internal(format!("无法打开系统浏览器: {error}")))?;
+        .map_err(|error| AppError::Internal("无法打开系统浏览器".into()).with_raw(error))?;
 
     Ok(OpenBrowserCompanionResult {
         ok: true,
@@ -139,11 +139,9 @@ fn current_dev_page_origin(app: &tauri::AppHandle) -> Result<String, AppError> {
         .ok_or_else(|| AppError::Internal("无法读取社区桌面版主窗口".to_string()))?;
     let current_url = window
         .url()
-        .map_err(|error| AppError::Internal(format!("无法读取社区桌面版当前地址: {error}")))?;
+        .map_err(|error| AppError::Internal("无法读取社区桌面版当前地址".into()).with_raw(error))?;
     loopback_page_origin(&current_url).ok_or_else(|| {
-        AppError::Internal(format!(
-            "社区桌面版当前地址不是本机 HTTP 地址: {current_url}"
-        ))
+        AppError::Internal(format!("当前桌面端地址不是本机 HTTP 地址：{current_url}"))
     })
 }
 
@@ -160,12 +158,12 @@ async fn start_companion_server(
         Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|error| {
-                AppError::Internal(format!("浏览器伴生服务无法监听本机端口: {error}"))
+                AppError::Internal("浏览器伴生服务无法监听本机端口".into()).with_raw(error)
             })?,
     };
     let port = listener
         .local_addr()
-        .map_err(|error| AppError::Internal(format!("无法读取浏览器伴生端口: {error}")))?
+        .map_err(|error| AppError::Internal("无法读取浏览器伴生端口".into()).with_raw(error))?
         .port();
     let token = generate_companion_token()?;
     let handle = BrowserCompanionHandle { port, token };
@@ -189,7 +187,7 @@ async fn start_companion_server(
 fn generate_companion_token() -> Result<String, AppError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
-        .map_err(|error| AppError::Internal(format!("无法生成浏览器伴生令牌: {error}")))?;
+        .map_err(|error| AppError::Internal("无法生成浏览器伴生令牌".into()).with_raw(error))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
@@ -203,7 +201,7 @@ async fn serve(
         let (stream, _) = listener
             .accept()
             .await
-            .map_err(|error| AppError::Internal(format!("浏览器伴生连接失败: {error}")))?;
+            .map_err(|error| AppError::Internal("浏览器伴生连接失败".into()).with_raw(error))?;
         let io = TokioIo::new(stream);
         let request_app = app.clone();
         let request_token = token.clone();
@@ -231,7 +229,7 @@ async fn handle_request(
     port: u16,
 ) -> Result<Response<CompanionBody>, Infallible> {
     if !valid_host(request.headers().get(HOST), port) {
-        return Ok(text_response(StatusCode::FORBIDDEN, "Forbidden host"));
+        return Ok(text_response(StatusCode::FORBIDDEN, "不允许访问此主机"));
     }
 
     let cors_origin = request
@@ -241,7 +239,10 @@ async fn handle_request(
         .filter(|origin| is_loopback_origin(origin))
         .and_then(|origin| HeaderValue::from_str(origin).ok());
     if request.headers().contains_key(ORIGIN) && cors_origin.is_none() {
-        return Ok(text_response(StatusCode::FORBIDDEN, "Forbidden origin"));
+        return Ok(text_response(
+            StatusCode::FORBIDDEN,
+            "不允许来自此地址的请求",
+        ));
     }
 
     if request.method() == Method::OPTIONS {
@@ -260,7 +261,10 @@ async fn handle_request(
     if is_owner_only_companion_path(&path) {
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
-                text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                text_response(
+                    StatusCode::UNAUTHORIZED,
+                    "未获授权，请从桌面端重新打开浏览器连接",
+                ),
                 cors_origin.as_ref(),
             ));
         }
@@ -273,7 +277,10 @@ async fn handle_request(
     if path == "/api/ws" {
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
-                text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                text_response(
+                    StatusCode::UNAUTHORIZED,
+                    "未获授权，请从桌面端重新打开浏览器连接",
+                ),
                 cors_origin.as_ref(),
             ));
         }
@@ -290,7 +297,10 @@ async fn handle_request(
     if path == KANBAN_EVENTS_PATH {
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
-                text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                text_response(
+                    StatusCode::UNAUTHORIZED,
+                    "未获授权，请从桌面端重新打开浏览器连接",
+                ),
                 cors_origin.as_ref(),
             ));
         }
@@ -319,7 +329,10 @@ async fn handle_request(
     if path == "/__hermes_runtime" {
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
-                text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                text_response(
+                    StatusCode::UNAUTHORIZED,
+                    "未获授权，请从桌面端重新打开浏览器连接",
+                ),
                 cors_origin.as_ref(),
             ));
         }
@@ -333,7 +346,10 @@ async fn handle_request(
     if is_api_like {
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
-                text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                text_response(
+                    StatusCode::UNAUTHORIZED,
+                    "未获授权，请从桌面端重新打开浏览器连接",
+                ),
                 cors_origin.as_ref(),
             ));
         }
@@ -385,15 +401,15 @@ async fn proxy_desktop_api(
         .map(|collected| collected.to_bytes())
     {
         Ok(body) if body.len() as u64 <= MAX_REQUEST_BYTES => body,
-        Ok(_) => return text_response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
-        Err(error) => return text_response(StatusCode::BAD_REQUEST, &error.to_string()),
+        Ok(_) => return text_response(StatusCode::PAYLOAD_TOO_LARGE, "请求内容过大"),
+        Err(_) => return text_response(StatusCode::BAD_REQUEST, "无法读取请求内容"),
     };
     let body = if body.is_empty() {
         None
     } else {
         match String::from_utf8(body.to_vec()) {
             Ok(body) => Some(body),
-            Err(_) => return text_response(StatusCode::BAD_REQUEST, "Request body must be UTF-8"),
+            Err(_) => return text_response(StatusCode::BAD_REQUEST, "请求内容必须使用 UTF-8 编码"),
         }
     };
     let state = app.state::<AppState>();
@@ -458,7 +474,7 @@ fn owner_only_forbidden_response() -> Response<CompanionBody> {
     let payload = serde_json::json!({
         "ok": false,
         "error": "owner_only_route",
-        "message": "该接口仅允许桌面主壳访问，浏览器伴生模式已禁止调用"
+        "message": "此操作仅支持在桌面应用中执行"
     });
     json_response(StatusCode::FORBIDDEN, &payload)
         .unwrap_or_else(|_| text_response(StatusCode::FORBIDDEN, "Forbidden"))
@@ -481,9 +497,10 @@ fn kanban_events_query(query: Option<&str>) -> Result<Vec<(String, String)>, App
         match key.as_ref() {
             "board" => board = Some(value.into_owned()),
             "since" => {
-                since = Some(value.parse::<u64>().map_err(|_| {
-                    AppError::InvalidRequest(format!("invalid kanban cursor: {value}"))
-                })?)
+                since =
+                    Some(value.parse::<u64>().map_err(|_| {
+                        AppError::InvalidRequest(format!("看板更新位置无效：{value}"))
+                    })?)
             }
             _ => {}
         }
@@ -575,7 +592,10 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
         let inner = match state.inner.lock() {
             Ok(inner) => inner,
             Err(error) => {
-                return text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
+                return text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &AppError::from(error).to_string(),
+                )
             }
         };
         (
@@ -585,12 +605,12 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
         )
     };
     if base_url.trim().is_empty() {
-        return text_response(StatusCode::SERVICE_UNAVAILABLE, "Hermes Core 尚未就绪");
+        return text_response(StatusCode::SERVICE_UNAVAILABLE, "内核尚未就绪");
     }
 
     let method = match reqwest::Method::from_bytes(request.method().as_str().as_bytes()) {
         Ok(method) => method,
-        Err(_) => return text_response(StatusCode::BAD_REQUEST, "Unsupported method"),
+        Err(_) => return text_response(StatusCode::BAD_REQUEST, "不支持此请求方式"),
     };
     let path = request
         .uri()
@@ -607,8 +627,8 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
         .map(|collected| collected.to_bytes())
     {
         Ok(body) if body.len() as u64 <= MAX_REQUEST_BYTES => body,
-        Ok(_) => return text_response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
-        Err(error) => return text_response(StatusCode::BAD_REQUEST, &error.to_string()),
+        Ok(_) => return text_response(StatusCode::PAYLOAD_TOO_LARGE, "请求内容过大"),
+        Err(_) => return text_response(StatusCode::BAD_REQUEST, "无法读取请求内容"),
     };
 
     let mut upstream = match &auth {
@@ -642,7 +662,9 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
 
     let result = match upstream.send().await {
         Ok(result) => result,
-        Err(error) => return text_response(StatusCode::BAD_GATEWAY, &error.to_string()),
+        Err(error) => {
+            return text_response(StatusCode::BAD_GATEWAY, &AppError::from(error).to_string())
+        }
     };
     if let DashboardAuth::Oauth(session) = &auth {
         if session.take_dirty() {
@@ -654,7 +676,9 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
     let headers = result.headers().clone();
     let body = match result.bytes().await {
         Ok(body) => body,
-        Err(error) => return text_response(StatusCode::BAD_GATEWAY, &error.to_string()),
+        Err(error) => {
+            return text_response(StatusCode::BAD_GATEWAY, &AppError::from(error).to_string())
+        }
     };
     let mut response = Response::new(Full::new(body));
     *response.status_mut() = status;
@@ -722,7 +746,7 @@ fn websocket_upgrade(
                 .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
         });
     let Some(key) = key.filter(|_| version_ok && upgrade_ok && connection_ok) else {
-        return text_response(StatusCode::BAD_REQUEST, "Invalid WebSocket upgrade");
+        return text_response(StatusCode::BAD_REQUEST, "实时连接请求无效");
     };
 
     let accept = derive_accept_key(key.as_bytes());
@@ -801,7 +825,7 @@ where
                 Some(Ok(message)) => {
                     if upstream.send(message).await.is_err() { break; }
                 }
-                Some(Err(error)) => return Err(AppError::GatewayWs(error.to_string())),
+                Some(Err(error)) => return Err(AppError::GatewayWs("浏览器实时连接已中断".into()).with_raw(error)),
                 None => break,
             },
             item = upstream.next() => match item {
@@ -816,7 +840,7 @@ where
                 Some(Ok(message)) => {
                     if client.send(message).await.is_err() { break; }
                 }
-                Some(Err(error)) => return Err(AppError::GatewayWs(error.to_string())),
+                Some(Err(error)) => return Err(AppError::GatewayWs("浏览器实时连接已中断".into()).with_raw(error)),
                 None => break,
             },
         }
@@ -847,7 +871,7 @@ fn serve_asset(app: &tauri::AppHandle, request_path: &str) -> Response<Companion
     let Some(asset) = asset else {
         return text_response(
             StatusCode::NOT_FOUND,
-            "Browser UI assets are unavailable; start the desktop dev server.",
+            "无法加载浏览器界面，请重启桌面应用后重试。",
         );
     };
 
@@ -882,7 +906,7 @@ fn json_response<T: Serialize>(
     value: &T,
 ) -> Result<Response<CompanionBody>, AppError> {
     let body = serde_json::to_vec(value)
-        .map_err(|error| AppError::Internal(format!("序列化浏览器响应失败: {error}")))?;
+        .map_err(|error| AppError::Internal("序列化浏览器响应失败".into()).with_raw(error))?;
     let mut response = Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = status;
     response

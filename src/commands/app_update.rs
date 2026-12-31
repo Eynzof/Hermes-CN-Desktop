@@ -20,7 +20,7 @@ use tauri::{utils::config::BundleType, AppHandle, Emitter, State};
 use tauri_plugin_updater::{Error as UpdaterError, Update, Updater, UpdaterExt};
 use url::Url;
 
-use crate::error::AppError;
+use crate::error::{logged_error, AppError};
 use crate::identity::APP_IDENTITY;
 use crate::state::AppState;
 #[cfg(test)]
@@ -33,6 +33,15 @@ const SHELL_UPDATE_TOKEN_ENV: &str = "HERMES_SHELL_UPDATE_TOKEN";
 const MANIFEST_SOURCE: &str = "cloudflare-control";
 const PRIMARY_DOWNLOAD_SOURCE: &str = "cloudflare-cache";
 const FALLBACK_DOWNLOAD_SOURCE: &str = "github-release";
+
+// The updater, event reporting and Windows smoke test use the stable source IDs.
+pub(super) fn download_source_label(source: &str) -> &'static str {
+    match source {
+        PRIMARY_DOWNLOAD_SOURCE | "主下载站" => "主下载站",
+        FALLBACK_DOWNLOAD_SOURCE | "备用下载站" => "备用下载站",
+        _ => "更新服务",
+    }
+}
 const UPDATER_CACHE_DIR: &str = "desktop-updater-cache";
 const PENDING_RECORD_FILE: &str = "pending.json";
 #[cfg(target_os = "windows")]
@@ -80,7 +89,10 @@ pub struct ShellCandidate {
 
 pub(crate) async fn selected_candidate(app: &AppHandle) -> Result<Option<ShellCandidate>, String> {
     let (updater, config) = build_updater(app)?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| logged_error("检查桌面端更新失败，请检查网络后重试", e))?;
     update
         .map(|update| {
             let metadata =
@@ -271,7 +283,8 @@ fn resolved_device_token(device_id: &str) -> Result<String, String> {
         Ok(Some(token)) => Ok(token),
         Ok(None) => read_trimmed_env(SHELL_UPDATE_TOKEN_ENV)
             .ok_or_else(|| "内测设备令牌未配置，请重新导入邀请配置".to_string()),
-        Err(credential_error) => read_trimmed_env(SHELL_UPDATE_TOKEN_ENV).ok_or(credential_error),
+        Err(credential_error) => read_trimmed_env(SHELL_UPDATE_TOKEN_ENV)
+            .ok_or_else(|| logged_error("无法读取内测邀请，请重新导入邀请配置", credential_error)),
     }
 }
 
@@ -281,7 +294,7 @@ fn updater_target(os: &str, bundle: Option<BundleType>) -> Result<&'static str, 
         ("macos", _) => Ok("darwin"),
         ("linux", Some(BundleType::Deb)) => Ok("linux-deb"),
         ("linux", _) => Ok("linux"),
-        (other, _) => Err(format!("当前系统不支持 Desktop updater：{other}")),
+        (other, _) => Err(format!("当前系统不支持自动更新：{other}")),
     }
 }
 
@@ -297,7 +310,7 @@ fn expected_release_id_for_platform(
         "x86_64" => "x86_64",
         "arm" => "armv7",
         "aarch64" => "aarch64",
-        other => return Err(format!("当前架构不支持 Desktop updater：{other}")),
+        other => return Err(format!("此处理器架构不支持自动更新：{other}")),
     };
     Ok(format!("desktop-{version}-{target}-{arch}"))
 }
@@ -313,7 +326,7 @@ fn expected_release_id(version: &str) -> Result<String, String> {
 
 fn random_installation_id() -> Result<String, String> {
     let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| format!("生成 installation ID 失败：{error}"))?;
+    getrandom::fill(&mut bytes).map_err(|error| logged_error("无法生成安装标识", error))?;
     Ok(format!(
         "installation-{}",
         bytes
@@ -327,7 +340,7 @@ fn resolved_config() -> Result<UpdateConfig, String> {
     let mut config = crate::update_config::load().config;
     if config.channel == "stable" && config.device_id.trim().len() < 16 {
         config.device_id = random_installation_id()?;
-        crate::update_config::save(&config)?;
+        crate::update_config::save(&config).map_err(|e| logged_error("无法保存更新设置", e))?;
     }
     Ok(config)
 }
@@ -338,13 +351,14 @@ fn updater_endpoint(config: &UpdateConfig) -> Result<(Url, Duration), String> {
         .trim()
         .replace("{{channel}}", &config.channel);
     if endpoint.is_empty() {
-        return Err("壳更新未配置：请导入邀请配置，或设置 shellUpdaterEndpoint".to_string());
+        return Err("未配置桌面端更新服务，请检查更新设置或重新导入邀请配置".to_string());
     }
-    crate::update_config::validate_shell_updater_endpoint(&endpoint)?;
-    let endpoint = Url::parse(&endpoint)
-        .map_err(|error| format!("shellUpdaterEndpoint 不是有效 URL：{error}"))?;
+    crate::update_config::validate_shell_updater_endpoint(&endpoint)
+        .map_err(|e| logged_error("桌面端更新地址无效，请检查更新设置", e))?;
+    let endpoint =
+        Url::parse(&endpoint).map_err(|error| logged_error("桌面端更新地址无效", error))?;
     if endpoint.scheme() != "https" {
-        return Err("shellUpdaterEndpoint 必须使用 https".to_string());
+        return Err("桌面端更新地址必须使用 HTTPS".to_string());
     }
     Ok((endpoint, Duration::from_secs(config.timeout_seconds)))
 }
@@ -355,7 +369,7 @@ fn events_endpoint(config: &UpdateConfig) -> Result<Url, String> {
         .shell_updater_endpoint
         .trim()
         .replace("{{channel}}", &config.channel);
-    let mut endpoint = Url::parse(&raw).map_err(|error| format!("事件端点无效：{error}"))?;
+    let mut endpoint = Url::parse(&raw).map_err(|error| logged_error("事件端点无效", error))?;
     if !endpoint.path().contains("/v1/check/") {
         return Err("无法从更新检查地址推导 /v1/events".to_string());
     }
@@ -377,7 +391,7 @@ async fn send_event(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(config.timeout_seconds.min(5)))
         .build()
-        .map_err(|error| format!("更新事件客户端初始化失败：{error}"))?;
+        .map_err(|error| logged_error("更新事件客户端初始化失败", error))?;
     let mut request = client.post(endpoint).json(&ClientUpdateEvent {
         channel: &config.channel,
         event,
@@ -399,7 +413,7 @@ async fn send_event(
     let response = request
         .send()
         .await
-        .map_err(|error| format!("更新事件发送失败：{error}"))?;
+        .map_err(|error| logged_error("更新事件发送失败", error))?;
     if response.status().as_u16() != 204 {
         return Err(format!("更新事件接口返回 HTTP {}", response.status()));
     }
@@ -433,7 +447,7 @@ fn build_updater(app: &AppHandle) -> Result<(Updater, UpdateConfig), String> {
     let config = resolved_config()?;
     let (endpoint, timeout) = updater_endpoint(&config)?;
     if APP_IDENTITY.updater_pubkey.is_empty() {
-        return Err("壳更新未配置签名验证公钥".into());
+        return Err("未配置桌面端更新签名公钥".into());
     }
     let mut builder = app
         .updater_builder()
@@ -443,65 +457,65 @@ fn build_updater(app: &AppHandle) -> Result<(Updater, UpdateConfig), String> {
             tauri::utils::platform::bundle_type(),
         )?)
         .endpoints(vec![endpoint])
-        .map_err(|error| format!("更新端点配置失败：{error}"))?
+        .map_err(|error| logged_error("无法设置更新地址", error))?
         .timeout(timeout);
 
     if config.channel == "stable" {
         builder = builder
             .header("X-Installation-Id", config.device_id.clone())
-            .map_err(|error| format!("更新 installation ID 配置失败：{error}"))?;
+            .map_err(|error| logged_error("无法设置安装标识", error))?;
     } else {
         if config.device_id.trim().is_empty() {
-            return Err("内测邀请缺少 device ID，请重新导入邀请配置".to_string());
+            return Err("内测邀请缺少设备标识，请重新导入邀请配置".to_string());
         }
         let token = resolved_device_token(&config.device_id)?;
         builder = builder
             .header("Authorization", format!("Bearer {token}"))
             .and_then(|builder| builder.header("X-Device-Id", config.device_id.clone()))
-            .map_err(|error| format!("更新认证头配置失败：{error}"))?;
+            .map_err(|error| logged_error("无法设置更新凭据", error))?;
     }
 
     let updater = builder
         .build()
-        .map_err(|error| format!("Tauri updater 初始化失败：{error}"))?;
+        .map_err(|error| logged_error("无法启动更新服务", error))?;
     Ok((updater, config))
 }
 
 fn parse_update_metadata(raw_json: &serde_json::Value) -> Result<ShellUpdateMetadata, String> {
     let value = raw_json
         .get("metadata")
-        .ok_or_else(|| "更新响应缺少 metadata".to_string())?
+        .ok_or_else(|| "缺少更新信息，请稍后重新检查".to_string())?
         .clone();
-    let metadata: ShellUpdateMetadata = serde_json::from_value(value)
-        .map_err(|error| format!("更新 metadata 格式无效：{error}"))?;
+    let metadata: ShellUpdateMetadata =
+        serde_json::from_value(value).map_err(|error| logged_error("更新信息格式无效", error))?;
     if metadata.schema_version != 2 {
-        return Err(format!(
-            "更新 metadata schemaVersion 必须为 2，当前是 {}",
-            metadata.schema_version
+        return Err(logged_error(
+            "更新信息格式与当前桌面端不兼容",
+            metadata.schema_version,
         ));
     }
     if metadata.release_id.trim().is_empty() {
-        return Err("更新 metadata 缺少 releaseId".to_string());
+        return Err("更新信息缺少发布标识".to_string());
     }
     if metadata.channel.trim().is_empty() {
-        return Err("更新 metadata 缺少 channel".to_string());
+        return Err("更新信息缺少发布通道".to_string());
     }
     if metadata.github_release_tag.trim().is_empty() {
-        return Err("更新 metadata 缺少 githubReleaseTag".to_string());
+        return Err("更新信息缺少版本标签".to_string());
     }
     if metadata.sha256.len() != 64 || !metadata.sha256.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        return Err("更新 metadata 的 sha256 无效".to_string());
+        return Err("更新包完整性校验信息无效".to_string());
     }
     if metadata.size == 0 || metadata.size > MAX_UPDATER_BYTES {
         return Err(format!(
-            "更新资产大小必须在 1 到 {MAX_UPDATER_BYTES} 字节之间"
+            "更新包大小必须在 1 到 {MAX_UPDATER_BYTES} 字节之间"
         ));
     }
     if metadata.bundled_core_version.trim().is_empty() {
-        return Err("更新 metadata 缺少 bundledCoreVersion".to_string());
+        return Err("更新信息缺少内核版本".to_string());
     }
     if metadata.bundled_runtime_version.trim().is_empty() {
-        return Err("更新 metadata 缺少 bundledRuntimeVersion".to_string());
+        return Err("更新信息缺少内置内核版本".to_string());
     }
     validate_github_fallback_url(&metadata)?;
     Ok(metadata)
@@ -509,7 +523,7 @@ fn parse_update_metadata(raw_json: &serde_json::Value) -> Result<ShellUpdateMeta
 
 fn validate_github_fallback_url(metadata: &ShellUpdateMetadata) -> Result<Url, String> {
     let url = Url::parse(&metadata.github_fallback_url)
-        .map_err(|error| format!("githubFallbackUrl 无效：{error}"))?;
+        .map_err(|error| logged_error("备用下载地址无效", error))?;
     if url.scheme() != "https"
         || url.host_str() != Some("github.com")
         || !url.username().is_empty()
@@ -517,7 +531,7 @@ fn validate_github_fallback_url(metadata: &ShellUpdateMetadata) -> Result<Url, S
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err("githubFallbackUrl 必须是无凭据、无查询参数的 GitHub HTTPS 直链".to_string());
+        return Err("备用下载地址不符合要求，请重新检查更新".to_string());
     }
     let segments = url
         .path_segments()
@@ -532,12 +546,9 @@ fn validate_github_fallback_url(metadata: &ShellUpdateMetadata) -> Result<Url, S
         && !segments[5].contains('%');
     if !valid {
         if APP_IDENTITY.update_repository.is_empty() {
-            return Err("当前构建未配置 GitHub 回退发布仓库".to_string());
+            return Err("未配置备用下载地址".to_string());
         }
-        return Err(format!(
-            "githubFallbackUrl 必须指向 {} 的固定 tag 单层资产",
-            APP_IDENTITY.update_repository
-        ));
+        return Err("备用下载地址与目标版本不一致，请重新检查更新".into());
     }
     Ok(url)
 }
@@ -567,9 +578,7 @@ fn validate_primary_download_url(
         && primary_segments[1] == fallback_segments[5]
         && !primary_segments[1].contains('%');
     if !valid {
-        return Err(
-            "更新主下载 URL 必须指向 Hermes Cloudflare 镜像中的同一固定 tag/资产".to_string(),
-        );
+        return Err("下载地址与更新包不匹配，请重新检查更新".to_string());
     }
     Ok(())
 }
@@ -595,41 +604,41 @@ fn validate_update_target_for_shell(
 ) -> Result<ShellUpdateMetadata, String> {
     let metadata = parse_update_metadata(raw_json)?;
     if metadata.channel != expected_channel {
-        return Err(format!(
-            "更新 channel 不匹配：请求 {expected_channel}，响应 {}",
-            metadata.channel
+        return Err(logged_error(
+            "更新通道不匹配，请重新检查更新",
+            format_args!("{expected_channel} / {}", metadata.channel),
         ));
     }
     if metadata.github_release_tag != format!("v{target_desktop_version}") {
-        return Err("githubReleaseTag 与目标 Desktop 版本不一致".to_string());
+        return Err("更新包与目标桌面端版本不一致".to_string());
     }
     let expected_release_id = expected_release_id(target_desktop_version)?;
     if metadata.release_id != expected_release_id {
-        return Err(format!(
-            "releaseId 与目标平台不一致：期望 {expected_release_id}，实际 {}",
-            metadata.release_id
+        return Err(logged_error(
+            "更新包与目标平台不一致，请重新检查更新",
+            format_args!("{expected_release_id} / {}", metadata.release_id),
         ));
     }
     // A full installer replaces the shell AND its bundled Core. The running
     // shell's matrix only governs runtime-only updates; applying it here makes
     // every new Core series unreachable even with a valid signed installer.
     let core = semver::Version::parse(&metadata.bundled_core_version)
-        .map_err(|error| format!("更新 bundledCoreVersion 无效：{error}"))?;
+        .map_err(|error| logged_error("内核版本格式无效", error))?;
     let runtime = semver::Version::parse(&metadata.bundled_runtime_version)
-        .map_err(|error| format!("更新 bundledRuntimeVersion 无效：{error}"))?;
+        .map_err(|error| logged_error("内置内核版本格式无效", error))?;
     if (core.major, core.minor, core.patch) != (runtime.major, runtime.minor, runtime.patch) {
-        return Err("整包更新中的 Core 与 runtime 基础版本不一致".to_string());
+        return Err("安装包中的内核版本信息不一致".to_string());
     }
     let matrix = CompatibilityMatrix::parse_embedded()?;
     let bundled_series = matrix
         .rule_for_desktop(shell_version)
         .and_then(|rule| rule.core_series.first())
-        .ok_or("当前外壳缺少随附 Core 的兼容声明")?;
+        .ok_or("缺少当前桌面端与内核的兼容信息")?;
     let floor = semver::Version::parse(&format!("{bundled_series}.0"))
-        .map_err(|error| format!("当前 Core 版本下限无效：{error}"))?;
+        .map_err(|error| logged_error("当前内核的最低版本要求无效", error))?;
     if (core.major, core.minor) < (floor.major, floor.minor) {
         return Err(format!(
-            "整包更新中的 Core 不能低于当前 {bundled_series}.x 系列"
+            "安装包中的内核版本不能低于当前 {bundled_series}.x 系列"
         ));
     }
     Ok(metadata)
@@ -731,17 +740,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn validate_downloaded_bytes(bytes: &[u8], metadata: &ShellUpdateMetadata) -> Result<(), String> {
     if bytes.len() as u64 != metadata.size {
-        return Err(format!(
-            "更新资产大小不匹配：期望 {}，实际 {}",
-            metadata.size,
-            bytes.len()
+        return Err(logged_error(
+            "更新包大小不符，请重新下载",
+            format_args!("expected {}, got {}", metadata.size, bytes.len()),
         ));
     }
     let actual = sha256_hex(bytes);
     if !actual.eq_ignore_ascii_case(&metadata.sha256) {
-        return Err(format!(
-            "更新资产 SHA-256 不匹配：期望 {}，实际 {actual}",
-            metadata.sha256
+        return Err(logged_error(
+            "更新包完整性校验未通过，请重新下载",
+            format_args!("expected {}, got {actual}", metadata.sha256),
         ));
     }
     Ok(())
@@ -781,7 +789,7 @@ async fn download_from(
                         &progress_app,
                         "download",
                         percent,
-                        format!("已从 {source} 下载 {} MiB", downloaded / 1_048_576),
+                        format!("已下载 {} MB", downloaded / 1_048_576),
                         Some(source),
                         fallback_used,
                     );
@@ -792,7 +800,7 @@ async fn download_from(
                     &finish_app,
                     "verify-signature",
                     92,
-                    "下载完成，正在验证 Tauri 签名…",
+                    "下载完成，正在验证更新包签名…",
                     Some(source),
                     fallback_used,
                 );
@@ -813,7 +821,7 @@ async fn download_with_fallback(
         app,
         "download",
         8,
-        format!("正在通过 Cloudflare 缓存下载 Desktop {}…", update.version),
+        format!("正在下载桌面端 {}…", update.version),
         Some(PRIMARY_DOWNLOAD_SOURCE),
         false,
     );
@@ -831,14 +839,15 @@ async fn download_with_fallback(
                 app,
                 "fallback",
                 8,
-                format!("Cloudflare 下载失败（{error}），改用 GitHub Release 直链"),
+                logged_error("下载失败，正在尝试备用下载站…", error),
                 Some(FALLBACK_DOWNLOAD_SOURCE),
                 true,
             );
         }
         Err(error) => {
-            return Err(format!(
-                "Cloudflare 下载或签名验证失败，已禁止回退：{error}"
+            return Err(logged_error(
+                "更新包下载或签名验证失败，请重新检查更新",
+                error,
             ));
         }
     }
@@ -848,7 +857,7 @@ async fn download_with_fallback(
     fallback.download_url = validate_github_fallback_url(metadata)?;
     let bytes = download_from(app, &fallback, FALLBACK_DOWNLOAD_SOURCE, true)
         .await
-        .map_err(|error| format!("GitHub Release 回退下载失败：{error}"))?;
+        .map_err(|error| logged_error("备用下载站下载失败，请稍后重试", error))?;
     validate_downloaded_bytes(&bytes, metadata)?;
     Ok(DownloadOutcome {
         bytes,
@@ -874,7 +883,7 @@ fn validate_cache_dir(path: &Path) -> Result<(), String> {
     if path.file_name().and_then(|name| name.to_str()) != Some(UPDATER_CACHE_DIR)
         || path.parent() != Some(runtime_root.as_path())
     {
-        return Err("拒绝操作非本应用 updater 缓存目录".to_string());
+        return Err("更新缓存目录不属于当前应用，已停止操作".to_string());
     }
     Ok(())
 }
@@ -883,8 +892,7 @@ fn clear_pending_cache() -> Result<(), String> {
     let dir = updater_cache_dir();
     validate_cache_dir(&dir)?;
     if dir.exists() {
-        fs::remove_dir_all(&dir)
-            .map_err(|error| format!("清理 updater 缓存失败 {}：{error}", dir.display()))?;
+        fs::remove_dir_all(&dir).map_err(|error| logged_error("无法清理更新缓存", error))?;
     }
     Ok(())
 }
@@ -896,13 +904,12 @@ fn persist_pending(
 ) -> Result<(), String> {
     let dir = updater_cache_dir();
     validate_cache_dir(&dir)?;
-    fs::create_dir_all(&dir)
-        .map_err(|error| format!("创建 updater 缓存失败 {}：{error}", dir.display()))?;
+    fs::create_dir_all(&dir).map_err(|error| logged_error("无法创建更新缓存", error))?;
     let package_tmp = dir.join("pending-update.bin.tmp");
     fs::write(&package_tmp, &outcome.bytes)
-        .map_err(|error| format!("写入 updater 缓存失败：{error}"))?;
+        .map_err(|error| logged_error("写入更新缓存失败", error))?;
     fs::rename(&package_tmp, pending_package_path())
-        .map_err(|error| format!("替换 updater 包失败：{error}"))?;
+        .map_err(|error| logged_error("替换更新包失败", error))?;
 
     let record = PendingUpdateRecord {
         schema_version: 1,
@@ -919,10 +926,10 @@ fn persist_pending(
     };
     let record_tmp = dir.join("pending.json.tmp");
     let body = serde_json::to_vec_pretty(&record)
-        .map_err(|error| format!("序列化 updater 缓存记录失败：{error}"))?;
-    fs::write(&record_tmp, body).map_err(|error| format!("写入 updater 缓存记录失败：{error}"))?;
+        .map_err(|error| logged_error("无法生成更新缓存记录", error))?;
+    fs::write(&record_tmp, body).map_err(|error| logged_error("写入更新缓存记录失败", error))?;
     fs::rename(&record_tmp, pending_record_path())
-        .map_err(|error| format!("替换 updater 缓存记录失败：{error}"))?;
+        .map_err(|error| logged_error("替换更新缓存记录失败", error))?;
     Ok(())
 }
 
@@ -933,21 +940,21 @@ fn read_pending_record() -> Result<Option<PendingUpdateRecord>, String> {
         return Ok(None);
     }
     let record: PendingUpdateRecord = serde_json::from_slice(
-        &fs::read(&record_path).map_err(|error| format!("读取 updater 缓存记录失败：{error}"))?,
+        &fs::read(&record_path).map_err(|error| logged_error("读取更新缓存记录失败", error))?,
     )
-    .map_err(|error| format!("updater 缓存记录无效：{error}"))?;
+    .map_err(|error| logged_error("更新缓存记录无效", error))?;
     if record.schema_version != 1 {
-        return Err("updater 缓存记录 schemaVersion 无效".to_string());
+        return Err("更新缓存记录的格式不兼容".to_string());
     }
     if record.version == env!("CARGO_PKG_VERSION") {
         clear_pending_cache()?;
         return Ok(None);
     }
     let size = fs::metadata(&package_path)
-        .map_err(|error| format!("读取 updater 缓存文件信息失败：{error}"))?
+        .map_err(|error| logged_error("读取更新缓存文件信息失败", error))?
         .len();
     if size != record.size || size == 0 || size > MAX_UPDATER_BYTES {
-        return Err("updater 缓存包大小与记录不一致".to_string());
+        return Err("已下载的更新包大小与记录不一致，请重新下载".to_string());
     }
     Ok(Some(record))
 }
@@ -973,14 +980,7 @@ pub fn app_update_pending() -> AppUpdatePendingResult {
 
 #[tauri::command]
 pub async fn app_update_check(app: AppHandle) -> AppUpdateCheckResult {
-    emit_progress(
-        &app,
-        "check",
-        1,
-        "正在检查可下发的 Desktop 更新…",
-        None,
-        false,
-    );
+    emit_progress(&app, "check", 1, "正在检查桌面端更新…", None, false);
     let (updater, config) = match build_updater(&app) {
         Ok(value) => value,
         Err(error) => return check_failure(error),
@@ -988,7 +988,7 @@ pub async fn app_update_check(app: AppHandle) -> AppUpdateCheckResult {
     let result = match updater.check().await {
         Ok(Some(update)) => checked_update_result(&update, &config.channel),
         Ok(None) => no_update_result(&config.channel),
-        Err(error) => check_failure(format!("检查更新失败：{error}")),
+        Err(error) => check_failure(logged_error("检查更新失败，请检查网络后重试", error)),
     };
     report_event(config, "check", result.release_id.clone(), None, false);
     result
@@ -998,9 +998,9 @@ fn set_in_flight(state: &State<'_, AppState>) -> Result<(), String> {
     let mut inner = state
         .inner
         .lock()
-        .map_err(|error| format!("更新状态锁失败：{error}"))?;
+        .map_err(|error| logged_error("无法读取更新状态，请重启应用", error))?;
     if inner.app_update_in_flight {
-        return Err("已有 Desktop 更新正在进行，请稍候".to_string());
+        return Err("已有桌面端更新正在进行，请稍候".to_string());
     }
     inner.app_update_in_flight = true;
     Ok(())
@@ -1031,15 +1031,17 @@ pub(crate) async fn run_download(
     app: &AppHandle,
     expected: Option<&ShellCandidate>,
 ) -> AppUpdateDownloadResult {
-    emit_progress(app, "check", 2, "重新确认候选版本与兼容矩阵…", None, false);
+    emit_progress(app, "check", 2, "正在检查版本兼容性…", None, false);
     let (updater, config) = match build_updater(app) {
         Ok(value) => value,
         Err(error) => return download_failure(error),
     };
     let update = match updater.check().await {
         Ok(Some(update)) => update,
-        Ok(None) => return download_failure("当前没有获准下载的更新"),
-        Err(error) => return download_failure(format!("检查更新失败：{error}")),
+        Ok(None) => return download_failure("当前没有可下载的更新"),
+        Err(error) => {
+            return download_failure(logged_error("检查更新失败，请检查网络后重试", error))
+        }
     };
     let metadata = match validate_update_target(&update.version, &update.raw_json, &config.channel)
     {
@@ -1121,7 +1123,7 @@ pub(crate) async fn run_install(
         }
         Err(error) => {
             clear_in_flight(state);
-            return install_failure(format!("获取内核生命周期锁失败：{error}"));
+            return install_failure(logged_error("无法准备内核更新", error));
         }
     };
     let lock = match crate::process::lifecycle::LifecycleLock::acquire().await {
@@ -1185,15 +1187,17 @@ async fn perform_install(
     lock: &crate::process::lifecycle::LifecycleLock,
     drained_managed: &mut bool,
 ) -> AppUpdateInstallResult {
-    emit_progress(app, "check", 2, "安装前重新确认灰度授权…", None, false);
+    emit_progress(app, "check", 2, "正在确认此版本仍可安装…", None, false);
     let (updater, config) = match build_updater(app) {
         Ok(value) => value,
         Err(error) => return install_failure(error),
     };
     let update = match updater.check().await {
         Ok(Some(update)) => update,
-        Ok(None) => return install_failure("当前没有获准安装的更新"),
-        Err(error) => return install_failure(format!("检查更新失败：{error}")),
+        Ok(None) => return install_failure("当前没有可安装的更新"),
+        Err(error) => {
+            return install_failure(logged_error("检查更新失败，请检查网络后重试", error))
+        }
     };
     let metadata = match validate_update_target(&update.version, &update.raw_json, &config.channel)
     {
@@ -1212,7 +1216,7 @@ async fn perform_install(
         {
             let bytes = match fs::read(pending_package_path()) {
                 Ok(bytes) => bytes,
-                Err(error) => return install_failure(format!("读取已缓存更新包失败：{error}")),
+                Err(error) => return install_failure(logged_error("读取已缓存更新包失败", error)),
             };
             if let Err(error) = validate_downloaded_bytes(&bytes, &metadata) {
                 return install_failure(error);
@@ -1243,7 +1247,7 @@ async fn perform_install(
         app,
         "stop-runtime",
         97,
-        "正在停止本应用管理的 Runtime…",
+        "正在停止内置内核…",
         Some(&source),
         fallback_used,
     );
@@ -1311,11 +1315,11 @@ fn restart_after_install(os: &str, restart: impl FnOnce()) {
 fn launch_verified_update(_update: &Update, bytes: Vec<u8>) -> Result<(), String> {
     let installer = pending_package_path();
     let cached_size = fs::metadata(&installer)
-        .map_err(|error| format!("读取 Windows updater 缓存失败：{error}"))?
+        .map_err(|error| logged_error("读取 Windows 更新程序缓存失败", error))?
         .len();
     if cached_size != bytes.len() as u64 {
         return Err(format!(
-            "Windows updater 缓存大小不匹配：期望 {}，实际 {cached_size}",
+            "Windows 更新程序缓存大小不匹配：期望 {}，实际 {cached_size}",
             bytes.len()
         ));
     }
@@ -1332,10 +1336,10 @@ fn launch_verified_update(_update: &Update, bytes: Vec<u8>) -> Result<(), String
     // RunAsUser, which is unavailable in disconnected/session-0 test contexts.
     drop(bytes);
     let current_exe =
-        std::env::current_exe().map_err(|error| format!("读取当前 Desktop 路径失败：{error}"))?;
+        std::env::current_exe().map_err(|error| logged_error("读取当前桌面端路径失败", error))?;
     let helper = updater_cache_dir().join(format!("updater-helper-{}.exe", std::process::id()));
     fs::copy(&current_exe, &helper)
-        .map_err(|error| format!("准备 Windows updater helper 失败：{error}"))?;
+        .map_err(|error| logged_error("准备 Windows 更新辅助程序失败", error))?;
     let restart_args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let _child = std::process::Command::new(&helper)
         .arg(WINDOWS_UPDATER_HELPER_FLAG)
@@ -1345,7 +1349,7 @@ fn launch_verified_update(_update: &Update, bytes: Vec<u8>) -> Result<(), String
         .args(restart_args)
         .env(crate::autostart::RELAUNCH_ENV, "1")
         .spawn()
-        .map_err(|error| format!("启动 Windows updater helper 失败：{error}"))?;
+        .map_err(|error| logged_error("启动 Windows 更新辅助程序失败", error))?;
     std::process::exit(0);
 }
 
@@ -1353,7 +1357,7 @@ fn launch_verified_update(_update: &Update, bytes: Vec<u8>) -> Result<(), String
 fn launch_verified_update(update: &Update, bytes: Vec<u8>) -> Result<(), String> {
     update
         .install(bytes)
-        .map_err(|error| format!("启动安装器失败：{error}"))
+        .map_err(|error| logged_error("启动安装器失败", error))
 }
 
 #[cfg(target_os = "windows")]
@@ -1373,7 +1377,7 @@ fn wait_for_windows_updater_parent(parent_pid: u32) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while process_snapshot().process(pid).is_some() {
         if Instant::now() >= deadline {
-            return Err(format!("等待旧 Desktop 进程 {parent_pid} 退出超时"));
+            return Err(format!("等待旧桌面端进程 {parent_pid} 退出超时"));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1391,29 +1395,26 @@ fn run_windows_updater_helper(args: &[OsString], log_path: &Path) -> Result<(), 
     use std::os::windows::process::CommandExt;
 
     if args.len() < 3 {
-        return Err("Windows updater helper 参数不足".to_string());
+        return Err("Windows 更新辅助程序参数不足".to_string());
     }
     let parent_pid = args[0]
         .to_string_lossy()
         .parse::<u32>()
-        .map_err(|_| "Windows updater helper parent PID 无效".to_string())?;
+        .map_err(|_| "Windows 更新程序无法识别原进程".to_string())?;
     let installer = PathBuf::from(&args[1]);
     let app_exe = PathBuf::from(&args[2]);
     if !has_windows_exe_extension(&installer) || !installer.is_file() {
-        return Err(format!(
-            "Windows updater 安装器无效：{}",
-            installer.display()
-        ));
+        return Err(format!("Windows 安装程序无效：{}", installer.display()));
     }
     if !has_windows_exe_extension(&app_exe) || !app_exe.is_file() {
-        return Err(format!("Windows Desktop 路径无效：{}", app_exe.display()));
+        return Err(format!("Windows桌面端路径无效：{}", app_exe.display()));
     }
 
     wait_for_windows_updater_parent(parent_pid)?;
     append_windows_updater_helper_log(log_path, "parent-exited");
     let install_dir = app_exe
         .parent()
-        .ok_or_else(|| "无法确认当前 Desktop 安装目录".to_string())?;
+        .ok_or_else(|| "无法确认当前桌面端安装目录".to_string())?;
     let status = std::process::Command::new(&installer)
         .args(WINDOWS_NSIS_INSTALL_ARGS)
         // NSIS requires /D to be the final, unquoted argument, including when
@@ -1421,7 +1422,7 @@ fn run_windows_updater_helper(args: &[OsString], log_path: &Path) -> Result<(), 
         // instead of a different installation remembered in the registry.
         .raw_arg(format!("/D={}", install_dir.display()))
         .status()
-        .map_err(|error| format!("运行 Windows updater 失败：{error}"));
+        .map_err(|error| logged_error("运行 Windows 更新程序失败", error));
     if let Ok(status) = &status {
         append_windows_updater_helper_log(log_path, &format!("installer-exit={status}"));
     }
@@ -1429,17 +1430,17 @@ fn run_windows_updater_helper(args: &[OsString], log_path: &Path) -> Result<(), 
     let restart = std::process::Command::new(&app_exe)
         .args(&args[3..])
         .spawn()
-        .map_err(|error| format!("重新启动 Desktop 失败：{error}"));
+        .map_err(|error| logged_error("重新启动桌面端失败", error));
     let install_error = match status {
         Ok(status) if status.success() => None,
-        Ok(status) => Some(format!("Windows updater 安装失败：{status}")),
+        Ok(status) => Some(logged_error("Windows 安装程序未能完成更新", status)),
         Err(error) => Some(error),
     };
     if let Some(error) = install_error {
         let restart_note = restart
             .as_ref()
-            .map(|child| format!("；已尝试恢复 Desktop pid={}", child.id()))
-            .unwrap_or_else(|error| format!("；恢复 Desktop 也失败：{error}"));
+            .map(|child| format!("；已尝试恢复桌面端pid={}", child.id()))
+            .unwrap_or_else(|error| logged_error("；恢复桌面端也失败", error));
         return Err(format!("{error}{restart_note}"));
     }
     let child = restart?;
@@ -1447,7 +1448,7 @@ fn run_windows_updater_helper(args: &[OsString], log_path: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Handle the detached Windows updater-helper invocation before Tauri,
+/// Handle the detached Windows 更新程序-helper invocation before Tauri,
 /// WebView2, runtime-root locking, or the single-instance guard starts.
 #[cfg(target_os = "windows")]
 pub fn run_windows_updater_helper_if_requested() -> bool {
@@ -1478,7 +1479,10 @@ pub fn run_windows_updater_helper_if_requested() -> bool {
 
 /// Called only after a confirmed drain. Leave any external UI attachment intact.
 fn detach_after_drain(state: &AppState) -> Result<(), String> {
-    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    let mut inner = state
+        .inner
+        .lock()
+        .map_err(|e| AppError::from(e).to_string())?;
     if inner
         .dashboard_handle
         .as_ref()
@@ -1528,16 +1532,16 @@ fn sibling_desktop_pids(executable: &Path) -> Vec<sysinfo::Pid> {
 
 fn stop_sibling_desktop_instances() -> Result<(), String> {
     let executable = std::env::current_exe()
-        .map_err(|error| format!("无法确认当前 Desktop 可执行文件：{error}"))?;
+        .map_err(|error| logged_error("无法确认当前桌面端可执行文件", error))?;
     let system = process_snapshot();
     let siblings = sibling_desktop_pids(&executable);
     for pid in &siblings {
         let process = system
             .process(*pid)
-            .ok_or_else(|| format!("Desktop 实例 {pid} 在停止前已不可见"))?;
+            .ok_or_else(|| format!("桌面端实例 {pid} 在停止前已不可见"))?;
         if !process.kill() {
             return Err(format!(
-                "无法停止同一可执行文件的 Desktop 实例 {pid}，已取消安装"
+                "无法停止同一可执行文件的桌面端实例 {pid}，已取消安装"
             ));
         }
     }
@@ -1551,7 +1555,7 @@ fn stop_sibling_desktop_instances() -> Result<(), String> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("等待其他 Desktop 实例退出超时，已取消安装".to_string());
+            return Err("等待其他桌面端实例退出超时，已取消安装".to_string());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1711,7 +1715,7 @@ mod tests {
 
         let error = run_windows_updater_helper(&args, &temp.path().join("helper.log"))
             .expect_err("locked installer must still report failure");
-        assert!(error.contains("运行 Windows updater 失败"), "{error}");
+        assert!(error.contains("运行 Windows 更新程序失败"), "{error}");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !restored.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -1871,7 +1875,7 @@ mod tests {
             "canary",
         )
         .unwrap_err();
-        assert!(error.contains("channel 不匹配"));
+        assert!(error.contains("更新通道不匹配"));
     }
 
     #[test]
@@ -1879,7 +1883,7 @@ mod tests {
         let mut raw = raw_update("0.20.0", "0.20.0-cn.9");
         raw["metadata"]["releaseId"] = serde_json::json!("desktop-0.8.1-hotupdate.1-other-x86_64");
         let error = validate_update_target("0.8.1-hotupdate.1", &raw, "prototype").unwrap_err();
-        assert!(error.contains("releaseId 与目标平台不一致"));
+        assert!(error.contains("更新包与目标平台不一致"));
     }
 
     #[test]
@@ -1967,16 +1971,31 @@ mod tests {
     }
 
     #[test]
+    fn update_sources_display_labels_without_changing_the_wire_ids() {
+        for (code, name) in [
+            ("cloudflare-cache", "主下载站"),
+            ("github-release", "备用下载站"),
+        ] {
+            assert_eq!(download_source_label(code), name);
+            assert_eq!(download_source_label(name), name);
+        }
+    }
+
+    #[test]
     fn validates_metadata_sha_and_size_after_signature() {
         let bytes = b"signed updater bytes";
         let metadata = parse_update_metadata(&raw_update("0.20.0", "0.20.0-cn.9")).unwrap();
         validate_downloaded_bytes(bytes, &metadata).unwrap();
         assert!(validate_downloaded_bytes(b"tampered", &metadata).is_err());
+        let mut changed = bytes.to_vec();
+        changed[0] ^= 1;
+        let error = validate_downloaded_bytes(&changed, &metadata).unwrap_err();
+        assert_eq!(error, "更新包完整性校验未通过，请重新下载");
     }
 
     #[test]
     fn rejects_missing_metadata() {
         let error = parse_update_metadata(&serde_json::json!({"version": "0.8.1"})).unwrap_err();
-        assert_eq!(error, "更新响应缺少 metadata");
+        assert_eq!(error, "缺少更新信息，请稍后重新检查");
     }
 }

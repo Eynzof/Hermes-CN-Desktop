@@ -2,10 +2,20 @@ import ReactDOMServer from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ConfigSchemaResponse, EnvVarInfo } from "@hermes/protocol";
 
-import { voiceProviderOptions, voiceSettingsDraftFromConfig } from "@/lib/voice-config";
+import {
+  DOUBAO_LIVE_PROVIDER_ID,
+  VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_APP_ID_ENV_KEY,
+  detectVoiceKernelCapabilities,
+  voiceLiveProviderOptions,
+  voiceProviderOptions,
+  voiceSectionProviderOptions,
+  voiceSettingsDraftFromConfig,
+} from "@/lib/voice-config";
+import { DOUBAO_KERNEL_UPGRADE_NOTICE } from "@/lib/voice";
 import { VoiceSettingsView } from "./voice";
 
-const schema: ConfigSchemaResponse = {
+const legacySchema: ConfigSchemaResponse = {
   category_order: ["stt", "tts", "voice"],
   fields: {
     "stt.provider": {
@@ -38,6 +48,43 @@ const schema: ConfigSchemaResponse = {
   },
 };
 
+const doubaoStatus = {
+  ok: true,
+  supported: true,
+  selected: "doubao-live",
+  mode: "doubao-live",
+  greeting: true,
+  engines: {
+    "doubao-live": {
+      available: true,
+      model: "1.2.1.1",
+      voice: "zh_female_vv_jupiter_bigtts",
+      resourceId: "volc.speech.dialog",
+    },
+  },
+};
+
+const doubaoSchema: ConfigSchemaResponse = {
+  ...legacySchema,
+  fields: {
+    ...legacySchema.fields,
+    "voice.voice_chat_mode": {
+      type: "select",
+      description: "Live voice mode",
+      category: "voice",
+      options: ["doubao-live", "openai", "elevenlabs", "chained"],
+    },
+    "stt.provider": {
+      ...legacySchema.fields["stt.provider"]!,
+      options: ["doubao", "local", "groq", "openai", "xai", "elevenlabs"],
+    },
+    "tts.provider": {
+      ...legacySchema.fields["tts.provider"]!,
+      options: ["doubao", "edge", "openai", "elevenlabs", "neutts"],
+    },
+  },
+};
+
 const envVars: Record<string, EnvVarInfo> = {
   VOICE_TOOLS_OPENAI_KEY: {
     is_set: true,
@@ -49,22 +96,44 @@ const envVars: Record<string, EnvVarInfo> = {
     tools: [],
     advanced: false,
   },
+  [VOLCENGINE_VOICE_APP_ID_ENV_KEY]: {
+    is_set: true,
+    redacted_value: "«redacted:2000...4920»",
+    description: "",
+    url: null,
+    category: "provider",
+    is_password: true,
+    tools: [],
+    advanced: false,
+  },
+  [VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]: {
+    is_set: true,
+    redacted_value: "«redacted:volc...89ab»",
+    description: "",
+    url: null,
+    category: "provider",
+    is_password: true,
+    tools: [],
+    advanced: false,
+  },
 };
 
-describe("VoiceSettingsView", () => {
-  it("renders STT, TTS and experience setup cards", () => {
+describe("VoiceSettingsView (H301 live voice & Doubao redesign)", () => {
+  it("renders top 3-capability overview strip and 3 independent provider sections", () => {
     const draft = voiceSettingsDraftFromConfig({
       stt: { enabled: true, provider: "openai", openai: { model: "whisper-1" } },
       tts: { provider: "elevenlabs", elevenlabs: { voice_id: "voice-1" } },
-      voice: { auto_tts: false, max_recording_seconds: 120 },
+      voice: { auto_tts: false, auto_tts_mode: "voice_only", max_recording_seconds: 120, voice_chat_mode: "doubao-live" },
     });
     const html = ReactDOMServer.renderToStaticMarkup(
       <VoiceSettingsView
         draft={draft}
-        schema={schema}
+        schema={doubaoSchema}
         envVars={envVars}
-        sttProviders={voiceProviderOptions("stt", schema, draft.sttProvider)}
-        ttsProviders={voiceProviderOptions("tts", schema, draft.ttsProvider)}
+        liveProviders={voiceLiveProviderOptions(doubaoSchema, draft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID, doubaoStatus)}
+        sttProviders={voiceSectionProviderOptions("stt", doubaoSchema, draft.sttProvider, doubaoStatus)}
+        ttsProviders={voiceSectionProviderOptions("tts", doubaoSchema, draft.ttsProvider, doubaoStatus)}
+        kernelCapabilities={detectVoiceKernelCapabilities(doubaoSchema, doubaoStatus)}
         elevenLabsVoices={{
           available: true,
           voices: [{ voice_id: "voice-1", name: "Rachel", label: "Rachel (premade)" }],
@@ -72,22 +141,112 @@ describe("VoiceSettingsView", () => {
       />,
     );
 
-    expect(html).toContain("语音识别（STT）");
-    expect(html).toContain("回复朗读（TTS）");
-    expect(html).toContain("体验设置");
-    expect(html).toContain("密钥已配置");
-    expect(html).toContain("需要配置密钥");
+    expect(html).toContain("语音能力总览");
+    expect(html).toContain("实时语音通话");
+    expect(html).toContain("语音识别");
+    expect(html).toContain("回复朗读");
+    expect(html).toContain("火山引擎 · 豆包语音");
+    expect(html).toContain("推荐 · 国内低延迟");
+    expect(html).toContain("分段串联模式");
     expect(html).toContain("Rachel (premade)");
     expect(html).toContain("保存配置");
     expect(html).toContain('data-testid="voice-clear-stt-key"');
     expect(html).not.toContain('data-testid="voice-clear-tts-key"');
+    expect(html).toContain("仅语音提问后");
+    // Must never leak raw «redacted:» wrapper into rendered DOM
+    expect(html).not.toContain("«redacted:");
+  });
+
+  it("renders expanded Doubao drawer with separate Live (VV) and TTS (爽快思思) catalogs, env credential guards, and latency receipt", () => {
+    const draft = voiceSettingsDraftFromConfig({
+      stt: { enabled: true, provider: "doubao", streaming: true, doubao: { resource_id: "volc.bigasr.sauc.duration" } },
+      tts: {
+        provider: "doubao",
+        doubao: { resource_id: "volc.service_type.10029", speaker: "zh_female_shuangkuaisisi_moon_bigtts" },
+      },
+      voice: {
+        voice_chat_mode: "doubao-live",
+        barge_in: true,
+        greeting: true,
+        auto_tts: true,
+        auto_tts_mode: "voice_only",
+        max_recording_seconds: 120,
+        doubao_live: {
+          resource_id: "volc.speech.dialog",
+          speaker: "zh_female_vv_jupiter_bigtts",
+          model: "1.2.1.1",
+          instructions: "",
+        },
+      },
+    });
+    const html = ReactDOMServer.renderToStaticMarkup(
+      <VoiceSettingsView
+        draft={draft}
+        schema={doubaoSchema}
+        envVars={envVars}
+        liveProviders={voiceLiveProviderOptions(doubaoSchema, "doubao-live", doubaoStatus)}
+        sttProviders={voiceSectionProviderOptions("stt", doubaoSchema, "doubao", doubaoStatus)}
+        ttsProviders={voiceSectionProviderOptions("tts", doubaoSchema, "doubao", doubaoStatus)}
+        kernelCapabilities={detectVoiceKernelCapabilities(doubaoSchema, doubaoStatus)}
+        doubaoExpanded
+        probeResult={{
+          ok: true,
+          supported: true,
+          provider: "doubao",
+          capability: "live",
+          latencyMs: 128,
+          detail: "ok",
+          checkedAt: Date.now(),
+        }}
+      />,
+    );
+
+    expect(html).toContain("火山引擎 · 豆包实时语音配置");
+    expect(html).toContain("volc.speech.dialog");
+    expect(html).toContain("zh_female_vv_jupiter_bigtts");
+    expect(html).toContain("zh_female_shuangkuaisisi_moon_bigtts");
+    expect(html).toContain("volc.service_type.10029");
+    expect(html).toContain("同步用于语音识别与回复朗读");
+    expect(html).toContain("说话时随时打断");
+    expect(html).toContain("128 ms");
+    expect(html).toContain('data-testid="voice-clear-doubao-app-id"');
+    expect(html).toContain('data-testid="voice-clear-doubao-key"');
+    // Neither App ID nor Access Token input may be prefilled with redacted sentinels
+    expect(html).not.toContain('value="«redacted:');
+    expect(html).not.toContain("«redacted:");
+  });
+
+  it("renders a gentle kernel downgrade notice on legacy cn.18 kernels without engines['doubao-live']", () => {
+    const legacyStatus = { ok: false, supported: false, engines: {} };
+    const draft = voiceSettingsDraftFromConfig({
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    });
+    const html = ReactDOMServer.renderToStaticMarkup(
+      <VoiceSettingsView
+        draft={draft}
+        schema={legacySchema}
+        envVars={envVars}
+        liveProviders={voiceLiveProviderOptions(legacySchema, "doubao-live", legacyStatus)}
+        sttProviders={voiceSectionProviderOptions("stt", legacySchema, draft.sttProvider, legacyStatus)}
+        ttsProviders={voiceSectionProviderOptions("tts", legacySchema, draft.ttsProvider, legacyStatus)}
+        kernelCapabilities={detectVoiceKernelCapabilities(legacySchema, legacyStatus)}
+        doubaoExpanded
+      />,
+    );
+
+    expect(html).toContain(DOUBAO_KERNEL_UPGRADE_NOTICE);
+    expect(html).toContain('data-testid="doubao-kernel-downgrade-notice"');
+    // P2-11: legacy cn.18 disables the unified Doubao STT/TTS sync toggle
+    expect(html).toMatch(/aria-label="同步用于语音识别与回复朗读"[^>]*disabled/);
   });
 
   it("prefers schema-declared options over the hardcoded snapshot", () => {
     const schemaWithOptions: ConfigSchemaResponse = {
       category_order: ["stt", "tts", "voice"],
       fields: {
-        ...schema.fields,
+        ...legacySchema.fields,
         "stt.openai.model": {
           type: "select",
           description: "OpenAI transcription model",
@@ -124,10 +283,10 @@ describe("VoiceSettingsView", () => {
     const html = ReactDOMServer.renderToStaticMarkup(
       <VoiceSettingsView
         draft={draft}
-        schema={schema}
+        schema={legacySchema}
         envVars={envVars}
-        sttProviders={voiceProviderOptions("stt", schema, draft.sttProvider)}
-        ttsProviders={voiceProviderOptions("tts", schema, draft.ttsProvider)}
+        sttProviders={voiceProviderOptions("stt", legacySchema, draft.sttProvider)}
+        ttsProviders={voiceProviderOptions("tts", legacySchema, draft.ttsProvider)}
       />,
     );
 

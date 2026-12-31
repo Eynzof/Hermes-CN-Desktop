@@ -29,7 +29,7 @@ use crate::state::AppState;
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
 /// 主窗口从托盘重新显示出来时发给页面（F-19）。窗口收在托盘里时，Windows 上的
-/// WebView2 页面处理不到网关帧；页面收到这个事件就核对一次进行中的回合，
+/// WebView2 页面处理不到本地服务帧；页面收到这个事件就核对一次进行中的回合，
 /// 把收起期间结束的回复补出来。载荷见 [`MainWindowShown`]。
 pub const MAIN_WINDOW_SHOWN_EVENT: &str = "main-window-shown";
 
@@ -130,19 +130,19 @@ pub struct TrayStatusInputs {
 pub fn build_tray_view_model(input: &TrayStatusInputs) -> TrayViewModel {
     let mut parts: Vec<String> = Vec::new();
     let head = if input.supervisor_paused {
-        "⚠ 内核自动重启已暂停"
+        "⚠ 内核异常，已暂停自动恢复"
     } else if !input.dashboard_ready {
         "○ 后台服务启动中…"
     } else if input.gateway_restarting || input.watchdog_phase == Phase::Starting {
-        "◐ 网关启动中…"
+        "◐ 本地服务启动中…"
     } else if input.watchdog_phase == Phase::Paused {
-        "⚠ 网关重连已暂停"
+        "⚠ 本地服务重连已暂停"
     } else if input.gateway_running || input.watchdog_phase == Phase::Running {
-        "● 网关运行中"
+        "● 本地服务运行中"
     } else if !input.managed {
-        "● 已连接外部后端"
+        "● 已连接外部内核"
     } else {
-        "● 后台守护运行中"
+        "● 后台运行中"
     };
     parts.push(head.to_string());
 
@@ -167,15 +167,15 @@ pub fn build_tray_view_model(input: &TrayStatusInputs) -> TrayViewModel {
     );
 
     let (gateway_action_label, gateway_action_enabled) = if !input.managed {
-        ("重启网关（仅托管模式）".to_string(), false)
+        ("重启本地服务（仅内置内核可用）".to_string(), false)
     } else if input.gateway_restarting {
-        ("网关重启中…".to_string(), false)
+        ("本地服务重启中…".to_string(), false)
     } else if !input.dashboard_ready {
-        ("重启网关".to_string(), false)
+        ("重启本地服务".to_string(), false)
     } else if input.gateway_running || input.watchdog_phase == Phase::Running {
-        ("重启网关".to_string(), true)
+        ("重启本地服务".to_string(), true)
     } else {
-        ("启动网关".to_string(), true)
+        ("启动本地服务".to_string(), true)
     };
 
     let updates_label = match input.update_available_version.as_deref() {
@@ -358,8 +358,13 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let background_item =
         MenuItem::with_id(app, MENU_BACKGROUND, "后台服务与任务…", true, None::<&str>)?;
 
-    let restart_gateway_item =
-        MenuItem::with_id(app, MENU_RESTART_GATEWAY, "重启网关", false, None::<&str>)?;
+    let restart_gateway_item = MenuItem::with_id(
+        app,
+        MENU_RESTART_GATEWAY,
+        "重启本地服务",
+        false,
+        None::<&str>,
+    )?;
     let health_item = MenuItem::with_id(app, MENU_HEALTH, "健康检查", true, None::<&str>)?;
     let check_updates_item =
         MenuItem::with_id(app, MENU_CHECK_UPDATES, "检查更新", true, None::<&str>)?;
@@ -367,7 +372,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let autostart_item = CheckMenuItem::with_id(
         app,
         MENU_AUTOSTART,
-        "开机静默自启",
+        "开机自动启动（后台运行）",
         initial_autostart.unavailable.is_none(),
         initial_autostart.enabled,
         None::<&str>,
@@ -996,9 +1001,9 @@ mod tests {
         });
         assert_eq!(
             running.status_line,
-            "● 网关运行中 · 飞书/微信 · 2 个任务进行中"
+            "● 本地服务运行中 · 飞书/微信 · 2 个任务进行中"
         );
-        assert_eq!(running.gateway_action_label, "重启网关");
+        assert_eq!(running.gateway_action_label, "重启本地服务");
         assert!(running.gateway_action_enabled);
         assert_eq!(running.updates_label, "发现新版本 v1.1.0…");
         assert!(running.tooltip.encode_utf16().count() <= WINDOWS_TOOLTIP_MAX_UTF16);
@@ -1014,7 +1019,7 @@ mod tests {
             active_tasks: 0,
             update_available_version: None,
         });
-        assert_eq!(attached.status_line, "● 已连接外部后端");
+        assert_eq!(attached.status_line, "● 已连接外部内核");
         assert!(!attached.gateway_action_enabled);
         assert_eq!(attached.updates_label, "检查更新");
 
@@ -1029,13 +1034,13 @@ mod tests {
             active_tasks: 0,
             update_available_version: None,
         });
-        assert_eq!(restarting.gateway_action_label, "网关重启中…");
+        assert_eq!(restarting.gateway_action_label, "本地服务重启中…");
         assert!(!restarting.gateway_action_enabled);
     }
 
     #[test]
     fn tooltip_truncation_respects_windows_utf16_limit() {
-        let short = "Hermes · ● 网关运行中";
+        let short = "Hermes · ● 本地服务运行中";
         assert_eq!(truncate_tooltip(short, WINDOWS_TOOLTIP_MAX_UTF16), short);
 
         let long_cjk = "测试状态".repeat(60);

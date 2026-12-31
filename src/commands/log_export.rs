@@ -72,7 +72,7 @@ pub async fn export_log_snapshot(
     let write_result =
         tauri::async_runtime::spawn_blocking(move || fs::write(&write_path, content))
             .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
+            .map_err(|e| AppError::Internal("导出日志的任务异常结束，请重试".into()).with_raw(e))?;
 
     match write_result {
         Ok(()) => Ok(ExportLogSnapshotResult {
@@ -87,7 +87,7 @@ pub async fn export_log_snapshot(
             canceled: false,
             path: Some(path.to_string_lossy().to_string()),
             bytes: 0,
-            error: Some(err.to_string()),
+            error: Some(AppError::from(err).to_string()),
         }),
     }
 }
@@ -114,7 +114,8 @@ async fn choose_log_save_path(
             let result = path.and_then(|p| p.as_path().map(|path| path.to_path_buf()));
             let _ = tx.send(result);
         });
-    rx.await.map_err(|e| AppError::Internal(e.to_string()))
+    rx.await
+        .map_err(|e| AppError::Internal("无法获取保存位置，请重试".into()).with_raw(e))
 }
 
 fn safe_file_name(file_name: &str, format: LogSnapshotFormat) -> String {

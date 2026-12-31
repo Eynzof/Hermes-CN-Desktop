@@ -304,7 +304,7 @@ pub(super) fn install_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
                         commands::notify::notify_background_system(
                             app_handle,
                             "Hermes 已转入菜单栏后台",
-                            "Hermes 已转入菜单栏后台继续守护定时任务与消息网关，如需彻底退出请点击状态栏图标 → 停止后台并完全退出。",
+                            "Hermes 已转入菜单栏，继续在后台运行定时任务与消息通道，如需彻底退出请点击状态栏图标 → 停止后台服务并完全退出。",
                             false,
                         );
                     }
@@ -438,11 +438,11 @@ pub(super) mod win_end_session {
 
 pub(super) fn close_to_tray_hint_body() -> &'static str {
     if cfg!(target_os = "windows") {
-        "Hermes 已转入后台继续守护定时任务与消息网关，可在右下角系统托盘或 ^ 折叠图标中找回；如需彻底停止请右键托盘选择「停止后台服务并完全退出」。"
+        "Hermes 已转入系统托盘，继续在后台运行定时任务与消息通道，可在右下角系统托盘或 ^ 折叠图标中找回；如需彻底停止请右键托盘选择「停止后台服务并完全退出」。"
     } else if cfg!(target_os = "macos") {
-        "Hermes 已转入顶部菜单栏继续守护定时任务与消息网关，点击状态栏图标可随时找回；如需彻底停止请点击「停止后台服务并完全退出」。"
+        "Hermes 已转入顶部菜单栏，继续在后台运行定时任务与消息通道，点击状态栏图标可随时找回；如需彻底停止请点击「停止后台服务并完全退出」。"
     } else {
-        "Hermes 已转入系统托盘继续守护定时任务与消息网关，如需彻底停止请在托盘菜单选择「停止后台服务并完全退出」。"
+        "Hermes 已转入系统托盘，继续在后台运行定时任务与消息通道，如需彻底停止请在托盘菜单选择「停止后台服务并完全退出」。"
     }
 }
 

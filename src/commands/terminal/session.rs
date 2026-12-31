@@ -271,12 +271,14 @@ impl TerminalManager {
         let manager = self.clone();
         tauri::async_runtime::spawn_blocking(move || manager.write(&key, &data))
             .await
-            .map_err(|e| format!("写入终端任务失败：{e}"))?
+            .map_err(|e| crate::error::logged_error("写入终端任务失败，请重试", e))?
     }
 
     fn write(&self, key: &str, data: &str) -> Result<(), String> {
         let writer = self.session(key)?.handle(|pty| pty.writer.clone())?;
-        let mut writer = writer.lock().map_err(|e| e.to_string())?;
+        let mut writer = writer
+            .lock()
+            .map_err(|e| crate::error::AppError::from(e).to_string())?;
         writer
             .write_all(data.as_bytes())
             .and_then(|_| writer.flush())
@@ -285,7 +287,9 @@ impl TerminalManager {
 
     pub fn resize(&self, key: &str, size: PtySize) -> Result<(), String> {
         let master = self.session(key)?.handle(|pty| pty.master.clone())?;
-        let master = master.lock().map_err(|e| e.to_string())?;
+        let master = master
+            .lock()
+            .map_err(|e| crate::error::AppError::from(e).to_string())?;
         master
             .resize(size)
             .map_err(|e| format!("调整终端大小失败：{e}"))

@@ -6,6 +6,7 @@ import { scaleForShortcut } from "@/lib/interface-scale";
 import { routeLoaders } from "@/lib/route-preload";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
+import { useManagedCoreLanguageReconcile } from "@/components/core-language-reconciler";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
@@ -133,6 +134,7 @@ function withSuspense(node: ReactNode) {
 
 function BackendApp() {
   useBootstrapActiveProfile();
+  useManagedCoreLanguageReconcile();
   const { pathname } = useLocation();
   const extensions = useWorkbenchExtensions();
   const bound = (node: ReactNode) => withBoundary(node, pathname);

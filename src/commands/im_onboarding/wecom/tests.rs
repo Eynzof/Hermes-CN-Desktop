@@ -599,7 +599,7 @@ async fn switching_bot_id_clears_old_allowlist_and_home_channel() {
         Some(&old),
     )
     .unwrap_err();
-    assert!(missing_secret.to_string().contains("WECOM_SECRET"));
+    assert!(missing_secret.to_string().contains("企业微信机器人密钥"));
 
     // 同一机器人仅改群聊策略：保留旧白名单，不清空。
     let same_bot = apply_patch_from_input_with_existing(

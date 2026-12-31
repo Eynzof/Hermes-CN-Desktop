@@ -85,13 +85,21 @@ export function useModelInfo(profileOverride?: string | null) {
   });
 }
 
-export function useSaveConfig(profileOverride?: string | null) {
+export function useSaveConfig(
+  profileOverride?: string | null,
+  options?: { preserveLanguage?: boolean },
+) {
   const qc = useQueryClient();
   const active = useActiveProfileName();
   const profile = profileOverride?.trim() || active;
   return useMutation({
-    mutationFn: (config: Record<string, any>) =>
-      putJSON(withProfileQuery("/api/config", profile), buildConfigUpdateRequest(config), MutationOkResponse),
+    mutationFn: (config: Record<string, any>) => {
+      const base = withProfileQuery("/api/config", profile);
+      const url = options?.preserveLanguage
+        ? `${base}${base.includes("?") ? "&" : "?"}preserve_language=true`
+        : base;
+      return putJSON(url, buildConfigUpdateRequest(config), MutationOkResponse);
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["config"] });
       qc.invalidateQueries({ queryKey: ["model-info"] });
