@@ -1095,6 +1095,57 @@ mod h310_regressions {
         assert!(media_url.starts_with("data:image/jpeg;base64,"));
     }
 
+    #[test]
+    fn read_attachment_data_url_rejects_spoofed_heic_with_decode_failed_error() {
+        use crate::preview_sandbox::PreviewSandboxHandle;
+        use tauri::Manager;
+
+        let state = AppState::new();
+        state.inner.lock().unwrap().preview_sandbox =
+            Some(PreviewSandboxHandle::dummy_for_tests(false));
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let state = app.state::<AppState>();
+
+        let dir = tempfile::Builder::new()
+            .prefix("spoofed-heic-")
+            .tempdir()
+            .unwrap();
+
+        for (name, bytes) in [
+            (
+                "fake_isom.heic",
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41".as_slice(),
+            ),
+            (
+                "fake_mp42.heic",
+                b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
+            ),
+            ("garbage.heif", b"not-a-valid-heic-payload".as_slice()),
+            ("empty.heic", b"".as_slice()),
+        ] {
+            let file_path = dir.path().join(name);
+            fs::write(&file_path, bytes).unwrap();
+            capability_registry::grant_attachments(&state, None, [&file_path]).unwrap();
+            let err = read_attachment_data_url(
+                AttachmentInput {
+                    path: file_path.to_string_lossy().into_owned(),
+                },
+                state.clone(),
+            )
+            .expect_err(&format!("{name} must fail with HEIC_DECODE_FAILED_ERROR"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(crate::image_transcode::HEIC_DECODE_FAILED_ERROR),
+                "{name}: expected HEIC_DECODE_FAILED_ERROR, got: {msg}"
+            );
+            assert!(
+                !msg.contains(crate::image_transcode::HEIC_UNSUPPORTED_ERROR),
+                "{name}: must NOT report HEIC_UNSUPPORTED_ERROR, got: {msg}"
+            );
+        }
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_wic_transcode_pipeline_encodes_opaque_as_jpeg_and_alpha_as_png() {
@@ -1106,7 +1157,7 @@ mod h310_regressions {
         PngEncoder::new(&mut rgb_png)
             .write_image(&[200u8; 4 * 4 * 3], 4, 4, ExtendedColorType::Rgb8)
             .unwrap();
-        let jpeg = crate::image_transcode::transcode_heic_for_upload(&rgb_png, 1024 * 1024)
+        let jpeg = crate::image_transcode::transcode_via_platform_for_test(&rgb_png, 1024 * 1024)
             .expect("WIC should decode RGB PNG and encode JPEG");
         assert_eq!(jpeg.mime, "image/jpeg");
         assert!(jpeg.bytes.starts_with(&[0xff, 0xd8, 0xff]));
@@ -1118,7 +1169,7 @@ mod h310_regressions {
         PngEncoder::new(&mut rgba_png)
             .write_image(&rgba, 4, 4, ExtendedColorType::Rgba8)
             .unwrap();
-        let png = crate::image_transcode::transcode_heic_for_upload(&rgba_png, 1024 * 1024)
+        let png = crate::image_transcode::transcode_via_platform_for_test(&rgba_png, 1024 * 1024)
             .expect("WIC should decode RGBA PNG and encode PNG");
         assert_eq!(png.mime, "image/png");
         assert!(png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
