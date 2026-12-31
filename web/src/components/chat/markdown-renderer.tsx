@@ -23,7 +23,7 @@ import { harden } from "rehype-harden";
 import { defaultRemarkPlugins, Streamdown, type DiagramPlugin } from "streamdown";
 import type { MermaidConfig } from "mermaid";
 import "katex/dist/katex.min.css";
-import { MessageImage } from "./message-image";
+import { MessageImage, MessageImageLinkContext } from "./message-image";
 import {
   decodeVerifiedLocalLinkHref, MarkdownLocalPath, rehypeLocalFilePaths, remarkLocalFileLinks,
 } from "./markdown-local-path";
@@ -253,7 +253,7 @@ function MarkdownAnchor({
   href, children, node: _node, ...props
 }: ComponentProps<"a"> & { node?: unknown }) {
   const localPath = decodeVerifiedLocalLinkHref(href);
-  if (localPath) return <MarkdownLocalPath path={localPath} variant="link">{children}</MarkdownLocalPath>;
+  if (localPath) return <MarkdownLocalPath path={localPath} variant="link"><MessageImageLinkContext.Provider value>{children}</MessageImageLinkContext.Provider></MarkdownLocalPath>;
   const safe = safeHref(href);
   if (!safe) return <span>{children}</span>;
   const external = isExternalHref(safe);
@@ -266,7 +266,7 @@ function MarkdownAnchor({
       rel={external ? "noreferrer" : undefined}
       target={external && /^https?:\/\//i.test(safe) ? "_blank" : undefined}
     >
-      {children}
+      <MessageImageLinkContext.Provider value>{children}</MessageImageLinkContext.Provider>
     </a>
   );
 }
