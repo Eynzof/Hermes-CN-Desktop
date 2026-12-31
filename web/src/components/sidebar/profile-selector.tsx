@@ -139,6 +139,11 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
               profiles.map((p) => {
                 const isActive = p.name === active;
                 const info = profileDisplay.resolve(p.name);
+                const avatarAgent = info.avatarAgent ?? {
+                  name: p.name,
+                  label: info.label,
+                  hasAvatar: false,
+                };
                 return (
                   <button
                     key={p.name}
@@ -149,11 +154,13 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
                     onClick={() => handlePick(p.name)}
                     disabled={setActive.isPending}
                   >
-                    {info.avatarAgent ? (
-                      <span className={s.menuItemAvatar} aria-hidden="true">
-                        <AgentAvatar agent={info.avatarAgent} size={20} />
-                      </span>
-                    ) : null}
+                    <span
+                      className={s.menuItemAvatar}
+                      data-testid="profile-selector-option-avatar"
+                      aria-hidden="true"
+                    >
+                      <AgentAvatar agent={avatarAgent} size={20} />
+                    </span>
                     <span className={s.menuItemCopy}>
                       <span className={s.menuItemName}>{info.label}</span>
                       {info.secondarySlug ? (

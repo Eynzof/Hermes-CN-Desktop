@@ -36,6 +36,14 @@ export interface AssistantMessageStats {
   fallbackFrom?: FallbackFrom | null;
 }
 
+export type ChatNoticeAction =
+  | HermesNoticeAction
+  | {
+      kind: "interrupt_and_switch_model";
+      label: string;
+      model?: string;
+    };
+
 export interface ChatMessage {
   id: string;
   /** Durable SQLite message row id from Core (SessionMessage.id / persistedId). */
@@ -57,8 +65,8 @@ export interface ChatMessage {
   compacted?: boolean;
   /** Compression summary marker separating compacted history from active turns. */
   compressedSummary?: boolean;
-  /** Optional interactive CTA attached to a system notice (e.g. open Checkpoints Drawer). */
-  noticeAction?: HermesNoticeAction;
+  /** Optional interactive CTA attached to a system notice (e.g. open Checkpoints Drawer or switch model). */
+  noticeAction?: ChatNoticeAction;
   /** H147/H167 MoA collaboration turn metadata (live stream & future Core history snapshot). */
   moa?: MoaTurnMetadata;
   /** H192 actual executed route reported on message.start / message.complete. */

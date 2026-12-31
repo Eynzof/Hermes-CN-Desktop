@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { PendingRouteView } from "@hermes/protocol";
-import { LoadingIndicator } from "@hermes/shared-ui";
+import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import { fileNameFromPath, isImagePath } from "@/lib/composer-prompt";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
@@ -8,6 +8,7 @@ import { reasoningEffortShortLabel, type ReasoningEffort } from "@/lib/reasoning
 import { truncateMiddle } from "@/lib/truncate-middle";
 import { isVoiceSetupErrorMessage } from "@/lib/voice";
 import type { ComposerAttachment, ComposerModelSelection } from "./composer-types";
+import type { RetryModelSwitchAction } from "./timeline/retry-model-switch-button";
 import { formatVoiceElapsed, type ComposerVoiceStatus } from "./use-composer-voice";
 import s from "./goose-composer.module.css";
 import a from "./goose-composer-attachments.module.css";
@@ -495,11 +496,13 @@ export function VoiceRecordingCapsule({
 export function PendingRoutePills({
   pendingRoute,
   onCancelPendingRoute,
+  retryModelSwitch,
   pendingReasoningEffort,
   onCancelPendingReasoning,
 }: {
   pendingRoute?: PendingRouteView | null;
   onCancelPendingRoute?: () => void | Promise<void>;
+  retryModelSwitch?: RetryModelSwitchAction;
   pendingReasoningEffort?: ReasoningEffort | null;
   onCancelPendingReasoning?: () => void | Promise<void>;
 }) {
@@ -508,12 +511,35 @@ export function PendingRoutePills({
       ? `待确认切换为 ${pendingRoute.model}`
       : `下轮将切换为 ${pendingRoute.model}`
     : "";
+  const showRetryInterrupt = Boolean(
+    pendingRoute && pendingRoute.state !== "awaiting_confirm" && retryModelSwitch,
+  );
   const routeTitle = onCancelPendingRoute ? routeLabel : `${routeLabel}（可在模型选择器中改选）`;
   return (
     <>
       {pendingRoute ? (
-        <span className={a.pendingPill} data-testid="composer-pending-route" title={routeTitle}>
+        <span
+          className={a.pendingPill}
+          data-testid="composer-pending-route"
+          data-retry-action={showRetryInterrupt ? "true" : undefined}
+          title={routeTitle}
+        >
           <span className={a.pendingPillText}>{routeLabel}</span>
+          {showRetryInterrupt && retryModelSwitch ? (
+            <Button
+              type="button"
+              variant="soft"
+              tone="accent"
+              size="xs"
+              disabled={retryModelSwitch.switching}
+              className={a.pendingPillAction}
+              data-testid="composer-pending-route-interrupt"
+              title={`中断当前重试并改用 ${pendingRoute.model}`}
+              onClick={() => void retryModelSwitch.onInterruptAndSwitch()}
+            >
+              {retryModelSwitch.switching ? "正在切换…" : "立即中断切换"}
+            </Button>
+          ) : null}
           {onCancelPendingRoute ? (
             <button
               type="button"

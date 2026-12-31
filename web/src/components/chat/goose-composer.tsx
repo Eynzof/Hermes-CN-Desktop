@@ -82,6 +82,7 @@ import {
   type ComposerTelemetryProps,
 } from "./composer-types";
 import { ComposerPeerCapsules } from "./composer-peer-capsules";
+import type { RetryModelSwitchAction } from "./timeline/retry-model-switch-button";
 import { ComposerYoloPill } from "./approval/composer-yolo-pill";
 import {
   assemblePromptWithPastedTexts,
@@ -218,6 +219,8 @@ interface GooseComposerProps {
   recallHistory?: readonly string[];
   /** Cancel a deferred next-turn model switch (0.1). */
   onCancelPendingRoute?: () => void | Promise<void>;
+  /** Interrupt active retry backoff and switch immediately to the queued model (H319). */
+  retryModelSwitch?: RetryModelSwitchAction;
   /** Deferred next-turn reasoning effort queued while a turn is running (0.1). */
   pendingReasoningEffort?: ReasoningEffort | null;
   /** Cancel a deferred next-turn reasoning effort switch (0.1). */
@@ -274,6 +277,7 @@ export function GooseComposer({
   draftControllerRef,
   recallHistory,
   onCancelPendingRoute,
+  retryModelSwitch,
   pendingReasoningEffort,
   onCancelPendingReasoning,
   sessionYolo,
@@ -1861,6 +1865,7 @@ export function GooseComposer({
             <PendingRoutePills
               pendingRoute={modelPicker?.pendingRoute}
               onCancelPendingRoute={onCancelPendingRoute}
+              retryModelSwitch={retryModelSwitch}
               pendingReasoningEffort={pendingReasoningEffort}
               onCancelPendingReasoning={onCancelPendingReasoning}
             />

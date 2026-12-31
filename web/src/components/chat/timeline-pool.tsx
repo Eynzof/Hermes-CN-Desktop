@@ -103,6 +103,7 @@ const MemoTimelineSlot = memo(
           emptyState: undefined,
           retryWait: undefined,
           onRetryNow: undefined,
+          retryModelSwitch: undefined,
           onRetryError: undefined,
           onCompress: undefined,
           compressDisabled: true,

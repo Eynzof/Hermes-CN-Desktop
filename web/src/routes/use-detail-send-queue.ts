@@ -526,6 +526,16 @@ export function useDetailSendQueue({
     steerQueuedEntry(entry);
   }, [drainEntry, queuedPrompts, runtimeIsBusy, steerQueuedEntry, taskId, timelineRef]);
 
+  /** Drain a queued entry directly via idle submission (never invokes session.redirect). */
+  const drainQueuedEntryIdle = useCallback((id: string) => {
+    if (hasExternalRouteDrift) return;
+    const entry = queuedPrompts.find((item) => item.id === id);
+    if (!entry || !taskId) return;
+    setSteerNotice(undefined);
+    setDrainError(undefined);
+    void drainEntry(entry, timelineRef.current ?? undefined);
+  }, [drainEntry, hasExternalRouteDrift, queuedPrompts, taskId, timelineRef]);
+
   useEffect(() => {
     setSteerNotice(undefined);
     setDrainError(undefined);
@@ -558,6 +568,7 @@ export function useDetailSendQueue({
     unarchiveNow,
     steerQueuedEntry,
     onQueueSendNow,
+    drainQueuedEntryIdle,
     onQueueEdit,
     onQueueDelete,
     markUserInterrupted,

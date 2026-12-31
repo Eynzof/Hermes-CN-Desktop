@@ -6,6 +6,7 @@ import type {
   HermesNoticeAction,
   HermesUIMessage,
 } from "@hermes/protocol";
+import type { ChatNoticeAction } from "@/components/chat/chat-types";
 import { dedupeImageParts, imagePartFromSource } from "@/lib/message-images";
 import { presentError } from "@/lib/error-presentation";
 import { localizeProviderWaitNotice, normalizeReasoningText } from "@/lib/reasoning-filter";
@@ -437,10 +438,12 @@ export function appendNoticeMessage(
   now: number,
   text: string,
   level: "info" | "warning" | "error" | "system",
-  action?: HermesNoticeAction,
+  action?: ChatNoticeAction,
 ): ChatSessionRuntime {
   const trimmed = text.trim();
   if (!trimmed) return runtime;
+  const protocolAction = action?.kind === "open_checkpoints" ? action : undefined;
+  const clientNoticeAction = action?.kind === "interrupt_and_switch_model" ? action : undefined;
   return {
     ...runtime,
     messages: [
@@ -451,7 +454,8 @@ export function appendNoticeMessage(
         role: "system",
         createdAt: now,
         status: level === "error" ? "error" : "complete",
-        parts: [{ type: "notice", level, text: trimmed, ...(action ? { action } : {}) }],
+        parts: [{ type: "notice", level, text: trimmed, ...(protocolAction ? { action: protocolAction } : {}) }],
+        ...(clientNoticeAction ? { metadata: { clientNoticeAction } } : {}),
       },
     ],
   };

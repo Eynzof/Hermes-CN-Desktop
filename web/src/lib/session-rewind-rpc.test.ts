@@ -507,4 +507,220 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       ],
     ]);
   });
+
+  it("H319: retries canonical session.mutate(branch) once with fresh rowId on invalid_params and never loops", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new GatewayRpcError(4001, "invalid_params: through_message_id 102 not found"))
+      .mockResolvedValueOnce({
+        session_id: "gw-b",
+        operation: "branch",
+        revision: 3,
+        branched_session_id: "sess-c",
+        title: "分支 C",
+      });
+    const fetchSnapshot = vi.fn().mockResolvedValue({
+      session_id: "sess-b",
+      exists: true,
+      runtime_revision: 2,
+      runtime_generation: 1,
+    });
+    const loadMessages = vi.fn().mockResolvedValue({
+      session_id: "sess-b",
+      messages: [
+        { id: 201, session_id: "sess-b", role: "user", content: "第一问", timestamp: 1 },
+        { id: 202, session_id: "sess-b", role: "assistant", content: "第一答", timestamp: 2 },
+      ],
+    });
+
+    const result = await requestResilientBranch(
+      "gw-b",
+      {
+        throughRowId: 102,
+        matchRole: "assistant",
+        matchText: "第一答",
+        sameRoleOrdinal: 0,
+        persistentSessionId: "sess-b",
+        profile: "work",
+      },
+      {
+        request,
+        fetchSnapshot,
+        loadMessages,
+        isCanonicalGateway: true,
+        newRequestId: () => "req-branch-retry",
+      },
+    );
+
+    expect(result).toMatchObject({ session_id: "sess-c", stored_session_id: "sess-c" });
+    expect(loadMessages).toHaveBeenCalledTimes(1);
+    expect(loadMessages).toHaveBeenCalledWith("sess-b", "work");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenNthCalledWith(
+      1,
+      "session.mutate",
+      expect.objectContaining({
+        operation: "branch",
+        payload: { through_message_id: 102 },
+        profile: "work",
+      }),
+      { timeoutMs: 60_000 },
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      "session.mutate",
+      expect.objectContaining({
+        operation: "branch",
+        payload: { through_message_id: 202 },
+        profile: "work",
+      }),
+      { timeoutMs: 60_000 },
+    );
+
+    // If the retry with fresh rowId also fails, it must reject without looping.
+    const alwaysFail = vi
+      .fn()
+      .mockRejectedValue(new GatewayRpcError(4001, "invalid_params: through_message_id rejected"));
+    await expect(
+      requestResilientBranch(
+        "gw-b",
+        {
+          throughRowId: 102,
+          matchRole: "assistant",
+          matchText: "第一答",
+          sameRoleOrdinal: 0,
+          persistentSessionId: "sess-b",
+        },
+        { request: alwaysFail, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+      ),
+    ).rejects.toMatchObject({ code: 4001 });
+    expect(alwaysFail).toHaveBeenCalledTimes(2);
+  });
+
+  it("H319 P1-5: does NOT treat non-invalid_params 4001 authority refusals as stale rowId errors", async () => {
+    const fetchSnapshot = vi.fn().mockResolvedValue({
+      session_id: "sess-b",
+      exists: true,
+      runtime_revision: 2,
+      runtime_generation: 1,
+    });
+    const loadMessages = vi.fn();
+
+    for (const reason of ["session_busy", "permission_denied", "revision_conflict"] as const) {
+      const request = vi
+        .fn()
+        .mockRejectedValueOnce(new GatewayRpcError(4001, reason, { reason }));
+      await expect(
+        requestResilientBranch(
+          "gw-b",
+          {
+            throughRowId: 102,
+            matchRole: "assistant",
+            matchText: "第一答",
+            sameRoleOrdinal: 0,
+            persistentSessionId: "sess-b",
+          },
+          { request, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+        ),
+      ).rejects.toMatchObject({ code: 4001 });
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+    expect(loadMessages).not.toHaveBeenCalled();
+  });
+
+  it("H319 P1-6: reloadFreshRowId aligns with projected UI messages across compaction, hidden/skill rows, workspace prefix, duplicates, and image-only turns", async () => {
+    const complexHistory: MessagesResponse = {
+      session_id: "sess-b",
+      messages: [
+        { id: 10, session_id: "sess-b", role: "user", content: "压缩前提问", timestamp: 1 },
+        { id: 11, session_id: "sess-b", role: "assistant", content: "压缩前回答", timestamp: 2 },
+        { id: 12, session_id: "sess-b", role: "system", content: "压缩摘要", timestamp: 3, display_kind: "compression_summary" } as never,
+        { id: 20, session_id: "sess-b", role: "user", content: "内部隐藏行", timestamp: 4, display_kind: "hidden" } as never,
+        {
+          id: 21,
+          session_id: "sess-b",
+          role: "user",
+          content: '[IMPORTANT: The user has invoked the "demo" skill]\ninstructions',
+          timestamp: 5,
+        },
+        {
+          id: 22,
+          session_id: "sess-b",
+          role: "user",
+          content: "[Hermes UI Workspace]\nworkspace=/repo\ninstruction=use cwd\n[/Hermes UI Workspace]\n继续",
+          timestamp: 6,
+        },
+        { id: 23, session_id: "sess-b", role: "assistant", content: "第一次继续回复", timestamp: 7 },
+        {
+          id: 24,
+          session_id: "sess-b",
+          role: "user",
+          content: "[Hermes UI Workspace]\nworkspace=/repo\ninstruction=use cwd\n[/Hermes UI Workspace]\n继续",
+          timestamp: 8,
+        },
+        { id: 25, session_id: "sess-b", role: "assistant", content: "第二次继续回复", timestamp: 9 },
+        {
+          id: 26,
+          session_id: "sess-b",
+          role: "user",
+          content: "MEDIA:/tmp/screenshot.png",
+          timestamp: 10,
+        },
+      ],
+    };
+
+    const fetchSnapshot = vi.fn().mockResolvedValue({
+      session_id: "sess-b",
+      exists: true,
+      runtime_revision: 5,
+      runtime_generation: 1,
+    });
+    const loadMessages = vi.fn().mockResolvedValue(complexHistory);
+
+    // 1. Duplicate text "继续" with workspace prefix at post-compaction UI ordinal 1 -> must resolve row 24 (NOT 22 or 20/21!).
+    const reqDup = vi
+      .fn()
+      .mockRejectedValueOnce(new GatewayRpcError(4001, "invalid_params", { reason: "invalid_params" }))
+      .mockResolvedValueOnce({ session_id: "gw-b", operation: "branch", revision: 6, branched_session_id: "sess-c1" });
+    await requestResilientBranch(
+      "gw-b",
+      {
+        throughRowId: 999,
+        matchRole: "user",
+        matchText: "继续",
+        sameRoleOrdinal: 1,
+        persistentSessionId: "sess-b",
+      },
+      { request: reqDup, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+    );
+    expect(reqDup).toHaveBeenNthCalledWith(
+      2,
+      "session.mutate",
+      expect.objectContaining({ payload: { through_message_id: 24 } }),
+      { timeoutMs: 60_000 },
+    );
+
+    // 2. Image-only user turn (no text) at post-compaction UI ordinal 2 -> must resolve row 26!
+    const reqImg = vi
+      .fn()
+      .mockRejectedValueOnce(new GatewayRpcError(-32602, "Invalid params"))
+      .mockResolvedValueOnce({ session_id: "gw-b", operation: "branch", revision: 7, branched_session_id: "sess-c2" });
+    await requestResilientBranch(
+      "gw-b",
+      {
+        throughRowId: 998,
+        matchRole: "user",
+        matchText: undefined,
+        sameRoleOrdinal: 2,
+        persistentSessionId: "sess-b",
+      },
+      { request: reqImg, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+    );
+    expect(reqImg).toHaveBeenNthCalledWith(
+      2,
+      "session.mutate",
+      expect.objectContaining({ payload: { through_message_id: 26 } }),
+      { timeoutMs: 60_000 },
+    );
+  });
 });
