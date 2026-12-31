@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
 import path from "node:path";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRoster, toAgents, type Agent } from "@/lib/bots/roster";
@@ -99,7 +99,7 @@ describe("BotChatIdentityBar", () => {
     expect(screen.getByTestId("bot-chat-manage-agents-link").textContent).toContain("管理智能体");
   });
 
-  it("opens AgentProfileCard popover on identity click and AgentEditDialog in-place on edit click", () => {
+  it("opens AgentProfileCard popover with 5 unified 20px icon action tiles (zero bare links) and supports skills/profiles navigation", () => {
     renderBar();
 
     fireEvent.click(screen.getByTestId("bot-chat-identity-trigger"));
@@ -107,6 +107,42 @@ describe("BotChatIdentityBar", () => {
     expect(card.textContent).toContain("记录日程、待办与会议要点");
     expect(card.textContent).toContain("claude-sonnet-4-6");
 
+    const buttons = within(card).getAllByRole("button");
+    const expected = [
+      { label: "编辑资料", icon: "chat-edit" },
+      { label: "编辑人格", icon: "ai-soul" },
+      { label: "模型设置", icon: "ai-model" },
+      { label: "管理技能", icon: "ai-skills" },
+      { label: "档案设置", icon: "ai-profiles" },
+    ];
+    expect(buttons).toHaveLength(5);
+    const parent = buttons[0]!.parentElement;
+    const className = buttons[0]!.className;
+    expected.forEach(({ label, icon }, index) => {
+      const btn = buttons[index]!;
+      expect(btn.textContent).toBe(label);
+      expect(btn.parentElement).toBe(parent);
+      expect(btn.className).toBe(className);
+      const svg = btn.querySelector("svg");
+      expect(svg).toBeTruthy();
+      expect(svg!.getAttribute("data-hermes-icon")).toBe(icon);
+      expect(svg!.getAttribute("width")).toBe("20");
+      expect(svg!.getAttribute("height")).toBe("20");
+    });
+
+    // Clicking 档案设置 navigates to /profiles?profile=memo
+    fireEvent.click(within(card).getByRole("button", { name: "档案设置" }));
+    expect(screen.getByTestId("location").textContent).toBe("/profiles?profile=memo");
+
+    cleanup();
+    renderBar();
+    // Clicking 管理技能 navigates to /skills?profile=memo
+    fireEvent.click(screen.getByTestId("bot-chat-identity-trigger"));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "备忘官 资料卡" })).getByRole("button", { name: "管理技能" }));
+    expect(screen.getByTestId("location").textContent).toBe("/skills?profile=memo");
+
+    cleanup();
+    renderBar();
     // In-place quick edit keeps the user on /tasks/bot-memo-2?profile=memo
     fireEvent.click(screen.getByTestId("bot-chat-edit-btn"));
     expect(screen.getByDisplayValue("备忘官")).toBeTruthy();
