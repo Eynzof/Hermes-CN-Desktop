@@ -990,7 +990,11 @@ export interface ApplyConnectionResult {
 }
 
 
-export type SoftwareUpdateComponent = "all" | "app" | "runtime" | "ui";
+/** Checkable software update components under H318 lockstep runtime binding. */
+export type ActiveSoftwareUpdateComponent = "all" | "app" | "ui";
+export type ActiveSoftwareUpdateTargetKind = Exclude<ActiveSoftwareUpdateComponent, "all">;
+/** @deprecated `"runtime"` is retained only for legacy snapshots/tests; standalone runtime updates are disabled in Rust. */
+export type SoftwareUpdateComponent = ActiveSoftwareUpdateComponent | "runtime";
 export interface SoftwareUpdateTarget {
   kind: Exclude<SoftwareUpdateComponent, "all">;
   version: string;

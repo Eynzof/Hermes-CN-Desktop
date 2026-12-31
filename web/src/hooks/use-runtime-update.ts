@@ -45,12 +45,14 @@ export function useRuntimeInfo() {
   });
 }
 
+/** @deprecated Standalone runtime updates are disabled in Rust (H318 lockstep bundled delivery). */
 export function useCheckRuntimeUpdate() {
   return useMutation<RuntimeUpdateCheckResult>({
     mutationFn: () => window.hermesDesktop!.checkRuntimeUpdate!(),
   });
 }
 
+/** @deprecated Standalone runtime updates are disabled in Rust (H318 lockstep bundled delivery). */
 export function useInstallRuntimeUpdate() {
   const qc = useQueryClient();
   const setUpdating = useSetAtom(runtimeUpdatingAtom);

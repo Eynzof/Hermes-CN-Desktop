@@ -6,6 +6,19 @@ import {
   validateUpdateConfig,
 } from "./update-config";
 
+const FORBIDDEN_JARGON = [
+  "shellUpdaterEndpoint",
+  "releaseManifestUrl",
+  "runtimeBaseUrl",
+  "runtimeManifestUrl",
+  "timeoutSeconds",
+  "deviceId",
+  "schemaVersion",
+  "Cloudflare",
+  "prototype",
+  "canary",
+];
+
 describe("defaultUpdateConfig", () => {
   it("points at the CN landing source with stable channel", () => {
     const cfg = defaultUpdateConfig();
@@ -40,19 +53,51 @@ describe("parseUpdateInvitation", () => {
       schemaVersion: 1,
       endpoint: "https://hot-update-staging.hermesagent.org.cn/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}",
       channel: "prototype",
-      deviceId: "primelab-win",
+      deviceId: "demo-device-win",
       token: "one-time-secret",
-    }))).toMatchObject({ channel: "prototype", deviceId: "primelab-win" });
+    }))).toMatchObject({ channel: "prototype", deviceId: "demo-device-win" });
   });
 
-  it("rejects stable invitations", () => {
+  it("rejects stable invitations with localized Chinese copy and zero jargon", () => {
     expect(() => parseUpdateInvitation(JSON.stringify({
       schemaVersion: 1,
       endpoint: "https://staging.example/v1/check/x",
       channel: "stable",
       deviceId: "device",
       token: "secret",
-    }))).toThrow(/channel/);
+    }))).toThrow(/测试版或内测版/);
+  });
+
+  it("rejects unsupported schema version and missing fields without internal keys", () => {
+    let schemaErr = "";
+    try {
+      parseUpdateInvitation(JSON.stringify({
+        schemaVersion: 9,
+        endpoint: "https://hot-update-staging.hermesagent.org.cn/v1/check/a/b/c/d",
+        channel: "beta",
+        deviceId: "device",
+        token: "secret",
+      }));
+    } catch (error) {
+      schemaErr = (error as Error).message;
+    }
+    expect(schemaErr).toContain("邀请配置");
+    for (const term of FORBIDDEN_JARGON) expect(schemaErr).not.toContain(term);
+
+    let missingErr = "";
+    try {
+      parseUpdateInvitation(JSON.stringify({
+        schemaVersion: 1,
+        endpoint: "https://hot-update-staging.hermesagent.org.cn/v1/check/a/b/c/d",
+        channel: "beta",
+        deviceId: "",
+        token: "",
+      }));
+    } catch (error) {
+      missingErr = (error as Error).message;
+    }
+    expect(missingErr).toContain("设备标识");
+    for (const term of FORBIDDEN_JARGON) expect(missingErr).not.toContain(term);
   });
 });
 
@@ -61,27 +106,47 @@ describe("validateUpdateConfig", () => {
     expect(validateUpdateConfig(defaultUpdateConfig())).toBeNull();
   });
 
-  it("rejects unknown channels", () => {
+  it("rejects unknown channels without raw field names", () => {
     const cfg = defaultUpdateConfig();
     cfg.channel = "nightly";
-    expect(validateUpdateConfig(cfg)).toContain("channel");
+    const err = validateUpdateConfig(cfg);
+    expect(err).toContain("更新渠道");
+    expect(err).not.toContain("channel");
+    for (const term of FORBIDDEN_JARGON) expect(err).not.toContain(term);
   });
 
-  it("rejects http URLs", () => {
-    const cfg = defaultUpdateConfig();
-    cfg.shellUpdaterEndpoint = "http://insecure.example/check";
-    expect(validateUpdateConfig(cfg)).toContain("https");
+  it("rejects http URLs and untrusted updater hosts with localized copy", () => {
+    const httpCfg = defaultUpdateConfig();
+    httpCfg.shellUpdaterEndpoint = "http://insecure.example/check";
+    const httpErr = validateUpdateConfig(httpCfg);
+    expect(httpErr).toContain("HTTPS");
+    for (const term of FORBIDDEN_JARGON) expect(httpErr).not.toContain(term);
+
+    const evilCfg = defaultUpdateConfig();
+    evilCfg.shellUpdaterEndpoint = "https://evil.example/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}";
+    const evilErr = validateUpdateConfig(evilCfg);
+    expect(evilErr).toContain("受信任的 HTTPS 更新服务地址");
+    for (const term of FORBIDDEN_JARGON) expect(evilErr).not.toContain(term);
   });
 
-  it("rejects an external HTTPS updater control host", () => {
-    const cfg = defaultUpdateConfig();
-    cfg.shellUpdaterEndpoint = "https://evil.example/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}";
-    expect(validateUpdateConfig(cfg)).toContain("Hermes Cloudflare");
+  it("validates releaseManifestUrl in Chinese and does not expose legacy runtime URL validation errors", () => {
+    const badManifest = defaultUpdateConfig();
+    badManifest.releaseManifestUrl = "http://mirror.example/latest.json";
+    const manifestErr = validateUpdateConfig(badManifest);
+    expect(manifestErr).toContain("备用发布清单地址");
+    for (const term of FORBIDDEN_JARGON) expect(manifestErr).not.toContain(term);
+
+    const legacyRuntimeUrl = defaultUpdateConfig();
+    legacyRuntimeUrl.runtimeBaseUrl = "http://legacy-unused.example/runtime";
+    legacyRuntimeUrl.runtimeManifestUrl = "http://legacy-unused.example/runtime.json";
+    expect(validateUpdateConfig(legacyRuntimeUrl)).toBeNull();
   });
 
-  it("rejects out-of-range timeouts", () => {
+  it("rejects out-of-range timeouts in Chinese", () => {
     const cfg = defaultUpdateConfig();
     cfg.timeoutSeconds = 9999;
-    expect(validateUpdateConfig(cfg)).toContain("timeoutSeconds");
+    const err = validateUpdateConfig(cfg);
+    expect(err).toBe("超时时间必须在 1 到 300 秒之间");
+    for (const term of FORBIDDEN_JARGON) expect(err).not.toContain(term);
   });
 });

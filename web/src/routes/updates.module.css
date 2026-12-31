@@ -11,7 +11,7 @@
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-lg);
   background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-rest);
+  box-shadow: none;
 }
 
 .statusRow {
@@ -67,6 +67,7 @@
   height: 40px;
   display: grid;
   place-items: center;
+  border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
   color: var(--h-accent);
   background: var(--h-accent-soft);
@@ -76,29 +77,48 @@
 .icon[data-state="ok"] {
   color: var(--h-color-success-fg);
   background: var(--h-color-success-bg);
+  border-color: var(--h-color-success-border);
 }
 
 .icon[data-state="available"] {
   color: var(--h-color-info-fg);
   background: var(--h-color-info-bg);
+  border-color: var(--h-color-info-border);
+}
+
+.icon[data-state="error"] {
+  color: var(--h-color-danger-fg);
+  background: var(--h-color-danger-bg);
+  border-color: var(--h-color-danger-border);
 }
 
 .channelPill,
-.channelPillButton {
+.channelPillButton,
+.hotfixPill {
   display: inline-flex;
   align-items: center;
   height: 20px;
   padding: 0 8px;
   border-radius: var(--h-radius-xs);
-  background: var(--h-bg-chip);
-  color: var(--h-text-2);
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
 }
 
+.channelPill,
 .channelPillButton {
-  border: 0;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+}
+
+.hotfixPill {
+  border: 1px solid var(--h-color-info-border);
+  background: var(--h-color-info-bg);
+  color: var(--h-color-info-fg);
+}
+
+.channelPillButton {
   cursor: pointer;
   font-family: inherit;
 }
@@ -153,9 +173,7 @@
   font-weight: 600;
 }
 
-.releaseHeading h3,
-.componentControls h3,
-.diagnostics h3 {
+.releaseHeading h3 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
@@ -264,6 +282,11 @@
   text-decoration: underline;
 }
 
+.error button:not([class]) {
+  color: var(--h-color-danger-fg);
+  font-weight: 600;
+}
+
 .download {
   margin-top: 16px;
 }
@@ -314,9 +337,9 @@
   gap: 4px;
   padding: 4px;
   margin-bottom: 16px;
-  border: 1px solid var(--h-line-soft);
+  border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-fill-subtle);
+  background: var(--h-bg-soft);
 }
 
 .trackTab {
@@ -340,8 +363,7 @@
   transition:
     background-color var(--h-duration-fast) var(--h-ease-standard),
     border-color var(--h-duration-fast) var(--h-ease-standard),
-    color var(--h-duration-fast) var(--h-ease-standard),
-    box-shadow var(--h-duration-fast) var(--h-ease-standard);
+    color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .trackTab:hover {
@@ -350,10 +372,10 @@
 
 .trackTab[data-active="true"] {
   background: var(--h-bg-thumb);
-  border-color: var(--h-line-soft);
+  border-color: var(--h-line-strong);
   color: var(--h-text);
   font-weight: 500;
-  box-shadow: var(--h-shadow-thumb);
+  box-shadow: none;
 }
 
 .trackTabLabel,
@@ -391,7 +413,7 @@
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-lg);
   background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-rest);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -569,7 +591,7 @@
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-lg);
   background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-rest);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -578,15 +600,19 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 16px 20px;
+  padding: 12px 16px;
   border: 0;
   background: transparent;
   color: var(--h-text);
   font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+
+.advancedTrigger:hover {
+  background: var(--h-fill-subtle);
 }
 
 .advancedTrigger small {
@@ -599,42 +625,6 @@
   margin-left: auto;
   color: var(--h-text-3);
   flex-shrink: 0;
-}
-
-.advancedBody {
-  padding: 0 20px 20px;
-}
-
-.componentControls,
-.diagnostics {
-  margin-top: 20px;
-  padding-top: 20px;
-  border-top: 1px solid var(--h-line);
-}
-
-.diagnostics dl {
-  display: grid;
-  grid-template-columns: 120px 1fr;
-  gap: 12px;
-  font-size: 12px;
-}
-
-.diagnostics dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.diagnostics dt {
-  color: var(--h-text-3);
-}
-
-.diagnostics pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-  padding: 12px;
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-soft);
 }
 
 @media (max-width: 640px) {

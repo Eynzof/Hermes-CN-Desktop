@@ -1,7 +1,14 @@
 import { useSyncExternalStore } from "react";
 import {
-  subscribeSoftwareUpdate, getSoftwareUpdateState, checkSoftwareUpdate,
-  downloadSoftwareUpdate, cancelSoftwareUpdate, applySoftwareUpdate, refreshSoftwareUpdate, rollbackSoftwareUpdate,
+  subscribeSoftwareUpdate,
+  getSoftwareUpdateState,
+  checkSoftwareUpdate,
+  downloadSoftwareUpdate,
+  cancelSoftwareUpdate,
+  applySoftwareUpdate,
+  refreshSoftwareUpdate,
+  rollbackSoftwareUpdate,
+  restoreBundledUi,
 } from "@/lib/software-update";
 
 export function useSoftwareUpdate() {
@@ -10,7 +17,16 @@ export function useSoftwareUpdate() {
     state,
     busy: ["checking", "downloading", "applying"].includes(state.phase),
     supported: typeof window !== "undefined" && Boolean(window.hermesDesktop?.softwareUpdateSnapshot),
-    check: checkSoftwareUpdate, download: downloadSoftwareUpdate, cancel: cancelSoftwareUpdate,
-    rollback: rollbackSoftwareUpdate, apply: applySoftwareUpdate, refresh: refreshSoftwareUpdate,
+    bundledUiVersion: state.currentVersion,
+    uiVersion: state.uiVersion || state.currentVersion,
+    uiHotfixActive: Boolean(state.uiHotfixActive),
+    uiHotfixInstalledAt: state.uiHotfixInstalledAt ?? null,
+    check: checkSoftwareUpdate,
+    download: downloadSoftwareUpdate,
+    cancel: cancelSoftwareUpdate,
+    rollback: rollbackSoftwareUpdate,
+    restoreBundledUi,
+    apply: applySoftwareUpdate,
+    refresh: refreshSoftwareUpdate,
   };
 }
