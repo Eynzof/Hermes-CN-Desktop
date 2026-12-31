@@ -173,4 +173,64 @@ describe("GooseComposer session switch isolation & voice profile forwarding (P0-
 
     expect(screen.queryByText("会话 B 发送失败")).toBeNull();
   });
+
+  it("marks submitted payloads with fromVoice only when prompt contains voice dictation", async () => {
+    const blob = new Blob(["audio"], { type: "audio/webm" });
+    micStopMock.mockResolvedValue({ audio: blob });
+    transcribeMock.mockResolvedValue({ ok: true, transcript: "今天天气怎么样" });
+    const onSend = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <MemoryRouter>
+        <GooseComposer
+          draftScopeKey="session-voice-origin"
+          initial=""
+          voiceProfile="default"
+          voiceConfig={{ stt: { enabled: true } }}
+          onSend={onSend}
+        />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+
+    // 1. Plain typed message -> fromVoice must be absent/falsy.
+    fireEvent.change(textarea, { target: { value: "纯打字提问" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+      await Promise.resolve();
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0]?.[0]?.fromVoice).toBeUndefined();
+
+    // 2. Voice-dictated message -> fromVoice must be true.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /语音输入/ }));
+      await Promise.resolve();
+    });
+    const stopButton = await screen.findByRole("button", { name: "停止录音并转写" });
+    await act(async () => {
+      fireEvent.click(stopButton);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(textarea.value).toBe("今天天气怎么样");
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+      await Promise.resolve();
+    });
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(onSend.mock.calls[1]?.[0]?.fromVoice).toBe(true);
+
+    // 3. Subsequent typed message after voice send -> fromVoice reset to absent.
+    fireEvent.change(textarea, { target: { value: "再打字问一句" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+      await Promise.resolve();
+    });
+    expect(onSend).toHaveBeenCalledTimes(3);
+    expect(onSend.mock.calls[2]?.[0]?.fromVoice).toBeUndefined();
+  });
 });

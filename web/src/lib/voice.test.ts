@@ -132,11 +132,20 @@ describe("H301 probeAudioProvider, audition speakText & auto_tts_mode", () => {
     getDefaultStore().set(activeProfileAtom, "default");
   });
 
-  it("reads 3-mode voice.auto_tts_mode with backward-compatible voice.auto_tts fallback", () => {
+  it("respects Core voice.auto_tts master gate before voice.auto_tts_mode sub-mode", () => {
     expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts: false } })).toBe("off");
+    // Core factory default sends auto_tts: false + auto_tts_mode: "all" — must stay off.
+    expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts: false, auto_tts_mode: "all" } })).toBe("off");
+    expect(voiceAutoTtsFromConfig({ voice: { auto_tts: false, auto_tts_mode: "all" } })).toBe(false);
+    expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts: false, auto_tts_mode: "voice_only" } })).toBe("off");
+    expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts_mode: "voice_only" } })).toBe("off");
+    expect(voiceAutoTtsFromConfig({ voice: { auto_tts_mode: "voice_only" } })).toBe(false);
+    // Only active when voice.auto_tts is truthy.
     expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts: true } })).toBe("all");
-    expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts_mode: "voice_only" } })).toBe("voice_only");
-    expect(voiceAutoTtsFromConfig({ voice: { auto_tts_mode: "voice_only" } })).toBe(true);
+    expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts: true, auto_tts_mode: "all" } })).toBe("all");
+    expect(voiceAutoTtsModeFromConfig({ voice: { auto_tts: true, auto_tts_mode: "voice_only" } })).toBe("voice_only");
+    expect(voiceAutoTtsFromConfig({ voice: { auto_tts: true, auto_tts_mode: "voice_only" } })).toBe(true);
+    // Defensive compat if a legacy desktop config wrote mode "off" with auto_tts: true.
     expect(voiceAutoTtsFromConfig({ voice: { auto_tts_mode: "off", auto_tts: true } })).toBe(false);
   });
 

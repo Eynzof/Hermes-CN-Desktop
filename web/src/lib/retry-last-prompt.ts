@@ -10,6 +10,9 @@ export interface RecordedPromptSubmission {
   modelSelection?: ComposerSubmitPayload["modelSelection"];
   reasoningEffort?: ComposerSubmitPayload["reasoningEffort"];
   skillCommandNames?: string[];
+  fromVoice?: boolean;
+  /** Armed once on voice-origin submission; consumed when auto-TTS (`voice_only`) handles the reply. */
+  voiceAutoTtsPending?: boolean;
 }
 
 const MAX_RECORDED_SESSIONS = 32;
@@ -68,6 +71,7 @@ export function recordLastSubmittedPrompt(
     ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
     ...(payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
     ...(payload.skillCommandNames ? { skillCommandNames: [...payload.skillCommandNames] } : {}),
+    ...(payload.fromVoice ? { fromVoice: true, voiceAutoTtsPending: true } : {}),
   };
   for (const key of keys) {
     recordedPrompts.delete(key);
@@ -105,6 +109,27 @@ export function getRecordedPromptForSession(
     if (hit) return hit;
   }
   return undefined;
+}
+
+/**
+ * Check and consume the armed voice-origin auto-TTS flag for a session so
+ * `voice.auto_tts_mode = "voice_only"` speaks replies to voice-dictated turns
+ * and stays silent for typed turns or subsequent unsolicited messages.
+ */
+export function consumeSessionVoiceAutoTts(
+  sessionKeys: readonly (string | null | undefined)[],
+  profile?: string | null,
+): boolean {
+  const keys = normalizeSessionKeys(sessionKeys, profile);
+  let armed = false;
+  for (const key of keys) {
+    const hit = recordedPrompts.get(key);
+    if (hit?.voiceAutoTtsPending) {
+      armed = true;
+      hit.voiceAutoTtsPending = false;
+    }
+  }
+  return armed;
 }
 
 export function __clearRecordedPromptsForTests(): void {
@@ -190,6 +215,7 @@ export function buildRetryPromptPayload(
       ...(recorded.modelSelection ? { modelSelection: recorded.modelSelection } : {}),
       ...(recorded.reasoningEffort ? { reasoningEffort: recorded.reasoningEffort } : {}),
       ...(recorded.skillCommandNames ? { skillCommandNames: [...recorded.skillCommandNames] } : {}),
+      ...(recorded.fromVoice ? { fromVoice: true } : {}),
     };
   }
 

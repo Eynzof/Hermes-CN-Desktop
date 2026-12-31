@@ -445,12 +445,15 @@ function readOptionalRawString(value: unknown): string | undefined {
 
 export function normalizeAutoTtsMode(
   modeValue: unknown,
-  legacyAutoTts: boolean,
+  autoTtsEnabled: boolean,
 ): VoiceAutoTtsMode {
-  if (modeValue === "off" || modeValue === "voice_only" || modeValue === "all") {
-    return modeValue;
-  }
-  return legacyAutoTts ? "all" : "off";
+  // Core contract (hermes_cli/config_defaults_voice.py & config_value_checks.py):
+  // `voice.auto_tts` is the master boolean gate (default false), while `voice.auto_tts_mode`
+  // is the sub-mode ("all" | "voice_only", default "all") applied only when `auto_tts` is true.
+  if (!autoTtsEnabled) return "off";
+  if (modeValue === "off") return "off";
+  if (modeValue === "voice_only") return "voice_only";
+  return "all";
 }
 
 export function resolveDraftAutoTtsMode(draft: VoiceSettingsDraft): VoiceAutoTtsMode {
@@ -500,13 +503,14 @@ export function voiceSettingsDraftFromConfig(
     }
   }
 
-  const legacyAutoTts = normalizeBoolean(getVoiceConfigValue(config, "voice.auto_tts"), false);
+  const rawAutoTts = normalizeBoolean(getVoiceConfigValue(config, "voice.auto_tts"), false);
   const rawAutoTtsMode = getVoiceConfigValue(config, "voice.auto_tts_mode");
+  const normalizedAutoTtsMode = normalizeAutoTtsMode(rawAutoTtsMode, rawAutoTts);
+  const effectiveAutoTts = normalizedAutoTtsMode !== "off";
   const autoTtsMode: VoiceAutoTtsMode | undefined =
     rawAutoTtsMode === "off" || rawAutoTtsMode === "voice_only" || rawAutoTtsMode === "all"
-      ? rawAutoTtsMode
+      ? normalizedAutoTtsMode
       : undefined;
-  const effectiveAutoTts = autoTtsMode ? autoTtsMode !== "off" : legacyAutoTts;
 
   const doubaoLiveResourceId = readOptionalSafeString(getVoiceConfigValue(config, "voice.doubao_live.resource_id"));
   const doubaoLiveSpeaker = readOptionalSafeString(getVoiceConfigValue(config, "voice.doubao_live.speaker"));
@@ -587,7 +591,7 @@ export function buildVoiceSavePatch(
   const sttMeta = providerMeta("stt", draft.sttProvider);
   const ttsMeta = providerMeta("tts", draft.ttsProvider);
   const autoTtsMode = resolveDraftAutoTtsMode(draft);
-  const effectiveAutoTts = draft.autoTtsMode ? autoTtsMode !== "off" : draft.autoTts;
+  const effectiveAutoTts = autoTtsMode !== "off";
 
   const patches: Record<string, unknown>[] = [
     buildNestedConfigUpdate("stt.enabled", draft.sttEnabled),
@@ -597,8 +601,15 @@ export function buildVoiceSavePatch(
     buildNestedConfigUpdate("voice.max_recording_seconds", Math.max(1, Math.trunc(draft.maxRecordingSeconds || 120))),
   ];
 
-  if (draft.autoTtsMode !== undefined) {
-    patches.push(buildNestedConfigUpdate("voice.auto_tts_mode", draft.autoTtsMode));
+  // Core validator (`config_value_checks.py`) accepts ONLY "all" | "voice_only" for
+  // `voice.auto_tts_mode` and rejects "off". Never emit "off"; if an older desktop build
+  // previously wrote "off", heal it back to "all" while keeping `voice.auto_tts: false`.
+  if (autoTtsMode === "voice_only" || autoTtsMode === "all") {
+    if (draft.autoTtsMode !== undefined) {
+      patches.push(buildNestedConfigUpdate("voice.auto_tts_mode", autoTtsMode));
+    }
+  } else if (getVoiceConfigValue(current, "voice.auto_tts_mode") === "off") {
+    patches.push(buildNestedConfigUpdate("voice.auto_tts_mode", "all"));
   }
   if (draft.sttStreaming !== undefined) {
     patches.push(buildNestedConfigUpdate("stt.streaming", draft.sttStreaming));

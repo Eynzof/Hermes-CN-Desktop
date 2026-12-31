@@ -409,4 +409,37 @@ describe("H301 Doubao live voice contract & redacted secret guards", () => {
         ?.kernelUnsupported,
     ).toBeFalsy();
   });
+
+  it("keeps Core default { auto_tts: false, auto_tts_mode: 'all' } off and never writes invalid 'off' to voice.auto_tts_mode", () => {
+    const coreDefaultConfig = {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, auto_tts_mode: "all", max_recording_seconds: 120 },
+    };
+    const defaultDraft = voiceSettingsDraftFromConfig(coreDefaultConfig);
+    expect(defaultDraft.autoTts).toBe(false);
+    expect(defaultDraft.autoTtsMode).toBe("off");
+
+    // Saving "off" must set auto_tts: false and MUST NOT emit invalid auto_tts_mode: "off".
+    const offPatch = buildVoiceSavePatch(coreDefaultConfig, {
+      ...defaultDraft,
+      autoTts: false,
+      autoTtsMode: "off",
+    });
+    expect((offPatch.voice as Record<string, unknown>).auto_tts).toBe(false);
+    expect((offPatch.voice as Record<string, unknown>).auto_tts_mode).toBeUndefined();
+
+    // Healing a legacy desktop config that previously wrote invalid auto_tts_mode: "off".
+    const brokenConfig = {
+      ...coreDefaultConfig,
+      voice: { auto_tts: false, auto_tts_mode: "off", max_recording_seconds: 120 },
+    };
+    const healedPatch = buildVoiceSavePatch(brokenConfig, {
+      ...voiceSettingsDraftFromConfig(brokenConfig),
+      autoTts: false,
+      autoTtsMode: "off",
+    });
+    expect((healedPatch.voice as Record<string, unknown>).auto_tts).toBe(false);
+    expect((healedPatch.voice as Record<string, unknown>).auto_tts_mode).toBe("all");
+  });
 });

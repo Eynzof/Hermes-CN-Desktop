@@ -352,6 +352,7 @@ export function GooseComposer({
   const draftScopeKeyRef = useRef(draftScopeKey);
   const draftScopeEpochRef = useRef(0);
   const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
+  const voiceInputOriginRef = useRef(false);
   const [pendingDrafts, setPendingDrafts] = useState(pendingSubmissions.current);
   const sttEnabled = sttEnabledFromConfig(voiceConfig);
   const maxRecordingSeconds = voiceMaxRecordingSecondsFromConfig(voiceConfig);
@@ -380,8 +381,7 @@ export function GooseComposer({
     const joined = smartJoinTranscript(current.slice(0, start), transcript, current.slice(end));
     if (joined.text === current) return;
 
-    valueRef.current = joined.text;
-    setValue(joined.text);
+    valueRef.current = joined.text; voiceInputOriginRef.current = true; setValue(joined.text);
     setDismissedSlashToken("");
     focusTextareaAt(joined.cursor);
   }, [focusTextareaAt, selectionEnd, selectionStart, setValue]);
@@ -425,8 +425,7 @@ export function GooseComposer({
     modelSwitchPending.current = false;
     sendAfterModelSwitch.current = null;
     valueRef.current = initial;
-    setDraftValue(initial);
-    setSelectionStart(initial.length);
+    setDraftValue(initial); voiceInputOriginRef.current = false; setSelectionStart(initial.length);
     setSelectionEnd(initial.length);
     setAttachments([]);
     pasted.clear();
@@ -631,7 +630,7 @@ export function GooseComposer({
       (initialNonce > 0 && initialNonce !== prev.initialNonce) ||
       (initial !== prev.initial && initial !== valueRef.current);
     prevInitialRef.current = { initial, initialNonce };
-    if (isExternalOverride) pasted.clear();
+    if (isExternalOverride) { pasted.clear(); voiceInputOriginRef.current = false; }
     recall.resetRecall();
     isRecallingRef.current = false;
     setValue(initial);
@@ -667,8 +666,7 @@ export function GooseComposer({
   }, [initialWorkspacePath]);
 
   useEffect(() => {
-    valueRef.current = value;
-    if (!isRecallingRef.current) onDraftChange?.(value);
+    valueRef.current = value; if (!value.trim()) voiceInputOriginRef.current = false; if (!isRecallingRef.current) onDraftChange?.(value);
   }, [onDraftChange, value]);
 
   useEffect(() => () => window.clearTimeout(imeEndTimerRef.current), []);
@@ -690,8 +688,7 @@ export function GooseComposer({
       }),
       clearDraftIfVersion: (acceptedVersion: number) => {
         if (draftRevision.current !== acceptedVersion) return;
-        valueRef.current = "";
-        setDraftValue("");
+        valueRef.current = ""; voiceInputOriginRef.current = false; setDraftValue("");
         resetHeightAfterSendRef.current();
         setSelectedSkill(null);
         setSelectionStart(0);
@@ -1209,14 +1206,15 @@ export function GooseComposer({
     const submittedPastedIds = new Set(pastedTexts.map((item) => item.id));
     pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
     setPendingDrafts(pendingSubmissions.current);
+    const submittedFromVoice = voiceInputOriginRef.current;
     const payload: ComposerSubmitPayload = {
-      text: submitText,
-      attachments: availableAttachments,
+      text: submitText, attachments: availableAttachments,
       workspacePath: workspacePath.trim() || undefined,
       modelSelection: selectedModelRef.current ?? undefined,
       reasoningEffort: reasoningPicker?.value ?? undefined,
       skillCommandNames: dispatchableSkillTokens,
       ...(queueing ? { deliveryMode: deliveryMode ?? (steerable ? "steer" : "queue") } : {}),
+      ...(submittedFromVoice ? { fromVoice: true } : {}),
     };
 
     setSubmitError("");
@@ -1229,6 +1227,7 @@ export function GooseComposer({
       if (isStaleScope()) return;
       // Edits made during handoff belong to the next message, even if the text is identical.
       if (draftRevision.current === submittedRevision) {
+        voiceInputOriginRef.current = false;
         const restoredDraft = recall.consumeRestoredDraftAfterSend();
         isRecallingRef.current = false;
         if (restoredDraft) {
