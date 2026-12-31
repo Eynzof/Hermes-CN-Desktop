@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MessagingPlatformInfo, StatusResponse } from "@hermes/protocol";
-import { buildImDiagnosticBundle, explainMessagingFailure } from "./im-onboarding-diagnostics";
+import { type ImOnboardingStateResult, MessagingPlatformInfo, StatusResponse } from "@hermes/protocol";
+import { buildImDiagnosticBundle, explainMessagingFailure, imPlatformProblem } from "./im-onboarding-diagnostics";
 
 const isolation = {
   state: "error",
@@ -52,13 +52,45 @@ describe.each([
     expect(old?.nextStep).toContain(`${prefix}_DM_POLICY`);
   });
 
+  const status = (key: string, state: string, running = true) => StatusResponse.parse({
+    version: "test", release_date: "", gateway_running: running, gateway_state: running ? "running" : "stopped",
+    gateway_exit_reason: null, gateway_updated_at: null, active_sessions: 0,
+    gateway_platforms: { [key]: { ...isolation, state } },
+  });
+
+  it("已连接时忽略本地和旧版配置中的冲突，网关已停时不采信残留的连接状态", () => {
+    const snapshot: Pick<ImOnboardingStateResult, "openPolicyRequiresAllowAll"> = { openPolicyRequiresAllowAll: true };
+    const platformInfo = MessagingPlatformInfo.parse({ id: platform, name: label, ...isolation, state: "connected" });
+    const statusData = status(`team:${platform}`, "connected");
+    for (const local of [snapshot, { configured: policy("open") }]) {
+      const input = { platform, currentProfile: "team", ...local };
+      expect(imPlatformProblem({ ...input, platformInfo })).toBeNull();
+      expect(imPlatformProblem({ ...input, statusData })).toBeNull();
+      expect(imPlatformProblem({ ...input, statusData: status(`team:${platform}`, "connected", false) })?.title).toBe(title);
+      expect(buildImDiagnosticBundle({ ...input, platformInfo }).issues.some((issue) => issue.title === title)).toBe(false);
+    }
+  });
+
+  it("测试连接只有新版错误消息时，页面和诊断包都能指出具体的私聊设置", () => {
+    const message = `${prefix}_DM_POLICY=open requires explicit allow-all consent. Set ${prefix}_DM_POLICY=pairing or, only to allow everyone, enable ${prefix}_ALLOW_ALL_USERS or GATEWAY_ALLOW_ALL_USERS.`;
+    const platformInfo = MessagingPlatformInfo.parse({ id: platform, name: label, state: "error", error_message: message });
+    const problem = explainMessagingFailure(platform, message);
+    expect(problem?.title).toBe(title);
+    expect(problem?.nextStep).toContain(`${prefix}_DM_POLICY`);
+    expect(imPlatformProblem({ platform, platformInfo })?.title).toBe(title);
+    for (const text of [message, `${title}。${problem?.nextStep}`]) {
+      const testResult = { ok: false, state: "error", message: text };
+      const { issues } = buildImDiagnosticBundle({ platform, testResult });
+      expect(issues.filter((issue) => issue.level === "error").map((issue) => issue.title)).toEqual([title]);
+    }
+    const online = { platform, currentProfile: "default", platformInfo, statusData: status(platform, "connected") };
+    expect(imPlatformProblem(online)).toBeNull();
+    expect(buildImDiagnosticBundle(online).issues.some((issue) => issue.level === "error")).toBe(false);
+  });
+
   it("只使用当前档案的平台状态，已连接时忽略过期隔离信息", () => {
     const check = (key: string, state = "error", currentProfile = "team", gatewayRunning = true) => {
-      const statusData = StatusResponse.parse({
-        version: "test", release_date: "", gateway_running: gatewayRunning, gateway_state: "running",
-        gateway_exit_reason: null, gateway_updated_at: null, active_sessions: 0,
-        gateway_platforms: { [key]: { ...isolation, state } },
-      });
+      const statusData = status(key, state, gatewayRunning);
       return buildImDiagnosticBundle({ platform, currentProfile, statusData })
         .issues.some((issue) => issue.title === title);
     };

@@ -7,10 +7,7 @@ import type {
   MessagingPlatformTestResponse,
   StatusResponse,
 } from "@hermes/protocol";
-import {
-  feishuCredentialsConfigured,
-  reconcileFeishuPlatformInfo,
-} from "./feishu-platform-reconcile";
+import { feishuCredentialsConfigured, reconcileFeishuPlatformInfo } from "./feishu-platform-reconcile";
 
 export { feishuCredentialsConfigured, reconcileFeishuPlatformInfo };
 
@@ -255,8 +252,9 @@ export function explainDingtalkFailure(errorCode?: string | null, rawMessage?: s
   return null;
 }
 
-const isOpenPolicyError = (code: string | null | undefined, raw: string) =>
-  code === "open_policy_requires_allow_all" || /open policy without allow-all opt-in/i.test(raw);
+const isOpenPolicyError = (platform: "wecom" | "qqbot", code: string | null | undefined, raw: string) =>
+  code === "open_policy_requires_allow_all" || /open policy without allow-all opt-in|requires explicit allow-all consent/i.test(raw) ||
+  raw.startsWith(`${dmPolicyIssue(platform).title}。`); // 测试连接的结果可能已翻译，再次诊断时保留原提示。
 function dmPolicyIssue(platform: "wecom" | "qqbot"): ImDiagnosticIssue {
   return {
     level: "error",
@@ -302,7 +300,7 @@ const WECOM_PROBLEMS = {
 /** 企业微信的连接问题：先看内核给的错误码，没有明确错误码时再从文字里识别。 */
 export function explainWecomFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim() ?? "";
-  if (isOpenPolicyError(errorCode, raw)) return dmPolicyIssue("wecom");
+  if (isOpenPolicyError("wecom", errorCode, raw)) return dmPolicyIssue("wecom");
   let code = errorCode ?? "";
   if (code === "wecom_connect_error" || !(code in WECOM_PROBLEMS)) {
     if (/kicked|disconnected_event|another.*connection|mutual kicking|顶掉|互踢/i.test(raw)) {
@@ -373,7 +371,7 @@ const QQ_PROBLEMS = {
 /** QQ 机器人的连接问题：先看 Core cn.14 的精确错误码，没有明确错误码时再从文字里识别。 */
 export function explainQqFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim() ?? "";
-  if (isOpenPolicyError(errorCode, raw)) return dmPolicyIssue("qqbot");
+  if (isOpenPolicyError("qqbot", errorCode, raw)) return dmPolicyIssue("qqbot");
   let code = errorCode ?? "";
   if (code === "qq_connect_error" || !(code in QQ_PROBLEMS)) {
     if (/\b4915\b|banned|封禁/i.test(raw)) {
@@ -573,8 +571,14 @@ function platformStatus({ platform, currentProfile, statusData }: BuildImDiagnos
   return statusData?.gateway_platforms?.[key];
 }
 
+const liveConnection = ({ platform, platformInfo, statusData }: BuildImDiagnosticInput, status: ReturnType<typeof platformStatus>) =>
+  platformInfo?.state === "connected" || ((platform === "wecom" || platform === "qqbot") &&
+    statusData?.gateway_running !== false && status?.state === "connected");
+
 export function imPlatformProblem(input: BuildImDiagnosticInput): ImDiagnosticIssue | null {
   const { platform, configured, platformInfo, openPolicyRequiresAllowAll } = input;
+  const status = platformStatus(input);
+  if (liveConnection(input, status)) return null;
   if (platform === "wecom" || platform === "qqbot") {
     const prefix = platform === "wecom" ? "WECOM" : "QQ";
     const value = (key: string) => configured?.[key]?.value?.trim().toLowerCase() ?? "";
@@ -582,8 +586,6 @@ export function imPlatformProblem(input: BuildImDiagnosticInput): ImDiagnosticIs
     const legacyMismatch = openPolicyRequiresAllowAll === undefined && value(`${prefix}_DM_POLICY`) === "open" && !optedIn;
     if (openPolicyRequiresAllowAll || legacyMismatch) return dmPolicyIssue(platform);
   }
-  const status = platformStatus(input);
-  if ((platformInfo?.state ?? status?.state) === "connected") return null;
   const explain = EXPLAINERS[platform];
   if (!explain) return null;
   const problem = explain(platformInfo?.error_code, platformInfo?.error_message);
@@ -595,11 +597,12 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   const platformLabel = IM_PLATFORM_LABELS[input.platform];
   const configured = input.configured ?? {};
   const statusPlatform = platformStatus(input);
+  const live = liveConnection(input, statusPlatform);
   const testMessage = input.testResult?.message ?? textFromUnknownError(input.testError);
   const officialProblem = imPlatformProblem(input);
   const errorMessages = [
     ...[input.beginError, input.pollError, input.applyError, input.stateError].map(textFromUnknownError),
-    input.platformInfo?.state === "connected" || officialProblem ? null : input.platformInfo?.error_message,
+    live || officialProblem ? null : input.platformInfo?.error_message,
     input.testResult?.ok === false ? input.testResult.message : textFromUnknownError(input.testError),
   ].filter(Boolean) as string[];
   const issues: ImDiagnosticIssue[] = [];
@@ -652,7 +655,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
       evidence: statusPlatform.state,
     });
   }
-  if (officialState && officialState !== "connected" && !officialProblem) {
+  if (!live && officialState && officialState !== "connected" && !officialProblem) {
     const stateLabel = platformStateLabel(officialState);
     addIssue(issues, {
       level: officialState === "pending_restart" ? "warn" : "error",
