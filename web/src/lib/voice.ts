@@ -2,10 +2,18 @@ import { AudioSpeakResponse, AudioTranscriptionResponse, ElevenLabsVoicesRespons
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
+import {
+  normalizeAutoTtsMode,
+  type VoiceAutoTtsMode,
+} from "@/lib/voice-config";
 
 const DEFAULT_MAX_RECORDING_SECONDS = 120;
 const MIN_RECORDING_SECONDS = 1;
 const MAX_RECORDING_SECONDS = 600;
+const MAX_AUDITION_TEXT_CHARS = 200;
+
+export const DOUBAO_KERNEL_UPGRADE_NOTICE =
+  "当前内核版本暂未开启豆包实时语音接口，升级内核后即可生效";
 
 const EMOJI_RE = /(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]|[\u{FE0F}\u{200D}]|[\u{E0020}-\u{E007F}])+/gu;
 const FENCED_CODE_RE = /```[\s\S]*?(?:```|$)/g;
@@ -17,6 +25,43 @@ const SOFT_BREAK_RE = /[ \t]*\n[ \t]*/g;
 const THINKING_PREFIX_RE =
   /^\s*(?:\([^\)\n]{1,48}\)\s*)?(?:processing|thinking|reasoning|analyzing|pondering|contemplating|musing|cogitating|ruminating|deliberating|mulling|reflecting|computing|synthesizing|formulating|brainstorming)\.{2,}\s*/i;
 const URL_RE = /\bhttps?:\/\/\S+/gi;
+
+/** Contract Section 3: POST /api/audio/probe (strict keys — no extra fields allowed). */
+export interface AudioProbeRequest {
+  provider: string;
+  capability?: "live" | "stt" | "tts";
+  resourceId?: string;
+  speaker?: string;
+}
+
+export interface AudioProbeResult {
+  ok: boolean;
+  supported: boolean;
+  provider: string;
+  capability: "live" | "stt" | "tts";
+  latencyMs: number | null;
+  detail: string;
+  message?: string | null;
+  resourceId?: string | null;
+  speaker?: string | null;
+  checkedAt: number;
+}
+
+/** Contract Section 4: optional preview override on POST /api/audio/speak. */
+export interface SpeakTextOptions {
+  provider?: string;
+  speaker?: string;
+  resourceId?: string;
+}
+
+const PROBE_DETAIL_MESSAGES: Record<string, string> = {
+  ok: "连接正常",
+  missing_credentials: "尚未配置火山引擎 App ID 或 Access Token，请先填写并保存凭据后再测试。",
+  access_denied: "火山引擎鉴权未通过，请检查 App ID、Access Token 与所选资源 ID 权限。",
+  timeout: "连接火山引擎超时，请检查本机网络或代理设置后重试。",
+  invalid_proxy: "当前网络代理配置无效，请检查代理地址后重试。",
+  connection_failed: "无法连接火山引擎语音服务，请检查网络连通性后重试。",
+};
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -50,10 +95,17 @@ export function voiceMaxRecordingSecondsFromConfig(
   return DEFAULT_MAX_RECORDING_SECONDS;
 }
 
+export function voiceAutoTtsModeFromConfig(
+  config: Record<string, unknown> | undefined | null,
+): VoiceAutoTtsMode {
+  const legacy = nestedValue(config, "voice.auto_tts") === true;
+  return normalizeAutoTtsMode(nestedValue(config, "voice.auto_tts_mode"), legacy);
+}
+
 export function voiceAutoTtsFromConfig(
   config: Record<string, unknown> | undefined | null,
 ): boolean {
-  return nestedValue(config, "voice.auto_tts") === true;
+  return voiceAutoTtsModeFromConfig(config) !== "off";
 }
 
 export function sttEnabledFromConfig(
@@ -122,11 +174,21 @@ export async function transcribeAudioBlob(
   );
 }
 
-export function speakText(text: string, profile?: string | null): Promise<AudioSpeakResponse> {
+export function speakText(
+  text: string,
+  profile?: string | null,
+  options?: SpeakTextOptions,
+): Promise<AudioSpeakResponse> {
   recordFeatureUsed("chat_voice_tts");
+  const payload: Record<string, string> = {
+    text: options?.provider ? text.trim().slice(0, MAX_AUDITION_TEXT_CHARS) : text,
+  };
+  if (options?.provider?.trim()) payload.provider = options.provider.trim();
+  if (options?.speaker?.trim()) payload.speaker = options.speaker.trim();
+  if (options?.resourceId?.trim()) payload.resource_id = options.resourceId.trim();
   return postJSON(
     audioProfilePath("/api/audio/speak", profile),
-    { text },
+    payload,
     AudioSpeakResponse,
   );
 }
@@ -139,6 +201,131 @@ export function getElevenLabsVoices(profile?: string | null): Promise<ElevenLabs
   );
 }
 
+export function extractHttpStatus(error: unknown): number | null {
+  if (error && typeof error === "object" && "status" in error) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number" && Number.isFinite(status)) return status;
+  }
+  const raw = error instanceof Error ? error.message : String(error || "");
+  const match = /\bhttp\s+(\d{3})\b/i.exec(raw);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function isUnsupportedAudioEndpointError(error: unknown): boolean {
+  const status = extractHttpStatus(error);
+  const raw = error instanceof Error ? error.message : String(error || "");
+  const lower = raw.toLowerCase();
+  if (status !== null) {
+    if (status === 404 || status === 405 || status === 501) return true;
+    return lower.includes("unsupported provider") || lower.includes("unknown provider: doubao");
+  }
+  return (
+    lower.includes("method not allowed") ||
+    lower.includes("not implemented") ||
+    lower.includes("unsupported provider") ||
+    lower.includes("unknown provider: doubao")
+  );
+}
+
+export function probeDetailMessage(detail: string | null | undefined, ok: boolean): string {
+  const key = detail?.trim() ?? "";
+  if (key && key in PROBE_DETAIL_MESSAGES) return PROBE_DETAIL_MESSAGES[key]!;
+  if (ok) return PROBE_DETAIL_MESSAGES.ok!;
+  return key || "语音连通性检测失败";
+}
+
+function parseAudioProbePayload(
+  raw: unknown,
+  fallbackProvider: string,
+  capability: "live" | "stt" | "tts",
+  snapshot: { resourceId: string | null; speaker: string | null },
+): AudioProbeResult {
+  const rec = asRecord(raw);
+  const latencyCandidate = rec?.latency_ms ?? rec?.latencyMs;
+  const latencyMs =
+    typeof latencyCandidate === "number" && Number.isFinite(latencyCandidate)
+      ? Math.max(0, Math.round(latencyCandidate))
+      : null;
+  const supported = rec?.supported !== false;
+  const ok = Boolean(rec?.ok) && supported;
+  const provider =
+    typeof rec?.provider === "string" && rec.provider.trim()
+      ? rec.provider.trim()
+      : fallbackProvider;
+  const detailRaw =
+    typeof rec?.detail === "string" && rec.detail.trim()
+      ? rec.detail.trim()
+      : ok
+        ? "ok"
+        : "connection_failed";
+
+  return {
+    ok,
+    supported,
+    provider,
+    capability,
+    latencyMs,
+    detail: detailRaw,
+    message: !supported ? DOUBAO_KERNEL_UPGRADE_NOTICE : probeDetailMessage(detailRaw, ok),
+    resourceId: snapshot.resourceId,
+    speaker: snapshot.speaker,
+    checkedAt: Date.now(),
+  };
+}
+
+export async function probeAudioProvider(
+  request: AudioProbeRequest,
+  profile?: string | null,
+): Promise<AudioProbeResult> {
+  const capability = request.capability ?? "live";
+  const normalizedProvider = request.provider === "doubao-live" ? "doubao" : request.provider;
+  const resourceId = request.resourceId?.trim() || null;
+  const speaker = request.speaker?.trim() || null;
+  const payload: Record<string, string> = {
+    provider: normalizedProvider,
+    capability,
+  };
+  if (resourceId) payload.resource_id = resourceId;
+  if (speaker) payload.speaker = speaker;
+
+  try {
+    const raw = await postJSON<unknown>(
+      audioProfilePath("/api/audio/probe", profile),
+      payload,
+    );
+    return parseAudioProbePayload(raw, normalizedProvider, capability, { resourceId, speaker });
+  } catch (error) {
+    if (isUnsupportedAudioEndpointError(error)) {
+      return {
+        ok: false,
+        supported: false,
+        provider: normalizedProvider,
+        capability,
+        latencyMs: null,
+        detail: "unsupported",
+        message: DOUBAO_KERNEL_UPGRADE_NOTICE,
+        resourceId,
+        speaker,
+        checkedAt: Date.now(),
+      };
+    }
+    return {
+      ok: false,
+      supported: true,
+      provider: normalizedProvider,
+      capability,
+      latencyMs: null,
+      detail: "connection_failed",
+      message: voiceErrorMessage(error, "语音连通性检测失败"),
+      resourceId,
+      speaker,
+      checkedAt: Date.now(),
+    };
+  }
+}
+
 export function isVoiceSetupErrorMessage(message: string): boolean {
   const lower = message.toLowerCase();
   return [
@@ -149,6 +336,8 @@ export function isVoiceSetupErrorMessage(message: string): boolean {
     "openai_api_key",
     "elevenlabs_api_key",
     "xai_api_key",
+    "volcengine_voice_app_id",
+    "volcengine_voice_access_token",
     "no xai credentials",
     "edge-tts",
     "faster-whisper",
@@ -170,11 +359,18 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
   if (lower.includes("no audio was received")) {
     return "语音服务没有返回音频。请确认音色支持当前文本语言（中文可用 zh-CN-XiaoxiaoNeural），然后重试。";
   }
+  if (
+    lower.includes("volcengine_voice_app_id") ||
+    lower.includes("volcengine_voice_access_token") ||
+    lower.includes("missing_credentials")
+  ) {
+    return "豆包语音需要同时配置 App ID 与 Access Token，请先在「语音」设置中完成填写并保存。";
+  }
   if (lower.includes("no stt provider available")) {
-    return "语音识别还没有可用的服务商。请到“语音”设置选择本地识别，或填写 Groq、OpenAI、xAI、ElevenLabs 的 API Key。";
+    return "语音识别还没有可用的服务商。请到“语音”设置选择本地识别，或填写豆包语音、Groq、OpenAI、xAI、ElevenLabs 的密钥。";
   }
   if (lower.includes("no tts provider available")) {
-    return "回复朗读还没有可用的语音合成服务商。请到“语音”设置选择 Edge TTS（需 edge-tts 依赖）、OpenAI、ElevenLabs 或本地 TTS。";
+    return "回复朗读还没有可用的语音合成服务商。请到“语音”设置选择豆包语音、Edge 免费语音（需 edge-tts 依赖）、OpenAI、ElevenLabs 或本地 TTS。";
   }
   if (lower.includes("groq_api_key")) {
     return "Groq 语音识别需要配置 API Key，请到「语音」设置填写。";
@@ -194,7 +390,7 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
   if (lower.includes("faster-whisper") || lower.includes("hermes_local_stt_command")) {
     return "本地语音识别依赖不可用，请安装 faster-whisper、本地 whisper CLI，或到“语音”设置切换云端识别服务商。";
   }
-  if (lower.includes("http 404") || lower.includes("not found")) {
+  if (extractHttpStatus(error) === 404) {
     return "当前内核不支持语音功能，请先更新内核。";
   }
   if (lower.includes("audio recording is empty")) {

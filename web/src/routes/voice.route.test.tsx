@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Provider as JotaiProvider, createStore, getDefaultStore } from "jotai";
@@ -208,8 +209,8 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     );
 
     // Dirty the draft by changing TTS provider before clicking "试听".
-    const openaiButtons = screen.getAllByRole("button", { name: /OpenAI/ });
-    fireEvent.click(openaiButtons[1]!);
+    const ttsGrid = screen.getByTestId("voice-provider-grid-tts");
+    fireEvent.click(within(ttsGrid).getByRole("button", { name: /OpenAI/ }));
 
     fireEvent.click(screen.getByRole("button", { name: "试听" }));
     await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(1));
@@ -297,22 +298,22 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
       </JotaiProvider>,
     );
 
-    // Dirty TTS provider + OPENAI_API_KEY on Profile A and click "试听" (triggers config PUT then env PUT).
-    const openaiButtons = screen.getAllByRole("button", { name: /OpenAI/ });
-    fireEvent.click(openaiButtons[1]!);
+    // Dirty TTS provider + OPENAI_API_KEY on Profile A and click "试听" (triggers env PUT then config PUT).
+    const ttsGrid = screen.getByTestId("voice-provider-grid-tts");
+    fireEvent.click(within(ttsGrid).getByRole("button", { name: /OpenAI/ }));
     fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-profile-a-voice-secret" } });
     fireEvent.click(screen.getByRole("button", { name: "试听" }));
 
     await waitFor(() => expect(mockPutJSON).toHaveBeenCalledTimes(1));
-    expect(mockPutJSON.mock.calls[0]![0]).toBe("/api/config?profile=profile-a");
+    expect(mockPutJSON.mock.calls[0]![0]).toBe("/api/env?profile=profile-a");
 
-    // Soft-switch from Profile A to Profile B while Profile A's config PUT is still in flight.
+    // Soft-switch from Profile A to Profile B while Profile A's env PUT is still in flight.
     await act(async () => {
       advanceProfileSwitchGeneration();
       store.set(activeProfileAtom, "profile-b");
     });
 
-    // Now resolve Profile A's config PUT — Profile A's env key MUST NOT be written to Profile B!
+    // Now resolve Profile A's env PUT — Profile A's config PUT MUST NOT be written to Profile B!
     await act(async () => {
       resolveFirstPut({ ok: true });
       await Promise.resolve();
@@ -320,8 +321,8 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     });
 
     const putUrls = mockPutJSON.mock.calls.map((call) => String(call[0]));
-    expect(putUrls).toEqual(["/api/config?profile=profile-a"]);
-    expect(putUrls.some((url) => url.includes("/api/env"))).toBe(false);
+    expect(putUrls).toEqual(["/api/env?profile=profile-a"]);
+    expect(putUrls.some((url) => url.includes("/api/config"))).toBe(false);
     expect(putUrls.some((url) => url.includes("profile-b"))).toBe(false);
     expect(mockPostJSON).not.toHaveBeenCalled();
   });
@@ -881,8 +882,8 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
 
     // Switch back to OpenAI and type draft, then trigger clear.
-    const openaiBtns = screen.getAllByRole("button", { name: /OpenAI/ });
-    fireEvent.click(openaiBtns[0]!);
+    const sttGrid = screen.getByTestId("voice-provider-grid-stt");
+    fireEvent.click(within(sttGrid).getByRole("button", { name: /OpenAI/ }));
     fireEvent.change(screen.getAllByLabelText("API Key")[0]!, { target: { value: "sk-openai-pending" } });
     fireEvent.click(screen.getByTestId("voice-clear-stt-key"));
 
@@ -898,13 +899,13 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const sttTestBtn = screen.getByRole("button", { name: "测试识别" }) as HTMLButtonElement;
     const xaiProviderBtn = screen.getByRole("button", { name: /xAI Grok STT/ }) as HTMLButtonElement;
     const sttInputPending = screen.getAllByLabelText("API Key")[0] as HTMLInputElement;
-    const autoTtsToggle = screen.getByRole("button", { name: "自动朗读回复" }) as HTMLButtonElement;
+    const autoTtsBtn = screen.getByRole("button", { name: "全部新回复" }) as HTMLButtonElement;
     const maxRecInput = screen.getByLabelText("最长录音时长") as HTMLInputElement;
     expect(ttsTestBtn.disabled).toBe(true);
     expect(sttTestBtn.disabled).toBe(true);
     expect(xaiProviderBtn.disabled).toBe(true);
     expect(sttInputPending.disabled).toBe(true);
-    expect(autoTtsToggle.disabled).toBe(true);
+    expect(autoTtsBtn.disabled).toBe(true);
     expect(maxRecInput.disabled).toBe(true);
     fireEvent.click(ttsTestBtn);
     fireEvent.click(xaiProviderBtn);
@@ -919,5 +920,518 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
 
     await waitFor(() => expect(screen.queryByTestId("voice-clear-stt-key")).toBeNull());
     expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
+  });
+
+  it("H301: saves VOLCENGINE env credentials without leaking redacted masks, shows probe latency receipt, and gracefully degrades on cn.18 404", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const initialConfig = {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    };
+    const initialEnv = {
+      VOLCENGINE_VOICE_APP_ID: {
+        is_set: true,
+        redacted_value: "«redacted:2000...4920»",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+      VOLCENGINE_VOICE_ACCESS_TOKEN: {
+        is_set: true,
+        redacted_value: "«redacted:volc...89ab»",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    };
+    qc.setQueryData(["config", "default"], initialConfig);
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], initialEnv);
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/audio/voice-live/status")) throw new Error("HTTP 404: Not Found");
+      if (path.startsWith("/api/config/schema")) return SCHEMA;
+      if (path.startsWith("/api/config")) return initialConfig;
+      if (path.startsWith("/api/env")) return initialEnv;
+      return {};
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/voice"]}>
+        <JotaiProvider store={store}>
+          <QueryClientProvider client={qc}>
+            <ConfirmProvider>
+              <Routes>
+                <Route path="/voice" element={<VoiceRoute />} />
+                <Route path="/" element={<div data-testid="chat-home-route">CHAT_HOME</div>} />
+              </Routes>
+            </ConfirmProvider>
+          </QueryClientProvider>
+        </JotaiProvider>
+      </MemoryRouter>,
+    );
+
+    // Expand Doubao panel from compact summary
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    expect(screen.getByTestId("doubao-config-drawer")).toBeTruthy();
+    // Legacy cn.18 without engines["doubao-live"] displays gentle downgrade notice
+    expect(await screen.findByTestId("doubao-kernel-downgrade-notice")).toBeTruthy();
+    expect(screen.getByTestId("doubao-kernel-downgrade-notice").textContent).toContain(
+      "当前内核版本暂未开启豆包实时语音接口，升级内核后即可生效",
+    );
+    // Credential statuses never expose raw «redacted:» wrapper
+    expect(screen.getByTestId("doubao-app-id-status").textContent).not.toContain("«redacted:");
+    expect(screen.getByTestId("doubao-token-status").textContent).not.toContain("«redacted:");
+
+    // Pasting redacted sentinels into App ID / Access Token must NEVER write /api/env
+    const appIdInput = screen.getByLabelText("App ID") as HTMLInputElement;
+    const tokenInput = screen.getByLabelText("Access Token") as HTMLInputElement;
+    fireEvent.change(appIdInput, { target: { value: "«redacted:2000...4920»" } });
+    fireEvent.change(tokenInput, { target: { value: "«redacted:***»" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+
+    await waitFor(() => expect(mockPutJSON).toHaveBeenCalledTimes(1));
+    expect(mockPutJSON.mock.calls[0]![0]).toBe("/api/config");
+    expect(mockPutJSON.mock.calls.some((call) => String(call[0]).includes("/api/env"))).toBe(false);
+
+    // Typing real VOLCENGINE_VOICE_APP_ID & VOLCENGINE_VOICE_ACCESS_TOKEN writes each via individual PUT /api/env FIRST, then sparse PUT /api/config
+    mockPutJSON.mockClear();
+    fireEvent.change(appIdInput, { target: { value: "2000184920" } });
+    fireEvent.change(tokenInput, { target: { value: "real-volc-token-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+
+    await waitFor(() => expect(mockPutJSON).toHaveBeenCalledTimes(3));
+    expect(mockPutJSON.mock.calls[0]).toEqual([
+      "/api/env",
+      { key: "VOLCENGINE_VOICE_APP_ID", value: "2000184920" },
+      expect.anything(),
+    ]);
+    expect(mockPutJSON.mock.calls[1]).toEqual([
+      "/api/env",
+      { key: "VOLCENGINE_VOICE_ACCESS_TOKEN", value: "real-volc-token-123" },
+      expect.anything(),
+    ]);
+    expect(mockPutJSON.mock.calls[2]![0]).toBe("/api/config");
+
+    // Connectivity probe returning 404 on legacy cn.18 degrades gracefully without uncaught error
+    mockPostJSON.mockRejectedValueOnce(new Error("HTTP 404: Not Found"));
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+    const receipt404 = await screen.findByTestId("doubao-probe-receipt");
+    expect(receipt404.getAttribute("data-state")).toBe("unsupported");
+    expect(receipt404.textContent).toContain("当前内核版本暂未开启豆包实时语音接口，升级内核后即可生效");
+
+    // Connectivity probe succeeding on new kernel sends strict contract body & renders latency receipt
+    mockPostJSON.mockResolvedValueOnce({
+      ok: true,
+      provider: "doubao",
+      latency_ms: 128,
+      detail: "ok",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+    await waitFor(() => {
+      const okReceipt = screen.getByTestId("doubao-probe-receipt");
+      expect(okReceipt.getAttribute("data-state")).toBe("ok");
+      expect(okReceipt.textContent).toContain("128 ms");
+      expect(okReceipt.textContent).toContain("volc.speech.dialog");
+    });
+    expect(mockPostJSON).toHaveBeenLastCalledWith("/api/audio/probe", {
+      provider: "doubao",
+      capability: "live",
+      resource_id: "volc.speech.dialog",
+      speaker: "zh_female_vv_jupiter_bigtts",
+    });
+
+    // Clicking "进入对话通话" inside Router navigates to chat route
+    fireEvent.click(screen.getByRole("button", { name: "进入对话通话" }));
+    expect(await screen.findByTestId("chat-home-route")).toBeTruthy();
+  });
+
+  it("P1-1 & P1-2: uses sparse PUT /api/config, writes .env before config, and reports partial failure cleanly without tearing config", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const fullConfig = {
+      model: { default: "claude-opus-5-5" },
+      terminal: { backend: "docker" },
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    };
+    qc.setQueryData(["config", "default"], fullConfig);
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], {});
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/audio/voice-live/status")) {
+        return { ok: true, engines: { "doubao-live": { available: false } } };
+      }
+      if (path.startsWith("/api/config/schema")) return SCHEMA;
+      if (path.startsWith("/api/config")) return fullConfig;
+      if (path.startsWith("/api/env")) return {};
+      return {};
+    });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    fireEvent.change(screen.getByLabelText("App ID"), { target: { value: "2000184920" } });
+    fireEvent.change(screen.getByLabelText("Access Token"), { target: { value: "tok-fail-second" } });
+
+    // Case 1: 1st env write succeeds, 2nd env write fails -> config PUT must NOT run, 1st draft cleared
+    mockPutJSON
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error("HTTP 500: env disk full"));
+
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(mockPutJSON).toHaveBeenCalledTimes(2));
+    expect(mockPutJSON.mock.calls[0]![0]).toBe("/api/env");
+    expect(mockPutJSON.mock.calls[1]![0]).toBe("/api/env");
+    expect(mockPutJSON.mock.calls.some((call) => String(call[0]).includes("/api/config"))).toBe(false);
+    expect(await screen.findByText(/配置尚未更改/)).toBeTruthy();
+    // Already-saved App ID draft is cleared; failed token remains so user can retry
+    expect((screen.getByLabelText("App ID") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Access Token") as HTMLInputElement).value).toBe("tok-fail-second");
+
+    // Case 2: Retry succeeds -> env written FIRST, sparse config patch SECOND (no model/terminal keys)
+    mockPutJSON.mockReset().mockResolvedValue({ ok: true });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(mockPutJSON).toHaveBeenCalledTimes(2));
+    expect(mockPutJSON.mock.calls[0]![0]).toBe("/api/env");
+    expect(mockPutJSON.mock.calls[1]![0]).toBe("/api/config");
+    const sentBody = mockPutJSON.mock.calls[1]![1] as { config: Record<string, unknown> };
+    expect(sentBody.config).not.toHaveProperty("model");
+    expect(sentBody.config).not.toHaveProperty("terminal");
+    // R2 P1-1: saving Doubao App ID + Token on a fresh profile (no prior voice_chat_mode) persists voice_chat_mode: "doubao-live"
+    expect((sentBody.config.voice as Record<string, unknown>).voice_chat_mode).toBe("doubao-live");
+    expect((sentBody.config.voice as Record<string, unknown>).doubao_live).toMatchObject({
+      resource_id: "volc.speech.dialog",
+      speaker: "zh_female_vv_jupiter_bigtts",
+    });
+  });
+
+  it("P1-4, P1-5, P1-6, P1-7 & P2: distinguishes 500 status error with retry, handles DELETE 404 idempotently, keeps probe/audition non-persisting, resets stale probe on edits/clear, drops 422 non-Doubao probe button, clears revealed secrets on collapse, allows clearing model, and disables unified toggle on legacy cn.18", async () => {
+    const pauseSpy = vi.fn();
+    const playSpy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      "Audio",
+      class MockAudio {
+        src = "";
+        play = playSpy;
+        pause = pauseSpy;
+      },
+    );
+
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const doubaoConfig = {
+      stt: { enabled: true, provider: "volcengine", doubao: { resource_id: "volc.custom.asr" } },
+      tts: { provider: "volcengine", doubao: { resource_id: "volc.service_type.10029", speaker: "custom_tts_speaker" } },
+      voice: {
+        voice_chat_mode: "doubao-live",
+        auto_tts: false,
+        max_recording_seconds: 120,
+        doubao_live: {
+          resource_id: "volc.speech.dialog",
+          speaker: "zh_female_vv_jupiter_bigtts",
+          model: "1.2.1.1",
+        },
+      },
+    };
+    const doubaoEnv = {
+      VOLCENGINE_VOICE_APP_ID: {
+        is_set: true,
+        redacted_value: "«redacted:2000...4920»",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+      VOLCENGINE_VOICE_ACCESS_TOKEN: {
+        is_set: true,
+        redacted_value: "«redacted:volc...89ab»",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    };
+    qc.setQueryData(["config", "default"], doubaoConfig);
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], doubaoEnv);
+
+    let statusCall = 0;
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/audio/voice-live/status")) {
+        statusCall += 1;
+        if (statusCall === 1) throw new Error("HTTP 500: temporary upstream failure");
+        return {
+          ok: true,
+          engines: { "doubao-live": { available: true } },
+        };
+      }
+      if (path.startsWith("/api/config/schema")) return SCHEMA;
+      if (path.startsWith("/api/config")) return doubaoConfig;
+      if (path.startsWith("/api/env")) return doubaoEnv;
+      return {};
+    });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    // P2-12: subtitle normalizes "volcengine" alias to "豆包语音"
+    expect(screen.getByText(/语音识别：豆包语音/)).toBeTruthy();
+    expect(screen.getByText(/回复朗读：豆包语音/)).toBeTruthy();
+
+    // P2-12: custom stt.doubao.resource_id & tts.doubao.speaker render fallback <option>
+    expect(
+      (document.getElementById("voice-field-stt.doubao.resource_id") as HTMLSelectElement).value,
+    ).toBe("volc.custom.asr");
+    expect(
+      (document.getElementById("voice-field-tts.doubao.speaker") as HTMLSelectElement).value,
+    ).toBe("custom_tts_speaker");
+
+    // P1-4: HTTP 500 on voice-live/status renders retry alert and does NOT show legacy downgrade notice
+    const statusErr = await screen.findByTestId("voice-live-status-error");
+    expect(statusErr).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    expect(screen.queryByTestId("doubao-kernel-downgrade-notice")).toBeNull();
+
+    // Clicking retry succeeds and clears the 500 error banner
+    fireEvent.click(within(statusErr).getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByTestId("voice-live-status-error")).toBeNull());
+
+    // P2-9: Doubao model input can be cleared to ""
+    const modelInput = screen.getByLabelText("实时模型版本") as HTMLInputElement;
+    fireEvent.change(modelInput, { target: { value: "" } });
+    expect(modelInput.value).toBe("");
+
+    // P1-5 & P1-6: Change Doubao speaker (unsaved), probe -> NO PUT /api/config, receipt shows new speaker, changing speaker resets receipt!
+    const speakerSelect = screen.getByLabelText("实时通话音色") as HTMLSelectElement;
+    fireEvent.change(speakerSelect, { target: { value: "zh_female_xiaohe_jupiter_bigtts" } });
+    mockPostJSON.mockResolvedValueOnce({ ok: true, provider: "doubao", latency_ms: 88, detail: "ok" });
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+
+    await waitFor(() => {
+      const receipt = screen.getByTestId("doubao-probe-receipt");
+      expect(receipt.getAttribute("data-state")).toBe("ok");
+      expect(receipt.textContent).toContain("小何");
+    });
+    expect(mockPutJSON).not.toHaveBeenCalled();
+
+    // Changing speaker immediately invalidates stale receipt
+    fireEvent.change(speakerSelect, { target: { value: "zh_male_yunzhou_jupiter_bigtts" } });
+    expect(screen.queryByTestId("doubao-probe-receipt")).toBeNull();
+
+    // R2 P1-2: if speaker changes while a probe request is STILL in flight, the stale response must be discarded
+    let resolveStaleProbe!: (val: { ok: boolean; provider: string; latency_ms: number; detail: string }) => void;
+    mockPostJSON.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveStaleProbe = resolve; }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+    await waitFor(() =>
+      expect(mockPostJSON.mock.calls.filter((c) => String(c[0]).includes("/api/audio/probe")).length).toBe(2),
+    );
+    // Change speaker mid-flight -> resetProbe bumps probeSeqRef and clears probing state
+    fireEvent.change(speakerSelect, { target: { value: "zh_male_xiaotian_jupiter_bigtts" } });
+    await act(async () => {
+      resolveStaleProbe({ ok: true, provider: "doubao", latency_ms: 77, detail: "ok" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("doubao-probe-receipt")).toBeNull();
+    expect(screen.queryByText(/77 ms/)).toBeNull();
+
+    // P1-5: Doubao audition with unsaved speaker does NOT silently write /api/config, and rapid double-click triggers only one request (no overlapping audio)
+    let resolveAudition!: (val: { ok: boolean; provider: string; mime_type: string; data_url: string }) => void;
+    mockPostJSON.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAudition = resolve; }),
+    );
+    const auditionBtn = screen.getByRole("button", { name: "试听音色" });
+    fireEvent.click(auditionBtn);
+    fireEvent.click(auditionBtn);
+    await waitFor(() =>
+      expect(mockPostJSON.mock.calls.filter((c) => String(c[0]).includes("/api/audio/speak")).length).toBe(1),
+    );
+    await act(async () => {
+      resolveAudition({
+        ok: true,
+        provider: "doubao-live",
+        mime_type: "audio/wav",
+        data_url: "data:audio/wav;base64,AAA",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(1));
+    expect(mockPutJSON).not.toHaveBeenCalled();
+
+    // Starting TTS audition stops previous playing audio before playing new audio
+    mockPostJSON.mockResolvedValueOnce({
+      ok: true,
+      provider: "doubao",
+      mime_type: "audio/mpeg",
+      data_url: "data:audio/mpeg;base64,BBB",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "试听" }));
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2));
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(mockPutJSON).not.toHaveBeenCalled();
+
+    // P1-7: Double-clicking eye reveal calls reveal only once; collapsing drawer clears revealed plaintext
+    let resolveReveal!: (val: { key: string; value: string }) => void;
+    mockPostJSON.mockImplementationOnce(
+      () => new Promise<{ key: string; value: string }>((resolve) => { resolveReveal = resolve; }),
+    );
+    const revealTokenBtn = screen.getByRole("button", { name: "显示或隐藏令牌" });
+    fireEvent.click(revealTokenBtn);
+    fireEvent.click(revealTokenBtn);
+    await waitFor(() =>
+      expect(
+        mockPostJSON.mock.calls.filter((call) => String(call[0]).includes("/api/env/reveal")).length,
+      ).toBe(1),
+    );
+    await act(async () => {
+      resolveReveal({ key: "VOLCENGINE_VOICE_ACCESS_TOKEN", value: "plain-secret-val" });
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId("doubao-revealed-token")).toBeTruthy();
+
+    // Collapse & re-expand -> revealed token MUST be wiped
+    fireEvent.click(screen.getByRole("button", { name: "收起配置" }));
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    expect(screen.queryByTestId("doubao-revealed-token")).toBeNull();
+
+    // P1-4: DELETE /api/env returning HTTP 404 is treated idempotently (never says "当前内核不支持语音功能")
+    mockDeleteJSON.mockRejectedValueOnce(new Error("HTTP 404: key not found"));
+    fireEvent.click(screen.getByTestId("voice-clear-doubao-key"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /确认清除/ }));
+    await waitFor(() => expect(mockDeleteJSON).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/已不存在，状态已刷新/)).toBeTruthy();
+    expect(screen.queryByText(/当前内核不支持语音功能/)).toBeNull();
+
+    // P1-6: Selecting OpenAI live provider does NOT render a 422-guaranteed probe button
+    const liveGrid = screen.getByTestId("voice-provider-grid-live");
+    fireEvent.click(within(liveGrid).getByRole("button", { name: /OpenAI/ }));
+    const otherDrawer = screen.getByTestId("other-live-drawer");
+    expect(within(otherDrawer).queryByRole("button", { name: /测试连接/ })).toBeNull();
+  });
+
+  it("R3: entering unsaved Doubao App ID + Access Token and clicking probe immediately saves .env, sends /api/audio/probe, renders receipt, and never calls PUT /api/config", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const freshConfig = {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    };
+    let savedEnvState: Record<string, { is_set: boolean; redacted_value: string; description: string; url: null; category: string; is_password: boolean; tools: string[]; advanced: boolean }> = {};
+    qc.setQueryData(["config", "default"], freshConfig);
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], savedEnvState);
+
+    mockPutJSON.mockImplementation(async (path: string, body: unknown) => {
+      // Simulate real async network round-trip so React flushes setDraft/env invalidation effects mid-probe.
+      await new Promise((resolve) => window.setTimeout(resolve, 15));
+      if (path.startsWith("/api/env")) {
+        const { key, value } = body as { key: string; value: string };
+        savedEnvState = {
+          ...savedEnvState,
+          [key]: {
+            is_set: true,
+            redacted_value: `«redacted:${value.slice(0, 4)}...${value.slice(-4)}»`,
+            description: "",
+            url: null,
+            category: "provider",
+            is_password: true,
+            tools: [],
+            advanced: false,
+          },
+        };
+      }
+      return { ok: true };
+    });
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/audio/voice-live/status")) {
+        return { ok: true, engines: { "doubao-live": { available: Object.keys(savedEnvState).length === 2 } } };
+      }
+      if (path.startsWith("/api/config/schema")) return SCHEMA;
+      if (path.startsWith("/api/config")) return freshConfig;
+      if (path.startsWith("/api/env")) return savedEnvState;
+      return {};
+    });
+    mockPostJSON.mockImplementationOnce(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 15));
+      return {
+        ok: true,
+        provider: "doubao",
+        latency_ms: 112,
+        detail: "ok",
+      };
+    });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    fireEvent.change(screen.getByLabelText("App ID"), { target: { value: "2000184920" } });
+    fireEvent.change(screen.getByLabelText("Access Token"), { target: { value: "volc-secret-9876" } });
+
+    // Click probe directly WITHOUT clicking "保存配置" first
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+
+    await waitFor(() => {
+      const receipt = screen.getByTestId("doubao-probe-receipt");
+      expect(receipt.getAttribute("data-state")).toBe("ok");
+      expect(receipt.textContent).toContain("112 ms");
+    });
+
+    // Must have persisted both .env keys via PUT /api/env, called POST /api/audio/probe, and NEVER called PUT /api/config
+    expect(mockPutJSON.mock.calls.map((c) => [c[0], (c[1] as { key?: string })?.key])).toEqual([
+      ["/api/env", "VOLCENGINE_VOICE_APP_ID"],
+      ["/api/env", "VOLCENGINE_VOICE_ACCESS_TOKEN"],
+    ]);
+    expect(mockPostJSON).toHaveBeenCalledWith("/api/audio/probe", {
+      provider: "doubao",
+      capability: "live",
+      resource_id: "volc.speech.dialog",
+      speaker: "zh_female_vv_jupiter_bigtts",
+    });
+    expect(mockPutJSON.mock.calls.some((c) => String(c[0]).includes("/api/config"))).toBe(false);
   });
 });

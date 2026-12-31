@@ -1,0 +1,325 @@
+.dock {
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-xl);
+  background: var(--h-bg-pane);
+  overflow: hidden;
+  font-family: var(--h-font-cn);
+  min-width: 0;
+}
+
+.main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.statePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--h-button-height-sm);
+  padding: 0 12px;
+  border-radius: var(--h-radius-pill);
+  font-size: var(--h-font-size-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.statePill[data-phase="listening"] {
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+  border-color: var(--h-ok-border);
+}
+
+.statePill[data-phase="thinking"],
+.statePill[data-phase="connecting"] {
+  background: var(--h-info-soft);
+  color: var(--h-info);
+  border-color: var(--h-info-border);
+}
+
+.statePill[data-phase="speaking"] {
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  border-color: var(--h-accent);
+}
+
+.statePill[data-phase="muted"] {
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+  border-color: var(--h-warn-border);
+}
+
+.stateDot {
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.waveBar {
+  width: 0;
+  height: 100%;
+  border-left: 3px solid var(--h-text-3);
+  border-radius: var(--h-radius-pill);
+  transform-origin: center;
+  transition: transform 0.14s ease, border-color 0.16s ease;
+}
+
+.dock[data-phase="listening"] .waveBar {
+  border-left-color: var(--h-ok-dot);
+}
+
+.dock[data-phase="thinking"] .waveBar,
+.dock[data-phase="connecting"] .waveBar {
+  border-left-color: var(--h-info);
+}
+
+.dock[data-phase="speaking"] .waveBar {
+  border-left-color: var(--h-text);
+}
+
+.dock[data-phase="muted"] .waveBar {
+  border-left-color: var(--h-text-4);
+}
+
+.meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 120px;
+}
+
+.metaTop {
+  font-size: var(--h-font-size-sm);
+  font-weight: 500;
+  color: var(--h-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.metaSub {
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ctrlBtn {
+  appearance: none;
+  height: var(--h-button-height-md);
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: inherit;
+  font-size: var(--h-font-size-sm);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.ctrlBtn:hover:not(:disabled) {
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+  border-color: var(--h-line-strong);
+}
+
+.ctrlBtn[data-active="true"] {
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+}
+
+.ctrlBtn[data-warn="true"] {
+  border-color: var(--h-warn-border);
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+}
+
+.ctrlBtn[data-emphasis="true"] {
+  border-color: var(--h-accent);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+}
+
+.ctrlBtn[data-danger="true"] {
+  border-color: var(--h-err-border);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.ctrlBtn:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.captionDrawer {
+  border-top: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  padding: 12px 16px;
+  display: grid;
+  gap: 8px;
+}
+
+.captionDrawer[data-collapsed="true"] {
+  display: none;
+}
+
+.captionLine {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: var(--h-font-size-sm);
+  line-height: var(--h-line-height-normal);
+}
+
+.captionSpeaker {
+  font-size: var(--h-font-size-xs);
+  font-weight: 600;
+  color: var(--h-text-3);
+  white-space: nowrap;
+}
+
+.captionText {
+  color: var(--h-text-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.captionStrong {
+  color: var(--h-text);
+  font-weight: 500;
+}
+
+.captionCursor {
+  display: inline-block;
+  width: 0;
+  height: 12px;
+  margin-left: 4px;
+  border-left: 2px solid var(--h-ok-dot);
+  vertical-align: middle;
+  animation: liveCursorBlink 1s steps(2, start) infinite;
+}
+
+@keyframes liveCursorBlink {
+  to {
+    opacity: 0;
+  }
+}
+
+.noticeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+  font-family: var(--h-font-cn);
+  font-size: var(--h-font-size-sm);
+  color: var(--h-text-2);
+  min-width: 0;
+}
+
+.noticeBar[data-tone="warn"] {
+  border-color: var(--h-warn-border);
+  background: var(--h-warn-soft);
+  color: var(--h-text);
+}
+
+.noticeBar[data-tone="danger"] {
+  border-color: var(--h-err-border);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.noticeText {
+  min-width: 0;
+  flex: 1 1 200px;
+  line-height: var(--h-line-height-normal);
+}
+
+.redialBtn {
+  appearance: none;
+  height: var(--h-button-height-sm);
+  padding: 0 12px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: inherit;
+  font-size: var(--h-font-size-sm);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.redialBtn:hover {
+  background: var(--h-fill-subtle);
+}
+
+@media (max-width: 720px) {
+  .main {
+    padding: 12px;
+  }
+
+  .captionDrawer {
+    padding: 12px;
+  }
+
+  .controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
