@@ -1,3 +1,5 @@
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { WidthPreviewPhase } from "../panel-resize";
 import type { PreviewPanel } from "@/lib/preview-rail";
 import {
   MOVE_EASE_LINEAR_CSS,
@@ -46,7 +48,7 @@ export interface RailMotionState {
   displayedPanel: PreviewPanel | null;
   /** Width locked on the inner pane during closing so content never squishes or reflows. */
   lockedWidth: number | null;
-  /** Symmetric open/close/resize transition duration (ms) from `railMoveDurationMs`. */
+  /** Symmetric open/close animation duration (ms) from `railMoveDurationMs`. */
   durationMs: number;
   /** Suppresses transition for one commit on session switches so panels snap to their saved state. */
   snap: boolean;
@@ -117,7 +119,7 @@ export function reduceRailMotionState(
   }
 
   // User closed the rail (from open or reversing mid-open).
-  // Keep displayedPanel and lock inner width until transitionend settles to "closed",
+  // Keep displayedPanel and lock inner width until the slide settles to "closed",
   // unless reducedMotion or a mutually exclusive right pane (instantClose) requires zero-frame handoff.
   if (prev.open && !input.open) {
     const durationMs = railMoveDurationMs(input.targetWidth);
@@ -186,4 +188,142 @@ export function settleRailMotionState(prev: RailMotionState): RailMotionState {
     };
   }
   return prev;
+}
+
+const MOVE_SAMPLES = Array.from({ length: 29 }, (_, i) => moveAt(i / 28));
+
+function slideFrames(from: number, to: number): Keyframe[] {
+  return MOVE_SAMPLES.map((progress) => ({
+    transform: `translate3d(${from + (to - from) * progress}px, 0, 0)`,
+  }));
+}
+
+// Dragging updates only the two width declarations, the flex reservation
+// and the breakpoint flags. No React updates are needed until release.
+export function previewRailWidth(
+  shell: HTMLElement | null,
+  panel: HTMLElement | null,
+  width: number,
+  phase: WidthPreviewPhase,
+) {
+  if (!shell) return;
+  if (phase === "cancel" || phase === "commit") {
+    delete shell.dataset.resizing;
+    if (panel) delete panel.dataset.resizing;
+  }
+  if (!panel) return;
+  if (phase === "start") {
+    shell.dataset.resizing = panel.dataset.resizing = "true";
+    return;
+  }
+  const px = `${width}px`;
+  shell.style.width = panel.style.width = px;
+  shell.style.flexBasis = shell.dataset.state === "open" && !shell.dataset.overlay ? px : "0px";
+  if (width >= 700 && !shell.dataset.overlay) panel.dataset.wide = "true";
+  else delete panel.dataset.wide;
+  if (width < 420) panel.dataset.compact = "true";
+  else delete panel.dataset.compact;
+}
+
+interface RailMotionOptions extends Omit<RailMotionInput, "reducedMotion"> {
+  panelRef: RefObject<HTMLElement | null>;
+  isOverlay: boolean;
+  snap: boolean;
+  cancelResize: () => void;
+}
+
+export function useRailMotion(options: RailMotionOptions) {
+  const { panelRef, isOverlay, cancelResize, targetWidth } = options;
+  const [prev, setMotion] = useState(() => createInitialRailMotionState(options));
+  const reduced = prefersReducedMotion();
+  const motion = reduceRailMotionState(prev, { ...options, reducedMotion: reduced });
+  if (motion !== prev) setMotion(motion);
+
+  const { phase, durationMs, sessionId } = motion;
+  const snap = motion.snap || options.snap;
+  const innerWidth = motion.lockedWidth ?? targetWidth;
+  // Reserve the full split column immediately on opening. On closing
+  // the shell becomes absolute and the chat immediately gets its space back.
+  const shellStyle = {
+    width: phase === "closed" ? 0 : innerWidth,
+    flexBasis: motion.open && !isOverlay ? innerWidth : 0,
+  };
+
+  // Do not let a drag from a previous room, breakpoint or hidden pane
+  // overwrite the layout that was just committed.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel?.dataset.resizing) {
+      cancelResize();
+      previewRailWidth(panel.parentElement, panel, innerWidth, "cancel");
+    } else if (phase === "closed") {
+      cancelResize();
+    }
+  }, [cancelResize, panelRef, phase, innerWidth, sessionId, isOverlay]);
+
+  useEffect(() => {
+    if (!motion.snap) return;
+    const clear = () => setMotion((cur) => cur.snap ? { ...cur, snap: false } : cur);
+    if (typeof window.requestAnimationFrame !== "function") return clear();
+    const id = window.requestAnimationFrame(clear);
+    return () => window.cancelAnimationFrame(id);
+  }, [motion.snap, sessionId]);
+
+  const runId = useRef(0);
+  const interrupted = useRef<{ panel: HTMLElement; visible: number } | null>(null);
+  useLayoutEffect(() => {
+    const previous = interrupted.current;
+    interrupted.current = null;
+    if (phase !== "opening" && phase !== "closing") return;
+    const panel = panelRef.current;
+    const run = ++runId.current;
+    let done = false;
+    const finish = () => {
+      if (done || runId.current !== run) return;
+      done = true;
+      setMotion((cur) => cur.sessionId === sessionId && cur.phase === phase
+        ? settleRailMotionState(cur) : cur);
+    };
+    if (!panel || snap || reduced || !innerWidth || typeof panel.animate !== "function") {
+      return finish();
+    }
+
+    const from = previous?.panel === panel
+      ? Math.max(0, Math.min(innerWidth, innerWidth - previous.visible))
+      : phase === "opening" ? innerWidth : 0;
+    const to = phase === "opening" ? 0 : innerWidth;
+    const duration = durationMs * Math.abs(to - from) / innerWidth;
+    if (duration < 1) return finish();
+
+    // Explicit transform samples let WebKit hand the whole curve to the
+    // compositor without CSS linear() support or a JS frame loop.
+    let animation: Animation;
+    try {
+      animation = panel.animate(slideFrames(from, to), { duration, easing: "linear", fill: "both" });
+    } catch {
+      return finish();
+    }
+    animation.onfinish = finish;
+    animation.oncancel = finish;
+    const timeout = window.setTimeout(finish, duration + RAIL_MOVE_FALLBACK_BUFFER_MS);
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    media?.addEventListener?.("change", finish);
+    return () => {
+      ++runId.current;
+      window.clearTimeout(timeout);
+      media?.removeEventListener?.("change", finish);
+      // Take the only live transform reading before cancelling the old run.
+      // Preserve the visible edge if the incoming tab has a different width.
+      if (!done && panel.isConnected && typeof DOMMatrix === "function") {
+        const transform = getComputedStyle(panel).transform;
+        if (transform && transform !== "none") {
+          interrupted.current = { panel, visible: innerWidth - new DOMMatrix(transform).m41 };
+        }
+      }
+      animation.onfinish = animation.oncancel = null;
+      animation.cancel();
+    };
+  }, [panelRef, phase, innerWidth, durationMs, sessionId, snap, reduced]);
+
+  return { motion, innerWidth, shellStyle, snap };
 }

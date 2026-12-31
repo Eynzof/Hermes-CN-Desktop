@@ -8,7 +8,7 @@
   min-height: 0;
   display: flex;
   flex-direction: row;
-  overflow: hidden;
+  overflow: clip;
   background: var(--h-bg-canvas);
   font-family: var(--h-font-cn);
 }
@@ -20,7 +20,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: clip;
 }
 
 .center {
@@ -39,7 +39,7 @@
   gap: 8px;
 }
 
-/* 对齐单聊 ChatFrostedHeader 的通栏毛玻璃顶栏：群名、调度切换胶囊、轮次预算与粘性成员胶囊条。 */
+/* 与单聊顶栏共用画布渐变，避免滚动时在成员栏背后实时采样。 */
 .frostedHeader {
   position: absolute;
   top: 0;
@@ -57,15 +57,10 @@
   background: linear-gradient(
     to bottom,
     var(--h-bg-canvas) 0%,
-    var(--h-bg-canvas) 76%,
-    color-mix(in srgb, var(--h-bg-canvas) 82%, transparent) 86%,
-    color-mix(in srgb, var(--h-bg-canvas) 32%, transparent) 94%,
+    color-mix(in srgb, var(--h-bg-canvas) 94%, transparent) 58%,
+    color-mix(in srgb, var(--h-bg-canvas) 45%, transparent) 82%,
     transparent 100%
   );
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  -webkit-mask-image: linear-gradient(to bottom, var(--h-bg-canvas) 0%, var(--h-bg-canvas) 84%, transparent 100%);
-  mask-image: linear-gradient(to bottom, var(--h-bg-canvas) 0%, var(--h-bg-canvas) 84%, transparent 100%);
 }
 
 .headerTop {
@@ -80,7 +75,6 @@
   gap: 12px;
   pointer-events: auto;
   -webkit-app-region: drag;
-  transition: padding-right var(--h-rail-move-duration, 350ms) var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1));
 }
 
 .frostedHeader[data-right-pane-open="true"] .headerTop {
@@ -411,9 +405,6 @@
   .memberChip[data-phase="working"] .dot,
   .roundDot {
     animation: none;
-  }
-  .headerTop {
-    transition: none;
   }
 }
 

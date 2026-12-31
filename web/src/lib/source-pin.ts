@@ -1,4 +1,4 @@
-import { readUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 
 const PINNED_SOURCES_KEY = "hermes-cn-ui.pinnedSources";
 const PINNED_CHANGED_EVENT = "hermes-cn-ui.pinnedSources.changed";
@@ -32,7 +32,7 @@ export function togglePinnedSource(key: string): Set<string> {
 
 export function subscribePinnedSourcesChange(listener: () => void): () => void {
   window.addEventListener(PINNED_CHANGED_EVENT, listener);
-  const unsubscribe = subscribeUiStore(listener);
+  const unsubscribe = subscribeUiKey(PINNED_SOURCES_KEY, listener);
   return () => {
     window.removeEventListener(PINNED_CHANGED_EVENT, listener);
     unsubscribe();

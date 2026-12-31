@@ -30,15 +30,18 @@
   width: 100%;
   overflow: hidden;
   border-radius: var(--h-radius-md);
+  contain: layout style;
 }
 
 .rowSlide {
   width: 100%;
-  transform: translateX(0);
   opacity: 1;
   transition:
     transform var(--h-duration-slow) var(--h-ease-standard),
     opacity var(--h-duration-normal) var(--h-ease-standard);
+}
+
+.rowCollapseWrap[data-archive-phase] .rowSlide {
   will-change: transform, opacity;
 }
 
@@ -46,6 +49,7 @@
   transform: translateX(-100%);
   opacity: 0;
   pointer-events: none;
+  will-change: transform, opacity;
 }
 
 /* ── In-place Archive Countdown Undo Tray (Monoid-aligned) ────────────────── */

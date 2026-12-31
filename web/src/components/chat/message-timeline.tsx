@@ -42,13 +42,16 @@ import {
   TIMELINE_WINDOW_INITIAL_SIZE,
   TIMELINE_WINDOW_RETRIM_THRESHOLD,
   TIMELINE_WINDOW_TOP_TRIGGER_PX,
+  capturePrependAnchor,
   clampWindowStart,
   computeInitialWindowStart,
+  computePrependScrollTarget,
   computeSessionWindowKey,
   expandWindowByStep,
   expandWindowToIncludeIndex,
   findEarliestHiddenMatchIndex,
   shouldRetrimOnReturnToLatest,
+  type PrependScrollAnchor,
 } from "./timeline/timeline-window";
 
 export type { TimelineMessageActionsProps } from "./timeline/message-bubble";
@@ -170,7 +173,7 @@ export function MessageTimeline({
   const messagesRef = useRef<HTMLDivElement>(null);
   const autoTtsSeenRef = useRef<Set<string>>(new Set());
   const autoTtsSessionKeyRef = useRef<string | undefined>(undefined);
-  const pendingScrollRestoreRef = useRef<{ scrollHeight: number; scrollTop: number; detach: boolean } | null>(null);
+  const pendingScrollRestoreRef = useRef<PrependScrollAnchor | null>(null);
   const pendingTurnJumpRef = useRef<{ id: string; behavior: ScrollBehavior } | null>(null);
   const activeTurnStoreRef = useRef<ActiveTurnStore | null>(null);
   if (!activeTurnStoreRef.current) {
@@ -300,20 +303,16 @@ export function MessageTimeline({
     explicitUnreadMessageId: explicitUnreadDividerMessageId,
   });
 
-  // 顶部扩窗或服务端前插更早历史后，在绘制前按新增高度差精确回补 scrollTop，避免画面跳动。
+  // 顶部扩窗或服务端前插更早历史后，在绘制前按可见锚点漂移精确回补 scrollTop（保留期间滚动，避免回弹）。
   useIsomorphicLayoutEffect(() => {
     const restore = pendingScrollRestoreRef.current;
     if (!restore) return;
     const container = containerRef.current;
-    if (!container) {
-      pendingScrollRestoreRef.current = null;
-      return;
-    }
-    const deltaHeight = container.scrollHeight - restore.scrollHeight;
-    if (deltaHeight > 0) {
-      pendingScrollRestoreRef.current = null;
-      syncScrollTop(restore.scrollTop + deltaHeight, restore.detach);
-    }
+    if (!container) { pendingScrollRestoreRef.current = null; return; }
+    const plan = computePrependScrollTarget(container, messagesRef.current, restore);
+    if (!plan) return;
+    pendingScrollRestoreRef.current = null;
+    if (Math.abs(plan.nextScrollTop - container.scrollTop) > 0.5) syncScrollTop(plan.nextScrollTop, restore.detach);
   }, [mountedWindowStart, visibleMessages.length, syncScrollTop]);
 
   const [earlierStatus, setEarlierStatus] = useState<"idle" | "pending" | "failed">("idle");
@@ -329,7 +328,7 @@ export function MessageTimeline({
     if (!mountedWindowStart && (!hasServerOlder || isLoadingOlderFromServer || olderRequest.current)) return;
     const container = containerRef.current;
     if (container && !pendingScrollRestoreRef.current) {
-      pendingScrollRestoreRef.current = { scrollHeight: container.scrollHeight, scrollTop: container.scrollTop, detach };
+      pendingScrollRestoreRef.current = capturePrependAnchor(container, messagesRef.current, detach);
     }
     if (mountedWindowStart > 0) {
       const start = expandWindowByStep(mountedWindowStart, windowStep);
@@ -592,9 +591,10 @@ export function MessageTimeline({
 
   const handleContainerScroll = useCallback(() => {
     if (!active) return;
+    const container = containerRef.current;
+    if (container && pendingScrollRestoreRef.current) pendingScrollRestoreRef.current.liveScrollTop = container.scrollTop;
     onScroll();
     readAnchor.recordScrollAnchor();
-    const container = containerRef.current;
     if (
       container &&
       showLoadEarlierBar && !earlierError &&
@@ -727,11 +727,11 @@ export function MessageTimeline({
                   <MessageBubble
                     sessionId={sessionId} profile={profile} message={message} messageIndex={index}
                     isLatestAssistant={isLatestAssistant} isLatestError={isErrorNotice ? isLast : undefined} errorRepeatCount={meta?.repeatCount}
-                    turnStartedAt={isLast || isStreamingTarget ? turnStartedAt : undefined}
+                    turnStartedAt={active && (isLast || isStreamingTarget) ? turnStartedAt : undefined}
                     sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
                     progressModel={isLast || isStreamingTarget ? progressModel : undefined}
                     liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
-                    retryWait={isStreamingTarget ? retryWait : undefined}
+                    retryWait={active && isStreamingTarget ? retryWait : undefined}
                     onRetryNow={isStreamingTarget ? onRetryNow : undefined}
                     speech={speechControls} onRetry={isLast && isErrorNotice ? onRetryError : undefined}
                     onCompress={isLast && isErrorNotice && !compressDisabled ? onCompress : undefined}

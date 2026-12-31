@@ -64,6 +64,9 @@ describe("SessionStatusIcon", () => {
     expect(btn.getAttribute("data-session-status")).toBe("completed");
     expect(btn.getAttribute("data-archive-action")).toBe("true");
     expect(btn.getAttribute("data-status")).toBeNull();
+    // Completed state renders both green checkmark glyph and hover-archive glyph layers
+    expect(btn.querySelectorAll("svg")).toHaveLength(2);
+    expect(btn.querySelector('path[d="M6.8 10.2L9.05 12.45L13.35 7.85"]')).not.toBeNull();
 
     fireEvent.click(btn);
     expect(onArchive).toHaveBeenCalledTimes(1);
@@ -117,6 +120,20 @@ describe("SessionStatusIcon", () => {
     expect(iconCss).toContain("animation: sessionStatusSpin 3.2s linear infinite;");
     expect(iconCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
     expect(iconCss).toContain("animation: none;");
+
+    // Completed glyph uses existing green success semantic tokens without changing shared sidebar tokens
+    expect(iconCss).toMatch(
+      /\.completed\s*\{[^}]*color:\s*var\(--h-status-success\);[^}]*--status-tint:\s*var\(--h-color-success-bg\);/s,
+    );
+    expect(iconCss).toContain(".swappable:hover:not(:disabled) .primaryGlyphLayer");
+  });
+
+  it("renders green checkmark circle glyph for non-interactive completed status", () => {
+    const { container } = render(<SessionStatusIcon status="completed" />);
+    const svg = container.querySelector("svg");
+    expect(svg).not.toBeNull();
+    expect(svg?.querySelector("circle")).not.toBeNull();
+    expect(svg?.querySelector('path[d="M6.8 10.2L9.05 12.45L13.35 7.85"]')).not.toBeNull();
   });
 
   it("UI-11: disables spin animation by default when decorative=true while keeping live running icons animated", () => {

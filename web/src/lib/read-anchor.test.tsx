@@ -475,4 +475,46 @@ describe("MessageTimeline unread divider and read anchor integration", () => {
       if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
     }
   });
+
+  it("defers scroll-anchor DOM scans during active scroll frames and avoids global ui-store broadcasts", async () => {
+    const { subscribeUiStore } = await import("@/lib/ui-store");
+    const key = buildReadAnchorKey("default", "s-hot-scroll");
+    const messages = Array.from({ length: 40 }, (_, i) =>
+      makeMsg(`m${i + 1}`, i % 2 === 0 ? "user" : "assistant", (i + 1) * 1_000, `消息 ${i + 1}`),
+    );
+
+    let globalNotifies = 0;
+    const unsubGlobal = subscribeUiStore(() => {
+      globalNotifies += 1;
+    });
+
+    const { container } = render(
+      <MemoryRouter>
+        <MessageTimeline sessionId="s-hot-scroll" profile="default" messages={messages} windowInitialSize={40} />
+      </MemoryRouter>,
+    );
+    const scroller = container.querySelector<HTMLElement>('[data-part="timeline-scroll"]')!;
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 4000 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+
+    const gbcrSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    gbcrSpy.mockClear();
+    globalNotifies = 0;
+
+    // 20 rapid scroll ticks must NOT trigger per-frame full-DOM gBCR scans or global ui-store broadcasts.
+    for (let i = 0; i < 20; i += 1) {
+      scroller.scrollTop = 1200 - i * 40;
+      act(() => {
+        fireEvent.scroll(scroller);
+      });
+    }
+    expect(gbcrSpy).not.toHaveBeenCalled();
+    expect(globalNotifies).toBe(0);
+
+    // Flushing persists the latest anchor without waking unrelated global subscribers.
+    flushDebouncedUiWrites();
+    expect(readSessionReadAnchor(key)).not.toBeNull();
+    expect(globalNotifies).toBe(0);
+    unsubGlobal();
+  });
 });

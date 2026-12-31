@@ -16,6 +16,8 @@ const SETTLE_DISTANCE_PX = 0.35;
 const SETTLE_VELOCITY_PX_PER_SEC = 8;
 const EXTERNAL_SCROLL_DRIFT_PX = 2;
 const BURST_WINDOW_MS = 160;
+const DISARM_IDLE_MS = 1500;
+const OPT_OUT_SELECTOR = '.xterm, .xterm-viewport, .cm-editor, [data-wheel-smooth="off"]';
 const BURST_MAX_STREAK = 4;
 const BURST_STEP_GAIN = 0.11;
 
@@ -69,6 +71,7 @@ declare global {
     __HERMES_WHEEL_SMOOTHER_STATS__?: DiscreteWheelSmootherStats;
     __HERMES_MACOS_WHEEL_KIND__?: NativeMacosWheelKind;
     __HERMES_LAST_DISCRETE_WHEEL_TS__?: number;
+    __HERMES_ON_MACOS_WHEEL_SIGNAL__?: (kind: NativeMacosWheelKind, ts: number) => void;
   }
 }
 
@@ -274,7 +277,8 @@ export function findScrollableAncestor(
   target: EventTarget | null,
   deltaY: number,
 ): HTMLElement | null {
-  return findScrollTarget(target, deltaY)?.el ?? null;
+  const start = wheelTarget(target);
+  return start ? findScrollTarget(start, deltaY)?.el ?? null : null;
 }
 
 interface ScrollTarget {
@@ -282,37 +286,48 @@ interface ScrollTarget {
   style: CSSStyleDeclaration;
 }
 
-function findScrollTarget(
-  target: EventTarget | null,
-  deltaY: number,
-  active?: ScrollTarget | null,
-): ScrollTarget | null {
-  if (typeof window === "undefined" || typeof document === "undefined") return null;
-  let current: Element | null =
-    target instanceof Element
-      ? target
-      : target instanceof Node
-        ? target.parentElement
-        : null;
+interface BurstTarget extends ScrollTarget {
+  start: Element;
+  clientHeight: number;
+  scrollHeight: number;
+}
 
+function wheelTarget(target: EventTarget | null): Element | null {
+  if (typeof window === "undefined" || !(target instanceof Node)) return null;
+  const start = target instanceof Element ? target : target.parentElement;
+  // Check the entire opt-out chain even on cache hits. A nested scrollable
+  // inside CodeMirror or a terminal belongs to that widget.
+  return start?.closest(OPT_OUT_SELECTOR) ? null : start;
+}
+
+function canScroll(el: HTMLElement, maxTop: number, delta: number) {
+  return delta < 0 ? el.scrollTop > 0.5 : el.scrollTop < maxTop - 0.5;
+}
+
+function findScrollTarget(start: Element, deltaY: number, cached?: BurstTarget): BurstTarget | null {
+  if (
+    cached &&
+    cached.start === start &&
+    cached.el.isConnected &&
+    cached.el.contains(start) &&
+    cached.clientHeight === cached.el.clientHeight &&
+    cached.scrollHeight === cached.el.scrollHeight &&
+    isScrollableOverflow(cached.style.overflowY) &&
+    canScroll(cached.el, cached.scrollHeight - cached.clientHeight, deltaY)
+  ) {
+    return cached;
+  }
+
+  let current: Element | null = start;
   while (current) {
     if (current instanceof HTMLElement) {
-      if (
-        current.dataset.wheelSmooth === "off" ||
-        current.classList.contains("xterm") ||
-        current.classList.contains("xterm-viewport")
-      ) {
-        return null;
-      }
-
-      const maxTop = current.scrollHeight - current.clientHeight;
+      const { scrollHeight, clientHeight } = current;
+      const maxTop = scrollHeight - clientHeight;
       if (maxTop > 1) {
-        // The computed style object is live. Reuse it for the current burst,
-        // but still check nested targets, opt-outs and boundary chaining.
-        const style = active?.el === current ? active.style : window.getComputedStyle(current);
+        const style = window.getComputedStyle(current);
         if (isScrollableOverflow(style.overflowY)) {
-          if (deltaY < 0 ? current.scrollTop > 0.5 : current.scrollTop < maxTop - 0.5) {
-            return { el: current, style };
+          if (canScroll(current, maxTop, deltaY)) {
+            return { start, el: current, style, scrollHeight, clientHeight };
           }
           if (style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") {
             return null;
@@ -344,7 +359,8 @@ function applyScrollTop(el: HTMLElement, top: number, hasSmoothScrollCss: boolea
   el.scrollTop = top;
 }
 
-interface ActiveSpringState extends ScrollTarget {
+interface ActiveSpringState {
+  el: HTMLElement;
   pos: number;
   target: number;
   velocity: number;
@@ -359,6 +375,8 @@ export interface InstallDiscreteWheelSmootherOptions {
   isEnabled?: () => boolean;
   subscribeEnabled?: (listener: () => void) => () => void;
   readNativeSignal?: () => NativeWheelSignal;
+  /** Defaults to the AppKit signal bridge on macOS Tauri only. */
+  signalBridge?: boolean;
 }
 
 export function readDiscreteWheelSmoothEnabled(): boolean {
@@ -384,6 +402,7 @@ export function installDiscreteWheelSmoother(
   const subscribeEnabled =
     options.subscribeEnabled ??
     ((listener: () => void) => subscribeUiKey(DISCRETE_WHEEL_SMOOTH_KEY, listener));
+  const bridged = options.signalBridge ?? (typeof window.__TAURI_INTERNALS__ !== "undefined");
   const readNativeSignal = options.readNativeSignal ?? readNativeMacosWheelSignal;
   const classifier = createDiscreteWheelClassifier();
 
@@ -399,11 +418,16 @@ export function installDiscreteWheelSmoother(
 
   let activeSpring: ActiveSpringState | null = null;
   let listenersAttached = false;
+  let enabled = false;
+  let idleTimer: number | undefined;
+  let latestSignalTs = -Infinity;
+  let burstTarget: BurstTarget | undefined;
   let lastDiscreteTickTime = -Infinity;
   let lastDiscreteDirection = 0;
   let burstStreak = 0;
 
   const resetBurst = () => {
+    burstTarget = undefined;
     lastDiscreteTickTime = -Infinity;
     lastDiscreteDirection = 0;
     burstStreak = 0;
@@ -420,6 +444,7 @@ export function installDiscreteWheelSmoother(
     if (!state) return;
 
     if (!state.el.isConnected) {
+      resetBurst();
       activeSpring = null;
       return;
     }
@@ -427,6 +452,7 @@ export function installDiscreteWheelSmoother(
     // Abort immediately if anything else moved scrollTop (e.g. jumpToLatest,
     // TurnNavigator scroll, or dragging the scrollbar thumb).
     if (Math.abs(state.el.scrollTop - state.lastAppliedTop) > EXTERNAL_SCROLL_DRIFT_PX) {
+      resetBurst();
       activeSpring = null;
       return;
     }
@@ -461,8 +487,12 @@ export function installDiscreteWheelSmoother(
       (clampedPos <= 0 && state.target <= 0) ||
       (clampedPos >= maxTop && state.target >= maxTop);
 
-    if (next.settled || hitBoundary) activeSpring = null;
-    else requestWheelFrame(stepFrame);
+    if (next.settled || hitBoundary) {
+      burstTarget = undefined;
+      activeSpring = null;
+    } else {
+      requestWheelFrame(stepFrame);
+    }
 
     const dpr = window.devicePixelRatio || 1;
     const top = clampedPos === maxTop ? maxTop : Math.min(maxTop, Math.round(clampedPos * dpr) / dpr);
@@ -472,10 +502,17 @@ export function installDiscreteWheelSmoother(
   };
 
   const onWheel = (event: WheelEvent) => {
-    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    const nativeSignal = readNativeSignal();
+    if (!event.cancelable || event.defaultPrevented) {
+      stats.bypassed += 1;
+      return;
+    }
+    const now = performance.now();
+    const nativeSignal: NativeWheelSignal = bridged
+      ? { kind: "discrete", lastDiscreteTs: latestSignalTs }
+      : readNativeSignal();
+    const fresh = isFreshNativeDiscreteSignal(nativeSignal, now);
     const kind = classifier.classify(event, now, activeSpring !== null, nativeSignal);
-    if (kind !== "discrete" || !event.cancelable) {
+    if (kind !== "discrete" || (bridged && !fresh)) {
       stats.bypassed += 1;
       if (nativeSignal.kind === "precise") {
         stats.nativePreciseHits += 1;
@@ -488,11 +525,13 @@ export function installDiscreteWheelSmoother(
       return;
     }
 
-    if (isFreshNativeDiscreteSignal(nativeSignal, now)) {
-      stats.nativeDiscreteHits += 1;
-    }
-
-    const scrollTarget = findScrollTarget(event.target, event.deltaY, activeSpring);
+    const start = wheelTarget(event.target);
+    const direction = Math.sign(event.deltaY);
+    const continuing = direction === lastDiscreteDirection &&
+      now - lastDiscreteTickTime <= BURST_WINDOW_MS;
+    const scrollTarget = start?.isConnected
+      ? findScrollTarget(start, event.deltaY, continuing ? burstTarget : undefined)
+      : null;
     if (!scrollTarget) {
       resetBurst();
       stopAnimation();
@@ -503,25 +542,25 @@ export function installDiscreteWheelSmoother(
     const rawDeltaPx = wheelDeltaToPixels(event, container);
     if (!Number.isFinite(rawDeltaPx) || rawDeltaPx === 0) return;
 
-    const direction = Math.sign(rawDeltaPx);
-    if (
-      direction === lastDiscreteDirection &&
-      now - lastDiscreteTickTime > 0 &&
-      now - lastDiscreteTickTime <= BURST_WINDOW_MS
-    ) {
-      burstStreak = Math.min(BURST_MAX_STREAK, burstStreak + 1);
-    } else {
-      burstStreak = 0;
+    // Some WebKit wheel events escape to the compositor despite a listener.
+    // Do not advance the burst or touch the spring until cancellation stuck.
+    event.preventDefault();
+    if (!event.defaultPrevented) {
+      stats.bypassed += 1;
+      return;
     }
+    stats.intercepted += 1;
+    if (fresh) stats.nativeDiscreteHits += 1;
+    if (bridged) renewIdleTimer();
+
+    burstStreak = continuing && burstTarget?.el === container && now > lastDiscreteTickTime
+      ? Math.min(BURST_MAX_STREAK, burstStreak + 1)
+      : 0;
+    burstTarget = scrollTarget;
     lastDiscreteTickTime = now;
     lastDiscreteDirection = direction;
-
     const deltaPx = mapDiscreteWheelDelta(rawDeltaPx, event.deltaMode, burstStreak);
-
-    event.preventDefault();
-    stats.intercepted += 1;
-
-    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const maxTop = scrollTarget.scrollHeight - scrollTarget.clientHeight;
 
     if (activeSpring && activeSpring.el === container) {
       // Sync with actual scrollTop in case layout shifted slightly.
@@ -561,7 +600,7 @@ export function installDiscreteWheelSmoother(
     if (Math.abs(target - startPos) < 0.5) return;
 
     activeSpring = {
-      ...scrollTarget,
+      el: container,
       pos: startPos,
       target,
       velocity: INITIAL_VELOCITY_RATIO * omega * (target - startPos),
@@ -595,6 +634,8 @@ export function installDiscreteWheelSmoother(
   };
 
   const detach = () => {
+    window.clearTimeout(idleTimer);
+    classifier.reset();
     resetBurst();
     stopAnimation();
     if (!listenersAttached) return;
@@ -611,23 +652,52 @@ export function installDiscreteWheelSmoother(
       ? window.matchMedia("(prefers-reduced-motion: reduce)")
       : null;
 
-  const syncActive = () => {
-    const reduced = reducedMotionQuery?.matches ?? false;
-    if (!reduced && readEnabled()) {
-      attach();
-    } else {
-      detach();
-    }
+  const disarm = () => {
+    // Reject an older delivery even if it is still within the freshness window.
+    latestSignalTs = Math.max(latestSignalTs, performance.now());
+    detach();
   };
 
+  function renewIdleTimer() {
+    window.clearTimeout(idleTimer);
+    idleTimer = window.setTimeout(disarm, DISARM_IDLE_MS);
+  }
+
+  const onSignal = (kind: NativeMacosWheelKind, ts: number) => {
+    if (kind === "precise") {
+      disarm();
+      return;
+    }
+    if (ts <= latestSignalTs ||
+        !isFreshNativeDiscreteSignal({ kind, lastDiscreteTs: ts }, performance.now())) return;
+    latestSignalTs = ts;
+    if (!enabled) return;
+    // Never synthesize a delta for a first tick delivered ahead of this IPC.
+    attach();
+    renewIdleTimer();
+  };
+
+  const syncActive = () => {
+    enabled = !reducedMotionQuery?.matches && readEnabled();
+    if (!enabled) disarm();
+    else if (!bridged) attach();
+  };
+
+  const onBlur = bridged ? disarm : onPointerOrTouchInterrupt;
+  if (bridged) window.__HERMES_ON_MACOS_WHEEL_SIGNAL__ = onSignal;
+  window.addEventListener("blur", onBlur);
   syncActive();
   const unsubSetting = subscribeEnabled(syncActive);
   reducedMotionQuery?.addEventListener?.("change", syncActive);
 
   return () => {
+    enabled = false;
+    if (window.__HERMES_ON_MACOS_WHEEL_SIGNAL__ === onSignal) {
+      delete window.__HERMES_ON_MACOS_WHEEL_SIGNAL__;
+    }
+    window.removeEventListener("blur", onBlur);
     unsubSetting();
     reducedMotionQuery?.removeEventListener?.("change", syncActive);
     detach();
-    classifier.reset();
   };
 }

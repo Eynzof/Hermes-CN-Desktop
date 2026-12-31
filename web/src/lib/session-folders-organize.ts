@@ -1,7 +1,6 @@
 import {
   readUiValue,
   subscribeUiKey,
-  subscribeUiStore,
   writeUiValue,
 } from "@/lib/ui-store";
 import {
@@ -42,18 +41,13 @@ export function writeUncategorizedCollapsed(collapsed: boolean): boolean {
 
 export function subscribeUncategorizedCollapsed(listener: () => void): () => void {
   const unsubKey = subscribeUiKey(UNCATEGORIZED_COLLAPSED_STORAGE_KEY, listener);
-  const unsubAll = subscribeUiStore(listener);
   if (typeof window === "undefined") {
-    return () => {
-      unsubKey();
-      unsubAll();
-    };
+    return unsubKey;
   }
   window.addEventListener(UNCATEGORIZED_COLLAPSED_CHANGED_EVENT, listener);
   return () => {
     window.removeEventListener(UNCATEGORIZED_COLLAPSED_CHANGED_EVENT, listener);
     unsubKey();
-    unsubAll();
   };
 }
 

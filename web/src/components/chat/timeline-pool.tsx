@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
 import s from "./timeline-pool.module.css";
 
@@ -56,6 +56,33 @@ const MemoTimelineSlot = memo(
     isActive: boolean;
     props: MessageTimelineProps;
   }) {
+    const slotRef = useRef<HTMLDivElement | null>(null);
+    const lastWidthRef = useRef<number>(0);
+
+    // Lock inactive slot width to its last active pixel width so sidebar collapse/expand,
+    // drag resize, and PreviewRail toggles never reflow hidden pooled chat timelines while
+    // keeping scrollTop intact in WebKit.
+    useLayoutEffect(() => {
+      const el = slotRef.current;
+      if (!el) return;
+      if (isActive) {
+        el.style.width = "";
+        const measure = () => {
+          const nextWidth = Math.round(el.getBoundingClientRect().width || el.offsetWidth || 0);
+          if (nextWidth > 0) lastWidthRef.current = nextWidth;
+        };
+        measure();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => {
+          observer.disconnect();
+        };
+      }
+      const lockedWidth = lastWidthRef.current;
+      el.style.width = lockedWidth > 0 ? `${lockedWidth}px` : "100%";
+    }, [isActive]);
+
     const paneProps: MessageTimelineProps = isActive
       ? {
           ...props,
@@ -84,6 +111,7 @@ const MemoTimelineSlot = memo(
 
     return (
       <div
+        ref={slotRef}
         className={s.poolSlot}
         data-part="timeline-pool-slot"
         data-pool-key={poolKey}

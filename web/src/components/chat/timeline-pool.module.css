@@ -22,7 +22,10 @@
 
 .poolSlot[data-pool-active="false"] {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  right: auto;
   visibility: hidden;
   pointer-events: none;
   z-index: -1;

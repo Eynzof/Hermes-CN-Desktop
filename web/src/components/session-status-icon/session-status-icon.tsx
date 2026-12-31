@@ -145,6 +145,35 @@ function ErrorGlyph() {
   );
 }
 
+function CompletedCheckGlyph() {
+  return (
+    <svg
+      className={s.svg}
+      width={16}
+      height={16}
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle
+        cx="10"
+        cy="10"
+        r="7.25"
+        fill="var(--status-tint)"
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+      <path
+        d="M6.8 10.2L9.05 12.45L13.35 7.85"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function ArchiveTrayGlyph() {
   return (
     <svg
@@ -212,7 +241,7 @@ function renderGlyph(kind: SessionStatusGlyphKind, animated: boolean) {
     case "pinned_completed":
       return <PinnedCompletedGlyph />;
     case "completed":
-      return <ArchiveTrayGlyph />;
+      return <CompletedCheckGlyph />;
   }
 }
 
@@ -257,16 +286,17 @@ export function SessionStatusIcon({
       }
     };
 
-    const isErrorSwappable = status === "error";
     const buttonClass = [
       s.slot,
       TONE_CLASS[glyphKind],
       s.archiveAction,
-      isErrorSwappable ? s.errorSwappable : "",
+      s.swappable,
       className ?? "",
     ]
       .filter(Boolean)
       .join(" ");
+
+    const primaryGlyph = status === "error" ? <ErrorGlyph /> : <CompletedCheckGlyph />;
 
     return (
       <button
@@ -280,18 +310,12 @@ export function SessionStatusIcon({
         onClick={handleArchiveClick}
         onKeyDown={handleArchiveKeyDown}
       >
-        {isErrorSwappable ? (
-          <>
-            <span className={`${s.glyphLayer} ${s.primaryGlyphLayer}`}>
-              <ErrorGlyph />
-            </span>
-            <span className={`${s.glyphLayer} ${s.hoverArchiveLayer}`}>
-              <ArchiveTrayGlyph />
-            </span>
-          </>
-        ) : (
+        <span className={`${s.glyphLayer} ${s.primaryGlyphLayer}`}>
+          {primaryGlyph}
+        </span>
+        <span className={`${s.glyphLayer} ${s.hoverArchiveLayer}`}>
           <ArchiveTrayGlyph />
-        )}
+        </span>
       </button>
     );
   }

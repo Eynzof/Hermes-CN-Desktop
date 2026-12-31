@@ -10,7 +10,11 @@ import s from "./panel-resize.module.css";
 export const DEFAULT_MIN_PANEL_WIDTH = 320;
 export const PREVIEW_RAIL_WIDTH_STORAGE_KEY = "hermes:preview-rail:width";
 
+export type WidthPreviewPhase = "start" | "move" | "commit" | "cancel";
+
 export interface UsePanelWidthOptions {
+  /** Opt in to imperative drag feedback. React state changes only on release. */
+  onPreviewWidth?: (width: number, phase: WidthPreviewPhase) => void;
   /** Optional localStorage key to persist the panel width across sessions. */
   storageKey?: string;
   /**
@@ -68,6 +72,7 @@ export function usePanelWidth(
   options?: UsePanelWidthOptions,
 ) {
   const storageKey = options?.storageKey;
+  const onPreviewWidth = options?.onPreviewWidth;
   const storedUpperBound = options?.storedMax ?? max;
   const initialStored = useRef<number | null | undefined>(undefined);
   if (initialStored.current === undefined) {
@@ -105,30 +110,37 @@ export function usePanelWidth(
         typeof startWidthOverride === "number" && Number.isFinite(startWidthOverride)
           ? clampWidth(startWidthOverride, min, effectiveMax)
           : clampWidth(width, min, effectiveMax);
+      const handle = event.currentTarget;
+      const pointerId = event.pointerId;
       let pendingWidth = startWidth;
       let moved = false;
       let rafId = 0;
-      setResizing(true);
-      if (startWidth !== width) {
-        setWidth(startWidth);
+      if (onPreviewWidth) {
+        handle.setAttribute("data-resizing", "true");
+        onPreviewWidth(startWidth, "start");
+      } else {
+        setResizing(true);
+        if (startWidth !== width) setWidth(startWidth);
       }
 
-      const commit = () => {
+      const paint = () => {
         rafId = 0;
-        setWidth((prev) => (prev === pendingWidth ? prev : pendingWidth));
+        if (onPreviewWidth) onPreviewWidth(pendingWidth, "move");
+        else setWidth((prev) => (prev === pendingWidth ? prev : pendingWidth));
       };
 
       const onMove = (move: globalThis.PointerEvent) => {
+        if (move.pointerId !== pointerId) return;
         if (!moved && Math.abs(startX - move.clientX) < 1) return;
         moved = true;
         pendingWidth = clampWidth(startWidth + (startX - move.clientX), min, effectiveMax);
-        setHasUserWidth(true);
+        if (!onPreviewWidth) setHasUserWidth(true);
         if (typeof window.requestAnimationFrame !== "function") {
-          commit();
+          paint();
           return;
         }
         if (!rafId) {
-          rafId = window.requestAnimationFrame(commit);
+          rafId = window.requestAnimationFrame(paint);
         }
       };
 
@@ -137,8 +149,18 @@ export function usePanelWidth(
           window.cancelAnimationFrame(rafId);
           rafId = 0;
         }
-        if (flush) {
-          commit();
+        if (onPreviewWidth) {
+          handle.removeAttribute("data-resizing");
+          // A click must not pin a dynamic default or exit wide mode.
+          if (flush && moved) {
+            pendingWidth = Math.round(pendingWidth);
+            onPreviewWidth(pendingWidth, "commit");
+          } else {
+            onPreviewWidth(startWidth, "cancel");
+          }
+        }
+        if (flush && (moved || !onPreviewWidth)) {
+          setWidth(pendingWidth);
           if (moved || prevHasUserWidth) {
             setHasUserWidth(true);
             if (storageKey) {
@@ -146,7 +168,7 @@ export function usePanelWidth(
               setHasPersistedWidth(true);
             }
           }
-        } else if (resetState) {
+        } else if (resetState && !onPreviewWidth) {
           setWidth(prevWidth);
           setHasUserWidth(prevHasUserWidth);
         }
@@ -155,10 +177,14 @@ export function usePanelWidth(
         window.removeEventListener("pointercancel", onCancel);
         window.removeEventListener("blur", onCancel);
         cleanupRef.current = null;
-        if (resetState) setResizing(false);
+        if (resetState && !onPreviewWidth) setResizing(false);
       };
-      const onUp = () => finish(true);
-      const onCancel = () => finish(false);
+      const onUp = (up: globalThis.PointerEvent) => {
+        if (up.pointerId === pointerId) finish(true);
+      };
+      const onCancel = (cancel: Event) => {
+        if (!("pointerId" in cancel) || cancel.pointerId === pointerId) finish(false);
+      };
 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -166,9 +192,10 @@ export function usePanelWidth(
       window.addEventListener("blur", onCancel);
       cleanupRef.current = () => finish(false, false);
     },
-    [hasUserWidth, max, min, storageKey, width],
+    [hasUserWidth, max, min, onPreviewWidth, storageKey, width],
   );
 
+  const cancelResize = useCallback(() => cleanupRef.current?.(), []);
   const resetWidth = useCallback(() => {
     cleanupRef.current?.();
     clearStoredPanelWidth(storageKey);
@@ -184,6 +211,7 @@ export function usePanelWidth(
     resizing,
     hasPersistedWidth,
     onResizeStart,
+    cancelResize,
     resetWidth,
   };
 }

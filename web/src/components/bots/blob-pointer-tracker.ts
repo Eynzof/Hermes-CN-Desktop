@@ -230,6 +230,11 @@ export class BlobPointerTracker {
   private hasPointerCoords = false;
   private globalPointerAttached = false;
   private windowListenersAttached = false;
+  private scrollingUntil = 0;
+
+  private readonly handleWindowScroll = (): void => {
+    this.scrollingUntil = performance.now() + 140;
+  };
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
     if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
@@ -519,6 +524,7 @@ export class BlobPointerTracker {
     }
     this.detachGlobalPointerListeners();
     this.detachWindowListeners();
+    this.scrollingUntil = 0;
   }
 
   private unregister(inst: BlobInstance): void {
@@ -554,6 +560,7 @@ export class BlobPointerTracker {
     if (!binding) {
       const instances = new Set<BlobInstance>();
       const onEnter = (event: PointerEvent) => {
+        if (performance.now() < this.scrollingUntil) return;
         if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
           this.pointerX = event.clientX;
           this.pointerY = event.clientY;
@@ -666,6 +673,7 @@ export class BlobPointerTracker {
   private ensureWindowListeners(): void {
     if (this.windowListenersAttached || typeof window === "undefined") return;
     window.addEventListener("blur", this.handleWindowBlur);
+    window.addEventListener("scroll", this.handleWindowScroll, { passive: true, capture: true });
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", this.handleVisibilityChange);
     }
@@ -675,6 +683,7 @@ export class BlobPointerTracker {
   private detachWindowListeners(): void {
     if (!this.windowListenersAttached || typeof window === "undefined") return;
     window.removeEventListener("blur", this.handleWindowBlur);
+    window.removeEventListener("scroll", this.handleWindowScroll, { capture: true });
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     }

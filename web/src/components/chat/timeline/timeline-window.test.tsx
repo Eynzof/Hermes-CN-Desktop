@@ -6,8 +6,10 @@ import type { ChatMessage } from "../chat-types";
 import { MessageTimeline } from "../message-timeline";
 import {
   TIMELINE_WINDOW_INITIAL_SIZE,
+  capturePrependAnchor,
   clampWindowStart,
   computeInitialWindowStart,
+  computePrependScrollTarget,
   computeSessionWindowKey,
   expandWindowByStep,
   expandWindowToIncludeIndex,
@@ -78,6 +80,54 @@ describe("timeline-window pure helpers", () => {
     expect(findEarliestHiddenMatchIndex(messages, 3, "clue")).toBe(2);
     expect(findEarliestHiddenMatchIndex(messages, 3, "tail")).toBe(-1);
     expect(findEarliestHiddenMatchIndex(messages, 0, "alpha")).toBe(-1);
+  });
+
+  it("compensates prepend drift relative to live in-flight scroll without snap-back or double-shift", () => {
+    const container = document.createElement("div");
+    const content = document.createElement("div");
+    container.appendChild(content);
+
+    const anchor = document.createElement("div");
+    anchor.dataset.part = "timeline-item";
+    anchor.dataset.messageId = "m-50";
+    content.appendChild(anchor);
+
+    let scrollHeight = 2000;
+    let scrollTop = 200;
+    let anchorTop = 80;
+    Object.defineProperty(container, "scrollHeight", { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(container, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => { scrollTop = v; },
+    });
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue({
+      top: 0, bottom: 600, left: 0, right: 600, width: 600, height: 600, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    vi.spyOn(anchor, "getBoundingClientRect").mockImplementation(() => ({
+      top: anchorTop, bottom: anchorTop + 100, left: 0, right: 600, width: 600, height: 100, x: 0, y: anchorTop, toJSON: () => ({}),
+    } as DOMRect));
+
+    const snapshot = capturePrependAnchor(container, content, false);
+    expect(snapshot.anchorId).toBe("m-50");
+    expect(snapshot.anchorViewportTop).toBe(80);
+
+    // User scrolled up from 200 -> 50 while older messages were loading (expected anchor top is now 230).
+    scrollTop = 50;
+    snapshot.liveScrollTop = 50;
+
+    // 3000px of older messages prepended above without browser auto-anchoring -> anchor shifted down to 3230.
+    scrollHeight = 5000;
+    anchorTop = 3230;
+    const plan = computePrependScrollTarget(container, content, snapshot);
+    // Preserves live scroll (50 + 3000 = 3050), NOT stale 200 + 3000 = 3200.
+    expect(plan).toEqual({ nextScrollTop: 3050, resolved: true });
+
+    // If a browser already auto-anchored (scrollTop=3050, anchorTop=230), drift is 0 -> no double-shift.
+    scrollTop = 3050;
+    anchorTop = 230;
+    const alreadyAnchored = computePrependScrollTarget(container, content, snapshot);
+    expect(alreadyAnchored).toEqual({ nextScrollTop: 3050, resolved: true });
   });
 });
 

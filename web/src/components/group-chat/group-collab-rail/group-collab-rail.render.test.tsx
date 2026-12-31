@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@hermes/protocol";
@@ -607,6 +607,66 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     // 4. Plain Escape closes GroupCollabRail
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("拖动群协作栏仅在松手时保存，关闭时保留原宽度直到滑动完成", () => {
+    vi.useFakeTimers();
+    const storageKey = "hermes:group-collab-rail:width";
+    const draw = (open: boolean) => (
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <GroupCollabRail
+            room={room}
+            context={null}
+            driver={null}
+            live={new Map()}
+            busy={false}
+            open={open}
+            activeTab="files"
+            onSelectTab={vi.fn()}
+            attachments={[]}
+            deliverables={[]}
+            onMention={vi.fn()}
+            onJumpToMessage={vi.fn()}
+            onArchived={vi.fn()}
+            onDisbanded={vi.fn()}
+          />
+        </MemberDirectoryProvider>
+      </MemoryRouter>
+    );
+    try {
+      const { rerender } = render(draw(true));
+      const shell = screen.getByTestId("group-collab-rail-shell");
+      const panel = screen.getByTestId("group-collab-rail");
+      const handle = screen.getByRole("separator", { name: "调整群协作面板宽度" });
+      fireEvent(handle, new MouseEvent("pointerdown", { bubbles: true, clientX: 500 }));
+      fireEvent(window, new MouseEvent("pointermove", { clientX: 400 }));
+      act(() => vi.advanceTimersByTime(20));
+      expect(shell.style.flexBasis).toBe("480px");
+      expect(panel.style.width).toBe("480px");
+      expect(window.localStorage.getItem(storageKey)).toBeNull();
+      fireEvent(window, new MouseEvent("pointerup", { clientX: 400 }));
+      expect(window.localStorage.getItem(storageKey)).toBe("480");
+
+      const run = { cancel: vi.fn(), onfinish: null as (() => void) | null };
+      const animate = vi.fn(() => run as unknown as Animation);
+      panel.animate = animate;
+      rerender(draw(false));
+      expect(animate).toHaveBeenCalledWith(
+        expect.arrayContaining([{ transform: "translate3d(480px, 0, 0)" }]),
+        expect.objectContaining({ duration: 350, easing: "linear" }),
+      );
+      expect(shell.dataset.state).toBe("closing");
+      expect(shell.style.flexBasis).toBe("0px");
+      expect(panel.style.width).toBe("480px");
+      expect(panel.isConnected).toBe(true);
+      act(() => run.onfinish?.());
+      expect(panel.isConnected).toBe(false);
+      expect(shell.dataset.state).toBe("closed");
+    } finally {
+      window.localStorage.removeItem(storageKey);
+      vi.useRealTimers();
+    }
   });
 
   it("H282b: switches GroupCollabRail to 460px non-modal overlay below 721px with top-right 「收起侧栏」 close button and enforces >= 360px group chat floor in split", () => {

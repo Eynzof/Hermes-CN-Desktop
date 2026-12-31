@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
 
 export const WORKBENCH_SIDEBAR_PANE_WIDTH_KEY = "hermes.workbench.sidebar-pane-width.v1";
@@ -68,7 +69,16 @@ function readViewportWidth(): number {
   return window.innerWidth || 1440;
 }
 
-export function useSidebarWidth() {
+export interface UseSidebarWidthOptions {
+  /** Optional host shell ref updated directly during drag to avoid mid-drag React renders and :root writes. */
+  shellRef?: RefObject<HTMLElement | null>;
+  /** Optional resize separator handle ref whose aria-valuenow is updated directly during drag. */
+  handleRef?: RefObject<HTMLElement | null>;
+}
+
+export function useSidebarWidth(options?: UseSidebarWidthOptions) {
+  const shellRef = options?.shellRef;
+  const handleRef = options?.handleRef;
   const [preferredPaneWidth, setPreferredPaneWidth] = useState<number>(() =>
     readStoredWorkbenchPaneWidth(),
   );
@@ -97,11 +107,16 @@ export function useSidebarWidth() {
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty("--h-workbench-pane-w", `${paneWidth}px`);
     rootStyle.setProperty("--h-workbench-sidebar-w", `${sidebarWidth}px`);
+  }, [paneWidth, sidebarWidth]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
     return () => {
+      const rootStyle = document.documentElement.style;
       rootStyle.removeProperty("--h-workbench-pane-w");
       rootStyle.removeProperty("--h-workbench-sidebar-w");
     };
-  }, [paneWidth, sidebarWidth]);
+  }, []);
 
   useEffect(
     () => () => {
@@ -131,8 +146,25 @@ export function useSidebarWidth() {
 
       setResizing(true);
 
-      const commit = () => {
+      const applyLiveWidth = (nextPane: number) => {
+        const nextSidebar = WORKBENCH_RAIL_WIDTH + nextPane;
+        const shellEl = shellRef?.current;
+        if (shellEl) {
+          shellEl.style.setProperty("--h-workbench-pane-w", `${nextPane}px`);
+          shellEl.style.setProperty("--h-workbench-sidebar-w", `${nextSidebar}px`);
+        }
+        const handleEl = handleRef?.current;
+        if (handleEl) {
+          handleEl.setAttribute("aria-valuenow", String(nextSidebar));
+        }
+      };
+
+      const commitFrame = () => {
         rafId = 0;
+        if (shellRef?.current) {
+          applyLiveWidth(pendingPaneWidth);
+          return;
+        }
         setPreferredPaneWidth((prev) => (prev === pendingPaneWidth ? prev : pendingPaneWidth));
       };
 
@@ -143,11 +175,18 @@ export function useSidebarWidth() {
         );
         pendingPaneWidth = nextWidth;
         if (typeof window.requestAnimationFrame !== "function") {
-          commit();
+          commitFrame();
           return;
         }
         if (!rafId) {
-          rafId = window.requestAnimationFrame(commit);
+          let executedSync = false;
+          const nextRafId = window.requestAnimationFrame(() => {
+            executedSync = true;
+            commitFrame();
+          });
+          if (!executedSync) {
+            rafId = nextRafId;
+          }
         }
       };
 
@@ -157,8 +196,15 @@ export function useSidebarWidth() {
           rafId = 0;
         }
         if (persist) {
-          commit();
+          if (shellRef?.current) {
+            applyLiveWidth(pendingPaneWidth);
+          }
+          setPreferredPaneWidth((prev) => (prev === pendingPaneWidth ? prev : pendingPaneWidth));
           writeStoredWorkbenchPaneWidth(pendingPaneWidth);
+        } else if (shellRef?.current) {
+          applyLiveWidth(startPaneWidth);
+        } else {
+          setPreferredPaneWidth((prev) => (prev === startPaneWidth ? prev : startPaneWidth));
         }
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
@@ -180,7 +226,7 @@ export function useSidebarWidth() {
       window.addEventListener("blur", onCancel);
       cleanupRef.current = () => finish(false, false);
     },
-    [paneWidth],
+    [handleRef, paneWidth, shellRef],
   );
 
   const onResizeReset = useCallback(() => {

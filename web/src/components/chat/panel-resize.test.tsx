@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_MIN_PANEL_WIDTH,
   PanelResizeHandle,
   PREVIEW_RAIL_WIDTH_STORAGE_KEY,
   usePanelWidth,
+  type UsePanelWidthOptions,
 } from "./panel-resize";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   window.localStorage.removeItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY);
   window.localStorage.removeItem("test:panel:width");
 });
@@ -19,15 +22,21 @@ function ResizeHarness({
   min = DEFAULT_MIN_PANEL_WIDTH,
   max = 840,
   storageKey = PREVIEW_RAIL_WIDTH_STORAGE_KEY,
+  onPreviewWidth,
+  onRender,
 }: {
   defaultWidth?: number;
   min?: number;
   max?: number;
   storageKey?: string;
+  onPreviewWidth?: UsePanelWidthOptions["onPreviewWidth"];
+  onRender?: () => void;
 }) {
   const { width, preferredWidth, resizing, onResizeStart } = usePanelWidth(defaultWidth, min, max, {
     storageKey,
+    onPreviewWidth,
   });
+  onRender?.();
   return (
     <div
       data-testid="panel-box"
@@ -49,6 +58,54 @@ function dispatchPointer(target: Element | Window, type: string, clientX: number
 }
 
 describe("usePanelWidth 320px floor & localStorage persistence", () => {
+  it("coalesces preview writes without rendering and commits a pending final frame only once", () => {
+    vi.useFakeTimers();
+    const renderCount = vi.fn();
+    const preview = vi.fn();
+    const save = vi.spyOn(Storage.prototype, "setItem");
+    render(<ResizeHarness onRender={renderCount} onPreviewWidth={preview} />);
+    const handle = screen.getByRole("separator");
+    const box = screen.getByTestId("panel-box");
+    renderCount.mockClear();
+    dispatchPointer(handle, "pointerdown", 600);
+    for (let i = 1; i <= 20; i++) dispatchPointer(window, "pointermove", 600 - i);
+    expect(preview.mock.calls).toEqual([[480, "start"]]);
+    act(() => vi.advanceTimersByTime(17));
+    expect(preview.mock.calls).toEqual([[480, "start"], [500, "move"]]);
+    dispatchPointer(window, "pointermove", 350);
+    expect(box.dataset.width).toBe("480");
+    expect(renderCount).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    dispatchPointer(window, "pointerup", 350);
+    act(() => vi.advanceTimersByTime(20));
+    expect(preview).toHaveBeenLastCalledWith(730, "commit");
+    expect(renderCount).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledWith(PREVIEW_RAIL_WIDTH_STORAGE_KEY, "730");
+    expect(box.dataset.preferredWidth).toBe("730");
+  });
+
+  it.each(["pointercancel", "blur"])("restores width on %s and never persists the preview", (reason) => {
+    vi.useFakeTimers();
+    const preview = vi.fn();
+    const renderCount = vi.fn();
+    render(<ResizeHarness onRender={renderCount} onPreviewWidth={preview} />);
+    const handle = screen.getByRole("separator");
+    renderCount.mockClear();
+    dispatchPointer(handle, "pointerdown", 500);
+    dispatchPointer(window, "pointermove", 150);
+    act(() => vi.advanceTimersByTime(17));
+    expect(preview).toHaveBeenLastCalledWith(830, "move");
+    dispatchPointer(window, "pointermove", 100);
+    dispatchPointer(window, reason, 100);
+    dispatchPointer(window, "pointerup", 100);
+    act(() => vi.advanceTimersByTime(20));
+    expect(preview).toHaveBeenLastCalledWith(480, "cancel");
+    expect(renderCount).not.toHaveBeenCalled();
+    expect(handle.dataset.resizing).toBeUndefined();
+    expect(window.localStorage.getItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY)).toBeNull();
+  });
+
   it("enforces 320px minimum width floor and persists dragged width to localStorage", () => {
     expect(DEFAULT_MIN_PANEL_WIDTH).toBe(320);
 
