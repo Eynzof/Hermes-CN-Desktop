@@ -13,6 +13,8 @@ import {
   LONG_PASTE_LINE_THRESHOLD,
   assemblePromptWithPastedTexts,
   attachmentDetail,
+  createFileAttachment,
+  createPathAttachment,
   shouldFoldPastedText,
 } from "./goose-composer-attachments";
 
@@ -474,5 +476,56 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
       </>,
     );
     expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
+  });
+
+  it("H321: recognizes .heic/.heif attachments, renders transcoded JPEG preview, and degrades cleanly on browser img error", async () => {
+    const pathHeic = createPathAttachment("/Users/test/Photos/IMG_001.HEIC", 0);
+    expect(pathHeic.kind).toBe("image");
+
+    const fileHeif = createFileAttachment(new File(["raw"], "IMG_002.heif", { type: "" }), 1);
+    expect(fileHeif.kind).toBe("image");
+
+    const transcodedJpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+    const readAttachmentDataUrl = vi.fn(async () => transcodedJpeg);
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readAttachmentDataUrl };
+
+    render(
+      <>
+        <AttachmentTray attachments={[pathHeic]} onRemove={vi.fn()} />
+        <UnifiedPreviewModal />
+      </>,
+    );
+
+    const previewBtn = await screen.findByRole("button", { name: "预览图片 IMG_001.HEIC" });
+    await waitFor(() => expect(readAttachmentDataUrl).toHaveBeenCalledWith("/Users/test/Photos/IMG_001.HEIC"));
+
+    const thumbImg = await within(previewBtn).findByRole("img", { name: "IMG_001.HEIC" });
+    expect(thumbImg.getAttribute("src")).toBe(transcodedJpeg);
+
+    fireEvent.click(previewBtn);
+    const modal = await screen.findByTestId("unified-preview-modal");
+    const modalImg = await within(modal).findByRole("img", { name: "IMG_001.HEIC" });
+    expect(modalImg.getAttribute("src")).toBe(transcodedJpeg);
+
+    // Simulate a broken browser-mode HEIC blob thumbnail -> degrades to fallback icon without broken <img>.
+    cleanup();
+    resetPreviewSlotsForTests();
+    const browserHeic: ComposerAttachment = {
+      id: "att-browser-heic",
+      source: "browser",
+      name: "broken-browser.heic",
+      kind: "image",
+      status: "ready",
+      previewUrl: "blob:heic-unsupported",
+    };
+    const { rerender } = render(<AttachmentTray attachments={[browserHeic]} onRemove={vi.fn()} />);
+    const brokenImg = screen.getByRole("img", { name: "broken-browser.heic" });
+    fireEvent.error(brokenImg);
+    expect(screen.queryByRole("img", { name: "broken-browser.heic" })).toBeNull();
+
+    // Removing the attachment prunes failedThumbKeys so a subsequent attachment with the same id/url retries cleanly.
+    rerender(<AttachmentTray attachments={[]} onRemove={vi.fn()} />);
+    rerender(<AttachmentTray attachments={[browserHeic]} onRemove={vi.fn()} />);
+    expect(screen.getByRole("img", { name: "broken-browser.heic" })).toBeTruthy();
   });
 });

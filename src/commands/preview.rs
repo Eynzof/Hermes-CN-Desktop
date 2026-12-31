@@ -202,10 +202,22 @@ pub fn read_attachment_data_url(
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    Ok(data_url(
-        data_url_mime(&ext),
-        bounded_bytes(selected.file, FILE_DATA_URL_MAX_BYTES)?,
-    ))
+    let bytes = bounded_bytes(selected.file, FILE_DATA_URL_MAX_BYTES).map_err(|err| {
+        if crate::image_transcode::is_heic_extension(&ext) && err.to_string().contains("文件过大")
+        {
+            AppError::InvalidRequest(crate::image_transcode::HEIC_TOO_LARGE_ERROR.into())
+        } else {
+            err
+        }
+    })?;
+    if let Some(transcoded) = crate::image_transcode::transcode_non_web_image_for_upload(
+        &bytes,
+        &ext,
+        FILE_DATA_URL_MAX_BYTES as usize,
+    )? {
+        return Ok(data_url(transcoded.mime, transcoded.bytes));
+    }
+    Ok(data_url(data_url_mime(&ext), bytes))
 }
 
 #[tauri::command]
@@ -222,6 +234,13 @@ pub fn read_media_data_url(input: MediaInput, state: State<'_, AppState>) -> App
         &capability_registry::private_dirs(&state)?,
         FILE_DATA_URL_MAX_BYTES,
     )?;
+    if media.mime == "image/heic" || crate::image_transcode::is_heic_isobmff(&media.bytes) {
+        let transcoded = crate::image_transcode::transcode_heic_for_upload(
+            &media.bytes,
+            FILE_DATA_URL_MAX_BYTES as usize,
+        )?;
+        return Ok(data_url(transcoded.mime, transcoded.bytes));
+    }
     Ok(data_url(media.mime, media.bytes))
 }
 
@@ -905,5 +924,203 @@ mod h310_regressions {
             Err(SaveError::Conflict { .. })
         ));
         assert_eq!(fs::read_to_string(file).unwrap(), "external edit");
+    }
+
+    #[test]
+    fn read_attachment_data_url_rejects_invalid_heic_with_clear_chinese_message() {
+        use crate::preview_sandbox::PreviewSandboxHandle;
+        use tauri::Manager;
+
+        let state = AppState::new();
+        state.inner.lock().unwrap().preview_sandbox =
+            Some(PreviewSandboxHandle::dummy_for_tests(false));
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let state = app.state::<AppState>();
+
+        let dir = tempfile::tempdir().unwrap();
+        let heic_path = dir.path().join("broken.heic");
+        std::fs::write(
+            &heic_path,
+            b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heicBAD",
+        )
+        .unwrap();
+        capability_registry::grant_attachments(&state, None, [&heic_path]).unwrap();
+
+        let err = read_attachment_data_url(
+            AttachmentInput {
+                path: heic_path.to_string_lossy().into_owned(),
+            },
+            state,
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("HEIC") && msg.contains("JPG/PNG"),
+            "expected readable Chinese HEIC error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn read_attachment_data_url_reports_heic_too_large_and_skips_mp4_attachments() {
+        use crate::preview_sandbox::PreviewSandboxHandle;
+        use tauri::Manager;
+
+        let state = AppState::new();
+        state.inner.lock().unwrap().preview_sandbox =
+            Some(PreviewSandboxHandle::dummy_for_tests(false));
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let state = app.state::<AppState>();
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Oversized (> 16 MiB) `.heic` must surface HEIC_TOO_LARGE_ERROR instead of generic/unsupported.
+        let big_heic = dir.path().join("48mp_photo.HEIC");
+        {
+            let file = fs::File::create(&big_heic).unwrap();
+            file.set_len(FILE_DATA_URL_MAX_BYTES + 1).unwrap();
+        }
+        capability_registry::grant_attachments(&state, None, [&big_heic]).unwrap();
+        let size_err = read_attachment_data_url(
+            AttachmentInput {
+                path: big_heic.to_string_lossy().into_owned(),
+            },
+            state.clone(),
+        )
+        .unwrap_err();
+        assert!(
+            size_err
+                .to_string()
+                .contains(crate::image_transcode::HEIC_TOO_LARGE_ERROR),
+            "expected HEIC_TOO_LARGE_ERROR, got: {size_err}"
+        );
+
+        // 2. `.mp4` attachments (both ftypmp42+hevc and even ftypmif1+heic) must NOT be routed
+        //    through HEIC image transcode.
+        for (name, bytes) in [
+            (
+                "clip_hevc.mp4",
+                b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
+            ),
+            (
+                "weird_box.mp4",
+                b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic".as_slice(),
+            ),
+        ] {
+            let mp4_path = dir.path().join(name);
+            fs::write(&mp4_path, bytes).unwrap();
+            capability_registry::grant_attachments(&state, None, [&mp4_path]).unwrap();
+            let url = read_attachment_data_url(
+                AttachmentInput {
+                    path: mp4_path.to_string_lossy().into_owned(),
+                },
+                state.clone(),
+            )
+            .expect("mp4 attachment should read verbatim without HEIC transcode");
+            assert!(
+                url.starts_with("data:application/octet-stream;base64,"),
+                "unexpected data URL for {name}: {url}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_read_attachment_and_media_data_url_transcode_real_heic_to_jpeg() {
+        use crate::preview_sandbox::PreviewSandboxHandle;
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+        use tauri::Manager;
+
+        let state = AppState::new();
+        state.inner.lock().unwrap().preview_sandbox =
+            Some(PreviewSandboxHandle::dummy_for_tests(false));
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let state = app.state::<AppState>();
+
+        let dir = tempfile::Builder::new().prefix("heic-").tempdir().unwrap();
+        let png_path = dir.path().join("src.png");
+        let heic_path = dir.path().join("IMG_001.HEIC");
+        let mut png = Vec::new();
+        let rgb = vec![120u8; 8 * 6 * 3];
+        PngEncoder::new(&mut png)
+            .write_image(&rgb, 8, 6, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(&png_path, &png).unwrap();
+
+        let status = std::process::Command::new("/usr/bin/sips")
+            .args([
+                "-s",
+                "format",
+                "heic",
+                &png_path.to_string_lossy(),
+                "--out",
+                &heic_path.to_string_lossy(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run /usr/bin/sips");
+        assert!(status.success() && heic_path.exists());
+
+        capability_registry::grant_attachments(&state, None, [&heic_path]).unwrap();
+        let attachment_url = read_attachment_data_url(
+            AttachmentInput {
+                path: heic_path.to_string_lossy().into_owned(),
+            },
+            state.clone(),
+        )
+        .unwrap();
+        let b64 = attachment_url
+            .strip_prefix("data:image/jpeg;base64,")
+            .expect("expected data:image/jpeg;base64,... prefix");
+        let decoded_jpg = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        assert!(
+            decoded_jpg.starts_with(&[0xff, 0xd8, 0xff]),
+            "expected JPEG magic bytes FF D8 FF"
+        );
+
+        let media_url = read_media_data_url(
+            MediaInput {
+                path: heic_path.to_string_lossy().into_owned(),
+                profile: "default".to_string(),
+            },
+            state,
+        )
+        .unwrap();
+        assert!(media_url.starts_with("data:image/jpeg;base64,"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_wic_transcode_pipeline_encodes_opaque_as_jpeg_and_alpha_as_png() {
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+
+        // Opaque RGB PNG routed through WIC transcode pipeline -> JPEG (FF D8 FF).
+        let mut rgb_png = Vec::new();
+        PngEncoder::new(&mut rgb_png)
+            .write_image(&[200u8; 4 * 4 * 3], 4, 4, ExtendedColorType::Rgb8)
+            .unwrap();
+        let jpeg = crate::image_transcode::transcode_heic_for_upload(&rgb_png, 1024 * 1024)
+            .expect("WIC should decode RGB PNG and encode JPEG");
+        assert_eq!(jpeg.mime, "image/jpeg");
+        assert!(jpeg.bytes.starts_with(&[0xff, 0xd8, 0xff]));
+
+        // Transparent RGBA PNG routed through WIC transcode pipeline -> PNG.
+        let mut rgba_png = Vec::new();
+        let mut rgba = vec![255u8; 4 * 4 * 4];
+        rgba[3] = 0;
+        PngEncoder::new(&mut rgba_png)
+            .write_image(&rgba, 4, 4, ExtendedColorType::Rgba8)
+            .unwrap();
+        let png = crate::image_transcode::transcode_heic_for_upload(&rgba_png, 1024 * 1024)
+            .expect("WIC should decode RGBA PNG and encode PNG");
+        assert_eq!(png.mime, "image/png");
+        assert!(png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

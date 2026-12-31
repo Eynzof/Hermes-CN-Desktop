@@ -642,3 +642,260 @@ describe("workspace block announcement", () => {
     expect(parsed.attachments?.[0].mime).toBe("image/png");
   });
 });
+
+describe("HEIC / HEIF auto-transcode in prepareComposerPrompt", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("uploads transcoded JPEG filename and image/jpeg MIME for desktop HEIC paths on canonical and local gateways", async () => {
+    for (const canonicalGateway of [true, false]) {
+      const readImageBytes = vi.fn(async () => ({
+        contentBase64: "/9j/4AAQSkZJRg==",
+        filename: "IMG_001.jpg",
+        mimeType: "image/jpeg",
+      }));
+      const attachImageBytes = vi.fn(async () => ({
+        attached: true,
+        text: "[User attached image: IMG_001.jpg]",
+        name: "upload_001.jpg",
+        path: "/home/.hermes/image_cache/upload_001.jpg",
+        mime: "image/jpeg",
+      }));
+      const attachImage = vi.fn();
+      const onAttachmentUpdate = vi.fn();
+
+      const result = await prepareComposerPrompt(
+        "s1",
+        {
+          text: "识别这张 iPhone 照片",
+          attachments: [{
+            id: "heic-1",
+            source: "path",
+            path: "/Users/enzo/Photos/IMG_001.HEIC",
+            name: "IMG_001.HEIC",
+            kind: "image",
+            status: "ready",
+            mimeType: "image/heic",
+          }],
+        },
+        {
+          attachImage,
+          attachImageBytes,
+          remote: false,
+          canonicalGateway,
+          readImageBytes,
+          detectDroppedPath: vi.fn(),
+          onAttachmentUpdate,
+        },
+      );
+
+      expect(readImageBytes).toHaveBeenCalledWith("/Users/enzo/Photos/IMG_001.HEIC");
+      expect(attachImageBytes).toHaveBeenCalledWith("s1", "/9j/4AAQSkZJRg==", "IMG_001.jpg");
+      expect(attachImage).not.toHaveBeenCalled();
+      expect(result.attachments).toEqual([
+        { path: "/home/.hermes/image_cache/upload_001.jpg", mime: "image/jpeg" },
+      ]);
+      expect(result.displayImages).toEqual([
+        expect.objectContaining({
+          name: "IMG_001.HEIC",
+          mimeType: "image/jpeg",
+        }),
+      ]);
+      expect(onAttachmentUpdate).toHaveBeenCalledWith(
+        "heic-1",
+        expect.objectContaining({ mimeType: "image/jpeg" }),
+      );
+    }
+  });
+
+  it("transcodes a browser HEIC File via createImageBitmap + canvas into JPEG (or PNG when alpha exists)", async () => {
+    const close = vi.fn();
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 4, height: 2, close })));
+    const drawImage = vi.fn();
+    const toDataURL = vi.fn((type: string) =>
+      type === "image/png"
+        ? "data:image/png;base64,iVBORw0KGgo="
+        : "data:image/jpeg;base64,/9j/4AAQ",
+    );
+    let alphaByte = 255;
+    vi.stubGlobal("document", {
+      createElement: vi.fn(() => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          drawImage,
+          getImageData: () => ({
+            data: new Uint8ClampedArray([
+              255, 0, 0, alphaByte, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+              255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+            ]),
+          }),
+        }),
+        toDataURL,
+      })),
+    });
+
+    const attachImageBytes = vi.fn(async (_sid: string, _b64: string, name?: string) => ({
+      attached: true,
+      name: name ?? "out.jpg",
+      path: `/img/${name ?? "out.jpg"}`,
+    }));
+
+    // 1. Opaque HEIC browser File -> JPEG
+    const opaqueHeic = new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99])], "IMG_100.HEIC", {
+      type: "image/heic",
+    });
+    const opaqueRes = await prepareComposerPrompt(
+      "s1",
+      {
+        text: "看图",
+        attachments: [{
+          id: "b-1",
+          source: "browser",
+          file: opaqueHeic,
+          name: "IMG_100.HEIC",
+          kind: "image",
+          status: "ready",
+          mimeType: "image/heic",
+        }],
+      },
+      { attachImage: vi.fn(), attachImageBytes, detectDroppedPath: vi.fn() },
+    );
+
+    expect(attachImageBytes).toHaveBeenCalledWith("s1", "/9j/4AAQ", "IMG_100.jpg");
+    expect(opaqueRes.attachments).toEqual([{ path: "/img/IMG_100.jpg", mime: "image/jpeg" }]);
+    expect(opaqueRes.displayImages[0]).toMatchObject({
+      url: "data:image/jpeg;base64,/9j/4AAQ",
+      mimeType: "image/jpeg",
+      name: "IMG_100.HEIC",
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+
+    // 2. Transparent HEIC browser File (even if renamed .jpg with HEIC ftyp magic bytes) -> PNG
+    alphaByte = 0;
+    const disguisedHeic = new File(
+      [new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99, 0, 0, 0, 0, 109, 105, 102, 49])],
+      "sticker.jpg",
+      { type: "" },
+    );
+    const alphaRes = await prepareComposerPrompt(
+      "s1",
+      {
+        text: "透明图",
+        attachments: [{
+          id: "b-2",
+          source: "browser",
+          file: disguisedHeic,
+          name: "sticker.jpg",
+          kind: "image",
+          status: "ready",
+        }],
+      },
+      { attachImage: vi.fn(), attachImageBytes, detectDroppedPath: vi.fn() },
+    );
+
+    expect(attachImageBytes).toHaveBeenLastCalledWith("s1", "iVBORw0KGgo=", "sticker.png");
+    expect(alphaRes.attachments).toEqual([{ path: "/img/sticker.png", mime: "image/png" }]);
+    expect(alphaRes.displayImages[0]).toMatchObject({
+      url: "data:image/png;base64,iVBORw0KGgo=",
+      mimeType: "image/png",
+    });
+  });
+
+  it("rejects browser HEIC File with a clear Chinese error when the browser cannot decode HEIC, never calling image.attach_bytes", async () => {
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => {
+      throw new Error("Unsupported image format");
+    }));
+    const attachImageBytes = vi.fn();
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99])], "IMG_999.heic", {
+      type: "image/heic",
+    });
+
+    await expect(
+      prepareComposerPrompt(
+        "s1",
+        {
+          text: "发这张 HEIC",
+          attachments: [{
+            id: "b-err",
+            source: "browser",
+            file: heicFile,
+            name: "IMG_999.heic",
+            kind: "image",
+            status: "ready",
+            mimeType: "image/heic",
+          }],
+        },
+        { attachImage: vi.fn(), attachImageBytes, detectDroppedPath: vi.fn() },
+      ),
+    ).rejects.toThrow("当前浏览器暂不支持直接解析 HEIC 图片，请先转为 JPG/PNG 后重试");
+
+    expect(attachImageBytes).not.toHaveBeenCalled();
+  });
+
+  it("propagates oversized HEIC errors instead of misreporting unsupported and enforces browser 25 MiB output cap", async () => {
+    const attachImageBytes = vi.fn();
+    const readImageBytes = vi.fn(async () => {
+      throw new Error("图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试");
+    });
+
+    await expect(
+      prepareComposerPrompt(
+        "s1",
+        {
+          text: "发大图",
+          attachments: [{
+            id: "big-heic",
+            source: "path",
+            path: "/Users/enzo/Photos/48MP.HEIC",
+            name: "48MP.HEIC",
+            kind: "image",
+            status: "ready",
+          }],
+        },
+        {
+          attachImage: vi.fn(),
+          attachImageBytes,
+          canonicalGateway: true,
+          readImageBytes,
+          detectDroppedPath: vi.fn(),
+        },
+      ),
+    ).rejects.toThrow("图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试");
+    expect(attachImageBytes).not.toHaveBeenCalled();
+
+    // Browser HEIC transcode exceeding 25 MiB output cap must reject with HEIC_TOO_LARGE_ERROR.
+    const hugeBase64 = "A".repeat(34_952_540); // > 25 MiB decoded bytes
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 4, height: 2, close: vi.fn() })));
+    vi.stubGlobal("document", {
+      createElement: vi.fn(() => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage: vi.fn() }),
+        toDataURL: () => `data:image/jpeg;base64,${hugeBase64}`,
+      })),
+    });
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99])], "huge.heic", {
+      type: "image/heic",
+    });
+
+    await expect(
+      prepareComposerPrompt(
+        "s1",
+        {
+          text: "浏览器大图",
+          attachments: [{
+            id: "b-huge",
+            source: "browser",
+            file: heicFile,
+            name: "huge.heic",
+            kind: "image",
+            status: "ready",
+            mimeType: "image/heic",
+          }],
+        },
+        { attachImage: vi.fn(), attachImageBytes, detectDroppedPath: vi.fn() },
+      ),
+    ).rejects.toThrow("图片尺寸或体积过大，请先压缩或转为 JPG/PNG 后重试");
+    expect(attachImageBytes).not.toHaveBeenCalled();
+  });
+});

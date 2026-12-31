@@ -20,6 +20,7 @@ mod fs_guard;
 pub mod gateway_link;
 pub mod gateway_telemetry;
 pub mod identity;
+pub(crate) mod image_transcode;
 pub mod kanban_exit;
 pub mod kanban_notify;
 pub mod local_gateways;

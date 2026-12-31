@@ -185,48 +185,10 @@ pub(crate) fn sniff_image_kind(bytes: &[u8]) -> Option<SniffedImageKind> {
     {
         return Some(SniffedImageKind::Tiff);
     }
-    if is_heic_isobmff(bytes) {
+    if crate::image_transcode::is_heic_isobmff(bytes) {
         return Some(SniffedImageKind::Heic);
     }
     None
-}
-
-fn is_heic_isobmff(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
-        return false;
-    }
-    let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    let scan_end = if box_size >= 12 {
-        box_size.min(bytes.len()).min(64)
-    } else {
-        bytes.len().min(64)
-    };
-    let is_heic_brand = |brand: &[u8]| {
-        matches!(
-            brand,
-            b"heic"
-                | b"heix"
-                | b"hevc"
-                | b"hevx"
-                | b"mif1"
-                | b"msf1"
-                | b"heim"
-                | b"heis"
-                | b"hevm"
-                | b"hevs"
-        )
-    };
-    if is_heic_brand(&bytes[8..12]) {
-        return true;
-    }
-    let mut offset = 16;
-    while offset + 4 <= scan_end {
-        if is_heic_brand(&bytes[offset..offset + 4]) {
-            return true;
-        }
-        offset += 4;
-    }
-    false
 }
 
 /// Strip Windows extended-length verbatim path prefixes (`\\?\C:\...` -> `C:\...`,
@@ -387,6 +349,13 @@ pub(crate) fn resolve_candidate_image_paths(candidates: &[PathBuf]) -> (Clipboar
 pub(crate) fn convert_bytes_to_png(bytes: &[u8], kind: SniffedImageKind) -> Option<Vec<u8>> {
     if bytes.is_empty() || bytes.len() > MAX_RAW_CONVERTIBLE_BYTES {
         return None;
+    }
+
+    if kind == SniffedImageKind::Heic {
+        return crate::image_transcode::transcode_heic_to_png(
+            bytes,
+            MAX_CLIPBOARD_IMAGE_BYTES as usize,
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1501,6 +1470,56 @@ mod tests {
         let uri_list = format!("# comment\r\n{}\r\n\r\nhttps://example.com/a.png\r\n", url);
         let parsed = parse_uri_list(&uri_list);
         assert_eq!(parsed, vec![file]);
+    }
+
+    #[test]
+    fn heic_conversion_never_falls_back_to_unbounded_decoder_on_oversized_or_malformed_heic() {
+        // Malformed HEIC bytes must return None without panicking or leaking.
+        let malformed = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heicCORRUPT";
+        assert_eq!(
+            convert_bytes_to_png(malformed, SniffedImageKind::Heic),
+            None
+        );
+
+        // Oversized (> 25 MiB, still < MAX_RAW_CONVERTIBLE_BYTES = 96 MiB) HEIC payload
+        // must be rejected by the bounded transcoder and NEVER fall back to NSImage.
+        let mut oversized = vec![0u8; MAX_CLIPBOARD_IMAGE_BYTES as usize + 1];
+        let header = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic";
+        oversized[..header.len()].copy_from_slice(header);
+        assert_eq!(
+            convert_bytes_to_png(&oversized, SniffedImageKind::Heic),
+            None
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            // Real valid macOS HEIC padded past 25 MiB: NSImage would still decode it if
+            // fallback were reached, so returning None proves the OOM guard cannot be bypassed.
+            let dir = tempfile::tempdir().unwrap();
+            let png_path = dir.path().join("seed.png");
+            let heic_path = dir.path().join("seed.heic");
+            fs::write(&png_path, sample_png_bytes()).unwrap();
+            let status = std::process::Command::new("/usr/bin/sips")
+                .args([
+                    "-s",
+                    "format",
+                    "heic",
+                    &png_path.to_string_lossy(),
+                    "--out",
+                    &heic_path.to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("run /usr/bin/sips");
+            assert!(status.success() && heic_path.exists());
+            let mut padded_heic = fs::read(&heic_path).unwrap();
+            padded_heic.resize(MAX_CLIPBOARD_IMAGE_BYTES as usize + 1, 0);
+            assert_eq!(
+                convert_bytes_to_png(&padded_heic, SniffedImageKind::Heic),
+                None
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]
