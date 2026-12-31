@@ -4,6 +4,13 @@ import {
   type ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import type { AttachmentUploadResult, FileAttachResult, ImageAttachResult, InputDetectDropResult } from "@hermes/protocol";
+import {
+  HEIC_DESKTOP_UNSUPPORTED_ERROR,
+  isHeicBrowserFile,
+  isHeicMime,
+  isHeicPath,
+  transcodeBrowserHeicFile,
+} from "./heic-image";
 
 const WORKSPACE_BLOCK_START = "[Hermes UI Workspace]";
 const WORKSPACE_BLOCK_END = "[/Hermes UI Workspace]";
@@ -237,8 +244,13 @@ function readFileAsDataUrl(file: File): Promise<string | undefined> {
   });
 }
 
-async function imageDisplayUrl(attachment: ComposerAttachment, path: string): Promise<string | undefined> {
-  if (attachment.file?.type.startsWith("image/")) {
+async function imageDisplayUrl(
+  attachment: ComposerAttachment,
+  path: string,
+  overrideDataUrl?: string,
+): Promise<string | undefined> {
+  if (overrideDataUrl) return overrideDataUrl;
+  if (attachment.file?.type.startsWith("image/") && !isHeicMime(attachment.file.type)) {
     const dataUrl = await readFileAsDataUrl(attachment.file);
     if (dataUrl) return dataUrl;
   }
@@ -283,11 +295,11 @@ export async function prepareComposerPrompt(
     // `image.attach_bytes` (legacy path-based `image.attach` and `image.detach`
     // return 4001 on canonical gateways).
     canonicalGateway?: boolean;
-    // Read a local image file's bytes for remote upload (path-only attachments
-    // such as drag-dropped files, which have no in-browser File to read).
+    // Read a local image file's bytes for upload (path-only attachments such as
+    // native file picks or drag-dropped files, including HEIC -> JPEG/PNG transcode).
     readImageBytes?(
       path: string,
-    ): Promise<{ contentBase64: string; filename: string } | null>;
+    ): Promise<{ contentBase64: string; filename: string; mimeType?: string } | null>;
     readAttachmentDataUrl?(path: string): Promise<string | null>;
     detectDroppedPath(sessionId: string, path: string): Promise<InputDetectDropResult>;
     onAttachmentUpdate?(id: string, patch: Partial<ComposerAttachment>): void;
@@ -351,7 +363,16 @@ export async function prepareComposerPrompt(
       // upstream syncs — matching the official desktop's image-attach path.
       if (looksLikeImage) {
         let attached: ImageAttachResult | undefined;
-        if (previousPath && options.detachImage && !helpers.canonicalGateway) {
+        let transcodedMime: string | undefined;
+        let transcodedDataUrl: string | undefined;
+        const sourcePath = attachment.path || path;
+        const needsHeicTranscode =
+          isHeicPath(sourcePath) ||
+          isHeicPath(attachment.name) ||
+          isHeicMime(attachment.mimeType) ||
+          isHeicMime(attachment.file?.type);
+
+        if (previousPath && !isHeicPath(previousPath) && options.detachImage && !helpers.canonicalGateway) {
           await options.detachImage(sessionId, previousPath);
           try {
             options.beforeAttachment?.();
@@ -363,10 +384,15 @@ export async function prepareComposerPrompt(
           }
         }
         // Send bytes when there's no gateway-readable path (an in-browser File,
-        // e.g. a pasted screenshot), when remote, OR when speaking canonical
+        // e.g. a pasted screenshot), when remote, when speaking canonical
         // `hermes-gateway-v1` (which only exposes `image.attach_bytes`, not
-        // legacy `image.attach` / `image.detach`).
-        const useBytes = !path || !!helpers.remote || !!helpers.canonicalGateway;
+        // legacy `image.attach` / `image.detach`), OR when a HEIC/HEIF file must
+        // be transcoded to JPEG/PNG before reaching Core.
+        const useBytes =
+          !path ||
+          !!helpers.remote ||
+          !!helpers.canonicalGateway ||
+          (needsHeicTranscode && !!helpers.attachImageBytes && !!helpers.readImageBytes);
         if (!attached && useBytes) {
           if (!helpers.attachImageBytes) {
             throw new Error("当前环境不支持上传这个图片附件");
@@ -377,19 +403,42 @@ export async function prepareComposerPrompt(
             error: undefined,
           });
           let contentBase64 = "";
-          const sourcePath = attachment.path || path;
           let filename =
             attachment.file?.name ||
             (sourcePath ? fileNameFromPath(sourcePath) : attachment.name || "image.png");
           if (attachment.file) {
-            const dataUrl = await readFileAsDataUrl(attachment.file);
-            contentBase64 = dataUrl ? dataUrl.slice(dataUrl.indexOf(",") + 1) : "";
+            if (needsHeicTranscode || (await isHeicBrowserFile(attachment.file, attachment.mimeType))) {
+              const converted = await transcodeBrowserHeicFile(attachment.file);
+              contentBase64 = converted.contentBase64;
+              filename = converted.filename;
+              transcodedMime = converted.mimeType;
+              transcodedDataUrl = converted.dataUrl;
+            } else {
+              const dataUrl = await readFileAsDataUrl(attachment.file);
+              if (dataUrl && /^data:image\/hei[cf]/i.test(dataUrl)) {
+                const converted = await transcodeBrowserHeicFile(attachment.file);
+                contentBase64 = converted.contentBase64;
+                filename = converted.filename;
+                transcodedMime = converted.mimeType;
+                transcodedDataUrl = converted.dataUrl;
+              } else {
+                contentBase64 = dataUrl ? dataUrl.slice(dataUrl.indexOf(",") + 1) : "";
+              }
+            }
           } else if (sourcePath && helpers.readImageBytes) {
             const payload = await helpers.readImageBytes(sourcePath);
             if (payload) {
               contentBase64 = payload.contentBase64;
               filename = payload.filename;
+              if (payload.mimeType?.trim()) {
+                transcodedMime = payload.mimeType.trim();
+              }
+            } else if (needsHeicTranscode) {
+              throw new Error(HEIC_DESKTOP_UNSUPPORTED_ERROR);
             }
+          }
+          if (isHeicMime(transcodedMime)) {
+            throw new Error(HEIC_DESKTOP_UNSUPPORTED_ERROR);
           }
           if (!contentBase64) {
             throw new Error("无法读取图片数据");
@@ -402,14 +451,23 @@ export async function prepareComposerPrompt(
           }
           path = attached.path || path;
           uploadedName = attached.name || filename;
+          const updatedMime =
+            transcodedMime ||
+            attached.mime?.trim() ||
+            attached.mime_type?.trim() ||
+            (!isHeicMime(attachment.mimeType) ? attachment.mimeType : undefined) ||
+            inferImageMimeFromPath(attached.path || filename);
           helpers.onAttachmentUpdate?.(attachment.id, {
             source: "uploaded",
             uploadedPath: attached.path,
             uploadedName,
             path: attached.path,
-            mimeType: attachment.mimeType,
+            mimeType: updatedMime,
           });
         } else if (!attached) {
+          if (needsHeicTranscode) {
+            throw new Error(HEIC_DESKTOP_UNSUPPORTED_ERROR);
+          }
           if (!path) {
             throw new Error("附件缺少可读取路径");
           }
@@ -435,8 +493,10 @@ export async function prepareComposerPrompt(
           ].join("\n"));
         }
         const stagedImagePath = attached.path || path;
+        const safeClientMime = isHeicMime(attachment.mimeType) ? undefined : attachment.mimeType?.trim();
         const resolvedMime =
-          attachment.mimeType?.trim() ||
+          transcodedMime?.trim() ||
+          safeClientMime ||
           attached.mime?.trim() ||
           attached.mime_type?.trim() ||
           inferImageMimeFromPath(stagedImagePath);
@@ -448,11 +508,11 @@ export async function prepareComposerPrompt(
         }
         const label = attachment.name || uploadedName || attached.name || fileNameFromPath(path);
         displayImages.push({
-          url: await imageDisplayUrl(attachment, attached.path || path),
+          url: await imageDisplayUrl(attachment, attached.path || path, transcodedDataUrl),
           alt: label,
           title: label,
           name: label,
-          mimeType: resolvedMime || attachment.mimeType,
+          mimeType: resolvedMime || safeClientMime,
         });
         helpers.onAttachmentUpdate?.(attachment.id, { status: "done", progress: 100 });
         continue;

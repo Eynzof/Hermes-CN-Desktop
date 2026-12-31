@@ -185,48 +185,10 @@ pub(crate) fn sniff_image_kind(bytes: &[u8]) -> Option<SniffedImageKind> {
     {
         return Some(SniffedImageKind::Tiff);
     }
-    if is_heic_isobmff(bytes) {
+    if crate::image_transcode::is_heic_isobmff(bytes) {
         return Some(SniffedImageKind::Heic);
     }
     None
-}
-
-fn is_heic_isobmff(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
-        return false;
-    }
-    let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    let scan_end = if box_size >= 12 {
-        box_size.min(bytes.len()).min(64)
-    } else {
-        bytes.len().min(64)
-    };
-    let is_heic_brand = |brand: &[u8]| {
-        matches!(
-            brand,
-            b"heic"
-                | b"heix"
-                | b"hevc"
-                | b"hevx"
-                | b"mif1"
-                | b"msf1"
-                | b"heim"
-                | b"heis"
-                | b"hevm"
-                | b"hevs"
-        )
-    };
-    if is_heic_brand(&bytes[8..12]) {
-        return true;
-    }
-    let mut offset = 16;
-    while offset + 4 <= scan_end {
-        if is_heic_brand(&bytes[offset..offset + 4]) {
-            return true;
-        }
-        offset += 4;
-    }
-    false
 }
 
 /// Strip Windows extended-length verbatim path prefixes (`\\?\C:\...` -> `C:\...`,
@@ -387,6 +349,14 @@ pub(crate) fn resolve_candidate_image_paths(candidates: &[PathBuf]) -> (Clipboar
 pub(crate) fn convert_bytes_to_png(bytes: &[u8], kind: SniffedImageKind) -> Option<Vec<u8>> {
     if bytes.is_empty() || bytes.len() > MAX_RAW_CONVERTIBLE_BYTES {
         return None;
+    }
+
+    if kind == SniffedImageKind::Heic {
+        if let Some(png) =
+            crate::image_transcode::transcode_heic_to_png(bytes, MAX_CLIPBOARD_IMAGE_BYTES as usize)
+        {
+            return Some(png);
+        }
     }
 
     #[cfg(target_os = "macos")]

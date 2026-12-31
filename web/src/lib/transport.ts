@@ -7,6 +7,13 @@ import { AttachmentUploadResult } from "@hermes/protocol";
 import { ensureBackendCompatible } from "./version-check";
 import { getDemoTransportHooks, isDemoMode } from "@/demo/flag";
 import {
+  extractHeicIpcError,
+  HEIC_DESKTOP_UNSUPPORTED_ERROR,
+  isHeicMime,
+  parseDataUrlImage,
+  rewriteImageFilenameForMime,
+} from "./heic-image";
+import {
   HttpError,
   httpErrorDetailOf,
   httpStatusOf,
@@ -715,18 +722,33 @@ function attachmentFileName(path: string): string {
   return i >= 0 ? path.slice(i + 1) : path;
 }
 
-// A remote gateway can only receive bytes from a native selection.
+// Native selections supply bytes for remote gateways, canonical gateways, and
+// HEIC/HEIF images transcoded in Rust to JPEG/PNG.
 export async function readImageBytesFromPath(
   path: string,
-): Promise<{ contentBase64: string; filename: string } | null> {
-  const dataUrl = await readAttachmentDataUrl(path);
-  if (dataUrl?.startsWith("data:image/")) {
-    const comma = dataUrl.indexOf(",");
-    const contentBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-    return contentBase64
-      ? { contentBase64, filename: attachmentFileName(path) }
-      : null;
+): Promise<{ contentBase64: string; filename: string; mimeType: string } | null> {
+  const reader = window.hermesDesktop?.readAttachmentDataUrl;
+  if (!reader) return null;
+
+  let dataUrl: string | null = null;
+  try {
+    dataUrl = (await reader(path)) || null;
+  } catch (failure) {
+    const heicError = extractHeicIpcError(failure, path);
+    if (heicError) throw heicError;
+    return null;
+  }
+  if (!dataUrl) return null;
+
+  const parsed = parseDataUrlImage(dataUrl);
+  if (!parsed) return null;
+  if (isHeicMime(parsed.mimeType)) {
+    throw new Error(HEIC_DESKTOP_UNSUPPORTED_ERROR);
   }
 
-  return null;
+  return {
+    contentBase64: parsed.contentBase64,
+    filename: rewriteImageFilenameForMime(attachmentFileName(path), parsed.mimeType),
+    mimeType: parsed.mimeType,
+  };
 }

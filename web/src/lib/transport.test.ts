@@ -207,10 +207,48 @@ describe("transport · debug-bus integration", () => {
     const readWorkspaceFile = vi.fn();
     window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readWorkspaceFile, readAttachmentDataUrl };
     await expect(readImageBytesFromPath("/local/photo.png")).resolves.toEqual({
-      filename: "photo.png", contentBase64: "TE9DQUw=",
+      filename: "photo.png", contentBase64: "TE9DQUw=", mimeType: "image/png",
     });
     await expect(readImageBytesFromPath("/local/sibling.png")).resolves.toBeNull();
     expect(readWorkspaceFile).not.toHaveBeenCalled();
+  });
+
+  it("readImageBytesFromPath rewrites transcoded HEIC filenames and returns the real MIME type", async () => {
+    const readAttachmentDataUrl = vi.fn()
+      .mockResolvedValueOnce("data:image/jpeg;base64,/9j/4AAQ")
+      .mockResolvedValueOnce("data:image/png;base64,iVBORw==")
+      .mockResolvedValueOnce("data:image/jpeg;base64,/9j/KEEP");
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readAttachmentDataUrl };
+
+    await expect(readImageBytesFromPath("/Users/enzo/Desktop/IMG_001.HEIC")).resolves.toEqual({
+      filename: "IMG_001.jpg",
+      contentBase64: "/9j/4AAQ",
+      mimeType: "image/jpeg",
+    });
+    await expect(readImageBytesFromPath("C:\\Photos\\sticker.heif")).resolves.toEqual({
+      filename: "sticker.png",
+      contentBase64: "iVBORw==",
+      mimeType: "image/png",
+    });
+    await expect(readImageBytesFromPath("/local/photo.jpeg")).resolves.toEqual({
+      filename: "photo.jpeg",
+      contentBase64: "/9j/KEEP",
+      mimeType: "image/jpeg",
+    });
+  });
+
+  it("readImageBytesFromPath surfaces clear Chinese HEIC errors and never passes raw image/heic through", async () => {
+    const readAttachmentDataUrl = vi.fn()
+      .mockRejectedValueOnce(new Error("请求参数无效：当前系统暂不支持直接解码 HEIC 图片，请先转为 JPG/PNG 后重试"))
+      .mockResolvedValueOnce("data:image/heic;base64,AAAA");
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readAttachmentDataUrl };
+
+    await expect(readImageBytesFromPath("/Users/enzo/Desktop/IMG_002.HEIC")).rejects.toThrow(
+      "当前系统暂不支持直接解码 HEIC 图片，请先转为 JPG/PNG 后重试",
+    );
+    await expect(readImageBytesFromPath("/Users/enzo/Desktop/IMG_003.HEIC")).rejects.toThrow(
+      "当前系统暂不支持直接解码 HEIC 图片，请先转为 JPG/PNG 后重试",
+    );
   });
 
   it("fetchMediaDataUrl loads an encoded gateway image path", async () => {

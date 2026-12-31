@@ -187,6 +187,12 @@ function isImageFile(file: File): boolean {
   return file.type.startsWith("image/") || isImagePath(file.name);
 }
 
+function dataUrlMimeType(value?: string): string | undefined {
+  if (!value) return undefined;
+  const match = /^data:(image\/[a-z0-9.+-]+)(?:;[^,]*)?,/i.exec(value.trim());
+  return match?.[1]?.toLowerCase();
+}
+
 export function createPathAttachment(path: string, index: number): ComposerAttachment {
   return {
     id: createAttachmentId(index),
@@ -294,6 +300,7 @@ export function AttachmentTray({
   // Component-level mountedRef + activeKeysRef keep in-flight reads alive across
   // React StrictMode double-effects and concurrent attachment appends.
   const [resolvedPathPreviews, setResolvedPathPreviews] = useState<Record<string, string>>({});
+  const [failedThumbKeys, setFailedThumbKeys] = useState<Record<string, true>>({});
   const requestedKeysRef = useRef<Set<string>>(new Set());
   const activeKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -357,6 +364,7 @@ export function AttachmentTray({
       const thumbUrl = att.previewUrl || (cacheKey ? resolvedPathPreviews[cacheKey] : undefined);
       const canPreview = Boolean(thumbUrl || (att.source === "path" && att.path && canReadDesktopAttachment));
       if (!canPreview) continue;
+      const resolvedMimeType = dataUrlMimeType(thumbUrl) || att.mimeType;
       out.push({
         attachment: att,
         thumbUrl,
@@ -364,7 +372,7 @@ export function AttachmentTray({
           id: `composer:${att.id}`,
           title: att.name,
           fileName: att.name,
-          mimeType: att.mimeType,
+          mimeType: resolvedMimeType,
           ownerProfile: resolvedOwnerProfile,
           category: "image",
           source: {
@@ -373,7 +381,7 @@ export function AttachmentTray({
             src: thumbUrl,
             path: att.path,
             file: att.file,
-            mimeType: att.mimeType,
+            mimeType: resolvedMimeType,
             size: att.size,
           },
           onRevealPath:
@@ -436,9 +444,16 @@ export function AttachmentTray({
                 aria-label={`预览图片 ${attachment.name}`}
                 title={`点击放大预览 ${attachment.name}`}
               >
-                {previewEntry.thumbUrl ? (
+                {previewEntry.thumbUrl && !failedThumbKeys[`${attachment.id}:${previewEntry.thumbUrl}`] ? (
                   <span className={s.attachmentPreview}>
-                    <img src={previewEntry.thumbUrl} alt={attachment.name} />
+                    <img
+                      src={previewEntry.thumbUrl}
+                      alt={attachment.name}
+                      onError={() => {
+                        const failedKey = `${attachment.id}:${previewEntry.thumbUrl}`;
+                        setFailedThumbKeys((prev) => (prev[failedKey] ? prev : { ...prev, [failedKey]: true }));
+                      }}
+                    />
                   </span>
                 ) : (
                   <span className={s.attachmentIcon} aria-hidden="true">▧</span>

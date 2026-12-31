@@ -84,7 +84,16 @@ image = { version = "0.25", default-features = false, features = ["png", "tiff"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.38.2"
-windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+] }
 # Toast with a click callback (#660); already in the tree via tauri-plugin-notification.
 tauri-winrt-notification = "0.7"
 windows-core = "0.61"
