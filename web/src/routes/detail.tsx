@@ -307,7 +307,7 @@ export function DetailRoute() {
   }, [deliveryNotices, runtime.streamStatus]);
   const { data: sessionsData } = useSessions(50, 0, { profile: ownerProfile });
   const sessionData = session;
-  const { agents } = useAgents();
+  const { agents, profiles: rosterProfiles } = useAgents();
   const sessionSummary = sessionsData?.sessions.find(
     (item) => item.id === restSessionId || item.id === taskId,
   );
@@ -317,11 +317,7 @@ export function DetailRoute() {
     title: sessionData?.title ?? sessionSummary?.title,
     sessionIds: [restSessionId, taskId, sessionData?.id, sessionSummary?.id],
   });
-  const assistantIdentity = useDetailAssistantIdentity({
-    agents,
-    chatAgent,
-    ownerProfile,
-  });
+  const assistantIdentity = useDetailAssistantIdentity({ agents, profiles: rosterProfiles, chatAgent, ownerProfile });
   const mentionAgents = useMemo(
     () => (chatAgent
       ? agents

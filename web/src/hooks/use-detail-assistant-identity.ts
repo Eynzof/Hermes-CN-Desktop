@@ -2,10 +2,10 @@ import { useMemo } from "react";
 import { useAtomValue } from "jotai";
 import { agentBlobOf, useAgentAvatarUrl, type AvatarAgent } from "@/components/bots/agent-avatar";
 import type { AssistantIdentity } from "@/components/chat/assistant-identity";
-import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { useProfileCustomLabels } from "@/hooks/use-profile-display";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import type { Agent } from "@/lib/bots/roster";
-import { DEFAULT_PROFILE_SLUG } from "@/lib/profile-display";
+import type { Agent, RosterProfile } from "@/lib/bots/roster";
+import { DEFAULT_PROFILE_SLUG, resolveProfileDisplay, type ProfileBotMeta } from "@/lib/profile-display";
 import {
   assistantAvatarDataUrlAtom,
   assistantDisplayNameAtom,
@@ -15,6 +15,7 @@ import {
 
 export interface UseDetailAssistantIdentityArgs {
   agents: readonly Agent[];
+  profiles?: readonly RosterProfile[];
   chatAgent: Agent | null | undefined;
   ownerProfile: string | null | undefined;
 }
@@ -25,16 +26,20 @@ export interface UseDetailAssistantIdentityArgs {
  * - Default profile ordinary chat: returns `null` so global assistant settings (e.g. Claudia) stay untouched.
  * - Non-default profile ordinary chat: resolves to the matching agent / profile identity (while honoring
  *   explicit same-profile user customization when viewing the currently active profile).
+ *
+ * Uses the caller's existing `agents` / `profiles` roster directly instead of spawning a second
+ * `useQuery(agentRosterKey)` so `QueryClient` default `enabled: false` settings are always respected.
  */
 export function useDetailAssistantIdentity({
   agents,
+  profiles,
   chatAgent,
   ownerProfile,
 }: UseDetailAssistantIdentityArgs): AssistantIdentity | null {
   const activeProfile = useActiveProfileName();
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
   const assistantAvatarDataUrl = useAtomValue(assistantAvatarDataUrlAtom);
-  const profileDisplay = useProfileDisplayResolver();
+  const customLabels = useProfileCustomLabels();
 
   const normalizedOwner = ownerProfile?.trim() || "";
   const isNonDefaultOrdinary = !chatAgent && Boolean(normalizedOwner && normalizedOwner !== DEFAULT_PROFILE_SLUG);
@@ -43,10 +48,20 @@ export function useDetailAssistantIdentity({
     () => (isNonDefaultOrdinary ? agents.find((agent) => agent.name === normalizedOwner) ?? null : null),
     [agents, isNonDefaultOrdinary, normalizedOwner],
   );
-  const resolvedProfile = useMemo(
-    () => (isNonDefaultOrdinary ? profileDisplay.resolve(normalizedOwner) : null),
-    [isNonDefaultOrdinary, normalizedOwner, profileDisplay],
-  );
+  const resolvedProfile = useMemo(() => {
+    if (!isNonDefaultOrdinary) return null;
+    const bots: ReadonlyArray<ProfileBotMeta | Agent | RosterProfile> =
+      profiles && profiles.length > 0
+        ? (() => {
+            const agentBySlug = new Map(agents.map((agent) => [agent.name, agent]));
+            return profiles.map((profile) => agentBySlug.get(profile.name) ?? profile);
+          })()
+        : agents;
+    return resolveProfileDisplay(normalizedOwner, {
+      bots,
+      customLabels,
+    });
+  }, [agents, customLabels, isNonDefaultOrdinary, normalizedOwner, profiles]);
 
   const isSameActiveProfile = isNonDefaultOrdinary && normalizedOwner === activeProfile;
   const trimmedCustomName = isSameActiveProfile ? assistantDisplayName.trim() : "";

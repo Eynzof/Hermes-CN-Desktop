@@ -3,7 +3,8 @@ import { renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider } from "jotai";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getGatewayClient } from "@/lib/gateway-client";
 import { agentRosterKey } from "@/hooks/use-agents";
 import type { Agent, RosterProfile } from "@/lib/bots/roster";
 import { __resetProfileCustomLabelsForTests, setProfileCustomLabel } from "@/lib/profile-display";
@@ -170,5 +171,31 @@ describe("useDetailAssistantIdentity (H319 R2)", () => {
       profile: "work",
     });
     expect(work.current?.blobId).toBeTruthy();
+  });
+
+  it("never triggers extra gateway profiles.list RPC when QueryClient disables queries by default", () => {
+    const requestSpy = vi.spyOn(getGatewayClient(), "request").mockResolvedValue({ profiles: [] });
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      </Provider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useDetailAssistantIdentity({
+          agents: [marcusAgent],
+          chatAgent: null,
+          ownerProfile: "default",
+        }),
+      { wrapper },
+    );
+
+    expect(result.current).toBeNull();
+    expect(requestSpy).not.toHaveBeenCalled();
+    requestSpy.mockRestore();
   });
 });
