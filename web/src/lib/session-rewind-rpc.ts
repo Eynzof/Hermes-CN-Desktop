@@ -21,6 +21,7 @@ import { resolvePersistentSessionId } from "@/lib/session-map";
 import { sessionProfileOf, wireProfile } from "@/lib/session-profile";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
+import { resolveForkThroughRowId } from "@/lib/session-branch";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error ?? "");
@@ -51,6 +52,18 @@ export function isStaleRowIdError(error: unknown): boolean {
   return /stale[_\s-]?target|row_id\s+\d+\s+not found|target row_id|not found in history|message_id.*not found/i.test(
     errorText(error),
   );
+}
+
+function isCanonicalBranchStaleRowError(error: unknown): boolean {
+  if (isStaleRowIdError(error)) return true;
+  if (isCompactedRewindRefusal(error)) return false;
+  const raw = errorText(error);
+  if (/unknown (?:field|param)|extra_forbidden|unexpected keyword/i.test(raw)) return false;
+  if (error instanceof GatewayRpcError) {
+    if (error.code === -32602) return true;
+    if (error.data?.reason === "invalid_params") return true;
+  }
+  return /\binvalid[_\s-]?params\b|through_message_id/i.test(raw);
 }
 
 export interface CanonicalMutateDeps {
@@ -133,45 +146,13 @@ export async function reloadFreshRowId(
     return null;
   }
 
-  const uiMessages = messagesResponseToHermesUIMessages(response).filter(
-    (msg) => msg.role === hint.role && !msg.metadata?.compacted,
+  return (
+    resolveForkThroughRowId(response, {
+      role: hint.role,
+      text: hint.matchText,
+      sameRoleOrdinal: hint.sameRoleOrdinal,
+    }) ?? null
   );
-  const extractRowId = (raw: unknown): number | null => {
-    if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) return raw;
-    if (typeof raw === "string" && /^\d+$/.test(raw)) return Number(raw);
-    return null;
-  };
-  const extractText = (parts: (typeof uiMessages)[number]["parts"]): string =>
-    parts
-      .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
-      .map((p) => p.text)
-      .join("")
-      .trim();
-
-  // 1. Prefer exact text match (choosing the closest ordinal when duplicated).
-  const targetText = hint.matchText?.trim();
-  if (targetText) {
-    const matches = uiMessages
-      .map((msg, ordinal) => ({ msg, ordinal, rowId: extractRowId(msg.metadata?.persistedId) }))
-      .filter((entry) => entry.rowId !== null && extractText(entry.msg.parts) === targetText);
-    if (matches.length === 1) {
-      return matches[0]!.rowId;
-    }
-    if (matches.length > 1 && hint.sameRoleOrdinal !== undefined) {
-      matches.sort(
-        (a, b) => Math.abs(a.ordinal - hint.sameRoleOrdinal!) - Math.abs(b.ordinal - hint.sameRoleOrdinal!),
-      );
-      return matches[0]!.rowId;
-    }
-  }
-
-  // 2. Fallback to same-role ordinal if exact text wasn't matched.
-  if (hint.sameRoleOrdinal !== undefined && uiMessages[hint.sameRoleOrdinal]) {
-    const rowId = extractRowId(uiMessages[hint.sameRoleOrdinal]!.metadata?.persistedId);
-    if (rowId !== null) return rowId;
-  }
-
-  return null;
 }
 
 export interface ResilientUndoParams {
@@ -567,6 +548,7 @@ export async function requestResilientBranch(
   params?: ResilientBranchParams,
   deps?: CanonicalMutateDeps & {
     loadMessages?: (id: string, profile: string | null) => Promise<MessagesResponse>;
+    isCanonicalGateway?: boolean;
   },
 ): Promise<SessionBranchResult> {
   ensureGatewayRuntime();
@@ -591,13 +573,13 @@ export async function requestResilientBranch(
     return parseGatewayResult(SessionBranchResult, raw, "session.branch");
   };
 
-  const branch = async () => {
+  const branch = async (throughRowId?: number) => {
     const receipt = await callCanonicalSessionMutate(
       sessionId,
       "branch",
       {
         ...(params?.name ? { title: params.name } : {}),
-        ...(params?.throughRowId !== undefined ? { through_message_id: params.throughRowId } : {}),
+        ...(throughRowId !== undefined ? { through_message_id: throughRowId } : {}),
       },
       { persistentSessionId: params?.persistentSessionId, profile: params?.profile, deps },
     );
@@ -612,7 +594,41 @@ export async function requestResilientBranch(
       parent: sessionId,
     });
   };
-  if (!deps?.request && getGatewayClient().isCanonicalGateway) return branch();
+
+  const runCanonicalBranch = async (): Promise<SessionBranchResult> => {
+    try {
+      return await branch(params?.throughRowId);
+    } catch (error) {
+      if (
+        isCanonicalBranchStaleRowError(error) &&
+        params?.throughRowId !== undefined &&
+        params.matchRole
+      ) {
+        const freshRowId = await reloadFreshRowId(
+          sessionId,
+          {
+            role: params.matchRole,
+            previousRowId: params.throughRowId,
+            matchText: params.matchText,
+            sameRoleOrdinal: params.sameRoleOrdinal,
+          },
+          {
+            persistentSessionId: params.persistentSessionId,
+            profile: params.profile,
+            loadMessages: deps?.loadMessages,
+          },
+        );
+        if (freshRowId !== null && freshRowId !== params.throughRowId) {
+          return await branch(freshRowId);
+        }
+      }
+      throw error;
+    }
+  };
+
+  const isCanonical =
+    deps?.isCanonicalGateway ?? (!deps?.request && Boolean(getGatewayClient().isCanonicalGateway));
+  if (isCanonical) return runCanonicalBranch();
 
   try {
     return await callBranch(params?.throughRowId);
@@ -642,6 +658,6 @@ export async function requestResilientBranch(
       throw error;
     }
 
-    return branch();
+    return runCanonicalBranch();
   }
 }

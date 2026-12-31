@@ -1,53 +1,19 @@
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 import { useAtomValue } from "jotai";
 import {
+  hasBlockingOverlay,
   isEditableTarget,
   registerEscapeHandler,
 } from "@/lib/shortcut-registry";
 import { classicModeAtom } from "@/stores/ui";
-
-const ESC_STOP_BLOCKER_SELECTOR = [
-  '[aria-modal="true"]',
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[role="menu"]',
-  '[role="listbox"]',
-  '[role="search"]',
-  "dialog[open]",
-  "[data-radix-popper-content-wrapper]",
-  '[data-testid="chat-find-bar"]',
-  '[data-testid="preview-rail-find-tab"]',
-  '[data-testid="artifact-slides-renderer"][data-fullscreen="true"]',
-].join(", ");
 
 const DEFAULT_MAX_TEXTAREA_HEIGHT_PX = 196;
 const BIG_MAX_TEXTAREA_HEIGHT_PX = 360;
 const DEFAULT_SINGLE_LINE_THRESHOLD_PX = 48;
 const BIG_SINGLE_LINE_THRESHOLD_PX = 100;
 
-const DOCKED_NON_POPUP_LISTBOX_SELECTOR =
-  '[data-testid="trace-list-pane"], [data-testid="checkpoint-drawer"]';
-
-/**
- * True when any visible modal, dialog, menu, popup listbox, search bar, or fullscreen overlay
- * currently owns Escape (ignoring hidden Keep-Alive or closed aria-hidden/inert shells, as well
- * as docked non-popup side-panel listboxes like TraceList and CheckpointDrawer).
- */
 export function hasVisibleEscStopBlocker(): boolean {
-  if (typeof document === "undefined") return false;
-  const matches = document.querySelectorAll<HTMLElement>(ESC_STOP_BLOCKER_SELECTOR);
-  for (const el of matches) {
-    if (el.hidden) continue;
-    if (el.closest('[aria-hidden="true"], [inert]')) continue;
-    if (
-      el.getAttribute("role") === "listbox" &&
-      el.closest(DOCKED_NON_POPUP_LISTBOX_SELECTOR)
-    ) {
-      continue;
-    }
-    return true;
-  }
-  return false;
+  return hasBlockingOverlay(undefined, true);
 }
 
 /** True when the page or an active text control has a non-empty text selection. */

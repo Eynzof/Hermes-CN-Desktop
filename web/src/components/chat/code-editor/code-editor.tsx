@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent, isPrimaryPlatformMod } from "@/lib/shortcut-keys";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import {
@@ -322,8 +323,7 @@ export function CodeEditor({
     const target = event.target as HTMLElement | null;
     if (target?.closest(".cm-panel")) return;
 
-    const mod = event.metaKey || event.ctrlKey;
-    if (!mod || event.altKey) return;
+    if (isImeComposingKeyboardEvent(event) || !isPrimaryPlatformMod(event) || event.altKey || event.shiftKey) return;
 
     const key = event.key.toLowerCase();
     if (key === "f") {

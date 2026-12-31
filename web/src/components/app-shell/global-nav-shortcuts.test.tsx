@@ -162,16 +162,19 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
     expect(store.get(shortcutCheatsheetOpenAtom)).toBe(true);
   });
 
-  it("⌘W closes open Preview Rail with preventDefault() and leaves default close untouched when Preview Rail is closed", () => {
+  it("⌘⇧W closes open Preview Rail with preventDefault() and leaves default close untouched when Preview Rail is closed", () => {
     const store = createStore();
     const storageKey = previewPanelStorageKey("default", "sess-1");
     writeUiValue(storageKey, "files");
 
     renderHarness(["/tasks/sess-1?panel=files"], store);
 
-    // Preview Rail is open -> ⌘W intercepts, calls preventDefault(), clears storage key & ?panel param
+    expect(fireEvent.keyDown(window, { key: "w", metaKey: true })).toBe(true);
+    expect(readUiValue(storageKey, null)).toBe("files");
+
+    // Preview Rail is open -> ⌘⇧W intercepts, calls preventDefault(), clears storage key & ?panel param
     const closeOpenEvent = new KeyboardEvent("keydown", {
-      key: "w",
+      key: "w", shiftKey: true,
       metaKey: true,
       cancelable: true,
     });
@@ -182,9 +185,9 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
     expect(readUiValue(storageKey, null)).toBeNull();
     expect(screen.getByTestId("loc").textContent).toBe("/tasks/sess-1");
 
-    // Preview Rail is now closed -> ⌘W must NOT preventDefault()
+    // Preview Rail is now closed -> ⌘⇧W must NOT preventDefault()
     const closeWhenClosedEvent = new KeyboardEvent("keydown", {
-      key: "w",
+      key: "w", shiftKey: true,
       metaKey: true,
       cancelable: true,
     });
@@ -192,6 +195,27 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
       window.dispatchEvent(closeWhenClosedEvent);
     });
     expect(closeWhenClosedEvent.defaultPrevented).toBe(false);
+  });
+
+  it("uses Shift+W only on Windows, and opens help with ? only outside editors and overlays", () => {
+    setOs("windows");
+    const store = createStore();
+    const storageKey = previewPanelStorageKey("default", "sess-1");
+    writeUiValue(storageKey, "files");
+    renderHarness(["/tasks/sess-1?panel=files"], store);
+    expect(fireEvent.keyDown(window, { key: "w", ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "W", ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(readUiValue(storageKey, null)).toBeNull();
+    for (const tag of ["textarea", "input", "div", "dialog"]) {
+      const el = document.createElement(tag);
+      if (tag === "div") el.className = "xterm";
+      if (tag === "dialog") el.setAttribute("open", "");
+      document.body.append(el);
+      expect(fireEvent.keyDown(el, { key: "?", shiftKey: true })).toBe(true);
+      el.remove();
+    }
+    expect(fireEvent.keyDown(window, { key: "?", shiftKey: true })).toBe(false);
+    expect(store.get(shortcutCheatsheetOpenAtom)).toBe(true);
   });
 
   it("enforces strict IME and editable-field guards so text typing is never hijacked", () => {
@@ -249,7 +273,7 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
     expect(store.get(sidebarPeekingAtom)).toBe(false);
   });
 
-  it("P0-2 & P1-4: layered Escape yields to inputs/dialogs/menus, nav shortcuts yield to modals, ⌘W ignores dirty flag on non-files tab, and ⌥↑/↓ matches gateway alias IDs", () => {
+  it("P0-2 & P1-4: layered Escape yields to inputs/dialogs/menus, nav shortcuts yield to modals, ⌘⇧W ignores dirty flag on non-files tab, and ⌥↑/↓ matches gateway alias IDs", () => {
     const store = createStore();
     store.set(visibleSidebarSessionsAtom, [
       { id: "pers-1", profile: "default" },
@@ -297,12 +321,12 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
         modal.remove();
       }
 
-      // P1-4: ⌘W on non-"files" tab closes immediately even if previewEditorDirtyAtom is stale true
+      // P1-4: ⌘⇧W on non-"files" tab closes immediately even if previewEditorDirtyAtom is stale true
       const storageKey = previewPanelStorageKey("default", "pers-3");
       writeUiValue(storageKey, "logs");
       store.set(previewEditorDirtyAtom, true);
       const closeLogsEvent = new KeyboardEvent("keydown", {
-        key: "w",
+        key: "w", shiftKey: true,
         metaKey: true,
         cancelable: true,
       });
@@ -316,7 +340,7 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
     }
   });
 
-  it("H284b: preserves both 'review' and 'terminal' preview panels and guards dirty 'files' on ⌘W", () => {
+  it("H284b: preserves both 'review' and 'terminal' preview panels and guards dirty 'files' on ⌘⇧W", () => {
     const store = createStore();
     const storageKey = previewPanelStorageKey("default", "sess-legacy");
 
@@ -334,7 +358,7 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
       activePanel: "terminal",
     });
 
-    // With persisted "files" and dirty editor, ⌘W must open discard confirm instead of closing silently
+    // With persisted "files" and dirty editor, ⌘⇧W must open discard confirm instead of closing silently
     writeUiValue(storageKey, "files");
     store.set(previewEditorDirtyAtom, true);
     render(
@@ -348,7 +372,7 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
       </JotaiProvider>,
     );
 
-    const event = new KeyboardEvent("keydown", { key: "w", metaKey: true, cancelable: true });
+    const event = new KeyboardEvent("keydown", { key: "w", shiftKey: true, metaKey: true, cancelable: true });
     act(() => {
       window.dispatchEvent(event);
     });

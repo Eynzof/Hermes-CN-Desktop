@@ -1,39 +1,41 @@
 import { canGiveFeedback } from "@/lib/feedback";
-import { formatOperationError } from "@/lib/error-normalizer";
 import { openFeedback } from "@/stores/feedback";
-import { useState } from "react";
-import { DebugRoute } from "./debug";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
+  AiBackupIcon,
   ImDriveIcon,
-  ImMobileIcon,
   ImNetworkIcon,
   NavExternalIcon,
   NavGuideIcon,
   SysDebugIcon,
+  SysInfoIcon,
   SysOfflineIcon,
+  SysShieldOkIcon,
   UiPaletteIcon,
   UiUpdateIcon,
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
+import { SoftwareUpdateStatus } from "@/components/app-shell/software-update-status";
+import { PeBackupView } from "@/components/pe-rescue/pe-backup-view";
+import { PeRescueHome } from "@/components/pe-rescue/pe-rescue-home";
 import { onWindowDragMouseDown } from "@/lib/window-drag";
 import { openExternalUrl } from "@/lib/external-links";
 import { enterDemoMode } from "@/demo/flag";
 import { trackDemoModeEntryClick } from "@/lib/telemetry-hooks";
-import { ThemeSection } from "./settings";
-import { ConnectionSection } from "./settings-connection-section";
+import { DebugRoute } from "./debug";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
 import { MobileAccessRoute } from "./mobile-access";
-import s from "./offline-shell.module.css";
+import { ThemeSection } from "./settings";
+import { ConnectionSection } from "./settings-connection-section";
 import { UpdatesRoute } from "./updates";
-import { SoftwareUpdateStatus } from "@/components/app-shell/software-update-status";
+import s from "./offline-shell.module.css";
 
 function OfflinePage({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
   return (
     <main className={s.page}>
       <header data-window-drag onMouseDown={onWindowDragMouseDown}>
-        <p>Hermes 桌面端 · PE 模式（内核未运行）</p>
+        <p>Hermes 桌面端 · PE 模式</p>
         <h1>{title}</h1>
         <span>{sub}</span>
       </header>
@@ -61,45 +63,6 @@ function DemoEntryAction({ label = "先进入演示模式体验" }: { label?: st
   );
 }
 
-function ManagedStartupRecovery() {
-  const [restarting, setRestarting] = useState(false);
-  const [error, setError] = useState("");
-  const recoveryDetail = window.__HERMES_RUNTIME__?.backendRecoveryDetail;
-  async function restart() {
-    setRestarting(true);
-    setError("");
-    try {
-      const result = await window.hermesDesktop!.startManagedRuntime!();
-      if (!result.ok || !result.backendReady) setError(result.error || "内置内核还没准备好");
-    } catch (cause) {
-      setError(formatOperationError(cause, "启动内置内核", "connection"));
-    } finally {
-      setRestarting(false);
-    }
-  }
-  return (
-    <OfflinePage
-      title="无法连接内置内核"
-      sub={recoveryDetail || "可以重新启动内核，或查看诊断日志找找原因。"}
-    >
-      <div className={s.empty}>
-        <ImDriveIcon size={32} />
-        <div>
-          <Button variant="solid" tone="accent" disabled={restarting} onClick={() => void restart()}>
-            {restarting ? "正在启动内核…" : "重新启动内核"}
-          </Button>
-          {canGiveFeedback() && (
-            <Button onClick={() => openFeedback({ category: "startup_failure", description: "应用启动时无法连接内置内核。" })}>一键反馈</Button>
-          )}
-          <DemoEntryAction />
-          <Link to="/debug">查看诊断日志</Link>
-        </div>
-        {error && <p role="alert">{error}</p>}
-      </div>
-    </OfflinePage>
-  );
-}
-
 function OfflineHome() {
   const runtimeConfig = window.__HERMES_RUNTIME__;
   const recoveryReason = runtimeConfig?.backendRecoveryReason;
@@ -107,7 +70,9 @@ function OfflineHome() {
     ?? runtimeConfig?.apiBaseUrl
     ?? "已保存的外部 Hermes";
 
-  if (recoveryReason === "managed-backend-unreachable") return <ManagedStartupRecovery />;
+  if (recoveryReason === "managed-backend-unreachable") {
+    return <PeRescueHome mode="failure" />;
+  }
 
   if (recoveryReason === "external-backend-auth-required") {
     return (
@@ -131,7 +96,7 @@ function OfflineHome() {
         <div className={s.empty}>
           <SysOfflineIcon size={32} />
           <h2>对方没有响应</h2>
-          <p>请检查那台 Hermes 是否在运行、网络是否通畅、地址是否正确。修好后到“连接”页重新测试。</p>
+          <p>请检查那台 Hermes 是否在运行、网络是否通畅、地址是否正确。修好后到“连接方式”页重新测试。</p>
           <div>
             <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><ImNetworkIcon size={12} />检查连接</Button>
             <DemoEntryAction />
@@ -160,19 +125,7 @@ function OfflineHome() {
     );
   }
 
-  return (
-    <OfflinePage title="还没有可用的 Hermes" sub="当前处于 PE 模式（内置内核已停止或未安装）。你可以在此启停或重装内核、连接外部 Hermes，或导出诊断包。">
-      <div className={s.empty}>
-        <SysOfflineIcon size={32} />
-        <h2>当前处于 PE 模式</h2>
-        <p>对话、模型、技能、MCP 等页面都需要连上 Hermes 才能使用，连上后会自动恢复。</p>
-        <div>
-          <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide?replay=1"; }}><NavGuideIcon size={12} />打开新手引导</Button>
-          <DemoEntryAction label="先逛逛演示模式" />
-        </div>
-      </div>
-    </OfflinePage>
-  );
+  return <PeRescueHome mode="offline" />;
 }
 
 function OfflineAbout() {
@@ -180,17 +133,20 @@ function OfflineAbout() {
   const feedbackAvailable = canGiveFeedback();
   return (
     <OfflinePage
-      title="关于与帮助"
+      title="外观与关于"
       sub={feedbackAvailable
-        ? "在 PE 模式下也可以提交反馈、导出诊断包或访问社区文档。"
-        : "在 PE 模式下也可以导出诊断包或访问社区文档。"}
+        ? "在 PE 模式下也可以调整外观、提交反馈、导出诊断文件或查看内核管理。"
+        : "在 PE 模式下也可以调整外观、导出诊断文件或查看内核管理。"}
     >
       <div className={s.cards}>
         <article>
-          <SysDebugIcon size={20} /><h2>反馈与诊断</h2>
-          <p>{feedbackAvailable
-            ? "内核未运行时也能直接提交反馈，或前往「调试与排障」导出脱敏诊断包。"
-            : "在 PE 模式下，可前往「调试与排障」导出脱敏诊断包。"}</p>
+          <SysDebugIcon size={20} />
+          <h2>反馈与诊断</h2>
+          <p>
+            {feedbackAvailable
+              ? "内核未运行时也能直接提交反馈，或前往「高级排障」导出脱敏诊断文件。"
+              : "在 PE 模式下，可前往「高级排障」导出脱敏诊断文件。"}
+          </p>
           <div className={s.cardActions}>
             {feedbackAvailable && (
               <Button variant="solid" tone="accent" onClick={() => openFeedback({ category: "startup_failure" })}>一键反馈</Button>
@@ -198,8 +154,32 @@ function OfflineAbout() {
             <Button variant="outline" onClick={() => navigate("/debug")}>前往调试与排障</Button>
           </div>
         </article>
-        <article><ImNetworkIcon size={20} /><h2>中文社区官网</h2><p>查看最新文档、安装说明和社区联系方式。</p><Button variant="outline" onClick={() => void openExternalUrl("https://hermesagent.org.cn")}><NavExternalIcon size={12} />打开官网</Button></article>
-        <article><NavGuideIcon size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或者连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide?replay=1"; }}>打开引导</Button></article>
+        <article>
+          <UiPaletteIcon size={20} />
+          <h2>外观与主题</h2>
+          <p>切换浅色或深色主题，调整整个界面的缩放与阅读字号。</p>
+          <Button variant="outline" onClick={() => navigate("/theme")}>调整外观设置</Button>
+        </article>
+        <article>
+          <ImDriveIcon size={20} />
+          <h2>运行组件管理</h2>
+          <p>手动启停、回退或重新安装本地内置内核，并查看数据与内核目录。</p>
+          <Button variant="outline" onClick={() => navigate("/kernel")}>管理内置内核</Button>
+        </article>
+        <article>
+          <ImNetworkIcon size={20} />
+          <h2>中文社区官网</h2>
+          <p>查看最新文档、安装说明和社区联系方式。</p>
+          <Button variant="outline" onClick={() => void openExternalUrl("https://hermesagent.org.cn")}>
+            <NavExternalIcon size={12} />打开官网
+          </Button>
+        </article>
+        <article>
+          <NavGuideIcon size={20} />
+          <h2>重新选择开始方式</h2>
+          <p>选择开箱即用，或者连接你已经部署好的 Hermes。</p>
+          <Button variant="outline" onClick={() => { window.location.hash = "#/guide?replay=1"; }}>打开引导</Button>
+        </article>
       </div>
     </OfflinePage>
   );
@@ -207,39 +187,74 @@ function OfflineAbout() {
 
 export function OfflineShell() {
   const { pathname } = useLocation();
+  const aboutActive = pathname === "/about" || pathname === "/theme" || pathname === "/kernel" || pathname === "/mobile-access";
   return (
     <div className={s.shell}>
-      <aside>
+      <aside aria-label="PE 模式导航">
         <div className={s.brand} data-window-drag onMouseDown={onWindowDragMouseDown}>
           <HermesLogoMark className={s.brandMark} size={32} />
-          <div><strong>Hermes Agent</strong><small>PE 模式 · 离线维护</small></div>
+          <div>
+            <strong>Hermes Agent</strong>
+            <small>PE 修复模式</small>
+          </div>
         </div>
-        <nav>
-          <Link data-active={pathname === "/" ? "true" : undefined} to="/"><SysOfflineIcon size={16} />PE 状态</Link>
-          <Link data-active={pathname === "/connection" ? "true" : undefined} to="/connection"><ImNetworkIcon size={16} />连接</Link>
-          <Link data-active={pathname === "/kernel" ? "true" : undefined} to="/kernel"><ImDriveIcon size={16} />内核</Link>
-          <Link data-active={pathname === "/theme" ? "true" : undefined} to="/theme"><UiPaletteIcon size={16} />主题</Link>
-          <Link data-active={pathname === "/updates" ? "true" : undefined} to="/updates"><UiUpdateIcon size={16} />软件更新</Link>
-          <Link data-active={pathname === "/mobile-access" ? "true" : undefined} to="/mobile-access"><ImMobileIcon size={16} />手机教程</Link>
-          <Link data-active={pathname === "/debug" ? "true" : undefined} to="/debug"><SysDebugIcon size={16} />调试与排障</Link>
-          <Link data-active={pathname === "/about" ? "true" : undefined} to="/about"><NavGuideIcon size={16} />关于</Link>
+
+        <nav className={s.navPrimary} aria-label="常用修复">
+          <Link data-active={pathname === "/" ? "true" : undefined} to="/">
+            <SysShieldOkIcon size={16} aria-hidden="true" />
+            <span>快速修复</span>
+          </Link>
+          <Link data-active={pathname === "/updates" ? "true" : undefined} to="/updates">
+            <UiUpdateIcon size={16} aria-hidden="true" />
+            <span>版本与更新</span>
+          </Link>
+          <Link data-active={pathname === "/backup" ? "true" : undefined} to="/backup">
+            <AiBackupIcon size={16} aria-hidden="true" />
+            <span>数据备份</span>
+          </Link>
+        </nav>
+
+        <nav className={s.navSecondary} aria-label="其他选项">
+          <span className={s.navGroupLabel}>其他选项</span>
+          <Link data-active={pathname === "/connection" ? "true" : undefined} to="/connection">
+            <ImNetworkIcon size={16} aria-hidden="true" />
+            <span>连接方式</span>
+          </Link>
+          <Link data-active={pathname === "/debug" ? "true" : undefined} to="/debug">
+            <SysDebugIcon size={16} aria-hidden="true" />
+            <span>高级排障</span>
+          </Link>
+          <Link data-active={aboutActive ? "true" : undefined} to="/about">
+            <SysInfoIcon size={16} aria-hidden="true" />
+            <span>外观与关于</span>
+          </Link>
         </nav>
       </aside>
+
       <div className={s.main}>
         <div className={s.route}>
           <Routes>
             <Route path="/" element={<OfflineHome />} />
-            <Route path="/connection" element={<OfflinePage title="连接外部 Hermes" sub="连接本机或远程服务器上的 Hermes。"><ConnectionSection showHeading={false} /></OfflinePage>} />
-            <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
-            <Route path="/theme" element={<OfflinePage title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
             <Route path="/updates" element={<UpdatesRoute showHubTabs={false} />} />
+            <Route path="/backup" element={<PeBackupView />} />
+            <Route path="/connection" element={<OfflinePage title="连接方式" sub="连接本机或远程服务器上的 Hermes。"><ConnectionSection showHeading={false} /></OfflinePage>} />
+            <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
+            <Route path="/theme" element={<OfflinePage title="外观设置" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
             <Route path="/mobile-access" element={<MobileAccessRoute offlineMode showHubTabs={false} />} />
             <Route path="/about" element={<OfflineAbout />} />
             <Route path="/debug" element={<DebugRoute showHubTabs={false} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </div>
-        <footer className={s.updateFooter}><SoftwareUpdateStatus /></footer>
+        <footer className={s.updateFooter}>
+          <div className={s.footerLeft}>
+            <span className={s.footerDot} aria-hidden="true" />
+            <span>你的聊天记录与记忆已安全保留</span>
+          </div>
+          <div className={s.footerRight}>
+            <SoftwareUpdateStatus />
+          </div>
+        </footer>
       </div>
     </div>
   );

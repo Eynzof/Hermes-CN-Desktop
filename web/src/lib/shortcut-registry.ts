@@ -1,19 +1,9 @@
-/**
- * Unified, IME-safe global keyboard shortcut registry.
- *
- * Centralizes `window` keydown listeners with:
- * - Strict CJK / IME composition safety (`isComposing`, `keyCode === 229`, `key === "Process"`)
- * - Editable-surface detection (`input`, `textarea`, `select`, `contentEditable`,
- *   CodeMirror `.cm-content`, xterm `.xterm-helper-textarea`)
- * - Deterministic priority ordering (higher priority runs first; once a handler
- *   consumes an event by returning `true` or calling `event.preventDefault()`,
- *   lower-priority handlers in the same phase do not collide with it).
- * - Optional declarative metadata (`label`, `group`, `keys: { mac, other }`) so
- *   tooltips (`getShortcutHint`) and the `⌘/` cheatsheet (`getRegisteredShortcuts`)
- *   stay single-source and automatically in sync.
- */
+import { getKeyAction, matchesAction, shortcutLabel, type KeyActionId, type ShortcutGroup } from "./keymap";
+import { detectHostOS, isImeComposingKeyboardEvent } from "./shortcut-keys";
+import { runtime } from "./runtime";
 
-export type ShortcutGroup = "navigation" | "chat" | "panels";
+export type { ShortcutGroup };
+export { isImeComposingKeyboardEvent as isImeComposingEvent, isImeComposingKeyboardEvent };
 
 export interface ShortcutKeyCombo {
   /** Keycap label shown on macOS (e.g. "⌘\\", "⌥↑", "⌘["). */
@@ -33,9 +23,10 @@ export interface ShortcutMetadata {
   description?: string;
 }
 
-export interface GlobalShortcutRegistration extends ShortcutMetadata {
-  /** Diagnostic identifier (e.g. "command-palette.toggle"). */
-  id: string;
+export type GlobalShortcutRegistration = ShortcutMetadata & (
+  | { actionId: KeyActionId; id?: string; allowInOverlay?: boolean }
+  | { id: string; actionId?: never; allowInOverlay?: never }
+) & {
   /** Higher priority runs earlier within the same phase (default 0). */
   priority?: number;
   /** Listen during capture phase (default false = bubble phase). */
@@ -55,6 +46,10 @@ export interface RegisteredShortcutMeta extends ShortcutMetadata {
 }
 
 export interface EscapeHandlerRegistration {
+  /** Capture for popup menus / fullscreen layers that must run before the focused control. */
+  capture?: boolean;
+  /** Selector for the overlay that this handler dismisses. */
+  overlay?: string;
   /** Diagnostic identifier (e.g. "composer.classic-esc-stop"). */
   id: string;
   /** Higher priority runs earlier; use negative values (e.g. -100) for lowest-priority fallbacks. */
@@ -65,57 +60,11 @@ export interface EscapeHandlerRegistration {
   handler: (event: KeyboardEvent) => boolean | void;
 }
 
-interface InternalEntry
-  extends Required<
-    Pick<
-      GlobalShortcutRegistration,
-      "id" | "priority" | "capture" | "allowInEditable" | "allowDuringIme"
-    >
-  > {
+interface InternalEntry extends RegisteredShortcutMeta {
   order: number;
-  label?: string;
-  group?: ShortcutGroup;
-  keys?: ShortcutKeyCombo;
-  description?: string;
-  handler: (event: KeyboardEvent) => boolean | void;
-}
-
-/**
- * Fallback metadata for pre-existing registrations that only pass `{ id, handler }`.
- * Explicit metadata passed to `registerGlobalShortcut` always takes precedence.
- */
-const BUILTIN_SHORTCUT_METADATA: Readonly<Record<string, ShortcutMetadata>> = {
-  "command-palette.toggle": {
-    label: "打开命令面板与快速搜索",
-    group: "navigation",
-    keys: { mac: "⌘K", other: "Ctrl+K" },
-  },
-  "detail.preview-and-find": {
-    label: "对话内查找 / 切换右侧预览分栏",
-    group: "chat",
-    keys: { mac: "⌘F / ⌘B", other: "Ctrl+F / Ctrl+B" },
-  },
-  "app.interface-scale": {
-    label: "界面缩放（放大 / 缩小 / 复位）",
-    group: "panels",
-    keys: { mac: "⌘+ / ⌘- / ⌘0", other: "Ctrl++ / Ctrl+- / Ctrl+0" },
-  },
-};
-
-function detectMacPlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const probe = `${navigator.platform || ""} ${navigator.userAgent || ""}`.toLowerCase();
-  return probe.includes("mac");
-}
-
-/** True when a keyboard event belongs to an active IME composition (Pinyin/Kana/Hangul). */
-export function isImeComposingEvent(event: KeyboardEvent): boolean {
-  return (
-    event.isComposing === true ||
-    event.key === "Process" ||
-    // Legacy WebKit/Chromium keyCode 229 signals IME processing before/after keydown.
-    event.keyCode === 229
-  );
+  allowInEditable: boolean;
+  allowDuringIme: boolean;
+  handler: GlobalShortcutRegistration["handler"];
 }
 
 /** True when `target` is inside an embedded terminal surface. */
@@ -135,8 +84,16 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
   return Boolean(
-    target.closest('[contenteditable="true"], .cm-content, .xterm-helper-textarea'),
+    target.closest('[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], .cm-content, .xterm-helper-textarea'),
   );
+}
+
+function emptyEditable(target: EventTarget | null): boolean {
+  if (!isEditableTarget(target)) return true;
+  if (!(target instanceof HTMLElement) || target.closest(".cm-content, .xterm")) return false;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return !target.value;
+  const editor = target.closest('[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]');
+  return !!editor && !editor.textContent && !editor.querySelector("img, [contenteditable=false]");
 }
 
 const BLOCKING_OVERLAY_SELECTOR = [
@@ -147,12 +104,73 @@ const BLOCKING_OVERLAY_SELECTOR = [
   "dialog[open]",
   "[data-radix-popper-content-wrapper]",
   '[data-testid="artifact-slides-renderer"][data-fullscreen="true"]',
+  '[data-testid="mermaid-preview-canvas"][data-fullscreen="true"]',
+  '[data-testid="page-renderer-root"][data-fullscreen="true"]',
 ].join(", ");
 
-/** True when a modal dialog, alert dialog, popover, or fullscreen overlay should claim Escape first. */
-export function hasBlockingOverlay(): boolean {
+export function isShortcutSurfaceVisible(element: Element): boolean {
+  return !element.closest('[hidden], [aria-hidden="true"], [inert]');
+}
+
+function parseExplicitZIndex(element: Element): number | null {
+  if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") return null;
+  let cur: Element | null = element;
+  while (cur && cur !== document.documentElement) {
+    const z = Number.parseInt(window.getComputedStyle(cur).zIndex, 10);
+    if (Number.isFinite(z)) return z;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function isTopLevelPortalElement(element: Element): boolean {
   if (typeof document === "undefined") return false;
-  return Boolean(document.querySelector(BLOCKING_OVERLAY_SELECTOR));
+  const parent = element.parentElement;
+  if (!parent) return false;
+  if (parent === document.body) return true;
+  return (
+    parent.parentElement === document.body &&
+    (parent.hasAttribute("data-radix-portal") ||
+      parent.hasAttribute("data-radix-popper-content-wrapper"))
+  );
+}
+
+function isOverlayAboveOwner(element: Element, owner: Element): boolean {
+  if (element === owner || element.contains(owner)) return false;
+  if (owner.contains(element)) return true;
+  const elemZ = parseExplicitZIndex(element);
+  const ownerZ = parseExplicitZIndex(owner);
+  if (elemZ !== null && ownerZ !== null && elemZ !== ownerZ) {
+    return elemZ > ownerZ;
+  }
+  // Only apply DOM document-order stacking when `owner` is a top-level portal
+  // directly mounted under `document.body` (e.g. UnifiedPreviewModal or Radix Portal).
+  // Non-portal inline drawers inside the app container still yield to sibling dialogs.
+  if (isTopLevelPortalElement(owner)) {
+    const pos = owner.compareDocumentPosition(element);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return true;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return false;
+  }
+  return true;
+}
+
+export function hasBlockingOverlay(except?: string, includeSearch = false): boolean {
+  if (typeof document === "undefined") return false;
+  const selector = includeSearch
+    ? BLOCKING_OVERLAY_SELECTOR + ', [role="search"], [role="listbox"], [data-testid="chat-find-bar"], [data-testid="preview-rail-find-tab"]'
+    : BLOCKING_OVERLAY_SELECTOR;
+  // Nested popups can dismiss themselves inside a dialog. A child or higher-stacked
+  // sibling portal dialog still blocks Escape from reaching an underlying overlay,
+  // while an earlier/lower-stacked sibling dialog does not block a foreground modal.
+  const owner = except ? Array.from(document.querySelectorAll(except)).find(isShortcutSurfaceVisible) : undefined;
+  for (const element of document.querySelectorAll(selector)) {
+    if (!isShortcutSurfaceVisible(element)) continue;
+    if (owner && !isOverlayAboveOwner(element, owner)) continue;
+    if (element.matches('[role="listbox"]') &&
+        element.closest('[data-testid="trace-list-pane"], [data-testid="checkpoint-drawer"]')) continue;
+    return true;
+  }
+  return false;
 }
 
 const captureEntries: InternalEntry[] = [];
@@ -177,7 +195,7 @@ function sortEntries(list: InternalEntry[]): void {
 
 function dispatchPhase(list: InternalEntry[], event: KeyboardEvent): void {
   if (event.defaultPrevented) return;
-  const composing = isImeComposingEvent(event);
+  const composing = isImeComposingKeyboardEvent(event);
   let editable: boolean | undefined;
 
   for (const entry of [...list]) {
@@ -221,11 +239,15 @@ function syncListeners(): void {
 }
 
 function resolveEntryMeta(entry: InternalEntry): RegisteredShortcutMeta {
-  const fallback = BUILTIN_SHORTCUT_METADATA[entry.id];
+  const action = getKeyAction(entry.id);
+  const fallback = action && {
+    label: action.label, group: action.group,
+    keys: { mac: shortcutLabel(action, "macos"), other: shortcutLabel(action, "windows") },
+  };
   const label = entry.label ?? fallback?.label;
   const group = entry.group ?? fallback?.group;
   const keys = entry.keys ?? fallback?.keys;
-  const description = entry.description ?? fallback?.description;
+  const description = entry.description;
   return {
     id: entry.id,
     priority: entry.priority,
@@ -239,18 +261,31 @@ function resolveEntryMeta(entry: InternalEntry): RegisteredShortcutMeta {
 
 /** Register a global keyboard shortcut and return its cleanup unsubscribe function. */
 export function registerGlobalShortcut(reg: GlobalShortcutRegistration): () => void {
+  const action = reg.actionId && getKeyAction(reg.actionId);
+  const hostOS = action ? detectHostOS() : undefined;
   const entry: InternalEntry = {
-    id: reg.id,
+    id: reg.id ?? reg.actionId!,
     priority: reg.priority ?? 0,
     capture: reg.capture ?? false,
-    allowInEditable: reg.allowInEditable ?? true,
-    allowDuringIme: reg.allowDuringIme ?? false,
+    allowInEditable: action ? action.typing !== "no" : reg.allowInEditable ?? true,
+    allowDuringIme: !action && (reg.allowDuringIme ?? false),
     label: reg.label,
     group: reg.group,
     keys: reg.keys,
     description: reg.description,
     order: nextOrder++,
-    handler: reg.handler,
+    handler: action ? (event) => {
+      if (!matchesAction(action.id, event, hostOS)) return false;
+      if (action.desktopOnly && runtime.platform !== "tauri") return false;
+      if (action.scope === "terminal" && !isTerminalTarget(event.target)) return false;
+      if (action.scope !== "global" && action.scope !== "terminal" && isTerminalTarget(event.target)) return false;
+      if (action.scope === "history" && event.target instanceof Element && event.target.closest("[data-pinned-slug]")) return false;
+      if (action.typing === "empty" && !emptyEditable(event.target)) return false;
+      if (!reg.allowInOverlay && hasBlockingOverlay()) return false;
+      const handled = reg.handler(event);
+      if (handled === true) event.preventDefault();
+      return handled;
+    } : reg.handler,
   };
   const list = entry.capture ? captureEntries : bubbleEntries;
   list.push(entry);
@@ -278,7 +313,7 @@ export function registerEscapeHandler(reg: EscapeHandlerRegistration): () => voi
   return registerGlobalShortcut({
     id: reg.id,
     priority: reg.priority ?? 0,
-    capture: false,
+    capture: reg.capture ?? false,
     allowInEditable: reg.allowInEditable ?? false,
     allowDuringIme: false,
     handler: (event) => {
@@ -292,7 +327,13 @@ export function registerEscapeHandler(reg: EscapeHandlerRegistration): () => voi
       ) {
         return false;
       }
-      return reg.handler(event);
+      if (hasBlockingOverlay(reg.overlay)) return false;
+      const handled = reg.handler(event);
+      if (handled === true) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return handled;
     },
   });
 }
@@ -332,19 +373,13 @@ export function getRegisteredShortcuts(): RegisteredShortcutMeta[] {
   return out;
 }
 
-/**
- * Resolve the platform-correct display keycap hint (e.g. `"⌘\\"` on macOS, `"Ctrl+\\"` elsewhere)
- * for a registered shortcut `id`, or `null` if not currently registered or missing key metadata.
- */
-export function getShortcutHint(
-  id: string,
-  options?: { isMac?: boolean },
-): string | null {
-  const all = [...captureEntries, ...bubbleEntries];
-  const entry = all.find((item) => item.id === id);
-  if (!entry) return null;
-  const meta = resolveEntryMeta(entry);
-  if (!meta.keys) return null;
-  const isMac = options?.isMac ?? detectMacPlatform();
-  return isMac ? meta.keys.mac : meta.keys.other;
+/** Built-in hints never depend on route lifetime. Low-level registrations can still supply custom hints. */
+export function getShortcutHint(id: KeyActionId, options?: { isMac?: boolean }): string;
+export function getShortcutHint(id: string, options?: { isMac?: boolean }): string | null;
+export function getShortcutHint(id: string, options?: { isMac?: boolean }): string | null {
+  const os = options?.isMac === undefined ? detectHostOS() : options.isMac ? "macos" : "windows";
+  const action = getKeyAction(id);
+  if (action) return shortcutLabel(action, os);
+  const keys = [...captureEntries, ...bubbleEntries].find((entry) => entry.id === id)?.keys;
+  return keys ? os === "macos" ? keys.mac : keys.other : null;
 }

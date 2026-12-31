@@ -1,3 +1,4 @@
+import { matchesAction } from "@/lib/keymap";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { atom, useAtomValue } from "jotai";
@@ -21,6 +22,8 @@ import { MessageText } from "../message-text";
 import { stripDecorativeNoise } from "../subagent-trace-format";
 import { ReasoningBlock, SmoothCollapse, ToolActivity, type ActivityEntry } from "../tool-trace";
 import { MoaTurnPanel, type MoaReferenceBlockItem } from "./moa-turn-panel";
+import { ProgressRetrySwitchControl, type RetryModelSwitchAction } from "./retry-model-switch-button";
+export type { RetryModelSwitchAction };
 import s from "../message-timeline.module.css";
 import b from "./message-bubble.module.css";
 
@@ -151,8 +154,8 @@ export interface ProgressBlockProps {
   statusText?: string;
   /** Structured API retry backoff wait state driving 1s countdown & immediate-retry button (H175). */
   retryWait?: RetryWaitState;
-  /** Invoke `session.retry_now` to wake an active backoff sleep immediately. */
-  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
+  /** Invoke `session.retry_now` to wake backoff sleep, or interrupt retry to switch model (H319). */
+  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void; retryModelSwitch?: RetryModelSwitchAction;
   /** 正文已经开始输出（最后一块是正文）：显示「回复中」而不是「思考中」。 */
   replying?: boolean;
   /** 本轮尚未产生正文、推理或工具块：超过等待阈值后切换为明确的等待响应/排队提示。 */
@@ -172,9 +175,7 @@ export function ProgressBlock({
   sessionUsage,
   progressText,
   statusText,
-  retryWait,
-  onRetryNow,
-  replying,
+  retryWait, onRetryNow, retryModelSwitch, replying,
   awaitingFirstOutput,
   hasRunningTool = false,
   stepStartedAt,
@@ -270,12 +271,7 @@ export function ProgressBlock({
       : baseLabel;
 
   const showRetryNowButton = Boolean(
-    !offline &&
-      retryWait &&
-      retryWait.canRetryNow &&
-      !retryUnsupported &&
-      onRetryNow &&
-      (retryingNow || retryRemainingSeconds > 0),
+    !offline && retryWait?.canRetryNow && !retryUnsupported && onRetryNow && (retryingNow || retryRemainingSeconds > 0),
   );
 
   const handleRetryNow = () => {
@@ -304,32 +300,23 @@ export function ProgressBlock({
   };
 
   const tokenValue =
-    typeof sessionUsage?.context_used === "number" &&
-    Number.isFinite(sessionUsage.context_used) &&
-    sessionUsage.context_used > 0
-      ? sessionUsage.context_used
-      : undefined;
+    typeof sessionUsage?.context_used === "number" && Number.isFinite(sessionUsage.context_used) && sessionUsage.context_used > 0
+      ? sessionUsage.context_used : undefined;
 
   return (
     <div
-      className={s.progressBlock}
-      role="status"
-      aria-live="polite"
+      className={s.progressBlock} role="status" aria-live="polite"
       data-stuck={clockEval.isStuck && !retryWait ? "true" : undefined}
       data-clock-state={clockEval.isOffline ? "offline" : clockEval.isStuck ? "stuck" : "live"}
     >
       <span className={s.thinkingDot} />
       <span className={s.thinkingLabel}>{label}</span>
       {showRetryNowButton ? (
-        <button
-          type="button"
-          className={b.retryNowButton}
-          disabled={retryingNow}
-          onClick={handleRetryNow}
-        >
+        <button type="button" className={b.retryNowButton} disabled={retryingNow} onClick={handleRetryNow}>
           {retryingNow ? "正在重试…" : "立即重试"}
         </button>
       ) : null}
+      <ProgressRetrySwitchControl offline={offline} retryWait={retryWait} action={retryModelSwitch} />
       {retryWait && retryFeedback && !retryingNow ? (
         <span className={b.retryNowFeedback}>{retryFeedback}</span>
       ) : null}
@@ -408,19 +395,12 @@ export interface MessageBlocksProps {
   progressModel?: string;
   liveStatusMessage?: string;
   retryWait?: RetryWaitState;
-  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
+  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void; retryModelSwitch?: RetryModelSwitchAction;
 }
 
 export function MessageBlocks({
-  sessionId, profile = "default",
-  message,
-  streaming,
-  turnStartedAt,
-  sessionUsage,
-  progressModel,
-  liveStatusMessage,
-  retryWait,
-  onRetryNow,
+  sessionId, profile = "default", message, streaming, turnStartedAt, sessionUsage,
+  progressModel, liveStatusMessage, retryWait, onRetryNow, retryModelSwitch,
 }: MessageBlocksProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
   const sessionDelegations = useMemo(() => atom((get) =>
@@ -613,8 +593,7 @@ export function MessageBlocks({
         progressModel={progressModel}
         progressText={progressBlock?.type === "progress" ? progressBlock.text : undefined}
         statusText={liveStatusMessage}
-        retryWait={retryWait}
-        onRetryNow={onRetryNow}
+        retryWait={retryWait} onRetryNow={onRetryNow} retryModelSwitch={retryModelSwitch}
         replying={lastContent?.type === "text" && Boolean(lastContent.text.trim())}
         awaitingFirstOutput={nonProgressBlocks.length === 0}
         hasRunningTool={hasRunningTool}
@@ -627,31 +606,7 @@ export function MessageBlocks({
   return <>{items}</>;
 }
 
-function trimOuterBlankLines(value: string): string {
-  return value.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, "");
-}
-function hasVisibleCopyText(value: string): boolean { return !/^[ \t\n\r\f]*$/.test(value); }
-
-export function getCopyableText(message: ChatMessage): string | undefined {
-  if (message.blocks?.length) {
-    const parts = message.blocks
-      .filter((block): block is Extract<typeof block, { type: "text" }> => block.type === "text")
-      .map((block) => trimOuterBlankLines(block.text))
-      .filter(hasVisibleCopyText);
-    return parts.length > 0 ? parts.join("\n\n") : undefined;
-  }
-  if (!message.text) return undefined;
-  const cleaned = trimOuterBlankLines(message.text);
-  return hasVisibleCopyText(cleaned) ? cleaned : undefined;
-}
-
-export function getReadableText(message: ChatMessage): string | undefined {
-  if (message.blocks?.length) {
-    const text = message.blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n\n").trim();
-    return text || undefined;
-  }
-  return message.text?.trim() || undefined;
-}
+export { getCopyableText, getReadableText } from "./message-copy-text";
 
 export function RichCopyButton({ message, collapsible = false }: { message: ChatMessage; collapsible?: boolean }) {
   const mediaProfile = useContext(MediaProfileContext);
@@ -767,7 +722,7 @@ export function InlineUserEditBox({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isImeComposingKeyEvent(event, imeComposingRef.current)) return;
     if (event.key === "Escape") { escDiscard.handleEscapeKeyDown(event, imeComposingRef.current); return; }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) { event.preventDefault(); submitDraft(); }
+    if (matchesAction("editor.submit", event) && canSubmit) { event.preventDefault(); submitDraft(); }
   };
   return (
     <div className={s.inlineEditBox} data-find-ignore="true" data-inline-editor="true">

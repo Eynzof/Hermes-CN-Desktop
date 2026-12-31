@@ -1,10 +1,10 @@
 import { stoppingTurnsAtom } from "./stopping-turn";
 import { atom, type Atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
+import type { ChatNoticeAction } from "@/components/chat/chat-types";
 import {
   type GatewayEvent,
   type HermesMessagePart,
-  type HermesNoticeAction,
   type HermesUIMessage,
   type SessionSwarmMode,
 } from "@hermes/protocol";
@@ -583,7 +583,7 @@ export const appendNoticeAtom = atom(
       sessionId: string;
       text: string;
       level?: "info" | "warning" | "error" | "system";
-      action?: HermesNoticeAction;
+      action?: ChatNoticeAction;
       now?: number;
     },
   ) => {

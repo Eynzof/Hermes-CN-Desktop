@@ -100,7 +100,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
       parts: [
         {
           type: "text",
-          text: "帮我给 Hermes 中文社区桌面版加一个「快捷键导出当前对话为 Markdown（⌘⇧E）」的功能：先检查快捷键注册表和导出模块，写好代码和单测，顺便生成一个可交互的导出面板 HTML 预览让我看看效果。",
+          text: "帮我给 Hermes 中文社区桌面版加一个「快捷键导出当前对话为 Markdown」的功能：先检查快捷键注册表和导出模块，写好代码和单测，顺便生成一个可交互的导出面板 HTML 预览让我看看效果。",
         },
       ],
       metadata: { persistedId: 1, clientKind: "desktop" },
@@ -114,7 +114,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
       parts: [
         {
           type: "reasoning",
-          text: "先读取 shortcut-registry.ts 确认 Mod+Shift+E 没有与现有全局快捷键冲突，再检查 session-export.ts 的格式化输出结构，补充 frontmatter 与工具摘要开关，最后跑 Vitest 回归并发布交互式 HTML 预览产物。",
+          text: "先读取 shortcut-registry.ts 确认演示用的导出快捷键没有与现有全局快捷键冲突，再检查 session-export.ts 的格式化输出结构，补充 frontmatter 与工具摘要开关，最后跑 Vitest 回归并发布交互式 HTML 预览产物。",
         },
         {
           type: "tool",
@@ -122,7 +122,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
           name: "read_file",
           state: "done",
           input: { path: "web/src/lib/shortcut-registry.ts" },
-          preview: "已读取 shortcut-registry.ts（priority 10–50，Mod+Shift+E 未占用）",
+          preview: "已读取 shortcut-registry.ts（priority 10–50，导出快捷键未占用）",
           startedAt: ts(114),
           completedAt: ts(114) + 320,
         },
@@ -132,7 +132,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
           name: "patch",
           state: "done",
           input: { path: "web/src/components/chat/export-shortcut.ts" },
-          preview: "新增 registerConversationExportShortcut（Mod+Shift+E，priority 40）",
+          preview: "新增 registerConversationExportShortcut（示例导出键，priority 40）",
           startedAt: ts(113),
           completedAt: ts(113) + 640,
         },
@@ -161,7 +161,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
             entry_file: "index.html",
             file_count: 1,
             size_bytes: 1620,
-            summary: "初版 ⌘⇧E 快捷键导出面板草案",
+            summary: "初版快捷键导出面板草案",
             created: true,
           }),
           startedAt: ts(111),
@@ -169,7 +169,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
         },
         {
           type: "text",
-          text: "已经实现初版并通过单测，核心改动如下：\n\n1. **快捷键注册**：在 `web/src/components/chat/export-shortcut.ts` 注册了 `Mod+Shift+E`（macOS `⌘⇧E` / Windows `Ctrl+Shift+E`），优先级 40，不与输入框编辑态冲突。\n2. **Markdown 导出增强**：在 `web/src/lib/session-export.ts` 增加了 YAML frontmatter 与可选工具调用摘要。\n3. **交互预览**：右侧预览栏已挂载 `v1` 交互预览页，你可以在右侧点击「改动」查看完整 Git Diff，或在「文件」浏览源码。",
+          text: "已经实现初版并通过单测，核心改动如下：\n\n1. **快捷键注册**：在 `web/src/components/chat/export-shortcut.ts` 注册了演示用导出快捷键，优先级 40，不与输入框编辑态冲突。\n2. **Markdown 导出增强**：在 `web/src/lib/session-export.ts` 增加了 YAML frontmatter 与可选工具调用摘要。\n3. **交互预览**：右侧预览栏已挂载 `v1` 交互预览页，你可以在右侧点击「改动」查看完整 Git Diff，或在「文件」浏览源码。",
         },
       ],
       metadata: {
@@ -300,7 +300,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
 
   const botDevUi: HermesUIMessage[] = [
     { id: "demo-bot-dev-u1", sessionId: "demo-bot-dev", role: "user", createdAt: ts(26), status: "complete", parts: [{ type: "text", text: "确认一下桌面端当前分支的构建体积和快捷键改动状态。" }], metadata: { persistedId: 1 } },
-    { id: "demo-bot-dev-a1", sessionId: "demo-bot-dev", role: "assistant", createdAt: ts(24), status: "complete", parts: [{ type: "text", text: "已核对完毕：\n- `Mod+Shift+E` 快捷键与 `session-export.ts` 路径脱敏已就绪，12 条单测全绿；\n- `demo-sandbox` 独立懒加载分包，冷启动主包增量 0 KB。\n随时在这里继续给我派桌面端研发任务。" }], metadata: { persistedId: 2, model: "deepseek-v3.2", finishReason: "stop" } },
+    { id: "demo-bot-dev-a1", sessionId: "demo-bot-dev", role: "assistant", createdAt: ts(24), status: "complete", parts: [{ type: "text", text: "已核对完毕：\n- 导出快捷键与 `session-export.ts` 路径脱敏已就绪，12 条单测全绿；\n- `demo-sandbox` 独立懒加载分包，冷启动主包增量 0 KB。\n随时在这里继续给我派桌面端研发任务。" }], metadata: { persistedId: 2, model: "deepseek-v3.2", finishReason: "stop" } },
   ];
 
   const botOfficeUi: HermesUIMessage[] = [
@@ -334,7 +334,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
         model: "deepseek-v3.2",
         provider: "deepseek",
         title: "桌面端新增快捷键面板与对话导出优化",
-        preview: "已更新到 v2：新增本地路径脱敏开关与 ⌘⇧E 快捷键，12 条单测通过",
+        preview: "已更新到 v2：新增本地路径脱敏开关与导出快捷键，12 条单测通过",
         cwd: DEMO_WORKSPACE_ROOT,
         started_at: nowSec - 115 * 60,
         ended_at: nowSec - 25 * 60,

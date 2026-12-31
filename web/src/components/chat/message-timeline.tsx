@@ -1,3 +1,4 @@
+import { useTimelineShortcuts } from "./use-timeline-shortcuts";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import type { SessionUsageResult } from "@hermes/protocol";
@@ -33,7 +34,7 @@ import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import type { VoiceAutoTtsMode } from "@/lib/voice-config";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { buildReadAnchorKey, hasRestorableOpenPlacement, useTimelineReadAnchor } from "@/lib/read-anchor";
-import { getReadableText, type RetryNowResult } from "./timeline/message-blocks";
+import { getReadableText, type RetryModelSwitchAction, type RetryNowResult } from "./timeline/message-blocks";
 import { foldTimelineErrorSegments } from "./timeline/error-folding";
 import { NoticeGroup, StreamingCappedPill, UnreadDivider, partitionTimelineNotices } from "./timeline/notice-group";
 import type { RetryWaitState } from "@/stores/chat-runtime/types";
@@ -95,8 +96,8 @@ export interface MessageTimelineProps {
   statusMessage?: string;
   /** Active API retry backoff countdown state for the streaming assistant progress line (H175). */
   retryWait?: RetryWaitState;
-  /** Invoke `session.retry_now` immediately when the user clicks "立即重试". */
-  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
+  /** Invoke `session.retry_now`, or interrupt active retry wait to switch model (H319). */
+  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void; retryModelSwitch?: RetryModelSwitchAction;
   pendingApproval?: ReactNode;
   /** Explicit override for whether `pendingApproval` currently displays an active overlay (preserves emptyState when always mounted). */
   hasPendingOverlay?: boolean;
@@ -173,7 +174,7 @@ export function MessageTimeline({
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE, windowStep = TIMELINE_WINDOW_EXPAND_STEP,
   active = true, sessionKey, sessionId, profile,
   hasMoreOlderFromServer = false, isLoadingOlderFromServer = false, onLoadOlderFromServer,
-  unreadDividerMessageId: explicitUnreadDividerMessageId,
+  unreadDividerMessageId: explicitUnreadDividerMessageId, retryModelSwitch,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -368,11 +369,11 @@ export function MessageTimeline({
 
   useImperativeHandle(jumpRef, () => () => showLatestTurn(false), [showLatestTurn]);
   useImperativeHandle(pinRef, () => pinToFollowTarget, [pinToFollowTarget]);
-
   const handleJumpToLatest = useCallback(() => {
     showLatestTurn(true);
     containerRef.current?.focus({ preventScroll: true });
   }, [showLatestTurn]);
+  useTimelineShortcuts(active, messages, handleJumpToLatest);
 
   useTimelineAutoTts({
     active,
@@ -722,7 +723,7 @@ export function MessageTimeline({
                     progressModel={isLast || isStreamingTarget ? progressModel : undefined}
                     liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
                     retryWait={active && isStreamingTarget ? retryWait : undefined}
-                    onRetryNow={isStreamingTarget ? onRetryNow : undefined}
+                    onRetryNow={isStreamingTarget ? onRetryNow : undefined} retryModelSwitch={active && (isStreamingTarget || message.noticeAction?.kind === "interrupt_and_switch_model") ? retryModelSwitch : undefined}
                     speech={speechControls} onRetry={isLast && isErrorNotice ? onRetryError : undefined}
                     onCompress={isLast && isErrorNotice && !compressDisabled ? onCompress : undefined}
                     compressDisabled={isLast && isErrorNotice ? compressDisabled : undefined}

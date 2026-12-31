@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { CtrlArrowDownIcon, CtrlCloseIcon, DocListIcon } from "@hermes/icons";
-import { isEditableTarget, registerGlobalShortcut } from "@/lib/shortcut-registry";
+import { isImeComposingKeyboardEvent, registerEscapeHandler, registerGlobalShortcut } from "@/lib/shortcut-registry";
 import type { ChatMessage } from "./chat-types";
 import s from "./turn-navigator.module.css";
 
@@ -451,34 +451,28 @@ export const TurnNavigator = memo(function TurnNavigator({
 
   useEffect(() => {
     if (!active || !hasMultipleTurns) return;
-    return registerGlobalShortcut({
-      id: "turn-navigator.hotkeys",
-      priority: 10,
-      allowInEditable: true,
-      handler: (event) => {
-        const activeEl = document.activeElement as HTMLElement | null;
-        if (activeEl?.closest('[aria-modal="true"]') && !rootRef.current?.contains(activeEl)) return false;
-        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "g") {
-          if (findOpenRef.current || activeEl?.closest('[role="search"]')) return false;
-          event.preventDefault();
-          clearHoverTimers();
-          ix.current.highlightSource = "init";
-          setHighlightedTurnId(activeTurnIdRef.current ?? turnsRef.current[0]?.id ?? null);
-          setPopoverMode("pinned");
-          window.requestAnimationFrame(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
-          return true;
-        }
-        if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-          if (isEditableTarget(event.target)) return false;
-          const targetId = stepTurnId(turnsRef.current, activeTurnIdRef.current, event.key === "ArrowUp" ? -1 : 1);
-          if (!targetId) return false;
-          event.preventDefault();
-          onSelectTurn(targetId);
-          return true;
-        }
-        return false;
+    const directory = registerGlobalShortcut({
+      actionId: "chat.turns", priority: 10,
+      handler: () => {
+        if (findOpenRef.current || document.activeElement?.closest('[role="search"]')) return false;
+        clearHoverTimers();
+        ix.current.highlightSource = "init";
+        setHighlightedTurnId(activeTurnIdRef.current ?? turnsRef.current[0]?.id ?? null);
+        setPopoverMode("pinned");
+        window.requestAnimationFrame(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
+        return true;
       },
     });
+    const step = registerGlobalShortcut({
+      actionId: "chat.step-turn", priority: 10,
+      handler: (event) => {
+        const id = stepTurnId(turnsRef.current, activeTurnIdRef.current, event.key === "ArrowUp" ? -1 : 1);
+        if (!id) return false;
+        onSelectTurn(id);
+        return true;
+      },
+    });
+    return () => { directory(); step(); };
   }, [active, clearHoverTimers, hasMultipleTurns, onSelectTurn]);
 
   useEffect(() => {
@@ -497,16 +491,15 @@ export const TurnNavigator = memo(function TurnNavigator({
     const handlePointerDown = (event: MouseEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) closeDirectory(false);
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      event.preventDefault();
-      closeDirectory(ix.current.popoverMode === "pinned");
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "turn-navigator.dismiss", priority: 60, allowInEditable: true,
+      overlay: '[data-turn-directory="true"]',
+      handler: () => { closeDirectory(ix.current.popoverMode === "pinned"); return true; },
+    });
     document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
+      unbindEscape();
     };
   }, [closeDirectory, directoryOpen, popoverMode]);
 
@@ -593,8 +586,7 @@ export const TurnNavigator = memo(function TurnNavigator({
   }, [closeDirectory, onJumpToLatest, onSelectTurn, turns]);
 
   const handleDirectoryKeyDown = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeDirectory(true); return; }
+    if (isImeComposingKeyboardEvent(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (filteredTurns.length === 0) return;
       event.preventDefault();

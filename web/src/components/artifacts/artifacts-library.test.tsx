@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
+import { activeArtifactSelectionAtom, artifactKeys } from "@/hooks/use-artifacts";
 import {
   __resetSessionProfilesForTests,
   advanceProfileSwitchGeneration,
@@ -24,6 +24,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 });
 
 import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
+import { UnifiedPreviewModal, resetPreviewSlotsForTests } from "@/features/preview";
 import { ArtifactsLibrary } from "./artifacts-library";
 
 function LocationProbe() {
@@ -39,6 +40,7 @@ function renderLibrary(initialUrl = "/artifacts") {
         <LocationProbe />
         <ConfirmProvider>
           <ArtifactsLibrary />
+          <UnifiedPreviewModal />
         </ConfirmProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -47,6 +49,7 @@ function renderLibrary(initialUrl = "/artifacts") {
 
 afterEach(() => {
   cleanup();
+  resetPreviewSlotsForTests();
   getDefaultStore().set(activeProfileAtom, "default");
   getDefaultStore().set(activeArtifactSelectionAtom, null);
   __resetSessionProfilesForTests();
@@ -221,19 +224,124 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     fireEvent.click(screen.getByRole("button", { name: /重建索引/ }));
     expect(await screen.findByText(/索引重建完成：扫描 12 个会话/)).toBeTruthy();
 
-    // Switch to Image grid & open Lightbox with next/prev navigation
+    // Switch to Image grid & open unified preview modal with next/prev navigation
     fireEvent.click(screen.getByRole("tab", { name: /图片/ }));
     const thumb1 = await screen.findByRole("button", { name: /全屏查看图片：架构图 1/ });
     fireEvent.click(thumb1);
 
-    const lightbox = await screen.findByTestId("artifact-image-lightbox");
-    expect(lightbox.textContent).toContain("架构图 1 (1 / 2)");
+    const modal = await screen.findByTestId("unified-preview-modal");
+    expect(modal.textContent).toContain("架构图 1");
+    expect(modal.textContent).toContain("1 / 2");
 
     fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
-    expect(lightbox.textContent).toContain("架构图 2 (2 / 2)");
+    expect(modal.textContent).toContain("架构图 2");
+    expect(modal.textContent).toContain("2 / 2");
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull();
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
+  });
+
+  it("P1-6: syncs renewed sandbox grant URLs into an open UnifiedPreviewModal without closing it", async () => {
+    let grantNonce = "11111111111111111111111111111111";
+    const grantArtifactPreview = vi.fn(async (input: { profile: string; slug: string; version: number }) => ({
+      baseUrl: "http://127.0.0.1:41234",
+      pureOffline: false,
+      nonce: grantNonce,
+      profile: input.profile,
+      slug: input.slug,
+      version: input.version,
+    }));
+    window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true };
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      grantArtifactPreview,
+    };
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.8",
+          release_date: "2026-12-31",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [
+            {
+              slug: "grant-img-1",
+              title: "续期图 1",
+              kind: "image",
+              source: "published",
+              icon: "image",
+              summary: "续期测试",
+              project: null,
+              session_id: "s1",
+              session_title: "测试会话",
+              profile: "default",
+              entry_file: "pic.png",
+              file_path: "/tmp/pic.png",
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 128,
+              file_count: 1,
+              created_at: "2026-12-31T00:00:00Z",
+              updated_at: "2026-12-31T00:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { image: 1 },
+          indexed_at: "2026-12-31T00:00:00Z",
+        };
+      }
+      return {};
+    });
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/artifacts"]}>
+            <ConfirmProvider>
+              <ArtifactsLibrary />
+              <UnifiedPreviewModal />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("tab", { name: /图片/ }));
+      const thumbBtn = await screen.findByRole("button", { name: /全屏查看图片：续期图 1/ });
+      await waitFor(() => {
+        expect(thumbBtn.querySelector("img")?.getAttribute("src")).toContain(grantNonce);
+      });
+
+      fireEvent.click(thumbBtn);
+      const modal = await screen.findByTestId("unified-preview-modal");
+      expect(modal.querySelector("img")?.getAttribute("src")).toContain(grantNonce);
+
+      // Renew grant nonce and invalidate artifact sandbox grant queries (simulating 4-min renewal)
+      grantNonce = "22222222222222222222222222222222";
+      await qc.invalidateQueries({ queryKey: artifactKeys.sandbox });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("unified-preview-modal").querySelector("img")?.getAttribute("src")).toContain(
+          "22222222222222222222222222222222",
+        );
+      });
+    } finally {
+      delete window.__HERMES_RUNTIME__;
+      delete window.hermesDesktop;
+    }
   });
 
   it("always resets drawer to 预览 tab when switching between gallery cards and toggles split layout", async () => {

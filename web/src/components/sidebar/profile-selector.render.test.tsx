@@ -134,6 +134,12 @@ describe("ProfileSelector localized Chinese display", () => {
     expect(menu.textContent).toContain("我的工作助手");
     expect(menu.textContent).toContain("work-assistant");
 
+    // Every profile option row (including default and plain custom profiles) keeps a consistent avatar slot.
+    for (const slug of ["default", "cfo", "archivist", "work-assistant"]) {
+      const row = menu.querySelector(`[data-profile-slug="${slug}"]`) as HTMLButtonElement;
+      expect(row.querySelector('[data-testid="profile-selector-option-avatar"]')).not.toBeNull();
+    }
+
     fireEvent.click(menu.querySelector('[data-profile-slug="cfo"]') as HTMLButtonElement);
     expect(mocks.mutate).toHaveBeenCalledWith("cfo", expect.any(Object));
   });

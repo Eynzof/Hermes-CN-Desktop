@@ -535,10 +535,10 @@ describe("R2 hardening regressions (P1 & P2)", () => {
         { isTauri: false, fetchArtifactContent, writeWebImageBlob: async (b) => { written.push(b); } },
       );
       const r2 = await copyOriginalImageToClipboard(
-        { src: "http://127.0.0.1:43210/p/nonce-123/a/demo/v/2/sub/chart.png", profile: "lab" },
+        { src: "http://127.0.0.1:43210/p/nonce-123/sub/chart.png", profile: "lab" },
         {
           isTauri: false,
-          sandboxInfo: { baseUrl: "http://127.0.0.1:43210", nonce: "nonce-123", pureOffline: true },
+          sandboxInfo: { baseUrl: "http://127.0.0.1:43210", nonce: "nonce-123", profile: "lab", slug: "demo", version: 2, pureOffline: true },
           fetchArtifactContent,
           writeWebImageBlob: async (b) => { written.push(b); },
         },
@@ -714,7 +714,7 @@ describe("R3 hardening regressions (7 P1 + 8 P2)", () => {
       { src: "http://127.0.0.1:43210/p/wrong-nonce/a/demo/v/2/chart.png", profile: "trusted-owner" },
       {
         isTauri: false,
-        sandboxInfo: { baseUrl: "http://127.0.0.1:43210", nonce: "live-nonce", pureOffline: true },
+        sandboxInfo: { baseUrl: "http://127.0.0.1:43210", nonce: "live-nonce", profile: "trusted-owner", slug: "demo", version: 2, pureOffline: true },
         fetchArtifactContent,
         downloadExternalImage,
         writeWebImageBlob: async () => {},

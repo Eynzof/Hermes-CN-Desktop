@@ -49,7 +49,7 @@ export function buildSimulatedReplyPlan(promptText: string): SimulatedReplyPlan 
       toolSummary: "✓ 12 tests passed (1.2s) · 零类型错误",
       chunks: [
         "已在演示工作区 `/demo/workspace/Hermes-CN-Desktop` 核对相关文件并完成模拟单测：\n\n",
-        "1. 你可以点击右侧预览栏的 **「改动」** 查看 Unified Diff，或切到 **「产物」** 交互体验 `⌘⇧E` 导出与脱敏开关；\n",
+        "1. 你可以点击右侧预览栏的 **「改动」** 查看 Unified Diff，或切到 **「产物」** 试用导出与脱敏开关；\n",
         "2. 演示模式内所有终端与读写操作都在内存中模拟，不会修改你本机硬盘上的真实代码仓库。",
       ],
     };

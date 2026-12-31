@@ -1,3 +1,6 @@
+import { matchesAction } from "@/lib/keymap";
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
+import { isImeComposingKeyboardEvent, isPrimaryPlatformMod, modKey } from "@/lib/shortcut-keys";
 // 看板页（/kanban）：顶栏（数量、切换看板、筛选、搜索、编排设置、新建任务），
 // 按内核 BOARD_COLUMNS 顺序排列的各列，拖动换列（指针拖动，见 pointer-drag.ts；乐观更新、内核校验工作流），
 // ⌘/Ctrl 点击多选和底部批量操作条，右键菜单，以及任务详情。每次改动都会顺手推一下调度器。
@@ -106,7 +109,6 @@ import { SelectionBar } from "./selection-bar";
 import { TaskDrawer } from "./task-drawer";
 import s from "./kanban.module.css";
 
-const MOD_LABEL = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 
 // ── 乐观改动（随后的刷新会对齐）──────────────────────────────────────────
 
@@ -331,7 +333,7 @@ function Card({
           </MenuItem>
           <MenuItem onSelect={() => onToggleSelect(task.id)}>
             {selected ? <CtrlCloseIcon size={12} aria-hidden="true" /> : <CtrlCheckboxIcon size={12} aria-hidden="true" />}
-            {selected ? K.deselect : K.select(MOD_LABEL)}
+            {selected ? K.deselect : K.select(modKey())}
           </MenuItem>
           <MenuSeparator />
           {columns
@@ -361,10 +363,11 @@ function Card({
         aria-label={task.title || task.id}
         aria-pressed={selected}
         style={{ "--kanban-tone": tone } as CSSProperties}
-        onClick={(event) => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
+        onClick={(event) => (isPrimaryPlatformMod(event) ? onToggleSelect(task.id) : onOpen(task.id))}
         onClickCapture={onClickCapture}
         onPointerDown={onPointerDown}
         onKeyDown={(event) => {
+          if (isImeComposingKeyboardEvent(event)) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             onOpen(task.id);
@@ -569,7 +572,8 @@ function CompletionNoteDialog() {
             value={note}
             onChange={(event) => setNote(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && trimmed) settle(trimmed);
+              if (isImeComposingKeyboardEvent(event)) return;
+              if (matchesAction("editor.submit", event) && trimmed) { event.preventDefault(); settle(trimmed); }
             }}
           />
           <span className={s.hint}>{K.completionHint}</span>
@@ -777,14 +781,10 @@ export function KanbanBoardPage() {
 
   useEffect(() => {
     if (selected.size === 0) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (event.defaultPrevented || event.isComposing) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
-      setSelected(new Set());
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return registerEscapeHandler({
+      id: "board.clear-selection", priority: 15,
+      handler: () => { setSelected(new Set()); return true; },
+    });
   }, [selected.size]);
 
   const columnNames = board?.columns.map((col) => col.name) ?? [];

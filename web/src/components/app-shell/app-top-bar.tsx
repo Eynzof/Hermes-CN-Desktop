@@ -1,3 +1,4 @@
+import { getShortcutHint } from "@/lib/shortcut-registry";
 import { type MouseEvent } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { ChatSearchIcon, UiMoonIcon, UiSunIcon } from "@hermes/icons";
@@ -8,7 +9,7 @@ import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
 import { preloadRoute } from "@/lib/route-preload";
-import { detectHostOS, runtime } from "@/lib/runtime";
+import { runtime } from "@/lib/runtime";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { TOP_TABS, topTabDestination, useRememberTopTabPath } from "./use-active-top-tab";
@@ -31,7 +32,7 @@ export function AppTopBar() {
   const ThemeIcon =
     isDarkTheme ? UiSunIcon : UiMoonIcon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
-  const searchShortcutLabel = detectHostOS() === "macos" ? "⌘ K" : "Ctrl K";
+  const searchShortcutLabel = getShortcutHint("command-palette.toggle");
   const openBrandSite = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     void openExternalUrl(BRAND_URL);

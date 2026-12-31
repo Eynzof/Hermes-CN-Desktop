@@ -38,7 +38,7 @@ import {
   type ModelUsageEntry,
 } from "@/lib/model-usage-log";
 import { toggleFavoriteModel, useFavoriteModels } from "@/lib/favorite-models";
-import { detectHostOS } from "@/lib/runtime";
+import { isImeComposingKeyboardEvent, isPrimaryPlatformMod, modKey } from "@/lib/shortcut-keys";
 import { expandSearchQuery } from "@/lib/model-search-aliases";
 import { providerIconBrand } from "@/components/brand/brand-icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -226,7 +226,7 @@ function ModelPickerBody({
   const { instantModelPicker } = useAtomValue(classicModeAtom);
   const showMidTurnHint = Boolean(pendingRoute) || Boolean(sessionBusy);
   const backend = backendScopeKey();
-  const defaultModelModifier = detectHostOS() === "macos" ? "⌘" : "Ctrl";
+  const defaultModelModifier = modKey();
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const fallbackSearchRef = useRef<HTMLInputElement>(null);
@@ -406,7 +406,7 @@ function ModelPickerBody({
   }
 
   function handleNavigation(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || switchingModel) return;
+    if (isImeComposingKeyboardEvent(event) || switchingModel) return;
     const list = listRef.current;
     if (!list) return;
     if (event.key === "Tab" && event.target instanceof HTMLInputElement && !event.shiftKey) {
@@ -515,7 +515,7 @@ function ModelPickerBody({
               providerName: candidate.providerName,
               contextWindow: candidate.caps?.contextWindow,
             };
-            const setAsDefault = event.metaKey || event.ctrlKey;
+            const setAsDefault = isPrimaryPlatformMod(event);
             if (setAsDefault && onSelectAndSetDefault) {
               onSelectAndSetDefault(selection);
             } else {
@@ -997,7 +997,7 @@ export function ModelPickerModal({ onClose, returnFocusRef, onKeyDownCapture, ..
             }
           }}
           onEscapeKeyDown={(event) => {
-            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+            if (isImeComposingKeyboardEvent(event)) event.preventDefault();
           }}
         >
           <div className={s.modelModalTitleBar}>

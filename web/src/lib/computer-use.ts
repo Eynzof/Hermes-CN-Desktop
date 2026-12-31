@@ -1,3 +1,4 @@
+import { formatChord } from "./shortcut-keys";
 import {
   ToolsPostSetupActionStatus,
   ToolsetPostSetupResponse,
@@ -163,21 +164,21 @@ const HARD_BLOCKED_BY_PLATFORM: Record<
   readonly HardBlockedGuardrailItem[]
 > = {
   win32: [
-    { label: "Win+L", mono: true },
-    { label: "Ctrl+Alt+Delete", mono: true },
-    { label: "Alt+F4", mono: true },
+    { label: formatChord("Win+L", "windows"), mono: true },
+    { label: formatChord("Control+Alt+Delete", "windows"), mono: true },
+    { label: formatChord("Alt+F4", "windows"), mono: true },
     { label: "危险终端键入", mono: false },
   ],
   darwin: [
-    { label: "Cmd+Ctrl+Q", mono: true },
-    { label: "Cmd+Shift+Q", mono: true },
-    { label: "Cmd+Shift+Backspace", mono: true },
+    { label: formatChord("Control+Meta+Q", "macos"), mono: true },
+    { label: formatChord("Mod+Shift+Q", "macos"), mono: true },
+    { label: formatChord("Mod+Shift+Backspace", "macos"), mono: true },
     { label: "危险终端键入", mono: false },
   ],
   linux: [
-    { label: "Super+L", mono: true },
-    { label: "Ctrl+Alt+Delete", mono: true },
-    { label: "Alt+F4", mono: true },
+    { label: formatChord("Super+L", "linux"), mono: true },
+    { label: formatChord("Control+Alt+Delete", "linux"), mono: true },
+    { label: formatChord("Alt+F4", "linux"), mono: true },
     { label: "危险终端键入", mono: false },
   ],
 };

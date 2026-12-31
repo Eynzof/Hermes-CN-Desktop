@@ -201,6 +201,17 @@ pub fn run_with_extensions(
             let state = app.state::<AppState>();
             commands::software_update::initialize(app.handle().clone());
 
+            let BootHome { hermes_home_base, base_str, current_profile, boot_home_str } =
+                initialize_boot_home(&state)?;
+            // Bind once, before the first custom-protocol request can observe the port.
+            let offline = crate::ui_store::artifact_sandbox_offline(&boot_home_str);
+            let started = std::time::Instant::now();
+            let sandbox = crate::preview_sandbox::start_for_app(app.handle().clone(), offline)?;
+            log::debug!("preview bind took {:?}", started.elapsed());
+            state.inner.lock()
+                .map_err(|_| crate::error::AppError::StateLockPoisoned)?
+                .preview_sandbox = Some(sandbox);
+
             // Create the main window: production loads the hot-updatable UI
             // through the `hermesui:` custom scheme; dev builds keep the Vite
             // dev server (http://localhost:9545) so HMR is unaffected.
@@ -312,32 +323,12 @@ pub fn run_with_extensions(
                     .show(|_| {});
             }
 
-            let BootHome { hermes_home_base, base_str, current_profile, boot_home_str } =
-                initialize_boot_home(&state)?;
             let async_bootstrap = std::env::var("HERMES_DESKTOP_SYNC_BOOTSTRAP").is_err();
 
             // Activate macOS App Nap guard (default ON) and persisted power policy
             // immediately at startup so background timers are never throttled.
             let initial_bg_settings = background::read_settings(&boot_home_str);
             crate::prevent_sleep::apply_policy(initial_bg_settings.sleep_policy());
-
-            // Start the loopback-only Artifact preview sandbox immediately with
-            // the persisted `artifact_sandbox_offline` preference (default false).
-            let initial_sandbox_offline =
-                crate::ui_store::artifact_sandbox_offline(&boot_home_str);
-            match crate::preview_sandbox::start_for_app(
-                app.handle().clone(),
-                initial_sandbox_offline,
-            ) {
-                Ok(sandbox) => {
-                    if let Ok(mut inner) = state.inner.lock() {
-                        inner.preview_sandbox = Some(sandbox);
-                    }
-                }
-                Err(err) => {
-                    log::warn!("Failed to start artifact preview sandbox at startup: {}", err);
-                }
-            }
 
             // Persist the first-install/migration decision before resolving or
             // installing any backend. Clean installs open the 3-step /guide
@@ -587,6 +578,10 @@ pub fn run_with_extensions(
             commands::file_save::save_download_file,
             commands::session_export::export_session_json,
             commands::debug_bundle::export_debug_bundle,
+            commands::pe_rescue::read_offline_log_tail,
+            commands::pe_rescue::inspect_config_yaml,
+            commands::pe_rescue::reset_config_yaml_with_backup,
+            commands::pe_rescue::build_external_ai_rescue_prompt,
             commands::feedback::feedback_get_config,
             commands::feedback::prepare_feedback_preview,
             commands::feedback::submit_feedback,
@@ -641,6 +636,7 @@ pub fn run_with_extensions(
             commands::remote_config::verify_remote_config_extensions_manifest,
             crate::clipboard_media::read_clipboard_media,
             commands::runtime_manager::runtime_info,
+            commands::runtime_manager::runtime_clear_quarantined_version,
             commands::runtime_manager::runtime_check_update,
             commands::runtime_manager::runtime_install_update,
             commands::runtime_manager::runtime_rollback,
@@ -709,7 +705,10 @@ pub fn run_with_extensions(
             crate::preview_sandbox::workspace::register_workspace_preview_root,
             commands::tabular_preview::read_tabular_preview,
             commands::webview_snapshot::capture_preview_snapshot,
-            commands::preview::read_file_data_url,
+            commands::preview::read_workspace_file_bytes,
+            commands::preview::read_attachment_data_url,
+            commands::preview::read_media_data_url,
+            commands::artifacts::grant_artifact_preview,
             commands::preview::read_workspace_file,
             commands::preview::write_workspace_file,
             commands::preview::watch_preview_file,
@@ -736,7 +735,21 @@ pub fn run_with_extensions(
             commands::ui_update::ui_install_update,
             commands::ui_update::ui_rollback,
         ])
+        // Tauri dispatches native drops on the window or its child webview
+        // depending on platform. Enter, hover and JS events never grant access.
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                if webview.label() == tray::MAIN_WINDOW_LABEL {
+                    let _ = crate::capability_registry::grant_attachments(&webview.state::<AppState>(), None, paths);
+                }
+            }
+        })
         .on_window_event(move |window, event| match event {
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
+                if window.label() == tray::MAIN_WINDOW_LABEL =>
+            {
+                let _ = crate::capability_registry::grant_attachments(&window.state::<AppState>(), None, paths);
+            }
             tauri::WindowEvent::CloseRequested { api, .. }
                 if window.label() == tray::MAIN_WINDOW_LABEL
                     && !background::is_explicit_quit_requested()

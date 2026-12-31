@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useEffect, useMemo, useState } from "react";
 import { formatOperationError } from "@/lib/error-normalizer";
 import { useNavigate } from "react-router-dom";
@@ -357,6 +358,7 @@ export function ProfileBuilderRoute() {
                   placeholder="搜索技能中心…"
                   controlSize="sm"
                   onKeyDown={(e) => {
+                    if (isImeComposingKeyboardEvent(e)) return;
                     if (e.key === "Enter") {
                       e.preventDefault();
                       runHubSearch();

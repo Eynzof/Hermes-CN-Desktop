@@ -1,3 +1,5 @@
+import { isImeComposingKeyboardEvent } from "./shortcut-keys";
+import { matchesAction } from "./keymap";
 // Pure helpers & safe DOM highlight utilities for in-conversation FindBar (⌘F / Ctrl+F).
 
 export type FindBarKeyAction = "close" | "next" | "previous" | null;
@@ -14,18 +16,11 @@ export interface FindKeyEventLike {
 }
 
 export function isFindEventComposing(event: FindKeyEventLike, tracked = false): boolean {
-  if (tracked) return true;
-  if (event.isComposing || event.nativeEvent?.isComposing) return true;
-  if (event.key === "Process") return true;
-  const code = event.keyCode ?? event.nativeEvent?.keyCode;
-  return code === 229;
+  return tracked || isImeComposingKeyboardEvent(event);
 }
 
-/** True for ⌘F (macOS) or Ctrl+F (Windows/Linux) without Alt or Shift. */
 export function isOpenFindShortcut(event: FindKeyEventLike, trackedComposing = false): boolean {
-  if (isFindEventComposing(event, trackedComposing)) return false;
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false;
-  return event.key.toLowerCase() === "f";
+  return !trackedComposing && matchesAction("chat.find", event);
 }
 
 /**
@@ -44,13 +39,9 @@ export function findBarKeyAction(
 
   const mod = Boolean(event.metaKey || event.ctrlKey);
 
-  if (event.key === "Escape") {
-    return mod ? null : "close";
-  }
-
-  if (mod && event.key.toLowerCase() === "g") {
-    return event.shiftKey ? "previous" : "next";
-  }
+  if (matchesAction("chat.dismiss", event)) return "close";
+  if (matchesAction("find.next", event)) return "next";
+  if (matchesAction("find.previous", event)) return "previous";
 
   if (event.key === "Enter" && !mod && options.inInput) {
     return event.shiftKey ? "previous" : "next";

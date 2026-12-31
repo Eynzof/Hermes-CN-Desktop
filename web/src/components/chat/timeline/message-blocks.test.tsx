@@ -732,8 +732,8 @@ describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () =
           body: JSON.stringify({ data_url }),
         };
       });
-      const readFileDataUrl = vi.fn(async () => pngOther);
-      window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
+      const readMediaDataUrl = vi.fn(async () => pngOther);
+      window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
 
       const msg: ChatMessage = {
         id: "m-r12-profile",
@@ -788,7 +788,7 @@ describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () =
         "/api/media?path=%2Fhome%2Fuploads%2Fa%2520b.png&profile=two",
         "/api/media?path=%2Fhome%2Fuploads%2Fblock.png&profile=two",
       ]);
-      expect(readFileDataUrl).not.toHaveBeenCalled();
+      expect(readMediaDataUrl).not.toHaveBeenCalled();
       expect(writtenHtml[0]!.html).toContain(pngTwo);
       expect(writtenHtml[0]!.html).not.toContain(pngOther);
       expect(writtenHtml[0]!.plain).not.toContain("/api/media");

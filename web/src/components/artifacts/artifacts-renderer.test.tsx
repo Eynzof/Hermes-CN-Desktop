@@ -39,6 +39,7 @@ import { fetchJSON, postJSON } from "@/lib/transport";
 const SAMPLE_SANDBOX: ArtifactSandboxInfo = {
   baseUrl: "http://127.0.0.1:45678",
   nonce: "0123456789abcdef0123456789abcdef",
+  profile: "default",
   pureOffline: false,
 };
 
@@ -80,7 +81,7 @@ describe("PageRenderer security sandbox and 2-theme postMessage sync", () => {
         slug="demo-page"
         version={2}
         entryFile="index.html"
-        sandboxInfo={SAMPLE_SANDBOX}
+        sandboxInfo={{ ...SAMPLE_SANDBOX, slug: "demo-page", version: 2 }}
       />,
       { theme: "dark-modern" },
     );
@@ -97,7 +98,7 @@ describe("PageRenderer security sandbox and 2-theme postMessage sync", () => {
     expect(sandboxAttr).not.toContain("allow-popups");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(iframe.src).toContain(
-      "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/demo-page/v/2/index.html",
+      "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/index.html",
     );
     expect(iframe.src).toContain("mode=dark");
     expect(iframe.src).toContain("theme=dark-modern");
@@ -110,7 +111,7 @@ describe("PageRenderer security sandbox and 2-theme postMessage sync", () => {
         slug="theme-demo"
         version={1}
         entryFile="index.html"
-        sandboxInfo={SAMPLE_SANDBOX}
+        sandboxInfo={{ ...SAMPLE_SANDBOX, slug: "theme-demo", version: 1 }}
       />,
       { theme: "light-modern" },
     );
@@ -160,7 +161,7 @@ describe("PageRenderer security sandbox and 2-theme postMessage sync", () => {
         slug="resp-page"
         version={1}
         entryFile="index.html"
-        sandboxInfo={SAMPLE_SANDBOX}
+        sandboxInfo={{ ...SAMPLE_SANDBOX, slug: "resp-page", version: 1 }}
       />,
     );
 
@@ -400,16 +401,16 @@ describe("PdfRenderer system open gating", () => {
     expect(screen.getByTestId("artifact-pdf-iframe")).toBeTruthy();
   });
 
-  it("shows 系统打开 when desktop sandboxInfo and sandbox URL are available", () => {
+  it("keeps preview capabilities out of the system browser", () => {
     renderWithProviders(
       <PdfRenderer
         title="研究报告"
-        streamUrl="http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/report/v/1/report.pdf"
-        sandboxInfo={SAMPLE_SANDBOX}
+        streamUrl="http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/report.pdf"
+        sandboxInfo={{ ...SAMPLE_SANDBOX, slug: "report", version: 1 }}
       />,
     );
 
-    expect(screen.getByRole("button", { name: /系统打开/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /系统打开/ })).toBeNull();
   });
 });
 
@@ -1095,7 +1096,7 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     window.hermesDesktop = {
       windowType: "tauri",
       request: vi.fn(),
-      artifactSandboxInfo: vi.fn().mockResolvedValue(SAMPLE_SANDBOX),
+      grantArtifactPreview: vi.fn(async (input) => ({ ...SAMPLE_SANDBOX, ...input })),
       revealInFileManager: vi.fn().mockResolvedValue(undefined),
       openArtifactInBrowser: vi.fn().mockResolvedValue(undefined),
       saveArtifactExport: vi.fn().mockResolvedValue("/tmp/out.pdf"),
@@ -1151,7 +1152,7 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     );
     await screen.findByTestId("artifact-pdf-iframe");
     await waitFor(() => {
-      expect(screen.getAllByRole("button", { name: /在浏览器打开/ })).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: /在浏览器打开/ })).toBeNull();
     });
     expect(screen.getAllByRole("button", { name: "另存为" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "打开所在文件夹" })).toHaveLength(1);
@@ -1179,7 +1180,7 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
       </JotaiProvider>,
     );
     await screen.findByTestId("artifact-page-iframe");
-    expect(screen.getAllByRole("button", { name: /在浏览器.*打开/ })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /在浏览器.*打开/ })).toBeNull();
     expect(screen.getByRole("button", { name: /桌面/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /移动端 390px/ })).toBeTruthy();
 
@@ -1212,7 +1213,7 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     window.hermesDesktop = {
       windowType: "tauri",
       request: vi.fn(),
-      artifactSandboxInfo: vi.fn().mockResolvedValue(SAMPLE_SANDBOX),
+      grantArtifactPreview: vi.fn(async (input) => ({ ...SAMPLE_SANDBOX, ...input })),
       openArtifactInBrowser: openBrowserMock,
     };
     vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
@@ -1278,12 +1279,8 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     const iframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
     expect(iframe.src).toContain("/doc.html");
 
-    const openBtns = screen.getAllByRole("button", { name: /在浏览器.*打开/ });
-    expect(openBtns).toHaveLength(1);
-    fireEvent.click(openBtns[0]!);
-    await waitFor(() => expect(openBrowserMock).toHaveBeenCalledTimes(1));
-    expect(openBrowserMock.mock.calls[0]?.[0]).toContain("/doc.html");
-    expect(openBrowserMock.mock.calls[0]?.[0]).not.toContain("/style.css");
+    expect(screen.queryByRole("button", { name: /在浏览器.*打开/ })).toBeNull();
+    expect(openBrowserMock).not.toHaveBeenCalled();
   });
 
   it("P2-2: in non-sandbox / Gateway Webapp mode, switching back to 预览 after selecting style.css renders doc.html instead of raw CSS", async () => {

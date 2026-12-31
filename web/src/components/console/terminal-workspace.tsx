@@ -1,3 +1,4 @@
+import { registerEscapeHandler, getShortcutHint } from "@/lib/shortcut-registry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
@@ -11,7 +12,7 @@ import {
 import { useTheme } from "@hermes/shared-ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { formatOperationError } from "@/lib/error-normalizer";
-import { detectHostOS, type TerminalStartResult } from "@/lib/runtime";
+import { type TerminalStartResult } from "@/lib/runtime";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { terminalBridge, type TerminalAttachResult } from "@/lib/terminal-bridge";
 import {
@@ -86,7 +87,6 @@ export default function TerminalWorkspace({
   } | null>(null);
 
   const isConsole = variant === "console";
-  const isMac = detectHostOS() === "macos";
   const isDarkApp = themeConfig.theme === "dark-modern";
   const appearance = resolveTerminalAppearance(themeConfig.theme, forceDarkInLight);
   const forceDarkActive = !isDarkApp && forceDarkInLight;
@@ -187,16 +187,15 @@ export default function TerminalWorkspace({
       }
       setActionMenuOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setActionMenuOpen(false);
-      }
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "terminal-clear-reconnect-menu", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="terminal-clear-reconnect-menu"]',
+      handler: () => { setActionMenuOpen(false); return true; },
+    });
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
+      unbindEscape();
     };
   }, [actionMenuOpen]);
 
@@ -385,7 +384,7 @@ export default function TerminalWorkspace({
             data-testid="terminal-search-btn"
             onClick={handleOpenSearch}
             disabled={!activeTab}
-            title={isMac ? "查找终端输出（⌘F）" : "查找终端输出（Ctrl+F）"}
+            title={"查找终端输出（" + getShortcutHint("terminal.find") + "）"}
             aria-label="查找终端输出"
           >
             <ChatSearchIcon size={12} aria-hidden="true" />
@@ -395,11 +394,7 @@ export default function TerminalWorkspace({
             <div
               className={s.fontStepper}
               data-testid="terminal-font-stepper"
-              title={
-                isMac
-                  ? `终端字号 ${fontSize}px（⌘- / ⌘+ / ⌘0）`
-                  : `终端字号 ${fontSize}px（Ctrl+- / Ctrl++ / Ctrl+0）`
-              }
+              title={"终端字号 " + fontSize + "px（" + getShortcutHint("terminal.zoom") + "）"}
             >
               <button
                 type="button"

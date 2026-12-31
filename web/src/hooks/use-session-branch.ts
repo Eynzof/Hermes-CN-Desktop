@@ -1,14 +1,16 @@
 import { useCallback, useState } from "react";
-import { useSetAtom } from "jotai";
+import { useSetAtom, useStore } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import type { SessionSummary, SessionsResponse } from "@hermes/protocol";
+import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useGateway } from "@/hooks/use-gateway";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import { sessionBranchMessages, withOptimisticBranch } from "@/lib/session-branch";
+import { resolveGatewaySessionId } from "@/lib/session-map";
 import { rememberSessionWorkspace } from "@/lib/workspaces";
-import { launchProfile, sessionRoute } from "@/lib/session-profile";
+import { gatewaySessionMatchesProfile, launchProfile, sessionRoute } from "@/lib/session-profile";
 
 export interface UseSessionBranch {
   branchSession: (session: SessionSummary) => Promise<string | null>;
@@ -18,6 +20,7 @@ export interface UseSessionBranch {
 }
 
 export function useSessionBranch(): UseSessionBranch {
+  const store = useStore();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
@@ -33,9 +36,35 @@ export function useSessionBranch(): UseSessionBranch {
     setError("");
 
     try {
-      const response = await fetchSessionMessages(session.id);
-      const messages = sessionBranchMessages(response);
+      // 分叉留在原对话的档案里，拉取历史与写回列表都显式带同一个档案归属。
+      const owner = session.profile ?? launchProfile();
+      let messages = [] as ReturnType<typeof sessionBranchMessages>;
+      let fetchError: unknown;
+      try {
+        const response = await fetchSessionMessages(session.id, undefined, owner);
+        messages = sessionBranchMessages(response);
+      } catch (err) {
+        fetchError = err;
+      }
       if (messages.length === 0) {
+        const runtimes = store.get(chatRuntimeBySessionAtom);
+        const mappedGwId = resolveGatewaySessionId(
+          session.id,
+          (gid) => gatewaySessionMatchesProfile(gid, owner),
+        );
+        const liveMessages =
+          (mappedGwId ? runtimes[mappedGwId]?.messages : undefined) ??
+          (gatewaySessionMatchesProfile(session.id, owner) ? runtimes[session.id]?.messages : undefined);
+        if (liveMessages?.length) {
+          messages = sessionBranchMessages({
+            session_id: session.id,
+            messages: [],
+            ui_messages: liveMessages,
+          });
+        }
+      }
+      if (messages.length === 0) {
+        if (fetchError) throw fetchError;
         throw new Error("当前对话还没有内容，无法分叉");
       }
 
@@ -43,6 +72,7 @@ export function useSessionBranch(): UseSessionBranch {
         parentSessionId: session.id,
         cwd: session.cwd,
         messages,
+        profile: owner,
       });
       const startedAt = Date.now() / 1000;
       const preview = messages.find((message) => message.role === "user")?.content;
@@ -63,19 +93,17 @@ export function useSessionBranch(): UseSessionBranch {
         output_tokens: 0,
         estimated_cost_usd: null,
         is_active: false,
-        profile: session.profile,
+        profile: owner,
       };
 
-      // 分叉留在原对话的档案里，只插进那个档案的列表。
-      const owner = session.profile ?? launchProfile();
       queryClient.setQueriesData<SessionsResponse>({ queryKey: ["sessions", owner] }, (data) =>
         withOptimisticBranch(data, branch),
       );
       if (session.cwd) {
-        rememberSessionWorkspace(created.storedSessionId, session.cwd);
+        rememberSessionWorkspace(created.storedSessionId, session.cwd, owner);
       }
       setActiveSessionId(created.storedSessionId);
-      navigate(sessionRoute(created.storedSessionId));
+      navigate(sessionRoute(created.storedSessionId, owner));
       return created.storedSessionId;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "分叉对话失败");
@@ -89,6 +117,7 @@ export function useSessionBranch(): UseSessionBranch {
     navigate,
     queryClient,
     setActiveSessionId,
+    store,
   ]);
 
   return {

@@ -2,6 +2,7 @@
 //! outlives the caller once publication has succeeded.
 
 use super::*;
+use crate::state::set_runtime_exit_code;
 
 // Discovery and drain clone peer metadata, never the right to publish a
 // child. The original DashboardHandle carries that right across boot tasks.
@@ -20,6 +21,15 @@ impl Clone for ManagedGatewayMeta {
     }
 }
 
+impl ManagedGatewayMeta {
+    pub(crate) fn unexpected_exit_code(&self) -> Option<i32> {
+        match self.exit_code.load(Ordering::Acquire) {
+            RUNNING | PLANNED_DRAIN => None,
+            code => Some(code),
+        }
+    }
+}
+
 impl ManagedBackend {
     pub(crate) fn take_pending(&mut self) -> Option<Box<PendingChild>> {
         self.handle.managed_gateway.as_mut()?.pending.take()
@@ -31,6 +41,7 @@ pub(crate) async fn ensure_with<T>(
     env: &Arc<LaunchEnv>,
     publish: impl FnOnce(ManagedBackend) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
+    set_runtime_exit_code(None);
     let mut backend = acquire_pending(lock, env, || {}).await?;
     let pending = backend.take_pending();
     let result = publish(backend)?;
@@ -48,6 +59,7 @@ pub(super) async fn spawn_for_admission(
     effective_path: &std::ffi::OsStr,
     on_spawn: impl FnOnce(),
 ) -> Result<ManagedBackend, AppError> {
+    set_runtime_exit_code(None);
     let mut pending = {
         let gate = process_util::spawn_gate();
         if *gate {
@@ -106,6 +118,7 @@ pub(super) async fn spawn_for_admission(
         }
         if let Some(status) = pending.child.as_mut().unwrap().try_wait()? {
             if exited_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
+                set_runtime_exit_code(status.code());
                 let code = status.code().unwrap_or(-1);
                 return Err(AppError::DashboardStartup(format!(
                     "托管网关提前退出（{code}），请检查日志"
@@ -169,6 +182,54 @@ mod tests {
     use crate::process::managed_env::{replace_managed_policy_dir, TestReset};
     use crate::win_console::HideConsoleWindow;
     use serial_test::serial;
+
+    #[test]
+    #[serial]
+    fn review_supervisor_only_records_the_current_unplanned_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _root = crate::update_config::UpdateTestEnv::set(runtime::RUNTIME_ROOT_ENV, tmp.path());
+        let state = crate::state::AppState::new();
+        let meta = ManagedGatewayMeta {
+            pending: None,
+            peer: Peer {
+                pid: 42,
+                start_time: 1,
+                executable_path: tmp.path().join("demo"),
+            },
+            policy: PolicySnapshot::capture().unwrap(),
+            exit_code: Arc::new(AtomicI32::new(RUNNING)),
+            gateway_home: tmp.path().to_owned(),
+            host_state_dir: tmp.path().to_owned(),
+            instance_id: "demo".into(),
+            native_client: crate::state::test_native_client("http://127.0.0.1:9120"),
+        };
+        let slot = state.inner.lock().unwrap().last_runtime_exit_code;
+        for (generation, code, expected) in [
+            (0, RUNNING, None),
+            (0, PLANNED_DRAIN, None),
+            (1, 23, None),
+            (0, -1073741515, Some(-1073741515)),
+            (0, 0, Some(0)),
+        ] {
+            *slot.lock().unwrap() = None;
+            meta.exit_code.store(code, Ordering::Release);
+            let planned = crate::supervisor::observe_gateway_exit(&state, generation, &meta);
+            assert_eq!(planned, code == PLANNED_DRAIN);
+            let actual = slot.lock().unwrap().take();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn admission_preserves_zero_and_signed_exit_codes_until_ready() {
+        let state = crate::state::AppState::new();
+        let slot = state.inner.lock().unwrap().last_runtime_exit_code;
+        for code in [Some(0), Some(-1073741515), None] {
+            set_runtime_exit_code(code);
+            assert_eq!(*slot.lock().unwrap(), code);
+        }
+    }
 
     #[test]
     #[serial]

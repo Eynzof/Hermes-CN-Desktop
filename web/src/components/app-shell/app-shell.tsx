@@ -26,6 +26,7 @@ import { AppSidebar } from "./app-sidebar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
 import { GlobalNavigationShortcuts } from "./global-nav-shortcuts";
 import { ShortcutCheatsheetDialog } from "./shortcut-cheatsheet-dialog";
+import { UnifiedPreviewModal } from "@/features/preview";
 import {
   WorkbenchBannerSlots,
   isStandaloneKnowledgeRailOnly,
@@ -318,6 +319,7 @@ function AppShellLayout({ children }: AppShellProps) {
 
       <GlobalNavigationShortcuts />
       <ShortcutCheatsheetDialog />
+      <UnifiedPreviewModal />
     </div>
   );
 }

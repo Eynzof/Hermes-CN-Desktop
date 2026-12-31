@@ -1,3 +1,5 @@
+import { ariaShortcut } from "@/lib/keymap";
+import { formatZoomShortcuts } from "@/lib/shortcut-keys";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { formatOperationError } from "@/lib/error-normalizer";
 import { useAtom } from "jotai";
@@ -94,7 +96,9 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
           label="界面缩放"
           sub="整体放大或缩小界面，适合高分屏或 4K 显示器（默认 100%）。"
           right={
-            <RadioGroup value={config.scale} options={interfaceScaleOptions} onChange={(v) => update({ scale: v as ThemeConfig["scale"] })} />
+            <div role="group" aria-label="界面缩放" title={formatZoomShortcuts()} aria-keyshortcuts={ariaShortcut("app.interface-scale")}>
+              <RadioGroup value={config.scale} options={interfaceScaleOptions} onChange={(v) => update({ scale: v as ThemeConfig["scale"] })} />
+            </div>
           }
         />
         <AppearanceRow

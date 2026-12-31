@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useEffect, useState } from "react";
 import { DocHtmlIcon, ImRefreshIcon } from "@hermes/icons";
 import { isPreviewableUrl } from "@/lib/preview-rail";
@@ -35,6 +36,7 @@ export function WebPreviewTab({ url, onUrlChange }: WebPreviewTabProps) {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposingKeyboardEvent(e)) return;
             if (e.key === "Enter") load();
           }}
           placeholder="http://127.0.0.1:5173"

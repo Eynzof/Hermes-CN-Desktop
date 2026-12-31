@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { WorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
@@ -308,23 +309,21 @@ export function WorkbenchSessionStatusIcon({ kind, tooltip }: WorkbenchSessionSt
     const onResize = () => handleHide();
     const onBlur = () => handleHide();
     const onPointerDown = () => handleHide();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        handleHide();
-      }
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "session-status", priority: 35, allowInEditable: true,
+      handler: () => { handleHide(); return true; },
+    });
 
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onResize);
     window.addEventListener("blur", onBlur);
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
+      unbindEscape();
     };
   }, [open, handleHide]);
 

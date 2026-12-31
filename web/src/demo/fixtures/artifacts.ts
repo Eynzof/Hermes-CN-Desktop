@@ -72,11 +72,11 @@ const EXPORT_PREVIEW_HTML_V1 = `<!doctype html>
 </head>
 <body>
   <div class="card">
-    <div class="head"><strong>导出当前对话（v1 草案）</strong><span class="kbd">⌘⇧E</span></div>
+    <div class="head"><strong>导出当前对话（v1 草案）</strong><span class="kbd">Markdown</span></div>
     <div class="row"><span>导出格式</span><span>Markdown (.md)</span></div>
     <div class="row"><span>附带工具调用摘要</span><input type="checkbox" checked /></div>
     <button class="btn" onclick="document.getElementById('out').textContent='已生成 Markdown 预览（未写入磁盘）'">生成导出预览</button>
-    <div id="out" class="hint">快捷键：macOS 按 ⌘⇧E，Windows 按 Ctrl+Shift+E。</div>
+    <div id="out" class="hint">可在演示面板中预览导出结果。</div>
   </div>
   <script>
     window.addEventListener("message", function (e) {
@@ -115,7 +115,7 @@ const EXPORT_PREVIEW_HTML_V2 = `<!doctype html>
     <section class="card">
       <div class="head">
         <div><strong>对话导出面板 · Hermes 中文社区桌面版</strong></div>
-        <span class="badge">⌘⇧E / Ctrl+Shift+E</span>
+        <span class="badge">导出预览</span>
       </div>
       <label class="opt">
         <span><strong>附带工具调用摘要</strong><small>保留读文件、单测和 Diff 步骤，便于技术复盘</small></span>
@@ -271,7 +271,7 @@ const RELEASE_COPY_MARKDOWN = `# Hermes 中文社区桌面版 v1.0.10 宣发文�
 这次更新重点解决两件用户反馈最多的小事：
 
 1. **免配置离线演示模式**：还没申请 API Key，或者只是想先看看多智能体群聊、看板和产物预览长什么样？点一下「先逛逛演示模式」，30 秒就能完整体验研发、周报整理、配图审校等真实案例。所有内容都在内存里模拟，退出后不留任何痕迹。
-2. **对话一键脱敏导出（⌘⇧E）**：整理技术复盘或把讨论发给同事前，现在可以直接导出带工具步骤摘要的 Markdown，并自动隐藏本机目录路径。
+2. **对话一键脱敏导出**：整理技术复盘或把讨论发给同事前，现在可以直接导出带工具步骤摘要的 Markdown，并自动隐藏本机目录路径。
 3. **日常办公与读图配图体验优化**：周报汇总、会议纪要转看板、海报版式诊断和封面配图生成均已在现网稳定支持。
 
 **升级方式**：打开桌面端「软件更新」即可一键升级，配置文件与历史对话自动保留。
@@ -282,7 +282,7 @@ const RELEASE_COPY_MARKDOWN = `# Hermes 中文社区桌面版 v1.0.10 宣发文�
 
 Hermes 中文社区桌面版发了个小版本（v1.0.10）。
 新加了「离线演示模式」：不用配 API Key，点开就能直接试对话、交互产物预览、看板和多智能体群聊，退出不污染真实数据。
-另外顺手把对话 Markdown 导出加上了路径脱敏和快捷键 ⌘⇧E，发技术记录给同事省事不少。
+把对话导出为 Markdown 时，现在可以隐藏本机路径，方便把技术记录发给同事。
 
 ---
 
@@ -304,7 +304,7 @@ const MEETING_SLIDES_MD = `# 周一例会纪要与本周排期
 
 ## 本周三件优先级最高的事
 
-- **桌面端功能**：补齐 \`⌘⇧E\` 导出快捷键与脱敏开关单测，周四进入待审查。
+- **桌面端功能**：补齐导出快捷键与脱敏开关的单元测试，周四提交审查。
 - **宣发素材**：完成 v1.0.10 三版本文案（公众号 / 朋友圈 / 社群 FAQ）和 16:9 封面配图。
 - **例行节奏**：每日 08:30 行业简报、周五 17:00 自动汇总周报草稿并投递飞书群。
 
@@ -388,7 +388,7 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
         kind: "page",
         source: "published",
         icon: null,
-        summary: "可交互预览 ⌘⇧E 对话导出面板，支持切换工具摘要、本地路径脱敏与浅/深色主题。",
+        summary: "交互式对话导出面板，支持切换工具摘要、本地路径脱敏与浅/深色主题。",
         project: "Hermes-CN-Desktop",
         session_id: "demo-dev-feature",
         session_title: "桌面端新增快捷键面板与对话导出优化",
@@ -405,7 +405,7 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
         updated_at: iso(25),
         versions: [
           versionSummary(2, "新增本地路径脱敏开关与实时 Markdown 预览", "index.html", previewV2Files, iso(25)),
-          versionSummary(1, "初版 ⌘⇧E 快捷键导出面板草案", "index.html", previewV1Files, iso(110)),
+          versionSummary(1, "初版快捷键导出面板草案", "index.html", previewV1Files, iso(110)),
         ],
         current_files: toEntries(previewV2Files),
       },
@@ -418,7 +418,7 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
         kind: "code",
         source: "published",
         icon: null,
-        summary: "新增 Mod+Shift+E 全局快捷键与本地绝对路径脱敏函数的完整 Diff。",
+        summary: "查看示例代码中导出快捷键和本机路径脱敏功能的改动。",
         project: "Hermes-CN-Desktop",
         session_id: "demo-dev-feature",
         session_title: "桌面端新增快捷键面板与对话导出优化",

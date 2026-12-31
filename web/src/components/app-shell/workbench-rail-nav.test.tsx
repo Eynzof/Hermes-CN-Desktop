@@ -121,6 +121,20 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     __resetUiStoreForTests();
   });
 
+  it.each(["MacIntel", "Win32"])("leaves browser tabs alone and runs the five desktop view actions on %s", (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const mod = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+    const { onSelectRailView } = renderRail("/common");
+    for (const key of ["1", "2", "3", "4", "5"]) expect(fireEvent.keyDown(window, { key, ...mod })).toBe(true);
+    expect(screen.getByTestId("location").textContent).toBe("/common");
+    window.__HERMES_RUNTIME__ = { platform: "tauri" };
+    for (const [key, path] of [["1", "/"], ["2", "/agents"], ["3", "/groups"], ["4", "/kanban"], ["5", "/artifacts"]]) {
+      expect(fireEvent.keyDown(window, { key, ...mod })).toBe(false);
+      expect(screen.getByTestId("location").textContent).toBe(path);
+    }
+    expect(onSelectRailView.mock.calls.map(([view]) => view)).toEqual(["chats", "agents", "groups"]);
+  });
+
   it("renders Scheme A default order (对话→智能体→群聊→产物库→看板 | 模型→技能→消息→档案→MCP | 配置→高级), hides 知识库, and removes permanent 重启 button", () => {
     railState.pendingMemoryCount = 4;
     const { container } = renderRail("/");

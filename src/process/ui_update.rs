@@ -353,20 +353,52 @@ pub fn ui_app_version_floor() -> Option<String> {
     ui_current_record().map(|record| record.app_version_floor)
 }
 
-/// Version directory the `hermesui:` handler should serve from, or `None`
-/// when there is no eligible hot-updated UI (valid record + index.html on disk
-/// + signed floor gate satisfied).
-///
-/// `None` ⇒ the handler falls back to the embedded `frontendDist`.
-pub fn ui_serving_version_dir() -> Option<PathBuf> {
+/// Snapshot of the currently active UI serving layer derived from disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveUiLayerStatus {
+    pub ui_version: String,
+    pub ui_hotfix_active: bool,
+    pub ui_hotfix_installed_at: Option<String>,
+}
+
+fn active_serving_ui_record() -> Option<UiInstallRecord> {
     let record = ui_current_record()?;
     if !desktop_ge(&record.app_version_floor)
         || !ui_version_is_newer(&record.ui_version, env!("CARGO_PKG_VERSION"))
     {
         return None;
     }
-    let path = PathBuf::from(&record.path);
-    path.join("index.html").is_file().then_some(path)
+    Path::new(&record.path)
+        .join("index.html")
+        .is_file()
+        .then_some(record)
+}
+
+/// Version directory the `hermesui:` handler should serve from, or `None`
+/// when there is no eligible hot-updated UI (valid record + index.html on disk
+/// + signed floor gate satisfied).
+///
+/// `None` ⇒ the handler falls back to the embedded `frontendDist`.
+pub fn ui_serving_version_dir() -> Option<PathBuf> {
+    active_serving_ui_record().map(|record| PathBuf::from(record.path))
+}
+
+/// Read the active UI layer directly from disk so callers do not rely on stale
+/// persisted state.
+pub fn active_ui_layer_status() -> ActiveUiLayerStatus {
+    if let Some(record) = active_serving_ui_record() {
+        ActiveUiLayerStatus {
+            ui_version: record.ui_version,
+            ui_hotfix_active: true,
+            ui_hotfix_installed_at: Some(record.installed_at),
+        }
+    } else {
+        ActiveUiLayerStatus {
+            ui_version: env!("CARGO_PKG_VERSION").to_string(),
+            ui_hotfix_active: false,
+            ui_hotfix_installed_at: None,
+        }
+    }
 }
 
 // ─────────────────── serve-time path traversal guard ───────────────────────
@@ -575,14 +607,7 @@ pub async fn install_ui_update() -> UiInstallUpdateResult {
 }
 
 pub fn effective_ui_version() -> String {
-    ui_current_record()
-        .filter(|r| {
-            desktop_ge(&r.app_version_floor)
-                && Path::new(&r.path).join("index.html").is_file()
-                && ui_version_is_newer(&r.ui_version, env!("CARGO_PKG_VERSION"))
-        })
-        .map(|r| r.ui_version)
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())
+    active_ui_layer_status().ui_version
 }
 
 pub fn ui_version_is_newer(candidate: &str, installed: &str) -> bool {
@@ -729,6 +754,21 @@ pub fn restore_ui_record(record: Option<&UiInstallRecord>) -> Result<(), String>
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(logged_error("无法清除界面版本记录", e)),
         },
+    }
+}
+
+/// Restore the desktop installer's bundled UI in a single step by deleting
+/// `ui/current.json`, avoiding multi-hotfix `previous_ui_version` ping-pong.
+pub fn restore_bundled_ui() -> UiInstallUpdateResult {
+    let previous = ui_current_record();
+    if let Err(error) = restore_ui_record(None) {
+        return err_install(error);
+    }
+    UiInstallUpdateResult {
+        ok: true,
+        installed: None,
+        previous,
+        error: None,
     }
 }
 
@@ -1570,6 +1610,128 @@ mod tests {
         assert!(result.ok);
         assert!(ui_current_record().is_none());
         assert!(ui_serving_version_dir().is_none());
+
+        restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
+    }
+
+    #[test]
+    #[serial]
+    fn h318_restore_bundled_ui_breaks_two_hotfix_ping_pong_in_one_step() {
+        let tmp = TempDir::new().unwrap();
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
+
+        let versions = ui_versions_root();
+        let v1 = versions.join("9.0.1");
+        let v2 = versions.join("9.0.2");
+        std::fs::create_dir_all(v1.join("assets")).unwrap();
+        std::fs::create_dir_all(v2.join("assets")).unwrap();
+        std::fs::write(v1.join("index.html"), b"<html>v1").unwrap();
+        std::fs::write(v2.join("index.html"), b"<html>v2").unwrap();
+
+        let installed_at = "2026-12-31T08:00:00Z".to_string();
+        let second_hotfix = UiInstallRecord {
+            schema_version: UI_SCHEMA_VERSION,
+            ui_version: "9.0.2".to_string(),
+            app_version_floor: "0.1.0".to_string(),
+            channel: "stable".to_string(),
+            path: v2.to_string_lossy().to_string(),
+            sha256: "b".repeat(64),
+            source: "update".to_string(),
+            installed_at: installed_at.clone(),
+            previous_ui_version: Some("9.0.1".to_string()),
+        };
+        write_json_file(&ui_current_record_path(), &second_hotfix).unwrap();
+
+        // Confirm active_ui_layer_status reflects the active hotfix before rollback.
+        assert_eq!(
+            active_ui_layer_status(),
+            ActiveUiLayerStatus {
+                ui_version: "9.0.2".to_string(),
+                ui_hotfix_active: true,
+                ui_hotfix_installed_at: Some(installed_at),
+            }
+        );
+
+        // Legacy rollback_ui_update() ping-pongs between 9.0.2 and 9.0.1 and
+        // cannot reach the bundled UI.
+        let step1 = rollback_ui_update();
+        assert!(step1.ok);
+        assert_eq!(active_ui_layer_status().ui_version, "9.0.1");
+        assert!(active_ui_layer_status().ui_hotfix_active);
+        let step2 = rollback_ui_update();
+        assert!(step2.ok);
+        assert_eq!(active_ui_layer_status().ui_version, "9.0.2");
+        assert!(active_ui_layer_status().ui_hotfix_active);
+
+        // restore_bundled_ui() clears ui/current.json in a single step.
+        let restored = restore_bundled_ui();
+        assert!(
+            restored.ok,
+            "restore_bundled_ui failed: {:?}",
+            restored.error
+        );
+        assert!(restored.installed.is_none());
+        assert_eq!(
+            restored.previous.map(|r| r.ui_version).as_deref(),
+            Some("9.0.2")
+        );
+        assert!(!ui_current_record_path().exists());
+        assert!(ui_current_record().is_none());
+        assert!(ui_serving_version_dir().is_none());
+        assert_eq!(
+            active_ui_layer_status(),
+            ActiveUiLayerStatus {
+                ui_version: env!("CARGO_PKG_VERSION").to_string(),
+                ui_hotfix_active: false,
+                ui_hotfix_installed_at: None,
+            }
+        );
+
+        // Idempotent when already running the bundled UI.
+        let second_restore = restore_bundled_ui();
+        assert!(second_restore.ok);
+        assert!(second_restore.previous.is_none());
+
+        restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
+    }
+
+    #[test]
+    #[serial]
+    fn h318_active_ui_layer_status_ignores_stale_or_floor_blocked_hotfix() {
+        let tmp = TempDir::new().unwrap();
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
+
+        let expected_bundled = ActiveUiLayerStatus {
+            ui_version: env!("CARGO_PKG_VERSION").to_string(),
+            ui_hotfix_active: false,
+            ui_hotfix_installed_at: None,
+        };
+        assert_eq!(active_ui_layer_status(), expected_bundled);
+
+        let dir = ui_versions_root().join("9.1.0");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"<html></html>").unwrap();
+
+        let mut rec = UiInstallRecord {
+            schema_version: UI_SCHEMA_VERSION,
+            ui_version: "9.1.0".to_string(),
+            app_version_floor: "99.0.0".to_string(),
+            channel: "stable".to_string(),
+            path: dir.to_string_lossy().to_string(),
+            sha256: "a".repeat(64),
+            source: "update".to_string(),
+            installed_at: "2026-12-31T08:10:00Z".to_string(),
+            previous_ui_version: None,
+        };
+        write_json_file(&ui_current_record_path(), &rec).unwrap();
+        assert_eq!(active_ui_layer_status(), expected_bundled);
+
+        rec.app_version_floor = "0.1.0".to_string();
+        rec.ui_version = "0.1.0".to_string();
+        write_json_file(&ui_current_record_path(), &rec).unwrap();
+        assert_eq!(active_ui_layer_status(), expected_bundled);
 
         restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
     }

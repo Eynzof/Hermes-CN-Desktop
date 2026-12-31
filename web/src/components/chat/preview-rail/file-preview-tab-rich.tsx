@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   ChatCollapseIcon,
@@ -21,7 +22,6 @@ import {
   dataUrlToUtf8Text,
   desktopPreviewBridge,
   toWorkspaceRelativePath,
-  type WorkspacePreviewRoot,
 } from "@/lib/desktop-preview-bridge";
 import { fileExtension, formatBytes, parentDir } from "@/lib/preview-rail";
 import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
@@ -214,15 +214,15 @@ export function MermaidCanvasView({ title, source, compact = false }: MermaidCan
 
   useEffect(() => {
     if (!fullscreen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      setFullscreen(false);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return registerEscapeHandler({
+      id: "mermaid-preview-canvas.fullscreen", priority: 85, capture: true, allowInEditable: true,
+      overlay: '[data-testid="mermaid-preview-canvas"][data-fullscreen="true"]',
+      handler: (event) => {
+        event.stopImmediatePropagation();
+        setFullscreen(false);
+        return true;
+      },
+    });
   }, [fullscreen]);
 
   const handleExportSvg = async () => {
@@ -489,38 +489,7 @@ export function FilePreviewRichBody({
   reloadTick,
   onOpenExternal,
 }: FilePreviewRichBodyProps) {
-  const needsLoopbackUrl =
-    kind === "html" || kind === "pdf" || kind === "video" || kind === "audio";
-  const [rootInfo, setRootInfo] = useState<WorkspacePreviewRoot | null>(null);
-  const [rootResolved, setRootResolved] = useState(!needsLoopbackUrl);
-
-  useEffect(() => {
-    if (!needsLoopbackUrl || !workspaceRoot) {
-      setRootInfo(null);
-      setRootResolved(true);
-      return;
-    }
-    let cancelled = false;
-    setRootResolved(false);
-    void desktopPreviewBridge
-      .registerWorkspacePreviewRoot(workspaceRoot)
-      .then((res) => {
-        if (!cancelled) {
-          setRootInfo(res);
-          setRootResolved(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setRootInfo(null);
-          setRootResolved(true);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [needsLoopbackUrl, workspaceRoot]);
-
+  const rootInfo = preview?.workspaceGrant;
   const workspaceUrl = useMemo(() => {
     if (!rootInfo || !workspaceRoot) return null;
     const rel = toWorkspaceRelativePath(workspaceRoot, path);
@@ -536,14 +505,10 @@ export function FilePreviewRichBody({
 
   const loadBytes = useCallback(() => {
     void reloadTick;
-    return desktopPreviewBridge.readWorkspaceFileBytes(path, preview?.dataUrl ?? null);
-  }, [path, preview?.dataUrl, reloadTick]);
+    return desktopPreviewBridge.readWorkspaceFileBytes({ path, grant: rootInfo?.nonce ?? "" });
+  }, [path, rootInfo?.nonce, reloadTick]);
 
   const fileName = basename(path);
-
-  if (needsLoopbackUrl && !rootResolved) {
-    return <LoadingState variant="block" label="正在准备本地预览地址…" />;
-  }
 
   return (
     <Suspense fallback={<LoadingState variant="block" label="正在加载富文件预览…" />}>
@@ -596,6 +561,7 @@ export function FilePreviewRichBody({
         <LazyTabularPreview
           filePath={path}
           workspaceRoot={workspaceRoot}
+          grant={rootInfo?.nonce}
           fallbackText={preview && !preview.lossyUtf8 ? preview.text : undefined}
           reloadTick={reloadTick}
           onOpenExternal={onOpenExternal}

@@ -1,7 +1,7 @@
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import { fileNameFromPath } from "@/lib/composer-prompt";
 import { emitFileExportSaved, saveExportFile } from "@/lib/file-export";
-import { readFileDataUrl } from "@/lib/transport";
+import { readAttachmentDataUrl } from "@/lib/transport";
 import { uploadGroupAttachment } from "./client";
 
 /**
@@ -124,7 +124,7 @@ function errorMessage(error: unknown): string {
  */
 export async function fileFromDesktopPath(path: string): Promise<File> {
   const name = fileNameFromPath(path);
-  const reader = window.hermesDesktop?.readFileDataUrl;
+  const reader = window.hermesDesktop?.readAttachmentDataUrl;
   if (!reader) throw new Error(`读不到 ${name}，请重新添加。`);
   let dataUrl: string;
   try {
@@ -163,7 +163,7 @@ export async function readGroupAttachment(attachment: ComposerAttachment): Promi
     return { bytes: await fileBytes(attachment.file), mime: attachment.file.type || undefined };
   }
   if (attachment.path) {
-    const dataUrl = await readFileDataUrl(attachment.path);
+    const dataUrl = await readAttachmentDataUrl(attachment.path);
     if (dataUrl) return decodeDataUrl(dataUrl);
   }
   throw new Error(`读不到 ${attachment.name}，请重新添加。`);

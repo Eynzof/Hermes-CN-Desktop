@@ -1,3 +1,6 @@
+import { matchesAction } from "@/lib/keymap";
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { type KeyboardEvent, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { ChatSaveIcon } from "@hermes/icons";
@@ -457,14 +460,14 @@ export function SkillEditorPanel({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isImeComposingKeyboardEvent(event)) return;
     if (event.key === "Escape") {
       if (savingRef.current || inFlightSave) return;
       event.preventDefault();
       void handleCancel();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
+    if (matchesAction("editor.save", event)) {
       event.preventDefault();
       void handleSave();
     }
@@ -481,7 +484,7 @@ export function SkillEditorPanel({
           ) : (
             <span className={s.cleanBadge}>已与磁盘一致</span>
           )}
-          <span className={s.shortcutHint}>⌘S / Ctrl+S 保存 · Esc 取消</span>
+          <span className={s.shortcutHint}>{getShortcutHint("editor.save")} 保存 · Esc 取消</span>
         </div>
         <div className={s.toolbarActions}>
           <Button

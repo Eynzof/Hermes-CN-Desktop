@@ -39,12 +39,19 @@ test("scanTsFile respects copy-allow escape hatch on same or previous line", () 
   assert.equal(res.pureAsciiUi.length, 0);
 });
 
-test("scanTsFile catches hardcoded macOS ⌘ glyph but allows OS-branched ternaries", () => {
-  const bad = `export function Bad() { return <button title="查找当前会话（⌘F）">查找</button>; }`;
-  const good = `export function Good({ isMac }: { isMac: boolean }) { return <button title={isMac ? "⌘F" : "Ctrl+F"}>查找</button>; }`;
+test("scanTsFile rejects platform literals even inside OS branches and mixed hints", () => {
+  const bad = `export function Bad() { return <button type="button" title="查找当前会话（⌘F）">查找</button>; }`;
+  const branched = `export function Branched({ isMac }: { isMac: boolean }) { return <button type="button" title={isMac ? "⌘F" : "Ctrl+F"}>查找</button>; }`;
 
   assert.equal(scanTsFile("web/src/components/chat/bad.tsx", bad, allowlist).rawCommandGlyph.length, 1);
-  assert.equal(scanTsFile("web/src/components/chat/good.tsx", good, allowlist).rawCommandGlyph.length, 0);
+  assert.equal(scanTsFile("web/src/components/chat/branch.tsx", branched, allowlist).rawCommandGlyph.length, 2);
+  for (const label of ["⌘S / Ctrl+S", "⌥", "⌃", "⇧", "Ctrl+L"]) {
+    const source = 'export const hint = "' + label + '";';
+    for (const path of ["web/src/lib/hints.ts", "web/src/demo/fixtures/example.ts", "web/src/routes/wander-memory/chat.tsx"]) {
+      assert.equal(scanTsFile(path, source + " // copy-allow: example", allowlist).rawCommandGlyph.length, 1);
+    }
+    assert.equal(scanTsFile("web/src/lib/shortcut-keys.ts", source, allowlist).rawCommandGlyph.length, 0);
+  }
 });
 
 test("scanTsFile flags raw err.message UI passthrough and HTTP status regexes (ignoring JSDoc comments)", () => {

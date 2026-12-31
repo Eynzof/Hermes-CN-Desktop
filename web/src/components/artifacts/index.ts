@@ -34,4 +34,4 @@ export {
 export { ARTIFACT_IFRAME_SANDBOX, PageRenderer } from "./page-renderer";
 export { buildStandaloneSlidesHtml, parseSlidesMarkdown, type ParsedSlide, type ParsedSlidesDeck } from "./slides-parser";
 export { sanitizeSvgMarkup, SvgRenderer } from "./svg-renderer";
-export { ImageLightbox, ImageRenderer } from "./image-renderer";
+export { ImageRenderer, type ImageRendererProps } from "./image-renderer";

@@ -1,3 +1,4 @@
+import { matchesAction } from "@/lib/keymap";
 import { atom, getDefaultStore } from "jotai";
 
 /** Opaque, monotonic per-archive handle. */
@@ -186,9 +187,7 @@ export function shouldTriggerArchiveUndoShortcut(
   event: ArchiveUndoKeyEvent,
   activeElement: Element | null = typeof document !== "undefined" ? document.activeElement : null,
 ): boolean {
-  if (event.isComposing || event.keyCode === 229 || event.key === "Process") return false;
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false;
-  if (event.key.toLowerCase() !== "z") return false;
+  if (!matchesAction("chat.undo-archive", event)) return false;
   if (isEditableOrModalTarget(event.target)) return false;
   if (isEditableOrModalTarget(activeElement)) return false;
   return true;

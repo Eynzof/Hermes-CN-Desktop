@@ -34,6 +34,7 @@ vi.mock("@/components/app-shell/help-menu", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   document.documentElement.removeAttribute("data-theme");
   document.documentElement.removeAttribute("data-density");
   document.documentElement.removeAttribute("data-scale");
@@ -41,6 +42,18 @@ afterEach(() => {
 });
 
 describe("ThemeSection — two community themes only", () => {
+  it.each([
+    ["MacIntel", "⌘- / ⌘+ / ⌘0", "Meta"], ["Win32", "Ctrl+- / Ctrl++ / Ctrl+0", "Control"],
+  ])("labels interface scale and reset on %s", (platform, hint, modifier) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const store = createStore();
+    render(<JotaiProvider store={store}><ThemeSection /></JotaiProvider>);
+    const group = screen.getByRole("group", { name: "界面缩放" });
+    expect(group.title).toBe(hint);
+    expect(group.getAttribute("aria-keyshortcuts")).toContain(modifier + "+0");
+    if (platform === "Win32") expect(document.body.innerHTML).not.toMatch(/[⌘⌥⌃⇧]/);
+  });
+
   it("renders only 社区浅色 and 社区深色 with updated explanatory copy and no legacy freeze text", () => {
     const store = createStore();
     store.set(themeAtom, { ...DEFAULT_THEME_CONFIG });

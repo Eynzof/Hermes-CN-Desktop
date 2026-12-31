@@ -812,8 +812,13 @@ async fn incompatible_rollback_and_local_update_leave_the_live_owner_and_record_
     let lock = LifecycleLock::acquire().await.unwrap();
     let target = runtime::stage_rollback().await.unwrap();
     let update = Replacement::LocalSource(target.clone());
-    assert!(replace_runtime(&state, &lock, update, false).await.is_err());
+    assert!(matches!(
+        replace_runtime(&state, &lock, update, false).await,
+        Err(AppError::DashboardStartup(_))
+    ));
     assert!(peer.verify());
+    // A running legacy CLI, unlike a failed invocation, proves incompatibility.
+    write_mock_cli(&legacy, false);
     let err = replace_runtime(&state, &lock, Replacement::Rollback(target), false)
         .await
         .unwrap_err();
@@ -846,8 +851,18 @@ async fn old_release_never_launches_and_reattach_requires_the_managed_probe() {
 
     fs::write(&pointer, serde_json::to_vec(&original).unwrap()).unwrap();
     let owner = ensure_managed_backend().await.unwrap();
-    fs::write(&record.executable_path, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::write(&record.executable_path, "#!/bin/sh\nexit 5\n").unwrap();
     let lock = LifecycleLock::acquire().await.unwrap();
+    assert!(matches!(
+        attach_for_boot(&lock, None, false).await,
+        Err(AppError::DashboardStartup(_))
+    ));
+    assert!(matches!(
+        ensure_locked(&lock).await,
+        Err(AppError::DashboardStartup(_))
+    ));
+
+    write_mock_cli(Path::new(&record.executable_path), false);
     for result in [
         attach_for_boot(&lock, None, false).await,
         ensure_locked(&lock).await.map(Some),
@@ -867,12 +882,28 @@ async fn old_release_never_launches_and_reattach_requires_the_managed_probe() {
 
 #[tokio::test]
 #[serial]
-async fn missing_revision_or_failed_probe_only_runs_the_probe() {
+async fn failed_execution_only_retries_the_probe_and_never_starts_a_gateway() {
+    let _fixture = Fixture::new("http://127.0.0.1:9120");
+    let cli = runtime::read_current_record().unwrap().executable_path;
+    fs::write(&cli, "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\nexit 2\n").unwrap();
+    assert!(matches!(
+        ensure_managed_backend().await,
+        Err(AppError::DashboardStartup(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(format!("{cli}.calls")).unwrap(),
+        "gateway tickets --probe\n".repeat(4)
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn missing_revision_or_unsupported_protocol_only_runs_the_probe() {
     let _fixture = Fixture::new("http://127.0.0.1:9120");
     let cli = runtime::read_current_record().unwrap().executable_path;
     for probe in [
         r#"echo '{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"]}'"#,
-        "exit 2",
+        r#"echo '{"protocol":2,"purposes":[]}'"#,
     ] {
         fs::write(
             &cli,

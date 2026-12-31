@@ -28,3 +28,32 @@ it.each(["enter", "ctrl-enter"] as const)(
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   },
 );
+
+it.each(["MacIntel", "Win32"])("focuses, attaches and stops without opting in to Escape on %s", (platform) => {
+  const spy = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  const mod = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+  const stop = vi.fn();
+  const view = (loading: boolean) => <MemoryRouter>
+    <GooseComposer initial="保留草稿" onSend={vi.fn()} loading={loading} onStop={stop} />
+  </MemoryRouter>;
+  const { container, rerender } = render(view(false));
+  const input = screen.getByRole("textbox", { name: "输入消息" });
+  const picker = vi.spyOn(container.querySelector<HTMLInputElement>('input[type=file]')!, "click").mockImplementation(() => {});
+  try {
+    input.blur();
+    expect(fireEvent.keyDown(window, { key: "l", ...mod })).toBe(false);
+    expect(document.activeElement).toBe(input);
+    expect(fireEvent.keyDown(input, { key: "u", ...mod })).toBe(false);
+    expect(picker).toHaveBeenCalledTimes(1);
+    expect(fireEvent.keyDown(input, { key: ".", ...mod })).toBe(true);
+    rerender(view(true));
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: ".", ...mod, isComposing: true });
+    expect(stop).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(input, { key: ".", ...mod })).toBe(false);
+    expect(stop).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+    picker.mockRestore();
+  }
+});

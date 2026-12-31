@@ -1,3 +1,4 @@
+import { getShortcutHint } from "@/lib/shortcut-registry";
 import { isProviderWaitStatusKind } from "@/components/chat/composer-telemetry-ribbon";
 
 // #739：历史消息接口失败（如后端 500）时，之前会退化成「还没有消息」空态，
@@ -51,7 +52,7 @@ export function jumpToTraceMessage(messageId: string): void {
 }
 
 export function formatPreviewToggleTitle(isMac: boolean, subagentActive: number): string {
-  const shortcut = isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）";
+  const shortcut = "预览面板（" + getShortcutHint("chat.toggle-preview", { isMac }) + "）";
   return subagentActive > 0 ? `${shortcut} · ${subagentActive} 个子 Agent 运行中` : shortcut;
 }
 

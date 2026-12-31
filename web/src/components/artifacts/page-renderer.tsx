@@ -1,3 +1,5 @@
+import { useInlinePreview } from "./use-inline-preview";
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChatCollapseIcon,
@@ -271,6 +273,9 @@ export function PageRenderer({
     return injectConsoleBridgeIntoHtml(themed);
   }, [htmlContent, isJsx, jsxCompileState.html, jsxCompileState.key, jsxSourceKey, sandboxUrl]);
 
+  const inline = useInlinePreview(iframeRef, fallbackSrcDoc, sandboxInfo?.baseUrl, Boolean(slug) && !isJsx);
+  // Never run desktop JSX under the main document's inherited script policy while the shell loads.
+  const needsJsxShell = isJsx && typeof window !== "undefined" && Boolean(window.hermesDesktop?.artifactSandboxInfo);
   const iframeLoadedRef = useRef(false);
   const useWebappPreviewShell = !sandboxUrl && !isJsx && runtime.isGatewayWebapp() && Boolean(fallbackSrcDoc);
   const webappPreviewUrl = useWebappPreviewShell
@@ -358,16 +363,15 @@ export function PageRenderer({
   // Escape exits fullscreen mode before bubbling to outer rail shortcuts.
   useEffect(() => {
     if (!fullscreen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      setFullscreen(false);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return registerEscapeHandler({
+      id: "page-renderer-root.fullscreen", priority: 85, capture: true, allowInEditable: true,
+      overlay: '[data-testid="page-renderer-root"][data-fullscreen="true"]',
+      handler: (event) => {
+        event.stopImmediatePropagation();
+        setFullscreen(false);
+        return true;
+      },
+    });
   }, [fullscreen]);
 
   const resolvePageRelativeAsset = useCallback(
@@ -669,7 +673,7 @@ export function PageRenderer({
                     : "复制富文本"}
             </button>
           ) : null}
-          {showOpenInBrowser && sandboxUrl && !workspacePreviewUrl ? (
+          {showOpenInBrowser && sandboxUrl?.startsWith("https://") && !workspacePreviewUrl ? (
             <button
               type="button"
               className={s.actionBtn}
@@ -726,14 +730,15 @@ export function PageRenderer({
       <div className={ps.stage} data-viewport={viewport}>
         <div className={ps.viewportFrame} data-viewport={viewport}>
           <iframe
+            key={inline?.key}
             ref={iframeRef}
             className={ps.iframe}
             style={{ border: 0 }}
             data-testid="artifact-page-iframe"
             data-viewport={viewport}
             title={title}
-            src={sandboxUrl ?? webappPreviewUrl ?? undefined}
-            srcDoc={sandboxUrl || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
+            src={sandboxUrl ?? inline?.url ?? webappPreviewUrl ?? undefined}
+            srcDoc={sandboxUrl || inline || needsJsxShell || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
             sandbox={ARTIFACT_IFRAME_SANDBOX}
             referrerPolicy="no-referrer"
             onLoad={handleIframeLoad}

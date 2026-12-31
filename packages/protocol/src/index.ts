@@ -3,6 +3,7 @@ export * from "./subagent";
 export * from "./live-sessions";
 export * from "./rollback";
 export * from "./channels";
+export * from "./pe-rescue";
 export * from "./home-channel";
 export * from "./session-log";
 export * from "./group-chat";

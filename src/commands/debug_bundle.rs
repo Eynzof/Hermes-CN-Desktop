@@ -725,6 +725,21 @@ fn add_log_directories(bundle: &mut DebugBundleWriter, snapshot: &DebugStateSnap
 }
 
 fn add_runtime_artifacts(bundle: &mut DebugBundleWriter, snapshot: &DebugStateSnapshot) {
+    for (path, entry) in [
+        (
+            runtime::last_good_record_path(),
+            "runtime/last-good.json.redacted.txt",
+        ),
+        (
+            runtime::bad_versions_path(),
+            "runtime/bad-versions.json.redacted.txt",
+        ),
+    ] {
+        if path.exists() {
+            let _ = bundle.add_redacted_file(&path, entry);
+        }
+    }
+
     if let Some(path) = snapshot
         .runtime_info
         .get("currentRecordPath")
@@ -900,7 +915,7 @@ fn redact_json(value: &Value) -> Value {
     }
 }
 
-fn redact_assignments(text: &str) -> String {
+fn redact_assignments(text: &str, format: PathFormat) -> String {
     let mut out = String::new();
     let mut offset = 0;
     // Scan names first so "stderr: KEY=..." and "url=...?token=..." cannot
@@ -929,6 +944,16 @@ fn redact_assignments(text: &str) -> String {
             continue;
         };
         out.push_str(&text[offset..start]);
+        if format != PathFormat::LocalBundle
+            && value
+                .as_str()
+                .split_whitespace()
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("bearer"))
+            && value.as_str().contains([' ', '\t'])
+        {
+            out.push_str("Bearer ");
+        }
         match value.as_str().as_bytes()[0] {
             b'"' => out.push_str(r#""***""#),
             b'\'' => out.push_str("'***'"),
@@ -1029,15 +1054,18 @@ fn replace_path_prefix_bounded(text: &str, needle: &str, replacement: &str) -> S
     out
 }
 
-enum PathFormat {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathFormat {
     LocalBundle,
     Cloud,
+    PreserveLocalForAgent,
 }
 
 fn redact_user_paths(text: &str, homes: &[String], format: PathFormat) -> String {
     let (exact, generic) = match format {
         PathFormat::LocalBundle => ("<home>", "$1<home>$3"),
         PathFormat::Cloud => ("<HOME>", "$1$2<USER>$3"),
+        PathFormat::PreserveLocalForAgent => return text.to_owned(),
     };
     let mut current = text.to_string();
     for home in homes {
@@ -1063,10 +1091,10 @@ pub(crate) fn redact_text(input: &str) -> String {
     redact_diagnostic_text(input, PathFormat::LocalBundle)
 }
 
-fn redact_diagnostic_text(input: &str, format: PathFormat) -> String {
+pub(super) fn redact_diagnostic_text(input: &str, format: PathFormat) -> String {
     let text = BOT_WEBHOOK_RE.replace_all(input, "***");
     let text = USERINFO_RE.replace_all(&text, "${1}***@");
-    let text = redact_assignments(&text);
+    let text = redact_assignments(&text, format);
     let text = WS_TICKET_RE.replace_all(&text, "${1}***");
     let text = BEARER_RE.replace_all(&text, "${1}***");
     let text = BASIC_RE.replace_all(&text, |captures: &regex::Captures<'_>| {
@@ -1083,11 +1111,15 @@ fn redact_diagnostic_text(input: &str, format: PathFormat) -> String {
     });
     let text = LONG_TOKEN_RE.replace_all(&text, "***");
     let text = scrub_url_queries(&text);
-    let text = redact_user_paths(&text, &current_home_variants(), format);
+    let text = if format == PathFormat::PreserveLocalForAgent {
+        text
+    } else {
+        redact_user_paths(&text, &current_home_variants(), format)
+    };
     scrub_emails(&text)
 }
 
-fn is_sensitive_key(key: &str) -> bool {
+pub(super) fn is_sensitive_key(key: &str) -> bool {
     proxy_key(key) || (SENSITIVE_KEY_RE.is_match(key) && !METRIC_KEY_RE.is_match(key))
 }
 
@@ -1256,6 +1288,61 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
             assert!(!out.contains(fragment), "{out}");
         }
         assert!(out.contains(r#""port":9120"#));
+    }
+
+    #[test]
+    fn rescue_keeps_bearer_scheme_but_removes_the_credential() {
+        let input = "Authorization: Bearer eyJhbGciOi...";
+        assert_eq!(redact_feedback_text(input), "Authorization: Bearer ***");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn rescue_bundle_contains_both_scrubbed_recovery_records() {
+        let dir = TempDir::new().unwrap();
+        let previous = std::env::var_os(runtime::RUNTIME_ROOT_ENV);
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, dir.path());
+        for path in [
+            runtime::last_good_record_path(),
+            runtime::bad_versions_path(),
+        ] {
+            fs::write(
+                path,
+                r#"{"runtimeVersion":"1.2.3","token":"private-value"}"#,
+            )
+            .unwrap();
+        }
+        let zip = dir.path().join("report.zip");
+        let mut writer = DebugBundleWriter::new(File::create(&zip).unwrap());
+        add_runtime_artifacts(
+            &mut writer,
+            &DebugStateSnapshot {
+                generated_at_unix_ms: 0,
+                hermes_home: String::new(),
+                hermes_home_base: String::new(),
+                current_profile: "default".into(),
+                runtime_info: Value::Null,
+                desktop_state: Value::Null,
+                selected_env: Value::Null,
+                smoke_failure_output: String::new(),
+            },
+        );
+        writer.finish().unwrap();
+        match previous {
+            Some(root) => std::env::set_var(runtime::RUNTIME_ROOT_ENV, root),
+            None => std::env::remove_var(runtime::RUNTIME_ROOT_ENV),
+        }
+        let mut archive = zip::ZipArchive::new(File::open(zip).unwrap()).unwrap();
+        for name in ["last-good", "bad-versions"] {
+            let mut text = String::new();
+            archive
+                .by_name(&format!("runtime/{name}.json.redacted.txt"))
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            assert!(text.contains("1.2.3"));
+            assert!(!text.contains("private-value"));
+        }
     }
 
     #[test]

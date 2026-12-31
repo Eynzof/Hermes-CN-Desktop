@@ -1,3 +1,4 @@
+import { getShortcutHint } from "@/lib/shortcut-registry";
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
@@ -19,7 +20,6 @@ import {
 } from "@hermes/icons";
 import { StatusDot, usePlatform } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
-import { detectHostOS } from "@/lib/runtime";
 import { useStatus } from "@/hooks/use-status";
 import { useModelInfo } from "@/hooks/use-config";
 import {
@@ -166,7 +166,7 @@ export function Sidebar() {
         </button>
         <button type="button" className={s.topBtn} onClick={goSearch}>
           <ChatSearchIcon size={16} className={s.navIcon} /> 搜索
-          <span className={s.kbd}>{detectHostOS() === "macos" ? "⌘ K" : "Ctrl K"}</span>
+          <span className={s.kbd}>{getShortcutHint("command-palette.toggle")}</span>
         </button>
       </div>
 

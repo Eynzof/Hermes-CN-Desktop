@@ -1,3 +1,4 @@
+import { type KeyActionId } from "./keymap";
 import type { ArtifactSummary, FsEntry, SessionSummary, SkillInfo } from "@hermes/protocol";
 import {
   buildDemoModeCommand,
@@ -74,9 +75,10 @@ export type CommandPaletteIconKey =
 export type CommandPaletteAction =
   | { type: "navigate"; to: string }
   | { type: "open-path"; path: string; fallbackTo?: string }
-  | { type: "action"; actionId: "restart-gateway" | "enter-demo-mode" | "exit-demo-mode" };
+  | { type: "action"; actionId: "show-shortcuts" | "restart-gateway" | "enter-demo-mode" | "exit-demo-mode" };
 
 export interface CommandPaletteItem {
+  shortcut?: KeyActionId;
   id: string;
   group: CommandPaletteGroupId;
   label: string;
@@ -159,7 +161,19 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   },
   buildDemoModeCommand(false),
   {
+    id: "command-shortcuts",
+    group: "commands",
+    label: "打开快捷键速查表",
+    keywords: ["快捷键", "速查表", "shortcut", "shortcuts", "keyboard"],
+    icon: "settings",
+    action: { type: "action", actionId: "show-shortcuts" },
+    shortcut: "nav.shortcuts-cheatsheet",
+    defaultVisible: true,
+    priority: 4,
+  },
+  {
     id: "command-new-session",
+    shortcut: "nav.new-chat",
     group: "commands",
     label: "新建对话",
     subtitle: "回到工作台，开始新对话",
@@ -196,6 +210,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   },
   {
     id: "command-kanban",
+    shortcut: "nav.kanban",
     group: "commands",
     label: "看板",
     subtitle: "查看分配给智能体的任务进度",
@@ -207,6 +222,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   },
   {
     id: "command-artifacts",
+    shortcut: "nav.artifacts",
     group: "commands",
     label: "产物库",
     subtitle: "浏览、搜索和预览网页、幻灯片、文档与代码产物",
@@ -241,6 +257,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   },
   {
     id: "command-agents",
+    shortcut: "nav.agents",
     group: "commands",
     label: "智能体",
     subtitle: "管理智能体名册、人格与常驻对话",
@@ -252,6 +269,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   },
   {
     id: "command-groups",
+    shortcut: "nav.groups",
     group: "commands",
     label: "群聊",
     subtitle: "把多个智能体拉进群聊一起讨论",

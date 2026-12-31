@@ -143,7 +143,7 @@ describe("H246 0.1 mid-turn route unlock & deferred reasoning", () => {
     expect(setPickedEffort).not.toHaveBeenCalled();
     expect(result.current.pendingReasoningEffort).toBe("high");
 
-    // Emit ws_event route transition (session.updated) -> emits compact `model-a → model-b` notice
+    // Emit ws_event route transition (session.updated) -> emits localized route change notice
     act(() => {
       store.set(recordSessionRouteAtom, {
         profile: "default",
@@ -156,7 +156,7 @@ describe("H246 0.1 mid-turn route unlock & deferred reasoning", () => {
     await waitFor(() =>
       expect(appendNotice).toHaveBeenCalledWith({
         sessionId: "gw-1",
-        text: "model-a → model-b",
+        text: "已将当前会话模型从 model-a 切换为 model-b，后续回复将使用新模型。",
         level: "system",
       }),
     );
@@ -165,7 +165,9 @@ describe("H246 0.1 mid-turn route unlock & deferred reasoning", () => {
     rerender({ busy: false });
     await waitFor(() => expect(setPickedEffort).toHaveBeenCalledWith(["gw-1", "sess-1"], "high"));
     expect(result.current.pendingReasoningEffort).toBeNull();
-    expect(formatRouteChangeNotice("claude-3", "gpt-5")).toBe("claude-3 → gpt-5");
+    expect(formatRouteChangeNotice("claude-3", "gpt-5")).toBe(
+      "已将当前会话模型从 claude-3 切换为 gpt-5，后续回复将使用新模型。",
+    );
     expect(formatRouteChangeNotice("same", "same")).toBe("");
   });
 

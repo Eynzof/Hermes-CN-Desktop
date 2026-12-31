@@ -1,10 +1,9 @@
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, themeAtom, themeWriteAtom, usePlatform, type ThemeConfig } from "@hermes/shared-ui";
+import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, usePlatform, type ThemeConfig } from "@hermes/shared-ui";
 import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useAtomValue, useSetAtom, useStore } from "jotai";
-import { scaleForShortcut } from "@/lib/interface-scale";
+import { registerInterfaceScaleShortcut } from "@/lib/interface-scale";
 import { routeLoaders } from "@/lib/route-preload";
-import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { useManagedCoreLanguageReconcile } from "@/components/core-language-reconciler";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
@@ -287,21 +286,7 @@ export function App() {
   const store = useStore();
   useEffect(() => {
     if (platform === "web") return;
-    const mac = navigator.platform.startsWith("Mac");
-    return registerGlobalShortcut({
-      id: "app.interface-scale",
-      priority: 20,
-      capture: true,
-      handler: (event) => {
-        const current = store.get(themeAtom).scale;
-        const scale = scaleForShortcut(event, current, mac);
-        if (scale === undefined) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (scale !== current) store.set(themeWriteAtom, { scale });
-        return true;
-      },
-    });
+    return registerInterfaceScaleShortcut(store);
   }, [platform, store]);
 
   const location = useLocation();

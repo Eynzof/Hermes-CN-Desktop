@@ -92,6 +92,7 @@ describe("desktop-preview-bridge IPC contracts and graceful degradation", () => 
       if (cmd === "register_workspace_preview_root") {
         return { baseUrl: "http://127.0.0.1:51234/w/11223344", nonce: "11223344" };
       }
+      if (cmd === "read_workspace_file_bytes") return new Uint8Array([80, 75, 3, 4]).buffer;
       if (cmd === "read_tabular_preview") {
         return {
           encoding: "GB18030",
@@ -110,20 +111,26 @@ describe("desktop-preview-bridge IPC contracts and graceful degradation", () => 
     });
     __setPreviewInvokeForTests(mockInvoke);
 
-    const root = await desktopPreviewBridge.registerWorkspacePreviewRoot("/ws/demo");
+    const root = await desktopPreviewBridge.registerWorkspacePreviewRoot({ sessionId: "session", profile: "default" });
     expect(root).toEqual({ baseUrl: "http://127.0.0.1:51234/w/11223344", nonce: "11223344" });
     expect(mockInvoke).toHaveBeenCalledWith("register_workspace_preview_root", {
-      input: { rootPath: "/ws/demo" },
+      input: { sessionId: "session", profile: "default" },
     });
 
+    for (const path of ["book.xlsx", "doc.docx"]) {
+      const input = { grant: "11223344", path };
+      const bytes = await desktopPreviewBridge.readWorkspaceFileBytes(input);
+      expect(bytes).toEqual(new Uint8Array([80, 75, 3, 4]).buffer);
+      expect(mockInvoke).toHaveBeenCalledWith("read_workspace_file_bytes", { input });
+    }
     const table = await desktopPreviewBridge.readTabularPreview({
-      rootPath: "/ws/demo",
+      grant: "11223344",
       relPath: "data/sales.csv",
       maxRows: 5000,
     });
     expect(table?.encoding).toBe("GB18030");
     expect(mockInvoke).toHaveBeenCalledWith("read_tabular_preview", {
-      input: { rootPath: "/ws/demo", relPath: "data/sales.csv", maxRows: 5000 },
+      input: { grant: "11223344", relPath: "data/sales.csv", maxRows: 5000 },
     });
 
     const snap = await desktopPreviewBridge.capturePreviewSnapshot({
@@ -141,14 +148,14 @@ describe("desktop-preview-bridge IPC contracts and graceful degradation", () => 
 
   it("degrades gracefully in pure web mode and when Rust commands are unregistered", async () => {
     // Pure browser mode (no Tauri internals)
-    expect(await desktopPreviewBridge.registerWorkspacePreviewRoot("/ws")).toBeNull();
+    expect(await desktopPreviewBridge.registerWorkspacePreviewRoot({ sessionId: "session", profile: "default" })).toBeNull();
     expect(
       await desktopPreviewBridge.capturePreviewSnapshot({ x: 0, y: 0, width: 100, height: 100 }),
     ).toBeNull();
 
     // Pure web CSV fallback parsing
     const fallbackTable = await desktopPreviewBridge.readTabularPreview(
-      { rootPath: "/ws", relPath: "a.csv", maxRows: 2 },
+      { grant: "", relPath: "a.csv", maxRows: 2 },
       { text: 'name,note\n"Alice","line1\nline2"\nBob,"hi ""world"""\nCharlie,3' },
     );
     expect(fallbackTable).toEqual({
@@ -169,7 +176,7 @@ describe("desktop-preview-bridge IPC contracts and graceful degradation", () => 
     __setPreviewInvokeForTests(vi.fn(async () => {
       throw new Error("Command register_workspace_preview_root not found");
     }));
-    expect(await desktopPreviewBridge.registerWorkspacePreviewRoot("/ws-unregistered")).toBeNull();
+    expect(await desktopPreviewBridge.registerWorkspacePreviewRoot({ sessionId: "session", profile: "default" })).toBeNull();
     expect(
       await desktopPreviewBridge.capturePreviewSnapshot({ x: 0, y: 0, width: 100, height: 100 }),
     ).toBeNull();

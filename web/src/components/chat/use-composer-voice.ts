@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import {
   useCallback,
   useEffect,
@@ -443,15 +444,13 @@ export function useComposerVoice({
   // unless a top-level modal dialog is open and owns Escape.
   useEffect(() => {
     if (voiceStatus !== "recording" && !voiceHolding) return;
-    const handleWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      cancelVoiceRecording();
-    };
-    window.addEventListener("keydown", handleWindowKeyDown, true);
-    return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
+    return registerEscapeHandler({
+      id: "voice.cancel", priority: 45, allowInEditable: true,
+      handler: () => {
+        cancelVoiceRecording();
+        return true;
+      },
+    });
   }, [cancelVoiceRecording, voiceHolding, voiceStatus]);
 
   const prevEffectDraftScopeRef = useRef(draftScopeKey);

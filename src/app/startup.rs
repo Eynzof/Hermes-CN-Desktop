@@ -726,6 +726,54 @@ fn empty_hermesui_response(status: u16) -> tauri::http::Response<Vec<u8>> {
         .unwrap()
 }
 
+// Keep the static fallback closed. Only the actual listener can extend these
+// three directives. Use the build's UI scheme (also for isolated editions).
+fn build_ui_csp(exact_sandbox_origin: &str) -> String {
+    static TEMPLATE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).expect("Tauri config");
+        config["app"]["security"]["csp"]
+            .as_str()
+            .expect("UI CSP")
+            .replace("hermesui", env!("DESKTOP_UI_SCHEME"))
+    });
+    TEMPLATE
+        .split("; ")
+        .map(|directive| match directive.split_whitespace().next() {
+            Some("img-src" | "media-src" | "frame-src") => {
+                format!("{directive} {exact_sandbox_origin}")
+            }
+            _ => directive.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn ui_asset_response(
+    path: &Path,
+    mime: &str,
+    bytes: Vec<u8>,
+    origin: &str,
+) -> tauri::http::Response<Vec<u8>> {
+    let mutable = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("index.html") || name == "theme-boot.js");
+    tauri::http::Response::builder()
+        .header("Content-Type", mime)
+        .header("Content-Security-Policy", build_ui_csp(origin))
+        .header(
+            "Cache-Control",
+            if mutable {
+                "no-cache"
+            } else {
+                "public, max-age=31536000, immutable"
+            },
+        )
+        .body(bytes)
+        .unwrap_or_else(|_| empty_hermesui_response(500))
+}
+
 /// Build the response for a `hermesui:` request.
 ///
 /// 1. DEV bypass: while the Vite dev server owns the window the handler is
@@ -743,25 +791,42 @@ pub(super) fn build_hermesui_response(
         return empty_hermesui_response(404);
     }
 
-    if let Some(version_dir) = ui_update::ui_serving_version_dir() {
-        if let Some(asset_path) = ui_update::resolve_ui_asset(&version_dir, request_path) {
+    use tauri::Manager;
+    let Some(origin) = app.state::<AppState>().inner.lock().ok().and_then(|inner| {
+        inner
+            .preview_sandbox
+            .as_ref()
+            .map(|sandbox| sandbox.base_url())
+    }) else {
+        return empty_hermesui_response(503);
+    };
+    serve_ui(
+        request_path,
+        &origin,
+        ui_update::ui_serving_version_dir().as_deref(),
+        |key| {
+            let asset = app.asset_resolver().get(key.to_owned())?;
+            Some((asset.mime_type().to_owned(), asset.bytes))
+        },
+    )
+}
+
+fn serve_ui(
+    request_path: &str,
+    origin: &str,
+    version_dir: Option<&Path>,
+    embedded: impl FnOnce(&str) -> Option<(String, Vec<u8>)>,
+) -> tauri::http::Response<Vec<u8>> {
+    if let Some(version_dir) = version_dir {
+        if let Some(asset_path) = ui_update::resolve_ui_asset(version_dir, request_path) {
             match std::fs::read(&asset_path) {
                 Ok(bytes) => {
-                    let is_index = asset_path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.eq_ignore_ascii_case("index.html"));
-                    let cache = if is_index {
-                        "no-cache"
-                    } else {
-                        "public, max-age=31536000, immutable"
-                    };
-                    return tauri::http::Response::builder()
-                        .status(200)
-                        .header("Content-Type", hermesui_content_type(&asset_path))
-                        .header("Cache-Control", cache)
-                        .body(bytes)
-                        .unwrap_or_else(|_| empty_hermesui_response(500));
+                    return ui_asset_response(
+                        &asset_path,
+                        hermesui_content_type(&asset_path),
+                        bytes,
+                        origin,
+                    );
                 }
                 Err(_) => return empty_hermesui_response(404),
             }
@@ -772,27 +837,12 @@ pub(super) fn build_hermesui_response(
     // install / first launch / bad package still renders the app.
     let relative = request_path.trim_start_matches('/');
     let asset_key = if relative.is_empty() {
-        "index.html".to_string()
+        "index.html"
     } else {
-        relative.to_string()
+        relative
     };
-    let is_index = asset_key.eq_ignore_ascii_case("index.html");
-    if let Some(asset) = app.asset_resolver().get(asset_key) {
-        let cache = if is_index {
-            "no-cache"
-        } else {
-            "public, max-age=31536000, immutable"
-        };
-        let mut builder = tauri::http::Response::builder().status(200);
-        builder = builder
-            .header("Content-Type", asset.mime_type())
-            .header("Cache-Control", cache);
-        if let Some(csp) = asset.csp_header() {
-            builder = builder.header("Content-Security-Policy", csp);
-        }
-        return builder
-            .body(asset.bytes)
-            .unwrap_or_else(|_| empty_hermesui_response(500));
+    if let Some((mime, bytes)) = embedded(asset_key) {
+        return ui_asset_response(Path::new(asset_key), &mime, bytes, origin);
     }
     empty_hermesui_response(404)
 }
@@ -1492,5 +1542,54 @@ mod macos_high_refresh_tests {
                 assert!(has_features.as_bool() || has_experimental.as_bool());
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod h310_regressions {
+    #[test]
+    fn identical_csp_for_both_ui_packages() {
+        let origin = "http://127.0.0.1:45237";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), b"updated").unwrap();
+        let responses = [None, Some(dir.path())].map(|path| {
+            super::serve_ui("/", origin, path, |key| {
+                assert_eq!(key, "index.html");
+                Some(("text/html".into(), b"embedded".to_vec()))
+            })
+        });
+        assert_eq!(responses[0].body(), b"embedded");
+        assert_eq!(responses[1].body(), b"updated");
+        let [embedded, hot] = responses
+            .each_ref()
+            .map(|r| &r.headers()["Content-Security-Policy"]);
+        assert_eq!(embedded.as_bytes(), hot.as_bytes());
+        let csp = hot.to_str().unwrap();
+        for prefix in ["frame-src ", "media-src ", "img-src "] {
+            let directive = csp.split("; ").find(|s| s.starts_with(prefix)).unwrap();
+            assert!(directive.contains(origin));
+            assert!(!directive.contains(":*") && !directive.contains("https:"));
+        }
+        assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
+        assert!(csp.contains("connect-src ") && csp.contains("http://127.0.0.1:*"));
+    }
+    #[test]
+    fn first_paint_uses_blocking_same_origin_script() {
+        let html = include_str!("../../web/index.html");
+        assert!(html.contains(r#"<script src="./theme-boot.js"></script>"#));
+        assert!(!html.contains("<script>"));
+    }
+    #[test]
+    fn no_wildcard_loopback_for_ui_media() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        for directive in conf["app"]["security"]["csp"].as_str().unwrap().split(';') {
+            if matches!(
+                directive.split_whitespace().next(),
+                Some("img-src" | "media-src" | "frame-src")
+            ) {
+                assert!(!directive.contains(":*"));
+            }
+        }
     }
 }

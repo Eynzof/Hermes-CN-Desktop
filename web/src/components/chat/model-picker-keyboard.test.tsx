@@ -67,6 +67,7 @@ it.each(["成功", "失败"])("切换确认%s时处理紧接着按下的发送�
   const response = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
   const { search, select, send, composer } = await openPicker(vi.fn(() => response));
   fireEvent.change(search, { target: { value: "trial/maple" } });
+  fireEvent.keyDown(search, { key: "Enter", isComposing: true });
   fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
   expect(select).not.toHaveBeenCalled();
   act(() => {

@@ -52,11 +52,11 @@ import {
   useRightPanelLayout,
   type RightPanelOverlayState,
 } from "../use-right-panel-layout";
-import { detectHostOS, runtime } from "@/lib/runtime";
+import { runtime } from "@/lib/runtime";
 import {
-  hasBlockingOverlay,
   isEditableTarget,
-  registerGlobalShortcut,
+  getShortcutHint,
+  registerEscapeHandler,
 } from "@/lib/shortcut-registry";
 import shellStyles from "./preview-rail-shell.module.css";
 import s from "./preview-rail.module.css";
@@ -168,7 +168,6 @@ export function PreviewRail({
   const isOpen = open ?? Boolean(normalizedActive);
   const editorDirty = useAtomValue(previewEditorDirtyAtom);
   const remote = runtime.isRemote();
-  const isMac = detectHostOS() === "macos";
   const { confirm } = useConfirm();
   const tabsRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -323,16 +322,12 @@ export function PreviewRail({
 
   useEffect(() => {
     if (!isOpen || !onClose) return;
-    return registerGlobalShortcut({
+    return registerEscapeHandler({
       id: "preview-rail.escape",
       priority: layout.isOverlay ? 28 : 10,
       allowInEditable: false,
       handler: (event) => {
-        if (event.key !== "Escape") return;
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-        if (event.defaultPrevented) return;
         if (isEditableTarget(document.activeElement)) return;
-        if (hasBlockingOverlay()) return;
         event.preventDefault();
         onClose();
         return true;
@@ -388,9 +383,7 @@ export function PreviewRail({
                       ? "连接远程 Hermes 时无法使用本机改动"
                       : "连接远程 Hermes 时无法使用本机文件"
                   : key === "find"
-                    ? isMac
-                      ? "查找当前会话（⌘F）"
-                      : "查找当前会话（Ctrl+F）"
+                    ? "查找当前会话（" + getShortcutHint("chat.find") + "）"
                     : key === "subagents" && subagentActive > 0
                       ? `子 Agent（${subagentActive} 个运行中）`
                       : undefined;
@@ -486,6 +479,7 @@ export function PreviewRail({
             ) : null}
             {!remote && displayPanel === "files" ? (
               <FilePreviewTab
+                sessionId={sessionId}
                 workspaceRoot={workspaceRoot}
                 filePath={selection.filePath}
                 onSelectFile={(path) => patchSelection({ filePath: path })}

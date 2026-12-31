@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 // 任务级模型覆盖：让这个任务的执行进程用指定的模型和思考深度。
 // 字段与 REST 转换移植自 NousResearch/hermes-agent apps/desktop/src/plugins/kanban/model-override.tsx
 // （MIT，Copyright (c) 2025 Nous Research，全文见 legal/hermes-agent.MIT.txt）。
@@ -141,6 +142,7 @@ export function ModelOverrideField({
                 value={manual}
                 onChange={(event) => setManual(event.target.value)}
                 onKeyDown={(event) => {
+                  if (isImeComposingKeyboardEvent(event)) return;
                   if (event.key === "Enter" && manual.trim()) {
                     onChange({ ...value, model: manual.trim(), provider: "" });
                     setManual("");

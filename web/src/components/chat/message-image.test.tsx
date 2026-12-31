@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaProfileContext, MessageImage } from "./message-image";
 import { MarkdownText } from "./markdown-renderer";
+import { UnifiedPreviewModal, resetPreviewSlotsForTests } from "@/features/preview";
 import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { resetVersionCheck } from "@/lib/version-check";
 import { EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
@@ -21,6 +22,7 @@ const PNG_DATA_URL = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString("b
 
 afterEach(() => {
   cleanup();
+  resetPreviewSlotsForTests();
   resetVersionCheck();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -37,19 +39,22 @@ it("loads a relative media URL through Tauri IPC without honoring an embedded fo
     ok: true, status: 200, statusText: "OK", headers: {},
     body: JSON.stringify(path === "/api/version" ? { version: EXPECTED_BACKEND_VERSION } : { data_url: data }),
   }));
-  const readFileDataUrl = vi.fn();
-  window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
+  const readMediaDataUrl = vi.fn();
+  window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
   const { container } = render(
-    <MessageImage image={{ url: "/api/media/file?path=%2Froot%2Fuploads%2Fa%2520b.png&profile=other", alt: "网关图片" }} />,
+    <>
+      <MessageImage image={{ url: "/api/media/file?path=%2Froot%2Fuploads%2Fa%2520b.png&profile=other", alt: "网关图片" }} />
+      <UnifiedPreviewModal />
+    </>,
   );
   expect(screen.queryByRole("img")).toBeNull();
   expect((await screen.findByRole("img")).getAttribute("src")).toBe(data);
   expect(container.querySelector("a")).toBeNull();
   fireEvent.click(screen.getByTestId("message-image-trigger"));
-  const lightbox = await screen.findByTestId("artifact-image-lightbox");
-  expect(within(lightbox).getByRole("img", { name: "网关图片" }).getAttribute("src")).toBe(data);
+  const modal = await screen.findByTestId("unified-preview-modal");
+  expect(within(modal).getByRole("img", { name: "网关图片" }).getAttribute("src")).toBe(data);
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/media?path=%2Froot%2Fuploads%2Fa%2520b.png" }));
-  expect(readFileDataUrl).not.toHaveBeenCalled();
+  expect(readMediaDataUrl).not.toHaveBeenCalled();
 });
 
 it("rebinds the same uploaded path on profile change and ignores the previous request", async () => {
@@ -63,8 +68,8 @@ it("rebinds the same uploaded path on profile change and ignores the previous re
     return { ok: true, status: 200, statusText: "OK", headers: {},
       body: JSON.stringify(path === "/api/version" ? { version: EXPECTED_BACKEND_VERSION } : { data_url }) };
   });
-  const readFileDataUrl = vi.fn();
-  window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
+  const readMediaDataUrl = vi.fn();
+  window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
   const view = (profile: string) => <MediaProfileContext.Provider value={profile}>
     <MessageImage image={{ url: "/home/uploads/shared.png" }} />
   </MediaProfileContext.Provider>;
@@ -78,7 +83,7 @@ it("rebinds the same uploaded path on profile change and ignores the previous re
   finish();
   await old;
   expect(image.getAttribute("src")).toBe("data:image/png;base64,VFdP");
-  expect(readFileDataUrl).not.toHaveBeenCalled();
+  expect(readMediaDataUrl).not.toHaveBeenCalled();
 });
 
 describe("MessageImage original image copy", () => {
@@ -113,7 +118,7 @@ describe("MessageImage original image copy", () => {
     await waitFor(() => {
       expect(write).toHaveBeenCalledTimes(1);
     });
-    expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull();
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
     const item = writtenItems[0] as FakeClipboardItem;
     const blob = await Promise.resolve(item.data["image/png"]!);
     expect(blob).toBeInstanceOf(Blob);
@@ -153,8 +158,8 @@ describe("MessageImage original image copy", () => {
   });
 });
 
-describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
-  it("opens ImageLightbox on click, Enter, and Space without bare <a target=_blank>, closes via close/backdrop/Esc, and restores focus without triggering lower Escape handlers", async () => {
+describe("MessageImage unified preview modal & multi-image gallery", () => {
+  it("opens UnifiedPreviewModal on click, Enter, and Space without bare <a target=_blank>, closes via close/backdrop/Esc, and restores focus without triggering lower Escape handlers", async () => {
     const outerClick = vi.fn();
     const lowerEsc = vi.fn(() => true);
     const unsubEsc = registerEscapeHandler({
@@ -168,6 +173,7 @@ describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
       const { container } = render(
         <div onClick={outerClick}>
           <MessageImage image={{ url: PNG_DATA_URL, alt: "架构示意图" }} />
+          <UnifiedPreviewModal />
         </div>,
       );
 
@@ -175,51 +181,76 @@ describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
       const trigger = screen.getByTestId("message-image-trigger");
       expect(trigger.tagName).toBe("BUTTON");
 
-      // 1. Click opens ImageLightbox with identical src, does not bubble click
+      // 1. Click opens UnifiedPreviewModal with identical src, does not bubble click
       fireEvent.click(trigger);
       expect(outerClick).not.toHaveBeenCalled();
-      const dialog = await screen.findByTestId("artifact-image-lightbox");
+      const dialog = await screen.findByTestId("unified-preview-modal");
       const previewImg = within(dialog).getByRole("img", { name: "架构示意图" });
       expect(previewImg.getAttribute("src")).toBe(PNG_DATA_URL);
 
-      // Zoom in / reset controls work inside Lightbox
+      // Zoom in / reset controls work inside UnifiedPreviewModal
       fireEvent.click(within(dialog).getByRole("button", { name: "放大图片" }));
-      expect(within(dialog).getByText("125%")).toBeTruthy();
+      expect(within(dialog).getByTestId("unified-preview-zoom-label").textContent).toBe("125%");
       fireEvent.click(within(dialog).getByRole("button", { name: "重置" }));
-      expect(within(dialog).getByText("100%")).toBeTruthy();
+      expect(within(dialog).getByTestId("unified-preview-zoom-label").textContent).toBe("100%");
 
-      // Clicking the image itself inside Lightbox stage does NOT close it
+      // Clicking the image itself inside stage does NOT close it
       fireEvent.click(previewImg);
-      expect(screen.getByTestId("artifact-image-lightbox")).toBeTruthy();
+      expect(screen.getByTestId("unified-preview-modal")).toBeTruthy();
 
-      // Closing via close button restores focus to trigger (even after Radix setTimeout(0))
+      // Closing via close button restores focus to trigger
       fireEvent.click(within(dialog).getByRole("button", { name: "关闭全屏预览" }));
-      await waitFor(() => expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull());
-      await new Promise((r) => setTimeout(r, 10));
+      await waitFor(() => expect(screen.queryByTestId("unified-preview-modal")).toBeNull());
       expect(document.activeElement).toBe(trigger);
 
-      // 2. Keyboard Enter opens Lightbox; clicking backdrop closes it and restores focus
+      // 2. Keyboard Enter opens modal; clicking backdrop closes it and restores focus
       trigger.focus();
       fireEvent.keyDown(trigger, { key: "Enter" });
-      const dialogAfterEnter = await screen.findByTestId("artifact-image-lightbox");
-      const stageBackdrop = within(dialogAfterEnter).getByTestId("lightbox-stage-backdrop");
+      const dialogAfterEnter = await screen.findByTestId("unified-preview-modal");
+      const stageBackdrop = within(dialogAfterEnter).getByTestId("unified-preview-stage");
       fireEvent.click(stageBackdrop);
-      await waitFor(() => expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull());
-      await new Promise((r) => setTimeout(r, 10));
+      await waitFor(() => expect(screen.queryByTestId("unified-preview-modal")).toBeNull());
       expect(document.activeElement).toBe(trigger);
 
-      // 3. Keyboard Space opens Lightbox; Escape closes Lightbox without firing lower Escape handler and restores focus
+      // 3. Keyboard Space opens modal; Escape closes modal without firing lower Escape handler and restores focus
       trigger.focus();
       fireEvent.keyDown(trigger, { key: " " });
-      const dialogAfterSpace = await screen.findByTestId("artifact-image-lightbox");
+      const dialogAfterSpace = await screen.findByTestId("unified-preview-modal");
       fireEvent.keyDown(dialogAfterSpace, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull());
-      await new Promise((r) => setTimeout(r, 10));
+      await waitFor(() => expect(screen.queryByTestId("unified-preview-modal")).toBeNull());
       expect(lowerEsc).not.toHaveBeenCalled();
       expect(document.activeElement).toBe(trigger);
     } finally {
       unsubEsc();
     }
+  });
+
+  it("collects sibling images in the same message row into a multi-image gallery with Arrow key and thumbnail switching", async () => {
+    render(
+      <>
+        <div data-part="message-row" data-message-id="msg-gallery-1">
+          <MessageImage image={{ url: `${PNG_DATA_URL}#1`, alt: "流程图 1" }} />
+          <MessageImage image={{ url: `${PNG_DATA_URL}#2`, alt: "流程图 2" }} />
+          <MessageImage image={{ url: `${PNG_DATA_URL}#3`, alt: "流程图 3" }} />
+        </div>
+        <UnifiedPreviewModal />
+      </>,
+    );
+
+    const triggers = screen.getAllByTestId("message-image-trigger");
+    fireEvent.click(triggers[1]!);
+
+    const dialog = await screen.findByTestId("unified-preview-modal");
+    expect(within(dialog).getByTestId("unified-preview-counter").textContent).toBe("2 / 3");
+    expect(within(dialog).getByRole("img", { name: "流程图 2" }).getAttribute("src")).toBe(`${PNG_DATA_URL}#2`);
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(within(dialog).getByTestId("unified-preview-counter").textContent).toBe("3 / 3");
+    expect(within(dialog).getByRole("img", { name: "流程图 3" }).getAttribute("src")).toBe(`${PNG_DATA_URL}#3`);
+
+    fireEvent.click(within(dialog).getByRole("tab", { name: /切换到第 1 张/ }));
+    expect(within(dialog).getByTestId("unified-preview-counter").textContent).toBe("1 / 3");
+    expect(within(dialog).getByRole("img", { name: "流程图 1" }).getAttribute("src")).toBe(`${PNG_DATA_URL}#1`);
   });
 
   it("does not render a dead <a target=_blank> for failed data: images, while keeping external http(s) fallback links", () => {
@@ -246,7 +277,10 @@ describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
 
   it("avoids nested interactive elements and dual zoom+navigation for Markdown linked images while keeping standalone Markdown images zoomable", async () => {
     const { container, rerender } = render(
-      <MarkdownText text="[![文档截图](https://example.test/doc.png)](https://example.test/docs)" />,
+      <>
+        <MarkdownText text="[![文档截图](https://example.test/doc.png)](https://example.test/docs)" />
+        <UnifiedPreviewModal />
+      </>,
     );
 
     const outerLink = container.querySelector('a[href="https://example.test/docs"]');
@@ -261,19 +295,44 @@ describe("MessageImage Phase 0 in-app ImageLightbox & edge cases", () => {
     expect(linkedDrag.defaultPrevented).toBe(true);
     fireEvent.click(linkedImg);
     await new Promise((r) => setTimeout(r, 20));
-    expect(screen.queryByTestId("artifact-image-lightbox")).toBeNull();
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
 
     // Even if a linked remote image fails to load, fallback must not nest <a> inside <a>.
     fireEvent.error(linkedImg);
     expect(container.querySelector("a a")).toBeNull();
 
-    // Standalone Markdown image has no <a> wrapper and opens ImageLightbox on click.
-    rerender(<MarkdownText text="![独立截图](https://example.test/standalone.png)" />);
+    // Standalone Markdown image has no <a> wrapper and opens UnifiedPreviewModal on click.
+    rerender(
+      <>
+        <MarkdownText text="![独立截图](https://example.test/standalone.png)" />
+        <UnifiedPreviewModal />
+      </>,
+    );
     expect(container.querySelector("a")).toBeNull();
     fireEvent.click(screen.getByTestId("message-image-trigger"));
-    const dialog = await screen.findByTestId("artifact-image-lightbox");
+    const dialog = await screen.findByTestId("unified-preview-modal");
     expect(within(dialog).getByRole("img", { name: "独立截图" }).getAttribute("src")).toBe(
       "https://example.test/standalone.png",
     );
   });
+});
+
+it("displays a private chat screenshot through authenticated media when native media access is denied", async () => {
+  window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true };
+  window.__TAURI_INTERNALS__ = {};
+  const path = "/home/fixture/.hermes/uploads/screenshot.png";
+  const request = vi.fn(async ({ path: url }: { path: string }) => ({
+    ok: true, status: 200, statusText: "OK", headers: {},
+    body: JSON.stringify(url === "/api/version" ? { version: EXPECTED_BACKEND_VERSION } : { data_url: PNG_DATA_URL }),
+  }));
+  const readMediaDataUrl = vi.fn().mockRejectedValue(new Error("denied"));
+  window.hermesDesktop = { windowType: "tauri", request, readMediaDataUrl };
+  render(<MediaProfileContext.Provider value="default">
+    <MessageImage image={{ url: path, alt: "聊天截图" }} />
+  </MediaProfileContext.Provider>);
+  expect((await screen.findByRole("img")).getAttribute("src")).toBe(PNG_DATA_URL);
+  expect(readMediaDataUrl).toHaveBeenCalledWith(path, "default");
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    path: "/api/media?path=" + encodeURIComponent(path) + "&profile=default",
+  }));
 });

@@ -1,3 +1,4 @@
+import { matchesAction } from "@/lib/keymap";
 // 切换看板：下拉列出所有看板（带卡片数），可重命名、绑定项目、固定成标签、新建、
 // 导出 / 导入、归档。固定的看板在旁边排成标签，可拖动或 Alt+左右键调整顺序。
 // 移植自 NousResearch/hermes-agent apps/desktop/src/plugins/kanban/board-switcher.tsx、
@@ -393,12 +394,11 @@ function PinnedTab({
       onClickCapture={onClickCapture}
       onPointerDown={onPointerDown}
       onKeyDown={(event) => {
-        const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
-        const to = step ? neighbor(step) : undefined;
-        if (event.altKey && to) {
-          event.preventDefault();
-          movePinnedBoard(board.slug, to);
-        }
+        if (!matchesAction("board.move", event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const to = neighbor(event.key === "ArrowLeft" ? -1 : 1);
+        if (to) movePinnedBoard(board.slug, to);
       }}
     >
       <span className={s.truncate}>{board.name || board.slug}</span>

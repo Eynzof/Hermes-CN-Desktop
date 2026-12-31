@@ -316,7 +316,8 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     );
 
     expect(screen.getByText(/截完图直接按 Ctrl\+V 粘贴/)).toBeTruthy();
-    expect(screen.getByText(/任何页面按 Ctrl\+K（macOS 按 ⌘K）/)).toBeTruthy();
+    expect(screen.getByText(/任何页面按 Ctrl\+K/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/[⌘⌥⌃⇧]/);
     expect(document.body.textContent).not.toContain("完全隔离");
     expect(document.body.textContent).not.toContain("已授权");
     expect(document.body.textContent).toContain("审批模式");

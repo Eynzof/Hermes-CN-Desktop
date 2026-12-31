@@ -7,10 +7,7 @@ import type {
   MessagingPlatformTestResponse,
   StatusResponse,
 } from "@hermes/protocol";
-import {
-  feishuCredentialsConfigured,
-  reconcileFeishuPlatformInfo,
-} from "./feishu-platform-reconcile";
+import { feishuCredentialsConfigured, reconcileFeishuPlatformInfo } from "./feishu-platform-reconcile";
 
 export { feishuCredentialsConfigured, reconcileFeishuPlatformInfo };
 
@@ -28,12 +25,7 @@ export interface ImDiagnosticIssue {
   evidence?: string | null;
 }
 
-interface ImDiagnosticConfigKey {
-  key: string;
-  isSet: boolean;
-  redactedValue?: string | null;
-  fingerprint?: string | null;
-}
+type ImDiagnosticConfigKey = Pick<ImRedactedValue, "isSet" | "redactedValue" | "fingerprint"> & { key: string };
 
 export interface ImDiagnosticBundle {
   kind: "hermes-im-onboarding-diagnosis";
@@ -96,6 +88,8 @@ export interface BuildImDiagnosticInput {
   hermesHome?: string | null;
   envPath?: string | null;
   configured?: Record<string, ImRedactedValue>;
+  /** Native snapshot includes global opt-in. Older versions only expose platform settings. */
+  openPolicyRequiresAllowAll?: boolean | null;
   statusData?: StatusResponse;
   platformInfo?: MessagingPlatformInfo | null;
   testResult?: MessagingPlatformTestResponse | null;
@@ -258,6 +252,18 @@ export function explainDingtalkFailure(errorCode?: string | null, rawMessage?: s
   return null;
 }
 
+const isOpenPolicyError = (platform: "wecom" | "qqbot", code: string | null | undefined, raw: string) =>
+  code === "open_policy_requires_allow_all" || /open policy without allow-all opt-in|requires explicit allow-all consent/i.test(raw) ||
+  raw.startsWith(`${dmPolicyIssue(platform).title}。`); // 测试连接的结果可能已翻译，再次诊断时保留原提示。
+function dmPolicyIssue(platform: "wecom" | "qqbot"): ImDiagnosticIssue {
+  return {
+    level: "error",
+    title: platform === "wecom" ? "企业微信私聊权限设置冲突" : "QQ 私聊权限设置冲突",
+    detail: "私聊设为对所有人开放，但未允许所有人使用机器人，平台无法启动。",
+    nextStep: `请在「密钥与环境变量」中将 ${platform === "wecom" ? "WECOM" : "QQ"}_DM_POLICY 改回配对（pairing），保存后重启网关。群聊开关可以保持开启。`,
+  };
+}
+
 const WECOM_PROBLEMS = {
   wecom_auth_failed: {
     level: "error",
@@ -294,6 +300,7 @@ const WECOM_PROBLEMS = {
 /** 企业微信的连接问题：先看内核给的错误码，没有明确错误码时再从文字里识别。 */
 export function explainWecomFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim() ?? "";
+  if (isOpenPolicyError("wecom", errorCode, raw)) return dmPolicyIssue("wecom");
   let code = errorCode ?? "";
   if (code === "wecom_connect_error" || !(code in WECOM_PROBLEMS)) {
     if (/kicked|disconnected_event|another.*connection|mutual kicking|顶掉|互踢/i.test(raw)) {
@@ -364,6 +371,7 @@ const QQ_PROBLEMS = {
 /** QQ 机器人的连接问题：先看 Core cn.14 的精确错误码，没有明确错误码时再从文字里识别。 */
 export function explainQqFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim() ?? "";
+  if (isOpenPolicyError("qqbot", errorCode, raw)) return dmPolicyIssue("qqbot");
   let code = errorCode ?? "";
   if (code === "qq_connect_error" || !(code in QQ_PROBLEMS)) {
     if (/\b4915\b|banned|封禁/i.test(raw)) {
@@ -446,20 +454,17 @@ export function explainTelegramFailure(errorCode?: string | null, rawMessage?: s
   return problem ? { ...problem, evidence: raw || code } : null;
 }
 
+const EXPLAINERS = {
+  wecom: explainWecomFailure, qqbot: explainQqFailure, dingtalk: explainDingtalkFailure,
+  telegram: explainTelegramFailure, weixin: null, feishu: null,
+};
+
 export function explainMessagingFailure(platform: ImOnboardingPlatform, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim();
   if (!raw) return null;
   const message = raw.toLowerCase();
-
-  // 先认钉钉、企业微信、QQ 和 Telegram 自己的错误：原文里可能带 port=，避免被下面误判成端口占用。
-  const dingtalk = platform === "dingtalk" ? explainDingtalkFailure(null, raw) : null;
-  if (dingtalk) return dingtalk;
-  const wecom = platform === "wecom" ? explainWecomFailure(null, raw) : null;
-  if (wecom) return wecom;
-  const qq = platform === "qqbot" ? explainQqFailure(null, raw) : null;
-  if (qq) return qq;
-  const telegram = platform === "telegram" ? explainTelegramFailure(null, raw) : null;
-  if (telegram) return telegram;
+  const specific = EXPLAINERS[platform]?.(null, raw);
+  if (specific) return specific;
 
   if (/address already in use|eaddrinuse|\bport\b|端口|占用/.test(message)) {
     return {
@@ -559,34 +564,53 @@ export function explainMessagingFailure(platform: ImOnboardingPlatform, rawMessa
   };
 }
 
+function platformStatus({ platform, currentProfile, statusData }: BuildImDiagnosticInput) {
+  const profile = currentProfile?.trim();
+  if (!profile && (platform === "wecom" || platform === "qqbot")) return undefined;
+  const key = profile && profile !== "default" ? `${profile}:${platform}` : platform;
+  return statusData?.gateway_platforms?.[key];
+}
+
+const liveConnection = ({ platform, platformInfo, statusData }: BuildImDiagnosticInput, status: ReturnType<typeof platformStatus>) =>
+  platformInfo?.state === "connected" || (!platformInfo?.state && (platform === "wecom" || platform === "qqbot") &&
+    statusData?.gateway_running !== false && status?.state === "connected");
+
+export function imPlatformProblem(input: BuildImDiagnosticInput): ImDiagnosticIssue | null {
+  const { platform, configured, platformInfo, openPolicyRequiresAllowAll } = input;
+  const status = platformStatus(input);
+  if (liveConnection(input, status)) return null;
+  if (platform === "wecom" || platform === "qqbot") {
+    const prefix = platform === "wecom" ? "WECOM" : "QQ";
+    const value = (key: string) => configured?.[key]?.value?.trim().toLowerCase() ?? "";
+    const optedIn = [prefix, "GATEWAY"].some((key) => ["true", "1", "yes"].includes(value(`${key}_ALLOW_ALL_USERS`)));
+    const legacyMismatch = openPolicyRequiresAllowAll === undefined && value(`${prefix}_DM_POLICY`) === "open" && !optedIn;
+    if (openPolicyRequiresAllowAll || legacyMismatch) return dmPolicyIssue(platform);
+  }
+  const explain = EXPLAINERS[platform];
+  if (!explain) return null;
+  const problem = explain(platformInfo?.error_code, platformInfo?.error_message);
+  if (problem || input.statusData?.gateway_running === false || status?.state === "connected") return problem;
+  return explain(status?.error_code, status?.error_message);
+}
+
 export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagnosticBundle {
   const platformLabel = IM_PLATFORM_LABELS[input.platform];
   const configured = input.configured ?? {};
-  const statusPlatform = input.statusData?.gateway_platforms?.[input.platform];
+  const statusPlatform = platformStatus(input);
+  const live = liveConnection(input, statusPlatform);
   const testMessage = input.testResult?.message ?? textFromUnknownError(input.testError);
-  const testFailureMessage = input.testResult?.ok === false
-    ? input.testResult.message
-    : textFromUnknownError(input.testError);
+  const officialProblem = imPlatformProblem(input);
   const errorMessages = [
-    textFromUnknownError(input.beginError),
-    textFromUnknownError(input.pollError),
-    textFromUnknownError(input.applyError),
-    textFromUnknownError(input.stateError),
-    input.platformInfo?.state === "connected" ? null : input.platformInfo?.error_message ?? null,
-    testFailureMessage,
+    ...[input.beginError, input.pollError, input.applyError, input.stateError].map(textFromUnknownError),
+    live || officialProblem ? null : input.platformInfo?.error_message,
+    input.testResult?.ok === false ? input.testResult.message : textFromUnknownError(input.testError),
   ].filter(Boolean) as string[];
   const issues: ImDiagnosticIssue[] = [];
+  addIssue(issues, officialProblem);
 
-  const effectivePlatformInfo =
-    input.platform === "feishu"
-      ? reconcileFeishuPlatformInfo({
-          platform: "feishu",
-          currentProfile: input.currentProfile,
-          statusData: input.statusData,
-          platformInfo: input.platformInfo,
-          testResult: input.testResult,
-        })
-      : input.platformInfo;
+  const effectivePlatformInfo = input.platform === "feishu"
+    ? reconcileFeishuPlatformInfo({ ...input, platform: "feishu" })
+    : input.platformInfo;
   const envCredentialsSet = DIAGNOSTIC_REQUIRED_KEYS[input.platform].every((key) => isConfigured(configured, key));
   const hasRequiredCredential = input.platform === "feishu"
     ? feishuCredentialsConfigured(effectivePlatformInfo, configured)
@@ -631,19 +655,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
       evidence: statusPlatform.state,
     });
   }
-  const officialProblem = officialState !== "connected"
-    ? input.platform === "dingtalk"
-      ? explainDingtalkFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
-      : input.platform === "wecom"
-        ? explainWecomFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
-        : input.platform === "qqbot"
-          ? explainQqFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
-          : input.platform === "telegram"
-            ? explainTelegramFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
-            : null
-    : null;
-  addIssue(issues, officialProblem);
-  if (officialState && officialState !== "connected" && !officialProblem) {
+  if (!live && officialState && officialState !== "connected" && !officialProblem) {
     const stateLabel = platformStateLabel(officialState);
     addIssue(issues, {
       level: officialState === "pending_restart" ? "warn" : "error",
@@ -664,9 +676,6 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     });
   }
 
-  if (input.testResult && !input.testResult.ok) {
-    addIssue(issues, explainMessagingFailure(input.platform, input.testResult.message));
-  }
   for (const message of errorMessages) {
     addIssue(issues, explainMessagingFailure(input.platform, message));
   }

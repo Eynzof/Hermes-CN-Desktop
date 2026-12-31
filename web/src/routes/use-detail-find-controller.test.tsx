@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PreviewPanel } from "@/lib/preview-rail";
 import { useDetailFindController } from "./use-detail-find-controller";
 
@@ -27,6 +27,25 @@ function FindHarness({ taskId }: { taskId: string }) {
 describe("useDetailFindController ?find= deep-link", () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it.each(["MacIntel", "Win32"])("keeps native controls and toggles terminal via the primary modifier on %s", (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const mod = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+    render(<MemoryRouter><FindHarness taskId="sess" /></MemoryRouter>);
+    if (platform === "MacIntel") {
+      for (const key of ["b", "f", "g"]) expect(fireEvent.keyDown(window, { key, ctrlKey: true })).toBe(true);
+      expect(screen.getByTestId("find-panel").textContent).toBe("closed");
+    }
+    expect(fireEvent.keyDown(window, { key: "j", ...mod })).toBe(false);
+    expect(screen.getByTestId("find-panel").textContent).toBe("terminal");
+    expect(fireEvent.keyDown(window, { key: "j", ...mod })).toBe(false);
+    expect(screen.getByTestId("find-panel").textContent).toBe("closed");
+    expect(fireEvent.keyDown(window, { key: "f", ...mod })).toBe(false);
+    expect(screen.getByTestId("find-panel").textContent).toBe("find");
+    expect(fireEvent.keyDown(window, { key: "b", ...mod })).toBe(false);
+    expect(screen.getByTestId("find-panel").textContent).toBe("closed");
   });
 
   it("activates in-page find with query from ?find= and strips ?find= while preserving ?profile=", async () => {

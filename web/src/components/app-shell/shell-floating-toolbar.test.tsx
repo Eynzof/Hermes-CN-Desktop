@@ -14,6 +14,9 @@ import {
   notificationInboxOpenAtom,
 } from "@/components/notifications/notifications-inbox-state";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
+import { sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { WorkbenchChatsToolbar } from "./workbench-chats-toolbar";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 
 vi.mock("@hermes/shared-ui", async () => {
@@ -50,6 +53,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  __resetUiStoreForTests();
   clearNotificationDnd();
   localStorage.clear();
 });
@@ -149,4 +154,38 @@ describe("ShellFloatingToolbar notification bell trigger (Monoid 1.11)", () => {
     // V2.1: floating toolbar no longer renders the >_ terminal drawer button
     expect(screen.queryByTestId("floating-terminal-trigger")).toBeNull();
   });
+});
+
+it.each([
+  ["MacIntel", "⌘⇧A", "⌘N", "⌘\\", "Meta"],
+  ["Win32", "Ctrl+Shift+A", "Ctrl+N", "Ctrl+\\", "Control"],
+])("renders native %s hints and restores a collapsed sidebar without keyboard or hover", (platform, bell, chat, toggle, mod) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  const store = createStore();
+  render(
+    <JotaiProvider store={store}>
+      <MemoryRouter>
+        <ShellToolbarSlotProvider><ShellFloatingToolbar /></ShellToolbarSlotProvider>
+        <WorkbenchChatsToolbar
+          searchQuery="" onSearchQueryChange={vi.fn()} statusFilter="all" onStatusFilterChange={vi.fn()}
+          displayMode="standard" onDisplayModeChange={vi.fn()} sortMode="recent" onSortModeChange={vi.fn()}
+          liveCounts={{ running: 0, needsHuman: 0, total: 0 }}
+        />
+      </MemoryRouter>
+    </JotaiProvider>,
+  );
+  const inbox = screen.getByTestId("floating-notifications-trigger");
+  expect(inbox.title).toContain(bell);
+  expect(inbox.getAttribute("aria-keyshortcuts")).toBe(mod + "+Shift+A");
+  const create = screen.getByRole("button", { name: "新建对话" });
+  expect(create.title).toContain(chat);
+  expect(create.getAttribute("aria-keyshortcuts")).toBe(mod + "+N");
+  const collapse = screen.getByRole("button", { name: "折叠侧边栏" });
+  expect(collapse.title).toContain(toggle);
+  expect(collapse.getAttribute("aria-keyshortcuts")).toBe(mod + "+\\");
+  fireEvent.click(collapse);
+  expect(store.get(sidebarCollapsedAtom)).toBe(true);
+  fireEvent.click(screen.getByTestId("shell-floating-toolbar").querySelector('[aria-label="展开侧边栏"]')!);
+  expect(store.get(sidebarCollapsedAtom)).toBe(false);
+  if (platform === "Win32") expect(document.body.innerHTML).not.toMatch(/[⌘⌥⌃⇧]/);
 });

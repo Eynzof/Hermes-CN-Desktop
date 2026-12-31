@@ -40,7 +40,8 @@ describe("shouldSubmitComposerKey", () => {
 describe("composerSubmitShortcutHint", () => {
   it("keeps UI hints aligned with the selected shortcut", () => {
     expect(composerSubmitShortcutHint("ctrl-enter", "windows")).toBe("Ctrl+Enter 发送；Enter 换行");
-    expect(composerSubmitShortcutHint("ctrl-enter", "macos")).toBe("⌘/Ctrl+Enter 发送；Enter 换行");
-    expect(composerSubmitShortcutHint()).toBe("Enter 发送；Shift+Enter 换行");
+    expect(composerSubmitShortcutHint("ctrl-enter", "macos")).toBe("⌘Enter 发送；Enter 换行");
+    expect(composerSubmitShortcutHint("enter", "windows")).toBe("Enter 发送；Shift+Enter 换行");
+    expect(composerSubmitShortcutHint("enter", "macos")).toBe("Enter 发送；⇧Enter 换行");
   });
 });

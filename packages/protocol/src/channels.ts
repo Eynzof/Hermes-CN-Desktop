@@ -1,3 +1,5 @@
+import type { RuntimeRecoveryInfo } from "./pe-rescue";
+
 export const CHANNEL_PREFIX = "hermes_desktop";
 
 const ch = (name: string) => `${CHANNEL_PREFIX}:${name}` as const;
@@ -147,7 +149,7 @@ export interface RuntimeProcessInfo {
   gatewayWsRelayActive: boolean;
 }
 
-export interface RuntimeInfo {
+export interface RuntimeInfo extends RuntimeRecoveryInfo {
   mode:
     | "managed"
     | "managed-pending"
@@ -642,6 +644,7 @@ export interface ImOnboardingStateResult {
   dingtalkOpenToAll?: boolean | null;
   /** 当前平台现在是不是谁都能用（适用于钉钉 / 企业微信 / QQ 及后续平台）；null = 读不准，以内核设置为准。 */
   openToAll?: boolean | null;
+  openPolicyRequiresAllowAll?: boolean | null;
   /** 企业微信群聊策略（默认 pairing，显式放开为 open）。 */
   wecomGroupPolicy?: string | null;
   /** QQ 群聊策略（默认 pairing，显式放开为 open）。 */
@@ -1001,6 +1004,9 @@ export interface SoftwareUpdateActivity { id: string; kind: string; sessionId: s
 export interface SoftwareUpdateState {
   phase: "idle" | "checking" | "available" | "downloading" | "ready" | "waiting" | "applying" | "completed" | "error";
   currentVersion: string;
+  uiVersion?: string;
+  uiHotfixActive?: boolean;
+  uiHotfixInstalledAt?: string | null;
   channel: string;
   customSource: boolean;
   development: boolean;

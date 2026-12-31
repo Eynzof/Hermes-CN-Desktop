@@ -1,0 +1,326 @@
+/* Unified Preview Modal & Image Stage
+   Strict light-modern / dark-modern tokens, 1px flat borders, 4px spatial grid,
+   and global box-shadow: none. */
+
+.modalShell {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--h-bg-app);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  overflow: hidden;
+  outline: none;
+}
+
+.modalHeader {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  box-shadow: none;
+  -webkit-app-region: drag;
+  user-select: none;
+  box-sizing: border-box;
+}
+
+/* Phase 0 P2 fix: reserve 80px left traffic-light clearance on macOS Tauri desktop
+   so modal title and actions never overlap native window controls. */
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .modalHeader {
+  padding-left: 80px;
+}
+
+.headerMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.headerTitle {
+  margin: 0;
+  font-family: var(--h-font-cn);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--h-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headerCounter {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.headerActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.toolbarDivider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--h-line);
+  flex-shrink: 0;
+}
+
+.toolbarControl {
+  box-shadow: none;
+}
+
+.toolbarControl:focus-visible {
+  box-shadow: none;
+  border-color: var(--h-accent-border);
+}
+
+.copyControl[data-copy-state="copied"],
+.saveControl[data-save-state="saved"] {
+  border-color: var(--h-ok-border);
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.copyControl[data-copy-state="error"],
+.saveControl[data-save-state="error"],
+.revealControl[data-reveal-state="error"] {
+  border-color: var(--h-err-border);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.zoomValue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: var(--h-button-height-sm);
+  padding: 0 4px;
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-2);
+  user-select: none;
+}
+
+.stageBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--h-bg-app);
+}
+
+.stageViewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: hidden;
+  background: var(--h-bg-soft);
+  touch-action: none;
+  user-select: none;
+}
+
+.stageViewport[data-pannable="true"] {
+  cursor: grab;
+}
+
+.stageViewport[data-panning="true"] {
+  cursor: grabbing;
+}
+
+.stageCanvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  will-change: transform;
+  transform-origin: center center;
+}
+
+.stageImage {
+  display: block;
+  max-width: calc(100vw - 96px);
+  max-height: calc(100vh - 160px);
+  object-fit: contain;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  box-shadow: none;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.stageImage[data-single="true"] {
+  max-height: calc(100vh - 96px);
+}
+
+.stageStateBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 360px;
+  padding: 20px 24px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  text-align: center;
+  box-shadow: none;
+}
+
+.stageStateTitle {
+  font-family: var(--h-font-cn);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.stageStateDesc {
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--h-text-3);
+}
+
+.navControl {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  box-shadow: none;
+}
+
+.navControl:hover:not(:disabled) {
+  border-color: var(--h-accent-border);
+  background: var(--h-bg-elevated);
+}
+
+.navControl:focus-visible {
+  box-shadow: none;
+  border-color: var(--h-accent);
+}
+
+.navPrev {
+  left: 16px;
+}
+
+.navNext {
+  right: 16px;
+}
+
+.thumbStrip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  overflow-x: auto;
+  box-shadow: none;
+}
+
+.thumbItem {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow: none;
+  transition:
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    opacity var(--h-duration-fast) var(--h-ease-standard);
+  opacity: 0.72;
+}
+
+.thumbItem:hover {
+  opacity: 1;
+  border-color: var(--h-line-strong);
+}
+
+.thumbItem[data-active="true"] {
+  opacity: 1;
+  border-color: var(--h-accent);
+  background: var(--h-bg-elevated);
+}
+
+.thumbItem:focus-visible {
+  box-shadow: none;
+  border-color: var(--h-accent);
+}
+
+.thumbImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  -webkit-user-drag: none;
+}
+
+.thumbPlaceholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--h-text-3);
+}
