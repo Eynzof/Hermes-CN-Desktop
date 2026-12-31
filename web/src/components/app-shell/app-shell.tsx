@@ -87,6 +87,7 @@ function AppShellLayout({ children }: AppShellProps) {
   const edgePeekZoneRef = useRef<HTMLDivElement | null>(null);
   const peekLeaveTimerRef = useRef<number | null>(null);
   const deferredLeaveRef = useRef(false);
+  const suppressBackdropClickRef = useRef(false);
   const {
     paneWidth,
     sidebarWidth,
@@ -152,10 +153,13 @@ function AppShellLayout({ children }: AppShellProps) {
   }, [clearPeekLeaveTimer, desktopCollapsed, edgePeekEnabled, isMobileViewport, setPeeking]);
 
   useEffect(() => {
+    if (!isMobileViewport || !mobileDrawerOpen) {
+      suppressBackdropClickRef.current = false;
+    }
     if (!isMobileViewport) {
       setMobileDrawerOpen(false);
     }
-  }, [isMobileViewport, setMobileDrawerOpen]);
+  }, [isMobileViewport, mobileDrawerOpen, setMobileDrawerOpen]);
 
   useEffect(() => {
     if (prevRouteKeyRef.current === routeKey) return;
@@ -274,6 +278,19 @@ function AppShellLayout({ children }: AppShellProps) {
     [desktopCollapsed, isMobileViewport, peeking, schedulePeekLeave],
   );
 
+  const handleMobileBackdropPointerDown = useCallback(() => {
+    suppressBackdropClickRef.current = hasOpenFloatingMenu();
+  }, []);
+
+  const handleMobileBackdropClick = useCallback(() => {
+    if (suppressBackdropClickRef.current) {
+      suppressBackdropClickRef.current = false;
+      return;
+    }
+    if (hasOpenFloatingMenu()) return;
+    setMobileDrawerOpen(false);
+  }, [setMobileDrawerOpen]);
+
   const handleToolbarWidth = useCallback((width: number) => {
     setToolbarWidth((prev) => (Math.abs(prev - width) >= 2 ? width : prev));
   }, []);
@@ -322,7 +339,8 @@ function AppShellLayout({ children }: AppShellProps) {
           className={s.mobileDrawerBackdrop}
           data-testid="mobile-drawer-backdrop"
           aria-hidden="true"
-          onClick={() => setMobileDrawerOpen(false)}
+          onPointerDown={handleMobileBackdropPointerDown}
+          onClick={handleMobileBackdropClick}
         />
       ) : null}
 

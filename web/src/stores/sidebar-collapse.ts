@@ -5,7 +5,7 @@ export const SIDEBAR_COLLAPSED_UI_KEY = "hermes.sidebar-collapsed.v1";
 
 /** Breakpoint separating desktop layout (`>= 768px`) from mobile drawer mode (`< 768px`). */
 export const MOBILE_VIEWPORT_BREAKPOINT_PX = 768;
-export const MOBILE_VIEWPORT_MEDIA_QUERY = `(max-width: ${MOBILE_VIEWPORT_BREAKPOINT_PX - 1}px)`;
+export const MOBILE_VIEWPORT_MEDIA_QUERY = `not all and (min-width: ${MOBILE_VIEWPORT_BREAKPOINT_PX}px)`;
 
 export function readIsMobileViewport(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -82,8 +82,12 @@ export const sidebarCollapsedAtom = atom(
   },
 );
 
-/** Convenience write-only atom to flip `sidebarCollapsedAtom`. */
+/** Convenience write-only atom to flip `sidebarCollapsedAtom` (or mobile drawer on `< 768px`). */
 export const toggleSidebarCollapsedAtom = atom(null, (get, set) => {
+  if (get(isMobileViewportAtom)) {
+    set(mobileDrawerOpenAtom, !get(mobileDrawerOpenAtom));
+    return;
+  }
   set(sidebarCollapsedAtom, !get(sidebarCollapsedAtom));
 });
 

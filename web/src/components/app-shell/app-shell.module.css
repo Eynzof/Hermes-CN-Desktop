@@ -388,18 +388,23 @@
   border-color: var(--h-line-strong);
 }
 
-.shell[data-mobile-viewport="true"] .mainSlot [data-window-drag] {
+.shell[data-mobile-viewport="true"] .topBannerStack:empty + .mainRoutePane [data-window-drag] {
   padding-left: 40px;
   box-sizing: border-box;
 }
 
-.shell[data-mobile-viewport="true"] .topBannerStack > * {
+.shell[data-mobile-viewport="true"]
+  .topBannerStack:empty
+  + .mainRoutePane
+  :global([data-testid="group-frosted-header"])
+  [data-window-drag] {
   padding-left: 56px;
-  box-sizing: border-box;
 }
 
-.shell[data-mobile-viewport="true"] .topBannerStack:not(:empty) + .mainRoutePane [data-window-drag] {
-  padding-left: 0;
+.shell[data-mobile-viewport="true"] .topBannerStack > *,
+.shell[data-mobile-viewport="true"] .mainSlot :global([data-testid="critical-announcement-banner"]) {
+  padding-left: 56px;
+  box-sizing: border-box;
 }
 
 @media not all and (min-width: 768px) {

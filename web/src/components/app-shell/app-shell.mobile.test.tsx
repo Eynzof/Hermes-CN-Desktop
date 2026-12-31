@@ -9,10 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetUiStoreForTests, readUiValue } from "@/lib/ui-store";
 import {
   MOBILE_VIEWPORT_BREAKPOINT_PX,
+  MOBILE_VIEWPORT_MEDIA_QUERY,
   SIDEBAR_COLLAPSED_UI_KEY,
   isMobileViewportAtom,
   mobileDrawerOpenAtom,
+  readIsMobileViewport,
   sidebarCollapsedAtom,
+  toggleSidebarCollapsedAtom,
 } from "@/stores/sidebar-collapse";
 import { AppShell } from "./app-shell";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
@@ -106,11 +109,18 @@ function installViewportMock(initialWidth: number): MockViewportController {
   const listeners = new Map<string, Set<(event: MediaQueryListEvent) => void>>();
 
   const evaluate = (query: string): boolean => {
-    const maxMatch = query.match(/max-width\s*:\s*(\d+(?:\.\d+)?)px/i);
-    if (maxMatch) return width <= Number(maxMatch[1]);
-    const minMatch = query.match(/min-width\s*:\s*(\d+(?:\.\d+)?)px/i);
-    if (minMatch) return width >= Number(minMatch[1]);
-    return false;
+    const trimmed = query.trim();
+    const negated = /^not\s+all\s+and\s+/i.test(trimmed);
+    const body = negated ? trimmed.replace(/^not\s+all\s+and\s+/i, "") : trimmed;
+    let matched = false;
+    const maxMatch = body.match(/max-width\s*:\s*(\d+(?:\.\d+)?)px/i);
+    if (maxMatch) {
+      matched = width <= Number(maxMatch[1]);
+    } else {
+      const minMatch = body.match(/min-width\s*:\s*(\d+(?:\.\d+)?)px/i);
+      if (minMatch) matched = width >= Number(minMatch[1]);
+    }
+    return negated ? !matched : matched;
   };
 
   Object.defineProperty(window, "innerWidth", {
@@ -395,10 +405,257 @@ describe("AppShell mobile web drawer adaptation (H326)", () => {
     expect(appShellCss).toContain("height: 100dvh;");
     expect(appShellCss).toContain("min(88vw, 340px)");
     expect(appShellCss).toContain(".mobileDrawerBackdrop");
-    expect(toolbarCss).toContain('topbar-preview-rail-btn');
-    expect(detailCss).toContain('preview-rail-shell');
+    expect(appShellCss).toContain(".topBannerStack:empty + .mainRoutePane [data-window-drag]");
+    expect(appShellCss).toContain('group-frosted-header');
+    expect(appShellCss).toContain('critical-announcement-banner');
+    expect(appShellCss).not.toContain(".topBannerStack:not(:empty) + .mainRoutePane [data-window-drag]");
+    expect(toolbarCss).toContain("topbar-preview-rail-btn");
+    expect(detailCss).toContain("preview-rail-shell");
     expect(detailCss).toContain("safe-area-inset-bottom");
     expect(previewRailCss).toContain("min-width: 768px");
     expect(composerCss).toContain("safe-area-inset-bottom");
+
+    // P1-2: narrow 36px icon-only sendButton must live in @container (max-width: 520px)
+    // placed AFTER @media (max-width: 720px), not forced across 545-767px landscape viewports.
+    const media720Idx = composerCss.indexOf("@media (max-width: 720px)");
+    const container520Idx = composerCss.lastIndexOf("@container hermes-composer (max-width: 520px)");
+    const media768Idx = composerCss.indexOf("@media not all and (min-width: 768px)");
+    expect(media720Idx).toBeGreaterThan(-1);
+    expect(container520Idx).toBeGreaterThan(media720Idx);
+    expect(media768Idx).toBeGreaterThan(-1);
+    const media768Block = composerCss.slice(media768Idx);
+    expect(media768Block).not.toMatch(/\.sendButton\s*\{/);
+  });
+
+  it("P1-1: aligns JS media query with CSS (< 768px) across subpixel 767.5px / 768px boundaries and degrades safely when matchMedia is absent or stubbed", () => {
+    expect(MOBILE_VIEWPORT_MEDIA_QUERY).toBe("not all and (min-width: 768px)");
+
+    // 1. Subpixel 767.5px matches mobile; 768px switches cleanly to desktop
+    viewport = installViewportMock(767.5);
+    expect(readIsMobileViewport()).toBe(true);
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/tasks/session-1"]}>
+          <AppShell>
+            <div>正文</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+    expect(store.get(isMobileViewportAtom)).toBe(true);
+    expect(screen.getByTestId("app-shell").getAttribute("data-mobile-viewport")).toBe("true");
+
+    act(() => {
+      viewport!.setWidth(768);
+    });
+    expect(store.get(isMobileViewportAtom)).toBe(false);
+    expect(screen.getByTestId("app-shell").getAttribute("data-mobile-viewport")).toBeNull();
+    cleanup();
+    viewport.restore();
+    viewport = null;
+
+    // 2. Missing window.matchMedia degrades safely to desktop
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    try {
+      expect(readIsMobileViewport()).toBe(false);
+      const fallbackStore = createStore();
+      render(
+        <JotaiProvider store={fallbackStore}>
+          <MemoryRouter initialEntries={["/"]}>
+            <AppShell>
+              <div>正文</div>
+            </AppShell>
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+      expect(fallbackStore.get(isMobileViewportAtom)).toBe(false);
+      expect(screen.getByTestId("app-shell").getAttribute("data-sidebar-visible")).toBe("true");
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+
+    // 3. Minimal jsdom stub returning { matches: false } stays desktop
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => ({ matches: false }) as unknown as MediaQueryList),
+    });
+    try {
+      expect(readIsMobileViewport()).toBe(false);
+      const stubStore = createStore();
+      render(
+        <JotaiProvider store={stubStore}>
+          <MemoryRouter initialEntries={["/"]}>
+            <AppShell>
+              <div>正文</div>
+            </AppShell>
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+      expect(stubStore.get(isMobileViewportAtom)).toBe(false);
+      expect(screen.getByTestId("app-shell").getAttribute("data-sidebar-visible")).toBe("true");
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("P2-1: toggles mobile drawer on narrow viewport via toggleSidebarCollapsedAtom / shortcut without mutating localStorage", () => {
+    viewport = installViewportMock(393);
+    const store = createStore();
+
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/tasks/session-1"]}>
+          <AppShell>
+            <div>正文</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    expect(store.get(mobileDrawerOpenAtom)).toBe(false);
+    expect(store.get(sidebarCollapsedAtom)).toBe(false);
+
+    // Direct atom toggle on mobile flips mobileDrawerOpenAtom without writing desktop key
+    act(() => {
+      store.set(toggleSidebarCollapsedAtom);
+    });
+    expect(store.get(mobileDrawerOpenAtom)).toBe(true);
+    expect(store.get(sidebarCollapsedAtom)).toBe(false);
+    expect(readUiValue<unknown>(SIDEBAR_COLLAPSED_UI_KEY, null)).toBeNull();
+
+    // Pressing Ctrl+\ / ⌘\ closes mobile drawer without mutating desktop persistence
+    act(() => {
+      fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+    });
+    expect(store.get(mobileDrawerOpenAtom)).toBe(false);
+    expect(store.get(sidebarCollapsedAtom)).toBe(false);
+    expect(readUiValue<unknown>(SIDEBAR_COLLAPSED_UI_KEY, null)).toBeNull();
+  });
+
+  it("P2-2: supports legacy Safari addListener/removeListener cleanup, preserves drawer during portal menu/dialog interactions, and blurs focus inside drawer on close", () => {
+    // 1. Legacy Safari MediaQueryList (addListener / removeListener only)
+    const originalMatchMedia = window.matchMedia;
+    let legacyMatches = true;
+    const legacyListeners = new Set<() => void>();
+    const addListener = vi.fn((cb: () => void) => {
+      legacyListeners.add(cb);
+    });
+    const removeListener = vi.fn((cb: () => void) => {
+      legacyListeners.delete(cb);
+    });
+
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => ({
+        media: MOBILE_VIEWPORT_MEDIA_QUERY,
+        get matches() {
+          return legacyMatches;
+        },
+        addListener,
+        removeListener,
+      })) as unknown as typeof window.matchMedia,
+    });
+
+    try {
+      const store = createStore();
+      const { unmount } = render(
+        <JotaiProvider store={store}>
+          <MemoryRouter initialEntries={["/tasks/session-1"]}>
+            <AppShell>
+              <div>正文</div>
+            </AppShell>
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+
+      expect(addListener).toHaveBeenCalledTimes(1);
+      expect(store.get(isMobileViewportAtom)).toBe(true);
+
+      // Open drawer and focus a button inside #app-sidebar
+      const triggerBtn = screen.getByTestId("mobile-drawer-trigger-wrap").querySelector("button")!;
+      fireEvent.click(triggerBtn);
+      expect(store.get(mobileDrawerOpenAtom)).toBe(true);
+
+      const sidebarSlot = document.getElementById("app-sidebar")!;
+      const sidebarBtn = screen.getByTestId("mock-nav-session");
+      sidebarBtn.focus();
+      expect(document.activeElement).toBe(sidebarBtn);
+
+      // 2. While a modal dialog is open, Escape must NOT dismiss the mobile drawer underneath
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      document.body.appendChild(dialog);
+      try {
+        act(() => {
+          fireEvent.keyDown(window, { key: "Escape" });
+        });
+        expect(store.get(mobileDrawerOpenAtom)).toBe(true);
+      } finally {
+        dialog.remove();
+      }
+
+      // 3. While a floating portal menu is open, clicking the portal item or tapping backdrop
+      // (pointerDown while menu open -> Radix dismisses menu -> click) must NOT close the drawer
+      const menu = document.createElement("div");
+      menu.setAttribute("role", "menu");
+      const menuItem = document.createElement("button");
+      menu.appendChild(menuItem);
+      document.body.appendChild(menu);
+      try {
+        fireEvent.click(menuItem);
+        expect(store.get(mobileDrawerOpenAtom)).toBe(true);
+
+        const backdrop = screen.getByTestId("mobile-drawer-backdrop");
+        fireEvent.pointerDown(backdrop);
+        // Simulate Radix closing the floating menu between pointerdown and click
+        menu.remove();
+        fireEvent.click(backdrop);
+        expect(store.get(mobileDrawerOpenAtom)).toBe(true);
+      } finally {
+        menu.remove();
+      }
+
+      // 4. Subsequent backdrop tap with no floating menu closes drawer and blurs residual sidebar focus
+      const backdrop = screen.getByTestId("mobile-drawer-backdrop");
+      fireEvent.pointerDown(backdrop);
+      fireEvent.click(backdrop);
+      expect(store.get(mobileDrawerOpenAtom)).toBe(false);
+      expect(sidebarSlot.contains(document.activeElement)).toBe(false);
+
+      // 5. Legacy listener responds to viewport change and cleans up on unmount
+      act(() => {
+        legacyMatches = false;
+        for (const cb of legacyListeners) cb();
+      });
+      expect(store.get(isMobileViewportAtom)).toBe(false);
+
+      unmount();
+      expect(removeListener).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });
