@@ -5,7 +5,15 @@ import { getDefaultStore } from "jotai";
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DragCancelEvent, DragEndEvent, DragStartEvent } from "@dnd-kit/core";
+import type {
+  AutoScrollOptions,
+  ClientRect,
+  DragCancelEvent,
+  DragEndEvent,
+  DragStartEvent,
+  Modifiers,
+} from "@dnd-kit/core";
+import type { Transform } from "@dnd-kit/utilities";
 import { groupRoomsSnapshotAtom, groupRoomSummariesAtom } from "@/stores/group-chat-ui";
 import {
   __resetRailNavOrderForTests,
@@ -28,6 +36,9 @@ const railState = vi.hoisted(() => ({
   lastDndOnDragStart: null as null | ((event: DragStartEvent) => void),
   lastDndOnDragEnd: null as null | ((event: DragEndEvent) => void),
   lastDndOnDragCancel: null as null | ((event: DragCancelEvent) => void),
+  lastDndModifiers: null as null | Modifiers,
+  lastDndAutoScroll: null as null | boolean | AutoScrollOptions,
+  sortableTransformById: {} as Record<string, Transform | null>,
 }));
 
 vi.mock("@dnd-kit/core", async () => {
@@ -38,7 +49,24 @@ vi.mock("@dnd-kit/core", async () => {
       railState.lastDndOnDragStart = props.onDragStart ?? null;
       railState.lastDndOnDragEnd = props.onDragEnd ?? null;
       railState.lastDndOnDragCancel = props.onDragCancel ?? null;
+      railState.lastDndModifiers = props.modifiers ?? null;
+      railState.lastDndAutoScroll = props.autoScroll ?? null;
       return <actual.DndContext {...props} />;
+    },
+  };
+});
+
+vi.mock("@dnd-kit/sortable", async () => {
+  const actual = await vi.importActual<typeof import("@dnd-kit/sortable")>("@dnd-kit/sortable");
+  return {
+    ...actual,
+    useSortable: (args: Parameters<typeof actual.useSortable>[0]) => {
+      const result = actual.useSortable(args);
+      const key = String(args.id);
+      if (Object.prototype.hasOwnProperty.call(railState.sortableTransformById, key)) {
+        return { ...result, transform: railState.sortableTransformById[key] };
+      }
+      return result;
     },
   };
 });
@@ -68,7 +96,7 @@ vi.mock("@/lib/route-preload", () => ({
   preloadRoute: (path: string) => railState.preloadRoute(path),
 }));
 
-import { WorkbenchRailNav } from "./workbench-rail-nav";
+import { WorkbenchRailNav, restrictRailDragToVerticalAxis } from "./workbench-rail-nav";
 
 function StateProbe() {
   const location = useLocation();
@@ -108,6 +136,9 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     railState.lastDndOnDragStart = null;
     railState.lastDndOnDragEnd = null;
     railState.lastDndOnDragCancel = null;
+    railState.lastDndModifiers = null;
+    railState.lastDndAutoScroll = null;
+    railState.sortableTransformById = {};
   });
 
   afterEach(() => {
@@ -448,6 +479,9 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(mainCss).toContain("color-mix(in srgb, var(--h-sidebar-fg-active) 7%, transparent)");
     expect(mainCss).toContain("@media (max-height: 736px)");
     expect(mainCss).not.toContain('[data-icon-anim^="shortcut:"]');
+    const railPrimaryBlock = mainCss.match(/\.railPrimary\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(railPrimaryBlock).toContain("overflow-x: hidden;");
+    expect(railPrimaryBlock).toContain("overflow-y: auto;");
 
     for (const rel of cssFiles) {
       const css = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
@@ -527,5 +561,103 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(screen.getByTestId("rail-groups-live-dot").dataset.tone).toBe("working");
     act(() => store.set(groupRoomsSnapshotAtom, [{ ...room, disbanded_at: 42 }]));
     expect(screen.queryByTestId("rail-groups-live-dot")).toBeNull();
+  });
+
+  it("restricts rail drag to the vertical axis within rail bounds and disables horizontal auto-scroll", () => {
+    renderRail("/");
+
+    expect(railState.lastDndModifiers).toEqual([restrictRailDragToVerticalAxis]);
+    expect(railState.lastDndAutoScroll).toMatchObject({
+      threshold: { x: 0, y: 0.2 },
+    });
+
+    const modifier = railState.lastDndModifiers![0];
+    const railRect: ClientRect = {
+      top: 40,
+      bottom: 640,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 600,
+    };
+    const slotRect: ClientRect = {
+      top: 300,
+      bottom: 348,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 48,
+    };
+    const baseArgs = {
+      activatorEvent: null,
+      active: null,
+      activeNodeRect: slotRect,
+      draggingNodeRect: slotRect,
+      containerNodeRect: slotRect,
+      over: null,
+      overlayNodeRect: null,
+      scrollableAncestors: [],
+      scrollableAncestorRects: [railRect],
+      windowRect: null,
+    };
+
+    // Diagonal right + down drag strictly zeros x while preserving in-bounds y
+    expect(
+      modifier({
+        ...baseArgs,
+        transform: { x: 120, y: 36, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 36, scaleX: 1, scaleY: 1 });
+
+    // Clamps y to the top and bottom bounds of the rail navigation container
+    expect(
+      modifier({
+        ...baseArgs,
+        transform: { x: -180, y: -500, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: -260, scaleX: 1, scaleY: 1 });
+
+    expect(
+      modifier({
+        ...baseArgs,
+        transform: { x: 160, y: 500, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 292, scaleX: 1, scaleY: 1 });
+
+    // Falls back to containerNodeRect when scrollableAncestorRects is empty, and keeps x=0 with null rects
+    expect(
+      modifier({
+        ...baseArgs,
+        scrollableAncestorRects: [],
+        containerNodeRect: railRect,
+        transform: { x: 120, y: 500, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 292, scaleX: 1, scaleY: 1 });
+
+    expect(
+      modifier({
+        ...baseArgs,
+        draggingNodeRect: null,
+        scrollableAncestorRects: [],
+        containerNodeRect: null,
+        transform: { x: 120, y: 36, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 36, scaleX: 1, scaleY: 1 });
+  });
+
+  it("defensively clamps SortableRailButton transform x to 0 while preserving vertical y offset", () => {
+    railState.sortableTransformById["shortcut:im"] = {
+      x: 120,
+      y: 36,
+      scaleX: 1,
+      scaleY: 1,
+    };
+
+    renderRail("/");
+
+    const imButton = screen.getByRole("button", { name: "消息" });
+    const itemWrap = imButton.parentElement as HTMLElement;
+    expect(itemWrap.style.transform).toContain("translate3d(0px, 36px, 0)");
+    expect(itemWrap.style.transform).not.toContain("120px");
   });
 });

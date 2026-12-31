@@ -20,9 +20,12 @@ import {
   closestCenter,
   useSensor,
   useSensors,
+  type AutoScrollOptions,
   type DragCancelEvent,
   type DragEndEvent,
   type DragStartEvent,
+  type Modifier,
+  type Modifiers,
 } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -204,6 +207,29 @@ function useRailIconMotion(
   return { animating, trigger, onAnimationEnd };
 }
 
+export const restrictRailDragToVerticalAxis: Modifier = ({
+  transform,
+  draggingNodeRect,
+  scrollableAncestorRects,
+  containerNodeRect,
+}) => {
+  const bounds = scrollableAncestorRects[0] ?? containerNodeRect;
+  let y = transform.y;
+  if (draggingNodeRect && bounds) {
+    const minY = bounds.top - draggingNodeRect.top;
+    const maxY = bounds.bottom - draggingNodeRect.bottom;
+    if (minY <= maxY) y = Math.min(Math.max(y, minY), maxY);
+  }
+  return { ...transform, x: 0, y };
+};
+
+const RAIL_DND_MODIFIERS: Modifiers = [restrictRailDragToVerticalAxis];
+const RAIL_DND_AUTO_SCROLL: AutoScrollOptions = {
+  threshold: { x: 0, y: 0.2 },
+  layoutShiftCompensation: { x: false, y: true },
+  canScroll: (element) => element.tagName === "NAV",
+};
+
 export interface WorkbenchRailNavProps {
   activeRailView: WorkbenchRailView;
   liveCount?: number;
@@ -242,17 +268,9 @@ function SortableRailButton({
   onPreload,
   onCancelPreload,
 }: SortableRailButtonProps) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: item.id });
-
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
   const style = {
-    transform: CSS.Transform.toString(transform),
+    transform: CSS.Transform.toString(transform ? { ...transform, x: 0 } : null),
     transition,
   };
 
@@ -323,26 +341,13 @@ function SortableRailButton({
           {item.label}
         </span>
         {item.id === "chats" && liveCount > 0 ? (
-          <span
-            className={s.railLiveDot}
-            data-testid="rail-chats-live-dot"
-            aria-hidden="true"
-          />
+          <span className={s.railLiveDot} data-testid="rail-chats-live-dot" aria-hidden="true" />
         ) : null}
         {item.id === "agents" && agentLiveCount > 0 ? (
-          <span
-            className={s.railLiveDot}
-            data-testid="rail-agents-live-dot"
-            aria-hidden="true"
-          />
+          <span className={s.railLiveDot} data-testid="rail-agents-live-dot" aria-hidden="true" />
         ) : null}
         {item.id === "groups" && groupDotTone ? (
-          <span
-            className={s.railLiveDot}
-            data-tone={groupDotTone}
-            data-testid="rail-groups-live-dot"
-            aria-hidden="true"
-          />
+          <span className={s.railLiveDot} data-tone={groupDotTone} data-testid="rail-groups-live-dot" aria-hidden="true" />
         ) : null}
         {showPendingMemoryBadge && pendingMemoryCount > 0 ? (
           <span
@@ -355,12 +360,7 @@ function SortableRailButton({
           </span>
         ) : null}
         {item.id === "advanced" && advancedStatusDot ? (
-          <span
-            className={s.kernelStatusDot}
-            data-testid="rail-advanced-status-dot"
-            data-tone={advancedStatusDot.tone}
-            aria-hidden="true"
-          />
+          <span className={s.kernelStatusDot} data-testid="rail-advanced-status-dot" data-tone={advancedStatusDot.tone} aria-hidden="true" />
         ) : null}
       </button>
     </div>
@@ -700,6 +700,8 @@ export function WorkbenchRailNav({
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
+        modifiers={RAIL_DND_MODIFIERS}
+        autoScroll={RAIL_DND_AUTO_SCROLL}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
         onDragCancel={handleDragCancel}
