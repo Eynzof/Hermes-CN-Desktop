@@ -63,19 +63,20 @@ fn credential_dir(path: &Path) -> bool {
     })
 }
 
+fn local_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(
+        prefix.kind(),std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+    )) {
+        return false;
+    }
+    path.is_absolute()
+        && !credential_dir(path)
+        && !path.to_string_lossy().chars().any(char::is_control)
+}
+
 pub(crate) fn canonical_root(path: &Path) -> AppResult<PathBuf> {
-    let allowed = |p: &Path| {
-        #[cfg(windows)]
-        if !matches!(p.components().next(), Some(Component::Prefix(prefix)) if matches!(
-            prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-        )) {
-            return false;
-        }
-        p.is_absolute()
-            && p.parent().is_some()
-            && !credential_dir(p)
-            && !p.to_string_lossy().chars().any(char::is_control)
-    };
+    let allowed = |p: &Path| local_path(p) && p.parent().is_some();
     if !allowed(path) {
         return Err(denied());
     }
@@ -123,6 +124,9 @@ impl WorkspaceRoot {
         }
         if !name.is_absolute() {
             return resolve_within_root_strict(self, &normalize_relative(input));
+        }
+        if !local_path(name) {
+            return Err(denied());
         }
         // Absolute paths from the browser may use /var vs /private/var or the
         // non-verbatim Windows drive spelling. Never use them as a boundary.
@@ -251,19 +255,11 @@ pub(crate) fn identity(file: &File) -> std::io::Result<(u64, u64)> {
 
 /// For a native picker selection or a magic-checked media read, grant just one file.
 pub(crate) fn single_file(path: &Path, private: &[PathBuf]) -> AppResult<VerifiedFile> {
-    if !path.is_absolute()
-        || credential_dir(path)
-        || path.components().any(|c| c == Component::ParentDir)
-    {
-        return Err(denied());
-    }
-    #[cfg(windows)]
-    if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
-    {
+    if !local_path(path) || path.components().any(|c| c == Component::ParentDir) {
         return Err(denied());
     }
     let real = path.canonicalize().map_err(|_| denied())?;
-    if credential_dir(&real)
+    if !local_path(&real)
         || !real
             .file_name()
             .and_then(|n| n.to_str())

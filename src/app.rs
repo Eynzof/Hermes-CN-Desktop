@@ -732,7 +732,7 @@ pub fn run_with_extensions(
         .on_webview_event(|webview, event| {
             if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 if webview.label() == tray::MAIN_WINDOW_LABEL {
-                    let _ = crate::capability_registry::grant_attachments(&webview.state::<AppState>(), paths);
+                    let _ = crate::capability_registry::grant_attachments(&webview.state::<AppState>(), None, paths);
                 }
             }
         })
@@ -740,7 +740,7 @@ pub fn run_with_extensions(
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
                 if window.label() == tray::MAIN_WINDOW_LABEL =>
             {
-                let _ = crate::capability_registry::grant_attachments(&window.state::<AppState>(), paths);
+                let _ = crate::capability_registry::grant_attachments(&window.state::<AppState>(), None, paths);
             }
             tauri::WindowEvent::CloseRequested { api, .. }
                 if window.label() == tray::MAIN_WINDOW_LABEL

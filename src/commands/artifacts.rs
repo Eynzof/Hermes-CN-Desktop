@@ -272,6 +272,58 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
+    #[tokio::test]
+    async fn only_authenticated_artifact_versions_receive_grants() {
+        use tauri::Manager;
+        use wiremock::{
+            matchers::{header, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let core = MockServer::start().await;
+        Mock::given(path("/api/artifacts/demo/versions"))
+            .and(query_param("profile", "default"))
+            .and(header("authorization", "Bearer fixture"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "slug":"demo","versions":[{"version":3}]
+            })))
+            .expect(2)
+            .mount(&core)
+            .await;
+        let app = tauri::test::mock_app();
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.preview_sandbox =
+                Some(crate::preview_sandbox::PreviewSandboxHandle::dummy_for_tests(false));
+            inner.connection_mode = crate::connection::ConnectionMode::Local;
+            inner.api_base_url = core.uri();
+            inner.session_token = Some("fixture".into());
+        }
+        app.manage(state);
+        let grant = |version| {
+            grant_artifact_preview(
+                app.handle().clone(),
+                app.state(),
+                ArtifactGrant {
+                    profile: "default".into(),
+                    slug: "demo".into(),
+                    version,
+                },
+            )
+        };
+        assert!(grant(1).await.is_err());
+        let payload = serde_json::to_value(grant(3).await.unwrap()).unwrap();
+        assert_eq!(payload["profile"], "default");
+        assert_eq!(payload["version"], 3);
+        assert_eq!(payload["nonce"].as_str().unwrap().len(), 32);
+        assert!(
+            serde_json::to_value(artifact_sandbox_info(app.state()).unwrap())
+                .unwrap()
+                .get("nonce")
+                .is_none()
+        );
+    }
+
     #[test]
     fn open_artifact_in_browser_allows_only_https() {
         let valid_sandbox_url =

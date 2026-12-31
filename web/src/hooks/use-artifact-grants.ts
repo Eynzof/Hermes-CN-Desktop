@@ -1,7 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import { parseArtifactSandboxInfo, type ArtifactSandboxInfo } from "@hermes/protocol";
 import { setPreviewOrigin } from "@/lib/external-links";
-import { useProfileSwitchGeneration } from "@/lib/session-profile";
+import { isCurrentProfileGeneration, useProfileSwitchGeneration } from "@/lib/session-profile";
 import { artifactKeys } from "./use-artifacts";
 
 interface ArtifactScope {
@@ -10,14 +10,14 @@ interface ArtifactScope {
   version: number;
 }
 
-const liveGrants = new Map<string, { info: ArtifactSandboxInfo; expires: number }>();
+const liveGrants = new Map<string, { info: ArtifactSandboxInfo; expires: number; generation: number }>();
 
 /** Native grant metadata is the only source of owner and version for a copied loopback URL. */
 export function lookupArtifactGrant(url: string): ArtifactSandboxInfo | null {
   const parsed = new URL(url);
   const prefix = parsed.pathname.split("/").slice(0, 3).join("/");
   const grant = liveGrants.get(parsed.origin + prefix);
-  return grant && grant.expires > Date.now() ? grant.info : null;
+  return grant && isCurrentProfileGeneration(grant.generation) && grant.expires > Date.now() ? grant.info : null;
 }
 
 export function useArtifactGrants(scopes: ArtifactScope[]) {
@@ -36,7 +36,7 @@ export function useArtifactGrants(scopes: ArtifactScope[]) {
         setPreviewOrigin(info.baseUrl);
         const key = info.baseUrl + "/p/" + info.nonce;
         liveGrants.delete(key);
-        liveGrants.set(key, { info, expires: Date.now() + 300_000 });
+        liveGrants.set(key, { info, generation, expires: Date.now() + 300_000 });
         if (liveGrants.size > 512) liveGrants.delete(liveGrants.keys().next().value!);
         return info;
       },

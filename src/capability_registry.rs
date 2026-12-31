@@ -195,9 +195,13 @@ impl AttachmentRegistry {
 // Only native selection callbacks call this. No corresponding IPC command.
 pub(crate) fn grant_attachments(
     state: &AppState,
+    selection_epoch: Option<Epoch>,
     paths: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> AppResult<()> {
     let (handle, epoch) = context(state)?;
+    if selection_epoch.is_some_and(|selected| selected != epoch) {
+        return Err(denied());
+    }
     let private = private_dirs(state)?;
     for path in paths.into_iter().take(128) {
         // Directories and unreadable entries do not cancel the other selections.
@@ -209,8 +213,7 @@ pub(crate) fn grant_attachments(
     Ok(())
 }
 
-/// An ephemeral display-only grant. Only signed-off image formats can leave
-/// this path; arbitrary attachments and workspace bytes have distinct APIs.
+/// Ephemeral, read-only media access requires a recognized image signature.
 pub(crate) struct MediaGrant {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
@@ -232,6 +235,11 @@ impl MediaGrant {
             [0xff, 0xd8, 0xff, ..] => "image/jpeg",
             [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "image/gif",
             [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+            [b'B', b'M', ..] if bytes.len() >= 26 => "image/bmp",
+            [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => "image/tiff",
+            [0, 0, 1, 0, ..] if bytes.len() >= 22 => "image/x-icon",
+            [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f' | b's', ..] => "image/avif",
+            [_, _, _, _, b'f', b't', b'y', b'p', b'h', b'e', b'i', b'c' | b'x', ..] => "image/heic",
             _ => return Err(denied()),
         };
         Ok(Self { mime, bytes })
@@ -262,6 +270,37 @@ mod tests {
         );
         assert!(MediaGrant::checked(&path, &[d.path().into()], 1024).is_err());
     }
+    #[test]
+    fn native_selection_may_upload_remotely_but_never_change_owner() {
+        use tauri::Manager;
+        let state = AppState::new();
+        let sandbox = PreviewSandboxHandle::dummy_for_tests(false);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.preview_sandbox = Some(sandbox);
+            inner.connection_mode = crate::connection::ConnectionMode::Remote;
+        }
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let state = app.state::<AppState>();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picked.txt");
+        std::fs::write(&path, "selected").unwrap();
+        let input = || crate::commands::preview::AttachmentInput {
+            path: path.to_string_lossy().into_owned(),
+        };
+        let read = || crate::commands::preview::read_attachment_data_url(input(), state.clone());
+        assert!(read().is_err());
+        let epoch = context(&state).unwrap().1;
+        grant_attachments(&state, Some(epoch), [&path]).unwrap();
+        assert_eq!(read().unwrap(), "data:text/plain;base64,c2VsZWN0ZWQ=");
+        state.inner.lock().unwrap().profile_generation += 1;
+        assert!(read().is_err());
+        assert!(grant_attachments(&state, Some(epoch), [&path]).is_err());
+        grant_attachments(&state, None, [&path]).unwrap();
+        assert!(read().is_ok());
+    }
+
     #[test]
     fn grants_expire_and_never_cross_owners() {
         let mut reg = ArtifactGrantRegistry::default();

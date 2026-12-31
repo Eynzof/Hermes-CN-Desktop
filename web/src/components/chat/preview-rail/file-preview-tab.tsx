@@ -197,6 +197,7 @@ export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFil
   // rich previews refresh without re-subscribing the native file watcher.
   const [fileRevision, setFileRevision] = useState(0);
   const lastLoadedPathRef = useRef<string | null>(null);
+  const selection = JSON.stringify([generation, profile, persistentId, workspaceRoot, filePath]);
 
   useEffect(() => {
     if (!filePath || !workspaceRoot) {
@@ -206,8 +207,8 @@ export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFil
       return;
     }
 
-    if (lastLoadedPathRef.current !== filePath) {
-      lastLoadedPathRef.current = filePath;
+    if (lastLoadedPathRef.current !== selection) {
+      lastLoadedPathRef.current = selection;
       setPreview(null);
       setLoadError(null);
     }
@@ -226,7 +227,8 @@ export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFil
         return;
       }
       setLoading(true);
-      registration.then(async (workspaceGrant) => {
+      registration
+        .then(async (workspaceGrant) => {
           if (!workspaceGrant || cancelled) throw new Error("无法读取会话工作区");
           const file = await bridge.readWorkspaceFile!({ path: filePath, grant: workspaceGrant.nonce });
           return { ...file, workspaceGrant };
@@ -280,7 +282,7 @@ export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFil
       unsubscribe?.();
       if (watchId) void window.hermesDesktop?.stopPreviewFileWatch?.({ watchId });
     };
-  }, [filePath, workspaceRoot, reloadTick, persistentId, profile, generation]);
+  }, [filePath, workspaceRoot, reloadTick, persistentId, profile, selection]);
 
   if (!workspaceRoot) {
     return (
@@ -381,10 +383,10 @@ export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFil
       <div className={s.fileLower}>
         {filePath ? (
           <FileViewer
-            key={`${generation}:${profile}:${persistentId}:${filePath}`}
+            key={selection}
             path={filePath}
             workspaceRoot={workspaceRoot}
-            preview={preview}
+            preview={lastLoadedPathRef.current === selection ? preview : null}
             error={loadError}
             loading={loading}
             reloadTick={reloadTick + fileRevision}
@@ -477,7 +479,7 @@ function FileViewer({
     [preview, path],
   );
 
-  const hasWriteBridge = typeof window.hermesDesktop?.writeWorkspaceFile === "function";
+  const hasWriteBridge = Boolean(preview?.sha256 && preview.workspaceGrant) && typeof window.hermesDesktop?.writeWorkspaceFile === "function";
   const canOpenExternally = typeof window.hermesDesktop?.openWorkspacePath === "function";
   const canEdit = canEditClassification(classification, hasWriteBridge);
   const languageLabel = useMemo(() => editorLanguageLabel(path), [path]);

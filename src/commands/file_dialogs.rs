@@ -43,6 +43,7 @@ pub async fn pick_files(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<FilePickerResult> {
+    let epoch = crate::capability_registry::context(&state)?.1;
     // Native selections may also be uploaded as bytes to an attached remote.
     use tauri_plugin_dialog::DialogExt;
 
@@ -71,7 +72,7 @@ pub async fn pick_files(
     let result = rx
         .await
         .map_err(|e| AppError::Internal("无法获取所选路径，请重试".into()).with_raw(e))?;
-    crate::capability_registry::grant_attachments(&state, &result.paths)?;
+    crate::capability_registry::grant_attachments(&state, Some(epoch), &result.paths)?;
     Ok(result)
 }
 
