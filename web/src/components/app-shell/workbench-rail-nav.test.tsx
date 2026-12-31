@@ -557,6 +557,9 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(mainCss).toContain("--rail-hover-duration: 140ms;");
     expect(mainCss).toContain("color-mix(in srgb, var(--h-sidebar-fg-active) 7%, transparent)");
     expect(mainCss).toContain("@media (max-height: 736px)");
+    const shortViewportBlock =
+      mainCss.match(/@media\s*\(max-height:\s*736px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(shortViewportBlock).toContain("height: 40px;");
     expect(mainCss).not.toContain('[data-icon-anim^="shortcut:"]');
     const railPrimaryBlock = mainCss.match(/\.railPrimary\s*\{[^}]*\}/)?.[0] ?? "";
     expect(railPrimaryBlock).toContain("overflow-x: hidden;");

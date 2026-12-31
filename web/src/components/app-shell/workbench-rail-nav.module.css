@@ -675,8 +675,9 @@
   }
 
   .railBtn {
-    height: 44px;
+    height: 40px;
     padding: 0;
+    gap: 0;
   }
 }
 

@@ -76,7 +76,7 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
 
   afterEach(cleanup);
 
-  it("renders compact SettingsHero, WanderMemoryIntroCard with official URL CTA, and links setup alert to wander_memory_core config", () => {
+  it("renders single SettingsHero with inline official URL CTA (no duplicate intro card) and links setup alert to wander_memory_core config", () => {
     render(
       <MemoryRouter initialEntries={["/wiki"]}>
         <WikiRoute />
@@ -92,8 +92,11 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByRole("heading", { level: 3, name: "记忆星图（Wander Memory）" })).toBeTruthy();
-    expect(screen.getByTestId("wander-memory-intro-card")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "查看功能与性能评测" }));
+    // Never stack a duplicate WanderMemoryIntroCard under SettingsHero in embedded /wiki.
+    expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
+    const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
+    expect(ctaBtn.closest('[data-testid="wiki-route"]')).toBeTruthy();
+    fireEvent.click(ctaBtn);
     expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
     const setupLink = screen.getByRole("link", { name: "前往记忆插件配置" });
     expect(setupLink.getAttribute("href")).toBe("/memory/providers/wander_memory_core");
@@ -103,7 +106,29 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     expect(panel.textContent).toBe("个人记忆星图（Wander Memory）");
   });
 
-  it("hides setup notice when graph memory is enabled, keeps intro card in standalone mode, and forwards ?focus= deep-link", () => {
+  it("merges standalone /knowledge disabled notice and intro CTA into one compact banner without stacking two cards", () => {
+    mocks.wikiEnabled = false;
+    render(
+      <MemoryRouter initialEntries={["/knowledge"]}>
+        <WikiRoute standalone />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("wiki-route").getAttribute("data-standalone")).toBe("true");
+    expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const banner = screen.getByTestId("wiki-standalone-setup-banner");
+    expect(banner.textContent).toContain("个人记忆星图（Wander Memory）");
+    const setupLink = screen.getByRole("link", { name: "前往记忆插件配置" });
+    expect(banner.contains(setupLink)).toBe(true);
+    expect(setupLink.getAttribute("href")).toBe("/memory/providers/wander_memory_core");
+    const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
+    expect(banner.contains(ctaBtn)).toBe(true);
+    fireEvent.click(ctaBtn);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
+  });
+
+  it("releases full canvas height in enabled standalone /knowledge (no block intro card) while keeping top-bar external CTA and ?focus= deep-link", () => {
     mocks.wikiEnabled = true;
     render(
       <MemoryRouter initialEntries={["/knowledge?focus=pg_star_1"]}>
@@ -112,9 +137,16 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     );
 
     expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.getByTestId("wiki-route").getAttribute("data-standalone")).toBe("true");
-    expect(screen.getByTestId("wander-memory-intro-card")).toBeTruthy();
+    const wikiRouteEl = screen.getByTestId("wiki-route");
+    expect(wikiRouteEl.getAttribute("data-standalone")).toBe("true");
+    expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
+    expect(screen.queryByTestId("wiki-standalone-setup-banner")).toBeNull();
     expect(screen.queryByRole("link", { name: "前往记忆插件配置" })).toBeNull();
+    // Lightweight external link button lives in the top bar (outside wikiPage block flow).
+    const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
+    expect(wikiRouteEl.contains(ctaBtn)).toBe(false);
+    fireEvent.click(ctaBtn);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
     const panel = screen.getByTestId("mock-wiki-workspace-panel");
     expect(panel).toBeTruthy();
     expect(panel.getAttribute("data-initial-page")).toBe("pg_star_1");
@@ -175,5 +207,11 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     expect(wikiModuleCss).toContain("@container section-body (max-width: 720px)");
     expect(wikiModuleCss).toContain("height: 520px;");
     expect(wikiModuleCss).toContain("min-height: 480px;");
+    // Short-viewport height fallback keeps .wk-graph-stage from squishing the cold-start card into the toolbar.
+    const setupAlertBlock = wikiModuleCss.match(/\.setupAlert\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(setupAlertBlock).toContain("flex: 0 0 auto;");
+    expect(wikiModuleCss).toContain("@media (max-height: 760px)");
+    expect(wikiModuleCss).toContain("overflow-y: auto;");
+    expect(wikiModuleCss).toContain("min-height: 540px;");
   });
 });

@@ -13,6 +13,59 @@
   gap: 12px;
 }
 
+.heroActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-self: end;
+}
+
+.standaloneBanner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+}
+
+.standaloneBannerText {
+  min-width: 0;
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.standaloneBannerText strong {
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.standaloneBannerText span {
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.standaloneBannerActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.setupAlert {
+  flex: 0 0 auto;
+}
+
 .setupNotice {
   display: flex;
   align-items: center;
@@ -41,6 +94,22 @@
   border-radius: var(--h-radius-md);
   background: var(--h-bg-canvas);
   overflow: hidden;
+}
+
+@media (max-height: 760px) {
+  .wikiPage {
+    gap: 8px;
+    overflow-y: auto;
+  }
+
+  .wikiHero {
+    padding: 8px 16px;
+  }
+
+  .workspaceFrame {
+    flex: 1 0 540px;
+    min-height: 540px;
+  }
 }
 
 @container section-body (max-width: 720px) {

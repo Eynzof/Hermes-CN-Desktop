@@ -190,14 +190,36 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
   const selectedOption = (providersQuery.data?.options ?? []).find(
     (item) => item.name === selected,
   );
-  const isWikiPluginNotInstalled =
-    selected === WIKI_MEMORY_PROVIDER_ID &&
+  const isRealError = (err: unknown): boolean =>
+    Boolean(err) && !isRouteUnsupportedError(err);
+  const isWikiSelected = selected === WIKI_MEMORY_PROVIDER_ID;
+  const hasStatusRealError = isRealError(selectedStatusQuery.error);
+  const hasConfigRealError = isRealError(configQuery.error);
+  const hasProvidersRealError = isRealError(providersQuery.error);
+  const hasAnyRealError =
+    hasStatusRealError || hasConfigRealError || hasProvidersRealError;
+  const isWikiMissingFromProviders =
+    isWikiSelected &&
+    !hasAnyRealError &&
+    (Boolean(selectedOption?.missing) ||
+      (providersQuery.isSuccess &&
+        !selectedOption &&
+        !selectedStatusQuery.isLoading &&
+        !configQuery.isLoading));
+  const isWikiStatusNotInstalled =
+    isWikiSelected &&
     !selectedStatus &&
+    !hasStatusRealError &&
     (isRouteUnsupportedError(selectedStatusQuery.error) ||
-      isRouteUnsupportedError(configQuery.error) ||
-      isRouteUnsupportedError(providersQuery.error) ||
-      Boolean(selectedOption?.missing) ||
-      (providersQuery.isSuccess && !selectedOption && !selectedStatusQuery.isLoading));
+      (!hasAnyRealError && isRouteUnsupportedError(providersQuery.error)) ||
+      isWikiMissingFromProviders);
+  const isWikiConfigNotInstalled =
+    isWikiSelected &&
+    !configQuery.data &&
+    !hasConfigRealError &&
+    (isRouteUnsupportedError(configQuery.error) ||
+      (!hasAnyRealError && isRouteUnsupportedError(providersQuery.error)) ||
+      isWikiMissingFromProviders);
 
   const isSelectedWikiReady =
     selected === WIKI_MEMORY_PROVIDER_ID &&
@@ -464,7 +486,7 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
   return (
     <section className={s.backendPanel} data-view="provider">
       {providersQuery.isError && !suppressWikiProvidersError && (
-        <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error, selected)}</div>
+        <div className={s.inlineError} role="alert">记忆后端列表读取失败：{message(providersQuery.error, selected)}</div>
       )}
       <div className={s.backendDetail} data-standalone="true">
         <div className={s.detailHeader}>
@@ -530,7 +552,10 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
           provider={selected}
           status={selectedStatus}
           statusError={selectedStatusQuery.error}
-          notInstalled={isWikiPluginNotInstalled}
+          statusErrorMessage={
+            hasStatusRealError ? message(selectedStatusQuery.error, selected) : undefined
+          }
+          notInstalled={isWikiStatusNotInstalled}
           loading={selectedStatusQuery.isLoading}
           refreshing={selectedStatusQuery.isFetching}
           onRefresh={() => void selectedStatusQuery.refetch()}
@@ -543,13 +568,13 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
         <MemoryProviderConfig
           provider={selected}
           config={configQuery.data}
-          notInstalled={isWikiPluginNotInstalled}
-          hideNotInstalledNotice={isWikiPluginNotInstalled}
+          notInstalled={isWikiConfigNotInstalled}
+          hideNotInstalledNotice={isWikiStatusNotInstalled && isWikiConfigNotInstalled}
           loading={configQuery.isLoading}
           saving={saveConfig.isPending}
           setupPending={setupProvider.isPending}
           error={
-            configQuery.error && !isWikiPluginNotInstalled
+            configQuery.error && !isWikiConfigNotInstalled
               ? message(configQuery.error, selected)
               : undefined
           }

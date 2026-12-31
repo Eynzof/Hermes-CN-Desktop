@@ -153,7 +153,11 @@ export function MemoryProviderConfig({
         </div>
       );
     }
-    return <div className={s.inlineError}>配置读取失败。</div>;
+    return (
+      <div className={s.inlineError} role="alert" data-testid="memory-config-error">
+        {error ? `配置读取失败：${error}` : "配置读取失败。"}
+      </div>
+    );
   }
 
   return (
@@ -179,7 +183,7 @@ export function MemoryProviderConfig({
         </details>
       )}
 
-      {error && <div className={s.inlineError}>{error}</div>}
+      {error && <div className={s.inlineError} role="alert">{error}</div>}
       {saved && <div className={s.savedNotice}>已保存并检测完毕，确认能连上后就可以设为当前使用。</div>}
 
       <div className={s.configActions}>
