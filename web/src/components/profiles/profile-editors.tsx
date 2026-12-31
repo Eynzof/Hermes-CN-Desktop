@@ -9,6 +9,7 @@ import {
   useUpdateProfileDescription,
 } from "@/hooks/use-profiles";
 import { detachFollowDefaultModel } from "@/lib/bots/default-chief-of-staff";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { SoulWorkbench } from "@/components/persona/soul-workbench";
 import { useSoulEditor } from "@/hooks/use-soul-editor";
 import { ProfileDialogShell } from "./profile-dialog-shell";
@@ -21,7 +22,10 @@ import {
 import s from "./profiles.module.css";
 
 function errText(err: unknown): string {
-  return err instanceof Error ? err.message : "操作失败";
+  return classifyOperationError(err, {
+    domain: "operation",
+    fallbackTitle: "操作失败，请稍后重试",
+  }).title;
 }
 
 // ── 改模型 ───────────────────────────────────────────────────

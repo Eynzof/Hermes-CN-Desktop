@@ -21,6 +21,7 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useLocalGatewaysDiscovery } from "@/hooks/use-local-gateways";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
+import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
 import {
   buildEnvKeyConfigUpdate,
   buildLocalGatewayConfigUpdate,
@@ -136,7 +137,7 @@ function LocalDiscoveryContent({
     } catch (error) {
       setFeedback({
         tone: "danger",
-        message: error instanceof Error ? error.message : "接入本机网关失败，请重试。",
+        message: formatOperationError(error, "接入本地模型服务", "connection"),
       });
     } finally {
       setBusyKey(null);
@@ -146,7 +147,7 @@ function LocalDiscoveryContent({
   const handleImportEnvKey = async (item: DiscoveredEnvKey) => {
     setFeedback(null);
     if (!backendReady || !config) {
-      setFeedback({ tone: "danger", message: "本地引擎尚未就绪，请稍候再试。" });
+      setFeedback({ tone: "danger", message: "内置内核尚未就绪，请稍候再试。" });
       return;
     }
     const reader = window.hermesDesktop?.importAllowlistedEnvKey;
@@ -195,7 +196,10 @@ function LocalDiscoveryContent({
     } catch (error) {
       setFeedback({
         tone: "danger",
-        message: error instanceof Error ? error.message : `导入 ${item.envVar} 失败，请重试。`,
+        message: classifyOperationError(error, {
+          domain: "operation",
+          action: `导入 ${item.envVar}`,
+        }).title,
       });
     } finally {
       setBusyKey(null);

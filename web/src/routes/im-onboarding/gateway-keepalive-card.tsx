@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { Link } from "react-router-dom";
 import { AiTurboIcon, NavExternalIcon } from "@hermes/icons";
 import { Switch } from "@hermes/shared-ui";
@@ -101,7 +102,7 @@ export function GatewayKeepaliveCard({ platform }: { platform: ImOnboardingPlatf
     } catch (error) {
       setNotice({
         tone: "error",
-        text: error instanceof Error ? error.message : String(error),
+        text: formatOperationError(error, "保存后台设置"),
       });
     }
   };
@@ -119,7 +120,7 @@ export function GatewayKeepaliveCard({ platform }: { platform: ImOnboardingPlatf
     } catch (error) {
       setNotice({
         tone: "error",
-        text: error instanceof Error ? error.message : String(error),
+        text: formatOperationError(error, "唤醒重连", "connection"),
       });
     }
   };

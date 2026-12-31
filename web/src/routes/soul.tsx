@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { Link, useSearchParams } from "react-router-dom";
 import { CtrlCloseIcon, ImRefreshIcon } from "@hermes/icons";
 import { Alert, Button, LoadingState } from "@hermes/shared-ui";
@@ -54,8 +55,7 @@ export function SoulRoute() {
   }, [profile]);
 
   const error = soulQuery.error;
-  const rawError = error instanceof Error ? error.message : error ? String(error) : null;
-  const errorMessage = rawError ? sanitizeSoulCopy(rawError) : null;
+  const errorMessage = error ? sanitizeSoulCopy(formatOperationError(error, "加载人格配置")) : null;
 
   const presets = editor.index?.presets ?? [];
   const versions = editor.index?.versions ?? [];

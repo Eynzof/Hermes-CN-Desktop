@@ -11,6 +11,7 @@ import {
   toWorkspaceRelativePath,
   type TabularPreviewResult,
 } from "@/lib/desktop-preview-bridge";
+import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./tabular-preview.module.css";
 
 export interface TabularPreviewProps {
@@ -101,7 +102,7 @@ export function TabularPreview({
       .catch((err) => {
         if (cancelled) return;
         setData(null);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(formatOperationError(err, "解析表格文件"));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

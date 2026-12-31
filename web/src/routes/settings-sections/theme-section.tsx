@@ -1,4 +1,5 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useAtom } from "jotai";
 import { CtrlCloseIcon, DocUploadIcon } from "@hermes/icons";
 import { useTheme, type ThemeConfig } from "@hermes/shared-ui";
@@ -62,7 +63,7 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
       }
       setAssistantAvatarDataUrl(dataUrl);
     } catch (error) {
-      setAssistantProfileError(error instanceof Error ? error.message : "读取头像失败");
+      setAssistantProfileError(formatOperationError(error, "读取头像"));
     } finally {
       if (avatarInputRef.current) avatarInputRef.current.value = "";
     }

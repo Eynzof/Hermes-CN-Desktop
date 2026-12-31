@@ -5,6 +5,7 @@ import {
   RollbackSessionDiffResult,
 } from "@hermes/protocol";
 import { GatewayRpcError, getGatewayClient } from "@/lib/gateway-client";
+import { isHttpStatus } from "@/lib/http-error";
 import { parseGatewayResult } from "@/lib/gateway-result";
 import { ensureGatewayRuntime } from "@/lib/gateway-runtime";
 import { wireProfile } from "@/lib/session-profile";
@@ -40,7 +41,8 @@ function errorText(error: unknown): string {
 /** True when the backend does not expose the rollback RPC method at all. */
 export function isRollbackUnsupportedError(error: unknown): boolean {
   if (error instanceof GatewayRpcError && error.code === -32601) return true;
-  return /method not found|unknown method|-32601|not implemented|HTTP 404|HTTP 501/i.test(errorText(error));
+  if (isHttpStatus(error, 404, 501)) return true;
+  return /method not found|unknown method|-32601|not implemented/i.test(errorText(error));
 }
 
 /** True when `rollback.list` rejected P-190 `undo_since` / `undo_message_id` params on an older Core. */

@@ -21,6 +21,7 @@ import {
   explainTelegramFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { runtime } from "@/lib/runtime";
+import { isHttpStatus } from "@/lib/http-error";
 import { withProfileQuery } from "@/lib/session-profile";
 import { deleteJSON, putJSON } from "@/lib/transport";
 import {
@@ -121,7 +122,7 @@ async function deleteEnvIgnore404Fenced(
     );
   } catch (error) {
     if (isFenceAbortError(error)) throw makeStaleAbortError();
-    if (!/^HTTP\s+404\b/i.test(textFromError(error) ?? "")) throw error;
+    if (!isHttpStatus(error, 404)) throw error;
   }
 }
 

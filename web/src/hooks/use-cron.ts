@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { isHttpStatus } from "@/lib/http-error";
 import { fetchJSON, postJSON, putJSON, deleteJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { runtime } from "@/lib/runtime";
@@ -276,7 +277,7 @@ export function useCronAction({ followUp = false } = {}) {
 // compatibility mode. Match transport's HTTP status, never one in a 5xx body.
 export function isMissingCronEndpoint(error: unknown): boolean {
   if (!(error instanceof Error) || isAbortError(error)) return false;
-  return /^HTTP (404|405)\b/.test(error.message)
+  return isHttpStatus(error, 404, 405)
     && !/job not found|profile .*does not exist|profile not found|unknown profile/i.test(error.message);
 }
 

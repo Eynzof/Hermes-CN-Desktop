@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { httpErrorDetailOf, isRouteUnsupportedError } from "@/lib/http-error";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { recordFeatureUsed, setFeatureConfigured } from "@/lib/telemetry-features";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
@@ -37,28 +38,15 @@ export function pluginApiPath(name: string): string {
 
 /** True when an older external Core does not expose the plugin dashboard endpoints. */
 export function isUnsupportedPluginEndpointError(error: unknown): boolean {
-  return error instanceof Error && /^HTTP (404|405|501):/.test(error.message);
+  return isRouteUnsupportedError(error);
 }
 
-/** Parse FastAPI `HTTP <status>: {"detail":"..."}` errors into plain display text. */
+/** Parse FastAPI HTTP errors into plain display text. */
 export function extractPluginErrorDetail(error: unknown): string {
+  const detail = httpErrorDetailOf(error);
+  if (detail) return detail;
   if (!(error instanceof Error)) return String(error ?? "操作失败");
-  const raw = error.message || "操作失败";
-  const match = raw.match(/^HTTP\s+\d+:\s*([\s\S]*)$/);
-  if (!match) return raw;
-  const body = match[1].trim();
-  if (!body) return raw;
-  try {
-    const parsed: unknown = JSON.parse(body);
-    if (parsed && typeof parsed === "object") {
-      const record = parsed as Record<string, unknown>;
-      if (typeof record.detail === "string" && record.detail.trim()) return record.detail.trim();
-      if (typeof record.error === "string" && record.error.trim()) return record.error.trim();
-    }
-  } catch {
-    // Non-JSON response body: return as-is.
-  }
-  return body;
+  return error.message || "操作失败";
 }
 
 export interface DetectedHttpScanBlock {

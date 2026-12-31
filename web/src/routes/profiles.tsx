@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import type { ProfileSummary } from "@hermes/protocol";
@@ -183,7 +184,7 @@ export function ProfilesRoute() {
       },
       onError: (error) => {
         setDialog(null);
-        setSwitchError(error.message || "切换档案失败，请重试。");
+        setSwitchError(formatOperationError(error, "切换档案"));
       },
     });
   };

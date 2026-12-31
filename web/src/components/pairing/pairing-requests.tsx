@@ -7,6 +7,7 @@ import {
   useApprovePairing,
   usePairing,
 } from "@/hooks/use-pairing";
+import { isHttpStatus } from "@/lib/http-error";
 import { runtime } from "@/lib/runtime";
 import {
   captureWriteFence,
@@ -33,7 +34,7 @@ export function approveErrorText(error: Error, platform: string): string {
   if (error instanceof ReloadRefusedError) {
     return `没能允许：现在连着的 Hermes 不让桌面端更新名单，它多半不是由桌面端启动的。请对方把配对码发给你，再在启动它的那台电脑的终端里执行：hermes pairing approve ${platform} 配对码`;
   }
-  return /HTTP 404/.test(error.message)
+  return isHttpStatus(error, 404)
     ? "这条申请已经过期（申请 1 小时内有效）。请对方再发一条消息，会重新出现在这里。"
     : "没能允许，请稍后再试。如果一直不行，重启 Hermes 后再点。";
 }

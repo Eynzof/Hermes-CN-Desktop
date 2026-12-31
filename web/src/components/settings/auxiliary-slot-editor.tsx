@@ -22,6 +22,7 @@ import {
   subscribeAuxiliaryProfileBusy,
 } from "@/lib/auxiliary-config";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { activeProfileAtom } from "@/stores/ui";
 import { ModelCombobox } from "@/components/settings/model-combobox";
 import type { AuxiliaryTaskForm, AuxiliaryTaskId } from "@/routes/settings-models-constants";
@@ -244,7 +245,7 @@ function AuxiliarySlotEditorInner({
       onSaved?.();
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setError(err instanceof Error ? err.message : String(err || "保存失败"));
+      setError(formatOperationError(err, "保存配置"));
     }
   };
 
@@ -333,7 +334,7 @@ function AuxiliarySlotEditorInner({
       onSaved?.();
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setError(err instanceof Error ? err.message : String(err || "重置失败"));
+      setError(formatOperationError(err, "重置配置"));
     }
   };
 

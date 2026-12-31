@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
@@ -246,7 +247,7 @@ export function WebSearchRoute() {
           : `已将正文提取切换为 ${providerName}`,
       );
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "切换后端失败");
+      setActionError(formatOperationError(err, "切换联网检索后端"));
     }
   };
 
@@ -256,7 +257,7 @@ export function WebSearchRoute() {
       await patchConfig.mutateAsync({ web: { [key]: value } });
       setActionSaved("网页高级参数已保存");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "保存失败");
+      setActionError(formatOperationError(err, "保存网页高级参数"));
     }
   };
 

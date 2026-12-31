@@ -12,6 +12,7 @@ import {
   type LinkMetadata,
 } from "@/lib/composer-url";
 import { isImeComposingEvent } from "@/lib/shortcut-registry";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { downloadExternalImageFile } from "@/lib/transport";
 import s from "./url-dialog.module.css";
 
@@ -110,7 +111,7 @@ export function UrlDialog({
     try {
       await onAttachImage(imageCandidate);
     } catch (error) {
-      setAttachError(error instanceof Error ? error.message : String(error || "添加图片失败"));
+      setAttachError(formatOperationError(error, "添加图片"));
     } finally {
       setAttachingImage(false);
     }

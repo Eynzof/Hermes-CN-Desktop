@@ -68,7 +68,8 @@ describe("CronRoute error recovery", () => {
     renderCron();
 
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("加载定时任务失败：HTTP 500: Cron service unavailable");
+    expect(alert.textContent).toContain("加载定时任务失败：服务暂时不可用，请稍后重试");
+    expect(alert.textContent).not.toContain("HTTP 500");
     expect(screen.queryByText(/0 个任务 · 0 个运行中/)).toBeNull();
 
     const retryBtn = screen.getByRole("button", { name: "重试" });

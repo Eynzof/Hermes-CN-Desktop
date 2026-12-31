@@ -3,6 +3,7 @@ import { Badge, Button } from "@hermes/shared-ui";
 import { CtrlCloseIcon, ModelBrandIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
 import { useSetProfileModel } from "@/hooks/use-profiles";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import {
   modelChoiceKey,
   parseModelChoiceKey,
@@ -12,7 +13,10 @@ import {
 import s from "./profile-detail-workbench.module.css";
 
 function errText(err: unknown): string {
-  return err instanceof Error ? err.message : "操作失败，请稍后重试。";
+  return classifyOperationError(err, {
+    domain: "operation",
+    fallbackTitle: "操作失败，请稍后重试",
+  }).title;
 }
 
 export interface ProfileModelSectionProps {

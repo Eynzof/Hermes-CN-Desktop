@@ -6,6 +6,7 @@ import {
   openArtifactUrlInBrowser,
   revealArtifactInFileManager,
 } from "@/hooks/use-artifacts";
+import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./artifacts.module.css";
 
 export interface PdfRendererProps {
@@ -37,7 +38,7 @@ export function PdfRenderer({
     try {
       await openArtifactUrlInBrowser(streamUrl);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "无法在系统浏览器中打开 PDF");
+      onNotice?.("error", formatOperationError(error, "在系统浏览器中打开 PDF"));
     }
   };
 
@@ -46,7 +47,7 @@ export function PdfRenderer({
     try {
       await revealArtifactInFileManager(filePath);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "无法在文件管理器中显示 PDF");
+      onNotice?.("error", formatOperationError(error, "在文件管理器中显示 PDF"));
     }
   };
 

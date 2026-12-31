@@ -20,6 +20,7 @@ import {
   saveArtifactExportFile,
 } from "@/hooks/use-artifacts";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
 import { formatBytes } from "@/lib/preview-rail";
 import s from "./artifacts.module.css";
 
@@ -157,7 +158,7 @@ export function FilesRenderer({
       const saved = await saveArtifactExportFile(name, base64, res.mime_type);
       if (saved) onNotice?.("ok", `已保存：${saved}`);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : `下载 ${file.path} 失败`);
+      onNotice?.("error", classifyOperationError(error, { domain: "operation", action: `下载 ${file.path}` }).title);
     } finally {
       setDownloadingPath(null);
     }
@@ -168,7 +169,7 @@ export function FilesRenderer({
     try {
       await revealArtifactInFileManager(filePath);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "无法在文件管理器中显示");
+      onNotice?.("error", formatOperationError(error, "在文件管理器中显示"));
     }
   };
 

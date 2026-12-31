@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useSetAtom, useStore } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -52,7 +53,7 @@ function timeAgo(ts: number | null | undefined): string {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatOperationError(error);
 }
 
 function CapacityBar({

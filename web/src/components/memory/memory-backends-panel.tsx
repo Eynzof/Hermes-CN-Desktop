@@ -16,6 +16,7 @@ import {
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { useConfirm } from "@/lib/use-confirm";
 import { activeProfileAtom } from "@/stores/ui";
 import { MemoryProviderConfig } from "./memory-provider-config";
@@ -28,7 +29,10 @@ import {
 import s from "./memory-backends.module.css";
 
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return classifyOperationError(error, {
+    domain: "operation",
+    fallbackTitle: "操作失败，请稍后重试",
+  }).title;
 }
 
 export interface MemoryBackendsPanelProps {

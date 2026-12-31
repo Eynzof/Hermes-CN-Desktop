@@ -10,6 +10,7 @@ import {
 } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { detectHostOS, type TerminalStartResult } from "@/lib/runtime";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { terminalBridge, type TerminalAttachResult } from "@/lib/terminal-bridge";
@@ -286,7 +287,7 @@ export default function TerminalWorkspace({
         .catch((err) => {
           setBannerNotice({
             tone: "error",
-            text: err instanceof Error ? err.message : String(err),
+            text: formatOperationError(err, "打开系统终端", "connection"),
           });
         });
     },

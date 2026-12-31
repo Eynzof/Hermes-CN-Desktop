@@ -20,6 +20,7 @@ import {
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { isCommunityFeaturesEnabled } from "@/lib/remote-config";
 import { explicitProfile } from "@/lib/session-profile";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { runSkillHubUninstall } from "@/lib/skill-review";
 import { categoryTranslations, translateCategory } from "@/lib/skill-translations";
 import { SkillReviewModal, type SkillReviewTarget } from "./skill-review-modal";
@@ -206,8 +207,10 @@ function CnSkillsMarketPanelScoped({
         });
       }
     } catch (error) {
-      const detail = error instanceof Error ? error.message : "请稍后重试。";
-      const formatted = `安装「${displayName}」失败：${detail}`;
+      const formatted = classifyOperationError(error, {
+        domain: "operation",
+        action: `安装「${displayName}」`,
+      }).title;
       setFeedback({
         tone: "danger",
         text: formatted,
@@ -240,10 +243,12 @@ function CnSkillsMarketPanelScoped({
           : `「${target.title}」的卸载请求已提交，结果尚未确认，请稍后刷新查看。`,
       });
     } catch (error) {
-      const detail = error instanceof Error ? error.message : "请稍后重试。";
       setFeedback({
         tone: "danger",
-        text: `卸载「${target.title}」失败：${detail}`,
+        text: classifyOperationError(error, {
+          domain: "operation",
+          action: `卸载「${target.title}」`,
+        }).title,
       });
       throw error;
     } finally {

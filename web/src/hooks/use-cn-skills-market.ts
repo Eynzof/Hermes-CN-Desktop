@@ -12,6 +12,7 @@ import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { isCommunityFeaturesEnabled } from "@/lib/remote-config";
 import { explicitProfile, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
+import { isRouteUnsupportedError } from "@/lib/http-error";
 import { fetchJSON, postJSON } from "@/lib/transport";
 
 export const CN_SKILLS_REGISTRY_SOURCE_ID = "cn-registry";
@@ -81,7 +82,7 @@ async function waitForHubInstallAction(actionName: string): Promise<"confirmed" 
     try {
       status = await fetchJSON(path, undefined, ToolsPostSetupActionStatus);
     } catch (error) {
-      if (error instanceof Error && /^HTTP (404|405|501):/.test(error.message)) {
+      if (isRouteUnsupportedError(error)) {
         return "unconfirmed";
       }
       throw error;

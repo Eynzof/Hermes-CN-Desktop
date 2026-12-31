@@ -47,8 +47,9 @@ test("scanTsFile catches hardcoded macOS ⌘ glyph but allows OS-branched ternar
   assert.equal(scanTsFile("web/src/components/chat/good.tsx", good, allowlist).rawCommandGlyph.length, 0);
 });
 
-test("scanTsFile flags raw err.message UI passthrough and HTTP status regexes", () => {
+test("scanTsFile flags raw err.message UI passthrough and HTTP status regexes (ignoring JSDoc comments)", () => {
   const code = `
+    /** Example JSDoc mentioning HTTP 404: {"detail":"missing"} */
     export function Panel(err: unknown) {
       const m = err instanceof Error ? err.message : "失败";
       const is404 = /^HTTP\\s*404\\b/.test(m);

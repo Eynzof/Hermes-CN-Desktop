@@ -46,8 +46,13 @@ export function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value.trim());
 }
 
+import { classifyOperationError } from "@/lib/error-normalizer";
+
 export function errText(err: unknown): string {
-  return err instanceof Error ? err.message : "操作失败";
+  return classifyOperationError(err, {
+    domain: "operation",
+    fallbackTitle: "操作失败，请稍后重试",
+  }).title;
 }
 
 import type { BadgeTone } from "@hermes/shared-ui";

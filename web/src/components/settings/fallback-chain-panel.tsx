@@ -13,6 +13,7 @@ import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { runtime } from "@/lib/runtime";
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
+import { formatOperationError } from "@/lib/error-normalizer";
 import {
   desktopRuntimeProvider,
   providerHasSavedCredentials,
@@ -377,7 +378,7 @@ export function FallbackChainPanel({
       try {
         Object.assign(patch, buildFallbackChainPatch(resolvedRawConfig, items));
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(formatOperationError(err, "校验回退模型链"));
         return;
       }
     }
@@ -397,7 +398,7 @@ export function FallbackChainPanel({
       await onSave(patch);
       setSavedNotice(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存回退模型链失败，请重试。");
+      setError(formatOperationError(err, "保存回退模型链"));
     } finally {
       setSaving(false);
     }

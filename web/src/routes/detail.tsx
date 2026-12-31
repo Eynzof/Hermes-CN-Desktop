@@ -664,6 +664,7 @@ export function DetailRoute() {
       const reqSeq = currentRouteObservationSeq();
       await getSessionUsage(sessionId, ownerProfile).then((u) => setSessionUsage(u, reqSeq)).catch(() => {});
     } catch (error) {
+      // copy-allow: only checks session-busy sentinel; user text uses humanizeGatewayError
       const rawMessage = error instanceof Error ? error.message : String(error);
       const busy = rawMessage.toLowerCase().includes("session busy");
       appendNotice({

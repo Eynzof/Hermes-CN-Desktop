@@ -1,4 +1,5 @@
 import { canGiveFeedback } from "@/lib/feedback";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { openFeedback } from "@/stores/feedback";
 import { useState } from "react";
 import { DebugRoute } from "./debug";
@@ -71,7 +72,7 @@ function ManagedStartupRecovery() {
       const result = await window.hermesDesktop!.startManagedRuntime!();
       if (!result.ok || !result.backendReady) setError(result.error || "内置内核还没准备好");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(formatOperationError(cause, "启动内置内核", "connection"));
     } finally {
       setRestarting(false);
     }

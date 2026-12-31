@@ -6,6 +6,7 @@ import {
   useSaveMemoryCharLimit,
 } from "@/hooks/use-memory";
 import { isProfileAuthorityLocked, subscribeUiStore } from "@/lib/ui-store";
+import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./memory-limit-control.module.css";
 
 export interface MemoryLimitControlProps {
@@ -16,7 +17,7 @@ export interface MemoryLimitControlProps {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatOperationError(error, "保存容量上限");
 }
 
 export function MemoryLimitControl({ currentLimit, used, profile, onSaved }: MemoryLimitControlProps) {

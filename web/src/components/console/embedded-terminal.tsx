@@ -13,6 +13,7 @@ import {
 import { useAtomValue, useSetAtom } from "jotai";
 import { AiSkillsIcon, DocUploadIcon } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
+import { formatOperationError } from "@/lib/error-normalizer";
 import {
   detectHostOS,
   type TerminalStartInput,
@@ -215,7 +216,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       void terminalBridge.write({ terminalId: id, data }).catch((err) => {
         // Closing a PTY cancels queued writes. Do not mark a replacement tab as failed.
         if (engineRef.current !== engine || terminalIdRef.current !== id) return;
-        const message = err instanceof Error ? err.message : String(err);
+        const message = formatOperationError(err, "写入终端", "connection");
         callbacksRef.current.onError?.(message);
         setStatus("error");
       });

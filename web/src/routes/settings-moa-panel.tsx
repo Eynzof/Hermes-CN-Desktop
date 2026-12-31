@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useAtomValue } from "jotai";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, LoadingState } from "@hermes/shared-ui";
@@ -195,7 +196,7 @@ function MoaEditor() {
         setCommitted(prevCommitted);
         setSelectedPreset(prevSelected);
         if (prevDraft) setDraftPreset(prevDraft);
-        setError(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+        setError(formatOperationError(err, "保存 MoA 配置"));
         return false;
       }
     },
@@ -414,7 +415,7 @@ function MoaEditor() {
       if (err instanceof ModelSelectionCancelled) {
         setError("已取消切换模型，当前对话仍保持原模型。");
       } else {
-        setError(`切换模型失败：${err instanceof Error ? err.message : String(err)}`);
+        setError(formatOperationError(err, "切换模型"));
       }
     } finally {
       setTryingInChat(false);

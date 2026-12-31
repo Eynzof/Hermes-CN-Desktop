@@ -5,6 +5,7 @@ import {
   DocFolderIcon,
 } from "@hermes/icons";
 import { detectHostOS, runtime } from "@/lib/runtime";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { writeTerminalClipboardText } from "@/lib/terminal-bridge";
 import { formatShortKernelPath, type TerminalStatus } from "@/stores/terminal";
 import { formatKernelBinDisplay } from "./terminal-path-utils";
@@ -97,7 +98,7 @@ export function KernelPathPill({
       await window.hermesDesktop.openWorkspacePath({ path: primaryPath });
       onNotify?.(`已打开 ${shortLabel}`);
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : "打开目录失败");
+      onNotify?.(formatOperationError(err, "打开目录"));
     }
   };
 

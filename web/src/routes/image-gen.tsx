@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useStore } from "jotai";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
@@ -156,7 +157,7 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
         setActionSaved("已关闭固定生图后端（恢复默认回退）");
       } catch (err) {
         if (!isScopeActive(startGen)) return;
-        setActionError(err instanceof Error ? err.message : "保存失败");
+        setActionError(formatOperationError(err, "保存生图设置"));
       }
     }
   };
@@ -178,7 +179,7 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
       setActionSaved(`已将专业生图服务切换为 ${providerName}`);
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setActionError(err instanceof Error ? err.message : "切换生图后端失败");
+      setActionError(formatOperationError(err, "切换生图后端"));
     } finally {
       if (isScopeActive(startGen)) setPendingProviderName(null);
     }
@@ -203,7 +204,7 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
       setActionSaved(`已选定生图模型：${modelId}`);
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setActionError(err instanceof Error ? err.message : "切换生图模型失败");
+      setActionError(formatOperationError(err, "切换生图模型"));
     }
   };
 

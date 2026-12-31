@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   ChatCopyIcon,
@@ -208,7 +209,7 @@ export function LogsRoute() {
     } catch (error) {
       setExportState({
         tone: "error",
-        message: `导出日志失败：${error instanceof Error ? error.message : String(error)}`,
+        message: formatOperationError(error, "导出日志"),
       });
     } finally {
       setExportingFormat(null);
@@ -219,7 +220,7 @@ export function LogsRoute() {
     patchQuery(DEFAULT_LOGS_QUERY);
   }, [patchQuery]);
 
-  const errorMessage = logs.error instanceof Error ? logs.error.message : logs.error ? String(logs.error) : "";
+  const errorMessage = logs.error ? formatOperationError(logs.error, "读取日志") : "";
   const showBlockingError = logs.isError && !logs.data;
 
   return (

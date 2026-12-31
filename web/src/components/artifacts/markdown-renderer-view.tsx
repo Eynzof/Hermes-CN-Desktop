@@ -20,6 +20,7 @@ import {
   describeReportExportUnavailableReason,
   sanitizeExportFilename,
 } from "./artifact-meta";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import s from "./artifacts.module.css";
 
 export interface MarkdownRendererViewProps {
@@ -79,7 +80,10 @@ export function MarkdownRendererView({
         onNotice?.("ok", `已导出 Markdown：${saved}`);
       }
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "导出 Markdown 失败");
+      onNotice?.(
+        "error",
+        classifyOperationError(error, { domain: "operation", action: "导出 Markdown" }).title,
+      );
     }
   };
 
@@ -104,7 +108,10 @@ export function MarkdownRendererView({
     } catch (error) {
       onNotice?.(
         "error",
-        `导出 ${format.toUpperCase()} 失败：${error instanceof Error ? error.message : String(error)}`,
+        classifyOperationError(error, {
+          domain: "operation",
+          action: `导出 ${format.toUpperCase()}`,
+        }).title,
       );
     }
   };

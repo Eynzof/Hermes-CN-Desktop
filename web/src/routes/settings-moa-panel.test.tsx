@@ -273,7 +273,8 @@ describe("MoaPanel Master-Detail workbench", () => {
     fireEvent.click(screen.getByTestId("moa-new-preset-confirm-btn"));
 
     await waitFor(() => expect(screen.getByTestId("moa-error-banner")).toBeTruthy());
-    expect(screen.getByTestId("moa-error-banner").textContent).toContain("422 Unprocessable Entity");
+    expect(screen.getByTestId("moa-error-banner").textContent).toContain("保存 MoA 配置失败");
+    expect(screen.getByTestId("moa-error-banner").textContent).not.toContain("422 Unprocessable Entity");
     // No ghost preset in the sidebar list; active selection rolled back to review
     expect(screen.queryByTestId("moa-preset-item-Ghost Preset")).toBeNull();
     expect(screen.getByTestId("moa-preset-item-review").getAttribute("data-active")).toBe("true");
@@ -337,7 +338,8 @@ describe("MoaPanel Master-Detail workbench", () => {
     fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
 
     const banner = await screen.findByTestId("moa-error-banner");
-    expect(banner.textContent).toContain("gateway unreachable");
+    expect(banner.textContent).toContain("切换模型失败");
+    expect(banner.textContent).not.toContain("gateway unreachable");
     expect(setSessionModelMock).toHaveBeenCalledWith("gw-live", "review", "moa", undefined, "default");
     expect(rememberSessionModelOverrideMock).not.toHaveBeenCalled();
     expect(rememberLastUsedModelMock).not.toHaveBeenCalled();

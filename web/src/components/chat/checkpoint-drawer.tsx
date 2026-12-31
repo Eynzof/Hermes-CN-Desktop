@@ -12,6 +12,7 @@ import {
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MutationOkResponse, type RollbackDiffResult, type RollbackListResult, type RollbackRestoreResult } from "@hermes/protocol";
 import { putJSON } from "@/lib/transport";
+import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
 import { wireProfile } from "@/lib/session-profile";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
@@ -282,7 +283,7 @@ export function CheckpointDrawer({
         } else {
           setListState({
             kind: "error",
-            message: error instanceof Error ? error.message : String(error),
+            message: formatOperationError(error, "加载文件检查点", "connection"),
           });
         }
       }
@@ -305,9 +306,7 @@ export function CheckpointDrawer({
         setDiffError(
           isContainerCheckpointError(error)
             ? "当前为容器会话，无法对比宿主机工作区差异。"
-            : error instanceof Error
-              ? error.message
-              : String(error),
+            : formatOperationError(error, "加载文件差异", "connection"),
         );
       } finally {
         setDiffLoading(false);
@@ -371,9 +370,7 @@ export function CheckpointDrawer({
         }
       }
     } catch (error) {
-      setEnableError(
-        `开启本地文件快照失败：${error instanceof Error ? error.message : String(error)}`,
-      );
+      setEnableError(formatOperationError(error, "开启本地文件快照"));
     } finally {
       setEnabling(false);
     }
@@ -414,7 +411,10 @@ export function CheckpointDrawer({
       } catch (error) {
         setFeedback({
           tone: "error",
-          headline: `恢复文件 ${filePath} 失败：${error instanceof Error ? error.message : String(error)}`,
+          headline: classifyOperationError(error, {
+            domain: "operation",
+            action: `恢复文件 ${filePath}`,
+          }).title,
         });
       } finally {
         setRestoringFile(null);
@@ -474,7 +474,7 @@ export function CheckpointDrawer({
       } catch (error) {
         setFeedback({
           tone: "error",
-          headline: `恢复工作区失败：${error instanceof Error ? error.message : String(error)}`,
+          headline: formatOperationError(error, "恢复工作区"),
         });
       } finally {
         setRestoringMode(null);

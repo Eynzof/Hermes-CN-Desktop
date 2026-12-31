@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useStore } from "jotai";
 import { Button, Input, LoadingState, Select } from "@hermes/shared-ui";
 import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
@@ -200,7 +201,7 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
       setFeedback({ tone: "ok", text: "上下文窗口与压缩策略已保存。" });
     } catch (err) {
       if (!isScopeActive(startGen)) return;
-      setFeedback({ tone: "err", text: err instanceof Error ? err.message : "保存失败" });
+      setFeedback({ tone: "err", text: formatOperationError(err, "保存上下文配置") });
     }
   };
 

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
+import { isRouteUnsupportedError } from "@/lib/http-error";
 import { wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
 
@@ -374,7 +375,7 @@ export function isMcpToolsSchemaError(error: unknown): boolean {
 }
 
 export function isUnsupportedMcpToolsEndpointError(error: unknown): boolean {
-  return error instanceof Error && /^HTTP (404|405|501):/.test(error.message);
+  return isRouteUnsupportedError(error);
 }
 
 export function fetchMcpServersRich(

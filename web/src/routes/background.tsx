@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useAtomValue } from "jotai";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
@@ -217,7 +218,7 @@ export function BackgroundRoute() {
     } catch (error) {
       setActionNotice({
         tone: "error",
-        text: error instanceof Error ? error.message : String(error),
+        text: formatOperationError(error, "唤醒重连", "connection"),
       });
     }
   };
@@ -229,7 +230,7 @@ export function BackgroundRoute() {
     } catch (error) {
       setActionNotice({
         tone: "error",
-        text: error instanceof Error ? error.message : String(error),
+        text: formatOperationError(error, "保存后台设置"),
       });
     }
   };
@@ -423,7 +424,7 @@ export function BackgroundRoute() {
             </div>
             {platforms.length === 0 ? (
               <p className={s.emptyInline}>
-                暂未接入飞书、微信、企业微信、钉钉或 QQ。接入后将自动保持后台在线。
+                暂未接入飞书、微信、企业微信、钉钉、QQ 或 Telegram。接入后将自动保持后台在线。
               </p>
             ) : (
               <div className={s.channelPills}>

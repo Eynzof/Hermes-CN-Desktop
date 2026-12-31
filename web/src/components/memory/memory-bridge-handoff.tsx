@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@hermes/shared-ui";
 import { useBridgeRequest } from "@/hooks/use-memory-bridge";
 import { CHIEF_OF_STAFF_PROFILE } from "@/lib/bots/default-chief-of-staff";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { newChatProfileAtom } from "@/lib/session-profile";
 import type { ExternalMemoryBridge } from "@/lib/tauri-bridge-parts/external-memory";
 import { readWorkspacePath } from "@/lib/workspaces";
@@ -62,7 +63,7 @@ export function MemoryBridgeHandoff({ api, profile, disabled, inspecting, setIns
       const result = await api.inspect(profile, path);
       if (current()) setSummary(result);
     } catch (err) {
-      if (current()) setError(err instanceof Error ? err.message : String(err));
+      if (current()) setError(formatOperationError(err, "读取工作区变更"));
     } finally {
       if (current()) setInspecting(false);
     }

@@ -12,6 +12,7 @@ import {
 } from "@hermes/icons";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { fileNameFromPath } from "@/lib/composer-prompt";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import {
   buildSkillCommandText,
@@ -231,7 +232,7 @@ interface GooseComposerProps {
 }
 
 function messageFromError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error || "发送失败");
+  return classifyOperationError(error, { domain: "connection", fallbackTitle: "操作失败，请稍后重试" }).title;
 }
 
 export function GooseComposer({
@@ -1576,10 +1577,11 @@ export function GooseComposer({
         }
         return;
       }
+      const rawMessage = error instanceof Error ? error.message : String(error ?? ""); // copy-allow: inspected for error classification, never rendered raw
       const message = messageFromError(error);
       setFailedProvider(selection.provider);
-      const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(message);
-      const formatted = unknownRoute ? `找不到对应的服务商，请到“模型”页检查服务商名称或 provider_key。内核提示：${message}` : message;
+      const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(`${rawMessage}\n${message}`);
+      const formatted = unknownRoute ? "找不到对应的服务商，请到「模型」页检查服务商名称或 provider_key。" : message;
       setModelError(formatted);
       if (!modelOpenRef.current) setClosedModelError({ selection, asDefault, message: formatted });
     } finally {

@@ -322,7 +322,8 @@ describe("Wave 2C-UI Astra R1 fixes (P0 + P1 + P2)", () => {
     state.error = new Error("HTTP 502: Bad Gateway");
     rerenderLive(1);
     expect((screen.getByLabelText("编辑 SKILL.md 内容") as HTMLTextAreaElement).value).toBe(rescuedDraft);
-    expect(screen.getByRole("alert").textContent).toContain("HTTP 502: Bad Gateway");
+    expect(screen.getByRole("alert").textContent).toContain("刷新技能列表失败：服务暂时不可用，请稍后重试");
+    expect(screen.getByRole("alert").textContent).not.toContain("HTTP 502");
 
     // Now refetch succeeds with empty user list (skill removed externally after 404) -> editor STILL stays mounted, save disabled!
     state.isError = false;

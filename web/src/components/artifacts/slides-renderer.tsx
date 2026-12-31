@@ -11,6 +11,7 @@ import {
 import { useTheme } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { saveArtifactTextExport } from "@/hooks/use-artifacts";
+import { classifyOperationError } from "@/lib/error-normalizer";
 import { runtime } from "@/lib/runtime";
 import { sanitizeExportFilename } from "./artifact-meta";
 import { buildArtifactThemeMessage } from "./artifact-theme";
@@ -109,7 +110,10 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
         onNotice?.("ok", `已导出独立 HTML 演示包：${saved}`);
       }
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "导出 HTML 演示包失败");
+      onNotice?.(
+        "error",
+        classifyOperationError(error, { domain: "operation", action: "导出 HTML 演示包" }).title,
+      );
     }
   };
 
@@ -135,7 +139,10 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
       } catch (error) {
         onNotice?.(
           "error",
-          error instanceof Error ? error.message : "导出可打印幻灯片 HTML 失败",
+          classifyOperationError(error, {
+            domain: "operation",
+            action: "导出可打印幻灯片 HTML",
+          }).title,
         );
       }
       return;

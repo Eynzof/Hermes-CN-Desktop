@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { Link } from "react-router-dom";
 import QRCode from "qrcode";
 import {
@@ -156,8 +157,7 @@ export function platformState(statusData: ReturnType<typeof useStatus>["data"], 
 }
 
 export function textFromError(error: unknown): string | null {
-  if (!error) return null;
-  return error instanceof Error ? error.message : String(error);
+  return error ? formatOperationError(error) : null;
 }
 
 export function openExternal(url: string) {

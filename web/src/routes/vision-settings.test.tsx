@@ -98,7 +98,8 @@ describe("VisionSettingsRoute mutation error surfacing and pending guards", () =
     fireEvent.change(select, { target: { value: "text" } });
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("保存图片输入模式失败：HTTP 500: config write failed");
+    expect(alert.textContent).toContain("保存图片输入模式失败：服务暂时不可用，请稍后重试");
+    expect(alert.textContent).not.toContain("HTTP 500");
     expect(screen.queryByText(/图片输入模式已保存/)).toBeNull();
   });
 
@@ -112,7 +113,8 @@ describe("VisionSettingsRoute mutation error surfacing and pending guards", () =
     fireEvent.click(toggleBtn);
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("切换图片理解工具集失败：HTTP 403: forbidden");
+    expect(alert.textContent).toContain("切换图片理解工具集失败：当前没有执行该操作的权限");
+    expect(alert.textContent).not.toContain("HTTP 403");
 
     state.togglePending = true;
     state.toggleMutate.mockClear();

@@ -14,7 +14,8 @@ const transportMocks = vi.hoisted(() => ({
   postJSON: vi.fn(),
 }));
 
-vi.mock("@/lib/transport", () => ({
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
   fetchJSON: (...args: unknown[]) => transportMocks.fetchJSON(...args),
   postJSON: (...args: unknown[]) => transportMocks.postJSON(...args),
 }));
@@ -327,7 +328,7 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
     await screen.findByText("静态安全扫描通过");
     fireEvent.click(screen.getByRole("button", { name: "确认安装" }));
 
-    const errors = await screen.findAllByText(/安装「异常技能」失败：Not installed: checksum mismatch/);
+    const errors = await screen.findAllByText(/安装「异常技能」失败，请稍后重试/);
     expect(errors.length).toBeGreaterThanOrEqual(1);
   });
 

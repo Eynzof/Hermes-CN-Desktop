@@ -8,6 +8,7 @@ import {
 } from "@/components/profiles/profile-model-select";
 import { useCreateAgent } from "@/hooks/use-agents";
 import { agentLabel, botMetaOf, type RosterProfile } from "@/lib/bots/roster";
+import { formatOperationError } from "@/lib/error-normalizer";
 import profileStyles from "@/components/profiles/profiles.module.css";
 
 // 档案名规则和内核一致：小写字母、数字、- 和 _，字母或数字开头，最长 64。
@@ -62,7 +63,7 @@ export function AgentCreateDialog({
       },
       {
         onSuccess: (created) => onCreated(created),
-        onError: (err) => setError(err.message || "没能建立智能体"),
+        onError: (err) => setError(formatOperationError(err, "新建智能体")),
       },
     );
   };

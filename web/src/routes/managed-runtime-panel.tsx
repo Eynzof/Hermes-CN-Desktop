@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { QueryClientContext } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
@@ -105,7 +106,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       }
       setCfgLoaded(true);
     } catch (error) {
-      setCfgError(error instanceof Error ? error.message : String(error));
+      setCfgError(formatOperationError(error, "读取更新配置"));
     }
   }, []);
 
@@ -123,9 +124,9 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       await updates.check();
       setMessage({ tone: "ok", text: "邀请配置已导入，令牌已保存到系统凭据库" });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setCfgError(message);
-      setMessage({ tone: "error", text: message });
+      const msg = formatOperationError(error, "导入邀请配置");
+      setCfgError(msg);
+      setMessage({ tone: "error", text: msg });
     } finally {
       setCfgSaving(false);
     }
@@ -147,8 +148,9 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
         });
       }
     } catch (error) {
-      setCfgError(error instanceof Error ? error.message : String(error));
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      const msg = formatOperationError(error, "保存更新源");
+      setCfgError(msg);
+      setMessage({ tone: "error", text: msg });
     } finally {
       setCfgSaving(false);
     }
@@ -176,7 +178,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
         text: `内核已热更新${result.commit ? `（${result.commit.slice(0, 12)}）` : ""}，内核已重启`,
       });
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMessage({ tone: "error", text: formatOperationError(error, "热更新内核") });
     }
   }, [hotUpdate, confirm]);
 
@@ -195,12 +197,15 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
     try {
       const result = await updates.rollback("ui");
       if (result.phase === "error") {
-        setMessage({ tone: "error", text: result.error?.message ?? "界面回退失败" });
+        setMessage({
+          tone: "error",
+          text: result.error ? formatOperationError(result.error, "界面回退") : "界面回退失败",
+        });
         return;
       }
       setMessage({ tone: "ok", text: "界面已回退，正在刷新…" });
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMessage({ tone: "error", text: formatOperationError(error, "界面回退") });
     }
   }, [updates.rollback, confirm]);
 
@@ -219,7 +224,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
     try {
       adopt(await desktop.getDesktopControlState());
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMessage({ tone: "error", text: formatOperationError(error, "刷新内核状态", "connection") });
     } finally {
       setBusy(null);
     }
@@ -248,7 +253,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
         window.setTimeout(() => window.location.reload(), 350);
       }
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMessage({ tone: "error", text: formatOperationError(error, "操作内置内核", "connection") });
     } finally {
       setBusy(null);
     }
@@ -268,11 +273,15 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
         setMessage({ tone: "ok", text: "内置内核已启动，正在切换…" });
         window.setTimeout(() => window.location.reload(), 350);
       } else if (outcome.outcome === "ambiguous_reload") {
-        const detail = outcome.error instanceof Error ? outcome.error.message : outcome.result?.error;
+        const detail = outcome.error
+          ? formatOperationError(outcome.error, "切换内置内核", "connection")
+          : outcome.result?.error;
         setMessage({ tone: "error", text: detail ? `${detail}（底层连接可能已切换，正在重新加载…）` : "底层连接状态已变更，正在重新加载界面…" });
         window.setTimeout(() => window.location.reload(), 350);
       } else {
-        const detail = outcome.error instanceof Error ? outcome.error.message : outcome.result?.error ?? "切换内置内核失败";
+        const detail = outcome.error
+          ? formatOperationError(outcome.error, "切换内置内核", "connection")
+          : outcome.result?.error ?? "切换内置内核失败";
         setMessage({ tone: "error", text: detail });
       }
     } finally {
@@ -314,7 +323,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       const result = await desktop.openWorkspacePath({ path });
       if (!result.ok) setMessage({ tone: "error", text: redactSummary(result.body || "打开目录失败") });
     } catch (error) {
-      setMessage({ tone: "error", text: redactSummary(error instanceof Error ? error.message : String(error)) });
+      setMessage({ tone: "error", text: redactSummary(formatOperationError(error, "打开目录")) });
     }
   }
 
@@ -331,12 +340,15 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
     try {
       const result = await updates.rollback("runtime");
       if (result.error || result.phase !== "completed") {
-        setMessage({ tone: "error", text: redactSummary(result.error?.message || "内核恢复未完成") });
+        setMessage({
+          tone: "error",
+          text: redactSummary(result.error ? formatOperationError(result.error, "恢复上一版内核") : "内核恢复未完成"),
+        });
         return;
       }
       setMessage({ tone: "ok", text: `已恢复到内核 ${previousVersion}。` });
     } catch (error) {
-      setMessage({ tone: "error", text: redactSummary(error instanceof Error ? error.message : String(error)) });
+      setMessage({ tone: "error", text: redactSummary(formatOperationError(error, "恢复上一版内核")) });
     } finally {
       setBusy(null);
     }

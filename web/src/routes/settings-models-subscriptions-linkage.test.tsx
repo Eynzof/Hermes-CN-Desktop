@@ -404,7 +404,8 @@ describe("H266: /models 账号订阅分组、去重、深链、设为默认与�
 
     fireEvent.click(within(detailPanel).getByRole("button", { name: "测试连接" }));
     const errEl = await within(detailPanel).findByRole("alert");
-    expect(errEl.textContent).toContain("HTTP 500");
+    expect(errEl.textContent).toContain("连接测试失败：服务暂时不可用");
+    expect(errEl.textContent).not.toContain("HTTP 500");
     expect(within(detailPanel).queryByText(/订阅连接正常/)).toBeNull();
     expect(mocks.getModelOptions).not.toHaveBeenCalled();
     view1.unmount();

@@ -156,7 +156,8 @@ describe("SkillsRoute query cleanup, error retry, toggle guard, and copy notice"
     renderSkills();
 
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("技能加载失败：HTTP 502: Bad Gateway");
+    expect(alert.textContent).toContain("加载技能失败：服务暂时不可用，请稍后重试");
+    expect(alert.textContent).not.toContain("HTTP 502");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(state.refetch).toHaveBeenCalledTimes(1);
   });

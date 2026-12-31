@@ -2,6 +2,7 @@ import type { MessageCheckpoint } from "@hermes/protocol";
 import type { ChatMessage } from "@/components/chat/chat-types";
 import type { ConfirmDialogSpec } from "@/components/ui/confirm-dialog";
 import { GatewayRpcError } from "@/lib/gateway-client";
+import { isHttpStatus } from "@/lib/http-error";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { parseTeammateIncoming } from "@/lib/bots/teammate-messages";
 
@@ -77,8 +78,9 @@ export function isEditableUserMessage(message: ChatMessage): boolean {
  */
 export function isMethodUnsupportedError(error: unknown): boolean {
   if (error instanceof GatewayRpcError && error.code === -32601) return true;
+  if (isHttpStatus(error, 404, 501)) return true;
   const raw = error instanceof Error ? error.message : String(error ?? "");
-  return /method not found|unknown method|-32601|not implemented|HTTP 404|HTTP 501/i.test(raw);
+  return /method not found|unknown method|-32601|not implemented/i.test(raw);
 }
 
 /** Detect whether `session.branch` rejected `through_row_id` / `before_row_id` (older Core). */

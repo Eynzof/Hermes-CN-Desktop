@@ -121,12 +121,13 @@ describe("H252 Task 3 — sessionBusy pass-through & instantModelPicker async er
     const alert = await screen.findByTestId("composer-model-switch-error");
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.textContent).toContain("deepseek-chat");
-    expect(alert.textContent).toContain("backend rejected deepseek-chat");
+    expect(alert.textContent).toContain("操作失败，请稍后重试");
+    expect(alert.textContent).not.toContain("backend rejected deepseek-chat");
 
     // Reopen picker keeps error visible inside modal
     fireEvent.click(screen.getByRole("button", { name: "重选模型" }));
     const reopened = await screen.findByRole("dialog");
-    expect(reopened.textContent).toContain("backend rejected deepseek-chat");
+    expect(reopened.textContent).toContain("操作失败，请稍后重试");
 
     // Close and trigger again with resolved error string to verify non-throw failure text path
     fireEvent.click(screen.getByRole("button", { name: "关闭模型选择" }));
@@ -148,7 +149,8 @@ describe("H252 Task 3 — sessionBusy pass-through & instantModelPicker async er
     fireEvent.click(screen.getByRole("option", { name: "切换到 DeepSeek 的 deepseek-chat" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const stringErrAlert = await screen.findByTestId("composer-model-switch-error");
-    expect(stringErrAlert.textContent).toContain("quota exceeded on model");
+    expect(stringErrAlert.textContent).toContain("操作失败，请稍后重试");
+    expect(stringErrAlert.textContent).not.toContain("quota exceeded on model");
   });
 
   it("retries failed instantModelPicker selection cleanly from the inline error banner", async () => {

@@ -3,6 +3,7 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { withProfileQuery } from "@/lib/session-profile";
 import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
+import { isHttpStatus } from "@/lib/http-error";
 import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
@@ -24,8 +25,7 @@ export function resolveOAuthPollIntervalMs(pollIntervalSeconds?: number): number
 }
 
 export function isFatalOAuthPollError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  return /\bHTTP\s+(400|401|403|404)\b/.test(message);
+  return isHttpStatus(error, 400, 401, 403, 404);
 }
 
 export function formatOAuthPollFailure(status: string, errorMessage?: string | null): string {

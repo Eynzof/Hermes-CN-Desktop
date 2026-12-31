@@ -74,7 +74,9 @@ function TelegramRouteInner({ activeProfile }: { activeProfile: string }) {
               }}
               placeholder={
                 ctrl.savedTokenSet
-                  ? `已保存 ${ctrl.savedTokenPreview}（留空保持不变）`
+                  ? ctrl.savedTokenPreview.startsWith("已保存")
+                    ? `${ctrl.savedTokenPreview}（留空保持不变）`
+                    : `已保存 ${ctrl.savedTokenPreview}（留空保持不变）`
                   : "粘贴从 @BotFather 获取的 Bot Token"
               }
               autoComplete="off"

@@ -147,3 +147,15 @@ export function isHttpStatus(error: unknown, ...statuses: number[]): boolean {
 export function isRouteUnsupportedError(error: unknown): boolean {
   return isHttpStatus(error, 404, 405, 501);
 }
+
+/** Extract the parsed HTTP error body detail from a structured `HttpError` or legacy `HTTP NNN: body` Error. */
+export function httpErrorDetailOf(error: unknown): string | undefined {
+  if (error instanceof HttpError) return error.detail;
+  if (error instanceof Error && httpStatusOf(error) !== null) {
+    const colon = error.message.indexOf(":");
+    if (colon !== -1) {
+      return parseHttpErrorBody(error.message.slice(colon + 1)).detail;
+    }
+  }
+  return undefined;
+}

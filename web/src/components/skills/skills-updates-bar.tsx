@@ -3,6 +3,7 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { ImRefreshIcon } from "@hermes/icons";
 import { Alert, Button } from "@hermes/shared-ui";
 import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { explicitProfile } from "@/lib/session-profile";
 import {
   fetchSkillHubUpdates,
@@ -108,7 +109,7 @@ export function useSkillHubUpdatesController(profile: string) {
           ? { tone: "info", text: "当前内核版本暂不支持在线检查技能更新，请升级内核后再试。" }
           : {
               tone: "danger",
-              text: `检查技能更新失败：${error instanceof Error ? error.message : "请稍后重试。"}`,
+              text: formatOperationError(error, "检查技能更新"),
             },
       }));
     }
@@ -151,7 +152,7 @@ export function useSkillHubUpdatesController(profile: string) {
         updating: false,
         feedback: {
           tone: "danger",
-          text: `更新技能失败：${error instanceof Error ? error.message : "请稍后重试。"}`,
+          text: formatOperationError(error, "更新技能"),
         },
       }));
     }
@@ -199,7 +200,7 @@ export function useSkillHubUpdatesController(profile: string) {
             prev.uninstallingId === target.identifier ? null : prev.uninstallingId,
           feedback: {
             tone: "danger",
-            text: `卸载「${target.title}」失败：${error instanceof Error ? error.message : "请稍后重试。"}`,
+            text: formatOperationError(error, `卸载「${target.title}」`),
           },
         }));
         throw error;
@@ -427,7 +428,7 @@ export async function openSkillsDirectoryPath(
   } catch (error) {
     return {
       tone: "error",
-      text: error instanceof Error ? error.message : "没能打开技能目录。",
+      text: formatOperationError(error, "打开技能目录"),
     };
   }
 }
@@ -532,7 +533,7 @@ export function SkillsStatusBanners({
             </Button>
           )}
         >
-          技能列表刷新失败：{listError instanceof Error ? listError.message : "未知错误"}
+          {formatOperationError(listError, "刷新技能列表")}
         </Alert>
       ) : null}
     </div>

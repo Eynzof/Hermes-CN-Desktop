@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   HttpError,
+  httpErrorDetailOf,
   httpStatusOf,
   isHttpStatus,
   isRouteUnsupportedError,
@@ -59,10 +60,12 @@ describe("HttpError & status helpers", () => {
     expect(isRouteUnsupportedError(err)).toBe(true);
   });
 
-  it("extracts status from legacy plain Error mocks too", () => {
+  it("extracts status and body detail from legacy plain Error mocks too", () => {
     const legacy = new Error('HTTP 501: {"detail":"not implemented"}');
     expect(httpStatusOf(legacy)).toBe(501);
+    expect(httpErrorDetailOf(legacy)).toBe("not implemented");
     expect(isRouteUnsupportedError(legacy)).toBe(true);
     expect(httpStatusOf(new Error("max 512 tokens"))).toBeNull();
+    expect(httpErrorDetailOf(new Error("max 512 tokens"))).toBeUndefined();
   });
 });

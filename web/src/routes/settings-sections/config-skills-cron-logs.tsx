@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { ImRefreshIcon } from "@hermes/icons";
 import { Alert, Button, Input, LoadingState, StatusDot } from "@hermes/shared-ui";
 import type { CronJob } from "@hermes/protocol";
@@ -167,11 +168,10 @@ export function SkillsSection() {
 
   if (isLoading) return <LoadingState variant="block" label="正在加载技能…" />;
   if (isError) {
-    const message = error instanceof Error ? error.message : "未知错误";
     return (
       <div>
         <div className={s.sectionTitleRow}>{refreshButton}</div>
-        <p className={s.desc}>技能加载失败：{message}</p>
+        <p className={s.desc}>{formatOperationError(error, "加载技能")}</p>
       </div>
     );
   }
@@ -290,7 +290,7 @@ function formatCronTime(value: string | number | null | undefined): string {
 }
 
 function cronActionError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error || "请求失败");
+  return formatOperationError(error);
 }
 
 type CronFeedback = {
@@ -386,7 +386,7 @@ export function CronSection() {
       {isLoading && <LoadingState variant="block" label="正在加载定时任务…" />}
       {isError && (
         <div className={s.providerDetail} style={{ marginTop: 12 }}>
-          <div className={s.desc}>加载定时任务失败：{error instanceof Error ? error.message : String(error)}</div>
+          <div className={s.desc}>{formatOperationError(error, "加载定时任务")}</div>
           <Button variant="outline" onClick={() => void refetch()}>重试</Button>
         </div>
       )}

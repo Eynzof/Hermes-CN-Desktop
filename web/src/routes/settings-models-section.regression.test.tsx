@@ -288,7 +288,8 @@ describe("ModelsSection .env probe, modal errors & profile isolation (T1-1 / T1-
 
     fireEvent.click(dialog.getByRole("button", { name: "添加并使用" }));
     expect(await dialog.findByRole("alert")).toBeTruthy();
-    expect(dialog.getByRole("alert").textContent).toContain("HTTP 500: disk full");
+    expect(dialog.getByRole("alert").textContent).toContain("添加服务商失败：服务暂时不可用，请稍后重试");
+    expect(dialog.getByRole("alert").textContent).not.toContain("HTTP 500: disk full");
   });
 
   it("passes ?profile= on legacyEndpoint query and resets dirty form draft when activeProfile switches", async () => {
@@ -481,7 +482,8 @@ describe("provider credential persistence", () => {
     renderModels();
     fireEvent.change(screen.getByLabelText("GEMINI_API_KEY"), { target: { value: "replacement" } });
     fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-    expect(await screen.findByText(/env failure/)).toBeTruthy();
+    expect(await screen.findByText(/保存模型配置失败/)).toBeTruthy();
+    expect(screen.queryByText(/env failure/)).toBeNull();
     expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
   });
 

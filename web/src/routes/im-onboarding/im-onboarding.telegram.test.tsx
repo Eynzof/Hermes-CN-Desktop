@@ -684,7 +684,8 @@ describe("Telegram 未接入态、已接入态与 R1 回归守卫", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "保存并启用" }));
 
-    await screen.findByText(/reconcile failed/);
+    await screen.findByText(/服务暂时不可用/);
+    expect(screen.queryByText(/reconcile failed/)).toBeNull();
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["env", "default"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["messaging-platforms", "default"] });
   });

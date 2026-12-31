@@ -19,6 +19,7 @@ import {
   personaMarketSource,
   type PersonaMarketItem,
 } from "@/lib/persona-market";
+import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./persona-market-panel.module.css";
 
 const PAGE_SIZE = 24;
@@ -67,7 +68,7 @@ export function PersonaMarketPanel({
       await onSaveAsPreset(prompt, selected);
       setPresetSavedId(selected.id);
     } catch (error) {
-      setDialogError(error instanceof Error ? error.message : String(error));
+      setDialogError(formatOperationError(error, "保存人格预设"));
     } finally {
       setSavingPreset(false);
     }
@@ -94,7 +95,7 @@ export function PersonaMarketPanel({
         if (!cancelled) setPrompt(content);
       })
       .catch((error: unknown) => {
-        if (!cancelled) setDialogError(error instanceof Error ? error.message : String(error));
+        if (!cancelled) setDialogError(formatOperationError(error, "读取人格模板"));
       })
       .finally(() => {
         if (!cancelled) setLoadingPrompt(false);
@@ -113,7 +114,7 @@ export function PersonaMarketPanel({
       setAppliedId(selected.id);
       setConfirmOpen(false);
     } catch (error) {
-      setDialogError(error instanceof Error ? error.message : String(error));
+      setDialogError(formatOperationError(error, "应用人格模板"));
     }
   };
 

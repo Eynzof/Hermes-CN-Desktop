@@ -6,6 +6,7 @@ import {
   NavExternalIcon,
 } from "@hermes/icons";
 import { openArtifactUrlInBrowser } from "@/hooks/use-artifacts";
+import { formatOperationError } from "@/lib/error-normalizer";
 import s from "./artifacts.module.css";
 
 export interface LinkRendererProps {
@@ -34,7 +35,7 @@ export function LinkRenderer({ title, url, summary, onNotice }: LinkRendererProp
     try {
       await openArtifactUrlInBrowser(safeUrl);
     } catch (error) {
-      onNotice?.("error", error instanceof Error ? error.message : "无法打开外链");
+      onNotice?.("error", formatOperationError(error, "打开外链"));
     }
   };
 

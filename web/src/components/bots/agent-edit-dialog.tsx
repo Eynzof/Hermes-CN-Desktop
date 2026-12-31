@@ -4,9 +4,10 @@ import { Button, Field, Input, Textarea } from "@hermes/shared-ui";
 import { ChatImageAddIcon } from "@hermes/icons";
 import { ProfileDialogShell } from "@/components/profiles/profile-dialog-shell";
 import { useEditAgent, type EditAgentInput } from "@/hooks/use-agents";
-import { AVATAR_ACCEPT, AvatarImageError, prepareAvatarImage } from "@/lib/bots/avatar-image";
+import { AVATAR_ACCEPT, prepareAvatarImage } from "@/lib/bots/avatar-image";
 import { BLOB_AVATARS } from "@/lib/bots/blob-avatars";
 import { botMetaOf, type Agent } from "@/lib/bots/roster";
+import { formatOperationError } from "@/lib/error-normalizer";
 import profileStyles from "@/components/profiles/profiles.module.css";
 import { AgentAvatar, AgentBlobAvatar, agentBlobOf } from "./agent-avatar";
 import { BlobAvatar } from "./blob-avatar";
@@ -90,7 +91,7 @@ export function AgentEditDialog({
     try {
       setAvatar({ kind: "set", data: await prepareAvatarImage(file) });
     } catch (err) {
-      setError(err instanceof AvatarImageError ? err.message : "读取图片失败，换一张试试。");
+      setError(formatOperationError(err, "读取图片"));
     } finally {
       setReading(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -102,7 +103,7 @@ export function AgentEditDialog({
     setError(null);
     edit.mutate(changes, {
       onSuccess: onClose,
-      onError: (err) => setError(err.message || "没能保存"),
+      onError: (err) => setError(formatOperationError(err, "保存智能体")),
     });
   };
 

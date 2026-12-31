@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { formatOperationError } from "@/lib/error-normalizer";
 import { useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -196,7 +197,7 @@ export function GuideRoute() {
         }
         navigate(destination, { replace: true });
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setError(formatOperationError(cause, "保存引导状态"));
       } finally {
         setBusy(false);
       }
@@ -232,7 +233,7 @@ export function GuideRoute() {
       window.location.hash = "#/";
       window.location.reload();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(formatOperationError(cause, "切换连接配置", "connection"));
     } finally {
       setBusy(false);
     }
