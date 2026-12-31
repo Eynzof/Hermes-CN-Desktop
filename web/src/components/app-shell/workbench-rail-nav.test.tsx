@@ -98,7 +98,11 @@ vi.mock("@/lib/route-preload", () => ({
   preloadRoute: (path: string) => railState.preloadRoute(path),
 }));
 
-import { WorkbenchRailNav, restrictRailDragToVerticalAxis } from "./workbench-rail-nav";
+import {
+  WorkbenchRailNav,
+  createRestrictRailDragToZoneModifier,
+  restrictRailDragToVerticalAxis,
+} from "./workbench-rail-nav";
 
 function StateProbe() {
   const location = useLocation();
@@ -645,15 +649,15 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(screen.queryByTestId("rail-groups-live-dot")).toBeNull();
   });
 
-  it("restricts rail drag to the vertical axis within rail bounds and disables horizontal auto-scroll", () => {
+  it("restricts rail drag to the vertical axis within the shortcut zone intersection and disables horizontal auto-scroll", () => {
     renderRail("/");
 
-    expect(railState.lastDndModifiers).toEqual([restrictRailDragToVerticalAxis]);
+    expect(railState.lastDndModifiers).toHaveLength(1);
     expect(railState.lastDndAutoScroll).toMatchObject({
       threshold: { x: 0, y: 0.2 },
     });
 
-    const modifier = railState.lastDndModifiers![0];
+    const modifier = restrictRailDragToVerticalAxis;
     const railRect: ClientRect = {
       top: 40,
       bottom: 640,
@@ -683,30 +687,25 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       windowRect: null,
     };
 
-    // Diagonal right + down drag strictly zeros x while preserving in-bounds y
+    // Legacy restrictRailDragToVerticalAxis export stays backward compatible
     expect(
       modifier({
         ...baseArgs,
         transform: { x: 120, y: 36, scaleX: 1, scaleY: 1 },
       }),
     ).toEqual({ x: 0, y: 36, scaleX: 1, scaleY: 1 });
-
-    // Clamps y to the top and bottom bounds of the rail navigation container
     expect(
       modifier({
         ...baseArgs,
         transform: { x: -180, y: -500, scaleX: 1, scaleY: 1 },
       }),
     ).toEqual({ x: 0, y: -260, scaleX: 1, scaleY: 1 });
-
     expect(
       modifier({
         ...baseArgs,
         transform: { x: 160, y: 500, scaleX: 1, scaleY: 1 },
       }),
     ).toEqual({ x: 0, y: 292, scaleX: 1, scaleY: 1 });
-
-    // Falls back to containerNodeRect when scrollableAncestorRects is empty, and keeps x=0 with null rects
     expect(
       modifier({
         ...baseArgs,
@@ -715,7 +714,6 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
         transform: { x: 120, y: 500, scaleX: 1, scaleY: 1 },
       }),
     ).toEqual({ x: 0, y: 292, scaleX: 1, scaleY: 1 });
-
     expect(
       modifier({
         ...baseArgs,
@@ -725,6 +723,92 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
         transform: { x: 120, y: 36, scaleX: 1, scaleY: 1 },
       }),
     ).toEqual({ x: 0, y: 36, scaleX: 1, scaleY: 1 });
+
+    // Zone-clamped modifier intersects shortcutZoneRect with scrollable nav rect
+    const zoneRect: ClientRect = {
+      top: 240,
+      bottom: 496,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 256,
+    };
+    const zoneModifier = createRestrictRailDragToZoneModifier(() => zoneRect);
+    expect(
+      zoneModifier({
+        ...baseArgs,
+        transform: { x: 160, y: -300, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: -60, scaleX: 1, scaleY: 1 });
+    expect(
+      zoneModifier({
+        ...baseArgs,
+        transform: { x: 160, y: 300, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 148, scaleX: 1, scaleY: 1 });
+
+    // Short scrolling viewport: intersection restricts bottom to scroll nav bottom
+    const shortNavRect: ClientRect = {
+      top: 40,
+      bottom: 360,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 320,
+    };
+    expect(
+      zoneModifier({
+        ...baseArgs,
+        scrollableAncestorRects: [shortNavRect],
+        transform: { x: 40, y: 300, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 12, scaleX: 1, scaleY: 1 });
+
+    // Very short viewport where visible intersection height < dragged slot height (minY > maxY):
+    // must still pin top to bounds.top instead of letting y pass through unclamped.
+    const tinyClippedZone: ClientRect = {
+      top: 317,
+      bottom: 533,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 216,
+    };
+    const tinyNavRect: ClientRect = {
+      top: 48,
+      bottom: 352,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 304,
+    };
+    const tinySlotRect: ClientRect = {
+      top: 317,
+      bottom: 357,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 40,
+    };
+    const tinyZoneModifier = createRestrictRailDragToZoneModifier(() => tinyClippedZone);
+    expect(
+      tinyZoneModifier({
+        ...baseArgs,
+        draggingNodeRect: tinySlotRect,
+        scrollableAncestorRects: [tinyNavRect],
+        transform: { x: 80, y: -220, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
+
+    // Live mounted modifier uses the rendered [data-rail-zone="shortcuts"] DOM element
+    const zoneEl = document.querySelector('[data-rail-zone="shortcuts"]') as HTMLElement;
+    vi.spyOn(zoneEl, "getBoundingClientRect").mockReturnValue(zoneRect as DOMRect);
+    expect(
+      railState.lastDndModifiers![0]({
+        ...baseArgs,
+        transform: { x: 160, y: -300, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: -60, scaleX: 1, scaleY: 1 });
   });
 
   it("defensively clamps SortableRailButton transform x to 0 while preserving vertical y offset", () => {

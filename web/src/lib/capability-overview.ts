@@ -1,5 +1,11 @@
 import type { ModelInfo, ToolsetConfig, ToolsetInfo } from "@hermes/protocol";
-import type { MemoryProvidersState, VisibleMemoryProvider } from "@/hooks/use-memory";
+import { getMemoryBackendMeta } from "@/components/memory/memory-backend-utils";
+import {
+  VISIBLE_MEMORY_PROVIDERS,
+  type MemoryProvidersState,
+  type VisibleMemoryProvider,
+} from "@/hooks/use-memory";
+import { GRAPH_MEMORY_PROTOCOL } from "@/lib/wiki-protocol-ids";
 
 export const CAPABILITY_TARGETS = {
   web: { title: "联网检索", to: "/web", destination: "联网与浏览器 · 联网检索" },
@@ -119,10 +125,19 @@ function visionStatus({ config, model, toolsets }: CapabilitySources): Status {
   return native === false ? { state: "missing", detail: "当前模型不支持读图" } : unknown;
 }
 
-function builtinStatus({ config, toolsets }: CapabilitySources): Status {
+function builtinStatus({ config, toolsets, providers, supported }: CapabilitySources): Status {
   if (!config?.memory) return unknown;
   const { memory_enabled: memory, user_profile_enabled: profile } = config.memory;
-  if (memory === false && profile === false) return { state: "missing", detail: "记忆写入已关闭" };
+  if (memory === false && profile === false) {
+    if (
+      providers?.active === GRAPH_MEMORY_PROTOCOL.providerId &&
+      externalStatus({ providers, supported }).state === "configured" &&
+      toolsets?.find((tool) => tool.name === "memory")?.enabled !== false
+    ) {
+      return { state: "configured", detail: "已由记忆星图接管" };
+    }
+    return { state: "missing", detail: "记忆写入已关闭" };
+  }
   if (toolsets?.find((tool) => tool.name === "memory")?.enabled === false) return disabled;
   if (memory && profile) return { state: "configured", detail: "事实与偏好" };
   if (memory || profile) return { state: "partial", detail: memory ? "仅启用长期事实" : "仅启用用户偏好" };
@@ -133,11 +148,20 @@ function externalStatus({ providers, supported }: CapabilitySources): Status {
   if (!providers) return unknown;
   if (!providers.active) return { state: "missing", detail: "未启用外置服务" };
   const row = providers.options.find((item) => item.name === providers.active);
-  if (!row || !supported.includes(row.name)) return { state: "unknown", detail: "桌面暂不支持该后端" };
+  if (
+    !row ||
+    ((VISIBLE_MEMORY_PROVIDERS as readonly string[]).includes(row.name) &&
+      !supported.includes(row.name))
+  ) {
+    return { state: "unknown", detail: "桌面暂不支持该后端" };
+  }
   if (row.missing || !row.available || !row.configured || (row.status && row.status !== "ready")) {
     return { state: "missing", detail: "检查服务配置" };
   }
-  return { state: "configured", detail: row.name === "openviking" ? "OpenViking" : "Hindsight" };
+  return {
+    state: "configured",
+    detail: getMemoryBackendMeta(row.name, row.description, row.label).label,
+  };
 }
 
 export function buildCapabilities(data: CapabilitySources): Capability[] {

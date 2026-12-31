@@ -21,6 +21,7 @@ import {
   applyZoomBy,
   computeVisibleMetrics,
   stepObservatoryFrame,
+  type HudInsets,
   type ObservatoryCamera,
 } from "./wiki-canvas-camera";
 import { drawObservatoryCanvas, type LiveRecallComet } from "./wiki-canvas-draw";
@@ -115,6 +116,26 @@ function breatheWindowForNodeCount(nodeCount: number): number {
   if (nodeCount === 0) return BREATHE_EMPTY_WINDOW_MS;
   if (nodeCount >= LARGE_GRAPH_NODE_THRESHOLD) return BREATHE_LARGE_WINDOW_MS;
   return BREATHE_NORMAL_WINDOW_MS;
+}
+
+function measureStageHudInsets(stage: HTMLElement, h: number): HudInsets {
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.height <= 0 || h <= 0) {
+    return { top: 56, bottom: 72 };
+  }
+  const toolbar = stage.querySelector<HTMLElement>(".wk-graph-toolbar");
+  const dock = stage.querySelector<HTMLElement>(".wk-bottom-dock");
+  const toolbarRect = toolbar?.getBoundingClientRect();
+  const dockRect = dock?.getBoundingClientRect();
+  const top =
+    toolbarRect && toolbarRect.height > 0
+      ? Math.max(0, Math.min(h * 0.45, toolbarRect.bottom - stageRect.top))
+      : 56;
+  const bottom =
+    dockRect && dockRect.height > 0
+      ? Math.max(0, Math.min(h * 0.45, stageRect.bottom - dockRect.top))
+      : 72;
+  return { top, bottom };
 }
 
 export function useWikiGraphCanvas({
@@ -340,6 +361,7 @@ export function useWikiGraphCanvas({
         reducedMotion: prefersReducedMotion(),
         animTime: st.animTime,
         comets: st.comets,
+        hudInsets: measureStageHudInsets(stage, st.h),
       });
     };
 
@@ -400,7 +422,16 @@ export function useWikiGraphCanvas({
     };
 
     const fitView = (animate = false) => {
-      applyFitView(st.cam, st.nodes, st.w, st.h, Boolean(selectedRef.current), animate, prefersReducedMotion());
+      applyFitView(
+        st.cam,
+        st.nodes,
+        st.w,
+        st.h,
+        Boolean(selectedRef.current),
+        animate,
+        prefersReducedMotion(),
+        measureStageHudInsets(stage, st.h),
+      );
       dirtyDraw = true;
       schedule();
     };

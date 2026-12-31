@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -579,5 +581,21 @@ describe("MemoryBackendsPanel dynamic graph-memory provider", () => {
 
     const alerts = screen.getAllByRole("alert");
     expect(alerts.some((el) => el.textContent?.includes("记忆后端列表读取失败"))).toBe(true);
+  });
+
+  it("keeps provider detail header actions horizontal without link underline and aligns notice/error margins", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/memory/memory-backends.module.css"),
+      "utf8",
+    );
+
+    expect(css).toContain(".detailHeader > div:not(.detailHeaderActions)");
+    expect(css).not.toMatch(/\.detailHeader\s*>\s*div\s*,/);
+    expect(css).toMatch(/\.detailHeaderActions\s*\{[^}]*flex-direction:\s*row;/);
+    expect(css).toMatch(/\.detailHeaderActions\s*\{[^}]*justify-content:\s*flex-end;/);
+    expect(css).toMatch(/@media\s*\(max-width:\s*820px\)[\s\S]*\.detailHeaderActions\s*\{[^}]*justify-content:\s*flex-start;/);
+    expect(css).toMatch(/a\.stateBadge\s*\{[^}]*text-decoration:\s*none;/);
+    expect(css).toMatch(/:is\(\.statusSection,\s*\.configSection\)[\s\S]*margin-inline:\s*0;/);
+    expect(css).toMatch(/\.backendDetail\s*>\s*\.inlineError[\s\S]*margin:\s*16px;/);
   });
 });

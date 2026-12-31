@@ -65,12 +65,21 @@
   align-items: flex-end;
 }
 
-.summaryActions,
-.detailHeaderActions {
+.summaryActions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.detailHeaderActions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .backendIntro {
@@ -149,6 +158,7 @@
   width: fit-content;
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-xs);
   padding: 4px 8px;
@@ -157,7 +167,28 @@
   font-size: 10px;
   font-style: normal;
   font-weight: 650;
+  line-height: 1;
   white-space: nowrap;
+}
+
+a.stateBadge {
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+a.stateBadge:hover {
+  border-color: var(--h-accent);
+  background: color-mix(in srgb, var(--h-accent) 16%, var(--h-bg-pane));
+}
+
+:is(.summaryActions, .detailHeaderActions) .stateBadge {
+  height: 28px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  font-size: 12px;
 }
 
 .stateBadge[data-tone="warn"],
@@ -219,8 +250,9 @@
   border-bottom: 1px solid var(--h-line-soft);
 }
 
-.detailHeader > div,
+.detailHeader > div:not(.detailHeaderActions),
 .sectionTitle > div {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -285,6 +317,16 @@
   color: var(--h-err);
   border-color: color-mix(in srgb, var(--h-err) 28%, var(--h-line));
   background: color-mix(in srgb, var(--h-err) 7%, var(--h-bg-pane));
+}
+
+.backendDetail > .inlineError,
+.backendDetail > .infoNotice {
+  margin: 16px;
+}
+
+:is(.statusSection, .configSection)
+  :is(.inlineError, .infoNotice, .offlineNotice, .compatNotice, .savedNotice) {
+  margin-inline: 0;
 }
 
 .statusSection,
@@ -706,6 +748,10 @@
   .sectionTitle {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .detailHeaderActions {
+    justify-content: flex-start;
   }
 
   .connectionStrip {

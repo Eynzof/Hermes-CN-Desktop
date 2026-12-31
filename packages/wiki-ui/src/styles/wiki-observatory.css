@@ -499,3 +499,58 @@
     max-width: calc(100% - 24px);
   }
 }
+
+@container (max-width: 520px) {
+  .wk-graph-toolbar {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    gap: 4px;
+  }
+
+  .wk-graph-search-wrap {
+    width: 100%;
+  }
+
+  .wk-bottom-dock {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    gap: 8px;
+  }
+
+  .wk-hud-stats {
+    padding: 4px 8px;
+  }
+
+  .wk-stat-line {
+    gap: 8px;
+  }
+
+  .wk-legend-line {
+    display: none;
+  }
+
+  .wk-cold-start-card {
+    top: 8px;
+    bottom: 88px;
+    width: calc(100% - 16px);
+    max-height: calc(100% - 96px);
+    padding: 12px;
+    gap: 8px;
+    overflow-y: auto;
+  }
+
+  .wk-cold-title {
+    font-size: var(--h-font-size-md);
+  }
+
+  .wk-seed-btn {
+    padding: 8px;
+  }
+
+  .wk-seed-btn .wk-muted-meta {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}

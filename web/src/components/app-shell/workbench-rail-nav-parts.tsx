@@ -7,7 +7,7 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
-import type { AutoScrollOptions, Modifier, Modifiers } from "@dnd-kit/core";
+import type { AutoScrollOptions, ClientRect, Modifier, Modifiers } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -124,21 +124,42 @@ function useRailIconMotion(
   return { animating, trigger, onAnimationEnd };
 }
 
-export const restrictRailDragToVerticalAxis: Modifier = ({
-  transform,
-  draggingNodeRect,
-  scrollableAncestorRects,
-  containerNodeRect,
-}) => {
-  const bounds = scrollableAncestorRects[0] ?? containerNodeRect;
-  let y = transform.y;
-  if (draggingNodeRect && bounds) {
-    const minY = bounds.top - draggingNodeRect.top;
-    const maxY = bounds.bottom - draggingNodeRect.bottom;
-    if (minY <= maxY) y = Math.min(Math.max(y, minY), maxY);
-  }
-  return { ...transform, x: 0, y };
-};
+export function createRestrictRailDragToZoneModifier(
+  getZoneRect: () => ClientRect | null,
+): Modifier {
+  return ({
+    transform,
+    draggingNodeRect,
+    scrollableAncestorRects,
+    containerNodeRect,
+  }) => {
+    const scrollBounds = scrollableAncestorRects[0] ?? containerNodeRect;
+    const zoneRect = getZoneRect();
+    let bounds = scrollBounds;
+    if (zoneRect && scrollBounds) {
+      const top = Math.max(zoneRect.top, scrollBounds.top);
+      const bottom = Math.min(zoneRect.bottom, scrollBounds.bottom);
+      bounds = {
+        ...zoneRect,
+        top,
+        bottom,
+        height: Math.max(0, bottom - top),
+      };
+    } else if (zoneRect) {
+      bounds = zoneRect;
+    }
+    let y = transform.y;
+    if (draggingNodeRect && bounds) {
+      const minY = bounds.top - draggingNodeRect.top;
+      const maxY = bounds.bottom - draggingNodeRect.bottom;
+      y = minY <= maxY ? Math.min(Math.max(y, minY), maxY) : minY;
+    }
+    return { ...transform, x: 0, y };
+  };
+}
+
+export const restrictRailDragToVerticalAxis: Modifier =
+  createRestrictRailDragToZoneModifier(() => null);
 
 export const RAIL_DND_MODIFIERS: Modifiers = [restrictRailDragToVerticalAxis];
 export const RAIL_DND_AUTO_SCROLL: AutoScrollOptions = {

@@ -18,6 +18,7 @@ import {
   type SimGraphEdge,
   type SimGraphNode,
 } from "../notesGraph";
+import type { HudInsets } from "./wiki-canvas-camera";
 import {
   GlowSpriteCache,
   SpatialLabelGrid,
@@ -57,6 +58,7 @@ export interface DrawObservatoryParams {
   readonly reducedMotion: boolean;
   readonly animTime: number;
   readonly comets: readonly LiveRecallComet[];
+  readonly hudInsets?: HudInsets | undefined;
 }
 
 function safeDrawSprite(
@@ -162,6 +164,7 @@ export function drawObservatoryCanvas(params: DrawObservatoryParams): void {
     reducedMotion,
     animTime,
     comets,
+    hudInsets,
   } = params;
 
   // Transparent clear so --h-bg-canvas CSS surface stays unmasked (zero opaque fillRect).
@@ -600,7 +603,10 @@ export function drawObservatoryCanvas(params: DrawObservatoryParams): void {
     const x1 = n.sx - bw / 2;
     const yBelow = n.sy + n.sr + (isPill ? 8 : 5);
     const yAbove = n.sy - n.sr - bh - (isPill ? 8 : 5);
-    const inBounds = (y: number) => x1 >= 16 && x1 + bw <= safeRight && y >= 56 && y + bh <= h - 80;
+    const labelTop = hudInsets ? Math.max(0, hudInsets.top) + 4 : 56;
+    const labelBottom = hudInsets ? h - Math.max(0, hudInsets.bottom) - 4 : h - 80;
+    const inBounds = (y: number) =>
+      x1 >= 16 && x1 + bw <= safeRight && y >= labelTop && y + bh <= labelBottom;
 
     let y1 = yBelow;
     if (!mustDraw) {

@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent,
 } from "react";
@@ -95,16 +96,16 @@ import {
   FixedRailButton,
   RAIL_CORE_DEFS,
   RAIL_DND_AUTO_SCROLL,
-  RAIL_DND_MODIFIERS,
   RailNavContextMenu,
   SortableRailButton,
+  createRestrictRailDragToZoneModifier,
   resolveRailRenderDef,
   restrictRailDragToVerticalAxis,
   type RailRenderDef,
 } from "./workbench-rail-nav-parts";
 import s from "./workbench-rail-nav.module.css";
 
-export { restrictRailDragToVerticalAxis };
+export { createRestrictRailDragToZoneModifier, restrictRailDragToVerticalAxis };
 
 const CONFIG_TAB_DEF = TOP_TABS.find((t) => t.id === "skills")!;
 const ADVANCED_TAB_DEF = TOP_TABS.find((t) => t.id === "advanced")!;
@@ -146,6 +147,15 @@ export function WorkbenchRailNav({
   const [mutedGroupIds, setMutedGroupIds] = useState(readMutedGroupIds);
   const [navConfig, setNavConfig] = useState(readRailNavConfig);
   const [draggingId, setDraggingId] = useState<RailNavItemId | null>(null);
+  const shortcutZoneRef = useRef<HTMLDivElement | null>(null);
+  const dndModifiers = useMemo(
+    () => [
+      createRestrictRailDragToZoneModifier(
+        () => shortcutZoneRef.current?.getBoundingClientRect() ?? null,
+      ),
+    ],
+    [],
+  );
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -505,14 +515,18 @@ export function WorkbenchRailNav({
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
-              modifiers={RAIL_DND_MODIFIERS}
+              modifiers={dndModifiers}
               autoScroll={RAIL_DND_AUTO_SCROLL}
               onDragStart={handleDragStart}
               onDragEnd={handleDragEnd}
               onDragCancel={handleDragCancel}
             >
               <SortableContext items={shortcutItemIds} strategy={verticalListSortingStrategy}>
-                <div className={s.railShortcutZone} data-rail-zone="shortcuts">
+                <div
+                  ref={shortcutZoneRef}
+                  className={s.railShortcutZone}
+                  data-rail-zone="shortcuts"
+                >
                   {shortcutItemIds.map((itemId) => (
                     <SortableRailButton key={itemId} {...buildButtonProps(itemId)} />
                   ))}
