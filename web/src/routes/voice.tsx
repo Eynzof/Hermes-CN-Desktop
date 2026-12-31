@@ -19,6 +19,7 @@ import {
   DOUBAO_PROVIDER_ID,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
+  buildVoiceEnvUpdates,
   detectVoiceKernelCapabilities,
   getVoiceConfigValue,
   normalizeLiveProviderId,
@@ -245,12 +246,24 @@ function VoiceRouteInner({
     onResetProbe: handleResetProbe,
   });
 
+  const ownProbeEnvRefreshRef = useRef(false);
+  const ensureSavedBeforeProbe = useCallback(
+    async (startGen: number) => {
+      const currentDraft = draftRef.current ?? activeDraft;
+      if (currentDraft && buildVoiceEnvUpdates(currentDraft).length > 0) {
+        ownProbeEnvRefreshRef.current = true;
+      }
+      return actions.savePendingEnvUpdatesOnly(startGen);
+    },
+    [actions, activeDraft],
+  );
+
   const { probing: probingLive, probeResult, runProbe, resetProbe } = useVoiceProbe({
     profile,
     isScopeActive,
     probingRef: sharedProbingRef,
     // P1-5: probe only saves unsaved .env credentials; never silently writes config.yaml.
-    ensureSavedBeforeProbe: actions.savePendingEnvUpdatesOnly,
+    ensureSavedBeforeProbe,
     onProbeFinished: (result) => {
       if (result.ok) {
         setFeedback({
@@ -275,27 +288,34 @@ function VoiceRouteInner({
   });
   resetProbeBridgeRef.current = resetProbe;
 
-  // P1-6: invalidate stale Doubao probe receipt whenever target resource, speaker, provider, or credentials change.
-  const doubaoProbeFingerprint = activeDraft
-    ? JSON.stringify([
-        activeDraft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID,
-        activeDraft.doubaoLiveResourceId ?? "",
-        activeDraft.doubaoLiveSpeaker ?? "",
-        activeDraft.doubaoAppId ?? "",
-        activeDraft.doubaoAccessToken ?? "",
-        Boolean(envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.is_set),
-        envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.redacted_value ?? "",
-        Boolean(envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.is_set),
-        envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.redacted_value ?? "",
-      ])
-    : "";
-  const prevProbeFingerprintRef = useRef(doubaoProbeFingerprint);
+  // P1-6 & R3: invalidate probe on external env removal/rotation (never self-cancelling
+  // this probe's own pre-save env refresh while sharedProbingRef is active).
+  const appIdSet = Boolean(envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.is_set);
+  const appIdRedacted = envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.redacted_value ?? "";
+  const tokenSet = Boolean(envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.is_set);
+  const tokenRedacted = envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.redacted_value ?? "";
+  const prevEnvSnapshotRef = useRef({ appIdSet, appIdRedacted, tokenSet, tokenRedacted });
   useEffect(() => {
-    if (prevProbeFingerprintRef.current !== doubaoProbeFingerprint) {
-      prevProbeFingerprintRef.current = doubaoProbeFingerprint;
+    const prev = prevEnvSnapshotRef.current;
+    prevEnvSnapshotRef.current = { appIdSet, appIdRedacted, tokenSet, tokenRedacted };
+    const externallyRemoved = (prev.appIdSet && !appIdSet) || (prev.tokenSet && !tokenSet);
+    if (externallyRemoved) {
+      ownProbeEnvRefreshRef.current = false;
       resetProbe();
+      return;
     }
-  }, [doubaoProbeFingerprint, resetProbe]);
+    const envChanged =
+      prev.appIdSet !== appIdSet ||
+      prev.tokenSet !== tokenSet ||
+      prev.appIdRedacted !== appIdRedacted ||
+      prev.tokenRedacted !== tokenRedacted;
+    if (!envChanged) return;
+    if (sharedProbingRef.current || ownProbeEnvRefreshRef.current) {
+      if (!sharedProbingRef.current) ownProbeEnvRefreshRef.current = false;
+      return;
+    }
+    resetProbe();
+  }, [appIdRedacted, appIdSet, resetProbe, tokenRedacted, tokenSet]);
 
   // P1-7: clear revealed plaintext secrets when drawer collapses or live provider switches away from Doubao.
   const handleDoubaoExpandedChange = useCallback(
@@ -311,13 +331,26 @@ function VoiceRouteInner({
   const handleDraftChange = useCallback(
     (next: VoiceSettingsDraft) => {
       if (actions.clearingKeyRef.current !== null || actions.deletePending) return;
+      const prev = draftRef.current ?? activeDraft;
       const nextLive = next.liveProvider ? normalizeLiveProviderId(next.liveProvider) : undefined;
       if (nextLive && nextLive !== DOUBAO_LIVE_PROVIDER_ID) {
         actions.clearRevealedEnvValues();
       }
+      // P1-6 & R3: user editing Doubao probe parameters immediately invalidates stale/in-flight probe.
+      if (
+        prev &&
+        (normalizeLiveProviderId(prev.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID) !==
+          normalizeLiveProviderId(next.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID) ||
+          (prev.doubaoLiveResourceId ?? "") !== (next.doubaoLiveResourceId ?? "") ||
+          (prev.doubaoLiveSpeaker ?? "") !== (next.doubaoLiveSpeaker ?? "") ||
+          (prev.doubaoAppId ?? "") !== (next.doubaoAppId ?? "") ||
+          (prev.doubaoAccessToken ?? "") !== (next.doubaoAccessToken ?? ""))
+      ) {
+        resetProbe();
+      }
       setDraft(next);
     },
-    [actions],
+    [actions, activeDraft, resetProbe],
   );
 
   // P1-6: POST /api/audio/probe only supports Doubao; ignore unsupported non-Doubao live providers.

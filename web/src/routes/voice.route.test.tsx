@@ -1343,4 +1343,95 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const otherDrawer = screen.getByTestId("other-live-drawer");
     expect(within(otherDrawer).queryByRole("button", { name: /测试连接/ })).toBeNull();
   });
+
+  it("R3: entering unsaved Doubao App ID + Access Token and clicking probe immediately saves .env, sends /api/audio/probe, renders receipt, and never calls PUT /api/config", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const freshConfig = {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    };
+    let savedEnvState: Record<string, { is_set: boolean; redacted_value: string; description: string; url: null; category: string; is_password: boolean; tools: string[]; advanced: boolean }> = {};
+    qc.setQueryData(["config", "default"], freshConfig);
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], savedEnvState);
+
+    mockPutJSON.mockImplementation(async (path: string, body: unknown) => {
+      // Simulate real async network round-trip so React flushes setDraft/env invalidation effects mid-probe.
+      await new Promise((resolve) => window.setTimeout(resolve, 15));
+      if (path.startsWith("/api/env")) {
+        const { key, value } = body as { key: string; value: string };
+        savedEnvState = {
+          ...savedEnvState,
+          [key]: {
+            is_set: true,
+            redacted_value: `«redacted:${value.slice(0, 4)}...${value.slice(-4)}»`,
+            description: "",
+            url: null,
+            category: "provider",
+            is_password: true,
+            tools: [],
+            advanced: false,
+          },
+        };
+      }
+      return { ok: true };
+    });
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/audio/voice-live/status")) {
+        return { ok: true, engines: { "doubao-live": { available: Object.keys(savedEnvState).length === 2 } } };
+      }
+      if (path.startsWith("/api/config/schema")) return SCHEMA;
+      if (path.startsWith("/api/config")) return freshConfig;
+      if (path.startsWith("/api/env")) return savedEnvState;
+      return {};
+    });
+    mockPostJSON.mockImplementationOnce(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 15));
+      return {
+        ok: true,
+        provider: "doubao",
+        latency_ms: 112,
+        detail: "ok",
+      };
+    });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    fireEvent.change(screen.getByLabelText("App ID"), { target: { value: "2000184920" } });
+    fireEvent.change(screen.getByLabelText("Access Token"), { target: { value: "volc-secret-9876" } });
+
+    // Click probe directly WITHOUT clicking "保存配置" first
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+
+    await waitFor(() => {
+      const receipt = screen.getByTestId("doubao-probe-receipt");
+      expect(receipt.getAttribute("data-state")).toBe("ok");
+      expect(receipt.textContent).toContain("112 ms");
+    });
+
+    // Must have persisted both .env keys via PUT /api/env, called POST /api/audio/probe, and NEVER called PUT /api/config
+    expect(mockPutJSON.mock.calls.map((c) => [c[0], (c[1] as { key?: string })?.key])).toEqual([
+      ["/api/env", "VOLCENGINE_VOICE_APP_ID"],
+      ["/api/env", "VOLCENGINE_VOICE_ACCESS_TOKEN"],
+    ]);
+    expect(mockPostJSON).toHaveBeenCalledWith("/api/audio/probe", {
+      provider: "doubao",
+      capability: "live",
+      resource_id: "volc.speech.dialog",
+      speaker: "zh_female_vv_jupiter_bigtts",
+    });
+    expect(mockPutJSON.mock.calls.some((c) => String(c[0]).includes("/api/config"))).toBe(false);
+  });
 });
