@@ -23,7 +23,7 @@ pub(crate) const MAX_TRANSCODE_PIXELS: u64 = 100_000_000;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const JPEG_QUALITY: f64 = 0.90;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) const HEIC_UNSUPPORTED_ERROR: &str =
     "当前系统暂不支持直接解码 HEIC 图片，请先转为 JPG/PNG 后重试";
 pub(crate) const HEIC_DECODE_FAILED_ERROR: &str =
@@ -50,44 +50,48 @@ pub(crate) fn is_heic_extension(ext: &str) -> bool {
     trimmed.eq_ignore_ascii_case("heic") || trimmed.eq_ignore_ascii_case("heif")
 }
 
-/// Sniff an ISO-BMFF `ftyp` header for HEIC / HEIF brands.
-///
-/// Scans the full `ftyp` brand list and explicitly rejects:
-/// - AVIF (`avif` / `avis` in either major or compatible brands, including `miaf` major brand)
-/// - Common ISO-BMFF video/audio containers (`mp41`, `mp42`, `isom`, `iso2`, `qt  `, `M4V `, `M4A `)
-pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
-        return false;
-    }
-    let major = &bytes[8..12];
-    if matches!(
-        major,
-        b"avif" | b"avis" | b"mp41" | b"mp42" | b"isom" | b"iso2" | b"qt  " | b"M4V " | b"M4A "
-    ) {
+const MAX_FTYP_HEADER_SCAN_BYTES: usize = 256;
+const MAX_FTYP_HEADER_SAMPLE_BOX_SIZE: usize = 1024;
+const CLIPBOARD_HEADER_SAMPLE_BYTES: usize = 64;
+
+fn is_heic_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"hevx"
+            | b"mif1"
+            | b"msf1"
+            | b"heim"
+            | b"heis"
+            | b"hevm"
+            | b"hevs"
+    )
+}
+
+fn parse_heic_ftyp(bytes: &[u8], require_complete_box: bool) -> bool {
+    if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return false;
     }
     let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    let scan_end = if box_size >= 12 {
-        box_size.min(bytes.len()).min(64)
-    } else {
-        bytes.len().min(64)
-    };
-    let is_heic_brand = |brand: &[u8]| {
-        matches!(
-            brand,
-            b"heic"
-                | b"heix"
-                | b"hevc"
-                | b"hevx"
-                | b"mif1"
-                | b"msf1"
-                | b"heim"
-                | b"heis"
-                | b"hevm"
-                | b"hevs"
-        )
-    };
-    let mut has_heic_brand = is_heic_brand(major);
+    if box_size < 16 || box_size % 4 != 0 {
+        return false;
+    }
+    if require_complete_box || bytes.len() != CLIPBOARD_HEADER_SAMPLE_BYTES {
+        if box_size > bytes.len() {
+            return false;
+        }
+    } else if box_size > MAX_FTYP_HEADER_SAMPLE_BOX_SIZE {
+        return false;
+    }
+    let major = &bytes[8..12];
+    let major_is_heic = is_heic_brand(major);
+    if !major_is_heic && major != b"miaf" {
+        return false;
+    }
+    let scan_end = box_size.min(bytes.len()).min(MAX_FTYP_HEADER_SCAN_BYTES);
+    let mut has_heic_brand = major_is_heic;
     let mut offset = 16;
     while offset + 4 <= scan_end {
         let brand = &bytes[offset..offset + 4];
@@ -100,6 +104,20 @@ pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
         offset += 4;
     }
     has_heic_brand
+}
+
+/// Sniff an ISO-BMFF `ftyp` header for HEIC / HEIF brands.
+///
+/// Validates the `ftyp` box size (>= 16, 4-byte aligned, bounded by input length
+/// except for 64-byte header samples), whitelists HEIC/HEIF/MIAF major brands,
+/// requires a HEIC/HEIF brand when major is `miaf`, and explicitly rejects AVIF
+/// (`avif` / `avis`).
+pub(crate) fn is_heic_isobmff(bytes: &[u8]) -> bool {
+    parse_heic_ftyp(bytes, false)
+}
+
+fn is_valid_complete_heic_isobmff(bytes: &[u8]) -> bool {
+    parse_heic_ftyp(bytes, true)
 }
 
 fn is_image_or_empty_extension(ext: &str) -> bool {
@@ -188,19 +206,54 @@ pub(crate) fn transcode_heic_to_png(bytes: &[u8], max_output_bytes: usize) -> Op
         .map(|img| img.bytes)
 }
 
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) fn transcode_via_platform_for_test(
+    bytes: &[u8],
+    max_output_bytes: usize,
+) -> AppResult<TranscodedImage> {
+    windows_wic::transcode_heic(
+        bytes,
+        TranscodeOutputPreference::AutoJpegOrPng,
+        max_output_bytes,
+    )
+}
+
 fn transcode_heic_with_preference(
     bytes: &[u8],
     preference: TranscodeOutputPreference,
     max_output_bytes: usize,
 ) -> AppResult<TranscodedImage> {
+    transcode_heic_with_preference_and_decoder(
+        bytes,
+        preference,
+        max_output_bytes,
+        platform_transcode_heic,
+    )
+}
+
+fn transcode_heic_with_preference_and_decoder<F>(
+    bytes: &[u8],
+    preference: TranscodeOutputPreference,
+    max_output_bytes: usize,
+    decode: F,
+) -> AppResult<TranscodedImage>
+where
+    F: FnOnce(&[u8], TranscodeOutputPreference, usize) -> AppResult<TranscodedImage>,
+{
     if bytes.is_empty() {
         return Err(AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()));
     }
     if bytes.len() > MAX_TRANSCODE_INPUT_BYTES {
         return Err(AppError::InvalidRequest(HEIC_TOO_LARGE_ERROR.into()));
     }
+    // Reject spoofed/non-HEIC payloads before invoking platform codecs (Windows WIC
+    // returns COMPONENTNOTFOUND / UNKNOWNIMAGEFORMAT for MP4 or random bytes, which
+    // would otherwise be misclassified as missing HEIF system codec support).
+    if !is_valid_complete_heic_isobmff(bytes) {
+        return Err(AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()));
+    }
 
-    let transcoded = platform_transcode_heic(bytes, preference, max_output_bytes)?;
+    let transcoded = decode(bytes, preference, max_output_bytes)?;
     if transcoded.bytes.is_empty() {
         return Err(AppError::InvalidRequest(HEIC_DECODE_FAILED_ERROR.into()));
     }
@@ -1058,6 +1111,298 @@ mod tests {
             msg.contains("HEIC") && msg.contains("JPG/PNG"),
             "expected readable Chinese HEIC error, got: {msg}"
         );
+    }
+
+    #[test]
+    fn rejects_spoofed_heic_as_decode_failed_not_unsupported_or_passthrough() {
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+
+        let mut png_bytes = Vec::new();
+        PngEncoder::new(&mut png_bytes)
+            .write_image(&[180u8; 4 * 4 * 3], 4, 4, ExtendedColorType::Rgb8)
+            .unwrap();
+
+        let spoofed_cases: &[(&str, &[u8], &str)] = &[
+            (
+                "mp4-isom-as-heic",
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41",
+                "heic",
+            ),
+            (
+                "mp4-mp42-as-heic",
+                b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1",
+                "heic",
+            ),
+            (
+                "mp4-isom-as-heif",
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41",
+                "heif",
+            ),
+            (
+                "random-bytes-as-heic",
+                b"not-an-image-random-garbage-bytes",
+                "heic",
+            ),
+            ("empty-bytes-as-heic", b"", "heic"),
+            ("png-bytes-as-heic", &png_bytes, "heic"),
+        ];
+
+        for (label, bytes, ext) in spoofed_cases {
+            let err = transcode_non_web_image_for_upload(bytes, ext, 1024 * 1024)
+                .expect_err(&format!("{label} must fail instead of returning Ok"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(HEIC_DECODE_FAILED_ERROR),
+                "{label}: expected HEIC_DECODE_FAILED_ERROR, got: {msg}"
+            );
+            assert!(
+                !msg.contains(HEIC_UNSUPPORTED_ERROR),
+                "{label}: must NOT report HEIC_UNSUPPORTED_ERROR, got: {msg}"
+            );
+        }
+
+        // Normal non-HEIC images and video files still pass through untouched as Ok(None).
+        for (bytes, ext) in [
+            (png_bytes.as_slice(), "png"),
+            (b"\xff\xd8\xff\xe0\x00\x10JFIF".as_slice(), "jpg"),
+            (b"RIFF\x10\x00\x00\x00WEBPVP8 ".as_slice(), "webp"),
+            (b"GIF89a\x01\x00\x01\x00".as_slice(), "gif"),
+            (
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41".as_slice(),
+                "mp4",
+            ),
+            (
+                b"\x00\x00\x00\x18ftypqt  \x00\x00\x00\x00qt  ".as_slice(),
+                "mov",
+            ),
+        ] {
+            assert_eq!(
+                transcode_non_web_image_for_upload(bytes, ext, 1024 * 1024).unwrap(),
+                None,
+                "expected Ok(None) passthrough for .{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_heic_magic_reaches_platform_decoder_while_spoofed_short_circuits() {
+        // Simulate a platform lacking a HEIF codec (e.g., Windows without HEIF Image Extensions).
+        for (label, bytes) in [
+            (
+                "ftypisom",
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41".as_slice(),
+            ),
+            (
+                "ftypmp42",
+                b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
+            ),
+            ("garbage", b"random garbage bytes".as_slice()),
+            ("empty", b"".as_slice()),
+        ] {
+            let mut decoder_called = false;
+            let err = transcode_heic_with_preference_and_decoder(
+                bytes,
+                TranscodeOutputPreference::AutoJpegOrPng,
+                1024 * 1024,
+                |_, _, _| {
+                    decoder_called = true;
+                    Err(AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into()))
+                },
+            )
+            .expect_err(&format!("{label} must fail"));
+            assert!(
+                !decoder_called,
+                "{label} must short-circuit before calling platform decoder"
+            );
+            assert!(
+                err.to_string().contains(HEIC_DECODE_FAILED_ERROR),
+                "{label}: expected HEIC_DECODE_FAILED_ERROR, got: {err}"
+            );
+            assert!(!err.to_string().contains(HEIC_UNSUPPORTED_ERROR));
+        }
+
+        // Valid HEIC/HEIF ISO-BMFF headers must still enter the platform decoder and
+        // preserve HEIC_UNSUPPORTED_ERROR when the OS truly lacks HEIF codec support.
+        for header in [
+            b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic".as_slice(),
+            b"\x00\x00\x00\x18ftypheix\x00\x00\x00\x00mif1heix".as_slice(),
+            b"\x00\x00\x00\x18ftyphevc\x00\x00\x00\x00hevcmsf1".as_slice(),
+            b"\x00\x00\x00\x18ftyphevx\x00\x00\x00\x00mif1hevx".as_slice(),
+            b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic".as_slice(),
+            b"\x00\x00\x00\x18ftypmsf1\x00\x00\x00\x00msf1hevc".as_slice(),
+        ] {
+            let mut decoder_called = false;
+            let err = transcode_heic_with_preference_and_decoder(
+                header,
+                TranscodeOutputPreference::AutoJpegOrPng,
+                1024 * 1024,
+                |_, _, _| {
+                    decoder_called = true;
+                    Err(AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into()))
+                },
+            )
+            .unwrap_err();
+            assert!(
+                decoder_called,
+                "valid HEIC header {header:?} must reach platform decoder"
+            );
+            assert!(
+                err.to_string().contains(HEIC_UNSUPPORTED_ERROR),
+                "valid HEIC header must preserve HEIC_UNSUPPORTED_ERROR, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_ftyp_box_sizes_and_non_heic_major_brands() {
+        // P1-4: malformed ftyp box_size (0, 1, 4, 8, 12, 15, non-4B-aligned 17,
+        // truncated 12B, or box_size > bytes.len() including 0x1000 and u32::MAX)
+        // must fail fast as HEIC_DECODE_FAILED_ERROR without invoking platform decoder.
+        let mut oversized_64 = vec![0u8; 64];
+        oversized_64[..24].copy_from_slice(b"\x00\x00\x10\x00ftypheic\x00\x00\x00\x00mif1heic");
+        let mut u32max_64 = vec![0u8; 64];
+        u32max_64[..24].copy_from_slice(b"\xff\xff\xff\xffftypheic\x00\x00\x00\x00mif1heic");
+
+        let invalid_cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "box_size=0",
+                b"\x00\x00\x00\x00ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=1",
+                b"\x00\x00\x00\x01ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=4",
+                b"\x00\x00\x00\x04ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=8",
+                b"\x00\x00\x00\x08ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=12",
+                b"\x00\x00\x00\x0cftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=15",
+                b"\x00\x00\x00\x0fftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            (
+                "box_size=17-unaligned",
+                b"\x00\x00\x00\x11ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            ("truncated-12B", b"\x00\x00\x00\x18ftypheic".to_vec()),
+            (
+                "box_size-exceeds-len-24B",
+                b"\x00\x00\x10\x00ftypheic\x00\x00\x00\x00mif1heic".to_vec(),
+            ),
+            ("box_size=0x1000-on-64B", oversized_64),
+            ("box_size=u32::MAX-on-64B", u32max_64),
+            // P2-2: non-HEIC major brands with hevc/heic compatible brands must be rejected.
+            (
+                "major=iso5-compat=hevc",
+                b"\x00\x00\x00\x18ftypiso5\x00\x00\x00\x00iso5hevc".to_vec(),
+            ),
+            (
+                "major=dash-compat=hevc",
+                b"\x00\x00\x00\x18ftypdash\x00\x00\x00\x00dashhevc".to_vec(),
+            ),
+            (
+                "major=FAKE-compat=heic",
+                b"\x00\x00\x00\x18ftypFAKE\x00\x00\x00\x00FAKEheic".to_vec(),
+            ),
+            (
+                "major=miaf-without-heic-compat",
+                b"\x00\x00\x00\x10ftypmiaf\x00\x00\x00\x00".to_vec(),
+            ),
+        ];
+
+        for (label, bytes) in &invalid_cases {
+            let mut decoder_called = false;
+            let err = transcode_heic_with_preference_and_decoder(
+                bytes,
+                TranscodeOutputPreference::AutoJpegOrPng,
+                1024 * 1024,
+                |_, _, _| {
+                    decoder_called = true;
+                    Err(AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into()))
+                },
+            )
+            .expect_err(&format!("{label} must fail"));
+            assert!(
+                !decoder_called,
+                "{label} must short-circuit before calling platform decoder"
+            );
+            assert!(
+                err.to_string().contains(HEIC_DECODE_FAILED_ERROR),
+                "{label}: expected HEIC_DECODE_FAILED_ERROR, got: {err}"
+            );
+            assert!(!err.to_string().contains(HEIC_UNSUPPORTED_ERROR));
+        }
+
+        // Valid 16-byte minimal ftyp + whitelisted major brands + 64-byte truncated sample of valid 72-byte ftyp.
+        for valid in [
+            b"\x00\x00\x00\x10ftypheic\x00\x00\x00\x00".as_slice(),
+            b"\x00\x00\x00\x18ftypheim\x00\x00\x00\x00mif1heim".as_slice(),
+            b"\x00\x00\x00\x18ftypheis\x00\x00\x00\x00mif1heis".as_slice(),
+            b"\x00\x00\x00\x18ftyphevm\x00\x00\x00\x00msf1hevm".as_slice(),
+            b"\x00\x00\x00\x18ftyphevs\x00\x00\x00\x00msf1hevs".as_slice(),
+            b"\x00\x00\x00\x18ftypmiaf\x00\x00\x00\x00mif1heic".as_slice(),
+        ] {
+            assert!(is_heic_isobmff(valid), "expected valid HEIC for {valid:?}");
+        }
+        // Header sample of 64 bytes for a real HEIC file whose ftyp box is 72 bytes (0x48):
+        // `is_heic_isobmff` (header sniff) accepts it, while full-buffer transcode rejects truncated 64B file.
+        let mut header_sample_72 = vec![0u8; 64];
+        header_sample_72[..24].copy_from_slice(b"\x00\x00\x00\x48ftypheic\x00\x00\x00\x00mif1heic");
+        assert!(is_heic_isobmff(&header_sample_72));
+        let mut full_72 = vec![0u8; 72];
+        full_72[..24].copy_from_slice(b"\x00\x00\x00\x48ftypheic\x00\x00\x00\x00mif1heic");
+        let mut called = false;
+        let _ = transcode_heic_with_preference_and_decoder(
+            &full_72,
+            TranscodeOutputPreference::AutoJpegOrPng,
+            1024 * 1024,
+            |_, _, _| {
+                called = true;
+                Err(AppError::InvalidRequest(HEIC_UNSUPPORTED_ERROR.into()))
+            },
+        );
+        assert!(
+            called,
+            "complete 72-byte ftyp box must reach platform decoder"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_rejects_spoofed_heic_without_misreporting_unsupported() {
+        for (label, bytes) in [
+            (
+                "ftypisom",
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41".as_slice(),
+            ),
+            (
+                "ftypmp42",
+                b"\x00\x00\x00\x1cftypmp42\x00\x00\x00\x00mp42hevcmif1".as_slice(),
+            ),
+            ("garbage", b"completely random non-heic payload".as_slice()),
+            ("empty", b"".as_slice()),
+        ] {
+            let err = transcode_non_web_image_for_upload(bytes, "heic", 1024 * 1024)
+                .expect_err(&format!("Windows must reject spoofed {label} .heic"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(HEIC_DECODE_FAILED_ERROR),
+                "Windows {label}: expected HEIC_DECODE_FAILED_ERROR, got: {msg}"
+            );
+            assert!(
+                !msg.contains(HEIC_UNSUPPORTED_ERROR),
+                "Windows {label}: must NOT report HEIC_UNSUPPORTED_ERROR, got: {msg}"
+            );
+        }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
