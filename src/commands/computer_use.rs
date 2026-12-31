@@ -10,13 +10,14 @@ use crate::{
     state::AppState,
 };
 use catalog::Package;
+use install::DriverPaths;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, State};
 
 const EVENT: &str = "computer-use:install-progress";
 
-pub(crate) fn driver() -> Result<(PathBuf, Package), String> {
+pub(crate) fn driver() -> Result<(DriverPaths, Package), String> {
     // Same app_data_dir as Tauri v2, also available before the AppHandle when
     // the managed gateway starts. Never use a profile or a shared CLI home.
     let root = dirs::data_dir()
@@ -32,7 +33,7 @@ pub(crate) fn driver() -> Result<(PathBuf, Package), String> {
             .ok()
             .as_deref(),
     )?;
-    Ok((root, pkg))
+    Ok((DriverPaths::new(root), pkg))
 }
 
 // None means that there is no active managed gateway to restart.
@@ -52,19 +53,19 @@ fn gateway_env(state: &AppState, binary: &Path) -> Option<bool> {
 pub struct DriverInfo {
     #[serde(flatten)]
     package: Package,
-    managed_binary_path: PathBuf,
-    installed_by_desktop: bool,
+    #[serde(flatten)]
+    location: install::Location,
     active_gateway_has_managed_env: bool,
 }
 
 #[tauri::command]
 pub async fn computer_use_driver_info(state: State<'_, AppState>) -> Result<DriverInfo, String> {
-    let (root, package) = driver()?;
-    let managed_binary_path = root.join("current").join(package.binary);
+    let (paths, package) = driver()?;
+    let location = paths.resolve(&package);
     Ok(DriverInfo {
-        installed_by_desktop: install::installed(&root, &package),
-        active_gateway_has_managed_env: gateway_env(&state, &managed_binary_path).unwrap_or(false),
-        managed_binary_path,
+        active_gateway_has_managed_env: gateway_env(&state, &location.managed_binary_path)
+            .unwrap_or(false),
+        location,
         package,
     })
 }
@@ -83,7 +84,7 @@ pub async fn computer_use_install_driver(
     state: State<'_, AppState>,
     force: Option<bool>,
 ) -> Result<InstallResult, String> {
-    let (root, package) = driver()?;
+    let (paths, package) = driver()?;
     let emit = |event: &download::Progress| {
         let _ = app.emit(EVENT, event);
     };
@@ -95,7 +96,7 @@ pub async fn computer_use_install_driver(
     let installed = install::install(
         &proxy.clients.external,
         &package,
-        &root,
+        &paths,
         force.unwrap_or(false),
         emit,
     )
@@ -115,11 +116,136 @@ pub struct UninstallResult {
 
 #[tauri::command]
 pub async fn computer_use_uninstall_driver() -> Result<UninstallResult, String> {
-    let (root, _) = driver()?;
-    let removed = tokio::task::spawn_blocking(move || install::uninstall(&root))
+    let (paths, _) = driver()?;
+    let removed = tokio::task::spawn_blocking(move || install::uninstall(&paths))
         .await
         .map_err(|_| "驱动卸载任务中断")??;
     Ok(UninstallResult { ok: true, removed })
+}
+
+#[cfg(not(target_os = "macos"))]
+const MACOS_ONLY: &str = "此操作仅适用于 macOS";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareMacosAppResult {
+    ok: bool,
+    app_bundle_path: PathBuf,
+    binary_path: PathBuf,
+    in_applications_dir: bool,
+    needs_gateway_restart: bool,
+    migrated_from_legacy: bool,
+    stale_duplicates_cleaned: bool,
+}
+
+#[tauri::command]
+pub async fn computer_use_prepare_macos_app(
+    state: State<'_, AppState>,
+) -> Result<PrepareMacosAppResult, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = state;
+        Err(MACOS_ONLY.into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (paths, package) = driver()?;
+        let app = paths.prepare(&package).await?;
+        Ok(PrepareMacosAppResult {
+            ok: true,
+            needs_gateway_restart: gateway_env(&state, &app.binary_path) == Some(false),
+            app_bundle_path: app.app_bundle_path,
+            binary_path: app.binary_path,
+            in_applications_dir: true,
+            migrated_from_legacy: app.migrated_from_legacy,
+            stale_duplicates_cleaned: app.stale_duplicates_cleaned,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenPermissionSettingsResult {
+    ok: bool,
+    target: String,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn permission_url(target: &str) -> Result<&'static str, String> {
+    match target {
+        "accessibility" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        }
+        "screen_recording" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        }
+        _ => Err("仅支持打开辅助功能或屏幕录制权限设置".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn computer_use_open_permission_settings(
+    target: String,
+) -> Result<OpenPermissionSettingsResult, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target;
+        Err(MACOS_ONLY.into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let url = permission_url(&target)?;
+        open::that(url).map_err(|err| format!("无法打开系统权限设置：{err}"))?;
+        Ok(OpenPermissionSettingsResult { ok: true, target })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealDriverAppResult {
+    ok: bool,
+    app_bundle_path: PathBuf,
+}
+
+#[tauri::command]
+pub async fn computer_use_reveal_driver_app() -> Result<RevealDriverAppResult, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(MACOS_ONLY.into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (paths, package) = driver()?;
+        let app_bundle_path = paths.reveal(&package).await?;
+        Ok(RevealDriverAppResult {
+            ok: true,
+            app_bundle_path,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetMacosPermissionsResult {
+    ok: bool,
+    cleaned_duplicates: bool,
+}
+
+#[tauri::command]
+pub async fn computer_use_reset_macos_permissions() -> Result<ResetMacosPermissionsResult, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(MACOS_ONLY.into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (paths, package) = driver()?;
+        let cleaned_duplicates = paths.reset_permissions(&package).await?;
+        Ok(ResetMacosPermissionsResult {
+            ok: true,
+            cleaned_duplicates,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -135,8 +261,7 @@ mod tests {
         assert_eq!(gateway_env(&state, &path), None);
         let info = DriverInfo {
             package: pkg.clone(),
-            managed_binary_path: path.clone(),
-            installed_by_desktop: false,
+            location: DriverPaths::new(PathBuf::new()).resolve(&pkg),
             active_gateway_has_managed_env: false,
         };
         assert_eq!(
@@ -146,7 +271,8 @@ mod tests {
                 "assetName":"cua-driver-rs-0.52.0-windows-x86_64-binary.zip",
                 "expectedSha256":"788178cbdcce4de0121f6d04ef6cb5e9d512503371e60a70563aa6f69cdd50af",
                 "packageSizeBytes":32_339_205,"mirrorUrl":null,"upstreamUrl":pkg.upstream_url,
-                "managedBinaryPath":path,"installedByDesktop":false,"activeGatewayHasManagedEnv":false
+                "managedBinaryPath":path,"installedByDesktop":false,"activeGatewayHasManagedEnv":false,
+                "appBundlePath":null,"inApplicationsDir":true,"needsApplicationsInstall":false
             })
         );
         let result = InstallResult {
@@ -178,6 +304,94 @@ mod tests {
             })
             .unwrap(),
             json!({"ok":true,"removed":false})
+        );
+    }
+
+    #[test]
+    fn permission_settings_are_exact_allowlisted_targets() {
+        for (target, pane) in [
+            ("accessibility", "Accessibility"),
+            ("screen_recording", "ScreenCapture"),
+        ] {
+            assert_eq!(
+                permission_url(target).unwrap(),
+                format!("x-apple.systempreferences:com.apple.preference.security?Privacy_{pane}")
+            );
+        }
+        for bad in [
+            "",
+            "accessibility ",
+            "Accessibility",
+            "screen_recording&x",
+            "file:///tmp",
+            "https://example.com",
+        ] {
+            assert!(permission_url(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn macos_ipc_results_are_camel_case() {
+        let app = PathBuf::from("CuaDriver.app");
+        let binary = app.join("Contents/MacOS/cua-driver");
+        assert_eq!(
+            to_value(PrepareMacosAppResult {
+                ok: true,
+                app_bundle_path: app.clone(),
+                binary_path: binary.clone(),
+                in_applications_dir: true,
+                needs_gateway_restart: false,
+                migrated_from_legacy: true,
+                stale_duplicates_cleaned: false,
+            })
+            .unwrap(),
+            json!({"ok":true,"appBundlePath":app,"binaryPath":binary,
+            "inApplicationsDir":true,"needsGatewayRestart":false,
+            "migratedFromLegacy":true,"staleDuplicatesCleaned":false})
+        );
+        assert_eq!(
+            to_value(OpenPermissionSettingsResult {
+                ok: true,
+                target: "accessibility".into()
+            })
+            .unwrap(),
+            json!({"ok":true,"target":"accessibility"})
+        );
+        assert_eq!(
+            to_value(RevealDriverAppResult {
+                ok: true,
+                app_bundle_path: app.clone()
+            })
+            .unwrap(),
+            json!({"ok":true,"appBundlePath":app})
+        );
+        assert_eq!(
+            to_value(ResetMacosPermissionsResult {
+                ok: true,
+                cleaned_duplicates: false
+            })
+            .unwrap(),
+            json!({"ok":true,"cleanedDuplicates":false})
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn macos_commands_are_unavailable_on_other_platforms() {
+        assert_eq!(
+            computer_use_open_permission_settings("accessibility".into())
+                .await
+                .err()
+                .unwrap(),
+            "此操作仅适用于 macOS"
+        );
+        assert_eq!(
+            computer_use_reveal_driver_app().await.err().unwrap(),
+            "此操作仅适用于 macOS"
+        );
+        assert_eq!(
+            computer_use_reset_macos_permissions().await.err().unwrap(),
+            "此操作仅适用于 macOS"
         );
     }
 }
