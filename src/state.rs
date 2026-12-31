@@ -203,6 +203,7 @@ impl AppStateInner {
 pub struct AppState {
     pub desktop: std::sync::OnceLock<tauri::AppHandle>,
     pub inner: Mutex<AppStateInner>,
+    pub(crate) startup: Mutex<crate::bootstrap::progress::Startup>,
     pub(crate) full_quit: tokio::sync::OnceCell<()>,
 }
 
@@ -239,6 +240,7 @@ impl AppState {
         Self {
             desktop: Default::default(),
             full_quit: Default::default(),
+            startup: Default::default(),
             inner: Mutex::new(AppStateInner {
                 api_base_url: String::new(),
                 gateway_url: String::new(),

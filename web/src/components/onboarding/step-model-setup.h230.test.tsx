@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   envVars: {} as Record<string, { is_set: boolean; redacted_value?: string }>,
   modelInfo: { model: "", provider: "", effective_context_length: 0 },
+  loadingModel: false,
   saveConfig: vi.fn().mockResolvedValue({ ok: true }),
   setEnv: vi.fn().mockResolvedValue({ ok: true }),
   revealEnv: vi.fn().mockResolvedValue({ value: "" }),
@@ -47,7 +48,7 @@ vi.mock("@/hooks/use-provider-catalog", () => ({
 
 vi.mock("@/hooks/use-config", () => ({
   useConfig: () => ({ data: mocks.config, isLoading: false }),
-  useModelInfo: () => ({ data: mocks.modelInfo, isLoading: false, isError: false }),
+  useModelInfo: () => ({ data: mocks.loadingModel ? undefined : mocks.modelInfo, isLoading: mocks.loadingModel, isError: false }),
   useSaveConfig: () => ({ mutateAsync: mocks.saveConfig }),
 }));
 
@@ -130,6 +131,7 @@ function renderStep(onSaved = vi.fn()) {
   const view = render(buildUi());
   return {
     ...view,
+    refresh: () => view.rerender(buildUi()),
     onSaved,
     pushCatalog: pushRemoteCatalog,
   };
@@ -141,6 +143,8 @@ beforeEach(() => {
     "deepseek-v4-pro",
   ]);
   mocks.config = {};
+  mocks.modelInfo = { model: "", provider: "", effective_context_length: 0 };
+  mocks.loadingModel = false;
   mocks.envVars = {};
   mocks.saveConfig.mockClear().mockResolvedValue({ ok: true });
   mocks.setEnv.mockClear().mockResolvedValue({ ok: true });
@@ -153,6 +157,30 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe("first-run model discovery", () => {
+  it("waits for the installed model before treating an untouched form as missing credentials", () => {
+    mocks.loadingModel = true;
+    const { onSaved, refresh } = renderStep();
+    const save = screen.getByRole("button", { name: /保存并下一步/ }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "先跳过逛逛" }) as HTMLButtonElement).disabled).toBe(false);
+    mocks.modelInfo = { model: "configured-model", provider: "custom", effective_context_length: 128000 };
+    mocks.loadingModel = false;
+    refresh();
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(mocks.saveConfig).not.toHaveBeenCalled();
+  });
+
+  it("keeps explicit setup available during a slow initial query", () => {
+    mocks.loadingModel = true;
+    renderStep();
+    fireEvent.change(screen.getByLabelText("2. 粘贴 API Key"), { target: { value: "test-value" } });
+    expect((screen.getByRole("button", { name: /保存并下一步/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });
 
 describe("StepModelSetup H225 late remote catalog sync", () => {

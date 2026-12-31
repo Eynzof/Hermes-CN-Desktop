@@ -467,8 +467,7 @@ pub fn run_with_extensions(
                 ConnectionBackend::Managed => {}
             }
 
-            let info = runtime::get_runtime_info(None);
-            if info.current.is_none() && info.updates_configured {
+            if runtime::read_current_record().is_none() && runtime::updates_configured() {
                 // First run with the update channel configured but no managed
                 // runtime on disk yet. Open the window now and finish boot in
                 // the background rather than freezing for 10-30s.

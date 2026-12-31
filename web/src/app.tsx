@@ -9,6 +9,7 @@ import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { useManagedCoreLanguageReconcile } from "@/components/core-language-reconciler";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
+import { afterFirstPaint } from "@/lib/first-paint";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import { startRemoteConfigPoller } from "@/lib/remote-config";
 import {
@@ -305,9 +306,9 @@ export function App() {
   useEffect(() => {
     hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
   }, [hydrateTheme]);
-  useEffect(() => startRemoteConfigPoller(), []);
+  useEffect(() => afterFirstPaint(startRemoteConfigPoller), []);
   useRouteVisitTelemetry(location.pathname, !isFirstRunGuide && keepingWorkbench);
-  useEffect(() => {
+  useEffect(() => afterFirstPaint(() => {
     if (isFirstRunGuide) return;
     const check = () => {
       void sendTelemetryPingIfDue();
@@ -324,7 +325,7 @@ export function App() {
       window.clearInterval(timer);
       unsubscribe();
     };
-  }, [isFirstRunGuide, backendReady]);
+  }), [isFirstRunGuide, backendReady]);
 
   useEffect(() => {
     const savedRoute = readUiValue<string | null>(UPDATE_ROUTE_KEY, null);

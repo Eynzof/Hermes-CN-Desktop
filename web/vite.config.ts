@@ -477,6 +477,9 @@ export default defineConfig({
           if (id.includes("vite/preload-helper") || id.includes("commonjsHelpers")) {
             return "vendor-runtime";
           }
+          // The shell and home route share many small SVG modules. Avoid
+          // one custom-protocol request per icon when the timeline is lazy.
+          if (id.includes("/packages/icons/src/icons/")) return "hermes-icons";
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("/clsx/")) return "vendor-runtime";
           if (id.includes("xterm")) return "vendor-terminal";

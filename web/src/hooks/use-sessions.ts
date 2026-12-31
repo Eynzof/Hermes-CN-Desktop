@@ -3,7 +3,7 @@ import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } f
 import { fetchJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
-import { evictTimelinePoolEntry } from "@/components/chat/timeline-pool";
+import { evictTimelinePoolEntry } from "@/lib/timeline-eviction";
 import {
   SESSION_MESSAGES_GC_TIME_MS,
   SESSION_MESSAGES_LRU_LIMIT,

@@ -107,7 +107,9 @@ pub async fn probe_attached_dashboard(api_base_url: &str) -> bool {
                 );
             }
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 
     if probe_dashboard_port(api_base_url) {
@@ -187,7 +189,9 @@ pub async fn fetch_attached_dashboard_hermes_home(api_base_url: &str) -> Option<
                 );
             }
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 
     None

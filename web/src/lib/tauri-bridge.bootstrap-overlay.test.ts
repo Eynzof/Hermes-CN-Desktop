@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { onFirstScreen } from "./first-paint";
+import { stageProgress } from "./tauri-bridge-parts/startup-progress";
 import { EXPECTED_BACKEND_VERSION } from "./build-info";
 import {
   installTauriBridge,
@@ -25,17 +27,20 @@ afterEach(() => {
   runtimeStatusHandler = null;
   invoke.mockReset();
   document.documentElement.removeAttribute("data-theme");
+  document.documentElement.removeAttribute("data-classic-no-motion");
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
 
 describe("tauri-bridge bootstrap splash overlay", () => {
-  it("renders a transparent white-line SVG pyramid with no white box or border on the default dark splash", () => {
+  it("renders a token-colored SVG pyramid without an opaque box or inline palette", () => {
     const overlay = showBootstrapOverlay("正在安装内置 hermes-agent-cn runtime...");
     try {
       const root = document.getElementById("hermes-bootstrap-overlay") as HTMLDivElement | null;
       expect(root).not.toBeNull();
       expect(root?.getAttribute("data-bootstrap-theme")).toBe("dark");
-      expect(root?.style.background).toBe("rgb(17, 17, 17)");
+      expect(root?.style.background).toBe("");
 
       expect(root?.querySelector("img")).toBeNull();
 
@@ -46,9 +51,9 @@ describe("tauri-bridge bootstrap splash overlay", () => {
       expect(svg?.getAttribute("fill")).toBe("none");
       expect(svg?.getAttribute("role")).toBe("img");
       expect(svg?.getAttribute("aria-label")).toBe("Hermes Agent Logo");
-      expect(svg?.style.background).toBe("transparent");
+      expect(svg?.style.background).toBe("");
       expect(svg?.style.border).toBe("");
-      expect(svg?.style.color).toBe("rgb(255, 255, 255)");
+      expect(svg?.style.color).toBe("");
 
       // Transparent background: no solid white rect anywhere inside the splash SVG.
       expect(svg?.querySelector("rect")).toBeNull();
@@ -65,7 +70,7 @@ describe("tauri-bridge bootstrap splash overlay", () => {
     expect(document.getElementById("hermes-bootstrap-overlay")).toBeNull();
   });
 
-  it("adapts to light splash background with transparent black-line SVG pyramid when light theme is active", () => {
+  it("uses currentColor on the light splash", () => {
     document.documentElement.setAttribute("data-theme", "light-modern");
     expect(resolveBootstrapOverlayTone()).toBe("light");
 
@@ -73,13 +78,13 @@ describe("tauri-bridge bootstrap splash overlay", () => {
     try {
       const root = document.getElementById("hermes-bootstrap-overlay") as HTMLDivElement | null;
       expect(root?.getAttribute("data-bootstrap-theme")).toBe("light");
-      expect(root?.style.background).toBe("rgb(251, 250, 247)");
+      expect(root?.style.background).toBe("");
 
       const svg = document.getElementById("hermes-bootstrap-logo") as SVGSVGElement | null;
       expect(svg).not.toBeNull();
       expect(svg?.querySelector("rect")).toBeNull();
-      expect(svg?.style.background).toBe("transparent");
-      expect(svg?.style.color).toBe("rgb(17, 17, 17)");
+      expect(svg?.style.background).toBe("");
+      expect(svg?.style.color).toBe("");
       expect(svg?.querySelector("g[stroke='currentColor']")).not.toBeNull();
     } finally {
       overlay.dismiss();
@@ -98,7 +103,7 @@ describe("tauri-bridge bootstrap splash overlay", () => {
     expect(resolveBootstrapOverlayTone("light")).toBe("light");
   });
 
-  it("shows the transparent white-stroke pyramid during slow managed runtime installation in installTauriBridge", async () => {
+  it("accepts legacy runtime events during a slow managed install", async () => {
     vi.useFakeTimers();
     let ready = false;
     invoke.mockImplementation(async (command: string) => {
@@ -145,8 +150,8 @@ describe("tauri-bridge bootstrap splash overlay", () => {
     expect(overlay).not.toBeNull();
     expect(overlay?.querySelector("img")).toBeNull();
     expect(svg?.querySelector("rect")).toBeNull();
-    expect(svg?.style.color).toBe("rgb(255, 255, 255)");
-    expect(svg?.style.background).toBe("transparent");
+    expect(svg?.style.color).toBe("");
+    expect(svg?.style.background).toBe("");
     expect(document.getElementById("hermes-bootstrap-message")?.textContent).toBe(
       "正在安装内置 hermes-agent-cn runtime...",
     );
@@ -203,4 +208,93 @@ it("submits only reviewed data before React mounts and retains the anonymous rec
   expect(receipts(baseUrl)[0].ticketId).toBe("FB-20261230-2ABC");
   overlay.dismiss();
   localStorage.clear();
+});
+
+describe("cold-start progress", () => {
+  const barValue = () => Number(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"));
+
+  it("never reaches the following milestone on a timer, even across suspension", () => {
+    const sequence = ["checking-env", "preparing-runtime", "installing", "starting-dashboard", "waiting-gateway", "ready", "workspace", "complete"] as const;
+    for (const [index, stage] of sequence.slice(0, -1).entries()) {
+      const values = [0, 250, 8000, 600000, Number.MAX_SAFE_INTEGER].map((ms) => stageProgress(stage, ms));
+      expect(values).toEqual([...values].sort((a, b) => a - b));
+      expect(values.at(-1)).toBeLessThan(stageProgress(sequence[index + 1], 0));
+    }
+    expect(stageProgress("complete", 0)).toBe(100);
+  });
+
+  it("catches up from a late snapshot and ignores stale events without requesting diagnostics", async () => {
+    vi.useFakeTimers();
+    const startup = { phase: "waiting-gateway", message: "等待本地服务", elapsedMs: 9200, stageElapsedMs: 4000 };
+    invoke.mockResolvedValue({ apiBaseUrl: "", backendReady: false, startup });
+    const overlay = showBootstrapOverlay();
+    const pending = installTauriBridge(overlay);
+    await vi.advanceTimersByTimeAsync(30);
+    const initial = barValue();
+    expect(initial).toBe(stageProgress("waiting-gateway", 4000));
+    expect(document.body.textContent).toContain("已用 9 秒");
+    runtimeStatusHandler?.({ payload: { phase: "installing", message: "stale" } });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(barValue()).toBeGreaterThanOrEqual(initial);
+    expect(document.body.textContent).not.toContain("stale");
+    expect(invoke.mock.calls.every(([command]) => command !== "runtime_info")).toBe(true);
+
+    invoke.mockResolvedValue({ apiBaseUrl: "", backendReady: false, managedRuntimeDesiredState: "stopped" });
+    runtimeStatusHandler?.({ payload: { phase: "ready-offline", message: "内核已停止" } });
+    await pending;
+    expect(window.__HERMES_RUNTIME__?.backendRecoveryReason).toBe("managed-runtime-offline");
+    expect(barValue()).toBeLessThan(100);
+    overlay.dismiss();
+  });
+
+  it("only shows the elapsed hint during a slow start and freezes failures until reload", async () => {
+    vi.useFakeTimers();
+    const overlay = showBootstrapOverlay();
+    overlay.update("installing");
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(document.body.textContent).not.toContain("已用");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(document.body.textContent).toContain("已用 8 秒 · 首次安装");
+    overlay.update("error", "内核安装失败");
+    overlay.update("ready", "late");
+    overlay.complete();
+    const alert = document.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain("内核安装失败");
+    expect(alert.textContent).not.toContain("late");
+    expect(alert.querySelector("[role=progressbar]")?.hasAttribute("hidden")).toBe(true);
+    for (const action of ["复制错误信息", "导出诊断信息", "重新加载"]) expect(alert.textContent).toContain(action);
+    overlay.dismiss();
+    const retry = showBootstrapOverlay();
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(barValue()).toBe(stageProgress("checking-env", 0));
+    retry.dismiss();
+  });
+
+  it("surfaces an error emitted before WebView registration without polling", async () => {
+    const overlay = showBootstrapOverlay();
+    invoke.mockResolvedValue({ apiBaseUrl: "", startup: { phase: "error", message: "数据目录不可写" } });
+    await expect(installTauriBridge(overlay)).rejects.toThrow("数据目录不可写");
+    expect(document.getElementById("hermes-bootstrap-error-text")?.textContent).toBe("数据目录不可写");
+    expect(runtimeStatusHandler).toBeNull();
+    overlay.dismiss();
+  });
+
+  it.each(["classic", "system"])("honors %s reduced motion and hands off only after Suspense resolves", async (mode) => {
+    vi.useFakeTimers();
+    if (mode === "classic") document.documentElement.dataset.classicNoMotion = "true";
+    else vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const overlay = showBootstrapOverlay();
+    overlay.update("ready");
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(barValue()).toBe(stageProgress("ready", 0));
+    overlay.update("workspace");
+    const root = document.createElement("div");
+    root.innerHTML = '<div data-hermes-platform="tauri"><div data-route-loading="true"></div></div>';
+    document.body.append(root);
+    onFirstScreen(root, overlay.complete);
+    expect(barValue()).toBeLessThan(100);
+    root.firstElementChild!.replaceChildren(document.createElement("main"));
+    await Promise.resolve();
+    expect(document.getElementById("hermes-bootstrap-overlay")).toBeNull();
+  });
 });

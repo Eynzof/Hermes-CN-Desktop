@@ -5,6 +5,7 @@
 // existing call sites (settings.tsx, projects.tsx, goose-composer.tsx, etc.)
 // work without any changes.
 
+import type { StartupStatus } from "./tauri-bridge-parts/startup-progress";
 import { detectHostOS, runtime } from "./runtime";
 import { externalMemory } from "./tauri-bridge-parts/external-memory";
 import { mcpDiscovery } from "./tauri-bridge-parts/mcp-discovery";
@@ -78,6 +79,7 @@ import {
 import {
   resolveBootstrapOverlayTone,
   showBootstrapOverlay,
+  type BootstrapOverlay,
   type BootstrapOverlayTone,
 } from "./tauri-bridge-parts/bootstrap-overlay";
 import {
@@ -618,96 +620,109 @@ const tauriBridge = {
   },
 };
 
-async function waitForBootstrap(
-  initialMessage: string,
-  readConfig: () => Promise<{ apiBaseUrl?: string }>,
-  readRuntimeInfo: () => Promise<{ lastError?: string }>,
-): Promise<{ failed: boolean; message: string }> {
+interface BootConfig {
+  apiBaseUrl: string;
+  gatewayUrl: string;
+  sessionToken?: string;
+  kernelVersion?: string;
+  currentProfile: string;
+  profileGeneration?: number;
+  connectionMode?: "managed" | "local" | "remote";
+  portable?: boolean;
+  nativeGateway?: boolean;
+  backendReady?: boolean;
+  backendRestarting?: boolean;
+  guideState?: GuideState;
+  managedRuntimeDesiredState?: import("@hermes/protocol").ManagedRuntimeDesiredState;
+  managedRuntimeLifecycleState?: import("@hermes/protocol").ManagedRuntimeLifecycleState;
+  hostPlatform?: string;
+  hostArch?: string;
+  platformArch?: string;
+  startup?: StartupStatus;
+  managedRuntimeError?: string;
+}
+
+// Subscribe, then re-read to close the snapshot/listener gap. Never let
+// polling overlap itself or resurrect an overlay after completion.
+async function waitForBootstrap(initial: BootConfig, overlay: BootstrapOverlay): Promise<BootConfig> {
   const { listen } = await import("@tauri-apps/api/event");
-
-  return new Promise((resolve) => {
-    let overlay: ReturnType<typeof showBootstrapOverlay> | null = null;
+  return new Promise((resolve, reject) => {
     let unlisten: (() => void) | null = null;
-    let interval: number | null = null;
-    let showTimer: number | null = null;
+    let timer: number | undefined;
     let settled = false;
-    let lastPhase = "starting";
-    let lastMessage = initialMessage;
+    let reading = false;
+    let refresh = false;
+    let checkedLegacyError = false;
 
-    const ensureOverlay = () => {
-      if (!overlay) {
-        overlay = showBootstrapOverlay(lastMessage || initialMessage);
-        overlay.update(lastPhase, lastMessage || initialMessage);
-      }
-      return overlay;
-    };
-
-    showTimer = window.setTimeout(() => {
-      if (!settled) ensureOverlay();
-    }, 1200);
-
-    const finish = (result: { failed: boolean; message: string }) => {
-      if (settled) return;
+    const stop = () => {
       settled = true;
+      window.clearTimeout(timer);
       safeUnlisten(unlisten);
-      if (interval !== null) window.clearInterval(interval);
-      if (showTimer !== null) window.clearTimeout(showTimer);
-      if (!result.failed) overlay?.dismiss();
-      resolve(result);
     };
-
-    const checkReady = () => {
-      void readConfig()
-        .then((cfg) => {
-          if (cfg.apiBaseUrl) finish({ failed: false, message: "" });
-        })
-        .catch(() => {});
-      void readRuntimeInfo()
-        .then((info) => {
-          if (info.lastError) {
-            lastPhase = "error";
-            lastMessage = info.lastError;
-            ensureOverlay().update("error", info.lastError);
-            finish({ failed: true, message: info.lastError });
-          }
-        })
-        .catch(() => {});
+    const fail = (detail: string) => {
+      stop();
+      overlay.update("error", detail);
+      reject(new Error("内置内核启动失败：" + detail));
     };
-
-    const startPolling = () => {
-      if (settled || interval !== null) return;
-      checkReady();
-      interval = window.setInterval(checkReady, 500);
-    };
-
-    listen<{ phase: string; message: string }>("runtime-status", (event) => {
-      const { phase, message } = event.payload;
-      lastPhase = phase;
-      if (message) lastMessage = message;
-      overlay?.update(phase, message);
-      if (phase === "ready") {
-        finish({ failed: false, message: "" });
-      } else if (phase === "error") {
-        // Error paths should be visible immediately even if the normal slow-start
-        // threshold has not elapsed yet.
-        ensureOverlay().update("error", message);
-        finish({ failed: true, message });
+    const accept = (config: BootConfig) => {
+      if (settled) return;
+      if (!shouldWaitForManagedRuntimeConfig(config)) {
+        stop();
+        resolve(config);
+      } else if (config.startup?.phase === "error" || config.managedRuntimeError) {
+        fail(config.managedRuntimeError || config.startup?.message || "内核启动失败");
+      } else if (config.startup) {
+        const { phase, message } = config.startup;
+        overlay.update(phase, message, config.startup);
       }
-    }).then(
-      (fn) => {
-        if (settled) {
-          safeUnlisten(fn);
-          return;
+    };
+    const check = async () => {
+      if (settled) return;
+      window.clearTimeout(timer);
+      if (reading) {
+        refresh = true;
+        return;
+      }
+      reading = true;
+      try {
+        const config = await invokeCommand<BootConfig>("get_runtime_config");
+        accept(config);
+        // Older shells lack startup snapshots. Keep their pre-subscription
+        // error recovery without hashing the executable on every poll.
+        if (!settled && !config.startup && !initial.startup && !checkedLegacyError) {
+          checkedLegacyError = true;
+          void invokeCommand<{ lastError?: string }>("runtime_info")
+            .then((info) => {
+              if (!settled && info.lastError) fail(info.lastError);
+              // If registration failed, the legacy query remains the only
+              // error signal. Never let it hold up a ready config.
+              if (!unlisten) checkedLegacyError = false;
+            })
+            .catch(() => { checkedLegacyError = false; });
         }
-        unlisten = fn;
-        startPolling();
-      },
-      () => {
-        // Even if event listener registration fails, keep polling so startup
-        // never stalls indefinitely before React mounts.
-        startPolling();
-      },
-    );
+      } catch {
+        // IPC can be briefly unavailable during a webview recovery.
+      } finally {
+        reading = false;
+        if (!settled) {
+          timer = window.setTimeout(check, refresh ? 0 : 1000);
+          refresh = false;
+        }
+      }
+    };
+
+    accept(initial);
+    if (settled) return;
+    listen<StartupStatus>("runtime-status", ({ payload }) => {
+      if (settled) return;
+      if (payload.phase === "error") return fail(payload.message);
+      overlay.update(payload.phase, payload.message, payload);
+      if (payload.phase === "ready" || payload.phase === "ready-offline") void check();
+    }).then((fn) => {
+      if (settled) return safeUnlisten(fn);
+      unlisten = fn;
+      void check();
+    }, check);
   });
 }
 
@@ -788,31 +803,13 @@ export function shouldWaitForManagedRuntimeConfig(config: {
   return config.backendReady !== false || managedRuntimeShouldRun;
 }
 
-export async function installTauriBridge(): Promise<void> {
+export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<void> {
   // Install before any React component mounts a Tauri event listener, so the
   // StrictMode mount→unmount teardown race can't leak an unhandled rejection.
   installTauriRejectionGuard();
   registerEarlyTrayNavigateListener();
 
-  let config = await invokeCommand<{
-    apiBaseUrl: string;
-    gatewayUrl: string;
-    sessionToken?: string;
-    kernelVersion?: string;
-    currentProfile: string;
-    profileGeneration?: number;
-    connectionMode?: "managed" | "local" | "remote";
-    portable?: boolean;
-    nativeGateway?: boolean;
-    backendReady?: boolean;
-    backendRestarting?: boolean;
-    guideState?: GuideState;
-    managedRuntimeDesiredState?: import("@hermes/protocol").ManagedRuntimeDesiredState;
-    managedRuntimeLifecycleState?: import("@hermes/protocol").ManagedRuntimeLifecycleState;
-    hostPlatform?: string;
-    hostArch?: string;
-    platformArch?: string;
-  }>("get_runtime_config");
+  let config = await invokeCommand<BootConfig>("get_runtime_config");
 
   // Dev mode: WebView loads from Vite dev server (http://localhost:9545).
   // Don't set apiBaseUrl/gatewayUrl — let the browser use relative URLs that
@@ -827,26 +824,11 @@ export async function installTauriBridge(): Promise<void> {
   // reliable dev/prod signal. Use Vite's explicit build mode instead.
   const isDevMode = isTauriDevMode();
 
-  // First-run / managed dev: Rust spawned the install/start task and returned
-  // immediately with empty state. Show the overlay and block here until the
-  // `runtime-status` event reports `ready`, then refetch the config so we get
-  // the populated apiBaseUrl/sessionToken. In Vite dev we still avoid writing
-  // apiBaseUrl into window.__HERMES_RUNTIME__ later, but waiting here prevents
-  // the React app from racing the managed dashboard startup.
-  if (shouldWaitForManagedRuntimeConfig(config)) {
-    const result = await waitForBootstrap(
-      "正在唤醒 Hermes…",
-      () => invokeCommand("get_runtime_config"),
-      () => invokeCommand("runtime_info"),
-    );
-    if (result.failed) {
-      // Leave the overlay up — the user needs to see the message
-      // and decide what to do (close and reopen, fix env vars, etc).
-      // Throwing here would surface in the React error boundary, but
-      // we never mounted React; the overlay IS the UI right now.
-      throw new Error(`内置内核启动失败：${result.message}`);
-    }
-    config = await invokeCommand("get_runtime_config");
+  const waitingForBoot = shouldWaitForManagedRuntimeConfig(config);
+  if (waitingForBoot) {
+    const splash = overlay ?? showBootstrapOverlay();
+    config = await waitForBootstrap(config, splash);
+    if (!overlay) splash.dismiss();
   }
 
   // Mount the bridge before the version gate so that a mismatch can use the
@@ -873,6 +855,7 @@ export async function installTauriBridge(): Promise<void> {
     deferBackendVersionCheckForOfflineRuntime();
     backendRecoveryReason = "managed-runtime-offline";
   } else {
+    overlay?.update("ready", "", waitingForBoot ? config.startup : undefined);
     const versionState = await verifyBackendVersion(config.apiBaseUrl, { connectionMode, startup: true });
     if (versionState.kind === "deferred") {
       backendRecoveryReason = versionState.reason;

@@ -1404,6 +1404,12 @@ pub(crate) fn configured_public_key() -> Option<String> {
     (!key.is_empty()).then(|| key.replace("\\n", "\n"))
 }
 
+/// Startup only needs the install decision. Full diagnostics also calculate
+/// the executable SHA-256 for display; that digest is never an admission check.
+pub(crate) fn updates_configured() -> bool {
+    configured_manifest_url().is_some() && configured_public_key().is_some()
+}
+
 /// Get current runtime information.
 pub fn get_runtime_info(last_error: Option<String>) -> RuntimeInfo {
     let current = read_current_record();
@@ -2768,6 +2774,19 @@ pub(crate) async fn stage_update(
 pub async fn install_bundled_runtime_if_needed(
     resource_dir: Option<&Path>,
 ) -> RuntimeInstallUpdateResult {
+    install_bundled_runtime_with_progress(resource_dir, |_| {}).await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BundledInstallStep {
+    Installing,
+    ResourcesSynced,
+}
+
+pub(crate) async fn install_bundled_runtime_with_progress(
+    resource_dir: Option<&Path>,
+    mut progress: impl FnMut(BundledInstallStep),
+) -> RuntimeInstallUpdateResult {
     let Some(runtime_dir) = bundled_runtime_dir(resource_dir) else {
         return RuntimeInstallUpdateResult {
             ok: true,
@@ -2881,6 +2900,7 @@ pub async fn install_bundled_runtime_if_needed(
                         error: Some(format!("同步内置内核资源失败：{}", e)),
                     };
                 }
+                progress(BundledInstallStep::ResourcesSynced);
                 return RuntimeInstallUpdateResult {
                     ok: true,
                     installed: None,
@@ -2944,8 +2964,16 @@ pub async fn install_bundled_runtime_if_needed(
         };
     }
 
+    progress(BundledInstallStep::Installing);
     match stage_bundled(resource_dir).await {
-        Ok(staged) => staged.install().await,
+        Ok(staged) => {
+            // stage_bundled synced all mandatory resources before publication.
+            let result = staged.install().await;
+            if result.ok {
+                progress(BundledInstallStep::ResourcesSynced);
+            }
+            result
+        }
         Err(e) => RuntimeInstallUpdateResult::failed(e),
     }
 }
@@ -5890,11 +5918,25 @@ esac
         std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
         std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
 
-        let result = install_bundled_runtime_if_needed(Some(&resource)).await;
+        let mut first = Vec::new();
+        let result =
+            install_bundled_runtime_with_progress(Some(&resource), |step| first.push(step)).await;
+        let mut warm = Vec::new();
+        let next =
+            install_bundled_runtime_with_progress(Some(&resource), |step| warm.push(step)).await;
 
         std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
         std::env::remove_var(RUNTIME_ROOT_ENV);
 
+        assert_eq!(
+            first,
+            [
+                BundledInstallStep::Installing,
+                BundledInstallStep::ResourcesSynced
+            ]
+        );
+        assert_eq!(warm, [BundledInstallStep::ResourcesSynced]);
+        assert!(next.ok && next.installed.is_none());
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
         assert_eq!(installed.runtime_version, "1.0.3-cn.15");
