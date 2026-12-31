@@ -13,8 +13,16 @@
 
 .swarmRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: var(--h-space-1) var(--h-space-2);
+  min-width: 0;
+}
+
+.swarmLead {
+  display: inline-flex;
+  align-items: center;
   gap: var(--h-space-2);
   min-width: 0;
 }
@@ -27,7 +35,47 @@
   white-space: nowrap;
 }
 
+.swarmLead .guideToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-1);
+  height: var(--h-space-5);
+  min-height: var(--h-space-5);
+  padding: 0 var(--h-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.swarmLead .guideToggle:hover:not(:disabled) {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.swarmLead .guideToggle[data-open="true"] {
+  border-color: var(--h-line-soft);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+}
+
+.swarmLead .guideToggle:focus-visible:not(:disabled) {
+  border-color: var(--h-accent-border);
+}
+
 .swarmSegmented {
+  flex: 0 0 auto;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: var(--h-space-1);
@@ -50,12 +98,19 @@
   padding: var(--h-space-1) var(--h-space-2);
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .swarmOption:hover:not(:disabled) {
   color: var(--h-text);
   background: var(--h-bg-soft);
+}
+
+.swarmOption:focus-visible:not(:disabled) {
+  border-color: var(--h-accent-border);
 }
 
 .swarmOption:disabled {
@@ -64,10 +119,9 @@
 }
 
 .swarmOption[aria-checked="true"] {
-  border-color: var(--h-line);
+  border-color: var(--h-line-strong);
   background: var(--h-bg-elevated);
   color: var(--h-text);
-  box-shadow: var(--h-shadow-rest);
 }
 
 .swarmOption[aria-checked="true"][data-mode="swarm"] {
@@ -91,6 +145,163 @@
 
 .swarmCaption[data-tone="warn"] {
   color: var(--h-warn);
+}
+
+/* ── Compact Swarm / Zerg mode guide card (zero box-shadow, 1px flat borders, 4px grid) ── */
+
+.guideCard {
+  margin-top: var(--h-space-1);
+  margin-bottom: var(--h-space-1);
+  padding: var(--h-space-2);
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-rail-pane);
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-2);
+  min-width: 0;
+}
+
+.guideModes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-1);
+  min-width: 0;
+}
+
+.guideModes .guideMode {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: var(--h-space-1);
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  padding: var(--h-space-2);
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.guideModes .guideMode:disabled {
+  cursor: not-allowed;
+}
+
+.guideModes .guideMode:hover:not(:disabled) {
+  border-color: var(--h-line);
+  background: var(--h-bg-soft);
+}
+
+.guideModes .guideMode:focus-visible:not(:disabled) {
+  border-color: var(--h-accent-border);
+}
+
+.guideModes .guideMode[data-selected="true"][data-mode="swarm"] {
+  border-color: var(--h-accent-border);
+  background: var(--h-accent-soft);
+}
+
+.guideModes .guideMode[data-selected="true"][data-mode="zerg"] {
+  border-color: var(--h-warn-border);
+  background: var(--h-warn-soft);
+}
+
+.guideModeHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-1) var(--h-space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.guideModeTitleGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--h-space-1);
+  min-width: 0;
+}
+
+.guideModeName {
+  color: var(--h-text);
+  font-size: var(--h-font-size-sm);
+  font-weight: 600;
+  line-height: var(--h-line-height-tight);
+  white-space: nowrap;
+}
+
+.guideModes .guideMode[data-selected="true"][data-mode="swarm"] .guideModeName {
+  color: var(--h-accent);
+}
+
+.guideModes .guideMode[data-selected="true"][data-mode="zerg"] .guideModeName {
+  color: var(--h-warn);
+}
+
+.guideModeTagline {
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-xs);
+  font-weight: 500;
+  line-height: var(--h-line-height-tight);
+}
+
+.guideCommand {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: var(--h-space-5);
+  padding: 0 var(--h-space-1);
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-code);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: var(--h-font-size-2xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.guideModes .guideMode[data-selected="true"][data-mode="swarm"] .guideCommand {
+  border-color: var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-accent);
+}
+
+.guideModes .guideMode[data-selected="true"][data-mode="zerg"] .guideCommand {
+  border-color: var(--h-warn-border);
+  background: var(--h-bg-pane);
+  color: var(--h-warn);
+}
+
+.guideModeDesc {
+  color: var(--h-text-2);
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+  overflow-wrap: anywhere;
+}
+
+.guideFootnote {
+  margin: 0;
+  padding-top: var(--h-space-2);
+  border-top: 1px solid var(--h-line-soft);
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-2xs);
+  line-height: var(--h-line-height-normal);
+  overflow-wrap: anywhere;
 }
 
 .summaryWrap {

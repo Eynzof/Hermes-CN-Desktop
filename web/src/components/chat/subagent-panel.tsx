@@ -598,7 +598,9 @@ export function SubagentPanelContent({
         data-testid={hasItems ? "preview-rail-subagents-tab" : undefined}
         data-aggregate-tone={hasItems ? aggregateTone : undefined}
       >
-        {swarmMode ? <SwarmModeBar swarmMode={swarmMode} /> : null}
+        {swarmMode ? (
+          <SwarmModeBar swarmMode={swarmMode} hasItems={hasItems} sessionId={sessionId} />
+        ) : null}
         {!hasItems ? (
           <div className={s.empty} data-testid="preview-rail-subagents-empty">
             <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />

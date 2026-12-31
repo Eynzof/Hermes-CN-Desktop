@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { SessionSwarmMode, SubagentInterruptAllResult } from "@hermes/protocol";
 import { Button } from "@hermes/shared-ui";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { formatTokens } from "@/lib/format";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
@@ -39,12 +40,72 @@ export function formatSubagentSummaryText(
 
 const SWARM_MODE_OPTIONS: ReadonlyArray<{ value: SessionSwarmMode; label: string }> = [
   { value: "off", label: "关闭" },
-  { value: "swarm", label: "蜂群" },
-  { value: "zerg", label: "狂暴" },
+  { value: "swarm", label: "Swarm" },
+  { value: "zerg", label: "Zerg" },
 ];
 
-export function SwarmModeBar({ swarmMode }: { swarmMode: SessionSwarmModeController }) {
+const SWARM_MODE_GUIDES: ReadonlyArray<{
+  value: Exclude<SessionSwarmMode, "off">;
+  name: string;
+  tagline: string;
+  description: string;
+  command: string;
+}> = [
+  {
+    value: "swarm",
+    name: "Swarm",
+    tagline: "Swarm it · 蜂群编队",
+    description:
+      "主 Agent 抓主线，同时并行派出最多约 5 个子 Agent 分工（调研、实现、测试），最后核验汇总；适合多模块改动，速度与消耗均衡。",
+    command: "/swarm",
+  },
+  {
+    value: "zerg",
+    name: "Zerg",
+    tagline: "Zerg it · 虫海拉满",
+    description:
+      "主 Agent 退居纯指挥，按「只读摸底 → 分区并发 → 独立复核」多波次推进，单波拉满 8–10 路并发；适合大型重活，Token 消耗较高。",
+    command: "/zerg",
+  },
+];
+
+export function SwarmModeBar({
+  swarmMode,
+  hasItems = false,
+  sessionId,
+}: {
+  swarmMode: SessionSwarmModeController;
+  hasItems?: boolean;
+  sessionId?: string;
+}) {
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const guideId = useId();
+  const [guideState, setGuideState] = useState<{
+    open: boolean;
+    hasItems: boolean;
+    sessionId: string | undefined;
+    epoch: number;
+  }>(() => ({
+    open: !hasItems,
+    hasItems,
+    sessionId,
+    epoch: 0,
+  }));
+
+  const isColdDraftBind = guideState.sessionId === undefined && sessionId !== undefined;
+  const hasItemsChanged = guideState.hasItems !== hasItems;
+  const sessionSwitched = guideState.sessionId !== sessionId && !isColdDraftBind;
+
+  let guideOpen = guideState.open;
+  let guideEpoch = guideState.epoch;
+  if (hasItemsChanged || sessionSwitched) {
+    guideOpen = !hasItems;
+    guideEpoch = sessionSwitched ? guideState.epoch + 1 : guideState.epoch;
+    setGuideState({ open: guideOpen, hasItems, sessionId, epoch: guideEpoch });
+  } else if (isColdDraftBind) {
+    setGuideState({ open: guideState.open, hasItems, sessionId, epoch: guideState.epoch });
+  }
+
   const caption = swarmMode.notice
     ? { text: swarmMode.notice, tone: "neutral" as const, isNotice: true }
     : swarmMode.mode === "swarm"
@@ -77,7 +138,20 @@ export function SwarmModeBar({ swarmMode }: { swarmMode: SessionSwarmModeControl
   return (
     <div className={s.swarmBar} data-testid="subagent-swarm-mode-bar">
       <div className={s.swarmRow}>
-        <span className={s.swarmLabel}>蜂群模式</span>
+        <div className={s.swarmLead}>
+          <span className={s.swarmLabel}>蜂群模式</span>
+          <Button
+            variant="plain"
+            className={s.guideToggle}
+            aria-expanded={guideOpen}
+            aria-controls={guideId}
+            data-open={guideOpen ? "true" : undefined}
+            onClick={() => setGuideState((prev) => ({ ...prev, open: !prev.open }))}
+          >
+            <span>模式说明</span>
+            <CollapsibleChevron open={guideOpen} size={12} speed="fast" />
+          </Button>
+        </div>
         <div
           className={s.swarmSegmented}
           role="radiogroup"
@@ -118,6 +192,46 @@ export function SwarmModeBar({ swarmMode }: { swarmMode: SessionSwarmModeControl
           {caption.text}
         </p>
       ) : null}
+      <Collapsible key={guideEpoch} id={guideId} open={guideOpen} speed="fast">
+        <section
+          className={s.guideCard}
+          data-testid="swarm-mode-guide-card"
+          aria-label="蜂群模式说明"
+        >
+          <div className={s.guideModes}>
+            {SWARM_MODE_GUIDES.map((item) => {
+              const selected = swarmMode.mode === item.value;
+              return (
+                <Button
+                  key={item.value}
+                  variant="plain"
+                  className={s.guideMode}
+                  data-testid={`swarm-guide-mode-${item.value}`}
+                  data-mode={item.value}
+                  data-selected={selected ? "true" : undefined}
+                  aria-pressed={selected}
+                  disabled={swarmMode.busy || swarmMode.unsupported}
+                  onClick={() => {
+                    if (!selected) void swarmMode.setMode(item.value);
+                  }}
+                >
+                  <span className={s.guideModeHead}>
+                    <span className={s.guideModeTitleGroup}>
+                      <span className={s.guideModeName}>{item.name}</span>
+                      <span className={s.guideModeTagline}>{item.tagline}</span>
+                    </span>
+                    <code className={s.guideCommand}>{item.command}</code>
+                  </span>
+                  <span className={s.guideModeDesc}>{item.description}</span>
+                </Button>
+              );
+            })}
+          </div>
+          <p className={s.guideFootnote}>
+            取自 xQc 直播用 AI 写游戏时连喊 “Swarm it / Zerg it” 的梗（借星际虫海比喻把并发子 Agent 直接拉满）。
+          </p>
+        </section>
+      </Collapsible>
     </div>
   );
 }

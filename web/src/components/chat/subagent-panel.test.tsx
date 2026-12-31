@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import ReactDOMServer from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -633,9 +635,13 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.getByTestId("preview-rail-subagents-empty")).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "蜂群模式" })).toBeTruthy();
     expect(screen.getByRole("radio", { name: "关闭" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "Swarm" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Zerg" })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "蜂群" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "狂暴" })).toBeNull();
     expect(screen.queryByText("主动拆分独立子任务并行委派")).toBeNull();
 
-    fireEvent.click(screen.getByRole("radio", { name: "蜂群" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Swarm" }));
     expect(setMode).toHaveBeenCalledWith("swarm");
 
     rerender(
@@ -645,7 +651,7 @@ describe("SubagentPanelContent modern redesign", () => {
         swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
       />,
     );
-    expect(screen.getByRole("radio", { name: "蜂群" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "Swarm" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("主动拆分独立子任务并行委派")).toBeTruthy();
 
     rerender(
@@ -655,7 +661,7 @@ describe("SubagentPanelContent modern redesign", () => {
         swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
       />,
     );
-    expect(screen.getByRole("radio", { name: "狂暴" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "Zerg" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("高并发多波次编队 · Token 消耗较高")).toBeTruthy();
 
     rerender(
@@ -671,7 +677,165 @@ describe("SubagentPanelContent modern redesign", () => {
       />,
     );
     expect(screen.getByRole("status").textContent).toBe("当前内核暂不支持蜂群模式，升级内核后可用。");
-    expect((screen.getByRole("radio", { name: "蜂群" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: "Swarm" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("H322: expands Swarm/Zerg mode guide card by default when empty, auto-collapses when active, and supports click switching & xQc easter egg", () => {
+    const setMode = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-guide"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+
+    const toggleBtn = screen.getByRole("button", { name: "模式说明" });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+
+    const card = screen.getByTestId("swarm-mode-guide-card");
+    expect(card.textContent).toContain("Swarm it · 蜂群编队");
+    expect(card.textContent).toContain("/swarm");
+    expect(card.textContent).toContain("Zerg it · 虫海拉满");
+    expect(card.textContent).toContain("/zerg");
+    expect(card.textContent).toContain("xQc");
+    expect(card.textContent).toContain("Swarm it / Zerg it");
+
+    const swarmItem = screen.getByTestId("swarm-guide-mode-swarm");
+    const zergItem = screen.getByTestId("swarm-guide-mode-zerg");
+    expect(swarmItem.getAttribute("aria-pressed")).toBe("false");
+    expect(zergItem.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(zergItem);
+    expect(setMode).toHaveBeenCalledWith("zerg");
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-guide"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
+      />,
+    );
+    expect(screen.getByTestId("swarm-guide-mode-zerg").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("swarm-guide-mode-zerg").getAttribute("data-selected")).toBe("true");
+    expect(screen.getByTestId("swarm-guide-mode-swarm").getAttribute("aria-pressed")).toBe("false");
+
+    // Once subagents start appearing, guide auto-collapses so it never crowds the live list.
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-guide"
+        subagents={[subagent({ id: "sub-live-1", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // User can still toggle the guide card open/closed manually while active.
+    fireEvent.click(screen.getByRole("button", { name: "模式说明" }));
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-mode-guide-card")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "模式说明" }));
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+  });
+
+  it("H322 R2: preserves manual guide collapse across cold-draft sessionId bind, handles active->empty->active cycles, and resets cleanly on cross-session switch", () => {
+    const setMode = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId={undefined}
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+
+    // Cold draft starts expanded; user manually collapses it.
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "模式说明" }));
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // First sessionId bind on the same cold draft must NOT reopen the user-collapsed card.
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // Active -> Empty -> Active transitions follow `!hasItems`.
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[subagent({ id: "sub-1", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-mode-guide-card")).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-cold-1"
+        subagents={[subagent({ id: "sub-2", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "swarm", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // Manually expand while active, then switch to another active session -> immediately collapsed with no stale state.
+    fireEvent.click(screen.getByRole("button", { name: "模式说明" }));
+    expect(screen.getByTestId("swarm-mode-guide-card")).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-2"
+        subagents={[subagent({ id: "sub-other", status: "running" })]}
+        swarmMode={makeSwarmMode({ mode: "zerg", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("swarm-mode-guide-card")).toBeNull();
+
+    // Switch to an empty session -> immediately expanded.
+    rerender(
+      <SubagentPanelContent
+        sessionId="gw-3"
+        subagents={[]}
+        swarmMode={makeSwarmMode({ mode: "off", setMode })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "模式说明" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-mode-guide-card")).toBeTruthy();
+  });
+
+  it("H322: enforces zero box-shadow, zero hardcoded colors, zero :focus-visible outlines, safe empty centering, and disabled cursor", () => {
+    const css = fs.readFileSync(path.resolve(__dirname, "./subagent-swarm-bar.module.css"), "utf8");
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(clean).not.toMatch(/\bbox-shadow\s*:/i);
+    expect(clean).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(clean).not.toMatch(/\brgba?\s*\(/i);
+    expect(clean).not.toMatch(/:focus-visible[^{]*\{[^}]*\boutline\s*:/i);
+    expect(clean).toMatch(/\.guideModes\s+\.guideMode:disabled\s*\{[^}]*cursor:\s*not-allowed\s*;/);
+
+    const panelCss = fs.readFileSync(path.resolve(__dirname, "./subagent-panel.module.css"), "utf8");
+    const cleanPanelCss = panelCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(cleanPanelCss).toMatch(/\.empty\s*\{[^}]*(?:place-content|align-content):\s*safe\s+center\s*;/);
   });
 
   it("shows honest summary counts and triggers stopAll only for controllable running subagents", async () => {
@@ -827,8 +991,8 @@ describe("SubagentPanelContent modern redesign", () => {
     );
 
     const offBtn = screen.getByRole("radio", { name: "关闭" }) as HTMLButtonElement;
-    const swarmBtn = screen.getByRole("radio", { name: "蜂群" }) as HTMLButtonElement;
-    const zergBtn = screen.getByRole("radio", { name: "狂暴" }) as HTMLButtonElement;
+    const swarmBtn = screen.getByRole("radio", { name: "Swarm" }) as HTMLButtonElement;
+    const zergBtn = screen.getByRole("radio", { name: "Zerg" }) as HTMLButtonElement;
 
     expect(offBtn.tabIndex).toBe(0);
     expect(swarmBtn.tabIndex).toBe(-1);

@@ -298,12 +298,152 @@ describe("session title helpers", () => {
     ).toBe("图片对话");
   });
 
+  it("filters dirty bare/numbered/unclosed protocol tag titles and falls back to cleaned preview without harming bracketed user titles", () => {
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-bare",
+        title: "[Hermes UI Workspace]",
+        preview: "帮我排查登录接口超时",
+      }),
+    ).toBe("帮我排查登录接口超时");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-numbered",
+        title: "[Hermes UI Workspace] #2",
+        preview: "修复子 Agent 面板窄栏溢出",
+      }),
+    ).toBe("修复子 Agent 面板窄栏溢出");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-case-insensitive",
+        title: "  [hermes ui workspace] #12  ",
+        preview: "[Hermes UI Workspace]\nworkspace=/Users/enzo/demo\n[/Hermes UI Workspace]\n升级网关协议",
+      }),
+    ).toBe("升级网关协议");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-unclosed",
+        title: "[Hermes UI Workspace]\nworkspace=/foo",
+        preview: "梳理历史脏标题兜底方案",
+      }),
+    ).toBe("梳理历史脏标题兜底方案");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-no-preview",
+        title: "[Hermes UI Workspace] #2",
+        preview: "[Hermes UI Workspace]\nworkspace=/foo",
+      }),
+    ).toBe("s-ws-no-preview");
+
+    expect(titleFromPrompt("[Hermes UI Workspace]\nworkspace=/foo")).toBe("");
+    expect(titleFromPrompt("[Hermes UI Workspace] #2")).toBe("");
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-trunc-prefix",
+        title: "[Hermes UI Workspace] work...",
+        preview: "截断前缀回退预览",
+      }),
+    ).toBe("截断前缀回退预览");
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-trunc-instr",
+        title: "[Hermes UI Workspace] instr...",
+        preview: "指令截断回退预览",
+      }),
+    ).toBe("指令截断回退预览");
+
+    // Unclosed `[Hermes UI Workspace]` followed by real user prose must NOT be misclassified as dirty.
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-prose",
+        title: "[Hermes UI Workspace] 实现细节讨论",
+        preview: "正文预览",
+      }),
+    ).toBe("[Hermes UI Workspace] 实现细节讨论");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-ws-prose-empty-preview",
+        title: "[Hermes UI Workspace] 实现细节讨论",
+        preview: "",
+      }),
+    ).toBe("[Hermes UI Workspace] 实现细节讨论");
+
+    expect(titleFromPrompt("[Hermes UI Workspace] 实现细节讨论")).toBe("[Hermes UI Workspace] 实现细节");
+
+    // Leading whitespace exceeding PREVIEW_MARKDOWN_WINDOW (2048) must not drop the real body.
+    expect(
+      sessionDisplayTitle({
+        id: "s-leading-ws",
+        title: `${" ".repeat(5_000)}前导超长空格后的真实标题`,
+        preview: "fallback",
+      }),
+    ).toBe("前导超长空格后的真实标题");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-img-bare",
+        title: "[Hermes UI Image]",
+        preview: "帮我检查这张架构图的配色",
+      }),
+    ).toBe("帮我检查这张架构图的配色");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-img-numbered",
+        title: "[Hermes UI Image] #3",
+        preview: "对比两张截图的布局差异",
+      }),
+    ).toBe("对比两张截图的布局差异");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-img-numbered-named-preview",
+        title: "[hermes ui image] #3",
+        preview: "[Hermes UI Image]\nname=layout.png\n[/Hermes UI Image]",
+      }),
+    ).toBe("图片：layout.png");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-img-numbered-no-preview",
+        title: "[Hermes UI Image] #3",
+        preview: "",
+      }),
+    ).toBe("图片对话");
+
+    // Genuine user titles with brackets must remain completely intact.
+    expect(
+      sessionDisplayTitle({
+        id: "s-bug",
+        title: "[Bug] 登录失败",
+        preview: "复现步骤如下",
+      }),
+    ).toBe("[Bug] 登录失败");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-rfc",
+        title: "[RFC-12] API 设计评审",
+        preview: "背景说明",
+      }),
+    ).toBe("[RFC-12] API 设计评审");
+  });
+
   it("handles large adversarial unclosed/whitespace inputs in linear time (< 50ms)", () => {
     const cases = [
       `${"[The user attached an image".repeat(20_000)} [Hermes UI Image] name=a.png [/Hermes UI Image]`,
       `[Hermes UI Image] name=a${" ".repeat(50_000)}x`,
       "[Hermes UI Image]".repeat(20_000),
+      `${"[Hermes UI Image]".repeat(20_000)}${" ".repeat(50_000)}`,
+      `${"[Hermes UI Workspace]".repeat(20_000)}${" ".repeat(50_000)}`,
       `[Hermes UI Image] name=a.png [/Hermes UI Image] ${".".repeat(50_000)}a`,
+      `[Hermes UI Workspace]${" ".repeat(50_000)}#2`,
+      `[Hermes UI Image]${" ".repeat(50_000)}#3`,
     ];
 
     for (const input of cases) {
