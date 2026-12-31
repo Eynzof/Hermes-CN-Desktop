@@ -17,6 +17,7 @@ import {
 import { resolveManagedRestartDecision } from "@/hooks/use-im-onboarding";
 import { isHomeChannelUnsupportedError, parseHomeChannelError } from "@/lib/home-channel";
 import { runtime } from "@/lib/runtime";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import { fetchFreshWeixinBoundaryState } from "@/lib/weixin-boundary-fetch";
 import {
   canonicalShortFingerprint,
@@ -88,6 +89,7 @@ interface UseWeixinSaveControllerInput {
 
 export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
   const qc = useQueryClient();
+  const confirmApi = useOptionalConfirm();
   const [transitioning, setTransitioning] = useState(false);
   const [pauseError, setPauseError] = useState<string | null>(null);
   const [homeClearRecovery, setHomeClearRecovery] = useState<WeixinHomeClearRecovery | null>(null);
@@ -165,7 +167,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       // so a Home added while waiting for gateway status or user confirmation can never slip past.
       let restartGateway = true;
       try {
-        restartGateway = await resolveManagedRestartDecision(originFence.generation, true);
+        restartGateway = await resolveManagedRestartDecision(originFence.generation, true, confirmApi?.confirm);
       } catch (promptError) {
         if (isWriteFenceValid(originFence)) {
           setPauseError(textFromError(promptError) ?? "检查网关状态失败，已取消保存。");

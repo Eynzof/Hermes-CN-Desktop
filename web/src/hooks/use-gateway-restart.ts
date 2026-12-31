@@ -4,6 +4,7 @@ import { fetchJSON, postJSON } from "@/lib/transport";
 import { debugBus } from "@/lib/debug-bus";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
   beginRuntimeTransition,
   endRuntimeTransition,
@@ -63,6 +64,7 @@ function recordRestartDebug(
 
 export function useGatewayRestartAction() {
   const queryClient = useQueryClient();
+  const confirmApi = useOptionalConfirm();
   const [state, setReactState] = useState<GatewayRestartState>(INITIAL_STATE);
   const stateRef = useRef(state);
   const mountedRef = useRef(true);
@@ -247,7 +249,22 @@ export function useGatewayRestartAction() {
           const prompt = activeTurns === null
             ? "无法确认是否有进行中的桌面、浏览器或消息平台任务，重启网关可能中断当前回复。确认重启吗？"
             : `当前有 ${activeTurns} 个活跃对话或消息平台任务正在执行，重启网关会中断当前回复并随后自动重连。确认重启吗？`;
-          if (typeof window.confirm === "function" && !window.confirm(prompt)) {
+          const confirmed = confirmApi
+            ? await confirmApi.confirm({
+                title: "确认重启网关",
+                body: prompt,
+                confirmLabel: "确认重启",
+                cancelLabel: "取消",
+                danger: true,
+              })
+            : typeof window.confirm === "function"
+              ? window.confirm(prompt)
+              : true;
+          if (!mountedRef.current || runIdRef.current !== runId) {
+            releaseTransition();
+            return;
+          }
+          if (!confirmed) {
             releaseTransition();
             setState(INITIAL_STATE);
             return;
@@ -302,7 +319,7 @@ export function useGatewayRestartAction() {
         message,
       });
     }
-  }, [clearResetTimer, releaseTransition, setState, trackRestart]);
+  }, [clearResetTimer, confirmApi, releaseTransition, setState, trackRestart]);
 
   restartRef.current = restart;
 

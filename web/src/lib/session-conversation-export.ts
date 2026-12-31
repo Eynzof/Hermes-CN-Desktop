@@ -7,6 +7,7 @@ import {
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import { captureConnectionFence, isConnectionFenceValid } from "@/lib/connection-fence";
+import { emitFileExportSaved, encodeUtf8ToBase64, saveTextExport } from "@/lib/file-export";
 import {
   canLoadOlderSessionMessages,
   fetchOlderSessionMessagesPage,
@@ -445,29 +446,6 @@ export function formatSessionExportJson(input: FormatSessionExportInput): string
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
-function utf8ToBase64(content: string): string {
-  const bytes = new TextEncoder().encode(content);
-  const chunkSize = 8192;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
-function downloadTextInBrowser(fileName: string, content: string, mimeType: string): number {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.click();
-  // Defer revocation so Safari / WKWebView can finish initiating the download.
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
-  return blob.size;
-}
-
 export interface ConversationExportOutcome {
   ok: boolean;
   canceled: boolean;
@@ -539,7 +517,10 @@ export async function exportSessionConversation(
     if (!result.ok && !result.canceled) {
       throw new Error(result.error || "无法写入 JSON 导出文件");
     }
-    if (result.ok && !result.canceled) recordFeatureUsed("chat_export");
+    if (result.ok && !result.canceled) {
+      recordFeatureUsed("chat_export");
+      emitFileExportSaved({ mode: "desktop", fileName, savedPath: result.path ?? fileName });
+    }
     return {
       ok: result.ok,
       canceled: result.canceled,
@@ -553,12 +534,15 @@ export async function exportSessionConversation(
   if (desktop?.saveDownloadFile) {
     const result = await desktop.saveDownloadFile({
       fileName,
-      contentBase64: utf8ToBase64(content),
+      contentBase64: encodeUtf8ToBase64(content),
     });
     if (!result.ok && !result.canceled) {
       throw new Error(result.error || "无法写入对话导出文件");
     }
-    if (result.ok && !result.canceled) recordFeatureUsed("chat_export");
+    if (result.ok && !result.canceled) {
+      recordFeatureUsed("chat_export");
+      emitFileExportSaved({ mode: "desktop", fileName, savedPath: result.path ?? fileName });
+    }
     return {
       ok: result.ok,
       canceled: result.canceled,
@@ -573,13 +557,25 @@ export async function exportSessionConversation(
     input.format === "markdown"
       ? "text/markdown;charset=utf-8"
       : "application/json;charset=utf-8";
-  const bytes = downloadTextInBrowser(fileName, content, mime);
+  const hasNativeArtifactExport = typeof desktop?.saveArtifactExport === "function";
+  const saved = await saveTextExport(fileName, content, mime);
+  if (saved === null) {
+    return {
+      ok: false,
+      canceled: true,
+      fileName,
+      bytes: 0,
+      truncated: fetched.truncated,
+    };
+  }
+  const bytes = new TextEncoder().encode(content).byteLength;
   recordFeatureUsed("chat_export");
   return {
     ok: true,
     canceled: false,
     fileName,
     bytes,
+    ...(hasNativeArtifactExport ? { path: saved } : {}),
     truncated: fetched.truncated,
   };
 }

@@ -1180,7 +1180,8 @@
   white-space: nowrap;
 }
 
-.autoBadge {
+.autoBadge,
+.profileBadge {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -1194,6 +1195,13 @@
   font-size: 10px;
   line-height: 1;
   white-space: nowrap;
+}
+
+.profileBadge {
+  max-width: 104px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--h-text-2);
 }
 
 /* ── Image Grid Mode ────────────────────────────────────────────────── */

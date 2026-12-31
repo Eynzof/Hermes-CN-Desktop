@@ -1,4 +1,4 @@
-/* Layer 3: Full-Fidelity Subagent Drill-Down Overlay (in-canvas & wide drawer modes).
+/* Layer 3: Full-Fidelity Subagent Drill-Down Overlay (full-width in-canvas mode).
    Strict 4px spatial grid, soft-radius tokens, zero hardcoded hex/rgb/hsl colors. */
 
 .overlay {
@@ -14,13 +14,6 @@
   font-family: var(--h-font-ui);
   overflow: hidden;
   animation: drilldownEnter 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.overlay[data-layout="drawer"] {
-  left: auto;
-  width: min(640px, 68%);
-  border-left: 1px solid var(--h-line-strong);
-  box-shadow: var(--h-shadow-float);
 }
 
 @keyframes drilldownEnter {
@@ -374,12 +367,6 @@
 }
 
 @container (max-width: 720px) {
-  .overlay[data-layout="drawer"] {
-    width: 100%;
-    left: 0;
-    border-left: 0;
-  }
-
   .head,
   .metaStrip {
     padding-left: 12px;

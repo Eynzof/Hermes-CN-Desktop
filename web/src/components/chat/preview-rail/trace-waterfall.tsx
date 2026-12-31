@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   ChatSearchIcon,
   CtrlCloseIcon,
@@ -49,6 +50,27 @@ export function TraceTopBar({
 }: Pick<TraceWaterfallProps, "view" | "subView" | "onSubViewChange" | "isWide">) {
   const { kpi } = view;
   const hasSpans = view.spans.length > 0;
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setExportError(null);
+  }, [view.sessionId]);
+
+  const handleExport = async () => {
+    if (exporting || !hasSpans) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      await downloadTraceJson(view);
+    } catch (error) {
+      setExportError(
+        `导出失败：${error instanceof Error && error.message ? error.message : String(error || "请重试")}`,
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <div className={s.topBar} data-testid="trace-top-bar">
@@ -117,17 +139,31 @@ export function TraceTopBar({
           <button
             type="button"
             className={s.exportBtn}
-            disabled={!hasSpans}
+            disabled={!hasSpans || exporting}
             title="导出 OTLP / Langfuse JSON"
             aria-label="导出 OTLP / JSON"
             data-testid="trace-export-btn"
-            onClick={() => downloadTraceJson(view)}
+            onClick={() => void handleExport()}
           >
             <DocDownloadIcon size={12} aria-hidden="true" />
-            <span className={s.exportLabel}>导出 OTLP / JSON</span>
+            <span className={s.exportLabel}>{exporting ? "导出中…" : "导出 OTLP / JSON"}</span>
           </button>
         ) : null}
       </div>
+
+      {exportError ? (
+        <div className={s.exportErrorBar} role="alert" data-testid="trace-export-error">
+          <span>{exportError}</span>
+          <button
+            type="button"
+            className={s.searchClear}
+            aria-label="关闭导出错误提示"
+            onClick={() => setExportError(null)}
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

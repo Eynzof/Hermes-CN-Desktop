@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { QueryClient } from "@tanstack/react-query";
+import { createElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { getDefaultStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
@@ -47,9 +49,12 @@ import {
   openArtifactUrlInBrowser,
   reindexArtifacts,
   retainArtifactWsSync,
+  useArtifactsList,
+  useInfiniteArtifactsList,
 } from "./use-artifacts";
 
 afterEach(() => {
+  cleanup();
   wsState.listeners.clear();
   getDefaultStore().set(activeArtifactSelectionAtom, null);
   getDefaultStore().set(activeProfileAtom, "default");
@@ -283,5 +288,90 @@ describe("artifact profile routing, category counts, and sandbox cache invalidat
     expect(defaultKey[0]).toBe(artifactKeys.all[0]);
     expect(defaultKey).not.toEqual(workKey);
     expect(defaultKey).not.toEqual(searchKey);
+  });
+
+  it("H307-3: invalidates artifact queries when publish_artifact tool.complete arrives over WS", () => {
+    const qc = new QueryClient();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries").mockResolvedValue();
+    const release = retainArtifactWsSync(qc);
+
+    for (const listener of wsState.listeners) {
+      listener({
+        type: "tool.complete",
+        payload: { name: "read_file", result: "{}" },
+      } as GatewayEvent);
+    }
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    for (const listener of wsState.listeners) {
+      listener({
+        type: "tool.complete",
+        payload: { name: "publish_artifact", result: '{"slug":"fresh-report"}' },
+      } as GatewayEvent);
+    }
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: artifactKeys.all });
+
+    release();
+  });
+
+  it("H307-3: refetches useInfiniteArtifactsList and useArtifactsList immediately on remount within staleTime", async () => {
+    const emptyPage = { items: [], total: 0, projects: [], counts_by_kind: {}, indexed_at: null };
+    const populatedPage = {
+      items: [
+        {
+          slug: "fresh-doc",
+          title: "刚发布的文档",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "s1",
+          session_title: "测试",
+          profile: "default",
+          entry_file: "doc.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 16,
+          file_count: 1,
+          created_at: "2026-12-31T00:00:00Z",
+          updated_at: "2026-12-31T00:00:00Z",
+        },
+      ],
+      total: 1,
+      projects: [],
+      counts_by_kind: { markdown: 1 },
+      indexed_at: null,
+    };
+    vi.mocked(fetchJSON)
+      .mockResolvedValueOnce(emptyPage as never)
+      .mockResolvedValueOnce(populatedPage as never)
+      .mockResolvedValueOnce(emptyPage as never)
+      .mockResolvedValueOnce(populatedPage as never);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: qc }, children);
+
+    const first = renderHook(() => useInfiniteArtifactsList({ limit: 50 }), { wrapper });
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    expect(first.result.current.data?.pages[0]?.total).toBe(0);
+    first.unmount();
+
+    // Immediately remount within 15s staleTime -> must refetch and pick up newly published artifact!
+    const second = renderHook(() => useInfiniteArtifactsList({ limit: 50 }), { wrapper });
+    await waitFor(() => expect(second.result.current.data?.pages[0]?.total).toBe(1));
+    second.unmount();
+
+    const listFirst = renderHook(() => useArtifactsList({ limit: 20 }), { wrapper });
+    await waitFor(() => expect(listFirst.result.current.isSuccess).toBe(true));
+    listFirst.unmount();
+
+    const listSecond = renderHook(() => useArtifactsList({ limit: 20 }), { wrapper });
+    await waitFor(() => expect(listSecond.result.current.data?.total).toBe(1));
+    listSecond.unmount();
   });
 });

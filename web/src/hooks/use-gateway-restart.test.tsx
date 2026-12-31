@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import { useGatewayRestartAction } from "./use-gateway-restart";
 
 const { postJSONMock, forceReconnectMock } = vi.hoisted(() => ({
@@ -134,5 +135,39 @@ describe("useGatewayRestartAction (unified Managed Gateway M2)", () => {
     expect(confirmMock.mock.calls[0]?.[0]).toContain("无法确认");
     expect(restartManagedRuntime).not.toHaveBeenCalled();
     expect(result.current.phase).toBe("idle");
+  });
+
+  it("H307-1: uses in-app ConfirmDialog inside ConfirmProvider even when window.confirm returns false", async () => {
+    const restartManagedRuntime = vi.fn().mockResolvedValue({ ok: true, backendReady: true });
+    const backgroundStatus = vi.fn().mockResolvedValue({ activeTurns: 2 });
+    const confirmMock = vi.fn().mockReturnValue(false);
+    window.confirm = confirmMock;
+    window.hermesDesktop = {
+      restartManagedRuntime,
+      backgroundStatus,
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <ConfirmProvider>{children}</ConfirmProvider>
+      </QueryClientProvider>
+    );
+    const { result } = renderHook(() => useGatewayRestartAction(), { wrapper });
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.restart();
+    });
+
+    expect(await screen.findByRole("heading", { name: "确认重启网关" })).toBeTruthy();
+    expect(confirmMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认重启" }));
+    await act(async () => {
+      await pending;
+    });
+
+    expect(restartManagedRuntime).toHaveBeenCalledTimes(1);
+    expect(result.current.phase).toBe("success");
   });
 });

@@ -183,6 +183,21 @@
   display: none;
 }
 
+.exportErrorBar {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--t-err-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--t-err-bg);
+  color: var(--t-err-fg);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 /* ── Waterfall Card & Filter Bar ─────────────────────────────────────────── */
 
 .waterfallSection {

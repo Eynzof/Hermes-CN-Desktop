@@ -1,3 +1,4 @@
+import { saveTextExport } from "./file-export";
 import { formatDurationMs } from "./format";
 import type {
   TraceLane,
@@ -590,17 +591,12 @@ export function formatSpanJson(span: TraceSpan): string {
   );
 }
 
-export function downloadTraceJson(view: TraceSessionView): void {
-  if (typeof document === "undefined" || typeof URL === "undefined") return;
+export async function downloadTraceJson(view: TraceSessionView): Promise<string | null> {
   const payload = JSON.stringify(exportTraceToLangfuseJson(view), null, 2);
-  const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
   const safeId = view.sessionId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40) || "session";
-  anchor.download = `hermes-trace-${safeId}.json`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  return saveTextExport(
+    `hermes-trace-${safeId}.json`,
+    payload,
+    "application/json;charset=utf-8",
+  );
 }

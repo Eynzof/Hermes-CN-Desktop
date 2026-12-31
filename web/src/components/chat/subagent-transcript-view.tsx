@@ -9,12 +9,9 @@ import type { SubagentProgress } from "@/stores/subagents";
 import type { ChatToolItem } from "./chat-types";
 import { MarkdownText } from "./markdown-renderer";
 import { formatSubagentSummary, prepareSubagentTrace } from "./subagent-trace-format";
-import { formatToolCallDetail, formatToolRowSummary } from "./tool-detail";
-import { ToolDiffStatsBadge, ToolDiffView } from "./tool-diff-view";
+import { formatToolCallDetail } from "./tool-detail";
+import { ToolChain } from "./tool-trace";
 import s from "./subagent-transcript-view.module.css";
-
-const MAX_TOOL_PREVIEW_LINES = 14;
-const MAX_TOOL_PREVIEW_CHARS = 1200;
 
 export interface SubagentTranscriptViewProps {
   subagent: SubagentProgress;
@@ -148,126 +145,68 @@ function CompactionRow({ row }: { row: SubagentTranscriptRow }) {
   );
 }
 
-function TranscriptToolStep({ row, index }: { row: SubagentTranscriptRow; index: number }) {
-  const [expanded, setExpanded] = useState(false);
+function transcriptRowToChatToolItem(
+  row: SubagentTranscriptRow,
+  index: number,
+): ChatToolItem {
+  const raw = row as Record<string, unknown>;
   const toolName = (row.name ?? "tool").trim() || "tool";
   const rawBody = coerceRowText(row);
+  const startedAt = typeof row.timestamp === "number" ? row.timestamp * 1000 : Number.NaN;
+  const durationS =
+    typeof raw.duration_s === "number" && Number.isFinite(raw.duration_s)
+      ? raw.duration_s
+      : undefined;
+  const completedAt =
+    Number.isFinite(startedAt) && durationS !== undefined && durationS >= 0
+      ? startedAt + durationS * 1000
+      : undefined;
+  const explicitError =
+    typeof raw.error === "string" && raw.error.trim() ? raw.error.trim() : undefined;
 
-  const { argSummary, detail, isError } = useMemo(() => {
-    const item: ChatToolItem = {
-      tool_id: row.tool_call_id ?? `row-${row.row_id ?? index}`,
-      name: toolName,
-      arguments: row.args ?? undefined,
-      context: row.context ?? undefined,
-      summary: rawBody || undefined,
-      status: "done",
-      startedAt: typeof row.timestamp === "number" ? row.timestamp * 1000 : 0,
-    };
-    const formatted = formatToolCallDetail(item);
-    const summary = formatToolRowSummary(item) || row.context?.trim() || "";
-    const err = Boolean(formatted.errorMessage || (formatted.exitCode !== undefined && formatted.exitCode !== 0));
-    return { argSummary: summary, detail: formatted, isError: err };
-  }, [index, rawBody, row.args, row.context, row.row_id, row.timestamp, row.tool_call_id, toolName]);
-
-  const diffBlock =
-    detail.input?.kind === "diff" && detail.input.diffLines?.length
-      ? detail.input
-      : detail.output?.kind === "diff" && detail.output.diffLines?.length
-        ? detail.output
-        : null;
-
-  const textBody = useMemo(() => {
-    if (diffBlock) return "";
-    const parts: string[] = [];
-    if (detail.input?.text && detail.input.text !== argSummary) {
-      parts.push(detail.input.text);
-    }
-    if (detail.output?.text) {
-      parts.push(detail.output.text);
-    }
-    return parts.join("\n\n").trim();
-  }, [argSummary, detail.input?.text, detail.output?.text, diffBlock]);
-
-  const lines = useMemo(() => (textBody ? textBody.split("\n") : []), [textBody]);
-  const isLongLines = lines.length > MAX_TOOL_PREVIEW_LINES;
-  const isLongChars = textBody.length > MAX_TOOL_PREVIEW_CHARS;
-  const isLong = isLongLines || isLongChars;
-  const visibleText = useMemo(() => {
-    if (!isLong || expanded) return textBody;
-    const lineSliced = isLongLines ? lines.slice(0, MAX_TOOL_PREVIEW_LINES).join("\n") : textBody;
-    return lineSliced.length > MAX_TOOL_PREVIEW_CHARS
-      ? `${lineSliced.slice(0, MAX_TOOL_PREVIEW_CHARS)}…`
-      : lineSliced;
-  }, [expanded, isLong, isLongLines, lines, textBody]);
-  const expandLabel = isLongLines
-    ? `展开全部 (${lines.length} 行)`
-    : `展开全部 (${textBody.length} 字符)`;
-
-  return (
-    <div
-      className={s.toolStep}
-      data-testid="drilldown-tool-step"
-      data-tool-name={toolName}
-      data-error={isError ? "true" : undefined}
-    >
-      <div className={s.toolStepHead}>
-        <div className={s.toolStepLead}>
-          <span className={s.toolName}>{toolName}</span>
-          {argSummary ? (
-            <span className={s.toolArg} title={argSummary}>
-              {argSummary}
-            </span>
-          ) : null}
-        </div>
-        <div className={s.toolStepActions}>
-          {diffBlock?.diffStats ? <ToolDiffStatsBadge stats={diffBlock.diffStats} /> : null}
-          {isLong ? (
-            <button
-              type="button"
-              className={s.toolExpandBtn}
-              aria-expanded={expanded}
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              {expanded ? "收起" : expandLabel}
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      {diffBlock?.diffLines ? (
-        <ToolDiffView lines={diffBlock.diffLines} showLineNumbers />
-      ) : visibleText ? (
-        <pre className={s.toolBody} data-error={isError ? "true" : undefined}>
-          {visibleText}
-        </pre>
-      ) : null}
-
-      {detail.errorMessage ? (
-        <div className={s.toolErrorBar} role="alert">
-          {detail.errorMessage}
-        </div>
-      ) : null}
-    </div>
+  const baseItem: ChatToolItem = {
+    tool_id: row.tool_call_id ?? `row-${row.row_id ?? index}`,
+    name: toolName,
+    arguments: row.args ?? undefined,
+    context: row.context ?? undefined,
+    summary: rawBody || undefined,
+    error: explicitError,
+    status: "done",
+    startedAt,
+    completedAt,
+  };
+  const formatted = formatToolCallDetail(baseItem);
+  const isError = Boolean(
+    raw.is_error === true ||
+      explicitError ||
+      formatted.errorMessage ||
+      (formatted.exitCode !== undefined && formatted.exitCode !== 0),
   );
+  if (!isError) return baseItem;
+  return {
+    ...baseItem,
+    status: "error",
+    error: explicitError ?? formatted.errorMessage,
+  };
 }
 
 type TranscriptSegment =
-  | { kind: "tool_group"; rows: Array<{ row: SubagentTranscriptRow; index: number }> }
+  | { kind: "tool_group"; tools: ChatToolItem[] }
   | { kind: "row"; row: SubagentTranscriptRow; index: number };
 
 function segmentTranscriptRows(rows: readonly SubagentTranscriptRow[]): TranscriptSegment[] {
   const segments: TranscriptSegment[] = [];
-  let currentTools: Array<{ row: SubagentTranscriptRow; index: number }> = [];
+  let currentTools: ChatToolItem[] = [];
 
   const flushTools = () => {
     if (currentTools.length === 0) return;
-    segments.push({ kind: "tool_group", rows: currentTools });
+    segments.push({ kind: "tool_group", tools: currentTools });
     currentTools = [];
   };
 
   rows.forEach((row, index) => {
     if (row.role === "tool" && row.row_kind !== "compaction") {
-      currentTools.push({ row, index });
+      currentTools.push(transcriptRowToChatToolItem(row, index));
       return;
     }
     flushTools();
@@ -280,9 +219,10 @@ function segmentTranscriptRows(rows: readonly SubagentTranscriptRow[]): Transcri
 /**
  * Full-fidelity structured transcript view for Layer 3 Subagent Drill-Down:
  * renders brief card, pagination (`加载更早记录`), user/steer/continue bubbles,
- * collapsible thinking blocks, Markdown assistant prose, 1px vertical tool rails
- * with H250 `ToolDiffView`, graceful live-stream/`subagent.tail` fallback on older
- * Core, live status bar, non-dead-end failure card, and completed deliverable summary card.
+ * collapsible thinking blocks, Markdown assistant prose, main-chat `<ToolChain>`
+ * tool traces with H250 `ToolDiffView`, graceful live-stream/`subagent.tail`
+ * fallback on older Core, live status bar, non-dead-end failure card, and
+ * completed deliverable summary card.
  */
 export function SubagentTranscriptView({
   subagent,
@@ -393,17 +333,10 @@ export function SubagentTranscriptView({
             return (
               <div
                 key={`tools-${segIdx}`}
-                className={s.toolRail}
+                className={s.toolTraceWrap}
                 data-testid="drilldown-tool-rail"
-                data-error={isFailed ? "true" : undefined}
               >
-                {segment.rows.map(({ row, index }) => (
-                  <TranscriptToolStep
-                    key={`tool-${row.row_id ?? row.tool_call_id ?? index}`}
-                    row={row}
-                    index={index}
-                  />
-                ))}
+                <ToolChain tools={segment.tools} />
               </div>
             );
           }

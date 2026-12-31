@@ -1,38 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import {
-  AiDatabaseIcon,
-  ChatSearchIcon,
-  CtrlCloseIcon,
-  ImRefreshIcon,
-  NavArtifactsIcon,
-} from "@hermes/icons";
+import { CtrlCloseIcon, NavArtifactsIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
-import type { ArtifactDetail, ArtifactSource, ArtifactSummary } from "@hermes/protocol";
+import type { ArtifactDetail, ArtifactSource } from "@hermes/protocol";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
-  ARTIFACTS_LIBRARY_PAGE_SIZE,
   useArtifactCapabilities,
   useArtifactDetail,
   useArtifactSandboxInfo,
   useDeleteArtifact,
-  useInfiniteArtifactsList,
   useReindexArtifacts,
   type ArtifactViewMode,
 } from "@/hooks/use-artifacts";
-import { useActiveProfileName } from "@/hooks/use-profiles";
+import {
+  ALL_PROFILES_FILTER,
+  profileBadgeLabel,
+  useArtifactsLibraryData,
+  useReindexAllArtifacts,
+  type OwnedArtifactSummary,
+} from "@/hooks/use-artifacts-multi-profile";
+import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { formatBytes } from "@/lib/preview-rail";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import { useConfirm } from "@/lib/use-confirm";
 import {
   ARTIFACT_CATEGORY_TABS,
   ARTIFACT_KIND_LABELS,
-  countForCategory,
   resolveArtifactFileUrl,
   type ArtifactCategoryFilter,
 } from "./artifact-meta";
 import { ArtifactRenderer } from "./artifact-renderer";
 import { ArtifactsDrawerHeader, ArtifactsDrawerShell } from "./artifacts-drawer-shell";
+import {
+  ArtifactsLibraryPagination,
+  ArtifactsLibraryToolbar,
+} from "./artifacts-library-toolbar";
 import { ArtifactThumbnail } from "./artifact-thumbnail";
 import {
   formatCardMetaParts,
@@ -41,26 +43,50 @@ import {
 import { ImageLightbox, type ImageLightboxItem } from "./image-renderer";
 import s from "./artifacts-library.module.css";
 
+interface SelectedArtifactTarget {
+  slug: string;
+  profile: string;
+}
+
 export function ArtifactsLibrary() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlSlug = searchParams.get("slug")?.trim() || null;
   const urlProfile = searchParams.get("profile")?.trim() || null;
 
   const activeProfile = useActiveProfileName();
-  const libraryProfile = urlProfile || activeProfile;
-  const libraryProfileRef = useRef(libraryProfile);
-  libraryProfileRef.current = libraryProfile;
+  const profilesQuery = useProfiles();
+  const profileNames = useMemo(() => {
+    const raw = (profilesQuery.data ?? []).map((p) => p.name.trim()).filter(Boolean);
+    const unique = Array.from(new Set(raw));
+    if (unique.length <= 1) return unique;
+    if (!unique.includes(activeProfile)) unique.unshift(activeProfile);
+    return unique;
+  }, [activeProfile, profilesQuery.data]);
+  const isMultiProfile = profileNames.length > 1;
+
+  // `null` = follow default (multi-profile -> "全部档案"; single-profile -> activeProfile).
+  const [profileOverride, setProfileOverride] = useState<string | null>(urlProfile);
+  const profileFilter = profileOverride ?? (isMultiProfile ? ALL_PROFILES_FILTER : activeProfile);
+  const isAllProfilesMode = isMultiProfile && profileFilter === ALL_PROFILES_FILTER;
+  const scopeProfile = isAllProfilesMode ? activeProfile : profileFilter;
+
+  const profileFilterRef = useRef(profileFilter);
+  profileFilterRef.current = profileFilter;
 
   const [category, setCategory] = useState<ArtifactCategoryFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<"all" | ArtifactSource>("all");
-  const [projectFilterState, setProjectFilterState] = useState<{ profile: string; value: string }>({
-    profile: libraryProfile,
+  const [projectFilterState, setProjectFilterState] = useState<{ scope: string; value: string }>({
+    scope: profileFilter,
     value: "",
   });
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(urlSlug);
-  const selectedIdentity = `${libraryProfile}:${selectedSlug ?? ""}`;
+  const [selectedTarget, setSelectedTarget] = useState<SelectedArtifactTarget | null>(() =>
+    urlSlug ? { slug: urlSlug, profile: urlProfile || activeProfile } : null,
+  );
+  const selectedKey = selectedTarget ? `${selectedTarget.profile}:${selectedTarget.slug}` : null;
+  const selectedIdentity = selectedKey ?? `${profileFilter}:`;
+
   const [versionState, setVersionState] = useState<{ identity: string; version: number | null }>({
     identity: selectedIdentity,
     version: null,
@@ -75,34 +101,35 @@ export function ArtifactsLibrary() {
   const [drawerResizing, setDrawerResizing] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const closingSnapshotRef = useRef<{
+    key: string;
     slug: string;
     profile: string;
     detail: ArtifactDetail | null;
     version: number | null;
     view: ArtifactViewMode;
   } | null>(null);
-  const [knownProjectsState, setKnownProjectsState] = useState<{ profile: string; list: string[] }>({
-    profile: libraryProfile,
+  const [knownProjectsState, setKnownProjectsState] = useState<{ scope: string; list: string[] }>({
+    scope: profileFilter,
     list: [],
   });
   const [knownCountsState, setKnownCountsState] = useState<{
-    profile: string;
+    scope: string;
     counts: Record<string, number> | undefined;
   }>({
-    profile: libraryProfile,
+    scope: profileFilter,
     counts: undefined,
   });
 
   const projectFilter =
-    projectFilterState.profile === libraryProfile ? projectFilterState.value : "";
+    projectFilterState.scope === profileFilter ? projectFilterState.value : "";
   const setProjectFilter = useCallback(
-    (next: string) => setProjectFilterState({ profile: libraryProfileRef.current, value: next }),
+    (next: string) => setProjectFilterState({ scope: profileFilterRef.current, value: next }),
     [],
   );
   const knownProjects =
-    knownProjectsState.profile === libraryProfile ? knownProjectsState.list : [];
+    knownProjectsState.scope === profileFilter ? knownProjectsState.list : [];
   const knownCountsByKind =
-    knownCountsState.profile === libraryProfile ? knownCountsState.counts : undefined;
+    knownCountsState.scope === profileFilter ? knownCountsState.counts : undefined;
 
   const selectedVersion =
     versionState.identity === selectedIdentity ? versionState.version : null;
@@ -117,24 +144,25 @@ export function ArtifactsLibrary() {
     [selectedIdentity],
   );
 
-  const selectedSlugRef = useRef<string | null>(selectedSlug);
-  selectedSlugRef.current = selectedSlug;
+  const selectedTargetRef = useRef<SelectedArtifactTarget | null>(selectedTarget);
+  selectedTargetRef.current = selectedTarget;
 
   const { confirm } = useConfirm();
-  const capabilities = useArtifactCapabilities(libraryProfile);
+  const capabilities = useArtifactCapabilities(scopeProfile);
   const lastUrlTargetRef = useRef<string>(`${urlProfile ?? ""}:${urlSlug ?? ""}`);
   const prevActiveProfileRef = useRef(activeProfile);
 
   useEffect(() => {
     if (prevActiveProfileRef.current !== activeProfile) {
       prevActiveProfileRef.current = activeProfile;
-      setSelectedSlug(null);
+      setProfileOverride(null);
+      setSelectedTarget(null);
       setVersionState({ identity: `${activeProfile}:`, version: null });
       setViewState({ identity: `${activeProfile}:`, view: "preview" });
       setLightboxIndex(null);
-      setProjectFilterState({ profile: activeProfile, value: "" });
-      setKnownProjectsState({ profile: activeProfile, list: [] });
-      setKnownCountsState({ profile: activeProfile, counts: undefined });
+      setProjectFilterState({ scope: activeProfile, value: "" });
+      setKnownProjectsState({ scope: activeProfile, list: [] });
+      setKnownCountsState({ scope: activeProfile, counts: undefined });
       setSearchParams(
         (prev) => {
           if (!prev.has("slug") && !prev.has("profile")) return prev;
@@ -152,8 +180,14 @@ export function ArtifactsLibrary() {
     const targetKey = `${urlProfile ?? ""}:${urlSlug ?? ""}`;
     if (targetKey !== lastUrlTargetRef.current) {
       lastUrlTargetRef.current = targetKey;
-      setSelectedSlug(urlSlug);
-      const nextIdentity = `${urlProfile || activeProfile}:${urlSlug ?? ""}`;
+      if (urlProfile) setProfileOverride(urlProfile);
+      const nextTarget = urlSlug
+        ? { slug: urlSlug, profile: urlProfile || activeProfile }
+        : null;
+      setSelectedTarget(nextTarget);
+      const nextIdentity = nextTarget
+        ? `${nextTarget.profile}:${nextTarget.slug}`
+        : `${urlProfile || activeProfile}:`;
       setVersionState({ identity: nextIdentity, version: null });
       setViewState({ identity: nextIdentity, view: "preview" });
     }
@@ -169,103 +203,108 @@ export function ArtifactsLibrary() {
     [category],
   );
 
-  const listQuery = useInfiniteArtifactsList(
-    {
-      q: debouncedQuery || undefined,
-      kind: activeTab.kindParam,
-      source: sourceFilter,
-      project: projectFilter || undefined,
-      limit: ARTIFACTS_LIBRARY_PAGE_SIZE,
-      profile: libraryProfile,
-    },
-    { enabled: capabilities.artifactsSupported },
-  );
-
-  const detailQuery = useArtifactDetail(selectedSlug, {
-    enabled: capabilities.artifactsSupported && Boolean(selectedSlug),
-    profile: libraryProfile,
+  const listData = useArtifactsLibraryData({
+    profileFilter,
+    profileNames,
+    activeProfile,
+    q: debouncedQuery || undefined,
+    kind: activeTab.kindParam,
+    source: sourceFilter,
+    project: projectFilter || undefined,
+    enabled: capabilities.artifactsSupported,
   });
 
-  const isSandboxCompatible = libraryProfile === activeProfile;
-  const sandboxQuery = useArtifactSandboxInfo(
-    isSandboxCompatible && capabilities.artifactsSupported,
-  );
-  const sandboxInfo = isSandboxCompatible ? sandboxQuery.data : null;
-  const reindexMutation = useReindexArtifacts();
+  const detailQuery = useArtifactDetail(selectedTarget?.slug ?? null, {
+    enabled: capabilities.artifactsSupported && Boolean(selectedTarget),
+    profile: selectedTarget?.profile ?? scopeProfile,
+  });
+
+  const sandboxNeeded =
+    capabilities.artifactsSupported &&
+    (isAllProfilesMode || scopeProfile === activeProfile || selectedTarget?.profile === activeProfile);
+  const sandboxQuery = useArtifactSandboxInfo(sandboxNeeded);
+  const activeSandboxInfo = sandboxNeeded ? sandboxQuery.data : null;
+
+  const reindexSingleMutation = useReindexArtifacts();
+  const reindexAll = useReindexAllArtifacts();
   const deleteMutation = useDeleteArtifact();
 
-  const pages = listQuery.data?.pages;
-  const items = useMemo(() => {
-    if (!pages || pages.length === 0) return [];
-    const seen = new Set<string>();
-    const out: ArtifactSummary[] = [];
-    for (const page of pages) {
-      for (const item of page.items) {
-        if (seen.has(item.slug)) continue;
-        seen.add(item.slug);
-        out.push(item);
-      }
-    }
-    return out;
-  }, [pages]);
-  const latestPage = pages && pages.length > 0 ? pages[pages.length - 1] : undefined;
-  const firstPage = pages?.[0];
-  const latestProjects = latestPage?.projects ?? firstPage?.projects;
+  const items = listData.items;
+  const latestProjects = listData.projects;
+  const latestProjectsKey = latestProjects?.join("\0") ?? "";
   useEffect(() => {
-    if (latestProjects && latestProjects.length > 0) {
-      setKnownProjectsState({ profile: libraryProfile, list: latestProjects });
-    }
-  }, [latestProjects, libraryProfile]);
+    if (!latestProjects || latestProjects.length === 0) return;
+    setKnownProjectsState((prev) =>
+      prev.scope === profileFilter && prev.list.join("\0") === latestProjectsKey
+        ? prev
+        : { scope: profileFilter, list: latestProjects },
+    );
+  }, [latestProjects, latestProjectsKey, profileFilter]);
   const projects = latestProjects?.length ? latestProjects : knownProjects;
-  const latestCountsByKind = latestPage?.counts_by_kind ?? firstPage?.counts_by_kind;
+
+  const latestCountsByKind = listData.countsByKind;
+  const latestCountsKey = latestCountsByKind
+    ? Object.entries(latestCountsByKind)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}:${v}`)
+        .join(",")
+    : "";
   useEffect(() => {
-    if (latestCountsByKind) {
-      setKnownCountsState({ profile: libraryProfile, counts: latestCountsByKind });
-    }
-  }, [latestCountsByKind, libraryProfile]);
+    if (!latestCountsByKind) return;
+    setKnownCountsState((prev) => {
+      if (prev.scope === profileFilter && prev.counts) {
+        const prevKey = Object.entries(prev.counts)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}:${v}`)
+          .join(",");
+        if (prevKey === latestCountsKey) return prev;
+      }
+      return { scope: profileFilter, counts: latestCountsByKind };
+    });
+  }, [latestCountsByKind, latestCountsKey, profileFilter]);
   const countsByKind = latestCountsByKind ?? knownCountsByKind;
-  const totalCount = Math.max(latestPage?.total ?? firstPage?.total ?? 0, items.length);
-  const pageCount = pages?.length ?? 0;
+  const totalCount = listData.totalCount;
+  const pageCount = listData.pageCount;
 
-  const handleLoadMore = useCallback(() => {
-    if (listQuery.isFetching) return;
-    void listQuery.fetchNextPage({ cancelRefetch: false });
-  }, [listQuery]);
-
-  const imageItems = useMemo<Array<{ summary: ArtifactSummary; lightbox: ImageLightboxItem }>>(() => {
+  const imageItems = useMemo<
+    Array<{ entry: OwnedArtifactSummary; lightbox: ImageLightboxItem }>
+  >(() => {
     return items
-      .filter((item) => item.kind === "image")
-      .map((item) => {
+      .filter((entry) => entry.item.kind === "image")
+      .map((entry) => {
+        const sandboxForItem = entry.ownerProfile === activeProfile ? activeSandboxInfo : null;
         let src = "";
         try {
-          src = resolveArtifactFileUrl(sandboxInfo, {
-            slug: item.slug,
-            version: item.current_version,
-            path: item.entry_file,
-            profile: libraryProfile,
+          src = resolveArtifactFileUrl(sandboxForItem, {
+            slug: entry.item.slug,
+            version: entry.item.current_version,
+            path: entry.item.entry_file,
+            profile: entry.ownerProfile,
           });
         } catch {
           src = "";
         }
         return {
-          summary: item,
-          lightbox: { title: item.title, src },
+          entry,
+          lightbox: { title: entry.item.title, src },
         };
       });
-  }, [items, libraryProfile, sandboxInfo]);
+  }, [activeProfile, activeSandboxInfo, items]);
 
   const selectArtifact = useCallback(
-    (slug: string | null) => {
-      if (slug) recordFeatureUsed("artifacts_hub");
-      const nextIdentity = `${libraryProfileRef.current}:${slug ?? ""}`;
-      lastUrlTargetRef.current = `${urlProfile ?? ""}:${slug ?? ""}`;
-      setSelectedSlug(slug);
+    (target: SelectedArtifactTarget | null) => {
+      if (target) recordFeatureUsed("artifacts_hub");
+      const nextIdentity = target
+        ? `${target.profile}:${target.slug}`
+        : `${profileFilterRef.current}:`;
+      lastUrlTargetRef.current = `${urlProfile ?? ""}:${target?.slug ?? ""}`;
+      setSelectedTarget(target);
       setVersionState({ identity: nextIdentity, version: null });
       setViewState({ identity: nextIdentity, view: "preview" });
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
-          if (slug) next.set("slug", slug);
+          if (target) next.set("slug", target.slug);
           else next.delete("slug");
           return next;
         },
@@ -275,7 +314,32 @@ export function ArtifactsLibrary() {
     [setSearchParams, urlProfile],
   );
 
-  const filterKey = `${libraryProfile}|${category}|${sourceFilter}|${projectFilter}|${debouncedQuery}`;
+  const handleProfileFilterChange = useCallback(
+    (nextProfile: string) => {
+      setProfileOverride(nextProfile);
+      setSelectedTarget(null);
+      setVersionState({ identity: `${nextProfile}:`, version: null });
+      setViewState({ identity: `${nextProfile}:`, view: "preview" });
+      setLightboxIndex(null);
+      setProjectFilterState({ scope: nextProfile, value: "" });
+      setKnownProjectsState({ scope: nextProfile, list: [] });
+      setKnownCountsState({ scope: nextProfile, counts: undefined });
+      lastUrlTargetRef.current = `${nextProfile === ALL_PROFILES_FILTER ? "" : nextProfile}:`;
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("slug") && !prev.has("profile")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("slug");
+          next.delete("profile");
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const filterKey = `${profileFilter}|${category}|${sourceFilter}|${projectFilter}|${debouncedQuery}`;
   const prevFilterKeyRef = useRef(filterKey);
   const pendingFilterVerifyRef = useRef<string | null>(null);
 
@@ -286,21 +350,27 @@ export function ArtifactsLibrary() {
     }
     if (
       pendingFilterVerifyRef.current === filterKey &&
-      listQuery.isSuccess &&
-      !listQuery.isFetching
+      listData.isSuccess &&
+      !listData.isFetching
     ) {
       pendingFilterVerifyRef.current = null;
-      if (selectedSlug && !items.some((item) => item.slug === selectedSlug)) {
+      if (
+        selectedTarget &&
+        !items.some(
+          (entry) =>
+            entry.item.slug === selectedTarget.slug &&
+            entry.ownerProfile === selectedTarget.profile,
+        )
+      ) {
         selectArtifact(null);
       }
     }
-  }, [filterKey, items, listQuery.isFetching, listQuery.isSuccess, selectArtifact, selectedSlug]);
+  }, [filterKey, items, listData.isFetching, listData.isSuccess, selectArtifact, selectedTarget]);
 
   // Close the right preview drawer on Escape unless an IME composition,
-  // editable input, or inner overlay (export popover, confirm dialog, lightbox,
-  // or fullscreen slides deck) handles Escape first.
+  // editable input, or inner overlay handles Escape first.
   useEffect(() => {
-    if (!selectedSlug) return;
+    if (!selectedTarget) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (event.isComposing || event.keyCode === 229) return;
@@ -327,19 +397,21 @@ export function ArtifactsLibrary() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightboxIndex, selectArtifact, selectedSlug]);
+  }, [lightboxIndex, selectArtifact, selectedTarget]);
 
   const handleReindex = async () => {
-    const ownerProfile = libraryProfile;
+    const scopeAtStart = profileFilter;
     setStatusNotice(null);
     try {
-      const res = await reindexMutation.mutateAsync({ full: true, profile: ownerProfile });
-      if (libraryProfileRef.current !== ownerProfile) return;
+      const res = isAllProfilesMode
+        ? await reindexAll.reindexProfiles(profileNames)
+        : await reindexSingleMutation.mutateAsync({ full: true, profile: scopeProfile });
+      if (profileFilterRef.current !== scopeAtStart) return;
       setStatusNotice(
         `索引重建完成：扫描 ${res.scanned_sessions} 个会话，收录 ${res.indexed_artifacts} 个产物（耗时 ${Math.round(res.duration_ms)} ms）。`,
       );
     } catch (error) {
-      if (libraryProfileRef.current !== ownerProfile) return;
+      if (profileFilterRef.current !== scopeAtStart) return;
       setStatusNotice(
         `重建索引失败：${error instanceof Error ? error.message : String(error)}`,
       );
@@ -347,8 +419,8 @@ export function ArtifactsLibrary() {
   };
 
   const handleDelete = async (artifact: ArtifactDetail, queriedOwnerProfile: string) => {
-    // Always delete from the queried `queriedOwnerProfile` (NEVER trust `artifact.profile`
-    // from manifest JSON, which on cloned profiles still points to the source profile!).
+    // Always delete from `queriedOwnerProfile` (NEVER trust `artifact.profile`
+    // from manifest JSON, which on cloned profiles may still point to another profile).
     const ownerProfile = queriedOwnerProfile;
     const targetSlug = artifact.slug;
     const targetTitle = artifact.title;
@@ -361,7 +433,10 @@ export function ArtifactsLibrary() {
     if (!ok) return;
     try {
       await deleteMutation.mutateAsync({ slug: targetSlug, profile: ownerProfile });
-      if (selectedSlugRef.current === targetSlug && libraryProfileRef.current === ownerProfile) {
+      if (
+        selectedTargetRef.current?.slug === targetSlug &&
+        selectedTargetRef.current?.profile === ownerProfile
+      ) {
         selectArtifact(null);
       }
       setStatusNotice(`已删除产物「${targetTitle}」。`);
@@ -388,18 +463,28 @@ export function ArtifactsLibrary() {
     };
   }, [capabilities.artifactsSupported, capabilities.isChecking, capabilities.needsKernelUpgrade]);
 
-  const isSplit = Boolean(selectedSlug);
-  if (selectedSlug) {
+  const isSplit = Boolean(selectedTarget);
+  if (selectedTarget && selectedKey) {
     const activeDetail =
-      detailQuery.data && detailQuery.data.slug === selectedSlug ? detailQuery.data : null;
+      detailQuery.data && detailQuery.data.slug === selectedTarget.slug ? detailQuery.data : null;
     closingSnapshotRef.current = {
-      slug: selectedSlug,
-      profile: libraryProfile,
-      detail: activeDetail ?? (closingSnapshotRef.current?.slug === selectedSlug ? closingSnapshotRef.current.detail : null),
+      key: selectedKey,
+      slug: selectedTarget.slug,
+      profile: selectedTarget.profile,
+      detail:
+        activeDetail ??
+        (closingSnapshotRef.current?.key === selectedKey ? closingSnapshotRef.current.detail : null),
       version: selectedVersion,
       view: drawerView,
     };
   }
+
+  const scopePrefix = isAllProfilesMode
+    ? "全部档案 · "
+    : profileFilter !== activeProfile
+      ? `档案 ${profileFilter} · `
+      : "";
+  const isReindexing = reindexSingleMutation.isPending || reindexAll.isPending;
 
   return (
     <div className={s.page} data-testid="artifacts-library-page">
@@ -407,7 +492,7 @@ export function ArtifactsLibrary() {
         title="产物库"
         sub={
           capabilities.artifactsSupported
-            ? `${urlProfile && urlProfile !== activeProfile ? `档案 ${urlProfile} · ` : ""}${
+            ? `${scopePrefix}${
                 totalCount > items.length
                   ? `已加载 ${items.length} / 共 ${totalCount} 项`
                   : `共 ${totalCount} 项`
@@ -429,108 +514,26 @@ export function ArtifactsLibrary() {
         </div>
       ) : (
         <>
-          <section className={s.filters} aria-label="产物筛选与检索">
-            <div className={s.filterPrimary}>
-              <div className={s.seg} role="tablist" aria-label="产物类型分类">
-                {ARTIFACT_CATEGORY_TABS.map((tab) => {
-                  const count = countForCategory(tab, countsByKind, totalCount);
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={category === tab.id}
-                      className={s.segItem}
-                      data-active={category === tab.id ? "true" : undefined}
-                      onClick={() => setCategory(tab.id)}
-                    >
-                      <span>{tab.label}</span>
-                      {countsByKind && count > 0 ? <span className={s.segCount}>{count}</span> : null}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className={s.seg} role="group" aria-label="来源筛选">
-                {(
-                  [
-                    { value: "all", label: "全部来源" },
-                    { value: "published", label: "已发布" },
-                    { value: "auto", label: "自动收纳" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    className={s.segItem}
-                    data-active={sourceFilter === opt.value ? "true" : undefined}
-                    onClick={() => setSourceFilter(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className={s.filterEnd}>
-              <label className={s.searchBox}>
-                <ChatSearchIcon size={16} aria-hidden="true" />
-                <input
-                  className={s.searchInput}
-                  type="search"
-                  placeholder="搜索产物标题、摘要或代码…"
-                  value={searchInput}
-                  onChange={(event) => setSearchInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Escape") return;
-                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                    if (searchInput) {
-                      event.preventDefault();
-                      setSearchInput("");
-                    } else {
-                      event.currentTarget.blur();
-                    }
-                  }}
-                />
-              </label>
-
-              <select
-                className={s.select}
-                aria-label="按项目筛选"
-                value={projectFilter}
-                onChange={(event) => setProjectFilter(event.target.value)}
-              >
-                <option value="">全部项目</option>
-                {projects.map((proj) => (
-                  <option key={proj} value={proj}>
-                    {proj}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                className={s.toolbarIconBtn}
-                aria-label="刷新"
-                title="刷新产物列表"
-                onClick={() => void listQuery.refetch()}
-                disabled={listQuery.isFetching}
-              >
-                <ImRefreshIcon size={16} aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                className={s.toolbarIconBtn}
-                aria-label={reindexMutation.isPending ? "重建索引中…" : "重建索引"}
-                title={reindexMutation.isPending ? "重建索引中…" : "重建索引"}
-                onClick={() => void handleReindex()}
-                disabled={reindexMutation.isPending}
-              >
-                <AiDatabaseIcon size={16} aria-hidden="true" />
-              </button>
-            </div>
-          </section>
+          <ArtifactsLibraryToolbar
+            category={category}
+            onCategoryChange={setCategory}
+            sourceFilter={sourceFilter}
+            onSourceFilterChange={setSourceFilter}
+            searchInput={searchInput}
+            onSearchInputChange={setSearchInput}
+            profileNames={profileNames}
+            profileFilter={profileFilter}
+            onProfileFilterChange={handleProfileFilterChange}
+            projects={projects}
+            projectFilter={projectFilter}
+            onProjectFilterChange={setProjectFilter}
+            countsByKind={countsByKind}
+            totalCount={totalCount}
+            isFetching={listData.isFetching}
+            onRefresh={() => void listData.refetch()}
+            isReindexing={isReindexing}
+            onReindex={() => void handleReindex()}
+          />
 
           {statusNotice ? (
             <div className={s.statusBar} role="status">
@@ -552,18 +555,18 @@ export function ArtifactsLibrary() {
               data-split={isSplit ? "true" : undefined}
               data-resizing={drawerResizing ? "true" : undefined}
             >
-              {listQuery.isLoading ? (
+              {listData.isLoading ? (
                 <LoadingState variant="block" label="正在加载产物库…" />
-              ) : listQuery.isError && items.length === 0 ? (
+              ) : listData.isError && items.length === 0 ? (
                 <div className={s.emptyPane}>
                   <div className={s.emptyTitle}>加载产物库失败</div>
                   <div className={s.emptyDesc}>
-                    {listQuery.error instanceof Error ? listQuery.error.message : "未知错误"}
+                    {listData.error instanceof Error ? listData.error.message : "未知错误"}
                   </div>
                   <button
                     type="button"
                     className={s.toolbarBtn}
-                    onClick={() => void listQuery.refetch()}
+                    onClick={() => void listData.refetch()}
                   >
                     重试
                   </button>
@@ -582,22 +585,22 @@ export function ArtifactsLibrary() {
                   data-split={isSplit ? "true" : undefined}
                   data-testid="artifacts-image-grid"
                 >
-                  {imageItems.map((entry, idx) => (
+                  {imageItems.map(({ entry, lightbox }, idx) => (
                     <div
-                      key={entry.summary.slug}
+                      key={entry.key}
                       className={s.imageTile}
-                      data-active={selectedSlug === entry.summary.slug ? "true" : undefined}
+                      data-active={selectedKey === entry.key ? "true" : undefined}
                     >
                       <button
                         type="button"
                         className={s.imageTileThumbBtn}
                         onClick={() => setLightboxIndex(idx)}
-                        aria-label={`全屏查看图片：${entry.summary.title}`}
+                        aria-label={`全屏查看图片：${entry.item.title}`}
                       >
                         <img
                           className={s.imageTileThumb}
-                          src={entry.lightbox.src}
-                          alt={entry.summary.title}
+                          src={lightbox.src}
+                          alt={entry.item.title}
                           loading="lazy"
                         />
                       </button>
@@ -605,12 +608,19 @@ export function ArtifactsLibrary() {
                         <button
                           type="button"
                           className={s.imageTileTitleBtn}
-                          onClick={() => selectArtifact(entry.summary.slug)}
-                          title={entry.summary.title}
+                          onClick={() =>
+                            selectArtifact({ slug: entry.item.slug, profile: entry.ownerProfile })
+                          }
+                          title={entry.item.title}
                         >
-                          {entry.summary.title}
+                          {entry.item.title}
                         </button>
-                        <span className={s.kindBadge}>v{entry.summary.current_version}</span>
+                        {isAllProfilesMode ? (
+                          <span className={s.profileBadge} data-testid="artifact-card-profile-badge">
+                            {profileBadgeLabel(entry.ownerProfile)}
+                          </span>
+                        ) : null}
+                        <span className={s.kindBadge}>v{entry.item.current_version}</span>
                       </div>
                     </div>
                   ))}
@@ -621,23 +631,27 @@ export function ArtifactsLibrary() {
                   data-split={isSplit ? "true" : undefined}
                   data-testid="artifacts-card-grid"
                 >
-                  {items.map((item) => {
+                  {items.map((entry) => {
+                    const { item, ownerProfile } = entry;
                     const summaryText = resolveCardSummaryFallback(item);
                     const metaText = formatCardMetaParts(item).join(" · ");
                     return (
                       <button
-                        key={item.slug}
+                        key={entry.key}
                         type="button"
                         className={s.card}
                         data-testid={`artifact-gallery-card-${item.slug}`}
+                        data-artifact-profile={ownerProfile}
                         data-artifact-kind={item.kind}
-                        data-active={selectedSlug === item.slug ? "true" : undefined}
-                        onClick={() => selectArtifact(item.slug)}
+                        data-active={selectedKey === entry.key ? "true" : undefined}
+                        onClick={() =>
+                          selectArtifact({ slug: item.slug, profile: ownerProfile })
+                        }
                       >
                         <ArtifactThumbnail
                           item={item}
-                          profile={libraryProfile}
-                          sandboxInfo={sandboxInfo}
+                          profile={ownerProfile}
+                          sandboxInfo={ownerProfile === activeProfile ? activeSandboxInfo : null}
                         />
 
                         <div className={s.cardBody}>
@@ -656,6 +670,15 @@ export function ArtifactsLibrary() {
                             <span className={s.cardMeta} title={metaText}>
                               {metaText}
                             </span>
+                            {isAllProfilesMode ? (
+                              <span
+                                className={s.profileBadge}
+                                data-testid="artifact-card-profile-badge"
+                                title={`来源档案：${ownerProfile}`}
+                              >
+                                {profileBadgeLabel(ownerProfile)}
+                              </span>
+                            ) : null}
                             {item.source === "auto" ? (
                               <span className={s.autoBadge}>自动</span>
                             ) : null}
@@ -668,73 +691,50 @@ export function ArtifactsLibrary() {
               )}
 
               {items.length > 0 &&
-              (listQuery.hasNextPage ||
-                listQuery.isFetchNextPageError ||
+              (listData.hasNextPage ||
+                listData.isFetchNextPageError ||
                 pageCount > 1 ||
                 totalCount > items.length) ? (
-                <div className={s.paginationBar} data-testid="artifacts-pagination-footer">
-                  <span className={s.paginationMeta}>
-                    {listQuery.hasNextPage
-                      ? `已加载 ${items.length} / 共 ${totalCount} 项`
-                      : `已加载全部 ${items.length} / 共 ${totalCount} 项`}
-                  </span>
-                  {listQuery.isFetchNextPageError ? (
-                    <div className={s.paginationActions}>
-                      <span className={s.paginationError} role="alert">
-                        加载更多失败：
-                        {listQuery.error instanceof Error ? listQuery.error.message : "未知错误"}
-                      </span>
-                      <button
-                        type="button"
-                        className={s.toolbarBtn}
-                        data-testid="artifacts-load-more-btn"
-                        onClick={handleLoadMore}
-                        disabled={listQuery.isFetching}
-                      >
-                        {listQuery.isFetchingNextPage ? "正在加载更多…" : listQuery.isFetching ? "正在刷新…" : "重试加载更多"}
-                      </button>
-                    </div>
-                  ) : listQuery.hasNextPage ? (
-                    <button
-                      type="button"
-                      className={s.toolbarBtn}
-                      data-testid="artifacts-load-more-btn"
-                      onClick={handleLoadMore}
-                      disabled={listQuery.isFetching}
-                    >
-                      {listQuery.isFetchingNextPage
-                        ? "正在加载更多…"
-                        : listQuery.isFetching
-                          ? "正在刷新…"
-                          : `加载更多（剩余 ${Math.max(0, totalCount - items.length)} 项）`}
-                    </button>
-                  ) : null}
-                </div>
+                <ArtifactsLibraryPagination
+                  loadedCount={items.length}
+                  totalCount={totalCount}
+                  hasNextPage={listData.hasNextPage}
+                  isFetching={listData.isFetching}
+                  isFetchingNextPage={listData.isFetchingNextPage}
+                  isFetchNextPageError={listData.isFetchNextPageError}
+                  error={listData.error}
+                  onLoadMore={listData.loadMore}
+                />
               ) : null}
             </main>
 
             <ArtifactsDrawerShell
-              activeKey={selectedSlug}
+              activeKey={selectedKey}
               workspaceWidth={workspaceWidth}
               onResizingChange={setDrawerResizing}
               onClose={() => selectArtifact(null)}
-              renderContent={(displayedSlug) => {
-                const isLive = selectedSlug === displayedSlug;
+              renderContent={(displayedKey) => {
+                const isLive = selectedKey === displayedKey;
                 const snapshot =
-                  closingSnapshotRef.current?.slug === displayedSlug
+                  closingSnapshotRef.current?.key === displayedKey
                     ? closingSnapshotRef.current
                     : null;
+                const shownSlug = isLive
+                  ? (selectedTarget?.slug ?? "")
+                  : (snapshot?.slug ?? "");
+                const shownProfile = isLive
+                  ? (selectedTarget?.profile ?? scopeProfile)
+                  : (snapshot?.profile ?? scopeProfile);
                 const shownDetail = isLive
-                  ? detailQuery.data?.slug === displayedSlug
+                  ? detailQuery.data?.slug === shownSlug
                     ? detailQuery.data
                     : null
-                  : snapshot?.detail ?? null;
-                const shownProfile = isLive ? libraryProfile : snapshot?.profile ?? libraryProfile;
-                const shownVersion = isLive ? selectedVersion : snapshot?.version ?? null;
-                const shownView = isLive ? drawerView : snapshot?.view ?? "preview";
-                const fallbackItem = items.find((item) => item.slug === displayedSlug);
+                  : (snapshot?.detail ?? null);
+                const shownVersion = isLive ? selectedVersion : (snapshot?.version ?? null);
+                const shownView = isLive ? drawerView : (snapshot?.view ?? "preview");
+                const fallbackItem = items.find((entry) => entry.key === displayedKey)?.item;
 
-                const headerTitle = shownDetail?.title ?? fallbackItem?.title ?? displayedSlug;
+                const headerTitle = shownDetail?.title ?? fallbackItem?.title ?? shownSlug;
                 const headerSub = shownDetail
                   ? `${ARTIFACT_KIND_LABELS[shownDetail.kind]} · ${shownDetail.entry_file} · ${formatBytes(shownDetail.size_bytes)}`
                   : isLive

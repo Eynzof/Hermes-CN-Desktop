@@ -1398,4 +1398,180 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     expect(allTab.textContent).toContain("6");
     expect(docTab.textContent).toContain("4");
   });
+
+  it("H307-3: aggregates artifacts across all profiles by default in multi-profile mode, carries immutable ownerProfile, and hides dropdown in single-profile mode", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const requestedPaths: string[] = [];
+    const deletedPaths: string[] = [];
+
+    const makeProfile = (name: string, is_default: boolean) => ({
+      name,
+      path: `/tmp/.hermes/profiles/${name}`,
+      is_default,
+      model: null,
+      provider: null,
+      has_env: true,
+      skill_count: 0,
+    });
+
+    const cosArtifact = {
+      slug: "shared-report",
+      title: "幕僚长调研报告",
+      kind: "markdown" as const,
+      source: "published" as const,
+      icon: "doc",
+      summary: "来自 chief-of-staff 档案的报告",
+      project: "intel",
+      session_id: "s-cos",
+      session_title: "情报整理",
+      // Deliberately stale manifest profile (e.g. cloned profile) — UI MUST ignore this and use queried ownerProfile!
+      profile: "default",
+      entry_file: "report.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 512,
+      file_count: 1,
+      created_at: "2026-12-31T01:00:00Z",
+      updated_at: "2026-12-31T02:00:00Z",
+    };
+
+    const defaultArtifact = {
+      slug: "shared-report",
+      title: "默认档案旧报告",
+      kind: "markdown" as const,
+      source: "published" as const,
+      icon: "doc",
+      summary: "来自 default 档案的同名产物",
+      project: "main",
+      session_id: "s-def",
+      session_title: "默认对话",
+      profile: "default",
+      entry_file: "report.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 256,
+      file_count: 1,
+      created_at: "2026-12-30T01:00:00Z",
+      updated_at: "2026-12-30T02:00:00Z",
+    };
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/profiles")) {
+        return {
+          profiles: [makeProfile("default", true), makeProfile("chief-of-staff", false)],
+        };
+      }
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.9",
+          release_date: "2026-12-31",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const url = new URL(`http://local${path}`);
+        const prof = url.searchParams.get("profile") ?? "default";
+        if (prof === "chief-of-staff") {
+          return {
+            items: [cosArtifact],
+            total: 1,
+            projects: ["intel"],
+            counts_by_kind: { markdown: 1 },
+            indexed_at: "2026-12-31T02:00:00Z",
+          };
+        }
+        return {
+          items: [defaultArtifact],
+          total: 1,
+          projects: ["main"],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: "2026-12-30T02:00:00Z",
+        };
+      }
+      if (path === "/api/artifacts/shared-report?profile=chief-of-staff") {
+        return {
+          ...cosArtifact,
+          versions: [
+            {
+              version: 1,
+              label: null,
+              entry_file: "report.md",
+              file_count: 1,
+              size_bytes: 512,
+              sha256: "cos1",
+              created_at: "2026-12-31T02:00:00Z",
+            },
+          ],
+          current_files: [
+            { path: "report.md", mime_type: "text/markdown", size_bytes: 512, sha256: "cos1" },
+          ],
+        };
+      }
+      if (path.startsWith("/api/artifacts/shared-report/versions/1/content?path=report.md&profile=chief-of-staff")) {
+        return {
+          slug: "shared-report",
+          version: 1,
+          path: "report.md",
+          mime_type: "text/markdown",
+          size_bytes: 512,
+          encoding: "utf-8",
+          content: "# 幕僚长报告正文",
+          sha256: "cos1",
+        };
+      }
+      return {};
+    });
+
+    vi.mocked(deleteJSON).mockImplementation(async (path: string) => {
+      deletedPaths.push(path);
+      return { deleted: true, slug: "shared-report" } as never;
+    });
+
+    renderLibrary("/artifacts");
+
+    // Profile selector appears and defaults to "全部档案"
+    const profileSelect = (await screen.findByLabelText("按档案筛选")) as HTMLSelectElement;
+    expect(profileSelect.value).toBe("__all__");
+
+    // Both same-slug items appear, newest (chief-of-staff) first, with source profile badges
+    const cards = await screen.findAllByTestId("artifact-gallery-card-shared-report");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.textContent).toContain("幕僚长调研报告");
+    expect(cards[0]!.textContent).toContain("chief-of-staff");
+    expect(cards[1]!.textContent).toContain("默认档案旧报告");
+
+    // Clicking chief-of-staff card fetches detail & deletes strictly with profile=chief-of-staff (ignoring stale manifest profile:"default")
+    fireEvent.click(cards[0]!);
+    await waitFor(() => {
+      expect(requestedPaths).toContain("/api/artifacts/shared-report?profile=chief-of-staff");
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除产物" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+    await waitFor(() => {
+      expect(deletedPaths).toContain("/api/artifacts/shared-report?profile=chief-of-staff");
+    });
+
+    // Filtering to default profile shows only default's artifact
+    fireEvent.change(profileSelect, { target: { value: "default" } });
+    await waitFor(() => {
+      const filteredCards = screen.getAllByTestId("artifact-gallery-card-shared-report");
+      expect(filteredCards).toHaveLength(1);
+      expect(filteredCards[0]!.textContent).toContain("默认档案旧报告");
+    });
+  });
 });

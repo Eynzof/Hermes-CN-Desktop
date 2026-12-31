@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import {
   __resetSessionProfilesForTests,
   advanceProfileSwitchGeneration,
@@ -114,6 +115,59 @@ describe("useApplyImOnboarding (profile fence + activeTurnsUnknown)", () => {
         platform: "weixin",
         expectedHermesHome: "/tmp/home-a",
         restartGateway: false,
+      }),
+    );
+  });
+
+  it("H307-1: uses in-app ConfirmDialog inside ConfirmProvider even when window.confirm returns false", async () => {
+    const imOnboardingApply = vi.fn().mockResolvedValue({
+      ok: true,
+      platform: "feishu",
+      currentProfile: "default",
+      envPath: "/tmp/home-a/.env",
+      written: {},
+      restart: { requested: true, ok: true },
+    });
+    const imOnboardingState = vi.fn().mockResolvedValue({ hermesHome: "/tmp/home-a" });
+    const backgroundStatus = vi.fn().mockResolvedValue({ activeTurns: 0, activeTurnsUnknown: true });
+    const confirmMock = vi.fn().mockReturnValue(false);
+    window.confirm = confirmMock;
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply,
+      backgroundStatus,
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <ConfirmProvider>{children}</ConfirmProvider>
+      </QueryClientProvider>
+    );
+    const { result } = renderHook(() => useApplyImOnboarding("feishu"), { wrapper });
+
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = result.current.mutateAsync({
+        platform: "feishu",
+        settings: {},
+        restartGateway: true,
+      });
+    });
+
+    expect(await screen.findByRole("heading", { name: "确认重启网关" })).toBeTruthy();
+    expect(confirmMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "保存并重启" }));
+    await act(async () => {
+      await pending;
+    });
+
+    expect(imOnboardingApply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: "feishu",
+        restartGateway: true,
       }),
     );
   });

@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ConfirmDialogSpec } from "@/components/ui/confirm-dialog";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
   getProfileSwitchGeneration,
   isCurrentProfileGeneration,
@@ -71,6 +73,7 @@ export function usePollImOnboarding() {
 export async function resolveManagedRestartDecision(
   originatingGen: number,
   restartRequested: boolean,
+  confirmFn?: (spec: ConfirmDialogSpec) => Promise<boolean>,
 ): Promise<boolean> {
   if (!restartRequested) return false;
   const api = typeof window !== "undefined" ? window.hermesDesktop : undefined;
@@ -96,12 +99,26 @@ export async function resolveManagedRestartDecision(
     throw new Error("还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。");
   }
   let shouldRestart = true;
-  if ((activeTurns === null || activeTurns > 0) && typeof window.confirm === "function") {
-    const prompt = activeTurns === null
-      ? "无法确认是否有进行中的桌面、浏览器或消息平台任务。点击「确定」立即保存并重启网关，点击「取消」仅保存配置（稍后手动重启）。"
-      : `当前有 ${activeTurns} 个活跃对话或消息平台任务正在执行，立即重启网关会中断当前回复。点击「确定」保存并重启，点击「取消」仅保存配置（稍后手动重启）。`;
-    if (!window.confirm(prompt)) {
-      shouldRestart = false;
+  if (activeTurns === null || activeTurns > 0) {
+    if (confirmFn) {
+      const body = activeTurns === null
+        ? "无法确认是否有进行中的桌面、浏览器或消息平台任务。选择「保存并重启」会立即重启网关并可能中断当前回复；选择「仅保存配置」将稍后手动重启。"
+        : `当前有 ${activeTurns} 个活跃对话或消息平台任务正在执行，立即重启网关会中断当前回复。选择「保存并重启」会立即重启；选择「仅保存配置」将稍后手动重启。`;
+      const confirmed = await confirmFn({
+        title: "确认重启网关",
+        body,
+        confirmLabel: "保存并重启",
+        cancelLabel: "仅保存配置",
+        danger: true,
+      });
+      if (!confirmed) shouldRestart = false;
+    } else if (typeof window.confirm === "function") {
+      const prompt = activeTurns === null
+        ? "无法确认是否有进行中的桌面、浏览器或消息平台任务。点击「确定」立即保存并重启网关，点击「取消」仅保存配置（稍后手动重启）。"
+        : `当前有 ${activeTurns} 个活跃对话或消息平台任务正在执行，立即重启网关会中断当前回复。点击「确定」保存并重启，点击「取消」仅保存配置（稍后手动重启）。`;
+      if (!window.confirm(prompt)) {
+        shouldRestart = false;
+      }
     }
   }
   if (!isCurrentProfileGeneration(originatingGen)) {
@@ -116,6 +133,7 @@ export function useApplyImOnboarding(
 ) {
   const qc = useQueryClient();
   const activeProfile = useActiveProfileName();
+  const confirmApi = useOptionalConfirm();
   return useMutation<ImOnboardingApplyResult, Error, ImOnboardingApplyInput>({
     mutationFn: async (input) => {
       if (runtime.isRemote()) throw new Error(REMOTE_IM_BLOCKED_MSG);
@@ -138,7 +156,11 @@ export function useApplyImOnboarding(
         ? { ...input, expectedHermesHome: originatingHome }
         : input;
       if (!options?.skipRestartPrompt && input.restartGateway) {
-        const shouldRestart = await resolveManagedRestartDecision(originatingGen, true);
+        const shouldRestart = await resolveManagedRestartDecision(
+          originatingGen,
+          true,
+          confirmApi?.confirm,
+        );
         if (!shouldRestart) {
           effectiveInput = { ...effectiveInput, restartGateway: false };
         }
