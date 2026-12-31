@@ -46,7 +46,7 @@
 
 .title {
   /* 长标题单行省略，绝不折行撑破 44px 顶栏，且把副标题与右侧全局胶囊安全区让出来。 */
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
   margin: 0;
   font-size: 15px;
@@ -59,7 +59,7 @@
 }
 
 .sub {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   max-width: none;
   font-size: 12px;
@@ -73,5 +73,11 @@
 @media (max-width: 960px) {
   .sub {
     flex-shrink: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .sub {
+    display: none;
   }
 }

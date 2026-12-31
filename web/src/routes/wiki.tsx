@@ -83,6 +83,7 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
             type="button"
             variant="ghost"
             size="xs"
+            className={s.topBarWebsiteAction}
             trailingIcon={<NavExternalIcon size={12} aria-hidden="true" />}
             onClick={openWebsite}
           >

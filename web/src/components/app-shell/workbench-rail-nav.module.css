@@ -669,7 +669,7 @@
 
 /* Compact vertical density on short desktop viewports (e.g. 960x680 minimum
    window) so default rail entries fit cleanly without clipping. */
-@media (max-height: 736px) {
+@media (max-height: 756px) {
   .railGroupDivider {
     margin: 0;
   }

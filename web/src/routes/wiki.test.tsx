@@ -142,9 +142,11 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
     expect(screen.queryByTestId("wiki-standalone-setup-banner")).toBeNull();
     expect(screen.queryByRole("link", { name: "前往记忆插件配置" })).toBeNull();
-    // Lightweight external link button lives in the top bar (outside wikiPage block flow).
+    // Lightweight external link button lives in the top bar (outside wikiPage block flow)
+    // and carries a responsive class so narrow mobile widths preserve the page title.
     const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
     expect(wikiRouteEl.contains(ctaBtn)).toBe(false);
+    expect(ctaBtn.className).toContain("topBarWebsiteAction");
     fireEvent.click(ctaBtn);
     expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
     const panel = screen.getByTestId("mock-wiki-workspace-panel");
@@ -210,8 +212,18 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     // Short-viewport height fallback keeps .wk-graph-stage from squishing the cold-start card into the toolbar.
     const setupAlertBlock = wikiModuleCss.match(/\.setupAlert\s*\{[^}]*\}/)?.[0] ?? "";
     expect(setupAlertBlock).toContain("flex: 0 0 auto;");
-    expect(wikiModuleCss).toContain("@media (max-height: 760px)");
+    expect(wikiModuleCss).toContain("@media (max-height: 804px)");
     expect(wikiModuleCss).toContain("overflow-y: auto;");
     expect(wikiModuleCss).toContain("min-height: 540px;");
+    // Narrow hero & mobile TopBar guards prevent icon-column stretch (<=820px) and title collapse (<=640px).
+    const narrowHeroBlock =
+      wikiModuleCss.match(/@media\s*\(max-width:\s*820px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(narrowHeroBlock).toContain(".heroActions");
+    expect(narrowHeroBlock).toContain("grid-column: 1 / -1;");
+    expect(narrowHeroBlock).toContain("justify-self: start;");
+    const mobileTopBarBlock =
+      wikiModuleCss.match(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(mobileTopBarBlock).toContain(".topBarWebsiteAction");
+    expect(mobileTopBarBlock).toContain("display: none;");
   });
 });
